@@ -1,4 +1,3 @@
-// Shared shot-time curve workspace. Rendering never evaluates or seeks the game.
 #include "dolly_overlay_panel.hpp"
 #include "dolly_anim_timeline.hpp"
 #include "dolly_scene_sandbox.hpp"
@@ -17,7 +16,6 @@ namespace dolly {
 namespace {
 const char* const groups[]{"Position", "Rotation", "Framing", "Speed"};
 const char* const channels[]{"X", "Y", "Z", "Pitch", "Yaw", "Roll", "Aspect ratio"};
-// Kara Curves palette: X #F0525A, Y #7DC242, Z #4C8DF6, W/Aspect #E9A23B.
 constexpr unsigned kAnimCurveColors[9]{0xF0525A, 0x7DC242, 0x4C8DF6, 0xF0525A, 0x7DC242,
                                        0x4C8DF6, 0xE9A23B, 0xE9A23B, 0x6FD3C8};
 unsigned rail_curve_rgb(unsigned channel) {
@@ -46,7 +44,6 @@ void curve_playhead_cap(ImDrawList* draw, float x, float top_y, float s, ImU32 c
     draw->AddRectFilled(ImVec2(x - 5.0f * s, top_y), ImVec2(x + 5.0f * s, top_y + 8.0f * s), col,
                         2.5f * s);
 }
-// Keep overshoot handles inside the clickable plot while preserving their arm angle from anchor.
 ImVec2 clamp_handle_to_rect(ImVec2 anchor, ImVec2 point, ImVec2 lo, ImVec2 hi) {
     float t = 1.0f;
     const float dx = point.x - anchor.x, dy = point.y - anchor.y;
@@ -62,7 +59,6 @@ ImVec2 clamp_handle_to_rect(ImVec2 anchor, ImVec2 point, ImVec2 lo, ImVec2 hi) {
     return ImVec2(std::clamp(anchor.x + dx * t, lo.x, hi.x),
                   std::clamp(anchor.y + dy * t, lo.y, hi.y));
 }
-// Uniform sample times plus edge clusters near keys so steep Bezier eases avoid chord artifacts.
 std::vector<double> build_curve_sample_times(double t0, double t1, int uniform_steps,
                                              const std::vector<double>& key_times) {
     const double span = std::max(1e-9, t1 - t0);
@@ -212,7 +208,6 @@ void send_stage_loop(RailDesignState& d, bool next_on) {
 }
 void curve_tooltip(float scale, const char* title, const char* value, const char* help) {
     using namespace ImGui;
-    // Plot children use zero window padding; restore tooltip padding explicitly.
     PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(10 * scale, 8 * scale));
     PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(6 * scale, 4 * scale));
     const auto* viewport = GetMainViewport();
@@ -889,7 +884,6 @@ int kara_draw_curve_cams(ImDrawList* dl, const KaraCurveLayout& L, RailDesignSta
         if (i > 0)
             off[std::size_t(i)] = off[std::size_t(i - 1)] + (chips[std::size_t(i - 1)].w + cw) * 0.5f + 2.f;
     }
-    // Pool Adjacent Violators keeps crowded numbered key chips non-overlapping.
     struct Block { float s_sum, w_sum; int cnt; };
     std::vector<Block> blocks;
     blocks.reserve(std::size_t(n));
@@ -969,7 +963,7 @@ struct KaraCurveTopArgs {
     bool can_speed_add = false, can_speed_del = false, can_speed_reset = false;
 };
 struct KaraCurveTopActions {
-    int transport_click = -1; // 0=|<, 1=<, 2=play/stop, 3=>, 4=>|, 5=loop
+    int transport_click = -1;
     bool fit_clicked = false, speed_add = false, speed_del = false, speed_reset = false;
 };
 
@@ -1474,7 +1468,7 @@ void format_anim_value(char* out, std::size_t size, bool face, unsigned channel,
     else
         std::snprintf(out, size, "%.2f", value);
 }
-} // namespace
+}
 
 void OverlayPanel::clear_curve_preview() noexcept {
     if (!curve_preview_token_)
@@ -1638,7 +1632,6 @@ void OverlayPanel::draw_curve_workspace(const EditorSnapshot& state, const Edito
                             !state.attach_preview && !state.bone_picker && !state.object_picker &&
                             state.owner == EditorOwner::Panel && !locked;
     const bool editable = can_select && free_key;
-    // Keep last matching graph read-only during IPC catch-up to avoid plot blanking.
     curve_showing_last_ = false;
     std::shared_ptr<const VisualizationPath> shown_graph = matching ? graph : nullptr;
     if (matching) {
@@ -3537,7 +3530,6 @@ void OverlayPanel::draw_curve_anim_workspace(const EditorSnapshot& state,
             if (!drag.moved && std::hypot(delta.x, delta.y) >= 3 * s)
                 drag.moved = true;
             if (drag.moved) {
-                // 12 px dominant-axis deadzone keeps pure vertical/horizontal drags from drifting.
                 const float ax = std::abs(delta.x), ay = std::abs(delta.y), dz = 12.0f * s;
                 const bool edit_val = !(ay < dz && ax > ay), edit_time = !(ax < dz && ay > ax);
                 double value = drag.original_value;
@@ -4106,4 +4098,4 @@ void OverlayPanel::draw_curve_speed_workspace(const EditorSnapshot& state,
         send_stage_loop(d, !targs.loop_on);
     k::EndRegion();
 }
-} // namespace dolly
+}

@@ -74,4 +74,4 @@ void OverlayPanel::cancel_position_graph() noexcept {
         scene_sandbox_runtime::clear_anim_scrub();
     }
 }
-} // namespace dolly
+}

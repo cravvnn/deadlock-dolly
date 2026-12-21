@@ -1,6 +1,3 @@
-// Kara's Replay / Stage dual-layout overlay, bound to Dolly's existing editor
-// actions and published state (docs/collab/KARA_OVERLAY_SPEC.md and
-// docs/collab/KARA_MOTION_GUIDE.md).
 #include "dolly_overlay_panel.hpp"
 #include "dolly_rail_icons.h"
 #include "dolly_rail_design.hpp"
@@ -41,29 +38,27 @@ constexpr rail_icons::Rail rail_icon_for(unsigned tab, bool stage_layout) noexce
     default:                               return rail_icons::Rail::Camera;
     }
 }
-// Motion tokens (docs/collab/prototype/overlay/js/motion.js).
-constexpr float kDrawer400Omega = 18.48f;     // T = 0.34 s, z = 1.0, kick 0.25
-constexpr float kDrawer810Omega = 15.71f;     // T = 0.40 s, z = 1.0, kick 0.25
-constexpr float kDrawerCloseOmega = 24.17f;   // T = 0.26 s, z = 1.0, kick 0.25
-constexpr float kDrawerClose810Omega = 20.94f;// T = 0.30 s, z = 1.0, kick 0.25
-constexpr float kHoverInOmega = 28.56f;       // T = 0.22 s, z = 0.9, kick 0.50
-constexpr float kHoverOutOmega = 20.94f;      // T = 0.30 s, z = 1.0
-constexpr float kPressOmega = 41.89f;         // T = 0.15 s, z = 1.0, scale 0.96
-constexpr float kRailSlideOmega = 24.17f;     // Replay <-> Stage mode slide
-constexpr float kRailSlotOmega = 28.56f;      // makeRoom: T = 0.22 s, z = 1.0
-constexpr float kRailSlackOmega = 90.0f;      // drag-start threshold slack decay
+constexpr float kDrawer400Omega = 18.48f;
+constexpr float kDrawer810Omega = 15.71f;
+constexpr float kDrawerCloseOmega = 24.17f;
+constexpr float kDrawerClose810Omega = 20.94f;
+constexpr float kHoverInOmega = 28.56f;
+constexpr float kHoverOutOmega = 20.94f;
+constexpr float kPressOmega = 41.89f;
+constexpr float kRailSlideOmega = 24.17f;
+constexpr float kRailSlotOmega = 28.56f;
+constexpr float kRailSlackOmega = 90.0f;
 constexpr float kRailClosedSize = 65.0f;
-constexpr float kRailHoverPeek = 25.0f;       // Kara hover drop: 65 -> 90 px
+constexpr float kRailHoverPeek = 25.0f;
 constexpr float kRailGap = 5.0f;
-constexpr float kRailContactGap = 2.0f;       // contact begins when 5 px gap closes to 2 px
-constexpr float kRailPushGive = 10.0f;        // resistance G = 10 px*s (e*G/(G+e))
-constexpr float kRailWallD = 16.0f;           // rubber-band D = 16 px*s, c = 0.55
-constexpr float kRailPitch = kRailClosedSize + kRailGap; // 70 px
+constexpr float kRailContactGap = 2.0f;
+constexpr float kRailPushGive = 10.0f;
+constexpr float kRailWallD = 16.0f;
+constexpr float kRailPitch = kRailClosedSize + kRailGap;
 constexpr float kStageBandTop = 12.0f;
 constexpr float kStageMinDrawerHeight = 160.0f;
 constexpr float kThrowMaxSpeed = 2500.0f;
 
-// A5: rubber-band clamping past rail/band ends (c = 0.55, D = 16 px*s).
 float rubber_band_clamp(float v, float lo, float hi, float s) noexcept {
     const float d = kRailWallD * s;
     if (v < lo) {
@@ -77,10 +72,6 @@ float rubber_band_clamp(float v, float lo, float hi, float s) noexcept {
     return v;
 }
 
-// A5: 1:1 coupled contact push on siblings along a 1D button strip.
-// `slots[i]` starts at the resting coordinate for item `i`; the held button at
-// `held_idx` sits at `held_pos`. When the gap closes below 2 px, neighbours give
-// with `e * G / (G + e)` and cascade behind so no gap shrinks below 2 px.
 void apply_contact_push(std::vector<float>& drawn, std::size_t held_idx, float held_pos,
                         float s) noexcept {
     const std::size_t n = drawn.size();
@@ -89,7 +80,6 @@ void apply_contact_push(std::vector<float>& drawn, std::size_t held_idx, float h
     const float size = kRailClosedSize * s;
     const float min_gap = kRailContactGap * s;
     const float give_g = kRailPushGive * s;
-    // Push forward (indices > held_idx).
     if (held_idx + 1 < n) {
         const float overlap = (held_pos + size + min_gap) - drawn[held_idx + 1];
         if (overlap > 0.f) {
@@ -102,7 +92,6 @@ void apply_contact_push(std::vector<float>& drawn, std::size_t held_idx, float h
             }
         }
     }
-    // Push backward (indices < held_idx).
     if (held_idx > 0) {
         const float overlap = (drawn[held_idx - 1] + size + min_gap) - held_pos;
         if (overlap > 0.f) {
@@ -116,7 +105,7 @@ void apply_contact_push(std::vector<float>& drawn, std::size_t held_idx, float h
         }
     }
 }
-} // namespace
+}
 
 float rail_layout_scale(ImVec2 display, float dpi) noexcept {
     const float base = std::max(.25f, std::min(display.x / 1920.f, display.y / 1080.f));
@@ -212,9 +201,9 @@ void OverlayPanel::set_rail_mode(int mode, bool animate) noexcept {
             any_open = true;
     }
     if (any_open) {
-        d.mode_switch.phase = 1; // ClosingDrawers first (wait until 90% home = <= 0.10)
+        d.mode_switch.phase = 1;
     } else {
-        d.mode_switch.phase = 2; // SlidingOut (aim OUT + past = 1 + 32/90 per mode.js)
+        d.mode_switch.phase = 2;
         d.mode_switch.slide.set(1.f + 32.f / 90.f);
         d.mode_switch.slide.kick(0.25f, kDrawerCloseOmega);
     }
@@ -257,8 +246,6 @@ void OverlayPanel::remap_panel_colors(ImGuiStyle& style) const {
         color = panel_color(rgb, color.w);
     }
 }
-// A picker in rail mode: its own right-side controls in rail styling, plus the
-// top rail shifted right by `bar_offset` design pixels.
 template <class Controls>
 void OverlayPanel::draw_rail_picker(const EditorSnapshot& state, float bar_offset,
                                     Controls&& controls) {
@@ -307,8 +294,6 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
     if (!rail_design_)
         rail_design_ = std::make_shared<RailDesignState>();
     auto& d = *rail_design_;
-    // Stage Collab: the room hears this editor's Anim playback, or the Anim
-    // clock mirrors the followed peer's, before any dock reads the clock.
     update_collab_timeline(state);
     k::Scope scope(d.kit);
     k::SetFonts(rail_font_, rail_medium_, rail_small_, rail_chip_, rail_heading_, rail_font_dpi_,
@@ -361,14 +346,11 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
     style.Colors[ImGuiCol_ModalWindowDimBg] =
         ImVec4(t::bg_window.x, t::bg_window.y, t::bg_window.z, .6f);
 
-    // Drawer card widths (design px) and tooltip names for all kRailTabs (15).
-    // 1-col = 400 (360 content + 20/20 pad), 2-col = 810 (360 + 50 + 360 + 20/20),
-    // actions = 65.
     constexpr float widths[kRailTabs]{
-        400, 400, 400, 810, 810, 400, // 0..5 Camera, Follow, Bone, Look, Export, Campaths
-        400, 400, 810,                // 6..8 Scene, Rig, FX (Stage FX + Live FX filter)
-        400, 400, 400,                // 9..11 Settings, Library, Weather
-        65,  65,  65                  // 12..14 Stage, Camera, Camera viewport
+        400, 400, 400, 810, 810, 400,
+        400, 400, 810,
+        400, 400, 400,
+        65,  65,  65
     };
     constexpr const char* names[kRailTabs]{
         "Camera", "Follow", "Bone", "Look", "Export", "Campaths",
@@ -452,8 +434,6 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
     ImGui::PushStyleVar(ImGuiStyleVar_Alpha, previous.Alpha * d.ui_fade_alpha);
     bool hovered_ui = false;
 
-    // Z-order layer 1: bottom transport bar draws BEFORE open drawers so tall drawers
-    // can sit cleanly on top of the bar while the bar fades to 40 % underneath.
     ImGui::PushStyleVar(ImGuiStyleVar_Alpha, ImGui::GetStyle().Alpha * d.bar_over_alpha);
     draw_kara_transport(state);
     ImGui::PopStyleVar();
@@ -463,8 +443,6 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
     modal_rect_ = ImVec4();
     (void)collab_frame_drawn();
 
-    // Initialize rail mode on first frame (Stage session starts in Stage layout
-    // when using the Kara rail; Replay starts in Replay layout).
     if (!rail_mode_initialized_) {
         rail_mode_ = state.stage ? 1 : 0;
         rail_mode_initialized_ = true;
@@ -475,7 +453,6 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
     if (!d.mode_switch.slide.initialized)
         d.mode_switch.slide.snap(0.f);
 
-    // Clear all tab/drawer rects before populating active mode's geometry.
     for (unsigned i = 0; i < kRailTabs; ++i) {
         rail_tab_rects_[i] = ImVec4();
         rail_drawer_rects_[i] = ImVec4();
@@ -490,9 +467,6 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
     rail_rig_header_rect_ = ImVec4();
     rail_rig_hairline_ = false;
 
-    // Advance Replay <-> Stage mode switch state machine (exact mode.js:
-    // drawers close to <= 0.10 -> pills slide OUT=90 px aimed at OUT+32 ->
-    // instant swap + immediate step of arriving slide-in on the same frame).
     if (d.mode_switch.phase != 0) {
         if (d.mode_switch.phase == 1) {
             bool any_open = false;
@@ -556,7 +530,6 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
     const float mode_slide = std::clamp(d.mode_switch.slide.value, 0.f, 1.f);
     const bool mode_switching = d.mode_switch.phase != 0;
 
-    // Cancel drag on Escape immediately inside frame (also hooked in escape_rail_drawers).
     if (d.drag.active && ImGui::IsKeyPressed(ImGuiKey_Escape)) {
         cancel_rail_drag();
         escape_handled_frame_ = ImGui::GetFrameCount();
@@ -565,8 +538,6 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
     const float dock_top = rail_bottom_dock_top(state, io.DisplaySize, s);
     const double now_sec = ImGui::GetTime();
 
-    // Helper: measure a drawer off-screen before its first open so its exact
-    // body height is known on frame 0 (eliminates first-frame size jumps).
     auto measure_drawer = [&](unsigned tab, float content_width, bool side_drawer) {
         if (rail_is_action(tab) || d.measured[tab])
             return;
@@ -602,7 +573,6 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
         d.measured[tab] = true;
     };
 
-    // Helper: update button drag state for a closed button hit rect.
     auto check_drag_start = [&](unsigned tab, int mode, int group, float origin_axis,
                                 const ImRect& hit, bool can_drag) {
         if (!can_drag || mode_switching || d.drag.active || d.drag.pending)
@@ -633,10 +603,6 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
         }
     };
 
-    // =========================================================================
-    // REPLAY LAYOUT (Top-left: Camera, Follow, Bone, Look, Campaths;
-    //                Top-right: Stage, Settings, Export)
-    // =========================================================================
     if (rail_mode_ == 0) {
         bool drag_just_released = false;
         if (d.drag.pending && d.drag.mode == 0) {
@@ -703,7 +669,6 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
                     d.drag.current_pos = rubber_band_clamp(raw_x, min_x, max_x, s);
                     d.drag.push_sample(now_sec, d.drag.current_pos);
                     const float cx = d.drag.current_pos + kRailClosedSize * 0.5f * s;
-                    // Allow moving a button between top-left and top-right sides.
                     const float left_end =
                         min_x + float(rail_replay_left_.size()) * kRailPitch * s;
                     const float right_start =
@@ -727,7 +692,6 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
                             d.drag.current_group = 0;
                         }
                     }
-                    // A5: hop at half a pitch (35 px*s) instead of waiting for full overlap.
                     auto& vec = d.drag.current_group == 0 ? rail_replay_left_ : rail_replay_right_;
                     auto it = std::find(vec.begin(), vec.end(), d.drag.tab);
                     if (it != vec.end()) {
@@ -765,8 +729,6 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
             d.drag.suppress_click = false;
         }
 
-        // Step springs and lay out both top-rail groups (left flows right;
-        // right anchors flush at origin + 1861 * s).
         struct TopItem {
             unsigned tab;
             int group;
@@ -836,7 +798,6 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
                           true, 0.5f, 2.0f);
             }
             it.target_height = h_sp.value * s;
-            // Kara 12-18: open drawers reach 12 px above window bottom (over transport bar).
             it.max_height = std::max(160 * s, io.DisplaySize.y - 12 * s);
             it.scroll = !action && (wanted_height * s > it.max_height + 0.5f);
             const float closed_height = (kRailClosedSize + kRailHoverPeek * it.hover) * s;
@@ -849,7 +810,6 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
             return it;
         };
 
-        // Left group: flows left -> right starting at rail_left.
         float lx = rail_left;
         for (unsigned tab : rail_replay_left_) {
             if (!rail_part_visible(d.bar_hidden_mask, kPartDrawerBase + tab))
@@ -861,7 +821,6 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
             lx += it.width + kRailGap * s;
             items.push_back(it);
         }
-        // Right group: anchored flush right at origin + 1861 * s.
         if (!rail_picker_mode_) {
             std::vector<TopItem> right_items;
             right_items.reserve(rail_replay_right_.size());
@@ -881,8 +840,6 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
             }
         }
 
-        // Resolve visual X: smooth FLIP slot glide whenever target_x shifts
-        // (opening/closing drawers or drag reorder), exact contact push during drag.
         for (auto& it : items) {
             auto& sp = d.slot_spring[it.tab];
             if (d.drag.active && d.drag.mode == 0 && d.drag.tab == it.tab) {
@@ -899,7 +856,6 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
                 it.draw_x = sp.value;
             }
         }
-        // A5: coupled 1:1 contact push on the active top-rail group while dragging.
         if (d.drag.active && d.drag.mode == 0) {
             std::vector<std::size_t> group_indices;
             std::vector<float> group_pos;
@@ -923,7 +879,6 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
             }
         }
 
-        // Draw top-rail buttons/drawers (held dragged button drawn last so it sits on top).
         auto draw_top_item = [&](const TopItem& it) {
             const unsigned tab = it.tab;
             const bool action = rail_is_action(tab);
@@ -947,7 +902,6 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
             const ImVec2 b(a.x + ImGui::GetWindowWidth(), a.y + ImGui::GetWindowHeight());
             const bool vp_active = (tab == kRailTabViewport && pip_open());
             const ImVec4 pill_fill = vp_active ? t::button_default : t::bg_surface;
-            // No gray hover fill / no blue hover indicator (Kara's rule); active viewport pill uses #29292D.
             dl->AddRectFilled(a, b, t::U32(t::border_soft), 31 * s, ImDrawFlags_RoundCornersBottom);
             dl->AddRectFilled(ImVec2(a.x + s, a.y), ImVec2(b.x - s, b.y - s),
                               t::U32(pill_fill), 30 * s, ImDrawFlags_RoundCornersBottom);
@@ -992,8 +946,6 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
                     ImGui::PopStyleVar();
                 }
             }
-            // Identical 23x23 icon placement for all top-rail buttons (incl. Stage).
-            // A4: icon ink rides fast-in / slow-out Fade channel (not peek spring).
             const ImVec2 icon_center((a.x + b.x) * .5f, b.y - (32.5f - .5f * it.progress) * s);
             const float icon_lit =
                 vp_active ? 1.f : std::max(it.progress, d.icon_hover[tab]);
@@ -1063,20 +1015,12 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
         }
     }
 
-    // =========================================================================
-    // STAGE LAYOUT (Left edge: Scene, Library, Weather, FX, Rig;
-    //               Right edge: Camera, Camera viewport, Export;
-    //               buttons draggable along AND between edges)
-    // =========================================================================
     if (rail_mode_ == 1) {
         constexpr float pad = 20.f, handle_width = 64.f;
         constexpr float narrow_content_width = 360.f;
         constexpr float scroll_gap = 8.f, handle_gap = 12.f;
         const float scroll_lane = scroll_gap + style.ScrollbarSize / s + handle_gap;
         constexpr float header_gap = 12.f;
-        // Side buttons sit vertically centered; open drawers reach 12 px above window
-        // bottom over the bottom dock (which smoothly dims to 40% via d.bar_under_drawer,
-        // matching Kara prototype drawers/scene.js, weather.js, rig.js).
         const float band_top = kStageBandTop * s;
         const float band_bottom =
             std::max(band_top + kRailClosedSize * s, io.DisplaySize.y - 12.f * s);
@@ -1090,7 +1034,6 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
             std::round((io.DisplaySize.y - max_edge_h) * 0.5f), band_top,
             std::max(band_top, band_bottom - max_edge_h));
 
-        // Handle Stage vertical + cross-edge drag-to-reorder before computing slot coordinates.
         bool stage_drag_released = false;
         if (d.drag.pending && d.drag.mode == 1) {
             auto edge_rest_top = [&](const std::vector<unsigned>& v) {
@@ -1151,7 +1094,6 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
                         raw_y, band_top, std::max(band_top, band_bottom - kRailClosedSize * s), s);
                     d.drag.push_sample(now_sec, d.drag.current_pos);
 
-                    // Section 7 (12-12): allow dragging Stage side buttons between left & right edges.
                     const float mid_x = io.DisplaySize.x * 0.5f;
                     const float cross_margin = 40.f * s;
                     auto transfer_edge = [&](std::vector<unsigned>& from, std::vector<unsigned>& to,
@@ -1181,7 +1123,6 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
                     else if (d.drag.current_group == 1 && io.MousePos.x < mid_x - cross_margin)
                         transfer_edge(rail_stage_right_, rail_stage_left_, 0);
 
-                    // A5: hop at half a pitch (35 px*s) along the active edge.
                     auto& vec = d.drag.current_group == 0 ? rail_stage_left_ : rail_stage_right_;
                     auto it = std::find(vec.begin(), vec.end(), d.drag.tab);
                     if (it != vec.end()) {
@@ -1213,7 +1154,6 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
             d.drag.suppress_click = false;
         }
 
-        // Draw one vertical edge (edge 0 = left flush x=0, edge 1 = right flush x=DisplaySize.x).
         auto draw_stage_edge = [&](int edge, const std::vector<unsigned>& list) {
             if (list.empty())
                 return;
@@ -1253,8 +1193,6 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
                 if (it.selected)
                     open_idx = int(i);
 
-                // Export (4) & FX (8) = 810 card (770 content = 360 + 50 + 360),
-                // Scene, Library, Weather, Rig, Settings = 400 card (360 content).
                 const float target_content =
                     it.action ? 0.f
                     : (it.tab == kRailTabExport || it.tab == kRailTabFx) ? 770.f
@@ -1323,9 +1261,6 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
                 stack_h += it.height + (i ? kRailGap * s : 0.f);
             }
 
-            // Kara 12-18: while a Stage drawer on this edge is open (or still closing),
-            // keep it centered smoothly via slot_spring (never teleporting) and keep
-            // sibling buttons receded until the closing drawer clears (< 0.18).
             int active_idx = open_idx;
             if (active_idx < 0) {
                 float best_p = 0.05f;
@@ -1347,9 +1282,6 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
                     d.stage_drawer_y_offset = 0.f;
                     d.stage_anchor_tab[edge] = int(otab);
                 }
-                // Always center open Stage drawers around viewport midpoint (Kara layout) so
-                // bottom-slot drawers like Rig open cleanly from the middle rather than sagging
-                // toward the bottom edge when their measured height updates.
                 d.stage_anchor_y[edge] =
                     std::round((io.DisplaySize.y - target_open_h) * 0.5f);
                 const float fit_top = std::max(band_top, drop_bottom - target_open_h);
@@ -1390,7 +1322,6 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
                 }
             }
 
-            // Smooth vertical slot glide (never hard-snap on open/close; exact drag 1:1).
             for (auto& it : items) {
                 auto& sp = d.slot_spring[it.tab];
                 if (d.drag.active && d.drag.mode == 1 && d.drag.current_group == edge &&
@@ -1408,8 +1339,6 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
                     sp.set(it.target_y, true);
                     sp.step(io.DeltaTime, kRailSlotOmega, reduced_motion_, true, 0.5f, 2.0f);
                     it.draw_y = sp.value;
-                    // Never let an expanding Stage drawer push past the viewport bottom while
-                    // gliding up from a lower rail pill (e.g. Rig at slot 5).
                     if (it.selected) {
                         const float max_y = std::max(band_top, drop_bottom - it.height);
                         if (it.draw_y > max_y) {
@@ -1419,7 +1348,6 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
                     }
                 }
             }
-            // A5: coupled 1:1 contact push on this Stage edge while dragging.
             if (d.drag.active && d.drag.mode == 1 && d.drag.current_group == edge) {
                 std::vector<float> edge_pos(n);
                 std::size_t held_local = ~std::size_t(0);
@@ -1443,8 +1371,6 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
                 const unsigned tab = it.tab;
                 const bool held = d.drag.active && d.drag.mode == 1 &&
                                   d.drag.current_group == edge && d.drag.tab == tab;
-                // Kara 12-18: wave-recede sibling pills on this edge (40 ms * 0.84^ring)
-                // and keep them receded until the closing drawer finishes clearing (< 0.18).
                 const bool edge_solo_recede =
                     edge_drawer_busy && int(idx) != active_idx && !it.selected &&
                     it.progress < 0.05f;
@@ -1510,7 +1436,6 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
                     edge == 0 ? ImDrawFlags_RoundCornersRight : ImDrawFlags_RoundCornersLeft;
                 const bool vp_active = (tab == kRailTabViewport && pip_open());
                 const ImVec4 pill_fill = vp_active ? t::button_default : t::bg_surface;
-                // No gray hover fill / no blue hover indicator (Kara's rule); active viewport pill uses #29292D.
                 dl->AddRectFilled(a, b, t::U32(t::border_soft), 31 * s, corners);
                 if (edge == 0)
                     dl->AddRectFilled(ImVec2(a.x, a.y + s), ImVec2(b.x - s, b.y - s),
@@ -1603,7 +1528,6 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
                     }
                 }
 
-                // Identical 23x23 icon placement for all side buttons (incl. Camera & Viewport).
                 const float icon_lit =
                     vp_active ? 1.f : std::max(it.progress, d.icon_hover[tab]);
                 rail_icons::DrawRail(dl, rail_icon_for(tab, true),
@@ -1617,7 +1541,6 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
                 const bool clicked =
                     !hidden &&
                     ImGui::InvisibleButton("##rail-button", hit.GetSize(), ImGuiButtonFlags_None);
-                // Open Stage drawer vertical drag by its 64 px handle (24 px center snap; double-click resets).
                 bool handle_dragged = false;
                 if (!hidden && it.selected && it.progress > 0.9f) {
                     if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(0)) {
@@ -1708,13 +1631,8 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
         draw_stage_edge(1, filter_stage_edge(rail_stage_right_));
     }
 
-    // Stage floating view tools (#vtools, #vnav, #ball) run right AFTER Stage
-    // drawers populate rail_drawer_rects_ (same-frame zero-lag edge sticking +
-    // Kara remapped popup style).
     draw_stage_view_tools(state);
 
-    // Check if any open drawer overlaps the bottom transport bar so the bar
-    // smoothly dims to 40 % underneath (Kara 12-18).
     {
         const ImVec4 bar = scene_transport_guard(state, io.DisplaySize, s);
         bool under = false;
@@ -1740,12 +1658,10 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
         draw_studio_collab(state);
     if (studio_settings_open_)
         draw_studio_settings(state);
-    // The floating Browse clips popup (Rig drawer) sits above every drawer.
     if (!rail_picker_mode_)
         draw_clip_popup(state);
     else
         clip_popup_rect_ = ImVec4();
-    // Browse FX (the Anim dock's + FX and the Effects drawer) floats above too.
     draw_fx_browser(state);
     EditorCameraList history{};
     if (state.ready && state.paused && !state.busy && !state.playing && !state.attach_preview &&
@@ -1777,8 +1693,6 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
     if (state.replay_lift_state != kEditorLiftIdle)
         draw_replay_lift_modal(state);
     draw_stage_bone_picker_popover(state);
-    // Empty click: Replay closes ALL drawers; Stage closes ONLY right-edge drawers
-    // (keeping left-edge Scene/Library/Weather/FX/Rig open while staging/posing).
     if (!hovered_ui && !ImGui::IsAnyItemHovered() && !ImGui::IsAnyItemActive() &&
         !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId) && ImGui::IsMouseClicked(0) &&
         !sandbox_interaction_active() && !sandbox_pointer_consumed_ &&
@@ -1800,4 +1714,4 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
     heading_font = old_heading;
     rail_drawing_ = false;
 }
-} // namespace dolly
+}

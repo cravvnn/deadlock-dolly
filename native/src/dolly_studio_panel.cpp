@@ -1,5 +1,3 @@
-// Kara overlay modals, Whisper Bar, Live FX filter, Replay-to-Stage lift modal,
-// and Stage bone picker popover.
 #include "dolly_lite.hpp"
 #include "dolly_overlay_panel.hpp"
 #include "dolly_anim_timeline.hpp"
@@ -32,8 +30,7 @@ namespace f = rail_fields;
 namespace t = rail_theme;
 namespace ss = scene_sandbox;
 namespace sr = scene_sandbox_runtime;
-}  // namespace
-
+}
 
 void OverlayPanel::handle_studio_hotkeys(const EditorSnapshot& state) {
     auto& io = ImGui::GetIO();
@@ -56,7 +53,6 @@ void OverlayPanel::handle_studio_hotkeys(const EditorSnapshot& state) {
         } else if (studio_palette_open_) {
             studio_keys_mask_ = 1u << unsigned(SceneKey::Search);
         } else {
-            // The FX filter key toggles its card (Stage) or the FX drawer (Classic).
             std::uint32_t mask = (1u << unsigned(SceneKey::Outliner)) |
                                  (1u << unsigned(SceneKey::Search)) |
                                  (1u << unsigned(SceneKey::Settings)) |
@@ -70,11 +66,6 @@ void OverlayPanel::handle_studio_hotkeys(const EditorSnapshot& state) {
             studio_keys_mask_ = mask;
         }
     }
-    // B-12 replay loop chords ([, ], Shift+L, Alt+L, M by default; rebindable in
-    // Controls -> Replay). Replay only, never over the Anim dock (it keeps its
-    // own [ ] M) or the Curves dock, Quick Search or Settings, and never while a
-    // shot plays or a recording holds the cameras. While live they are yielded
-    // so a replay shortcut on the same chord does not also fire.
     const auto loop_ws = state.stage ? nullptr : editor_demo_workspace_snapshot();
     const bool loop_keys_live =
         panel_ready && !typing && !state.stage && loop_ws && loop_ws->available() &&
@@ -92,7 +83,6 @@ void OverlayPanel::handle_studio_hotkeys(const EditorSnapshot& state) {
             return;
         }
         if (studio_collab_open_) {
-            // Esc on the inline settings page returns to the list first.
             if (studio_collab_view_ == 1)
                 set_studio_collab_view(0);
             else
@@ -105,7 +95,6 @@ void OverlayPanel::handle_studio_hotkeys(const EditorSnapshot& state) {
         }
     }
 
-    // In-Game Settings modal (default: Ctrl+,; rebindable in Controls -> Scene Builder).
     const EditorBinding settings_binding = editor_scene_key(SceneKey::Settings);
     const bool settings_allowed =
         panel_ready && (!typing || (studio_settings_open_ && settings_binding.modifiers != 0));
@@ -117,9 +106,6 @@ void OverlayPanel::handle_studio_hotkeys(const EditorSnapshot& state) {
         return;
     }
 
-    // Quick Search / Command Palette (default: plain K; rebindable in Controls -> Scene Builder).
-    // Plain-letter bindings only trigger when not typing so K can still be typed inside inputs;
-    // modifier chords (like Ctrl+K) can also close an open palette.
     const EditorBinding search_binding = editor_scene_key(SceneKey::Search);
     const bool search_allowed =
         panel_ready && (!typing || (studio_palette_open_ && search_binding.modifiers != 0));
@@ -134,7 +120,6 @@ void OverlayPanel::handle_studio_hotkeys(const EditorSnapshot& state) {
         return;
     }
 
-    // Live FX filter (default: plain V; rebindable in Controls -> Scene Builder).
     if (panel_ready && !typing && !studio_palette_open_ && !studio_settings_open_ &&
         !studio_collab_open_ && scene_chord_pressed(SceneKey::FxFilter, false)) {
         if (rail_stage_layout() && rail_selected_ == int(kRailTabFx)) {
@@ -145,8 +130,6 @@ void OverlayPanel::handle_studio_hotkeys(const EditorSnapshot& state) {
         return;
     }
 
-    // Replay loop region and bookmarks: [ / ] mark the tick the transport
-    // shows, Shift+L toggles, Alt+L clears, M adds a bookmark.
     if (loop_keys_live && rail_design_) {
         auto& d = *rail_design_;
         const double tick = double(replay_loop_cursor_tick(state));
@@ -167,7 +150,7 @@ void OverlayPanel::handle_studio_hotkeys(const EditorSnapshot& state) {
             return;
         }
         if (replay_chord_pressed(ReplayKey::AddMarker)) {
-            CameraPose pose{}; // colour 0, the desktop's "Mark N" label
+            CameraPose pose{};
             d.send(EditorAction::SetDemoMarker, tick, &pose);
             return;
         }
@@ -177,21 +160,16 @@ void OverlayPanel::handle_studio_hotkeys(const EditorSnapshot& state) {
         studio_collab_open_)
         return;
 
-    // Toggle Scene drawer (default: O; rebindable).
     if (scene_chord_pressed(SceneKey::Outliner, false)) {
         if (rail_mode_ == 1 && rail_selected_ == int(kRailTabScene))
             rail_selected_ = -1;
         else
             open_rail_tab(kRailTabScene, true);
     }
-    // Toggle 40 px Whisper Bar <-> Full NLE Dock (default: T; rebindable).
     if (!curve_fullscreen_ && scene_chord_pressed(SceneKey::Whisper, false))
         anim_whisper_ = !anim_whisper_;
 }
 
-
-// The 40 px Whisper Bar: Kara's glass, the drawer glyphs, a Play / Pause
-// pill, a fixed-slot time readout, a kit-style scrub track and Full dock.
 void OverlayPanel::draw_studio_whisper(const EditorSnapshot& state) {
     const SmallWindows small_windows;
     auto& d = *rail_design_;
@@ -234,7 +212,6 @@ void OverlayPanel::draw_studio_whisper(const EditorSnapshot& state) {
     const bool playing_shown = mirroring ? mirror_peer->playing() : clock.playing;
     const double now = clock.active ? clock.time : (timeline ? double(timeline->playhead) : 0.0);
 
-    // Play / Pause: Kara's primary button, as a glyph (read-only while mirroring a peer).
     {
         const ImVec2 p0(x, cy - 13.0f * s), p1(x + 34.0f * s, cy + 13.0f * s);
         const Press play = press("##whisper-play", p0, ImVec2(p1.x - p0.x, p1.y - p0.y));
@@ -271,7 +248,6 @@ void OverlayPanel::draw_studio_whisper(const EditorSnapshot& state) {
         x += std::ceil(k::TextWidth("/ 000.00 s", k::Role::Body)) * s + 12.0f * s;
     }
 
-    // Full dock, flush right.
     char whisper_key[32]{};
     scene_key_text(SceneKey::Whisper, whisper_key, sizeof(whisper_key));
     Pill expand;
@@ -284,7 +260,6 @@ void OverlayPanel::draw_studio_whisper(const EditorSnapshot& state) {
              "Open the full timeline dock."))
         anim_whisper_ = false;
 
-    // Scrub track: the kit slider's 4 px track, accent fill and 12 px thumb.
     const float track_x0 = x + 6.0f * s;
     const float track_x1 = expand_x - 18.0f * s;
     if (track_x1 > track_x0 + 40.0f * s) {
@@ -331,8 +306,6 @@ void OverlayPanel::draw_studio_whisper(const EditorSnapshot& state) {
     ImGui::End();
 }
 
-// Quick Search: a dimmed stage and one glass card with Kara's field, an
-// icon per row and the live shortcut chips on the right.
 void OverlayPanel::draw_studio_palette(const EditorSnapshot& state) {
     auto& d = *rail_design_;
     auto& sandbox = d.sandbox;
@@ -345,9 +318,9 @@ void OverlayPanel::draw_studio_palette(const EditorSnapshot& state) {
     struct Entry {
         std::string title, sub, key;
         Ico glyph;
-        int kind; // 0 drawer, 1 action, 2 object, 3 replay bookmark
+        int kind;
         int arg;
-        std::uint32_t dot = 0; // 0xRRGGBB + 1 << 24: a colour dot beside the title
+        std::uint32_t dot = 0;
     };
     std::vector<Entry> items;
     auto push = [&](Ico glyph, const char* title, const char* sub, int kind, int arg,
@@ -396,8 +369,6 @@ void OverlayPanel::draw_studio_palette(const EditorSnapshot& state) {
     push(Ico::Monitor, pip_.open ? "Close camera preview" : "Camera preview",
          "A floating monitor of the Master Shot, any camera or key", 1, 22);
     {
-        // Live FX filter: the card (Studio) or the FX drawer (Classic), and its
-        // two one-shot switches while the filter can change.
         char fx_key[32]{};
         scene_key_text(SceneKey::FxFilter, fx_key, sizeof(fx_key));
         push(Ico::Plume, "FX filter", "Mute, solo or hide particle effects, live and in exports",
@@ -418,7 +389,6 @@ void OverlayPanel::draw_studio_palette(const EditorSnapshot& state) {
             push(Ico::Close, "Reset FX filters", "Clear every mute, the solo and Hide all", 1, 15);
         }
     }
-    // B-12 replay loop region and bookmarks (Replay only).
     const auto loop_pal = state.stage ? nullptr : editor_demo_workspace_snapshot();
     const bool loop_pal_on = loop_pal && loop_pal->available();
     EditorLiteReplayInfo loop_info{};
@@ -471,7 +441,6 @@ void OverlayPanel::draw_studio_palette(const EditorSnapshot& state) {
             std::snprintf(title, sizeof(title), "Resume at %s", at);
             push(Ico::Play, title, "Pick up this replay where you left off", 1, 21);
         }
-        // One row per bookmark: typing any part of its name finds it, Enter jumps.
         if (!state.playing && !state.attach_preview)
             for (std::uint32_t i = 0;
                  i < loop_pal->marker_count && i < demo_workspace_wire::kMaxMarkers; ++i) {
@@ -542,7 +511,6 @@ void OverlayPanel::draw_studio_palette(const EditorSnapshot& state) {
             } else if (e.arg == 5) {
                 d.send(EditorAction::SaveShot, 0);
             } else if (e.arg == 6) {
-                // Hold the deselect until it is published.
                 sandbox.selected = ~0u;
                 sandbox.multi_select_mask = 0;
                 sandbox.select_pending = true;
@@ -624,7 +592,6 @@ void OverlayPanel::draw_studio_palette(const EditorSnapshot& state) {
     ImGui::SetWindowFontScale(font_scale);
     ImGui::BringWindowToDisplayFront(ImGui::GetCurrentWindow());
     auto* dl = ImGui::GetWindowDrawList();
-    // The stage dims behind the card; a click on the dim closes the palette.
     dl->AddRectFilled(ImVec2(0, 0), ImVec2(dw, dh), tint(t::bg_window, .6f));
     k::DropShadow(dl, ImRect(ca, cb), 10.0f, ImVec4(0, 0, 0, .55f), 44.0f, 16.0f);
     glass(dl, rail_background_, ca, cb, s, 10.0f);
@@ -637,7 +604,6 @@ void OverlayPanel::draw_studio_palette(const EditorSnapshot& state) {
         return;
     }
 
-    // Search bar.
     const float esc_w = keycap_width("Esc") * s;
     const bool was_empty = studio_palette_query_[0] == 0;
     if (search_field("##studio-palette-query", studio_palette_query_,
@@ -653,7 +619,6 @@ void OverlayPanel::draw_studio_palette(const EditorSnapshot& state) {
     keycap(dl, "Esc", ImVec2(cb.x - 14.0f * s - esc_w, ca.y + 15.0f * s), s);
     hairline(dl, ca.x + s, cb.x - s, ca.y + kTop * s, s);
 
-    // Results.
     const ImVec2 list_at(ca.x + kListPad * s, ca.y + (kTop + kListPad) * s);
     const bool list_scrolls = list_wanted > list_h + .5f;
     ImGui::SetCursorScreenPos(list_at);
@@ -719,7 +684,6 @@ void OverlayPanel::draw_studio_palette(const EditorSnapshot& state) {
         }
         float text_x = box.x + 38.0f * s;
         if (e.dot) {
-            // A bookmark's colour dot ahead of its title.
             const std::uint32_t rgb = e.dot & 0xFFFFFFu;
             rdl->AddCircleFilled(ImVec2(text_x + 4.0f * s, cy - 8.0f * s), 4.0f * s,
                                  IM_COL32((rgb >> 16) & 0xFF, (rgb >> 8) & 0xFF, rgb & 0xFF, 255));
@@ -741,7 +705,6 @@ void OverlayPanel::draw_studio_palette(const EditorSnapshot& state) {
     }
     ImGui::EndChild();
 
-    // Footer: the three keys that drive the list.
     const float foot_y = cb.y - kFoot * s;
     hairline(dl, ca.x + s, cb.x - s, foot_y, s);
     {
@@ -770,8 +733,6 @@ void OverlayPanel::draw_studio_palette(const EditorSnapshot& state) {
         run_entry(items[std::size_t(run)]);
 }
 
-// In-Game Settings modal (Ctrl+, or Quick Search): Kara glass card over the
-// dimmed stage matching Quick Search's framing, typography and close gestures.
 void OverlayPanel::draw_studio_settings(const EditorSnapshot&) {
     if (!rail_design_)
         return;
@@ -802,7 +763,6 @@ void OverlayPanel::draw_studio_settings(const EditorSnapshot&) {
     ImGui::BringWindowToDisplayFront(ImGui::GetCurrentWindow());
     auto* dl = ImGui::GetWindowDrawList();
 
-    // Dimmed backdrop; clicking outside closes the modal just like Quick Search.
     dl->AddRectFilled(ImVec2(0, 0), ImVec2(dw, dh), tint(t::bg_window, .6f));
     k::DropShadow(dl, ImRect(ca, cb), 10.0f, ImVec4(0, 0, 0, .55f), 44.0f, 16.0f);
     glass(dl, rail_background_, ca, cb, s, 10.0f);
@@ -816,7 +776,6 @@ void OverlayPanel::draw_studio_settings(const EditorSnapshot&) {
     }
     studio_settings_focus_ = false;
 
-    // Header: title, shortcut chip, Esc + Close.
     const float head_cy = ca.y + kHead * .5f * s;
     k::PaintText(dl, k::Role::Title, "Settings",
                  ImVec2(ca.x + kCardPad * s, head_cy - 9.0f * s), 18, t::U32(t::text_primary));
@@ -836,7 +795,6 @@ void OverlayPanel::draw_studio_settings(const EditorSnapshot&) {
     }
     hairline(dl, ca.x + s, cb.x - s, ca.y + kHead * s, s);
 
-    // Body: Viewport Gizmos settings in Kara's exact slider + checkbox rhythm.
     const float inner_w = card_w / s - 2.0f * kCardPad;
     k::BeginRegion(ImVec2(ca.x + kCardPad * s, ca.y + (kHead + 16.0f) * s), inner_w);
     k::SectionTitle("Viewport gizmos");
@@ -882,7 +840,6 @@ void OverlayPanel::draw_studio_settings(const EditorSnapshot&) {
                    "3D wireframe control shapes for faster picking.");
     k::EndRegion();
 
-    // Footer: Reset defaults + Esc keycap.
     const float foot_y = cb.y - kFoot * s;
     hairline(dl, ca.x + s, cb.x - s, foot_y, s);
     const bool modified = std::abs(sandbox.gizmo_scale - 1.0f) > 0.005f ||
@@ -936,7 +893,7 @@ bool fx_row_matches(const fx_filter::Item& item, int category, const char* query
     return !query[0] || icontains(item.name, query) || icontains(item.owner, query) ||
            icontains(item.path, query);
 }
-}  // namespace
+}
 
 void OverlayPanel::draw_live_fx_filter(const EditorSnapshot& state, bool locked) {
     if (!rail_design_)
@@ -957,7 +914,6 @@ void OverlayPanel::draw_live_fx_filter(const EditorSnapshot& state, bool locked)
                     "shot, or solo one.");
     k::VGap(15);
 
-    // Search (34 px) + Hide all / Show all (Secondary 74 px, never blue).
     {
         const bool hide_all = fx.hide_all();
         const char* hide_label = hide_all ? "Show all##fx-hide-all" : "Hide all##fx-hide-all";
@@ -979,8 +935,6 @@ void OverlayPanel::draw_live_fx_filter(const EditorSnapshot& state, bool locked)
             d.send(EditorAction::SetFxHideAll, hide_all ? 0.0 : 1.0);
     }
 
-    // Content-sized category chip strip (All | Abilities | Combat | World | Hidden N)
-    // + quiet Reset button with circular reset icon (Kara proto_drawer_fx.png).
     k::VGap(10);
     {
         char hidden_tab[32];
@@ -1050,7 +1004,6 @@ void OverlayPanel::draw_live_fx_filter(const EditorSnapshot& state, bool locked)
             d.send(EditorAction::ResetFxFilter, 0.0);
     }
 
-    // Kara 242 px dk-well (#0E0E0E + 1 px #29292D, radius 4), 48 px selectable rows, no status dot.
     k::VGap(10);
     constexpr float kKaraFxWellH = 242.0f;
     constexpr float kKaraFxRowH = 48.0f;
@@ -1090,7 +1043,6 @@ void OverlayPanel::draw_live_fx_filter(const EditorSnapshot& state, bool locked)
                       ImGuiWindowFlags_NoBackground | (scrolls ? 0 : ImGuiWindowFlags_NoScrollbar));
     auto* rdl = ImGui::GetWindowDrawList();
     if (rows.empty()) {
-        // Kara #15: unified boxed (i) notice inside empty Live FX filter list.
         const ImVec2 at = ImGui::GetCursorScreenPos();
         const char* line = !fx.available() ? "No effects to list yet."
                            : count == 0    ? "Nothing is emitting right now."
@@ -1128,7 +1080,6 @@ void OverlayPanel::draw_live_fx_filter(const EditorSnapshot& state, bool locked)
         const bool is_sel = (item.hash == d.fx_selected_hash);
         const bool shown = !fx.hide_all() && (solo ? solo == &item : !item.hidden());
 
-        // Right-side hit geometry: eye (24 px), Solo pill (hover/selected/solo, never when hidden), count.
         const float eye_x = p1.x - 32.0f * s;
         const float solo_w = badge_width("Solo") * s;
         const float solo_x = eye_x - 8.0f * s - solo_w;
@@ -1136,7 +1087,6 @@ void OverlayPanel::draw_live_fx_filter(const EditorSnapshot& state, bool locked)
         const bool row_mouse_over = ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) &&
                                     ImGui::IsMouseHoveringRect(p0, p1);
 
-        // Background + bottom 1 px hairline FIRST so instance count xN paints ON TOP!
         if (is_sel)
             rdl->AddRectFilled(p0, p1, t::U32(t::list_selected));
         else if (row_mouse_over)
@@ -1144,7 +1094,6 @@ void OverlayPanel::draw_live_fx_filter(const EditorSnapshot& state, bool locked)
         if (at + 1 < rows.size())
             rdl->AddLine(ImVec2(p0.x, p1.y - s), ImVec2(p1.x, p1.y - s), t::U32(t::border_default), s);
 
-        // Whole-row hover detection for showing Solo pill & #17171A hover / #1F2027 selected fill.
         const bool show_solo = !item.hidden() && (row_mouse_over || is_sel || item.solo());
         float right = (show_solo ? solo_x : eye_x) - 8.0f * s;
         char instances[16]{};
@@ -1163,7 +1112,6 @@ void OverlayPanel::draw_live_fx_filter(const EditorSnapshot& state, bool locked)
         if (row.hovered)
             k::ShowTooltip(item.path);
 
-        // 8 px left pad, two lines (name + owner · file), NO status dot.
         const float x = p0.x + 8.0f * s;
         const float text_w = std::max(20.0f, (right - x) / s);
         const ImVec4 name_col = !shown ? t::icon_disabled
@@ -1177,7 +1125,6 @@ void OverlayPanel::draw_live_fx_filter(const EditorSnapshot& state, bool locked)
         k::PaintText(rdl, k::Role::Small, fit_text(sub, text_w, k::Role::Small).c_str(),
                      ImVec2(x, p0.y + 25.0f * s), 16, t::U32(sub_col));
 
-        // Solo pill (neutral grey #29292D when active, #17171A at rest — never blue).
         ImGui::BeginDisabled(off);
         Press solo_hit{};
         if (show_solo) {
@@ -1235,11 +1182,10 @@ void OverlayPanel::draw_live_fx_filter(const EditorSnapshot& state, bool locked)
             t::text_dim, k::Role::Small, 16);
 }
 
-
 namespace {
 constexpr const char kViewportSettingsFile[] = "viewport_settings.txt";
 constexpr const char kViewportSettingsHeader[] = "DLYVIEWPORT 1";
-}  // namespace
+}
 
 void viewport_settings_load(SandboxUiState& sandbox, const std::string& dir) {
     if (dir.empty() || sandbox.viewport_settings_dir == dir)
@@ -1338,7 +1284,6 @@ void OverlayPanel::draw_replay_lift_modal(const EditorSnapshot& state) {
                                    ImGuiWindowFlags_NoSavedSettings |
                                    ImGuiWindowFlags_NoBackground;
 
-    // Dimmed stage backdrop matching Quick Search & Settings modals.
     ImGui::SetNextWindowPos(ImVec2(0, 0));
     ImGui::SetNextWindowSize(ImVec2(dw, dh));
     ImGui::Begin("##replay-lift-backdrop", nullptr, flags | ImGuiWindowFlags_NoFocusOnAppearing);
@@ -1451,7 +1396,7 @@ void OverlayPanel::draw_stage_bone_picker_popover(const EditorSnapshot& state) {
     auto commit_bone = [&](std::uint32_t key, const char* bname) {
         if (bp.mode == SandboxUiState::BonePickerMode::RigPose) {
             sandbox.rig_bone_key = key;
-            sandbox.rig_region = int(rig::Region::Count); // All so picked bone stays visible
+            sandbox.rig_region = int(rig::Region::Count);
             sandbox.pose_section = 4;
         } else if (bp.mode == SandboxUiState::BonePickerMode::ConstraintAnchor) {
             sandbox.constraint_bone_key = key;
@@ -1481,7 +1426,6 @@ void OverlayPanel::draw_stage_bone_picker_popover(const EditorSnapshot& state) {
                                    ImGuiWindowFlags_NoSavedSettings |
                                    ImGuiWindowFlags_NoBackground;
 
-    // Resolve hero name from current scene snapshot.
     const char* hero_name = "Hero";
     if (const auto scene_ptr = editor_scene_sandbox_snapshot()) {
         const unsigned count = std::min<unsigned>(scene_ptr->count, unsigned(ss::kMaxItems));
@@ -1498,7 +1442,6 @@ void OverlayPanel::draw_stage_bone_picker_popover(const EditorSnapshot& state) {
         : bp.mode == SandboxUiState::BonePickerMode::StageBoneCamera  ? "Bone camera"
                                                                       : "Attach";
 
-    // Filter joints by search, Common/All, and region.
     static constexpr const char* kRegionLabels[5] = {"All", "Head", "Torso", "Arms", "Legs"};
     const std::size_t known = std::min(info->names.size(), info->classes.size());
     std::vector<std::size_t> matches;
@@ -1550,7 +1493,6 @@ void OverlayPanel::draw_stage_bone_picker_popover(const EditorSnapshot& state) {
     const ImVec2 b(a.x + ImGui::GetWindowWidth(), a.y + ImGui::GetWindowHeight());
     glass(dl, rail_background_, a, b, s, 10.0f);
 
-    // Header: "Pick bone" + hero/mode badge + close.
     const float head_cy = a.y + 22.0f * s;
     k::PaintText(dl, k::Role::Title, "Pick bone", ImVec2(a.x + kPad * s, head_cy - 9.0f * s), 18,
                  t::U32(t::text_primary));
@@ -1570,7 +1512,6 @@ void OverlayPanel::draw_stage_bone_picker_popover(const EditorSnapshot& state) {
     }
     hairline(dl, a.x + s, b.x - s, a.y + 44.0f * s, s);
 
-    // Search + Common/All + Region tabs.
     const float inner_w = kPopW - 2.0f * kPad;
     float y = a.y + 54.0f * s;
     search_field("##stage-bp-search", bp.search, int(sizeof(bp.search)),
@@ -1603,7 +1544,6 @@ void OverlayPanel::draw_stage_bone_picker_popover(const EditorSnapshot& state) {
     k::EndRegion();
     y += (26.0f + 6.0f + 24.0f + 10.0f) * s;
 
-    // Scrollable joint list synced with live 3D bone halo ring.
     const float child_h = std::max(48.0f * s, b.y - kPad * s - y);
     ImGui::SetCursorScreenPos(ImVec2(a.x + kPad * s, y));
     ImGui::BeginChild("##stage-bp-list", ImVec2(inner_w * s, child_h), ImGuiChildFlags_None,
@@ -1667,4 +1607,4 @@ void OverlayPanel::draw_stage_bone_picker_popover(const EditorSnapshot& state) {
     ImGui::End();
 }
 
-}  // namespace dolly
+}

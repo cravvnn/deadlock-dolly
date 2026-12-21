@@ -1,4 +1,3 @@
-// ImGui layout and actions, independent of DX11 hooks and resource ownership.
 #include "dolly_overlay_panel.hpp"
 #include "dolly_stage.hpp"
 #include "dolly_overlay_assets.hpp"
@@ -35,9 +34,6 @@ void OverlayPanel::style_panel() {
     lite_mode_ = lite_mode_requested();
     ImGui::StyleColorsDark();
     auto& style = ImGui::GetStyle();
-    // Dolly palette, shared with the desktop Tk UI. The values live in
-    // dolly/ui_theme.py and reach here through dolly_ui_tokens_generated.hpp
-    // (regenerate with tools/generate_ui_tokens.py; use --check to verify).
     namespace ui = dolly::ui;
     style.WindowPadding = ImVec2(16, 14);
     style.FramePadding = ImVec2(10, 5);
@@ -55,12 +51,9 @@ void OverlayPanel::style_panel() {
     style.ScrollbarSize = 10;
     style.GrabMinSize = 14;
     style.DisabledAlpha = .45f;
-    // Native-feeling tabs: soft corners and a slim accent overline on the active
-    // tab, no heavy tab-bar border.
     style.TabRounding = 4;
     style.TabBarBorderSize = 0;
     style.TabBarOverlineSize = 2;
-    // Opaque matte surfaces keep the same contrast over every replay scene.
     style.Colors[ImGuiCol_WindowBg] = panel_color(ui::BG);
     style.Colors[ImGuiCol_ChildBg] = panel_color(ui::PANEL);
     style.Colors[ImGuiCol_PopupBg] = panel_color(ui::PANEL);
@@ -71,8 +64,6 @@ void OverlayPanel::style_panel() {
     style.Colors[ImGuiCol_Button] = panel_color(ui::BUTTON);
     style.Colors[ImGuiCol_ButtonHovered] = panel_color(ui::BUTTON_HOVER);
     style.Colors[ImGuiCol_ButtonActive] = panel_color(ui::BUTTON_ACTIVE);
-    // Recessed field surface so checkboxes, dropdowns and inputs read as
-    // interactive controls against the panel background.
     style.Colors[ImGuiCol_FrameBg] = panel_color(ui::FIELD);
     style.Colors[ImGuiCol_FrameBgHovered] = panel_color(ui::PANEL_ALT);
     style.Colors[ImGuiCol_FrameBgActive] = panel_color(ui::BUTTON);
@@ -120,8 +111,6 @@ static ImFont* installed_font(const char* filename, float size) {
 void OverlayPanel::load_panel_fonts(float scale) {
     rail_font_dpi_=scale;
     panel_scale = scale;
-    // Read the fonts already installed with Windows; no system fonts are
-    // distributed with Dolly. Keep a working fallback on minimal Windows images.
     panel_font = installed_font("segoeui.ttf", 16.0f * scale);
     if (!panel_font)
         panel_font = installed_font("arial.ttf", 16.0f * scale);
@@ -150,9 +139,6 @@ void OverlayPanel::load_panel_fonts(float scale) {
     ImGui::GetIO().FontDefault = panel_font;
 }
 
-// Stock key-cap glyph: a light cap with a dark label for the bound action,
-// rendered from the live editor binding. key_cap_width() lets a caller reserve
-// room so the chip never spills past the panel edge; key_cap() draws it.
 bool key_cap_label(std::uint16_t vk, std::uint32_t modifiers, char* out,
                    std::size_t capacity) noexcept {
     if (!vk || capacity == 0)
@@ -168,7 +154,6 @@ bool key_cap_label(std::uint16_t vk, std::uint32_t modifiers, char* out,
         append("ALT+");
     if (modifiers & 4)
         append("SHIFT+");
-    // Function keys and single characters read cleanly; named keys use short forms.
     if (vk >= 0x70 && vk <= 0x87) {
         char fn[4]{};
         std::snprintf(fn, sizeof(fn), "F%u", unsigned(vk - 0x6f));
@@ -189,7 +174,7 @@ bool key_cap_label(std::uint16_t vk, std::uint32_t modifiers, char* out,
     } else if (vk == 0xBE) {
         append(".");
     } else {
-        return false; // Unnamed key: skip the chip rather than guess.
+        return false;
     }
     out[n] = 0;
     return n != 0;
@@ -267,8 +252,6 @@ bool OverlayPanel::preview_guides_visible(const EditorSnapshot& state,const Visu
         (preview.source==1 || (preview.source==2 && state.focused && state.owner==EditorOwner::Panel));
 }
 bool OverlayPanel::framing_grid_visible(const EditorSnapshot& state) noexcept {
-    // Same paused-editing policy as the path guides, but independent of the
-    // path-guides checkbox and available with the panel open or closed.
     return editor_framing_grid_enabled() && !camera_preview_clean() &&
            !editor_recording_locks_cameras(editor_recording_status().state) && state.enabled &&
            state.focused && state.ready && state.paused && state.manual_active &&
@@ -280,15 +263,11 @@ void OverlayPanel::draw_framing_grid(const EditorSnapshot& state) {
         return;
     const auto size = ImGui::GetIO().DisplaySize;
     const auto guide = cinema::decode_framing_flags(editor_framing_grid_flags());
-    // After Effects-style guides: thin light lines at the panel's guide
-    // opacity. Legacy flags 1 are rule of thirds plus a centre cross.
     const unsigned grid_color = 0xffffff;
     const ImU32 color = ImGui::GetColorU32(panel_color(grid_color, .35f));
     const float width = panel_scale;
     auto* draw = ImGui::GetBackgroundDrawList();
     draw->PushClipRect(ImVec2(0, 0), size, true);
-    // Aspect matte: the centred active frame, black bars outside it at the
-    // chosen opacity and a crisp 1 px border around it.
     const auto frame = cinema::matte_rect(size.x, size.y, guide.aspect);
     const ImVec2 a(std::round(frame.x0), std::round(frame.y0));
     const ImVec2 b(std::round(frame.x1), std::round(frame.y1));
@@ -324,8 +303,6 @@ void OverlayPanel::draw_framing_grid(const EditorSnapshot& state) {
                       width);
     }
     if (guide.guides & cinema::kGuideSafe) {
-        // Action safe (90 %) and the slightly dimmer title safe (80 %), each
-        // with a tiny corner mark when the frame has room for it.
         const struct {
             float inset;
             float alpha;
@@ -342,7 +319,6 @@ void OverlayPanel::draw_framing_grid(const EditorSnapshot& state) {
                               line, area.mark);
         }
     }
-    // B-07: Non-recorded social 9:16 UI safe-zone danger masks (TikTok / Reels / Shorts).
     if (guide.aspect == cinema::kAspectVertical && guide.social_safe >= 1 && guide.social_safe < cinema::kSocialPresetCount &&
         w > 24.0f && h > 24.0f) {
         struct SocialSpec {
@@ -366,7 +342,6 @@ void OverlayPanel::draw_framing_grid(const EditorSnapshot& state) {
         const ImU32 danger_fill = ImGui::GetColorU32(ImVec4(0.92f, 0.30f, 0.32f, 0.16f));
         const ImU32 danger_edge = ImGui::GetColorU32(ImVec4(0.96f, 0.46f, 0.46f, 0.52f));
         const ImU32 tag_col = ImGui::GetColorU32(ImVec4(1.0f, 0.86f, 0.86f, 0.82f));
-        // Top header bar, bottom caption/audio bar, and right-side action icon column.
         draw->AddRectFilled(ImVec2(a.x, a.y), ImVec2(b.x, top_y), danger_fill);
         draw->AddRectFilled(ImVec2(a.x, bot_y), ImVec2(b.x, b.y), danger_fill);
         draw->AddRectFilled(ImVec2(right_x, right_y), ImVec2(b.x, bot_y), danger_fill);
@@ -555,10 +530,8 @@ void OverlayPanel::draw_anim_camera_frustum(const EditorSnapshot& state,
     }
     CameraPose pose{};
     double lens = 0.0;
-    // Camera cut strips: the cut-assembled camera on screen at this time.
     if (!path.evaluate_playback(time, pose, &lens, editor_anim_camera_solo()))
         return;
-    // An in-PiP aim / wheel edit of this camera previews on the frustum too.
     if (pip_.open && (pip_.aim_active || pip_.wheel_active || pip_.awaiting)) {
         const auto cuts = editor_camera_cuts_snapshot();
         const std::uint32_t shown =
@@ -577,8 +550,6 @@ void OverlayPanel::draw_anim_camera_frustum(const EditorSnapshot& state,
     if (!visualization_frustum_lens(lens, pose[6], state.horizontal_fov,
                                     double(size.x) / double(size.y), matte, frustum_lens))
         return;
-    // A compact focal plane (52 u deep) that frames the subject without
-    // crowding the free-cam view; FOV, matte and roll stay exact.
     constexpr double kFocalDepth = 52.0;
     const VisualizationView view{state.pose, state.horizontal_fov, double(size.x),
                                  double(size.y), 1};
@@ -592,13 +563,11 @@ void OverlayPanel::draw_anim_camera_frustum(const EditorSnapshot& state,
     for (std::size_t i = 0; i < anim_frustum_.line_count; ++i) {
         const auto& line = anim_frustum_.lines[i];
         const ImVec2 a(line.a.x, line.a.y), b(line.b.x, line.b.y);
-        // Apex edges thin (Camera), focal plane and up triangle crisp (SelectedCamera).
         const float width = (line.kind == VisualizationKind::Camera ? 1.2f : 1.8f) * panel_scale;
         draw->AddLine(a, b, halo, width + 2 * panel_scale);
         draw->AddLine(a, b, ink, width);
     }
     if (anim_frustum_.tag_visible) {
-        // Multi-camera shots name the camera on screen (CAM A, CAM B ...).
         const auto cuts = editor_camera_cuts_snapshot();
         camera_cuts::frustum_tag(cuts.get(), time, editor_anim_camera_solo(), anim_frustum_tag_,
                                  sizeof(anim_frustum_tag_));
@@ -632,12 +601,6 @@ bool OverlayPanel::blocking_visible(const EditorSnapshot& state) noexcept {
            (state.owner == EditorOwner::Flight || state.owner == EditorOwner::Panel ||
             state.owner == EditorOwner::Unfocused);
 }
-// The selected object's Move track as a 3D trail (cool when slow, warm when
-// fast, a tick at each key, the dock's selected key highlighted) and the
-// selected character's previous (cyan) / next (amber) ghosts as stick
-// figures: its Pose keys, else its Move keys, else its clip 0.25 s either
-// side of the playhead. The dock's selected key names the object first, else the Scene
-// selection does.
 void OverlayPanel::draw_blocking_overlays(const EditorSnapshot& state) {
     blocking_ = BlockingDrawn{};
     const bool visible = blocking_visible(state);
@@ -663,8 +626,6 @@ void OverlayPanel::draw_blocking_overlays(const EditorSnapshot& state) {
         if (scene && selected < std::min<unsigned>(scene->count, scene_sandbox::kMaxItems))
             uid = scene->items[selected].uid;
     }
-    // Ghosts follow any character the timeline animates: Pose keys first,
-    // else Move keys, else its clip strips (blocking::ghost_targets).
     scene_sandbox_runtime::set_onion_skin_target(
         want_ghosts && timeline && blocking::ghost_track(*timeline, uid) ? uid : 0u);
     if (!timeline || !uid)
@@ -737,10 +698,10 @@ void OverlayPanel::draw_blocking_overlays(const EditorSnapshot& state) {
                 }
                 blocking_.ghost_bones += int(cache.ghost.line_count);
             };
-            paint(ghosts->previous, IM_COL32(96, 214, 236, 200));  // cyan: the previous ghost
-            paint(ghosts->next, IM_COL32(255, 186, 92, 200));      // amber: the next ghost
+            paint(ghosts->previous, IM_COL32(96, 214, 236, 200));
+            paint(ghosts->next, IM_COL32(255, 186, 92, 200));
         }
     }
     draw->PopClipRect();
 }
-} // namespace dolly
+}

@@ -53,8 +53,6 @@ ImVec4 last_item_rect() {
     return ImVec4(a.x, a.y, b.x, b.y);
 }
 
-// In / Out as the transport shows them: the published points, the live drag
-// value in place of the dragged one.
 struct LoopPoints {
     bool has_in = false, has_out = false;
     std::int64_t in = 0, out = 0;
@@ -79,7 +77,6 @@ LoopPoints loop_points(const dw::Snapshot& ws, int drag, std::int64_t drag_tick)
 }
 
 using Frame = ReplayLoopFrame;
-// Ticks in the frame's view units (shot seconds on an anchored Campaths shot).
 double view_of_tick(const Frame& f, double tick) {
     return f.shot ? (tick - f.start_tick) / std::max(1.0, f.tick_rate) : tick;
 }
@@ -107,8 +104,6 @@ void tick_label(const Frame& f, std::int64_t tick, char* out, std::size_t cap) {
     }
 }
 
-// Shift while dragging a bracket: the nearest kill marker or bookmark within
-// 6 px of the pointer, else `tick`.
 std::int64_t snap_tick(const Frame& f, const dw::Snapshot& ws, std::int64_t tick, float mx) {
     std::int64_t best = tick;
     float best_d = 6.f;
@@ -128,11 +123,10 @@ std::int64_t snap_tick(const Frame& f, const dw::Snapshot& ws, std::int64_t tick
     return best;
 }
 
-// The label a bookmark shows: its text, else "Bookmark".
 const char* marker_text(const dw::Marker& m) {
     return m.label[0] ? m.label : "Bookmark";
 }
-} // namespace
+}
 
 void OverlayPanel::draw_replay_loop_handles(const EditorSnapshot& state, const ReplayLoopFrame& fr) {
     (void)state;
@@ -172,7 +166,6 @@ void OverlayPanel::draw_replay_loop_handles(const EditorSnapshot& state, const R
         if (loop_drag_ == which) {
             if (ImGui::IsKeyPressed(ImGuiKey_Escape, false) ||
                 ImGui::IsMouseClicked(ImGuiMouseButton_Right)) {
-                // Esc or right-click cancels: nothing is sent.
                 loop_drag_ = 0;
                 ImGui::ClearActiveID();
             } else if (ImGui::IsItemActive()) {
@@ -217,7 +210,6 @@ void OverlayPanel::draw_replay_loop_handles(const EditorSnapshot& state, const R
             }
         }
     }
-    // A bracket scrolled out of the zoomed view: an edge chevron that pans to it.
     for (int which = 1; which <= 2; ++which) {
         const dw::Span chevron = which == 1 ? h.in_chevron : h.out_chevron;
         if (!chevron.valid())
@@ -253,7 +245,6 @@ bool OverlayPanel::draw_replay_loop_lane(const EditorSnapshot& state, const Repl
     const LoopPoints p = loop_points(*ws, loop_drag_, loop_drag_tick_);
     const bool on = ws->loop_on(), held = ws->loop_held();
     dl->PushClipRect(screen(fr.track_x0, kRulerY), screen(fr.track_x1, kLaneY + kLaneH), true);
-    // Shaded span (complete region) under the kill markers and the playhead.
     if (p.complete()) {
         const float xi = std::max(fr.track_x0, x_of_tick(fr, double(p.in)));
         const float xo = std::min(fr.track_x1, x_of_tick(fr, double(p.out)));
@@ -263,7 +254,6 @@ bool OverlayPanel::draw_replay_loop_lane(const EditorSnapshot& state, const Repl
                                            : alpha_of(t::text_muted, .10f);
             dl->AddRectFilled(screen(xi, kLaneY), screen(xo, kLaneY + kLaneH), t::U32(fill));
             if (held && on) {
-                // 4 px diagonal hatch while a shot plays, records or exports.
                 dl->PushClipRect(screen(xi, kLaneY), screen(xo, kLaneY + kLaneH), true);
                 const ImU32 hatch = t::U32(alpha_of(t::accent_default, .22f));
                 for (float hx = xi - kLaneH; hx < xo; hx += 4.f)
@@ -275,8 +265,6 @@ bool OverlayPanel::draw_replay_loop_lane(const EditorSnapshot& state, const Repl
             ++loop_items_;
         }
     }
-    // Bracket handles: a literal [ and ], 2 px stems with 6 px serifs pointing
-    // into the region. A lone point draws at 60 %.
     auto bracket = [&](float x, bool in, float alpha, bool hot) {
         if (x < fr.track_x0 - 1.f || x > fr.track_x1 + 1.f)
             return;
@@ -301,8 +289,6 @@ bool OverlayPanel::draw_replay_loop_lane(const EditorSnapshot& state, const Repl
     if (p.has_out)
         bracket(x_of_tick(fr, double(p.out)), false, alpha,
                 loop_drag_ == 2 || hot_rect(kLoopOutHandle));
-    // Bookmarks: a 7 x 6 downward flag at the lane top and a faint stem, both
-    // in the bookmark's colour, under the kill markers' lines.
     int hovered_flag = -1;
     float best = 6.f * s;
     const bool window_hovered =
@@ -336,7 +322,6 @@ bool OverlayPanel::draw_replay_loop_lane(const EditorSnapshot& state, const Repl
     }
     dl->PopClipRect();
 
-    // Off-view brackets: 5 px accent chevrons pinned just outside the ruler.
     if (!fr.shot || fr.have_rate) {
         const auto h = dw::handle_layout(p.has_in, x_of_tick(fr, double(p.in)), p.has_out,
                                          x_of_tick(fr, double(p.out)), fr.track_x0, fr.track_x1);
@@ -351,7 +336,6 @@ bool OverlayPanel::draw_replay_loop_lane(const EditorSnapshot& state, const Repl
         }
     }
 
-    // Drag readout bubble above the ruler, following the handle.
     if (loop_drag_) {
         char at[64];
         tick_label(fr, loop_drag_tick_, at, sizeof(at));
@@ -436,8 +420,6 @@ void OverlayPanel::draw_replay_loop_pills(const EditorSnapshot& state, const Rep
     auto* dl = ImGui::GetWindowDrawList();
     const float s = fr.s;
     auto screen = [&](float x, float y) { return ImVec2(fr.origin.x + x * s, fr.origin.y + y * s); };
-    // Campaths keeps Seek here at 105..188: everything shifts +93 and the
-    // readout shrinks to 54 px.
     const float dx = fr.shot ? 93.f : 0.f;
     const bool can = fr.editable;
     const std::int64_t cursor = replay_loop_cursor_tick(state);
@@ -455,7 +437,6 @@ void OverlayPanel::draw_replay_loop_pills(const EditorSnapshot& state, const Rep
         dl->AddRectFilled(screen(x, 145.f), screen(x + 1.f, 167.f), t::U32(t::border_default));
         ++loop_items_;
     };
-    // An accent bar inside a set point's pill.
     auto set_mark = [&] {
         const ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
         dl->AddRectFilled(ImVec2(a.x + 12.f * s, b.y - 5.f * s), ImVec2(b.x - 12.f * s, b.y - 3.f * s),
@@ -463,7 +444,6 @@ void OverlayPanel::draw_replay_loop_pills(const EditorSnapshot& state, const Rep
     };
 
     divider(178.f + dx);
-    // In / Out at the playhead.
     k::At(186.f + dx, kRowY);
     if (k::Button("In##loop-in", 44, p.has_in ? k::Btn::Field : k::Btn::Secondary, !can) && can)
         d.send(EditorAction::SetLoopIn, double(cursor));
@@ -480,7 +460,6 @@ void OverlayPanel::draw_replay_loop_pills(const EditorSnapshot& state, const Rep
     if (p.has_out)
         set_mark();
     chord_tip(ReplayKey::LoopOut, "Set the loop Out point at the playhead");
-    // Loop toggle: Primary while on (faded while held), off until complete.
     {
         const bool on = ws->loop_on();
         const bool held = on && ws->loop_held();
@@ -511,13 +490,12 @@ void OverlayPanel::draw_replay_loop_pills(const EditorSnapshot& state, const Rep
     ++loop_items_;
     chord_tip(ReplayKey::LoopClear, "Clear In, Out and the loop");
     divider(410.f + dx);
-    // Bookmarks: add at the playhead, jump to the previous / next one.
     const std::uint32_t count = std::min(ws->marker_count, dw::kMaxMarkers);
     const bool full = count >= dw::kMaxMarkers;
     k::At(418.f + dx, kRowY);
     if (k::Button("+ Mark##loop-mark", 60, k::Btn::Secondary, !can || full) && can && !full &&
         dw::valid_tick(double(cursor))) {
-        CameraPose pose{}; // colour 0, all-zero label: the desktop names it
+        CameraPose pose{};
         d.send(EditorAction::SetDemoMarker, double(cursor), &pose);
     }
     loop_rects_[kLoopMarkPill] = last_item_rect();
@@ -550,8 +528,6 @@ void OverlayPanel::draw_replay_loop_pills(const EditorSnapshot& state, const Rep
     ++loop_items_;
     k::ItemTooltip("Next bookmark");
 
-    // Readout box (Replay 558..705, Campaths 651..705), by priority: the
-    // Resume chip, the complete region, a lone point, nothing.
     const float box_x = fr.shot ? 651.f : 558.f, box_w = 705.f - box_x;
     loop_rects_[kLoopReadout] = ImVec4(screen(box_x, kRowY).x, screen(box_x, kRowY).y,
                                        screen(705.f, kRowY + 30.f).x, screen(705.f, kRowY + 30.f).y);
@@ -567,8 +543,6 @@ void OverlayPanel::draw_replay_loop_pills(const EditorSnapshot& state, const Rep
         std::snprintf(resume_tip, sizeof(resume_tip),
                       "Pick up where you left off: %s. Dolly never jumps there on its own.", tip);
         if (fr.shot) {
-            // 54 px cannot hold "Resume" with 8 px a side: the compact chip is a
-            // Field pill with a jump glyph (play + bar); the tooltip names it.
             k::At(box_x, kRowY);
             if (k::Button("##loop-resume", box_w, k::Btn::Field, seek_off) && !seek_off)
                 take();
@@ -677,7 +651,6 @@ void OverlayPanel::draw_replay_loop_marker_popup(const EditorSnapshot& state) {
             k::PaintText(dl, k::Role::Small, "Bookmark colour", ImGui::GetCursorScreenPos(), 14,
                          t::U32(t::text_muted));
             ImGui::Dummy(ImVec2(1, 14 * s));
-            // Eight swatches; a click recolours at once.
             for (int i = 0; i < int(dw::kMarkerColors); ++i) {
                 if (i)
                     ImGui::SameLine(0, 6 * s);
@@ -729,4 +702,4 @@ void OverlayPanel::draw_replay_loop_marker_popup(const EditorSnapshot& state) {
     ImGui::PopStyleColor(3);
     ImGui::PopStyleVar(4);
 }
-} // namespace dolly
+}

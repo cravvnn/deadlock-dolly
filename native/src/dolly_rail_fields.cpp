@@ -33,7 +33,6 @@ ImU32 C(const ImVec4& c) {
     return theme::U32(c);
 }
 
-// Polyline in design px from `o` (screen px) with round caps and joins (the kit's chevrons).
 void Stroke(ImDrawList* dl, ImVec2 o, std::initializer_list<ImVec2> pts, float th, ImU32 col) {
     const float s = S();
     dl->PathClear();
@@ -44,7 +43,7 @@ void Stroke(ImDrawList* dl, ImVec2 o, std::initializer_list<ImVec2> pts, float t
         dl->AddCircleFilled(ImVec2(o.x + p.x * s, o.y + p.y * s), th * s * 0.5f, col, 12);
 }
 
-struct AlphaScope { // the kit's own disabled look: 50 %
+struct AlphaScope {
     bool on;
     explicit AlphaScope(bool dim) : on(dim) {
         if (on)
@@ -56,15 +55,10 @@ struct AlphaScope { // the kit's own disabled look: 50 %
     }
 };
 
-// ---- value mapping and modifiers (scrub::ToT / FromT via the Map type) -------------------------------------------
-// ImGui sliders round a dragged value to the precision its format shows ("%.0f" -> whole numbers).
 double RoundToFormat(double v, const char* fmt) {
     return scrub::Snap(v, scrub::FormatQuantum(fmt));
 }
 
-// The scrub keys held by the active widget `id`. An Alt held for snapping is claimed until its release, so letting
-// go of it never toggles ImGui's keyboard menu layer. Alt is read from raw key state because claiming it hides it
-// from io.KeyAlt on subsequent frames of the hold.
 scrub::Mods HeldMods(ImGuiID id) {
     const ImGuiIO& io = ImGui::GetIO();
     const bool alt = ImGui::GetKeyData(ImGuiMod_Alt)->Down;
@@ -73,14 +67,12 @@ scrub::Mods HeldMods(ImGuiID id) {
     return scrub::FromKeys(io.KeyCtrl, io.KeyShift, alt);
 }
 
-// Value text of a readout; never "-0.00".
 void FormatValue(char (&out)[32], const char* fmt, float v) {
     snprintf(out, sizeof(out), fmt, v);
     if (!strncmp(out, "-0", 2) && std::atof(out) == 0.0)
         memmove(out, out + 1, strlen(out));
 }
 
-// Readout and track rects drawn this frame, keyed by the row label (rendered-UI regressions).
 std::unordered_map<ImGuiID, ReadoutRects>& Readouts() {
     static std::unordered_map<ImGuiID, ReadoutRects> map;
     return map;
@@ -91,16 +83,6 @@ TypeInRects& LastTypeInRects() {
     return rects;
 }
 
-// The inline number entry of a slider readout / drag field: ImGui's own TempInput (the real overlay's sliders do
-// the same), drawn in the Field look over `bb`. `open` starts it this frame without a click inside `bb` (a click
-// on the readout, the release of a click on a drag field): InputText takes the active id from a nav activation
-// that prefers text input, so the text is focused and selected at once. Enter or a click elsewhere applies, Esc
-// cancels; while it is open ImGui reports WantTextInput, so Escape never reaches the drawer or sandbox cancel.
-//
-// The text is drawn exactly like PaintText: the kit's BodyMedium size (ExactWindowFontScale divides out the
-// window font scale a scrolling drawer's child inherits, which otherwise scaled it twice: blurry, oversized and
-// cut off), its baseline centred in the box the kit way and on a whole pixel. The box is at least 24 design px
-// tall and snapped to whole pixels, so the accent stroke and the selection stay sharp at any UI scale.
 void TypeIn(const ImRect& area, ImGuiID id, const char* label, ImGuiDataType type, void* v,
             const char* fmt, const void* vmin, const void* vmax, float padX, bool open) {
     ImGuiContext& g = *GImGui;
@@ -114,7 +96,6 @@ void TypeIn(const ImRect& area, ImGuiID id, const char* label, ImGuiDataType typ
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const float stroke = std::max(1.0f, std::round(s));
     dl->AddRectFilled(bb.Min, bb.Max, C(theme::bg_field_soft), 4.0f * s);
-    // Inside stroke on whole pixels (a 1 px line centred on a pixel edge smears over two).
     dl->AddRect(ImVec2(bb.Min.x + stroke * 0.5f, bb.Min.y + stroke * 0.5f),
                 ImVec2(bb.Max.x - stroke * 0.5f, bb.Max.y - stroke * 0.5f), C(theme::accent_default),
                 4.0f * s - stroke * 0.5f, 0, stroke);
@@ -123,7 +104,6 @@ void TypeIn(const ImRect& area, ImGuiID id, const char* label, ImGuiDataType typ
     const float previous_scale = ImGui::GetCurrentWindow()->FontWindowScale;
     ImGui::SetWindowFontScale(kit::ExactWindowFontScale(f, px));
     ImGui::PushFont(f);
-    // PaintText's baseline: the font's ascent + descent box centred in the line, on a whole pixel.
     const float lineTop =
         std::round(bb.Min.y + fonts::BaselineOffset(kit::Role::BodyMedium, height / s) * s) -
         std::round(f->Ascent * (px / f->FontSize));
@@ -153,17 +133,15 @@ void TypeIn(const ImRect& area, ImGuiID id, const char* label, ImGuiDataType typ
     ImGui::SetWindowFontScale(previous_scale);
 }
 
-// Hover / press handling shared by the slider and the drag fields. Ctrl is a scrub modifier (fine), so a Ctrl+click
-// starts a drag like any other press and never opens the number entry.
 struct PressResult {
-    bool type = false;  // open the number entry now (keyboard activation, or a double-click on a field)
-    bool right = false; // right-click: reset
+    bool type = false;
+    bool right = false;
 };
 PressResult Press(const ImRect& r, ImGuiID id, bool disabled, bool doubleClickTypes) {
     ImGuiContext& g = *GImGui;
     PressResult p;
     const bool hovered =
-        ImGui::ItemHoverable(r, id, g.LastItemData.ItemFlags); // also claims hover when disabled
+        ImGui::ItemHoverable(r, id, g.LastItemData.ItemFlags);
     if (disabled || (g.CurrentItemFlags & ImGuiItemFlags_Disabled))
         return p;
     if (g.NavActivateId == id) {
@@ -188,13 +166,10 @@ PressResult Press(const ImRect& r, ImGuiID id, bool disabled, bool doubleClickTy
     return p;
 }
 
-// A slider's number readout is a scrub target of its own: press and drag left / right scrubs the value (the scrub
-// keys apply), a double-click or a keyboard activation opens the number entry, right-click resets. A single click
-// that never drags changes nothing.
 struct ReadoutHit {
     ImGuiID id = 0;
-    bool type = false;  // open the number entry now
-    bool right = false; // right-click: reset
+    bool type = false;
+    bool right = false;
     bool hovered = false;
 };
 ReadoutHit ReadoutItem(const ImRect& r, ImGuiID id, bool disabled) {
@@ -233,8 +208,6 @@ ReadoutHit ReadoutItem(const ImRect& r, ImGuiID id, bool disabled) {
     return h;
 }
 
-// Readout scrub position: the value itself on a linear slider, the unclamped log position on a Log / Log1p slider
-// (so a value typed past vmax keeps scrubbing proportionally to its size).
 double ReadoutToU(double v, float vmin, float vmax, scrub::Map m) {
     switch (m) {
     case scrub::Map::Log:
@@ -259,9 +232,8 @@ double ReadoutFromU(double u, float vmin, float vmax, scrub::Map m) {
         return u;
     }
 }
-} // namespace
+}
 
-// Readout drag speed in scrub units per design px: a full linear range over 200 px, a whole log track over 200 px.
 double ReadoutScrubSpeed(float vmin, float vmax, scrub::Map map) {
     if (map != scrub::Map::Linear)
         return 1.0 / 200.0;
@@ -269,9 +241,6 @@ double ReadoutScrubSpeed(float vmin, float vmax, scrub::Map map) {
     return span > 0.0 && std::isfinite(span) ? span / 200.0 : 0.01;
 }
 
-// One readout drag frame: `dx` screen px at UI scale `scale`. Ctrl 0.1x, Shift 10x, Alt snaps to o.snapStep (or the
-// slider's automatic step); a modifier change re-anchors at the current value. Rounded to `fmt`, clamped to
-// vmin .. vmax unless o.unclamped_entry.
 float ReadoutScrubStep(scrub::FieldScrub& sc, float current, float dx, float scale, float vmin,
                        float vmax, const char* fmt, const SliderOpts& o, scrub::Mods mods) {
     if (mods.bits() != sc.mods) {
@@ -314,7 +283,6 @@ void PaintReadout(const ImRect& r, const char* text, const ImVec4& col, bool hov
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const float x = r.Max.x - kit::TextWidth(text) * s;
     if (hovered) {
-        // The pill may overhang the column by its padding; the drawer has margin to spare.
         const ImVec2 a(x - 5.0f * s, r.Min.y - 1.0f * s), b(r.Max.x + 5.0f * s, r.Max.y + 1.0f * s);
         dl->PushClipRect(a, b, false);
         dl->AddRectFilled(a, b, C(theme::button_default), 4.0f * s);
@@ -324,7 +292,6 @@ void PaintReadout(const ImRect& r, const char* text, const ImVec4& col, bool hov
                    C(hovered ? theme::text_primary : col));
 }
 
-// Slider look of kit::Slider (Figma: 4 px track radius 2, accent fill up to a 12 px white thumb on whole px).
 void DrawSlider(const ImRect& r, float t, bool hideFill = false) {
     const float s = S();
     const float thumbX = r.Min.x + std::round(t * (r.GetWidth() / s - 12.0f)) * s;
@@ -381,11 +348,6 @@ void FinishTypeIn(ImGuiID id, T* v, T before, Edit& e) {
     }
 }
 
-// One slider at `r` (12 tall); the number entry opens over `typeBox` when its `readout` is double-clicked.
-//   drag           the thumb follows the pointer
-//   Ctrl / Shift   0.1x / 2.5x relative to the press; Alt snaps to clean steps
-//   any modifier change mid-drag re-anchors at the current value and pointer: no jump
-//   right-click    resets (track or readout)
 Edit SliderAt(const ImRect& r, const ImRect& typeBox, ImGuiID id, const char* label, float* v,
               float vmin, float vmax, const char* fmt, const SliderOpts& o,
               const ReadoutHit* readout = nullptr) {
@@ -422,8 +384,6 @@ Edit SliderAt(const ImRect& r, const ImRect& typeBox, ImGuiID id, const char* la
         return e;
     }
     if (readout && readout->id != 0 && g.ActiveId == readout->id) {
-        // Readout scrub: horizontal travel past half the drag threshold moves the value; a release without travel
-        // is a plain click and changes nothing.
         const ImGuiID rid = readout->id;
         ImGuiStorage* st = ImGui::GetStateStorage();
         const scrub::Mods mods = HeldMods(rid);
@@ -498,9 +458,6 @@ Edit SliderAt(const ImRect& r, const ImRect& typeBox, ImGuiID id, const char* la
     return e;
 }
 
-// Drag scrub shared by DragField and DragCell. Each screen px past half the drag threshold moves the value by
-// `speed` (Ctrl 0.1x, Shift 10x, Alt snaps; a modifier change re-anchors), then `apply` rounds / clamps it.
-// Returns true when the press was released as a click (under 3 px of travel); typing opens only on a double-click.
 template <typename Apply>
 bool Scrub(ImGuiID id, double* value, double speed, double snapStep, bool disabled, Edit& e,
            Apply apply) {
@@ -551,7 +508,7 @@ bool Scrub(ImGuiID id, double* value, double speed, double snapStep, bool disabl
     return click;
 }
 
-} // namespace
+}
 Greyed::Greyed(bool dim) : Greyed(dim, dim) {}
 
 Greyed::Greyed(bool disabled, bool dim_visual) : on(disabled) {
@@ -599,7 +556,6 @@ bool FindReadout(const char* label, ReadoutRects* out) {
     return true;
 }
 
-// ---- widgets ----------------------------------------------------------------------------------------------------
 Edit Slider(const char* id, float* v, float vmin, float vmax, float w, const SliderOpts& o) {
     const ImRect r = kit::Place(w, 12.0f);
     const float s = S();
@@ -680,7 +636,6 @@ Edit SliderLine(const char* label, float* v, float vmin, float vmax, const char*
     const ImRect value = kit::Place(54.0f, 18.0f);
     const ReadoutHit hit = ReadoutItem(value, ImGui::GetID("##value"), o.disabled);
     const float s = S();
-    // The entry spans the track and the value: room for long numbers, centred on the row.
     const float cy = (r.Min.y + r.Max.y) * 0.5f;
     const ImRect box(ImVec2(r.Min.x, cy - 12.0f * s), ImVec2(value.Max.x, cy + 12.0f * s));
     Readouts()[ImHashStr(label)] = ReadoutRects{value, r};
@@ -813,7 +768,6 @@ int Combo(const char* idStr, int current, const char* const* items, int count,
                {ImVec2(0, 0), ImVec2(4, 4), ImVec2(8, 0)}, 1.4f,
                C(disabled ? theme::icon_disabled : theme::text_muted));
     }
-    // Open list: kit::DropdownListLook() (Kara's list look when group D sets it).
     int picked = -1;
     const kit::ListLook& L = kit::DropdownListLook();
     const bool empty = count <= 0;
@@ -988,6 +942,4 @@ void Wrapped(const char* text, const ImVec4& col, kit::Role role, float lineHeig
     }
 }
 
-// ---- footer -----------------------------------------------------------------------------------------------------
-
-} // namespace dolly::rail_fields
+}

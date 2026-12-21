@@ -1,10 +1,4 @@
 #pragma once
-// Unified Studio's Kara widget kit, shared by the Studio overlay
-// (dolly_studio_panel.cpp) and the Stage Collab surfaces (dolly_collab_ui.cpp):
-// the dock's glass, hairlines, the stroke icon set, keycaps, badges, tool
-// pills, quiet icon buttons and Kara's search field. Internal linkage: every
-// including translation unit keeps its own copy, exactly like the file-local
-// helpers these were.
 #include "dolly_collab_wire.hpp"
 #include "dolly_overlay_panel.hpp"
 #include "dolly_rail_fonts.hpp"
@@ -26,9 +20,6 @@ namespace k = rail_kit;
 namespace t = rail_theme;
 namespace ss = scene_sandbox;
 
-
-// Kara's drawer column, the card padding around it and the card rounding
-// (design px, like every size in this file unless it says screen px).
 constexpr float kBody = 378.0f;
 constexpr float kPad = 14.0f;
 constexpr float kRadius = 8.0f;
@@ -107,13 +98,8 @@ ImU32 tint(const ImVec4& c, float alpha) {
     return t::U32(ImVec4(c.x, c.y, c.z, c.w * alpha));
 }
 
-// ---- surfaces --------------------------------------------------------------------------------
-// The dock's glass: bg/surface, the flat field of Kara's replay-bar texture
-// (its watermark stays on the dock) and the dock's 1 px edge.
 void glass(ImDrawList* dl, ImTextureID texture, ImVec2 a, ImVec2 b, float s, float radius,
            ImDrawFlags corners = ImDrawFlags_RoundCornersAll) {
-    // Share the exact half-pixel inset and corner radius across fill, texture
-    // and stroke so the dark background never peeks outside rounded corners.
     const float inset = .5f * s;
     const ImVec2 inner_a(a.x + inset, a.y + inset);
     const ImVec2 inner_b(b.x - inset, b.y - inset);
@@ -130,9 +116,6 @@ void hairline(ImDrawList* dl, float x0, float x1, float y, float s) {
                       t::U32(t::border_soft));
 }
 
-// ---- icons -----------------------------------------------------------------------------------
-// Stroke icons in Kara's rail-icon style (round caps and joins) on a 16 px
-// box; the six rail glyphs themselves come from dolly_rail_icons.
 enum class Ico {
     Camera, Follow, Bone, Look, Export, Campaths, Weather, Rig,
     Close, Plus, ChevronUp, Search, Eye, EyeOff,
@@ -159,7 +142,6 @@ void icon(ImDrawList* dl, Ico id, ImVec2 c, float s, ImU32 col, float box = 16.0
     case Ico::Campaths: rail(rail_icons::Rail::Campaths); break;
     case Ico::Rig: rail(rail_icons::Rail::Rig); break;
     case Ico::Weather: {
-        // Kara's Weather cloud (the rail's Scene glyph before it was stacked).
         const float w = s * box / 20.5f;
         rail_icons::StrokeSvg(
             dl,
@@ -249,7 +231,6 @@ void icon(ImDrawList* dl, Ico id, ImVec2 c, float s, ImU32 col, float box = 16.0
             "M 10.4 5.6 L 10.4 2.8 L 2.8 2.8 L 2.8 10.4 L 5.6 10.4");
         break;
     case Ico::Jump:
-        // A crosshair with an arrow into it: fly to a peer's view.
         dl->AddCircle(at(9.4f, 6.6f), 3.6f * u, col, 24, th);
         svg("M 2.6 13.4 L 7 9 M 3.6 9 L 7 9 L 7 12.4");
         break;
@@ -257,7 +238,6 @@ void icon(ImDrawList* dl, Ico id, ImVec2 c, float s, ImU32 col, float box = 16.0
         svg("M 9.8 2.8 L 3.2 2.8 L 3.2 13.2 L 9.8 13.2 M 7 8 L 14 8 M 11.4 5.4 L 14 8 L 11.4 10.6");
         break;
     case Ico::Monitor:
-        // Kara prototype Camera viewport glyph: stroked outer frame + stroked PiP inset rect.
         dl->AddRect(at(2.0f, 3.2f), at(14.0f, 12.8f), col, 1.5f * u, 0, th);
         dl->AddRect(at(7.9f, 7.4f), at(12.0f, 10.9f), col, 0.7f * u, 0, th);
         break;
@@ -290,8 +270,6 @@ Ico item_icon(const ss::Item& item) noexcept {
     return Ico::Prop;
 }
 
-// ---- small paints ----------------------------------------------------------------------------
-// Kara's Overlay / Shortcut chip (inside stroke, radius 4, Chip text).
 float keycap_width(const char* keys) {
     return std::ceil(k::TextWidth(keys, k::Role::Chip) + 14.0f);
 }
@@ -308,7 +286,6 @@ void keycap(ImDrawList* dl, const char* keys, ImVec2 a, float s, float height = 
                  t::U32(t::text_muted));
 }
 
-// A rounded count / kind badge in the Chip role.
 float badge_width(const char* text) {
     return std::ceil(k::TextWidth(text, k::Role::Chip) + 14.0f);
 }
@@ -321,8 +298,6 @@ void badge(ImDrawList* dl, const char* text, ImVec2 a, float s, ImU32 fill, ImU3
                  ImVec2(a.x + (w - tw) * .5f, a.y + (height - 14.0f) * .5f * s), 14, ink);
 }
 
-// ImGui refuses windows under 32 px; below 1080p the closed Library header,
-// the tool strip and the Whisper Bar are shorter than that.
 struct SmallWindows {
     SmallWindows() { ImGui::PushStyleVar(ImGuiStyleVar_WindowMinSize, ImVec2(1.0f, 1.0f)); }
     ~SmallWindows() { ImGui::PopStyleVar(); }
@@ -330,7 +305,6 @@ struct SmallWindows {
     SmallWindows& operator=(const SmallWindows&) = delete;
 };
 
-// ---- widgets ---------------------------------------------------------------------------------
 struct Press {
     bool clicked = false, hovered = false, held = false;
 };
@@ -345,8 +319,6 @@ Press press(const char* id, ImVec2 at, ImVec2 size) {
     return p;
 }
 
-// A quiet square icon button (Kara's ArrowButton look): no fill at rest,
-// button/hover under the pointer, an inset accent edge while `active`.
 bool icon_button(const char* id, Ico glyph, ImVec2 at, float s, const char* tip,
                  float size = 26.0f, bool active = false, float glyph_box = 16.0f) {
     const ImVec2 dim(size * s, size * s);
@@ -372,15 +344,13 @@ bool icon_button(const char* id, Ico glyph, ImVec2 at, float s, const char* tip,
     return p.clicked;
 }
 
-// A tool pill: icon, label, an optional count badge and the live shortcut
-// chip. Quiet at rest, Kara's selected fill plus an accent edge while on.
 struct Pill {
     Ico glyph = Ico::Camera;
     const char* label = nullptr;
     const char* count = nullptr;
     const char* key = nullptr;
     bool on = false;
-    bool filled = false; // button/default at rest (a standalone pill)
+    bool filled = false;
 };
 float pill_width(const Pill& p) {
     float w = 9.0f + 16.0f;
@@ -440,9 +410,6 @@ bool pill(const char* id, const Pill& p, ImVec2 at, float s, const char* tip,
     return hit.clicked;
 }
 
-// Kara's Dolly / Field with a search glyph and a hint: the same baseline,
-// font and colours as rail_kit::InputField. `chrome` false leaves the field
-// bare (the Quick Search bar is its own surface).
 bool search_field(const char* id, char* buf, int size, const ImRect& r, float s, const char* hint,
                   bool chrome = true, bool* focus = nullptr) {
     auto* dl = ImGui::GetWindowDrawList();
@@ -495,11 +462,10 @@ bool search_field(const char* id, char* buf, int size, const ImRect& r, float s,
 // green and a warm amber for Viewer, workshop and warning states.
 constexpr ImVec4 kCollabLive = t::Rgb(0x5BC88A);
 constexpr ImVec4 kCollabAmber = t::Rgb(0xE8A33D);
-// A peer's 0xRRGGBBAA colour at `alpha` (0..1 of its own alpha).
 inline ImU32 peer_ink(std::uint32_t rgba, float alpha = 1.0f) {
     const CollabRgba c = collab_color(rgba);
     return IM_COL32(c.r, c.g, c.b, int(std::clamp(float(c.a) * alpha, 0.0f, 255.0f)));
 }
 
-} // namespace
-} // namespace dolly
+}
+}

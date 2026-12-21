@@ -1,15 +1,3 @@
-// Camera-preview PiP monitor (B-16): Kara's floating, draggable and resizable
-// preview window. It picks the preview camera (the cut-assembled Master Shot,
-// one camera of a multi-camera shot or one saved key), publishes what the
-// next Present should capture (OverlayPanel::pip_request), shows the captured
-// texture with the shot's aspect matte and optional guides, and turns an RMB
-// aim drag or the wheel over the image into one PipCameraEdit (245) by the
-// filmmaker rule (camera_pip::resolve_pip_edit). Jump puts the main viewport
-// on the preview camera; Swap returns it.
-//
-// The window never captures anything itself: dolly_overlay_win.cpp runs the
-// burst machine and scheduler on the Present thread from pip_request().
-
 #include "dolly_overlay_panel.hpp"
 #include "dolly_camera_cuts.hpp"
 #include "dolly_camera_pip.hpp"
@@ -36,14 +24,11 @@ namespace {
 
 namespace pip = camera_pip;
 
-// A wheel burst ends (and commits one Undo step) this long after its last notch.
 constexpr double kWheelCommitSeconds = 0.25;
 // The optimistic offset waits this long for the viewer packet to reflect an edit.
 constexpr double kAwaitSeconds = 0.5;
-// A Jump waits this long for the manual camera to come up.
 constexpr double kJumpPendingSeconds = 1.0;
 
-// The camera a key list belongs to and its authored key times / Attach flags.
 struct KeyList {
     std::vector<double> times;
     std::vector<std::uint32_t> sources;
@@ -73,7 +58,6 @@ void collect_keys(const VisualizationPath& path, std::uint32_t cam, std::uint32_
     }
 }
 
-// FNV-1a over the shot's cinematography (Look-At, Shake, Rack Focus).
 std::uint64_t cinema_fingerprint(bool have, const cinema::Settings& c) noexcept {
     pip::Fingerprint print;
     print.add(std::uint64_t(have));
@@ -94,7 +78,6 @@ std::uint64_t cinema_fingerprint(bool have, const cinema::Settings& c) noexcept 
     return print.value();
 }
 
-// FNV-1a over the EditorSnapshot fields that change the rendered look.
 std::uint64_t look_fingerprint(const EditorSnapshot& state) noexcept {
     pip::Fingerprint print;
     print.add(std::uint64_t(state.scene_appearance_flags)).add(state.exposure_pin)
@@ -112,7 +95,6 @@ bool editable(pip::PipEditStatus status) noexcept {
     return status == pip::PipEditStatus::EditKey || status == pip::PipEditStatus::InsertKey;
 }
 
-// The matte's active frame inside an image rect (`preset` 0: the full image).
 ImVec4 matte_frame(ImVec4 image, std::uint32_t preset) noexcept {
     if (!preset)
         return image;
@@ -122,7 +104,7 @@ ImVec4 matte_frame(ImVec4 image, std::uint32_t preset) noexcept {
     return ImVec4(image.x + frame.x0, image.y + frame.y0, image.x + frame.x1, image.y + frame.y1);
 }
 
-} // namespace
+}
 
 void OverlayPanel::set_pip_open(bool open) noexcept {
     if (pip_.open == open)
@@ -181,10 +163,6 @@ void OverlayPanel::draw_camera_pip(const EditorSnapshot& state) {
     }
     auto& io = ImGui::GetIO();
     const double now = ImGui::GetTime();
-    // The PiP draws after draw_rail has returned, so it opens its own Kara kit
-    // scope: k::TextWidth / k::PaintText read the active kit's fonts and scale
-    // and would dereference a null kit without one. Rail layout scale, like
-    // every other Kara surface; panel_scale is restored on every return.
     const float s = rail_layout_scale(io.DisplaySize, rail_display_dpi_);
     struct PanelScaleRestore {
         float& scale;
@@ -213,7 +191,7 @@ void OverlayPanel::draw_camera_pip(const EditorSnapshot& state) {
         // while the Anim timeline drives the shot, else the Replay playhead.
         const auto anim = scene_sandbox_runtime::anim_clock();
         pip::PipClockInputs in{};
-        in.scrubbing = anim_.drag == 1; // the Anim dock's playhead scrub
+        in.scrubbing = anim_.drag == 1;
         in.scrub_time = anim_.scrub_time;
         in.anim_running = anim.running;
         in.anim_time = anim.time;
@@ -224,7 +202,6 @@ void OverlayPanel::draw_camera_pip(const EditorSnapshot& state) {
         clock = pip::select_pip_clock(in);
     }
 
-    // A new viewer session (another shot) starts the PiP fresh.
     const std::uint64_t session = path ? path->session_id() : 0;
     if (session != pip_.session) {
         pip_.session = session;
@@ -238,16 +215,12 @@ void OverlayPanel::draw_camera_pip(const EditorSnapshot& state) {
         pip_.source_id = 0;
         pip_.refresh_requested = true;
     }
-    // The sent edit is visible once the viewer packet changes (or times out).
     const std::uint32_t revision = path ? path->project_revision() : 0;
     if (pip_.awaiting && (revision != pip_.await_revision || now > pip_.await_until)) {
         pip_.awaiting = false;
         pip_.sent_dpitch = pip_.sent_dyaw = 0;
         pip_.sent_zoom = 1;
     }
-    // A pending wheel burst is discarded (never committed) whenever the shot
-    // changed under it (Undo, another edit), the playhead moved or the
-    // preview source changed: its framing delta is for a stale key.
     if (pip_.wheel_active &&
         (revision != pip_.wheel_revision || !(std::abs(clock - pip_.wheel_clock) < 1e-6) ||
          pip_.wheel_kind != pip_.kind || pip_.wheel_source != pip_.source_id)) {
@@ -256,7 +229,6 @@ void OverlayPanel::draw_camera_pip(const EditorSnapshot& state) {
         pip_.wheel_last = -1;
     }
 
-    // ---- the preview camera ----
     const std::uint32_t active =
         cuts ? cuts->active : path ? path->active_camera_id() : 0u;
     CameraPose pose{};
@@ -267,12 +239,9 @@ void OverlayPanel::draw_camera_pip(const EditorSnapshot& state) {
     if (path && path->camera_count()) {
         switch (pip_.kind) {
         case pip::PipSourceKind::Master:
-            // The Master preview is the delivered shot: the Anim dock's
-            // edited-camera solo never applies to it.
             if (pip::pip_master_uses_cuts(path->has_master(), cuts && !cuts->cuts.empty())) {
                 have = path->evaluate_master(clock, pose, &lens);
                 edit_cam = camera_cuts::playback_camera(*cuts, clock, false);
-                // A cut strip replays its camera from that camera's first key.
                 const int cut = cuts->cut_at(clock);
                 if (cut >= 0) {
                     double first = 0.0;
@@ -304,12 +273,10 @@ void OverlayPanel::draw_camera_pip(const EditorSnapshot& state) {
         }
     }
     if (!have && pip_.kind != pip::PipSourceKind::Master) {
-        // The chosen camera or key went away: fall back to the Master Shot.
         pip_.kind = pip::PipSourceKind::Master;
         pip_.source_id = 0;
     }
 
-    // ---- the filmmaker edit rule ----
     static KeyList keys;
     pip::PipEditContext context{};
     context.kind = pip_.kind;
@@ -338,7 +305,6 @@ void OverlayPanel::draw_camera_pip(const EditorSnapshot& state) {
         pip_.edit = resolution;
     pip_.status = pip_.edit.status;
 
-    // ---- the lens ----
     double pinned_fov = state.horizontal_fov, pinned_aspect = 0;
     bool aspect_channel = false;
     if (!pip::lens_basis(pinned_fov, pinned_aspect, aspect_channel))
@@ -348,10 +314,6 @@ void OverlayPanel::draw_camera_pip(const EditorSnapshot& state) {
     const double fov = pip::pip_horizontal_fov(shown, lens, pinned_fov, pinned_aspect,
                                                aspect_channel);
 
-    // ---- suspend conditions ----
-    // Every condition under which the view callback would refuse the PiP
-    // camera (bridge_win.cpp panel_view / Collab Follow) suspends here, so
-    // Present never arms a burst that cannot render.
     const bool recording = editor_recording_locks_cameras(editor_recording_status().state);
     pip::PipSuspendInputs suspend{};
     suspend.playing = state.playing;
@@ -368,21 +330,16 @@ void OverlayPanel::draw_camera_pip(const EditorSnapshot& state) {
     suspend.manual_active = state.manual_active;
     suspend.collab_following = collab && collab->connected() && collab->following();
     const bool suspended = pip::pip_suspended(suspend);
-    // Jump brings up the manual camera itself when !state.manual_active, so it
-    // stays enabled whenever the only missing condition is manual_active.
     auto jump_suspend = suspend;
     jump_suspend.manual_active = true;
     const bool jump_blocked = pip::pip_suspended(jump_suspend);
     if (suspended)
         cancel_pip_interaction();
-    // Playback and recording hide the floating window (the frame is the
-    // delivered shot then); it comes back when they end.
     if (state.playing || recording) {
         pip_.jump_pending = false;
         return;
     }
 
-    // ---- the window ----
     const float view_aspect = state.view_width && state.view_height
                                   ? float(state.view_width) / float(state.view_height)
                                   : display.x / display.y;
@@ -405,7 +362,6 @@ void OverlayPanel::draw_camera_pip(const EditorSnapshot& state) {
     const ImVec2 image_b = b;
     pip_.image_rect = ImVec4(image_a.x, image_a.y, image_b.x, image_b.y);
 
-    // RMB-hold see-through fades PiP to 0.30; 3D drag keeps PiP solid (1.0).
     const float pip_alpha = rail_design_ ? rail_design_->see_through_alpha : 1.0f;
     SmallWindows small_windows;
     ImGui::SetNextWindowPos(a);
@@ -425,12 +381,9 @@ void OverlayPanel::draw_camera_pip(const EditorSnapshot& state) {
     }
     auto* dl = ImGui::GetWindowDrawList();
     const float radius = 4.0f * s;
-    // Kara 12-18 raw picture viewport: #0E0E0E fill, soft lift shadow, 4 px radius,
-    // 1 px inside #29292D rim drawn over the image so there is no chrome frame.
     k::DropShadow(dl, ImRect(a, b), 4.0f, ImVec4(0, 0, 0, 0.45f), 32.0f, 12.0f);
     dl->AddRectFilled(a, b, t::U32(t::bg_field), radius);
 
-    // ---- the image ----
     const ImVec2 image_size(std::max(1.0f, image_b.x - image_a.x), std::max(1.0f, image_b.y - image_a.y));
     const bool has_image = pip_.texture && pip_.texture_w && pip_.texture_h;
     if (has_image) {
@@ -438,7 +391,6 @@ void OverlayPanel::draw_camera_pip(const EditorSnapshot& state) {
         dl->AddImageRounded(pip_.texture, image_a, image_b, ImVec2(0, 0), ImVec2(1, 1), tint_ink,
                             radius);
     }
-    // The shot's aspect matte is always drawn (the preview is the delivered frame).
     const auto guide = cinema::decode_framing_flags(editor_framing_grid_flags());
     const std::uint32_t matte = guide.aspect;
     const ImVec4 live = matte_frame(pip_.image_rect, matte);
@@ -534,7 +486,6 @@ void OverlayPanel::draw_camera_pip(const EditorSnapshot& state) {
         }
     }
 
-    // 1 px inside rim (#29292D) over the picture.
     {
         const float th = std::max(1.0f, s);
         dl->AddRect(ImVec2(a.x + th * 0.5f, a.y + th * 0.5f),
@@ -556,7 +507,6 @@ void OverlayPanel::draw_camera_pip(const EditorSnapshot& state) {
     pip_.controls[5] = ImVec4(grip_a.x, grip_a.y, b.x, b.y);
     pip_.controls[6] = ImVec4(a.x, a.y, b.x, b.y);
 
-    // Close button (hover-revealed, Kara .pip__x: #29292D, hover #33333A, pressed #222226).
     bool close = false;
     {
         const Press hit = press("##pip_close", close_a, ImVec2(close_sz, close_sz));
@@ -604,7 +554,6 @@ void OverlayPanel::draw_camera_pip(const EditorSnapshot& state) {
                                    (win_hovered || pip_.resize_drag) ? 1.0f : 0.0f, io.DeltaTime);
         ImGui::GetStateStorage()->SetFloat(ImGui::GetID("##pip_g_fade"), show);
         if (show > 0.01f) {
-            // 7x7 L-shaped corner at 6 px inset from bottom-right with 3 px bend.
             const float x1 = b.x - 6.0f * s, y1 = b.y - 6.0f * s;
             const float x0 = x1 - 7.0f * s, y0 = y1 - 7.0f * s;
             const float r = 3.0f * s;
@@ -624,7 +573,6 @@ void OverlayPanel::draw_camera_pip(const EditorSnapshot& state) {
         }
     }
 
-    // Drag anywhere on the picture (LMB) to move the PiP window.
     {
         const bool over_btn =
             ImGui::IsMouseHoveringRect(close_a, close_b) ||
@@ -649,7 +597,6 @@ void OverlayPanel::draw_camera_pip(const EditorSnapshot& state) {
         }
     }
 
-    // Pending jump completion (triggered via context menu).
     const bool can_jump = have && !jump_blocked && !view_only;
     if (pip_.jump_pending) {
         if (now > pip_.jump_until || jump_blocked) {
@@ -661,8 +608,6 @@ void OverlayPanel::draw_camera_pip(const EditorSnapshot& state) {
         }
     }
 
-    // RMB aim (and wheel) over the image; a short RMB click without drag opens
-    // the camera source & viewport options menu.
     const bool can_edit = have && !suspended && editable(pip_.edit.status);
     const bool image_hovered =
         win_hovered && !pip_.menu_open && !pip_.window_drag && !pip_.resize_drag &&
@@ -757,7 +702,6 @@ void OverlayPanel::draw_camera_pip(const EditorSnapshot& state) {
     if (image_hovered && pip_.aim_active)
         ImGui::SetMouseCursor(ImGuiMouseCursor_None);
 
-    // Context menu (right-click): Source selector + Framing guides + Jump / Swap + Refresh.
     pip_.menu_open = false;
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(6.0f * s, 6.0f * s));
     ImGui::PushStyleVar(ImGuiStyleVar_PopupRounding, 6.0f * s);
@@ -846,7 +790,6 @@ void OverlayPanel::draw_camera_pip(const EditorSnapshot& state) {
         return;
     }
 
-    // ---- the capture request for the next Present ----
     request.visible = true;
     request.capture_allowed = !suspended && have;
     request.has_target = have;
@@ -858,7 +801,6 @@ void OverlayPanel::draw_camera_pip(const EditorSnapshot& state) {
     cinema::Settings cine{};
     const bool have_cine = editor_cinema_config(cine);
     if (have) {
-        // Master: the shot's cinema on every camera at the timeline clock.
         const auto timing_of = pip::pip_target_timing(pip_.kind, clock, edit_time, edit_cam == active);
         request.target.pose = shown;
         request.target.lens_scale = lens;
@@ -878,9 +820,6 @@ void OverlayPanel::draw_camera_pip(const EditorSnapshot& state) {
     print.add(fov, 1e-2).add(lens, 1e-5).add(edit_time, 1e-3).add(request.target.time, 1e-3);
     print.add(std::uint64_t(request.target.apply_cinema));
     print.add(std::uint64_t(revision));
-    // The scene the camera looks at: props, lights, characters, poses, FX
-    // cues, the FX filter, live drags, cinematography and the look. The
-    // aspect matte and guides are ImGui-only and never recapture.
     {
         pip::PipSceneInputs scene{};
         if (const auto config = editor_scene_sandbox_snapshot())
@@ -909,4 +848,4 @@ void OverlayPanel::draw_camera_pip(const EditorSnapshot& state) {
     request.fingerprint = print.value();
 }
 
-} // namespace dolly
+}

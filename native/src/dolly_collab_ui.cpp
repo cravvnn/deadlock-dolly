@@ -44,17 +44,14 @@ namespace t = rail_theme;
 namespace ss = scene_sandbox;
 namespace sr = scene_sandbox_runtime;
 
-constexpr const char* kDot = "\xC2\xB7"; // U+00B7, in every Kara font
+constexpr const char* kDot = "\xC2\xB7";
 
-// ---- small Kara controls ---------------------------------------------------------------------
 enum class Btn { Primary, Default, Quiet, On };
 
 float button_width(const char* label, bool glyph) {
     return std::ceil(k::TextWidth(label, k::Role::Label)) + (glyph ? 22.0f : 0.0f) + 24.0f;
 }
 
-// Kara's button: accent Primary, button/default Default, a bare Quiet one
-// that fills under the pointer, and On (selected fill plus an accent edge).
 bool kara_button(const char* id, const char* label, ImVec2 at, float w, float h, float s,
                  Btn style, const char* tip = nullptr, const Ico* glyph = nullptr,
                  bool enabled = true) {
@@ -65,7 +62,6 @@ bool kara_button(const char* id, const char* label, ImVec2 at, float w, float h,
     const ImVec2 b(at.x + w, at.y + h);
     ImU32 ink = t::U32(t::text_primary);
     if (!enabled) {
-        // Disabled: a faded resting Default fill with dim ink and no hover.
         dl->AddRectFilled(at, b, tint(t::button_default, .5f), 4.0f * s);
         ink = t::U32(t::text_dim);
     } else {
@@ -113,8 +109,6 @@ bool kara_button(const char* id, const char* label, ImVec2 at, float w, float h,
     return p.clicked;
 }
 
-// Kara's Dolly / Field without the search glyph (the room code input; the
-// settings page passes its own text flags for a name or a passcode).
 constexpr ImGuiInputTextFlags kCodeFieldFlags =
     ImGuiInputTextFlags_CharsUppercase | ImGuiInputTextFlags_CharsNoBlank;
 bool kara_field(const char* id, char* buf, std::size_t size, const ImRect& r, float s,
@@ -165,7 +159,6 @@ bool kara_field(const char* id, char* buf, std::size_t size, const ImRect& r, fl
     return hit;
 }
 
-// A two-segment Kara tab control (Relay | Local LAN); returns the clicked one.
 int segmented(const char* id, const char* const labels[2], int current, ImVec2 at, float h,
               float s) {
     auto* dl = ImGui::GetWindowDrawList();
@@ -201,7 +194,6 @@ int segmented(const char* id, const char* const labels[2], int current, ImVec2 a
     return clicked;
 }
 
-// Kara's switch with a Small label to its right.
 float switch_width(const char* label) {
     return 30.0f + 8.0f + std::ceil(k::TextWidth(label, k::Role::Small));
 }
@@ -225,9 +217,6 @@ bool kara_switch(const char* id, const char* label, bool on, ImVec2 at, float h,
     return p.clicked;
 }
 
-// Kara's slider: a field-coloured track with an accent fill to the knob.
-// Click or drag anywhere on it; returns true while the value changed this
-// frame and sets `released` the frame the drag ends.
 bool kara_slider(const char* id, float& value, float lo, float hi, ImVec2 at, float w, float h,
                  float s, const char* tip, bool* released) {
     const Press p = press(id, at, ImVec2(w, h));
@@ -262,7 +251,6 @@ bool kara_slider(const char* id, float& value, float lo, float hi, ImVec2 at, fl
     return changed;
 }
 
-// Kara's Back button: a quiet pill with a left chevron and its label.
 bool back_button(const char* id, const char* label, ImVec2 at, float h, float s,
                  const char* tip) {
     const float w = (std::ceil(k::TextWidth(label, k::Role::Label)) + 40.0f) * s;
@@ -283,7 +271,6 @@ bool back_button(const char* id, const char* label, ImVec2 at, float h, float s,
     return p.clicked;
 }
 
-// The room state's dot colour.
 ImU32 state_ink(const CollabSnapshot* snap) {
     if (!snap)
         return t::U32(t::text_dim);
@@ -305,7 +292,6 @@ const ss::Item* scene_item(const SceneSandboxConfig* scene, std::uint32_t uid) {
     return nullptr;
 }
 
-// The peer's live activity line: the published one, else derived.
 std::string peer_activity(const CollabSnapshot& snap, const CollabPeer& peer,
                           const SceneSandboxConfig* scene) {
     if (peer.activity[0])
@@ -325,9 +311,6 @@ std::string peer_activity(const CollabSnapshot& snap, const CollabPeer& peer,
     return "Idle";
 }
 
-// A floating Kara pill on the viewport: peer-coloured dot, `title` in
-// BodyMedium, then an optional `chip` (role) or Small `sub` line; centred on
-// `anchor.x` with its bottom `lift` px above `anchor.y` and a pointer.
 ImVec4 viewport_tag(ImDrawList* dl, ImVec2 anchor, float lift, float s, std::uint32_t rgba,
                     const char* title, const char* chip, const char* sub, ImVec2 screen,
                     bool pointer = true) {
@@ -380,14 +363,11 @@ ImVec2 to_im(const VisualizationPoint& p) {
 bool lower_contains(const std::string& haystack, const char* needle) {
     return icontains(haystack.c_str(), needle);
 }
-} // namespace
+}
 
-// ---- test / capture setters ------------------------------------------------------------------
 void OverlayPanel::set_studio_collab_query(const char* text) noexcept {
     std::snprintf(studio_collab_query_, sizeof(studio_collab_query_), "%s", text ? text : "");
     studio_collab_cursor_ = 0;
-    // An active field keeps its own copy of the text: release it so the new
-    // query shows, then hand the focus back.
     if (ImGui::GetCurrentContext()) {
         ImGui::ClearActiveID();
         studio_collab_focus_ = studio_collab_open_;
@@ -407,10 +387,9 @@ void OverlayPanel::set_studio_collab_passcode(const char* text) noexcept {
         ImGui::ClearActiveID();
 }
 
-// ---- Follow smoothness (read by the bridge's view thread) ------------------------------------
 namespace {
 std::atomic<float> gCollabFollowTau{kCollabFollowTauDefault};
-} // namespace
+}
 float collab_follow_tau() noexcept {
     return gCollabFollowTau.load(std::memory_order_relaxed);
 }
@@ -454,7 +433,7 @@ void OverlayPanel::update_collab_timeline_at(const EditorSnapshot& state, double
         sr::clear_anim_scrub();
         m.mirroring = false;
         m.mirror_peer = 0;
-        m.sent = false; // lead again from wherever the ride ended
+        m.sent = false;
     }
     if (!connected) {
         m.sent = false;
@@ -465,7 +444,6 @@ void OverlayPanel::update_collab_timeline_at(const EditorSnapshot& state, double
         const bool loop = followed->looping();
         const bool playing = followed->playing();
         if (!m.mirroring || m.mirror_peer != followed->peer_id) {
-            // Watching starts: the dock's own Play stops; the clock snaps.
             sr::set_anim_playing(false);
             m.mirroring = true;
             m.mirror_peer = followed->peer_id;
@@ -489,8 +467,6 @@ void OverlayPanel::update_collab_timeline_at(const EditorSnapshot& state, double
         };
         const double dt = std::clamp(now - m.mirror_last, 0.0, 0.1);
         m.mirror_last = now;
-        // Where the peer is now: its last playhead, run on at 1x while it
-        // plays (at most a second past a stalled feed).
         double expected = double(m.net_playhead);
         if (playing)
             expected += std::min(now - m.net_at, 1.0);
@@ -501,19 +477,14 @@ void OverlayPanel::update_collab_timeline_at(const EditorSnapshot& state, double
         if (loop && duration > 0.0)
             drift = std::remainder(drift, duration);
         if (std::abs(drift) > 0.75)
-            m.mirror_time = expected; // a seek, a loop jump or a long stall
+            m.mirror_time = expected;
         else
             m.mirror_time += drift * (1.0 - std::exp(-dt / (playing ? 0.3 : 0.06)));
         m.mirror_time = wrap(m.mirror_time);
-        // Only run Stage FX cues while the followed peer is actually playing,
-        // so paused viewers do not spawn or loop particles when the host adds
-        // or selects a cue at the held playhead.
         sr::set_anim_scrub(m.mirror_time,
                            duration > 0.0 ? duration : std::max(m.mirror_time, 1.0), playing);
         return;
     }
-    // Leading: publish this editor's own playback and clean-view (Guides off)
-    // state so followers can mirror both the Anim clock and hidden guides.
     const auto timeline = editor_scene_anim_snapshot();
     const bool clean = local_camera_preview_clean();
     const auto clock = sr::anim_clock();
@@ -564,8 +535,6 @@ void OverlayPanel::update_collab_drag_lock(const EditorSnapshot& state) {
     const auto collab = editor_collab_snapshot();
     const bool connected = collab && collab->connected() && state.stage;
     const bool may_lock = connected && collab->can_edit();
-    // The object a live gesture is moving: the gizmo (mouse or modal G / R /
-    // S), a bone ring, an IK diamond or a bone modal on a character.
     std::uint32_t moving = 0;
     if (sandbox.gizmo.active)
         moving = sandbox.gizmo.uid;
@@ -603,7 +572,6 @@ void OverlayPanel::release_collab_drag_lock() noexcept {
     collab_drag_uid_ = 0;
 }
 
-// ---- viewport presence -----------------------------------------------------------------------
 void OverlayPanel::draw_collab_presence(const EditorSnapshot& state, int pass) {
     CollabDrawn& drawn = collab_frame_drawn();
     const auto collab = editor_collab_snapshot();
@@ -625,11 +593,6 @@ void OverlayPanel::draw_collab_presence(const EditorSnapshot& state, int pass) {
     const auto scene = editor_scene_sandbox_snapshot();
     const std::uint32_t count = std::min<std::uint32_t>(collab->peer_count, kCollabMaxPeers);
 
-    // 1. Remote cameras: a colored frustum (apex edges, near plane, up
-    //    triangle and a faint filled plane) with the peer's name tag above.
-    //    Hide both the peer this view follows and any peer following this
-    //    view (they ride in the same camera; followers show in the glass pill
-    //    instead so their frustum never blocks the director's screen).
     const bool peers_shown = geometry ? collab_show_cameras_ : collab_show_tags_;
     for (std::uint32_t i = 0; peers_shown && i < count; ++i) {
         const CollabPeer& peer = collab->peers[i];
@@ -661,7 +624,6 @@ void OverlayPanel::draw_collab_presence(const EditorSnapshot& state, int pass) {
             }
             any = true;
         };
-        // The faint plane first, under its edges.
         VisualizationPoint corner[4]{};
         bool plane = true;
         for (int c = 0; c < 4; ++c)
@@ -700,7 +662,6 @@ void OverlayPanel::draw_collab_presence(const EditorSnapshot& state, int pass) {
             ++drawn.frustums;
             continue;
         }
-        // The tag rides above the up triangle (else the eye).
         ImVec2 anchor;
         if (up_on)
             anchor = to_im(up[1]);
@@ -773,10 +734,6 @@ void OverlayPanel::draw_collab_presence(const EditorSnapshot& state, int pass) {
     dl->PopClipRect();
 }
 
-// ---- the Anim dock's mirror banner -----------------------------------------------------------
-// A glass pill centred above the Anim dock while its clock mirrors the
-// followed peer: the peer's dot, "Following <Name> . Viewing timeline", then
-// Copy to mine (kCollabOpCopyPeerTimeline) and Stop (Follow off).
 void OverlayPanel::draw_collab_timeline_banner(const ImVec4& dock) {
     const auto collab = editor_collab_snapshot();
     const CollabPeer* peer = collab && collab->mirroring_timeline()
@@ -819,7 +776,6 @@ void OverlayPanel::draw_collab_timeline_banner(const ImVec4& dock) {
                 peer_ink(peer->color_rgba, .85f), h * .5f, 0, 1.25f * s);
     const float cy = (a.y + b.y) * .5f;
     float x = a.x + 14.0f * s;
-    // The peer's dot, pulsing softly while its timeline plays.
     const float pulse = peer->playing() ? .5f + .5f * std::sin(float(ImGui::GetTime()) * 5.0f)
                                         : 0.0f;
     dl->AddCircleFilled(ImVec2(x + 5.0f * s, cy), (6.0f + 3.0f * pulse) * s,
@@ -857,10 +813,6 @@ void OverlayPanel::draw_collab_timeline_banner(const ImVec4& dock) {
     collab_frame_drawn().timeline_banner = true;
 }
 
-// ---- the "Following you" pill ----------------------------------------------------------------
-// Matches the mirror banner's Kara glass pill: colored peer dot(s) +
-// "<Name> . Following you" so viewers riding this camera stay visible without
-// drawing their frustum across the director's screen.
 void OverlayPanel::draw_collab_followers_banner(const EditorSnapshot&) {
     const auto collab = editor_collab_snapshot();
     if (!collab || !collab->connected() || !rail_design_)
@@ -900,7 +852,6 @@ void OverlayPanel::draw_collab_followers_banner(const EditorSnapshot&) {
     const float h = 36.0f * s;
     const float w = (14.0f + dots_w + 8.0f + lead_w + tail_w + 14.0f) * s;
 
-    // Anchor centered above the Anim dock (or above the timeline banner when both are up).
     float cx = screen.x * .5f;
     float top = screen.y - 54.0f * s;
     const ImVec4 dock = anim_.rects[0];
@@ -945,7 +896,6 @@ void OverlayPanel::draw_collab_followers_banner(const EditorSnapshot&) {
     collab_frame_drawn().followers_banner = true;
 }
 
-// ---- the Collab modal ------------------------------------------------------------------------
 void OverlayPanel::draw_studio_collab(const EditorSnapshot& state) {
     if (!rail_design_)
         return;
@@ -962,8 +912,6 @@ void OverlayPanel::draw_studio_collab(const EditorSnapshot& state) {
     const bool host = connected && snap->host();
     const auto scene = editor_scene_sandbox_snapshot();
     const char* query = studio_collab_query_;
-    // The inline settings page (Settings... / Collab settings...): the name
-    // field starts from this peer's published name.
     auto open_settings = [&] {
         if (connected) {
             if (const CollabPeer* me = snap->find(snap->local_peer_id))
@@ -983,7 +931,6 @@ void OverlayPanel::draw_studio_collab(const EditorSnapshot& state) {
         p[1] = a1;
         return d.send(EditorAction::CollabCommand, value, &p);
     };
-    // pose[1..4] carry the four code chunks; pose[5..6] stay 0.
     auto join = [&](const char* code) {
         static_assert(kCollabCodeChunks == 4, "CollabCommand join packs pose[1..4]");
         double chunks[kCollabCodeChunks]{};
@@ -996,19 +943,16 @@ void OverlayPanel::draw_studio_collab(const EditorSnapshot& state) {
         return d.send(EditorAction::CollabCommand, double(studio_collab_mode_), &p);
     };
 
-    // The list: section headers, peers and the room's actions, all filtered
-    // by the one field.
-    // A row that opens the inline settings page instead of sending an op.
     constexpr unsigned kOpenSettings = 0xFFFFu;
     struct Row {
-        int kind = 0; // 0 section, 1 peer, 2 action
+        int kind = 0;
         std::string title, sub, chip;
         Ico glyph = Ico::People;
         int peer = -1;
         unsigned op = 0;
         double value = 0, a1 = 0;
         bool close = false;
-        std::string code; // a Join row's room code
+        std::string code;
     };
     std::vector<Row> rows;
     std::vector<int> selectable;
@@ -1091,7 +1035,6 @@ void OverlayPanel::draw_studio_collab(const EditorSnapshot& state) {
         action(Ico::Leave, "Leave room", "Disconnect; the stage stays as it is now",
                kCollabOpLeave, 0, 0, false);
     } else {
-        // A room code typed into the filter joins straight from the list.
         std::string typed;
         for (const char* c = query; *c; ++c)
             if (!std::isspace(static_cast<unsigned char>(*c)))
@@ -1136,7 +1079,7 @@ void OverlayPanel::draw_studio_collab(const EditorSnapshot& state) {
         if (r.kind == 1) {
             const CollabPeer& peer = snap->peers[std::size_t(r.peer)];
             if (peer.self() || !peer.camera_valid())
-                return; // nothing to fly to (the row's Jump is disabled too)
+                return;
             send_op(kCollabOpJumpPeer, double(peer.peer_id));
         } else if (r.op == kCollabOpJoin) {
             join(r.code.c_str());
@@ -1149,7 +1092,6 @@ void OverlayPanel::draw_studio_collab(const EditorSnapshot& state) {
             studio_collab_open_ = false;
     };
 
-    // ---- layout (Quick Search's card, design px) ----
     constexpr float kTop = 50.0f, kRow = 44.0f, kSection = 28.0f, kFoot = 34.0f, kListPad = 6.0f;
     const bool warn = snap && ((connected && snap->warning()) ||
                                (snap->state == kCollabError && snap->notice[0]));
@@ -1166,8 +1108,6 @@ void OverlayPanel::draw_studio_collab(const EditorSnapshot& state) {
     const float list_room =
         std::max(kRow * s, dh - card_y - (head_h + kFoot + 2 * kListPad + 60.0f) * s);
     const float list_wanted = list_wanted_dp * s;
-    // Up to 12 rows before the list scrolls: a Host's full room (three
-    // peers, seven actions, two headers) shows whole at 1080p.
     const float list_h = std::min({list_wanted, 12.0f * kRow * s, list_room});
     const float card_h = std::round((head_h + 2 * kListPad + kFoot) * s + list_h);
     const ImVec2 ca(std::round((dw - card_w) * .5f), card_y);
@@ -1196,7 +1136,6 @@ void OverlayPanel::draw_studio_collab(const EditorSnapshot& state) {
         return;
     }
 
-    // Search bar.
     const float esc_w = keycap_width("Esc") * s;
     const bool was_empty = studio_collab_query_[0] == 0;
     if (search_field("##studio-collab-query", studio_collab_query_,
@@ -1212,7 +1151,6 @@ void OverlayPanel::draw_studio_collab(const EditorSnapshot& state) {
     keycap(dl, "Esc", ImVec2(cb.x - 14.0f * s - esc_w, ca.y + 15.0f * s), s);
     hairline(dl, ca.x + s, cb.x - s, ca.y + kTop * s, s);
 
-    // ---- room strip ----
     const float sx0 = ca.x + 14.0f * s, sx1 = cb.x - 14.0f * s;
     const float sy = ca.y + kTop * s;
     bool code_active = false, code_entered = false;
@@ -1224,7 +1162,6 @@ void OverlayPanel::draw_studio_collab(const EditorSnapshot& state) {
             dl->AddCircle(ImVec2(x + 5.0f * s, cy), 8.5f * s, tint(kCollabLive, .35f), 24,
                           1.2f * s);
         x += 20.0f * s;
-        // Room badge: the code in BodyMedium on the field colour.
         const char* code = snap->room_code[0] ? snap->room_code : "DOLLY-......";
         const float code_w = (std::ceil(k::TextWidth(code, k::Role::BodyMedium)) + 22.0f) * s;
         dl->AddRectFilled(ImVec2(x, cy - 15.0f * s), ImVec2(x + code_w, cy + 15.0f * s),
@@ -1276,7 +1213,6 @@ void OverlayPanel::draw_studio_collab(const EditorSnapshot& state) {
                         &leave_glyph))
             send_op(kCollabOpLeave);
     } else {
-        // Row 1: transport tabs, the workshop switch and Host Stage.
         const float r1 = sy + 12.0f * s;
         static const char* const kModes[2] = {"Relay", "Local LAN"};
         const int picked = segmented("##collab-mode", kModes, studio_collab_mode_,
@@ -1300,7 +1236,6 @@ void OverlayPanel::draw_studio_collab(const EditorSnapshot& state) {
                         ImVec2(sx1 - host_w - 14.0f * s - sw, r1), 30.0f * s, s,
                         "Guests join as Viewers: they watch while you present."))
             studio_collab_workshop_ = !studio_collab_workshop_;
-        // Row 2: the room code, Join and the desktop settings.
         const float r2 = r1 + 40.0f * s;
         const char* settings = "Settings...";
         const float set_w = button_width(settings, false) * s;
@@ -1339,8 +1274,6 @@ void OverlayPanel::draw_studio_collab(const EditorSnapshot& state) {
     }
     hairline(dl, ca.x + s, cb.x - s, list_top, s);
 
-    // Keyboard: Up / Down walk the runnable rows, Enter runs (unless the room
-    // code field owns it).
     if (count && !code_active) {
         if (ImGui::IsKeyPressed(ImGuiKey_DownArrow, true)) {
             studio_collab_cursor_ = (studio_collab_cursor_ + 1) % count;
@@ -1357,7 +1290,6 @@ void OverlayPanel::draw_studio_collab(const EditorSnapshot& state) {
          ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false)))
         run = selectable[std::size_t(studio_collab_cursor_)];
 
-    // ---- the list ----
     const ImVec2 list_at(ca.x + kListPad * s, list_top + kListPad * s);
     const bool list_scrolls = list_wanted > list_h + .5f;
     ImGui::SetCursorScreenPos(list_at);
@@ -1394,11 +1326,8 @@ void OverlayPanel::draw_studio_collab(const EditorSnapshot& state) {
         const ImVec2 p0(origin.x, y);
         const ImVec2 p1(p0.x + row_w, p0.y + (kRow - 2.0f) * s);
         y += kRow * s;
-        // Channel 0 takes the row fill (painted once the row's hover state is
-        // known); the inline controls and the text draw on channel 1 above it.
         rdl->ChannelsSplit(2);
         rdl->ChannelsSetCurrent(1);
-        // Inline controls first (they sit on top of the row's press area).
         float right = p1.x - 12.0f * s;
         const float cy = (p0.y + p1.y) * .5f;
         bool control_hovered = false;
@@ -1436,8 +1365,6 @@ void OverlayPanel::draw_studio_collab(const EditorSnapshot& state) {
                     right -= 6.0f * s;
                     if (peer.role != kCollabRoleHost) {
                         const bool editor = peer.role == kCollabRoleEditor;
-                        // The action, not the state (the role chip beside
-                        // the name shows the state), as on the desktop.
                         if (inline_button("##role", editor ? "Make Viewer" : "Make Editor",
                                           Btn::Default,
                                           editor ? "Make a Viewer: they can watch, not edit."
@@ -1456,7 +1383,6 @@ void OverlayPanel::draw_studio_collab(const EditorSnapshot& state) {
                                   peer.camera_valid())) {
                     send_op(kCollabOpJumpPeer, double(peer.peer_id));
                 }
-                // Copy this peer's Anim timeline over mine (an Editor or the Host).
                 if (peer.has_timeline()) {
                     char copy_tip[96];
                     std::snprintf(copy_tip, sizeof(copy_tip),
@@ -1513,7 +1439,6 @@ void OverlayPanel::draw_studio_collab(const EditorSnapshot& state) {
             const float iw = k::TextWidth(initial, k::Role::BodyMedium) * s;
             k::PaintText(rdl, k::Role::BodyMedium, initial, ImVec2(c.x - iw * .5f, cy - 9.0f * s),
                          18, peer_ink(peer.color_rgba));
-            // Status dot: green while live, amber while dragging.
             const ImVec2 dot(c.x + 10.0f * s, cy + 10.0f * s);
             rdl->AddCircleFilled(dot, 4.5f * s, t::U32(t::bg_surface), 12);
             rdl->AddCircleFilled(dot, 3.2f * s,
@@ -1566,7 +1491,6 @@ void OverlayPanel::draw_studio_collab(const EditorSnapshot& state) {
     }
     ImGui::EndChild();
 
-    // Footer: the keys that drive the list and the result count.
     const float foot_y = cb.y - kFoot * s;
     hairline(dl, ca.x + s, cb.x - s, foot_y, s);
     {
@@ -1627,7 +1551,6 @@ void OverlayPanel::draw_studio_collab_settings(const EditorSnapshot&) {
         return d.send(EditorAction::CollabCommand, value, &p);
     };
 
-    // ---- layout (design px) ----
     constexpr float kTop = 50.0f, kHead = 26.0f, kField = 30.0f, kGap = 10.0f, kSwitch = 30.0f,
                     kFoot = 46.0f;
     const float body_dp = 8.0f + (kHead + kField + kGap) * 2.0f + (kHead + 3.0f * kSwitch + kGap) +
@@ -1664,7 +1587,6 @@ void OverlayPanel::draw_studio_collab_settings(const EditorSnapshot&) {
     }
     collab_frame_drawn().settings_view = true;
 
-    // Header: Back, the title, the room it applies to and the Esc cap.
     const float sx0 = ca.x + 16.0f * s, sx1 = cb.x - 16.0f * s;
     bool back = back_button("##collab-settings-back", "Back", ImVec2(ca.x + 10.0f * s,
                                                                     ca.y + 11.0f * s),
@@ -1699,7 +1621,6 @@ void OverlayPanel::draw_studio_collab_settings(const EditorSnapshot&) {
     };
     bool any_field_active = false;
 
-    // 1. Display name.
     section("Display name", connected ? "Shown to everyone in the room" : "Used in the next room");
     {
         const char* apply = "Apply";
@@ -1729,7 +1650,6 @@ void OverlayPanel::draw_studio_collab_settings(const EditorSnapshot&) {
         y += (kField + kGap) * s;
     }
 
-    // 2. Room passcode.
     const bool has_pass = snap && (snap->flags & kCollabHasPasscode) != 0;
     const char* pass_aside = connected
                                  ? (has_pass ? "Set · applies to next room" : "Applies to next room")
@@ -1761,7 +1681,6 @@ void OverlayPanel::draw_studio_collab_settings(const EditorSnapshot&) {
         y += (kField + kGap) * s;
     }
 
-    // 3. Viewport presence (local only, saved with the layout).
     section("Viewport presence", "Only on this screen");
     {
         struct Toggle {
@@ -1791,7 +1710,6 @@ void OverlayPanel::draw_studio_collab_settings(const EditorSnapshot&) {
         y += kGap * s;
     }
 
-    // 4. Follow mode.
     section("Follow mode");
     {
         const float cy = y + 17.0f * s;
@@ -1836,7 +1754,6 @@ void OverlayPanel::draw_studio_collab_settings(const EditorSnapshot&) {
         y += (kSwitch + kGap) * s;
     }
 
-    // Footer: the Desktop window (Relay URL, LAN port) and the keys.
     const float foot_y = cb.y - kFoot * s;
     hairline(dl, ca.x + s, cb.x - s, foot_y, s);
     {
@@ -1866,4 +1783,4 @@ void OverlayPanel::draw_studio_collab_settings(const EditorSnapshot&) {
         studio_collab_focus_ = true;
     }
 }
-} // namespace dolly
+}

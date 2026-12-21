@@ -1,4 +1,3 @@
-// Bone Picker ImGui presentation; GPU resources belong to the overlay renderer.
 #include "dolly_overlay_panel.hpp"
 #include "dolly_ui_tokens_generated.hpp"
 #include "dolly_rail_design.hpp"
@@ -9,7 +8,6 @@
 #include <cstdio>
 
 namespace dolly {
-// Picker presentation uses the renderer's borrowed portrait interface.
 void OverlayPanel::draw_bone_picker_controls(const EditorSnapshot& state,
                                              const PickerPortrait& portrait) {
     static PickerFrame snapshot;
@@ -73,8 +71,6 @@ void OverlayPanel::draw_bone_picker_controls(const EditorSnapshot& state,
         const bool selected = snapshot.catalog && snapshot.selected >= 0 &&
                               std::size_t(snapshot.selected) < snapshot.catalog->bones.size();
         const float list_height = std::max(64.f, 27.f * std::min(20u, visible_count) + 6);
-        // Stop cleanly above the 190 px bottom transport dock (+ 16 px margin +
-        // 18 px clearance) so Bone Picker never covers the Replay tab or Paused pill.
         const float max_height = std::max(360.f * scale, io.DisplaySize.y - 224.f * scale);
         ImGui::SetNextWindowPos(ImVec2(left, 0));
         ImGui::SetNextWindowSize(ImVec2(width, std::min((452 + list_height) * scale, max_height)));
@@ -153,7 +149,6 @@ void OverlayPanel::draw_bone_picker_controls(const EditorSnapshot& state,
             k::Notice(snapshot.error);
             k::VGap(8);
         }
-        // Keep selection and actions reachable on short displays; the long rig list scrolls.
         const float list_y = k::CursorY();
         const float available = std::max(64.f, (max_height / scale) - (list_y + 22 + 174));
         auto box = k::Place(401, std::min(list_height, available));
@@ -256,9 +251,6 @@ void OverlayPanel::draw_bone_picker_controls(const EditorSnapshot& state,
 
     if (!snapshot.ready || snapshot.preview || !snapshot.catalog || snapshot.finishing)
         return;
-    // A real transparent ImGui hit surface owns clicks in the scene. Merely
-    // inspecting global mouse transitions outside every window loses clicks
-    // when ImGui considers their initial press to belong to the game.
     const float scene_left = left + width + 8;
     const float scene_right = io.DisplaySize.x;
     ImGui::SetNextWindowPos(ImVec2(scene_left, 0), ImGuiCond_Always);
@@ -346,4 +338,4 @@ void OverlayPanel::draw_bone_picker_controls(const EditorSnapshot& state,
     ImGui::End();
 }
 
-} // namespace dolly
+}

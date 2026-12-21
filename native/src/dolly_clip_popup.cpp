@@ -1,21 +1,3 @@
-// The floating Browse clips popup, opened from the Rig drawer's Clips page.
-//
-// A compact two-column layout in Kara's dark design system: a left rail of
-// scope, favorites, category and status facets with live counts; a main
-// column with the search, the virtualized clip list (ImGuiListClipper, a
-// one-word status badge on every row) and a bottom deck holding the focused
-// clip's details, playback controls and actions. The title bar's 3D Preview
-// toggle (off by default) widens the popup by one column for an ImDrawList
-// stick-figure preview, and narrows it back so the viewport stays open.
-// Hovering or selecting a row previews it live on the
-// character in the game (scene_sandbox_runtime::set_clip_preview, no editor
-// action) and on the stick figure, both on the popup's own clock; Apply
-// (action 173), + Chain (an Anim strip, action 181) and Freeze to pose
-// (action 174) are the only commits.
-//
-// Nothing here reads the disk or decodes: the catalog and the decoded clips
-// come from the clip worker (scene_sandbox_runtime::clip_catalog /
-// sample_clip_pose), which answers Loading at once while it works.
 #include "dolly_clip_ui.hpp"
 #include "dolly_overlay_panel.hpp"
 #include "dolly_rail_design.hpp"
@@ -41,7 +23,6 @@ using Popup = SandboxUiState::ClipPopup;
 
 namespace {
 
-// Design px (Kara 1920 x 1080 frame): clean 2-column 632 x 580 clip browser (live in-game preview).
 constexpr float kDefaultWidth = 632, kDefaultHeight = 580;
 constexpr float kMinWidth = 560, kMinHeight = 580;
 constexpr float kPad = 20, kGap = 16, kTitle = 46;
@@ -54,12 +35,8 @@ constexpr float kDeckPad = 12, kDeckGap = 12, kDeckOneRow = 330;
 constexpr float kToggleWidth = 98;
 constexpr float kRowHeight = 28, kFacetHeight = 24;
 constexpr double kHoverDelay = 0.08;
-// Facet display order: All, Idle, Move, Combat, Melee, Ability, Hideout / UI,
-// Other (clip_browse category facets; kClipCategoryLabels holds Ability
-// before Melee).
 constexpr int kCategoryOrder[cb::kCategoryFacets] = {0, 1, 2, 3, 5, 4, 6, 7};
 
-// Badge pills: one subtle tint each.
 struct BadgeLook {
     ImVec4 text, fill, edge;
 };
@@ -78,7 +55,6 @@ BadgeLook badge_look(cb::Badge badge) {
 float badge_width(cb::Badge badge) {
     return std::ceil(k::TextWidth(cb::badge_label(badge), k::Role::Chip)) + 12;
 }
-// A 16 px pill whose top-left is `at` (screen px). Returns its design width.
 float paint_badge(ImDrawList* dl, ImVec2 at, cb::Badge badge) {
     const float s = k::Scale();
     const float w = badge_width(badge);
@@ -100,7 +76,6 @@ ImRect snap(ImRect r) {
     r.Max.y = std::round(r.Max.y);
     return r;
 }
-// "1,234"
 std::string grouped(std::size_t value) {
     std::string digits = std::to_string(value), out;
     for (std::size_t at = 0; at < digits.size(); ++at) {
@@ -120,8 +95,6 @@ const sr::ClipRow* find_row(const Popup& popup, std::uint32_t id) {
     return nullptr;
 }
 
-// The one place the popup hands the runtime a preview, so it never repeats
-// one and only ever clears its own.
 void show_preview(Popup& popup, std::uint32_t uid, std::uint32_t id, float time, int in_place) {
     if (!uid || !id) {
         if (popup.preview_id)
@@ -159,7 +132,6 @@ void rebuild(Popup& popup, const SandboxUiState::Clips& clips) {
     static const std::vector<sr::ClipRow> kNone;
     cb::filter(popup.catalog ? popup.catalog->rows : kNone, clips.favorites, query,
                popup.filtered);
-    // The selection follows its clip through a new filter.
     popup.cursor = -1;
     if (popup.selected && popup.catalog)
         for (std::size_t at = 0; at < popup.filtered.visible.size(); ++at)
@@ -169,7 +141,6 @@ void rebuild(Popup& popup, const SandboxUiState::Clips& clips) {
             }
 }
 
-// A facet row of the left pane (24 px): label or badge pill, count flush right.
 bool facet_row(const char* id, const char* label, int count, bool known, bool selected,
                int badge, bool star, ImVec4& rect_out) {
     const float s = k::Scale();
@@ -213,8 +184,6 @@ bool facet_row(const char* id, const char* label, int count, bool known, bool se
     return clicked;
 }
 
-// One 28 px list row. Returns 1 for a click, 2 for a click on its star and 3
-// for a double-click.
 int list_row(const ImRect& rect, const sr::ClipRow& row, bool selected, bool applied,
              bool favorite, bool show_owner, bool& hovered, ImVec4* star_out) {
     const float s = k::Scale();
@@ -254,7 +223,6 @@ int list_row(const ImRect& rect, const sr::ClipRow& row, bool selected, bool app
                              : star_hover ? t::text_muted
                                           : t::text_dim),
                       favorite, 1.0f * s);
-    // Right: the duration in a fixed column, the badge before it.
     const float width = rect.GetWidth() / s;
     float right = width - 10;
     char duration[24];
@@ -270,8 +238,6 @@ int list_row(const ImRect& rect, const sr::ClipRow& row, bool selected, bool app
     const float bw = badge_width(badge);
     paint_badge(dl, ImVec2(rect.Min.x + (right - bw) * s, rect.Min.y + 6 * s), badge);
     right -= bw + 8;
-    // A decoded clip that loops without a seam (its last frame repeats the
-    // first): a quiet gold infinity. Cached metadata only; never decodes.
     if (sr::clip_seamless_state(row.id) == 1) {
         k::PaintInfinity(dl, ImVec2(rect.Min.x + (right - 7) * s, (rect.Min.y + rect.Max.y) * .5f),
                          11 * s, t::U32(t::camera_marker_selected), 1.2f * s);
@@ -282,7 +248,6 @@ int list_row(const ImRect& rect, const sr::ClipRow& row, bool selected, bool app
                            "without a visible seam.");
         right -= 14 + 8;
     }
-    // Name, then a subtle owner tag in All heroes & shared.
     const float left = 28;
     const float room = std::max(0.0f, right - left);
     std::string owner;
@@ -307,9 +272,6 @@ int list_row(const ImRect& rect, const sr::ClipRow& row, bool selected, bool app
     return clicked;
 }
 
-// The stick-figure canvas: a dark viewport with a perspective ground grid, a
-// soft contact shadow and the skeleton drawn far to near (left blue, right
-// gold, centre white).
 void draw_stage(ImDrawList* dl, const ImRect& canvas, Popup& popup, bool fresh) {
     const float s = k::Scale();
     dl->AddRectFilledMultiColor(canvas.Min, canvas.Max, t::U32(t::Rgb(ui::rail::STAGE_TOP)),
@@ -328,8 +290,6 @@ void draw_stage(ImDrawList* dl, const ImRect& canvas, Popup& popup, bool fresh) 
     if (!camera.valid)
         return;
     dl->PushClipRect(canvas.Min, canvas.Max, true);
-    // Ground grid on z = 0 around the character, in world steps so it slides
-    // under root motion; lines fade with distance.
     {
         float step = 16.0f;
         while (step * 4.0f < popup.radius)
@@ -368,7 +328,6 @@ void draw_stage(ImDrawList* dl, const ImRect& canvas, Popup& popup, bool fresh) 
                 }
             }
     }
-    // Contact shadow under the pelvis.
     {
         std::array<ImVec2, 28> ring{};
         int count = 0;
@@ -388,7 +347,6 @@ void draw_stage(ImDrawList* dl, const ImRect& canvas, Popup& popup, bool fresh) 
                                         t::U32(ImVec4(0, 0, 0, layer ? .34f : .22f)));
         }
     }
-    // The skeleton, far to near; far bones a little darker so crossing limbs read.
     cb::project_rig(camera, stick, pos, popup.projected);
     const auto& p = popup.projected;
     if (!p.count) {
@@ -445,8 +403,7 @@ void draw_stage(ImDrawList* dl, const ImRect& canvas, Popup& popup, bool fresh) 
     dl->PopClipRect();
 }
 
-}  // namespace
-
+}
 
 void clip_popup_close(RailDesignState& d) noexcept {
     try {
@@ -475,11 +432,8 @@ bool OverlayPanel::studio_swap_open() const noexcept {
 }
 
 void OverlayPanel::escape_rail_drawers() noexcept {
-    // Escape cancels an active rail button drag first, restoring original order.
     if (cancel_rail_drag())
         return;
-    // Escape first cancels a Curves key, handle, scrub or transport bar drag;
-    // the drawers stay open for that press.
     if (timeline_ruler_scrubbing_ || timeline_bar_drag_ != 0) {
         if (timeline_ruler_scrubbing_) {
             if (lite_campath_timeline_)
@@ -513,15 +467,11 @@ void OverlayPanel::escape_rail_drawers() noexcept {
         }
         return;
     }
-    // Escape also restores an expanded Curves workspace before closing drawers.
     if (curve_view_ && curve_fullscreen_) {
         curve_fullscreen_ = false;
         return;
     }
-    // Escape also stops the Anim dock's own playback and any scrub.
     stop_anim_transport();
-    // Overlay modals dismiss in priority order before Clip Browser & drawers:
-    // Settings -> Collab -> Quick Search -> FX Browser -> Clip Browser -> Swap model pick -> drawers.
     const int esc_frame = ImGui::GetCurrentContext() ? ImGui::GetFrameCount() : -1;
     if (studio_settings_open_) {
         studio_settings_open_ = false;
@@ -529,7 +479,6 @@ void OverlayPanel::escape_rail_drawers() noexcept {
         return;
     }
     if (studio_collab_open_) {
-        // The inline Collab settings page steps back to the list first.
         if (studio_collab_view_ == 1)
             set_studio_collab_view(0);
         else
@@ -553,7 +502,6 @@ void OverlayPanel::escape_rail_drawers() noexcept {
             return;
         }
         auto& popup = rail_design_->sandbox.clip_popup;
-        // The popup closes first; its own Escape a moment ago already did.
         if (popup.open) {
             clip_popup_close(*rail_design_);
             escape_handled_frame_ = esc_frame;
@@ -585,7 +533,6 @@ void OverlayPanel::draw_clip_popup(const EditorSnapshot& s) {
     auto& clips = sandbox.clips;
     if (!popup.open)
         return;
-    // The character it browses must still be the drawer's live selection.
     const auto scene_ptr = editor_scene_sandbox_snapshot();
     unsigned index = ~0u;
     if (scene_ptr) {
@@ -603,11 +550,6 @@ void OverlayPanel::draw_clip_popup(const EditorSnapshot& s) {
     if (!anim_view_)
         popup.from_dock = false;
     const ss::Item& item = scene_ptr->items[index];
-    // While the Anim dock is open (including when opened from its + Add Clip
-    // button), building the timeline is the point, so + Add to timeline is
-    // primary and double-click / Enter chain the clip onto it; Apply (one
-    // looping clip) stays a secondary button. From the Rig drawer alone, Apply
-    // leads.
     const bool timeline_first = anim_view_;
     const std::uint32_t uid = popup.uid;
     auto& io = ImGui::GetIO();
@@ -617,8 +559,6 @@ void OverlayPanel::draw_clip_popup(const EditorSnapshot& s) {
     const bool first = popup.frame < frame - 1 || !popup.placed;
     popup.frame = frame;
 
-    // Geometry: placed beside the character on first draw, then the user's;
-    // always inside the display.
     const float display_w = io.DisplaySize.x, display_h = io.DisplaySize.y;
     // Live in-game character preview is active on hover/select; omit the redundant right-hand 3D box.
     popup.preview_open = false;
@@ -627,8 +567,6 @@ void OverlayPanel::draw_clip_popup(const EditorSnapshot& s) {
         popup.w = std::round(std::min(kDefaultWidth * sc, display_w - 32 * sc));
         popup.preview_shift = 0;
         popup.h = std::round(std::min(kDefaultHeight * sc, display_h - 32 * sc));
-        // Opposite the character when it is on screen: its pelvis projected
-        // through the live camera.
         bool character_right = false;
         if (const auto info = sr::rig_info(uid)) {
             const std::size_t bones = info->world_origins.size() / 3;
@@ -660,7 +598,6 @@ void OverlayPanel::draw_clip_popup(const EditorSnapshot& s) {
     popup.x = std::round(std::clamp(popup.x, 0.f, std::max(0.f, display_w - popup.w)));
     popup.y = std::round(std::clamp(popup.y, 0.f, std::max(0.f, display_h - popup.h)));
 
-    // Data: catalog, favorites, filter.
     {
         const auto scene = editor_scene_sandbox_snapshot();
         const std::string dir = scene ? std::string(scene->cache_dir.data()) : std::string();
@@ -684,7 +621,6 @@ void OverlayPanel::draw_clip_popup(const EditorSnapshot& s) {
     const bool ready = popup.catalog && popup.catalog->ready;
     const bool building = !popup.catalog || (!popup.catalog->ready && !popup.catalog->failed) ||
                           popup.catalog->shared != popup.shared;
-    // The committed clip (with the drawer's optimistic apply).
     const auto rig_poses = editor_scene_rig_snapshot();
     const rig::Pose* pose = rig_poses ? rig_poses->find(uid) : nullptr;
     std::uint32_t applied = pose ? pose->clip.id : 0u;
@@ -692,7 +628,6 @@ void OverlayPanel::draw_clip_popup(const EditorSnapshot& s) {
         applied = clips.pending_id;
     const bool freezing = clips.freeze.waiting || clips.freeze.streaming;
 
-    // ----- Window -----
     const ImRect win(ImVec2(popup.x, popup.y), ImVec2(popup.x + popup.w, popup.y + popup.h));
     popup.rect = rect4(win);
     clip_popup_rect_ = popup.rect;
@@ -716,7 +651,6 @@ void OverlayPanel::draw_clip_popup(const EditorSnapshot& s) {
                           t::U32(t::bg_surface), 11 * sc);
     }
 
-    // ----- Title bar: drag to move, X closes -----
     const ImRect title(win.Min, ImVec2(win.Max.x, std::round(win.Min.y + kTitle * sc)));
     popup.title_rect = rect4(title);
     const ImRect close(ImVec2(std::round(title.Max.x - 44 * sc), std::round(title.Min.y + 9 * sc)),
@@ -724,7 +658,6 @@ void OverlayPanel::draw_clip_popup(const EditorSnapshot& s) {
     popup.close_rect = rect4(close);
     bool close_now = false;
     {
-        // Kara's (i) left of the close button (3D Preview is always visible; no blue toggle chip).
         const float info_size = k::kInfoButtonSize * sc;
         const ImVec2 info_at(std::round(close.Min.x - 8 * sc - info_size),
                              std::round((close.Min.y + close.Max.y - info_size) * .5f));
@@ -762,7 +695,6 @@ void OverlayPanel::draw_clip_popup(const EditorSnapshot& s) {
                                  "Enter or double-click adds the clip to the Anim timeline, Esc closes."
                                : "Up/Down browse, hover or select to preview live on the character, "
                                  "Enter or double-click applies, Esc closes.");
-        // "Browse clips · Abrams".
         const float ty = title.Min.y + 14 * sc;
         k::PaintText(dl, k::Role::Title, "Browse clips", ImVec2(title.Min.x + kPad * sc, ty), 18,
                      t::U32(t::text_primary));
@@ -775,8 +707,6 @@ void OverlayPanel::draw_clip_popup(const EditorSnapshot& s) {
                           t::U32(t::border_soft));
     }
 
-    // Columns: the facet rail, the main column (list and deck) and, with 3D
-    // Preview on, the stick-figure column.
     const float body_top = std::round(title.Max.y + 16 * sc);
     const float body_bottom = std::round(win.Max.y - 18 * sc);
     const float left_x = std::round(win.Min.x + kPad * sc);
@@ -786,13 +716,10 @@ void OverlayPanel::draw_clip_popup(const EditorSnapshot& s) {
     const float mid_x = std::round(left_x + (kLeftWidth + kGap) * sc);
     const float mid_w = std::max(200.f, (main_right - mid_x) / sc);
     const float body_h = (body_bottom - body_top) / sc;
-    // The deck under the list: header, details, Time, playback, Speed and
-    // the actions (one row, or two in a narrow popup).
     const float deck_inner = mid_w - 2 * kDeckPad;
     const bool actions_one_row = deck_inner >= kDeckOneRow;
     const float deck_h = 2 * kDeckPad + 18 + 4 + 18 + 10 + 18 + 10 + 30 + 8 + 18 + 12 + 30 +
                          (actions_one_row ? 0.0f : 8 + 30);
-    // Column separators.
     dl->AddRectFilled(ImVec2(mid_x - std::round(kGap * .5f * sc), body_top),
                       ImVec2(mid_x - std::round(kGap * .5f * sc) + 1, body_bottom),
                       t::U32(t::border_soft));
@@ -801,7 +728,6 @@ void OverlayPanel::draw_clip_popup(const EditorSnapshot& s) {
                           ImVec2(preview_x - std::round(kGap * .5f * sc) + 1, body_bottom),
                           t::U32(t::border_soft));
 
-    // ----- Left pane: scope, favorites, category tree, status -----
     {
         ImGui::SetCursorScreenPos(ImVec2(left_x, body_top));
         ImGui::BeginChild("##clip-popup-left", ImVec2(std::round((kLeftWidth + 10) * sc), body_bottom - body_top),
@@ -855,7 +781,6 @@ void OverlayPanel::draw_clip_popup(const EditorSnapshot& s) {
         ImGui::EndChild();
     }
 
-    // ----- Middle pane: search, count and the virtualized list -----
     std::uint32_t hovered_id = 0;
     int clicked_index = -1;
     bool apply_index = false;
@@ -865,8 +790,6 @@ void OverlayPanel::draw_clip_popup(const EditorSnapshot& s) {
         k::BeginRegion(ImVec2(mid_x, body_top), mid_w);
         k::BeginRow(30, 10);
         constexpr float count_width = 84;
-        // The clear x sits inside the field, under the text input's own hit
-        // box: take its click before the field (which then starts empty).
         const auto clear_box = [sc](const ImVec4& f) {
             return ImRect(ImVec2(f.z - 28 * sc, f.y + 5 * sc), ImVec2(f.z - 8 * sc, f.w - 5 * sc));
         };
@@ -894,7 +817,6 @@ void OverlayPanel::draw_clip_popup(const EditorSnapshot& s) {
                          t::U32(t::text_dim));
         }
         if (popup.search[0]) {
-            // Clear (x) inside the field's right edge.
             const ImRect clear = clear_box(popup.search_rect);
             const bool hot = window_hovered && clear.Contains(io.MousePos);
             if (hot)
@@ -993,7 +915,6 @@ void OverlayPanel::draw_clip_popup(const EditorSnapshot& s) {
         }
     }
 
-    // ----- Keyboard and selection -----
     const bool keys = window_focused || window_hovered;
     if (keys && popup.catalog && !popup.filtered.visible.empty()) {
         const int count = int(popup.filtered.visible.size());
@@ -1025,11 +946,9 @@ void OverlayPanel::draw_clip_popup(const EditorSnapshot& s) {
     if (clicked_index >= 0 && clicked_index < int(popup.filtered.visible.size())) {
         popup.cursor = clicked_index;
         popup.selected = popup.catalog->rows[popup.filtered.visible[std::size_t(clicked_index)]].id;
-        // A click shows its row at once (no hover delay).
         popup.hover_since = now - kHoverDelay;
     }
 
-    // ----- Focus: hovered row, else the selection, else the committed clip -----
     if (popup.freeze_sent && !freezing) {
         popup.freeze_sent = false;
         popup.selected = 0;
@@ -1080,8 +999,6 @@ void OverlayPanel::draw_clip_popup(const EditorSnapshot& s) {
             }
         }
         popup.focus_source = source;
-        // Auto-default "Tie motion" ON for locomotion clips (runs, walks, dashes,
-        // slides) and OFF for idles/emotes once the clip's metadata lands.
         if (popup.focus && !popup.tie_motion_user_override &&
             popup.tie_motion_auto_id != popup.focus) {
             const sr::ClipMotionInfo mi = sr::clip_motion_info(popup.focus);
@@ -1097,10 +1014,8 @@ void OverlayPanel::draw_clip_popup(const EditorSnapshot& s) {
         popup.pose.duration > 0)
         duration = popup.pose.duration;
 
-    // ----- Clock and the live previews -----
     {
         sr::ClipStatus status{};
-        // The committed clip on its own clock: follow it.
         if (popup.focus_source == 3 && sr::clip_status(uid, status) && status.clip_id == applied &&
             !status.preview)
             popup.clock = status.time;
@@ -1115,18 +1030,14 @@ void OverlayPanel::draw_clip_popup(const EditorSnapshot& s) {
                 popup.clock = std::fmod(popup.clock, double(duration));
         }
         popup.clock = std::clamp(popup.clock, 0.0, double(rig::kClipMaxTime));
-        // In game: the popup's clip on its clock, except the committed clip
-        // left to play by itself.
         if (popup.focus && popup.focus_source != 3)
             show_preview(popup, uid, popup.focus, float(popup.clock), popup.in_place ? 1 : 0);
         else if (!freezing)
             show_preview(popup, 0, 0, -1, -1);
-        // Stick figure: the silhouette of this character, then the frame.
         const auto info = sr::rig_info(uid);
         if (info && (popup.stick_uid != uid || popup.stick.skeleton_size != info->parents.size())) {
             popup.stick = cb::build_stick_rig(info->parents, info->classes);
             popup.stick_uid = uid;
-            // Frame on the character's live pose: stable while clips change.
             const auto bounds = cb::stick_bounds(popup.stick, info->world_origins);
             popup.radius = bounds.valid ? std::max(bounds.radius(), 12.0f) : 0.0f;
             popup.height = bounds.valid ? bounds.max[2] - bounds.min[2] : 0.0f;
@@ -1150,7 +1061,6 @@ void OverlayPanel::draw_clip_popup(const EditorSnapshot& s) {
                 popup.pose_state = int(state);
             }
         } else if (!popup.focus) {
-            // Nothing to show: no stale figure under the empty-state hint.
             popup.pose_state = -1;
             popup.pose_id = 0;
             popup.pose.positions.clear();
@@ -1158,7 +1068,6 @@ void OverlayPanel::draw_clip_popup(const EditorSnapshot& s) {
         }
     }
 
-    // ----- 3D Preview column: the stick-figure stage alone -----
     const bool fresh =
         popup.pose_id == popup.focus && popup.pose_state == int(sr::ClipPoseState::Ready);
     popup.canvas_rect = ImVec4();
@@ -1170,7 +1079,6 @@ void OverlayPanel::draw_clip_popup(const EditorSnapshot& s) {
         dl->AddRect(ImVec2(canvas.Min.x + .5f, canvas.Min.y + .5f),
                     ImVec2(canvas.Max.x - .5f, canvas.Max.y - .5f), t::U32(t::border_default),
                     0.0f, 0, 1.0f);
-        // Orbit: drag, wheel zoom, double-click reset.
         ImGui::SetCursorScreenPos(canvas.Min);
         ImGui::InvisibleButton("##clip-popup-canvas", canvas.GetSize());
         const bool canvas_hover = ImGui::IsItemHovered();
@@ -1186,7 +1094,6 @@ void OverlayPanel::draw_clip_popup(const EditorSnapshot& s) {
             cb::orbit_wheel(popup.orbit, io.MouseWheel);
             io.MouseWheel = 0.0f;
         }
-        // Captions live inside the stage: its state, or the orbit hint.
         {
             const char* state = nullptr;
             if (!sr::rig_info(uid))
@@ -1218,7 +1125,6 @@ void OverlayPanel::draw_clip_popup(const EditorSnapshot& s) {
         }
     }
 
-    // ----- The deck: details, Time, playback, Speed and the actions -----
     bool apply = apply_index && !timeline_first;
     bool chain = apply_index && timeline_first;
     bool freeze = false;
@@ -1233,7 +1139,6 @@ void OverlayPanel::draw_clip_popup(const EditorSnapshot& s) {
         k::BeginRegion(ImVec2(std::round(deck.Min.x + kDeckPad * sc),
                               std::round(deck.Min.y + kDeckPad * sc)),
                        deck_inner);
-        // Header: the clip's name and its status badge.
         {
             const cb::Badge badge = focus_row ? cb::classify(*focus_row) : cb::Badge::Ok;
             const float bw = focus_row ? badge_width(badge) : 0.0f;
@@ -1252,7 +1157,6 @@ void OverlayPanel::draw_clip_popup(const EditorSnapshot& s) {
             k::EndRow();
         }
         k::VGap(4);
-        // Details: owner, frames, duration and the bone match.
         {
             char line[192];
             if (focus_row) {
@@ -1283,8 +1187,6 @@ void OverlayPanel::draw_clip_popup(const EditorSnapshot& s) {
         }
         k::VGap(10);
         const bool active = popup.focus != 0;
-        // Time: the Kara slider line (drag the track or the readout, double-
-        // click the readout to type a time).
         {
             const float shown_max = std::max(duration, 0.01f);
             float shown = duration > 0 ? float(std::fmod(popup.clock, double(shown_max))) : 0.0f;
@@ -1304,7 +1206,6 @@ void OverlayPanel::draw_clip_popup(const EditorSnapshot& s) {
             }
         }
         k::VGap(10);
-        // Play / Pause, Loop, Tie motion.
         {
             k::BeginRow(30, 10);
             const bool play = !popup.playing;
@@ -1356,9 +1257,6 @@ void OverlayPanel::draw_clip_popup(const EditorSnapshot& s) {
                 }
             }
             k::EndRow();
-            // The clip already on the character answers at once: its Anim
-            // strip currently under the playhead (not on a hover preview or in
-            // a gap), else its committed clip.
             if ((loop_changed || in_place_changed) && active && !d.measuring &&
                 popup.focus_source != 1) {
                 const auto timeline = editor_scene_anim_snapshot();
@@ -1393,8 +1291,6 @@ void OverlayPanel::draw_clip_popup(const EditorSnapshot& s) {
             popup.speed = std::clamp(popup.speed, rig::kClipSpeedMin, rig::kClipSpeedMax);
         }
         k::VGap(12);
-        // The actions: + Add to timeline / Apply first by context, then Freeze
-        // to pose and Close; one row, or two in a narrow popup.
         {
             const std::uint32_t target = popup.selected ? popup.selected : popup.focus;
             const auto apply_button = [&](float w) {
@@ -1462,7 +1358,6 @@ void OverlayPanel::draw_clip_popup(const EditorSnapshot& s) {
         k::EndRegion();
     }
 
-    // ----- Resize grip -----
     {
         const ImRect grip(ImVec2(win.Max.x - 18 * sc, win.Max.y - 18 * sc), win.Max);
         popup.resize_rect = rect4(grip);
@@ -1486,7 +1381,6 @@ void OverlayPanel::draw_clip_popup(const EditorSnapshot& s) {
                         ImVec2(win.Max.x - 6 * sc, win.Max.y - 6 * sc - o), ink, 1.0f);
         }
     }
-    // Escape closes the popup (its search field keeps Escape for itself).
     if ((window_focused || window_hovered) && !search_active &&
         ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
         close_now = true;
@@ -1494,7 +1388,6 @@ void OverlayPanel::draw_clip_popup(const EditorSnapshot& s) {
     }
     ImGui::End();
 
-    // ----- Commits -----
     const std::uint32_t target = popup.selected ? popup.selected : popup.focus;
     if (apply && target) {
         const std::uint32_t id = apply_index && popup.cursor >= 0
@@ -1508,7 +1401,6 @@ void OverlayPanel::draw_clip_popup(const EditorSnapshot& s) {
             popup.playing = true;
         }
     }
-    // + Chain keeps the popup open, so a run of clicks builds the chain live.
     if (chain && target) {
         const std::uint32_t id = popup.cursor >= 0 &&
                                          popup.cursor < int(popup.filtered.visible.size())
@@ -1519,8 +1411,6 @@ void OverlayPanel::draw_clip_popup(const EditorSnapshot& s) {
             popup.selected = id;
     }
     if (freeze && popup.focus && !freezing) {
-        // Hold the frame on screen (the runtime solves the shown pose), then
-        // stream it like the drawer's Freeze to pose.
         popup.playing = false;
         show_preview(popup, uid, popup.focus, float(popup.clock), popup.in_place ? 1 : 0);
         clips.freeze = SandboxUiState::Clips::Freeze{};
@@ -1535,5 +1425,4 @@ void OverlayPanel::draw_clip_popup(const EditorSnapshot& s) {
         clip_popup_close(d);
 }
 
-
-}  // namespace dolly
+}

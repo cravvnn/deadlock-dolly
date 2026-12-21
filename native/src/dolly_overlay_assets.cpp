@@ -60,9 +60,6 @@ ImFont* load_rail_font(float size, bool heading, float* exact_px_out) {
     ImFontConfig config;
     config.FontDataOwnedByAtlas = false;
     config.OversampleH = config.OversampleV = 2;
-    // Keep exact `target` in rail_fonts::PixelSize so ImFontAtlas::AddFont's ImTrunc
-    // never shrinks 11/12 px Inter body fonts by 3.6-4.8%, while rasterizing from
-    // `target` (2x oversampled) avoids ImCeil's 15 px ascent cliff (12.0097 -> 13).
     return ImGui::GetIO().Fonts->AddFontFromMemoryTTF(const_cast<void*>(data), int(length), target,
                                                       &config);
 }
@@ -81,8 +78,6 @@ ImFont* load_rail_medium(float size, float* exact_px_out) {
                                                       &config);
 }
 ImFont* load_rail_title(float size, float* exact_px_out) {
-    // Oracle is supplied by the user's game, cached and verified by the desktop.
-    // Never embed or redistribute Valve's private fonts in Dolly's DLL.
     static std::vector<unsigned char> cached;
     static bool checked = false;
     if (!checked) {
@@ -130,8 +125,6 @@ ImFont* load_rail_title(float size, float* exact_px_out) {
     return ImGui::GetIO().Fonts->AddFontFromMemoryTTF(owned, int(cached.size()), target, &config);
 }
 namespace {
-// An embedded PNG (RCDATA `resource_id`) decoded through WIC into an immutable
-// RGBA texture's shader resource view; null on any failure.
 ID3D11ShaderResourceView* load_resource_texture(ID3D11Device* device,
                                                 unsigned resource_id) noexcept {
     DWORD length = 0;
@@ -202,7 +195,7 @@ ID3D11ShaderResourceView* load_resource_texture(ID3D11Device* device,
         CoUninitialize();
     return result;
 }
-} // namespace
+}
 ID3D11ShaderResourceView* load_rail_background(ID3D11Device* device) noexcept {
     return load_resource_texture(device, 103);
 }

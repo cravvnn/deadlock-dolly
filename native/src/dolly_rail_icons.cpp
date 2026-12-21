@@ -17,7 +17,6 @@ struct RailIcon {
     const char* path;
 };
 const RailIcon kRail[(int)Rail::Count] = {
-    // Camera [design reference]
     {1.0f, 3.0f,
      "M 1.6153846153846154 3.2 L 5.653846153846154 3.2 L 7.592307384197529 0 L 13.407692615802471 0 L 15.346153846153847 3.2 "
      "L 19.384615384615387 3.2 C 20.27307694233381 3.2 21 3.9199999809265145 21 4.800000000000001 L 21 14.4 "
@@ -27,7 +26,6 @@ const RailIcon kRail[(int)Rail::Count] = {
      "C 14.37692246070275 11.728000068664553 12.648461607786325 13.439999389648438 10.5 13.439999389648438 "
      "C 8.351538392213675 13.439999389648438 6.623076769021841 11.728000068664553 6.623076769021841 9.600000000000001 "
      "C 6.623076769021841 7.47199993133545 8.351538392213675 5.75999984741211 10.5 5.75999984741211 Z"},
-    // Follow [design reference]
     {1.0f, 1.0f,
      "M 10.500001907348633 10.60000228881836 C 11.93594217300415 10.60000228881836 13.10000228881836 9.43594217300415 13.10000228881836 8.000001907348633 "
      "C 13.10000228881836 6.564061522483826 11.93594217300415 5.400001525878906 10.500001907348633 5.400001525878906 "
@@ -39,7 +37,6 @@ const RailIcon kRail[(int)Rail::Count] = {
      "M 5 21 L 1.5999999046325684 21 C 0.6999999284744263 21 0 20.299999713897705 0 19.399999618530273 L 0 16 "
      "M 5.5 16.5 C 5.5 13.799999952316284 7.700000047683716 12.200000762939453 10.5 12.200000762939453 "
      "C 13.300000190734863 12.200000762939453 15.5 13.799999952316284 15.5 16.5"},
-    // Bone Picker [design reference]
     {1.7f, 1.7f,
      "M 4.984821259397476 12.299075552431727 C 4.759035176142128 11.826416861619537 4.396771440125375 11.432276255593793 3.944785444856564 11.167523125213199 "
      "C 3.492799449587753 10.902769994832605 2.971838144205642 10.779557159559731 2.449139460878037 10.813787066460208 "
@@ -74,7 +71,6 @@ const RailIcon kRail[(int)Rail::Count] = {
      "C 10.779558200802084 2.971836322031522 10.902771036074958 3.4927978877242216 11.167524166455552 3.9447838829930326 "
      "C 11.432277296836146 4.396769878261844 11.82641790286189 4.759034655520951 12.29907659367408 4.984820738776299 "
      "L 4.984821259397476 12.299075552431727 Z"},
-    // Look [design reference]
     {1.0f, 5.0f,
      "M 0 7 C 2.3507463355775045 2.333333333333333 6.111940248316872 0 10.5 0 C 14.888059751683128 0 18.649253664422496 2.333333333333333 21 7 "
      "C 18.649253664422496 11.666666666666668 14.888059751683128 14 10.5 14 C 6.111940248316872 14 2.3507463355775045 11.666666666666668 0 7 Z "
@@ -82,55 +78,44 @@ const RailIcon kRail[(int)Rail::Count] = {
      "C 13.634328447436673 8.711111148198446 12.223880683454276 10.11111111111111 10.5 10.11111111111111 "
      "C 8.776119316545724 10.11111111111111 7.3656715525633265 8.711111148198446 7.3656715525633265 7 "
      "C 7.3656715525633265 5.288888851801555 8.776119316545724 3.888888888888889 10.5 3.888888888888889 Z"},
-    // Export [design reference]
     {4.3125f, 3.59375f,
      "M 7.1875 0 L 7.1875 11.5 M 7.1875 11.5 L 2.15625 6.46875 M 7.1875 11.5 L 12.21875 6.46875 M 0 15.8125 L 14.375 15.8125"},
-    // Campaths (camera frustum) [design reference]
     {1.85f, 5.5f,
      "M 0 0 L 11.5 0 M 0 0 L 0 12 M 0 0 L 19.299999237060547 6 M 11.5 0 L 11.5 12 M 11.5 0 L 19.299999237060547 6 "
      "M 11.5 12 L 0 12 M 11.5 12 L 19.299999237060547 6 M 0 12 L 19.299999237060547 6"},
-    // Scene: cloud with three wind-blown streaks (stroke icon in the 23x23 frame)
     {0.0f, 0.0f,
      "M 6.4 12.2 C 4.2 12.2 2.6 10.8 2.6 8.9 C 2.6 7.1 4 5.7 5.8 5.7 "
      "C 6.4 3.4 8.4 1.9 10.9 1.9 C 13.7 1.9 15.9 3.9 16.2 6.5 "
      "C 18.3 6.6 20 8.1 20 10 C 20 11.2 19.1 12.2 17.8 12.2 Z "
      "M 7.6 15.2 L 6.2 19.4 M 12 15.2 L 10.6 19.4 M 16.4 15.2 L 15 19.4"},
-    // Rig: Kara 12-18 Blender-armature stride icon (rig.js:236-240, 23x23 frame, no joint dots).
     {0.0f, 0.0f,
      "M 12.3 7.6 L 10.7 13.2 "
      "M 12.3 7.6 L 15.3 10.1 L 18.2 8.2 "
      "M 12.3 7.6 L 8.9 10.2 L 6.4 12.4 "
      "M 10.7 13.2 L 14.1 15.6 L 13.3 20.3 "
      "M 10.7 13.2 L 8.7 16.9 L 5.1 18.5"},
-    // FX (Spark + motes)
     {0.0f, 0.0f,
      "M 9.5 4.6 C 10.5 9.4 13.1 12 17.9 13 C 13.1 14 10.5 16.6 9.5 21.4 "
      "C 8.5 16.6 5.9 14 1.1 13 C 5.9 12 8.5 9.4 9.5 4.6 Z "
      "M 18.3 2.6 L 18.3 7.4 M 15.9 5 L 20.7 5 "
      "M 19.6 17.6 L 19.6 20.4 M 18.2 19 L 21 19"},
-    // Settings (gear rings + 8 teeth added in DrawRail inside 23x23 frame)
     {0.0f, 0.0f, ""},
-    // Library (2x2 grid inside 23x23 frame)
     {0.0f, 0.0f,
      "M 3.0 3.0 L 9.5 3.0 L 9.5 9.5 L 3.0 9.5 Z "
      "M 13.5 3.0 L 20.0 3.0 L 20.0 9.5 L 13.5 9.5 Z "
      "M 3.0 13.5 L 9.5 13.5 L 9.5 20.0 L 3.0 20.0 Z "
      "M 13.5 13.5 L 20.0 13.5 L 20.0 20.0 L 13.5 20.0 Z"},
-    // Weather (cloud + three wind-blown rain streaks inside 23x23 frame)
     {0.0f, 0.0f,
      "M 6.4 12.2 C 4.2 12.2 2.6 10.8 2.6 8.9 C 2.6 7.1 4 5.7 5.8 5.7 "
      "C 6.4 3.4 8.4 1.9 10.9 1.9 C 13.7 1.9 15.9 3.9 16.2 6.5 "
      "C 18.3 6.6 20 8.1 20 10 C 20 11.2 19.1 12.2 17.8 12.2 Z "
      "M 7.6 15.2 L 6.2 19.4 M 12 15.2 L 10.6 19.4 M 16.4 15.2 L 15 19.4"},
-    // Stage (Kara 12-18: plain centered isometric cube in 23x23 frame, mode.js:156)
     {0.0f, 0.0f,
      "M 3.9 6.9 L 3.9 16.1 L 11.5 20.3 L 19.1 16.1 L 19.1 6.9 L 11.5 2.7 L 3.9 6.9 Z "
      "M 19.1 6.9 L 11.5 11.5 M 11.5 20.3 L 11.5 11.5 M 3.9 6.9 L 11.5 11.5"},
-    // SceneCube (Stage Scene isometric cube, scene.js:361-366, 23x23 frame).
     {0.0f, 0.0f,
      "M 3.9 6.9 L 3.9 16.1 L 11.5 20.3 L 19.1 16.1 L 19.1 6.9 L 11.5 2.7 L 3.9 6.9 Z "
      "M 19.1 6.9 L 11.5 11.5 M 11.5 20.3 L 11.5 11.5 M 3.9 6.9 L 11.5 11.5"},
-    // Viewport (Camera viewport PiP rect-in-rect, drawn cleanly in DrawRail)
     {0.0f, 0.0f, ""},
 };
 
@@ -170,7 +155,7 @@ std::vector<Sub> Parse(const char* s, ImVec2 origin, float scale) {
             subs.emplace_back();
             cur = ImVec2(x, y);
             add(map(x, y));
-            cmd = 'L'; // implicit lineto after moveto
+            cmd = 'L';
         } else if (cmd == 'L') {
             if (!num(x) || !num(y))
                 break;
@@ -206,7 +191,7 @@ std::vector<Sub> Parse(const char* s, ImVec2 origin, float scale) {
             }
             cmd = 0;
         } else {
-            ++s; // unsupported command: skip
+            ++s;
         }
     }
     return subs;
@@ -218,7 +203,7 @@ bool Sharp(ImVec2 a, ImVec2 b, ImVec2 c) {
     if (l1 < 1e-4f || l2 < 1e-4f)
         return false;
     float cosA = (d1.x * d2.x + d1.y * d2.y) / (l1 * l2);
-    return cosA < 0.77f; // turn sharper than ~40 degrees
+    return cosA < 0.77f;
 }
 
 void StrokeSub(ImDrawList* dl, const Sub& sub, float th, ImU32 col, bool caps) {
@@ -266,7 +251,7 @@ void StrokeSub(ImDrawList* dl, const Sub& sub, float th, ImU32 col, bool caps) {
     }
 }
 
-} // namespace
+}
 
 void StrokeSvg(ImDrawList* dl, const char* svg, ImVec2 origin, float scale, float thickness,
                ImU32 col, bool roundCaps) {
@@ -290,17 +275,11 @@ void DrawRail(ImDrawList* dl, Rail id, ImVec2 center, float scale, ImU32 col) {
             "M 28.0 8.6 L 33.2 11.4 L 33.2 16.8 L 28.0 19.6 L 22.8 16.8 L 22.8 11.4 Z "
             "M 28.0 14.0 L 33.2 11.4 M 28.0 14.0 L 28.0 19.6 M 28.0 14.0 L 22.8 11.4 "
             "M 34.5 3.6 L 34.5 7.4 M 32.6 5.5 L 36.4 5.5";
-        // Cloud bbox centre (8.2, 11.3) -> (centre.x, centre.y - 11.5s).
         StrokeSvg(dl, kCloud, ImVec2(box.x + 1.8f * scale, box.y - .8f * scale), scale,
                   1.4f * scale, col, true);
-        // Cube + spark bbox centre (29.6, 11.6) -> (centre.x, centre.y + 11.5s).
-        // The body alone is centred at x = 28, so nudge it 1.6 right to sit
-        // optically under the cloud and the divider instead of reading left.
         StrokeSvg(dl, kCube, ImVec2(box.x - 19.6f * scale + 1.6f * scale,
                                     box.y + 21.9f * scale),
                   scale, 1.4f * scale, col, true);
-        // The rule scales with the icon's fade: multiply the alpha so it
-        // disappears smoothly with the rest of the stroke.
         const ImU32 alpha = (col >> IM_COL32_A_SHIFT) & 0xFF;
         const ImU32 dim = (col & ~IM_COL32_A_MASK) |
                           (ImU32(std::lround(alpha * 0.42f)) << IM_COL32_A_SHIFT);
@@ -311,7 +290,6 @@ void DrawRail(ImDrawList* dl, Rail id, ImVec2 center, float scale, ImU32 col) {
     }
     ImVec2 box(center.x - 11.5f * scale, center.y - 11.5f * scale);
     if (id == Rail::Viewport) {
-        // Camera viewport PiP rect-in-rect (index.html:1202, 23x23 frame, 1.4 stroke).
         const float th = 1.4f * scale;
         dl->AddRect(ImVec2(box.x + 2.9f * scale, box.y + 4.6f * scale),
                     ImVec2(box.x + 20.1f * scale, box.y + 18.4f * scale), col, 2.2f * scale, 0,
@@ -322,7 +300,6 @@ void DrawRail(ImDrawList* dl, Rail id, ImVec2 center, float scale, ImU32 col) {
         return;
     }
     if (id == Rail::Settings) {
-        // Gear strictly centered inside the 23x23 icon frame, 1.4 stroke.
         const float th = 1.4f * scale;
         dl->AddCircle(center, 2.9f * scale, col, 20, th);
         dl->AddCircle(center, 6.2f * scale, col, 28, th);
@@ -340,10 +317,9 @@ void DrawRail(ImDrawList* dl, Rail id, ImVec2 center, float scale, ImU32 col) {
     StrokeSvg(dl, ic.path, ImVec2(box.x + ic.x * scale, box.y + ic.y * scale), scale, 1.4f * scale,
               col, true);
     if (id == Rail::Rig) {
-        // Outlined head ring (rig.js:239, no joint dots).
         dl->AddCircle(ImVec2(box.x + 13.3f * scale, box.y + 4.0f * scale), 2.2f * scale, col, 20,
                       1.4f * scale);
     }
 }
 
-} // namespace dolly::rail_icons
+}
