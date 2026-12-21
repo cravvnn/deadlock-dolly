@@ -13,6 +13,7 @@ import (
 	"dolly/replay_server/internal/index"
 	"dolly/replay_server/internal/particles"
 	"dolly/replay_server/internal/rebase"
+	"dolly/replay_server/internal/s2"
 	"dolly/replay_server/internal/sounds"
 	"dolly/replay_server/internal/tables"
 )
@@ -84,6 +85,24 @@ type Live struct {
 	pendingRecs     []demofile.Record
 	pendingRecsTick uint32
 	flushes         uint64
+	clockBind       matchClockBinding
+}
+
+type matchClockField struct {
+	path s2.Path
+	dec  *s2.Decoder
+	ok   bool
+}
+
+type matchClockBinding struct {
+	bound       bool
+	classID     int32
+	entIdx      int32
+	gameState   matchClockField
+	gameStart   matchClockField
+	totalPaused matchClockField
+	gamePaused  matchClockField
+	pauseStart  matchClockField
 }
 
 type LiveSnapshot struct {
@@ -573,3 +592,137 @@ func advanceTarget(ix *index.Index, tg *index.Target, to uint32) error {
 }
 
 func (l *Live) Close() { l.src.close() }
+
+func bindMatchClockField(cls *s2.Class, names ...string) matchClockField {
+	for _, name := range names {
+		p, ok := cls.PathOf(name)
+		if !ok {
+			continue
+		}
+		leaf, ok := cls.Serializer.Resolve(p)
+		if ok && leaf.Dec != nil {
+			return matchClockField{path: p, dec: leaf.Dec, ok: true}
+		}
+	}
+	return matchClockField{}
+}
+
+func (l *Live) bindMatchClock() *matchClockBinding {
+	b := &l.clockBind
+	if b.bound {
+		return b
+	}
+	b.bound = true
+	b.classID = -1
+	b.entIdx = -1
+	if l.w == nil || l.w.ix == nil || l.w.ix.Signon == nil || l.w.ix.Signon.Schema == nil {
+		return b
+	}
+	cls := l.w.ix.Signon.Schema.ClassesByNam["CCitadelGameRulesProxy"]
+	if cls == nil || cls.Serializer == nil {
+		return b
+	}
+	b.classID = cls.ID
+	b.gameState = bindMatchClockField(cls, "m_pGameRules.m_eGameState", "m_eGameState")
+	b.gameStart = bindMatchClockField(cls, "m_pGameRules.m_flGameStartTime", "m_flGameStartTime")
+	b.totalPaused = bindMatchClockField(cls, "m_pGameRules.m_nTotalPausedTicks", "m_nTotalPausedTicks")
+	b.gamePaused = bindMatchClockField(cls, "m_pGameRules.m_bGamePaused", "m_bGamePaused")
+	b.pauseStart = bindMatchClockField(cls, "m_pGameRules.m_nPauseStartTick", "m_nPauseStartTick")
+	return b
+}
+
+func decodeClockInt32(f *entity.Fields, cf matchClockField) (int32, bool) {
+	if !cf.ok {
+		return 0, false
+	}
+	v, ok := f.Get(cf.path)
+	if !ok {
+		return 0, false
+	}
+	switch cf.dec.Kind {
+	case s2.DVarint32:
+		x, ok := v.Uvarint()
+		if !ok {
+			return 0, false
+		}
+		u := uint32(x)
+		return int32(u>>1) ^ -int32(u&1), true
+	case s2.DUvarint32, s2.DSimTime, s2.DAbilitySlot:
+		x, ok := v.Uvarint()
+		if !ok {
+			return 0, false
+		}
+		return int32(x), true
+	case s2.DFixed8Signed:
+		return int32(int8(v.Bits())), true
+	case s2.DFixed8:
+		return int32(uint8(v.Bits())), true
+	}
+	return 0, false
+}
+
+// MatchClock computes the source replay's exact Deadlock match clock at l.replay from
+// w.state's uncorrupted CCitadelGameRulesProxy fields, immune to client ResetGamePausedTicks.
+func (l *Live) MatchClock() (replayTick uint32, seconds float32, paused bool, preGame bool, ok bool) {
+	if l.w == nil || l.w.state == nil || l.w.ix == nil || l.w.ix.Signon == nil || l.w.ix.Signon.Schema == nil {
+		return 0, 0, false, false, false
+	}
+	interval := float64(l.w.ix.Signon.Schema.TickInterval)
+	if !(interval > 0.001 && interval < 0.2) {
+		return 0, 0, false, false, false
+	}
+	b := l.bindMatchClock()
+	if b.classID < 0 || !b.gameState.ok || !b.gameStart.ok {
+		return 0, 0, false, false, false
+	}
+	ents := l.w.state.Ents
+	var rules *entity.Entity
+	if b.entIdx >= 0 && int(b.entIdx) < len(ents) {
+		if e := ents[b.entIdx]; e != nil && e.Class != nil && e.Class.ID == b.classID {
+			rules = e
+		}
+	}
+	if rules == nil {
+		for i, e := range ents {
+			if e != nil && e.Class != nil && e.Class.ID == b.classID {
+				b.entIdx = int32(i)
+				rules = e
+				break
+			}
+		}
+	}
+	if rules == nil || rules.Load() != nil || rules.Fields == nil {
+		return 0, 0, false, false, false
+	}
+	gameState, _ := decodeClockInt32(rules.Fields, b.gameState)
+	if gameState < 6 {
+		return l.replay, 0, false, true, true
+	}
+	startVal, hasStart := rules.Fields.Get(b.gameStart.path)
+	if !hasStart {
+		return 0, 0, false, false, false
+	}
+	gameStart := float64(startVal.Float32())
+	if math.IsNaN(gameStart) || math.IsInf(gameStart, 0) {
+		return 0, 0, false, false, false
+	}
+	totalPaused, _ := decodeClockInt32(rules.Fields, b.totalPaused)
+	gamePaused := false
+	if b.gamePaused.ok {
+		if v, has := rules.Fields.Get(b.gamePaused.path); has {
+			gamePaused = v.Bits() != 0
+		}
+	}
+	pauseStart, _ := decodeClockInt32(rules.Fields, b.pauseStart)
+	origServerTick := int64(l.replay) + int64(l.w.offset)
+	effectiveTick := origServerTick
+	if gamePaused && pauseStart > 0 && int64(pauseStart) <= origServerTick {
+		effectiveTick = int64(pauseStart)
+		paused = true
+	}
+	sec := float64(effectiveTick-int64(totalPaused))*interval - gameStart
+	if math.IsNaN(sec) || math.IsInf(sec, 0) {
+		return 0, 0, false, false, false
+	}
+	return l.replay, float32(sec), paused, false, true
+}

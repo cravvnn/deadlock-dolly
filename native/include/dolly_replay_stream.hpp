@@ -2,6 +2,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <vector>
 
 #include "dolly_replay_stream_generated.hpp"
@@ -16,6 +17,8 @@ inline constexpr std::size_t kStubNameOffset = 256;
 inline constexpr std::size_t kStubNameBytes = 512;
 inline constexpr std::size_t kReplayNameOffset = 768;
 inline constexpr std::size_t kReplayNameBytes = 512;
+inline constexpr std::size_t kMatchClockOffset = 1280;
+inline constexpr std::size_t kMatchClockSlots = 16;
 // Lock-step export: how long an empty ring is waited on before a stall record is handed out.
 inline constexpr std::uint32_t kLockstepWaitMicroseconds = 100000;
 inline constexpr std::uint32_t kSeekingWaitMicroseconds = 15000;
@@ -43,6 +46,26 @@ enum RecordFlag : std::uint32_t {
     kRecordFilter = 1u << 3,
     kRecordIdle = 1u << 4,
 };
+
+enum MatchClockFlag : std::uint32_t {
+    kMatchClockValid = 1u << 0,
+    kMatchClockPaused = 1u << 1,
+    kMatchClockPreGame = 1u << 2,
+};
+
+struct MatchClockAnchor {
+    std::uint32_t replay_tick = 0;
+    float seconds = 0.0f;
+    std::uint32_t flags = 0;
+};
+
+struct SharedMatchClockAnchor {
+    std::atomic<std::uint32_t> replay_tick;
+    std::atomic<std::uint32_t> seconds_bits;
+    std::atomic<std::uint32_t> flags;
+    std::atomic<std::uint32_t> reserved;
+};
+static_assert(sizeof(SharedMatchClockAnchor) == 16, "match clock anchor is 16 bytes");
 
 enum class Gate : std::uint32_t {
     None = 0,
@@ -93,7 +116,12 @@ struct SharedHeader {
     unsigned char reserved0[kStubNameOffset - 148];
     char stub_name[kStubNameBytes];
     char replay_name[kReplayNameBytes];
-    unsigned char reserved1[kHeaderBytes - kReplayNameOffset - kReplayNameBytes];
+    std::atomic<std::uint32_t> match_clock_seq;
+    std::atomic<std::uint32_t> match_clock_count;
+    std::uint32_t match_clock_pad[2];
+    SharedMatchClockAnchor match_clock_anchors[kMatchClockSlots];
+    unsigned char reserved1[kHeaderBytes - kMatchClockOffset - 16 -
+                            kMatchClockSlots * sizeof(SharedMatchClockAnchor)];
 };
 
 static_assert(sizeof(std::atomic<std::uint64_t>) == 8 && sizeof(std::atomic<std::uint32_t>) == 4,
@@ -136,6 +164,37 @@ static_assert(offsetof(SharedHeader, executed_demo_tick) == 140 &&
               "execution publication");
 static_assert(offsetof(SharedHeader, stub_name) == kStubNameOffset, "stub name");
 static_assert(offsetof(SharedHeader, replay_name) == kReplayNameOffset, "replay name");
+static_assert(offsetof(SharedHeader, match_clock_seq) == kMatchClockOffset &&
+                  offsetof(SharedHeader, match_clock_count) == kMatchClockOffset + 4 &&
+                  offsetof(SharedHeader, match_clock_anchors) == kMatchClockOffset + 16,
+              "match clock anchor ring");
+
+inline bool read_match_clock_anchors(const SharedHeader& header,
+                                     MatchClockAnchor (&out)[kMatchClockSlots],
+                                     std::size_t& count) noexcept {
+    count = 0;
+    for (int attempt = 0; attempt < 8; ++attempt) {
+        const std::uint32_t s1 = header.match_clock_seq.load(std::memory_order_acquire);
+        if (s1 == 0 || (s1 & 1u) != 0)
+            continue;
+        std::uint32_t n = header.match_clock_count.load(std::memory_order_relaxed);
+        if (n > kMatchClockSlots)
+            n = static_cast<std::uint32_t>(kMatchClockSlots);
+        for (std::uint32_t i = 0; i < n; ++i) {
+            const auto& src = header.match_clock_anchors[i];
+            out[i].replay_tick = src.replay_tick.load(std::memory_order_relaxed);
+            const std::uint32_t bits = src.seconds_bits.load(std::memory_order_relaxed);
+            std::memcpy(&out[i].seconds, &bits, sizeof(float));
+            out[i].flags = src.flags.load(std::memory_order_relaxed);
+        }
+        std::atomic_thread_fence(std::memory_order_acquire);
+        if (header.match_clock_seq.load(std::memory_order_acquire) == s1) {
+            count = n;
+            return n > 0;
+        }
+    }
+    return false;
+}
 
 struct Envelope {
     std::uint32_t total_bytes;
@@ -367,7 +426,19 @@ struct ActiveClock {
     ClockRecord record;
     char replay_name[kReplayNameBytes] = {};
 };
+struct MatchClockState {
+    std::uint32_t replay_tick = kNoTick;
+    std::uint32_t seek_seq = 0;
+    float tick_interval = 0.0f;
+    bool executed = false;
+    bool is_idle = false;
+    bool has_anchors = false;
+    std::size_t anchor_count = 0;
+    MatchClockAnchor anchors[kMatchClockSlots] = {};
+};
+bool attached() noexcept;
 bool active_clock(std::uint32_t playback_tick, ActiveClock& clock) noexcept;
+bool match_clock(std::uint32_t playback_tick, MatchClockState& out) noexcept;
 bool interested() noexcept;
 void release(std::uintptr_t player, bool paused) noexcept;
 void publish_executed(std::uint32_t demo_tick, std::uint32_t server_tick) noexcept;

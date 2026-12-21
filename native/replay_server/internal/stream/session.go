@@ -80,7 +80,24 @@ func New(ix *index.Index, live *microdemo.Live, ring *ipc.Ring, opt Options) (*S
 	if live.Stub() == nil {
 		return nil, errors.New("stream: no stub written")
 	}
-	return &Session{ix: ix, live: live, ring: ring, opt: opt, rate: 1}, nil
+	s := &Session{ix: ix, live: live, ring: ring, opt: opt, rate: 1}
+	s.publishMatchClock(true)
+	return s, nil
+}
+
+func (s *Session) publishMatchClock(force bool) {
+	tick, sec, paused, preGame, ok := s.live.MatchClock()
+	if !ok {
+		return
+	}
+	flags := ipc.MatchClockValid
+	if paused {
+		flags |= ipc.MatchClockPaused
+	}
+	if preGame {
+		flags |= ipc.MatchClockPreGame
+	}
+	s.ring.PublishMatchClock(tick, sec, flags, force)
 }
 
 func timeBits(ix *index.Index, tick uint32) uint32 {
@@ -324,6 +341,7 @@ func (s *Session) advance(step bool) (bool, error) {
 		return false, nil
 	}
 	s.ring.ClearFlags(ipc.FlagAtEnd)
+	s.publishMatchClock(false)
 	return true, s.write(r, flags)
 }
 
@@ -379,6 +397,7 @@ func (s *Session) seekLocked(tick uint32, snap, full bool, seq uint32, flags uin
 		return nil, err
 	}
 	s.seekSeq = seq
+	s.publishMatchClock(true)
 	if err := s.write(r, flags); err != nil {
 		return nil, err
 	}

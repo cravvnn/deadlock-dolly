@@ -112,5 +112,118 @@ int main() {
     put_u32(54, 0x2CAF28);
     require(!parse_apply_clock_drift_layout(body, sizeof(body), 96, layout));
 
+    // C_CitadelGameRules::GetGameClockSeconds parser (exact Deadlock build 6916 bytes).
+    using dolly::GameClockSecondsLayout;
+    using dolly::MatchClockIdleCache;
+    using dolly::match_clock_can_reuse_idle;
+    using dolly::parse_game_clock_seconds_layout;
+    unsigned char clock_fn[] = {
+        0x40, 0x53, 0x48, 0x83, 0xEC, 0x40, 0x83, 0x79, 0x74, 0x06, 0x48, 0x8B, 0xD9, 0x7D, 0x09,
+        0x0F, 0x57, 0xC0, 0x48, 0x83, 0xC4, 0x40, 0x5B, 0xC3, 0x48, 0x8B, 0x0D, 0x81, 0x3A, 0x78,
+        0x03, 0x48, 0x8B, 0x01, 0xFF, 0x90, 0x50, 0x01, 0x00, 0x00, 0x84, 0xC0, 0x74, 0x3A, 0x48,
+        0x8B, 0x0D, 0x6D, 0x3A, 0x78, 0x03, 0x48, 0x8B, 0x01, 0xFF, 0x90, 0x80, 0x01, 0x00, 0x00,
+        0x84, 0xC0, 0x75, 0x26, 0x48, 0x8B, 0x0D, 0x59, 0x3A, 0x78, 0x03, 0x48, 0x8B, 0x01, 0xFF,
+        0x90, 0x50, 0x02, 0x00, 0x00, 0x48, 0x8B, 0x0D, 0x79, 0xCA, 0xD3, 0x02, 0x45, 0x33, 0xC0,
+        0x8B, 0xD0, 0x48, 0x83, 0xC4, 0x40, 0x5B, 0xE9, 0x4A, 0x03, 0x21, 0x01, 0x0F, 0x29, 0x74,
+        0x24, 0x30, 0x48, 0x8D, 0x0D, 0x46, 0xCE, 0x15, 0x03, 0x0F, 0x29, 0x7C, 0x24, 0x20, 0xE8,
+        0xD4, 0x90, 0xAD, 0xFF, 0x48, 0x8B, 0x05, 0x2D, 0xD0, 0x15, 0x03, 0x0F, 0x28, 0xF8, 0x0F,
+        0x57, 0xF6, 0x80, 0x78, 0x58, 0x00, 0x74, 0x18, 0x83, 0xBB, 0xAC, 0x00, 0x00, 0x00, 0x01,
+        0x75, 0x0F, 0x48, 0x8D, 0x0D, 0xF9, 0xCF, 0x15, 0x03, 0xE8, 0xAC, 0x90, 0xAD, 0xFF, 0x0F,
+        0x28, 0xF0, 0x45, 0x33, 0xC0, 0x48, 0x8D, 0x54, 0x24, 0x50, 0x48, 0x8B, 0xCB, 0xE8, 0x39,
+        0x53, 0x24, 0x01, 0x48, 0x8D, 0x53, 0x60, 0x48, 0x8B, 0xC8, 0xE8, 0xED, 0x17, 0xAC, 0xFF,
+        0xF3, 0x0F, 0x58, 0xC7, 0x0F, 0x28, 0x7C, 0x24, 0x20, 0xF3, 0x0F, 0x5C, 0xC6, 0x0F, 0x28,
+        0x74, 0x24, 0x30, 0x48, 0x83, 0xC4, 0x40, 0x5B, 0xC3,
+    };
+    constexpr std::uintptr_t kBase = 0x180000000ull;
+    constexpr std::uintptr_t kFn = kBase + 0x78DE90ull;
+    GameClockSecondsLayout clock_layout{};
+    require(parse_game_clock_seconds_layout(clock_fn, sizeof(clock_fn), kFn, clock_layout));
+    require(clock_layout.game_state_offset == 0x74);
+    require(clock_layout.game_state_min == 6);
+    require(clock_layout.game_mode_offset == 0xAC);
+    require(clock_layout.game_start_offset == 0x60);
+    require(clock_layout.cvar_bool_offset == 0x58);
+    require(clock_layout.get_playback_tick_vtable_offset == 0x250);
+    require(clock_layout.engine_client_ptr_addr == kBase + 0x3F11930ull);
+    require(clock_layout.cvar1_addr == kBase + 0x38EAD48ull);
+    require(clock_layout.cvar2_ptr_addr == kBase + 0x38EAF40ull);
+    require(clock_layout.cvar3_addr == kBase + 0x38EAF28ull);
+    require(clock_layout.get_cvar_float_fn == kBase + 0x266FE0ull);
+    require(clock_layout.get_curtime_fn == kBase + 0x19D3280ull);
+    require(clock_layout.sub_gametime_fn == kBase + 0x24F740ull);
+
+    // Mismatched engine_client global across vtable calls must reject.
+    clock_fn[47] ^= 0x01;
+    require(!parse_game_clock_seconds_layout(clock_fn, sizeof(clock_fn), kFn, clock_layout));
+    clock_fn[47] ^= 0x01;
+
+    // Mismatched je/jne non-demo target must reject.
+    clock_fn[63] = 0x20;
+    require(!parse_game_clock_seconds_layout(clock_fn, sizeof(clock_fn), kFn, clock_layout));
+    clock_fn[63] = 0x26;
+
+    // Missing tail jmp before non-demo target must reject.
+    clock_fn[97] = 0x90;
+    require(!parse_game_clock_seconds_layout(clock_fn, sizeof(clock_fn), kFn, clock_layout));
+    clock_fn[97] = 0xE9;
+
+    // Mismatched Street Brawl CVar helper call must reject.
+    clock_fn[160] ^= 0x01;
+    require(!parse_game_clock_seconds_layout(clock_fn, sizeof(clock_fn), kFn, clock_layout));
+    clock_fn[160] ^= 0x01;
+
+    // Idle freeze cache: reuses on matching un-resynced idle ticks, invalidates on any move.
+    const MatchClockIdleCache cache{true, 60000u, 7u, 7, 1234.5f, 847.375f};
+    require(match_clock_can_reuse_idle(cache, true, 60000u, 7u, 7, 1234.5f));
+    require(!match_clock_can_reuse_idle(cache, false, 60000u, 7u, 7, 1234.5f));
+    require(!match_clock_can_reuse_idle(cache, true, 60001u, 7u, 7, 1234.5f));
+    require(!match_clock_can_reuse_idle(cache, true, 60000u, 8u, 7, 1234.5f));
+    require(!match_clock_can_reuse_idle(cache, true, 60000u, 7u, 8, 1234.5f));
+    require(!match_clock_can_reuse_idle(cache, true, 60000u, 7u, 7, 1235.5f));
+
+    // Server-published Fast Replay match-clock anchor evaluator.
+    using dolly::FastReplayClockAnchor;
+    using dolly::evaluate_fast_replay_match_clock;
+    constexpr std::uint32_t kValid = 1u << 0;
+    constexpr std::uint32_t kPaused = 1u << 1;
+    constexpr std::uint32_t kPreGame = 1u << 2;
+    const FastReplayClockAnchor anchors[] = {
+        {0u, 0.0f, kValid | kPreGame},
+        {676u, 10.55f, kValid},
+        {10000u, 156.25f, kValid | kPaused},
+        {15767u, 156.25f, kValid},
+        {25000u, 300.5f, kValid},
+        {60000u, 847.375f, kValid},
+    };
+    float sec = 0.0f;
+    bool pre = false;
+    // Stub pre-claim (kNoTick) uses anchor 0.
+    require(evaluate_fast_replay_match_clock(anchors, 6, 0xffffffffu, 1.0 / 64.0, kValid, kPaused,
+                                             kPreGame, sec, pre) &&
+            pre && sec == 0.0f);
+    // Pre-game tick.
+    require(evaluate_fast_replay_match_clock(anchors, 6, 50u, 1.0 / 64.0, kValid, kPaused,
+                                             kPreGame, sec, pre) &&
+            pre && sec == 0.0f);
+    // Live tick before tactical pause.
+    require(evaluate_fast_replay_match_clock(anchors, 6, 740u, 1.0 / 64.0, kValid, kPaused,
+                                             kPreGame, sec, pre) &&
+            !pre && std::abs(sec - 11.55f) < 1e-3f);
+    // Mid-match tactical pause stays frozen regardless of replay_tick advancement.
+    require(evaluate_fast_replay_match_clock(anchors, 6, 12500u, 1.0 / 64.0, kValid, kPaused,
+                                             kPreGame, sec, pre) &&
+            !pre && std::abs(sec - 156.25f) < 1e-3f);
+    // Post-pause live tick compensates lead cleanly without ResetGamePausedTicks drift.
+    require(evaluate_fast_replay_match_clock(anchors, 6, 25064u, 1.0 / 64.0, kValid, kPaused,
+                                             kPreGame, sec, pre) &&
+            !pre && std::abs(sec - 301.5f) < 1e-3f);
+    // Seeked forward to 60000 and backward to 25000.
+    require(evaluate_fast_replay_match_clock(anchors, 6, 60000u, 1.0 / 64.0, kValid, kPaused,
+                                             kPreGame, sec, pre) &&
+            !pre && std::abs(sec - 847.375f) < 1e-3f);
+    require(evaluate_fast_replay_match_clock(anchors, 6, 25000u, 1.0 / 64.0, kValid, kPaused,
+                                             kPreGame, sec, pre) &&
+            !pre && std::abs(sec - 300.5f) < 1e-3f);
+
     std::puts("Replay tick and render-fraction clock passed.");
 }

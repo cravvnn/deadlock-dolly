@@ -1082,3 +1082,32 @@ func TestLoopRegion(t *testing.T) {
 		t.Run(tc.name, tc.run)
 	}
 }
+
+func TestMatchClockAnchors(t *testing.T) {
+	c := newClient(t, 320, 100)
+	initAnchors := c.ring.MatchClockAnchors()
+	if len(initAnchors) == 0 {
+		t.Fatal("expected initial stub match clock anchor before seek")
+	}
+	c.do(ipc.Request{Op: ipc.OpSeek, Seq: 1, ReplayTick: u32(25000)})
+	c.claim(1)
+	c.do(ipc.Request{Op: ipc.OpSeek, Seq: 2, ReplayTick: u32(60000)})
+	c.claim(1)
+	anchors := c.ring.MatchClockAnchors()
+	var sec25, sec60 float32
+	var got25, got60 bool
+	for _, a := range anchors {
+		if a.ReplayTick == 25000 && a.Flags&ipc.MatchClockValid != 0 {
+			sec25, got25 = a.Seconds, true
+		}
+		if a.ReplayTick == 60000 && a.Flags&ipc.MatchClockValid != 0 {
+			sec60, got60 = a.Seconds, true
+		}
+	}
+	if !got25 || !got60 {
+		t.Fatalf("missing seek match clock anchors: %+v", anchors)
+	}
+	if !(sec60 > sec25+400 && sec25 > 100) {
+		t.Fatalf("unexpected match clock progression: 25000=%.2fs 60000=%.2fs", sec25, sec60)
+	}
+}

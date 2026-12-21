@@ -3471,6 +3471,7 @@ static DWORD WINAPI worker(void*) {
             return 0;
         }
         install_clock_drift_guard(engine);
+        install_match_clock_guard(client);
         // Follow owns its reviewed correction independently of the core camera.
         // Failed/partially installed callbacks remain resident pass-through;
         // the editor must refuse Follow before any rig/target writes.

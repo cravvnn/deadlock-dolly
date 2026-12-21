@@ -35,6 +35,10 @@
 //	140  4     executed_demo_tick        client (demo tick the game client executed)
 //	144  4     executed_server_tick      client (server tick the game client executed)
 //	256  512   stub_name                 server, UTF-8 file name, NUL terminated
+//	768  512   replay_name               server, UTF-8 file name, NUL terminated
+//	1280 4     match_clock_seq           server (seqlock: odd=writing, even>0=valid)
+//	1284 4     match_clock_count         server (number of valid anchors, 0..16)
+//	1296 256   match_clock_anchors[16]   server (16x16B: replay_tick, seconds_bits, flags, 0)
 //
 // write_pos and read_pos are monotonically increasing byte offsets; the byte at offset p
 // lives at ring_offset + (p & (ring_capacity-1)). A record is a 24-byte envelope followed
@@ -50,6 +54,7 @@ package ipc
 import (
 	"encoding/binary"
 	"errors"
+	"math"
 	"sync/atomic"
 	"unsafe"
 )
@@ -62,8 +67,11 @@ const (
 	DefaultCapacity = 8 << 20
 	StubNameOffset  = 256
 	StubNameBytes   = 512
-	ReplayNameOffset = 768
-	ReplayNameBytes  = 512
+	ReplayNameOffset  = 768
+	ReplayNameBytes   = 512
+	MatchClockOffset  = 1280
+	MatchClockSlots   = 16
+	MatchClockSlotLen = 16
 )
 
 const (
@@ -94,9 +102,24 @@ const (
 	offShortReads       = 128
 	offRefusedSeeks     = 132
 	offUnexpectedCalls  = 136
-	offExecutedDemo     = 140
-	offExecutedServer   = 144
+	offExecutedDemo      = 140
+	offExecutedServer    = 144
+	offMatchClockSeq     = MatchClockOffset
+	offMatchClockCount   = MatchClockOffset + 4
+	offMatchClockAnchors = MatchClockOffset + 16
 )
+
+const (
+	MatchClockValid   uint32 = 1 << 0
+	MatchClockPaused  uint32 = 1 << 1
+	MatchClockPreGame uint32 = 1 << 2
+)
+
+type MatchClockAnchor struct {
+	ReplayTick uint32
+	Seconds    float32
+	Flags      uint32
+}
 
 const (
 	FlagServerReady    uint32 = 1 << 0
@@ -141,8 +164,9 @@ type Meta struct {
 var ErrFull = errors.New("ipc: ring full")
 
 type Ring struct {
-	mem []byte
-	cap uint64
+	mem            []byte
+	cap            uint64
+	matchClockNext int
 }
 
 func Size(capacity uint64) uint64 { return HeaderBytes + capacity }
@@ -242,6 +266,106 @@ func (r *Ring) ExecutedServerTick() uint32 { return atomic.LoadUint32(r.u32(offE
 func (r *Ring) RecordsHanded() uint32 { return atomic.LoadUint32(r.u32(offRecordsHanded)) }
 
 func (r *Ring) ClientStatus() uint32 { return atomic.LoadUint32(r.u32(offClientStatus)) }
+
+func (r *Ring) TickInterval() float32 {
+	return math.Float32frombits(atomic.LoadUint32(r.u32(offTickInterval)))
+}
+
+func (r *Ring) readAnchorSlot(slot int) MatchClockAnchor {
+	base := offMatchClockAnchors + slot*MatchClockSlotLen
+	return MatchClockAnchor{
+		ReplayTick: atomic.LoadUint32(r.u32(base)),
+		Seconds:    math.Float32frombits(atomic.LoadUint32(r.u32(base + 4))),
+		Flags:      atomic.LoadUint32(r.u32(base + 8)),
+	}
+}
+
+// PublishMatchClock records a source-replay match clock anchor in SharedHeader using a
+// seqlock-protected ring. Non-forced updates skip writing when the existing anchor table
+// already predicts the same segment and timestamp within 2 ms.
+func (r *Ring) PublishMatchClock(replayTick uint32, seconds float32, flags uint32, force bool) {
+	if math.IsNaN(float64(seconds)) || math.IsInf(float64(seconds), 0) {
+		return
+	}
+	flags |= MatchClockValid
+	count := int(atomic.LoadUint32(r.u32(offMatchClockCount)))
+	if count > MatchClockSlots {
+		count = MatchClockSlots
+	}
+	secBits := math.Float32bits(seconds)
+	existingSlot := -1
+	bestIdx := -1
+	var best MatchClockAnchor
+	for i := 0; i < count; i++ {
+		a := r.readAnchorSlot(i)
+		if a.Flags&MatchClockValid == 0 {
+			continue
+		}
+		if a.ReplayTick == replayTick {
+			existingSlot = i
+		}
+		if a.ReplayTick <= replayTick && (bestIdx < 0 || a.ReplayTick >= best.ReplayTick) {
+			bestIdx = i
+			best = a
+		}
+	}
+	if existingSlot >= 0 {
+		cur := r.readAnchorSlot(existingSlot)
+		if math.Float32bits(cur.Seconds) == secBits && cur.Flags == flags {
+			return
+		}
+	} else if !force && bestIdx >= 0 && best.Flags == flags {
+		if flags&(MatchClockPaused|MatchClockPreGame) != 0 {
+			if math.Abs(float64(seconds)-float64(best.Seconds)) < 0.002 {
+				return
+			}
+		} else if interval := float64(r.TickInterval()); interval > 0.001 && interval < 0.2 {
+			want := float64(best.Seconds) + float64(replayTick-best.ReplayTick)*interval
+			if math.Abs(float64(seconds)-want) < 0.002 {
+				return
+			}
+		}
+	}
+	slot := existingSlot
+	newCount := count
+	if slot < 0 {
+		slot = r.matchClockNext % MatchClockSlots
+		r.matchClockNext++
+		if slot >= newCount {
+			newCount = slot + 1
+		}
+	}
+	seq := atomic.LoadUint32(r.u32(offMatchClockSeq))
+	atomic.StoreUint32(r.u32(offMatchClockSeq), seq+1)
+	base := offMatchClockAnchors + slot*MatchClockSlotLen
+	atomic.StoreUint32(r.u32(base), replayTick)
+	atomic.StoreUint32(r.u32(base+4), secBits)
+	atomic.StoreUint32(r.u32(base+8), flags)
+	atomic.StoreUint32(r.u32(base+12), 0)
+	atomic.StoreUint32(r.u32(offMatchClockCount), uint32(newCount))
+	atomic.StoreUint32(r.u32(offMatchClockSeq), seq+2)
+}
+
+func (r *Ring) MatchClockAnchors() []MatchClockAnchor {
+	for attempt := 0; attempt < 8; attempt++ {
+		s1 := atomic.LoadUint32(r.u32(offMatchClockSeq))
+		if s1 == 0 || s1&1 != 0 {
+			continue
+		}
+		count := int(atomic.LoadUint32(r.u32(offMatchClockCount)))
+		if count > MatchClockSlots {
+			count = MatchClockSlots
+		}
+		out := make([]MatchClockAnchor, count)
+		for i := 0; i < count; i++ {
+			out[i] = r.readAnchorSlot(i)
+		}
+		if atomic.LoadUint32(r.u32(offMatchClockSeq)) == s1 {
+			return out
+		}
+	}
+	return nil
+}
 
 // Attach returns the stub position the client swapped at: the original buffer's read offset
 // and the player's demo tick.

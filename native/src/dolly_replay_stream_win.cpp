@@ -17,6 +17,7 @@ SharedHeader* gHeader = nullptr;
 HANDLE gServer = nullptr;
 std::uintptr_t gPlayerSlot = 0;
 ULONGLONG gNextOpen = 0;
+std::atomic<bool> gAttached{false};
 
 bool server_alive() noexcept {
     return gServer && WaitForSingleObject(gServer, 0) == WAIT_TIMEOUT;
@@ -34,6 +35,7 @@ bool engine_holds_stream(const PollInputs& in) noexcept {
 }
 
 void close_mapping() noexcept {
+    gAttached.store(false, std::memory_order_release);
     AcquireSRWLockExclusive(&gLock);
     if (gView)
         UnmapViewOfFile(gView);
@@ -105,6 +107,7 @@ void poll(const PollInputs& in) noexcept {
     }
     const bool held = engine_holds_stream(in);
     if (!held && !gBuffer.closed()) {
+        gAttached.store(false, std::memory_order_release);
         gBuffer.disarm();
         gHeader->state_flags.fetch_and(~std::uint32_t(kStreamAttached), std::memory_order_acq_rel);
         gHeader->state_flags.fetch_or(kClientDetached, std::memory_order_acq_rel);
@@ -131,12 +134,18 @@ void poll(const PollInputs& in) noexcept {
     swap.demo_name = in.demo_name;
     swap.demo_tick = in.demo_tick;
     swap.read = in.read;
-    if (swap_in(swap, *gHeader, gViewSize, gBuffer) == Gate::Attached)
+    if (swap_in(swap, *gHeader, gViewSize, gBuffer) == Gate::Attached) {
         gPlayerSlot = buffer_slot(swap);
+        gAttached.store(true, std::memory_order_release);
+    }
 }
 
 bool interested() noexcept {
     return gHeader || GetTickCount64() >= gNextOpen;
+}
+
+bool attached() noexcept {
+    return gAttached.load(std::memory_order_acquire) && !gBuffer.closed();
 }
 
 bool active_clock(std::uint32_t playback_tick, ActiveClock& clock) noexcept {
@@ -167,6 +176,34 @@ bool active_clock(std::uint32_t playback_tick, ActiveClock& clock) noexcept {
     return ok;
 }
 
+bool match_clock(std::uint32_t playback_tick, MatchClockState& out) noexcept {
+    out = {};
+    bool ok = false;
+    AcquireSRWLockShared(&gLock);
+    const std::uint32_t flags = gHeader ? gHeader->state_flags.load(std::memory_order_acquire) : 0;
+    if (gHeader && !gBuffer.closed() && (flags & kStreamAttached)) {
+        const std::uint32_t bits = gHeader->tick_interval_bits;
+        float interval = 0.0f;
+        std::memcpy(&interval, &bits, sizeof(interval));
+        if (interval > 0.001f && interval < 0.2f) {
+            std::uint32_t tick = gHeader->active_replay_tick.load(std::memory_order_acquire);
+            ClockRecord executed;
+            if (playback_tick != kNoTick && gBuffer.executed_record(playback_tick, executed)) {
+                out.executed = true;
+                out.is_idle = (executed.flags & kRecordIdle) != 0;
+                tick = executed.replay_tick;
+            }
+            out.replay_tick = tick;
+            out.seek_seq = gHeader->active_seek_seq.load(std::memory_order_acquire);
+            out.tick_interval = interval;
+            out.has_anchors = read_match_clock_anchors(*gHeader, out.anchors, out.anchor_count);
+            ok = (tick != kNoTick) || out.has_anchors;
+        }
+    }
+    ReleaseSRWLockShared(&gLock);
+    return ok;
+}
+
 void publish_executed(std::uint32_t demo_tick, std::uint32_t server_tick) noexcept {
     AcquireSRWLockShared(&gLock);
     if (gHeader && !gBuffer.closed() &&
@@ -180,8 +217,8 @@ void publish_executed(std::uint32_t demo_tick, std::uint32_t server_tick) noexce
 void release(std::uintptr_t player, bool paused) noexcept {
     if (!gHeader || gBuffer.closed())
         return;
-    if (paused && player && gPlayerSlot)
-        swap_out(gPlayerSlot, gHeader, gBuffer);
+    if (paused && player && gPlayerSlot && swap_out(gPlayerSlot, gHeader, gBuffer))
+        gAttached.store(false, std::memory_order_release);
 }
 
 }

@@ -109,6 +109,8 @@ static void test_layout_and_validation() {
     static_assert(offsetof(SharedHeader, executed_demo_tick) == 140, "executed demo tick");
     static_assert(offsetof(SharedHeader, executed_server_tick) == 144, "executed server tick");
     static_assert(offsetof(SharedHeader, reserved0) == 148, "reserved after execution fields");
+    static_assert(offsetof(SharedHeader, match_clock_seq) == 1280, "match clock seq");
+    static_assert(offsetof(SharedHeader, match_clock_anchors) == 1296, "match clock anchors");
     static_assert(sizeof(SharedHeader) == kHeaderBytes, "header size unchanged");
     TestRing ring(4096);
     REQUIRE(validate_ring(ring.memory, ring.size) == ring.header);

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"fmt"
+	"math"
 	"sync/atomic"
 	"testing"
 	"unsafe"
@@ -85,6 +86,28 @@ func TestLayout(t *testing.T) {
 	}
 	if _, err := Open(m); err != nil {
 		t.Fatal(err)
+	}
+	if offMatchClockSeq != 1280 || offMatchClockCount != 1284 || offMatchClockAnchors != 1296 {
+		t.Fatal("match clock offsets drifted")
+	}
+	if got := r.MatchClockAnchors(); len(got) != 0 {
+		t.Fatalf("match clock anchors should start empty, got %d", len(got))
+	}
+	r.PublishMatchClock(25000, 300.5, MatchClockValid, true)
+	// Same linear segment (10 ticks later at 1/64s) should not add a new slot when unforced.
+	r.PublishMatchClock(25010, float32(300.5+10.0/64.0), MatchClockValid, false)
+	if got := r.MatchClockAnchors(); len(got) != 1 || got[0].ReplayTick != 25000 || math.Abs(float64(got[0].Seconds-300.5)) > 1e-4 {
+		t.Fatalf("linear segment should reuse anchor, got %+v", got)
+	}
+	// Pause boundary starts a new anchor even when unforced.
+	r.PublishMatchClock(25020, float32(300.5+20.0/64.0), MatchClockValid|MatchClockPaused, false)
+	if got := r.MatchClockAnchors(); len(got) != 2 || got[1].ReplayTick != 25020 || got[1].Flags&MatchClockPaused == 0 {
+		t.Fatalf("pause transition should add anchor, got %+v", got)
+	}
+	// Forced seek pins an anchor at the seek tick.
+	r.PublishMatchClock(60000, 847.375, MatchClockValid, true)
+	if got := r.MatchClockAnchors(); len(got) != 3 || got[2].ReplayTick != 60000 {
+		t.Fatalf("forced seek should add anchor, got %+v", got)
 	}
 }
 
