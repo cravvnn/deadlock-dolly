@@ -16620,7 +16620,7 @@
     },
     {
       "path": "native/src/dolly_rig_pose.cpp",
-      "sha256": "6116b2167a5dd5826fc5b4a3cb246922e59033b04942050dc40ce639aac0b488",
+      "sha256": "57f61d79af8b0a897b267c1c089afccb04d22f3e100cce465a30952a0a70fbc1",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -16655,7 +16655,7 @@
     },
     {
       "path": "native/src/dolly_rig_presets_generated.hpp",
-      "sha256": "926b5a5e81f2d4067f994f9ee28ba869b7688ec829cd7c4b8584f9938af75a7e",
+      "sha256": "dbcbfc0c8045b997bd9a59fda2b5c9cdaf27877c18cec873ff704bb3bff25aac",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "generated",
       "disposition": "generated data/schema",
@@ -19161,7 +19161,7 @@
     },
     {
       "path": "tools/rig_presets.py",
-      "sha256": "dac81ea029c2d2fde87fe80bac89699e402f4e7dd68ac59610dd041fca751c9d",
+      "sha256": "20fc6c61ecb76130b38e7dfc7c41b088a3e9f0a3dfdad8e5761d2554a9a2a03c",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L06",
       "disposition": "offline-tool scope",

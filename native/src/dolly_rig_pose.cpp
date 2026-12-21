@@ -1242,11 +1242,89 @@ const PresetEntry* idle_presets(std::size_t& count) noexcept {
     return generated::kIdlePresets;
 }
 
+namespace {
+const std::array<PresetBone, generated::kIdleBoneCount>& decode_idle_bones() noexcept {
+    static const auto kDecoded = []() noexcept {
+        std::array<PresetBone, generated::kIdleBoneCount> out{};
+        std::size_t chunk_i = 0;
+        const char* p = generated::kIdleBonesB64ChunkCount ? generated::kIdleBonesB64Chunks[0] : "";
+        std::uint32_t acc = 0;
+        int bits = 0;
+        auto b64_val = [](unsigned char c) noexcept -> int {
+            if (c >= 'A' && c <= 'Z') return c - 'A';
+            if (c >= 'a' && c <= 'z') return c - 'a' + 26;
+            if (c >= '0' && c <= '9') return c - '0' + 52;
+            if (c == '+') return 62;
+            if (c == '/') return 63;
+            return -1;
+        };
+        auto next_byte = [&](std::uint8_t& byte) noexcept -> bool {
+            while (bits < 8) {
+                while (!*p) {
+                    if (++chunk_i >= generated::kIdleBonesB64ChunkCount)
+                        return false;
+                    p = generated::kIdleBonesB64Chunks[chunk_i];
+                }
+                const unsigned char c = static_cast<unsigned char>(*p++);
+                if (c == '=')
+                    return false;
+                const int v = b64_val(c);
+                if (v < 0)
+                    continue;
+                acc = (acc << 6) | std::uint32_t(v);
+                bits += 6;
+            }
+            bits -= 8;
+            byte = static_cast<std::uint8_t>((acc >> bits) & 0xffu);
+            return true;
+        };
+        auto read_uvar = [&]() noexcept -> std::uint32_t {
+            std::uint32_t val = 0, shift = 0;
+            std::uint8_t b = 0;
+            while (next_byte(b)) {
+                val |= std::uint32_t(b & 0x7fu) << shift;
+                if (!(b & 0x80u))
+                    break;
+                shift += 7;
+            }
+            return val;
+        };
+        auto read_svar = [&]() noexcept -> std::int32_t {
+            const std::uint32_t u = read_uvar();
+            return std::int32_t((u >> 1) ^ (~(u & 1u) + 1u));
+        };
+        std::uint32_t key = 0;
+        for (std::size_t i = 0; i < generated::kIdleBoneCount; ++i) {
+            std::uint8_t mask = 0;
+            if (!next_byte(mask))
+                break;
+            if (mask & 0x80u)
+                key = 0;
+            key += read_uvar();
+            std::int32_t v[7]{};
+            for (int c = 0; c < 7; ++c)
+                if (mask & (1u << c))
+                    v[c] = read_svar();
+            PresetBone& bone = out[i];
+            bone.key = key;
+            bone.rotation[0] = float(double(v[0]) / 100000.0);
+            bone.rotation[1] = float(double(v[1]) / 100000.0);
+            bone.rotation[2] = float(double(v[2]) / 100000.0);
+            bone.rotation[3] = float(1.0 + double(v[3]) / 100000.0);
+            bone.position[0] = float(double(v[4]) / 1000.0);
+            bone.position[1] = float(double(v[5]) / 1000.0);
+            bone.position[2] = float(double(v[6]) / 1000.0);
+        }
+        return out;
+    }();
+    return kDecoded;
+}
+}  // namespace
+
 const PresetBone* preset_bones(const PresetEntry& entry) noexcept {
-    constexpr std::size_t total = sizeof(generated::kIdleBones) / sizeof(generated::kIdleBones[0]);
-    if (std::size_t(entry.first) + entry.count > total)
+    if (std::size_t(entry.first) + entry.count > generated::kIdleBoneCount)
         return nullptr;
-    return generated::kIdleBones + entry.first;
+    return decode_idle_bones().data() + entry.first;
 }
 
 const PresetAttach* preset_attachments(const PresetEntry& entry) noexcept {
