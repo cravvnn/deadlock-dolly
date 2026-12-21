@@ -84,21 +84,21 @@ struct Range {
     float low, high;
 };
 constexpr Range kRanges[kParamCount] = {
-    {0.0f, 1.0f},
-    {0.0f, 1.0f},
-    {0.5f, 2.0f},
-    {0.2f, 0.95f},
-    {0.0f, 1.0f},
-    {0.0f, 1.0f},
-    {0.25f, 2.0f},
-    {0.5f, 0.98f},
-    {0.0f, 1.0f},
-    {0.0f, 1.0f},
-    {0.0f, 1.0f},
-    {0.0f, 1.0f},
-    {0.5f, 3.0f},
-    {0.0f, 1.0f},
-    {0.2f, 1.0f},
+    {0.0f, 1.0f},   // lut_intensity
+    {0.0f, 1.0f},   // halation_amount
+    {0.5f, 2.0f},   // halation_spread
+    {0.2f, 0.95f},  // halation_threshold
+    {0.0f, 1.0f},   // halation_tint (red .. amber)
+    {0.0f, 1.0f},   // flare_intensity
+    {0.25f, 2.0f},  // flare_length
+    {0.5f, 0.98f},  // flare_threshold
+    {0.0f, 1.0f},   // flare_tint (cyan .. gold)
+    {0.0f, 1.0f},   // dirt_amount
+    {0.0f, 1.0f},   // warp_strength
+    {0.0f, 1.0f},   // grain_amount
+    {0.5f, 3.0f},   // grain_size
+    {0.0f, 1.0f},   // vignette_amount
+    {0.2f, 1.0f},   // vignette_softness
 };
 constexpr float kDefaults[kParamCount] = {0.85f, 0.5f, 1.0f, 0.5f, 0.5f,  0.5f, 1.0f, 0.86f,
                                           0.0f,  0.4f, 0.7f, 0.4f, 1.0f, 0.4f, 0.65f};

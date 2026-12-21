@@ -3941,6 +3941,7 @@ void editor_worker_tick(unsigned char* memory, bool connected) noexcept {
             std::lock_guard<std::mutex> lock(gPipJumpMutex);
             gPipJumpHas = false;
         }
+        // A lost editor connection must never leave the cursor clipped.
         editor_force_release_boundless_rmb_look();
         std::atomic_store(&gObjectConfig, std::shared_ptr<const EditorObjectConfig>{});
         std::atomic_store(&gCameraList, std::shared_ptr<const EditorCameraList>{});

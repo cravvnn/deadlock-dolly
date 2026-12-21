@@ -6172,7 +6172,7 @@
     },
     {
       "path": "dolly/rig_pose.py",
-      "sha256": "36da528b6e87d7719518ad498a59008360730c7eb0442c8d7652ce10d87a3d48",
+      "sha256": "bdd52d827648733a29a855c94c9f3ec4bc67cc07f942da1d0679dbe122b3c085",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "value",
       "disposition": "no independent lifecycle",
@@ -11266,7 +11266,7 @@
     },
     {
       "path": "native/include/dolly_post_fx_wire.hpp",
-      "sha256": "e848d1f74de43e53bea207222a435788ddf3f2d3a4d8b32af8a83a3d0d1dbedf",
+      "sha256": "383ab9471f6977b245aefefef0a3226a711e01f638cc882e1c2ad0de32e7295d",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -14894,7 +14894,7 @@
     },
     {
       "path": "native/src/dolly_editor_win.cpp",
-      "sha256": "873e992cb62a585850ab34ddc19429e2f0f4db5807f6dee3d3d175256cc52258",
+      "sha256": "c959a6cc55525d0e674253123008e3e9b4b28fe8481ae40815715e35e13c4255",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
