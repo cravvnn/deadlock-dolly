@@ -1,5 +1,6 @@
 #include "dolly_vmdl_thumb.hpp"
 #include "dolly_vtex_decode.hpp"
+#include "dolly_source2_kv3.hpp"
 
 #include <algorithm>
 #include <array>
@@ -28,7 +29,6 @@ constexpr std::uint32_t kMaxTriangles = 90'000u;
 constexpr std::uint32_t kTriangleBudget = 20'000u;
 constexpr std::uint32_t kMaxBlocks = 512u;
 constexpr std::uint32_t kMaxKv3Nodes = 200'000u;
-constexpr std::uint32_t kMaxDepth = 40u;
 
 constexpr std::uint32_t kTag(char a, char b, char c, char d) {
     return static_cast<std::uint32_t>(static_cast<std::uint8_t>(a))
@@ -80,84 +80,6 @@ bool helper_material(std::string_view name) {
            || icontains(name, "collision");
 }
 
-// Fixed little-endian accessors over a bounds-checked window.
-struct Span {
-    const std::uint8_t* data = nullptr;
-    std::size_t size = 0;
-    std::size_t pos = 0;
-
-    bool take(std::size_t count, const std::uint8_t*& out) noexcept {
-        if (count > size - pos) {
-            return false;
-        }
-        out = data + pos;
-        pos += count;
-        return true;
-    }
-    bool skip(std::size_t count) noexcept {
-        if (count > size - pos) {
-            return false;
-        }
-        pos += count;
-        return true;
-    }
-    bool align(std::size_t alignment) noexcept {
-        if (alignment == 0) {
-            return false;
-        }
-        std::size_t aligned = (pos + alignment - 1) & ~(alignment - 1);
-        if (aligned < pos || aligned > size) {
-            return false;
-        }
-        pos = aligned;
-        return true;
-    }
-    bool remaining(std::size_t count) const noexcept { return count <= size - pos; }
-
-    bool u8(std::uint8_t& value) noexcept {
-        const std::uint8_t* p = nullptr;
-        if (!take(1, p)) {
-            return false;
-        }
-        value = *p;
-        return true;
-    }
-    bool u16(std::uint16_t& value) noexcept {
-        const std::uint8_t* p = nullptr;
-        if (!take(2, p)) {
-            return false;
-        }
-        value = static_cast<std::uint16_t>(p[0] | (p[1] << 8));
-        return true;
-    }
-    bool u32(std::uint32_t& value) noexcept {
-        const std::uint8_t* p = nullptr;
-        if (!take(4, p)) {
-            return false;
-        }
-        value = static_cast<std::uint32_t>(p[0]) | (static_cast<std::uint32_t>(p[1]) << 8)
-                | (static_cast<std::uint32_t>(p[2]) << 16)
-                | (static_cast<std::uint32_t>(p[3]) << 24);
-        return true;
-    }
-    bool i32(std::int32_t& value) noexcept {
-        std::uint32_t raw = 0;
-        if (!u32(raw)) {
-            return false;
-        }
-        value = static_cast<std::int32_t>(raw);
-        return true;
-    }
-    bool u64(std::uint64_t& value) noexcept {
-        std::uint32_t low = 0;
-        std::uint32_t high = 0;
-        if (!u32(low) || !u32(high)) {
-            return false;
-        }
-        value = static_cast<std::uint64_t>(low) | (static_cast<std::uint64_t>(high) << 32);
-        return true;
-    }
-};
 
 std::uint32_t read_u32_at(const std::uint8_t* data, std::size_t size,
                           std::size_t offset) noexcept {
@@ -182,79 +104,6 @@ bool finite3(float x, float y, float z) noexcept {
     return std::isfinite(x) && std::isfinite(y) && std::isfinite(z);
 }
 
-// ---------------------------------------------------------------------------
-// Standard LZ4 block codec (no frame header).
-// ---------------------------------------------------------------------------
-
-bool lz4_decompress_impl(const std::uint8_t* source, std::size_t source_size,
-                         std::uint8_t* destination,
-                         std::size_t destination_size) noexcept {
-    std::size_t ip = 0;
-    std::size_t op = 0;
-    while (ip < source_size) {
-        const std::uint8_t token = source[ip++];
-        std::size_t literals = token >> 4;
-        if (literals == 15) {
-            std::uint8_t extra = 0;
-            do {
-                if (ip >= source_size) {
-                    return false;
-                }
-                extra = source[ip++];
-                if (literals > std::numeric_limits<std::size_t>::max() - extra) {
-                    return false;
-                }
-                literals += extra;
-            } while (extra == 255);
-        }
-        if (literals > source_size - ip || literals > destination_size - op) {
-            return false;
-        }
-        if (literals > 0) {
-            std::memcpy(destination + op, source + ip, literals);
-            ip += literals;
-            op += literals;
-        }
-        if (ip == source_size) {
-            break;
-        }
-        if (source_size - ip < 2) {
-            return false;
-        }
-        const std::size_t offset = static_cast<std::size_t>(source[ip])
-                                   | (static_cast<std::size_t>(source[ip + 1]) << 8);
-        ip += 2;
-        if (offset == 0 || offset > op) {
-            return false;
-        }
-        std::size_t match = token & 0x0F;
-        if (match == 15) {
-            std::uint8_t extra = 0;
-            do {
-                if (ip >= source_size) {
-                    return false;
-                }
-                extra = source[ip++];
-                if (match > std::numeric_limits<std::size_t>::max() - extra) {
-                    return false;
-                }
-                match += extra;
-            } while (extra == 255);
-        }
-        if (match > std::numeric_limits<std::size_t>::max() - 4) {
-            return false;
-        }
-        match += 4;
-        if (match > destination_size - op) {
-            return false;
-        }
-        for (std::size_t i = 0; i < match; ++i) {
-            destination[op + i] = destination[op - offset + i];
-        }
-        op += match;
-    }
-    return op == destination_size;
-}
 
 // ---------------------------------------------------------------------------
 // MeshOptimizer vertex/index codecs, versions 0 and 1.
@@ -746,1021 +595,22 @@ bool meshopt_index_impl(const std::uint8_t* source, std::size_t source_size,
     return output == index_count;
 }
 
-// ---------------------------------------------------------------------------
-// Binary KV3 (versions 4 and 5) and a small value tree.
-// ---------------------------------------------------------------------------
+using Kv3Value = dolly::source2::Kv3;
+using Kv3Doc = dolly::source2::Kv3Doc;
 
-struct Kv3Value {
-    enum class Type : std::uint8_t {
-        Null,
-        Bool,
-        Int,
-        UInt,
-        Double,
-        String,
-        Blob,
-        Array,
-        Object,
-    };
-
-    Type type = Type::Null;
-    bool boolean = false;
-    std::int64_t integer = 0;
-    double number = 0.0;
-    std::string_view string;
-    std::vector<Kv3Value> items;
-    std::vector<std::string_view> keys;
-    std::vector<Kv3Value> values;
-
-    const Kv3Value* member(std::string_view name) const noexcept {
-        if (type != Type::Object) {
-            return nullptr;
-        }
-        for (std::size_t i = 0; i < keys.size() && i < values.size(); ++i) {
-            if (keys[i] == name) {
-                return &values[i];
-            }
-        }
-        return nullptr;
-    }
-    bool as_number(double& out) const noexcept {
-        switch (type) {
-            case Type::Bool:
-                out = boolean ? 1.0 : 0.0;
-                return true;
-            case Type::Int:
-            case Type::UInt:
-                out = static_cast<double>(integer);
-                return true;
-            case Type::Double:
-                out = number;
-                return true;
-            default:
-                return false;
-        }
-    }
-    bool as_int(std::int64_t& out) const noexcept {
-        double value = 0.0;
-        if (!as_number(value)) {
-            return false;
-        }
-        if (!std::isfinite(value) || value < static_cast<double>(std::numeric_limits<std::int32_t>::min())
-            || value > static_cast<double>(std::numeric_limits<std::int32_t>::max())) {
-            return false;
-        }
-        out = static_cast<std::int64_t>(value);
-        return true;
-    }
-    bool as_bool(bool& out) const noexcept {
-        if (type == Type::Bool) {
-            out = boolean;
-            return true;
-        }
-        std::int64_t value = 0;
-        if (!as_int(value)) {
-            return false;
-        }
-        out = value != 0;
-        return true;
-    }
-};
-
-struct Lane {
-    const std::uint8_t* data = nullptr;
-    std::size_t size = 0;
-    std::size_t pos = 0;
-
-    bool take(std::size_t count, const std::uint8_t*& out) noexcept {
-        if (count > size - pos) {
-            return false;
-        }
-        out = data + pos;
-        pos += count;
-        return true;
-    }
-    bool align(std::size_t alignment) noexcept {
-        const std::size_t aligned = (pos + alignment - 1) & ~(alignment - 1);
-        if (aligned < pos || aligned > size) {
-            return false;
-        }
-        pos = aligned;
-        return true;
-    }
-};
-
-using Lanes = std::array<Lane, 4>;
-
-bool lane_u8(Lane& lane, std::uint8_t& value) noexcept {
-    const std::uint8_t* p = nullptr;
-    if (!lane.take(1, p)) {
+bool decode_kv3_bytes(const std::uint8_t* data, std::size_t size, Kv3Doc& doc,
+                      const char* only_top_key = nullptr) noexcept {
+    if (data == nullptr || size < 32 || size > kMaxResourceBytes) {
         return false;
     }
-    value = *p;
-    return true;
-}
-bool lane_u16(Lane& lane, std::uint16_t& value) noexcept {
-    const std::uint8_t* p = nullptr;
-    if (!lane.take(2, p)) {
+    try {
+        doc = dolly::source2::kv3_detail::decode_kv3(
+            data, size, false, nullptr, kMaxDecodedBufferBytes, kMaxKv3Nodes, only_top_key);
+        return true;
+    } catch (...) {
         return false;
     }
-    value = static_cast<std::uint16_t>(p[0] | (p[1] << 8));
-    return true;
 }
-bool lane_u32(Lane& lane, std::uint32_t& value) noexcept {
-    const std::uint8_t* p = nullptr;
-    if (!lane.take(4, p)) {
-        return false;
-    }
-    value = static_cast<std::uint32_t>(p[0]) | (static_cast<std::uint32_t>(p[1]) << 8)
-            | (static_cast<std::uint32_t>(p[2]) << 16)
-            | (static_cast<std::uint32_t>(p[3]) << 24);
-    return true;
-}
-bool lane_u64(Lane& lane, std::uint64_t& value) noexcept {
-    std::uint32_t low = 0;
-    std::uint32_t high = 0;
-    if (!lane_u32(lane, low) || !lane_u32(lane, high)) {
-        return false;
-    }
-    value = static_cast<std::uint64_t>(low) | (static_cast<std::uint64_t>(high) << 32);
-    return true;
-}
-
-class Kv3Parser {
-public:
-    bool parse(const std::uint8_t* data, std::size_t size) noexcept {
-        if (data == nullptr || size < 32 || size > kMaxResourceBytes) {
-            return false;
-        }
-        const std::uint32_t magic = read_u32_at(data, size, 0);
-        if ((magic & 0xFFFFFF00u) != 0x4B563300u) {
-            return false;
-        }
-        version_ = static_cast<int>(magic & 0xFF);
-        if (version_ != 4 && version_ != 5) {
-            return false;
-        }
-        Span span{data, size, 20};  // magic + 16-byte format GUID
-        std::uint32_t method = 0;
-        if (!span.u32(method) || (method != 0 && method != 1)) {
-            return false;
-        }
-        std::uint16_t dictionary = 0;
-        std::uint16_t frame_size = 0;
-        if (!span.u16(dictionary) || !span.u16(frame_size) || dictionary != 0) {
-            return false;
-        }
-        if (method == 1 && frame_size != 16384) {
-            return false;
-        }
-        std::int32_t count1 = 0;
-        std::int32_t count4 = 0;
-        std::int32_t count8 = 0;
-        std::int32_t count_types = 0;
-        std::uint16_t count_objects = 0;
-        std::uint16_t count_arrays = 0;
-        std::int32_t size_total = 0;
-        std::int32_t size_compressed_total = 0;
-        std::int32_t count_blocks = 0;
-        std::int32_t size_blobs = 0;
-        if (!span.i32(count1) || !span.i32(count4) || !span.i32(count8)
-            || !span.i32(count_types) || !span.u16(count_objects)
-            || !span.u16(count_arrays) || !span.i32(size_total)
-            || !span.i32(size_compressed_total) || !span.i32(count_blocks)
-            || !span.i32(size_blobs)) {
-            return false;
-        }
-        std::int32_t count2 = 0;
-        std::int32_t size_block_sizes = 0;
-        if (!span.i32(count2) || !span.i32(size_block_sizes)) {
-            return false;
-        }
-        if (count1 < 0 || count2 < 0 || count4 < 0 || count8 < 0 || count_types < 0
-            || size_total < 0 || size_total > static_cast<std::int32_t>(kMaxDecodedBufferBytes)
-            || size_compressed_total < 0 || count_blocks < 0 || count_blocks > 4096
-            || size_blobs < 0 || size_block_sizes < 0) {
-            return false;
-        }
-        if (static_cast<std::uint64_t>(count1) + static_cast<std::uint64_t>(count2) * 2
-                + static_cast<std::uint64_t>(count4) * 4
-                + static_cast<std::uint64_t>(count8) * 8
-            > kMaxDecodedBufferBytes) {
-            return false;
-        }
-
-        std::int32_t unc1 = size_total;
-        std::int32_t comp1 = size_compressed_total;
-        std::int32_t unc2 = 0;
-        std::int32_t comp2 = 0;
-        std::int32_t count1b2 = 0;
-        std::int32_t count2b2 = 0;
-        std::int32_t count4b2 = 0;
-        std::int32_t count8b2 = 0;
-        std::int32_t count_objects_b2 = 0;
-        if (version_ == 5) {
-            std::int32_t ignored = 0;
-            if (!span.i32(unc1) || !span.i32(comp1) || !span.i32(unc2)
-                || !span.i32(comp2) || !span.i32(count1b2) || !span.i32(count2b2)
-                || !span.i32(count4b2) || !span.i32(count8b2) || !span.i32(ignored)
-                || !span.i32(count_objects_b2) || !span.i32(ignored)
-                || !span.i32(ignored)) {
-                return false;
-            }
-            if (unc1 < 0 || unc2 < 0 || comp1 < 0 || comp2 < 0 || count1b2 < 0
-                || count2b2 < 0 || count4b2 < 0 || count8b2 < 0
-                || count_objects_b2 < 0) {
-                return false;
-            }
-            if (static_cast<std::uint64_t>(unc1) + static_cast<std::uint64_t>(unc2)
-                > kMaxDecodedBufferBytes) {
-                return false;
-            }
-            if (static_cast<std::uint64_t>(count1b2)
-                    + static_cast<std::uint64_t>(count2b2) * 2
-                    + static_cast<std::uint64_t>(count4b2) * 4
-                    + static_cast<std::uint64_t>(count8b2) * 8
-                > kMaxDecodedBufferBytes) {
-                return false;
-            }
-        }
-
-        const std::int64_t encoded1 = method == 0 ? unc1 : comp1;
-        const std::int64_t encoded2 = method == 0 ? unc2 : comp2;
-        if (encoded1 < 0 || encoded2 < 0
-            || static_cast<std::uint64_t>(encoded1) + static_cast<std::uint64_t>(encoded2)
-                   > static_cast<std::uint64_t>(size - span.pos)) {
-            return false;
-        }
-        const std::uint8_t* payload = data + span.pos;
-        buffer1_.assign(static_cast<std::size_t>(unc1), 0);
-        buffer2_.assign(static_cast<std::size_t>(unc2), 0);
-        if (method == 0) {
-            if (unc1 > 0) {
-                std::memcpy(buffer1_.data(), payload, static_cast<std::size_t>(unc1));
-            }
-            if (unc2 > 0) {
-                std::memcpy(buffer2_.data(), payload + unc1,
-                            static_cast<std::size_t>(unc2));
-            }
-        } else {
-            if (unc1 > 0
-                && !lz4_decompress_impl(payload, static_cast<std::size_t>(comp1),
-                                        buffer1_.data(),
-                                        static_cast<std::size_t>(unc1))) {
-                return false;
-            }
-            if (unc2 > 0
-                && !lz4_decompress_impl(payload + comp1,
-                                        static_cast<std::size_t>(comp2),
-                                        buffer2_.data(),
-                                        static_cast<std::size_t>(unc2))) {
-                return false;
-            }
-        }
-
-        if (version_ == 4) {
-            if (!build_v4_lanes(count1, count2, count4, count8, count_types,
-                                count_blocks, buffer1_.data(), buffer1_.size())) {
-                return false;
-            }
-        } else {
-            if (!build_v5_lanes(count1, count2, count4, count8, count_types,
-                                count_blocks, count1b2, count2b2, count4b2,
-                                count8b2, count_objects_b2, buffer1_.data(),
-                                buffer1_.size(), buffer2_.data(), buffer2_.size())) {
-                return false;
-            }
-        }
-
-        std::uint8_t kind = 0;
-        if (!next_type(kind)) {
-            return false;
-        }
-        if (lod_only_) {
-            return read_lod_root(kind);
-        }
-        return read_value(kind, 0, main_lanes_, root_);
-    }
-
-    bool parse_lod_masks(const std::uint8_t* data, std::size_t size) noexcept {
-        lod_only_ = true;
-        return parse(data, size);
-    }
-
-    const std::vector<std::uint32_t>& lod_masks() const noexcept {
-        return lod_masks_;
-    }
-
-    const Kv3Value& root() const noexcept { return root_; }
-
-private:
-    bool build_v4_lanes(std::int32_t count1, std::int32_t count2,
-                        std::int32_t count4, std::int32_t count8,
-                        std::int32_t count_types, std::int32_t count_blocks,
-                        std::uint8_t* buffer, std::size_t buffer_size) noexcept {
-        std::size_t offset = 0;
-        auto take = [&](std::size_t bytes, Lane& lane) {
-            if (bytes > buffer_size - offset) {
-                return false;
-            }
-            lane = {buffer + offset, bytes, 0};
-            offset += bytes;
-            return true;
-        };
-        auto align = [&](std::size_t alignment) {
-            const std::size_t aligned = (offset + alignment - 1) & ~(alignment - 1);
-            if (aligned < offset || aligned > buffer_size) {
-                return false;
-            }
-            offset = aligned;
-            return true;
-        };
-        if (!take(static_cast<std::size_t>(count1), main_lanes_[0])) {
-            return false;
-        }
-        if (count2 > 0) {
-            if (!align(2) || !take(static_cast<std::size_t>(count2) * 2, main_lanes_[1])) {
-                return false;
-            }
-        }
-        if (count4 > 0) {
-            if (!align(4) || !take(static_cast<std::size_t>(count4) * 4, main_lanes_[2])) {
-                return false;
-            }
-        }
-        if (count8 > 0) {
-            if (!align(8) || !take(static_cast<std::size_t>(count8) * 8, main_lanes_[3])) {
-                return false;
-            }
-        } else if (!align(8)) {
-            return false;
-        }
-        if (count4 < 1) {
-            return false;
-        }
-        std::int32_t string_count = 0;
-        std::memcpy(&string_count, main_lanes_[2].data, sizeof(string_count));
-        if (string_count < 0 || string_count > 1'000'000) {
-            return false;
-        }
-        main_lanes_[2].data += 4;
-        main_lanes_[2].size -= 4;
-        const std::size_t strings_start = offset;
-        std::size_t strings_bytes = 0;
-        for (std::int32_t i = 0; i < string_count; ++i) {
-            const std::size_t available = buffer_size - offset;
-            if (available == 0) {
-                return false;
-            }
-            const std::uint8_t* begin = buffer + offset;
-            const void* nul = std::memchr(begin, 0, available);
-            if (nul == nullptr) {
-                return false;
-            }
-            const std::size_t length =
-                static_cast<const std::uint8_t*>(nul) - begin;
-            strings_.push_back({static_cast<std::uint32_t>(offset),
-                                static_cast<std::uint32_t>(length)});
-            offset += length + 1;
-            strings_bytes += length + 1;
-        }
-        if (static_cast<std::size_t>(count_types) < strings_bytes) {
-            return false;
-        }
-        const std::size_t types_length =
-            static_cast<std::size_t>(count_types) - strings_bytes;
-        if (types_length > buffer_size - offset) {
-            return false;
-        }
-        types_ = {buffer + offset, types_length, 0};
-        offset += types_length;
-        if (count_blocks == 0) {
-            if (buffer_size - offset < 4
-                || read_u32_at(buffer, buffer_size, offset) != 0xFFEEDD00u) {
-                return false;
-            }
-            offset += 4;
-        }
-        (void)strings_start;
-        aux_lanes_ = main_lanes_;
-        object_lengths_ = main_lanes_[2];
-        return true;
-    }
-
-    bool build_v5_lanes(std::int32_t count1, std::int32_t count2,
-                        std::int32_t count4, std::int32_t count8,
-                        std::int32_t count_types, std::int32_t count_blocks,
-                        std::int32_t count1b2, std::int32_t count2b2,
-                        std::int32_t count4b2, std::int32_t count8b2,
-                        std::int32_t count_objects_b2, std::uint8_t* buffer1,
-                        std::size_t buffer1_size, std::uint8_t* buffer2,
-                        std::size_t buffer2_size) noexcept {
-        std::size_t offset = 0;
-        auto take = [&](std::uint8_t* buffer, std::size_t size, std::size_t bytes,
-                        Lane& lane) {
-            if (bytes > size - offset) {
-                return false;
-            }
-            lane = {buffer + offset, bytes, 0};
-            offset += bytes;
-            return true;
-        };
-        auto align = [&](std::size_t size, std::size_t alignment) {
-            const std::size_t aligned = (offset + alignment - 1) & ~(alignment - 1);
-            if (aligned < offset || aligned > size) {
-                return false;
-            }
-            offset = aligned;
-            return true;
-        };
-        if (!take(buffer1, buffer1_size, static_cast<std::size_t>(count1),
-                  aux_lanes_[0])) {
-            return false;
-        }
-        if (count2 > 0) {
-            if (!align(buffer1_size, 2)
-                || !take(buffer1, buffer1_size, static_cast<std::size_t>(count2) * 2,
-                         aux_lanes_[1])) {
-                return false;
-            }
-        }
-        if (count4 > 0) {
-            if (!align(buffer1_size, 4)
-                || !take(buffer1, buffer1_size, static_cast<std::size_t>(count4) * 4,
-                         aux_lanes_[2])) {
-                return false;
-            }
-        }
-        if (count8 > 0) {
-            if (!align(buffer1_size, 8)
-                || !take(buffer1, buffer1_size, static_cast<std::size_t>(count8) * 8,
-                         aux_lanes_[3])) {
-                return false;
-            }
-        }
-        if (count4 < 1) {
-            return false;
-        }
-        std::int32_t string_count = 0;
-        std::memcpy(&string_count, aux_lanes_[2].data, sizeof(string_count));
-        if (string_count < 0 || string_count > 1'000'000) {
-            return false;
-        }
-        aux_lanes_[2].data += 4;
-        aux_lanes_[2].size -= 4;
-        std::size_t string_offset = 0;
-        for (std::int32_t i = 0; i < string_count; ++i) {
-            const std::size_t available = aux_lanes_[0].size - string_offset;
-            if (available == 0) {
-                return false;
-            }
-            const std::uint8_t* begin = aux_lanes_[0].data + string_offset;
-            const void* nul = std::memchr(begin, 0, available);
-            if (nul == nullptr) {
-                return false;
-            }
-            const std::size_t length =
-                static_cast<const std::uint8_t*>(nul) - begin;
-            strings_.push_back(
-                {static_cast<std::uint32_t>((begin - buffer1)),
-                 static_cast<std::uint32_t>(length)});
-            string_offset += length + 1;
-        }
-
-        offset = 0;
-        if (!take(buffer2, buffer2_size,
-                  static_cast<std::size_t>(count_objects_b2) * 4,
-                  object_lengths_)) {
-            return false;
-        }
-        if (!take(buffer2, buffer2_size, static_cast<std::size_t>(count1b2),
-                  main_lanes_[0])) {
-            return false;
-        }
-        if (count2b2 > 0) {
-            if (!align(buffer2_size, 2)
-                || !take(buffer2, buffer2_size, static_cast<std::size_t>(count2b2) * 2,
-                         main_lanes_[1])) {
-                return false;
-            }
-        }
-        if (count4b2 > 0) {
-            if (!align(buffer2_size, 4)
-                || !take(buffer2, buffer2_size, static_cast<std::size_t>(count4b2) * 4,
-                         main_lanes_[2])) {
-                return false;
-            }
-        }
-        if (count8b2 > 0) {
-            if (!align(buffer2_size, 8)
-                || !take(buffer2, buffer2_size, static_cast<std::size_t>(count8b2) * 8,
-                         main_lanes_[3])) {
-                return false;
-            }
-        }
-        if (static_cast<std::size_t>(count_types) > buffer2_size - offset) {
-            return false;
-        }
-        types_ = {buffer2 + offset, static_cast<std::size_t>(count_types), 0};
-        offset += static_cast<std::size_t>(count_types);
-        if (count_blocks == 0) {
-            if (buffer2_size - offset < 4
-                || read_u32_at(buffer2, buffer2_size, offset) != 0xFFEEDD00u) {
-                return false;
-            }
-            offset += 4;
-        } else {
-            const std::size_t lengths =
-                static_cast<std::size_t>(count_blocks) * 4;
-            if (lengths > buffer2_size - offset) {
-                return false;
-            }
-            offset += lengths;
-            if (buffer2_size - offset < 4
-                || read_u32_at(buffer2, buffer2_size, offset) != 0xFFEEDD00u) {
-                return false;
-            }
-            offset += 4;
-        }
-        return true;
-    }
-
-    bool next_type(std::uint8_t& type) noexcept {
-        if (types_.pos >= types_.size) {
-            return false;
-        }
-        std::uint8_t raw = types_.data[types_.pos++];
-        if (version_ >= 3) {
-            if ((raw & 0x80) != 0) {
-                if (types_.pos >= types_.size) {
-                    return false;
-                }
-                ++types_.pos;
-            }
-            if ((raw & 0x40) != 0) {
-                if (types_.pos >= types_.size) {
-                    return false;
-                }
-                ++types_.pos;
-            }
-            raw &= 0x3F;
-        } else {
-            raw &= 0x7F;
-        }
-        type = raw;
-        return true;
-    }
-
-    std::string_view string_value(std::int32_t id) const noexcept {
-        if (id < 0 || static_cast<std::size_t>(id) >= strings_.size()) {
-            return {};
-        }
-        const auto& entry = strings_[static_cast<std::size_t>(id)];
-        return {reinterpret_cast<const char*>(buffer1_.data() + entry.first),
-                entry.second};
-    }
-
-    bool read_lod_root(std::uint8_t kind) noexcept {
-        if (kind != 9) {
-            return false;
-        }
-        std::uint32_t count = 0;
-        if (version_ == 5) {
-            if (!lane_u32(object_lengths_, count)) {
-                return false;
-            }
-        } else if (!lane_u32(main_lanes_[2], count)) {
-            return false;
-        }
-        if (count > kMaxKv3Nodes) {
-            return false;
-        }
-        for (std::uint32_t i = 0; i < count; ++i) {
-            std::uint32_t id = 0;
-            if (!lane_u32(main_lanes_[2], id)) {
-                return false;
-            }
-            const std::string_view name =
-                string_value(static_cast<std::int32_t>(id));
-            std::uint8_t subtype = 0;
-            if (!next_type(subtype)) {
-                return false;
-            }
-            if (name == "m_refLODGroupMasks") {
-                Kv3Value value;
-                if (!read_value(subtype, 1, main_lanes_, value)) {
-                    return false;
-                }
-                if (value.type == Kv3Value::Type::Array) {
-                    lod_masks_.reserve(value.items.size());
-                    for (const Kv3Value& item : value.items) {
-                        std::int64_t number = 0;
-                        lod_masks_.push_back(
-                            item.as_int(number) && number > 0
-                                ? static_cast<std::uint32_t>(number)
-                                : 0u);
-                    }
-                }
-            } else if (!skip_value(subtype, 1, main_lanes_)) {
-                return false;
-            }
-        }
-        return true;
-    }
-
-    bool skip_value(std::uint8_t kind, std::uint32_t depth,
-                    Lanes& lane) noexcept {
-        if (depth > kMaxDepth || ++node_count_ > kMaxKv3Nodes) {
-            return false;
-        }
-        switch (kind) {
-            case 1:
-            case 13:
-            case 14:
-            case 15:
-            case 16:
-            case 17:
-            case 18:
-            case 26:
-            case 27:
-                return true;
-            case 2: {
-                std::uint8_t value = 0;
-                return lane_u8(lane[0], value);
-            }
-            case 3:
-            case 4:
-            case 5: {
-                std::uint64_t value = 0;
-                return lane_u64(lane[3], value);
-            }
-            case 6: {
-                std::uint32_t id = 0;
-                return lane_u32(main_lanes_[2], id);
-            }
-            case 7:
-                ++blob_count_;
-                return true;
-            case 8: {
-                std::uint32_t count = 0;
-                if (!lane_u32(main_lanes_[2], count) || count > kMaxKv3Nodes) {
-                    return false;
-                }
-                for (std::uint32_t i = 0; i < count; ++i) {
-                    std::uint8_t subtype = 0;
-                    if (!next_type(subtype)
-                        || !skip_value(subtype, depth + 1, main_lanes_)) {
-                        return false;
-                    }
-                }
-                return true;
-            }
-            case 9: {
-                std::uint32_t count = 0;
-                if (version_ == 5) {
-                    if (!lane_u32(object_lengths_, count)) {
-                        return false;
-                    }
-                } else if (!lane_u32(main_lanes_[2], count)) {
-                    return false;
-                }
-                if (count > kMaxKv3Nodes) {
-                    return false;
-                }
-                for (std::uint32_t i = 0; i < count; ++i) {
-                    std::uint32_t id = 0;
-                    std::uint8_t subtype = 0;
-                    if (!lane_u32(main_lanes_[2], id)
-                        || !next_type(subtype)
-                        || !skip_value(subtype, depth + 1, main_lanes_)) {
-                        return false;
-                    }
-                }
-                return true;
-            }
-            case 10: {
-                std::uint32_t count = 0;
-                std::uint8_t subtype = 0;
-                if (!lane_u32(main_lanes_[2], count) || count > kMaxKv3Nodes
-                    || !next_type(subtype)) {
-                    return false;
-                }
-                for (std::uint32_t i = 0; i < count; ++i) {
-                    if (!skip_value(subtype, depth + 1, main_lanes_)) {
-                        return false;
-                    }
-                }
-                return true;
-            }
-            case 11:
-            case 12:
-            case 19: {
-                std::uint32_t value = 0;
-                return lane_u32(lane[2], value);
-            }
-            case 20:
-            case 21: {
-                std::uint16_t value = 0;
-                return lane_u16(lane[1], value);
-            }
-            case 22:
-            case 23: {
-                std::uint8_t value = 0;
-                return lane_u8(lane[0], value);
-            }
-            case 24:
-            case 25: {
-                std::uint8_t count = 0;
-                std::uint8_t subtype = 0;
-                if (!lane_u8(main_lanes_[0], count) || !next_type(subtype)) {
-                    return false;
-                }
-                Lanes& element = kind == 25 ? aux_lanes_ : main_lanes_;
-                for (std::uint32_t i = 0; i < count; ++i) {
-                    if (!skip_value(subtype, depth + 1, element)) {
-                        return false;
-                    }
-                }
-                return true;
-            }
-            default:
-                return false;
-        }
-    }
-
-    bool read_value(std::uint8_t kind, std::uint32_t depth, Lanes& lane,
-                    Kv3Value& out) noexcept {
-        if (depth > kMaxDepth || ++node_count_ > kMaxKv3Nodes) {
-            return false;
-        }
-        switch (kind) {
-            case 1:  // NULL
-                out.type = Kv3Value::Type::Null;
-                return true;
-            case 2: {  // BOOLEAN
-                std::uint8_t value = 0;
-                if (!lane_u8(lane[0], value)) {
-                    return false;
-                }
-                out.type = Kv3Value::Type::Bool;
-                out.boolean = value != 0;
-                return true;
-            }
-            case 3: {  // INT64
-                std::uint64_t value = 0;
-                if (!lane_u64(lane[3], value)) {
-                    return false;
-                }
-                out.type = Kv3Value::Type::Int;
-                out.integer = static_cast<std::int64_t>(value);
-                return true;
-            }
-            case 4: {  // UINT64
-                std::uint64_t value = 0;
-                if (!lane_u64(lane[3], value)) {
-                    return false;
-                }
-                out.type = Kv3Value::Type::UInt;
-                out.integer = static_cast<std::int64_t>(value);
-                return true;
-            }
-            case 5: {  // DOUBLE
-                std::uint64_t bits = 0;
-                if (!lane_u64(lane[3], bits)) {
-                    return false;
-                }
-                double value = 0.0;
-                std::memcpy(&value, &bits, sizeof(value));
-                out.type = Kv3Value::Type::Double;
-                out.number = value;
-                return true;
-            }
-            case 6: {  // STRING
-                std::uint32_t id = 0;
-                if (!lane_u32(main_lanes_[2], id)) {
-                    return false;
-                }
-                out.type = Kv3Value::Type::String;
-                out.string = string_value(static_cast<std::int32_t>(id));
-                return true;
-            }
-            case 7:  // BINARY_BLOB
-                out.type = Kv3Value::Type::Blob;
-                ++blob_count_;
-                return true;
-            case 8: {  // ARRAY
-                std::uint32_t count = 0;
-                if (!lane_u32(main_lanes_[2], count)
-                    || count > kMaxKv3Nodes - node_count_) {
-                    return false;
-                }
-                out.type = Kv3Value::Type::Array;
-                out.items.clear();
-                out.items.reserve(std::min<std::uint32_t>(count, 256u));
-                for (std::uint32_t i = 0; i < count; ++i) {
-                    std::uint8_t subtype = 0;
-                    out.items.emplace_back();
-                    if (!next_type(subtype)
-                        || !read_value(subtype, depth + 1, main_lanes_,
-                                       out.items.back())) {
-                        return false;
-                    }
-                }
-                return true;
-            }
-            case 9: {  // OBJECT
-                std::uint32_t count = 0;
-                if (version_ == 5) {
-                    if (!lane_u32(object_lengths_, count)) {
-                        return false;
-                    }
-                } else if (!lane_u32(main_lanes_[2], count)) {
-                    return false;
-                }
-                if (count > kMaxKv3Nodes - node_count_) {
-                    return false;
-                }
-                out.type = Kv3Value::Type::Object;
-                out.keys.clear();
-                out.values.clear();
-                const std::uint32_t initial = std::min<std::uint32_t>(count, 256u);
-                out.keys.reserve(initial);
-                out.values.reserve(initial);
-                for (std::uint32_t i = 0; i < count; ++i) {
-                    std::uint32_t id = 0;
-                    if (!lane_u32(main_lanes_[2], id)) {
-                        return false;
-                    }
-                    out.keys.push_back(string_value(static_cast<std::int32_t>(id)));
-                    out.values.emplace_back();
-                    std::uint8_t subtype = 0;
-                    if (!next_type(subtype)
-                        || !read_value(subtype, depth + 1, main_lanes_,
-                                       out.values.back())) {
-                        return false;
-                    }
-                }
-                return true;
-            }
-            case 10: {  // ARRAY_TYPED
-                std::uint32_t count = 0;
-                if (!lane_u32(main_lanes_[2], count)
-                    || count > kMaxKv3Nodes - node_count_) {
-                    return false;
-                }
-                std::uint8_t subtype = 0;
-                if (!next_type(subtype)) {
-                    return false;
-                }
-                out.type = Kv3Value::Type::Array;
-                out.items.clear();
-                out.items.reserve(std::min<std::uint32_t>(count, 256u));
-                for (std::uint32_t i = 0; i < count; ++i) {
-                    out.items.emplace_back();
-                    if (!read_value(subtype, depth + 1, main_lanes_,
-                                    out.items.back())) {
-                        return false;
-                    }
-                }
-                return true;
-            }
-            case 11: {  // INT32
-                std::uint32_t value = 0;
-                if (!lane_u32(lane[2], value)) {
-                    return false;
-                }
-                out.type = Kv3Value::Type::Int;
-                out.integer = static_cast<std::int32_t>(value);
-                return true;
-            }
-            case 12: {  // UINT32
-                std::uint32_t value = 0;
-                if (!lane_u32(lane[2], value)) {
-                    return false;
-                }
-                out.type = Kv3Value::Type::UInt;
-                out.integer = value;
-                return true;
-            }
-            case 13:  // BOOLEAN_TRUE
-                out.type = Kv3Value::Type::Bool;
-                out.boolean = true;
-                return true;
-            case 14:  // BOOLEAN_FALSE
-                out.type = Kv3Value::Type::Bool;
-                out.boolean = false;
-                return true;
-            case 15:  // INT64_ZERO
-                out.type = Kv3Value::Type::Int;
-                out.integer = 0;
-                return true;
-            case 16:  // INT64_ONE
-                out.type = Kv3Value::Type::Int;
-                out.integer = 1;
-                return true;
-            case 17:  // DOUBLE_ZERO
-                out.type = Kv3Value::Type::Double;
-                out.number = 0.0;
-                return true;
-            case 18:  // DOUBLE_ONE
-                out.type = Kv3Value::Type::Double;
-                out.number = 1.0;
-                return true;
-            case 19: {  // FLOAT
-                std::uint32_t bits = 0;
-                if (!lane_u32(lane[2], bits)) {
-                    return false;
-                }
-                float value = 0.0f;
-                std::memcpy(&value, &bits, sizeof(value));
-                out.type = Kv3Value::Type::Double;
-                out.number = value;
-                return true;
-            }
-            case 20: {  // INT16
-                std::uint16_t value = 0;
-                if (!lane_u16(lane[1], value)) {
-                    return false;
-                }
-                out.type = Kv3Value::Type::Int;
-                out.integer = static_cast<std::int16_t>(value);
-                return true;
-            }
-            case 21: {  // UINT16
-                std::uint16_t value = 0;
-                if (!lane_u16(lane[1], value)) {
-                    return false;
-                }
-                out.type = Kv3Value::Type::UInt;
-                out.integer = value;
-                return true;
-            }
-            case 22: {  // INT8
-                std::uint8_t value = 0;
-                if (!lane_u8(lane[0], value)) {
-                    return false;
-                }
-                out.type = Kv3Value::Type::Int;
-                out.integer = static_cast<std::int8_t>(value);
-                return true;
-            }
-            case 23: {  // UINT8
-                std::uint8_t value = 0;
-                if (!lane_u8(lane[0], value)) {
-                    return false;
-                }
-                out.type = Kv3Value::Type::UInt;
-                out.integer = value;
-                return true;
-            }
-            case 24:  // ARRAY_TYPE_BYTE_LENGTH
-            case 25: {  // ARRAY_TYPE_AUXILIARY_BUFFER
-                std::uint8_t count = 0;
-                if (!lane_u8(main_lanes_[0], count)) {
-                    return false;
-                }
-                std::uint8_t subtype = 0;
-                if (!next_type(subtype)) {
-                    return false;
-                }
-                out.type = Kv3Value::Type::Array;
-                out.items.resize(count);
-                Lanes& element_lanes = kind == 25 ? aux_lanes_ : main_lanes_;
-                for (std::uint32_t i = 0; i < count; ++i) {
-                    if (!read_value(subtype, depth + 1, element_lanes,
-                                    out.items[i])) {
-                        return false;
-                    }
-                }
-                return true;
-            }
-            case 26:  // UINT32_ZERO
-                out.type = Kv3Value::Type::UInt;
-                out.integer = 0;
-                return true;
-            case 27:  // UINT32_ONE
-                out.type = Kv3Value::Type::UInt;
-                out.integer = 1;
-                return true;
-            default:
-                return false;
-        }
-    }
-
-    int version_ = 0;
-    std::vector<std::uint8_t> buffer1_;
-    std::vector<std::uint8_t> buffer2_;
-    std::vector<std::pair<std::uint32_t, std::uint32_t>> strings_;
-    Lanes main_lanes_{};
-    Lanes aux_lanes_{};
-    Span types_{};
-    Lane object_lengths_{};
-    Kv3Value root_{};
-    std::uint32_t node_count_ = 0;
-    std::uint32_t blob_count_ = 0;
-    bool lod_only_ = false;
-    std::vector<std::uint32_t> lod_masks_;
-};
 
 // ---------------------------------------------------------------------------
 // Half floats, formats and the small model-scene description.
@@ -2101,40 +951,65 @@ const Block* find_block(const std::vector<Block>& blocks, std::uint32_t tag,
 }
 
 bool decode_kv3_block(const std::uint8_t* data, std::size_t size,
-                      const Block& block, Kv3Parser& parser) noexcept {
+                      const Block& block, Kv3Doc& doc) noexcept {
     if (block.offset > size || block.size > size - block.offset) {
         return false;
     }
-    return parser.parse(data + block.offset, block.size);
+    return decode_kv3_bytes(data + block.offset, block.size, doc);
 }
 
 bool kv_number(const Kv3Value* value, double& out) noexcept {
-    return value != nullptr && value->as_number(out);
+    if (value == nullptr) {
+        return false;
+    }
+    switch (value->type) {
+        case Kv3Value::Type::Bool: out = value->b ? 1.0 : 0.0; return true;
+        case Kv3Value::Type::Int: out = static_cast<double>(value->i); return true;
+        case Kv3Value::Type::UInt: out = static_cast<double>(value->u); return true;
+        case Kv3Value::Type::Double: out = value->d; return true;
+        default: return false;
+    }
 }
 
 bool kv_int(const Kv3Value* value, std::int64_t& out) noexcept {
-    return value != nullptr && value->as_int(out);
+    double v = 0.0;
+    if (!kv_number(value, v) || !std::isfinite(v)
+        || v < static_cast<double>(std::numeric_limits<std::int32_t>::min())
+        || v > static_cast<double>(std::numeric_limits<std::int32_t>::max())) {
+        return false;
+    }
+    out = static_cast<std::int64_t>(v);
+    return true;
 }
 
 bool kv_bool(const Kv3Value* value, bool& out) noexcept {
-    return value != nullptr && value->as_bool(out);
+    if (value != nullptr && value->type == Kv3Value::Type::Bool) {
+        out = value->b;
+        return true;
+    }
+    std::int64_t v = 0;
+    if (!kv_int(value, v)) {
+        return false;
+    }
+    out = v != 0;
+    return true;
 }
 
 std::string_view kv_string(const Kv3Value* value) noexcept {
     if (value == nullptr || value->type != Kv3Value::Type::String) {
         return {};
     }
-    return value->string;
+    return value->s;
 }
 
 const Kv3Value* kv_member(const Kv3Value& object, std::string_view name) noexcept {
-    return object.member(name);
+    return object.find(name);
 }
 
 const Kv3Value* kv_first_member(const Kv3Value& object,
                                 std::initializer_list<std::string_view> names) noexcept {
     for (std::string_view name : names) {
-        if (const Kv3Value* value = object.member(name)) {
+        if (const Kv3Value* value = object.find(name)) {
             return value;
         }
     }
@@ -2146,20 +1021,20 @@ bool read_bounds(const Kv3Value& mesh_kv, Bounds& bounds) noexcept {
     if (scene_objects == nullptr || scene_objects->type != Kv3Value::Type::Array) {
         return false;
     }
-    for (const Kv3Value& scene : scene_objects->items) {
+    for (const Kv3Value& scene : scene_objects->arr) {
         const Kv3Value* low = kv_member(scene, "m_vMinBounds");
         const Kv3Value* high = kv_member(scene, "m_vMaxBounds");
         if (low == nullptr || high == nullptr
             || low->type != Kv3Value::Type::Array
             || high->type != Kv3Value::Type::Array
-            || low->items.size() < 3 || high->items.size() < 3) {
+            || low->arr.size() < 3 || high->arr.size() < 3) {
             continue;
         }
         double values[6] = {};
         bool okay = true;
         for (int i = 0; i < 3 && okay; ++i) {
-            okay = kv_number(&low->items[static_cast<std::size_t>(i)], values[i])
-                   && kv_number(&high->items[static_cast<std::size_t>(i)],
+            okay = kv_number(&low->arr[static_cast<std::size_t>(i)], values[i])
+                   && kv_number(&high->arr[static_cast<std::size_t>(i)],
                                 values[i + 3]);
         }
         if (!okay) {
@@ -2186,12 +1061,12 @@ bool read_draw_calls(const Kv3Value& mesh_kv, MeshData& mesh) noexcept {
     if (scene_objects == nullptr || scene_objects->type != Kv3Value::Type::Array) {
         return false;
     }
-    for (const Kv3Value& scene : scene_objects->items) {
+    for (const Kv3Value& scene : scene_objects->arr) {
         const Kv3Value* draw_calls = kv_member(scene, "m_drawCalls");
         if (draw_calls == nullptr || draw_calls->type != Kv3Value::Type::Array) {
             continue;
         }
-        for (const Kv3Value& call : draw_calls->items) {
+        for (const Kv3Value& call : draw_calls->arr) {
             const Kv3Value* primitive = kv_member(call, "m_nPrimitiveType");
             if (primitive != nullptr) {
                 std::string_view name = kv_string(primitive);
@@ -2222,9 +1097,9 @@ bool read_draw_calls(const Kv3Value& mesh_kv, MeshData& mesh) noexcept {
             const Kv3Value* vertex_buffers = kv_member(call, "m_vertexBuffers");
             if (vertex_buffers != nullptr
                 && vertex_buffers->type == Kv3Value::Type::Array
-                && !vertex_buffers->items.empty()) {
+                && !vertex_buffers->arr.empty()) {
                 std::int64_t buffer = 0;
-                if (kv_int(kv_member(vertex_buffers->items[0], "m_hBuffer"), buffer)
+                if (kv_int(kv_member(vertex_buffers->arr[0], "m_hBuffer"), buffer)
                     && buffer >= 0) {
                     draw.vertex_buffer = static_cast<std::uint32_t>(buffer);
                 }
@@ -2440,7 +1315,7 @@ bool read_vertex_buffer_from_blocks(const std::uint8_t* data, std::size_t size,
     out.meshopt = meshopt;
     const Kv3Value* fields = kv_member(description, "m_inputLayoutFields");
     if (fields != nullptr && fields->type == Kv3Value::Type::Array) {
-        for (const Kv3Value& field : fields->items) {
+        for (const Kv3Value& field : fields->arr) {
             std::string_view name = kv_string(kv_member(field, "m_pSemanticName"));
             std::int64_t format = 0;
             std::int64_t offset = 0;
@@ -2609,9 +1484,9 @@ std::uint64_t entry_triangle_count(const Kv3Value& entry,
                                    std::size_t size) noexcept {
     const Kv3Value* indices = kv_member(entry, "m_indexBuffers");
     if (indices != nullptr && indices->type == Kv3Value::Type::Array
-        && !indices->items.empty()) {
+        && !indices->arr.empty()) {
         std::uint64_t total = 0;
-        for (const Kv3Value& description : indices->items) {
+        for (const Kv3Value& description : indices->arr) {
             std::int64_t count = 0;
             if (kv_int(kv_member(description, "m_nElementCount"), count)
                 && count > 0 && count <= static_cast<std::int64_t>(kMaxIndices)) {
@@ -2700,7 +1575,7 @@ bool build_mesh_data(const std::uint8_t* data, std::size_t size,
     std::int64_t lowest = std::numeric_limits<std::int64_t>::max();
     std::uint64_t lod_triangles[4] = {0, 0, 0, 0};
     bool has_masks = false;
-    for (const Kv3Value& entry : entries->items) {
+    for (const Kv3Value& entry : entries->arr) {
         const std::int64_t index = mesh_index(entry);
         if (index >= 0) {
             lowest = std::min(lowest, index);
@@ -2745,7 +1620,7 @@ bool build_mesh_data(const std::uint8_t* data, std::size_t size,
 
     std::vector<const Kv3Value*> selected;
     mesh.level = chosen_level;
-    for (const Kv3Value& entry : entries->items) {
+    for (const Kv3Value& entry : entries->arr) {
         const std::int64_t index = mesh_index(entry);
         if (index < 0) {
             continue;
@@ -2763,7 +1638,7 @@ bool build_mesh_data(const std::uint8_t* data, std::size_t size,
         }
     }
     if (selected.empty()) {
-        for (const Kv3Value& entry : entries->items) {
+        for (const Kv3Value& entry : entries->arr) {
             selected.push_back(&entry);
         }
     }
@@ -2780,13 +1655,13 @@ bool build_mesh_data(const std::uint8_t* data, std::size_t size,
             kv_int(data_block_value, data_block);
         }
         const Kv3Value* mesh_kv = nullptr;
-        Kv3Parser mesh_parser;
+        Kv3Doc mesh_parser;
         if (data_block >= 0
             && static_cast<std::size_t>(data_block) < blocks.size()
             && decode_kv3_block(data, size,
                                 blocks[static_cast<std::size_t>(data_block)],
                                 mesh_parser)) {
-            mesh_kv = &mesh_parser.root();
+            mesh_kv = &mesh_parser.root;
             Bounds bounds;
             if (read_bounds(*mesh_kv, bounds)) {
                 mesh.bounds.merge(bounds);
@@ -2816,8 +1691,8 @@ bool build_mesh_data(const std::uint8_t* data, std::size_t size,
         const Kv3Value* index_descriptions = kv_member(*entry, "m_indexBuffers");
         if (vertex_descriptions != nullptr
             && vertex_descriptions->type == Kv3Value::Type::Array
-            && !vertex_descriptions->items.empty()) {
-            for (const Kv3Value& description : vertex_descriptions->items) {
+            && !vertex_descriptions->arr.empty()) {
+            for (const Kv3Value& description : vertex_descriptions->arr) {
                 VertexBuffer buffer;
                 read_vertex_buffer_from_blocks(
                     data, size, blocks, description, buffer, jobs,
@@ -2826,7 +1701,7 @@ bool build_mesh_data(const std::uint8_t* data, std::size_t size,
             }
             if (index_descriptions != nullptr
                 && index_descriptions->type == Kv3Value::Type::Array) {
-                for (const Kv3Value& description : index_descriptions->items) {
+                for (const Kv3Value& description : index_descriptions->arr) {
                     IndexBuffer buffer;
                     read_index_buffer_from_blocks(data, size, blocks,
                                                   description, buffer);
@@ -3950,27 +2825,36 @@ bool render_thumbnail_textured(const std::uint8_t* data, std::size_t size,
         if (!parse_resource(data, size, blocks)) {
             return false;
         }
-        Kv3Parser ctrl_parser;
+        Kv3Doc ctrl_doc;
         const Kv3Value* ctrl_root = nullptr;
         if (const Block* ctrl_block =
                 find_block(blocks, kTag('C', 'T', 'R', 'L'))) {
-            if (decode_kv3_block(data, size, *ctrl_block, ctrl_parser)) {
-                ctrl_root = &ctrl_parser.root();
+            if (decode_kv3_block(data, size, *ctrl_block, ctrl_doc)) {
+                ctrl_root = &ctrl_doc.root;
             }
         }
         Kv3Value empty_ctrl;
         const Kv3Value& ctrl = ctrl_root != nullptr ? *ctrl_root : empty_ctrl;
-        Kv3Parser data_parser;
+        std::vector<std::uint32_t> lod_masks;
         if (const Block* data_block = find_block(blocks, kTag('D', 'A', 'T', 'A'))) {
-            if (data_block->offset <= size
-                && data_block->size <= size - data_block->offset) {
-                data_parser.parse_lod_masks(data + data_block->offset,
-                                            data_block->size);
+            Kv3Doc data_doc;
+            if (data_block->offset <= size && data_block->size <= size - data_block->offset
+                && decode_kv3_bytes(data + data_block->offset, data_block->size, data_doc,
+                                    "m_refLODGroupMasks")) {
+                if (const Kv3Value* masks = kv_member(data_doc.root, "m_refLODGroupMasks");
+                    masks && masks->type == Kv3Value::Type::Array) {
+                    lod_masks.reserve(masks->arr.size());
+                    for (const Kv3Value& item : masks->arr) {
+                        std::int64_t number = 0;
+                        lod_masks.push_back(kv_int(&item, number) && number > 0
+                                                ? static_cast<std::uint32_t>(number)
+                                                : 0u);
+                    }
+                }
             }
         }
         MeshData mesh;
-        if (!build_mesh_data(data, size, blocks, ctrl, data_parser.lod_masks(),
-                             mesh)) {
+        if (!build_mesh_data(data, size, blocks, ctrl, lod_masks, mesh)) {
             return false;
         }
         std::vector<Triangle> triangles;
@@ -4067,19 +2951,19 @@ std::size_t extract_vmdl_materials(const std::uint8_t* data, std::size_t size,
             }
         };
         if (const Block* ctrl_block = find_block(blocks, kTag('C', 'T', 'R', 'L'))) {
-            Kv3Parser ctrl_parser;
+            Kv3Doc ctrl_parser;
             if (decode_kv3_block(data, size, *ctrl_block, ctrl_parser)) {
-                const Kv3Value* entries = kv_member(ctrl_parser.root(), "embedded_meshes");
+                const Kv3Value* entries = kv_member(ctrl_parser.root, "embedded_meshes");
                 if (entries && entries->type == Kv3Value::Type::Array) {
-                    for (const Kv3Value& entry : entries->items) {
+                    for (const Kv3Value& entry : entries->arr) {
                         std::int64_t data_block = -1;
                         if (const Kv3Value* db = kv_first_member(entry, {"m_nDataBlock", "data_block"})) {
                             kv_int(db, data_block);
                         }
                         if (data_block >= 0 && static_cast<std::size_t>(data_block) < blocks.size()) {
-                            Kv3Parser mp;
+                            Kv3Doc mp;
                             if (decode_kv3_block(data, size, blocks[static_cast<std::size_t>(data_block)], mp)) {
-                                scan_mesh_kv(mp.root());
+                                scan_mesh_kv(mp.root);
                             }
                         }
                         if (unique.size() >= 16)
@@ -4090,9 +2974,9 @@ std::size_t extract_vmdl_materials(const std::uint8_t* data, std::size_t size,
         }
         if (unique.empty()) {
             if (const Block* data_block = find_block(blocks, kTag('D', 'A', 'T', 'A'))) {
-                Kv3Parser dp;
+                Kv3Doc dp;
                 if (decode_kv3_block(data, size, *data_block, dp)) {
-                    scan_mesh_kv(dp.root());
+                    scan_mesh_kv(dp.root);
                 }
             }
         }
@@ -4134,13 +3018,13 @@ bool extract_vmat_color(const std::uint8_t* vmat_data, std::size_t vmat_size,
         std::string color_path;
         bool has_tint = false;
         if (const Block* data_block = find_block(blocks, kTag('D', 'A', 'T', 'A'))) {
-            Kv3Parser dp;
+            Kv3Doc dp;
             if (decode_kv3_block(vmat_data, vmat_size, *data_block, dp)) {
-                const Kv3Value& root = dp.root();
+                const Kv3Value& root = dp.root;
                 if (const Kv3Value* texs = kv_member(root, "m_textureParams")) {
                     if (texs->type == Kv3Value::Type::Array) {
                         std::string fallback;
-                        for (const Kv3Value& param : texs->items) {
+                        for (const Kv3Value& param : texs->arr) {
                             const std::string_view name = kv_string(kv_member(param, "m_name"));
                             const std::string_view val = kv_string(kv_first_member(param, {"m_pValue", "m_value"}));
                             if (name.empty() || val.empty())
@@ -4164,16 +3048,16 @@ bool extract_vmat_color(const std::uint8_t* vmat_data, std::size_t vmat_size,
                 if (out_tint) {
                     if (const Kv3Value* vecs = kv_member(root, "m_vectorParams")) {
                         if (vecs->type == Kv3Value::Type::Array) {
-                            for (const Kv3Value& param : vecs->items) {
+                            for (const Kv3Value& param : vecs->arr) {
                                 const std::string_view name = kv_string(kv_member(param, "m_name"));
                                 if (!iequals(name, "g_vColorTint"))
                                     continue;
                                 const Kv3Value* val = kv_first_member(param, {"m_value", "m_vValue"});
-                                if (val && val->type == Kv3Value::Type::Array && val->items.size() >= 3) {
+                                if (val && val->type == Kv3Value::Type::Array && val->arr.size() >= 3) {
                                     double rgb[3]{1.0, 1.0, 1.0};
-                                    if (kv_number(&val->items[0], rgb[0])
-                                        && kv_number(&val->items[1], rgb[1])
-                                        && kv_number(&val->items[2], rgb[2])) {
+                                    if (kv_number(&val->arr[0], rgb[0])
+                                        && kv_number(&val->arr[1], rgb[1])
+                                        && kv_number(&val->arr[2], rgb[2])) {
                                         for (int c = 0; c < 3; ++c) {
                                             out_tint[c] = std::clamp(static_cast<float>(rgb[c]), 0.0f, 2.0f);
                                         }
@@ -4239,8 +3123,10 @@ bool lz4_block_decompress(const std::uint8_t* source, std::size_t source_size,
     if (source == nullptr || destination == nullptr) {
         return false;
     }
-    return lz4_decompress_impl(source, source_size, destination,
-                               destination_size);
+    std::size_t written = 0;
+    return dolly::map_grid::detail::lz4_decompress_block(
+               source, source_size, destination, destination_size, nullptr, 0, written)
+           && written == destination_size;
 }
 
 bool meshopt_decode_vertex(const std::uint8_t* source, std::size_t source_size,

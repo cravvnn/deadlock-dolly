@@ -17068,7 +17068,7 @@
     },
     {
       "path": "native/src/dolly_source2_kv3.hpp",
-      "sha256": "04df153548862688a59ff5cc0805f52ee20e3327a6ef8487ce7b41ea1935092f",
+      "sha256": "a38a5e1c95fef0cd16e415851747bf4ce02a7f7e84743a3e5d38541aa6ed4143",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -17512,7 +17512,7 @@
     },
     {
       "path": "native/src/dolly_vmdl_thumb.cpp",
-      "sha256": "6a7f9329d32b4f529eae804d460e7112b1f99cd333415dc8573e3756fbb3e039",
+      "sha256": "70ec0e7bd81466b38cb0c1b0e7eae6c1b1312441fab1d045f644507da360878b",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L02",
       "disposition": "native owner/delegated contract open",

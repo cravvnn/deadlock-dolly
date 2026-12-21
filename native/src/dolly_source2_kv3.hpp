@@ -17,6 +17,7 @@
 #include <fstream>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -393,7 +394,7 @@ struct Kv3 {
         return kNull;
     }
 
-    const Kv3* find(const char* key) const noexcept {
+    const Kv3* find(std::string_view key) const noexcept {
         if (type != Type::Object)
             return nullptr;
         for (const auto& [k, v] : obj) {
@@ -401,6 +402,10 @@ struct Kv3 {
                 return &v;
         }
         return nullptr;
+    }
+
+    const Kv3* find(const char* key) const noexcept {
+        return key ? find(std::string_view(key)) : nullptr;
     }
 
     const Kv3& operator[](const char* key) const noexcept {
@@ -525,6 +530,8 @@ struct Context {
     static constexpr int kMaxDepth = 64;
     int version = 0;
     int depth = 0;
+    uint32_t node_count = 0;
+    uint32_t max_nodes = 0;  // 0 = unlimited
     Span types, object_lengths, blob_lengths;
     const uint8_t* blobs_base = nullptr;
     size_t blobs_size = 0;
@@ -533,15 +540,18 @@ struct Context {
     std::vector<std::string> strings;
     Buffers buffer, aux;
     const std::vector<std::string>* skip = nullptr;  // member names consumed, not built
+    const char* only_top_key = nullptr;              // when set, skip all other depth-1 keys
 };
 
 struct DepthGuard {
-    int& depth;
-    explicit DepthGuard(int& d) : depth(d) {
-        if (++depth > Context::kMaxDepth)
+    Context& ctx;
+    explicit DepthGuard(Context& c) : ctx(c) {
+        if (++ctx.depth > Context::kMaxDepth)
             throw std::runtime_error("KV3 nesting limit exceeded");
+        if (ctx.max_nodes && ++ctx.node_count > ctx.max_nodes)
+            throw std::runtime_error("KV3 node limit exceeded");
     }
-    ~DepthGuard() { --depth; }
+    ~DepthGuard() { --ctx.depth; }
 };
 
 inline void align_up(size_t& offset, size_t alignment) noexcept {
@@ -610,7 +620,7 @@ inline void add_member(Kv3& parent, std::string name, Kv3 value) {
 
 // Consumes a value exactly as read_value would, building nothing.
 inline void skip_value(Context& ctx, uint8_t type) {
-    DepthGuard depth_guard(ctx.depth);
+    DepthGuard depth_guard(ctx);
     Buffers& buf = ctx.buffer;
     switch (type) {
     case KV_NULL:
@@ -710,8 +720,9 @@ inline void parse_member(Context& ctx, Kv3& parent) {
     }
     const int32_t id = ctx.buffer.b4.pop<int32_t>();
     std::string name = read_string(ctx, id);
-    if (ctx.skip &&
-        std::find(ctx.skip->begin(), ctx.skip->end(), name) != ctx.skip->end()) {
+    if ((ctx.depth == 1 && ctx.only_top_key && name != ctx.only_top_key) ||
+        (ctx.skip &&
+         std::find(ctx.skip->begin(), ctx.skip->end(), name) != ctx.skip->end())) {
         skip_value(ctx, type);
         return;
     }
@@ -719,7 +730,7 @@ inline void parse_member(Context& ctx, Kv3& parent) {
 }
 
 inline Kv3 read_value(Context& ctx, uint8_t type, uint8_t flag) {
-    DepthGuard depth_guard(ctx.depth);
+    DepthGuard depth_guard(ctx);
     Kv3 v;
     v.flag = flag;
     Buffers& buf = ctx.buffer;
@@ -921,7 +932,9 @@ inline bool is_kv3_magic(const uint8_t* data, size_t size) noexcept {
 // `skip_keys` names object members to consume without building (and without
 // keeping): metadata scans skip bulky arrays they do not read.
 inline Kv3Doc decode_kv3(const uint8_t* data, size_t size, bool load_blobs = true,
-                         const std::vector<std::string>* skip_keys = nullptr) {
+                         const std::vector<std::string>* skip_keys = nullptr,
+                         size_t max_decoded_bytes = 256u * 1024u * 1024u,
+                         uint32_t max_nodes = 0, const char* only_top_key = nullptr) {
     Kv3Doc doc;
     Cursor c{data, size, 0};
     const uint32_t magic = c.get<uint32_t>();
@@ -931,6 +944,8 @@ inline Kv3Doc decode_kv3(const uint8_t* data, size_t size, bool load_blobs = tru
 
     Context ctx;
     ctx.skip = skip_keys;
+    ctx.only_top_key = only_top_key;
+    ctx.max_nodes = max_nodes;
     ctx.version = version;
     ctx.doc_blobs = &doc.blobs_storage;
     c.take(16); // format GUID
@@ -987,25 +1002,27 @@ inline Kv3Doc decode_kv3(const uint8_t* data, size_t size, bool load_blobs = tru
         (void)c.get<int32_t>();
     }
 
-    const auto sane = [](int32_t v) { return v >= 0 && v <= 1024 * 1024 * 1024; };
+    const auto sane = [&](int32_t v) {
+        return v >= 0 && static_cast<size_t>(v) <= max_decoded_bytes;
+    };
     if (!sane(size_u1) || !sane(size_c1) || !sane(size_u2) || !sane(size_c2) || !sane(size_blobs) ||
         count_blocks < 0) {
         throw std::runtime_error("KV3 section sizes out of range");
     }
 
-    // Buffer 1
+    // Buffer 1: validate compressed payload bounds before allocating destination.
     const bool zstd_with_blobs = (version < 5 && compression == 2);
+    const size_t b1_src_len = compression == 0 ? static_cast<size_t>(size_u1)
+                                               : static_cast<size_t>(size_c1);
+    const uint8_t* b1_src = c.take(b1_src_len);
     std::vector<uint8_t> buffer1(static_cast<size_t>(size_u1) +
                                  (zstd_with_blobs ? static_cast<size_t>(size_blobs) : 0));
     if (compression == 0) {
-        std::memcpy(buffer1.data(), c.take(static_cast<size_t>(size_u1)),
-                    static_cast<size_t>(size_u1));
+        std::memcpy(buffer1.data(), b1_src, b1_src_len);
     } else if (compression == 1) {
-        lz4_exact(c.take(static_cast<size_t>(size_c1)), static_cast<size_t>(size_c1),
-                  buffer1.data(), static_cast<size_t>(size_u1));
+        lz4_exact(b1_src, b1_src_len, buffer1.data(), static_cast<size_t>(size_u1));
     } else {
-        zstd_exact(c.take(static_cast<size_t>(size_c1)), static_cast<size_t>(size_c1),
-                   buffer1.data(), buffer1.size());
+        zstd_exact(b1_src, b1_src_len, buffer1.data(), buffer1.size());
     }
 
     Span s1{buffer1.data(), static_cast<size_t>(size_u1)};
@@ -1066,16 +1083,16 @@ inline Kv3Doc decode_kv3(const uint8_t* data, size_t size, bool load_blobs = tru
     // Buffer 2 (KV3 v5)
     std::vector<uint8_t> buffer2;
     if (version >= 5) {
+        const size_t b2_src_len = compression == 0 ? static_cast<size_t>(size_u2)
+                                                   : static_cast<size_t>(size_c2);
+        const uint8_t* b2_src = c.take(b2_src_len);
         buffer2.resize(static_cast<size_t>(size_u2));
         if (compression == 0) {
-            std::memcpy(buffer2.data(), c.take(static_cast<size_t>(size_u2)),
-                        static_cast<size_t>(size_u2));
+            std::memcpy(buffer2.data(), b2_src, b2_src_len);
         } else if (compression == 1) {
-            lz4_exact(c.take(static_cast<size_t>(size_c2)), static_cast<size_t>(size_c2),
-                      buffer2.data(), static_cast<size_t>(size_u2));
+            lz4_exact(b2_src, b2_src_len, buffer2.data(), static_cast<size_t>(size_u2));
         } else {
-            zstd_exact(c.take(static_cast<size_t>(size_c2)), static_cast<size_t>(size_c2),
-                       buffer2.data(), static_cast<size_t>(size_u2));
+            zstd_exact(b2_src, b2_src_len, buffer2.data(), static_cast<size_t>(size_u2));
         }
 
         Span s2{buffer2.data(), buffer2.size()};
