@@ -27,8 +27,6 @@ inline int forward_producer(Producer legacy, ProducerSeptember september, std::u
 // reviewed scene/renderer pair; ABI, producer and layout cannot be mixed.
 void configure(std::uintptr_t scene, const SceneProfile* profile) noexcept;
 void tick() noexcept;
-// Optional read-only observer at the reviewed mesh producer. Installation is
-// requested through the existing overlay worker, never from the view callback.
 using PoseObserver = void (*)(std::uint32_t owner, std::uint32_t scene_frame) noexcept;
 void set_pose_observer(PoseObserver) noexcept;
 std::uint32_t pose_scene_frame() noexcept;
@@ -37,9 +35,6 @@ std::uint32_t pose_scene_frame() noexcept;
 // hook forwards the raw pointer without validating or dereferencing it.
 using SceneWorldObserver = void (*)(void* world) noexcept;
 void set_scene_world_observer(SceneWorldObserver) noexcept;
-// Optional read-only snapshot of live particle effects from CGameParticleManager
-// so Players capture can include player-attached C_OP_RenderModels meshes
-// (such as the hanging unsecured souls bag and carried Soul Urn).
 struct ActiveParticleEffect {
     std::uintptr_t effect = 0;
     std::uintptr_t collection = 0;
@@ -48,33 +43,19 @@ using ParticleEffectSnapshotFn = std::size_t (*)(ActiveParticleEffect* out, std:
                                                  std::uintptr_t* particles_base,
                                                  std::uintptr_t* particles_size) noexcept;
 void set_particle_effect_snapshot(ParticleEffectSnapshotFn) noexcept;
-// Optional O(1) CEntityHandle -> C_BaseEntity* resolver (from CGameEntitySystem)
-// so off-screen players' particle CMDLs are promoted during warmup before they
-// first enter the camera frustum.
 using EntityHandleResolverFn = std::uintptr_t (*)(std::uint32_t handle) noexcept;
 void set_entity_handle_resolver(EntityHandleResolverFn) noexcept;
 void present_boundary(ID3D11DeviceContext*) noexcept;
 bool layout_hook_requested() noexcept;
 bool install_layout_hook(ID3D11Device*) noexcept;
-// Observe COM resource creation before client/module validation can stall.
-// This never installs scene/draw hooks or admits a capture; configure() still
-// requires the complete reviewed scene/renderer profile.
 bool prime_creation_metadata() noexcept;
 bool draw_hooks_requested() noexcept;
 void draw_hooks_result(bool installed) noexcept;
-// Invalidate submitted ownership when an unsupported writable Map succeeds.
 void mapped_upload(ID3D11DeviceContext*, ID3D11Resource*, unsigned sub, unsigned map_type,
                    void* data) noexcept;
-// Body hiding (attach POV): while a handle is set, player-owned draws whose
-// owner matches are skipped. `allow_draw` is consulted before the original
-// draw (false = skip); `producer_hook_requested`/`install_producer_hook` let
-// the overlay provide the instance -> owner table when no capture is arming.
 void set_hidden_handle(std::uint32_t handle, unsigned site = 0) noexcept;
 void set_hidden_handles(std::uint32_t first, std::uint32_t second, unsigned site = 0) noexcept;
 std::uint32_t hidden_handle() noexcept;
-// Stage mode: a persistent hidden owner (the local Hideout hero) ORed into
-// allow_draw. Per-frame attach hiding never overwrites or clears it; the
-// bridge clears it with 0 when the stage camera stops or is released.
 void set_stage_hidden_handle(std::uint32_t handle) noexcept;
 std::uint32_t stage_hidden_handle() noexcept;
 bool is_capture_active() noexcept;
@@ -92,8 +73,6 @@ using UpdateOriginal = void(__stdcall*)(ID3D11DeviceContext*, ID3D11Resource*, u
                                         const D3D11_BOX*, const void*, unsigned, unsigned);
 void update(ID3D11DeviceContext*, ID3D11Resource*, unsigned, const D3D11_BOX*, const void*,
             unsigned, unsigned, UpdateOriginal) noexcept;
-// Authored-path replay time in seconds, published by the bridge; negative when
-// no path is playing. Used to pair player frames with the recorder's take.
 void publish_replay_time(double seconds, bool completed = false) noexcept;
 double current_replay_time() noexcept;
 }

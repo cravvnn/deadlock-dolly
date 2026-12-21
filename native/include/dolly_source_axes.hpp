@@ -21,4 +21,4 @@ inline SourceAxes source_axes(double pitch, double yaw, double roll) noexcept {
             {cr * sp * cy + sr * sy, cr * sp * sy - sr * cy, cr * cp}};
 }
 
-} // namespace dolly
+}

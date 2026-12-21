@@ -1,15 +1,3 @@
-// DX11 thumbnail cache for the Scene sandbox asset browser.
-//
-// The desktop renders 96x96 RGBA PNGs lazily into the sandbox cache. The drawer
-// only ever asks for the tiles it is drawing, so this unit:
-//   * decodes an existing PNG into an immutable texture + SRV (WIC, the same
-//     decoder the rail background uses),
-//   * keeps at most 128 SRVs in an LRU and releases the rest,
-//   * re-checks a missing file at a bounded rate so a thumbnail generated on a
-//     later frame pops in without a hitch,
-//   * dedupes the request action so the editor is asked once, not every frame.
-// The overlay's device lifetime owns every reference; release_device_resources()
-// runs from the DX11 teardown path so a device reset leaves nothing behind.
 #include "dolly_sandbox_catalog.hpp"
 
 #ifdef _WIN32
@@ -88,7 +76,6 @@ void check_refresh_stamp(std::string_view cache_dir, double now) noexcept {
     if (now < next_refresh_check || cache_dir.empty())
         return;
     next_refresh_check = now + kCheckSeconds;
-    // Any SRVs retired on a previous tick are now guaranteed unused by ImGui's draw list.
     flush_retired();
     const std::wstring stamp_path = join(cache_dir, "thumbs\\.thumb_refresh");
     if (stamp_path.empty())
@@ -107,9 +94,6 @@ void check_refresh_stamp(std::string_view cache_dir, double now) noexcept {
     if (stamp == 0 || stamp == last_refresh_stamp)
         return;
     last_refresh_stamp = stamp;
-    // Defer releasing evicted 3D model tiles (never light tiles or 2D portraits)
-    // until a later tick so any SRV already recorded into this frame's ImDrawList
-    // stays valid until DX11 finishes presenting it.
     for (auto it = loaded.begin(); it != loaded.end();) {
         const std::string& id = it->first;
         const std::size_t sep = id.find('|');
@@ -174,7 +158,6 @@ ID3D11ShaderResourceView* decode(ID3D11Device* target, const std::wstring& path)
         UINT width = 0, height = 0;
         if (SUCCEEDED(hr))
             hr = converter->GetSize(&width, &height);
-        // Thumbnails are 96x96; reject anything that is not a sane tile.
         if (SUCCEEDED(hr) && width && height && width <= 512 && height <= 512) {
             std::vector<BYTE> pixels(std::size_t(width) * height * 4);
             hr = converter->CopyPixels(nullptr, width * 4, UINT(pixels.size()), pixels.data());
@@ -192,7 +175,7 @@ ID3D11ShaderResourceView* decode(ID3D11Device* target, const std::wstring& path)
             if (SUCCEEDED(hr))
                 hr = target->CreateShaderResourceView(texture, nullptr, &view);
         }
-    } catch (...) { // A dashboard tile must never take the overlay down.
+    } catch (...) {
     }
     if (texture)
         texture->Release();
@@ -233,7 +216,7 @@ void trim_pending() noexcept {
         pending.erase(oldest);
 }
 
-} // namespace
+}
 
 void attach(ID3D11Device* target) noexcept {
     if (target == device)
@@ -320,7 +303,7 @@ Stats stats() noexcept {
     return snapshot;
 }
 
-} // namespace dolly::sandbox_catalog::textures
+}
 
 namespace dolly::sandbox_catalog::poses {
 
@@ -348,7 +331,7 @@ std::string default_dir() {
     return out;
 }
 
-} // namespace dolly::sandbox_catalog::poses
+}
 
 namespace dolly::sandbox_catalog::particles {
 
@@ -376,6 +359,6 @@ std::string default_dir() {
     return out;
 }
 
-} // namespace dolly::sandbox_catalog::particles
+}
 
-#endif // _WIN32
+#endif

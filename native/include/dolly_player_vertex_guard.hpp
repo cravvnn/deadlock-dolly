@@ -32,7 +32,7 @@ inline std::vector<unsigned char> vertex_record_guard(const void* data,std::size
                 ins(32,{dst(0,2),temp,src(0,0),temp,lit,expected[j]});
                 ins(1,{dst(0,4),temp,src(0,2),temp,src(0,1),temp});
             }
-            ins(31,{src(0,2),temp}); // IF zero: reject any identity or record-word mismatch.
+            ins(31,{src(0,2),temp});
             ins(54,{dst(2,15),position,lit,0});ins(21,{});
             t.insert(t.end()-1,extra.begin(),extra.end());t[1]=static_cast<std::uint32_t>(t.size());
             chunk.resize(8+t.size()*4);const auto newlen=static_cast<std::uint32_t>(t.size()*4);

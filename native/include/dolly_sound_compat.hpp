@@ -1,4 +1,3 @@
-// Portable, fail-closed audio address resolution. No hooks or process access.
 #pragma once
 #include <cstddef>
 #include <cstdint>
@@ -108,4 +107,4 @@ inline bool resolve_profiles(const unsigned char* text, std::size_t text_size,
     result = selected;
     return true;
 }
-} // namespace dolly_sound_compat
+}

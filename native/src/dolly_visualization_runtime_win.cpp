@@ -31,8 +31,6 @@ ULONGLONG sampled_at = 0;
 bool sampled = false, have_revision = false;
 std::uint32_t revision = 0;
 std::shared_ptr<const VisualizationPath> current;
-// The worker owns replaced paths until the last drawing reader releases
-// them. Destruction of large sampled vectors therefore stays off rendering.
 std::vector<std::shared_ptr<const VisualizationPath>> retired;
 constexpr std::size_t max_retired = 16;
 std::atomic<VisualizationRuntimeState> state{VisualizationRuntimeState::Disconnected};
@@ -56,8 +54,6 @@ bool publish(std::shared_ptr<const VisualizationPath> path) {
     collect_retired();
     auto previous = std::atomic_load_explicit(&current, std::memory_order_acquire);
     if (previous) {
-        // A stalled reader cannot force unbounded worker allocations. Retry
-        // the newest revision next tick after pending readers have finished.
         if (retired.size() >= max_retired)
             return false;
         retired.push_back(previous);
@@ -135,7 +131,7 @@ void read_preview_snapshot() {
             if(preview->source) {
                 retire_token(preview->source,preview->token);
                 if(previous && previous->source==preview->source && previous->token==preview->token) publish_preview(nullptr);
-            } else publish_preview(nullptr); // Invalid drafts may recover in the same gesture.
+            } else publish_preview(nullptr);
         } else if(std::find(terminal_tokens[preview->source].begin(),terminal_tokens[preview->source].end(),
                            preview->token)==terminal_tokens[preview->source].end()) {
             preview->received_ms=GetTickCount64();preview->base=base;publish_preview(std::move(preview));
@@ -190,7 +186,7 @@ void read_snapshot() {
     }
     state.store(VisualizationRuntimeState::Updating, std::memory_order_release);
 }
-} // namespace
+}
 
 void visualization_worker_tick(const wchar_t* main_mapping_name, bool connected) noexcept {
     try {
@@ -203,8 +199,6 @@ void visualization_worker_tick(const wchar_t* main_mapping_name, bool connected)
             state.store(VisualizationRuntimeState::Disconnected, std::memory_order_release);
             return;
         }
-        // Native camera session names are short ASCII GUIDs. Bound a caller
-        // error before constructing the optional mapping's derived name.
         const auto length = wcsnlen(main_mapping_name, 256);
         if (length == 256) {
             publish(nullptr);
@@ -220,8 +214,6 @@ void visualization_worker_tick(const wchar_t* main_mapping_name, bool connected)
             name = std::move(requested);
         }
         const auto now = GetTickCount64();
-        // An open camera-preview PiP reflects camera commits 3x sooner; an
-        // unchanged packet costs one sequence compare.
         const ULONGLONG interval = camera_pip::is_open() ? 33 : 100;
         if (sampled && now - sampled_at < interval)
             return;
@@ -246,8 +238,6 @@ void visualization_worker_tick(const wchar_t* main_mapping_name, bool connected)
         try {read_preview_snapshot();}
         catch(...) {try {publish_preview(nullptr);} catch(...) {}}
     } catch (...) {
-        // Viewer sampling is optional. Allocation or parsing failures must
-        // not terminate the camera worker or alter input ownership.
         try {
             publish(nullptr);
         } catch (...) {
@@ -313,4 +303,4 @@ bool visualization_native_preview_request_matches(double index,const CameraPose&
 VisualizationRuntimeState visualization_runtime_state() noexcept {
     return state.load(std::memory_order_acquire);
 }
-} // namespace dolly
+}

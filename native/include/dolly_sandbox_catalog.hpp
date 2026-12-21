@@ -28,16 +28,11 @@ inline constexpr char kIndexFile[] = "vpk_models.idx";
 inline constexpr char kThumbDir[] = "thumbs";
 inline constexpr char kLightThumbDir[] = "thumbs/lights";
 inline constexpr char kHeaderMagic[] = "DLYVMIDX";
-// dolly/vpk_models.py CACHE_FORMAT. Format 2 adds the junk filter, stable
-// ordering and user favorites; the row layout itself is unchanged, so a
-// format-1 index from an older cache still parses (the desktop rebuilds it).
 inline constexpr std::uint32_t kFormat = 2;
 inline constexpr std::uint32_t kFormatMin = 1;
 // Format 3 adds the Characters category (hero and NPC bodies). Format 4
 // names hero bodies with their official Deadlock names (row layout unchanged).
 inline constexpr std::uint32_t kFormatMax = 4;
-// The stock archive has ~6.5k placeable models; the ceiling only bounds a
-// malformed or malicious index, never a real game build.
 inline constexpr std::size_t kMaxRows = 200000;
 inline constexpr std::size_t kMaxIndexBytes = 64 * 1024 * 1024;
 inline constexpr std::size_t kMaxNameBytes = 160;
@@ -62,8 +57,6 @@ constexpr const char* kCategoryNames[kCategoryCount] = {
 bool parse_category(std::string_view text, Category& out) noexcept;
 const char* category_name(Category category) noexcept;
 
-// Drawer filter strip, in Kara's two-row order: All, Favorites, Props, Street,
-// Architecture, Vehicles, Foliage, Misc, Characters (category order + 2).
 enum class Filter : std::uint32_t {
     All = 0,
     Favorites,
@@ -77,13 +70,12 @@ enum class Filter : std::uint32_t {
     Count
 };
 inline constexpr std::uint32_t kFilterCount = 9;
-inline constexpr std::uint32_t kPropFilterCount = 8; // Props tab excludes Characters
+inline constexpr std::uint32_t kPropFilterCount = 8;
 constexpr const char* kFilterLabels[kFilterCount] = {
     "All",      "Favorites", "Props", "Street",    "Architecture",
     "Vehicles", "Foliage",   "Misc",  "Characters"};
 bool filter_matches(Filter filter, const struct Row& row) noexcept;
 
-// Sub-categories inside the Library's dedicated Characters tab.
 enum class CharFilter : std::uint32_t {
     All = 0,
     Favorites,
@@ -97,22 +89,11 @@ enum class CharFilter : std::uint32_t {
 inline constexpr std::uint32_t kCharFilterCount = 7;
 constexpr const char* kCharFilterLabels[kCharFilterCount] = {
     "All", "Favorites", "Heroes", "Modded", "WIP / Legacy", "Weapons & Gear", "NPCs & Bosses"};
-// Classify one Characters model into Heroes, Legacy, Weapons or Npcs.
 CharFilter classify_character(std::string_view model) noexcept;
 bool char_filter_matches(CharFilter filter, const struct Row& row) noexcept;
-// A stock model under a hero or NPC folder (dolly/object_model.py
-// CHARACTER_PREFIXES, any case, either slash): a posable character the
-// Scene drawer previews standing in its idle pose.
 bool character_model(std::string_view model) noexcept;
-// The internal codename (lowercase file stem) of a hero body model under the
-// hero folders (a models/dolly_stock/ shadow resolves to its stock path), or
-// empty for weapons, helpers, NPCs and props. Mirrors dolly/vpk_models.py.
 std::string hero_codename(std::string_view model);
-// Older codenames absent from the body's model path (e.g. "orion" for
-// archer), appended to the search haystack. Mirrors HERO_SEARCH_ALIASES.
 std::vector<std::string_view> hero_search_aliases(std::string_view codename);
-// The codename a Library tile tooltip shows ("astro" for Holliday), or empty
-// when the row is not a hero body or its name already spells the codename.
 std::string tooltip_alias(std::string_view name, std::string_view model);
 std::string tooltip_alias(const struct Row& row);
 
@@ -124,12 +105,8 @@ constexpr const char* kLightLabels[kLightTypeCount] = {"Omni", "Spot", "Directio
                                                        "Barn"};
 const char* light_label(std::uint32_t type) noexcept;
 const char* light_type(std::uint32_t type) noexcept;
-// "<cache_dir>/thumbs/lights/<type>.png", relative to the sandbox cache directory.
 std::string light_thumb_relpath(std::uint32_t type);
 
-// One parsed index row. `haystack` is the lowercased "<name> <model>" (plus
-// any hero search aliases and the mod pack) the search scans, built once at
-// parse time so a frame never re-lowercases 6,548 rows.
 struct Row {
     std::uint32_t id = 0;
     Category category = Category::Misc;
@@ -153,13 +130,8 @@ struct Catalog {
     void clear() noexcept;
 };
 
-// Strict parse of the whole index text. Any malformed header or row rejects the
-// file and leaves `out` untouched: a partially read catalog would silently hide
-// models, which is worse than showing the previous one.
 bool parse(std::string_view text, Catalog& out);
 
-// True when every whitespace-separated token occurs in `row.haystack`.
-// `lowered` must already be lowercased; empty matches everything.
 bool matches(const Row& row, std::string_view lowered) noexcept;
 
 // Case-insensitive multi-token search plus the category/Favorites filter, in
@@ -174,18 +146,10 @@ void search(const Catalog& catalog, const Query& query, std::vector<std::uint32_
 void search_characters(const Catalog& catalog, std::string_view text, CharFilter filter,
                        std::vector<std::uint32_t>& out, std::size_t limit = 0);
 
-// Lowercase ASCII in place (names and model paths from the stock archive).
 std::string lower_ascii(std::string_view text);
 
-// Throttled index reload for the render thread. `update` stats the file at most
-// once per second (or immediately when the cache directory changes) and only
-// re-reads it when its size or modification time actually changed. A malformed
-// index keeps the previous catalog, so a half-written cache never blanks the
-// browser.
 class Cache {
 public:
-    // Returns true when a new catalog was accepted. `now` is seconds from any
-    // monotonic clock (the drawer passes ImGui::GetTime).
     bool update(std::string_view cache_dir, double now) noexcept;
     const Catalog& catalog() const noexcept { return catalog_; }
     const std::string& cache_dir() const noexcept { return cache_dir_; }
@@ -227,12 +191,9 @@ void release_device_resources() noexcept;
 // bounded rate so a thumbnail generated later appears without a stall.
 ID3D11ShaderResourceView* find(std::string_view cache_dir,
                                std::string_view relpath) noexcept;
-// True at most once per few seconds per missing relpath, so the drawer emits
-// one SceneSandboxRequestThumbnail (162) per visible tile instead of one per
-// frame.
 bool request_missing(std::string_view cache_dir, std::string_view relpath) noexcept;
 Stats stats() noexcept;
-} // namespace textures
+}
 #endif
 
 // Pose Library index for the Rig drawer (dolly/pose_library.py writes it):
@@ -248,7 +209,6 @@ inline constexpr char kIndexFile[] = "poses.idx";
 inline constexpr char kMagic[] = "DLYPLIB1";
 inline constexpr std::uint32_t kFormat = 1;
 inline constexpr std::uint32_t kMaxId = 65535;
-// Six built-ins plus at most 128 saved poses, with headroom.
 inline constexpr std::size_t kMaxRows = 256;
 inline constexpr std::size_t kMaxNameBytes = 255;
 inline constexpr std::size_t kMaxIndexBytes = 256 * 1024;
@@ -262,20 +222,12 @@ struct Entry {
     bool builtin = false;
     std::string name;
 };
-// Strict parse of the whole index; a malformed header or row (a bad id, a
-// repeated id, an empty or oversized name, a CR, a count mismatch) rejects
-// the file and leaves `out` untouched.
 bool parse(std::string_view text, std::vector<Entry>& out);
-// The six built-in poses (ids 0..5), the fallback before the index exists.
 std::vector<Entry> builtins();
 // DOLLY_POSE_LIBRARY_DIR, else %LOCALAPPDATA%\DeadlockDolly\pose_library
 // (UTF-8; empty when neither is set).
 std::string default_dir();
 
-// Throttled reload, like Cache: stats the index at most once per second (at
-// once when the directory changes) and re-reads it only on a size or mtime
-// change. A missing index shows the built-ins; a malformed one keeps the last
-// good list.
 class PoseCache {
 public:
     bool update(std::string_view dir, double now) noexcept;
@@ -303,7 +255,7 @@ private:
     double burst_until_ = -1;
     double last_now_ = -1;
 };
-} // namespace poses
+}
 
 // Stock particle effects for the Anim dock's Browse FX popup. The editor
 // (dolly/vpk_particles.py) scans pak01_dir.vpk and writes, beside the model
@@ -326,21 +278,18 @@ inline constexpr std::size_t kMaxIndexBytes = 64u * 1024u * 1024u;
 inline constexpr std::size_t kCategoryCount = 5;
 inline constexpr const char* kCategories[kCategoryCount] = {"Abilities", "Weapons",
                                                             "Environment", "Items", "NPC"};
-// The popup's pills: All, Favorites, then each category.
 inline constexpr std::size_t kFilterCount = kCategoryCount + 2;
 inline constexpr const char* kFilters[kFilterCount] = {
     "All", "Favorites", "Abilities", "Weapons", "Environment", "Items", "NPC"};
 
 struct ParticleRow {
     std::uint32_t id = 0;
-    std::uint8_t category = 0;  // index into kCategories
+    std::uint8_t category = 0;
     bool favorite = false;
     std::string name;
-    std::string path;   // "particles/....vpcf"
-    std::string thumb;  // "thumbs/particles/<sha1_16>.png"
+    std::string path;
+    std::string thumb;
 };
-// Relative thumbnail path ("thumbs/particles/<sha1_16>.png") matching
-// dolly/vpk_particle_thumbs.py; empty if vpcf_path is empty.
 std::string thumb_relpath(std::string_view vpcf_path);
 struct ParticleCatalog {
     std::uint64_t vpk_bytes = 0;
@@ -348,13 +297,7 @@ struct ParticleCatalog {
     std::string vpk;
     std::vector<ParticleRow> rows;
 };
-// Strict parse of the whole index: a bad header, a row out of order, an
-// unknown category, an empty or oversized name, a path the engine would not
-// create from (stage_fx::valid_path) or a count mismatch rejects the file
-// and leaves `out` untouched.
 bool parse(std::string_view text, ParticleCatalog& out);
-// Row ids of `catalog` inside pill `which` (kFilters) whose name or path
-// holds every whitespace-separated token of `query` (case-insensitive).
 std::vector<std::uint32_t> filter(const ParticleCatalog& catalog, std::string_view query,
                                   std::size_t which);
 // DOLLY_PARTICLE_CATALOG_DIR, else the model index's directory,
@@ -362,10 +305,6 @@ std::vector<std::uint32_t> filter(const ParticleCatalog& catalog, std::string_vi
 // neither is set).
 std::string default_dir();
 
-// Throttled reload, like PoseCache: stats the index at most once per second
-// (at once after a directory change or force_check) and re-reads it only on a
-// size or mtime change. A missing index empties the list; a malformed one
-// keeps the last good list.
 class ParticleCache {
 public:
     bool update(std::string_view dir, double now) noexcept;
@@ -389,11 +328,11 @@ private:
     double next_check_ = 0;
     double last_now_ = -1;
 };
-} // namespace particles
+}
 
-} // namespace dolly::sandbox_catalog
+}
 
 namespace dolly {
 using SandboxCatalog = sandbox_catalog::Catalog;
 using SandboxCatalogRow = sandbox_catalog::Row;
-} // namespace dolly
+}

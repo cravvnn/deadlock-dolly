@@ -33,8 +33,6 @@ bool valid_pose(const CameraPose& pose) noexcept {
             return false;
     return pose[6] >= .25 && pose[6] <= 8;
 }
-// Match Python's shortest-angle normalization, including very large finite
-// authored angles where adding 180 can round before the modulo operation.
 double wrapped_angle(double value) noexcept {
     double result = std::fmod(value + 180.0, 360.0);
     if (result < 0) result += 360.0;
@@ -131,7 +129,6 @@ struct Projection {
             clipped_a[i] = (1 - enter) * a[i] + enter * b[i];
             clipped_b[i] = (1 - leave) * a[i] + leave * b[i];
         }
-        // Floating-point rounding at a crossing must never divide by zero.
         if (clipped_a[2] <= 0 || clipped_b[2] <= 0)
             return false;
         out_a = screen(clipped_a);
@@ -142,7 +139,7 @@ struct Projection {
 Vec3 position(const CameraPose& p) noexcept {
     return {p[0], p[1], p[2]};
 }
-} // namespace
+}
 
 bool visualization_header_packet_bytes(const VisualizationHeader& h,
                                        std::size_t& bytes) noexcept {
@@ -306,10 +303,6 @@ bool VisualizationPath::load(const void* data, std::size_t bytes, std::string& e
         captured_lens ? NativePath::lens_header_bytes : NativePath::header_bytes;
     const auto segment_bytes =
         captured_lens ? NativePath::lens_segment_bytes : NativePath::segment_bytes;
-    // Track interpolation splits a camera interval into several segments, so a
-    // path may hold more segments than camera intervals. Every camera time must
-    // still begin a segment (or end the path), in order, and every segment must
-    // belong to exactly one camera interval.
     const std::uint32_t path_segments = u32(blob + 12);
     if (path_segments + 1 < count || (count == 1 && path_segments))
         return fail("Viewer timestamps do not match the camera path");
@@ -419,8 +412,6 @@ bool VisualizationPath::load(const void* data, std::size_t bytes, std::string& e
             }
             candidate.graph_keys_.push_back(key);
         }
-        // Evenly spaced glyphs keep very large paths bounded. Reserve a slot
-        // for the selected camera so editing never loses its marker.
         const std::size_t visible = std::min<std::size_t>(markers, count);
         std::vector<std::uint32_t> indices;
         indices.reserve(visible);
@@ -692,7 +683,6 @@ bool visualization_frustum_lens(double lens_scale, double framing, double fallba
     const bool framed = std::isfinite(framing) && framing >= .25 && framing <= 8;
     double tan_x = 0;
     if (lens_scale > 0) {
-        // The camera owner's fov = 2 atan(lens * framing) over the view.
         tan_x = lens_scale * (framed ? framing : view_aspect);
     } else {
         if (!std::isfinite(fallback_horizontal_fov) || fallback_horizontal_fov <= 1 ||
@@ -703,7 +693,6 @@ bool visualization_frustum_lens(double lens_scale, double framing, double fallba
     }
     double tan_y = tan_x / view_aspect;
     if (matte_aspect > 0) {
-        // The matte crops the rendered frame to its centred aspect.
         if (matte_aspect > view_aspect)
             tan_y = tan_x / matte_aspect;
         else
@@ -739,8 +728,6 @@ bool visualization_frustum_world(const CameraPose& pose, const VisualizationFrus
     constexpr double xs[4] = {-1, 1, 1, -1}, ys[4] = {1, 1, -1, -1};
     for (std::size_t i = 0; i < 4; ++i)
         result.corners[i] = at(xs[i], ys[i]);
-    // Up indicator: a solid-reading triangle on the middle third of the top
-    // edge, as tall as a third of the half height.
     result.up = {at(-1.0 / 3.0, 1), at(0, 1 + 1.0 / 3.0), at(1.0 / 3.0, 1)};
     for (const auto& point : result.corners)
         if (!finite(point))
@@ -781,4 +768,4 @@ bool project_visualization_frustum(const CameraPose& pose, const VisualizationFr
     return true;
 }
 
-} // namespace dolly
+}

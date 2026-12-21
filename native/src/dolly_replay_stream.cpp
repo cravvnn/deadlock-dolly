@@ -106,7 +106,6 @@ bool RingReader::claim(Envelope& envelope, std::vector<unsigned char>& frame) no
         copy_out(read, &e, sizeof(e));
         if (e.total_bytes < kEnvelopeBytes || e.total_bytes > write - read ||
             e.total_bytes > capacity_) {
-            // A discard may have recycled these bytes; only a stable read_pos means corrupt.
             if (header_->read_pos.load(std::memory_order_acquire) == read)
                 return false;
             continue;
@@ -163,13 +162,12 @@ void ClockHistory::push(const ClockRecord& record) noexcept {
 bool ClockHistory::find(std::uint32_t playback, ClockRecord& out) const noexcept {
     bool found = false;
     std::uint32_t best = 0;
-    // Oldest slot first, so on equal demo ticks the record claimed last wins.
     const std::uint32_t next = next_.load(std::memory_order_acquire);
     for (std::size_t i = 0; i < kClockHistory; ++i) {
         const Slot& slot = slots_[(next + i) % kClockHistory];
         const std::uint32_t before = slot.seq.load(std::memory_order_acquire);
         if (before & 1)
-            continue; // being rewritten; it is a newer record than any being executed
+            continue;
         ClockRecord record;
         record.demo_tick = slot.demo_tick.load(std::memory_order_relaxed);
         record.server_tick = slot.server_tick.load(std::memory_order_relaxed);
@@ -182,7 +180,7 @@ bool ClockHistory::find(std::uint32_t playback, ClockRecord& out) const noexcept
         // Distance of the record's demo tick behind the playback tick, wrap-safe.
         const std::uint32_t behind = playback - record.demo_tick;
         if (behind > 0x7fffffffu)
-            continue; // claimed ahead of the playback tick: not executed yet
+            continue;
         if (!found || behind <= best) {
             found = true;
             best = behind;
@@ -253,8 +251,6 @@ void StreamBuffer::next_record() noexcept {
     Envelope envelope{};
     bool claimed = !closed() && reader_.claim(envelope, current_);
     if (!claimed && !closed() && seeking_wait_us_) {
-        // The server discarded the queued records for a seek and is writing the seek record;
-        // waiting for it keeps the client from executing an empty tick in between.
         const auto deadline =
             std::chrono::steady_clock::now() + std::chrono::microseconds(seeking_wait_us_);
         for (;;) {
@@ -301,9 +297,6 @@ void StreamBuffer::next_record() noexcept {
         }
         current_.clear();
     }
-    // Empty ring: an empty DEM_Packet (CDemoPacket.data = "") one demo tick ahead. It holds
-    // no net_Tick or PacketEntities, so the client's server tick and delta_from chain stay
-    // exactly where the server left them, and the player's tick gate paces the retries.
     static const unsigned char kEmptyPacket[] = {0x1a, 0x00};
     ++last_demo_tick_;
     try {
@@ -337,9 +330,6 @@ void StreamBuffer::count_unexpected_call() noexcept {
 }
 
 void* StreamBuffer::slot_destroy(StreamBuffer* self, unsigned flags) noexcept {
-    // CDemoFile::Close deletes its buffer through slot 0. The engine believes it owns the
-    // buffer it originally created, so that one is destroyed with the engine's own flags;
-    // this object is Dolly's and stays alive.
     self->counters_.destroyed.fetch_add(1, std::memory_order_relaxed);
     self->closed_.store(true, std::memory_order_release);
     if (SharedHeader* header = self->reader_.header()) {
@@ -363,8 +353,6 @@ bool StreamBuffer::slot_is_initialized(StreamBuffer* self) noexcept {
 }
 
 bool StreamBuffer::slot_is_valid(StreamBuffer* self) noexcept {
-    // Stays valid after a server disconnect: stall records keep the demo alive and frozen
-    // until the user stops it.
     return !self->closed();
 }
 
@@ -373,8 +361,6 @@ void StreamBuffer::slot_seek_put(StreamBuffer* self, bool, int) noexcept {
 }
 
 void StreamBuffer::slot_seek_get(StreamBuffer* self, bool absolute, int offset) noexcept {
-    // The header reader skips unknown commands with a relative seek of their size. Forward
-    // moves inside the current record are honoured; anything else would rewind a stream.
     const std::int64_t target = absolute ? std::int64_t(offset) : self->logical_ + offset;
     const std::int64_t delta = target - self->logical_;
     if (delta == 0)
@@ -407,8 +393,6 @@ void StreamBuffer::slot_get(StreamBuffer* self, void* out, int size) noexcept {
         return;
     auto* dst = static_cast<unsigned char*>(out);
     std::size_t want = static_cast<std::size_t>(size);
-    // Payload reads follow the size varint of the same record; crossing into a new record
-    // only happens if the engine reads more than it framed, which is counted.
     for (int guard = 0; want && guard < 2; ++guard) {
         if (!self->remaining()) {
             self->count_short_read();
@@ -438,7 +422,6 @@ int StreamBuffer::slot_get_varint32(StreamBuffer* self) noexcept {
     std::size_t pos = self->cursor_;
     std::uint32_t value = 0;
     if (!decode_varint32(self->current_.data(), self->current_.size(), pos, value)) {
-        // Framing never splits a varint; a malformed record is dropped whole.
         self->count_short_read();
         self->logical_ += static_cast<std::int64_t>(self->remaining());
         self->cursor_ = self->current_.size();
@@ -471,7 +454,6 @@ bool same_file_name(const char* a, const char* b) noexcept {
     };
     a = base(a);
     b = base(b);
-    // The engine may report the name without the .dem suffix.
     auto stem = [](const char* s) {
         std::size_t n = std::strlen(s);
         if (n > 4 && (s[n - 4] == '.') && (s[n - 3] == 'd' || s[n - 3] == 'D') &&
@@ -506,7 +488,6 @@ const EngineProfile* find_profile(const char* sha256, std::uint32_t image_size) 
 Gate check_swap(const SwapInputs& in, const SharedHeader& ring, void*& original,
                 std::uint64_t& stub_offset) noexcept {
     const std::uint32_t flags = ring.state_flags.load(std::memory_order_acquire);
-    // One swap per server session: a stream the engine already released is not reused.
     if (!(flags & kArmed) || !(flags & kServerReady) || (flags & kClosing) ||
         (flags & (kStreamAttached | kClientDetached)))
         return Gate::NotArmed;
@@ -531,9 +512,6 @@ Gate check_swap(const SwapInputs& in, const SharedHeader& ring, void*& original,
     std::int32_t queue = 0;
     if (!in.read(in.player + p.queue_read, &queue, sizeof(queue)))
         return Gate::Unreadable;
-    // While paused on a live demo, CDemoPlayer commonly holds one pre-fetched stub
-    // packet in its read-ahead queue (queue_read >= 0), and CUtlBuffer::m_Get already
-    // sits on the exact boundary past it. Reject only corrupt/out-of-range cursors.
     if (queue < -1 || queue >= 64)
         return Gate::ReadQueueBusy;
     unsigned char proof[256];
@@ -558,7 +536,7 @@ Gate swap_in(const SwapInputs& in, SharedHeader& ring, std::size_t mapping_size,
     std::uint64_t offset = 0;
     Gate gate = check_swap(in, ring, original, offset);
     if (gate == Gate::Attached && !buffer.closed())
-        gate = Gate::Race; // still serving an earlier stream
+        gate = Gate::Race;
     if (gate != Gate::Attached) {
         ring.client_status.store(static_cast<std::uint32_t>(gate), std::memory_order_release);
         return gate;
@@ -571,7 +549,6 @@ Gate swap_in(const SwapInputs& in, SharedHeader& ring, std::size_t mapping_size,
     ring.attach_stub_offset.store(offset, std::memory_order_release);
     ring.attach_demo_tick.store(in.demo_tick >= 0 ? std::uint32_t(in.demo_tick) : kNoTick,
                                 std::memory_order_release);
-    // Nothing from this stream has executed yet.
     ring.executed_demo_tick.store(kNoTick, std::memory_order_release);
     ring.executed_server_tick.store(kNoTick, std::memory_order_release);
     auto* slot = reinterpret_cast<std::atomic<void*>*>(buffer_slot(in));
@@ -595,8 +572,6 @@ bool swap_out(std::uintptr_t player_slot, SharedHeader* ring, StreamBuffer& buff
         auto* slot = reinterpret_cast<std::atomic<void*>*>(player_slot);
         void* expected = buffer.object();
         restored = slot->compare_exchange_strong(expected, original, std::memory_order_acq_rel);
-        // If the player no longer holds the stream, the engine has replaced or released
-        // the pointer itself; the original is left alone rather than freed off-thread.
     }
     if (ring) {
         ring->state_flags.fetch_and(~std::uint32_t(kStreamAttached), std::memory_order_acq_rel);
@@ -608,4 +583,4 @@ bool swap_out(std::uintptr_t player_slot, SharedHeader* ring, StreamBuffer& buff
     return restored;
 }
 
-} // namespace dolly::replay_stream
+}

@@ -15,8 +15,6 @@ struct Preset {
     double base;
     double amplitude[6];
 };
-// Base frequency (Hz); position (units: right, forward, up) and rotation
-// (degrees: pitch, yaw, roll) amplitudes. Mirrors cinema.SHAKE_TABLE.
 constexpr Preset kPresets[kShakeCount]{
     {0.0, {0, 0, 0, 0, 0, 0}},
     {1.1, {0.6, 0.9, 0.7, 0.45, 0.55, 0.35}},
@@ -35,7 +33,7 @@ double lattice(std::int64_t cell, std::uint32_t salt, std::uint32_t seed_hash) n
     const auto bits = std::uint32_t(std::uint64_t(cell) & 0xffffffffu);
     return double(splitmix32(bits ^ salt ^ seed_hash)) / 4294967295.0 * 2.0 - 1.0;
 }
-} // namespace
+}
 
 double anchor_offset_z(Anchor anchor) noexcept {
     switch (anchor) {
@@ -203,7 +201,6 @@ std::uint32_t channel_salt(std::uint32_t channel, std::uint32_t octave) noexcept
 }
 
 double value_noise(double x, std::uint32_t salt, std::uint32_t seed_hash) noexcept {
-    // Guard against UB converting extreme doubles to int64_t.
     if (!std::isfinite(x) || std::abs(x) >= 4503599627370496.0)
         return 0.0;
     const double cell = std::floor(x);
@@ -414,4 +411,4 @@ Rect matte_rect(float width, float height, std::uint32_t preset) noexcept {
     return r;
 }
 
-} // namespace dolly::cinema
+}

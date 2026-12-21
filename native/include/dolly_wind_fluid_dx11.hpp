@@ -38,10 +38,10 @@ struct DirectionalEmitter {
     float jet_speed = 650.0f;
     float color[3] = {0.88f, 0.72f, 0.46f};
     float density = 1.0f;
-    float cone_cos = 0.45f;     // -1 = omnidirectional, >0 = focused directional cone
-    float height_min = -16.0f;  // bottom Z relative to local floor layer
-    float height_max = 180.0f;  // top Z relative to local floor layer
-    float active_weight = 1.0f; // smooth fade-in/out from [start_tick, end_tick]
+    float cone_cos = 0.45f;
+    float height_min = -16.0f;
+    float height_max = 180.0f;
+    float active_weight = 1.0f;
 };
 
 struct WindFluidParams {
@@ -63,9 +63,6 @@ struct FluidGridInfo {
     float origin_x = 0.0f;
     float origin_y = 0.0f;
     float cell_units = 0.0f;
-    // Lowest and highest walkable floor or street height on the map (world Z); the floor
-    // texture (R16G16B16A16_UNORM) stores 1 + (z - floor_min) / (floor_max - floor_min) * 65534,
-    // and 0 for no floor.
     float floor_min = 0.0f;
     float floor_max = 0.0f;
     bool valid() const noexcept { return width >= 8 && height >= 8 && cell_units > 0.0f; }
@@ -84,7 +81,6 @@ struct FluidDiagnostics {
     float rms_open_divergence = 0.0f;
 };
 
-// Deterministic replay-time stepper (freeze on pause, reset+prewarm on backward seek or jump).
 struct ReplayFluidClock {
     double last_time = 0.0;
     bool initialized = false;
@@ -105,13 +101,7 @@ struct ReplayFluidClock {
     }
 };
 
-// Generates a seamless 3D Perlin-Worley noise volume (size^3, 0..255) for volumetric erosion.
-// The z slices are generated on a few threads; the bytes do not depend on how many.
 std::vector<uint8_t> generate_gust_noise_volume(int size = 64);
-// The 64^3 volume, once per process: from the disk cache
-// (dolly::shaders::disk_cache_directory()/gust_noise_64_v1.bin, accepted only when its
-// SHA-256 is gust_noise_64_sha256()) or generated (and then written there atomically).
-// nullptr only when out of memory.
 std::shared_ptr<const std::vector<uint8_t>> gust_noise_volume_64() noexcept;
 const uint8_t* gust_noise_64_sha256() noexcept;
 
@@ -125,17 +115,10 @@ public:
     bool initialize(ID3D11Device* device, std::string* out_error = nullptr);
     void shutdown();
 
-    // Brings the shaders' bytecode into the process cache; see EnvRendererDX11::precompile.
     static void precompile() noexcept;
     static bool precompiled() noexcept;
-    // Builds the process's noise volume (gust_noise_volume_64) ahead of initialize(), so the
-    // render thread never generates it.
     static void precompute_gust_noise() noexcept;
 
-    // Uploads baked MapGrid textures (air_map, tops, street_z, floor_z[4]) and allocates
-    // ping-pong fluid/pressure/scalar compute surfaces.
-    // If sim_resolution > 0 and != grid.width, fluid simulation runs at sim_resolution while
-    // sampling the full-resolution map grid.
     bool upload_map_grid(const map_grid::MapGrid& grid, uint32_t sim_resolution = 0,
                          std::string* out_error = nullptr);
 
@@ -158,13 +141,10 @@ public:
                          uint32_t body_count, const DirectionalEmitter* emitters,
                          uint32_t emitter_count, double anchor_time = -1.0);
 
-    // Advances fluid by one explicit dt step (used for fixed-step offline tests).
     void step_dt(ID3D11DeviceContext* ctx, float dt, double sim_time, const WindFluidParams& params,
                  const FluidBody* bodies, uint32_t body_count, const DirectionalEmitter* emitters,
                  uint32_t emitter_count);
 
-    // Reads back the fluid field the renderers sample (the blended state once stepped) to CPU
-    // for verification metrics and an optional RGBA8 preview.
     bool readback_diagnostics(ID3D11DeviceContext* ctx, FluidDiagnostics& out_diag,
                               std::vector<uint8_t>* out_topdown_rgba = nullptr,
                               const FluidBody* bodies = nullptr, uint32_t body_count = 0,
@@ -189,4 +169,4 @@ private:
     std::unique_ptr<Impl> impl_;
 };
 
-} // namespace dolly::env
+}

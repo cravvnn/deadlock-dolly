@@ -24,26 +24,21 @@ constexpr float kFogEndMin = 100.0f, kFogEndMax = 40000.0f;
 constexpr float kFogStartDefault = 200.0f, kFogEndDefault = 4000.0f;
 constexpr float kSkyYawMin = 0.0f, kSkyYawMax = 360.0f;
 constexpr float kSkyExposureMin = 0.1f, kSkyExposureMax = 4.0f;
-// How fast the fog thins with height above the camera (per world unit).
 constexpr float kFogHeightFalloff = 1.0f / 900.0f;
 
 enum class SkyKind : std::uint32_t {
     Off = 0,
-    Procedural = 1, // built by the game (kProceduralSkies)
+    Procedural = 1,
     Stock = 2,      // a stock Deadlock sky from its cache file (kStockSkies)
-    Custom = 3,     // a .png, .jpg or .hdr equirectangular panorama
+    Custom = 3,
 };
 
-// Sky choices in dolly/skybox.py SKY_IDS order: Off, the procedural skies, the stock skies,
-// then Custom. Protocol-stable: append only, never reorder.
 constexpr std::uint32_t kProceduralSkyCount = 5;
 constexpr std::uint32_t kStockSkyCount = 13;
 constexpr std::uint32_t kSkyChoiceCount = 1 + kProceduralSkyCount + kStockSkyCount + 1;
 extern const char* const kProceduralSkies[kProceduralSkyCount];
 extern const char* const kStockSkies[kStockSkyCount];
-// The drawer label of choice `index` (0 .. kSkyChoiceCount - 1), "" out of range.
 const char* choice_label(std::uint32_t index) noexcept;
-// The choice index of a published sky (kind, index), or 0 (Off) when it is not valid.
 std::uint32_t choice_of(SkyKind kind, std::uint32_t index) noexcept;
 
 constexpr char kWireMagic[8] = {'D', 'L', 'Y', 'A', 'T', 'M', 'O', '1'};
@@ -128,30 +123,17 @@ std::optional<Settings> decode(const Wire& wire);
 WireExt encode_ext(const float sky_tint[3], std::uint32_t sequence) noexcept;
 bool decode_ext(const WireExt& wire, float out_sky_tint[3]) noexcept;
 
-// Drawer actions SetFogColor .. ResetAtmosphere in order: fog colour (value 0, the colour
-// rides in the pose), opacity (percent, 0..100), start, end, sky choice, yaw, exposure,
-// reset (0 fog, 1 sky). Whether `value` is valid for the control at `index`.
 bool valid_panel_value(unsigned index, double value) noexcept;
-// A fog colour pose: three finite channels in 0..1 (the rest of the pose is ignored except
-// pose[3], the drag merge flag 0 or 1).
 bool valid_fog_color(const double pose[7]) noexcept;
 
-// The fog's opacity at a pixel `distance` world units away along a ray whose height rises
-// by `rise` units over that distance (negative: downward). Matches the fog pass exactly;
-// 0 when the fog is off or the pixel lies before fog_start.
 float fog_amount(const Settings& settings, float distance, float rise) noexcept;
 
-// ---- Sky images ----
-// Linear RGBA (four floats per texel), rows top (zenith) to bottom (nadir); the middle
-// column faces world +X and columns to its right turn toward -Y (the usual panorama layout).
 struct Image {
     std::uint32_t width = 0;
     std::uint32_t height = 0;
     std::vector<float> rgba;
 };
-// The procedural sky `index` as an equirectangular image.
 Image procedural_sky(std::uint32_t index, std::uint32_t width = 1024, std::uint32_t height = 512);
-// Parses a Radiance RGBE (.hdr) file: flat or run-length scanlines, "-Y H +X W" only.
 bool parse_hdr(const std::uint8_t* data, std::size_t size, Image& out, std::string* error = nullptr);
 
 // The stock sky cache file (dolly/skybox.py): "DLYSKY01", format, face size, mip count,
@@ -165,13 +147,12 @@ struct Cube {
     // Byte offset of (mip, face) block data in `data`, mip-major.
     std::vector<std::size_t> offsets;
     std::vector<std::uint8_t> data;
-    std::size_t mip_bytes(std::uint32_t mip) const noexcept; // one face
+    std::size_t mip_bytes(std::uint32_t mip) const noexcept;
     std::uint32_t mip_size(std::uint32_t mip) const noexcept;
 };
 bool parse_cache(const std::uint8_t* data, std::size_t size, Cube& out,
                  std::string* error = nullptr);
 
-// Half-float conversion for texture uploads.
 std::uint16_t to_half(float value) noexcept;
 
-} // namespace atmosphere
+}

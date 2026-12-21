@@ -3,19 +3,16 @@
 #include <cmath>
 #include "dolly_path.hpp"
 namespace dolly {
-// Engine uses Z up; yaw0 looks +X, positive pitch looks down. Integrate from
-// real rendered-frame time, independently of replay ticks or demo_timescale.
 struct FlightInput {
     double forward = 0, right = 0, up = 0, pitch = 0, yaw = 0, roll = 0, mouse_x = 0, mouse_y = 0;
 };
-// A pitch the flight controls accept: signed, and short of straight up/down.
 inline double flight_pitch(double pitch) noexcept {
     return std::clamp(std::remainder(pitch, 360.0), -89.9, 89.9);
 }
 inline void integrate_flight(CameraPose& p, const FlightInput& in, double dt, double speed,
                              double sensitivity, bool invert_y = false) noexcept {
     if (!std::isfinite(dt) || dt < 0 || dt > .1)
-        return; // discard suspension/Alt-Tab backlog
+        return;
     dt = std::min(dt, .05);
     constexpr double rad = 3.14159265358979323846 / 180;
     p[3] = std::clamp(flight_pitch(p[3]) + in.pitch * 75 * dt +
@@ -37,35 +34,24 @@ inline void integrate_flight(CameraPose& p, const FlightInput& in, double dt, do
     p[1] += y * speed * dt;
     p[2] += z * speed * dt;
 }
-// F8 viewport orbit: the middle mouse turns the paused manual camera around a
-// pivot (the selected character's torso, a selected prop or light, or a point
-// ahead), Shift + middle mouse pans it with the pivot and the wheel dollies
-// along the arm. The overlay turns pointer motion into an OrbitStep and the
-// camera owner applies it to its live manual pose in the frame it renders, so
-// the pose simply stays where the gesture left it (no snap-back, no project
-// edit). Orbit is rigid: the pivot keeps its place on screen, while `aim`
-// eases the view onto it. Roll and framing are never touched.
 inline constexpr double kOrbitPitchLimit = 82.0;
 inline constexpr double kOrbitMinDistance = 24.0;
 inline constexpr double kOrbitMaxDistance = 2048.0;
-inline constexpr double kOrbitDegreesPerPixel = .3;  // at layout scale 1
-inline constexpr double kOrbitZoomStep = .85;        // arm length per wheel notch
+inline constexpr double kOrbitDegreesPerPixel = .3;
+inline constexpr double kOrbitZoomStep = .85;
 inline constexpr double kOrbitFallbackDistance = 160.0;
 struct OrbitStep {
-    double pivot[3]{};      // pivot before this step's pan
+    double pivot[3]{};
     bool has_pivot = false;
-    double yaw = 0, pitch = 0;  // degrees about the pivot (yaw about world Z)
-    double pan[3]{};            // world translation of the camera and the pivot
-    double zoom = 1;            // arm length multiplier
-    double aim = 0;             // 0..1 blend of the view toward the pivot
+    double yaw = 0, pitch = 0;
+    double pan[3]{};
+    double zoom = 1;
+    double aim = 0;
     bool empty() const noexcept {
         return yaw == 0 && pitch == 0 && pan[0] == 0 && pan[1] == 0 && pan[2] == 0 &&
                zoom == 1 && aim == 0;
     }
 };
-// Combine two steps the camera has not consumed yet (several overlay frames
-// per game frame): turns and pans add, zooms multiply, aims compound, and the
-// first pivot stays the base the pans move.
 inline void orbit_merge(OrbitStep& into, const OrbitStep& next) noexcept {
     if (!into.has_pivot && next.has_pivot) {
         for (int axis = 0; axis < 3; ++axis)
@@ -79,7 +65,6 @@ inline void orbit_merge(OrbitStep& into, const OrbitStep& next) noexcept {
     into.zoom *= next.zoom;
     into.aim = 1 - (1 - std::clamp(into.aim, 0.0, 1.0)) * (1 - std::clamp(next.aim, 0.0, 1.0));
 }
-// World units per screen pixel at `depth` for a horizontal FOV and width.
 inline double orbit_pan_units(double depth, double horizontal_fov, double width) noexcept {
     if (!std::isfinite(depth) || !std::isfinite(horizontal_fov) || !std::isfinite(width) ||
         horizontal_fov <= 1 || horizontal_fov >= 179 || width < 1)
@@ -87,8 +72,6 @@ inline double orbit_pan_units(double depth, double horizontal_fov, double width)
     constexpr double rad = 3.14159265358979323846 / 180;
     return 2 * std::max(depth, kOrbitMinDistance) * std::tan(horizontal_fov * rad * .5) / width;
 }
-// Grab-pan: the scene follows the pointer, so the camera moves against it
-// along its own right / up axes (`units` world units per pixel).
 inline void orbit_pan_vector(const CameraPose& pose, double dx, double dy, double units,
                              double out[3]) noexcept {
     constexpr double rad = 3.14159265358979323846 / 180;
@@ -100,14 +83,11 @@ inline void orbit_pan_vector(const CameraPose& pose, double dx, double dy, doubl
     for (int axis = 0; axis < 3; ++axis)
         out[axis] = (-dx * right[axis] + dy * up[axis]) * units;
 }
-// Wheel notches -> arm multiplier (forward/up rolls dolly in). `rate` is the
-// Ctrl 0.25x / Shift 2.5x pace.
 inline double orbit_zoom_factor(double notches, double rate) noexcept {
     if (!std::isfinite(notches) || !std::isfinite(rate))
         return 1;
     return std::pow(kOrbitZoomStep, std::clamp(notches * rate, -40.0, 40.0));
 }
-// Pitch / yaw that look from `from` at `to` (Source: positive pitch looks down).
 inline bool orbit_look_at(const double from[3], const double to[3], double& pitch,
                           double& yaw) noexcept {
     const double dx = to[0] - from[0], dy = to[1] - from[1], dz = to[2] - from[2];
@@ -128,8 +108,6 @@ inline double orbit_pitch(double pitch, double delta, double limit = kOrbitPitch
         return std::max(next, std::min(pitch, -limit));
     return pitch;
 }
-// Apply one step to the live manual pose: pan, rigid orbit, dolly, then aim.
-// False (and `pose` untouched) for a non-finite step or result.
 inline bool orbit_apply(CameraPose& pose, const OrbitStep& step,
                         double min_distance = kOrbitMinDistance,
                         double max_distance = kOrbitMaxDistance) noexcept {
@@ -177,7 +155,6 @@ inline bool orbit_apply(CameraPose& pose, const OrbitStep& step,
         const double distance = std::sqrt(o[0] * o[0] + o[1] * o[1] + o[2] * o[2]);
         if (distance > 1e-6) {
             double next = distance * step.zoom;
-            // Clamp toward the range, never across it from outside.
             if (step.zoom < 1)
                 next = std::max(next, std::min(distance, min_distance));
             else
@@ -201,10 +178,6 @@ inline bool orbit_apply(CameraPose& pose, const OrbitStep& step,
     pose = p;
     return true;
 }
-// The game's own view field of view, as the camera code may use it. A game
-// cinematic can animate the rendered value to a fraction of a degree; Dolly
-// supplies its own lens, so that frame keeps the last usable game value.
-// A non-finite value is never accepted and leaves the kept value alone.
 inline bool game_fov_usable(float fov) noexcept {
     return std::isfinite(fov) && fov > 1 && fov < 179;
 }

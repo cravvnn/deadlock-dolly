@@ -31,9 +31,6 @@ static_assert(sizeof(MediaStatus) == 2400, "Python media status layout");
 static_assert(offsetof(MediaStatus, frames_written) == 48, "Python media counter offset");
 static_assert(kMediaStatusOffset + sizeof(MediaStatus) <= kMediaMappingBytes,
               "Media status fits mapping");
-// Optional transport derived from the verified, private native session name.
-// Only the existing native worker calls this. No rendering thread waits for it.
-// Independent of manual editor ownership; expires with the verified session heartbeat.
 bool media_session_active() noexcept;
 void media_worker_tick(const wchar_t* session_name, bool connected) noexcept;
 }

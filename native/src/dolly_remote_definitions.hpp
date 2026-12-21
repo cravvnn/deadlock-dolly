@@ -117,8 +117,6 @@ inline bool is_space(char c) {
     return c == ' ' || c == '\t';
 }
 
-// Split one line into at most ``capacity`` tokens. Rejects empty fields so a
-// missing value can never be read as a zero.
 inline bool tokenize(char* line, char** tokens, std::size_t capacity, std::size_t& count) {
     count = 0;
     char* cursor = line;
@@ -348,10 +346,8 @@ inline bool parse_tier0(char** tokens, std::size_t count, Tier0Profile& profile)
     return true;
 }
 
-}  // namespace detail
+}
 
-// Parse a complete document. Rejects the whole buffer on any fault and never
-// mutates ``out`` when it fails.
 inline bool parse(const char* data, std::size_t size, Definitions& out) {
     if (!data || size > kMaxBytes)
         return false;
@@ -435,7 +431,6 @@ inline bool parse(const char* data, std::size_t size, Definitions& out) {
     }
     if (!saw_end || !saw_abi)
         return false;
-    // Every reference must resolve before the document can be used.
     for (std::size_t i = 0; i < staged.engine_count; ++i)
         if (!detail::engine_layout(staged, staged.engines[i].layout))
             return false;
@@ -448,8 +443,6 @@ inline bool parse(const char* data, std::size_t size, Definitions& out) {
 }
 
 #ifdef _WIN32
-// Read and parse a document from disk. Missing, empty or oversized files are
-// an ordinary "no remote definitions" result, not an error path.
 inline bool load(const wchar_t* path, Definitions& out) {
     if (!path || !*path)
         return false;
@@ -469,4 +462,4 @@ inline bool load(const wchar_t* path, Definitions& out) {
 }
 #endif
 
-}  // namespace dolly_remote
+}

@@ -1,7 +1,4 @@
 #pragma once
-// Bounded ordered writer for captured sequence frames. Completed readbacks are
-// handed off in capture order and flushed by one worker. A full queue or a
-// failed write is reported to the caller; memory never grows past the bound.
 #include <atomic>
 #include <algorithm>
 #include <chrono>
@@ -75,8 +72,6 @@ public:
     std::uint64_t progress() const { return progress_.load(); }
     std::uint64_t progress_ms() const { return progressMs_.load(); }
 
-    // A full queue retains the caller's exact pixels. Present can poll again
-    // while holding the fixed-step frame; saturation is not a rejected image.
     Submit submit(const std::uint64_t header[8], Buffer&& pixels) {
         if (synchronous_)
             return push(header, std::move(pixels)) ? Submit::accepted : Submit::failed;
@@ -100,7 +95,6 @@ public:
     }
     bool finish_ready() const { return synchronous_ || finished_.load(std::memory_order_acquire); }
 
-    // An empty result for a nonzero size means the buffer could not be allocated.
     Buffer take_buffer(std::size_t bytes) noexcept {
         Buffer buffer;
         {
@@ -139,10 +133,6 @@ public:
         return true;
     }
 
-    // Wait for queue space, then hand off. A temporary slow destination is a
-    // pause, not a failed frame: this is only used by fixed-step captures whose
-    // replay clock does not advance while the writer drains. Only a timeout is
-    // counted as refused, so a completed retry cannot fail the take later.
     bool push_blocking(const std::uint64_t header[8], Buffer&& pixels, unsigned timeout_ms) {
         if (!opened_ || closing_ || error_.load()) return false;
         if (synchronous_) return push(header, std::move(pixels));
@@ -163,8 +153,6 @@ public:
         return true;
     }
 
-    // Drains accepted frames and closes the file. Returns false on any write
-    // failure; the caller must also check refused() for rejected frames.
     bool finish() {
         {
             std::lock_guard<std::mutex> lock(mutex_);
@@ -177,7 +165,7 @@ public:
         if (worker.joinable()) worker.join();
         std::lock_guard<std::mutex> lock(mutex_);
         queue_.clear();
-        free_.clear(); // Recycled frame buffers end with the take.
+        free_.clear();
         if (file_.is_open()) {
             file_.flush();
             if (!file_) error_.store(true);
@@ -271,7 +259,7 @@ private:
     std::thread worker;
     std::mutex mutex_;
     std::condition_variable wake_;
-    std::condition_variable space_; // Wakes a fixed-step caller waiting for queue room.
+    std::condition_variable space_;
     std::mutex holdMutex_;
     std::condition_variable holdCv_;
     std::deque<Item> queue_;

@@ -2,16 +2,9 @@
 #include <cstdint>
 
 namespace dolly {
-// Interface voices eligible for the pause/resume silence window. The game's
-// replay pause cue does not live under one stable asset path, so the rule is the
-// armed window itself: it is set only around Dolly's own pause/resume commands,
-// and every voice started inside it is declined. Pure so the rule can be tested
-// without the game's sound system.
 inline bool ui_voice_silenced(std::uint64_t now_qpc, std::uint64_t until_qpc) noexcept {
     return until_qpc != 0 && now_qpc < until_qpc;
 }
-// Optional audio hooks. Caller supplies the result of the complete fingerprint
-// check; otherwise all addresses require unique reviewed AOB matches.
 bool sound_capture_install(void* module, bool exact) noexcept;
 bool sound_capture_available() noexcept;
 // Redirect the engine movie recorder's GetFramerate accessor to the current
@@ -33,8 +26,6 @@ inline constexpr MovieAudioLayout movie_audio_layout(bool season2, bool build686
     // Build 6913: CMovieRecorder tables, host_framerate registration and recorder kept their 6912 RVAs;
     // the ConVar float accessor shifted by -0x10.
     if (build6913) return {0x4f8ca8, 0x8b5fc8, 0x5bb750, 0x4f8c50, 0x3b8f0};
-    // Build 6912: both CMovieRecorder RTTI tables moved (their order swapped); the
-    // host_framerate registration and the recorder object kept their 6905 RVAs.
     if (build6912) return {0x4f8ca8, 0x8b5fc8, 0x5bb750, 0x4f8c50, 0x3b900};
     if (build6905) return {0x4f8bb0, 0x8b5fc8, 0x5bb750, 0x4f8c40, 0x3bb80};
     if (build6866) return {0x4f7978, 0x8b4f48, 0x5ba740, 0x4f7a08, 0x3bb30};
@@ -80,11 +71,8 @@ bool movie_audio_available() noexcept;
 struct MovieAudioSample {
     std::uint64_t take = 0, first = 0, end = 0, movie_frame = 0;
     std::uint32_t rate = 0;
-    // Movie rate of the window and the movie frames it spans (motion blur, B-18:
-    // one output frame spans S movie frames at fps x S).
     std::uint32_t movie_fps = 0, frames = 1;
 };
-// One output frame's window: movie frames [frame, frame + count) at movie rate `fps`.
 inline bool movie_audio_span(std::uint64_t take, std::uint64_t frame, unsigned count, unsigned fps,
                              MovieAudioSample& sample) noexcept {
     sample = {};
@@ -108,9 +96,6 @@ inline bool movie_audio_frame(std::uint64_t take, std::uint64_t frame, unsigned 
 bool movie_audio_sample(MovieAudioSample& sample) noexcept;
 void sound_capture_clock(std::int32_t tick, double engine_seconds) noexcept;
 bool sound_capture_start(const wchar_t* csv_path) noexcept;
-// Creates <csv_path> and <csv_path>.state.csv without overwriting (Windows
-// HANDLEs). On failure no file this call created is left behind, so a retry on
-// the same path can succeed.
 bool sound_capture_open_outputs(const wchar_t* csv_path, void*& csv, void*& state_csv) noexcept;
 void sound_capture_stop() noexcept;
 void sound_capture_worker_tick() noexcept;

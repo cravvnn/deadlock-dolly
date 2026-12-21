@@ -16,11 +16,10 @@ namespace {
 namespace s2 = source2;
 using Kv3 = s2::Kv3;
 
-// How the effect uses control points 1..3.
 struct Uses {
-    bool positional[4]{};    // a position, direction, transform or written CP
-    bool size[4][3]{};       // component read as a size (radius, distance, scale)
-    bool other[4][3]{};      // component read as anything else (a duration, a count)
+    bool positional[4]{};
+    bool size[4][3]{};
+    bool other[4][3]{};
 };
 
 bool is_int(const Kv3& v) noexcept {
@@ -39,9 +38,6 @@ bool contains(std::string_view haystack, std::string_view needle) noexcept {
     return haystack.find(needle) != std::string_view::npos;
 }
 
-// A member naming a control point index: "...ControlPoint..." or a "CP"
-// token ("m_nCP1", "m_nScaleCP", "m_nCPInput", "m_nControlPointNumber"),
-// never "CPU" or a count ("NumControlPoints", "CPCount").
 bool cp_key(std::string_view key) {
     if (contains(key, "Count"))
         return false;
@@ -80,7 +76,7 @@ void mark_all(Uses& uses) noexcept {
 struct Implicit {
     const char* cls;
     const char* key;
-    int cp;  // 0: unknown default, treated as every point
+    int cp;
 };
 constexpr Implicit kImplicit[] = {
     {"C_OP_SetSingleControlPointPosition", "m_nCP1", 1},
@@ -123,14 +119,10 @@ constexpr Implicit kImplicit[] = {
     {"C_OP_PercentageBetweenCPsVector", "m_nEndCP", 1},
 };
 
-// Operators that read a control point's components as numbers through a
-// member (not a float input): C_*_RemapCPtoScalar reads m_nField of
-// m_nCPInput into m_nFieldOutput.
 bool remap_cp_to_scalar(std::string_view cls) noexcept {
     return cls == "C_INIT_RemapCPtoScalar" || cls == "C_OP_RemapCPtoScalar";
 }
 
-// Whether a float input under operator member `key` sizes something.
 bool size_member(std::string_view key) {
     const std::string k = lower(key);
     for (const char* word : {"radius", "scale", "distance", "dist", "size", "length", "width",
@@ -140,13 +132,11 @@ bool size_member(std::string_view key) {
     return false;
 }
 
-// The particle attribute a float-writing operator outputs (3 = radius).
 constexpr std::int64_t kRadiusField = 3;
 std::int64_t output_field(const Kv3& op, std::string_view cls) {
     for (const char* key : {"m_nOutputField", "m_nFieldOutput"})
         if (const Kv3* field = op.find(key))
             return is_int(*field) ? field->integer() : -1;
-    // Omitted: the schema default, the radius for the float writers.
     if (cls == "C_INIT_InitFloat" || cls == "C_OP_SetFloat" || cls == "C_OP_LerpScalar" ||
         cls == "C_OP_LerpEndCapScalar" || cls == "C_INIT_RemapCPtoScalar" ||
         cls == "C_OP_RemapCPtoScalar")
@@ -155,9 +145,9 @@ std::int64_t output_field(const Kv3& op, std::string_view cls) {
 }
 
 struct Context {
-    std::string_view cls;  // the operator's class
+    std::string_view cls;
     const Kv3* op = nullptr;
-    std::string_view member;  // the operator member this value sits under
+    std::string_view member;
 };
 
 bool sizes(const Context& ctx) {
@@ -244,15 +234,12 @@ void scan(const Kv3& node, const Context& ctx, Uses& uses, int depth) {
     }
     const Kv3* type = node.find("m_nType");
     if (!type || type->type != Kv3::Type::String) {
-        // A plain struct (path parameters, a transform input at its default
-        // type): every control point member is a position.
         scan_members(node, ctx, uses, depth, true);
         return;
     }
     const std::string& t = type->s;
     const std::int64_t cp = member_int(node, "m_nControlPoint", 0);
     if (t.rfind("PF_TYPE_", 0) == 0) {
-        // A float input: only the control point and snapshot types read a point.
         if (t == "PF_TYPE_CONTROL_POINT_COMPONENT")
             numeric(uses, cp, member_int(node, "m_nVectorComponent", 0), sizes(ctx));
         else if (contains(t, "CONTROL_POINT") || contains(t, "SNAPSHOT"))
@@ -261,8 +248,6 @@ void scan(const Kv3& node, const Context& ctx, Uses& uses, int depth) {
         return;
     }
     if (t.rfind("PVEC_TYPE_", 0) == 0) {
-        // A vector input: a CP value reads all three components as numbers;
-        // every other CP type reads a position or a direction.
         if (t == "PVEC_TYPE_CP_VALUE") {
             for (int component = 0; component < 3; ++component)
                 numeric(uses, cp, component, sizes(ctx));
@@ -275,7 +260,6 @@ void scan(const Kv3& node, const Context& ctx, Uses& uses, int depth) {
         return;
     }
     if (t.rfind("PT_TYPE_", 0) == 0 || t.rfind("PM_TYPE_", 0) == 0) {
-        // A transform or model input: any control point it names is a place.
         if (contains(t, "CONTROL_POINT")) {
             mark(uses, cp);
             if (contains(t, "RANGE"))
@@ -284,12 +268,9 @@ void scan(const Kv3& node, const Context& ctx, Uses& uses, int depth) {
         scan_members(node, ctx, uses, depth, false);
         return;
     }
-    // Any other typed input: unknown, so every control point member counts.
     scan_members(node, ctx, uses, depth, true);
 }
 
-// Scans one definition's operators (not its preview configuration or its
-// child list), then its children.
 struct Walker {
     const ParticleTree& child;
     Uses uses;
@@ -342,8 +323,6 @@ struct Walker {
     }
 };
 
-// The authored preview drivers of the top-level definition: the "preview"
-// configuration, else the first one.
 const Kv3* preview_drivers(const Kv3& root) {
     const Kv3& configs = root["m_controlPointConfigurations"];
     if (configs.type != Kv3::Type::Array || configs.arr.empty())
@@ -366,7 +345,7 @@ bool world_value(const Kv3& drivers, int cp, float out[3]) {
         if (member_int(driver, "m_iControlPoint", 0) != cp)
             continue;
         if (found)
-            return false;  // driven twice: ambiguous
+            return false;
         found = true;
         if (driver["m_iAttachType"].str() != "PATTACH_WORLDORIGIN")
             return false;
@@ -387,7 +366,7 @@ bool world_value(const Kv3& drivers, int cp, float out[3]) {
     return found;
 }
 
-}  // namespace
+}
 
 SizeSpec size_spec_from_tree(const source2::Kv3& root, const ParticleTree& child,
                              std::string* why) noexcept {
@@ -462,7 +441,6 @@ bool load_size_spec(const std::uint8_t* data, std::size_t size, const ParticleRe
         if (!root || root->type != Kv3::Type::Object ||
             (*root)["_class"].str() != "CParticleSystemDefinition")
             return false;
-        // Children decoded once each, owned here for the walk.
         std::unordered_map<std::string, std::unique_ptr<Kv3>> loaded;
         const ParticleTree child = [&](const std::string& path) -> const Kv3* {
             std::string key = lower(path);
@@ -494,7 +472,7 @@ bool load_size_spec(const std::uint8_t* data, std::size_t size, const ParticleRe
     return false;
 }
 
-}  // namespace dolly::stage_fx
+}
 
 namespace dolly::stage_fx {
 namespace {
@@ -532,7 +510,6 @@ void json_string(std::string& out, const std::string& text) {
     out.push_back('"');
 }
 
-// One KV3 value as JSON (blobs and non-finite numbers become null).
 bool json_value(std::string& out, const source2::Kv3& value, int depth) {
     using Type = source2::Kv3::Type;
     if (depth > 64 || out.size() > kResourceJsonMax)
@@ -589,7 +566,7 @@ bool json_value(std::string& out, const source2::Kv3& value, int depth) {
     }
 }
 
-}  // namespace
+}
 
 bool resource_json(const std::uint8_t* data, std::size_t size, const char block[4],
                    std::uint32_t index, std::string& out) noexcept {
@@ -621,7 +598,7 @@ bool resource_json(const std::uint8_t* data, std::size_t size, const char block[
     return false;
 }
 
-}  // namespace dolly::stage_fx
+}
 
 DOLLY_STAGE_FX_EXPORT long long dolly_resource_kv3_json(const std::uint8_t* data,
                                                         std::size_t size, const char* block,

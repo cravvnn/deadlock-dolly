@@ -7,10 +7,7 @@
 namespace lens_rain {
 namespace {
 
-// Base drop arrival rate at amount 1 and heavy rain, drops per second.
 constexpr float kBaseRate = 70.0f;
-// Interpolated inputs are snapped to this grid so the same moment produces
-// the same simulation inputs whether frames arrive at 30 or 120 per second.
 constexpr float kInputGrid = 256.0f;
 
 std::uint64_t mix(std::uint64_t x) {
@@ -24,7 +21,6 @@ std::uint64_t hash3(std::uint64_t a, std::uint64_t b, std::uint64_t c) {
     return mix(mix(mix(a) ^ b) ^ c);
 }
 
-// Uniform in [0, 1).
 float unit(std::uint64_t h) {
     return static_cast<float>((h >> 40) & 0xffffffull) / 16777216.0f;
 }
@@ -79,7 +75,6 @@ template <typename T> void hash_value(std::uint64_t& h, const T& value) {
     hash_bytes(h, &value, sizeof(value));
 }
 
-// A drop starts to run once it outgrows this radius.
 float slide_radius(const Settings& s) {
     return 0.0105f * s.size;
 }
@@ -93,8 +88,6 @@ Vec3 sub(const Vec3& a, const Vec3& b) {
     return {a.x - b.x, a.y - b.y, a.z - b.z};
 }
 
-// The camera motion source for one step: the caller's measured motion, the
-// exact source at (at - step, at), or the inputs as they are (live path).
 Inputs with_motion(const Inputs& current, const InputSource* exact, double at) {
     if (!(current.motion_reaction > 0.0f) || current.motion_known || !exact)
         return current;
@@ -105,7 +98,7 @@ Inputs with_motion(const Inputs& current, const InputSource* exact, double at) {
     return out;
 }
 
-} // namespace
+}
 
 void derive_motion(const Inputs& before, const Inputs& after, double dt, Vec3& velocity,
                    Vec3& angular_velocity) {
@@ -122,8 +115,6 @@ void derive_motion(const Inputs& before, const Inputs& after, double dt, Vec3& v
     const Vec3 u0 = normalized(before.up, {0.0f, 0.0f, 1.0f});
     const Vec3 f1 = normalized(after.forward, f0);
     const Vec3 r1 = normalized(after.right, r0);
-    // Small-angle rates on the old basis: the view swinging toward -right is a
-    // left (positive) yaw, toward -up a downward (positive) pitch.
     constexpr float kDegrees = 57.29577951308232f;
     const float yaw = -std::asin(clampf(dot(f1, r0), -1.0f, 1.0f)) * kDegrees * inv;
     const float pitch = -std::asin(clampf(dot(f1, u0), -1.0f, 1.0f)) * kDegrees * inv;
@@ -131,7 +122,7 @@ void derive_motion(const Inputs& before, const Inputs& after, double dt, Vec3& v
     if (!std::isfinite(speed) || speed > kMotionMaxSpeed || !std::isfinite(yaw) ||
         !std::isfinite(pitch) || !std::isfinite(roll) || std::abs(yaw) > kMotionMaxTurn ||
         std::abs(pitch) > kMotionMaxTurn || std::abs(roll) > kMotionMaxTurn)
-        return; // a cut or a teleport, not motion
+        return;
     velocity = rate;
     angular_velocity = {pitch, yaw, roll};
 }
@@ -158,8 +149,6 @@ Simulator::Frame Simulator::frame_from(const Inputs& current) {
     const Vec3 right = normalized(current.right, {0.0f, -1.0f, 0.0f});
     const Vec3 up = normalized(current.up, {0.0f, 0.0f, 1.0f});
 
-    // World down projected onto the lens: gravity follows the camera roll and
-    // weakens when the camera looks straight up or down.
     const Vec3 down{0.0f, 0.0f, -1.0f};
     frame.gravity_u = snap(dot(down, right));
     frame.gravity_v = snap(-dot(down, up));
@@ -168,8 +157,6 @@ Simulator::Frame Simulator::frame_from(const Inputs& current) {
     frame.wind_u = snap(clampf(dot(wind, right), -2.0f, 2.0f));
     frame.wind_v = snap(clampf(-dot(wind, up), -2.0f, 2.0f));
     frame.wind_in = snap(clampf(-dot(wind, forward), 0.0f, 2.0f));
-    // Camera motion only counts with a Motion reaction above 0; it then comes from the
-    // authored path (or an InputSource at t - step and t), so a re-render matches.
     const float motion = snap(clampf(current.motion_reaction, 0.0f, 1.0f));
     if (motion > 0.0f) {
         const Vec3& v = current.velocity;
@@ -178,8 +165,6 @@ Simulator::Frame Simulator::frame_from(const Inputs& current) {
         const float lift = clampf(dot(v, up) / kMotionSpeedRef, -3.0f, 3.0f);
         const float pitch = clampf(current.angular_velocity.x / kMotionTurnRef, -3.0f, 3.0f);
         const float yaw = clampf(current.angular_velocity.y / kMotionTurnRef, -3.0f, 3.0f);
-        // Drops lag the glass: a strafe right or a turn right (negative yaw) drags
-        // them left; a lift or a tilt up (negative pitch) drags them down the picture.
         frame.motion = motion;
         frame.rush = snap(rush);
         frame.drag_u = snap(motion * 1.8f * (-strafe + 0.9f * yaw));
@@ -220,11 +205,8 @@ void Simulator::reset(const Settings& settings, const Inputs& inputs) {
     ++resets_;
     initialized_ = true;
 
-    // Warm up with the inputs of this moment held still, so the lens opens
-    // already wet and the result only depends on the reset time.
     const std::int64_t target = step_for(inputs.replay_time);
     const std::int64_t first = step_for(inputs.replay_time - kWarmupSeconds);
-    // The warm-up holds the camera still, so a reset depends only on its time.
     Inputs still = inputs;
     still.velocity = {};
     still.angular_velocity = {};
@@ -250,8 +232,6 @@ void Simulator::advance(const Settings& raw, const Inputs& inputs, const InputSo
     }
     const std::int64_t target = step_for(now);
     const double dt = now - last_time_;
-    // Live (no exact source, no measured motion): the bounded pose delta since the
-    // last presented frame stands in for the camera motion.
     Inputs measured = inputs;
     if (inputs.motion_reaction > 0.0f && !inputs.motion_known && !exact && dt > 0.0)
         derive_motion(last_, inputs, dt, measured.velocity, measured.angular_velocity);
@@ -273,7 +253,6 @@ void Simulator::advance(const Settings& raw, const Inputs& inputs, const InputSo
 
 void Simulator::spawn(const Settings& s, const Frame& frame, std::int64_t index) {
     float impact = 1.0f + 0.6f * frame.wind_in;
-    // Moving forward into the rain, the lens meets more drops.
     if (frame.motion > 0.0f)
         impact += 1.5f * frame.motion * frame.rush;
     const float rate = s.amount * frame.rain * (1.0f - frame.cover) * kBaseRate * impact;
@@ -295,7 +274,6 @@ void Simulator::spawn(const Settings& s, const Frame& frame, std::int64_t index)
         drop.tu = drop.u;
         drop.tv = drop.v;
 
-        // A drop landing on another one joins it, keeping the volume.
         bool merged = false;
         for (Drop& other : drops_) {
             const float du = other.u - drop.u, dv = other.v - drop.v;
@@ -324,15 +302,12 @@ void Simulator::step(const Settings& s, const Frame& frame, std::int64_t index) 
     const float dt = static_cast<float>(kStepSeconds);
     spawn(s, frame, index);
 
-    // Water thins on the glass; it drains faster once the rain stops.
     const float drop_life = frame.rain > 0.0f ? 22.0f : 5.0f;
     const float threshold = slide_radius(s);
     const float g_len =
         std::sqrt(frame.gravity_u * frame.gravity_u + frame.gravity_v * frame.gravity_v);
     const float bead_life = 0.6f + 5.0f * s.trails;
 
-    // Camera motion (frame.motion > 0 only): the picture-space drag, how hard it
-    // pulls, and the radial rush outward from the centre while moving forward.
     const bool moving = frame.motion > 0.0f;
     const float drag_len =
         moving ? std::sqrt(frame.drag_u * frame.drag_u + frame.drag_v * frame.drag_v) : 0.0f;
@@ -342,11 +317,10 @@ void Simulator::step(const Settings& s, const Frame& frame, std::int64_t index) 
     for (Drop& drop : drops_) {
         drop.water -= dt / drop_life;
         if (moving)
-            drop.water -= dt * 0.35f * frame.streak; // fast air sheds water
+            drop.water -= dt * 0.35f * frame.streak;
         const bool was_sliding = drop.sliding != 0;
         drop.sliding = 0;
         const bool runs = !(s.slide <= 0.0f || drop.radius <= threshold || g_len < 0.05f);
-        // Small drops cling to the glass; a strong enough drag still tears them off.
         const float grip = moving ? clampf(drop.radius / threshold, 0.3f, 2.0f) : 0.0f;
         const bool dragged = moving && (drag_len + rush) * grip > 0.35f;
         if (!runs && !dragged) {
@@ -355,13 +329,10 @@ void Simulator::step(const Settings& s, const Frame& frame, std::int64_t index) 
         }
         drop.sliding = 1;
         if (!was_sliding) {
-            // Just started running: its trail starts here.
             drop.tu = drop.u;
             drop.tv = drop.v;
             drop.travel = 0.0f;
         }
-        // Heavier drops run faster. The sideways wander changes every eighth
-        // of a second.
         const float weight =
             runs ? std::min((drop.radius - threshold) / threshold, 3.0f) : 0.0f;
         const std::uint64_t wiggle_key = static_cast<std::uint64_t>(index / 15);
@@ -372,7 +343,6 @@ void Simulator::step(const Settings& s, const Frame& frame, std::int64_t index) 
         drop.vu += (frame.gravity_u + 0.4f * frame.wind_u + wander * side_u) * accel * dt;
         drop.vv += (frame.gravity_v + 0.4f * frame.wind_v + wander * side_v) * accel * dt;
         if (moving) {
-            // Drag and the forward rush push water across the picture.
             const float ru = drop.u - centre_u, rv = drop.v - 0.5f;
             drop.vu += (frame.drag_u + rush * ru) * grip * dt;
             drop.vv += (frame.drag_v + rush * rv) * grip * dt;
@@ -393,9 +363,6 @@ void Simulator::step(const Settings& s, const Frame& frame, std::int64_t index) 
         drop.v += drop.vv * dt;
         drop.travel += speed * dt;
 
-        // Running water leaves a continuous streak behind it and loses volume. Each
-        // segment starts where the previous one ended, so the trail has no gaps.
-        // Above the streak threshold a moving drop lays its trail beads sooner.
         const float bead_gap = moving ? 1.2f - 0.7f * frame.streak : 1.2f;
         if ((s.trails > 0.0f || (moving && frame.streak > 0.0f)) &&
             drop.travel > drop.radius * bead_gap) {
@@ -420,7 +387,6 @@ void Simulator::step(const Settings& s, const Frame& frame, std::int64_t index) 
         }
     }
 
-    // A running drop sweeps up the water it touches.
     for (std::size_t i = 0; i < drops_.size(); ++i) {
         Drop& runner = drops_[i];
         if (!runner.sliding || runner.radius <= 0.0f)
@@ -475,4 +441,4 @@ std::uint64_t Simulator::state_hash() const {
     return h;
 }
 
-} // namespace lens_rain
+}

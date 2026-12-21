@@ -15,7 +15,6 @@ namespace {
 
 constexpr float kPi = 3.14159265358979323846f;
 constexpr float kTau = 2.0f * kPi;
-// The engine's "close enough to skip" thresholds (weights, offsets, deltas).
 constexpr float kWeightEpsilon = 1e-4f;
 constexpr float kNearPosition = 1e-4f;
 constexpr float kNearRotation = 0.1f;
@@ -32,8 +31,6 @@ bool same_name(std::string_view a, std::string_view b) noexcept {
             return false;
     return true;
 }
-
-// ----- small vector / quaternion helpers -------------------------------------
 
 struct Vec3 {
     float x = 0, y = 0, z = 0;
@@ -75,8 +72,6 @@ bool finite_quat(const Quat& q) noexcept {
     return finite(q.x) && finite(q.y) && finite(q.z) && finite(q.w);
 }
 
-// A rotation the engine treats as identity: every vector part within 0.1 and
-// w within 0.1 of +/-1.
 bool near_identity_rotation(const Quat& q) noexcept {
     return std::abs(q.x) <= kNearRotation && std::abs(q.y) <= kNearRotation &&
            std::abs(q.z) <= kNearRotation &&
@@ -96,7 +91,6 @@ Quat axis_quat(int axis, float radians) noexcept {
     return q;
 }
 
-// Uniform-scale CTransform inverse: concat(inverse(t), t) is the identity.
 BoneTransform inverse(const BoneTransform& t) noexcept {
     BoneTransform out{};
     out.rotation = quat_conjugate(quat_normalize(t.rotation));
@@ -110,9 +104,7 @@ bool finite_transform(const BoneTransform& t) noexcept {
            finite(t.scale) && t.scale > 0.0f && finite_quat(t.rotation);
 }
 
-// ----- MurmurHash2 string token ------------------------------------------------
-
-}  // namespace
+}
 
 std::uint32_t bone_hash(std::string_view name) noexcept {
     constexpr std::uint32_t kM = 0x5bd1e995u;
@@ -142,8 +134,6 @@ std::uint32_t bone_hash(std::string_view name) noexcept {
     h ^= h >> 15;
     return h;
 }
-
-// ----- KV3 text --------------------------------------------------------------------
 
 namespace {
 
@@ -256,7 +246,7 @@ private:
             at_ = end + 3;
             return true;
         }
-        ++at_;  // opening quote
+        ++at_;
         out.clear();
         while (more()) {
             const char c = peek();
@@ -304,7 +294,6 @@ private:
             return quoted(out.text);
         }
         if (c == '#' && peek(1) == '[') {
-            // Binary blob: kept as its hex text, never interpreted.
             const auto end = text_.find(']', at_);
             if (end == std::string_view::npos)
                 return fail("unterminated blob");
@@ -318,7 +307,6 @@ private:
         if (!identifier(word))
             return fail("unexpected character");
         if (more() && peek() == ':') {
-            // A flagged value: resource:"...", subclass:{...}.
             ++at_;
             return parse_value(out, depth + 1);
         }
@@ -328,7 +316,6 @@ private:
         } else if (word == "null") {
             out.kind = TextNode::Kind::Null;
         } else {
-            // Bare word (an enum written unquoted): a string.
             out.kind = TextNode::Kind::String;
             out.text = std::move(word);
         }
@@ -513,7 +500,6 @@ bool read_bone(const TextNode& node, bool target, ConstraintBone& out) {
     return true;
 }
 
-// One BoneConstraintList entry: 1 parsed, 0 unknown class, -1 malformed.
 int read_def(const TextNode& node, ConstraintDef& out) {
     if (node.kind != TextNode::Kind::Object)
         return -1;
@@ -563,7 +549,7 @@ int read_def(const TextNode& node, ConstraintDef& out) {
     return 1;
 }
 
-}  // namespace
+}
 
 bool parse_constraint_text(std::string_view text, ConstraintList& out, std::string* error) {
     std::string message;
@@ -616,8 +602,6 @@ bool parse_constraint_text(std::string_view text, ConstraintList& out, std::stri
     return false;
 }
 
-// ----- compiled model --------------------------------------------------------------
-
 namespace {
 
 namespace s2 = dolly::source2;
@@ -668,8 +652,6 @@ bool read_skeleton(const s2::Kv3& node, Skeleton& out) {
     return true;
 }
 
-// Single-influence attachments of one m_attachments array (entries either
-// {key, value} pairs or the attachment objects themselves).
 void read_attachments(const s2::Kv3& list, std::vector<ModelAttachment>& out) {
     if (list.type != s2::Kv3::Type::Array)
         return;
@@ -721,7 +703,7 @@ const s2::ResourceBlock* next_block(const s2::CompiledResource& resource, const 
     return nullptr;
 }
 
-}  // namespace
+}
 
 bool load_model_resource(const std::uint8_t* data, std::size_t size, ModelResource& out,
                          std::string* error) {
@@ -732,7 +714,6 @@ bool load_model_resource(const std::uint8_t* data, std::size_t size, ModelResour
         const s2::ResourceBlock* block = resource.find_block("DATA");
         if (!block)
             throw std::runtime_error("model has no DATA block");
-        // Mesh and physics references are never read here.
         static const std::vector<std::string> kSkip = {
             "m_refMeshes", "m_refPhysicsData", "m_refPhysicsHitboxData", "m_refAnimGroups",
             "m_refSequenceGroups", "m_meshGroups", "m_materialGroups", "m_remappingTable",
@@ -750,8 +731,6 @@ bool load_model_resource(const std::uint8_t* data, std::size_t size, ModelResour
         for (const auto& def : result.constraints.defs)
             for (const auto& target : def.targets)
                 wants_attachments = wants_attachments || target.attachment;
-        // Every model's attachments are read: the muzzle sockets come from
-        // them even when no constraint names one.
         std::vector<ModelAttachment> attachments;
         read_attachments(doc.root["m_attachments"], attachments);
         std::size_t from = 0;
@@ -763,7 +742,6 @@ bool load_model_resource(const std::uint8_t* data, std::size_t size, ModelResour
                 const s2::Kv3Doc mesh = resource.decode_kv3_block(*mdat, false);
                 read_attachments(mesh.root["m_attachments"], attachments);
             } catch (...) {
-                // A mesh block that does not decode carries no attachments.
             }
         }
         pick_muzzles(attachments, result.constraints.muzzles);
@@ -790,7 +768,6 @@ bool load_mesh_groups(const std::uint8_t* data, std::size_t size, MeshGroups& ou
         const s2::ResourceBlock* block = resource.find_block("DATA");
         if (!block)
             throw std::runtime_error("model has no DATA block");
-        // Only the two appearance members are built.
         static const std::vector<std::string> kSkip = {
             "m_refMeshes", "m_refPhysicsData", "m_refPhysicsHitboxData", "m_refAnimGroups",
             "m_refSequenceGroups", "m_materialGroups", "m_remappingTable",
@@ -833,8 +810,6 @@ bool load_mesh_groups(const std::uint8_t* data, std::size_t size, MeshGroups& ou
     return false;
 }
 
-// ----- fallback twists ---------------------------------------------------------------
-
 namespace {
 
 int find_bone(const Skeleton& skeleton, std::string_view name) noexcept {
@@ -844,7 +819,7 @@ int find_bone(const Skeleton& skeleton, std::string_view name) noexcept {
     return -1;
 }
 
-}  // namespace
+}
 
 std::size_t add_fallback_twists(const Skeleton& skeleton, ConstraintList& list) {
     for (const auto& def : list.defs)
@@ -856,10 +831,10 @@ std::size_t add_fallback_twists(const Skeleton& skeleton, ConstraintList& list) 
     for (const auto& def : list.defs)
         driven.push_back(def.slave.hash);
     struct Segment {
-        const char* base;    // "arm_lower" (the segment bone, without side)
-        const char* target;  // "hand" (the bone whose twist drives it)
+        const char* base;
+        const char* target;
         bool sided;
-        float first, second, lone;  // _TWIST, _TWIST1, lone _TWIST weights
+        float first, second, lone;
     };
     static constexpr Segment kSegments[] = {
         {"arm_lower", "hand", true, 0.5f, 1.0f, 0.5f},
@@ -905,8 +880,6 @@ std::size_t add_fallback_twists(const Skeleton& skeleton, ConstraintList& list) 
             if (segment_bone < 0)
                 continue;
             int target = find_bone(skeleton, std::string(segment.target) + side);
-            // A forearm twist reads the hand under that forearm; the others read
-            // the segment bone itself (its twist about its own parent).
             if (target < 0 || (target != segment_bone &&
                                skeleton.parents[std::size_t(target)] != segment_bone))
                 continue;
@@ -924,7 +897,6 @@ std::size_t add_fallback_twists(const Skeleton& skeleton, ConstraintList& list) 
             } else if (b >= 0) {
                 add(b, target, segment.lone);
             }
-            // The neck's counter-twist helper.
             if (!segment.sided) {
                 const int notwist = under(find_bone(skeleton, bone + "_NOTWIST"));
                 add(notwist, segment_bone, -1.0f);
@@ -934,17 +906,14 @@ std::size_t add_fallback_twists(const Skeleton& skeleton, ConstraintList& list) 
     return added;
 }
 
-// ----- binding -------------------------------------------------------------------
-
 namespace {
 
 struct Lookup {
-    std::vector<std::pair<std::uint32_t, int>> bones;  // (hash, index) sorted
+    std::vector<std::pair<std::uint32_t, int>> bones;
     explicit Lookup(const Skeleton& skeleton) {
         bones.reserve(skeleton.size());
         for (std::size_t i = 0; i < skeleton.size(); ++i)
             bones.emplace_back(bone_hash(skeleton.names[i]), int(i));
-        // Stable: a (vanishingly rare) token collision resolves to the first bone.
         std::stable_sort(bones.begin(), bones.end(),
                          [](const auto& a, const auto& b) { return a.first < b.first; });
     }
@@ -998,7 +967,7 @@ bool bind_target(const ConstraintBone& record, const ConstraintList& list, const
     return false;
 }
 
-}  // namespace
+}
 
 namespace {
 
@@ -1035,7 +1004,7 @@ int bone_named(const Skeleton& skeleton, std::string_view name) {
     return -1;
 }
 
-}  // namespace
+}
 
 void pick_muzzles(const std::vector<ModelAttachment>& attachments,
                   MuzzleSocket out[kMuzzleCount]) {
@@ -1154,8 +1123,6 @@ ConstraintRig bind_constraints(const ConstraintList& list, const Skeleton& skele
             ++rig.disabled;
             continue;
         }
-        // The slave's subtree in the authored hierarchy (parents precede
-        // children, so one forward pass marks it).
         std::fill(inside.begin(), inside.end(), char(0));
         inside[std::size_t(c.slave)] = 1;
         c.first = std::uint32_t(rig.descendants.size());
@@ -1175,13 +1142,10 @@ ConstraintRig bind_constraints(const ConstraintList& list, const Skeleton& skele
     return rig;
 }
 
-// ----- kernels ---------------------------------------------------------------------
-
 float twist_angle(const Quat& rotation, int axis) noexcept {
     if (axis < 0 || axis > 2 || !finite_quat(rotation))
         return 0.0f;
     const Quat q = quat_normalize(rotation);
-    // basis[i] = q * e_i: the rotated unit axes (rows), basis[i][j] its j part.
     float basis[3][3]{};
     for (int i = 0; i < 3; ++i) {
         float e[3]{};
@@ -1210,8 +1174,6 @@ float continue_twist(float angle, const float* previous) noexcept {
         return 0.0f;
     if (!previous || !finite(*previous))
         return angle;
-    // Shortest turn from the previous angle, then keep the running angle
-    // within one and a half turns so it never drifts.
     const float delta = std::remainder(angle - *previous, kTau);
     float result = *previous + delta;
     if (std::abs(result) > 1.5f * kTau)
@@ -1220,7 +1182,6 @@ float continue_twist(float angle, const float* previous) noexcept {
 }
 
 Quat constraint_slerp(const Quat& a, const Quat& b, float t) noexcept {
-    // A cubic-corrected nlerp: within a hair of slerp, no trigonometry.
     const float d = qdot(a, b);
     const float x = std::abs(d);
     float ka = 3.5564498901367188f - 1.435189962387085f * x;
@@ -1263,7 +1224,6 @@ Quat two_target_average(const Quat& a, const Quat& b, float wa, float wb, float&
             ly = vy / w;
             lz = vz / w;
         } else if (w < 0.0) {
-            // A negative identity: a half turn about the axis (or +Z).
             double ax = 0, ay = 0, az = 1;
             if (len > 0.0) {
                 ax = vx / len;
@@ -1310,7 +1270,6 @@ bool aim_look_rotation(const float forward_in[3], const float up_in[3], Quat& ou
     if (!finite(sl) || sl < 1e-17f)
         return false;
     side = scale(side, 1.0f / sl);
-    // Columns: X side, Y forward, Z up; m[row][col].
     const float m[3][3] = {{side.x, direction.x, vertical.x},
                            {side.y, direction.y, vertical.y},
                            {side.z, direction.z, vertical.z}};
@@ -1335,14 +1294,10 @@ bool aim_look_rotation(const float forward_in[3], const float up_in[3], Quat& ou
     return true;
 }
 
-// ----- evaluation --------------------------------------------------------------------
-
 namespace {
 
 using Pose = std::vector<BoneTransform>;
 
-// Turn the slave toward `target` (by target * slave weight) and carry its
-// subtree with the change, about the slave's own position.
 void orient_to(Pose& model, const ConstraintRig& rig, const BoundConstraint& c,
                const Quat& target, float target_weight, float slave_weight) {
     const float weight = target_weight * slave_weight;
@@ -1569,7 +1524,7 @@ void aim(Pose& model, const ConstraintRig& rig, const BoundConstraint& c) {
               c.slave_weight);
 }
 
-}  // namespace
+}
 
 bool apply_constraints(const ConstraintRig& rig, std::vector<BoneTransform>& model,
                        TwistHistory* history) noexcept {
@@ -1623,7 +1578,7 @@ bool identity_delta(const Quat& q) noexcept {
     return std::abs(q.x) < 1e-7f && std::abs(q.y) < 1e-7f && std::abs(q.z) < 1e-7f;
 }
 
-}  // namespace
+}
 
 bool solve_constrained(const Skeleton& skeleton, const std::vector<Quat>& deltas,
                        const std::vector<Attachment>& attach, const ConstraintRig* rig,
@@ -1631,8 +1586,6 @@ bool solve_constrained(const Skeleton& skeleton, const std::vector<Quat>& deltas
     const bool active = rig && !rig->empty() && rig->fits(skeleton);
     if (!deltas.empty() && deltas.size() != skeleton.size())
         return false;
-    // The user's own turns on constrained bones are held back from FK and
-    // laid over the constraint's result.
     std::vector<int> layered;
     std::vector<Quat> held;
     if (active && !deltas.empty()) {
@@ -1652,8 +1605,6 @@ bool solve_constrained(const Skeleton& skeleton, const std::vector<Quat>& deltas
         apply_constraints(*rig, solve.posed, history);
     const std::size_t count = solve.posed.size();
     for (int bone : layered) {
-        // F = posedParent * inv(baseParent): the frame the delta turns about
-        // (solve_model's conjugation); the world turn is F * D * inv(F).
         const int parent_bone = solve.parents[std::size_t(bone)];
         Quat frame{};
         if (parent_bone >= 0)
@@ -1665,8 +1616,6 @@ bool solve_constrained(const Skeleton& skeleton, const std::vector<Quat>& deltas
         const Vec3 pivot = position(solve.posed[std::size_t(bone)]);
         const Vec3 shift = sub(pivot, rotate(turn, pivot));
         for (std::size_t other = 0; other < count; ++other) {
-            // `other` in the subtree of `bone` (FK parents: carried accessories
-            // follow their carrier).
             bool inside = int(other) == bone;
             int at = solve.parents[other];
             for (std::size_t steps = 0; !inside && at >= 0 && steps <= count; ++steps) {
@@ -1717,4 +1666,4 @@ bool solve_world_constrained(const Skeleton& skeleton, const std::vector<Quat>& 
     return true;
 }
 
-}  // namespace dolly::rig
+}

@@ -1,13 +1,4 @@
 #pragma once
-// Builds this frame's camera for the weather passes on the GPU, from the game's
-// per-view constant buffers captured with the scene depth. The view therefore
-// matches the depth buffer of the same frame exactly, with no CPU readback lag.
-//
-// Candidate buffers use the per-view layout validated by depth::read_per_view_projection:
-// view matrix (row-vector, row-major) at 128, projection (column-vector, row-major,
-// TAA jitter at [0][2] and [1][2]) at 192, viewport origin/size at 320..335 and
-// camera position at 416. The first candidate that passes the same structural
-// checks for the expected viewport size wins.
 
 #include <cstdint>
 #include <memory>
@@ -32,8 +23,6 @@ public:
     bool initialize(ID3D11Device* device, std::string* out_error = nullptr);
     void shutdown();
 
-    // Brings the shader's bytecode into the process cache (embedded at build time). Safe on
-    // any thread.
     static void precompile() noexcept;
 
     // Copies the candidates (each at least 464 bytes) and selects the view on the GPU.
@@ -51,4 +40,4 @@ private:
     std::unique_ptr<Impl> impl_;
 };
 
-} // namespace dolly::env
+}

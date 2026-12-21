@@ -48,8 +48,6 @@ bool finite3(const std::array<double, 3>& value, double limit) noexcept {
     return true;
 }
 
-// Source pitch/yaw/roll degrees, the same convention as camera poses: yaw zero
-// faces +X, pitch is positive down, and right is -Y at yaw zero.
 void source_basis(const std::array<double, 3>& angles, double basis[3][3]) noexcept {
     const auto axes = source_axes(angles[0], angles[1], angles[2]);
     for (int i = 0; i < 3; ++i) {
@@ -65,8 +63,6 @@ void rotate(const double basis[3][3], const std::array<double, 3>& local,
         out[i] = basis[i][0] * local[0] + basis[i][1] * local[1] + basis[i][2] * local[2];
 }
 
-// Source's columns are forward, right and up, with right = -Y at zero
-// angles. Flip that column before composing the two proper orientations.
 void compose_orientation(const double base[3][3], const double local[3][3],
                          double world[3][3]) noexcept {
     constexpr double sign[3] = {1, -1, 1};
@@ -97,14 +93,12 @@ std::array<double, 3> basis_angles(const double basis[3][3]) noexcept {
         yaw = std::atan2(basis[1][0], basis[0][0]);
         roll = std::atan2(-basis[2][1], basis[2][2]);
     } else {
-        // At a vertical view yaw and roll are coupled; choose yaw zero and
-        // preserve the full orientation through the remaining roll.
         roll = std::atan2(basis[0][1] * basis[2][0], -basis[1][1]);
     }
     return {pitch / kDegreesToRadians, yaw / kDegreesToRadians, roll / kDegreesToRadians};
 }
 
-} // namespace
+}
 
 void AttachRenderHistory::record(const AttachSample& sample, double time,
                                  std::uint64_t frame) noexcept {
@@ -136,7 +130,6 @@ bool AttachRenderHistory::apply(AttachSample& sample, double time,
             delta[i] = (latest_.local[i] - previous_.local[i]) * ratio;
             distance += delta[i] * delta[i];
         }
-        // Never extrapolate an animation cut into a large camera jump.
         const double scale = distance > 4.0 ? 2.0 / std::sqrt(distance) : 1.0;
         for (unsigned i = 0; i < 3; ++i)
             local[i] += delta[i] * scale;
@@ -173,7 +166,6 @@ void AttachAnchorFilter::apply(AttachSample& sample, double replay_time, double 
         }
     };
     if (paused) {
-        // The held view keeps the place it had when the replay stopped.
         if (primed_)
             shift_sample();
         return;
@@ -181,7 +173,7 @@ void AttachAnchorFilter::apply(AttachSample& sample, double replay_time, double 
     const auto anchor = sample.motion_anchor;
     const double dt = replay_time - time_;
     if (primed_ && dt >= 0 && dt <= 1e-5) {
-        shift_sample(); // The same replay moment drawn again.
+        shift_sample();
         return;
     }
     if (!primed_ || dt < 0 || dt > .1) {
@@ -221,13 +213,10 @@ void AttachAnchorFilter::apply(AttachSample& sample, double replay_time, double 
             lagging_ = false;
             usual = false;
         } else if (lagging_ && std::min(stay, forward) > tolerance * tolerance) {
-            // A player drawn a tick late keeps moving or steps forward on the
-            // next frame. Anything else, such as stopping, landing or turning
-            // hard, only looked like a late tick. Follow the game from here.
             lagging_ = false;
             stopped = true;
         } else if (lagging_ && ++held_ > 12) {
-            lagging_ = false; // Not the pattern after all; follow the game.
+            lagging_ = false;
         }
         for (unsigned i = 0; i < 3; ++i)
             shift_[i] = lagging_ ? tick[i] : 0;
@@ -260,14 +249,12 @@ void AttachAimFilter::apply(AttachSample& sample, double replay_time, bool pause
         primed_ = true;
         return;
     }
-    // Two equal stages leave no corner where the aim starts or stops turning.
     const double alpha = dt > 0 ? 1 - std::exp(-dt / kAttachAimEase) : 0;
     for (unsigned i = 0; i < 3; ++i) {
         first_[i] += std::remainder(sample.aim[i] - first_[i], 360.0) * alpha;
         second_[i] += std::remainder(first_[i] - second_[i], 360.0) * alpha;
     }
     time_ = replay_time;
-    // Bone and weapon points take their direction from the aim as well.
     const bool shared = sample.point != AttachPoint::eyes;
     sample.aim = second_;
     if (shared)
@@ -303,8 +290,6 @@ void AttachSmoothing::apply_anchored(CameraPose& pose, const std::array<double, 
     dt = std::min(dt, 0.25);
     const double alpha = 1 - std::exp(-dt / tau);
     for (int i = 0; i < 3; ++i) {
-        // Follow whole-player movement immediately; only filter motion inside
-        // that moving frame. A world-space filter trails during dashes.
         pose_[i] += anchor[i] - anchor_[i];
         pose_[i] += (pose[i] - pose_[i]) * alpha;
     }
@@ -412,7 +397,6 @@ const char* attach_hero_name(const char* model_path) noexcept {
         const char* stem;
         const char* name;
     };
-    // Official hero names by model stem, mirrored with dolly.attach_camera.
     static constexpr Entry kNames[] = {
         {"abrams", "Abrams"},
         {"archer", "Grey Talon"},
@@ -489,13 +473,9 @@ const char* attach_hero_name(const char* model_path) noexcept {
     return nullptr;
 }
 
-// ExoCalibra's level-aim option uses the target's yaw while retaining its live
-// position. Eyes always follows the full aim; the option applies to bone/weapon.
 static std::array<double, 3> effective_attach_angles(const AttachSample& sample,
                                                      AttachPoint point, bool locked) noexcept {
     auto angles = point == AttachPoint::eyes ? sample.aim : sample.angles;
-    // The game reports a view above the horizon as a pitch just under 360.
-    // Use the signed form so offsets add up to an ordinary camera angle.
     for (auto& angle : angles)
         angle = std::remainder(angle, 360.0);
     if (locked && point != AttachPoint::eyes) {
@@ -510,8 +490,6 @@ static bool attach_sample_finite(const AttachSample& sample) noexcept {
            finite3(sample.aim, 1e6) && finite3(sample.eye_local, kAttachViewOffsetLimit);
 }
 
-// The target frame that snapping, resolving and clearance share: the eye or
-// bone position and the basis of the effective angles.
 static std::array<double, 3> attach_base_frame(const AttachSample& sample, AttachPoint point,
                                                bool locked, std::array<double, 3>& position,
                                                double basis[3][3]) noexcept {
@@ -600,8 +578,6 @@ bool resolve_attach_pose(const AttachSample& sample, const AttachSegment& segmen
     } else {
         for (int i = 0; i < 3; ++i)
             out[i + 3] = base_angles[i] + segment.offset[i + 3];
-        // The target's aim adds to the authored pitch. Stop at straight up or
-        // down instead of tipping the camera over onto its back.
         out[3] = std::clamp(out[3], -89.9, 89.9);
     }
     for (int i = 0; i < 6; ++i)
@@ -613,8 +589,6 @@ bool resolve_attach_pose(const AttachSample& sample, const AttachSegment& segmen
 bool attach_apply_camera_motion(const AttachSample& sample, const AttachSegment& segment,
                                 const CameraPose& before, const CameraPose& after,
                                 CameraPose& offsets) noexcept {
-    // Resolve the same target frame used for preview and playback. Keep the
-    // update transactional if the target or any of the input values is invalid.
     CameraPose current = offsets;
     if (!resolve_attach_pose(sample, segment, current))
         return false;
@@ -703,7 +677,6 @@ void enforce_attach_clearance(const AttachSample& sample, const AttachSegment& s
             pose[i] += correction * basis[i][0];
         return;
     }
-    // A bounded pose-point sphere is a guide, not model collision detection.
     const double radius = segment.point == AttachPoint::bone ? 48.0 : 30.0;
     const double remaining = radius * radius - local[1] * local[1] - local[2] * local[2];
     if (remaining <= 0)
@@ -882,4 +855,4 @@ const AttachSegment* AttachTrack::arriving(double phase, double& weight) const n
     return &next;
 }
 
-} // namespace dolly
+}

@@ -5,8 +5,6 @@
 #include <cstring>
 
 namespace dolly {
-// The replay tick and its render fraction share the playback clock. Client
-// curtime can be corrected by simulation and is not a continuous camera clock.
 inline bool replay_view_time(std::int32_t tick, double fraction, double interval,
                              double& time) noexcept {
     if (tick < 0 || !std::isfinite(fraction) || fraction < 0 || fraction > 1 ||
@@ -39,8 +37,6 @@ struct ApplyClockDriftLayout {
     std::uint32_t clamp_offset = 0;
 };
 
-// Extract the CNetworkGameClient field offsets directly from the compiled
-// ApplyClockDrift body bounded by [0, size) with the log-string LEA at xref_off.
 inline bool parse_apply_clock_drift_layout(const unsigned char* body, std::size_t size,
                                            std::size_t xref_off,
                                            ApplyClockDriftLayout& out) noexcept {
@@ -96,7 +92,6 @@ inline bool parse_apply_clock_drift_layout(const unsigned char* body, std::size_
     if (!have_force || force_off == 0)
         return false;
 
-    // 3. Epilogue high-water clamp: 39 BB <off32> 7E 06 89 BB <same off32> after xref.
     std::uint32_t clamp_off = 0;
     bool have_clamp = false;
     for (std::size_t i = xref_off; i + 14 <= size; ++i) {

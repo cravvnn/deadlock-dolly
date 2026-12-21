@@ -1,4 +1,3 @@
-// Private opt-in observer with bounded GPU snapshots and single-draw matte diagnostics.
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
@@ -57,14 +56,9 @@ bool configured = false, hashesOk = false, attempted = false, captured = false,
      producerInstalled = false;
 std::atomic<bool> wantDrawHooks{false};
 std::atomic<int> drawHooks{0};
-// Body hiding: while a handle is set, player-owned draws matching it are
-// skipped. The producer branch fills the owner table only while hiding and no
-// capture is running, so the capture path is untouched.
 constexpr unsigned HideSlots = 8192;
 std::atomic<std::uint32_t> hiddenHandle{0};
 std::atomic<std::uint32_t> hiddenOther{0};
-// Stage mode's persistent slot (the local Hideout hero). Per-frame attach
-// hiding never overwrites or clears it; only set_stage_hidden_handle does.
 std::atomic<std::uint32_t> stageHidden{0};
 std::atomic<bool> hidingActive{false};
 std::atomic<unsigned> hiddenDrawsSeen{0}, hiddenDrawsSkipped{0}, hiddenSetCalls{0},
@@ -73,17 +67,12 @@ std::atomic<std::uint64_t> hiddenLastSetFrame{0}, hiddenLastClearFrame{0};
 std::atomic<unsigned> hiddenLastSetSite{0}, hiddenLastClearSite{0};
 std::atomic<unsigned> hiddenSiteCounts[16]{};
 std::array<std::atomic<std::uint64_t>, HideSlots> hideOwners{};
-// Stage hiding also remembers which instance record the hero's producer wrote
-// in each slot (hide_record_fingerprint, 0 = unread), so allow_draw can tell a
-// recycled slot from the hero's own draw.
 std::array<std::atomic<std::uint64_t>, HideSlots> hideRecords{};
 std::atomic<unsigned> stageHideVerified{0}, stageHideRecycled{0}, stageHideUnverified{0};
 std::atomic<unsigned> hideAuditRemaining{0}, hideAuditDraws{0}, hideAuditOtherSlot{0};
 std::atomic<unsigned> hideAuditWindow{0};
 std::atomic<unsigned> hideAuditSlots[32]{};
 std::atomic<bool> producerHideRequested{false};
-// Private COM metadata is lifetime-bound to the layout, so pointer reuse cannot
-// inherit a stale declaration. No input/render state is changed.
 const GUID LayoutKey = {
     0x7c6ea90b, 0xc290, 0x4f0c, {0xa7, 0x76, 0x9b, 0xc9, 0x2e, 0x51, 0xd4, 0x06}};
 struct LayoutInfo {
@@ -106,10 +95,6 @@ CreateShader originalShader = nullptr;
 HRESULT STDMETHODCALLTYPE shader_hook(ID3D11Device* device, const void* bytes, SIZE_T length,
                                       ID3D11ClassLinkage* linkage, ID3D11VertexShader** output);
 
-// Method discovery uses a temporary device before the game's first Present.
-// Metadata belongs to each created COM resource, including resources created
-// by other devices using those methods. Capture admission still requires the
-// reviewed main-window context, submitted ownership and exact GPU records.
 const GUID PixelBytesKey = {
     0x4fa14e83, 0xd077, 0x4773, {0x9d, 0x31, 0x31, 0x63, 0xd1, 0x5f, 0x17, 0x82}};
 using CreatePixel = HRESULT(STDMETHODCALLTYPE*)(ID3D11Device*, const void*, SIZE_T,
@@ -157,7 +142,6 @@ HRESULT STDMETHODCALLTYPE layout_hook(ID3D11Device* device, const D3D11_INPUT_EL
             }
         reflection->Release();
     }
-    // Failure leaves the layout unknown. Never affect the original HRESULT/output.
     (*output)->SetPrivateData(LayoutKey, sizeof(info), &info);
     return hr;
 }
@@ -257,7 +241,6 @@ std::array<ColorFrame, SequenceRing> colorFrames;
 std::atomic<std::uint64_t> captureGeneration{0};
 unsigned colorIndex = 0;
 bool sequenceMode = false, sequenceV2 = false, sequenceV3 = false;
-// Request-to-terminal lifetime seen by producer workers; mode flags persist.
 ProducerCaptureState producerCapture;
 double lastSealedReplayTime = -1.0;
 unsigned sequenceCap = 2, framesSealed = 0, framesWritten = 0, framesDropped = 0;
@@ -269,7 +252,6 @@ std::uint32_t parentFieldOffset = 0;
 // attached to a live CitadelPlayerPawn (e.g. hanging soul bag / carried urn).
 constexpr std::uint32_t kPlayerParticleOwner = 0x7F000001u;
 std::atomic<bool> sequenceStall{false};
-// First named cause of a sequence stall, for the terminal status line.
 std::atomic<const char*> sequenceStallReason{nullptr};
 void stall_sequence(const char* reason) noexcept {
     const char* none = nullptr;
@@ -277,8 +259,6 @@ void stall_sequence(const char* reason) noexcept {
     sequenceStall = true;
 }
 bool sequenceCadenceLost = false;
-// Set only when a fixed-step capture stops making scratch-write progress.
-// Kept separate from cadence loss so the status names the real cause.
 bool sequenceWriterSlow = false;
 unsigned sequenceSlotWaits = 0, sequenceSlotTimeouts = 0;
 ULONGLONG sequenceSlotWaitMax = 0;
@@ -293,8 +273,6 @@ unsigned producerProbeCount = 0;
 unsigned drawProbeCount = 0;
 unsigned captureLogCount = 0;
 bool timelineStarted = false;
-// Kept for the life of the process: a static writer would join its worker
-// inside DLL detach. The explicit finish in tick() still closes the file.
 SequenceWriter* sequenceWriterInstance = nullptr;
 SequenceWriter& sequence_writer() noexcept {
     if (!sequenceWriterInstance)
@@ -349,8 +327,6 @@ struct FrameMeta {
     std::uint64_t epoch = 0, draws = 0, first = 0, last = 0, wall_ms = 0, delta_ms = 0;
 };
 std::vector<FrameMeta> frameMeta;
-// Render-thread-only. Event references outlive both the snapshot comparison and
-// redirect transaction. The image owns pixels independently of these proofs.
 void release_draw_slot(unsigned index) noexcept {
     auto& gpu = gpuSlots[index];
     if (sequenceV3 && gpu.used) {
@@ -396,8 +372,6 @@ CapturePendingImage pending_image(const ColorFrame& slot) noexcept {
             slot.truncated || sequenceStall.load(std::memory_order_acquire) || sequenceCadenceLost,
             slot.sceneObserved};
 }
-// Present owns these fields while its callback pin is held; the terminal
-// report reads them only after all admitted callbacks have left.
 void note_image_failure(const char* reason, double phase, const ColorFrame& slot) noexcept {
     if (!firstImageFailure.reason)
         firstImageFailure = {reason, phase, slot.clock.phase, lastSealedReplayTime,
@@ -425,11 +399,7 @@ bool ring_snapshots_pending(unsigned ring) noexcept {
             return true;
     return false;
 }
-// Called only by gpu_poll on the admitted immediate-context callback.
 void retire_failed_images() noexcept {
-    // Failed images cannot be submitted, but still own their GPU readbacks.
-    // Retire their preparation only on the immediate-context owner after those
-    // readbacks return. Keep diagnostics/resources for the closed-callback dump.
     if (sequenceV3 && sequenceStall) {
         for (unsigned ring = 0; ring < SequenceRing; ++ring) {
             auto& slot = colorFrames[ring];
@@ -450,9 +420,7 @@ thread_local std::uint64_t pendingMatteGeneration = 0;
 thread_local unsigned pendingMatteSlot = 0;
 unsigned dbg[24]{};
 std::uint64_t lastDrawEpoch = 0;
-// Pairing and coverage audit counters (printed with the stall report).
 unsigned blendOver = 0, blendDarken = 0, blendOther = 0, blendSkip = 0;
-// Pairing validation from the GPU snapshot (identity + record at the draw).
 unsigned recordValid = 0, recordInvalid = 0, validateStall = 0;
 unsigned publishCalls = 0, publishValid = 0;
 double maxAuthored = -1.0, lastAuthored = -1.0;
@@ -505,9 +473,6 @@ bool class_name_contains(std::uintptr_t object, const char* needle) noexcept {
     const auto base = module_base_of(vtable);
     if (!base)
         return false;
-    // The slot is an absolute complete-object-locator pointer at runtime; the
-    // locator's own type-descriptor field is image-relative. Fallbacks keep
-    // older/other layouts working.
     const auto absolute = value<std::uintptr_t>(vtable - 8);
     std::int32_t relative = 0;
     if (!read(vtable - 8, relative))
@@ -540,10 +505,6 @@ std::array<OwnerClass, 256> ownerClasses{};
 std::mutex ownerClassMutex;
 unsigned ownerClassCount = 0, ownerClassRotate = 0;
 std::atomic<unsigned> ownerClassPlayerVersion{0};
-// The scene -> node link and the node's embedded scene-object member move with
-// engine updates, so the first classification discovers them inside a bounded
-// window and every later one reuses the pair. A player is only ever accepted
-// on an exact player-pawn class match; a wrong pair cannot produce one.
 unsigned discoveredLinkOffset = 0, discoveredLinkDelta = 0;
 std::atomic<unsigned> discoveredLinkOffsetAtomic{0};
 std::uintptr_t stageHiddenPawnEntity = 0;
@@ -589,14 +550,7 @@ bool classifies_as_player(std::uintptr_t scene, unsigned link_offset, unsigned d
         return false;
     return node_resolves_to_player(link - delta, allow_parent, out_pawn);
 }
-// Players-only mode classifies each owner handle through the scene graph:
-// scene object -> scene node -> (optional m_pParent chain) -> owner entity -> RTTI.
-// Both direct pawn draws and child attachments (wearables, weapons, carried props)
-// classify with their player pawn.
 bool owner_is_player(std::uint32_t handle, std::uintptr_t scene) noexcept {
-    // Placed sandbox characters opted into the Players matte carry the
-    // reserved owner. Accept it before the allowed list and the class cache so
-    // it never resolves or poisons a real pawn's cached classification.
     if (handle == scene_sandbox::kSandboxPlayersOwner)
         return true;
     const std::uint32_t stage = stageHidden.load(std::memory_order_relaxed);
@@ -618,8 +572,6 @@ bool owner_is_player(std::uint32_t handle, std::uintptr_t scene) noexcept {
                 return true;
         return false;
     }
-    // Unowned scene objects share 0 / kNoOwner across unrelated world and
-    // particle meshes; never cache them by handle in ownerClasses.
     if (handle == 0 || handle == scene_sandbox::kNoOwner)
         return false;
     std::lock_guard<std::mutex> ownerLock(ownerClassMutex);
@@ -635,9 +587,6 @@ bool owner_is_player(std::uint32_t handle, std::uintptr_t scene) noexcept {
             if (player && stage && stageHiddenPawnEntity && pawn == stageHiddenPawnEntity)
                 player = false;
         } else {
-            // The scene object is stable, so its link is tried first; the
-            // scene node layout moves with client updates, so the node base is
-            // searched finely. A wrong pair cannot match a player class.
             static const unsigned link_offsets[] = {
                 0x110, 0x108, 0x118, 0x100, 0x120, 0x90,  0x98,  0xa0,  0xa8,  0xb0,
                 0xb8,  0xc0,  0xc8,  0xd0,  0xd8,  0xe0,  0xe8,  0xf0,  0xf8,  0x128,
@@ -652,9 +601,6 @@ bool owner_is_player(std::uint32_t handle, std::uintptr_t scene) noexcept {
                         break;
                     }
         }
-        // Only cache negative classifications once the scene->node link layout
-        // has been discovered, so child attachments seen on frame 0 before the
-        // first hero body draw are never permanently blacklisted.
         if (player || discoveredLinkOffset) {
             owner_class_remember(ownerClasses, ownerClassCount, ownerClassRotate, handle, player);
             if (player)
@@ -832,7 +778,6 @@ bool resolve_render_models_offsets(std::uintptr_t renderer, std::uintptr_t pbase
     unsigned char b49[48]{};
     if (!read(slot30, b30) || !read(slot49, b49))
         return false;
-    // slot30: mov ecx, [rcx + modelAttrOff]; mov eax, 1; shl rax, cl
     if (b30[0] != 0x8b || b30[1] != 0x89 || b30[6] != 0xb8 || b30[7] != 0x01 ||
         b30[8] != 0x00 || b30[9] != 0x00 || b30[10] != 0x00 || b30[11] != 0x48 ||
         b30[12] != 0xd3 || b30[13] != 0xe0)
@@ -841,7 +786,6 @@ bool resolve_render_models_offsets(std::uintptr_t renderer, std::uintptr_t pbase
     std::memcpy(&model_attr_off, b30 + 2, 4);
     if (model_attr_off < 0x100 || model_attr_off > 0x8000)
         return false;
-    // slot49: movsxd rax, [rcx + modelAttrOff]; ... mov rdi, [rdx + rax*8 + attrTableOff]; cmp [rdx + activeCountOff], ebx
     const unsigned char pat_attr[3]{0x48, 0x63, 0x81};
     const unsigned char pat_tbl[4]{0x48, 0x8b, 0xbc, 0xc2};
     const unsigned char pat_cnt[2]{0x39, 0x5a};
@@ -983,11 +927,6 @@ void refresh_player_particle_scenes_locked(std::uint32_t engineFrame) noexcept {
     auto value_is_player = [&](std::uintptr_t val) noexcept -> bool {
         if (val == 0 || val == scene_sandbox::kNoOwner)
             return false;
-        // Source 2 SetControlPointEntity and CNewParticleEffect::m_hOwner store
-        // 32-bit CEntityHandles (matching scene_obj.m_hOwner) zero-extended in
-        // a 64-bit slot; fall back to O(1) CGameEntitySystem handle lookup so
-        // off-screen players' CMDLs are promoted during warmup before they first
-        // enter the camera frustum.
         if ((val >> 32) == 0) {
             const auto handle = static_cast<std::uint32_t>(val);
             if (stage && handle == stage)
@@ -1022,9 +961,6 @@ void refresh_player_particle_scenes_locked(std::uint32_t engineFrame) noexcept {
         const auto root_vt = value<std::uintptr_t>(root);
         if (!resolve_collection_offsets(root_vt, pbase, psize))
             continue;
-        // Prefer CP0's attached entity (SetControlPointEntity -> cp_info + cpEntityOff,
-        // used by holding_gold_neutral.vpcf and idol_carry.vpcf) via m_pControlPointMap[0],
-        // so world-origin spells cast by a player do not leak into the Players layer.
         bool attached_to_player = false;
         const auto cp_count = value<std::int32_t>(root + particleOffsets.cpCountOff);
         const auto cp_max = value<std::int32_t>(root + particleOffsets.cpMaxOff);
@@ -1042,14 +978,12 @@ void refresh_player_particle_scenes_locked(std::uint32_t engineFrame) noexcept {
             }
         }
         if (!attached_to_player) {
-            // Diagnostic counter only: track if an owner-only effect belongs to a player.
             const auto eff_owner = value<std::uintptr_t>(effect + 0x50);
             if (value_is_player(eff_owner))
                 particleOwnerOnlyModels.fetch_add(1, std::memory_order_relaxed);
             continue;
         }
         particleCpPlayers.fetch_add(1, std::memory_order_relaxed);
-        // Walk root and its child CParticleCollections (bounded DFS).
         std::uintptr_t stack[64]{};
         unsigned sp = 0, visited = 0;
         stack[sp++] = root;
@@ -1147,10 +1081,6 @@ bool particle_scene_is_player(std::uintptr_t scene_obj, std::uint32_t engineFram
         }
     return false;
 }
-// A players-only capture admits every player, so the same producer record is
-// re-submitted many times inside one renderer frame. Exact duplicates are
-// forwarded once but recorded once: the bounded event ring must survive the
-// whole take.
 ProducerTable<4096> producers;
 SubmittedOwners<512, Microsoft::WRL::ComPtr<ID3D11Buffer>> submittedOwners;
 void producer_store(std::uint64_t frame, std::uint64_t instance, std::uint64_t records,
@@ -1160,13 +1090,10 @@ void producer_store(std::uint64_t frame, std::uint64_t instance, std::uint64_t r
     std::copy(record, record + 8, entry.record);
     producers.store(entry);
 }
-// Return a stable value, never a pointer into concurrently updated storage.
 std::optional<ProducerEntry> producer_lookup(std::uint64_t frame, std::uint64_t instance,
                                              std::uint64_t records) noexcept {
     return producers.lookup(frame, instance, records);
 }
-// Bounded pairing diagnostic: on a miss, report what each tagged identity slot
-// computes and whether it hits the live table, so a stream reorder is visible.
 void producer_probe(std::uint64_t frame, const Event* e) noexcept {
 
     if (producerProbeCount >= 8)
@@ -1239,7 +1166,6 @@ std::uintptr_t buffer(std::uintptr_t global) noexcept {
                                              sceneLayout.gpu_buffer)
                      : 0;
 }
-// The CPU instance record at `index` in the scene's record stack this frame.
 bool scene_instance_record(unsigned index, std::uint32_t (&record)[8]) noexcept {
     if (!sceneBase)
         return false;
@@ -1267,8 +1193,6 @@ void remember_hide_owner(int result, std::uint32_t owner, std::uint32_t engineFr
     hideOwners[result].store((std::uint64_t(engineFrame) << 32) | owner,
                              std::memory_order_release);
 }
-// Diagnostics keep a chronological log. Shot exports recycle only unreferenced
-// slots; GPU evidence stays pinned until verification and redirect both finish.
 struct Write {
     Event* event = nullptr;
     bool admitted = false;
@@ -1324,9 +1248,6 @@ int hook_common(std::uintptr_t a, void* object, void* mesh, void* opaque, void* 
     ++producerCalls;
     if (auto observer = poseObserver.load(std::memory_order_acquire))
         observer(value<std::uint32_t>(obj + sceneLayout.owner), frame());
-    // The scene sandbox's world capture: one relaxed load per producer call,
-    // and a store only when the owning CSceneWorld* changes. Never validates,
-    // allocates or blocks here.
     if (auto observer = sceneWorldObserver.load(std::memory_order_acquire))
         observer(value<void*>(obj + 0xD0));
     // Hiding runs without a capture: remember the owner for each produced
@@ -1339,13 +1260,10 @@ int hook_common(std::uintptr_t a, void* object, void* mesh, void* opaque, void* 
         remember_hide_owner(result, value<std::uint32_t>(obj + sceneLayout.owner), frame());
         return result;
     }
-    // Without a capture request, forward once and skip the shared table.
     if (!producerCapture.records(captureActive.load(std::memory_order_acquire),
                                  armed.load(std::memory_order_acquire)))
         return forward_producer(original, originalSeptember, a, object, mesh, opaque, params,
                                 mode, flag, outA, outB, outC);
-    // Bounded sequences record only reviewed-player producers; every other
-    // producer is forwarded exactly once without consuming the event buffer.
     const auto rawOwner = value<std::uint32_t>(obj + sceneLayout.owner);
     std::uint32_t effectiveOwner = rawOwner;
     if (captureActive.load(std::memory_order_acquire)) {
@@ -1363,9 +1281,6 @@ int hook_common(std::uintptr_t a, void* object, void* mesh, void* opaque, void* 
                                                 opaque, params, mode, flag, outA, outB, outC);
             if (stage_hiding)
                 remember_hide_owner(result, rawOwner, engineFrame);
-            // Instance indices are recycled, including within one frame. A
-            // non-selected owner must replace any old selected-owner entry.
-            // Otherwise equal GPU record words can validate a stale identity.
             if (result >= 0 && static_cast<unsigned>(result) <
                                    value<std::uint32_t>(sceneBase + sceneLayout.capacity)) {
                 const std::uint32_t empty[8]{};
@@ -1427,8 +1342,6 @@ int hook_common(std::uintptr_t a, void* object, void* mesh, void* opaque, void* 
                                                        : value<std::uintptr_t>(m + 0x48) + 0x10);
         e->w[35] = mode;
     }
-    // Exactly one original invocation. The first register argument remains
-    // opaque; caller-owned in/out pointers and all nine argument slots survive.
     const int result = forward_producer(original, originalSeptember, a, object, mesh, opaque,
                                         params, mode, flag, outA, outB, outC);
     const auto engineFrame = frame();
@@ -1451,7 +1364,7 @@ int hook_common(std::uintptr_t a, void* object, void* mesh, void* opaque, void* 
         e->w[22] = cpu(sceneLayout.cpu_transforms);
         e->w[23] = buffer(sceneLayout.transforms);
         e->w[24] = recordsBuffer;
-        e->w[25] = buffer(sceneLayout.ids); // sequential instance IDs
+        e->w[25] = buffer(sceneLayout.ids);
         const auto cache = septemberScene ? 0 : value<std::uintptr_t>(m + 0x48);
         e->w[26] = (cache ? value<std::uint32_t>(cache + 0x20) : 0);
         e->w[27] = (cache ? value<std::uint32_t>(cache + 0x28) : 0);
@@ -1532,8 +1445,6 @@ void status(const char* text) noexcept {
     } catch (...) {
     }
 }
-// Pairing metadata for the recorder's take: authored-path replay time, epoch
-// and draw window for every streamed player frame. It stays with the frames.
 bool dump_frame_meta() noexcept {
     if (!captureOwnership.closed())
         return false;
@@ -1670,7 +1581,7 @@ void mapped_upload(ID3D11DeviceContext* context, ID3D11Resource* resource, unsig
     Microsoft::WRL::ComPtr<ID3D11Buffer> mappedBuffer;
     if (SUCCEEDED(resource->QueryInterface(IID_PPV_ARGS(&mappedBuffer))) &&
         reinterpret_cast<std::uintptr_t>(mappedBuffer.Get()) == buffer(sceneLayout.records))
-        submittedOwners.invalidate(); // Unsupported writer: no stale ownership.
+        submittedOwners.invalidate();
 }
 void configure(std::uintptr_t base, const SceneProfile* profile) noexcept {
     if (configured)
@@ -1701,7 +1612,6 @@ void stall_report() noexcept {
 
     if (!sequenceV2)
         return;
-    // Classification is updated by producer workers, not the render thread.
     std::array<OwnerClass, 256> ownerSnapshot;
     unsigned ownerCount = 0, linkOffset = 0, linkDelta = 0;
     {
@@ -1809,7 +1719,6 @@ void arm_capture() noexcept {
     status(sequenceV2 ? "armed bounded player sequence capture"
                       : "armed four main-window presentation intervals, maximum 1500 ms");
 }
-// Called only after capture admission is closed and all writers have drained.
 void reset_capture() noexcept {
     submittedOwners.invalidate();
     producers.clear();
@@ -1916,8 +1825,6 @@ void tick() noexcept {
             INVALID_FILE_ATTRIBUTES)
             return;
         attempted = true;
-        // Answer a refused marker once, stamped for the take that wrote it;
-        // otherwise the same marker is refused again on every poll.
         lastMarker = requestText;
         captureRequest = capture_marker_request(requestText);
         if (!hashesOk || !sceneBase ||
@@ -1951,8 +1858,6 @@ void tick() noexcept {
                 captured = true;
                 return;
             }
-            // Sequence modes inherit the mesh *selection* behavior, but only the
-            // explicit mesh marker requires exactly one fixed owner.
             if (mode == "matte-meshes-v1" && allowedCount != 1) {
                 status("rejected mesh mode requires one exact owner");
                 captured = true;
@@ -2077,10 +1982,6 @@ void tick() noexcept {
     publish_pacing();
     const auto elapsed = GetTickCount64() - started;
     const auto sinceFirstSeal = firstSeal ? GetTickCount64() - firstSeal : 0;
-    // The caller's take can end before the frame cap (a replay returning to the
-    // hideout, a stopped recording), so it drops a stop file and the sequence
-    // finishes at the frames it actually captured instead of waiting out the
-    // whole budget.
     const bool stopRequested =
         sequenceV2 && GetFileAttributesW((directory + L"dolly_owner_stop.txt").c_str()) !=
                           INVALID_FILE_ATTRIBUTES;
@@ -2088,8 +1989,6 @@ void tick() noexcept {
         sequenceV2
             ? (sequenceStall || framesSealed >= sequenceCap || (stopRequested && framesSealed > 0))
             : presentEpoch.load(std::memory_order_acquire) - startPresent >= 4;
-    // Preparation stays bounded. Once images start, actual GPU/disk progress
-    // replaces the old per-frame wall-time budget for fixed-step captures.
     const ULONGLONG captureBudget = sequenceV3   ? 120000ULL
                                     : sequenceV2 ? 1500ULL + 500ULL * sequenceCap
                                                  : 1500ULL;
@@ -2126,8 +2025,6 @@ void tick() noexcept {
     if (!armed.load(std::memory_order_acquire) &&
         captureOwnership.finish_close()) {
         if (sequenceV2 && sequenceWriterReady) {
-            // The writer drains and flushes on its own worker. Keep tick and
-            // Present responsive; completion is acknowledged only after flush.
             sequence_writer().begin_finish();
             if (!sequence_writer().finish_ready())
                 return;
@@ -2143,7 +2040,6 @@ void tick() noexcept {
         for (const auto& slot : colorFrames)
             if (slot.truncated)
                 snapshotsVerified = false;
-        // No writer may use a capture object here. Avoid COM releases in DLL teardown.
         for (auto& slot : gpuSlots) {
             slot.snapshot.release();
             slot.pending = false;
@@ -2152,15 +2048,11 @@ void tick() noexcept {
             slot.capture.release_gpu();
         for (auto& slot : colorFrames) {
             slot.capture.release_gpu();
-            // Streamed frames are already dumped or written; free the ring now
-            // instead of holding full-resolution buffers until the next take.
             if (sequenceV2)
                 std::vector<unsigned char>().swap(slot.capture.pixels);
         }
         const bool writerDrained =
             sequenceV2 ? (sequenceWriterReady && sequence_writer().finish()) : true;
-        // A take that ended early still completed its capture: the frames that
-        // were sealed are the take's frames, and the cap is only the bound.
         const bool sequenceComplete =
             (!sequenceV2 && (!sequenceMode || (colorIndex == 2 && snapshotsVerified))) ||
             capture_sequence_complete(writerDrained, sequenceStall, framesWritten, framesDropped,
@@ -2227,8 +2119,6 @@ bool layout_hook_requested() noexcept {
 bool prime_creation_metadata() noexcept {
     if (originalLayout)
         return true;
-    // These callbacks may outlive a rejected client profile. Keep their code
-    // resident before installing them, independently of later camera setup.
     HMODULE resident = nullptr;
     if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
                                GET_MODULE_HANDLE_EX_FLAG_PIN,
@@ -2396,15 +2286,11 @@ void set_hidden_handles(std::uint32_t handle, std::uint32_t other, unsigned site
         hiddenHandle.store(handle, std::memory_order_release);
         hiddenOther.store(other, std::memory_order_release);
         hidingActive.store(true, std::memory_order_release);
-        // The draw/layout hooks may already be installed from a capture; when
-        // they are not, request them and the producer hook through the
-        // overlay's per-frame install path.
         wantDrawHooks.store(true, std::memory_order_release);
         if (hashesOk)
             layoutRequested.store(true, std::memory_order_release);
         producerHideRequested.store(true, std::memory_order_release);
     } else {
-        // The persistent Stage slot keeps the owner table filling.
         hidingActive.store(stageHidden.load(std::memory_order_acquire) != 0,
                            std::memory_order_release);
         hiddenHandle.store(0, std::memory_order_release);
@@ -2431,7 +2317,6 @@ void set_stage_hidden_handle(std::uint32_t handle) noexcept {
         stageHideRecycled.store(0, std::memory_order_relaxed);
         stageHideUnverified.store(0, std::memory_order_relaxed);
         hidingActive.store(true, std::memory_order_release);
-        // Same hook requests as attach hiding; the overlay installs them.
         wantDrawHooks.store(true, std::memory_order_release);
         if (hashesOk)
             layoutRequested.store(true, std::memory_order_release);
@@ -2486,8 +2371,6 @@ bool allow_draw(ID3D11DeviceContext* c, unsigned instances, unsigned first) noex
         hide_owner_matches(hideOwners[primaryIndex].load(), target, frame());
     if (primaryMatch)
         hideAuditWindow.store(16);
-    // Observational only: inspect at most 256 single-instance draws per target
-    // selection. Alternate streams never authorize a skip in this diagnostic.
     unsigned budget = hideAuditRemaining.load(std::memory_order_relaxed);
     unsigned window = hideAuditWindow.load(std::memory_order_relaxed);
     while (window && !hideAuditWindow.compare_exchange_weak(window, window - 1)) {
@@ -2574,16 +2457,12 @@ void gpu_poll(ID3D11DeviceContext* c, bool force = true) noexcept {
                 sequenceStall = true;
         }
     if (sequenceV2 && !sequenceStall) {
-        // Frames stream in capture order; a busy slot or failed write is
-        // reported instead of skipping or reordering the take.
         unsigned guard = SequenceRing;
         while (guard-- && framesWritten < framesSealed) {
             const unsigned ring = framesWritten % SequenceRing;
             auto& slot = colorFrames[ring];
             if (!slot.sealed || slot.capture.pending || !slot.capture.complete)
                 break;
-            // Keep every per-draw GPU record: a frame may finish its color
-            // readback while some of its snapshots are still in flight.
             if (ring_snapshots_pending(ring))
                 break;
             {
@@ -2614,8 +2493,6 @@ void gpu_poll(ID3D11DeviceContext* c, bool force = true) noexcept {
                 }
             }
             if (!slot.statsReported) {
-                // Bounded coverage audit: how much of each streamed frame is
-                // really non-transparent, so a silent blend regression shows.
                 const auto* px = slot.capture.pixels.data();
                 const std::size_t count =
                     static_cast<std::size_t>(slot.capture.width) * slot.capture.height;
@@ -2652,13 +2529,10 @@ void gpu_poll(ID3D11DeviceContext* c, bool force = true) noexcept {
                         ? SequenceWriter::Submit::accepted
                         : SequenceWriter::Submit::failed;
             } catch (...) {
-                // A rejected handoff leaves the pixels with this slot.
                 stall_sequence("out of memory queuing a frame for storage");
                 break;
             }
             if (submitted == SequenceWriter::Submit::waiting) {
-                // Retain this exact completed image; Present holds the fixed
-                // step until the bounded writer queue has room. No frame drop.
                 pacingStage.store(1);
                 break;
             }
@@ -2674,7 +2548,6 @@ void gpu_poll(ID3D11DeviceContext* c, bool force = true) noexcept {
             const auto frameBytes = static_cast<std::size_t>(slot.capture.width) *
                                     slot.capture.height * slot.capture.bytesPerPixel;
             slot.capture.pixels = sequence_writer().take_buffer(frameBytes);
-            // No later readback may copy into a buffer that was not allocated.
             if (slot.capture.pixels.size() != frameBytes)
                 stall_sequence("out of memory for the next frame buffer");
             if (const auto reason =
@@ -2728,9 +2601,6 @@ void gpu_poll(ID3D11DeviceContext* c, bool force = true) noexcept {
                 for (unsigned i = 0; i < 8; ++i)
                     e->w[14 + i] = slot.snapshot.record[i];
             }
-            // The redirected draw is captured from the game's own state, so the
-            // record read back from the GPU is the authority that it is the paired
-            // owner's: a mismatch fails the take closed instead of shipping it.
             if (result == 1 && slot.startEvent &&
                 slot.startEvent <= used.load(std::memory_order_acquire)) {
                 const auto& request = events[slot.startEvent - 1];
@@ -2767,8 +2637,6 @@ void draw_probe(const char* reason, const Event* e) noexcept {
         if (!drawProbeCount)
             f << "reason frame epoch type method vertices instances first records ids mask packed w112 w113 w114 w115 w116 w121 w122 w123 w125 w126 w127 w128 w129 w131 w132 w133 w134 w27 w28 w29\n";
         const auto slot = static_cast<unsigned>(e->w[114]);
-        // Rejected layouts can carry an invalid slot. Diagnostic logging must
-        // not index outside the event while reporting that rejection.
         const auto packed = slot < 32 ? e->w[49 + slot * 2] : 0;
         f << reason << ' ' << e->w[4] << ' ' << e->w[135] << ' ' << e->w[7] << ' ' << e->w[8] << ' '
           << e->w[9] << ' ' << e->w[10] << ' ' << e->w[11] << ' ' << e->w[25] << ' ' << e->w[46]
@@ -2803,7 +2671,6 @@ void gpu_select(ID3D11DeviceContext* c, Event* e, bool scratch) noexcept {
             return;
         }
     }
-    // Diagnostic mesh-size selection only; all ownership and GPU gates still apply.
     if (matteMode && (e->w[8] != 2 || (!meshMode && e->w[9] < 10000))) {
         ++dbg[2];
         return;
@@ -2822,9 +2689,6 @@ void gpu_select(ID3D11DeviceContext* c, Event* e, bool scratch) noexcept {
         return;
     }
     if (sequenceV3 && e->w[7] == D3D11_DEVICE_CONTEXT_IMMEDIATE && e->w[130]) {
-        // Establish the image from a real scene pass before filtering owners.
-        // A camera may look away from every player for part of a shot; that
-        // interval still needs one transparent frame per rendered scene view.
         auto& image = colorFrames[colorIndex];
         const double phase = authoredReplayTime.load(std::memory_order_acquire);
         if (!image.clock.accept(e->w[135], phase)) {
@@ -2886,13 +2750,9 @@ void gpu_select(ID3D11DeviceContext* c, Event* e, bool scratch) noexcept {
             return;
         }
     }
-    // An identity buffer may occur at several slots. Only the declaration's
-    // actual TEXCOORD13 slot identifies the instance consumed by this shader.
     unsigned slot = static_cast<unsigned>(e->w[114]);
     std::uint64_t offset = 0, index = 0;
     bool packedOk = false, shapeOk = false;
-    // Resolve against the actual submitted upload; CPU preparation can run
-    // ahead of the draw even within a single presentation.
     std::optional<ProducerEntry> producer;
     for (unsigned candidate = 0; candidate < 32 && !producer; ++candidate) {
         if (candidate != e->w[114])
@@ -2935,7 +2795,6 @@ void gpu_select(ID3D11DeviceContext* c, Event* e, bool scratch) noexcept {
         draw_probe("record", e);
         return;
     }
-    // Two-frame diagnostics exercise the same bounded per-image queue as export.
     const unsigned drawLimit = aggregateMode ? AggregateDrawLimit : meshMode ? 8u : 3u;
     const unsigned firstSlot = sequenceMode ? colorIndex * AggregateDrawLimit : 0;
     GpuSlot* target = available_draw_slot(firstSlot, drawLimit);
@@ -3006,8 +2865,6 @@ void gpu_select(ID3D11DeviceContext* c, Event* e, bool scratch) noexcept {
                 out->w[10] = e->w[25];
                 out->w[11] = e->w[46];
                 out->w[12] = offset;
-                // The guard validates the exact producer record; keeping it in
-                // the start event decouples the draw from ring pressure.
                 for (unsigned n = 0; n < 8; ++n)
                     out->w[18 + n] = producer->record[n];
                 out->w[26] = producer->frame;
@@ -3041,8 +2898,6 @@ void gpu_select(ID3D11DeviceContext* c, Event* e, bool scratch) noexcept {
             }
             *drawWrite.event = *e;
             e = drawWrite.event;
-            // Keep the draw record open while the start record is written, so
-            // its timestamps still enclose the start event.
             commitStart();
         } else
             commitStart();
@@ -3072,7 +2927,6 @@ static void gather_draw(ID3D11DeviceContext* c, Event* e, unsigned method, unsig
         e->w[49 + 2 * i] = (std::uint64_t(offsets[i]) << 32) | strides[i];
         if (vb[i]) {
             if (reinterpret_cast<std::uintptr_t>(vb[i]) == identity && identity) {
-                // Preserve all matching slots; semantic selection remains unproven.
                 e->w[45] |= std::uint64_t(1) << i;
                 if (e->w[12] != ~std::uint64_t(0))
                     e->w[16] = 1;
@@ -3192,8 +3046,6 @@ void draw(ID3D11DeviceContext* c, unsigned method, unsigned vertices, unsigned i
     if (sequenceV2) {
         if (c->GetType() != D3D11_DEVICE_CONTEXT_IMMEDIATE)
             return;
-        // Poll at most once per millisecond during draw loops; Present and
-        // drain still poll unconditionally.
         gpu_poll(c, false);
         const auto epoch = presentEpoch.load(std::memory_order_relaxed);
         lastDrawEpoch = epoch;
@@ -3219,8 +3071,6 @@ void draw(ID3D11DeviceContext* c, unsigned method, unsigned vertices, unsigned i
             ++dbg[3];
             return;
         }
-        // Once the frame's scene target is already prepared, non-indexed or
-        // multi-instance draws can never satisfy the player ownership gate.
         if (sequenceV3 && currentSlot.prepared &&
             (instances != 1 || (method != 2 && method != 3))) {
             ++dbg[12];
@@ -3248,7 +3098,7 @@ void draw(ID3D11DeviceContext* c, unsigned method, unsigned vertices, unsigned i
     gpu_poll(c);
     gather_draw(c, e, method, vertices, instances, first);
     gpu_select(c, e,
-               false); // At most three nonblocking, full-buffer snapshots before original draws.
+               false);
 }
 void redirect_indexed(ID3D11DeviceContext* c, unsigned n, unsigned instances, unsigned start,
                       int base, unsigned first, IndexedOriginal originalDraw) noexcept {
@@ -3274,10 +3124,6 @@ void redirect_indexed(ID3D11DeviceContext* c, unsigned n, unsigned instances, un
     auto& matte = slot.capture;
     unsigned blendClass = 0;
     if (aggregateMode) {
-        // Coverage only starts from an accumulating "over" pass; a modulation
-        // ("darken") pass shades what earlier passes wrote and would leave a
-        // cleared target empty, so the first capture of a frame has to be an
-        // "over" draw and later modulation passes then shade it.
         Microsoft::WRL::ComPtr<ID3D11BlendState> blend;
         FLOAT factors[4]{};
         UINT mask = 0;
@@ -3313,9 +3159,6 @@ void redirect_indexed(ID3D11DeviceContext* c, unsigned n, unsigned instances, un
     }
     slot.attempted = true;
     {
-        // Bounded record of what the aggregate redirects: draw shape, blend
-        // class and pixel shader tell a prepass from the shaded character pass
-        // when a frame reads back empty.
         const auto& gpuStart = gpuSlots[pendingMatteSlot];
         if (captureLogCount < 48 && gpuStart.startEvent &&
             gpuStart.startEvent <= used.load(std::memory_order_acquire)) {
@@ -3432,7 +3275,6 @@ void redirect_indexed(ID3D11DeviceContext* c, unsigned n, unsigned instances, un
             out->w[14] = bytes.size();
         }
         Microsoft::WRL::ComPtr<ID3D11VertexShader> originalVS, guardedVS;
-        // Every selected draw must pass the same exact identity/record guard.
         if (guardMode) {
             c->VSGetShader(&originalVS, nullptr, nullptr);
             UINT size = 0;
@@ -3506,7 +3348,6 @@ void redirect_indexed(ID3D11DeviceContext* c, unsigned n, unsigned instances, un
             if (!colorPrepared) {
                 if (colorAggregate.reusable_for(c, static_cast<unsigned>(drawEvent.w[132]),
                                                 static_cast<unsigned>(drawEvent.w[133]))) {
-                    // Recycled ring slot: the capture keeps its cleared target.
                 } else if (!colorAggregate.prepare(c, static_cast<unsigned>(drawEvent.w[132]),
                                                    static_cast<unsigned>(drawEvent.w[133]), nullptr,
                                                    true, true))
@@ -3551,8 +3392,6 @@ void redirect_indexed(ID3D11DeviceContext* c, unsigned n, unsigned instances, un
     out->w[9] = static_cast<std::uint32_t>(matte.failure);
     out->w[10] = aggregateMode ? colorAggregate.width : matte.width;
     out->w[11] = aggregateMode ? colorAggregate.height : matte.height;
-    // Last use by this redirect; selection in a later draw may recycle it only
-    // after independent GPU verification also succeeds.
     gpuSlots[pendingMatteSlot].redirected = captured;
 }
 void update(ID3D11DeviceContext* c, ID3D11Resource* destination, unsigned sub, const D3D11_BOX* box,
@@ -3571,8 +3410,6 @@ void update(ID3D11DeviceContext* c, ID3D11Resource* destination, unsigned sub, c
     const auto revision = submittedOwners.invalidate();
     D3D11_BUFFER_DESC desc{};
     candidate->GetDesc(&desc);
-    // The upload usually covers active records, not the whole allocation.
-    // Keep only wholly covered records; never merge older ownership entries.
     const std::uint64_t left = box ? box->left : 0;
     const std::uint64_t right = box ? box->right : desc.ByteWidth;
     const bool validRange =
@@ -3610,13 +3447,10 @@ void update(ID3D11DeviceContext* c, ID3D11Resource* destination, unsigned sub, c
         }
         selected[count++] = entry;
     }
-    // Publish only after the original submission, never while it is pending.
-    // The resource is retained by the table to exclude COM pointer reuse.
     originalUpdate(c, destination, sub, box, source, row, depth);
     const bool published =
         !overflow && submittedOwners.publish(revision, reinterpret_cast<std::uintptr_t>(c),
                                              resource, selected.data(), count, candidate);
-    // Small diagnostic summary; no source contents or extra GPU operations.
     if (!sequenceV2 && uploadUpdates.fetch_add(1) < 16) {
         Write write(18);
         if (auto* e = write.event) {
@@ -3635,8 +3469,6 @@ void present_boundary(ID3D11DeviceContext* c) noexcept {
     CaptureCallbackPin callback(captureOwnership, 12);
     if (!callback)
         return;
-    // A failed/empty scene may no longer issue indexed draws. Present still
-    // owns an admitted immediate-context opportunity to drain submitted work.
     if (sequenceV3 && sequenceStall && c)
         gpu_poll(c);
     if (sequenceV2) {
@@ -3752,9 +3584,6 @@ void present_boundary(ID3D11DeviceContext* c) noexcept {
     }
     if (sequenceV3 && !sequenceStall && framesSealed < sequenceCap && c &&
         c->GetType() == D3D11_DEVICE_CONTEXT_IMMEDIATE) {
-        // Empty scene frames can render faster than GPU readbacks retire.
-        // Free the next ring slot before returning Present and allowing the
-        // fixed-step replay to advance. Never skip a phase or grow the ring.
         const auto waitStart = GetTickCount64();
         CaptureProgressWatchdog watchdog;
         watchdog.reset(waitStart, pacingRetired.load() + sequence_writer().progress());

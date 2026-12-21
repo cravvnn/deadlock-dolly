@@ -1,4 +1,3 @@
-// Included inside bridge scope; worker-owned status, never engine memory writes.
 #pragma once
 CapabilitySnapshot gCapabilities;
 

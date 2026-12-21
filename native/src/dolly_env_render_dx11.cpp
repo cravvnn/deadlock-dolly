@@ -39,8 +39,6 @@ using Microsoft::WRL::ComPtr;
 
 namespace {
 
-// The HLSL lives in native/shaders/dolly_env_render.hlsl (embedded at build time).
-
 struct EmitterGPU {
     float pos_radius[4];
     float dir_speed[4];
@@ -49,17 +47,17 @@ struct EmitterGPU {
 };
 
 struct FogVolumeGPU {
-    float center_shape[4];     // xyz world center, w = 0 (box) or 1 (sphere)
-    float axis_x_density[4];   // xyz orthonormal local X, w = density * active_weight
-    float axis_y_edge[4];      // xyz orthonormal local Y, w = edge_falloff
-    float axis_z_height[4];    // xyz orthonormal local Z, w = height_falloff
-    float half_extents_pad[4]; // xyz scaled half-extents, w = bounding radius
-    float color_pad[4];        // rgb scatter albedo, w = reserved
+    float center_shape[4];
+    float axis_x_density[4];
+    float axis_y_edge[4];
+    float axis_z_height[4];
+    float half_extents_pad[4];
+    float color_pad[4];
 };
 
 struct FogLightGPU {
-    float pos_radius[4];      // xyz world position, w = radius
-    float color_intensity[4]; // rgb tint, w = intensity
+    float pos_radius[4];
+    float color_intensity[4];
 };
 
 struct EnvConstants {
@@ -87,7 +85,7 @@ struct EnvConstants {
     float wet_info[4];
     float ripples[kMaxFootRipples][4];
     float ripple_style[kMaxFootRipples][4];
-    float fog_info[4]; // x fog volume count, y stage scatter light count, zw reserved
+    float fog_info[4];
     FogVolumeGPU fog_volumes[fog::kMaxFogVolumes];
     FogLightGPU fog_lights[fog::kMaxFogScatterLights];
 };
@@ -150,12 +148,11 @@ void preset_colors(AtmospherePreset preset, float thin[3], float dense[3]) noexc
     }
 }
 
-} // namespace
+}
 
 struct EnvRendererDX11::Impl {
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11VertexShader> vs;
-    // Every specialization, created up front so switching weather never compiles.
     ComPtr<ID3D11PixelShader> composite_ps[kEnvCompositePermutations];
     ComPtr<ID3D11PixelShader> half_ps[kEnvHalfPermutations];
     ComPtr<ID3D11ComputeShader> bake_cs[kEnvSunBakePermutations];
@@ -176,7 +173,6 @@ struct EnvRendererDX11::Impl {
     ComPtr<ID3D11ShaderResourceView> drift_srv;
     ComPtr<ID3D11Texture2D> reach_tex;
     ComPtr<ID3D11ShaderResourceView> reach_srv;
-    // Hero trails: the recorded segments and the per-frame trail map they are stamped into.
     ComPtr<ID3D11VertexShader> trail_vs;
     ComPtr<ID3D11PixelShader> trail_ps;
     ComPtr<ID3D11BlendState> trail_blend;
@@ -186,8 +182,6 @@ struct EnvRendererDX11::Impl {
     ComPtr<ID3D11Texture2D> kick_tex;
     ComPtr<ID3D11RenderTargetView> kick_rtv;
     ComPtr<ID3D11ShaderResourceView> kick_srv;
-    // The coarse kick maps (the latest kick near each 32 u and each 256 u cell) and the
-    // passes that build them from the kick map.
     ComPtr<ID3D11PixelShader> kick_pool_ps, kick_far_ps;
     ComPtr<ID3D11Texture2D> kick_near_tex, kick_far_tex;
     ComPtr<ID3D11RenderTargetView> kick_near_rtv, kick_far_rtv;
@@ -195,9 +189,7 @@ struct EnvRendererDX11::Impl {
     ComPtr<ID3D11Buffer> trail_buf;
     ComPtr<ID3D11ShaderResourceView> trail_buf_srv;
     uint32_t trail_count = 0;
-    uint32_t trail_capacity = 0; // segments the buffer holds; trail_count are in use
-    // The footstep segments among the trails (is_footstep), sorted by time_b: the wet
-    // ground's ripple rings come from here.
+    uint32_t trail_capacity = 0;
     std::vector<TrailSegment> steps;
     std::array<fog::FogVolume, fog::kMaxFogVolumes> fog_volumes{};
     uint32_t fog_volume_count = 0;
@@ -210,13 +202,10 @@ struct EnvRendererDX11::Impl {
 };
 
 namespace {
-constexpr UINT kTrailTexels = 1024; // matches kTrailTexels in the shader
-constexpr UINT kKickCells = 64;     // matches kKickCells in the shader
-constexpr UINT kKickFarCells = 8;   // matches kKickFarCells in the shader
+constexpr UINT kTrailTexels = 1024;
+constexpr UINT kKickCells = 64;
+constexpr UINT kKickFarCells = 8;
 
-// The shaders' requests (native/shaders/dolly_env_render.hlsl). Each is embedded at build time
-// (tools/compile_weather_shaders.py builds the same list); a request that is not is compiled
-// once per process by dolly_shader_cache, which precompile() runs on a worker thread.
 using shaders::ShaderMacro;
 using shaders::ShaderRequest;
 constexpr uint32_t kEnvFlags = shaders::kFlagsStrictO3;
@@ -272,7 +261,7 @@ std::vector<ShaderRequest> env_requests() {
 }
 
 std::atomic<bool> gEnvPrecompiled{false};
-} // namespace
+}
 
 void EnvRendererDX11::precompile() noexcept {
     try {
@@ -299,7 +288,6 @@ EnvShaderSelection select_env_shaders(const EnvRenderParams& params, uint32_t em
     const bool plumes =
         (clamped_emitters > 0 && (weather_marches || params.standalone_plumes)) ||
         clamped_fog > 0;
-    // The shader's coat test: styleB.y * coatingInfo.x > 0.001 with sunDir.w (enable_coating).
     const float coat = params.enable_coating ? std::clamp(params.coating_strength, 0.0f, 1.0f) *
                                                    std::clamp(params.coating_growth, 0.0f, 1.0f)
                                              : 0.0f;
@@ -320,7 +308,7 @@ EnvShaderSelection select_env_shaders(const EnvRenderParams& params, uint32_t em
     if (!coat_solid && !coat_wet && !air)
         sel.composite_index = kEnvPassthrough;
     else if (!air)
-        sel.composite_index = 0; // coat_solid implies the weather marches: wet only
+        sel.composite_index = 0;
     else
         sel.composite_index =
             static_cast<uint8_t>(1 + (coat_solid ? 1 : 0) + (coat_wet ? 2 : 0) + (plumes ? 4 : 0));
@@ -363,7 +351,6 @@ bool EnvRendererDX11::initialize(ID3D11Device* device, std::string* out_error) {
         if (!shaders::create_compute_shader(device, bake_request(i), &impl_->bake_cs[i], &error))
             return fail(error);
     {
-        // 256 x 256 map cells (the wind resolution) x 32 height slices of R16F.
         D3D11_TEXTURE3D_DESC td{};
         td.Width = 256;
         td.Height = 256;
@@ -434,8 +421,6 @@ bool EnvRendererDX11::initialize(ID3D11Device* device, std::string* out_error) {
         return false;
     }
 
-    // Hero trails: stamp shaders, a MAX blend (order-independent, so deterministic), and
-    // the trail map (latest trodden shot time per texel).
     {
         if (!shaders::create_vertex_shader(device, env_request("TrailStampVS", "vs_5_0"),
                                            &impl_->trail_vs, &error) ||
@@ -554,7 +539,6 @@ bool EnvRendererDX11::render(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView*
     cb.style_a[0] = static_cast<float>(static_cast<uint32_t>(params.preset));
     cb.style_a[1] = std::max(0.0f, params.intensity);
     cb.style_a[2] = std::max(24.0f, params.height_ceiling);
-    // The shot's fog layer thickens a ground fog volume with its opacity.
     const float fog_tint = std::clamp(params.fog_tint_alpha, 0.0f, 1.0f);
     cb.style_a[3] = std::max(0.0f, params.density_scale) *
                     (fog_tint > 0.0f && params.preset == AtmospherePreset::GroundFog
@@ -578,8 +562,6 @@ bool EnvRendererDX11::render(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView*
     cb.sun_color[0] = params.sun_color[0];
     cb.sun_color[1] = params.sun_color[1];
     cb.sun_color[2] = params.sun_color[2];
-    // The shader's PlumesOn() marches the plumes even with no weather, so only an
-    // explicit standalone request turns them on for an Off preset or zero intensity.
     const bool weather_marches =
         params.preset != AtmospherePreset::Off && params.intensity > 0.001f;
     cb.sun_color[3] =
@@ -593,7 +575,6 @@ bool EnvRendererDX11::render(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView*
     float thin[3]{}, dense[3]{};
     preset_colors(params.preset, thin, dense);
     if (fog_tint > 0.0f) {
-        // The fog layer's colour tints the preset's own haze by its opacity.
         for (int i = 0; i < 3; ++i) {
             const float tint = std::clamp(params.fog_tint[i], 0.0f, 1.0f);
             thin[i] += (tint - thin[i]) * fog_tint;
@@ -614,8 +595,6 @@ bool EnvRendererDX11::render(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView*
     cb.coating_info[1] = std::clamp(params.coating_drift, 0.0f, 1.0f);
     cb.coating_info[3] = camera.gpu_view ? 1.0f : 0.0f;
     {
-        // Nothing can be lit outside [z_lo, z_hi], where reach covers the global volume
-        // and every active emitter plume across the map's floor span.
         float reach = std::max(24.0f, params.height_ceiling) * 1.7f;
         float z_lo = mg.floor_min - 24.0f;
         float z_hi = mg.floor_max + reach + 24.0f;
@@ -675,8 +654,6 @@ bool EnvRendererDX11::render(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView*
         dst.cone_height_active[3] = src.active_weight;
     }
 
-    // Above the pixel threshold (and never in exports) the air is marched at half resolution
-    // and each pixel rebuilt from it, re-marching depth edges at full resolution.
     const bool net = params.allow_half_res &&
                      uint64_t(camera.width) * camera.height > params.half_res_above_pixels;
     if (net) {
@@ -707,7 +684,7 @@ bool EnvRendererDX11::render(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView*
         }
     }
     cb.net_info[0] = net ? 2.0f : 0.0f;
-    cb.net_info[1] = 0.08f; // relative depth change that counts as an edge
+    cb.net_info[1] = 0.08f;
     cb.net_info[2] = impl_->drift_srv ? 1.0f : 0.0f;
     const uint32_t heroes = std::min(params.hero_count, EnvRenderParams::kMaxCoatingHeroes);
     for (uint32_t i = 0; i < heroes; ++i) {
@@ -716,16 +693,12 @@ bool EnvRendererDX11::render(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView*
         cb.heroes[i][2] = params.heroes[i][2];
     }
     cb.net_info[3] = static_cast<float>(heroes);
-    // Trails show in snow, sand, dust and ash. Falling snow fills a track in over about two
-    // minutes in a steady fall (faster when heavy); blowing sand over about a minute.
     const bool covers = params.preset == AtmospherePreset::Snow ||
                         params.preset == AtmospherePreset::Sandstorm ||
                         params.preset == AtmospherePreset::DustHaze ||
                         params.preset == AtmospherePreset::AshEmbers;
     const bool trails = params.hero_trails && params.enable_coating && covers &&
                         impl_->trail_count > 0 && impl_->trail_buf_srv;
-    // Wet ground: the env pass's wetness, footstep ripples and water splashes. All of it
-    // stays off (zeroed constants, no extra stamping) at wet_ground 0.
     const float wet = effective_wet_ground(params);
     const bool splashes = wet > 0.0f && !covers && params.hero_trails && params.hero_kickup &&
                           impl_->trail_count > 0 && impl_->trail_buf_srv;
@@ -750,8 +723,6 @@ bool EnvRendererDX11::render(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView*
     }
     const float fill_base = params.preset == AtmospherePreset::Snow ? 120.0f : 60.0f;
     cb.trail_info[0] = trails ? (params.hero_kickup ? 2.0f : 1.0f) : 0.0f;
-    // Splash-only stamping (wet ground off a covering preset) fills the kick map but
-    // leaves trail_info off, so no track is drawn into the ground.
     cb.trail_info[1] = params.trail_fill_seconds > 0.0f
                            ? params.trail_fill_seconds
                            : fill_base / std::max(params.intensity, 0.25f);
@@ -812,12 +783,8 @@ bool EnvRendererDX11::render(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView*
     ctx->UpdateSubresource(impl_->constants.Get(), 0, nullptr, &cb, 0, 0);
     ID3D11Buffer* stamp_cbs[1] = {impl_->constants.Get()};
     if (trails || splashes) {
-        // Stamp every segment reached by this frame's time into the trail map, afresh.
-        // Untrodden: a time long filled in (matches kTrailFade in the shader).
         const float filled = params.sim_time - 6.0f * cb.trail_info[1];
-        // Far from every path (kTrailReach in the shader), so the distance field meets it.
         const float never[4] = {filled, -filled, -(7.0f + 9.0f + 6.0f), filled};
-        // No kick for a long while.
         const float settled[4] = {params.sim_time - 100.0f, 0.0f, 0.0f, 0.0f};
         ID3D11RenderTargetView* trtv[2] = {impl_->trail_rtv.Get(), impl_->kick_rtv.Get()};
         ctx->ClearRenderTargetView(impl_->trail_rtv.Get(), never);
@@ -838,7 +805,6 @@ bool EnvRendererDX11::render(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView*
         ctx->VSSetShaderResources(0, 13, vsrvs);
         ctx->PSSetShader(impl_->trail_ps.Get(), nullptr, 0);
         ctx->PSSetConstantBuffers(0, 1, stamp_cbs);
-        // The roof map, for open sky over each footfall.
         ID3D11ShaderResourceView* ptops[1] = {fluid.tops_srv()};
         ctx->PSSetShaderResources(4, 1, ptops);
         ID3D11SamplerState* psamps[1] = {impl_->linear_clamp.Get()};
@@ -851,8 +817,6 @@ bool EnvRendererDX11::render(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView*
         ID3D11RenderTargetView* null_rtv[2] = {};
         ctx->OMSetRenderTargets(2, null_rtv, nullptr);
         if (params.hero_kickup) {
-            // The coarse kick maps: the near map from the kick map just stamped, the far
-            // map from the near map.
             ID3D11ShaderResourceView* null_kick[2] = {};
             ctx->OMSetBlendState(impl_->blend_state.Get(), nullptr, 0xFFFFFFFFu);
             ctx->VSSetShader(impl_->vs.Get(), nullptr, 0);
@@ -907,7 +871,6 @@ bool EnvRendererDX11::render(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView*
     ID3D11SamplerState* samps[2] = {impl_->linear_clamp.Get(), impl_->linear_wrap.Get()};
     ID3D11Buffer* cbs[1] = {impl_->constants.Get()};
 
-    // The specialized shaders for this frame (the same conditions the constants carry).
     EnvShaderSelection sel =
         select_env_shaders(params, emitters ? emitter_count : 0u,
                            impl_->trail_count > 0 && impl_->trail_buf_srv,
@@ -919,14 +882,10 @@ bool EnvRendererDX11::render(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView*
     if (sel.half_index >= kEnvHalfPermutations || sel.sun_bake_index >= kEnvSunBakePermutations)
         sel = kEnvSupersetSelection;
     impl_->last_selection = sel;
-    // Nothing to draw changes the frame: any permutation copies it through (its early out),
-    // the cheapest has no air march.
     ID3D11PixelShader* composite_ps =
         impl_->composite_ps[sel.composite_index == kEnvPassthrough ? 0 : sel.composite_index].Get();
     ID3D11PixelShader* half_ps = impl_->half_ps[sel.half_index].Get();
 
-    // Bake the sun optical depth for this frame's wind before the march reads it (only the
-    // march reads it: without haze or plumes there is nothing to bake).
     if (sel.needs_sun_bake) {
         ctx->CSSetShader(impl_->bake_cs[sel.sun_bake_index].Get(), nullptr, 0);
         ctx->CSSetConstantBuffers(0, 1, cbs);
@@ -955,13 +914,12 @@ bool EnvRendererDX11::render(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView*
     ctx->PSSetConstantBuffers(0, 1, cbs);
     ctx->PSSetSamplers(0, 2, samps);
     if (net) {
-        // Half-resolution air into its own target, then the full-resolution composite.
         D3D11_VIEWPORT hvp{0.0f, 0.0f, float(impl_->half_w), float(impl_->half_h), 0.0f, 1.0f};
         ID3D11RenderTargetView* half_rtvs[1] = {impl_->half_rtv.Get()};
         ctx->OMSetRenderTargets(1, half_rtvs, nullptr);
         ctx->RSSetViewports(1, &hvp);
         ctx->PSSetShader(half_ps, nullptr, 0);
-        ctx->PSSetShaderResources(0, 18, srvs); // slot 10 (its own target) is still empty
+        ctx->PSSetShaderResources(0, 18, srvs);
         ctx->Draw(3, 0);
         ctx->OMSetRenderTargets(1, rtvs, nullptr);
         ctx->RSSetViewports(1, &vp);
@@ -972,7 +930,6 @@ bool EnvRendererDX11::render(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView*
 
     ctx->Draw(3, 0);
 
-    // Unbind SRVs/RTVs to prevent hazard warnings in callers
     ID3D11ShaderResourceView* null_srvs[18] = {};
     ID3D11RenderTargetView* null_rtvs[1] = {};
     ctx->PSSetShaderResources(0, 18, null_srvs);
@@ -1009,7 +966,6 @@ bool is_footstep(const TrailSegment& segment) noexcept {
     const float speed = std::sqrt(dx * dx + dy * dy) / span;
     if (!(speed >= kFootRippleMinSpeed))
         return false;
-    // Trail cells sit on the 1/15 s replay grid: every kFootRippleEveryCells-th is a step.
     const long long cell = std::llround(double(segment.time_b) * 15.0);
     return cell % kFootRippleEveryCells == 0;
 }
@@ -1020,7 +976,6 @@ uint32_t footstep_ripples(const TrailSegment* sorted_steps, uint32_t count, floa
         return 0;
     const float newest = through >= 0.0f ? std::min(time, through) : time;
     const float oldest = time - kFootRippleLife;
-    // The first step born after `newest`, then back toward the oldest one still alive.
     const TrailSegment* end = std::upper_bound(
         sorted_steps, sorted_steps + count, newest,
         [](float value, const TrailSegment& step) { return value < step.time_b; });
@@ -1047,7 +1002,6 @@ float effective_wet_ground(const EnvRenderParams& params) noexcept {
                                                        : 0.0f;
     if (wet <= 0.0f)
         return 0.0f;
-    // Falling rain soaks it further as its cover settles (smoothly, with the coating).
     if (params.preset == AtmospherePreset::Rain && params.enable_coating) {
         const float settled = std::clamp(params.coating_strength, 0.0f, 1.0f) *
                               std::clamp(params.coating_growth, 0.0f, 1.0f);
@@ -1065,7 +1019,6 @@ bool EnvRendererDX11::set_hero_trails(const TrailSegment* segments, uint32_t cou
     if (!impl_->initialized || !impl_->device || count > kMaxTrailSegments)
         return count == 0;
     static_assert(sizeof(TrailSegment) == 48, "TrailSeg layout in the shader");
-    // Room to grow while the replay plays (new segments are appended).
     const uint32_t capacity =
         std::min(kMaxTrailSegments, std::max(4096u, count + count / 2 + 1024u));
     std::vector<TrailSegment> init_data(capacity);
@@ -1117,7 +1070,6 @@ bool EnvRendererDX11::append_hero_trails(ID3D11DeviceContext* ctx, const TrailSe
     for (uint32_t i = 0; i < count; ++i) {
         if (!is_footstep(segments[i]))
             continue;
-        // Live segments arrive newest last: usually an append at the end.
         const auto at = std::upper_bound(impl_->steps.begin(), impl_->steps.end(), segments[i],
                                          [](const TrailSegment& a, const TrailSegment& b) {
                                              return a.time_b < b.time_b;
@@ -1203,4 +1155,4 @@ uint32_t EnvRendererDX11::fog_volume_count() const noexcept {
     return impl_->fog_volume_count;
 }
 
-} // namespace dolly::env
+}

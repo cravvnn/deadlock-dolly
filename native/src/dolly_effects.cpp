@@ -118,8 +118,6 @@ bool NativeShot::load(const void* data, std::size_t size, std::string& error) {
         return false;
     r.p += camera_bytes;
     r.remaining -= camera_bytes;
-    // Effect parsing is bounded to its own length so a trailing attach block
-    // cannot be mistaken for effect bytes.
     Reader effects{r.p, effect_bytes};
     const bool vector_format = !std::memcmp(effects.p, "DLYEFX02", 8);
     if (!vector_format && std::memcmp(effects.p, "DLYEFX01", 8))

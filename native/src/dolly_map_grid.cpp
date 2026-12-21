@@ -153,9 +153,6 @@ bool parse_nav_mesh(const uint8_t* data, size_t size, std::vector<Vec3>& out_ver
     return false;
 }
 
-// -----------------------------------------------------------------------------
-// Solid Collision Attribute Filter & Streaming Rubikon Shape Walker
-
 struct Pose {
     float m[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
     bool identity = true;
@@ -218,8 +215,6 @@ std::vector<uint8_t> build_solid_ca_table(const Kv3& phys_root,
             }
         }
 
-        // Include plain Default (no specialized non-solid tags) or any non-excluded
-        // attribute explicitly tagged "solid" (e.g. ConditionallySolid world walls).
         const bool is_plain_default = (group == "default") && !has_any_tag;
         if (!excluded && (is_plain_default || has_solid_tag)) {
             solid[ca] = 1;
@@ -241,7 +236,6 @@ struct WalkCounters {
 template <class TriFn>
 void emit_hull(const Kv3Doc& doc, const Kv3& hull, const Pose& pose, bool is_solid,
                WalkCounters* counters, TriFn&& on_tri) {
-    // Vertices: prefer m_VertexPositions (post-2023 Rubikon hull format), else m_Vertices
     const Kv3* vp_node = hull.find("m_VertexPositions");
     if (!vp_node)
         vp_node = hull.find("m_Vertices");
@@ -482,7 +476,6 @@ void stream_solid_physics(const Kv3Doc& doc, const std::vector<uint8_t>& solid_c
             continue;
         const Pose pose = (pi < bind_poses.size()) ? bind_poses[pi] : Pose{};
 
-        // 1) Top-level hulls
         for (const Kv3& d : shape["m_hulls"].arr) {
             const int64_t ca = d["m_nCollisionAttributeIndex"].integer(-1);
             const Kv3* h = d.find("m_Hull");
@@ -490,7 +483,6 @@ void stream_solid_physics(const Kv3Doc& doc, const std::vector<uint8_t>& solid_c
                 emit_hull(doc, *h, pose, ca_is_solid(ca), counters, on_tri);
         }
 
-        // 2) Top-level meshes
         for (const Kv3& d : shape["m_meshes"].arr) {
             const int64_t ca = d["m_nCollisionAttributeIndex"].integer(-1);
             const Kv3* m = d.find("m_Mesh");
@@ -541,9 +533,6 @@ void stream_solid_physics(const Kv3Doc& doc, const std::vector<uint8_t>& solid_c
     }
 }
 
-// -----------------------------------------------------------------------------
-// Compact Per-Cell Multi-Floor Tracker (keeps highest 3 + lowest 1 after merge)
-
 struct ColumnFloors {
     static constexpr int kCap = 8;
     float z[kCap] = {kNoFloorZ, kNoFloorZ, kNoFloorZ, kNoFloorZ,
@@ -551,7 +540,6 @@ struct ColumnFloors {
     uint8_t count = 0;
 
     void insert(float h, float same_floor = 24.0f) noexcept {
-        // If within same_floor of an existing entry, keep the higher top surface.
         for (int i = 0; i < count; ++i) {
             if (std::abs(z[i] - h) < same_floor) {
                 if (h > z[i])
@@ -563,7 +551,6 @@ struct ColumnFloors {
             z[count++] = h;
             return;
         }
-        // Evict one middle entry while preserving highest and lowest extremes.
         std::sort(z, z + count, [](float a, float b) { return a > b; });
         if (h > z[kCap - 2] || h < z[kCap - 1]) {
             z[kCap - 2] = h;
@@ -610,7 +597,6 @@ float percentile_value(std::vector<float>& values, double p) {
     return values[idx];
 }
 
-// Rasterizes a single triangle's upward/sloped XY coverage analytically.
 template <class CellFn>
 void rasterize_triangle_xy(const Vec3& a, const Vec3& b, const Vec3& c, float origin_x,
                            float origin_y, float cell, uint32_t grid_n, CellFn&& on_cell) noexcept {
@@ -662,8 +648,6 @@ void rasterize_triangle_xy(const Vec3& a, const Vec3& b, const Vec3& c, float or
     }
 }
 
-// Rasterizes a vertical wall triangle (|nz| < 0.55) by sampling along its XY edges/interior
-// so thin vertical slabs never slip between cell centers.
 template <class CellFn>
 void rasterize_wall_triangle(const Vec3& a, const Vec3& b, const Vec3& c, float origin_x,
                              float origin_y, float cell, uint32_t grid_n,
@@ -713,9 +697,6 @@ void rasterize_wall_triangle(const Vec3& a, const Vec3& b, const Vec3& c, float 
     }
 }
 
-// Runs fn(y0, y1) over [0, rows) split into contiguous row ranges on up to `threads` threads
-// (0: the hardware's, at most 8). Each range writes only its own rows, so the result is the
-// same for any thread count.
 template <typename Fn> void for_row_ranges(uint32_t rows, unsigned threads, Fn&& fn) {
     unsigned workers = threads ? threads : std::min(8u, std::max(1u, std::thread::hardware_concurrency()));
     workers = std::max(1u, std::min<unsigned>(workers, std::max(1u, rows / 16u)));
@@ -734,7 +715,7 @@ template <typename Fn> void for_row_ranges(uint32_t rows, unsigned threads, Fn&&
         try {
             pool.emplace_back([&fn, r] { fn(r.first, r.second); });
         } catch (...) {
-            inline_ranges.push_back(r); // no thread: run it here
+            inline_ranges.push_back(r);
         }
     }
     const auto first = range(0);
@@ -769,8 +750,6 @@ void refine_floors_with_nav_impl(std::vector<std::array<float, kFloorLayers>>& f
               [](const Offset& a, const Offset& b) { return a.dist < b.dist; });
 
     std::vector<std::array<float, kFloorLayers>> out(floors.size());
-    // Each cell reads only its own floors and the (read-only) nav floors around it, and
-    // writes only its own output: rows split over threads give identical results.
     for_row_ranges(height, threads, [&](uint32_t y_begin, uint32_t y_end) {
     for (uint32_t y = y_begin; y < y_end; ++y) {
         for (uint32_t x = 0; x < width; ++x) {
@@ -818,18 +797,14 @@ void refine_floors_with_nav_impl(std::vector<std::array<float, kFloorLayers>>& f
     floors.swap(out);
 }
 
-// -----------------------------------------------------------------------------
-// Compact `.dmapgrid` Cache Serialization
-
 constexpr char kCacheMagic[8] = {'D', 'M', 'A', 'P', 'G', 'R', 'D', '1'};
-// Bump whenever bake output changes so stale caches are rebaked instead of reused.
 constexpr uint32_t kCacheVersion = 2;
 
 #pragma pack(push, 1)
 struct CacheHeader {
     char magic[8];
     uint32_t version;
-    uint32_t flags; // bit 0: 1 = float32 heights, 0 = int16 0.5u fixed-point heights
+    uint32_t flags;
     uint64_t source_fingerprint;
     uint32_t width;
     uint32_t height;
@@ -857,7 +832,6 @@ inline float unpack_height_i16(int16_t q) noexcept {
     return static_cast<float>(q) * 0.5f;
 }
 
-// Heights within +-16000u are cached as 0.5u fixed point; larger maps keep floats.
 bool cache_uses_f32(const MapGrid& grid) noexcept {
     const size_t n = static_cast<size_t>(grid.width) * static_cast<size_t>(grid.height);
     for (size_t i = 0; i < n; ++i) {
@@ -870,8 +844,6 @@ bool cache_uses_f32(const MapGrid& grid) noexcept {
     return false;
 }
 
-// Give a freshly baked grid exactly the heights a later cache load returns, so
-// the first session with a map renders the same as every following one.
 void quantize_like_cache(MapGrid& grid) noexcept {
     if (!grid.valid() || cache_uses_f32(grid))
         return;
@@ -885,7 +857,7 @@ void quantize_like_cache(MapGrid& grid) noexcept {
             round_trip(h);
 }
 
-} // namespace
+}
 
 void refine_floors_with_nav(std::vector<std::array<float, kFloorLayers>>& floors,
                             const std::vector<std::array<float, kFloorLayers>>& nav_floors,
@@ -917,7 +889,6 @@ bool bake_map_grid_from_vpk(const std::filesystem::path& vpk_path, const BakeOpt
         VpkReader vpk(vpk_path);
         const std::string map_name = to_lower(vpk_path.stem().string());
 
-        // Locate world physics resource (prefer world_physics.vmdl_c PHYS block, fallback vphys_c)
         std::vector<uint8_t> phys_res_bytes;
         std::string phys_path = "maps/" + map_name + "/world_physics.vmdl_c";
         bool is_vphys = false;
@@ -958,7 +929,6 @@ bool bake_map_grid_from_vpk(const std::filesystem::path& vpk_path, const BakeOpt
             phys_doc = res.decode_kv3_block(*phys_blk);
         }
 
-        // Optional nav mesh from maps/<map>.nav
         std::vector<Vec3> nav_verts;
         std::vector<uint32_t> nav_tris;
         if (opts.use_nav_refinement) {
@@ -980,8 +950,6 @@ bool bake_map_grid_from_vpk(const std::filesystem::path& vpk_path, const BakeOpt
 
         const auto t1 = std::chrono::steady_clock::now();
 
-        // Pass 1: Stream all solid shapes to compute raw bounds, exact shape/vert/tri counts,
-        // and subsampled centroids for playable core percentile bounds.
         WalkCounters counters;
         Vec3 raw_min = {1e30f, 1e30f, 1e30f};
         Vec3 raw_max = {-1e30f, -1e30f, -1e30f};
@@ -1055,8 +1023,6 @@ bool bake_map_grid_from_vpk(const std::filesystem::path& vpk_path, const BakeOpt
             street_band_hi = percentile_value(sample_up_z, 0.72) + 160.0f;
         }
 
-        // Pass 2: Stream solid triangles directly into tops, street_max, stacked slabs, and 4-floor
-        // height columns.
         const size_t total_cells = static_cast<size_t>(grid_n) * static_cast<size_t>(grid_n);
         std::vector<float> tops(total_cells, -1e9f);
         std::vector<float> street_max(total_cells, -1e9f);
@@ -1120,12 +1086,6 @@ bool bake_map_grid_from_vpk(const std::filesystem::path& vpk_path, const BakeOpt
             street_z[i] = (street_max[i] > -1e8f) ? street_max[i] : street_med;
         }
 
-        // Skybridge-immune street deck: the highest in-band surface under a bridge or
-        // overpass is the deck, not the street. Pool street_max over a ~1000u window (wider
-        // than any bridge) and take a low percentile as the local street reference, so decks
-        // and walkways covering most of the window still do not lift it. Each cell then takes
-        // the highest floor within [ref - 120, ref + 140]; the lower bound keeps subway and
-        // pit slabs below the street from being chosen.
         std::vector<float> wall_band_hi(total_cells, 0.0f);
         {
             constexpr float kRefPercentile = 0.20f;
@@ -1172,9 +1132,6 @@ bool bake_map_grid_from_vpk(const std::filesystem::path& vpk_path, const BakeOpt
                         street_z[i] = best;
                 }
             }
-            // Wind-band ceiling per cell: stop below the next floor above the street so deck
-            // railings over an open street are not taken for street-level walls. Keep at least
-            // 100u of band, since wall triangles are point-sampled.
             for (size_t i = 0; i < total_cells; ++i) {
                 const float sz = street_z[i];
                 float ceil_z = 1e9f;
@@ -1186,8 +1143,6 @@ bool bake_map_grid_from_vpk(const std::filesystem::path& vpk_path, const BakeOpt
             }
         }
 
-        // Pass 3: Tunnel- and skybridge-immune vertical wall detection inside local playable
-        // wind band [street_z + 28u, wall_band_hi], at most street_z + 190u.
         std::vector<uint8_t> wall_hit(total_cells, 0);
         stream_solid_physics(
             phys_doc, solid_ca, nullptr, [&](const Vec3& a, const Vec3& b, const Vec3& c) {
@@ -1209,7 +1164,6 @@ bool bake_map_grid_from_vpk(const std::filesystem::path& vpk_path, const BakeOpt
                                         });
             });
 
-        // Finalize 4-layer walkable floors + optional .nav refinement
         std::vector<std::array<float, kFloorLayers>> floor_z(total_cells);
         for (size_t i = 0; i < total_cells; ++i)
             floor_z[i] = col_floors[i].finalize(24.0f);
@@ -1240,7 +1194,6 @@ bool bake_map_grid_from_vpk(const std::filesystem::path& vpk_path, const BakeOpt
             refine_floors_with_nav_impl(floor_z, nav_floors, grid_n, grid_n, cell, 0);
         }
 
-        // Building cores, roof cover, and summed-area table openness
         const float core_threshold = std::max(street_band_hi - 60.0f, street_med + 176.0f);
         std::vector<uint8_t> solid_wall(total_cells, 0);
         std::vector<uint8_t> roof_cover(total_cells, 0);
@@ -1265,7 +1218,6 @@ bool bake_map_grid_from_vpk(const std::filesystem::path& vpk_path, const BakeOpt
             if (is_roof)
                 ++roof_cells;
 
-            // Popcount of 96u slab mask
             uint32_t m = floor_slab_mask[i];
             uint32_t cnt = 0;
             while (m) {
@@ -1281,7 +1233,6 @@ bool bake_map_grid_from_vpk(const std::filesystem::path& vpk_path, const BakeOpt
                 ++mf4;
         }
 
-        // Openness via 2D summed-area table of (!is_roof && !solid_wall)
         const size_t sat_stride = static_cast<size_t>(grid_n) + 1;
         std::vector<uint32_t> sat(sat_stride * sat_stride, 0);
         for (uint32_t y = 0; y < grid_n; ++y) {
@@ -1394,8 +1345,6 @@ bool save_map_grid_cache(const std::filesystem::path& cache_path, const MapGrid&
     hdr.world_z_p95 = grid.world_z_p95;
     hdr.street_z_median = grid.street_z_median;
 
-    // Written to a temporary file beside it and moved into place, so a crash mid-write
-    // never leaves a truncated cache that forces a rebake.
     std::filesystem::path tmp_path = cache_path;
 #ifdef _WIN32
     tmp_path += "." + std::to_string(static_cast<unsigned long>(GetCurrentProcessId())) + "." +
@@ -1619,10 +1568,9 @@ std::vector<uint8_t> wall_reach_mask(const MapGrid& g, float reach_units) {
         return {};
     const int w = static_cast<int>(g.width), h = static_cast<int>(g.height);
     const int r = static_cast<int>(std::ceil(std::max(reach_units, 0.0f) / g.cell_units)) + 3;
-    // Separable square dilation of the solid cells (a square covers the circle of reach).
     std::vector<uint8_t> rows(static_cast<size_t>(w) * h, 0), out(rows.size(), 0);
     for (int y = 0; y < h; ++y) {
-        int last = -1000000; // last solid column seen, scanning right
+        int last = -1000000;
         for (int x = 0; x < w; ++x) {
             if (g.air_map[static_cast<size_t>(y) * w + x] > 127u)
                 last = x;
@@ -1662,10 +1610,9 @@ std::vector<float> bake_drift_potential(const MapGrid& g, float wind_x, float wi
     if (!g.valid() || out_n < 8 || out_n > 4096)
         return out;
     const uint32_t n = out_n;
-    const float cell = g.span_units / float(n); // world units per output cell
+    const float cell = g.span_units / float(n);
     const float wind_len = std::sqrt(wind_x * wind_x + wind_y * wind_y);
     const float strength = wind_len > 1e-3f ? std::clamp(wind_strength, 0.0f, 1.0f) : 0.0f;
-    // Upwind: where the shelter comes from.
     const float ux = strength > 0.0f ? -wind_x / wind_len : 0.0f;
     const float uy = strength > 0.0f ? -wind_y / wind_len : 0.0f;
 
@@ -1678,7 +1625,6 @@ std::vector<float> bake_drift_potential(const MapGrid& g, float wind_x, float wi
         return true;
     };
 
-    // Solid cells (street-deck walls and building cores) on the output grid.
     std::vector<uint8_t> solid(std::size_t(n) * n, 0);
     for (uint32_t y = 0; y < n; ++y)
         for (uint32_t x = 0; x < n; ++x) {
@@ -1687,20 +1633,16 @@ std::vector<float> bake_drift_potential(const MapGrid& g, float wind_x, float wi
                 solid[std::size_t(y) * n + x] = g.air_map[gi] > 127u ? 1 : 0;
         }
 
-    // Shelter is measured in world units, so the march reaches the same distance at any
-    // output size: lee zones run several times an obstacle's height downwind.
     constexpr int kSteps = 14;
     const float step = std::max(cell, 24.0f);
-    constexpr int kBankReach = 2; // output cells
+    constexpr int kBankReach = 2;
     std::vector<float> raw(std::size_t(n) * n, 1.0f);
-    // Each cell writes only its own value from the read-only grid and solid mask, so rows
-    // split over threads give identical results.
     for_row_ranges(n, threads, [&](uint32_t y_begin, uint32_t y_end) {
     for (uint32_t y = y_begin; y < y_end; ++y) {
         for (uint32_t x = 0; x < n; ++x) {
             const std::size_t oi = std::size_t(y) * n + x;
             if (solid[oi])
-                continue; // roofs and wall tops coat like open ground
+                continue;
             const float wx = g.origin_x + (x + 0.5f) * cell;
             const float wy = g.origin_y + (y + 0.5f) * cell;
             std::size_t here;
@@ -1720,7 +1662,6 @@ std::vector<float> bake_drift_potential(const MapGrid& g, float wind_x, float wi
                     lee = std::max(lee, std::clamp(h / (dist * 0.6f) - 0.15f, 0.0f, 1.0f));
                 }
             }
-            // Banks against any nearby wall, strongest right at its foot.
             float bank = 0.0f;
             for (int dy = -kBankReach; dy <= kBankReach; ++dy)
                 for (int dx = -kBankReach; dx <= kBankReach; ++dx) {
@@ -1737,7 +1678,6 @@ std::vector<float> bake_drift_potential(const MapGrid& g, float wind_x, float wi
     }
     });
 
-    // A 3 x 3 box blur so cell steps never read as edges (the shader adds the detail).
     out.assign(std::size_t(n) * n, 1.0f);
     for (uint32_t y = 0; y < n; ++y)
         for (uint32_t x = 0; x < n; ++x) {
@@ -1813,7 +1753,6 @@ bool write_png_rgba8(const std::filesystem::path& png_path, uint32_t width, uint
         return false;
     }
 
-    // Convert RGBA -> BGRA for WIC
     const size_t pixels = static_cast<size_t>(width) * static_cast<size_t>(height);
     std::vector<uint8_t> bgra(pixels * 4);
     for (size_t i = 0; i < pixels; ++i) {
@@ -1877,19 +1816,16 @@ bool write_map_grid_diagnostic_png(const std::filesystem::path& png_path, const 
     };
 
     for (uint32_t gy = 0; gy < n; ++gy) {
-        // Flip Y so North (+Y) is up
         const uint32_t py = pad + (n - 1 - gy);
         for (uint32_t gx = 0; gx < n; ++gx) {
             const size_t idx = static_cast<size_t>(gy) * n + gx;
 
-            // Panel 1: Top height (tops)
             const float norm = std::clamp((grid.tops[idx] - lo) * inv_range, 0.0f, 1.0f);
             const uint8_t p1r = static_cast<uint8_t>(22.0f + norm * 222.0f);
             const uint8_t p1g = static_cast<uint8_t>(30.0f + std::pow(norm, 0.85f) * 190.0f);
             const uint8_t p1b = static_cast<uint8_t>(46.0f + (1.0f - norm) * 90.0f + norm * 60.0f);
             put_px(pad + gx, py, p1r, p1g, p1b);
 
-            // Panel 2: Street Obstacles (coral) / Roofs (dark slate) / Open Lanes (warm gold)
             const bool solid = grid.air_map[idx] > 127u;
             const bool roof = grid.roof_cover[idx] > 127u;
             const float op = solid ? 0.0f : static_cast<float>(grid.air_map[idx]) / 127.0f;
@@ -1909,7 +1845,6 @@ bool write_map_grid_diagnostic_png(const std::filesystem::path& png_path, const 
             }
             put_px(pad * 2 + n + gx, py, p2r, p2g, p2b);
 
-            // Panel 3: Stacked Floor Layers
             const uint8_t fl = std::min<uint8_t>(grid.floor_slab_count[idx], 6u);
             put_px(pad * 3 + n * 2 + gx, py, kFloorPalette[fl][0], kFloorPalette[fl][1],
                    kFloorPalette[fl][2]);
@@ -1919,4 +1854,4 @@ bool write_map_grid_diagnostic_png(const std::filesystem::path& png_path, const 
     return write_png_rgba8(png_path, w, h, img.data(), out_error);
 }
 
-} // namespace dolly::map_grid
+}

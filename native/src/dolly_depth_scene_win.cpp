@@ -34,7 +34,7 @@ const GUID kCommandType = {
 std::atomic<std::uint64_t> next_epoch{0};
 std::atomic<std::uint64_t> gDrawCalls{0}, gMatchedDraws{0};
 std::atomic<bool> gHooksInstalled{false};
-std::atomic<std::uint32_t> gLastResult{1}; // SceneResult::missing
+std::atomic<std::uint32_t> gLastResult{1};
 enum class EventKind : std::uint32_t { none = 0, ready, clear, incompatible, uncalibrated };
 std::atomic<std::uint32_t> gLastEvent{0}, gConsumedEvent{0}, gConsumedTargets{0};
 const char* event_kind_name(std::uint32_t value) noexcept {
@@ -49,19 +49,10 @@ const char* event_kind_name(std::uint32_t value) noexcept {
 }
 std::mutex gDiagnosticMutex;
 char gLastRejected[160]{}, gConsumedRejected[160]{};
-// Sticky identity of the reviewed scene-target family observed at any
-// resolution, plus the recording size the tracker was built for. A depth take
-// that never verifies a frame is usually the game rendering the scene at
-// another size (upscaling or resolution scaling), with multisampling, or with
-// an unusable view or format. Naming the observed target and both sizes is
-// what turns that silent zero-frame take into an actionable message.
 char gFamilySeen[160]{};
 std::uint32_t gFamilyWidth = 0, gFamilyHeight = 0;
 std::uint64_t gFamilyDraws = 0;
 std::atomic<std::uint32_t> gRecordingWidth{0}, gRecordingHeight{0};
-// Last verified scene-target size. With upscaling or resolution scaling this
-// is below the recording size and is the resolution the paired depth data is
-// captured at.
 std::atomic<std::uint32_t> gSceneWidth{0}, gSceneHeight{0};
 std::mutex gFailureMutex;
 char gLastFailure[160]{}, gConsumedFailure[160]{};
@@ -96,10 +87,6 @@ const char* scene_result_name(SceneResult result) noexcept {
     return "unknown";
 }
 bool scene_name_matches(const char* name, std::uint32_t width, std::uint32_t height) noexcept {
-    // Reviewed family from both game captures:
-    // scratchrendertarget_<id>_<width>x<height>_<a>_<b>.vtex
-    // The middle ID and trailing pair are not stable runtime identifiers, so
-    // match the family plus the full resolution instead of one captured name.
     constexpr char prefix[] = "scratchrendertarget_";
     if (!name)
         return false;
@@ -113,9 +100,6 @@ bool scene_name_matches(const char* name, std::uint32_t width, std::uint32_t hei
     return std::strstr(name, resolution) != nullptr;
 }
 bool scene_family_name(const char* name) noexcept {
-    // Reviewed family only: scratchrendertarget_<id>_<width>x<height>_<a>_<b>.vtex
-    // The resolution is deliberately not compared here, so a target that
-    // differs only by size can still be recorded in the diagnostic.
     constexpr char prefix[] = "scratchrendertarget_";
     if (!name)
         return false;
@@ -145,7 +129,6 @@ void note_family(const char* name, std::uint32_t width, std::uint32_t height) no
 
 struct SceneResources {
     Com<ID3D11Texture2D> depth;
-    // Size of the reviewed scene target, in its own pixels.
     std::uint32_t width = 0, height = 0;
     std::array<Com<ID3D11Buffer>, kBindings> buffers;
     std::array<std::uint32_t, kBindings> sizes{};
@@ -195,7 +178,6 @@ void append_event(std::vector<Event>& events, Event event) {
                      events.end());
     }
     if (events.size() >= kMaxEvents) {
-        // Distinct-target alternation is bounded, so this stays a last resort.
         note_failure("event budget");
         events.erase(events.begin());
     }
@@ -248,12 +230,7 @@ struct SceneTracker::Impl {
     std::unordered_map<ID3D11DeviceContext*, Context> contexts;
     SceneFrame frame;
     Com<ID3D11Texture2D> first_source;
-    // Size of the first chosen target this frame. A larger reviewed target
-    // supersedes it (the scene can be rendered below the recording size with
-    // upscaling enabled); a smaller one never replaces the chosen scene.
     std::uint32_t first_width = 0, first_height = 0;
-    // Distinct reviewed scene targets observed this frame, for the diagnostic
-    // only. Bounded, so unusual frames cannot grow it.
     std::array<const void*, 16> seen_targets{};
     std::size_t seen_count = 0;
 
@@ -294,13 +271,6 @@ struct SceneTracker::Impl {
         result.p->GetDesc(&desc);
         D3D11_DEPTH_STENCIL_VIEW_DESC dsv{};
         view->GetDesc(&dsv);
-        // Reviewed scene-target family; the captured numeric ID is only one
-        // instance of it. The name is read before the property checks so a
-        // family target that cannot back a paired depth frame can be named in
-        // the diagnostic instead of being skipped without a reason. The target
-        // size is not compared with the recording: with upscaling or resolution
-        // scaling the game renders the scene below the swapchain size, and the
-        // paired depth is captured at the target's own resolution.
         char name[160]{};
         UINT size = sizeof(name) - 1;
         if (FAILED(result.p->GetPrivateData(WKPDID_D3DDebugObjectName, &size, name)) ||
@@ -359,15 +329,9 @@ struct SceneTracker::Impl {
                                                     : event.clear ? EventKind::clear
                                                                   : EventKind::ready),
                          std::memory_order_relaxed);
-        // Two different supported scene targets in one frame stay ambiguous.
         if (frame.result == SceneResult::ambiguous)
             return;
         if (event.incompatible_view) {
-            // Only an unsupported alteration of the chosen scene target can
-            // invalidate the sample. A later full supported scene draw rewrites
-            // that target and clears the state again, so depth prepasses or
-            // secondary passes cannot poison the whole frame. Unsupported draws
-            // on other family targets never touch the chosen scene.
             if (frame.resources && frame.resources->depth.p == event.source->depth.p) {
                 frame.resources.reset();
                 frame.result = SceneResult::incompatible_view;
@@ -376,12 +340,9 @@ struct SceneTracker::Impl {
             return;
         }
         if (event.uncalibrated) {
-            // A supported scene write with no per-view constants. It used this
-            // frame's camera, so the frame's verified projection still maps the
-            // target; keep the sample. Without one the frame stays unverified.
             const bool chosen = frame.resources && frame.resources->depth.p == event.source->depth.p;
             if (!chosen && frame.width && event.source->width < frame.width)
-                return; // a smaller family target cannot invalidate the chosen scene
+                return;
             if (!chosen) {
                 frame.resources.reset();
                 frame.result = SceneResult::missing;
@@ -397,11 +358,6 @@ struct SceneTracker::Impl {
             }
             return;
         }
-        // A supported scene draw. The reviewed family can appear at more than
-        // one size (upscaling or resolution scaling renders the scene below the
-        // recording size), so the largest full-target pass wins; a smaller
-        // family target never replaces the chosen scene, and two different
-        // targets of the same size stay ambiguous.
         if (first_source.p) {
             const bool same = first_source.p == event.source->depth.p;
             const auto chosen_area = std::uint64_t(first_width) * first_height;
@@ -504,7 +460,6 @@ void SceneTracker::draw(ID3D11DeviceContext* context) noexcept {
         UINT stencil = 0;
         context->OMGetDepthStencilState(&state.p, &stencil);
         D3D11_DEPTH_STENCIL_DESC desc{};
-        // A null state has enabled writes and the forward-Z LESS comparison.
         desc.DepthEnable = true;
         desc.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ALL;
         desc.DepthFunc = D3D11_COMPARISON_LESS;
@@ -521,12 +476,6 @@ void SceneTracker::draw(ID3D11DeviceContext* context) noexcept {
                                    viewport.MaxDepth == 1;
         const bool reversed_test = desc.DepthFunc == D3D11_COMPARISON_GREATER_EQUAL ||
                                    desc.DepthFunc == D3D11_COMPARISON_GREATER;
-        // An EQUAL test with writes can only store a depth that is already
-        // stored: the fragment passes only when its depth equals the stored
-        // value, and the write then stores that same value. Such a pass cannot
-        // alter the verified scene sample, so ignore it instead of treating it
-        // as an incompatible overwrite. A frame with no supported main pass
-        // still fails closed through the normal missing/cleared states.
         const bool value_preserving = desc.DepthFunc == D3D11_COMPARISON_EQUAL;
         const bool supported = full_viewport && reversed_test;
         const bool harmless = full_viewport && value_preserving;
@@ -548,8 +497,6 @@ void SceneTracker::draw(ID3D11DeviceContext* context) noexcept {
         auto* record = impl->record(context);
         if (!record)
             return;
-        // Reuse the previous event when the same scene target is drawn again
-        // without an intervening clear or unsupported overwrite.
         const bool reused = supported && !record->events.empty() &&
                             !record->events.back().clear &&
                             !record->events.back().incompatible_view &&
@@ -566,9 +513,6 @@ void SceneTracker::draw(ID3D11DeviceContext* context) noexcept {
             snapshot->width = texture_width;
             snapshot->height = texture_height;
         }
-        // Calibration is copied before the event is trusted. A supported draw
-        // without per-view constants keeps the frame's verified projection; an
-        // unsupported alteration still fails the frame closed.
         const bool usable = supported && impl->snapshot(context, *snapshot);
         const bool uncalibrated = supported && !usable;
         if (uncalibrated)
@@ -680,8 +624,6 @@ SceneFrame SceneTracker::consume(ID3D11DeviceContext* immediate) noexcept {
         gConsumedTargets.store(static_cast<std::uint32_t>(impl->seen_count),
                                std::memory_order_relaxed);
         impl->seen_count = 0;
-        // A frame boundary ends its failure history. Keeping an older frame's
-        // reason would explain the next frame with stale evidence.
         {
             std::unique_lock<std::mutex> failure(gFailureMutex, std::try_to_lock);
             if (failure.owns_lock()) {
@@ -745,9 +687,6 @@ const char* scene_diagnostic() noexcept {
     std::snprintf(scene, sizeof(scene), "%ux%u",
                   static_cast<unsigned>(gSceneWidth.load(std::memory_order_relaxed)),
                   static_cast<unsigned>(gSceneHeight.load(std::memory_order_relaxed)));
-    // Observed identity comes before the counters so the cause survives a
-    // bounded status message: the reviewed family size when one was seen, or
-    // the rejected scene-target name when it was not.
     char observed[224]{};
     if (family[0])
         std::snprintf(observed, sizeof(observed), "%ux%u x%llu", family_width, family_height,

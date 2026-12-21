@@ -2,8 +2,6 @@
 #include <cstdint>
 
 namespace dolly {
-// Suppressing a whole draw is only safe for one identified instance. A batch
-// can contain other players, so leave it untouched rather than guessing.
 inline bool hide_instance_index(unsigned instances, unsigned stride, unsigned base,
                                 std::uint64_t element, unsigned first, unsigned limit,
                                 unsigned& index) noexcept {
@@ -23,8 +21,6 @@ inline bool hide_owner_matches(std::uint64_t entry, std::uint32_t target,
     return target && std::uint32_t(entry) == target &&
            (tag == now || std::uint32_t(tag + 1) == now);
 }
-// A fingerprint of the 32-byte CPU instance record a producer wrote for one
-// instance slot. Never 0, so 0 can mean "not recorded".
 inline std::uint64_t hide_record_fingerprint(const std::uint32_t* record) noexcept {
     std::uint64_t hash = 1469598103934665603ull;
     for (unsigned i = 0; i < 8; ++i) {
@@ -51,4 +47,4 @@ inline bool stage_hide_matches(std::uint64_t entry, std::uint32_t stage, std::ui
         return true;
     return stored_record == live_record;
 }
-} // namespace dolly
+}

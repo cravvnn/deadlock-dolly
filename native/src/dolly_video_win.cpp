@@ -38,7 +38,6 @@ namespace dolly::video {
 namespace {
 constexpr unsigned kSlots = 3;
 constexpr std::size_t kCameraFrameLimit = 262144;
-// Sized for an 8K backbuffer (high-resolution stills); 4K takes are unchanged.
 constexpr std::uint64_t kMemoryLimit = 2048ULL * 1024 * 1024;
 constexpr UINT kMaxDimension = 8192;
 template <class T> struct Com {
@@ -123,7 +122,7 @@ struct CpuFrame {
 };
 struct Session {
     std::wstring path;
-    std::wstring staging; // The take's file until publish_take renames it to path.
+    std::wstring staging;
     std::uint32_t fps = 30, bitrate = 20000000;
     Encoder encoder = Encoder::media_foundation;
     Codec codec = Codec::auto_select;
@@ -137,27 +136,21 @@ struct Session {
     bool white_clear = false;
     bool camera_enabled = false;
     bool camera_only = false;
-    std::uint64_t camera_view_serial = 0; // Present owner only.
+    std::uint64_t camera_view_serial = 0;
     const char* camera_partial = nullptr;
     std::uint32_t max_frames = 0;
-    // Motion blur (B-18). Inactive ({1, 1, 0}) unless the take asked for it.
     shutter::Plan shutter;
     std::uint32_t shutter_angle = 180;
-    // Whether the accumulator sums in float32 (false: the half-float
-    // fallback). Written once by the render callback before configured=true.
     bool shutter_float32 = true;
-    // Depth layer folder and its ProRes master, derived from the color path's
-    // parent when depth is enabled: <color parent>\depth\depth.mov.
     std::wstring depth_directory, depth_video_path;
     ShotRange shot;
     ShotClockTrace shot_clock;
-    std::vector<CameraFrame> camera_trace;     // Touched only by the encoder thread.
-    std::vector<MovieAudioSample> audio_trace; // Only successfully written frames.
+    std::vector<CameraFrame> camera_trace;
+    std::vector<MovieAudioSample> audio_trace;
     const char* audio_partial = nullptr;
     CaptureTrace capture_trace;
-    depth::Sequence depth_output; // Touched only by the encoder thread.
+    depth::Sequence depth_output;
     std::wstring ffmpeg;
-    // Published once by the render callback before configured=true.
     std::uint32_t width = 0, height = 0;
     bool rgba = false;
     std::atomic<bool> configured{false}, ready{false}, stopping{false}, cancel{false}, done{false};
@@ -165,40 +158,25 @@ struct Session {
     std::atomic<State> state{State::starting};
     std::atomic<HRESULT> error{S_OK};
     std::atomic<const wchar_t*> error_text{L""};
-    // Backing store for a dynamically composed error (FFmpeg stderr). Filled
-    // once before error_text is published; never mutated afterwards.
     wchar_t error_buffer[256]{};
     std::atomic<std::uint64_t> written{0}, dropped{0}, duration{0};
-    // Depth-only diagnostics: pre-play frames are skipped because depth needs
-    // an exact replay time. Zero color frames plus non-zero skips identifies a
-    // shot that never started, instead of a silent empty take.
     std::atomic<std::uint64_t> depth_skips{0}, depth_skip_since{0}, scene_skip_since{0};
     std::atomic<double> depth_last_replay{-2.0};
-    // Last authored-path time submitted. The path clamps at its end, so
-    // duplicate clamped frames are dropped to keep every take the same length.
     std::atomic<double> shot_last_replay{-1.0};
-    // Capture-path accounting for zero-frame diagnosis.
     std::atomic<std::uint64_t> capture_calls{0}, capture_not_ready{0}, capture_preplay{0},
         capture_scene_skips{0}, capture_dropped{0}, capture_submitted{0}, capture_produced{0};
-    // The render callback is the sole producer, the encoder the sole consumer.
     CpuFrame cpu[kSlots];
     std::atomic<std::uint64_t> produced{0}, consumed{0}, gpu_pending{0};
     std::atomic<std::uint64_t> first_qpc{0}, stop_qpc{0};
     std::uint64_t frequency = 1;
     std::mutex wait_mutex;
     std::condition_variable wake;
-    // FFmpeg children that stop(true), a failure or a write stall may
-    // terminate from another thread; see ChildRegistry. inputs_closed marks
-    // the end of pipe writes: after it the encoder bounds its own wait for
-    // FFmpeg. It is set under stall_mutex so a write-stall failure can never
-    // end an FFmpeg that is already finalizing.
     std::mutex child_mutex;
     ChildRegistry<HANDLE, 2> children;
     std::mutex stall_mutex;
     std::condition_variable stall_wake;
     std::atomic<bool> inputs_closed{false};
     std::atomic<std::uint64_t> pipe_writes{0};
-    // GetTickCount64 when the editor closed; bounds finishing (kShutdownFinalizeMs).
     std::atomic<std::uint64_t> closing_at{0};
 };
 struct GpuSlot {
@@ -218,7 +196,7 @@ struct SubFrame {
 struct RenderResources {
     // These objects are touched only under the caller's Present/Resize lock.
     std::shared_ptr<Session> owner;
-    IDXGISwapChain* swapchain = nullptr; // Identity only; never dereferenced later.
+    IDXGISwapChain* swapchain = nullptr;
     ID3D11Device* device = nullptr;
     GpuSlot slots[kSlots];
     Com<ID3D11Texture2D> resolved;
@@ -236,7 +214,6 @@ struct RenderResources {
         }
         depth_queue.reset();
         resolved.reset();
-        // Drops any open motion-blur frame and every accumulator resource.
         accumulator.release();
         sub = {};
         if (owner)
@@ -251,9 +228,6 @@ struct RenderResources {
 };
 std::mutex control_mutex;
 std::shared_ptr<Session> current;
-// The native DLL stays resident until process exit. A process-lifetime thread
-// holder avoids std::thread's terminating destructor during abrupt ExitProcess;
-// normal session cleanup still explicitly joins through shutdown().
 std::thread* encoder_thread = nullptr;
 std::atomic<unsigned> deferred_stop{0};
 std::atomic<std::uint64_t> deferred_stop_qpc{0};
@@ -268,7 +242,6 @@ struct CachedStatus {
     std::atomic<bool> fixed_step{false};
     std::atomic<std::uint8_t> plate{0};
     std::atomic<bool> clean_world_plate{false};
-    // Motion blur of the cached take (B-18): sharp sub-frame, samples and sub_steps.
     std::atomic<std::uint32_t> shutter_samples{1}, shutter_sub_steps{1}, shutter_sharp{0};
 } cached;
 // The take whose error text the cached snapshot reports. Holding it keeps a
@@ -289,7 +262,6 @@ void clear_cached_plate(const Session* finished) noexcept {
     cached.shutter_sharp.store(0, std::memory_order_release);
 }
 RenderResources gpu;
-// Post-FX grain on resolved motion-blur frames (set once by the overlay).
 std::atomic<ResolveHook> gResolveHook{nullptr};
 // Published by the bridge for every successful Mode::Play path evaluation.
 // The recorder pairs frames with the native authored path directly instead of
@@ -303,25 +275,19 @@ std::mutex gCameraMutex;
 CameraSample gCamera{};
 bool gCameraValid = false;
 double gCameraPhase = -1;
-std::uint64_t gCameraSerial = 0; // Protected by gCameraMutex.
+std::uint64_t gCameraSerial = 0;
 
 std::uint64_t now_qpc() noexcept {
     LARGE_INTEGER result{};
     QueryPerformanceCounter(&result);
     return std::uint64_t(result.QuadPart);
 }
-// A blocked WriteFile to an FFmpeg pipe returns only when its reader exits, so
-// cancellation and failure end the children instead of waiting on them.
 void terminate_children(Session& s) noexcept {
     std::lock_guard<std::mutex> lock(s.child_mutex);
     s.children.stop([](HANDLE process) { TerminateProcess(process, 1); });
 }
-// Measured capture speed of this session's completed fixed-step takes, one per
-// take kind; read by the Export drawer's estimate from the overlay thread.
 std::atomic<double> learned_rates[estimate::kRateKinds]{};
 void remember_capture_rate(const Session& s) noexcept {
-    // Only the export's color take: layer passes (world, players, effects)
-    // cost differently per frame and would mislead the next estimate.
     if (!s.fixed_step || s.camera_only ||
         (s.plate != Plate::Unspecified && s.plate != Plate::Color))
         return;
@@ -329,7 +295,6 @@ void remember_capture_rate(const Session& s) noexcept {
         s.written.load(std::memory_order_acquire),
         estimate::elapsed(s.first_qpc.load(std::memory_order_acquire),
                           s.stop_qpc.load(std::memory_order_acquire), s.frequency));
-    // Stored in engine frames per second, so one number serves every motion-blur setting.
     if (rate > 0)
         learned_rates[estimate::rate_kind(s.depth_enabled, s.depth_exr)].store(
             rate * double(s.shutter.sub_steps), std::memory_order_relaxed);
@@ -376,12 +341,6 @@ void quiesce_producers(Session& s) noexcept {
     while (s.producer_active.load(std::memory_order_seq_cst))
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
 }
-// The one cancel decision for finalization, taken after quiesce_producers().
-// stop(true) or a Present's deferred stop can still set cancel until done is
-// published; re-reading it could delete the color file but keep depth, or keep
-// the files and sidecars while reporting the take cancelled. Cancel is
-// monotonic, so earlier reads that saw it agree with this snapshot; a cancel
-// after this point is too late and the take completes consistently.
 bool decide_cancel(Session& s) noexcept {
     apply_deferred_stop(s);
     return s.cancel.load(std::memory_order_acquire);
@@ -404,9 +363,6 @@ void publish_error(Session& s, HRESULT hr, const wchar_t* message, std::size_t l
 void fail(Session& s, HRESULT hr, const wchar_t* message) noexcept {
     publish_error(s, hr, message, message ? wcsnlen(message, 255) : 0);
 }
-// A complete take moves from its .partial name to the requested one. No
-// MOVEFILE_REPLACE_EXISTING: a file that appeared there meanwhile is not ours,
-// so the take stays under its .partial name and the recording reports why.
 void publish_take(Session& s) noexcept {
     if (s.staging == s.path ||
         MoveFileExW(s.staging.c_str(), s.path.c_str(), MOVEFILE_WRITE_THROUGH))
@@ -428,9 +384,6 @@ void publish_take(Session& s) noexcept {
 bool active(State state) noexcept {
     return state == State::starting || state == State::recording || state == State::finalizing;
 }
-// Optional metadata is written to a CREATE_NEW temporary, flushed to disk and
-// renamed without replacing anything, so a failure never leaves a partial file
-// under the final name or overwrites a foreign one. False means not published.
 template <class Write>
 bool publish_sidecar(const Session& s, const std::wstring& destination, Write write) noexcept {
     std::wstring temporary;
@@ -458,7 +411,6 @@ bool publish_sidecar(const Session& s, const std::wstring& destination, Write wr
         write(file);
         const bool flushed = std::fflush(file) == 0 && std::ferror(file) == 0 && _commit(fd) == 0;
         const bool closed = std::fclose(file) == 0;
-        // No MOVEFILE_REPLACE_EXISTING: an existing destination is never ours.
         const bool published =
             flushed && closed &&
             MoveFileExW(temporary.c_str(), destination.c_str(), MOVEFILE_WRITE_THROUGH) != 0;
@@ -471,7 +423,6 @@ bool publish_sidecar(const Session& s, const std::wstring& destination, Write wr
         return false;
     }
 }
-// Sidecar metadata is additive; a failed write never invalidates the video.
 bool write_shot_sidecar(const Session& s) noexcept {
     std::string leaf;
     try {
@@ -520,8 +471,6 @@ bool write_shot_sidecar(const Session& s) noexcept {
                              static_cast<unsigned long long>(t.end), t.phase, t.pending,
                              static_cast<unsigned>(t.outcome), static_cast<unsigned long long>(t.missed));
             }
-            // Motion blur only (B-18); without it no key is written and the
-            // sidecar keeps its exact bytes.
             if (s.shutter.active())
                 std::fprintf(file,
                              "\n  ],\n  \"shutter\": {\"samples\": %u, \"sub_steps\": %u, "
@@ -553,8 +502,6 @@ bool write_shot_sidecar(const Session& s) noexcept {
         return false;
     }
 }
-// Optional metadata has independent ownership and finalization: failure never
-// removes a valid video, overwrites a foreign sidecar, or masquerades as complete.
 bool write_camera_sidecar(const Session& s) noexcept {
     if (!s.camera_enabled)
         return true;
@@ -651,8 +598,6 @@ HRESULT try_open_writer(MediaApi& api, const Session& s, IMFByteStream* file, BO
         hr = input->SetUINT32(MF_MT_DEFAULT_STRIDE, s.width);
     if (SUCCEEDED(hr))
         hr = writer->SetInputMediaType(stream, input.p, nullptr);
-    // The sink writer's default throttling stays enabled: any encoder
-    // backpressure waits here on this worker, never on the render thread.
     if (SUCCEEDED(hr))
         hr = writer->BeginWriting();
     if (FAILED(hr))
@@ -662,13 +607,8 @@ HRESULT try_open_writer(MediaApi& api, const Session& s, IMFByteStream* file, BO
 
 HRESULT begin_writer(MediaApi& api, Session& s, Com<IMFByteStream>& file,
                      Com<IMFSinkWriter>& writer, DWORD& stream, bool& created) {
-    // This operation atomically refuses existing files, including races after
-    // a file picker/launcher existence check. It never truncates another file.
     if (GetFileAttributesW(s.path.c_str()) != INVALID_FILE_ATTRIBUTES)
         return HRESULT_FROM_WIN32(ERROR_FILE_EXISTS);
-    // Try hardware Main / default profile first, then fall back to software
-    // MFTs (Main / Base / default). Hardware MFTs and Baseline profile often
-    // reject 1440p, 4K or >60 FPS on Windows 10/11 drivers.
     struct Attempt {
         BOOL hardware;
         UINT32 profile;
@@ -682,9 +622,6 @@ HRESULT begin_writer(MediaApi& api, Session& s, Com<IMFByteStream>& file,
     };
     HRESULT first_err = E_FAIL;
     for (std::size_t i = 0; i < std::size(kAttempts); ++i) {
-        // Releasing a failed IMFSinkWriter shuts down its MPEG-4 sink and
-        // closes the IMFByteStream it was given, so each retry opens a fresh
-        // byte stream on the already-claimed staging file.
         const MF_FILE_OPENMODE mode =
             i == 0 ? MF_OPENMODE_FAIL_IF_EXIST : MF_OPENMODE_DELETE_IF_EXIST;
         HRESULT hr = api.MFCreateFile(MF_ACCESSMODE_WRITE, mode, MF_FILEFLAGS_NONE,
@@ -726,8 +663,6 @@ HRESULT make_sample(MediaApi& api, const Session& s, const CpuFrame& frame,
         hr = sample->SetSampleTime(LONGLONG(frame.pts));
     return hr;
 }
-// Metadata follows successful output writes, not GPU submissions that may still
-// be pending at stop. Only the encoder worker mutates the written-frame range.
 void observe_written_frame(Session& s, const FrameStamp& stamp, double video_time) noexcept {
     const auto index = s.written.fetch_add(1, std::memory_order_relaxed);
     s.shot.observe(index, stamp.phase);
@@ -805,9 +740,6 @@ HRESULT consume_frame(MediaApi& api, Session& s, IMFSinkWriter* writer, DWORD st
     previous_stamp = stamp;
     return S_OK;
 }
-// ---- FFmpeg external-encoder backend -------------------------------------
-// The capture path above is unchanged: this backend only replaces the sink
-// that consumes owned CPU frames, so a slow encoder can never stall rendering.
 void fail_text(Session& s, HRESULT hr, const std::wstring& message) noexcept {
     publish_error(s, hr, message.c_str(), message.size());
 }
@@ -840,10 +772,6 @@ std::wstring narrow_to_wide(const char* text) {
     converted.resize(static_cast<std::size_t>(wide) - 1);
     return converted;
 }
-// A depth take never opens without a verified scene frame. When the whole
-// take was skipped by the scene gate, lead with that and the scene observer's
-// last reason (observed target, size, recording size): the published error is
-// capped, so the cause must come before any counters.
 std::wstring zero_frame_message(const Session& s) {
     const auto skips = s.capture_scene_skips.load(std::memory_order_relaxed);
     if (s.depth_enabled && skips) {
@@ -887,7 +815,7 @@ std::uint32_t default_quality(Codec codec) noexcept {
     switch (codec) {
     case Codec::h264_mf:
     case Codec::lossless:
-        return 0; // bitrate / lossless: no constant-quality value
+        return 0;
     default:
         return 20;
     }
@@ -965,9 +893,6 @@ std::wstring build_ffmpeg_command(const Session& s) {
         break;
     }
     if (codec != Codec::lossless) {
-        // Raw game RGB has no color metadata. Set both the actual conversion
-        // and the frame/output tags; output options alone can leave primaries
-        // and transfer characteristics unspecified in the encoded file.
         cmd += L" -vf scale=out_color_matrix=bt709:out_range=tv,"
                L"setparams=range=limited:color_primaries=bt709:color_trc=bt709:colorspace=bt709"
                L" -pix_fmt yuv420p -colorspace bt709 -color_primaries bt709"
@@ -985,11 +910,6 @@ std::wstring build_ffmpeg_command(const Session& s) {
     cmd += quote_arg(s.staging);
     return cmd;
 }
-// The paired depth master is a 10-bit ProRes 4444 .mov fed with linear
-// gray16 samples. The 0..kDepthUnitMax mapping is documented in the layer's
-// manifest.json; the float EXR sequence stays an optional precision master.
-// The stream size is the verified scene target's size, which can be below the
-// color recording when the game renders the scene at an internal resolution.
 std::wstring build_depth_command(const Session& s, std::uint32_t width, std::uint32_t height) {
     std::wstring cmd = quote_arg(s.ffmpeg);
     cmd += L" -hide_banner -loglevel error -nostdin -n";
@@ -1014,9 +934,6 @@ HRESULT write_all(Session& s, HANDLE pipe, const void* data, std::size_t bytes) 
     }
     return S_OK;
 }
-// Ends the pipe writes once they stall after a stop (WriteStallWatch). The
-// encoder thread cannot do this itself while it is blocked in WriteFile. The
-// failure is published under stall_mutex only while inputs are still open.
 class WriteStallGuard {
 public:
     explicit WriteStallGuard(Session& s) : s_(s), thread_([this] { run(); }) {}
@@ -1106,7 +1023,6 @@ struct Child {
         }
     }
 };
-// Any change in the child's transfer counts or CPU time counts as progress.
 std::uint64_t child_activity(HANDLE process) noexcept {
     std::uint64_t total = 0;
     IO_COUNTERS io{};
@@ -1119,7 +1035,6 @@ std::uint64_t child_activity(HANDLE process) noexcept {
     return total;
 }
 enum class Finish { exited, stalled, cancelled };
-// Waits for an encoder whose input is closed while it keeps making progress.
 Finish wait_for_finish(Session& s, HANDLE process, FinalizeWatch& watch) noexcept {
     while (WaitForSingleObject(process, 250) == WAIT_TIMEOUT) {
         apply_deferred_stop(s);
@@ -1133,9 +1048,6 @@ Finish wait_for_finish(Session& s, HANDLE process, FinalizeWatch& watch) noexcep
     apply_deferred_stop(s);
     return s.cancel.load(std::memory_order_acquire) ? Finish::cancelled : Finish::exited;
 }
-// Names the first failing write stage and appends the first diagnostic from that
-// child's stderr, so a stopped take keeps its cause in the media error even
-// though the temporary FFmpeg logs are removed during cleanup.
 enum class WriteStage { color_pipe, depth_sequence, depth_pipe };
 const wchar_t* write_stage_name(WriteStage stage) noexcept {
     switch (stage) {
@@ -1220,10 +1132,6 @@ bool spawn_encoder(Session& s, Child& child, const std::wstring& command,
         error = L"FFmpeg could not start. Check the selected ffmpeg.exe path and codec support.";
         return false;
     }
-    // Bind FFmpeg to a kill-on-close Job Object before resuming so an abrupt
-    // game crash never leaves a zombie encoder holding the output file open.
-    // Best-effort: if an unusual sandbox denies nested job assignment, still
-    // resume FFmpeg so recording never breaks.
     HANDLE job = CreateJobObjectW(nullptr, nullptr);
     if (job) {
         JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
@@ -1257,9 +1165,6 @@ bool spawn_depth_ffmpeg(Session& s, Child& child, std::uint32_t width, std::uint
     return spawn_encoder(s, child, build_depth_command(s, width, height), s.depth_video_path,
                          L"depth", error);
 }
-// Called only after the render producer is quiescent and CPU draining has ended.
-// FFmpeg rawvideo cannot represent a hole in its constant-rate input. Fixed-step
-// exports promise every captured frame regardless of the selected encoder.
 void reject_incomplete_take(Session& s, bool& finalized, bool cancelled) noexcept {
     if (!finalized || cancelled || FAILED(s.error.load()) ||
         !(s.fixed_step || s.encoder == Encoder::ffmpeg) || !s.dropped.load())
@@ -1271,8 +1176,6 @@ void reject_incomplete_take(Session& s, bool& finalized, bool cancelled) noexcep
 }
 
 void encode_ffmpeg(std::shared_ptr<Session> s) noexcept {
-    // A finalization that stopped making progress fails the take but keeps
-    // its files: a long take is never deleted because FFmpeg was slow.
     bool created = false, finalized = false, wrote_any = false, keep_unfinished = false;
     std::uint64_t frames = 0;
     Child child, depth_child;
@@ -1300,10 +1203,6 @@ void encode_ffmpeg(std::shared_ptr<Session> s) noexcept {
             } else {
                 created = true;
                 stall_guard = std::make_unique<WriteStallGuard>(*s);
-                // The depth encoder starts with the first verified depth frame:
-                // only then is the scene target's size (and therefore the raw
-                // stream size) known, which can be below the color size when
-                // the game renders the scene at an internal resolution.
                 if (s->depth_enabled &&
                     !s->depth_output.begin(s->depth_directory.c_str(), s->depth_exr, true, s->width,
                                            s->height))
@@ -1318,11 +1217,6 @@ void encode_ffmpeg(std::shared_ptr<Session> s) noexcept {
                 }
             }
         }
-        // One paired write: color frame to the main encoder, linear depth to
-        // the ProRes depth.mov and the optional EXR/preview sequence. Pairing
-        // is by frame index so a slow depth writer fails the take instead of
-        // silently diverging the two masters. The first failure records which
-        // stage failed so the media error can carry its FFmpeg stderr tail.
         WriteStage write_stage = WriteStage::color_pipe;
         const auto write_frame = [&](const CpuFrame& frame) -> HRESULT {
             write_stage = WriteStage::color_pipe;
@@ -1335,8 +1229,6 @@ void encode_ffmpeg(std::shared_ptr<Session> s) noexcept {
             if (!s->depth_output.write(frame.depth, frame.pts))
                 return s->depth_output.error();
             if (!depth_child.process) {
-                // The raw stream size is the verified scene target's size,
-                // known once the first depth frame exists.
                 write_stage = WriteStage::depth_pipe;
                 std::wstring error;
                 if (!spawn_depth_ffmpeg(*s, depth_child, frame.depth.frame.width,
@@ -1359,8 +1251,6 @@ void encode_ffmpeg(std::shared_ptr<Session> s) noexcept {
             }
             return S_OK;
         };
-        // Writes the oldest queued frame. False once the failure is recorded,
-        // with the live or finishing wording for the color or paired take.
         const auto write_next = [&](const wchar_t* color_failed,
                                     const wchar_t* paired_failed) -> bool {
             const auto read = s->consumed.load(std::memory_order_relaxed);
@@ -1370,8 +1260,6 @@ void encode_ffmpeg(std::shared_ptr<Session> s) noexcept {
             s->consumed.store(read + 1, std::memory_order_release);
             notify_all_locked(*s);
             if (FAILED(hr)) {
-                // Cancellation ends FFmpeg to release a blocked write; the
-                // broken pipe that follows is not an encoder failure.
                 if (s->cancel.load(std::memory_order_acquire))
                     return false;
                 std::wstring message = s->depth_enabled ? paired_failed : color_failed;
@@ -1381,7 +1269,6 @@ void encode_ffmpeg(std::shared_ptr<Session> s) noexcept {
             }
             wrote_any = true;
             ++frames;
-            // Raw frames are piped at a constant rate: frame N is at N / fps.
             observe_written_frame(*s, stamp,
                                   double(frames - 1) / std::max<std::uint32_t>(1, s->fps));
             s->duration.store(frames * 10000000ull / std::max<std::uint32_t>(1, s->fps),
@@ -1636,7 +1523,6 @@ void encode(std::shared_ptr<Session> s) noexcept {
                 }
             }
         }
-        // Encodes the oldest queued frame. False once the failure is recorded.
         const auto consume_next = [&](const wchar_t* failed) -> bool {
             const HRESULT hr =
                 consume_frame(api, *s, writer.p, stream, previous, previous_pts, previous_stamp);
@@ -1666,13 +1552,7 @@ void encode(std::shared_ptr<Session> s) noexcept {
             s->wake.wait_for(lock, std::chrono::milliseconds(5));
         }
         quiesce_producers(*s);
-        // No Present after alt-tab/shutdown is required to finish the file.
-        // Pending GPU copies are counted as lost, then released at the next
-        // serialized render/reset boundary, never by the encoder thread.
         s->dropped.fetch_add(s->gpu_pending.exchange(0), std::memory_order_relaxed);
-        // A Present may have published one last CPU frame while the worker
-        // observed the stop deadline. With the producer now quiescent, drain
-        // the bounded CPU queue before finalizing instead of silently losing it.
         while (writer.p && !s->cancel.load() && SUCCEEDED(s->error.load()) &&
                s->consumed.load() != s->produced.load(std::memory_order_acquire)) {
             if (!consume_next(L"Video encoding failed while finishing the last frames."))
@@ -1683,9 +1563,6 @@ void encode(std::shared_ptr<Session> s) noexcept {
             const auto last = s->stop_qpc.load(std::memory_order_acquire);
             const auto elapsed =
                 last > first ? clock_units(last - first, s->frequency, 10000000) : 0;
-            // A hard cap closes admission at the last copy, so wall-time stop
-            // can coincide with that sample's PTS. Give it a full nominal
-            // duration rather than a sub-tick duration the MP4 muxer rounds to0.
             const auto end = final_sample_end(
                 previous_pts, (s->fixed_step || s->max_frames) ? s->fps : 0, elapsed);
             HRESULT hr =
@@ -1731,8 +1608,6 @@ void encode(std::shared_ptr<Session> s) noexcept {
         if (!finalized || cancelled)
             s->depth_output.discard();
     }
-    // Delete only an output atomically created by this recording, never an
-    // existing destination rejected by MF_OPENMODE_FAIL_IF_EXIST.
     if (created && (!finalized || cancelled))
         DeleteFileW(s->staging.c_str());
     if (created && finalized && !cancelled && SUCCEEDED(s->error.load()))
@@ -1758,8 +1633,6 @@ bool initialize_resources(Session& s, IDXGISwapChain* swapchain, ID3D11Device* d
     const bool bgra =
         desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM || desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;
     const auto bytes = std::uint64_t(desc.Width) * desc.Height * 4;
-    // Three GPU textures, three CPU frames, one optional resolve texture and
-    // two NV12 samples: a fixed bound independent of recording length.
     if ((!rgba && !bgra) || !desc.Width || !desc.Height || (desc.Width & 1) || (desc.Height & 1) ||
         desc.Width > kMaxDimension || desc.Height > kMaxDimension ||
         (s.depth_enabled ? bytes * 16 > kMemoryLimit * 2 : bytes * 8 > kMemoryLimit) ||
@@ -1768,11 +1641,8 @@ bool initialize_resources(Session& s, IDXGISwapChain* swapchain, ID3D11Device* d
              L"Recording requires an even-sized SDR BGRA/RGBA backbuffer, up to 8192 x 8192.");
         return false;
     }
-    // Motion blur (B-18) adds the accumulator to the same bound: float32 costs
-    // 6 x bytes (sum 4, source 1, resolved 1), the half-float fallback 4 x bytes.
     bool shutter_float32 = false;
     if (shutter::needs_accumulator(s.shutter, s.plate)) {
-        // The same bound as above (bytes x 8 with or without depth) plus the accumulator.
         const bool fits32 = bytes * 8 + bytes * 6 <= kMemoryLimit;
         const bool fits16 = bytes * 8 + bytes * 4 <= kMemoryLimit;
         if (!fits16) {
@@ -1810,7 +1680,6 @@ bool initialize_resources(Session& s, IDXGISwapChain* swapchain, ID3D11Device* d
         fail(s, hr, L"DirectX 11 could not allocate the bounded video readback buffers.");
         return false;
     }
-    // A shader or allocation failure fails the take before any output exists.
     if (shutter::needs_accumulator(s.shutter, s.plate)) {
         if (!gpu.accumulator.prepare(device, desc, s.shutter.samples, shutter_float32) &&
             (!shutter_float32 || !gpu.accumulator.prepare(device, desc, s.shutter.samples, false))) {
@@ -1853,14 +1722,11 @@ bool start(const Options& options) noexcept {
              options.fps != 600) ||
             options.bitrate < 1000000 || options.bitrate > 100000000 || options.max_frames > 65535)
             return false;
-        // Motion blur: a preset, fixed-step only, never camera-only.
         const auto angle = static_cast<std::uint32_t>(options.shutter_angle_deg);
         if (!shutter::valid_samples(options.shutter_samples) ||
             !(float(angle) == options.shutter_angle_deg) || !shutter::valid_angle(angle) ||
             (options.shutter_samples > 1 && (!options.fixed_step || options.camera_only)))
             return false;
-        // Refuse relative paths and URLs. The picker passes an absolute local
-        // or UNC destination. FFmpeg lossless output uses Matroska (.mkv).
         const auto length = std::wcslen(path);
         const bool mp4 = length >= 4 && _wcsicmp(path + length - 4, L".mp4") == 0;
         const bool mkv = length >= 4 && _wcsicmp(path + length - 4, L".mkv") == 0;
@@ -1933,8 +1799,6 @@ bool start(const Options& options) noexcept {
         if (options.ffmpeg)
             next->ffmpeg = options.ffmpeg;
         if (next->depth_enabled) {
-            // The depth master is a ProRes .mov from the external encoder; the
-            // built-in Media Foundation sink cannot write it.
             if (next->encoder != Encoder::ffmpeg)
                 return false;
             const auto slash = next->path.find_last_of(L"\\/");
@@ -2096,7 +1960,6 @@ std::uint32_t fixed_step_fps() noexcept {
     const auto fps = cached.fps.load(std::memory_order_acquire);
     if (fps != 30 && fps != 60 && fps != 120 && fps != 300 && fps != 600)
         return 0;
-    // Motion blur (B-18): every engine frame is one step of fps x sub_steps.
     const auto plan = shutter_plan();
     return fps * plan.sub_steps;
 }
@@ -2114,7 +1977,6 @@ ShutterPlan shutter_plan() noexcept {
     plan.samples = cached.shutter_samples.load(std::memory_order_acquire);
     plan.sub_steps = cached.shutter_sub_steps.load(std::memory_order_acquire);
     plan.sharp = cached.shutter_sharp.load(std::memory_order_acquire);
-    // A torn read of the three values falls back to off.
     const auto expected =
         shutter::plan(plan.samples, plan.sub_steps == plan.samples        ? 360u
                                     : plan.sub_steps == plan.samples * 2 ? 180u
@@ -2133,8 +1995,6 @@ void set_resolve_hook(ResolveHook hook) noexcept {
 Plate current_plate() noexcept {
     std::unique_lock<std::mutex> lock(control_mutex, std::try_to_lock);
     if (lock.owns_lock()) {
-        // A finished (done) take no longer owns the plate: Clean World and
-        // Sky passes end with it.
         const bool active = current && !current->done.load(std::memory_order_acquire);
         const auto plate = active ? current->plate : Plate::Unspecified;
         cached.plate.store(static_cast<std::uint8_t>(plate), std::memory_order_release);
@@ -2186,16 +2046,11 @@ bool path_replay_time(double& seconds) noexcept {
     seconds = phase;
     return true;
 }
-// Finalizing still needs Presents: the copy submitted on the last recording
-// Present is read back by the next capture(), which admits no new frame once
-// the take is stopping. Without it that frame is counted as lost.
 bool present_should_capture(State state, bool editor_focused) noexcept {
     return editor_focused || active(state);
 }
 namespace {
 enum class DepthStep { queued, skipped, failed };
-// Queues the paired depth sample for output frame gpu.submitted. `skipped`: the
-// first frame's scene is not ready yet (transition frames), nothing captured.
 DepthStep enqueue_depth(Session& s, ID3D11Device* device, ID3D11DeviceContext* context,
                         const depth::SceneFrame* scene, double replay_time) noexcept {
     depth::ProjectionBuffer calibration[14]{};
@@ -2213,12 +2068,6 @@ DepthStep enqueue_depth(Session& s, ID3D11Device* device, ID3D11DeviceContext* c
         fail_text(s, E_FAIL, message);
     };
     if (!scene_ready) {
-        // A prepared take can present transition frames first: the scene
-        // target may be cleared or overwritten by an unsupported pass
-        // (for example a full-viewport ALWAYS write) before the world pass
-        // renders. Nothing has been captured yet, so skip the color+depth
-        // pair instead of failing; a bounded budget still ends a take that
-        // never produces a verified frame.
         if (gpu.submitted == 0) {
             const auto skips =
                 s.capture_scene_skips.fetch_add(1, std::memory_order_relaxed) + 1;
@@ -2244,14 +2093,9 @@ DepthStep enqueue_depth(Session& s, ID3D11Device* device, ID3D11DeviceContext* c
         return DepthStep::failed;
     }
     if (!std::isfinite(replay_time) || replay_time < 0) {
-        // The pre-play skip above normally prevents this; keep the guard
-        // so an unpaired frame can never be captured.
         fail_scene();
         return DepthStep::failed;
     }
-    // The depth data is captured at the scene target's own size. It can be
-    // below the color recording when the game renders the scene at an
-    // internal resolution with upscaling or resolution scaling.
     const depth::Frame metadata{scene->width, scene->height, gpu.submitted, replay_time, {}};
     if (gpu.depth_queue.enqueue(device, context, scene->texture(), metadata, calibration,
                                 count) != depth::ReadbackResult::ready) {
@@ -2260,7 +2104,6 @@ DepthStep enqueue_depth(Session& s, ID3D11Device* device, ID3D11DeviceContext* c
     }
     return DepthStep::queued;
 }
-// The single-frame path's copy of the presented frame into its staging slot.
 void copy_backbuffer(ID3D11DeviceContext* context, GpuSlot& slot, ID3D11Texture2D* backbuffer,
                      const D3D11_TEXTURE2D_DESC& desc) noexcept {
     if (gpu.resolved.p) {
@@ -2270,23 +2113,15 @@ void copy_backbuffer(ID3D11DeviceContext* context, GpuSlot& slot, ID3D11Texture2
         context->CopyResource(slot.staging.p, backbuffer);
     }
 }
-// Submits the frame in `slot` at the take's frame-index timestamp.
 void submit_frame(Session& s, GpuSlot& slot, std::uint64_t pts) noexcept {
     slot.stamp.capture_time = double(pts) / 10000000.0;
     slot.pts = pts;
     ++gpu.submitted;
     const auto admitted = s.capture_submitted.fetch_add(1, std::memory_order_relaxed) + 1;
     s.gpu_pending.store(gpu.submitted - gpu.drained, std::memory_order_release);
-    // Publish the last pending copy BEFORE asking the encoder to finalize.
-    // Later Presents provide completion-only drain; no extra copy is admitted.
     if (!frame_admission_open(admitted, s.max_frames))
         request_stop(s, false);
 }
-
-// ---- Motion blur (B-18): one output frame from S admitted Presents ----
-// Sub-frame i of output frame k is the (k x S + i)-th admitted Present: a
-// counter, never floor(phase x rate), because replay sub-tick corrections make
-// single steps uneven. shutter::schedule says what each sub-frame does.
 
 // Resolves the blended sub-frames into the frame's staging slot; the Post-FX
 // hook draws grain once on the resolved frame first.
@@ -2302,9 +2137,6 @@ bool resolve_sub_frames(Session& s, ID3D11Device* device, ID3D11DeviceContext* c
     gpu.sub.resolved = true;
     return true;
 }
-// Closes the open output frame: its audio window spans all S engine frames
-// (the closed-shutter ones too; only the picture is gated), then the
-// single-frame path's tail.
 void close_sub_frame(Session& s, GpuSlot& slot, bool complete) noexcept {
     auto& sub = gpu.sub;
     const auto steps = s.shutter.sub_steps;
@@ -2312,22 +2144,15 @@ void close_sub_frame(Session& s, GpuSlot& slot, bool complete) noexcept {
     if (sub.has_audio_first) {
         const auto& first = sub.audio_first;
         MovieAudioSample last{};
-        // A flushed final frame keeps the window of its full S frames: the
-        // movie recorder runs past the shot, so the WAV still covers it.
         const bool locked = !complete || (movie_audio_sample(last) && last.take == first.take &&
                                           last.movie_frame == first.movie_frame + steps - 1);
         if (locked)
             movie_audio_span(first.take, first.movie_frame, steps, first.movie_fps,
                              slot.stamp.audio);
     }
-    // Otherwise the stamp stays empty and observe_written_frame records the
-    // existing audio_partial reason.
     submit_frame(s, slot,
                  std::uint64_t(gpu.submitted) * 10000000ull / std::max<std::uint32_t>(1, s.fps));
 }
-// The path completed with an output frame open: keep it once its sharp
-// sub-frame was taken (resolving the samples it has), else drop it. The rule
-// does not depend on the plate, so every take of a layered run has the same length.
 void finish_open_sub_frame(Session& s, ID3D11Device* device,
                            ID3D11DeviceContext* context) noexcept {
     auto& sub = gpu.sub;
@@ -2380,7 +2205,6 @@ void capture_sub_frame(Session& s, ID3D11Device* device, ID3D11DeviceContext* co
             sub.void_frame = queued == DepthStep::skipped;
         }
         if (!sub.void_frame) {
-            // Phase, camera, shot range and depth replay_time name this instant.
             slot.stamp = {replay_time, native_clock};
             if (s.camera_enabled && native_clock) {
                 std::lock_guard<std::mutex> lock(gCameraMutex);
@@ -2388,7 +2212,6 @@ void capture_sub_frame(Session& s, ID3D11Device* device, ID3D11DeviceContext* co
                     gCameraValid && std::abs(gCameraPhase - replay_time) < 1e-9;
                 slot.stamp.camera = gCamera;
             }
-            // Sharp plates (Effects black / white, Depth): the centre sub-frame.
             if (!blend)
                 copy_backbuffer(context, slot, backbuffer, desc);
             sub.sharp_taken = true;
@@ -2407,7 +2230,7 @@ void capture_sub_frame(Session& s, ID3D11Device* device, ID3D11DeviceContext* co
     }
     ++sub.index;
 }
-} // namespace
+}
 void capture(IDXGISwapChain* swapchain, ID3D11Device* device, ID3D11DeviceContext* context,
              const depth::SceneFrame* scene, double replay_time, bool native_clock) noexcept {
     gCaptureAttempts.fetch_add(1, std::memory_order_relaxed);
@@ -2453,19 +2276,11 @@ void capture(IDXGISwapChain* swapchain, ID3D11Device* device, ID3D11DeviceContex
     D3D11_TEXTURE2D_DESC desc{};
     HRESULT hr = S_OK;
     if (!s.camera_only && !s.configured.load(std::memory_order_acquire)) {
-        // Startup configuration: the worker waits for it before creating any
-        // output, so a failure here cannot disagree with kept files.
         if (s.stopping.load() || !read_backbuffer(backbuffer, desc))
             return;
         initialize_resources(s, swapchain, device, backbuffer.p, desc);
         return;
     }
-    // Every later failure point runs inside the producer gate. Increment
-    // before testing ready: the worker closes ready, then waits for admitted
-    // callbacks before its single stop decision, so a failure is either
-    // counted before that decision or never observed (the backbuffer is not
-    // read once admission has closed). Both sides are a store/load handshake,
-    // so the increment and ready load are seq_cst to match quiesce_producers().
     struct ProducerScope {
         Session& session;
         explicit ProducerScope(Session& value) : session(value) {
@@ -2498,7 +2313,7 @@ void capture(IDXGISwapChain* swapchain, ID3D11Device* device, ID3D11DeviceContex
         if (!native_clock) {
             if (!s.camera_trace.empty())
                 fail(s, E_FAIL, L"Camera-only capture lost its verified native path clock.");
-            return; // Prepared before playback; never manufacture a frame.
+            return;
         }
         CameraSample camera{};
         std::uint64_t serial = 0;
@@ -2512,13 +2327,13 @@ void capture(IDXGISwapChain* swapchain, ID3D11Device* device, ID3D11DeviceContex
             camera = gCamera;
         }
         if (serial == s.camera_view_serial)
-            return; // Another Present without a new verified main view.
+            return;
         s.camera_view_serial = serial;
         const auto count = s.camera_trace.size();
         if (count && std::abs(replay_time - s.camera_trace.back().phase) < 1e-9) {
             if (gPathCompleted.load(std::memory_order_acquire))
                 request_stop(s, false);
-            return; // A paused/clamped view is not another simulation frame.
+            return;
         }
         bool valid = std::isfinite(replay_time) &&
                      std::abs(replay_time - double(count) / s.fps) <= 1e-6 &&
@@ -2536,7 +2351,7 @@ void capture(IDXGISwapChain* swapchain, ID3D11Device* device, ID3D11DeviceContex
             return;
         }
         const double time = double(count) / s.fps;
-        s.camera_trace.push_back({count, time, replay_time, camera, time}); // Capacity reserved at start.
+        s.camera_trace.push_back({count, time, replay_time, camera, time});
         if (!count)
             s.first_qpc.store(now_qpc(), std::memory_order_release);
         s.duration.store((count + 1) * 10000000ull / s.fps, std::memory_order_relaxed);
@@ -2562,22 +2377,12 @@ void capture(IDXGISwapChain* swapchain, ID3D11Device* device, ID3D11DeviceContex
                 sample->end = now_qpc();
         }
     } timing_scope{timing};
-    // Map only already-submitted copies, never the copy issued this Present.
-    // In real time DO_NOT_WAIT makes a busy GPU a skipped opportunity, not a
-    // render stall. In fixed-step export the producer instead applies
-    // backpressure: a blocking readback plus a wait for CPU queue room keeps the
-    // simulation from outrunning capture, so every authored frame is encoded.
     const bool fixed_backpressure = s.fixed_step;
     for (unsigned copies = 0; copies < 1 && gpu.drained != gpu.submitted; ++copies) {
         const auto write = s.produced.load(std::memory_order_relaxed);
         if (write - s.consumed.load(std::memory_order_acquire) >= kSlots) {
             if (!fixed_backpressure)
                 break;
-            // Hold the simulation until the encoder frees queue space. Stop,
-            // cancel (which ends the FFmpeg children), failure and teardown end
-            // the wait at once. Otherwise a slow but progressing writer keeps
-            // the take alive; only a writer that makes no progress for
-            // kQueueRoomStallLimitMs fails it (QueueRoomWatch).
             const auto writer_progress = [&s] {
                 return s.consumed.load(std::memory_order_acquire) +
                        s.pipe_writes.load(std::memory_order_acquire);
@@ -2598,8 +2403,6 @@ void capture(IDXGISwapChain* swapchain, ID3D11Device* device, ID3D11DeviceContex
                 s.wake.wait_for(lock, std::chrono::milliseconds(2));
             }
             if (!healthy) {
-                // Count a genuine timeout as a drop; stop/failure/teardown end
-                // the recording instead.
                 if (!s.stopping.load(std::memory_order_acquire) &&
                     s.ready.load(std::memory_order_acquire) &&
                     !FAILED(s.error.load(std::memory_order_relaxed))) {
@@ -2695,14 +2498,10 @@ void capture(IDXGISwapChain* swapchain, ID3D11Device* device, ID3D11DeviceContex
         return;
     if (timing)
         timing->readback = now_qpc();
-    // Count admissions, not asynchronously written frames. Drain previous
-    // copies above, but never enqueue color OR depth beyond the same hard cap.
     if (!frame_admission_open(s.capture_submitted.load(std::memory_order_relaxed), s.max_frames)) {
         request_stop(s, false);
         return;
     }
-    // Admission applies only to new copies. Even a paused/clamped endpoint
-    // must drain the copy submitted on the preceding Present before returning.
     if ((s.depth_enabled || s.shot_only) && (!std::isfinite(replay_time) || replay_time < 0)) {
         // A prepared recording starts before its shot plays. Pre-roll frames
         // have no replay time and cannot be paired with depth or aligned with
@@ -2733,17 +2532,10 @@ void capture(IDXGISwapChain* swapchain, ID3D11Device* device, ID3D11DeviceContex
     const bool path_take = gPathPlaying.load(std::memory_order_relaxed) ||
                            gPathCompleted.load(std::memory_order_relaxed);
     if (s.depth_enabled || s.shot_only || path_take) {
-        // The authored path clamps at its end. Dropping repeated clamped
-        // frames keeps the color, depth and layer takes the same length.
         const auto previous = s.shot_last_replay.load(std::memory_order_relaxed);
         const bool completed = gPathCompleted.load(std::memory_order_relaxed);
-        // Nothing after the completed endpoint belongs to the shot. Admitting the
-        // clamped frame produced exactly one extra held frame whose encoded
-        // duration was the real hold -- a freeze of up to seconds at the end of
-        // an otherwise correct export.
         if (completed ||
             !capture_video_phase(previous, replay_time, s.fixed_step, native_clock, completed)) {
-            // Motion blur: the path's end leaves the last output frame open.
             if (completed && s.shutter.active() && gpu.sub.index > 0)
                 finish_open_sub_frame(s, device, context);
             if (timing)
@@ -2761,8 +2553,6 @@ void capture(IDXGISwapChain* swapchain, ID3D11Device* device, ID3D11DeviceContex
     const auto now = now_qpc();
     std::uint64_t pts = 0, missed = 0;
     if (s.fixed_step) {
-        // One captured frame per Present. The frame index, not wall-clock
-        // time, defines the timestamp, so the export is deterministic.
         pts = std::uint64_t(gpu.submitted) * 10000000ull / std::max<std::uint32_t>(1, s.fps);
         std::uint64_t zero = 0;
         s.first_qpc.compare_exchange_strong(zero, now, std::memory_order_release);
@@ -2799,7 +2589,6 @@ void capture(IDXGISwapChain* swapchain, ID3D11Device* device, ID3D11DeviceContex
     if (s.fixed_step)
         movie_audio_sample(slot.stamp.audio);
     if (s.camera_enabled && native_clock) {
-        // The native clock and this camera come from the same view evaluation.
         std::lock_guard<std::mutex> lock(gCameraMutex);
         slot.stamp.has_camera = gCameraValid && std::abs(gCameraPhase - replay_time) < 1e-9;
         slot.stamp.camera = gCamera;
@@ -2809,8 +2598,6 @@ void capture(IDXGISwapChain* swapchain, ID3D11Device* device, ID3D11DeviceContex
 void reset_resources() noexcept {
     if (gpu.owner && !gpu.owner->done.load(std::memory_order_acquire) &&
         active(gpu.owner->state.load())) {
-        // Resize is a normal user operation: keep any completed frames as a
-        // playable MP4 instead of deleting an otherwise valid recording.
         request_stop(*gpu.owner, false);
         gpu.owner->dropped.fetch_add(gpu.owner->gpu_pending.exchange(0));
     }
@@ -2827,9 +2614,6 @@ void shutdown() noexcept {
         if (encoder_thread)
             worker = std::move(*encoder_thread);
     }
-    // The encoder bounds a stalled pipe write after the stop above
-    // (WriteStallGuard) and, once the editor closes, its wait for FFmpeg to
-    // finish (kShutdownFinalizeMs); an unfinished file is kept.
     if (worker.joinable())
         worker.join();
 }

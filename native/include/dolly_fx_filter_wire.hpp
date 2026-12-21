@@ -41,7 +41,6 @@ constexpr char kWireMagic[8] = {'D', 'L', 'Y', 'F', 'X', 'F', '0', '1'};
 constexpr std::uint32_t kWireAbi = 1;
 constexpr std::size_t kWireOffset = dolly::kEditorFxFilterOffset;
 constexpr std::uint32_t kMaxItems = 64;
-// Hidden systems a shot may keep (each always has a row, so a mute can be undone).
 constexpr std::uint32_t kMaxHidden = 48;
 constexpr std::size_t kPathBytes = 128;
 constexpr std::size_t kNameBytes = 40;
@@ -58,7 +57,6 @@ constexpr std::uint8_t kItemHidden = 1u << 1;
 constexpr std::uint8_t kItemSolo = 1u << 2;
 constexpr std::uint8_t kItemMask = 0x7u;
 
-// Category tabs (dolly/fx_filter.py CATEGORIES).
 enum Category : std::uint8_t { kAbilities = 0, kCombat = 1, kWorld = 2, kCategoryCount = 3 };
 
 #pragma pack(push, 1)
@@ -131,7 +129,6 @@ struct Snapshot {
     std::uint32_t live = 0;
     std::uint32_t hidden = 0;
     std::uint32_t tick = 0;
-    // The FX filter chord: vk | modifiers << 16 (0 cleared).
     std::uint32_t key = 0;
     Item items[kMaxItems];
     bool available() const noexcept {
@@ -146,19 +143,15 @@ struct Snapshot {
     bool solo_active() const noexcept {
         return (flags & kFlagSolo) != 0;
     }
-    // The soloed row, or nullptr.
     const Item* solo_item() const noexcept {
         for (std::uint32_t i = 0; i < count && i < kMaxItems; ++i)
             if (items[i].solo())
                 return &items[i];
         return nullptr;
     }
-    // Whether the filter withholds the effect at `path` (Stage cues).
     bool suppressed(const char* path) const noexcept;
 };
 
-// A text field: NUL-terminated inside its bytes, every byte after the
-// terminator NUL.
 template <std::size_t N> inline bool terminated(const char (&text)[N]) noexcept {
     const void* nul = std::memchr(text, 0, N);
     if (!nul)
@@ -260,7 +253,6 @@ inline Wire encode(const Snapshot& s, std::uint32_t sequence = 0) noexcept {
     return w;
 }
 
-// Effect paths compare without case (rows carry the lower-case path).
 inline bool same_path(const char* a, const char* b) noexcept {
     for (;; ++a, ++b) {
         const char x = (*a >= 'A' && *a <= 'Z') ? char(*a + 32) : *a;
@@ -285,15 +277,10 @@ inline bool Snapshot::suppressed(const char* path) const noexcept {
     return false;
 }
 
-// Whether the filter withholds anything a placed Stage FX cue could play.
 inline bool filters_cues(const Snapshot& s) noexcept {
     return s.hide_all() || s.solo_active() || s.hidden != 0;
 }
 
-// The Stage FX cues the spawner plays under the filter: `in` without the
-// suppressed cues, every kept cue unchanged (ids stay, so a kept effect never
-// restarts and a removed one is released at once). `Config` is a
-// stage_fx::Config (count, sequence, cues[i].path). Returns the cues removed.
 template <class Config>
 inline std::uint32_t filter_cues(const Config& in, const Snapshot& s, Config& out) noexcept {
     out.sequence = in.sequence;
@@ -309,29 +296,23 @@ inline std::uint32_t filter_cues(const Config& in, const Snapshot& s, Config& ou
     return removed;
 }
 
-// Editor action payloads (EditorAction SetFxHidden .. ResetFxFilter). A hash
-// travels as two exact 32-bit halves in doubles so a row that moved between
-// frames never mutes the wrong system.
 inline bool valid_half(double v) noexcept {
     return std::isfinite(v) && v == std::floor(v) && v >= 0 && v <= 4294967295.0;
 }
 inline std::uint64_t join_hash(double lo, double hi) noexcept {
     return std::uint64_t(lo) | (std::uint64_t(hi) << 32);
 }
-// SetFxHidden: value the row index, pose[0] 0 | 1, pose[1] hash_lo, pose[2] hash_hi.
 inline bool valid_hidden(double row, double on, double lo, double hi) noexcept {
     return std::isfinite(row) && row == std::floor(row) && row >= 0 && row < kMaxItems &&
            (on == 0.0 || on == 1.0) && valid_half(lo) && valid_half(hi) && join_hash(lo, hi) != 0;
 }
-// SetFxSolo: value 0 clear | 1 set, pose[0] hash_lo, pose[1] hash_hi (a set needs a hash).
 inline bool valid_solo(double set, double lo, double hi) noexcept {
     if (set == 0.0)
         return lo == 0.0 && hi == 0.0;
     return set == 1.0 && valid_half(lo) && valid_half(hi) && join_hash(lo, hi) != 0;
 }
-// SetFxHideAll: value 0 | 1, no pose.
 inline bool valid_hide_all(double on) noexcept {
     return on == 0.0 || on == 1.0;
 }
 
-} // namespace fx_filter
+}

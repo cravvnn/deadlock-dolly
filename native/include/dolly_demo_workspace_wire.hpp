@@ -49,30 +49,25 @@ constexpr std::size_t kLabelBytes = 32;
 constexpr std::uint32_t kKeySlots = 8;
 constexpr std::uint32_t kKeyActions = 5;
 constexpr std::uint32_t kMarkerColors = 8;
-// A shorter loop thrashes the seek path (dolly/demo_workspace.MIN_LOOP_TICKS).
 constexpr std::int64_t kMinLoopTicks = 16;
 constexpr std::int64_t kMaxTick = 0x7FFFFFFF;
 
-constexpr std::uint32_t kFlagAvailable = 1u << 0; // a replay workspace is open (never in Stage)
+constexpr std::uint32_t kFlagAvailable = 1u << 0;
 constexpr std::uint32_t kFlagHasIn = 1u << 1;
 constexpr std::uint32_t kFlagHasOut = 1u << 2;
-constexpr std::uint32_t kFlagLoopOn = 1u << 3;   // the user's loop toggle (persisted)
-constexpr std::uint32_t kFlagLoopHeld = 1u << 4; // suspended for playback / recording / export
-constexpr std::uint32_t kFlagSeamless = 1u << 5; // Fast Replay Engine loop (0: classic fallback)
-constexpr std::uint32_t kFlagResume = 1u << 6;   // resume_tick is on offer
-constexpr std::uint32_t kFlagRangeOn = 1u << 7;  // "Use In/Out range" is on
-constexpr std::uint32_t kFlagRangeOk = 1u << 8;  // range export allowed for the current source
-constexpr std::uint32_t kFlagReadOnly = 1u << 9; // the workspace is newer / unsaveable
+constexpr std::uint32_t kFlagLoopOn = 1u << 3;
+constexpr std::uint32_t kFlagLoopHeld = 1u << 4;
+constexpr std::uint32_t kFlagSeamless = 1u << 5;
+constexpr std::uint32_t kFlagResume = 1u << 6;
+constexpr std::uint32_t kFlagRangeOn = 1u << 7;
+constexpr std::uint32_t kFlagRangeOk = 1u << 8;
+constexpr std::uint32_t kFlagReadOnly = 1u << 9;
 constexpr std::uint32_t kFlagMask = 0x3FFu;
 
-// keys[] slots (editor_actions.REPLAY_LOOP_ACTIONS order) and their defaults
-// while nothing is published: [, ], Shift+L, Alt+L, M (Ctrl 1, Alt 2, Shift 4).
 enum KeySlot : std::uint32_t { kKeyLoopIn = 0, kKeyLoopOut, kKeyLoopToggle, kKeyLoopClear, kKeyAddMarker };
 constexpr std::uint32_t kDefaultKeys[kKeyActions] = {0xDB, 0xDD, 0x4C | (4u << 16), 0x4C | (2u << 16),
                                                      0x4D};
 
-// Bookmark palette (index -> 0xRRGGBB). 1 and 2 equal the death / kill marker
-// hues on purpose; the flag shape, not the colour, tells a bookmark apart.
 constexpr std::uint32_t kMarkerRgb[kMarkerColors] = {0xF5A64C, 0xFF727A, 0x65B5FF, 0x7BD88F,
                                                      0xC59BFF, 0xFFD866, 0x5FD4D0, 0xC8CCD4};
 
@@ -150,7 +145,6 @@ struct Snapshot {
     bool has_out() const noexcept {
         return has(kFlagHasOut);
     }
-    // Both points set (the publisher keeps out - in >= kMinLoopTicks).
     bool complete() const noexcept {
         return has_in() && has_out() && out_tick > in_tick;
     }
@@ -175,7 +169,6 @@ struct Snapshot {
     bool read_only() const noexcept {
         return has(kFlagReadOnly);
     }
-    // The bookmark at `tick`, or nullptr.
     const Marker* marker_at(std::uint32_t tick) const noexcept {
         for (std::uint32_t i = 0; i < marker_count && i < kMaxMarkers; ++i)
             if (markers[i].tick == tick)
@@ -221,8 +214,6 @@ inline std::optional<Snapshot> decode(const Wire& wire) noexcept {
     return s;
 }
 
-// The block Python's pack() writes for these fields (HAS_IN / HAS_OUT /
-// RESUME come from the snapshot's flags; an unavailable snapshot packs empty).
 inline Wire encode(const Snapshot& s, std::uint32_t sequence = 0) noexcept {
     Wire w{};
     std::memcpy(w.magic, kWireMagic, sizeof(w.magic));
@@ -263,7 +254,6 @@ inline std::size_t fit_label(const char* text, char (&out)[kLabelBytes + 1]) noe
     return n;
 }
 
-// ---- Editor action payloads (EditorAction SetLoopIn .. DismissDemoResume) ------------------
 constexpr std::uint32_t kLabelSlots = 6;
 constexpr std::uint32_t kSlotBytes = 6;
 static_assert(kLabelSlots * kSlotBytes >= kLabelBytes, "Six slots carry a 32-byte label");
@@ -271,19 +261,15 @@ static_assert(kLabelSlots * kSlotBytes >= kLabelBytes, "Six slots carry a 32-byt
 inline bool valid_tick(double v) noexcept {
     return std::isfinite(v) && v == std::floor(v) && v >= 0 && v <= double(kMaxTick);
 }
-// SetLoopIn / SetLoopOut: a tick, or -1 to clear the point.
 inline bool valid_loop_point(double v) noexcept {
     return v == -1.0 || valid_tick(v);
 }
-// ToggleLoopRegion: 0 off, 1 on, 2 toggle.
 inline bool valid_toggle(double v) noexcept {
     return v == 0.0 || v == 1.0 || v == 2.0;
 }
-// SetLoopRange: value 0, pose[0] in, pose[1] out, at least kMinLoopTicks apart.
 inline bool valid_range(double in, double out) noexcept {
     return valid_tick(in) && valid_tick(out) && out - in >= double(kMinLoopTicks);
 }
-// One label slot: an exact integer below 2^48 (six little-endian bytes).
 inline bool valid_label_slot(double v) noexcept {
     return std::isfinite(v) && v == std::floor(v) && v >= 0 && v < 281474976710656.0;
 }
@@ -323,7 +309,6 @@ inline bool unpack_label_pose(const double* slots, char (&out)[kLabelBytes + 1])
     std::memcpy(out, raw, n);
     return true;
 }
-// SetDemoMarker: value the tick, pose[0] colour 0..7, pose[1..6] the label.
 inline bool valid_marker(double tick, const double* pose) noexcept {
     if (!valid_tick(tick) || !pose)
         return false;
@@ -334,15 +319,6 @@ inline bool valid_marker(double tick, const double* pose) noexcept {
     return unpack_label_pose(pose + 1, label);
 }
 
-// ---- Transport geometry (pure, headless-testable) ------------------------------------------
-// The bracket handles' hit rects in the ruler band, in design px along x.
-// In is [xi - 3, xi + 9], Out [xo - 9, xo + 3] (biased into the region). When
-// the two would touch (xo - xi < 18) they split at the midpoint into two
-// 12 px rects that meet but never overlap. Rects are clipped to the track
-// (+/- 3 px). A handle outside [x0, x1] gets no hit rect and instead an edge
-// chevron just outside the ruler (left: [x0 - 13, x0 - 4], right:
-// [x1 + 4, x1 + 13]); when both handles leave on one side only the nearer one
-// keeps its chevron.
 struct Span {
     float x0 = 0, x1 = 0;
     bool valid() const noexcept {
@@ -350,8 +326,8 @@ struct Span {
     }
 };
 struct HandleLayout {
-    Span in_hit, out_hit;          // empty when the handle is unset or off view
-    int in_edge = 0, out_edge = 0; // -1 left chevron, +1 right chevron, 0 none
+    Span in_hit, out_hit;
+    int in_edge = 0, out_edge = 0;
     Span in_chevron, out_chevron;
 };
 constexpr float kHandleHalfInner = 9.0f, kHandleHalfOuter = 3.0f, kHandleSplit = 18.0f;
@@ -381,12 +357,11 @@ inline HandleLayout handle_layout(bool has_in, float xi, bool has_out, float xo,
         }
     h.in_edge = ei;
     h.out_edge = eo;
-    // Both off the same side: keep the chevron nearer the view.
     if (ei != 0 && ei == eo) {
         if (ei < 0)
-            h.in_edge = 0; // Out is nearer the left edge
+            h.in_edge = 0;
         else
-            h.out_edge = 0; // In is nearer the right edge
+            h.out_edge = 0;
     }
     const Span left{x0 - kChevronGap - kChevronWidth, x0 - kChevronGap};
     const Span right{x1 + kChevronGap, x1 + kChevronGap + kChevronWidth};
@@ -397,8 +372,6 @@ inline HandleLayout handle_layout(bool has_in, float xi, bool has_out, float xo,
     return h;
 }
 
-// Drag clamps (whole ticks): In stays in [min_tick, out - 16], Out in
-// [in + 16, max_tick], so a dragged region is never shorter than 16 ticks.
 inline std::int64_t clamp_drag_in(std::int64_t tick, bool has_out, std::int64_t out,
                                   std::int64_t min_tick, std::int64_t max_tick) noexcept {
     const std::int64_t hi = has_out ? std::min(max_tick, out - kMinLoopTicks) : max_tick;
@@ -410,4 +383,4 @@ inline std::int64_t clamp_drag_out(std::int64_t tick, bool has_in, std::int64_t 
     return std::min(max_tick, std::max(tick, lo));
 }
 
-} // namespace demo_workspace_wire
+}

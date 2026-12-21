@@ -28,8 +28,6 @@ extern "C" BOOL WINAPI K32EnumProcessModules(HANDLE process, HMODULE* modules, D
 namespace dolly {
 namespace {
 constexpr std::uint32_t kReShadeApi = 20;
-// Consecutive missing clean frames before the online-traffic gate is reported.
-// ReShade clears this itself on the next delivered frame.
 constexpr std::uint64_t kCleanFrameGrace = 30;
 using Runtime = reshade::api::effect_runtime;
 using CreateRuntime = bool (*)(reshade::api::device_api, void*, void*, void*, const char*,
@@ -55,8 +53,6 @@ std::wstring loading_library, loading_config;
 char status_message[192] = "ReShade is not configured.";
 std::atomic<bool> configured{false}, active{false}, available{false}, opened{false};
 std::atomic<bool> wanted{false}, loading{false}, failed{false};
-// 0 means no pending request, 1 close, 2 open. Input/worker threads never call
-// into the effect runtime or wait for the render thread.
 std::atomic<unsigned> requested{0};
 std::atomic<std::uint64_t> frames{0}, missing_clean{0};
 
@@ -95,10 +91,6 @@ template <class T> struct Com {
     }
 };
 
-// Verified scene depth published by the overlay. Render-thread only; the
-// copies exist because the game's depth target may not allow an SRV directly.
-// The copy layout, not the source pointer, decides when to rebuild: the game
-// pools and alternates same-size scratch targets, so a new pointer is normal.
 ID3D11Texture2D* depth_source = nullptr;
 D3D11_TEXTURE2D_DESC depth_built_desc{};
 Com<ID3D11Texture2D> depth_copies[2];
@@ -173,8 +165,6 @@ void push_input(unsigned vk, bool down, unsigned modifiers) noexcept {
     const unsigned write = input_write.load(std::memory_order_relaxed);
     const unsigned next = (write + 1) % kInputCapacity;
     if (next == input_read.load(std::memory_order_acquire)) {
-        // A stalled controller cannot make rendering wait. Keep the observed
-        // down state unchanged so its release will be retried next frame.
         return;
     }
     input_events[write] = {static_cast<std::uint16_t>(vk), static_cast<std::uint16_t>(modifiers),
@@ -234,12 +224,6 @@ bool on_open_overlay(Runtime* source, bool open, reshade::api::input_source) noe
         return false;
     if (applying_request)
         return false;
-    // ReShade's notification is BEFORE a state change, and another add-on can
-    // veto it. Dolly opens the menu only with its own ReShade key
-    // (reshade_request_overlay), so ReShade's own overlay key (Home by
-    // default; Dolly's private config clears it) never opens it. External
-    // close requests (the close button) are deferred through open_overlay's
-    // returned result instead of treating that notification as confirmation.
     if (open)
         return true;
     unsigned expected = 0;
@@ -344,9 +328,6 @@ void on_overlay(Runtime* source) noexcept {
     }
 }
 
-// ReShade's Generic Depth add-on publishes this flag, but Dolly does not use
-// that add-on; shaders that declare a uniform with source="bufready_depth"
-// (e.g. PD80_04_Magical_Rectangle) would otherwise keep skipping depth work.
 void publish_depth_ready(Runtime* target, bool ready) noexcept {
     if (!target)
         return;
@@ -430,8 +411,6 @@ static bool initialize_impl(const wchar_t* library_path, const wchar_t* config_p
                 "ReShade could not load. Select the official 64-bit runtime with full add-on support.");
             return false;
         }
-        // ReShade can install input hooks during LoadLibrary. Even a rejected
-        // runtime stays loaded until process exit to avoid unloading live hooks.
         candidate->create = reinterpret_cast<CreateRuntime>(
             GetProcAddress(candidate->module, "ReShadeCreateEffectRuntime"));
         candidate->destroy = reinterpret_cast<DestroyRuntime>(
@@ -519,12 +498,8 @@ bool reshade_initialize_async(const wchar_t* library_path, const wchar_t* config
         failed.store(false, std::memory_order_release);
         loading.store(true, std::memory_order_release);
         message("Loading ReShade.");
-        // The game-side bridge remains resident for the entire game process.
-        // Loading is separate from the camera worker's heartbeat/command loop.
         std::thread([dll = loading_library, ini = loading_config] {
             const bool result = initialize_impl(dll.c_str(), ini.c_str());
-            // Publication allows Present to initialize the runtime immediately.
-            // Do not clear a failure reported there after successful DLL load.
             if (!result)
                 failed.store(true, std::memory_order_release);
             loading.store(false, std::memory_order_release);
@@ -599,9 +574,6 @@ bool reshade_pop_input(ReShadeInputEvent& event) noexcept {
 }
 
 void release_depth_resources(Runtime* target) noexcept {
-    // Clear the runtime binding while the views are still alive, then release
-    // them. depth_bound alone is not enough: a pending source change clears it
-    // before the old binding has been replaced.
     if (target && (depth_views[0].p || depth_views[1].p)) {
         try {
             target->update_texture_bindings("DEPTH", reshade::api::resource_view{0},
@@ -624,9 +596,6 @@ bool build_depth_resources(ID3D11Device* device, const D3D11_TEXTURE2D_DESC& sou
                            Com<ID3D11ShaderResourceView>* views) noexcept {
     DXGI_FORMAT view_format = DXGI_FORMAT_UNKNOWN;
     DXGI_FORMAT copy_format = DXGI_FORMAT_UNKNOWN;
-    // The scene target is commonly typeless (the tracker validates the DSV
-    // format, not the texture's), so accept both spellings like the readback
-    // path does: R24G8_TYPELESS/D24_UNORM_S8_UINT and R32_TYPELESS/D32_FLOAT.
     if (source.Format == DXGI_FORMAT_D32_FLOAT || source.Format == DXGI_FORMAT_R32_TYPELESS) {
         view_format = DXGI_FORMAT_R32_FLOAT;
         copy_format = DXGI_FORMAT_R32_TYPELESS;
@@ -637,9 +606,6 @@ bool build_depth_resources(ID3D11Device* device, const D3D11_TEXTURE2D_DESC& sou
     } else {
         return false;
     }
-    // The game's depth target may be created without D3D11_BIND_SHADER_RESOURCE,
-    // so publish a same-layout copy that can be sampled. The depth readback
-    // calibration decides what the samples mean.
     D3D11_TEXTURE2D_DESC copy = source;
     copy.Format = copy_format;
     copy.BindFlags = D3D11_BIND_SHADER_RESOURCE;
@@ -671,20 +637,12 @@ void publish_depth(ID3D11Device* device, ID3D11DeviceContext* context, Runtime* 
         }
         D3D11_TEXTURE2D_DESC source{};
         depth_source->GetDesc(&source);
-        // Rebuild only when the copy layout changes. A different texture
-        // pointer is normal for pooled scratch targets and must reuse the
-        // existing copies instead of binding a new, unfilled one.
         if (!depth_copies[0].p || source.Width != depth_built_desc.Width ||
             source.Height != depth_built_desc.Height || source.Format != depth_built_desc.Format) {
-            // Build replacements first. On failure the previous binding and its
-            // resources stay untouched instead of leaving a dangling handle.
             Com<ID3D11Texture2D> copies[2];
             Com<ID3D11ShaderResourceView> views[2];
             if (!build_depth_resources(device, source, copies, views))
                 return;
-            // Fill the first copy before it is visible to effects: ReShade
-            // samples DEPTH during its present, so binding an empty texture
-            // would show a constant depth map until the next frame.
             context->CopyResource(copies[0].p, depth_source);
             target->update_texture_bindings(
                 "DEPTH",
@@ -709,7 +667,6 @@ void publish_depth(ID3D11Device* device, ID3D11DeviceContext* context, Runtime* 
             reshade::api::resource_view{0});
         depth_bound = true;
     } catch (...) {
-        // Depth is best-effort; it must never take the runtime down.
     }
 }
 
@@ -721,8 +678,6 @@ void reshade_set_scene_depth(ID3D11Texture2D* texture) noexcept {
     if (depth_source)
         depth_source->Release();
     depth_source = texture;
-    // Resources are reused when the layout matches, so a source change only
-    // needs to hand the next publish a fresh copy of the new texture.
 }
 
 bool reshade_render(IDXGISwapChain* chain, ID3D11Device* device, ID3D11DeviceContext* context,
@@ -751,10 +706,6 @@ bool reshade_render(IDXGISwapChain* chain, ID3D11Device* device, ID3D11DeviceCon
                              desc.BufferDesc.Format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB ||
                              desc.BufferDesc.Format == DXGI_FORMAT_B8G8R8A8_UNORM ||
                              desc.BufferDesc.Format == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;
-            // ReShade renders MSAA/conversion formats to a separate resolved
-            // texture, then copies it to the swapchain AFTER drawing its UI.
-            // Our pre-UI callback can capture the actual post-effect backbuffer
-            // only on these direct, single-sample SDR surfaces.
             if (!described || desc.SampleDesc.Count != 1 || !sdr) {
                 creation_failed = true;
                 failed.store(true, std::memory_order_release);
@@ -807,17 +758,12 @@ bool reshade_render(IDXGISwapChain* chain, ID3D11Device* device, ID3D11DeviceCon
         if (!clean_delivered) {
             ++missing_clean;
             if (rendered == 1) {
-                // A runtime that never delivers the callback is unusable.
                 failed.store(true, std::memory_order_release);
                 active.store(false, std::memory_order_release);
                 available.store(false, std::memory_order_release);
                 message(
                     "ReShade stopped: its clean-frame callback is unavailable. Select the full add-on runtime and restart.");
             } else if (missing_clean.load(std::memory_order_relaxed) == kCleanFrameGrace) {
-                // ReShade gates add-on events while it detects high non-local
-                // network traffic (its online depth protection). Color effects
-                // and Dolly's own DEPTH binding keep working; capture needs
-                // the events, so explain the pause instead of failing.
                 message(
                     "ReShade paused its add-on events (online network traffic). Color effects and Dolly's depth still work; recording needs the events to settle.");
             }

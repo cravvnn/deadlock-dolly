@@ -93,8 +93,8 @@ static_assert(kWireOffset + sizeof(WireBlock) <= dolly::kEditorCollabOffset &&
               "DLYTME01 ends before the Collab page");
 
 struct Blend {
-    float blend = 0;      // authored seconds
-    float effective = 0;  // seconds that play (0: a hard cut)
+    float blend = 0;
+    float effective = 0;
     std::uint32_t ease = 1;
 };
 
@@ -106,7 +106,6 @@ struct Config {
     double shot_duration = 0;
     double out_duration = 0;
 
-    // The map of the published keys at gain 1 (no keys: an empty map).
     dolly::speed_curve::Map map() const {
         dolly::speed_curve::Map result;
         if (!keys.empty())
@@ -116,8 +115,6 @@ struct Config {
     }
 };
 
-// Decodes a stable copy of the block; refuses anything dolly.shot_timing.pack
-// would not write.
 inline bool decode(const WireBlock& wire, Config& out) {
     if (std::memcmp(wire.magic, kWireMagic, sizeof(kWireMagic)) || wire.abi != kWireAbi ||
         wire.flags || wire.reserved || (wire.sequence & 1u) || wire.cut_count > kMaxCuts ||
@@ -153,4 +150,4 @@ inline bool decode(const WireBlock& wire, Config& out) {
     return true;
 }
 
-}  // namespace shot_timing
+}

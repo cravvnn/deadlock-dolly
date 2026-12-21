@@ -19,9 +19,6 @@ constexpr char kBuild6853Tier0Hash[] = "3eb86a30eba4e33140232a536555ae846cdba1ba
 constexpr std::uintptr_t kCvarTable = 0x3106e8, kCvarSet = 0x20ec60;
 std::uintptr_t gTier0 = 0, gCvar = 0;
 bool gExtendedCvarSupported = false;
-// Set once from the exact reviewed tier0 layout. The Season-2 runtime enum is
-// not inferred from the live setter address, so a later tier0 relocation cannot
-// silently typeshift every effect or relief cvar.
 bool gCvarSeason2Types = false;
 struct CvarRef {
     std::uint64_t id = 0xffffffff;
@@ -35,15 +32,10 @@ FindCvarFn gFindCvar = nullptr;
 CvarDataFn gGetCvarData = nullptr;
 SetCvarFn gSetCvar = nullptr;
 
-// CVValue_t type 13 is a contiguous float32 Vector4 in the updated tier0
-// build. The older scalar profile does not opt into vector writes. All four lanes are passed through SetValueInternal in one call.
 using EffectValue = std::array<double, 4>;
-// References, per-user/server-controlled vars and callback reentry.
 constexpr std::uint64_t kBlockedCvarFlags = (1ull << 2) | (1ull << 9) | (1ull << 10) |
                                             (1ull << 13) | (1ull << 15) | (1ull << 18) |
                                             (1ull << 22);
-// Diagnostics are written only on a refused path, so the compare-only frame
-// path pays nothing for them.
 inline void effect_detail(char* out, std::size_t size, const char* name,
                           const char* reason) noexcept {
     if (out && size)
@@ -186,8 +178,6 @@ struct EffectBinding {
         }
         if (previous == expected)
             return true;
-        // Preserves native filter/change callbacks, clamping and change count.
-        // A vector update is one typed setter call, never four console deliveries.
         gSetCvar(&ref, 0, typed, reinterpret_cast<void*>(ref.data + 0x58), nullptr);
         EffectValue actual{};
         return read(actual) && actual == expected;
@@ -199,13 +189,7 @@ struct NativeEffectState {
     unsigned count = 0, error = 0;
     std::uint64_t frames = 0;
     double phase = 0;
-    // Rack focus (cinema::RackFocusFilter): a focus distance in inches that
-    // replaces the Citadel focus distance on frames where Citadel DOF is on;
-    // below 1 leaves the authored distance in charge. Set by the playback
-    // owner right before apply().
     double focus_override = -1;
-    // Exact refused cvar/reason for the editor's fault message. Empty on the
-    // frames that applied normally.
     char detail[192]{};
     bool restore() noexcept {
         detail[0] = '\0';
@@ -272,7 +256,6 @@ struct NativeEffectState {
             }
             std::array<EffectBinding, kEffects.size()> candidate{};
             unsigned candidate_count = 0;
-            // Resolve and read every full original before mutating any setting.
             for (const auto& track : next->effects) {
                 unsigned index = 0;
                 for (; index < candidate_count && candidate[index].id != track.id; ++index) {
@@ -309,9 +292,6 @@ struct NativeEffectState {
                 if (track.restore_override)
                     candidate[index].restore[track.component] = track.restore;
             }
-            // A rack-focus shot drives the Citadel focus distance even when no
-            // focus key was authored: bind it (and hold its original) whenever
-            // the shot binds the Citadel switch.
             bool citadel_bound = false;
             for (unsigned i = 0; i < candidate_count; ++i)
                 citadel_bound |= candidate[i].id == 0;
@@ -326,7 +306,6 @@ struct NativeEffectState {
         if (!count)
             return true;
         std::array<EffectValue, kEffects.size()> values{};
-        // A binding without a track (the rack-focus distance) holds its original.
         for (unsigned i = 0; i < count; ++i)
             values[i] = bindings[i].restore;
         for (const auto& track : shot->effects) {
@@ -382,9 +361,6 @@ struct NativeEffectState {
     }
 };
 NativeEffectState gEffects;
-// One reviewed tier0 cvar layout. A definitions entry may add another accepted
-// tier0 identity that reuses a published layout, but a compiled layout always
-// wins for a compiled identity.
 struct CvarLayout {
     std::uintptr_t table = 0;
     std::uintptr_t setter = 0;
@@ -392,13 +368,10 @@ struct CvarLayout {
     std::uintptr_t data = 0;
     unsigned data_slot = 0;
     bool extended = false;
-    // Season 2 moved every nonzero CVValue_t type by two. Selected only from
-    // this reviewed layout, never inferred from the live setter pointer.
     bool season2_types = false;
 };
 
 static bool resolve_cvar_layout(HMODULE tier0, CvarLayout& layout) {
-    // Builds 6897 and 6866 share the reviewed CCvar table, lookup, data and setter RVAs.
     if (module_matches(tier0, "d6c5b1b7bde73d50c622689203f45d966bef05d0ad7641b520a5233c71ec1b1e", 0x3fa000) ||
         module_matches(tier0, "695535d80ee3904159f84633e3afcbaae65426ba9748f9f2fd38a16e83422ca7", 0x3fa000)) {
         layout.table = 0x313208; layout.setter = 0x20fd10;
@@ -407,7 +380,6 @@ static bool resolve_cvar_layout(HMODULE tier0, CvarLayout& layout) {
         layout.season2_types = true;
         return true;
     }
-    // Build 6864 keeps the reviewed 6861 table, setter, lookup and data RVAs.
     if (module_matches(tier0, "112d97c1380cff76a80d28eb8c2259fa2006113835b82e62ff948a6b26f0014c", 0x3fa000) ||
         module_matches(tier0, "29eae7e1e78245c64da8cb8ee7102df05cfc9c0c3181105d65c547f66e48bdf2", 0x3fa000)) {
         layout.table = 0x313208; layout.setter = 0x20fe50;
@@ -464,7 +436,6 @@ static bool resolve_cvar_layout(HMODULE tier0, CvarLayout& layout) {
 }
 
 static bool init_cvar_interface() {
-    // No earlier layout may leak into a retry or a failed verification.
     gCvarSeason2Types = false;
     auto tier0 = GetModuleHandleW(L"tier0.dll");
     CvarLayout layout;
@@ -477,8 +448,6 @@ static bool init_cvar_interface() {
         return false;
     gCvar = reinterpret_cast<std::uintptr_t>(factory("VEngineCvar007", nullptr));
     std::uintptr_t table = 0, find = 0, data = 0;
-    // The interface name did not change, but GetConVarData moved from slot 43
-    // to 41. Select only by exact reviewed module identity, then verify slots.
     if (!read_value(gCvar, table) || table != gTier0 + layout.table ||
         !read_value(table + 11 * 8, find) || find != gTier0 + layout.find ||
         !read_value(table + layout.data_slot * 8, data) ||

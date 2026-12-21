@@ -4,7 +4,6 @@
 #include <cstdint>
 
 namespace dolly {
-// Independent, optional status block. Existing control/editor ABIs stay intact.
 constexpr std::size_t kCapabilitiesOffset = 2 * 1024 * 1024 + 23144;
 constexpr std::uint32_t kCapabilitiesAbi = 1;
 enum class Capability : std::uint32_t { CameraCore, CameraEffects, FollowAnchor, Count };

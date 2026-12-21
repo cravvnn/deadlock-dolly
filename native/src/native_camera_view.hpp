@@ -1,5 +1,3 @@
-// Included inside bridge_win.cpp's anonymous namespace, after compatibility.
-// The reviewed SetUpView caches a second camera and its basis before returning.
 #pragma once
 namespace camera_view {
 using AngleVectors = void(__fastcall*)(const float*, float*, float*, float*);
@@ -15,8 +13,6 @@ struct Cache {
     AngleVectors basis = nullptr;
     Layout view_layout{};
 };
-// Exact-build September 29 CViewRender::SetUpView wrapper. RIP operands only
-// are masked; this decoder is never a compatibility fallback for unknown DLLs.
 inline constexpr unsigned char kUpdatedCachePattern[] = {
     0x4c,0x8d,0x0d,0,0,0,0,0xf3,0x0f,0x11,0x86,0xd0,0x1c,0,0,
     0x4c,0x8d,0x05,0,0,0,0,0x48,0x8d,0x15,0,0,0,0,
@@ -154,8 +150,6 @@ inline Cache resolve(HMODULE client, std::uintptr_t setup, unsigned revision = 0
     } else {
         result = decode(bytes.data(), code_size, setup, data, data_size, text, text_size);
     }
-    // The helper is called with angles, forward, right and up in RCX/RDX/R8/R9.
-    // Recheck its reviewed entry even though the module already passed its gate.
     constexpr unsigned char entry[] = {0x48, 0x8b, 0xc4, 0x48, 0x89, 0x58, 0x08, 0x48,
                                        0x89, 0x70, 0x10, 0x57, 0x48, 0x83, 0xec, 0x70};
     unsigned char actual[sizeof(entry)]{};
@@ -169,16 +163,13 @@ inline void apply(const Cache& cache, std::uintptr_t view, const float (&xyz)[3]
                   const float (&angles)[3]) {
     std::memcpy(reinterpret_cast<void*>(view + 0x4a0), xyz, sizeof(xyz));
     std::memcpy(reinterpret_cast<void*>(view + 0x4b8), angles, sizeof(angles));
-    // Keep all three origins emitted by SetUpView on the authored free camera.
     std::memcpy(reinterpret_cast<void*>(view + cache.view_layout.auxiliary_origin), xyz, sizeof(xyz));
     std::memcpy(reinterpret_cast<void*>(view + cache.view_layout.auxiliary_angles), angles, sizeof(angles));
     std::memcpy(reinterpret_cast<void*>(view + cache.view_layout.extra_origin), xyz, sizeof(xyz));
-    // Normal main-view matrices must drive the auxiliary view too. This bit
-    // selects an independent auxiliary pose; it does not disable scene culling.
     *reinterpret_cast<unsigned char*>(view + cache.view_layout.flags) &= ~4u;
     cache.basis(angles, reinterpret_cast<float*>(cache.forward),
                 reinterpret_cast<float*>(cache.right), reinterpret_cast<float*>(cache.up));
     std::memcpy(reinterpret_cast<void*>(cache.origin), xyz, sizeof(xyz));
     std::memcpy(reinterpret_cast<void*>(cache.angles), angles, sizeof(angles));
 }
-} // namespace camera_view
+}

@@ -119,9 +119,6 @@ bool derived_fog_volume(const SceneSandboxWireRow& row) noexcept {
     return row.library_index == kFogVolumeIndex;
 }
 
-// Store the row's model text into `out` after normalization. Lights never carry
-// a model; a prop may be proxy-only (empty text), which the overlay draws. The
-// exact published text is kept in `wire_model` for the thumbnail cache.
 bool accept_model(const SceneSandboxWireRow& row, Item& out, const char** error) noexcept {
     if (!std::memchr(row.model, 0, sizeof(row.model))) {
         if (error)
@@ -132,7 +129,7 @@ bool accept_model(const SceneSandboxWireRow& row, Item& out, const char** error)
     if (!length)
         return true;
     if (derived_light(row) || derived_plume(row) || derived_fog_volume(row))
-        return true; // a light, plume or fog volume cannot name a model; ignore the text
+        return true;
     if (!normalize_vmdl_source_path(std::string_view(row.model, length), out.model)) {
         if (error)
             *error = "model is not a stock models/.../*.vmdl path";
@@ -194,7 +191,7 @@ const LiveItem* find_live(const LiveItem* live, std::size_t count, std::uint32_t
             return &live[index];
     return nullptr;
 }
-} // namespace
+}
 
 bool valid_header(const SceneSandboxWireHeader& header) noexcept {
     return std::memcmp(header.magic, kMagic, sizeof(kMagic)) == 0 && header.abi == kAbi &&
@@ -216,7 +213,6 @@ bool decode_row(const SceneSandboxWireRow& row, Item& out, const char** error) n
     const bool fog_vol = derived_fog_volume(row);
     const std::uint32_t allowed_flags =
         kRowFlagMask | kRowRetiredLightMode | (fog_vol ? kRowFogHeightMask : 0u);
-    // Retired light-mode bits (5..6) are tolerated and dropped below.
     if (row.flags & ~allowed_flags) {
         if (error)
             *error = "row flags are unknown";
@@ -483,8 +479,6 @@ bool build_transform(const Item& item, Transform& out) noexcept {
     for (int index = 0; index < 3; ++index)
         result.position[index] = item.position[index];
     result.scale = item.scale;
-    // Source matrix3x4_t: columns 0, 1, 2 are forward/left/up scaled by
-    // uniform scale, and column 3 is world translation (RE_REPORT.md §12.3).
     for (int row = 0; row < 3; ++row) {
         result.matrix[row][0] = forward[row] * item.scale;
         result.matrix[row][1] = left[row] * item.scale;
@@ -494,7 +488,6 @@ bool build_transform(const Item& item, Transform& out) noexcept {
     result.matrix[0][3] = item.position[0];
     result.matrix[1][3] = item.position[1];
     result.matrix[2][3] = item.position[2];
-    // Column-basis rotation matrix M = [forward | left | up] -> unit quaternion (x, y, z, w).
     const float m00 = forward[0], m10 = forward[1], m20 = forward[2];
     const float m01 = left[0],    m11 = left[1],    m21 = left[2];
     const float m02 = up[0],      m12 = up[1],      m22 = up[2];
@@ -554,11 +547,6 @@ std::uint8_t engine_light_type(std::uint32_t wire_type) noexcept {
     case kWireSpot:
         return kEngineSpot;
     case kWireDirectional:
-        // An engine directional light (type 2) made through CreateLightObject
-        // only reaches the particle light list: live, the world, props and
-        // heroes stayed unlit (SHADOW_RE_NOTES 4.2). Directional is a broad
-        // ortho beam instead (light_aperture, kDirectionalReach), the parallel
-        // path that lights the world.
         return kEngineOrtho;
     case kWireOrtho:
         return kEngineOrtho;
@@ -573,8 +561,6 @@ LightAperture light_aperture(std::uint32_t wire_type, float radius, float inner_
                              float outer_cone) noexcept {
     LightAperture aperture{};
     if (wire_type == kWireDirectional) {
-        // The sun-like beam: the widest square aperture, one full-size
-        // shadow map; the cones and radius do not narrow it.
         aperture.width = aperture.height = kLightApertureMax;
         aperture.shadow_width = aperture.shadow_height = kLightShadowResolution;
         return aperture;
@@ -635,12 +621,8 @@ bool build_light_desc(const Item& item, unsigned char* out) noexcept {
         store_f32(out, offset + 4, green);
         store_f32(out, offset + 8, blue);
     }
-    // Directional reaches as far as the longest light (its ortho beam's length).
     const float reach = item.light_type == kWireDirectional ? kDirectionalReach : item.radius;
     store_f32(out, kDescRange, reach);
-    // Softness widens the parallel (directional / ortho) beam falloff; local
-    // lights soften through their barn-light path instead. Natural falloff
-    // uses a steeper physical exponent when falling back to CLightObjectDesc.
     store_f32(out, kDescFalloff,
               parallel ? directional_falloff(item.softness)
                        : (item.natural_falloff() ? 2.0f : 1.0f));
@@ -777,16 +759,16 @@ void normalize_light_desc(unsigned char* desc) noexcept {
 
 namespace {
 // CBarnLightObjectDesc_t fields written by light_omni2 (client 0x22E1150).
-constexpr std::size_t kBarnDescProjection = 0x00;  // float[4][4], light-local -> clip
-constexpr std::size_t kBarnDescInverse = 0x40;     // float[4][4]
-constexpr std::size_t kBarnDescNearPlane = 0x80;   // normal + distance
+constexpr std::size_t kBarnDescProjection = 0x00;
+constexpr std::size_t kBarnDescInverse = 0x40;
+constexpr std::size_t kBarnDescNearPlane = 0x80;
 constexpr std::size_t kBarnDescLuminaireScale = 0x9C;
 constexpr std::size_t kBarnDescSoftX = 0xA0;
 constexpr std::size_t kBarnDescSoftY = 0xA4;
-constexpr std::size_t kBarnDescRangeFade = 0xC8;  // r / (r - fade), 1 / (fade - r)
-constexpr std::size_t kBarnDescConstant = 0xD0;   // (0, 0, 0, 1)
-constexpr std::size_t kBarnDescCone = 0xE0;       // cos(o)/(cos(o)-cos(i)), 1/(...), size y
-constexpr std::uint32_t kBarnSoftHard = 0x3F7FFFFEu;  // clamp(1 - soft, 0, 0.9999999)
+constexpr std::size_t kBarnDescRangeFade = 0xC8;
+constexpr std::size_t kBarnDescConstant = 0xD0;
+constexpr std::size_t kBarnDescCone = 0xE0;
+constexpr std::uint32_t kBarnSoftHard = 0x3F7FFFFEu;
 constexpr std::uint8_t kBarnFlagLit = 2;
 constexpr std::uint8_t kBarnFlagBox = 1;
 constexpr float kHalfPi = 1.57079637f;
@@ -815,7 +797,6 @@ Mat4 multiply(const Mat4& a, const Mat4& b) noexcept {
     return out;
 }
 
-// Gauss-Jordan with partial pivoting in double, like the reference port.
 bool invert(const Mat4& m, Mat4& out) noexcept {
     double a[4][8]{};
     for (int row = 0; row < 4; ++row) {
@@ -935,7 +916,6 @@ bool write_barn_desc(const Mat4& projection, const BarnHeader& header,
     return true;
 }
 
-// Range window: full light to (1 - skirt) * range, then a linear fade to range.
 void range_fade(float range, float skirt, float out[2]) noexcept {
     const float start = (1.0f - skirt) * range;
     const float end = std::max(range, std::nextafter(start, std::numeric_limits<float>::max()));
@@ -969,7 +949,7 @@ bool finite_color(const float color[3]) noexcept {
     return color && std::isfinite(color[0]) && std::isfinite(color[1]) &&
            std::isfinite(color[2]);
 }
-} // namespace
+}
 
 bool uses_barn_light(std::uint32_t wire_type) noexcept {
     return wire_type == kWireOmni || wire_type == kWireSpot || wire_type == kWireBarn;
@@ -1091,8 +1071,6 @@ bool generate_barn_projector_desc(const float color[3], float range, float half_
         softness > 1.0f || !std::isfinite(soft_y) ||
         (soft_y != kSoftYLinked && (soft_y < 0.0f || soft_y > 1.0f)))
         return false;
-    // A linked vertical side follows the horizontal one exactly (the legacy
-    // desc); an independent one feathers on its own.
     const float vertical = soft_y == kSoftYLinked ? softness : soft_y;
     BarnHeader header{};
     for (int axis = 0; axis < 3; ++axis)
@@ -1107,7 +1085,7 @@ bool generate_barn_projector_desc(const float color[3], float range, float half_
         header.soft_y = barn_edge_softness(vertical);
     }
     range_fade(range, skirt, header.fade);
-    header.cone[0] = 1.0f;  // flat: the frustum edges are the aperture
+    header.cone[0] = 1.0f;
     const auto cotangent = [](float degrees) noexcept {
         return 1.0f / std::tan(std::clamp(degrees, 1.0f, 89.5f) * kDegreesToRadians);
     };
@@ -1142,8 +1120,6 @@ bool build_barn_light(const Item& item, BarnLight& out) noexcept {
     const float range = std::clamp(item.radius, kRadiusMin, kRadiusMax);
     const float outer = std::clamp(item.outer_cone, kOuterConeMin, kOuterConeMax);
     const float inner = std::clamp(item.inner_cone, kInnerConeMin, outer);
-    // Softness 0 is exactly the legacy hard light (skirt 0.1, no luminaire,
-    // hard barn doors, the authored inner cone).
     const float softness = clamp_softness(item.softness);
     const float skirt = item.natural_falloff() ? std::max(0.95f, barn_skirt(softness))
                                                : barn_skirt(softness);
@@ -1223,7 +1199,7 @@ constexpr double kQuatPi = 3.14159265358979323846;
 bool finite_quat(const Quat& q) noexcept {
     return std::isfinite(q.w) && std::isfinite(q.x) && std::isfinite(q.y) && std::isfinite(q.z);
 }
-}  // namespace
+}
 
 Quat quat_normalized(const Quat& q) noexcept {
     const double length = std::sqrt(q.w * q.w + q.x * q.x + q.y * q.y + q.z * q.z);
@@ -1252,7 +1228,6 @@ Quat quat_from_angles(const double angles[3]) noexcept {
     if (!angles || !std::isfinite(angles[0]) || !std::isfinite(angles[1]) ||
         !std::isfinite(angles[2]))
         return Quat{};
-    // The rotation matrix's columns are the object's forward, left and up.
     const SourceAxes axes = source_axes(angles[0], angles[1], angles[2]);
     const double m00 = axes.forward[0], m10 = axes.forward[1], m20 = axes.forward[2];
     const double m01 = -axes.right[0], m11 = -axes.right[1], m21 = -axes.right[2];
@@ -1283,14 +1258,12 @@ bool angles_from_quat(const Quat& raw, double out[3]) noexcept {
         return false;
     const Quat q = quat_normalized(raw);
     const double w = q.w, x = q.x, y = q.y, z = q.z;
-    // Columns of the rotation matrix: forward, left, up.
     const std::array<double, 3> forward{1 - 2 * (y * y + z * z), 2 * (x * y + w * z),
                                         2 * (x * z - w * y)};
     const std::array<double, 3> left{2 * (x * y - w * z), 1 - 2 * (x * x + z * z),
                                      2 * (y * z + w * x)};
     const std::array<double, 3> up{2 * (x * z + w * y), 2 * (y * z - w * x),
                                    1 - 2 * (x * x + y * y)};
-    // The same extraction as object_rotate_about_world_axis.
     const double planar = std::sqrt(forward[0] * forward[0] + forward[1] * forward[1]);
     double pitch = std::atan2(-forward[2], planar), yaw = 0, roll = 0;
     if (planar > 1e-6) {
@@ -1399,7 +1372,6 @@ bool set_inline_int_attribute(unsigned char* table, std::uint32_t key,
         return false;
     for (std::size_t slot = 0; slot < kAttributeInlineSlots; ++slot)
         if (load_u32(table, slot * 4) == 0) {
-            // Value first: a reader that finds the key always sees its value.
             store_i32(table, kAttributeValues + slot * 4, value);
             store_u32(table, slot * 4, key);
             return true;
@@ -1479,7 +1451,6 @@ bool build_fog_volume(const Item& item, fog::FogVolume& out) noexcept {
     vol.shape = (item.light_type == kWireSpot) ? fog::Shape::Sphere : fog::Shape::Box;
     for (int axis = 0; axis < 3; ++axis) {
         vol.center[axis] = item.position[axis];
-        // Source transform.matrix columns 0, 1, 2 are orthonormal forward, left, up.
         vol.axis_x[axis] = transform.matrix[axis][0];
         vol.axis_y[axis] = transform.matrix[axis][1];
         vol.axis_z[axis] = transform.matrix[axis][2];
@@ -1552,7 +1523,6 @@ bool resolve_camera_attached_light(Item& item, const double cam_pos[3],
     Transform t{};
     if (!build_transform(cam_basis, t))
         return false;
-    // Source matrix columns: col 0 = forward, col 1 = left (-right), col 2 = up.
     const float fwd = item.position[0];
     const float right = item.position[1];
     const float up = item.position[2];
@@ -1601,8 +1571,6 @@ bool apply_drag_override(Config& config, std::uint32_t uid, const float position
 std::uint32_t owner_handle(const Item& item, std::uint32_t player_handle) noexcept {
     if (!item.include_in_players())
         return kNoOwner;
-    // Without an explicit target the row joins the Players matte through the
-    // reserved sandbox owner; it never aliases a real pawn's cached class.
     return player_handle == kNoOwner ? kSandboxPlayersOwner : player_handle;
 }
 
@@ -1613,8 +1581,6 @@ Plan reconcile(const Config& desired, const LiveItem* live, std::size_t live_cou
     plan.rejected = desired.rejected;
     live_count = std::min(live_count, kMaxItems);
     if (live_world_generation != world_generation) {
-        // The world that owned every handle is gone. Recreate from scratch; the
-        // runtime drops the old handles without calling the destroyed world.
         plan.world_reset = true;
         for (std::size_t index = 0; index < live_count; ++index)
             add_delete(plan, live[index].uid);
@@ -1633,14 +1599,12 @@ Plan reconcile(const Config& desired, const LiveItem* live, std::size_t live_cou
         if (current.is_light != item->is_light || !same_model(current, *item) ||
             (item->is_light && current.light_type != item->light_type) ||
             ((current.flags ^ item->flags) & kRowRig) != 0) {
-            // A different kind, model, light class or object desc (static vs
-            // animatable) is a different engine object.
             add_delete(plan, current.uid);
             add_create(plan, current.uid);
             continue;
         }
         if (current.state != LiveState::Spawned)
-            continue;  // pending or failed: leave it to the loader/creator
+            continue;
         bool updated_light = false;
         if (item->is_light) {
             if (!same_transform(current, *item) || !same_light(current, *item) ||
@@ -1777,7 +1741,7 @@ bool valid_aabb(const float mins[3], const float maxs[3], float max_extent) noex
     }
     return true;
 }
-} // namespace
+}
 
 bool drop_update_offsets_sane(const unsigned char* body, std::size_t size) noexcept {
     if (!body || size < kDropUpdateOffsetScanBytes)
@@ -1859,4 +1823,4 @@ bool advance_shadow_refresh(ShadowRefreshState& state, double now_s, bool draggi
     return now_s >= state.deadline_s;
 }
 
-} // namespace dolly::scene_sandbox
+}

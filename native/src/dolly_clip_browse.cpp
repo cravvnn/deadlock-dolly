@@ -48,9 +48,7 @@ bool body_role(rig::Role role) noexcept {
     }
 }
 
-}  // namespace
-
-// ----- Badges ----------------------------------------------------------------------
+}
 
 Badge classify(const scene_sandbox_runtime::ClipRow& row) noexcept {
     if (row.frames <= 1)
@@ -66,8 +64,6 @@ const char* badge_label(Badge badge) noexcept {
     const std::size_t index = std::size_t(badge);
     return index < kBadgeCount ? kBadgeLabels[index] : "";
 }
-
-// ----- Filter -------------------------------------------------------------------------
 
 std::vector<std::string> search_words(std::string_view text) {
     std::vector<std::string> words;
@@ -129,8 +125,6 @@ void filter(const std::vector<scene_sandbox_runtime::ClipRow>& rows,
     }
 }
 
-// ----- Stick rig ------------------------------------------------------------------------
-
 StickRig build_stick_rig(const std::vector<std::int16_t>& parents,
                          const std::vector<rig::BoneClass>& classes) {
     StickRig rig;
@@ -145,7 +139,6 @@ StickRig build_stick_rig(const std::vector<std::int16_t>& parents,
         keep[bone] = body_role(c.role) && c.rank <= 1 && !c.helper;
         kept += keep[bone];
     }
-    // A creature without a humanoid chain: every non-helper bone.
     if (kept < 3) {
         kept = 0;
         for (std::size_t bone = 0; bone < count; ++bone) {
@@ -157,8 +150,6 @@ StickRig build_stick_rig(const std::vector<std::int16_t>& parents,
     for (std::size_t bone = 0; bone < count; ++bone) {
         if (!keep[bone])
             continue;
-        // Nearest kept ancestor (parents strictly precede children; bounded
-        // walk so a malformed list can never loop).
         int up = parents[bone];
         int link = -1;
         for (std::size_t steps = 0; up >= 0 && std::size_t(up) < count && steps < count; ++steps) {
@@ -213,8 +204,6 @@ Bounds stick_bounds(const StickRig& rig, const std::vector<float>& positions) {
     return bounds;
 }
 
-// ----- Orbit and projection -------------------------------------------------------------
-
 void orbit_drag(Orbit& orbit, float dx, float dy, float scale) noexcept {
     if (!std::isfinite(dx) || !std::isfinite(dy))
         return;
@@ -248,13 +237,11 @@ Camera make_camera(const Orbit& orbit, const float target[3], float radius, floa
         kDegrees;
     const float zoom =
         std::clamp(std::isfinite(orbit.zoom) ? orbit.zoom : 1.0f, kMinZoom, kMaxZoom);
-    // The figure faces +X: yaw 0 puts the eye in front of it.
     const float offset[3] = {std::cos(pitch) * std::cos(yaw), std::cos(pitch) * std::sin(yaw),
                              std::sin(pitch)};
     const float half = std::tan(kStickFov * 0.5f * kDegrees);
     const float side = std::min(width, height);
     camera.focal = (height * 0.5f) / half;
-    // Distance so the sphere spans `fill` of the smaller side.
     const float wanted = std::clamp(fill, 0.1f, 1.0f) * side * 0.5f;
     const float distance = std::max(radius * camera.focal / wanted, radius * 1.25f) / zoom;
     for (int axis = 0; axis < 3; ++axis) {
@@ -330,4 +317,4 @@ void project_rig(const Camera& camera, const StickRig& rig, const std::vector<fl
                      [&](int a, int b) { return out.depth[std::size_t(a)] > out.depth[std::size_t(b)]; });
 }
 
-}  // namespace dolly::clip_browse
+}

@@ -17,8 +17,6 @@ namespace {
 
 template <typename T> using Ptr = Microsoft::WRL::ComPtr<T>;
 
-// The HLSL lives in native/shaders/dolly_atmosphere.hlsl (embedded at build time).
-
 struct Constants {
     float inv_view_proj[16];
     float camera_pos[4];
@@ -28,7 +26,6 @@ struct Constants {
 };
 static_assert(sizeof(Constants) % 16 == 0, "Constants are 16-byte aligned");
 
-// Saves and restores exactly the context state the passes touch.
 class StateScope {
 public:
     explicit StateScope(ID3D11DeviceContext* c) : c_(c) {
@@ -58,8 +55,6 @@ public:
         c_->DSSetShader(ds_, nullptr, 0);
         c_->PSSetShader(ps_, nullptr, 0);
         c_->PSSetConstantBuffers(0, 1, &ps_cb_);
-        // Restore RTVs before SRVs so D3D11 never sees an RTV/SRV hazard if the
-        // previous target is among the saved shader resources.
         c_->OMSetRenderTargets(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT, rtvs_, dsv_);
         c_->PSSetShaderResources(0, 5, ps_srv_);
         c_->PSSetSamplers(0, 2, ps_samplers_);
@@ -132,7 +127,7 @@ float srgb_to_linear(float c) {
     return c <= 0.04045f ? c / 12.92f : std::pow((c + 0.055f) / 1.055f, 2.4f);
 }
 
-} // namespace
+}
 
 bool format_needs_encode(DXGI_FORMAT format) noexcept {
     switch (format) {
@@ -226,7 +221,6 @@ bool RendererDX11::initialize(ID3D11Device* device, std::string* error) {
     shutdown();
     if (!device)
         return set_error(error, "no device");
-    // Embedded at build time (tools/compile_weather_shaders.py): no compile on this thread.
     if (!dolly::shaders::create_vertex_shader(device, atmosphere_request("FullscreenVS", "vs_5_0"),
                                               &vs_, error) ||
         !dolly::shaders::create_pixel_shader(device, atmosphere_request("SkyPS", "ps_5_0"),
@@ -306,7 +300,6 @@ bool pack_panorama_half(const Image& image, PackedPanorama& out, std::string* er
     if (image.width < 2 || image.height < 2 ||
         image.rgba.size() != std::size_t(image.width) * image.height * 4)
         return set_error(error, "the sky image is empty");
-    // Very large panoramas are box-filtered down to at most 4096 x 2048 first.
     std::uint32_t w = image.width, h = image.height, step = 1;
     while (w / step > 4096 || h / step > 2048)
         ++step;
@@ -485,7 +478,7 @@ bool RendererDX11::render_fog(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView
                               const FogParams& params) {
     if (!std::isfinite(params.alpha) || !std::isfinite(params.start) || !std::isfinite(params.end) ||
         !(params.alpha > 0.0f) || !(params.end > params.start))
-        return false; // fog off: the frame is not touched at all
+        return false;
     for (int i = 0; i < 3; ++i)
         if (!std::isfinite(params.color[i]))
             return false;
@@ -513,4 +506,4 @@ bool RendererDX11::render_fog(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView
                 indoor_mask ? params.air_srv : nullptr);
 }
 
-} // namespace atmosphere
+}

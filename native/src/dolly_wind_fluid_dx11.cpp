@@ -41,9 +41,6 @@ using Microsoft::WRL::ComPtr;
 
 namespace {
 
-// -----------------------------------------------------------------------------
-// 3D Seamless Perlin-Worley Noise (adapted from SourceMVM EnvironmentWindFluidMath.h)
-
 inline uint32_t noise_hash(int x, int y, int z, uint32_t seed) noexcept {
     uint32_t h = static_cast<uint32_t>(x) * 73856093u ^ static_cast<uint32_t>(y) * 19349663u ^
                  static_cast<uint32_t>(z) * 83492791u ^ seed * 2654435761u;
@@ -105,8 +102,6 @@ inline float tiled_worley(float px, float py, float pz, int period, uint32_t see
 // Adapted from SourceMVM EnvironmentWindFluidShaders.h (MIT License) with
 // first-class support for up to 16 world-placed directional emitters.
 
-// The HLSL lives in native/shaders/dolly_wind_fluid.hlsl (embedded at build time).
-
 struct EmitterGPU {
     float pos_radius[4];
     float dir_speed[4];
@@ -140,12 +135,9 @@ enum ShaderEntry {
 constexpr const char* kEntryNames[kEntryCount] = {"Curl",   "Force",   "Advect", "Divergence",
                                                   "Jacobi", "Project", "Blend"};
 
-// Fixed simulation ticks on the absolute replay timeline. The wind at replay time t is
-// defined by stepping these ticks from a canonical reset point, so every path that
-// reaches t (playback, any export frame rate, a seek) computes the same state.
 constexpr double kTickRate = 60.0;
-constexpr int64_t kPrewarmTicks = 120;     // 2 s of wind before the reset point
-constexpr int64_t kMaxCatchupTicks = 7200; // re-anchor beyond 2 min of forward catch-up
+constexpr int64_t kPrewarmTicks = 120;
+constexpr int64_t kMaxCatchupTicks = 7200;
 
 struct ComputeSurface {
     ComPtr<ID3D11Texture2D> texture;
@@ -159,7 +151,6 @@ struct ComputeSurface {
     }
 };
 
-// IEEE-754 float16 -> float32 helper for staging diagnostics readback
 inline float half_to_float(uint16_t h) noexcept {
     const uint32_t sign = (static_cast<uint32_t>(h & 0x8000u)) << 16;
     const uint32_t exp = (h >> 10) & 0x1Fu;
@@ -188,10 +179,9 @@ inline float half_to_float(uint16_t h) noexcept {
     return out;
 }
 
-} // namespace
+}
 
 namespace {
-// Fills z slices [z0, z1) of a size^3 volume. Each voxel depends only on its own position.
 void gust_noise_slices(int size, int z0, int z1, uint8_t* out) noexcept {
     const float inv_n = 1.0f / static_cast<float>(size);
     for (int z = z0; z < z1; ++z) {
@@ -261,7 +251,7 @@ bool read_gust_noise(std::vector<uint8_t>& out) {
                       got == out.size();
     if (read && gust_noise_matches(out))
         return true;
-    DeleteFileW(path.c_str()); // damaged or stale: rebuilt below
+    DeleteFileW(path.c_str());
     return false;
 }
 
@@ -288,14 +278,13 @@ void write_gust_noise(const std::vector<uint8_t>& voxels) noexcept {
     } catch (...) {
     }
 }
-} // namespace
+}
 
 std::vector<uint8_t> generate_gust_noise_volume(int size) {
     std::vector<uint8_t> out;
     if (size < 4)
         return out;
     out.resize(static_cast<size_t>(size) * static_cast<size_t>(size) * static_cast<size_t>(size));
-    // Slices are independent: split z over a few threads (the same bytes as one thread).
     const unsigned hw = std::thread::hardware_concurrency();
     const int workers = std::clamp(static_cast<int>(hw ? hw : 1u), 1, std::min(8, size));
     std::vector<std::thread> threads;
@@ -307,7 +296,6 @@ std::vector<uint8_t> generate_gust_noise_volume(int size) {
             const auto r = range(i);
             threads.emplace_back(gust_noise_slices, size, r.first, r.second, out.data());
         } catch (...) {
-            // No thread: this one does that range itself after its own.
             const auto r = range(i);
             gust_noise_slices(size, r.first, r.second, out.data());
         }
@@ -331,7 +319,6 @@ std::shared_ptr<const std::vector<uint8_t>> gust_noise_volume_64() noexcept {
         auto voxels = std::make_shared<std::vector<uint8_t>>();
         if (!read_gust_noise(*voxels)) {
             *voxels = generate_gust_noise_volume(kGustNoiseSize);
-            // Only the exact expected volume is kept on disk.
             if (gust_noise_matches(*voxels))
                 write_gust_noise(*voxels);
         }
@@ -354,11 +341,11 @@ ReplayFluidClock::Advance ReplayFluidClock::tick(double replay_time) noexcept {
     }
     const double delta = replay_time - last_time;
     if (delta == 0.0)
-        return a; // paused: freeze storm cleanly
+        return a;
     if (delta < 0.0 || delta > seek_jump_threshold) {
         last_time = replay_time;
         a.reset = true;
-        return a; // seek or discontinuity: reset & prewarm deterministically
+        return a;
     }
     last_time = replay_time;
     a.dt_total = static_cast<float>(delta);
@@ -376,8 +363,8 @@ struct WindFluidSolverDX11::Impl {
     ComputeSurface fluid[2];
     ComputeSurface pressure[2];
     ComputeSurface scalar;
-    ComputeSurface previous; // state at the rendered tick; fluid[current] is the tick after
-    ComputeSurface blended;  // what renderers sample between the two ticks
+    ComputeSurface previous;
+    ComputeSurface blended;
 
     ComPtr<ID3D11Texture2D> air_map_tex;
     ComPtr<ID3D11ShaderResourceView> air_map_srv;
@@ -399,10 +386,10 @@ struct WindFluidSolverDX11::Impl {
     bool initialized = false;
     bool fluid_valid = false;
     bool blend_valid = false;
-    int64_t tick = 0;       // tick index of fluid[current]
-    int64_t reset_tick = 0; // tick the current history was reset at
+    int64_t tick = 0;
+    int64_t reset_tick = 0;
     int64_t anchor_tick = -1;
-    bool re_anchored = false; // history was cut short by the catch-up bound
+    bool re_anchored = false;
     ReplayFluidClock clock;
 
     bool make_surface(uint32_t w, uint32_t h, DXGI_FORMAT fmt, ComputeSurface& out) {
@@ -536,7 +523,6 @@ struct WindFluidSolverDX11::Impl {
         swap_fluid();
         ++steps;
 
-        // Clean up CS state
         ID3D11Buffer* null_cb[1] = {};
         ID3D11SamplerState* null_samp[1] = {};
         ctx->CSSetShader(nullptr, nullptr, 0);
@@ -549,14 +535,12 @@ WindFluidSolverDX11::WindFluidSolverDX11() : impl_(std::make_unique<Impl>()) {}
 WindFluidSolverDX11::~WindFluidSolverDX11() = default;
 
 namespace {
-// The compute shaders' requests (native/shaders/dolly_wind_fluid.hlsl), embedded at build
-// time; see EnvRendererDX11::precompile.
 shaders::ShaderRequest fluid_request(int entry) {
     return shaders::make_request(shaders::Source::WindFluid, kEntryNames[entry], "cs_5_0",
                                  shaders::kFlagsStrictO3);
 }
 std::atomic<bool> gFluidPrecompiled{false};
-} // namespace
+}
 
 void WindFluidSolverDX11::precompile() noexcept {
     try {
@@ -618,8 +602,6 @@ bool WindFluidSolverDX11::initialize(ID3D11Device* device, std::string* out_erro
         return false;
     }
 
-    // Upload the 64^3 seamless Perlin-Worley noise volume: built once per process (from the
-    // disk cache, or in parallel; normally on the shader prep worker), never per device.
     constexpr int kNoiseSize = 64;
     const auto noise = gust_noise_volume_64();
     if (!noise || noise->size() != size_t(kNoiseSize) * kNoiseSize * kNoiseSize) {
@@ -693,8 +675,6 @@ bool WindFluidSolverDX11::upload_map_grid(const map_grid::MapGrid& grid, uint32_
                SUCCEEDED(impl_->device->CreateShaderResourceView(tex.Get(), nullptr, &srv));
     };
 
-    // Floor heights travel as 16-bit UNORM over the map's own floor range (about 0.1 u per
-    // step on dl_midtown), halving the bytes the march reads per step. Code 0 = no floor.
     float floor_lo = 1e30f, floor_hi = -1e30f;
     for (std::size_t i = 0; i < grid.street_z.size(); ++i) {
         floor_lo = std::min(floor_lo, grid.street_z[i]);
@@ -834,9 +814,6 @@ int WindFluidSolverDX11::step_replay_time(ID3D11DeviceContext* ctx, double repla
     const int64_t target = static_cast<int64_t>(std::floor(replay_time * kTickRate + 1e-9));
     const float frac = static_cast<float>(
         std::clamp(replay_time * kTickRate - static_cast<double>(target), 0.0, 1.0));
-    // Canonical history: from the shot start (the anchor) a reset 2 s before it, so every path
-    // to a time inside the shot is the same. Before the anchor the wind simply runs on, and
-    // resets 2 s before the target only when it must (start, backward seek, long jump).
     const bool anchored = std::isfinite(anchor_time) && anchor_time >= 0.0;
     const int64_t anchor_tick =
         anchored ? static_cast<int64_t>(std::floor(anchor_time * kTickRate + 1e-9)) : -1;
@@ -846,9 +823,6 @@ int WindFluidSolverDX11::step_replay_time(ID3D11DeviceContext* ctx, double repla
     }
     const bool canonical = anchored && target >= anchor_tick;
     int64_t reset = (canonical ? anchor_tick : target) - kPrewarmTicks;
-    // fluid[current] holds tick m.tick and `previous` tick m.tick - 1; this frame needs the
-    // states at target and target + 1.
-    // Off the canonical path a forward jump of more than 1.5 s starts fresh, as a seek.
     const int64_t forward_limit = canonical ? kMaxCatchupTicks : 90;
     bool must_reset = !m.fluid_valid || target + 1 < m.tick ||
                       target + 1 - m.tick > forward_limit ||
@@ -856,7 +830,6 @@ int WindFluidSolverDX11::step_replay_time(ID3D11DeviceContext* ctx, double repla
     if (must_reset) {
         m.re_anchored = false;
         if (target + 1 - reset > kMaxCatchupTicks) {
-            // Bounded cost for a jump deep into a long shot; not on the canonical path.
             reset = target - kPrewarmTicks;
             m.re_anchored = canonical;
         }
@@ -881,14 +854,11 @@ int WindFluidSolverDX11::step_replay_time(ID3D11DeviceContext* ctx, double repla
         if (m.tick == target)
             ctx->CopyResource(m.previous.texture.Get(), m.fluid[m.current_fluid].texture.Get());
         const double t = static_cast<double>(m.tick + 1) / kTickRate;
-        // Heroes are known only at the frame's replay time, not at past ticks, so the
-        // ticks never see them (re-simulation after a seek must give the same state).
         step_dt(ctx, dt, t, params, nullptr, 0, emitters, emitter_count);
         ++m.tick;
         ++stepped;
     }
 
-    // Blend the two tick states for this exact replay time.
     WindStepConstants cb{};
     m.fill_constants(cb, dt, replay_time, params, bodies, body_count, nullptr, 0);
     cb.map_scale_info[2] = frac;
@@ -929,7 +899,6 @@ bool WindFluidSolverDX11::readback_diagnostics(ID3D11DeviceContext* ctx, FluidDi
     if (FAILED(impl_->device->CreateTexture2D(&sd, nullptr, &staging)))
         return false;
 
-    // What the renderers sample: the blended state (with hero wakes) once there is one.
     ctx->CopyResource(staging.Get(), impl_->blend_valid
                                          ? impl_->blended.texture.Get()
                                          : impl_->fluid[impl_->current_fluid].texture.Get());
@@ -987,7 +956,6 @@ bool WindFluidSolverDX11::readback_diagnostics(ID3D11DeviceContext* ctx, FluidDi
         out_diag.mean_open_density = static_cast<float>(open_dens_sum / open_cells);
     }
 
-    // Compute RMS divergence in interior open cells (cells/s normalized by cell_units)
     double div_sq_sum = 0.0;
     uint32_t div_cnt = 0;
     const float inv_2h = 1.0f / (2.0f * impl_->sim_grid.cell_units);
@@ -1009,7 +977,7 @@ bool WindFluidSolverDX11::readback_diagnostics(ID3D11DeviceContext* ctx, FluidDi
     if (out_topdown_rgba) {
         out_topdown_rgba->assign(static_cast<size_t>(w) * h * 4, 255u);
         for (uint32_t y = 0; y < h; ++y) {
-            const uint32_t img_y = h - 1 - y; // North up
+            const uint32_t img_y = h - 1 - y;
             for (uint32_t x = 0; x < w; ++x) {
                 const size_t idx = static_cast<size_t>(y) * w + x;
                 const size_t o = (static_cast<size_t>(img_y) * w + x) * 4;
@@ -1032,7 +1000,6 @@ bool WindFluidSolverDX11::readback_diagnostics(ID3D11DeviceContext* ctx, FluidDi
             }
         }
 
-        // Draw crisp markers for emitters (teal) and hero bodies (coral)
         const auto draw_dot = [&](float wx, float wy, int rad, uint8_t r, uint8_t g, uint8_t b) {
             const int gx = static_cast<int>(
                 std::floor((wx - impl_->sim_grid.origin_x) / impl_->sim_grid.cell_units));
@@ -1109,4 +1076,4 @@ ID3D11ShaderResourceView* WindFluidSolverDX11::noise_3d_srv() const noexcept {
     return impl_->noise_3d_srv.Get();
 }
 
-} // namespace dolly::env
+}

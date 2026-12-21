@@ -23,8 +23,6 @@ inline constexpr RendererDiagnosticLayout kRendererDiagnosticLayouts[] = {
      0x1288, 0xfb8, 0x3fdb40, 0x1ec000, 0x42c1e4},
     {"d0b561df9ca1f02e8e78999e7828a03cd20b95d53de0d95215993e58efe0b59c", 0x4b7000, 0x6abd8832,
      0x436580, 0x498980, 0x1288, 0xfb8, 0x3fdb40, 0x1ec000, 0x42c204},
-    // Build 6739/6745 renderer (unchanged through 6745): instruction-verified
-    // against the reviewed 00ee98d8 dump; only the table end moved.
     {"ca0cd37c078fd070d9b8f4708fc892971d2a35f4c637624b366395e205723889", 0x4b7000, 0x6ac0017d,
      0x436580, 0x498980, 0x1288, 0xfb8, 0x3fdb40, 0x1ec000, 0x42c204},
 };
@@ -46,8 +44,6 @@ enum class RendererProbeState : std::uint32_t {
     Unreadable = 3,
     Racing = 4
 };
-// Flags: header read1, header/node samples stable2, retirement frame4,
-// execution frame8, head stamp16, tail stamp32, main-view sample stable64.
 #pragma pack(push, 1)
 struct RendererDiagnostics {
     char magic[8];
@@ -81,8 +77,6 @@ static_assert(kRendererDiagnosticsOffset >= kControlBytes + sizeof(Status),
               "No overlap with camera status");
 static_assert(kRendererDiagnosticsOffset + sizeof(RendererDiagnostics) <= kControlBytes + 2048,
               "No overlap with editor status");
-// Both functions run only on the native control worker. Probe once after the
-// module loads; the hash is calculated off the render/input threads.
 void renderer_diagnostics_probe(std::uintptr_t module, const char* file_sha256) noexcept;
 void renderer_diagnostics_tick(unsigned char* mapping) noexcept;
 }

@@ -154,8 +154,6 @@ enum class EditorAction : std::uint32_t {
     SetCameraRoll,
     FramingGrid,
     TakeScreenshot,
-    // Object Picker (its own feature/mode). Appended so every existing action ID
-    // is unchanged; 99+ are reserved for this feature.
     ObjectPickerOpen,
     ObjectPickerCancel,
     ObjectPlace,
@@ -175,17 +173,13 @@ enum class EditorAction : std::uint32_t {
     PreviewCameraCurveValue,
     PreviewCameraPositionTangents,
     ClearCameraCurvePreview,
-    // Live level-view reset. Appended so every existing action ID is unchanged.
     LevelView,
-    // Selected authored camera seek; existing replay/shot seek IDs stay fixed.
     SeekCamera,
     SetVideoAeCamera,
     SetVideoUsdCamera,
     SetAttachVerticalAimLock,
-    // Blender scene (.blend) export from the in-game Export drawer.
     ExportBlenderScene,
     CancelBlenderScene,
-    // Scene drawer: the shot's weather (values follow dolly/weather.py ranges).
     SetWeatherPreset,
     SetWeatherIntensity,
     SetWeatherBuildUp,
@@ -198,11 +192,8 @@ enum class EditorAction : std::uint32_t {
     SetWeatherCoating,
     SetWeatherHeightCeiling,
     SetWeatherIncludeEffects,
-    // Look drawer particles: preset id (dolly/particles.py order) and intensity.
     SetParticlePreset,
     SetParticleIntensity,
-    // Scene drawer lens rain: the switch, then amount, drop size, slide, trails, refraction
-    // and softness (values follow dolly/weather.py LENS_RANGES).
     SetLensRain,
     SetLensAmount,
     SetLensSize,
@@ -210,11 +201,8 @@ enum class EditorAction : std::uint32_t {
     SetLensTrails,
     SetLensRefraction,
     SetLensSoftness,
-    // Scene drawer: footprint tracks in snow, sand, dust and ash (0 or 1).
     SetWeatherHeroTracks,
-    // Look drawer: live session-only rendering debug view (index into DEBUG_VIEW_OPTIONS).
     SetDebugView,
-    // Scene drawer: live preview weather quality (0 = Standard, 1 = High).
     SetWeatherQuality,
     // Scene sandbox v2 (its own mode and page). Appended after SetWeatherQuality
     // so every existing action ID and binding stays fixed; the names and IDs
@@ -234,58 +222,30 @@ enum class EditorAction : std::uint32_t {
     SceneSandboxSetModel,
     SceneSandboxRequestThumbnail,
     SceneSandboxPrewarm,
-    // Workflow and polish actions, appended strictly after Prewarm (163) so no
-    // earlier id moves. Python owns duplicate/clear/favorite/focus/aim.
     SceneSandboxDuplicate,
     SceneSandboxClearAll,
     SceneSandboxToggleFavorite,
     SceneSandboxFocusCamera,
     SceneSandboxAimFromCamera,
-    // Riggable characters (Pose / Rig drawer), appended strictly after 168.
-    // Python owns the pose record; see dolly/rig_pose.py.
     SceneSandboxRigControl,
     SceneSandboxRigBone,
     SceneSandboxRigReset,
-    // Base pose preset (0 bind, 1 idle), appended strictly after 171.
     SceneSandboxRigPreset,
-    // Animation clips (Rig drawer Clips page), appended strictly after 172:
-    // set / scrub / clear a character's clip, and Freeze to pose streamed one
-    // bone per event and committed by Python as one undo step.
     SceneSandboxRigClip,
     SceneSandboxRigFreeze,
-    // Secondary motion settings (Rig drawer Cloth page), appended strictly
-    // after 174: enabled / freeze flags and the four amounts.
     SceneSandboxRigCloth,
-    // Hands, face and extras (Rig drawer Pose page), appended strictly after
-    // 175: one whole group of eight controls (rig::DetailGroup), packed four
-    // biased bytes per value, plus a merge flag for slider drags.
     SceneSandboxRigDetail,
     // Limb IK (Rig drawer Pose page and the viewport IK handles), appended
     // strictly after 176: one limb's target, roll and on / off, the pelvis
     // offset, a section reset or one baked bone, plus a merge flag.
     SceneSandboxRigIk,
-    // Appearance (Rig drawer Pose page), appended strictly after 177: a
-    // character's bodygroups (the 64-bit mesh group mask, or back to the
-    // model default) and one hero extra prop spawned onto its bone or
-    // removed again, each one undo step.
     SceneSandboxRigMeshGroups,
     SceneSandboxRigProp,
-    // Animation timeline (the bottom dock's Anim mode): `value` is a placed
-    // index for an add / capture, else the strip or key index; pose[0] is the
-    // op (editor_wire.SANDBOX_ANIM_ACTIONS).
     SceneAnimTimeline,
     SceneAnimClip,
     SceneAnimPoseKey,
     SceneAnimMoveKey,
-    // Light softness (Scene drawer Light inspector), appended strictly after
-    // 183: value = placed index, pose[0] = softness 0..1, keyed like radius;
-    // pose[1] = 0 keeps the intensity, else the Soft reflection preset's
-    // intensity (0..100) lands in the same Undo step.
     SceneSandboxSetSoftness,
-    // Filmmaker pack, appended strictly after 184 (editor_wire.
-    // SANDBOX_FILMMAKER_ACTIONS): a one-click Key / Fill / Rim light rig around
-    // a character (pose[0] mood 0..2), a left / right pose mirror, and the
-    // Pose Library (pose[0] op 0 apply / 1 save / 2 delete, pose[1] pose id).
     SceneSandboxAddThreePointRig,
     SceneSandboxRigMirror,
     SceneSandboxRigPoseLib,
@@ -307,38 +267,11 @@ enum class EditorAction : std::uint32_t {
     // value the cue index, pose[0] op (0 move / trim, 1 delete, 2 retarget).
     SceneAnimFxAdd,
     SceneAnimFxEdit,
-    // Prop attachment, appended strictly after 193 (editor_wire.
-    // SANDBOX_ATTACH_ACTIONS): `value` packs the prop index, op, parent index
-    // and socket / bone target (rig::encode_attach_request); the pose is the
-    // prop's new position, angles and scale (bone-local on attach, world on
-    // detach). One Undo step either way.
     SceneSandboxAttach,
-    // Multi-camera cut switcher, appended strictly after 194 (editor_wire.
-    // CAMERA_CUT_ACTIONS, camera_cuts::valid_action). SceneAnimCamera: value
-    // the camera id, pose[0] op (0 edit it, 1 add the next camera, 2 delete
-    // it). SceneAnimCut: pose[0] op (0 add a cut of camera `value` at pose[1]
-    // for pose[2] s, 1 move / trim cut `value`, 2 switch it to camera pose[1],
-    // 3 split it at pose[1], 4 delete it, 5 blend it in over pose[1] s with
-    // ease pose[2]). Each one Undo step.
     SceneAnimCamera,
     SceneAnimCut,
-    // Stage settings, appended strictly after 196 (editor_wire.
-    // STAGE_SETTING_ACTIONS). SetStageMapEvents: value 1 pauses the live
-    // map's events (the default), 0 resumes them; no pose. Stage sessions
-    // only: a Replay session never sends or applies it.
     SetStageMapEvents,
-    // Stage export, appended strictly after 197 (editor_wire.
-    // STAGE_EXPORT_ACTIONS). SetVideoSfxRef: value 1 writes the reference
-    // SFX .wav (and its cue sheet) beside a Stage take, 0 skips it; no pose.
-    // Published back as camera_export_flags bit 2.
     SetVideoSfxRef,
-    // Sky and fog (Scene drawer Weather page), appended strictly after 198
-    // (editor_wire.ATMOSPHERE_ACTIONS, atmosphere::valid_panel_value). SetFogColor:
-    // value 0, pose[0..2] the colour (0..1), pose[3] 1 merges a picker drag.
-    // SetFogOpacity / SetFogStart / SetFogEnd / SetSkyYaw / SetSkyExposure: value the
-    // new value. SetSky: value the sky choice (dolly/skybox.py SKY_IDS order).
-    // ResetAtmosphere: value 0 resets the fog layer, 1 the sky. Each one Undo step;
-    // a slider drag merges into one.
     SetFogColor,
     SetFogOpacity,
     SetFogStart,
@@ -354,12 +287,6 @@ enum class EditorAction : std::uint32_t {
     // kCameraEase*: 0 clears, 0x40000000 | preset, or a Bezier word), pose[3]
     // the key's time, pose[4..5] the shot session. One Undo step.
     SetCameraEase,
-    // Anim timeline clipboard (Ctrl+C / Ctrl+V / Ctrl+D in the Anim dock),
-    // appended strictly after 207 (editor_wire.ANIM_CLIPBOARD_ACTIONS): value
-    // the op (kAnimClipBegin .. kAnimClipDuplicate); stage: pose[0] kind (1
-    // clip, 2 pose, 3 move, 5 FX, 8 cut), pose[1] first index (a multiple of
-    // kAnimClipChunk), pose[2..6] 48-bit index masks; paste / duplicate:
-    // pose[0] the playhead. Paste and duplicate are each one Undo step.
     SceneAnimClipboard,
     // Weather surface extras (the Scene drawer's Lens and Weather sections),
     // appended strictly after 208 (editor_wire.SURFACE_ACTIONS): value 0..1, no
@@ -367,10 +294,6 @@ enum class EditorAction : std::uint32_t {
     // the lens rain block's ABI 2 extras.
     SetLensMotionReaction,
     SetWetGround,
-    // Browse FX favorites, appended strictly after 210 (editor_wire.
-    // STAGE_FX_FAVORITE_ACTIONS): value the vpk_particles.idx row id, no pose.
-    // The desktop toggles the effect's star in user_fx_favorites.json and
-    // rewrites the index (a user setting, not an Undo step).
     SceneAnimFxFavorite,
     // Placed object rename, appended strictly after 211 (editor_wire.
     // SANDBOX_RENAME_ACTIONS): value = placed object index (0..63),
@@ -389,15 +312,8 @@ enum class EditorAction : std::uint32_t {
     // six UTF-8 bytes each, little-endian, NUL-padded). Ops 1..8, 10 and 11
     // are each one Undo step.
     SceneAnimAudio,
-    // The Rig drawer's Face Cap button: value 0, no pose. The desktop opens
-    // (or lifts) its Face Capture window.
     SceneOpenFaceCapture,
-    // Scene appearance extra (Scene drawer), appended strictly after 214:
-    // value 0, no pose; published back as bit 4 of scene_appearance_flags.
     ToggleNoPopIn,
-    // Atmosphere extras (Scene drawer Weather page), appended strictly after 215
-    // (editor_wire.ATMOSPHERE_EXTRA_ACTIONS): SetFogClearIndoors (value 0/1, no pose)
-    // and SetSkyTint (value 0, pose[0..2] RGB 0..1, pose[3] merge flag).
     SetFogClearIndoors,
     SetSkyTint,
     // Stage Collab (the Collab modal, tool strip pill, viewport soft-lock
@@ -405,42 +321,16 @@ enum class EditorAction : std::uint32_t {
     // pose[0] the op (kCollabOpOpenDesktop .. kCollabOpDragLock), `value` and
     // pose[1..3] its arguments (editor_wire.COLLAB_OPS).
     CollabCommand,
-    // Wave 1 closeout actions, appended strictly after 218
-    // (editor_wire.EXPOSURE_AND_PLATE_ACTIONS):
-    //   219 ToggleAutoExposureLock: value 0, no pose (scene_appearance_flags bit 5).
-    //   220 SetExposurePin: value 0 (auto) or 0.1..4.0 (scene_appearance_flags bit 6).
-    //   221 SetVideoCleanWorldPlate: value 0|1 (camera_export_flags bit 3).
-    //   222 SetVideoLayerSky: value 0|1 (camera_export_flags bit 4).
     ToggleAutoExposureLock,
     SetExposurePin,
     SetVideoCleanWorldPlate,
     SetVideoLayerSky,
-    // Post-FX (B-14, the Look drawer), appended strictly after 222
-    // (editor_wire.POST_FX_ACTIONS); each edit is one Undo step:
-    //   223 SetPostFxToggle: value effect (0 LUT, 1 halation, 2 flare, 3 grain,
-    //       4 vignette, 5 warp auto-zoom), pose[0] 0 | 1.
-    //   224 SetPostFxScalar: value parameter 0..14 (post_fx::Param), pose[0]
-    //       the value inside post_fx::kRanges.
-    //   225 SetPostFxWarpMode: value 0 off | 1 fisheye | 2 panini, no pose.
-    //   226 SetPostFxLutPreset: value 0..4 built-in | 5 custom, no pose.
-    //   227 BrowsePostFxLut: value 0, no pose; the desktop opens a .cube picker.
-    //   228 ResetPostFx: value 0, no pose; every Post-FX setting to its default.
     SetPostFxToggle,
     SetPostFxScalar,
     SetPostFxWarpMode,
     SetPostFxLutPreset,
     BrowsePostFxLut,
     ResetPostFx,
-    // Live FX filter (B-11, the Replay FX drawer and the Stage FX filter card),
-    // appended strictly after 228 (editor_wire.FX_FILTER_ACTIONS). A system is
-    // named by its 64-bit resource id in two exact 32-bit halves, so a row that
-    // moved between frames never mutes the wrong one:
-    //   229 SetFxHidden: value the row index, pose[0] 0 | 1, pose[1] hash_lo,
-    //       pose[2] hash_hi.
-    //   230 SetFxSolo: value 0 clear | 1 set, pose[0] hash_lo, pose[1] hash_hi
-    //       (no pose to clear).
-    //   231 SetFxHideAll: value 0 | 1, no pose; also journals r_drawparticles.
-    //   232 ResetFxFilter: value 0, no pose; every hide, the solo and Hide all off.
     SetFxHidden,
     SetFxSolo,
     SetFxHideAll,
@@ -469,64 +359,28 @@ enum class EditorAction : std::uint32_t {
     RemoveDemoMarker,
     SetExportLoopRange,
     DismissDemoResume,
-    // Speed curve keys (dolly/speed_curve.py), appended strictly after 241
-    // (editor_wire.SPEED_ACTIONS). pose[0] = op: 0 add a key at pose[1] s
-    // (pose[2] = speed, or 0 for the curve's value there; pose[3] = ease 0
-    // linear / 1 smooth / 2 step); 1 move key `value` to pose[1] s, pose[2] x
-    // (pose[6] = 1 merges a drag); 2 set key `value`'s ease to pose[1]; 3
-    // delete key `value`; 4 reset to a constant 1.0x. Each one Undo step.
     SceneAnimSpeed,
-    // Export motion blur (B-18), appended strictly after 242
-    // (editor_wire.SHUTTER_ACTIONS). No pose; neither changes Fixed-step export.
-    //   243 SetVideoShutterSamples: value 1 (Off), 4, 8, 16 or 32.
-    //   244 SetVideoShutterAngle: value 90, 180 or 360.
     SetVideoShutterSamples,
     SetVideoShutterAngle,
-    // Camera-preview PiP (B-16), appended strictly after 244
-    // (editor_wire.PIP_ACTIONS). One undoable in-PiP aim / FOV edit of camera
-    // `value` (0..7): pose[0] op 0 edit key pose[1] (pose[6] its time), op 1
-    // insert a key at pose[1] s first (pose[6] 0); pose[2] dpitch, pose[3]
-    // dyaw (degrees), pose[4] framing factor (0 unchanged, else 0.25..4),
-    // pose[5] merge token (0 one step; a wheel burst shares one token).
-    // camera_pip::valid_pip_camera_edit checks the payload.
     PipCameraEdit,
-    // Animated Replay-to-Stage span lift (L2-02 + L4-08), appended strictly
-    // after 245 (editor_wire.REPLAY_LIFT_ACTIONS). Replay only:
-    //   246 ReplayLiftToStage: value = hero filter (0 Near camera, 1 Selected,
-    //       2 All); pose[0] start_tick (0 = auto), pose[1] end_tick (0 = auto),
-    //       pose[2] selected_handle (0 = auto).
     ReplayLiftToStage,
-    // Parametric physical camera rig compilation (L3-19), appended strictly
-    // after 246 (editor_wire.CAMERA_RIG_ACTIONS): value 0 (current view or
-    // active Look-At target); pose[0] rig type (1 Rail, 2 Crane, 3 Orbit,
-    // 4 Tripod), pose[1] ease (0 Linear, 1 Ease in-out, 2 Ease in, 3 Ease out),
-    // pose[2] duration (s), pose[3] radius/length/boom, pose[4] sweep (deg),
-    // pose[5] lift Z, pose[6] samples (0 = auto).
     ApplyCameraRig,
     // Keyframable Stage constraints & 1-click prop hand-off (L2-07 / DLYCON01),
     // appended strictly after 247 (editor_wire.STAGE_CONSTRAINT_ACTIONS):
     // value = slave object index (0..63) for Add/Handoff/Bake, or constraint id
     // (>=1) for SetInfluence/ToggleMute/Remove; pose[0] op (kConstraintOp*).
     SceneStageConstraint,
-    // Live Play-Hero take recorder (L2-13), appended strictly after 248
-    // (editor_wire.HERO_TAKE_ACTIONS). Stage only: value = actor index (0..63),
-    // pose[0] op (0 start, 1 stop & bake, 2 cancel).
     SceneHeroTake,
     // Deterministic ragdoll pose settle capture (L2-14), appended strictly
     // after 249 (editor_wire.RAGDOLL_SETTLE_ACTIONS). Stage only: value = actor
     // index (0..63), pose[0] preset (0 drop, 1 forward, 2 back, 3 left, 4 right),
     // pose[1] impulse strength (0..1200 u/s).
     SceneRagdollSettle,
-    // Wave 2 Post-FX & Viewfinder controls (L3-16 God Rays + L3-04 Focus Peaking
-    // & Zebras), appended strictly after 250 (editor_wire.WAVE2_ACTIONS).
     SetWave2PostFx,
-    // Wave 2 Camera Guard, Near/Far Clip, Time Domain & Modifier Stack (XG-L3-04,
-    // XG-L1-01, XG-L3-01), appended strictly after 251.
     SetWave2Camera,
     // Direct 3D viewport camera spline node drag commit (XG-L1-02): value =
     // keyframe index, pose[0..6] = x, y, z, pitch, yaw, roll, fov.
     MoveSplineNode,
-    // Keyframable ReShade Uniform Curves (XG-L3-03): pin/key/remove uniform.
     SetShaderCurve,
     // Attach-Camera config on a multi-cam ShotCamera slot (L1-08 / DLYCUT02).
     SetCutAttach,
@@ -570,7 +424,6 @@ static_assert(static_cast<std::uint32_t>(EditorAction::ExportBlenderScene) == 12
 static_assert(static_cast<std::uint32_t>(EditorAction::SetWeatherPreset) == 125 &&
                   static_cast<std::uint32_t>(EditorAction::SetWeatherIncludeEffects) == 136,
               "Stable Scene weather action IDs");
-// The newest appended action; editor_enqueue rejects any ID above it.
 static_assert(static_cast<std::uint32_t>(EditorAction::SetParticlePreset) == 137 &&
                   static_cast<std::uint32_t>(EditorAction::SetParticleIntensity) == 138,
               "Stable particle preset action IDs");
@@ -705,15 +558,12 @@ static_assert(static_cast<std::uint32_t>(EditorAction::ApplyCameraRig) == 247 &&
               "Stable Wave 1 and Wave 2 editor action IDs");
 constexpr EditorAction kEditorActionLast = EditorAction::ScenePoseLibraryV2;
 static_assert(static_cast<std::uint32_t>(kEditorActionLast) == 256, "Last editor action ID");
-// SceneStageConstraint ops (pose[0]); editor_wire.STAGE_CONSTRAINT_OPS.
 constexpr std::uint32_t kConstraintOpAdd = 0, kConstraintOpHandoff = 1,
                         kConstraintOpSetInfluence = 2, kConstraintOpToggleMute = 3,
                         kConstraintOpRemove = 4, kConstraintOpBake = 5,
                         kConstraintOpCount = 6;
-// SceneHeroTake ops (pose[0]); editor_wire.HERO_TAKE_OPS.
 constexpr std::uint32_t kHeroTakeOpStart = 0, kHeroTakeOpStopBake = 1,
                         kHeroTakeOpCancel = 2, kHeroTakeOpCount = 3;
-// SceneRagdollSettle presets (pose[0]); editor_wire.RAGDOLL_PRESETS.
 constexpr std::uint32_t kRagdollPresetCount = 5;
 // CollabCommand ops (pose[0]); editor_wire.COLLAB_OPS:
 //   kCollabOpOpenDesktop  the desktop Collab dialog (relay URL, name, passcode)
@@ -745,8 +595,6 @@ constexpr unsigned kCollabOpOpenDesktop = 0, kCollabOpHost = 1, kCollabOpJoin = 
 constexpr unsigned kCollabOpLast = kCollabOpSetLocalPlayback;
 constexpr unsigned kCollabOpCount = kCollabOpLast + 1;
 static_assert(kCollabOpLast == 17, "Locked with dolly/editor_wire.py COLLAB_OPS");
-// A CollabCommand the bridge forwards: a known op, an integral 32-bit value
-// and finite, op-shaped arguments.
 inline bool valid_collab_command(double value, const CameraPose& pose) noexcept {
     for (double v : pose)
         if (!std::isfinite(v))
@@ -757,7 +605,6 @@ inline bool valid_collab_command(double value, const CameraPose& pose) noexcept 
     if (op < 0 || op >= double(kCollabOpCount) || op != std::floor(op))
         return false;
     auto flag = [](double v) { return v == 0 || v == 1; };
-    // pose[first..6] all zero.
     auto zero_from = [&](std::size_t first) {
         for (std::size_t i = first; i < pose.size(); ++i)
             if (pose[i] != 0)
@@ -798,7 +645,6 @@ inline bool valid_collab_command(double value, const CameraPose& pose) noexcept 
         char text[kCollabCodeMaxBytes + 1]{};
         if (!zero_from(5) || !decode_collab_code_chunks(&pose[1], text, sizeof(text)))
             return false;
-        // A custom name needs text; Use Steam name and a cleared passcode carry none.
         return !name || (value == 0 ? text[0] != 0 : text[0] == 0);
     }
     case kCollabOpSetTimelineMirror:
@@ -810,7 +656,6 @@ inline bool valid_collab_command(double value, const CameraPose& pose) noexcept 
         return value == 0;
     }
 }
-// SceneAnimAudio ops (pose[0]); editor_wire.ANIM_AUDIO_OPS.
 constexpr unsigned kAnimAudioImport = 0, kAnimAudioAddMarker = 1, kAnimAudioRemoveMarker = 2,
                    kAnimAudioToggleSnap = 3, kAnimAudioDetectBeats = 4, kAnimAudioSetGain = 5,
                    kAnimAudioToggleMute = 6, kAnimAudioToggleExport = 7, kAnimAudioClear = 8,
@@ -824,7 +669,7 @@ constexpr unsigned kAnimAudioImport = 0, kAnimAudioAddMarker = 1, kAnimAudioRemo
 // kAnimAudioRenameMarker: the label as four 48-bit chunks (6 bytes each, 24
 // bytes NUL-padded; DLYAUD01 keeps at most 23 so the label stays terminated).
 constexpr unsigned kAnimAudioRenameChunks = 4, kAnimAudioRenameChunkBytes = 6;
-constexpr double kAnimAudioRenameChunkLimit = 281474976710656.0;  // 2^48
+constexpr double kAnimAudioRenameChunkLimit = 281474976710656.0;
 // Packs a marker label for kAnimAudioRenameMarker: leading / trailing spaces
 // trimmed, 1..23 UTF-8 bytes (no control bytes, no cut sequence), each 6-byte
 // slot as an exact little-endian 48-bit integer. False leaves `chunks` zero.
@@ -881,7 +726,6 @@ inline bool anim_audio_valid_request(double value, const double* pose) noexcept 
     for (int i = 0; i < 7; ++i) {
         if (!(pose[i] == pose[i]))
             return false;
-        // The rename chunks are exact integers below 2^48, checked below.
         if (rename && i >= 2 && i < 2 + int(kAnimAudioRenameChunks))
             continue;
         if (pose[i] > 1.0e9 || pose[i] < -1.0e9)
@@ -1035,8 +879,6 @@ constexpr bool editor_action_accepts_pose(EditorAction a) noexcept {
 static_assert(editor_action_accepts_pose(EditorAction::SetCameraEase) &&
                   editor_action_accepts_pose(EditorAction::SceneAnimClipboard),
               "Camera ease and the Anim clipboard carry a pose");
-// Mood presets of SceneSandboxAddThreePointRig (pose[0]) and the Pose Library
-// op / id bounds of SceneSandboxRigPoseLib.
 constexpr std::uint32_t kThreePointRigPresets = 3;
 constexpr std::uint32_t kPoseLibOps = 3;
 constexpr std::uint32_t kPoseLibMaxId = 65535;
@@ -1083,7 +925,7 @@ struct EditorConfig {
     char shot_name[96], message[128];
     double duration, playhead;
     std::int32_t replay_tick;
-    std::uint32_t playback_flags; // playing, busy, pause-after-capture preference
+    std::uint32_t playback_flags;
     double playback_speed;
     std::uint32_t playback_rate;
     EditorBinding reshade_binding;
@@ -1091,18 +933,12 @@ struct EditorConfig {
     // in-game Export page can display and change them. These reuse the previous
     // 16 reserved bytes, so the editor ABI and struct size are unchanged.
     std::uint16_t video_fps, video_bitrate_mbps;
-    std::uint8_t video_encoder, video_flags; // flags bit 0: fixed-step export
+    std::uint8_t video_encoder, video_flags;
     float video_speed;
     float pov_duration;
-    // Camera export formats beyond the full video_flags byte. Bit 0: USD (.usda).
     std::uint8_t camera_export_flags;
-    // bit 0: glow hidden, 1: bars hidden, 2: opacity fix, 3: Stage map events
-    // paused (only ever set in a Stage session)
     std::uint8_t scene_appearance_flags;
 };
-// EditorConfig.reserved carries the particle controls in bits 0..27 (height,
-// switches, preset, intensity). Bit 28 marks a Stage session: a live local map
-// with no replay. Older DLLs mask the particle fields and ignore it.
 constexpr std::uint32_t kEditorConfigStage = 1u << 28;
 // Bits 29..31: the Stage fixed-step FPS while an export runs without the native
 // video recorder (a standalone Players pass). 0 off, 1 30, 2 60, 3 120, 4 300,
@@ -1128,11 +964,6 @@ constexpr std::uint32_t editor_stage_step_bits(std::uint32_t fps) noexcept {
                                             : 0;
     return code << kEditorConfigStageStepShift;
 }
-// EditorConfig.flags: bit 0 the flight mode; bits 8..10 the Export motion-blur
-// samples code and 11..12 its shutter angle code (B-18, dolly_shutter.hpp:
-// samples 0 Off, 1 4x, 2 8x, 3 16x, 4 32x; angle 0 180, 1 90, 2 360). Zero
-// bits are Off / 180, so an older desktop needs nothing; codes above the
-// presets decode to the defaults.
 constexpr unsigned kEditorConfigShutterSamplesShift = 8;
 constexpr unsigned kEditorConfigShutterAngleShift = 11;
 constexpr std::uint32_t kEditorConfigShutterMask = 31u << kEditorConfigShutterSamplesShift;
@@ -1161,7 +992,6 @@ static_assert(editor_shutter_samples(0) == 1 && editor_shutter_angle(0) == 180 &
                   editor_config_flags_valid(1u | kEditorConfigShutterMask) &&
                   !editor_config_flags_valid(2u) && !editor_config_flags_valid(1u << 13),
               "EditorConfig.flags motion-blur bits");
-// EditorStatus.flags bit 7: the native editor runs a Stage session.
 constexpr std::uint32_t kEditorStatusStage = 128u;
 struct EditorEvent {
     std::uint32_t sequence, action;
@@ -1200,24 +1030,18 @@ struct EditorDofConfig {
     std::uint32_t sequence, abi, enabled, reserved;
     double values[11];
 };
-// Citadel DOF follows the native DOF block. `available` means a camera exists
-// to author against; `enabled` is the authored game switch itself.
 constexpr std::size_t kEditorCitadelDofOffset = kEditorDofOffset + sizeof(EditorDofConfig);
 struct EditorCitadelDofConfig {
     char magic[8];
     std::uint32_t sequence, abi, available, enabled;
     double sensor_size, focus_distance;
 };
-// Attach-camera runtime offsets follow the Citadel DOF block. The desktop
-// editor queries the live schema once per session and republishes it; the
-// native attach provider refuses attach keys while this block is absent.
 constexpr std::size_t kEditorAttachOffset =
     kEditorCitadelDofOffset + sizeof(EditorCitadelDofConfig);
 struct EditorAttachConfig {
     char magic[8];
     std::uint32_t sequence, abi, flags, reserved;
     std::uint64_t model;
-    // scene_node, owner, origin, angles, view_offset, eye_angles, child, sibling
     std::uint32_t offsets[8];
     // ABI 3 uses reserved2 for source blend milliseconds (0..10000).
     std::uint32_t handle, entity_id, target_index, point, hide, reserved2;
@@ -1226,15 +1050,10 @@ struct EditorAttachConfig {
     double offset[6];
     double smoothing;
     std::uint32_t attached_keys, key_count;
-    // Monotonic snap requests from the editor; the preview callback consumes
-    // changes while the free camera is active.
     std::uint32_t snap_request;
     std::uint64_t bone_hash;
-    char bone_name[64]; // ASCII, full-width names need not have a terminator.
+    char bone_name[64];
 };
-// Native -> editor live player roster for the attach target picker. The bridge
-// worker writes it with the same seqlock discipline as the status block; the
-// mapping is 4 KiB larger than the editor blocks it follows.
 constexpr std::size_t kEditorRosterOffset = 2 * 1024 * 1024 + 4096;
 constexpr std::uint32_t kEditorRosterAbi = 1;
 constexpr std::size_t kEditorRosterPlayers = 16;
@@ -1245,22 +1064,19 @@ struct EditorRosterEntry {
 };
 struct EditorRoster {
     char magic[8];
-    std::uint32_t sequence, abi, count, flags; // flags bit 0: offsets available
+    std::uint32_t sequence, abi, count, flags;
     EditorRosterEntry players[kEditorRosterPlayers];
 };
-// Native -> editor attach result: authored offsets computed by the snap action
-// or edited by attached fly. Written by the bridge with the status seqlock.
 constexpr std::size_t kEditorAttachResultOffset = kEditorRosterOffset + sizeof(EditorRoster);
 constexpr std::uint32_t kEditorAttachResultAbi = 1;
 struct EditorAttachResult {
     char magic[8];
-    std::uint32_t sequence, abi, flags, reserved; // flags bit 0: valid offsets, 1: snap failed
-    std::uint32_t handle, entity_index, point, reserved2; // reserved2: snap failure reason
+    std::uint32_t sequence, abi, flags, reserved;
+    std::uint32_t handle, entity_index, point, reserved2;
     std::uint64_t model;
     double offset[6];
     double smoothing;
 };
-// Why Attach here could not store the free camera's view.
 inline constexpr std::uint32_t kAttachSnapTooFar = 1, kAttachSnapUnreadable = 2;
 constexpr std::size_t kEditorBonesOffset = kEditorAttachResultOffset + sizeof(EditorAttachResult);
 constexpr std::size_t kEditorBoneCount = 256;
@@ -1287,14 +1103,12 @@ static_assert(sizeof(EditorCinematicStatus) == 28, "Python cinematic completion 
 static_assert(kEditorCinematicOffset + sizeof(EditorCinematicStatus) <= 2 * 1024 * 1024 + 61440,
               "Cinematic completion fits the existing mapping");
 bool editor_cinematic_status(EditorCinematicStatus& out) noexcept;
-// Optional session-only debug view block in the unused mapping tail after
-// cinematic status. Existing offsets and layouts stay fixed.
 constexpr std::size_t kEditorDebugViewOffset = 2 * 1024 * 1024 + 60032;
 constexpr std::uint32_t kEditorDebugViewAbi = 1;
 constexpr std::uint32_t kEditorDebugViewCount = 12;
 struct EditorDebugViewConfig {
     char magic[8];
-    std::uint32_t sequence, abi, view, flags; // flags bit 0: editable in-game
+    std::uint32_t sequence, abi, view, flags;
 };
 static_assert(sizeof(EditorDebugViewConfig) == 24, "Python debug view config layout");
 static_assert(offsetof(EditorDebugViewConfig, sequence) == 8, "Seqlocked block layout");
@@ -1302,11 +1116,6 @@ static_assert(kEditorDebugViewOffset >= kEditorCinematicOffset + sizeof(EditorCi
               "Debug view config follows cinematic status");
 static_assert(kEditorDebugViewOffset + sizeof(EditorDebugViewConfig) <= 2 * 1024 * 1024 + 61440,
               "Debug view config fits the existing mapping");
-// Optional Scene Builder viewport & studio keys after the debug view block:
-// the 6 Move / Rotate / Scale / X / Y / Z chords + 5 Scene Studio chords
-// (Outliner / Whisper / Search / Drop / Layout), each as (vk, modifiers) with
-// Ctrl 1, Alt 2, Shift 4; vk 0 is a cleared action.
-// Unpublished (tests, standalone), defaults are G/R/S/X/Y/Z and O/T/K/Shift+D/U.
 constexpr std::size_t kEditorSceneKeysOffset = 2 * 1024 * 1024 + 60064;
 constexpr std::uint32_t kEditorSceneKeysAbi = 1;
 enum class SceneKey : unsigned {
@@ -1384,10 +1193,6 @@ static_assert(kEditorFramingGridOffset + sizeof(EditorFramingGridConfig) <=
 static_assert(static_cast<std::uint32_t>(EditorAction::SetCameraTime) == 95 &&
                   static_cast<std::uint32_t>(EditorAction::SetCameraRoll) == 96,
               "Stable inline camera edit action IDs");
-// Optional level-view block after the framing guide. Carries the bindable
-// action (same packed vk/modifier convention) and the project's normal aspect
-// ratio. The reset itself is live-only: it levels the paused camera's roll and
-// restores this framing without touching a saved camera, the project or Undo.
 constexpr std::size_t kEditorLevelViewOffset = 2 * 1024 * 1024 + 24448;
 struct EditorLevelViewConfig {
     char magic[8];
@@ -1437,8 +1242,8 @@ constexpr std::size_t kEditorObjectCount = 64;
 constexpr std::uint32_t kEditorObjectAbi = 1;
 #pragma pack(push, 1)
 struct EditorObjectItem {
-    std::uint32_t shape;      // library index 0..8
-    std::uint64_t model;      // FNV token, 0 while proxy-only
+    std::uint32_t shape;
+    std::uint64_t model;
     float position[3];
     float angles[3];
     float scale;
@@ -1447,7 +1252,6 @@ struct EditorObjectConfig {
     char magic[8];
     std::uint32_t sequence, abi, flags, count;
     std::int32_t selected;
-    // Bindable action, like the framing guide: vk low 16, modifiers high 16.
     std::uint32_t reserved;
     double distance;
     EditorObjectItem items[kEditorObjectCount];
@@ -1455,10 +1259,6 @@ struct EditorObjectConfig {
 #pragma pack(pop)
 static_assert(sizeof(EditorObjectItem) == 40, "Object item layout must match Python");
 static_assert(sizeof(EditorObjectConfig) == 32 + 8 + 64 * 40, "Object config layout");
-// Native -> editor Scene sandbox runtime status in the unused tail of the
-// 32 KiB sandbox page (2 MiB + 61440 + 28672). Lets desktop diagnostics and
-// live verification inspect module readiness, captured world, spawned counts,
-// loader state and owner handle without growing the shared mapping.
 constexpr std::size_t kEditorSceneSandboxStatusOffset = kEditorSceneSandboxOffset + 28672;
 // Editor -> native DLYRIG01 sparse character poses (dolly_rig_pose.hpp) live in
 // their own 12 KiB rig page after the sandbox page (kEditorSceneRigOffset,
@@ -1524,7 +1324,7 @@ struct EditorSceneSandboxStatus {
     std::uint32_t pending_items, rejected_rows;
     std::uint32_t world_generation, last_error;
     std::uint32_t ticks, model_cache_entries;
-    std::uint32_t last_owner_handle, rigged_characters;  // was reserved (always 0)
+    std::uint32_t last_owner_handle, rigged_characters;
     std::uint64_t world_ptr;
     char last_error_text[192];
 };
@@ -1554,7 +1354,7 @@ struct EditorAnimAudioMarker {
 struct EditorAnimAudioConfig {
     char magic[8];  // "DLYAUD01"
     std::uint32_t sequence, abi, flags;
-    std::uint32_t remote_play_seq;  // bumps on every desktop Play / Pause request
+    std::uint32_t remote_play_seq;
     float duration_s, offset_s, gain_db, bpm;
     std::uint16_t peak_count, beat_count, marker_count, face_peak_count;
     char name[kAnimAudioNameBytes];  // UTF-8 basename, NUL-terminated
@@ -1574,7 +1374,6 @@ struct EditorAnimAudioConfig {
         return (flags & kAnimAudioFaceCapRecording) != 0;
     }
     bool remote_play_want() const noexcept { return (flags & kAnimAudioRemotePlayWant) != 0; }
-    // The counts clamped to their arrays (a block is trusted only after this).
     void clamp_counts() noexcept {
         if (peak_count > kAnimAudioPeaks)
             peak_count = std::uint16_t(kAnimAudioPeaks);
@@ -1652,8 +1451,8 @@ constexpr std::uint32_t kAnimBusAutoDuck = 1u, kAnimBusExportStems = 2u,
                         kAnimBusAuditionPlaying = 256u;
 struct EditorAnimBusClip {
     float start_s, duration_s, gain_db;
-    std::uint8_t bus;     // 0 = voice, 1 = sfx
-    std::uint8_t flags;   // 1 = clip muted
+    std::uint8_t bus;
+    std::uint8_t flags;
     std::uint16_t clip_id;
     char label[kAnimBusLabelBytes];
     std::uint8_t peaks[kAnimBusPeaks];
@@ -1715,8 +1514,6 @@ static_assert(kEditorAnimBusOffset + sizeof(EditorAnimBusConfig) <=
                   kEditorAnimWaveOffset + kEditorAnimWavePageBytes &&
                   kEditorAnimBusOffset + sizeof(EditorAnimBusConfig) <= kMappingBytes,
               "DLYBUS01 fits the Anim wave page tail");
-// Native -> editor object status, written after the config in the same page.
-// Reports that the runtime accepted the list and how many objects it holds.
 constexpr std::size_t kEditorObjectStatusOffset = kEditorObjectOffset + sizeof(EditorObjectConfig);
 struct EditorObjectStatus {
     char magic[8];
@@ -1728,18 +1525,12 @@ static_assert(sizeof(EditorObjectStatus) == 32, "Object status layout");
 static_assert(kEditorObjectStatusOffset + sizeof(EditorObjectStatus) <=
                   2 * 1024 * 1024 + 24576 + 4096,
               "Object status fits the appended 4 KiB page");
-// Experimental prop-persistence probe. Appended after the object status in the
-// same page. The editor writes a request sequence; the render thread consumes
-// it to create ONE model-less client prop (or re-count). The result carries the
-// entity counts before/after so a tick/seek can be tested. This is a probe, not
-// a feature: it exists only to answer whether a client-created entity survives
-// replay playback.
 constexpr std::size_t kEditorPropProbeOffset = kEditorObjectStatusOffset + sizeof(EditorObjectStatus);
 constexpr std::uint32_t kEditorPropProbeAbi = 1;
 #pragma pack(push, 1)
 struct EditorPropProbeConfig {
     char magic[8];                 // "DLYPRP01"
-    std::uint32_t sequence, abi, request, reserved;  // request: 1 create, 2 recount
+    std::uint32_t sequence, abi, request, reserved;
 };
 struct EditorPropProbeStatus {
     char magic[8];                 // "DLYPRS01"
@@ -1870,15 +1661,10 @@ static_assert(kEditorStatusOffset + sizeof(EditorStatus) == kEditorInputDiagnost
 static_assert(kEditorInputDiagnosticsOffset + sizeof(EditorInputDiagnostics) <=
                   2 * 1024 * 1024 + 4096,
               "Input diagnostics fit the existing mapping");
-// Status flags: enabled1, focused2, paused4, manual8, ready16, overlay32,
-// raw input interception64, stage128. Events are a bounded acknowledged ring. Python
-// acknowledges only processed events; full queues reject actions visibly.
 struct EditorSnapshot {
     EditorOwner owner = EditorOwner::Disabled;
     bool enabled = false, focused = false, manual_active = false, ready = false, paused = false,
          overlay_available = false, input_available = false;
-    // Stage session (EditorConfig.reserved bit 28): a live map, no replay. The
-    // bridge reports `paused` while no shot plays, so edits stay available.
     bool stage = false;
     std::uint32_t selected_camera = 0, camera_count = 0, dropped_events = 0;
     double speed = 400, sensitivity = .08, phase = 0, duration = 0, playhead = 0;
@@ -1886,7 +1672,7 @@ struct EditorSnapshot {
     bool playing = false, busy = false, pause_after_capture = false, hero_take_recording = false;
     std::uint32_t replay_lift_state = 0;
     std::uint8_t scene_appearance_flags = 0;
-    double exposure_pin = 0.0; // 0 = auto, else 0.1..4.0 (from EditorDebugViewConfig::flags bits 8..19)
+    double exposure_pin = 0.0;
     std::uint32_t debug_view = 0;
     bool debug_view_available = false;
     double playback_speed = 1;
@@ -1902,11 +1688,10 @@ struct EditorSnapshot {
     bool video_layer_effects = false;
     bool video_ae_camera = false;
     bool video_usd_camera = false;
-    bool blender_exporting = false;    // camera_export_flags bit 1, published by Dolly
-    bool video_sfx_ref = false;           // camera_export_flags bit 2: reference SFX .wav
-    bool video_clean_world_plate = false; // camera_export_flags bit 3: World plate skips Lens Rain & ReShade
-    bool video_layer_sky = false;         // camera_export_flags bit 4: Skybox matte pass
-    // Export motion blur (B-18, EditorConfig.flags bits 8..12): 1 Off, 4..32.
+    bool blender_exporting = false;
+    bool video_sfx_ref = false;
+    bool video_clean_world_plate = false;
+    bool video_layer_sky = false;
     std::uint32_t video_shutter_samples = 1;
     std::uint32_t video_shutter_angle = 180;
     double video_speed = 1;
@@ -1919,7 +1704,7 @@ struct EditorSnapshot {
     double citadel_dof_sensor = 1.0, citadel_dof_focus = 200.0;
     bool confetti_enabled = false, confetti_despawn_on_ground = false;
     double confetti_spawn_height = 250.0;
-    int confetti_preset = 0;        // dolly/particles.py order
+    int confetti_preset = 0;
     double confetti_intensity = 1.0;
     bool follow_available = false, follow_active = false, follow_pending = false,
          replay_show_hud = false, follow_custom_offsets = false, follow_hero_chase = false;
@@ -1931,8 +1716,6 @@ struct EditorSnapshot {
     char attach_bone[65]{};
     double attach_offsets[6] = {}, attach_smoothing = 0, source_blend = 0;
     std::uint32_t attach_keys = 0, shot_keys = 0;
-    // Object Picker: its own mode. `object_picker` is the open flag; the placed
-    // list (bounded) is copied here for the right-side window.
     bool object_picker = false;
     std::uint32_t object_count = 0;
     std::int32_t object_selected = -1;
@@ -1941,68 +1724,28 @@ struct EditorSnapshot {
     char shot_name[96]{}, message[128]{};
 };
 EditorSnapshot editor_snapshot() noexcept;
-// Cheap read of the published Stage bit for the view callback (no snapshot copy).
 bool editor_stage_mode() noexcept;
-// The Stage fixed-step FPS Dolly published (EditorConfig.reserved bits 29..31)
-// for a Stage session, 0 when off or after the editor disconnects or closes.
 std::uint32_t editor_stage_fixed_step_fps() noexcept;
-// Stage timescale: the published playback speed (EditorConfig.playback_speed,
-// clamped to 0.05..4) while a Stage session is live, else 1. It scales Stage
-// Play shot, the Anim timeline, clips, cloth and weather; a fixed-step export
-// slows the whole world through Export speed instead.
 double editor_stage_playback_speed() noexcept;
-// Native recorder state is separate from replay playback. Pausing a replay
-// leaves its recorder open until Finish recording has drained it.
 video::Status editor_recording_status() noexcept;
 inline bool editor_recording_locks_cameras(video::State state) noexcept {
     return state == video::State::starting || state == video::State::recording ||
            state == video::State::finalizing;
 }
-// Current binding for one editor action (zeroed when unset/unavailable). Used
-// by the overlay to render a key-cap hint without exposing the whole config.
 EditorBinding editor_binding_snapshot(EditorAction action) noexcept;
-// Published attach-camera schema offsets; false while no valid block arrived.
 bool editor_attach_config(EditorAttachConfig& out) noexcept;
 bool editor_follow_config(EditorFollowConfig& out) noexcept;
-// Published framing-guide switch; false while no valid block has arrived.
-// True whenever any guide (thirds, centre cross, safe frames) or a matte shows.
 bool editor_framing_grid_enabled() noexcept;
-// The published guide flags (cinema::decode_framing_flags), 0 while hidden.
 std::uint32_t editor_framing_grid_flags() noexcept;
-// Published cinematography settings; false while no valid block has arrived.
 bool editor_cinema_config(cinema::Settings& out) noexcept;
-// Live level-view request: levels the paused camera and restores the published
-// normal framing. Consumed once per rendered manual frame; false when no
-// request was pending or the editor does not own the live manual camera.
 bool editor_apply_level_view(CameraPose& pose) noexcept;
-// F8 viewport orbit (overlay thread): queue one middle-mouse orbit / pan /
-// wheel-dolly step for the live paused manual camera. Refused unless the panel
-// owns that camera (not playing, busy, recording or in a picker). Steps that
-// arrive between two rendered frames merge.
 bool editor_request_orbit(const OrbitStep& step) noexcept;
-// Camera owner: apply and clear the pending orbit step on the live manual pose
-// in the frame that renders it; false when none was pending.
 bool editor_apply_orbit_view(CameraPose& pose) noexcept;
-// Camera-preview PiP Jump / Swap (overlay thread): move the live paused
-// manual camera to `pose` (a captured `lens_scale` > 0 is re-fit onto the
-// pinned lens by the camera owner). Only the live pose changes: no saved
-// camera, project state or Undo entry. Refused unless the panel owns that
-// camera, like editor_request_orbit.
 bool editor_request_pip_jump(const CameraPose& pose, double lens_scale) noexcept;
-// Camera owner: apply and clear a pending jump in the frame that renders it.
 bool editor_apply_pip_jump(CameraPose& pose, double& lens_scale) noexcept;
-// Boundless RMB mouse-look (dolly_boundless_look.hpp). The overlay asks for
-// the look while an RMB viewport fly or an in-PiP aim drag is held; the
-// game's window thread clips and parks the hidden cursor and restores it to
-// the press point on release. consume returns false (use io.MousePos deltas)
-// unless relative raw-mouse counts drive the look.
 void editor_set_boundless_rmb_look(bool on) noexcept;
 bool editor_consume_boundless_look_delta(double& dx, double& dy) noexcept;
 bool editor_boundless_look_engaged() noexcept;
-// Any thread: withdraw the look and end it now, unclipping the cursor at once
-// (overlay disable, device loss, shutdown, a lost editor connection and the
-// window's destruction). The cursor returns to its anchor when called on the
-// game window thread. True when a held look was released.
 bool editor_force_release_boundless_rmb_look() noexcept;
 // Window thread, once per game-window message (`message` a Win32 message
 // id): engage, park or release the look. True when the message is a pointer
@@ -2020,8 +1763,6 @@ bool editor_anim_camera_lock() noexcept;
 // being edited. Session state, lock-free.
 void editor_set_anim_camera_solo(bool solo) noexcept;
 bool editor_anim_camera_solo() noexcept;
-// Published level-view config (binding and normal framing); false while no
-// valid block has arrived.
 bool editor_level_view_config(EditorLevelViewConfig& out) noexcept;
 // The last accepted DLYAUD01 Anim audio block (null before the first one).
 std::shared_ptr<const EditorAnimAudioConfig> editor_anim_audio_snapshot() noexcept;
@@ -2057,21 +1798,14 @@ EditorBinding editor_replay_key(ReplayKey key) noexcept;
 std::shared_ptr<const CollabSnapshot> editor_collab_snapshot() noexcept;
 // Test hook: replaces the published Collab snapshot (null clears it).
 void editor_set_collab_snapshot_for_test(std::shared_ptr<const CollabSnapshot> snapshot) noexcept;
-// The Scene Builder viewport chord for `key` (the published block, else the
-// G / R / S / X / Y / Z default). vk 0: the action is cleared.
 EditorBinding editor_scene_key(SceneKey key) noexcept;
-// True when `vk` with the held modifiers matches one of the active Scene
-// Builder chords selected by `mask` (bit i = SceneKey(i)) or one of the replay
-// loop chords (bit kReplayKeyMaskShift + ReplayKey).
 bool editor_scene_key_matches(unsigned vk, unsigned modifiers,
                               std::uint32_t mask = (1u << kSceneKeyCount) - 1u) noexcept;
-// Published Object Picker config; false while no valid block has arrived.
 bool editor_object_config(EditorObjectConfig& out) noexcept;
 // Scene sandbox v2: the decoded and validated DLYSCN01 snapshot (normalized
 // model source paths, per-row validation already applied). False while no valid
 // block has arrived or the editor session is gone.
 bool editor_scene_sandbox(SceneSandboxConfig& out) noexcept;
-// Same snapshot without the 25 KiB copy; null while none is available.
 std::shared_ptr<const SceneSandboxConfig> editor_scene_sandbox_snapshot() noexcept;
 // Last accepted DLYRIG01 pose block (null before the editor publishes one).
 std::shared_ptr<const rig::PoseConfig> editor_scene_rig_snapshot() noexcept;
@@ -2090,15 +1824,10 @@ std::shared_ptr<const shot_timing::Config> editor_shot_timing_snapshot() noexcep
 // Test hook: replaces the published shot timing snapshot (null clears it).
 void editor_set_shot_timing_snapshot_for_test(
     std::shared_ptr<const shot_timing::Config> snapshot) noexcept;
-// Live sandbox runtime diagnostics for the overlay: module availability, world,
-// spawned props/lights, loading and failed models, and the last error.
 SceneSandboxRuntimeStatus editor_scene_sandbox_status() noexcept;
 bool editor_camera_list(EditorCameraList& out) noexcept;
 bool editor_bones_snapshot(EditorBones& out) noexcept;
-// Latest native player roster; false while no valid block arrived.
 bool editor_roster_snapshot(EditorRoster& out) noexcept;
-// Sticky in-process map from replay controller entity index (1..64) to hero
-// model path, plus worker-decoded hero portraits shared with the DX11 overlay.
 void editor_record_player_hero(std::uint32_t controller_index, const char* model_path) noexcept;
 void editor_clear_player_heroes() noexcept;
 bool editor_player_hero_model(std::uint32_t controller_index, char* out,
@@ -2107,22 +1836,15 @@ bool editor_has_hero_portrait(const char* model_path) noexcept;
 void editor_store_hero_portrait(const char* model_path,
                                 std::shared_ptr<const HeroPortrait> portrait) noexcept;
 std::shared_ptr<const HeroPortrait> editor_hero_portrait(const char* model_path) noexcept;
-// Raw CDemoPlayer::IsPaused() reported before Fast Replay's stream pause OR,
-// carried in EditorStatus.reserved bits 8..9 so Python can sync external
-// console demo_resume / demo_pause with DollyReplayServer.
 constexpr std::uint32_t kEditorReservedVisMask = 0xFFu;
 constexpr std::uint32_t kEditorReservedEnginePausedKnown = 0x100u;
 constexpr std::uint32_t kEditorReservedEnginePaused = 0x200u;
 void editor_set_engine_paused(bool known, bool paused) noexcept;
 bool editor_enqueue(EditorAction action, double value = 0,
                     const CameraPose* pose_override = nullptr) noexcept;
-// Free slots in the event ring right now (0 when it is full or busy). A
-// gesture that queues several events checks this first so it is sent whole
-// or not at all.
 std::size_t editor_event_ring_free() noexcept;
 bool editor_panel_visible() noexcept;
 void editor_set_owner(EditorOwner owner) noexcept;
-// Who owns input and the camera now (F7 flight, panel, F9 game UI, console...).
 EditorOwner editor_owner() noexcept;
 void editor_overlay_available(bool available) noexcept;
 void editor_text_input_active(bool active) noexcept;
@@ -2132,16 +1854,10 @@ void editor_update_view(bool replay_ready, bool paused, bool manual, const Camer
                         double phase = 0, std::int32_t tick = 0, double horizontal_fov = 0,
                         std::uint32_t width = 0, std::uint32_t height = 0) noexcept;
 bool flight_movement_active(unsigned view_flags, EditorOwner owner, bool input_owned) noexcept;
-// Live Dolly Zoom ("Vertigo") fly mode (B-04): adjusting FOV via scroll wheel
-// or live slider counter-translates the camera along its forward axis so
-// d * tan(FOV/2) stays constant (no keyframes created or modified).
 bool editor_dolly_zoom_enabled() noexcept;
 double editor_dolly_zoom_distance() noexcept;
 void editor_set_dolly_zoom(bool enabled, double distance) noexcept;
 void editor_request_dolly_zoom_factor(double factor) noexcept;
-// Absolute Vertigo target (pose[6] zoom, clamped 0.5..4). The flight step
-// resolves it once against the live pose, so repeated requests before a game
-// tick replace each other instead of compounding.
 void editor_request_dolly_zoom_target(double target_zoom) noexcept;
 // One Vertigo step planned without a pose: the lens zoom (pose[6]) and the
 // subject distance after scaling the zoom by `factor` from `distance`. False
@@ -2163,10 +1879,6 @@ inline bool dolly_zoom_plan(double zoom, double factor, double distance, double&
     next_zoom = std::clamp(base * (d0 / next_distance), 0.5, 4.0);
     return true;
 }
-// Shift + Scroll subject distance along the camera's forward axis: a valid
-// center-screen depth hit first, then the selected object, then `fallback`
-// (the Camera drawer's Dolly Zoom distance, 300 u by default). A point behind
-// or nearer than 20 u is no subject; the result is clamped to 20..20000.
 inline double dolly_zoom_focus_distance(const CameraPose& pose, const double* hit,
                                         const double* selected, double fallback) noexcept {
     constexpr double kRad = 3.14159265358979323846 / 180.0;
@@ -2184,13 +1896,6 @@ inline double dolly_zoom_focus_distance(const CameraPose& pose, const double* hi
     }
     return std::isfinite(fallback) ? std::clamp(fallback, 20.0, 20000.0) : 300.0;
 }
-// Shift + Scroll's center depth sample: usable only when it answers a
-// center-screen request this flight made. `since` is the probe serial of the
-// flight's first center request (0: none yet), `serial` the current request
-// serial, `frame` the serial the sample answers. A sample left by any earlier
-// request (a placement drag's pointer probe, a Left Alt surface move, an older
-// flight) is never used however recent it is, and a stale one (more than 3
-// requests old) neither.
 inline bool dolly_zoom_probe_fresh(bool valid, std::uint64_t frame, std::uint64_t since,
                                    std::uint64_t serial) noexcept {
     return valid && since != 0 && frame >= since && frame <= serial && frame + 3 >= serial;

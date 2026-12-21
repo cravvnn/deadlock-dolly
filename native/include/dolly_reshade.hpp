@@ -24,23 +24,16 @@ struct ReShadeStatus {
 // normal ReShade installation. DLLs remain loaded until the game process exits.
 // Repeating the same initialization is safe; changing DLL/config needs a restart.
 bool reshade_initialize(const wchar_t* library_path, const wchar_t* config_path) noexcept;
-// Starts the potentially slow DLL load on a dedicated thread. True means the
-// request was accepted, not that the runtime is ready. See loading/failed status.
 bool reshade_initialize_async(const wchar_t* library_path, const wchar_t* config_path) noexcept;
 void reshade_set_enabled(bool enabled) noexcept;
 bool reshade_enabled() noexcept;
 ReShadeStatus reshade_status() noexcept;
 
-// These functions only queue requests/read atomics and are safe on input/worker
-// threads. Pending state ends when the render thread confirms the menu request.
 bool reshade_request_overlay(bool open) noexcept;
 bool reshade_overlay_open() noexcept;
 bool reshade_overlay_pending() noexcept;
 bool reshade_available() noexcept;
 
-// ReShade can consume Win32 messages before Dolly's window procedure sees
-// them. Forward its observed down/up edges to the editor worker while its menu
-// owns input, so the configured return keys and F7 remain reachable.
 struct ReShadeInputEvent {
     std::uint16_t vk = 0, modifiers = 0;
     bool down = false;
@@ -69,7 +62,6 @@ void reshade_set_scene_depth(ID3D11Texture2D* texture) noexcept;
 // runtime references to the backbuffer; a later Present can create a new runtime.
 void reshade_release_device() noexcept;
 
-// Active ReShade float/vector uniform discovered from loaded effects (XG-L3-03).
 struct ReShadeUniformInfo {
     char uniform_name[32]{};
     char effect_name[32]{};
@@ -77,8 +69,6 @@ struct ReShadeUniformInfo {
     std::uint32_t components = 1;
 };
 
-// Thread-safe snapshot of float uniforms exposed by the currently loaded ReShade
-// effects, for the in-game Shader Curves picker.
 std::vector<ReShadeUniformInfo> reshade_uniform_catalog() noexcept;
 void reshade_set_uniform_catalog_for_test(std::vector<ReShadeUniformInfo> items) noexcept;
 }

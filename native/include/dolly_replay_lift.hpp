@@ -55,7 +55,6 @@ struct ReplayLiftRequest {
     std::array<std::uint32_t, 8> offsets{};
 };
 
-// Exact 32-byte Source 2 CTransform layout read from CSkeletonInstance bone_array.
 struct RawBoneTransform {
     float pos[3]{};
     float scale = 1.0f;
@@ -86,18 +85,14 @@ struct HeroTrack {
     std::size_t frame_count = 0;
 };
 
-// Bounded non-hero world entity track captured around lifted heroes/camera
-// (Guardians, Walkers, Patrons, Shrines, Mid Boss, Troopers, Neutrals, Turrets,
-// breakables, and nearby dynamic map props). Rigged NPCs carry solved bones
-// via the same HeroBoneFrame pipeline; static/prop entities carry transform frames.
 struct SceneEntityTrack {
     std::uint32_t handle = 0;
     std::uint32_t entity_index = 0;
     std::uint64_t model_token = 0;
-    std::string kind;           // "guardian", "walker", "patron", "shrine", "mid_boss", "trooper", "neutral", "turret", "breakable", "prop"
-    std::string designer_name;  // Source 2 entity designer/class name
+    std::string kind;
+    std::string designer_name;
     std::string model_path;
-    int priority = 3;           // 1=objective, 2=combat NPC/deployable, 3=nearby prop/breakable
+    int priority = 3;
     bool has_skeleton = false;
     std::vector<std::string> bone_names;
     std::vector<std::uint32_t> bone_source_indices;
@@ -141,22 +136,13 @@ struct ReplayLiftCapture {
     std::string error;
 };
 
-// Classify a non-player replay entity by Source 2 designer name and .vmdl path.
-// Returns true for bring-over scene objects (Guardians, Walkers, Patrons, Shrines,
-// Mid Boss, Troopers, Neutrals, Turrets, breakables, nearby props) and fills
-// canonical kind + priority (1=objective, 2=combat NPC/deployable, 3=prop/breakable).
 bool classify_scene_entity(std::string_view designer_name, std::string_view model_path,
                            std::string& out_kind, int& out_priority) noexcept;
 
-// Parse key=value lines written by Python into ReplayLiftRequest.
 bool parse_request_text(std::string_view text, ReplayLiftRequest& out) noexcept;
 
-// Validate raw bone transform health across a hero's captured frames.
 RawValidationStats validate_hero_raw_bones(const HeroTrack& track) noexcept;
 
-// Convert one captured HeroBoneFrame's model-space CTransforms into Stage-parity
-// rig::BoneOverride entries against the hero's VPK bind skeleton. Root bones
-// (parent < 0) are skipped because PlacedObject.angles owns world yaw.
 std::vector<rig::BoneOverride> solve_frame_pose_overrides(
     const rig::Skeleton& bind_skeleton,
     const std::vector<rig::BoneClass>& classes,
@@ -166,15 +152,13 @@ std::vector<rig::BoneOverride> solve_frame_pose_overrides(
     std::size_t cap = rig::kMaxBones,
     float min_deg = 1.0f);
 
-// Solve pose_bones for all frames in a HeroTrack using its VPK bind skeleton.
 void solve_track_poses(const rig::Skeleton& bind_skeleton, HeroTrack& track,
                        std::size_t cap = rig::kMaxBones, float min_deg = 1.0f);
 
-// Solve pose_bones for all frames in a rigged SceneEntityTrack (Guardian/Walker/Trooper/etc.).
 void solve_scene_entity_poses(const rig::Skeleton& bind_skeleton, SceneEntityTrack& track,
                               std::size_t cap = rig::kMaxBones, float min_deg = 1.0f);
 
 // Serialize the completed capture to .dlylift JSON.
 std::string serialize_lift_json(const ReplayLiftCapture& capture);
 
-}  // namespace dolly::replay_lift
+}

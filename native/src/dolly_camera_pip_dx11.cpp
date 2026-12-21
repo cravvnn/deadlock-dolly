@@ -8,8 +8,6 @@
 namespace pip_dx11 {
 namespace {
 
-// Full-screen triangle; a 4x4 grid of bilinear taps over each output pixel's
-// footprint (16 taps, ~2x2 texels each: a box filter up to ~8x reduction).
 constexpr char kShaders[] = R"(
 cbuffer Params : register(b0) { float4 g; }
 Texture2D t0 : register(t0);
@@ -52,7 +50,7 @@ bool same_desc(const D3D11_TEXTURE2D_DESC& a, const D3D11_TEXTURE2D_DESC& b) noe
            a.SampleDesc.Count == b.SampleDesc.Count && a.SampleDesc.Quality == b.SampleDesc.Quality;
 }
 
-} // namespace
+}
 
 DXGI_FORMAT typed_format(DXGI_FORMAT format) noexcept {
     switch (format) {
@@ -153,8 +151,6 @@ void Resources::release_shaders() noexcept {
 }
 
 bool Resources::ensure_shaders() noexcept {
-    // Every pass needs every object: a partial set from an earlier failure is
-    // never reused (it would bind a null state or map a null buffer).
     if (shaders_ready())
         return true;
     release_shaders();
@@ -215,8 +211,6 @@ bool Resources::ensure_frozen(const D3D11_TEXTURE2D_DESC& bb) noexcept {
     desc.Height = bb.Height;
     desc.MipLevels = 1;
     desc.ArraySize = 1;
-    // Single-sample: the back buffer's own format (CopyResource both ways).
-    // MSAA: its typed format, resolved in and drawn back through a view.
     desc.Format = msaa ? typed_format(bb.Format) : bb.Format;
     desc.SampleDesc = msaa ? DXGI_SAMPLE_DESC{1, 0} : bb.SampleDesc;
     desc.Usage = D3D11_USAGE_DEFAULT;
@@ -244,7 +238,6 @@ bool Resources::ensure_source(const D3D11_TEXTURE2D_DESC& bb) noexcept {
     desc.Height = bb.Height;
     desc.MipLevels = 1;
     desc.ArraySize = 1;
-    // Typeless, so an _SRGB back buffer is read as its raw encoded values.
     desc.Format = typeless_format(bb.Format);
     desc.SampleDesc = {1, 0};
     desc.Usage = D3D11_USAGE_DEFAULT;
@@ -325,8 +318,6 @@ bool Resources::draw(ID3D11DeviceContext* context, ID3D11PixelShader* shader,
     context->OMSetBlendState(opaque_.Get(), factor, 0xffffffffu);
     context->OMSetDepthStencilState(no_depth_.Get(), 0);
     context->Draw(3, 0);
-    // Unbind before the scope restores state, so the output is never bound
-    // as a target while ImGui samples it.
     context->PSSetShaderResources(0, 1, none);
     ID3D11RenderTargetView* no_target = nullptr;
     context->OMSetRenderTargets(1, &no_target, nullptr);
@@ -442,4 +433,4 @@ std::size_t Resources::vram_bytes() const noexcept {
     return transient_bytes() + (out_ ? std::size_t(out_w_) * out_h_ * 4 : 0);
 }
 
-} // namespace pip_dx11
+}

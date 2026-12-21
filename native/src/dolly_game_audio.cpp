@@ -1,4 +1,3 @@
-// Capture only the selected game's render streams with Windows process loopback.
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <audioclient.h>

@@ -9,9 +9,6 @@
 #include <utility>
 
 namespace dolly {
-// Shared-memory blocks keep magic at 0-7, a seqlock sequence at 8-11 written only
-// through Interlocked calls, and the payload from 12. The writer makes the
-// sequence odd, copies everything except the sequence, then makes it even.
 template <class T>
 void publish_seqlocked(unsigned char* out, const T& value) noexcept {
     static_assert(offsetof(T, sequence) == 8, "Seqlocked block layout");
@@ -25,11 +22,6 @@ void publish_seqlocked(unsigned char* out, const T& value) noexcept {
     InterlockedExchange(sequence, even + 2);
 }
 
-// The matching reader for a block snapshotted into `slot`: an even sequence
-// that the current snapshot does not already hold, a copy, and the same
-// sequence again. The copy carries the observed sequence. A copy that also
-// passes `valid` replaces the snapshot and is left in `value`; returns whether
-// it was accepted (even if storing the new snapshot ran out of memory).
 template <class T, class Valid>
 bool accept_seqlocked(const unsigned char* source, std::shared_ptr<const T>& slot, Valid&& valid,
                       T& value) noexcept {
@@ -56,4 +48,4 @@ bool accept_seqlocked(const unsigned char* source, std::shared_ptr<const T>& slo
     T value{};
     return accept_seqlocked(source, slot, std::forward<Valid>(valid), value);
 }
-} // namespace dolly
+}

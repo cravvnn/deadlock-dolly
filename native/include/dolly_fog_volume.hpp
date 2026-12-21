@@ -40,17 +40,15 @@ struct FogVolume {
     std::uint32_t uid = 0;
     Shape shape = Shape::Box;
     float center[3] = {0.0f, 0.0f, 0.0f};
-    // Orthonormal local basis (Source forward, left, up) for oriented boxes/ellipsoids.
     float axis_x[3] = {1.0f, 0.0f, 0.0f};
     float axis_y[3] = {0.0f, 1.0f, 0.0f};
     float axis_z[3] = {0.0f, 0.0f, 1.0f};
-    // Scaled world half-extents along local X, Y, Z.
     float half_extents[3] = {256.0f, 256.0f, 128.0f};
     float color[3] = {0.72f, 0.78f, 0.86f};
     float density = 0.85f;
-    float edge_falloff = 0.35f;   // 0..1 soft boundary feather fraction
-    float height_falloff = 0.25f; // 0..1 vertical attenuation from bottom to top
-    float active_weight = 1.0f;   // 0 = disabled, 1 = active
+    float edge_falloff = 0.35f;
+    float height_falloff = 0.25f;
+    float active_weight = 1.0f;
 };
 
 struct StageLightScatter {
@@ -60,10 +58,8 @@ struct StageLightScatter {
     float intensity = 1.0f;
 };
 
-// Reference analytic SDF density at world point `p`, matching native/shaders/dolly_env_render.hlsl.
 float evaluate_sdf_density(const FogVolume& volume, const float p[3]) noexcept;
 
-// Build-pinned offline probe descriptor for Source 2 env_volumetric_fog_volume.
 struct NativeFogVolumeBuildPin {
     std::uint32_t build = 0;
     const char* client_sha256 = "";
@@ -96,16 +92,12 @@ struct BackendSelection {
     const char* reason = "build_not_pinned";
 };
 
-// Native-first capability gate: selects NativeEnvVolumetricFog only when the active
-// DLL hashes match a live-verified pin and runtime native readiness is confirmed.
 BackendSelection select_backend(std::string_view client_sha256,
                                 std::string_view scenesystem_sha256,
                                 bool runtime_native_ready,
                                 bool force_fallback = false,
                                 const NativeFogVolumeBuildPin* pin = &kBuild6913FogVolumePin) noexcept;
 
-// Clean runtime interface for syncing localized fog volumes into Source 2's
-// env_volumetric_fog_volume entities once live-verified on build 6913+.
 class NativeFogVolumeHost {
 public:
     virtual ~NativeFogVolumeHost() = default;
@@ -114,8 +106,6 @@ public:
     virtual void clear() noexcept = 0;
 };
 
-// Default no-op host used while native env_volumetric_fog_volume is unverified or
-// unavailable, keeping DX11 SDF fallback cleanly active with zero game hooks.
 class NullNativeFogVolumeHost final : public NativeFogVolumeHost {
 public:
     bool available() const noexcept override { return false; }
@@ -123,4 +113,4 @@ public:
     void clear() noexcept override {}
 };
 
-} // namespace dolly::fog
+}

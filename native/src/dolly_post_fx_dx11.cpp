@@ -13,11 +13,6 @@ namespace {
 
 template <typename T> using Ptr = Microsoft::WRL::ComPtr<T>;
 
-// Every pass shares one full-screen triangle and one constant block.
-//   t0  pass input (the scene copy in A and D)
-//   t1  pass extra (the same-size down level in the up passes) / halation 1/4
-//   t2  halation 1/8   t3  halation 1/16 (and the dirt's wide bloom)
-//   t4  prefilter (1/2)  t5  streak  t6  lens dirt  t7  3D LUT
 const char kShaders[] = R"(
 cbuffer Params : register(b0) {
     float4 g_src;     // source texel size xy, tap offset / step, 1 when the SRV is already linear
@@ -337,8 +332,6 @@ float4 ps_viewfinder(VOut i) : SV_Target {
 }
 )";
 
-// Streak and dirt gains: the back buffer is tonemapped, so the hottest pixels sit
-// just under 1.0 and what survives the flare threshold is multiplied back up.
 constexpr float kStreakGain = 130.0f;
 constexpr float kDirtGain = 30.0f;
 
@@ -385,7 +378,6 @@ DXGI_FORMAT view_format(DXGI_FORMAT format) {
     }
 }
 
-// Whether shader reads of the view are already linear light.
 bool linear_view(DXGI_FORMAT format) {
     return format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB || format == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB ||
            format == DXGI_FORMAT_R16G16B16A16_FLOAT;
@@ -403,7 +395,6 @@ bool compile(const char* entry, const char* target, Ptr<ID3DBlob>& code) {
                                 target, D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &errors));
 }
 
-// Separable gaussian blur of a w x h float image, edges clamped.
 void blur(std::vector<float>& img, std::uint32_t w, std::uint32_t h, float sigma) {
     if (sigma <= 0.0f || img.empty())
         return;
@@ -435,7 +426,7 @@ void blur(std::vector<float>& img, std::uint32_t w, std::uint32_t h, float sigma
         }
 }
 
-} // namespace
+}
 
 std::shared_ptr<const LutTexels> make_lut_texels(const CubeLut& lut, std::uint64_t id) {
     if (!lut.valid())
@@ -486,13 +477,11 @@ std::vector<std::uint8_t> generate_dirt(std::uint32_t w, std::uint32_t h, std::u
             }
     }
     blur(discs, w, h, 1.6f);
-    // Faint smears: low-frequency noise, cubed so only a few patches show.
     const std::uint32_t gw = w / 24 + 1, gh = h / 24 + 1;
     std::vector<float> grid(std::size_t(gw) * gh);
     for (float& g : grid)
         g = uniform(0.0f, 1.0f);
     blur(grid, gw, gh, 1.2f);
-    // Fine specks.
     std::vector<float> specks(std::size_t(w) * h, 0.0f);
     for (float& s : specks)
         s = uniform(0.0f, 1.0f) > 0.9985f ? 1.0f : 0.0f;
@@ -801,7 +790,7 @@ bool Renderer::render(ID3D11Device* device, ID3D11DeviceContext* context,
             return false;
     }
     if (!(lut_ready || halation || flare || grain || vignette || warp))
-        return false; // e.g. the LUT alone with no table ready yet
+        return false;
 
     Ptr<ID3D11RenderTargetView> back_target;
     D3D11_RENDER_TARGET_VIEW_DESC target{};
@@ -888,7 +877,6 @@ bool Renderer::render(ID3D11Device* device, ID3D11DeviceContext* context,
     ID3D11SamplerState* sampler = linear_.Get();
     context->PSSetSamplers(0, 1, &sampler);
 
-    // One full-screen pass into `out` reading `in` (and `extra` in t1).
     auto pass = [&](ID3D11PixelShader* shader, ID3D11RenderTargetView* out, std::uint32_t ow,
                     std::uint32_t oh, ID3D11ShaderResourceView* in, ID3D11ShaderResourceView* extra) {
         if (!upload())
@@ -910,9 +898,6 @@ bool Renderer::render(ID3D11Device* device, ID3D11DeviceContext* context,
 
     bool ok = true;
     if (bloom) {
-        // A: bright prefilter. Halation is broad, the flare wants light sources:
-        // the prefilter keeps the lower of the two thresholds in use, the streak
-        // applies the flare's own on top.
         float threshold = 1.0f;
         if (halation)
             threshold = settings.value(kHalationThreshold);
@@ -920,15 +905,12 @@ bool Renderer::render(ID3D11Device* device, ID3D11DeviceContext* context,
             threshold = (std::min)(threshold, settings.value(kFlareThreshold) - 0.1f);
         k.bright[0] = threshold;
         k.bright[1] = 0.12f;
-        // The dirt is lit by light above the flare's threshold only: take back
-        // what a lower halation threshold let into the shared bloom.
         k.gain[2] = flare ? (std::max)(0.0f, settings.value(kFlareThreshold) - 0.1f - threshold)
                           : 0.0f;
         texel(desc.Width, desc.Height);
         k.src[2] = 1.0f;
         ok = ok && pass(prefilter_ps_.Get(), down_[0].rtv.Get(), down_[0].width, down_[0].height,
                         scene_view_.Get(), nullptr);
-        // B: down to 1/32, then additive up to 1/4.
         const float spread = halation ? settings.value(kHalationSpread) : 1.0f;
         for (std::uint32_t level = 1; ok && level < kBloomLevels; ++level) {
             texel(down_[level - 1].width, down_[level - 1].height);
@@ -943,8 +925,6 @@ bool Renderer::render(ID3D11Device* device, ID3D11DeviceContext* context,
             ok = pass(up_ps_.Get(), up_[level - 1].rtv.Get(), up_[level - 1].width,
                       up_[level - 1].height, lower.srv.Get(), down_[level].srv.Get());
         }
-        // C: the streak. The light sources (every full-res tap thresholded at the
-        // flare's own threshold) at quarter res, then three widening horizontal passes.
         if (ok && flare) {
             const float base = 1.5f * settings.value(kFlareLength) * width / 1920.0f;
             k.src[0] = 2.0f / width;
@@ -969,7 +949,6 @@ bool Renderer::render(ID3D11Device* device, ID3D11DeviceContext* context,
         }
     }
 
-    // D: composite into the back buffer.
     if (ok) {
         k.src[0] = 1.0f / width;
         k.src[1] = 1.0f / height;
@@ -1164,4 +1143,4 @@ bool Renderer::render_viewfinder(ID3D11Device* device, ID3D11DeviceContext* cont
     return true;
 }
 
-} // namespace post_fx
+}

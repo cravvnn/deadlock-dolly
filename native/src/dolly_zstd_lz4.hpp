@@ -1,6 +1,4 @@
 #pragma once
-// Self-contained RFC 8878 Zstandard and LZ4 block/chained decompressors for
-// offline Source 2 KV3 resource parsing. No external compression libraries.
 
 #include <algorithm>
 #include <array>
@@ -28,9 +26,6 @@ inline uint64_t read_u64_le(const uint8_t* p) noexcept {
     std::memcpy(&v, p, sizeof(v));
     return v;
 }
-
-// -----------------------------------------------------------------------------
-// LZ4 block decoder (with optional chained dictionary prefix for KV3 blobs)
 
 inline bool lz4_decompress_block(const uint8_t* src, size_t src_size, uint8_t* dst,
                                  size_t dst_capacity, const uint8_t* dict_base, size_t dict_offset,
@@ -96,9 +91,6 @@ inline bool lz4_decompress_block(const uint8_t* src, size_t src_size, uint8_t* d
     return true;
 }
 
-// -----------------------------------------------------------------------------
-// RFC 8878 Zstandard decoder (standard frames, no external dictionary)
-
 namespace zstd_impl {
 
 struct FseEntry {
@@ -124,7 +116,6 @@ struct HuffTable {
     bool valid() const noexcept { return max_bits > 0 && !entries.empty(); }
 };
 
-// Forward bit reader (LSB first, for FSE table headers)
 struct FwdBitReader {
     const uint8_t* data = nullptr;
     size_t size = 0;
@@ -147,7 +138,6 @@ struct FwdBitReader {
     size_t bytes_consumed() const noexcept { return (bit_pos + 7) >> 3; }
 };
 
-// Backward bit reader (MSB first from sentinel bit, for FSE/Huffman/Sequences)
 struct RevBitReader {
     const uint8_t* data = nullptr;
     size_t size = 0;
@@ -183,7 +173,6 @@ struct RevBitReader {
                 std::memcpy(&v, data + byte_pos, avail);
             return static_cast<uint32_t>((v >> bit_off) & ((1ULL << n) - 1ULL));
         }
-        // Fewer than n bits remain: shift remaining bits up to the top of n bits (zero-padded low).
         const int avail_bits = static_cast<int>(bits_left);
         uint64_t v = 0;
         const size_t avail_bytes = std::min<size_t>(8, size);
@@ -514,7 +503,6 @@ inline bool decode_compressed_block(const uint8_t* src, size_t src_size, FrameSt
     if (p >= end)
         return false;
 
-    // 1) Literals section
     const uint8_t b0 = *p;
     const uint8_t lit_type = b0 & 3;
     const uint8_t size_fmt = (b0 >> 2) & 3;
@@ -636,7 +624,6 @@ inline bool decode_compressed_block(const uint8_t* src, size_t src_size, FrameSt
         p = lit_end;
     }
 
-    // 2) Sequences section
     if (p >= end)
         return false;
     uint32_t num_seq = *p++;
@@ -793,7 +780,7 @@ inline bool decode_compressed_block(const uint8_t* src, size_t src_size, FrameSt
     return true;
 }
 
-} // namespace zstd_impl
+}
 
 inline bool zstd_decompress_exact(const uint8_t* src, size_t src_size, uint8_t* dst,
                                   size_t dst_size, std::string* err = nullptr) {
@@ -839,7 +826,7 @@ inline bool zstd_decompress_exact(const uint8_t* src, size_t src_size, uint8_t* 
         if (!single_segment) {
             if (pos >= src_size)
                 return false;
-            ++pos; // Window_Descriptor
+            ++pos;
         }
 
         const size_t dict_bytes = (dict_id_flag == 3) ? 4u : static_cast<size_t>(dict_id_flag);
@@ -924,4 +911,4 @@ inline bool zstd_decompress_exact(const uint8_t* src, size_t src_size, uint8_t* 
     return true;
 }
 
-} // namespace dolly::map_grid::detail
+}

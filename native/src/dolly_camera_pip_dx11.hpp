@@ -24,25 +24,17 @@
 
 namespace pip_dx11 {
 
-// The single-sample typed format a back buffer format is read and resolved
-// as (typeless groups map to UNORM); DXGI_FORMAT_UNKNOWN when unsupported.
 DXGI_FORMAT typed_format(DXGI_FORMAT format) noexcept;
-// The typeless group of a supported format (UNKNOWN when unsupported).
 DXGI_FORMAT typeless_format(DXGI_FORMAT format) noexcept;
-// The non-sRGB view format the downsample reads (raw encoded values).
 DXGI_FORMAT read_format(DXGI_FORMAT format) noexcept;
 bool is_float_hdr(DXGI_FORMAT format) noexcept;
 
 class Resources {
 public:
-    // Freeze the finished main frame.
     bool snapshot(ID3D11Device* device, ID3D11DeviceContext* context,
                   ID3D11Texture2D* back_buffer);
-    // Put the frozen main frame back. `back_buffer_target` is an RTV of the
-    // back buffer, used only when it is multisampled.
     bool restore(ID3D11DeviceContext* context, ID3D11Texture2D* back_buffer,
                  ID3D11RenderTargetView* back_buffer_target);
-    // Downsample the back buffer's current image into the output texture.
     bool capture(ID3D11Device* device, ID3D11DeviceContext* context,
                  ID3D11Texture2D* back_buffer, unsigned out_width, unsigned out_height);
 
@@ -51,16 +43,12 @@ public:
     bool has_snapshot() const noexcept { return frozen_ != nullptr && frozen_valid_; }
     unsigned output_width() const noexcept { return out_w_; }
     unsigned output_height() const noexcept { return out_h_; }
-    // Frozen + source copies (idle reclaim): the output survives.
     void release_transient() noexcept;
-    // Every texture (PiP closed, resize, suspend): shaders survive.
     void release_textures() noexcept;
-    // Everything, including shaders and the device reference.
     void release() noexcept;
     std::size_t vram_bytes() const noexcept;
     std::size_t transient_bytes() const noexcept;
     const char* last_error() const noexcept { return error_; }
-    // Whether every shader, state and buffer the passes bind exists.
     bool shaders_ready() const noexcept;
     // Test hook: the `step`-th pass object creation (1-based) fails once.
     void inject_creation_failure_for_test(unsigned step) noexcept { inject_failure_step_ = step; }
@@ -96,4 +84,4 @@ private:
     unsigned inject_failure_step_ = 0;
 };
 
-} // namespace pip_dx11
+}

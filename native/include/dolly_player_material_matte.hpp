@@ -48,7 +48,6 @@ inline std::vector<unsigned char> material_white(const void* data,std::size_t si
                 if(!length || length>tokens.size()-j)return {};
                 if(op==62 || op==63){if(j!=tokens.size()-1 || tokens[j]!=(1u<<24|62))return {};++returns;}j+=length;
             }if(returns!=1)return {};
-            // mov o0.xyzw, l(1.0), immediately before sole final ret.
             const std::uint32_t extra[]={5u<<24|54,1u<<20|2u<<12|(whiteOutput?15u:8u)<<4|2,0,4u<<12|1,0x3f800000};
             tokens.insert(tokens.end()-1,std::begin(extra),std::end(extra));tokens[1]=static_cast<std::uint32_t>(tokens.size());
             chunk.resize(8+tokens.size()*4);const auto newlen=static_cast<std::uint32_t>(tokens.size()*4);

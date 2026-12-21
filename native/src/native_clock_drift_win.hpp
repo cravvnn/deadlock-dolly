@@ -1,6 +1,3 @@
-// Included in bridge scope after read_demo. Suppresses the 1-tick backward
-// ApplyClockDrift slam that engine2.dll triggers during demo playback on
-// consecutive 1-tick frames (e.g. every 15 frames at host_framerate 120).
 #pragma once
 using ApplyClockDriftFn = std::int32_t(__fastcall*)(void*, std::int32_t, std::int32_t);
 ApplyClockDriftFn gOriginalApplyClockDrift = nullptr;
@@ -130,7 +127,7 @@ static bool locate_apply_clock_drift(HMODULE engine, std::uintptr_t& entry,
 
     static constexpr char kNeedle[] =
         "[s%5d c%5d t%6.3f] ApplyClockDrift correcting %d -> %d\n";
-    constexpr std::size_t kNeedleLen = sizeof(kNeedle); // includes NUL
+    constexpr std::size_t kNeedleLen = sizeof(kNeedle);
     std::uintptr_t str_addr = 0;
     const auto* rdata_bytes = reinterpret_cast<const unsigned char*>(rdata);
     for (std::size_t i = 0; i + kNeedleLen <= rdata_size; ++i) {
@@ -143,7 +140,6 @@ static bool locate_apply_clock_drift(HMODULE engine, std::uintptr_t& entry,
     if (!str_addr)
         return false;
 
-    // Locate the unique RIP-relative LEA (48/4C 8D <modrm:05/0D/15/...> disp32) to str_addr.
     std::uintptr_t xref = 0;
     const auto* text_bytes = reinterpret_cast<const unsigned char*>(text);
     for (std::size_t i = 0; i + 7 <= text_size; ++i) {

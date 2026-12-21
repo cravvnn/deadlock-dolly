@@ -35,7 +35,6 @@ bool parse_u32(std::string_view text, std::uint32_t& out) noexcept {
     return true;
 }
 
-// Split once, no allocation: index lines carry 6 fields (plus optional 7th mod_pack).
 struct Fields {
     std::string_view field[7];
     std::size_t count = 0;
@@ -67,8 +66,6 @@ bool printable(std::string_view text) noexcept {
     return true;
 }
 
-// Mirrors dolly/vpk_models.py is_placeable() for the parts native can check
-// without the VPK: a stock compiled model path under models/.
 bool valid_model_path(std::string_view path) noexcept {
     if (path.empty() || path.size() > kMaxModelBytes || !printable(path))
         return false;
@@ -86,7 +83,6 @@ bool valid_model_path(std::string_view path) noexcept {
     return true;
 }
 
-// "thumbs/<16 lowercase hex>.png" exactly as dolly/vpk_models.py writes it.
 bool valid_thumb_path(std::string_view path) noexcept {
     constexpr std::string_view prefix = "thumbs/";
     constexpr std::string_view suffix = ".png";
@@ -173,7 +169,7 @@ bool parse_row(std::string_view line, std::uint32_t index, Row& out) noexcept {
     return true;
 }
 
-} // namespace
+}
 
 void Catalog::clear() noexcept {
     cache_dir.clear();
@@ -224,7 +220,7 @@ bool character_model(std::string_view model) noexcept {
         if (ch == '\\')
             ch = '/';
     if (norm.rfind("models/dolly_stock/", 0) == 0)
-        norm.erase(7, 12); // "models/dolly_stock/..." -> "models/..."
+        norm.erase(7, 12);
     static constexpr std::string_view kPrefixes[]{"models/heroes/", "models/heroes_wip/",
                                                   "models/heroes_staging/", "models/npc/",
                                                   "models/npc_units/"};
@@ -237,8 +233,6 @@ bool character_model(std::string_view model) noexcept {
     }
     if (!under_prefix)
         return false;
-    // Exclude static boneless UI/helper meshes under hero folders (e.g.
-    // familiar/helper/familiar_helper_hero_select.vmdl_c).
     if (norm.find("/helper/") != std::string::npos ||
         norm.find("_hero_select") != std::string::npos)
         return false;
@@ -254,7 +248,6 @@ CharFilter classify_character(std::string_view model) noexcept {
         lo.erase(7, 12);
     if (lo.rfind("models/npc/", 0) == 0 || lo.rfind("models/npc_units/", 0) == 0)
         return CharFilter::Npcs;
-    // Strip .vmdl_c / .vmdl to inspect stem and hero folder.
     std::string_view view(lo);
     if (view.size() > 7 && view.substr(view.size() - 7) == ".vmdl_c")
         view.remove_suffix(7);
@@ -311,7 +304,6 @@ CharFilter classify_character(std::string_view model) noexcept {
         if (view == p)
             return CharFilter::Heroes;
 
-    // Legacy / unreleased / alternate hero body models.
     static constexpr std::string_view kLegacyHeroPaths[]{
         "models/heroes_staging/archer_v2/archer_v2",
         "models/heroes_wip/artist/artist",
@@ -343,7 +335,6 @@ CharFilter classify_character(std::string_view model) noexcept {
         if (view == p)
             return CharFilter::Legacy;
 
-    // Hero weapons, pets, ability items, hats, projectiles & pickscreen props.
     static constexpr std::string_view kWeaponTokens[]{
         "gun", "weapon", "sword", "bow", "arrow", "hat", "bomb", "projectile", "turret",
         "pet", "owl", "pigeon", "feather", "effect", "pickscreen", "picker", "pillow",
@@ -357,7 +348,6 @@ CharFilter classify_character(std::string_view model) noexcept {
         if (lo.find(tok) != std::string::npos)
             return CharFilter::Weapons;
 
-    // Any other future/modded hero main body (e.g. models/heroes_wip/new_hero/new_hero.vmdl_c).
     if (slash != std::string_view::npos && slash > 0) {
         const std::size_t prev_slash = view.rfind('/', slash - 1);
         const std::string_view folder =
@@ -484,7 +474,6 @@ std::string lower_ascii(std::string_view text) {
 bool parse(std::string_view text, Catalog& out) {
     if (text.size() > kMaxIndexBytes)
         return false;
-    // The Python writer never emits a BOM, but a hand-edited index may.
     if (text.size() >= 3 && static_cast<unsigned char>(text[0]) == 0xEF &&
         static_cast<unsigned char>(text[1]) == 0xBB && static_cast<unsigned char>(text[2]) == 0xBF)
         text.remove_prefix(3);
@@ -500,8 +489,6 @@ bool parse(std::string_view text, Catalog& out) {
         position = end == std::string_view::npos ? text.size() : end + 1;
         if (!line.empty() && line.back() == '\r')
             line.remove_suffix(1);
-        // A final newline ends the loop above; a blank line anywhere else is a
-        // malformed row and rejects the whole index.
         if (line.empty())
             return false;
         if (!header) {
@@ -605,7 +592,6 @@ bool Cache::update(std::string_view cache_dir, double now) noexcept {
         }
         return false;
     }
-    // A new ImGui context restarts GetTime; never wait a full second on it.
     if (have_next_check_ && now >= last_now_ && now < next_check_)
         return false;
     last_now_ = now;
@@ -647,7 +633,7 @@ bool Cache::update(std::string_view cache_dir, double now) noexcept {
         return false;
     Catalog parsed;
     if (!parse(text, parsed))
-        return false; // Keep the last good catalog; a half-written index is not a blank browser.
+        return false;
     parsed.cache_dir = cache_dir_;
     catalog_ = std::move(parsed);
     stamp_size_ = size;
@@ -671,7 +657,6 @@ bool parse(std::string_view text, std::vector<Entry>& out) {
     if (text.size() > kMaxIndexBytes || text.find('\r') != std::string_view::npos ||
         text.find('\0') != std::string_view::npos)
         return false;
-    // Every line ends in LF (the last one too).
     if (text.empty() || text.back() != '\n')
         return false;
     std::vector<std::string_view> lines;
@@ -747,7 +732,6 @@ bool PoseCache::update(std::string_view dir, double now) noexcept {
         have_stamp_ = false;
         directory_changed = true;
     }
-    // A new ImGui context restarts GetTime; never wait a full second on it.
     if (!directory_changed && !force_check_ && now >= last_now_ && now < next_check_)
         return false;
     force_check_ = false;
@@ -796,7 +780,6 @@ bool PoseCache::update(std::string_view dir, double now) noexcept {
         if (file.bad() || text.size() != size)
             return false;
         std::vector<Entry> parsed;
-        // A malformed index keeps the last good list (the built-ins at first).
         if (!parse(text, parsed))
             return directory_changed ? fall_back() : false;
         entries_ = std::move(parsed);
@@ -813,7 +796,7 @@ bool PoseCache::update(std::string_view dir, double now) noexcept {
     return true;
 }
 
-} // namespace poses
+}
 
 namespace particles {
 namespace {
@@ -860,12 +843,10 @@ bool contains_folded(std::string_view haystack, std::string_view needle) noexcep
     return false;
 }
 
-} // namespace
+}
 
 namespace {
 
-// Minimal RFC 3174 SHA-1 for deterministic particle thumbnail keys matching
-// dolly/vpk_particle_thumbs.py (`hashlib.sha1(path.casefold()).hexdigest()[:16]`).
 void sha1_hex16(std::string_view input, char out[17]) noexcept {
     std::uint32_t h0 = 0x67452301u;
     std::uint32_t h1 = 0xEFCDAB89u;
@@ -934,7 +915,7 @@ void sha1_hex16(std::string_view input, char out[17]) noexcept {
     out[16] = '\0';
 }
 
-}  // namespace
+}
 
 std::string thumb_relpath(std::string_view vpcf_path) {
     if (vpcf_path.empty())
@@ -1072,7 +1053,6 @@ bool ParticleCache::update(std::string_view dir, double now) noexcept {
         have_stamp_ = false;
         directory_changed = true;
     }
-    // A new ImGui context restarts GetTime; never wait a full second on it.
     if (!directory_changed && !force_check_ && now >= last_now_ && now < next_check_)
         return false;
     force_check_ = false;
@@ -1113,7 +1093,6 @@ bool ParticleCache::update(std::string_view dir, double now) noexcept {
         if (file.bad() || text.size() != size)
             return false;
         ParticleCatalog parsed;
-        // A malformed index keeps the last good list.
         if (!parse(text, parsed))
             return directory_changed ? empty() : false;
         catalog_ = std::move(parsed);
@@ -1128,6 +1107,6 @@ bool ParticleCache::update(std::string_view dir, double now) noexcept {
     return true;
 }
 
-} // namespace particles
+}
 
-} // namespace dolly::sandbox_catalog
+}

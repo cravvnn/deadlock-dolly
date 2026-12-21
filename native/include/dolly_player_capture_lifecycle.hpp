@@ -19,8 +19,6 @@ struct CapturePendingImage {
     std::uint64_t epoch = 0;
     unsigned draws = 0;
     bool prepared = false, sealed = false, unsupported = false;
-    // A validated scene pass can contain no selected players. Its cleared
-    // target is a real transparent image, not a missing render callback.
     bool scene_observed = false;
 };
 // A completed GPU readback alone does not retire a draw: redirect still uses
@@ -32,8 +30,6 @@ inline bool capture_snapshot_reusable(bool pending, bool verified, bool redirect
 enum class CaptureSeal { skip, seal, reject };
 enum class CaptureSlotWait { ready, wait, stopped, timeout };
 constexpr std::uint64_t CaptureStallTimeoutMs = 30000;
-// Progress, not wall-clock capture duration, bounds a slow fixed-step export.
-// The caller supplies actual retired GPU work and completed disk chunks.
 struct CaptureProgressWatchdog {
     std::uint64_t token = 0, changed_at = 0;
     void reset(std::uint64_t now, std::uint64_t progress) noexcept {
@@ -56,8 +52,6 @@ inline CaptureSlotWait capture_slot_wait(bool busy, bool draining, std::uint64_t
     return elapsed_ms < CaptureStallTimeoutMs ? CaptureSlotWait::wait : CaptureSlotWait::timeout;
 }
 inline bool capture_seal_permission(bool shot_aligned, CaptureSeal action) noexcept {
-    // Stop may start after validation. Permission belongs to the validated
-    // image, rather than to the earlier snapshot of the draining flag.
     return shot_aligned && action == CaptureSeal::seal;
 }
 
@@ -66,9 +60,6 @@ inline bool capture_draw_phase(double previous, double phase) noexcept {
 }
 inline CaptureImageAdmission capture_present_phase(double previous, double phase,
                                                     bool image, bool draining) noexcept {
-    // Stop may have already held or released the native camera. Only the
-    // image pinned before that transition can complete; its provenance is
-    // checked separately by capture_seal_image, never by a newer live clock.
     if (draining || phase == CompletedCapturePhase)
         return CaptureImageAdmission::skip;
     return capture_image_admission(previous, phase, image);
@@ -99,8 +90,6 @@ public:
         return true;
     }
     void leave_event() noexcept { state.fetch_sub(1, std::memory_order_acq_rel); }
-    // Called within admitted render transactions. Sealing starts a readback;
-    // ownership lasts until validation, write submission and slot recycling.
     void retain_prepared() noexcept { state.fetch_add(Prepared, std::memory_order_acq_rel); }
     void release_prepared() noexcept { state.fetch_sub(Prepared, std::memory_order_acq_rel); }
     void image_sealed() noexcept {}
@@ -151,16 +140,12 @@ public:
     void finish() noexcept { live_.store(false, std::memory_order_release); }
     bool live() const noexcept { return live_.load(std::memory_order_acquire); }
     bool hides(bool hiding, bool capture_active) const noexcept {
-        // Mode flags outlive a take; only a live sequence request blocks hiding.
         return hiding && !capture_active && !(live() && sequence_.load(std::memory_order_relaxed));
     }
-    // Whether a producer call may touch the producer table or event ring.
     bool records(bool capture_active, bool armed) const noexcept {
         return capture_active || armed || live();
     }
 };
-// The raw event dump is a diagnostic. A sequence take's evidence is its
-// frame metadata beside the streamed frames.
 constexpr std::uint64_t CaptureSequenceEventDumpLimit = 256;
 inline std::uint64_t capture_event_dump_count(std::uint64_t used, std::uint64_t capacity,
                                               bool sequence) noexcept {
@@ -172,8 +157,6 @@ inline bool capture_terminal_saved(bool sequence, bool frame_meta_saved,
                                    bool diagnostic_saved) noexcept {
     return frame_meta_saved && (sequence || diagnostic_saved);
 }
-// A ring slot that cannot start its readback or be reused never frees itself;
-// waiting on it only ends in the progress watchdog.
 enum class CaptureSlotStep { seal, recycle };
 inline const char* capture_slot_failure(CaptureSlotStep step, bool ok) noexcept {
     if (ok)
@@ -181,7 +164,6 @@ inline const char* capture_slot_failure(CaptureSlotStep step, bool ok) noexcept 
     return step == CaptureSlotStep::seal ? "GPU readback could not start for a sealed frame"
                                          : "GPU frame image could not be reused";
 }
-// Whole-image coverage counts and their log line run on the render thread.
 constexpr unsigned CaptureFrameAuditFrames = 4;
 inline bool capture_frame_audited(unsigned frame) noexcept {
     return frame < CaptureFrameAuditFrames;
@@ -211,8 +193,6 @@ inline bool capture_sequence_complete(bool writer_drained, bool stalled, unsigne
            refused == 0 && !writer_error &&
            (!shot_aligned || (!cadence_lost && dropped == 0 && written == cap));
 }
-// The request id a start marker carries ("... request <32 hex> ..."), or empty.
-// A marker refused before it is parsed still answers the take that wrote it.
 inline std::string capture_marker_request(const std::string& text) {
     constexpr char key[] = " request ";
     const auto at = text.find(key);
@@ -225,4 +205,4 @@ inline std::string capture_marker_request(const std::string& text) {
         return {};
     return text.substr(first, 32);
 }
-} // namespace dolly::player_capture
+}

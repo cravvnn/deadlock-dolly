@@ -43,13 +43,9 @@ inline constexpr float kCp1Max = 2000.0f;
 inline constexpr float kOffsetLimit = 1000.0f;
 inline constexpr float kPositionLimit = 1000000.0f;
 inline constexpr float kAngleLimit = 3600.0f;
-// A clock step back by more than this restarts every live effect.
 inline constexpr double kRewindTolerance = 0.05;
-// The row id Browse FX never sends (reserved; the editor refuses it).
 inline constexpr std::uint32_t kAddSentinel = 0xFFFFFFFFu;
 
-// Muzzle, MuzzleL and MuzzleR were appended after Hand L: a block written
-// before them never names them, so every older block still decodes.
 enum class Anchor : std::uint32_t {
     Origin = 0,
     Pelvis,
@@ -68,13 +64,7 @@ inline constexpr const char* kAnchorLabels[kAnchorCount] = {
 inline constexpr bool is_muzzle(Anchor anchor) noexcept {
     return anchor == Anchor::Muzzle || anchor == Anchor::MuzzleL || anchor == Anchor::MuzzleR;
 }
-// The short burst "+ Muzzle flash" spawns.
 inline constexpr float kMuzzleBurst = 0.25f;
-// A shooting / muzzle-flash effect that rides a character's gun muzzle when
-// added on it (mirrors dolly/vpk_clip_events.py is_muzzle_fx): a file-name
-// word "muzzle" / "shoot" anywhere, or inside particles/weapon_fx a flash,
-// firing / fire, barrel, flamethrower or weapon effect. Impacts, blood,
-// explosions, tracers, trails and projectiles never do.
 inline bool is_muzzle_fx(const std::string& path) {
     std::string text;
     text.reserve(path.size());
@@ -174,19 +164,10 @@ struct Cue {
     float cp1_radius = 0.0f;
     char path[kPathBytes]{};
     double end() const noexcept { return double(start) + double(duration); }
-    // Start inclusive, end exclusive.
     bool live(double t) const noexcept { return t >= double(start) && t < end(); }
-    // Path, id, uid and anchor: a change of any restarts the effect. (A size
-    // change restarts a resizable effect too; see Reconciler::frame.)
     bool same_identity(const Cue& other) const noexcept;
 };
 
-// ----- Size ------------------------------------------------------------------------
-// The authored size of one stock effect (dolly_stage_fx_meta.hpp reads it from
-// the compiled definition). `cp_index` (1..3) is the control point the effect
-// reads numbers from, `base_value` its authored value and `scale_axes` the
-// components that are sizes (bit i for component i); the other components
-// (a duration, a count) are sent unchanged.
 struct SizeSpec {
     bool resizable = false;
     int cp_index = 0;
@@ -194,10 +175,6 @@ struct SizeSpec {
     std::uint32_t scale_axes = 0;
 };
 enum class SpecState : std::uint8_t { Loading = 0, Ready, Failed };
-// The control point value `cue` sends under `spec`: the authored value with
-// its size components times cue.scale (a saved cue's CP1 radius replaces the
-// authored X when the effect sizes CP1.x). False when the effect is fixed
-// size: nothing is sent.
 bool size_control(const SizeSpec& spec, const Cue& cue, float out[3]) noexcept;
 
 struct Config {
@@ -207,19 +184,14 @@ struct Config {
     const Cue* find(std::uint32_t id) const noexcept;
 };
 
-// A stock effect path the engine creates from: ASCII [A-Za-z0-9_./-],
-// "particles/" ... ".vpcf", no "..", "//" or backslash, under kPathBytes.
 bool valid_path(const char* path, std::size_t capacity = kPathBytes) noexcept;
 // Whole-block decode. A bad header, a bad cue (path, id 0 or repeated, a
 // value out of range, stray flags, an anchor past Count, a world anchor on
 // uid 0) rejects the block: the dock's cue index must match the editor's.
 bool decode(const WireBlock& block, Config& out) noexcept;
-// The block the editor would publish for `config` (tests and the smoke stub).
 bool encode(const Config& config, std::uint32_t sequence, WireBlock& out) noexcept;
 
-// Bit i set when cue i plays at `t`.
 std::uint32_t active_mask(const Config& config, double t) noexcept;
-// The latest cue end (0 without cues): the Anim timeline's fx_end.
 double content_end(const Config& config) noexcept;
 // Where an attached cue sits on its anchor frame: `base` is the frame's world
 // origin and `rotation` its world rotation (unit quaternion x, y, z, w). The
@@ -228,7 +200,6 @@ double content_end(const Config& config) noexcept;
 // object's facing. False (outputs untouched) on a non-finite input.
 bool place_on_frame(const float base[3], const float rotation[4], const Cue& cue,
                     float origin[3], float angles[3]) noexcept;
-// A frame's rotation from Source angles (pitch, yaw, roll in degrees).
 void angles_rotation(const float angles[3], float rotation[4]) noexcept;
 // A bone's frame from the character's last solve, carried onto the root the
 // object shows now: the bone's offset and turn relative to the solved root
@@ -241,7 +212,6 @@ bool rebase_frame(const float root_position[3], const float root_rotation[4],
                   const float shown_position[3], const float shown_rotation[4],
                   const float bone_position[3], const float bone_rotation[4], float base[3],
                   float rotation[4]) noexcept;
-// "Dynamo Singularity" from ".../dynamo_singularity.vpcf".
 std::string display_name(const char* path);
 
 // Editor action payloads: `kind` 0 SceneAnimFxAdd (value the catalog row id;
@@ -260,7 +230,6 @@ inline constexpr std::uint32_t kEditPlace = 3, kEditClipFx = 4, kEditMuzzle = 5;
 inline constexpr std::uint32_t kEditCpKey = 6, kEditCpTrack = 7;
 inline constexpr std::uint32_t kCpTrackSet = 0, kCpTrackDeleteKey = 1, kCpTrackClear = 2;
 inline constexpr std::uint32_t kPlaceOffset = 0, kPlaceAngles = 1, kPlaceReset = 2;
-// The Anim timeline's strip cap (anim_timeline.MAX_STRIPS).
 inline constexpr std::uint32_t kClipStripMax = 64;
 inline constexpr std::uint32_t kTrackMax = 7;
 inline constexpr std::uint32_t kCueTrackShift = 8;
@@ -357,40 +326,23 @@ struct CpConfig {
 
 bool decode_cp(const CpWireBlock& block, CpConfig& out) noexcept;
 bool encode_cp(const CpConfig& config, std::uint32_t sequence, CpWireBlock& out) noexcept;
-// Evaluate a CP track's keyframe curve at cue-relative time `local_t`.
-// Returns false when `local_t` is non-finite or the track has no keys.
 bool evaluate_cp_track(const CpTrack& track, const CpConfig& config, double local_t,
                        float out[3]) noexcept;
 
-// ----- Reconciler ------------------------------------------------------------------
-// The engine half the reconciler drives (Source 2 particles on Windows, a
-// recorder in the tests). Handles are >= 0; create returns < 0 on failure.
 struct Backend {
     virtual ~Backend() = default;
     virtual bool ready() noexcept = 0;
-    // Opaque identity of the current particle manager (0 when unavailable). A
-    // change between two non-zero tokens means a map reload swapped the manager
-    // and every prior handle was already freed by the engine.
     virtual std::uintptr_t manager_token() noexcept { return ready() ? 1u : 0u; }
     virtual int create(const char* path) noexcept = 0;
     virtual void transform(int handle, const float origin[3], const float angles[3]) noexcept = 0;
     virtual void control(int handle, int point, const float value[3]) noexcept = 0;
     virtual void release(int handle) noexcept = 0;
-    // Soft stop at a cue's natural end: stop emission so live particles fade
-    // out cleanly (defaults to immediate release for test backends).
     virtual void release_soft(int handle) noexcept { release(handle); }
-    // Advance one live particle handle by `dt` seconds when a paused replay
-    // freezes Source 2's game clock (gpGlobals->frametime == 0).
     virtual void simulate_paused(int /*handle*/, float /*dt*/) noexcept {}
 };
-// Where one live cue sits at `t` (world origin and angles); false while its
-// target is missing, which holds the effect where it was (or delays a spawn).
 using Resolve = bool (*)(void* context, const Cue& cue, double t, float origin[3],
                          float angles[3]);
-// The size spec of an effect path (non-blocking). Loading delays a spawn so
-// its first burst is born at the authored size; Failed spawns it fixed size.
 using SpecLookup = SpecState (*)(void* context, const char* path, SizeSpec& out);
-// Resolve a CP track's target-object world anchor position at timeline time `t`.
 using ResolveTarget = bool (*)(void* context, std::uint32_t uid, Anchor anchor, double t,
                                float origin[3]);
 
@@ -406,23 +358,11 @@ struct Diagnostics {
 
 class Reconciler {
 public:
-    // One rendered frame. `active` false (paused, no clock) or no config
-    // releases everything; `seeking` or a rewind past kRewindTolerance
-    // releases every live effect so the next frame replays its burst. A
-    // backend that is not ready (no particle manager) forgets every handle
-    // without releasing it: the engine already dropped them. `lookup` (null:
-    // every effect fixed size) gives each path's size spec: a resizable
-    // effect gets its size control point every frame, and a size change
-    // restarts it so a burst is reborn at the new size; a fixed-size effect
-    // never has a control point written. When `paused_game_clock` is true
-    // (paused Replay mode while Anim Play or scrub drives cues), each live
-    // handle is advanced by `wall_dt` via `backend.simulate_paused`.
     void frame(Backend& backend, const Config* config, double t, bool active, bool seeking,
                Resolve resolve, void* context, SpecLookup lookup = nullptr,
                void* lookup_context = nullptr, const CpConfig* cp_config = nullptr,
                ResolveTarget resolve_target = nullptr, bool paused_game_clock = false,
                float wall_dt = 0.0f) noexcept;
-    // Release every owned handle (cue exit, teardown, disconnect).
     void stop_all(Backend& backend) noexcept;
     Diagnostics diagnostics() const noexcept;
     std::size_t live_handles() const noexcept;
@@ -430,8 +370,8 @@ public:
 private:
     struct Slot {
         bool used = false;
-        bool failed = false;  // create refused: retried only once the cue leaves
-        bool sized = false;   // spawned resizable: a size change restarts it
+        bool failed = false;
+        bool sized = false;
         int handle = -1;
         Cue cue{};
     };
@@ -465,16 +405,8 @@ struct PreviewDiagnostics {
 
 class PreviewController {
 public:
-    // Reconcile the single reserved preview handle for one frame.
-    // Inactive, invalid or non-finite requests immediately destroy any live
-    // handle. Switching paths destroys the old handle before spawning the new
-    // one. A missing or changed particle manager forgets stale handles safely.
-    // When `paused_game_clock` is true (paused Replay mode), steps the preview
-    // handle by `wall_dt` so Browse FX hover and cue-menu previews animate live.
     void frame(Backend& backend, const PreviewRequest& request,
                bool paused_game_clock = false, float wall_dt = 0.0f) noexcept;
-    // Immediately destroy any live preview handle (hover exit, tab change,
-    // panel close, session teardown).
     void clear(Backend& backend) noexcept;
     bool has_live_handle() const noexcept { return handle_ >= 0; }
     int live_handle() const noexcept { return handle_; }
@@ -491,31 +423,20 @@ private:
     void release(Backend& backend) noexcept;
 };
 
-}  // namespace dolly::stage_fx
+}
 
 // Windows only (dolly_stage_fx_runtime_win.cpp): the owned Source 2 particle
 // handles of the Stage FX cues, driven once per rendered frame from the main
 // view hook next to the classic camera particles. It reads the editor's
 // decoded scene, timeline and cue snapshots itself (atomic loads, no IPC).
 namespace dolly::stage_fx_runtime {
-// `clock_time` is the Anim timeline clock (a playing shot's phase, the dock's
-// Play or scrub); `active` while it moves or scrubs; `seeking` while a replay
-// seek is in flight; `paused_game_clock` while a paused replay freezes Source 2's
-// simulation delta (`wall_dt` advances previews and paused Anim FX playback).
 void on_frame(double clock_time, bool active, bool seeking,
               bool paused_game_clock = false, double wall_dt = 0.0) noexcept;
-// Whether live particle simulation during paused replays is available on this build.
 bool paused_preview_available() noexcept;
-// Release every owned effect (a disconnect, a session end). Safe from any
-// thread: the engine calls run on the next rendered frame.
 void disable() noexcept;
 stage_fx::Diagnostics diagnostics() noexcept;
-// Any thread: set or clear the isolated Browse FX 3D hover preview target.
-// Reconciled on the game thread in on_frame(); never touches saved cues.
 void set_preview(const char* path, const float origin[3], const float angles[3]) noexcept;
 void clear_preview() noexcept;
 stage_fx::PreviewDiagnostics preview_diagnostics() noexcept;
-// Any thread: the size spec of stock effect `path` from the clip worker's
-// cache (dolly_clip_service.hpp); Loading queues the read, never blocks.
 stage_fx::SpecState size_spec(const char* path, stage_fx::SizeSpec& out) noexcept;
-}  // namespace dolly::stage_fx_runtime
+}

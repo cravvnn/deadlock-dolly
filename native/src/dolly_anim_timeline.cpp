@@ -45,8 +45,6 @@ bool decode_payload(const WirePoseRow* rows, std::uint32_t count, rig::RigWireBl
     scratch.header.count = count;
     for (std::uint32_t i = 0; i < count; ++i) {
         const std::uint32_t key = rows[i].key;
-        // A pose key holds only the pose layers and cloth: no preset, clip,
-        // bodygroups, attachment or Look at target.
         if (key == rig::kPresetKey || key == rig::kClipKey || key == rig::kMeshGroupKey ||
             rig::is_attach_key(key) || key == rig::kLookTargetKey || key == rig::kLookPointKey)
             return false;
@@ -78,7 +76,7 @@ void bracket(const std::vector<Key>& keys, std::uint32_t uid, double t, const Ke
     }
 }
 
-}  // namespace
+}
 
 bool Timeline::has_strips(std::uint32_t uid) const noexcept {
     for (const Strip& strip : strips)
@@ -255,7 +253,7 @@ float from_grid_y(std::uint32_t k) noexcept {
     return float(std::clamp((double(clamped) - kBezierYZero) / kBezierYSteps, double(kBezierYMin),
                             double(kBezierYMax)));
 }
-}  // namespace
+}
 
 BezierEase quantize_bezier(double x1, double y1, double x2, double y2) noexcept {
     BezierEase result;
@@ -306,7 +304,6 @@ double bezier_ease(double x1, double y1, double x2, double y2, double u) noexcep
         y1 = 0.0;
     if (!std::isfinite(y2))
         y2 = 1.0;
-    // B(t) = 3 (1 - t)^2 t p1 + 3 (1 - t) t^2 p2 + t^3, per axis.
     auto curve = [](double p1, double p2, double t) {
         const double v = 1.0 - t;
         return 3.0 * v * v * t * p1 + 3.0 * v * t * t * p2 + t * t * t;
@@ -442,8 +439,6 @@ bool blend_frames_masked(const rig::BoneTransform* base, const rig::BoneTransfor
             continue;
         }
         if (additive && rest) {
-            // Additive delta relative to rest pose: pos += (overlay - rest) * w,
-            // rot = base * slerp(I, inv(rest) * overlay, w).
             rig::BoneTransform res = base[bone];
             for (int axis = 0; axis < 3; ++axis)
                 res.position[axis] += (overlay[bone].position[axis] - rest[bone].position[axis]) * w;
@@ -627,8 +622,6 @@ double hold_clip_time(const Strip& strip) noexcept {
 
 std::size_t clip_layers(const Timeline& timeline, std::uint32_t uid, double t,
                         ClipLayer out[2]) noexcept {
-    // The two covering strips with the latest starts (ties: the later index),
-    // and the strip that ended last before t for the hold.
     const Strip* latest = nullptr;
     const Strip* previous = nullptr;
     const Strip* ended = nullptr;
@@ -666,8 +659,6 @@ std::size_t clip_layers(const Timeline& timeline, std::uint32_t uid, double t,
     return 2;
 }
 
-// ----- Clip chaining -------------------------------------------------------------
-
 float chain_blend(float blend, float previous_length, float length) noexcept {
     if (!finite(blend) || !finite(previous_length) || !finite(length))
         return 0.0f;
@@ -697,8 +688,6 @@ ChainPlan plan_chain(const Timeline& timeline, std::uint32_t uid, float length,
     const bool at_playhead = finite(at_time);
     if (at_playhead) {
         const float at = std::round(std::clamp(at_time, 0.0f, kDurationMax) * 10000.0f) / 10000.0f;
-        // The latest-ending strip under the playhead, carried along any strips
-        // that touch or overlap it so a chain run is never split.
         for (std::size_t i = 0; i < timeline.strips.size(); ++i) {
             const Strip& strip = timeline.strips[i];
             if (strip.uid == uid && strip.start - 1e-4f <= at && at <= strip.end() + 1e-4f
@@ -738,7 +727,6 @@ ChainPlan plan_chain(const Timeline& timeline, std::uint32_t uid, float length,
     if (last) {
         plan.chained = true;
         plan.blend = chain_blend(blend, last->length, length);
-        // Kept to the 1/10000 s the project stores.
         plan.start = std::round(std::max(0.0f, last->end() - plan.blend) * 10000.0f) / 10000.0f;
         plan.blend = std::max(0.0f, last->end() - plan.start);
     }
@@ -806,7 +794,6 @@ bool chain_offset(const Timeline& timeline, std::size_t index, RootMotion motion
         if (!travelled && before.in_place && strip.in_place)
             continue;
         travelled = true;
-        // The hand-off: where the earlier strip is when this one comes in.
         const double handoff = strip.start < before.end() ? strip_clip_time(before, strip.start)
                                                           : hold_clip_time(before);
         Planar from, to;
@@ -851,8 +838,6 @@ rig::Pose blend_pose(const rig::Pose& a, const rig::Pose& b, float u) {
             rig::Control(control), lerp(a.controls[control], b.controls[control], u));
     for (std::size_t index = 0; index < rig::kDetailCount; ++index) {
         const auto detail = rig::Detail(index);
-        // Ids and toggles step half way; every amount (Strength and the
-        // expression sliders included) eases between the keys.
         const bool stepped = detail == rig::Detail::HandPresetL ||
                              detail == rig::Detail::HandPresetR || detail == rig::Detail::LookAt ||
                              detail == rig::Detail::FacePreset;
@@ -863,8 +848,6 @@ rig::Pose blend_pose(const rig::Pose& a, const rig::Pose& b, float u) {
                 detail,
                 std::floor(lerp(float(a.details[index]), float(b.details[index]), u) + 0.5f)));
     }
-    // Bone overrides: the union of both keys, each slerped from its rest when
-    // one side leaves it alone.
     result.bones.clear();
     auto turn = [&](std::uint32_t key, const rig::BoneAngles& from, const rig::BoneAngles& to) {
         const rig::Quat q = slerp(rig::angles_quat(from), rig::angles_quat(to), u);
@@ -892,8 +875,6 @@ rig::Pose blend_pose(const rig::Pose& a, const rig::Pose& b, float u) {
     }
     result.ik.pelvis_z = rig::quantize_pelvis(lerp(a.ik.pelvis_z, b.ik.pelvis_z, u));
     result.ik.stretch = u < 0.5f ? a.ik.stretch : b.ik.stretch;
-    // The animator's Root eases channel by channel (X / Y / Z and Pitch /
-    // Yaw / Roll), like the sliders that key it.
     for (std::size_t axis = 0; axis < 3; ++axis) {
         result.root_pos[axis] = std::clamp(lerp(a.root_pos[axis], b.root_pos[axis], u),
                                            -rig::kRootPositionLimit, rig::kRootPositionLimit);
@@ -1046,7 +1027,7 @@ bool valid_action(unsigned kind, double value, const double pose[7]) noexcept {
     };
     auto blend_ok = [](double v) { return v >= 0.0 && v <= double(kChainBlendMax); };
     switch (kind) {
-    case 0:  // duration, playhead, loop, auto-key
+    case 0:
         if (value != 0)
             return false;
         if (op == 0)
@@ -1057,7 +1038,7 @@ bool valid_action(unsigned kind, double value, const double pose[7]) noexcept {
         if (op == 2 || op == 3)
             return (pose[1] == 0.0 || pose[1] == 1.0) && zero(2, 6);
         return false;
-    case 1:  // clip strips
+    case 1:
         if (op == 0)
             return pose[1] >= 1 && pose[1] <= 4294967295.0 && pose[1] == std::floor(pose[1]) &&
                    in_time(pose[2]) && length_ok(pose[3]) && speed_ok(pose[4]) &&
@@ -1077,8 +1058,8 @@ bool valid_action(unsigned kind, double value, const double pose[7]) noexcept {
         if (op == 5)
             return zero(1, 6);
         return false;
-    case 2:  // pose keys (op 0: pose[2] 1 also keys cloth)
-    case 3:  // move keys (op 0: pose[3] optional easing 0=default, 1=linear, 2=smooth, 3=step)
+    case 2:
+    case 3:
         if (op == 0)
             return in_time(pose[1]) &&
                    (kind == 2
@@ -1096,8 +1077,6 @@ bool valid_action(unsigned kind, double value, const double pose[7]) noexcept {
             return pose[1] == 0.0 && (kind == 2 ? pose[2] == 0.0 || pose[2] == 1.0
                                                 : pose[2] == 0.0) &&
                    zero(3, 6);
-        // The Curves dock: graph channel pose[1] of key `value` to pose[2];
-        // pose[3] = 1 also retimes it to pose[4].
         if (op == 4)
             return pose[1] == std::floor(pose[1]) &&
                    (kind == 3 ? pose[1] >= 0 && pose[1] < double(kMoveCurveChannels)
@@ -1105,7 +1084,6 @@ bool valid_action(unsigned kind, double value, const double pose[7]) noexcept {
                    std::abs(pose[2]) <= 1.0e6 && (pose[3] == 0.0 || pose[3] == 1.0) &&
                    (pose[3] == 1.0 ? in_time(pose[4]) : pose[4] == 0.0) && pose[5] == 0.0 &&
                    merge_ok(pose[6]);
-        // The Curves dock's Bezier handles: x1, y1, x2, y2 on release.
         if (op == 5) {
             auto x_ok = [](double x) { return x >= 0.0 && x <= 1.0; };
             auto y_ok = [](double y) {
@@ -1166,7 +1144,7 @@ float move_channel_of(const T& key, unsigned channel) noexcept {
     default: return 0.0f;
     }
 }
-}  // namespace
+}
 
 float move_channel(const MoveKey& key, unsigned channel) noexcept {
     return move_channel_of(key, channel);
@@ -1286,4 +1264,4 @@ double curve_denormalize(const CurveRange& range, double unit) noexcept {
     return range.low + unit * span;
 }
 
-}  // namespace dolly::anim
+}

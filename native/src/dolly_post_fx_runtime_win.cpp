@@ -25,27 +25,20 @@ namespace {
 
 namespace pfx = ::post_fx;
 
-// Grain advances at this many steps per second of shot or replay time.
 constexpr double kGrainRate = 60.0;
 
-// ---- editor block (worker -> Present) ----
 std::shared_ptr<const pfx::Wire> gBlock;
 
-// ---- LUT (worker -> Present) ----
-// The table for one LUT choice; `key` names the choice it was built for, so a
-// stale table is never drawn after the choice changes.
 struct LutState {
     std::string key;
     std::shared_ptr<const pfx::LutTexels> texels;
     std::string error;
 };
 std::shared_ptr<const LutState> gLut;
-// Worker-only: the choice last built and the built-in tables already made.
 std::string gWorkerKey;
 std::shared_ptr<const pfx::LutTexels> gBuiltin[pfx::kBuiltinPresetCount];
 std::uint64_t gNextLutId = 1;
 
-// ---- rendered view (view thread -> Present) ----
 struct View {
     bool valid = false;
     float fov = 0.0f;
@@ -56,11 +49,7 @@ struct View {
 std::mutex gViewMutex;
 View gView;
 
-// ---- Present-thread state ----
 pfx::Renderer gRenderer;
-// Grain on resolved motion-blur frames (B-18). A separate renderer: the shared
-// one caches its scene copy by format and would re-create it every frame when
-// alternated between the back buffer and the typeless resolved texture.
 pfx::Renderer gResolveRenderer;
 std::uint32_t gLiveFrame = 0;
 
@@ -75,7 +64,6 @@ std::optional<pfx::Settings> current() noexcept {
     return block ? pfx::decode(*block) : std::nullopt;
 }
 
-// Worker: build the table the block asks for (only while the LUT is on).
 void build_lut(const pfx::Settings& s) {
     if (!s.on(pfx::kToggleLut))
         return;
@@ -99,7 +87,6 @@ void build_lut(const pfx::Settings& s) {
         else if (pfx::load_cube_file(pfx::user_lut_directory(), name, lut, &error))
             next->texels = pfx::make_lut_texels(lut, gNextLutId++);
         if (!next->texels) {
-            // The previous table stays on screen; the drawer shows why.
             next->error = error.empty() ? "The .cube file could not be loaded." : error;
             if (const auto previous = std::atomic_load(&gLut))
                 next->texels = previous->texels;
@@ -121,7 +108,7 @@ std::uint32_t grain_frame(const View& view, bool advance = true) noexcept {
     return gLiveFrame;
 }
 
-} // namespace
+}
 
 void poll_editor_block(const unsigned char* memory) noexcept {
     if (!memory)
@@ -194,7 +181,6 @@ bool wants_render() noexcept {
             gResolveRenderer.note_idle_frame();
         return true;
     }
-    // Every effect off: no device work, only the idle count that frees VRAM.
     gRenderer.note_idle_frame();
     gResolveRenderer.note_idle_frame();
     return false;
@@ -209,7 +195,6 @@ void render(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11RenderTarg
         const bool pfx_on = settings && settings->any_active();
         if ((!pfx_on && !rays) || !device || !context || !target)
             return;
-        // Clean plates, Players, both Effects takes, Depth and the Sky take stay ungraded.
         if (!video::post_fx_allowed())
             return;
         Microsoft::WRL::ComPtr<ID3D11Resource> resource;
@@ -221,9 +206,6 @@ void render(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11RenderTarg
             gRenderer.render_god_rays(device, context, back_buffer.Get(), nullptr, *w2);
         if (!pfx_on)
             return;
-        // A motion-blur take blends sub-frames: grain averaged over them would
-        // lose 1/sqrt(samples) of its strength, so it is drawn once on the
-        // resolved frame instead (render_resolved). Stages 1-5 stay per sub-frame.
         if (video::shutter_accumulating())
             settings->flags &= ~pfx::kFlagGrain;
         View view;
@@ -279,8 +261,6 @@ void render_resolved(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11T
         if (!settings || !device || !context || !resolved || !settings->on(pfx::kToggleGrain) ||
             !(settings->value(pfx::kGrainAmount) > 0.0f) || !video::post_fx_allowed())
             return;
-        // Only the grain, at the shot's amount and size; every other stage ran
-        // per sub-frame before accumulation.
         pfx::Settings grain;
         grain.flags = pfx::kFlagGrain;
         grain.warp = pfx::kWarpOff;
@@ -288,8 +268,6 @@ void render_resolved(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11T
         grain.values[pfx::kGrainSize] = settings->value(pfx::kGrainSize);
         pfx::FrameInputs frame;
         frame.allow_warp = false;
-        // Seeded by the output frame, so every recorded frame gets fresh grain
-        // at any fps, speed or angle, and every layer take of a run the same.
         frame.grain_frame = std::uint32_t(output_frame % 4294967296ull);
         gResolveRenderer.render(device, context, resolved, grain, frame, nullptr);
     } catch (...) {
@@ -301,4 +279,4 @@ void release() noexcept {
     gResolveRenderer.release();
 }
 
-} // namespace dolly::post_fx_runtime
+}

@@ -29,8 +29,6 @@ inline constexpr std::size_t kPageOffset = 56640;
 inline constexpr double kCutMin = 0.05;
 inline constexpr double kTimeLimit = 86400.0;
 
-// scene_anim_camera (195) ops in pose[0]; `value` is the camera id. Rename
-// carries the new name in pose[1..6] (encode_name).
 enum CameraOp : std::uint32_t {
     kCameraSelect = 0,
     kCameraAdd = 1,
@@ -42,10 +40,6 @@ enum CameraOp : std::uint32_t {
 // read as six little-endian uint32 words, each an exact double in pose[1..6].
 inline constexpr std::size_t kNameWords = 6;
 inline constexpr std::size_t kNameMaxBytes = kNameBytes - 1;
-// scene_anim_cut (196) ops in pose[0]; `value` is the camera (add) or cut index.
-// Blend: pose[1] = the cut's incoming blend in seconds (0 = a hard cut),
-// pose[2] = ease id (0 linear, 1 smooth, 2 ease in, 3 ease out), pose[6] = 1
-// merges a drag into one Undo step.
 enum CutOp : std::uint32_t { kCutAdd = 0, kCutEdit = 1, kCutSwitch = 2, kCutSplit = 3,
                              kCutDelete = 4, kCutBlend = 5, kCutOps = 6 };
 inline constexpr double kBlendMax = 5.0;
@@ -99,20 +93,16 @@ struct Config {
             count += has(id) ? 1u : 0u;
         return count;
     }
-    // More than the default single Cam A: the dock shows the Cuts lane.
     bool multicam() const noexcept { return camera_count() > 1 || !cuts.empty(); }
     const char* name(std::uint32_t id) const noexcept {
         return id < kMaxCameras && names[id][0] ? names[id] : "Cam";
     }
-    // The next free camera id, or kMaxCameras when all eight exist.
     std::uint32_t next_free() const noexcept {
         for (std::uint32_t id = 0; id < kMaxCameras; ++id)
             if (!has(id))
                 return id;
         return std::uint32_t(kMaxCameras);
     }
-    // The cut strip owning `time` (a strip owns its end unless the next
-    // starts there), or -1. Mirrors Project.cut_at.
     int cut_at(double time) const noexcept {
         int found = -1;
         for (std::size_t i = 0; i < cuts.size(); ++i)
@@ -122,7 +112,6 @@ struct Config {
             return -1;
         return found;
     }
-    // The free span [low, high] around `time` that a new strip could fill.
     void free_span(double time, double& low, double& high) const noexcept {
         low = 0.0;
         high = kTimeLimit;
@@ -135,7 +124,6 @@ struct Config {
     }
 };
 
-// The latest camera cut strip end (0 without cuts): the Anim timeline's cuts_end.
 inline double content_end(const Config& config) noexcept {
     double end = 0.0;
     for (const Cut& cut : config.cuts) {
@@ -185,8 +173,6 @@ inline bool decode(const WireBlock& block, Config& out) noexcept {
     return true;
 }
 
-// The camera after `id` in the shot (cycling Cam A -> Cam B -> ...), or `id`
-// itself when it is the only one.
 inline std::uint32_t next_camera(const Config& config, std::uint32_t id) noexcept {
     for (std::uint32_t step = 1; step <= kMaxCameras; ++step) {
         const std::uint32_t candidate = (id + step) % std::uint32_t(kMaxCameras);
@@ -196,10 +182,6 @@ inline std::uint32_t next_camera(const Config& config, std::uint32_t id) noexcep
     return id;
 }
 
-// The camera playback shows at `time` (mirrors Project.playback_camera_at):
-// without cut strips, or soloed, the edited camera; with cuts the strip
-// covering `time` decides and uncovered time plays Cam A. A camera without
-// keys falls back to Cam A, then the edited camera, then any with keys.
 inline std::uint32_t playback_camera(const Config& config, double time, bool solo) noexcept {
     if (solo || config.cuts.empty())
         return config.active;
@@ -215,8 +197,6 @@ inline std::uint32_t playback_camera(const Config& config, double time, bool sol
     return wanted;
 }
 
-// The 3D frustum's badge: the evaluated camera's name upper-cased ("CAM A")
-// on multi-camera shots, "CAM" otherwise. Always NUL-terminated.
 inline void frustum_tag(const Config* config, double time, bool solo, char* out,
                         std::size_t size) noexcept {
     if (!out || !size)
@@ -250,16 +230,11 @@ inline void frustum_tag(const Config* config, double time, bool solo, char* out,
     out[n] = '\0';
 }
 
-// What the Cuts lane's + Cut pill does at the playhead `now`: inside a cut
-// strip (at least kCutMin from either end) it splits that strip and hands
-// the second half to the next camera; in a gap (or right at a strip's end) it
-// adds a strip of the edited camera filling up to 3 s of the free span.
-// `ok` is false when neither fits (too close to an edge, or no room left).
 struct PlusCut {
     bool ok = false;
     bool split = false;
-    std::uint32_t value = 0;  // the cut index (split) or the camera (add)
-    double pose[7]{};         // the scene_anim_cut payload
+    std::uint32_t value = 0;
+    double pose[7]{};
 };
 
 inline PlusCut plan_plus_cut(const Config& config, double now, double shot_end) noexcept {
@@ -272,7 +247,6 @@ inline PlusCut plan_plus_cut(const Config& config, double now, double shot_end) 
         const Cut& cut = config.cuts[i];
         if (!(double(cut.start) <= now + 1e-6 && now < cut.end() - 1e-6))
             continue;
-        // Inside this strip: split it, unless the playhead hugs an edge.
         const double at = round4(now);
         if (at < double(cut.start) + kCutMin - 1e-9 || at > cut.end() - kCutMin + 1e-9)
             return plan;
@@ -341,8 +315,6 @@ inline bool valid_name(const char* text, std::size_t length) noexcept {
     return visible;
 }
 
-// `name` (NUL-terminated) into the six rename words; false (and `out`
-// untouched) for a name valid_name refuses.
 inline bool encode_name(const char* name, double out[kNameWords]) noexcept {
     if (!name || !out)
         return false;
@@ -360,9 +332,6 @@ inline bool encode_name(const char* name, double out[kNameWords]) noexcept {
     return true;
 }
 
-// The six rename words back into a NUL-terminated name; false (and `out`
-// untouched) for a word that is not an exact uint32, a NUL followed by more
-// bytes, a 24th byte, or a name valid_name refuses.
 inline bool decode_name(const double words[kNameWords], char (&out)[kNameBytes]) noexcept {
     if (!words)
         return false;
@@ -389,8 +358,6 @@ inline bool decode_name(const double words[kNameWords], char (&out)[kNameBytes])
     return true;
 }
 
-// The payload check of scene_anim_camera (kind 0) and scene_anim_cut (kind 1),
-// mirrored by dolly.camera_cuts.valid_action. `pose` holds 7 values.
 inline bool valid_action(unsigned kind, double value, const double* pose) noexcept {
     if (kind > 1 || !pose || !std::isfinite(value) || value != std::floor(value) || value < 0 ||
         value >= double(kind == 0 ? kMaxCameras : kMaxCuts))
@@ -421,7 +388,6 @@ inline bool valid_action(unsigned kind, double value, const double* pose) noexce
     if (cut_op == kCutSwitch)
         return pose[1] == std::floor(pose[1]) && pose[1] >= 0 && pose[1] < double(kMaxCameras) &&
                zero(2, 7);
-    // Split: pose[2] = 1 + the camera of the second half (0 keeps the cut's).
     if (cut_op == kCutSplit)
         return pose[1] >= 0 && pose[1] <= kTimeLimit && pose[2] == std::floor(pose[2]) &&
                pose[2] >= 0 && pose[2] <= double(kMaxCameras) && zero(3, 7);
@@ -432,4 +398,4 @@ inline bool valid_action(unsigned kind, double value, const double* pose) noexce
     return zero(1, 7);
 }
 
-}  // namespace dolly::camera_cuts
+}

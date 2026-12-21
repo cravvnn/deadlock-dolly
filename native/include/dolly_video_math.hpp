@@ -7,8 +7,6 @@
 #include <string>
 
 namespace dolly::video {
-// A take records under "<stem>.partial<ext>" and is renamed to its final name
-// only once complete, so a crash never leaves a cut-short file under that name.
 inline std::wstring partial_path(const std::wstring& path) {
     const auto dot = path.find_last_of(L'.');
     const auto slash = path.find_last_of(L"\\/");
@@ -22,8 +20,6 @@ inline std::wstring partial_path(const std::wstring& path) {
 // limit without progress, and never exceeds the hard cap (desktop waits longer).
 constexpr std::uint64_t kFinalizeIdleLimitMs = 30 * 1000;
 constexpr std::uint64_t kFinalizeHardCapMs = 20 * 60 * 1000;
-// When the editor closes, finishing ends this long after the close and keeps
-// the unfinished file, so the shutdown join is not held for the full cap.
 constexpr std::uint64_t kShutdownFinalizeMs = 120 * 1000;
 struct FinalizeWatch {
     std::uint64_t deadline = 0, progressed = 0, activity = 0;
@@ -36,7 +32,6 @@ struct FinalizeWatch {
     void cap(std::uint64_t since, std::uint64_t limit) noexcept {
         deadline = std::min(deadline, since + limit);
     }
-    // A further child keeps the original start, so the cap bounds them all.
     void next_child(std::uint64_t now, std::uint64_t counters) noexcept {
         progressed = now;
         activity = counters;
@@ -125,26 +120,19 @@ template <class Handle, std::size_t Count> struct ChildRegistry {
 inline bool frame_admission_open(std::uint64_t submitted, std::uint32_t limit) noexcept {
     return !limit || submitted < limit;
 }
-// Canonical normalization for the paired depth master and its preview: depths
-// at or beyond this positive camera-axis distance are the far plane (sky).
 constexpr double kDepthUnitMax = 8192.0;
-// Linear camera-axis depth to the depth.mov input (gray16le). 0..max maps to
-// 0..65535; non-finite values (sky) and at-or-beyond-far map to 65535.
 inline std::uint16_t depth_gray16(float value, double max_units) noexcept {
     if (!std::isfinite(value) || value < 0)
         return 65535;
     const double clamped = std::clamp(double(value) / max_units, 0.0, 1.0);
     return static_cast<std::uint16_t>(std::lround(clamped * 65535.0));
 }
-// Integer quotient/remainder avoids accumulating rounded frame periods.
 inline std::uint64_t clock_units(std::uint64_t ticks, std::uint64_t frequency,
                                  std::uint64_t units) noexcept {
     if (!frequency)
         return 0;
     return ticks / frequency * units + ticks % frequency * units / frequency;
 }
-// Fixed-step samples end at the next rational frame boundary. Using the
-// stop wall clock here stretches the final frame when rendering is slow.
 inline std::uint64_t final_sample_end(std::uint64_t previous_pts, std::uint32_t fixed_fps,
                                       std::uint64_t elapsed_pts) noexcept {
     if (!fixed_fps)
@@ -155,8 +143,6 @@ inline std::uint64_t final_sample_end(std::uint64_t previous_pts, std::uint32_t 
         end = clock_units(frame + 2, fixed_fps, 10000000);
     return end;
 }
-// Bounded diagnostic trace for explicitly capped takes. The render producer
-// owns writes; the encoder reads only after ready=false and producer quiescence.
 struct CaptureTrace {
     enum Outcome : unsigned { other, admitted, cadence_wait, repeated_phase, queue_full, count };
     struct Sample {
@@ -203,8 +189,6 @@ struct Cadence {
     }
 };
 
-// Bounded provenance for written shot frames. No allocation or I/O occurs on
-// the render thread. The sidecar retains the first samples and whole-take counts.
 struct ShotClockTrace {
     struct Sample {
         std::uint64_t frame = 0;
@@ -226,10 +210,6 @@ struct ShotClockTrace {
     }
 };
 
-// Encoded-shot range for the sidecar metadata: the first and last output
-// frame captured while a replay-time phase was supplied, plus the matching
-// replay times. Frames without a phase (pre-roll, tails, manual recording)
-// never extend the range.
 struct ShotRange {
     std::uint64_t first = 0, last = 0;
     double first_time = -1, last_time = -1;

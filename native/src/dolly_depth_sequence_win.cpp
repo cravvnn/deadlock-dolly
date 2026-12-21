@@ -14,13 +14,7 @@
 
 namespace dolly::depth {
 namespace {
-// The preview normalizes at the shared depth-master scale (kDepthUnitMax in
-// dolly_video_math.hpp). The EXR sequence remains the numerical master when
-// requested; half-resolution 8-bit min-depth samples are appended to one raw
-// stream and encoded by Dolly afterwards.
 constexpr double kDepthPreviewMax = video::kDepthUnitMax;
-// Write directly to a CREATE_NEW handle, retaining exclusive creation through
-// the entire write. A standard ofstream would reopen/truncate a reserved path.
 class FileBuffer final : public std::streambuf {
     HANDLE handle;
     std::array<char, 262144> bytes{};
@@ -76,9 +70,6 @@ struct Sequence::Impl {
     bool owned = false, complete = false, write_exr = false, write_mov = false;
     long failure = 0;
     std::vector<float> linear;
-    // Per-frame camera records for camera.json. Bounded: the cap keeps memory
-    // and the file finite for pathological takes, and a truncated list is
-    // never presented as a complete bundle.
     struct CameraRecord {
         std::uint64_t frame = 0, sample = 0;
         double replay_time = 0;
@@ -171,18 +162,12 @@ struct Sequence::Impl {
             MoveFileExW(temporary.c_str(), path.c_str(), replace ? MOVEFILE_REPLACE_EXISTING : 0))
             return true;
         const auto error = good ? GetLastError() : ERROR_WRITE_FAULT;
-        // Only this function's atomically created temporary file is removed.
         DeleteFileW(temporary.c_str());
         return fail(error);
     }
     template <class Write> bool file(const std::wstring& name, Write write, bool replace = false) {
         return file(directory, name, write, replace);
     }
-    // Version 3 manifest. begin() publishes a provisional copy so an
-    // interrupted take still documents its encoding; finish() replaces it
-    // with the verified frame count and dimensions. width/height are the depth
-    // master's own size; color_width/color_height document the paired color
-    // recording when the scene was rendered at an internal resolution.
     bool manifest(bool complete) noexcept {
         return file(
             L"manifest.json",
@@ -211,9 +196,6 @@ struct Sequence::Impl {
             },
             true);
     }
-    // Camera bundle (format v1): the per-frame camera calibration the renderer
-    // actually used, written only at finalization so a cancelled or failed
-    // take never keeps a bundle. Conventions: docs/CAMERA_BUNDLE.md.
     bool camera_bundle() noexcept {
         return file(
             L"camera.json",
@@ -371,11 +353,7 @@ void Sequence::discard() noexcept {
                 DeleteFileW((s.exr_directory + L"\\" + filename(i)).c_str());
             RemoveDirectoryW(s.exr_directory.c_str());
         }
-        // The manifest is always written by this sequence (provisional at
-        // begin, verified at finish), so cancellation removes it.
         DeleteFileW((s.directory + L"\\manifest.json").c_str());
-        // The camera bundle is written only at finalization; removal is
-        // defensive for any interrupted rewrite.
         DeleteFileW((s.directory + L"\\camera.json").c_str());
         if (s.write_mov)
             DeleteFileW((s.directory + L"\\depth.mov").c_str());
@@ -384,7 +362,6 @@ void Sequence::discard() noexcept {
             DeleteFileW((s.directory + L"\\" + s.preview_name).c_str());
             s.preview_name.clear();
         }
-        // No recursive deletion: foreign files in the directory are preserved.
         RemoveDirectoryW(s.directory.c_str());
         s.owned = false;
     } catch (...) {

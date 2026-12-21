@@ -55,10 +55,6 @@ std::uint32_t grid_y(double y) noexcept {
 double from_grid_x(std::uint32_t k) noexcept { return double(k) / 127.0; }
 double from_grid_y(std::uint32_t k) noexcept { return (double(k) - 64.0) / 127.0; }
 
-// A kind 3 channel at piece time u: the source segment's ease restricted to
-// [u0, u1] and rescaled onto the piece's endpoints. Framing/lens channels clamp
-// ease progress to [0, 1] so overshoot handles keep aspect_ratio and lens_scale
-// within their valid bounds.
 double eased_value(std::uint32_t word, double left, double right, double u0, double u1,
                    double u, bool clamp_unit) noexcept {
     CameraEase ease;
@@ -76,7 +72,7 @@ double eased_value(std::uint32_t word, double left, double right, double u0, dou
     return left + (right - left) * (bu - b0) / (b1 - b0);
 }
 
-} // namespace
+}
 
 bool valid_camera_ease_word(std::uint32_t word) noexcept {
     if (!word)
@@ -300,8 +296,6 @@ bool NativePath::evaluate(double shot_seconds, CameraPose& out, double* lens_sca
             *lens_scale = last_[7];
         return true;
     }
-    // bisect_right on segment begin times makes a step channel switch at
-    // the authored key itself, exactly like the editor's evaluator.
     std::size_t low = 0, high = segments_.size();
     while (low < high) {
         const std::size_t middle = low + (high - low) / 2;
@@ -344,4 +338,4 @@ bool NativePath::evaluate(double shot_seconds, CameraPose& out, double* lens_sca
     return true;
 }
 
-} // namespace dolly
+}

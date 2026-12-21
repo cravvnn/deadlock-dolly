@@ -78,24 +78,17 @@ enum class State : std::uint32_t {
 };
 constexpr std::uint32_t kFrozen = 1;
 constexpr std::uint32_t kAspect = 2;
-// Time a segment without replacing the game's spectator view or lens.
 constexpr std::uint32_t kGamePov = 16;
-// Optional per-command opt-out of the seek render relief. Absent means the
-// relief is allowed, so older editors keep the safer default.
 constexpr std::uint32_t kNoSeekRelief = 4;
-// Particle controls occupy previously unused flag bits.
 constexpr std::uint32_t kConfetti = 8;
 constexpr std::uint32_t kConfettiDespawnOnGround = 32;
 constexpr std::uint32_t kConfettiHeightShift = 16;
 constexpr std::uint32_t kConfettiHeightMask = 0xffff;
-// Particle preset id (bits 6-9) and quantised intensity (bits 10-15). Absent
-// (zero) means the original confetti preset at intensity 1.0, so every older
-// editor keeps its exact behaviour.
 constexpr std::uint32_t kParticlePresetShift = 6;
 constexpr std::uint32_t kParticlePresetMask = 0xf;
 constexpr std::uint32_t kParticleIntensityShift = 10;
 constexpr std::uint32_t kParticleIntensityMask = 0x3f;
-constexpr std::uint32_t kParticleIntensityDefault = 20;  // 20/20 = 1.0x
+constexpr std::uint32_t kParticleIntensityDefault = 20;
 constexpr std::uint32_t kConfettiControlMask =
     kConfetti | kConfettiDespawnOnGround | (kConfettiHeightMask << kConfettiHeightShift) |
     (kParticlePresetMask << kParticlePresetShift) | (kParticleIntensityMask << kParticleIntensityShift);
@@ -143,10 +136,6 @@ struct Status {
     std::uint64_t effect_frames;
     double effect_phase;
 };
-// Optional confetti diagnostics, published after the editor bone picker. The
-// block reports Dolly-side control flow only, so a visually missing rain can
-// be separated from an engine-side effect retirement. Older helpers leave it
-// zeroed and every reader must treat that as "not published".
 constexpr std::size_t kConfettiDiagnosticsOffset = kControlBytes + 22440;
 constexpr std::uint32_t kConfettiDiagnosticsAbi = 1;
 constexpr char kConfettiDiagnosticsMagic[8] = {'D', 'L', 'Y', 'C', 'F', 'T', '0', '1'};

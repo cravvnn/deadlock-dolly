@@ -19,11 +19,6 @@ inline constexpr bool season2_cvar_types(std::uintptr_t base, std::uintptr_t set
     return base != 0 && (setter == base + 0x20ffa0 || setter == base + 0x20fe50 ||
                          setter == base + 0x20fd10);
 }
-// Normalize into the relief owner's existing bool/int32/float representation.
-// Other runtime types are refused before any binding is published. The legacy
-// and Season-2 runtime enums differ, so a mismatched profile is refused rather
-// than passed through: reading or writing a 4-byte float through a 1-byte bool
-// slot would corrupt the cvar.
 inline constexpr unsigned relief_cvar_type(unsigned runtime_type, bool season2) noexcept {
     if (season2)
         return runtime_type == 0 ? 0 : runtime_type == 5 ? 3 : runtime_type == 9 ? 2 : 0xffff;
@@ -57,7 +52,6 @@ struct EffectSegment {
     unsigned kind, flags;
     double left, right, left_derivative, right_derivative;
 };
-// Keep authored range curves intact while the lens-based Citadel mode is active.
 inline std::array<double, 4> effective_dof_ranges(const std::array<double, 4>& authored,
                                                   bool citadel, bool range_override) noexcept {
     return citadel && !range_override ? std::array<double, 4>{} : authored;

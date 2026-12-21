@@ -1,6 +1,3 @@
-// Game-side half of the live replay stream: finds the ring DollyReplayServer.exe creates
-// for this process, swaps DollyStreamBuffer into the paused stub demo when every proof
-// holds, and keeps the mapping alive for as long as the engine can call the stream.
 #include "dolly_replay_stream.hpp"
 
 #include <windows.h>
@@ -11,8 +8,6 @@
 namespace dolly::replay_stream::win {
 namespace {
 
-// Static storage: the engine may hold this object until it closes the demo, and the
-// bridge module stays resident for the life of the process.
 StreamBuffer gBuffer;
 SRWLOCK gLock = SRWLOCK_INIT;
 HANDLE gMapping = nullptr;
@@ -27,7 +22,6 @@ bool server_alive() noexcept {
     return gServer && WaitForSingleObject(gServer, 0) == WAIT_TIMEOUT;
 }
 
-// True while the engine may still call the stream object.
 bool engine_holds_stream(const PollInputs& in) noexcept {
     if (gBuffer.closed())
         return false;
@@ -98,7 +92,7 @@ bool open_mapping() noexcept {
     return true;
 }
 
-} // namespace
+}
 
 void poll(const PollInputs& in) noexcept {
     if (!gHeader) {
@@ -111,7 +105,6 @@ void poll(const PollInputs& in) noexcept {
     }
     const bool held = engine_holds_stream(in);
     if (!held && !gBuffer.closed()) {
-        // The engine let go of the stream without slot 0 (it replaced the pointer itself).
         gBuffer.disarm();
         gHeader->state_flags.fetch_and(~std::uint32_t(kStreamAttached), std::memory_order_acq_rel);
         gHeader->state_flags.fetch_or(kClientDetached, std::memory_order_acq_rel);
@@ -119,10 +112,6 @@ void poll(const PollInputs& in) noexcept {
     const std::uint32_t flags = gHeader->state_flags.load(std::memory_order_acquire);
     const bool server_gone = !server_alive() || (flags & kClosing);
     if (held) {
-        // The server going away while the engine is paused on the stream: hand the
-        // original buffer back and drop the old mapping at once so a replay switch can
-        // recreate the named ring immediately. While playing, the stream keeps serving
-        // stall records until the user stops or replaces the demo.
         if (server_gone && in.paused && gPlayerSlot && swap_out(gPlayerSlot, gHeader, gBuffer))
             close_mapping();
         return;
@@ -155,9 +144,6 @@ bool active_clock(std::uint32_t playback_tick, ActiveClock& clock) noexcept {
     AcquireSRWLockShared(&gLock);
     const std::uint32_t flags = gHeader ? gHeader->state_flags.load(std::memory_order_acquire) : 0;
     if (gHeader && !gBuffer.closed() && (flags & kStreamAttached)) {
-        // The record the client executed at the playback tick, not the one the demo player
-        // peeked last (about four records ahead): the engine's render fraction steps with
-        // the playback tick.
         std::uint32_t tick = gHeader->active_replay_tick.load(std::memory_order_acquire);
         ClockRecord executed;
         clock.executed = gBuffer.executed_record(playback_tick, executed);
@@ -172,7 +158,6 @@ bool active_clock(std::uint32_t playback_tick, ActiveClock& clock) noexcept {
             clock.replay_tick = tick;
             clock.replay_time = double(tick) * double(interval);
             clock.paused = (flags & kPaused) != 0;
-            // The server writes the name once before it publishes the ring; copy it bounded.
             std::memcpy(clock.replay_name, gHeader->replay_name, sizeof(clock.replay_name) - 1);
             clock.replay_name[sizeof(clock.replay_name) - 1] = 0;
             ok = true;
@@ -195,11 +180,8 @@ void publish_executed(std::uint32_t demo_tick, std::uint32_t server_tick) noexce
 void release(std::uintptr_t player, bool paused) noexcept {
     if (!gHeader || gBuffer.closed())
         return;
-    // Restoring mid-read would hand the engine a buffer at a different position; only a
-    // paused player (no read in progress) is restored. Otherwise the stream object, which
-    // lives in static storage of this resident module, keeps serving.
     if (paused && player && gPlayerSlot)
         swap_out(gPlayerSlot, gHeader, gBuffer);
 }
 
-} // namespace dolly::replay_stream::win
+}

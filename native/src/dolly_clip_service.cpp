@@ -61,32 +61,28 @@ struct PrepareKey {
 };
 struct PrepareSlot {
     State state = State::Loading;
-    std::shared_ptr<const Shape> shape;  // keeps the key's pointer alive
+    std::shared_ptr<const Shape> shape;
     std::shared_ptr<const Prepared> prepared;
     std::uint64_t used = 0;
 };
 struct ConstraintSlot {
     State state = State::Loading;
-    std::shared_ptr<const Shape> shape;  // keeps the key's pointer alive
+    std::shared_ptr<const Shape> shape;
     std::shared_ptr<const rig::ConstraintRig> rig;
-    std::shared_ptr<const rig::ClothFeModel> cloth;  // null: no FE description
+    std::shared_ptr<const rig::ClothFeModel> cloth;
     std::uint64_t used = 0;
 };
-// What the worker keeps per model path: its constraint list and its cloth
-// description (null when it has none or it cannot be parsed).
 struct ModelRules {
     std::shared_ptr<const rig::ConstraintList> list;
     std::shared_ptr<const rig::ClothFeModel> cloth;
 };
 constexpr std::size_t kMaxConstraintSlots = 64;
 constexpr std::size_t kMaxConstraintModels = 32;
-// Bodygroups, one small entry per model path (a few dozen names at most).
 struct MeshSlot {
     State state = State::Loading;
     std::shared_ptr<const rig::MeshGroups> groups;
 };
 constexpr std::size_t kMaxMeshModels = 128;
-// Stage FX size specs, one small entry per effect path.
 struct FxSlot {
     State state = State::Loading;
     std::shared_ptr<const stage_fx::SizeSpec> spec;
@@ -173,7 +169,6 @@ public:
                 *cloth = it->second.cloth;
             return it->second.state;
         }
-        // Forget the least recently used finished slot past the cap.
         while (constraint_slots_.size() >= kMaxConstraintSlots) {
             auto oldest = constraint_slots_.end();
             for (auto at = constraint_slots_.begin(); at != constraint_slots_.end(); ++at)
@@ -204,7 +199,6 @@ public:
             return it->second.state;
         }
         if (mesh_slots_.size() >= kMaxMeshModels) {
-            // Forget the finished entries; a later spawn reads its model again.
             for (auto at = mesh_slots_.begin(); at != mesh_slots_.end();)
                 at = at->second.state == State::Loading ? std::next(at) : mesh_slots_.erase(at);
         }
@@ -228,7 +222,6 @@ public:
             return it->second.state;
         }
         if (fx_slots_.size() >= kMaxFxPaths) {
-            // Forget the finished entries; a later cue reads its effect again.
             for (auto at = fx_slots_.begin(); at != fx_slots_.end();)
                 at = at->second.state == State::Loading ? std::next(at) : fx_slots_.erase(at);
         }
@@ -244,16 +237,12 @@ public:
         return State::Loading;
     }
 
-    // -1 until clip `id` has been decoded, then 1 when its last frame repeats
-    // the first (vnmclip::DecodedClip::seamless), else 0. Never decodes.
     int seamless(std::uint32_t id) {
         std::lock_guard<std::mutex> lock(mutex_);
         const auto found = seamless_.find(id);
         return found == seamless_.end() ? -1 : (found->second ? 1 : 0);
     }
 
-    // -1 until clip `id` has been decoded, then 1 when it carries root motion
-    // (native, foot-plant, or velocity fallback), else 0. Never decodes.
     MotionMeta motion_info(std::uint32_t id) {
         std::lock_guard<std::mutex> lock(mutex_);
         const auto found = root_motion_.find(id);
@@ -334,8 +323,6 @@ private:
     void run() {
         std::unique_lock<std::mutex> lock(mutex_);
         while (!stopping_) {
-            // Constraint lists first: one small read per spawned character,
-            // and its rig waits on it.
             if (!constraint_queue_.empty()) {
                 const Shape* key = constraint_queue_.front();
                 constraint_queue_.pop_front();
@@ -364,7 +351,6 @@ private:
                 idle_.notify_all();
                 continue;
             }
-            // Bodygroups next: one small read per spawned model path.
             if (!mesh_queue_.empty()) {
                 const std::string model = std::move(mesh_queue_.front());
                 mesh_queue_.pop_front();
@@ -386,7 +372,6 @@ private:
                 idle_.notify_all();
                 continue;
             }
-            // Effect size specs: a few small reads per effect path.
             if (!fx_queue_.empty()) {
                 const std::string path = std::move(fx_queue_.front());
                 fx_queue_.pop_front();
@@ -452,7 +437,6 @@ private:
                 lock.lock();
                 busy_catalog_ = false;
                 running_catalog_ = {};
-                // Keep the newest four catalogs (own and shared of two heroes).
                 catalogs_.insert(catalogs_.begin(), std::move(result));
                 if (catalogs_.size() > 4)
                     catalogs_.resize(4);
@@ -464,7 +448,6 @@ private:
         }
     }
 
-    // Worker thread only.
     std::shared_ptr<const vc::ClipLibrary> library(const std::string& hint, std::string* error) {
         std::filesystem::path vpk;
         {
@@ -534,13 +517,10 @@ private:
                 if (id.empty())
                     continue;
                 const auto skeleton = lib->skeleton(id);
-                // Retarget by bone name only onto a humanoid that shares most
-                // of the character's core chain.
                 if (!skeleton || shared_core_bones(*target, *skeleton) * 10 < own_core * 7)
                     continue;
                 groups[owner_label(dir)].push_back(dir);
             }
-            // "Shared" (animgraph2 and other common folders) first, then heroes.
             std::vector<std::pair<std::string, std::vector<std::string>>> ordered(groups.begin(),
                                                                                   groups.end());
             std::stable_sort(ordered.begin(), ordered.end(), [](const auto& a, const auto& b) {
@@ -562,15 +542,12 @@ private:
         return out;
     }
 
-    // Visible clip ids of an index, so a later prepare needs no directory scan.
     void remember(const vc::ClipIndex& index) {
         std::lock_guard<std::mutex> lock(mutex_);
         for (const auto& clip : index.clips)
             id_paths_.emplace(clip.id, clip.play_path);
     }
 
-    // Worker thread: the decodable path of clip `id` (its +non_additive
-    // variant for an additive clip that has one).
     std::string resolve(const vc::ClipLibrary& lib, std::uint32_t id) {
         {
             std::lock_guard<std::mutex> lock(mutex_);
@@ -578,7 +555,6 @@ private:
             if (it != id_paths_.end())
                 return it->second;
         }
-        // Not browsed yet (a saved shot): one pass over the directory names.
         std::unordered_map<std::uint32_t, std::string> found;
         std::vector<std::string> variants;
         for (const auto& dir : lib.clip_dirs()) {
@@ -602,10 +578,6 @@ private:
         return it == found.end() ? std::string() : it->second;
     }
 
-    // Worker thread: the model's constraint list and cloth description (read
-    // once per model path, never on the game thread), the list bound to this
-    // shape's skeleton. A cloth description that cannot be parsed only leaves
-    // `cloth` null (the coat falls back to fitted body shapes).
     bool load_constraints(const std::shared_ptr<const Shape>& shape,
                           std::shared_ptr<const rig::ConstraintRig>& out,
                           std::shared_ptr<const rig::ClothFeModel>& cloth) {
@@ -652,8 +624,6 @@ private:
         return out != nullptr;
     }
 
-    // Worker thread: a model's mesh groups and default mask from its DATA
-    // block (never on the game thread).
     std::shared_ptr<const rig::MeshGroups> load_mesh_groups(const std::string& model) {
         const auto lib = library(std::string(), nullptr);
         if (!lib)
@@ -668,8 +638,6 @@ private:
         return groups;
     }
 
-    // Worker thread: an effect's size spec from its compiled definition and
-    // its children (never on the game or overlay thread).
     std::shared_ptr<const stage_fx::SizeSpec> load_fx_size_spec(const std::string& path) {
         const auto lib = library(std::string(), nullptr);
         if (!lib)
@@ -706,7 +674,6 @@ private:
             return {};
         auto clip = cache->get(path);
         if (clip && clip->additive && !vc::is_non_additive_variant(path)) {
-            // The generated variant is the playable, non-additive clip.
             const std::string suffix = ".vnmclip_c";
             if (path.size() > suffix.size()) {
                 const std::string variant =
@@ -762,10 +729,7 @@ private:
     std::map<PrepareKey, PrepareSlot> prepared_;
     std::deque<PrepareKey> prepare_queue_;
     std::unordered_map<std::uint32_t, std::string> id_paths_;
-    // Decoded clips' loop seam (clip id -> DecodedClip::seamless), kept past
-    // the LRU so a badge never flickers when a clip is evicted.
     std::unordered_map<std::uint32_t, bool> seamless_;
-    // Decoded clips' baked travel (clip id -> DecodedClip::has_root_motion).
     std::unordered_map<std::uint32_t, MotionMeta> root_motion_;
     std::uint64_t clock_ = 0;
 };
@@ -775,7 +739,7 @@ Worker& worker() {
     return instance;
 }
 
-}  // namespace
+}
 
 std::vector<rig::Attachment> kept_attachments(const std::vector<rig::Attachment>& attach,
                                               const vnmclip::ClipBinding& binding) {
@@ -800,7 +764,6 @@ std::string owner_label(std::string_view dir_input) {
     const std::size_t end = dir.find('/', start + 1);
     std::string folder = dir.substr(start + 1, end == std::string::npos ? std::string::npos
                                                                         : end - start - 1);
-    // "lash_v2" -> "lash", "hornet_v3" -> "hornet".
     const std::size_t version = folder.rfind("_v");
     if (version != std::string::npos && version + 2 < folder.size() &&
         folder.find_first_not_of("0123456789", version + 2) == std::string::npos)
@@ -868,8 +831,6 @@ bool sample_positions(const Prepared& prepared, const rig::Skeleton& base, doubl
         if (!vnmclip::sample_clip(*prepared.clip, prepared.binding, base, time_s, loop, in_place,
                                   scratch.data(), scratch.size()))
             return false;
-        // Parents precede children: each local becomes its model transform in
-        // place, reading only parents already resolved.
         for (std::size_t bone = 0; bone < scratch.size(); ++bone) {
             const int parent = base.parents[bone];
             if (parent >= 0 && std::size_t(parent) < bone)
@@ -953,4 +914,4 @@ bool wait_idle(int timeout_ms) { return worker().wait_idle(timeout_ms); }
 
 void stop() noexcept { worker().stop(); }
 
-}  // namespace dolly::clip_service
+}

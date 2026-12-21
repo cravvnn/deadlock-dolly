@@ -1,4 +1,3 @@
-// Per-user UI preferences only. This helper never touches game or shot data.
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -57,8 +56,6 @@ bool plain_ini(std::string_view text) {
                 section = true;
                 if (line == "[DollyUI][Preferences]") preferences = true;
             } else if (!section) return false;
-            // Unknown settings handlers own their body syntax. Keep their
-            // content intact instead of rewriting or inventing migrations.
         }
         if (end == std::string_view::npos) break;
         begin = end + 1;
@@ -145,7 +142,6 @@ bool prepare_temporary(const std::wstring& destination, const std::string& conte
                              CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr));
         if (file.value == INVALID_HANDLE_VALUE) {
             const auto error = GetLastError();
-            // Never remove a temporary owned by another save/process.
             temporary.path.clear();
             if (error == ERROR_FILE_EXISTS || error == ERROR_ALREADY_EXISTS) continue;
             return false;
@@ -163,7 +159,6 @@ bool prepare_temporary(const std::wstring& destination, const std::string& conte
     return false;
 }
 
-// Parses the "<pid>.<tick>.<n>" tail prepare_temporary appends after ".tmp.".
 bool temporary_owner(std::wstring_view tail, DWORD& pid) {
     std::uint64_t parts[3]{};
     for (int part = 0; part < 3; ++part) {
@@ -193,9 +188,6 @@ std::uint64_t file_time(const FILETIME& time) {
     return std::uint64_t(time.dwHighDateTime) << 32 | time.dwLowDateTime;
 }
 
-// A crash between prepare_temporary and the rename leaves its temporary. Only
-// that exact name shape is removed, and only once its process is gone or the
-// file is more than a day old, so a save in flight elsewhere is never touched.
 void remove_stale_temporaries(const std::wstring& destination) {
     const auto slash = destination.find_last_of(L"\\/");
     const std::wstring directory = slash == std::wstring::npos ? L"" : destination.substr(0, slash + 1);
@@ -228,7 +220,7 @@ bool commit_temporary(Temporary& temporary, const std::wstring& destination) {
     temporary.path.clear();
     return true;
 }
-} // namespace
+}
 
 bool load_ui_layout(const std::wstring& path, std::string& payload, bool* recovered) {
     payload.clear();
@@ -261,8 +253,6 @@ bool save_ui_layout(const std::wstring& path, const std::string& payload) {
         const bool primary_valid = valid_file(path, primary, primary_payload);
         const bool backup_valid = valid_file(path + L".bak", backup, backup_payload);
         const bool write_backup = primary_valid || !backup_valid;
-        // Prepare every byte before changing either existing file. Write/flush
-        // failures cannot truncate or replace a previously saved preference.
         Temporary new_primary, new_backup;
         if (!prepare_temporary(path, encoded, new_primary)) return false;
         if (write_backup && !prepare_temporary(path + L".bak", primary_valid ? primary : encoded, new_backup))
@@ -273,4 +263,4 @@ bool save_ui_layout(const std::wstring& path, const std::string& payload) {
         return false;
     }
 }
-} // namespace dolly
+}

@@ -52,7 +52,6 @@ inline bool snap_camera_time(double time, const EditorLiteReplayInfo& info,
     const auto maximum = (info.flags & 2) ? info.total_ticks - 1 : 2147483647;
     if (maximum < info.start_tick)
         return false;
-    // nearbyint uses the same ties-to-even policy as Python's round.
     tick = std::int64_t(std::clamp(std::nearbyint(info.start_tick + time * info.tick_rate),
                                   double(info.start_tick), double(maximum)));
     snapped = double(tick - info.start_tick) / info.tick_rate;

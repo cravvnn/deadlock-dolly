@@ -23,20 +23,16 @@
 namespace dolly::camera_pip {
 
 enum class PipSourceKind : std::uint8_t {
-    Master = 0,      // the cut-assembled Master Shot at the playhead (default)
-    CameraTrack = 1, // one camera (Cam A..H, source id 0..7) at the playhead
-    Keyframe = 2,    // one saved key (Key 1..N, source id 0..N-1) of the edited camera
+    Master = 0,
+    CameraTrack = 1,
+    Keyframe = 2,
 };
 
 enum class PipBurstState : std::uint8_t { Idle = 0, Arming, Settling, Capturing, Restoring };
 
 constexpr unsigned kMaxCameras = 8;
-// Present frames a burst may wait for the view callback before it aborts, so
-// a stalled view (a loading screen, a map change) never freezes the viewport.
 constexpr unsigned kMaxWaitFrames = 8;
-// Consecutive idle Presents before the full-size copies are reclaimed (~2 s).
 constexpr unsigned kIdleReclaimFrames = 120;
-// A playhead this close to a key edits that key instead of inserting one.
 constexpr double kKeySnapEpsilon = 0.05;
 // PipCameraEdit op 0: the key's expected time must match to within this.
 constexpr double kKeyTimeTolerance = 1e-2;
@@ -54,29 +50,18 @@ constexpr unsigned kOutMinWidth = 320, kOutMaxWidth = 960;
 constexpr unsigned kOutMinHeight = 180, kOutMaxHeight = 540;
 constexpr unsigned kOutQuantum = 32;
 
-// ---- scheduling ---------------------------------------------------------------------------
-
 struct PipScheduleConfig {
     double pip_drag_min_interval_ms = 75.0;   // ~13 Hz while aiming in the PiP or scrubbing
     double main_drag_min_interval_ms = 110.0; // ~9 Hz while dragging main-viewport gizmos/bones
-    double release_debounce_ms = 150.0;       // trailing crisp capture after edits settle
-    unsigned min_live_main_frames = 3;        // live main Presents between drag bursts
-    unsigned drag_settle_frames = 1;          // K while a drag runs
-    // R: confirmed main-camera views shown frozen after every PiP capture.
-    // While Source 2 renders the PiP camera its deferred GPU occlusion, PVS
-    // and Hi-Z visibility (plus TAA history) follow that camera, and the
-    // readback lags one to two frames. Two confirmed main views let it flush
-    // before the live main frame is shown again, so geometry behind the PiP
-    // camera never drops out of the main viewport (drag and crisp alike).
-    unsigned drag_restore_frames = 2;         // R while a drag runs (wheel zoom, aim, scrub)
-    unsigned final_settle_frames = 2;         // K on release / discrete edit / Refresh
-    unsigned final_restore_frames = 2;        // R on release / discrete edit / Refresh
+    double release_debounce_ms = 150.0;
+    unsigned min_live_main_frames = 3;
+    unsigned drag_settle_frames = 1;
+    unsigned drag_restore_frames = 2;
+    unsigned final_settle_frames = 2;
+    unsigned final_restore_frames = 2;
     unsigned idle_reclaim_frames = kIdleReclaimFrames;
 };
 
-// One optional env override (DOLLY_PIP_SETTLE_FRAMES / DOLLY_PIP_RESTORE_FRAMES)
-// for live tuning without a rebuild: a whole number in [0, maximum], else
-// `fallback`.
 inline unsigned parse_frame_override(const char* text, unsigned maximum,
                                      unsigned fallback) noexcept {
     if (!text || !*text)
@@ -93,14 +78,11 @@ inline unsigned parse_frame_override(const char* text, unsigned maximum,
 inline PipScheduleConfig with_frame_overrides(PipScheduleConfig config, const char* settle,
                                               const char* restore) noexcept {
     config.final_settle_frames = parse_frame_override(settle, 4, config.final_settle_frames);
-    // An explicit restore override sets both R budgets, so a wider R (3 or 4)
-    // also reaches live wheel zoom / drag frames while debugging.
     const unsigned parsed_restore = parse_frame_override(restore, 4, ~0u);
     if (parsed_restore <= 4) {
         config.final_restore_frames = parsed_restore;
         config.drag_restore_frames = parsed_restore;
     }
-    // The drag budget never exceeds the crisp one.
     config.drag_settle_frames = std::min(config.drag_settle_frames, config.final_settle_frames);
     config.drag_restore_frames = std::min(config.drag_restore_frames, config.final_restore_frames);
     return config;
@@ -109,33 +91,23 @@ inline PipScheduleConfig with_frame_overrides(PipScheduleConfig config, const ch
 struct BurstPlan {
     unsigned settle = 0;
     unsigned restore = 0;
-    bool crisp = false; // a final / discrete / manual capture (not a drag frame)
+    bool crisp = false;
 };
 
-// What one Present must do for the PiP. Present applies these in order:
-// snapshot (Arming), skip the effect passes, capture (effects + downsample),
-// restore the frozen main frame, then mirror (same-view fast path).
 struct FrameAction {
-    bool snapshot_main = false;  // copy the finished main frame into the frozen copy
-    bool skip_effects = false;   // this frame shows the PiP camera: effects are wasted
-    bool capture = false;        // run the effects for the PiP view, then downsample
-    bool restore_main = false;   // put the frozen main frame back on the back buffer
-    bool aborted = false;        // a burst was dropped this frame (suspend / watchdog)
-    bool finished = false;       // a burst returned to Idle this frame
+    bool snapshot_main = false;
+    bool skip_effects = false;
+    bool capture = false;
+    bool restore_main = false;
+    bool aborted = false;
+    bool finished = false;
 };
 
-// The render-thread burst state machine:
-//   Idle -> Arming -> Settling(K) -> Capturing -> Restoring(R) -> Idle
-// (K = 0 goes from Arming straight to Capturing.)
-// Settling and Restoring only count Presents the view callback has confirmed
-// (rendered_frames advanced for this burst id / the main view); an unconfirmed
-// Present waits, and kMaxWaitFrames of them abort to Idle.
 class PipBurstMachine {
 public:
     PipBurstState state() const noexcept { return state_; }
     std::uint32_t burst_id() const noexcept { return burst_id_; }
     bool idle() const noexcept { return state_ == PipBurstState::Idle; }
-    // Whether the view callback should render the PiP camera now.
     bool override_active() const noexcept {
         return state_ == PipBurstState::Settling || state_ == PipBurstState::Capturing;
     }
@@ -145,8 +117,6 @@ public:
     std::uint64_t aborts() const noexcept { return aborts_; }
     std::uint64_t captures() const noexcept { return captures_; }
 
-    // Idle -> Arming. `rendered_frames` / `main_frames` are the view
-    // callback's counters as of this Present.
     bool start(const BurstPlan& plan, std::uint64_t rendered_frames,
                std::uint64_t main_frames) noexcept {
         if (state_ != PipBurstState::Idle)
@@ -162,17 +132,12 @@ public:
         return true;
     }
 
-    // One Present. `rendered_burst` / `rendered_frames` come from the view
-    // callback (the last burst id it substituted and how many PiP views it
-    // rendered); `main_frames` counts its main (non-PiP) manual views.
-    // `suspended`: a capture is no longer allowed (aborts immediately).
     FrameAction step(bool suspended, std::uint32_t rendered_burst, std::uint64_t rendered_frames,
                      std::uint64_t main_frames) noexcept {
         FrameAction action;
         if (state_ == PipBurstState::Idle)
             return action;
         if (suspended) {
-            // The back buffer may show the PiP camera: put the main frame back.
             action.restore_main = state_ != PipBurstState::Arming;
             action.skip_effects = action.restore_main;
             abort(action);
@@ -180,9 +145,6 @@ public:
         }
         switch (state_) {
         case PipBurstState::Arming:
-            // This Present shows the finished main frame: freeze it, then let
-            // the view callback switch cameras for the next frame. With no
-            // settle budget the first confirmed PiP view is the capture.
             action.snapshot_main = true;
             state_ = settle_ == 0 ? PipBurstState::Capturing : PipBurstState::Settling;
             break;
@@ -206,7 +168,6 @@ public:
                     state_ = PipBurstState::Capturing;
                 break;
             }
-            // Capturing: this frame is the settled PiP view.
             action.capture = true;
             ++captures_;
             seen_main_ = main_frames;
@@ -243,7 +204,6 @@ public:
         return action;
     }
 
-    // Drop any burst (resize, device loss, close). Returns whether one ran.
     bool reset() noexcept {
         const bool active = state_ != PipBurstState::Idle;
         state_ = PipBurstState::Idle;
@@ -267,11 +227,6 @@ private:
     std::uint64_t aborts_ = 0, captures_ = 0;
 };
 
-// The preview target one burst renders. It is latched when the burst arms and
-// re-published unchanged for every Settling / Capturing frame of that burst,
-// so the temporal history the settle frames build is for the captured pose.
-// A request that moved meanwhile is reported, and a follow-up burst captures
-// it with its own full settle.
 template <class Target>
 class BurstTargetLatch {
 public:
@@ -284,8 +239,6 @@ public:
     void clear() noexcept { armed_ = false; }
     bool armed() const noexcept { return armed_; }
     std::uint32_t burst_id() const noexcept { return burst_id_; }
-    // The target to publish for `burst_id` (null when that burst was never
-    // latched). `moved`: the live request differs from the latched one.
     const Target* held(std::uint32_t burst_id, std::uint64_t live_fingerprint,
                        bool& moved) const noexcept {
         moved = false;
@@ -325,18 +278,14 @@ private:
     std::uint64_t hash_ = 1469598103934665603ull;
 };
 
-// Everything outside the camera that changes what the preview shows. Each
-// field is a sequence, revision or hash the caller reads from its published
-// snapshot; any change recaptures. ImGui-only overlays (the aspect matte and
-// the guides) are drawn over the texture and never belong here.
 struct PipSceneInputs {
     std::uint32_t scene_sequence = 0;    // DLYSCN01 props, lights, characters
     std::uint32_t rig_sequence = 0;      // DLYRIG01 poses
     std::uint32_t stage_fx_sequence = 0; // DLYFX001 cues
     std::uint32_t fx_filter_sequence = 0, fx_filter_revision = 0; // DLYFXF01
-    std::uint64_t live_drag = 0; // in-flight gizmo / light / bone / IK override values
-    std::uint64_t cinema = 0;    // Look-At, Shake and Rack Focus settings
-    std::uint64_t look = 0;      // appearance, exposure pin, DOF, debug view, confetti
+    std::uint64_t live_drag = 0;
+    std::uint64_t cinema = 0;
+    std::uint64_t look = 0;
 };
 
 inline Fingerprint& add_scene(Fingerprint& print, const PipSceneInputs& in) noexcept {
@@ -349,15 +298,12 @@ inline Fingerprint& add_scene(Fingerprint& print, const PipSceneInputs& in) noex
         .add(in.look);
 }
 
-// Whether a capture is not allowed now. A burst armed under any of these
-// would be refused by the view callback (it renders the PiP camera only for
-// the paused, unattached, panel-owned manual camera), so Present never arms.
 struct PipSuspendInputs {
     bool playing = false, busy = false, ready = true, recording = false;
     bool bone_picker = false, object_picker = false, panel_owner = true, focused = true;
     bool paused = true, stage = false, attach_preview = false;
-    bool manual_active = true;     // the editor's manual camera is live
-    bool collab_following = false; // Stage Collab Follow rides a peer's camera
+    bool manual_active = true;
+    bool collab_following = false;
 };
 
 inline bool pip_suspended(const PipSuspendInputs& in) noexcept {
@@ -366,10 +312,6 @@ inline bool pip_suspended(const PipSuspendInputs& in) noexcept {
            in.attach_preview || !in.manual_active || in.collab_following;
 }
 
-// The shot clock the preview evaluates at: a live playhead scrub wins, then
-// the running Anim clock, then the Anim timeline's playhead while it drives
-// the shot (Stage, the Anim dock, or a timeline with content), else the
-// Replay playhead (the Replay transport, Timeline and Curves).
 struct PipClockInputs {
     bool scrubbing = false;
     double scrub_time = 0;
@@ -423,10 +365,10 @@ inline bool pip_master_uses_cuts(bool has_master, bool has_cuts) noexcept {
 struct SchedulerInput {
     double now_ms = 0;
     bool open = false;
-    bool suspended = false;      // a capture is not allowed (playback, export, focus, ...)
-    bool main_fly_orbit = false; // RMB fly / MMB orbit of the main viewport: defer
-    bool main_drag = false;      // a main-viewport gizmo / bone / IK / light drag
-    bool pip_drag = false;       // an in-PiP aim drag, wheel burst or playhead scrub
+    bool suspended = false;
+    bool main_fly_orbit = false;
+    bool main_drag = false;
+    bool pip_drag = false;
     std::uint64_t fingerprint = 0;
 };
 
@@ -446,12 +388,10 @@ public:
     bool trailing_pending() const noexcept { return trailing_; }
     bool manual_pending() const noexcept { return manual_; }
     unsigned idle_frames() const noexcept { return idle_frames_; }
-    // A main-viewport Present that showed the live main camera.
     void note_live_main_frame() noexcept {
         if (live_main_frames_ < 0xffffu)
             ++live_main_frames_;
     }
-    // The burst machine returned to Idle (finished or aborted).
     void note_burst_end(double now_ms) noexcept {
         last_burst_end_ms_ = now_ms;
         live_main_frames_ = 0;
@@ -463,8 +403,6 @@ public:
         idle_frames_ = 0;
     }
 
-    // Once per Present while the burst machine is Idle. `reclaim` turns true
-    // exactly once when the preview has been idle idle_reclaim_frames.
     BurstPlan update(const SchedulerInput& in, bool& start, bool& reclaim) noexcept {
         start = false;
         reclaim = false;
@@ -487,7 +425,6 @@ public:
             streaming_ = false;
         const bool dragging = in.main_drag || in.pip_drag || streaming_;
         if (in.suspended || in.main_fly_orbit) {
-            // Nothing is lost: the pending capture runs once the view is free.
             count_idle(reclaim);
             return plan;
         }
@@ -517,7 +454,6 @@ public:
         if (was_dragging_) {
             was_dragging_ = false;
             trailing_ = true;
-            // A gesture flag released now; an implicit stream already waited.
             release_deadline_ms_ = std::max(in.now_ms, last_change_ms_ +
                                                            config_.release_debounce_ms);
             if (!(in.main_drag || in.pip_drag) &&
@@ -571,14 +507,10 @@ private:
     unsigned idle_frames_ = 0;
 };
 
-// ---- views and lenses ---------------------------------------------------------------------
-
 inline double shortest_degrees(double a, double b) noexcept {
     return std::abs(std::remainder(a - b, 360.0));
 }
 
-// The same-view mirror fast path: the preview camera is the main camera, so
-// the finished main frame is downsampled directly (0 hidden frames).
 inline bool pip_matches_main_view(const CameraPose& main_pose, double main_fov,
                                   const CameraPose& pip_pose, double pip_fov) noexcept {
     for (int i = 0; i < 3; ++i)
@@ -595,8 +527,8 @@ inline bool pip_matches_main_view(const CameraPose& main_pose, double main_fov,
 // shaped at, so a preview of that camera can still take the mirror path.
 struct MainViewSource {
     bool locked = false;  // Anim Camera Lock produced the main pose
-    bool shaped = false;  // and Look-At / Shake moved it
-    CameraPose pose{};    // the pose before shaping
+    bool shaped = false;
+    CameraPose pose{};
     double time = 0;
 };
 
@@ -617,9 +549,6 @@ inline bool pip_same_view(bool manual_active, const CameraPose& main_pose, doubl
            pip_matches_main_view(main_pose, main_fov, pip_pose, pip_fov);
 }
 
-// Horizontal FOV the view callback renders for `pose` (bridge_win.cpp's
-// manual-camera lens): a captured lens scale wins; otherwise the pinned lens
-// re-fit to the framing channel when the aspect channel is live.
 inline double pip_horizontal_fov(const CameraPose& pose, double lens_scale, double pinned_fov,
                                  double pinned_aspect, bool aspect_channel) noexcept {
     constexpr double pi = 3.14159265358979323846;
@@ -634,8 +563,6 @@ inline double pip_horizontal_fov(const CameraPose& pose, double lens_scale, doub
     return std::clamp(fov, 2.0, 178.0);
 }
 
-// The framing channel that makes the pinned main lens render the preview's
-// horizontal FOV (Jump: the main viewport becomes the PiP camera).
 inline double framing_for_fov(double horizontal_fov, double pinned_fov,
                               double pinned_aspect) noexcept {
     constexpr double pi = 3.14159265358979323846;
@@ -656,7 +583,6 @@ inline void apply_drag_offset(CameraPose& pose, double dpitch, double dyaw,
         pose[6] = std::clamp(pose[6] * zoom_factor, kMinFraming, kMaxFraming);
 }
 
-// Output texture size for a back buffer and the PiP image width on screen.
 inline void pip_output_size(unsigned bb_width, unsigned bb_height, float display_width,
                             unsigned& out_w, unsigned& out_h) noexcept {
     const double aspect = bb_width && bb_height ? double(bb_width) / double(bb_height) : 16.0 / 9.0;
@@ -673,25 +599,22 @@ inline void pip_output_size(unsigned bb_width, unsigned bb_height, float display
     out_h = unsigned(h);
 }
 
-// ---- the filmmaker edit rule ---------------------------------------------------------------
-
 enum class PipEditStatus : std::uint8_t {
-    EditKey = 0,  // nudge an existing key (op 0)
-    InsertKey,    // insert a key at the playhead, then nudge it (op 1)
-    NoKeys,       // the camera has no key yet
-    InsideBlend,  // the playhead is inside a cross-camera cut blend
-    Attach,       // the key / segment is an Attach camera
-    ViewOnly,     // a read-only Collab guest
-    Unavailable,  // nothing to edit (no shot, bad source)
+    EditKey = 0,
+    InsertKey,
+    NoKeys,
+    InsideBlend,
+    Attach,
+    ViewOnly,
+    Unavailable,
 };
 
 struct PipEditContext {
     PipSourceKind kind = PipSourceKind::Master;
-    std::uint32_t source_id = 0; // camera id (CameraTrack) or key index (Keyframe)
-    std::uint32_t cam_id = 0;    // the owning camera (Master: the playing cut's camera)
+    std::uint32_t source_id = 0;
+    std::uint32_t cam_id = 0;
     const double* key_times = nullptr;
     std::size_t key_count = 0;
-    // Per-key Attach flags when known (the edited camera); nullptr otherwise.
     const std::uint32_t* key_sources = nullptr;
     double time = 0;
     bool in_cut_blend = false;
@@ -702,8 +625,8 @@ struct PipEditResolution {
     PipEditStatus status = PipEditStatus::Unavailable;
     std::uint32_t cam_id = 0;
     std::uint32_t key_index = 0;
-    double key_time = 0;    // the key edited (op 0)
-    double insert_time = 0; // the new key's time (op 1)
+    double key_time = 0;
+    double insert_time = 0;
 };
 
 inline PipEditResolution resolve_pip_edit(const PipEditContext& c) noexcept {
@@ -740,7 +663,7 @@ inline PipEditResolution resolve_pip_edit(const PipEditContext& c) noexcept {
         return r;
     }
     if (c.key_count == 1)
-        return edit(0); // a static camera stays static: always Key 1
+        return edit(0);
     if (!std::isfinite(c.time)) {
         r.status = PipEditStatus::Unavailable;
         return r;
@@ -756,8 +679,6 @@ inline PipEditResolution resolve_pip_edit(const PipEditContext& c) noexcept {
     }
     if (best <= kKeySnapEpsilon)
         return edit(nearest);
-    // Between keys (or past either end): the segment's owning key decides
-    // whether this is an Attach segment.
     std::size_t owner = 0;
     for (std::size_t i = 0; i < c.key_count; ++i)
         if (c.key_times[i] <= c.time)
@@ -772,13 +693,6 @@ inline PipEditResolution resolve_pip_edit(const PipEditContext& c) noexcept {
     r.insert_time = std::clamp(c.time, 0.0, kMaxInsertTime);
     return r;
 }
-
-// ---- PipCameraEdit (EditorAction 245) -----------------------------------------------------
-//   value: camera id 0..7
-//   op 0 kPipOpEditKey:  pose = {0, key_index, dpitch, dyaw, zoom, merge_token, key_time}
-//   op 1 kPipOpInsertAndEdit: pose = {1, time_s, dpitch, dyaw, zoom, merge_token, 0}
-// zoom 0 leaves the framing alone, else multiplies it (0.25..4). merge_token
-// 0 is one standalone Undo step; a positive token coalesces a wheel burst.
 
 inline bool whole(double value) noexcept {
     return std::isfinite(value) && value == std::floor(value);
@@ -798,7 +712,7 @@ inline bool valid_pip_camera_edit(double value, const CameraPose& pose) noexcept
     if (!whole(token) || token < 0 || token > double(kMaxMergeToken))
         return false;
     if (dpitch == 0.0 && dyaw == 0.0 && (zoom == 0.0 || zoom == 1.0))
-        return false; // nothing to change
+        return false;
     if (pose[0] == kPipOpEditKey)
         return whole(pose[1]) && pose[1] >= 0 && pose[1] < double(NativePath::max_camera_keys) &&
                pose[6] >= 0 && pose[6] <= kMaxInsertTime;
@@ -824,20 +738,12 @@ inline bool encode_pip_camera_edit(const PipEditResolution& target, double dpitc
     return valid_pip_camera_edit(value, pose);
 }
 
-// ---- in-PiP gesture math -------------------------------------------------------------------
-
-// Degrees per pixel for an RMB aim drag: dragging across the whole image
-// turns about the visible horizontal FOV ("grab the frame"); Ctrl is fine.
 inline double aim_degrees_per_pixel(double pip_fov, float image_width, bool fine) noexcept {
     const double width = std::max(double(image_width), 120.0);
     const double fov = std::isfinite(pip_fov) && pip_fov > 1 ? pip_fov : 90.0;
     return fov / width * (fine ? .25 : 1.0);
 }
 
-// How one frame of an in-PiP RMB aim drag ends. It is decided before any of
-// the frame's mouse counts are consumed: Escape or an interruption cancels
-// (nothing is sent), a released button commits the pose held before the
-// release, and only a held button keeps turning.
 enum class AimFrameEnd : std::uint8_t { Continue = 0, Commit, Cancel };
 
 inline AimFrameEnd aim_frame_end(bool escape, bool interrupted, bool released) noexcept {
@@ -846,15 +752,11 @@ inline AimFrameEnd aim_frame_end(bool escape, bool interrupted, bool released) n
     return released ? AimFrameEnd::Commit : AimFrameEnd::Continue;
 }
 
-// Framing factor for `notches` of the wheel. The framing channel scales the
-// view's tangent, so wheel up (a smaller factor) zooms in to a narrower FOV.
 inline double wheel_zoom_factor(double notches, bool fine) noexcept {
     if (!std::isfinite(notches))
         return 1.0;
     return std::pow(.92, std::clamp(notches, -24.0, 24.0) * (fine ? .25 : 1.0));
 }
-
-// ---- floating window geometry --------------------------------------------------------------
 
 struct Rect {
     float x0 = 0, y0 = 0, x1 = 0, y1 = 0;
@@ -869,8 +771,6 @@ struct Rect {
     }
 };
 
-// Raw 16:9 picture-only camera viewport (Kara 12-18: no header or footer chrome,
-// 400 px default width, 280..960 px resize bounds, 8 px viewport margin).
 constexpr float kHeaderHeight = 0.0f, kFooterHeight = 0.0f;
 constexpr float kDefaultWidth = 400.0f, kMinWidth = 280.0f, kMaxWidth = 960.0f;
 constexpr float kMargin = 8.0f;
@@ -880,13 +780,11 @@ inline float clamp_window_width(float width, float display_w, float scale) noexc
     return std::clamp(width, kMinWidth * scale, high);
 }
 
-// The window's full height for an image of `width` at the view's aspect.
 inline float window_height(float width, float view_aspect, float scale) noexcept {
     const float aspect = std::isfinite(view_aspect) && view_aspect > .2f ? view_aspect : 16.0f / 9.0f;
     return std::round(width / aspect) + (kHeaderHeight + kFooterHeight) * scale;
 }
 
-// Keep the window on screen below `top_guard` and above `bottom_guard`.
 inline void clamp_window(float& x, float& y, float w, float h, float display_w, float display_h,
                          float scale, float top_guard, float bottom_guard) noexcept {
     const float pad = kMargin * scale;
@@ -913,4 +811,4 @@ inline Rect default_window(float display_w, float display_h, float scale, float 
     return r;
 }
 
-} // namespace dolly::camera_pip
+}

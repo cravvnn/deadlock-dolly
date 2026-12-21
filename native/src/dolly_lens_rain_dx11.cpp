@@ -12,28 +12,12 @@ namespace {
 
 template <typename T> using Ptr = Microsoft::WRL::ComPtr<T>;
 
-// One shape of water per instance, along a segment (u0, v0)-(u1, v1):
-//   kind 0, a resting drop: a disc of radius R around (u1, v1).
-//   kind 1, a runoff streak: a channel of half-width R, a thin, nearly flat film
-//     between two edges where the meniscus bends the view (a dark line with a bright
-//     one just inside). Pieces reach a little past their ends so bends leave no gaps;
-//     their slope is purely sideways, so the overlap does not show.
-//   kind 2, a running drop: one body of water, the drop's head (radius R at u1, v1)
-//     smoothly joined to the channel it is laying down (half-width W from u0, v0), so
-//     the outline flows from the streak round the head. Thick and domed at the head,
-//     a thin film with outlined edges along the channel, matching kind 1 there.
-// The water shapes are drawn by WaterVS / WaterPS in native/shaders/dolly_lens_rain.hlsl.
-
-// The composite (CompositeVS / CompositePS) is in the same file; both are embedded at
-// build time.
-
-// Floats per water instance (the shader's Water struct: ends and look).
 constexpr std::uint32_t kFloatsPerWater = 8;
 
 struct Constants {
-    float a[4]; // aspect, refraction, softness, lod_max
-    float b[4]; // picture origin xy, picture size xy (pixels)
-    float c[4]; // back-buffer size xy
+    float a[4];
+    float b[4];
+    float c[4];
 };
 
 DXGI_FORMAT view_format(DXGI_FORMAT format) {
@@ -58,7 +42,6 @@ DXGI_FORMAT view_format(DXGI_FORMAT format) {
     }
 }
 
-// Saves and restores exactly the context state this pass touches.
 class StateScope {
 public:
     explicit StateScope(ID3D11DeviceContext* context) : context_(context) {
@@ -99,8 +82,6 @@ public:
         c->DSSetShader(ds_, nullptr, 0);
         c->PSSetShader(ps_, nullptr, 0);
         c->PSSetConstantBuffers(0, 1, &ps_cb_);
-        // Restore RTVs before SRVs so D3D11 never sees an RTV/SRV hazard if the
-        // previous target is among the saved shader resources.
         c->OMSetRenderTargets(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT, rtvs_, dsv_);
         c->PSSetShaderResources(0, 2, ps_srv_);
         c->PSSetSamplers(0, 1, &ps_sampler_);
@@ -158,7 +139,7 @@ dolly::shaders::ShaderRequest lens_request(const char* entry, const char* target
                                         dolly::shaders::kFlagsO3);
 }
 
-} // namespace
+}
 
 void Renderer::precompile() noexcept {
     const dolly::shaders::ShaderRequest requests[4] = {
@@ -181,7 +162,6 @@ bool Renderer::ensure_shaders(ID3D11Device* device) {
         return true;
     release();
     device_ = device;
-    // Embedded at build time (tools/compile_weather_shaders.py): no compile on this thread.
     if (!dolly::shaders::create_vertex_shader(device, lens_request("WaterVS", "vs_5_0"),
                                               &water_vs_))
         return fail("lens rain: water vertex shader");
@@ -318,20 +298,18 @@ bool Renderer::render(ID3D11Device* device, ID3D11DeviceContext* context,
     if (!device || !context || !back_buffer)
         return fail("lens rain: missing device or back buffer");
 
-    // Gather the water first: no drops means nothing to draw at all.
     std::vector<float> data;
     data.reserve((simulator.drops().size() * 2 + simulator.beads().size()) * kFloatsPerWater);
-    // Trails first, so drops sit on top of the streak they leave.
     for (const Bead& b : simulator.beads()) {
         const float left = (std::min)((std::max)(b.life / b.max_life, 0.0f), 1.0f);
-        if (left > 0.0f && b.radius > 0.0f) // streaks keep their width as they dry
+        if (left > 0.0f && b.radius > 0.0f)
             data.insert(data.end(), {b.u0, b.v0, b.u, b.v, b.radius, left, 1.0f, 0.0f});
     }
     for (const Drop& d : simulator.drops()) {
         const float water = (std::min)((std::max)(d.water, 0.0f), 1.0f);
         if (!(water > 0.0f && d.radius > 0.0f))
             continue;
-        if (d.sliding) // one body: the head and the channel it is laying down
+        if (d.sliding)
             data.insert(data.end(),
                         {d.tu, d.tv, d.u, d.v, d.radius, water, 2.0f, d.radius * kTrailWidth});
         else
@@ -361,8 +339,6 @@ bool Renderer::render(ID3D11Device* device, ID3D11DeviceContext* context,
         !ensure_instances(device, count))
         return false;
 
-    // The back-buffer view is made per frame so no reference to the swap
-    // chain's buffer outlives the frame (that would block ResizeBuffers).
     Ptr<ID3D11RenderTargetView> back_target;
     D3D11_RENDER_TARGET_VIEW_DESC target{};
     target.Format = view_format(desc.Format);
@@ -395,7 +371,6 @@ bool Renderer::render(ID3D11Device* device, ID3D11DeviceContext* context,
     std::memcpy(mapped.pData, &constants, sizeof(constants));
     context->Unmap(constants_.Get(), 0);
 
-    // Scene copy with a short mip chain for the softened view under water.
     context->CopySubresourceRegion(scene_.Get(), 0, 0, 0, 0, back_buffer, 0, nullptr);
     context->GenerateMips(scene_view_.Get());
 
@@ -414,7 +389,6 @@ bool Renderer::render(ID3D11Device* device, ID3D11DeviceContext* context,
     context->VSSetConstantBuffers(0, 1, &constants_buffer);
     context->PSSetConstantBuffers(0, 1, &constants_buffer);
 
-    // Pass 1: water map.
     const float clear[4] = {0.0f, 0.0f, 0.0f, 0.0f};
     ID3D11RenderTargetView* water_target = water_target_.Get();
     context->PSSetShaderResources(0, 2, no_views);
@@ -430,7 +404,6 @@ bool Renderer::render(ID3D11Device* device, ID3D11DeviceContext* context,
     context->PSSetShader(water_ps_.Get(), nullptr, 0);
     context->DrawInstanced(6, (std::min)(count, instance_capacity_), 0, 0);
 
-    // Pass 2: refract the scene under the water, inside the picture only.
     ID3D11RenderTargetView* back = back_target.Get();
     context->OMSetRenderTargets(1, &back, nullptr);
     viewport = {static_cast<float>(rect.x),
@@ -449,11 +422,10 @@ bool Renderer::render(ID3D11Device* device, ID3D11DeviceContext* context,
     context->PSSetShader(composite_ps_.Get(), nullptr, 0);
     context->Draw(3, 0);
 
-    // Unbind our views before the saved state comes back.
     context->PSSetShaderResources(0, 2, no_views);
     ID3D11ShaderResourceView* no_view = nullptr;
     context->VSSetShaderResources(0, 1, &no_view);
     return true;
 }
 
-} // namespace lens_rain
+}

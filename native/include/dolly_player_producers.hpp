@@ -9,8 +9,6 @@
 #include <optional>
 
 namespace dolly::player_capture {
-// Fixed-capacity event storage. Writers and asynchronous readbacks retain slots;
-// only unreferenced slots may be reused, regardless of total shot length.
 template <unsigned Capacity> class CaptureEventSlots {
     std::array<std::atomic<unsigned>, Capacity> references{};
     std::atomic<unsigned> cursor{0};
@@ -28,15 +26,12 @@ public:
     }
     void retain(unsigned index) { references[index].fetch_add(1, std::memory_order_acq_rel); }
     void release(unsigned index) { references[index].fetch_sub(1, std::memory_order_release); }
-    // Only after capture admission is closed and every writer has left.
     void reset() {
         for (auto& r : references)
             r.store(0);
         cursor.store(0);
     }
 };
-// Bind an image to the clock of its first selected draw. A later draw/seal
-// cannot silently relabel those pixels with a different view's timestamp.
 struct CaptureImageClock {
     std::uint64_t epoch = 0;
     double phase = -1;
@@ -63,8 +58,6 @@ struct ProducerEntry {
     std::uint32_t record[8]{};
 };
 
-// Producer callbacks run on several game workers. Readers receive a copy so
-// another worker cannot change the owner or record after a successful lookup.
 template <unsigned Capacity> class ProducerTable {
 public:
     struct Snapshot {
@@ -97,7 +90,6 @@ public:
     std::optional<ProducerEntry> lookup(std::uint64_t frame, std::uint64_t instance,
                                         std::uint64_t records) const {
         std::lock_guard<std::mutex> lock(mutex_);
-        // A reused slot from another generation is not ownership proof.
         for (unsigned i = state_.count; i-- > 0;) {
             const auto& entry = state_.entries[i];
             if (entry.frame == frame && entry.instance == instance && entry.records == records)
@@ -116,8 +108,6 @@ private:
     unsigned rotate_ = 0;
 };
 
-// Owner classification cache. Never let early non-player owners crowd players
-// out: reuse a negative slot round-robin and keep every positive.
 template <class Entry, std::size_t N>
 bool owner_class_remember(std::array<Entry, N>& entries, unsigned& count, unsigned& rotate,
                           std::uint32_t handle, bool player) noexcept {
@@ -134,7 +124,6 @@ bool owner_class_remember(std::array<Entry, N>& entries, unsigned& count, unsign
             }
         }
     }
-    // Every entry is a player: classify uncached rather than evict one.
     if (slot >= N)
         return false;
     entries[slot].handle = handle;
@@ -152,9 +141,6 @@ inline bool record_matches(std::uint32_t actual_id, std::uint32_t expected_id,
     return true;
 }
 
-// A draw consumes the last submitted upload on its context, not necessarily
-// the generation that CPU workers are currently preparing. Lifetime pins the
-// resource so pointer reuse cannot revive old ownership.
 template <unsigned Capacity, class Lifetime = std::nullptr_t> class SubmittedOwners {
 public:
     std::uint64_t invalidate() {

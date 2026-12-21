@@ -85,9 +85,6 @@ class VpkReader {
 public:
     explicit VpkReader(const std::filesystem::path& path) : VpkReader(path, {}) {}
 
-    // Only keep entries whose extension (lowercase, without the dot, e.g.
-    // "vnmclip_c") is listed; empty keeps every entry. The tree groups entries by
-    // extension, so a filtered open skips the rest without building names.
     VpkReader(const std::filesystem::path& path, const std::vector<std::string>& extensions)
         : path_(path) {
         std::ifstream in(path, std::ios::binary | std::ios::ate);
@@ -216,13 +213,12 @@ public:
         return true;
     }
 
-    // Where an entry's bytes live, for readers that keep archives open.
     struct Location {
         std::filesystem::path preload_file;
         uint64_t preload_offset = 0;
         uint32_t preload_bytes = 0;
         uint16_t archive = 0;
-        uint64_t offset = 0;  // absolute, within `archive_file(archive)`
+        uint64_t offset = 0;
         uint32_t length = 0;
     };
 
@@ -246,7 +242,7 @@ public:
 
     struct Info {
         uint32_t crc = 0;
-        uint32_t size = 0;  // preload plus archive bytes
+        uint32_t size = 0;
     };
 
     bool info(const std::string& rel_path, Info& out) const {
@@ -260,7 +256,6 @@ public:
 
     std::size_t size() const noexcept { return entries_.size(); }
 
-    // Calls fn(lower_path, info) for every kept entry, in no particular order.
     template <class Fn> void for_each(Fn&& fn) const {
         for (const auto& [k, v] : entries_)
             fn(k, Info{v.crc, uint32_t(v.preload_bytes) + v.length});
@@ -312,8 +307,6 @@ private:
     std::unordered_map<std::string, Entry> entries_;
 };
 
-// Reads VPK entries through archive files kept open between reads (one
-// instance per thread): batch scans skip a file open per entry.
 class VpkStreams {
 public:
     explicit VpkStreams(const VpkReader& vpk) : vpk_(vpk) {}
@@ -531,7 +524,7 @@ struct Context {
     int version = 0;
     int depth = 0;
     uint32_t node_count = 0;
-    uint32_t max_nodes = 0;  // 0 = unlimited
+    uint32_t max_nodes = 0;
     Span types, object_lengths, blob_lengths;
     const uint8_t* blobs_base = nullptr;
     size_t blobs_size = 0;
@@ -539,8 +532,8 @@ struct Context {
     std::vector<uint8_t>* doc_blobs = nullptr;
     std::vector<std::string> strings;
     Buffers buffer, aux;
-    const std::vector<std::string>* skip = nullptr;  // member names consumed, not built
-    const char* only_top_key = nullptr;              // when set, skip all other depth-1 keys
+    const std::vector<std::string>* skip = nullptr;
+    const char* only_top_key = nullptr;
 };
 
 struct DepthGuard {
@@ -618,7 +611,6 @@ inline void add_member(Kv3& parent, std::string name, Kv3 value) {
     parent.obj.emplace_back(std::move(name), std::move(value));
 }
 
-// Consumes a value exactly as read_value would, building nothing.
 inline void skip_value(Context& ctx, uint8_t type) {
     DepthGuard depth_guard(ctx);
     Buffers& buf = ctx.buffer;
@@ -702,7 +694,7 @@ inline void skip_value(Context& ctx, uint8_t type) {
             throw std::runtime_error("negative KV3 object length");
         for (int32_t k = 0; k < len; ++k) {
             const uint8_t sub = read_type(ctx).first;
-            ctx.buffer.b4.pop<int32_t>();  // member name
+            ctx.buffer.b4.pop<int32_t>();
             skip_value(ctx, sub);
         }
         break;
@@ -926,11 +918,6 @@ inline bool is_kv3_magic(const uint8_t* data, size_t size) noexcept {
            ((magic & 0xFFFFFF00u) == 0x4B563300u && (magic & 0xFFu) >= 1 && (magic & 0xFFu) <= 5);
 }
 
-// `load_blobs = false` parses the tree but leaves binary blobs unread (their
-// nodes keep offsets and lengths, `blob_ptr` returns nullptr): a fast path for
-// metadata scans of resources whose bulk lives in blobs.
-// `skip_keys` names object members to consume without building (and without
-// keeping): metadata scans skip bulky arrays they do not read.
 inline Kv3Doc decode_kv3(const uint8_t* data, size_t size, bool load_blobs = true,
                          const std::vector<std::string>* skip_keys = nullptr,
                          size_t max_decoded_bytes = 256u * 1024u * 1024u,
@@ -948,7 +935,7 @@ inline Kv3Doc decode_kv3(const uint8_t* data, size_t size, bool load_blobs = tru
     ctx.max_nodes = max_nodes;
     ctx.version = version;
     ctx.doc_blobs = &doc.blobs_storage;
-    c.take(16); // format GUID
+    c.take(16);
 
     const uint32_t compression = c.get<uint32_t>();
     if (compression > 2)
@@ -973,8 +960,8 @@ inline Kv3Doc decode_kv3(const uint8_t* data, size_t size, bool load_blobs = tru
         count_b4 = c.get<int32_t>();
         count_b8 = c.get<int32_t>();
         count_types = c.get<int32_t>();
-        (void)c.get<uint16_t>(); // object count
-        (void)c.get<uint16_t>(); // array count
+        (void)c.get<uint16_t>();
+        (void)c.get<uint16_t>();
         size_u_total = c.get<int32_t>();
         size_c_total = c.get<int32_t>();
         count_blocks = c.get<int32_t>();
@@ -982,7 +969,7 @@ inline Kv3Doc decode_kv3(const uint8_t* data, size_t size, bool load_blobs = tru
     }
     if (version >= 4) {
         count_b2 = c.get<int32_t>();
-        (void)c.get<int32_t>(); // block compressed sizes bytes
+        (void)c.get<int32_t>();
     }
 
     int32_t size_u1 = size_u_total, size_c1 = size_c_total, size_u2 = 0, size_c2 = 0;
@@ -998,7 +985,7 @@ inline Kv3Doc decode_kv3(const uint8_t* data, size_t size, bool load_blobs = tru
         b2c8 = c.get<int32_t>();
         (void)c.get<int32_t>();
         b2objects = c.get<int32_t>();
-        (void)c.get<int32_t>(); // arrays
+        (void)c.get<int32_t>();
         (void)c.get<int32_t>();
     }
 
@@ -1010,7 +997,6 @@ inline Kv3Doc decode_kv3(const uint8_t* data, size_t size, bool load_blobs = tru
         throw std::runtime_error("KV3 section sizes out of range");
     }
 
-    // Buffer 1: validate compressed payload bounds before allocating destination.
     const bool zstd_with_blobs = (version < 5 && compression == 2);
     const size_t b1_src_len = compression == 0 ? static_cast<size_t>(size_u1)
                                                : static_cast<size_t>(size_c1);
@@ -1130,7 +1116,6 @@ inline Kv3Doc decode_kv3(const uint8_t* data, size_t size, bool load_blobs = tru
         }
     }
 
-    // Binary blobs
     if (count_blocks > 0) {
         ctx.blob_lengths = blob_sizes.slice(0, static_cast<size_t>(count_blocks) * 4);
         blob_sizes = blob_sizes.slice(static_cast<size_t>(count_blocks) * 4, blob_sizes.n);
@@ -1138,7 +1123,6 @@ inline Kv3Doc decode_kv3(const uint8_t* data, size_t size, bool load_blobs = tru
             throw std::runtime_error("bad KV3 blob length trailer");
 
         if (!load_blobs) {
-            // Lengths stay checked against the declared total; no payload is read.
             ctx.blobs_base = nullptr;
             ctx.blobs_size = static_cast<size_t>(size_blobs);
             ctx.blobs_cursor = 0;
@@ -1193,10 +1177,7 @@ inline Kv3Doc decode_kv3(const uint8_t* data, size_t size, bool load_blobs = tru
     return doc;
 }
 
-} // namespace kv3_detail
-
-// -----------------------------------------------------------------------------
-// Source 2 Compiled Resource (`*_c`) Block Reader
+}
 
 struct ResourceBlock {
     uint32_t type = 0;
@@ -1208,14 +1189,13 @@ class CompiledResource {
 public:
     explicit CompiledResource(std::vector<uint8_t> bytes) : bytes_(std::move(bytes)) {
         Cursor c{bytes_.data(), bytes_.size(), 0};
-        (void)c.get<uint32_t>(); // declared file size
+        (void)c.get<uint32_t>();
         if (c.get<uint16_t>() != 12)
             throw std::runtime_error("not a Source 2 v12 compiled resource");
-        (void)c.get<uint16_t>(); // version
+        (void)c.get<uint16_t>();
         const size_t block_off_field = c.at;
         const uint32_t block_off = c.get<uint32_t>();
         const uint32_t block_count = c.get<uint32_t>();
-        // Models with many LODs and mesh parts carry several hundred blocks.
         if (block_count > 4096)
             throw std::runtime_error("too many resource blocks");
         c.at = block_off_field + block_off;
@@ -1260,4 +1240,4 @@ private:
     std::vector<ResourceBlock> blocks_;
 };
 
-} // namespace dolly::source2
+}

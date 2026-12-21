@@ -1,4 +1,3 @@
-// Portable wildcard byte-pattern scanner shared by the native bridge and tests.
 #pragma once
 
 #include <cstddef>
@@ -37,4 +36,4 @@ inline std::size_t find_pattern(const unsigned char* data, std::size_t size,
     return matches;
 }
 
-}  // namespace dolly
+}

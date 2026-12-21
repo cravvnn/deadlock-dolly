@@ -82,8 +82,6 @@ void decode_bc3_impl(const std::uint8_t block[16], std::uint8_t out_rgba[64]) no
     }
 }
 
-// ----- Spec-exact BC7 decoder (Khronos / Direct3D 11 BC7 modes 0..7) --------
-
 struct BitReader {
     const std::uint8_t* data;
     std::uint32_t pos = 0;
@@ -166,14 +164,14 @@ struct Bc7Mode {
 };
 
 constexpr Bc7Mode kBc7Modes[8] = {
-    {3, 4, 0, 0, 4, 0, 1, 0, 3, 0},  // mode 0
-    {2, 6, 0, 0, 6, 0, 0, 1, 3, 0},  // mode 1
-    {3, 6, 0, 0, 5, 0, 0, 0, 2, 0},  // mode 2
-    {2, 6, 0, 0, 7, 0, 1, 0, 2, 0},  // mode 3
-    {1, 0, 2, 1, 5, 6, 0, 0, 2, 3},  // mode 4
-    {1, 0, 2, 0, 7, 8, 0, 0, 2, 2},  // mode 5
-    {1, 0, 0, 0, 7, 7, 1, 0, 4, 0},  // mode 6
-    {2, 6, 0, 0, 5, 5, 1, 0, 2, 0},  // mode 7
+    {3, 4, 0, 0, 4, 0, 1, 0, 3, 0},
+    {2, 6, 0, 0, 6, 0, 0, 1, 3, 0},
+    {3, 6, 0, 0, 5, 0, 0, 0, 2, 0},
+    {2, 6, 0, 0, 7, 0, 1, 0, 2, 0},
+    {1, 0, 2, 1, 5, 6, 0, 0, 2, 3},
+    {1, 0, 2, 0, 7, 8, 0, 0, 2, 2},
+    {1, 0, 0, 0, 7, 7, 1, 0, 4, 0},
+    {2, 6, 0, 0, 5, 5, 1, 0, 2, 0},
 };
 
 inline std::uint8_t unquantize(std::uint32_t v, std::uint32_t bits) noexcept {
@@ -210,7 +208,7 @@ void decode_bc7_impl(const std::uint8_t block[16], std::uint8_t out_rgba[64]) no
     const std::uint32_t isel = br.read(m.isel_bits);
 
     const int n_ep = m.subsets * 2;
-    std::uint32_t ep[6][4]{};  // [subset*2 + end][r,g,b,a]
+    std::uint32_t ep[6][4]{};
     for (int ch = 0; ch < 3; ++ch)
         for (int e = 0; e < n_ep; ++e)
             ep[e][ch] = br.read(m.color_bits);
@@ -312,7 +310,6 @@ void decode_bc7_impl(const std::uint8_t block[16], std::uint8_t out_rgba[64]) no
     }
 }
 
-// Bytes required for one 2D mip of size (mw, mh) in format `fmt`.
 std::size_t mip_byte_size(std::uint32_t mw, std::uint32_t mh, std::uint8_t fmt) noexcept {
     if (fmt == 1) {  // DXT1 / BC1: 8 bytes per 4x4 block
         const std::size_t bx = std::max<std::size_t>(1, (mw + 3u) / 4u);
@@ -324,7 +321,7 @@ std::size_t mip_byte_size(std::uint32_t mw, std::uint32_t mh, std::uint8_t fmt) 
         const std::size_t by = std::max<std::size_t>(1, (mh + 3u) / 4u);
         return bx * by * 16u;
     }
-    if (fmt == 17 || fmt == 28) {  // RGBA8888 / BGRA8888
+    if (fmt == 17 || fmt == 28) {
         return static_cast<std::size_t>(mw) * mh * 4u;
     }
     return 0;
@@ -343,11 +340,11 @@ bool decode_mip_pixels(const std::uint8_t* src, std::size_t src_size,
     } catch (...) {
         return false;
     }
-    if (fmt == 17) {  // RGBA8888
+    if (fmt == 17) {
         std::memcpy(out.rgba.data(), src, expected);
         return true;
     }
-    if (fmt == 28) {  // BGRA8888 -> RGBA8888
+    if (fmt == 28) {
         const std::size_t count = static_cast<std::size_t>(mw) * mh;
         for (std::size_t i = 0; i < count; ++i) {
             out.rgba[i * 4 + 0] = src[i * 4 + 2];
@@ -387,7 +384,7 @@ bool decode_mip_pixels(const std::uint8_t* src, std::size_t src_size,
     return true;
 }
 
-}  // namespace
+}
 
 bool decode_vtex_mip(const std::uint8_t* data, std::size_t size,
                      std::uint32_t max_dim, DecodedImage& out) noexcept {
@@ -411,7 +408,7 @@ bool decode_vtex_mip(const std::uint8_t* data, std::size_t size,
     std::size_t data_len = 0;
     for (std::uint32_t i = 0; i < block_count; ++i) {
         const std::size_t row = table + static_cast<std::size_t>(i) * 12u;
-        if (rd_u32(data + row) == 0x41544144u) {  // 'DATA'
+        if (rd_u32(data + row) == 0x41544144u) {
             const std::uint32_t rel = rd_u32(data + row + 4);
             const std::uint32_t len = rd_u32(data + row + 8);
             if (row + 4 + rel > payload || len > payload - (row + 4 + rel))
@@ -436,7 +433,6 @@ bool decode_vtex_mip(const std::uint8_t* data, std::size_t size,
     if (fmt != 1 && fmt != 2 && fmt != 17 && fmt != 20 && fmt != 28)
         return false;
 
-    // Optional extra data: check for LZ4-compressed mips (extra type == 4).
     bool lz4_mips = false;
     std::vector<std::uint32_t> compressed_sizes;
     const std::uint32_t extra_rel = rd_u32(data + data_off + 32);
@@ -475,9 +471,6 @@ bool decode_vtex_mip(const std::uint8_t* data, std::size_t size,
         }
     }
 
-    // Mips are stored smallest-to-largest: index m = mips-1 (smallest) down to 0 (largest).
-    // Walk from smallest mip upward and pick the largest mip with max(w, h) <= max_dim
-    // that fits completely inside [payload, size].
     std::size_t cursor = payload;
     int chosen_m = -1;
     std::size_t chosen_off = 0;
@@ -539,8 +532,6 @@ bool render_portrait_card(const std::uint8_t* vtex_data, std::size_t vtex_size,
     if (!decode_vtex_mip(vtex_data, vtex_size, 256, img) || img.width < 16 || img.height < 16)
         return false;
 
-    // Crop to square: for vertical hero cards (h > w), bias near the top
-    // (10% down from top edge) so the hero's head & bust frame cleanly.
     const float sw = static_cast<float>(img.width);
     const float sh = static_cast<float>(img.height);
     float crop_x = 0.0f, crop_y = 0.0f, crop_w = sw, crop_h = sh;
@@ -554,7 +545,6 @@ bool render_portrait_card(const std::uint8_t* vtex_data, std::size_t vtex_size,
         crop_x = (sw - crop_w) * 0.5f;
     }
 
-    // Match Kara's single clean Asset Browser tile fill (#17171A) with zero nested card mask.
     const float bg_r = 23.0f;
     const float bg_g = 23.0f;
     const float bg_b = 26.0f;
@@ -564,7 +554,6 @@ bool render_portrait_card(const std::uint8_t* vtex_data, std::size_t vtex_size,
         for (std::uint32_t x = 0; x < out_w; ++x) {
             const float u0 = crop_x + (static_cast<float>(x) / static_cast<float>(out_w)) * crop_w;
             const float u1 = crop_x + (static_cast<float>(x + 1) / static_cast<float>(out_w)) * crop_w;
-            // 2x2 stratified bilinear area sample for crisp downsampling.
             float acc[4]{};
             for (int sy = 0; sy < 2; ++sy) {
                 const float fy = v0 + (static_cast<float>(sy) + 0.5f) * 0.5f * (v1 - v0) - 0.5f;
@@ -616,6 +605,6 @@ void decode_bc3_block(const std::uint8_t block[16], std::uint8_t out_rgba[64]) n
 void decode_bc7_block(const std::uint8_t block[16], std::uint8_t out_rgba[64]) noexcept {
     decode_bc7_impl(block, out_rgba);
 }
-}  // namespace detail
+}
 
-}  // namespace dolly::vtex
+}

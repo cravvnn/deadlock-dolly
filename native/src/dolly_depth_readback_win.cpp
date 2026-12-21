@@ -135,7 +135,7 @@ ReadbackResult Readback::enqueue(ID3D11Device* device, ID3D11DeviceContext* cont
     }
     if (state.device.p && (state.device.p != device || state.width != desc.Width ||
                            state.height != desc.Height || state.dxgi != staging_format))
-        return ReadbackResult::invalid; // Resize must explicitly end/reset the sample sequence.
+        return ReadbackResult::invalid;
     if (state.count == kSlots)
         return ReadbackResult::full;
     if (!state.device.p) {
@@ -243,8 +243,6 @@ ReadbackResult Readback::poll(ID3D11DeviceContext* context, RawFrame& output) no
             if (valid) {
                 ++state.valid_calibrations;
                 if (calibrated) {
-                    // Duplicated per-view bindings are fine. Conflicting
-                    // calibrations must never be resolved by binding order.
                     const auto& prior = metadata.projection;
                     ambiguous |= prior.inverse_z != candidate.inverse_z ||
                                  prior.viewport_min != candidate.viewport_min ||

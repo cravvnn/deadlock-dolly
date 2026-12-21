@@ -143,7 +143,7 @@ void solve_single(const Constraint& c, const float slave_pos[3], const rig::Quat
     }
 }
 
-}  // namespace
+}
 
 bool decode(const WireBlock& block, Config& out) noexcept {
     if (std::memcmp(block.magic, kWireMagic, sizeof(kWireMagic)) != 0)
@@ -192,12 +192,10 @@ bool decode(const WireBlock& block, Config& out) noexcept {
             return false;
         if (anchor == Anchor::Bone && wc.target_bone[0] == '\0')
             return false;
-        // Duplicate id check.
         for (std::uint32_t j = 0; j < i; ++j) {
             if (parsed.constraints[j].id == wc.id)
                 return false;
         }
-        // Key ordering check within slice.
         for (std::uint32_t k = 1; k < wc.key_count; ++k) {
             const float prev_t = parsed.keys[wc.first_key + k - 1].time_s;
             const float cur_t = parsed.keys[wc.first_key + k].time_s;
@@ -434,7 +432,6 @@ bool compute_maintain_offset(const Transform& slave, const Transform& target, Ki
         from_quat(rig::quat_normalize(rig::quat_multiply(q_t_inv, q_s)), out_offset_rot);
         return true;
     }
-    // Aim
     for (int i = 0; i < 3; ++i)
         out_offset_pos[i] = 0.0f;
     const rig::Quat q_aim = look_at_quat(slave.position, target.position);
@@ -538,4 +535,4 @@ EvaluationOrder evaluate(const Config& config,
     return order;
 }
 
-}  // namespace dolly::stage_constraints
+}

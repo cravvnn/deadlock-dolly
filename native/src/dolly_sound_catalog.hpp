@@ -44,7 +44,7 @@ struct ConversationChain {
     std::vector<std::string> hero_names;
     std::vector<std::string> hero_keys;
     std::vector<std::string> hero_lowers;
-    std::vector<int> row_indices;  // indices into Catalog::rows
+    std::vector<int> row_indices;
 };
 
 struct ConvoPartnerGroup {
@@ -52,7 +52,7 @@ struct ConvoPartnerGroup {
     std::string partner_key;
     std::string partner_lower;
     std::string preview_quote;
-    std::vector<int> convo_indices;  // indices into Catalog::conversations
+    std::vector<int> convo_indices;
 };
 
 struct ConvoHeroGroup {
@@ -71,7 +71,7 @@ struct Catalog {
     std::vector<SoundRow> rows;
     std::vector<ConversationChain> conversations;
     std::vector<ConvoHeroGroup> convo_heroes;
-    std::vector<std::string> hero_names;  // index 0 = "All heroes", then sorted display names
+    std::vector<std::string> hero_names;
     std::vector<std::string> hero_lowers;
 };
 
@@ -176,7 +176,6 @@ inline bool load_index(const std::string& cache_dir, Catalog& out) {
         fresh.rows.push_back(std::move(row));
     }
 
-    // Sorted unique heroes (index 0 = "All heroes")
     std::vector<std::pair<std::string, std::string>> sorted_heroes(hero_by_lower.begin(),
                                                                    hero_by_lower.end());
     std::sort(sorted_heroes.begin(), sorted_heroes.end(),
@@ -188,9 +187,6 @@ inline bool load_index(const std::string& cache_dir, Catalog& out) {
         fresh.hero_names.push_back(std::move(kv.second));
     }
 
-    // Stitch conversations identically to dolly/vpk_sounds.py::_build_chains
-    // Keep every chain (including single-turn) in fresh.conversations so chain.index
-    // matches Python's catalog.conversations[convo_idx] 1-to-1.
     fresh.conversations.reserve(groups.size());
     for (auto& kv : groups) {
         auto& indices = kv.second;
@@ -217,7 +213,6 @@ inline bool load_index(const std::string& cache_dir, Catalog& out) {
                 chain.hero_lowers.push_back(r.hero_lower);
             }
         }
-        // Parse trailing "convoNN" for clean subtitle ("Convo 01")
         std::string num_label = chain.chain_id;
         const std::size_t cpos = chain.chain_id.rfind("convo");
         if (cpos != std::string::npos && cpos + 5 < chain.chain_id.size()) {
@@ -298,7 +293,6 @@ inline bool load_index(const std::string& cache_dir, Catalog& out) {
             auto& grp = fresh.convo_heroes[gi];
             grp.total_convos += 1;
 
-            // Partner name is the other speaker (or "Solo" if single-speaker chain).
             std::string pname = "Solo";
             std::string pkey;
             std::string plow = "solo";
@@ -375,4 +369,4 @@ inline std::vector<std::string> split_query(const char* query) {
     return tokens;
 }
 
-}  // namespace dolly::sound_catalog
+}

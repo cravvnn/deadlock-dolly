@@ -17,7 +17,7 @@ std::uint64_t gClock = 0;
 bool gPending = false;
 std::uint64_t gPendingKey = 0;
 int gPendingDelay = 0;
-}  // namespace
+}
 
 std::uint64_t key_of(std::uint32_t cam_id, double start) noexcept {
     const double centis = std::isfinite(start) ? std::round(std::max(0.0, start) * 100.0) : 0.0;
@@ -103,4 +103,4 @@ bool pending() noexcept {
     return gPending;
 }
 
-}  // namespace dolly::cut_thumbs
+}

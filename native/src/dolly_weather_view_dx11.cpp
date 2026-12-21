@@ -16,17 +16,15 @@ using Microsoft::WRL::ComPtr;
 
 namespace {
 
-constexpr uint32_t kStride = 1024;  // bytes reserved per candidate copy
-constexpr uint32_t kMinBytes = 464; // through the camera forward vector at 448
-
-// The HLSL lives in native/shaders/dolly_weather_view.hlsl (embedded at build time).
+constexpr uint32_t kStride = 1024;
+constexpr uint32_t kMinBytes = 464;
 
 struct BuildConstants {
     uint32_t count, width, height, stride;
 };
 constexpr uint32_t kViewDataBytes = 2 * 64 + 3 * 16;
 
-} // namespace
+}
 
 struct GpuViewBuilderDX11::Impl {
     ComPtr<ID3D11ComputeShader> cs;
@@ -44,7 +42,7 @@ shaders::ShaderRequest build_view_request() {
     return shaders::make_request(shaders::Source::WeatherView, "BuildViewCS", "cs_5_0",
                                  shaders::kFlagsStrictO3);
 }
-} // namespace
+}
 
 void GpuViewBuilderDX11::precompile() noexcept {
     const shaders::ShaderRequest request = build_view_request();
@@ -151,4 +149,4 @@ ID3D11ShaderResourceView* GpuViewBuilderDX11::build(ID3D11DeviceContext* ctx,
     return impl_->view_srv.Get();
 }
 
-} // namespace dolly::env
+}

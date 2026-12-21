@@ -38,13 +38,11 @@ Vec3 direction(float azimuth_deg, float elevation_deg) {
     const float az = azimuth_deg * kPi / 180.0f, el = elevation_deg * kPi / 180.0f;
     return {std::cos(el) * std::cos(az), std::cos(el) * std::sin(az), std::sin(el)};
 }
-// A stable hash in 0..1 for stars and cloud noise.
 float hash(std::uint32_t x, std::uint32_t y) {
     std::uint32_t h = x * 374761393u + y * 668265263u;
     h = (h ^ (h >> 13)) * 1274126177u;
     return float((h ^ (h >> 16)) & 0xffffffu) / float(0xffffff);
 }
-// Smooth value noise on a wrapped grid (period `cells` across the azimuth).
 float value_noise(float u, float v, std::uint32_t cells) {
     const float fx = u * float(cells), fy = v * float(cells) * 0.5f;
     const auto x0 = std::uint32_t(std::floor(fx)), y0 = std::uint32_t(std::floor(fy));
@@ -55,19 +53,18 @@ float value_noise(float u, float v, std::uint32_t cells) {
     return (a * (1 - tx) + b * tx) * (1 - ty) + (c * (1 - tx) + d * tx) * ty;
 }
 
-// Sky radiance (linear) for a world direction; ground below the horizon.
 Vec3 sky_color(std::uint32_t index, Vec3 dir, float u, float v) {
-    const float el = dir.z; // sin(elevation)
+    const float el = dir.z;
     const float up = std::clamp(el, 0.0f, 1.0f);
     switch (index) {
-    case 0: { // Studio Neutral: a soft grey cyclorama with a broad key light
+    case 0: {
         Vec3 c = mix(Vec3{0.80f, 0.80f, 0.80f}, Vec3{0.60f, 0.62f, 0.66f}, std::sqrt(up));
         if (el < 0.0f)
             c = mix(Vec3{0.80f, 0.80f, 0.80f}, Vec3{0.30f, 0.30f, 0.31f}, smooth(0.0f, 0.25f, -el));
         const float key = std::max(0.0f, dot(dir, direction(45.0f, 35.0f)));
         return c + Vec3{1.0f, 0.98f, 0.95f} * (0.6f * std::pow(key, 24.0f));
     }
-    case 1: { // Sunset Dusk: warm horizon, deep blue zenith, a low sun
+    case 1: {
         Vec3 c = mix(Vec3{1.00f, 0.46f, 0.18f}, Vec3{0.09f, 0.13f, 0.32f}, std::pow(up, 0.45f));
         const float sun = std::max(0.0f, dot(dir, direction(0.0f, 4.0f)));
         c = c + Vec3{1.6f, 0.75f, 0.30f} * (0.7f * std::pow(sun, 12.0f)) +
@@ -76,7 +73,7 @@ Vec3 sky_color(std::uint32_t index, Vec3 dir, float u, float v) {
             c = mix(Vec3{0.55f, 0.26f, 0.12f}, Vec3{0.10f, 0.07f, 0.06f}, smooth(0.0f, 0.2f, -el));
         return c;
     }
-    case 2: { // Midnight Moon: a dark blue night with stars and a bright moon
+    case 2: {
         Vec3 c = mix(Vec3{0.05f, 0.07f, 0.12f}, Vec3{0.008f, 0.012f, 0.035f}, std::sqrt(up));
         const float moon = std::max(0.0f, dot(dir, direction(120.0f, 30.0f)));
         c = c + Vec3{0.25f, 0.28f, 0.36f} * (0.5f * std::pow(moon, 64.0f)) +
@@ -91,7 +88,7 @@ Vec3 sky_color(std::uint32_t index, Vec3 dir, float u, float v) {
             c = mix(Vec3{0.04f, 0.05f, 0.08f}, Vec3{0.01f, 0.01f, 0.015f}, smooth(0.0f, 0.2f, -el));
         return c;
     }
-    case 3: { // Overcast Soft: an even, bright grey cloud deck
+    case 3: {
         Vec3 c = mix(Vec3{0.78f, 0.79f, 0.80f}, Vec3{0.62f, 0.65f, 0.70f}, std::sqrt(up));
         const float n = value_noise(u, v, 16) * 0.6f + value_noise(u, v, 48) * 0.4f;
         c = c * (0.94f + 0.12f * n * smooth(0.0f, 0.3f, el));
@@ -99,7 +96,7 @@ Vec3 sky_color(std::uint32_t index, Vec3 dir, float u, float v) {
             c = mix(Vec3{0.74f, 0.75f, 0.76f}, Vec3{0.28f, 0.28f, 0.29f}, smooth(0.0f, 0.2f, -el));
         return c;
     }
-    default: { // Neon Night: magenta haze over the skyline, a cyan band, deep violet above
+    default: {
         Vec3 c = mix(Vec3{0.55f, 0.10f, 0.45f}, Vec3{0.03f, 0.01f, 0.08f}, std::pow(up, 0.35f));
         const float band = std::exp(-std::pow((el - 0.14f) / 0.05f, 2.0f));
         c = c + Vec3{0.05f, 0.50f, 0.60f} * (0.6f * band);
@@ -121,7 +118,7 @@ std::size_t bc6h_bytes(std::uint32_t size) {
     return blocks * blocks * 16;
 }
 
-} // namespace
+}
 
 const char* choice_label(std::uint32_t index) noexcept {
     static const char* const labels[kSkyChoiceCount] = {
@@ -261,9 +258,9 @@ bool valid_panel_value(unsigned index, double value) noexcept {
         return false;
     const auto within = [value](double low, double high) { return value >= low && value <= high; };
     switch (index) {
-    case 0: // fog colour: the colour rides in the pose
+    case 0:
         return value == 0.0;
-    case 1: // opacity in percent
+    case 1:
         return within(kFogAlphaMin * 100.0, kFogAlphaMax * 100.0);
     case 2:
         return within(kFogStartMin, kFogStartMax);
@@ -299,7 +296,6 @@ float fog_amount(const Settings& s, float distance, float rise) noexcept {
         return 0.0f;
     const float span = std::max(s.fog_end - s.fog_start, 1.0f);
     const float fogged = distance - s.fog_start;
-    // The ray's rise over its fogged part: fog thins above the camera, thickens below it.
     const float x = std::clamp(kFogHeightFalloff * rise * (fogged / std::max(distance, 1e-3f)),
                                -4.0f, 60.0f);
     const float f = std::abs(x) < 1e-4f ? 1.0f - 0.5f * x : (1.0f - std::exp(-x)) / x;
@@ -320,7 +316,7 @@ Image procedural_sky(std::uint32_t index, std::uint32_t width, std::uint32_t hei
         const float theta = v * kPi;
         for (std::uint32_t x = 0; x < width; ++x) {
             const float u = (float(x) + 0.5f) / float(width);
-            const float phi = (0.5f - u) * 2.0f * kPi; // +X in the middle column
+            const float phi = (0.5f - u) * 2.0f * kPi;
             const Vec3 dir{std::sin(theta) * std::cos(phi), std::sin(theta) * std::sin(phi),
                            std::cos(theta)};
             const Vec3 c = sky_color(index, dir, u, v);
@@ -343,7 +339,6 @@ bool parse_hdr(const std::uint8_t* data, std::size_t size, Image& out, std::stri
     if (!data || size < 11 || (std::memcmp(data, "#?RADIANCE", 10) != 0 &&
                                std::memcmp(data, "#?RGBE", 6) != 0))
         return fail("not a Radiance .hdr file");
-    // Header lines up to a blank line, then the resolution line.
     std::size_t pos = 0;
     bool format_ok = true;
     for (;;) {
@@ -370,7 +365,6 @@ bool parse_hdr(const std::uint8_t* data, std::size_t size, Image& out, std::stri
     ++pos;
     unsigned w = 0, h = 0;
     {
-        // "-Y <height> +X <width>"
         const char* c = res.c_str();
         const auto number = [&c](unsigned& out) {
             while (*c == ' ')
@@ -427,7 +421,6 @@ bool parse_hdr(const std::uint8_t* data, std::size_t size, Image& out, std::stri
                 }
             }
         } else {
-            // Flat RGBE pixels.
             if (pos + std::size_t(w) * 4 > size)
                 return fail("truncated .hdr pixels");
             std::memcpy(line.data(), data + pos, std::size_t(w) * 4);
@@ -494,12 +487,11 @@ std::uint16_t to_half(float value) noexcept {
     if (magnitude >= 65504.0f)
         return std::uint16_t(sign | 0x7bffu);
     if (magnitude < 6.103515625e-05f) {
-        // Subnormal half.
         const auto mant = std::uint32_t(std::lround(magnitude / 5.9604644775390625e-08f));
         return std::uint16_t(sign | mant);
     }
     int exponent = 0;
-    const float mantissa = std::frexp(magnitude, &exponent); // 0.5 <= m < 1
+    const float mantissa = std::frexp(magnitude, &exponent);
     std::uint32_t m = std::uint32_t(std::lround((mantissa * 2.0f - 1.0f) * 1024.0f));
     int e = exponent - 1 + 15;
     if (m == 1024) {
@@ -511,4 +503,4 @@ std::uint16_t to_half(float value) noexcept {
     return std::uint16_t(sign | (std::uint32_t(e) << 10) | m);
 }
 
-} // namespace atmosphere
+}

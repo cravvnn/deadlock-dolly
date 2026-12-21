@@ -23,7 +23,7 @@ bool whole(double value, double low, double high) noexcept {
     return std::isfinite(value) && value == std::floor(value) && value >= low && value <= high;
 }
 
-}  // namespace
+}
 
 bool Cue::same_identity(const Cue& other) const noexcept {
     return id == other.id && uid == other.uid && anchor == other.anchor &&
@@ -34,7 +34,6 @@ bool size_control(const SizeSpec& spec, const Cue& cue, float out[3]) noexcept {
     if (!spec.resizable || spec.cp_index < 1 || spec.cp_index > 3 || !(spec.scale_axes & 7u))
         return false;
     float base[3]{spec.base_value[0], spec.base_value[1], spec.base_value[2]};
-    // A cue saved with the old CP1 Radius field keeps that radius as its X.
     if (cue.cp1_radius > 0.0f && std::isfinite(cue.cp1_radius) && spec.cp_index == 1 &&
         (spec.scale_axes & 1u))
         base[0] = cue.cp1_radius;
@@ -216,7 +215,6 @@ bool rebase_frame(const float root_position[3], const float root_rotation[4],
             return false;
         relative[i] = bone_position[i] - root_position[i];
     }
-    // The turn from the solved root to the shown root, applied to the bone.
     const rig::Quat delta =
         rig::quat_normalize(rig::quat_multiply(shown, rig::quat_conjugate(root)));
     float turned[3]{};
@@ -396,8 +394,6 @@ bool valid_action(unsigned kind, double value, const double pose[7]) noexcept {
     return false;
 }
 
-// ----- DLYFX002 Multi-CP Animation Tracks ------------------------------------------
-
 const CpTrack* CpConfig::find_track(std::uint32_t cue_id, std::uint32_t cp_index) const noexcept {
     const std::uint32_t n = std::min<std::uint32_t>(track_count, std::uint32_t(kMaxCpTracks));
     for (std::uint32_t i = 0; i < n; ++i)
@@ -548,8 +544,6 @@ bool evaluate_cp_track(const CpTrack& track, const CpConfig& config, double loca
     return true;
 }
 
-// ----- Reconciler ------------------------------------------------------------------
-
 void Reconciler::forget_all() noexcept {
     for (Slot& slot : slots_)
         slot = Slot{};
@@ -570,8 +564,6 @@ void Reconciler::release(Backend& backend, Slot& slot, bool soft) noexcept {
 void Reconciler::stop_all(Backend& backend) noexcept {
     const std::uintptr_t token = backend.manager_token();
     if (!token || (manager_token_ && token != manager_token_)) {
-        // Without the manager that created these handles, the engine already
-        // dropped every effect; forget them instead of releasing stale ids.
         forget_all();
         manager_token_ = token;
         return;
@@ -603,16 +595,12 @@ void Reconciler::frame(Backend& backend, const Config* config, double t, bool ac
     ++counts_.frames;
     const std::uintptr_t token = backend.manager_token();
     if (!token) {
-        // No particle manager (a map change or teardown): the engine already
-        // freed every effect, so the handles are forgotten, never released.
         forget_all();
         manager_token_ = 0;
         have_time_ = false;
         return;
     }
     if (manager_token_ && token != manager_token_) {
-        // A map reload created a new particle manager without an intervening
-        // null frame; every handle from the previous manager is already gone.
         forget_all();
     }
     manager_token_ = token;
@@ -632,8 +620,6 @@ void Reconciler::frame(Backend& backend, const Config* config, double t, bool ac
     }
     last_time_ = t;
     have_time_ = true;
-    // Ask for every cue's size spec up front, so a cue's read is done before
-    // the playhead reaches it.
     const std::uint32_t n = std::min<std::uint32_t>(config->count, std::uint32_t(kMaxCues));
     SizeSpec specs[kMaxCues]{};
     SpecState states[kMaxCues]{};
@@ -643,7 +629,6 @@ void Reconciler::frame(Backend& backend, const Config* config, double t, bool ac
     if (seeking)
         return;
     const std::uint32_t mask = active_mask(*config, t);
-    // Release what left its span, changed identity or went away.
     for (Slot& slot : slots_) {
         if (!slot.used)
             continue;
@@ -651,8 +636,6 @@ void Reconciler::frame(Backend& backend, const Config* config, double t, bool ac
         std::uint32_t index = 0;
         if (now)
             index = std::uint32_t(now - config->cues);
-        // A resizable effect is reborn at a new size: its radius is read when
-        // a particle is born, so a burst would otherwise keep its old size.
         const bool resized = now && slot.sized &&
                              (now->scale != slot.cue.scale ||
                               now->cp1_radius != slot.cue.cp1_radius);
@@ -661,7 +644,7 @@ void Reconciler::frame(Backend& backend, const Config* config, double t, bool ac
                 now && now->same_identity(slot.cue) && t >= now->end() && !resized;
             release(backend, slot, natural_end);
         } else {
-            slot.cue = *now;  // timing and look follow the publication
+            slot.cue = *now;
         }
     }
     for (std::uint32_t i = 0; i < n; ++i) {
@@ -677,7 +660,6 @@ void Reconciler::frame(Backend& backend, const Config* config, double t, bool ac
         float origin[3]{}, angles[3]{};
         const bool placed = resolve && resolve(context, cue, t, origin, angles);
         if (!slot) {
-            // Wait for the size spec, so the first burst is born at its size.
             if (!placed || states[i] == SpecState::Loading)
                 continue;
             for (Slot& candidate : slots_)
@@ -741,8 +723,6 @@ void Reconciler::frame(Backend& backend, const Config* config, double t, bool ac
     }
     counts_.active_count = std::uint32_t(live_handles());
 }
-
-// ----- PreviewController -----------------------------------------------------------
 
 void PreviewController::forget() noexcept {
     handle_ = -1;
@@ -825,4 +805,4 @@ void PreviewController::frame(Backend& backend, const PreviewRequest& request,
     }
 }
 
-}  // namespace dolly::stage_fx
+}

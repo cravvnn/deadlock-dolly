@@ -18,16 +18,11 @@
 namespace dolly::lens_rain_runtime {
 namespace {
 
-// Weather rain rate that counts as full rain on the lens: the Rain storm preset at its
-// default intensity and density. Stronger rain stays full.
 constexpr float kFullRainRate = 1.2f;
-// Steady wind speed (world units per second) that counts as strong wind on the lens.
 constexpr float kStrongWind = 400.0f;
 
-// ---- editor block (worker -> Present) ----
 std::shared_ptr<const lens_rain::WireExtras> gBlock;
 
-// ---- rendered view (view thread -> Present) ----
 struct View {
     bool valid = false;
     double time = 0.0;
@@ -35,7 +30,6 @@ struct View {
     double shot_phase = -1.0;
     float position[3]{};
     float angles[3]{};
-    // The authored camera's motion at this frame (t - step, t), when known.
     bool motion_known = false;
     float velocity[3]{};
     float angular_velocity[3]{};
@@ -43,7 +37,6 @@ struct View {
 std::mutex gViewMutex;
 View gView;
 
-// ---- Present-thread state ----
 lens_rain::Simulator gSimulator;
 lens_rain::Renderer gRenderer;
 double gLastShotPhase = -1.0;
@@ -52,7 +45,6 @@ lens_rain::Vec3 vec(float x, float y, float z) {
     return {x, y, z};
 }
 
-// The game's AngleVectors: pitch down is positive, yaw turns left, roll banks.
 void basis(const float angles[3], lens_rain::Inputs& in) {
     constexpr float kRad = 3.14159265358979f / 180.0f;
     const float sp = std::sin(angles[0] * kRad), cp = std::cos(angles[0] * kRad);
@@ -65,17 +57,17 @@ void basis(const float angles[3], lens_rain::Inputs& in) {
 
 bool draws_on_this_plate() noexcept {
     switch (video::current_plate()) {
-    case video::Plate::Unspecified: // no recording, or an older editor: the live view
+    case video::Plate::Unspecified:
     case video::Plate::Color:
         return true;
     case video::Plate::World:
         return !video::clean_world_plate();
     default:
-        return false; // Players, both Effects takes and Depth stay dry
+        return false;
     }
 }
 
-} // namespace
+}
 
 void poll_editor_block(const unsigned char* memory) noexcept {
     if (!memory)
@@ -120,8 +112,6 @@ void publish_view(double replay_time, bool seeking, const float position[3], con
         next.angles[i] = angles[i];
     }
     if (velocity && angular_velocity) {
-        // The authored motion is known; a cut (non-finite or past the bounds)
-        // reads as a still camera rather than a guess.
         next.motion_known = true;
         bool bounded = true;
         for (int i = 0; i < 3; ++i)
@@ -166,8 +156,6 @@ void render(ID3D11Device* device, ID3D11DeviceContext* context,
             return;
         }
         if (is_pip_capture) {
-            // A camera-preview PiP frame: the glass shows the drops as the main
-            // view left them; nothing is simulated or remembered.
             if (!gSimulator.initialized() || !draws_on_this_plate())
                 return;
             Microsoft::WRL::ComPtr<ID3D11Resource> pip_resource;
@@ -198,8 +186,6 @@ void render(ID3D11Device* device, ID3D11DeviceContext* context,
 
         lens_rain::Inputs in;
         in.replay_time = view.time;
-        // A shot that starts playing (or starts over) restarts the lens at that frame,
-        // so the lens never depends on the lead-in or on earlier playback.
         const bool shot_started = view.shot_phase >= 0.0 &&
                                   (gLastShotPhase < 0.0 || view.shot_phase + 1e-6 < gLastShotPhase);
         gLastShotPhase = view.shot_phase;
@@ -207,8 +193,6 @@ void render(ID3D11Device* device, ID3D11DeviceContext* context,
         in.aspect = static_cast<float>(desc.Width) / static_cast<float>(desc.Height);
         in.position = vec(view.position[0], view.position[1], view.position[2]);
         basis(view.angles, in);
-        // Motion reaction: the authored camera's motion while a shot plays; live,
-        // the simulator measures the bounded pose delta between frames itself.
         in.motion_reaction = controls->motion_reaction;
         if (in.motion_reaction > 0.0f && view.motion_known) {
             in.motion_known = true;
@@ -223,8 +207,6 @@ void render(ID3D11Device* device, ID3D11DeviceContext* context,
             in.wind = vec(weather.wind_xy[0] / kStrongWind, weather.wind_xy[1] / kStrongWind, 0.0f);
             in.cover = weather.under_cover;
         }
-        // The lens keeps simulating on every plate so separate takes of one shot see the
-        // same water; only the drawing follows the plate.
         gSimulator.advance(controls->look, in);
         if (!draws_on_this_plate())
             return;
@@ -239,4 +221,4 @@ void release() noexcept {
     gLastShotPhase = -1.0;
 }
 
-} // namespace dolly::lens_rain_runtime
+}

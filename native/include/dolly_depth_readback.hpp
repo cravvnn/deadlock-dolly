@@ -12,17 +12,13 @@ namespace dolly::depth {
 enum class ReadbackResult { ready, pending, full, empty, invalid, failed };
 struct ProjectionBuffer {
     ID3D11Buffer* buffer = nullptr;
-    std::uint32_t offset = 0, bytes = 0; // bytes=0 means remaining buffer bytes.
+    std::uint32_t offset = 0, bytes = 0;
 };
 struct RawFrame {
     Frame frame;
     Format format = Format::d24s8;
-    // Owned, tightly packed, top-down bytes. No GPU pointers cross to a writer.
     std::vector<unsigned char> pixels;
 };
-// One render-thread owner, serialized with resize. Three fixed-capacity slots;
-// no waits, encoder calls or filesystem work. Source selection happens before
-// enqueue: its metadata must describe the same scene sample as the color copy.
 class Readback {
 public:
     Readback();

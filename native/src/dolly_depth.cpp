@@ -16,7 +16,7 @@ bool dimensions(std::uint32_t width, std::uint32_t height) noexcept {
            std::uint64_t(width) * height <= kMaxPixels;
 }
 bool distance_value(float value) noexcept {
-    return value > 0 && !std::isnan(value); // Allows +infinity, never -infinity.
+    return value > 0 && !std::isnan(value);
 }
 std::uint32_t u32(const unsigned char* bytes) noexcept {
     return std::uint32_t(bytes[0]) | (std::uint32_t(bytes[1]) << 8) |
@@ -89,7 +89,6 @@ bool Projection::valid() const noexcept {
     const double determinant = a * d - b * c;
     if (!std::isfinite(determinant) || determinant == 0)
         return false;
-    // The projection cannot have a pole inside the visible 0..1 depth range.
     if (c != 0) {
         const double pole = -d / c;
         if (pole > 0 && pole < 1)
@@ -122,15 +121,9 @@ bool read_per_view_projection(const void* bytes, std::size_t size, std::uint32_t
     Projection candidate{{at(256), at(260), at(264), at(268)}, at(368), at(372)};
     if (!candidate.valid())
         return false;
-    // A depth-only inverse is insufficient for oblique projections whose Z/W
-    // depends on pixel X/Y. Reject them until full inverse projection is used.
     for (unsigned index : {8u, 9u, 12u, 13u})
         if (!near(at(192 + index * 4), 0))
             return false;
-    // Temporal antialiasing offsets clip X/Y by a subpixel amount without
-    // changing Z/W. Keep those sampled offsets, bounded to one scene pixel
-    // after normalizing by the perspective W scale. The other cross-axis and
-    // translation entries remain structural zeros.
     for (unsigned index : {1u, 3u, 4u, 7u})
         if (!near(at(192 + index * 4), 0))
             return false;
@@ -150,8 +143,6 @@ bool read_per_view_projection(const void* bytes, std::size_t size, std::uint32_t
         return false;
     if (!near(at(140), 0) || !near(at(156), 0) || !near(at(172), 0) || !near(at(188), 1))
         return false;
-    // Three orthonormal view axes, consistent with the separately supplied
-    // up/forward and camera position. This rejects unrelated 640-byte buffers.
     for (unsigned axis = 0; axis < 3; ++axis) {
         double origin = at(176 + axis * 4);
         for (unsigned component = 0; component < 3; ++component)
@@ -178,8 +169,6 @@ bool read_per_view_projection(const void* bytes, std::size_t size, std::uint32_t
         !(std::isinf(far_clip) ? std::isinf(at(380)) && at(380) > 0
                                : near(at(380), far_clip, .001)))
         return false;
-    // Retained calibration for the camera bundle: the values above are already
-    // verified; copy them and keep every recorded number finite.
     for (unsigned index = 0; index < 16; ++index) {
         candidate.view_matrix[index] = at(128 + index * 4);
         candidate.projection_matrix[index] = at(192 + index * 4);
@@ -261,8 +250,8 @@ bool write_exr(std::ostream& output, const Frame& frame, const float* pixels, st
     append(header, 20000630);
     append(header, 2);
     std::string channels("Z", 2);
-    append(channels, 2); // FLOAT, no conversion to HALF.
-    append(channels, 0); // pLinear and three reserved bytes.
+    append(channels, 2);
+    append(channels, 0);
     append(channels, 1);
     append(channels, 1);
     channels.push_back(0);

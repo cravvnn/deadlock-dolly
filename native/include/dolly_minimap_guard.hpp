@@ -8,9 +8,6 @@ struct MinimapIconLayout {
     std::uintptr_t range_offset;
 };
 
-// A current capture-point/ability icon can survive reconstruction without its
-// CastRange child. Do not enter the stock update's unconditional dereference.
-// All other entries, callers, objects and game modes keep the stock behavior.
 template <class Read, class Replay>
 bool incomplete_minimap_icon(bool reviewed_caller, const MinimapIconLayout& layout,
                              std::uintptr_t self, std::uintptr_t icon, Read read,

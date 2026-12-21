@@ -21,7 +21,6 @@ struct Recipe {
     float precipitation_rate;
 };
 
-// Indexed by Preset.
 constexpr Recipe kRecipes[kPresetCount] = {
     {dolly::env::AtmospherePreset::Off, 1.0f, 1.0f, Precipitation::None, 0.0f},
     {dolly::env::AtmospherePreset::Snow, 0.45f, 0.8f, Precipitation::Snow, 0.5f},
@@ -33,7 +32,7 @@ constexpr Recipe kRecipes[kPresetCount] = {
     {dolly::env::AtmospherePreset::AshEmbers, 0.8f, 1.0f, Precipitation::Ash, 0.6f},
 };
 
-} // namespace
+}
 
 Settings preset_settings(Preset preset) noexcept {
     const auto index = static_cast<std::uint32_t>(preset);
@@ -157,7 +156,7 @@ std::string map_name(const Wire& wire) {
             return {};
         name.push_back(c);
     }
-    return {}; // not terminated
+    return {};
 }
 
 Resolved resolve(const Settings& settings) noexcept {
@@ -186,8 +185,6 @@ Resolved resolve(const Settings& settings) noexcept {
 
     r.precipitation.kind = recipe.precipitation;
     r.precipitation.rate = recipe.precipitation_rate * settings.intensity * settings.density;
-    // Heavier snowfall or blowing sand fills tracks in faster: about two minutes for snow and
-    // one for sand at the presets' defaults.
     const bool snow = recipe.atmosphere == dolly::env::AtmospherePreset::Snow;
     r.render.trail_fill_seconds =
         (snow ? 120.0f : 60.0f) / std::max(settings.intensity * settings.density, 0.2f);
@@ -227,15 +224,12 @@ bool terminated(const char (&text)[kPathBytes]) noexcept {
 
 constexpr char kFileMagicV2[8] = {'D', 'L', 'Y', 'T', 'R', 'K', '0', '2'};
 constexpr char kFileMagic[8] = {'D', 'L', 'Y', 'T', 'R', 'K', '0', '3'};
-// More than any replay needs (12 heroes + chess pieces, 15 cells a second, for over three hours).
 constexpr std::uint32_t kMaxCells = 2u * 1024u * 1024u;
 constexpr std::uint32_t kMaxRanges = 1u << 20;
-// Broken over gaps longer than half a second or speeds above what the entity reaches.
-constexpr std::int32_t kGapCells = 7; // 7/15 s
+constexpr std::int32_t kGapCells = 7;
 constexpr float kMaxSpeed = 1200.0f;
 // Solomon's chess pieces slide across the ground at 1500-2500 u/s (and leap up to ~3400 u/s).
 constexpr float kPieceMaxSpeed = 4000.0f;
-// Cells cover replay times up to about two years; far beyond any replay.
 constexpr double kMaxTime = 0x3fffffff * kStep;
 
 bool joins(std::int32_t ga, const float a[3], std::int32_t gb, const float b[3],
@@ -260,13 +254,12 @@ dolly::env::TrailSegment make_segment(std::int32_t ga, const float a[3], std::in
     return seg;
 }
 
-// Grid cells whose times lie inside [start, end].
 std::pair<std::int64_t, std::int64_t> grid_range(double start, double end) {
     return {static_cast<std::int64_t>(std::ceil(start / kStep - 1e-6)),
             static_cast<std::int64_t>(std::floor(end / kStep + 1e-6))};
 }
 
-} // namespace
+}
 
 std::optional<Controls> decode(const Wire& wire) {
     if (std::memcmp(wire.magic, kWireMagic, sizeof(kWireMagic)) != 0 || wire.abi != kWireAbi ||
@@ -304,7 +297,7 @@ bool Store::add(std::uint32_t slot, std::int32_t grid, const float pos[3]) {
         hit = heroes_.insert(hit, {slot, Hero{}});
     auto& cells = hit->second.cells;
     const std::array<float, 3> p{pos[0], pos[1], pos[2]};
-    if (cells.empty() || cells.back().first < grid) { // live playback: always at the end
+    if (cells.empty() || cells.back().first < grid) {
         cells.emplace_back(grid, p);
         ++cells_;
         return true;
@@ -312,7 +305,7 @@ bool Store::add(std::uint32_t slot, std::int32_t grid, const float pos[3]) {
     const auto it = std::lower_bound(cells.begin(), cells.end(), grid,
                                      [](const auto& c, std::int32_t g) { return c.first < g; });
     if (it != cells.end() && it->first == grid)
-        return false; // written once, never changed
+        return false;
     cells.insert(it, {grid, p});
     ++cells_;
     return true;
@@ -346,12 +339,11 @@ bool Store::add_piece(std::uint32_t slot, std::int32_t grid, const float pos[3])
 bool Store::add_seen(double t0, double t1) {
     if (!std::isfinite(t0) || !std::isfinite(t1) || t1 < t0 || t0 < 0.0 || t1 > kMaxTime)
         return false;
-    // Ranges closer than half a cell are one range.
     const double join = 0.5 * kStep;
     if (!seen_.empty() && seen_.back().first <= t0 && t0 <= seen_.back().second + join) {
         if (t1 <= seen_.back().second)
             return false;
-        seen_.back().second = t1; // the common case
+        seen_.back().second = t1;
         return true;
     }
     if (seen_.size() >= kMaxRanges)
@@ -400,7 +392,6 @@ void Store::adopt(const Store& from_replay) {
                 mine == dst.end() || (theirs != src.end() && theirs->first <= mine->first);
             Hero hero;
             const std::uint32_t slot = take_mine ? mine->first : theirs->first;
-            // Kept cells outside the replay's time, then the replay's cells, in grid order.
             std::vector<std::pair<std::int32_t, std::array<float, 3>>> kept;
             if (take_mine)
                 for (const auto& c : mine->second.cells)
@@ -436,7 +427,7 @@ std::size_t Store::add_step(double t0, double t1, std::uint32_t slot, const floa
     if (!std::isfinite(t0) || !std::isfinite(t1) || !(t1 > t0) || t0 < 0.0 || t1 > kMaxTime)
         return 0;
     if (fixed_at(t0) && fixed_at(t1))
-        return 0; // the replay file already gave this time
+        return 0;
     std::size_t n = 0;
     const auto first = static_cast<std::int64_t>(std::floor(t0 / kStep)) + 1;
     const auto last = static_cast<std::int64_t>(std::floor(t1 / kStep));
@@ -517,7 +508,7 @@ Store::InsertEffect Store::insert_effect(std::uint32_t slot, std::int32_t grid) 
     const auto it = std::lower_bound(cells.begin(), cells.end(), grid,
                                      [](const auto& c, std::int32_t g) { return c.first < g; });
     if (it == cells.end() || it->first != grid || it + 1 == cells.end())
-        return effect; // newest: only its own segment is new
+        return effect;
     const auto& next = *(it + 1);
     effect.next = next.first;
     if (it != cells.begin()) {
@@ -584,7 +575,7 @@ bool Store::load(const std::string& utf8_path, std::string* error) {
     try {
         const auto path = std::filesystem::u8path(utf8_path);
         if (!std::filesystem::exists(path))
-            return true; // nothing seen yet
+            return true;
         std::ifstream in(path, std::ios::binary);
         char magic[8]{};
         std::uint32_t head[2]{};
@@ -649,6 +640,6 @@ bool Store::load(const std::string& utf8_path, std::string* error) {
     }
 }
 
-} // namespace trails
+}
 
-} // namespace dolly::weather
+}

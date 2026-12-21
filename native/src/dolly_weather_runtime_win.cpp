@@ -42,11 +42,9 @@ using Microsoft::WRL::ComPtr;
 
 namespace {
 
-// ---- editor block (worker -> Present) ----
 std::shared_ptr<const weather::Wire> gBlock;
 std::atomic<float> gDofFocusDistance{0.0f};
 std::atomic<float> gDofStrength{0.0f};
-// The shot's atmosphere (fog layer and sky swap): drawn with the weather or on its own.
 std::shared_ptr<const atmosphere::Wire> gAtmoBlock;
 std::shared_ptr<const atmosphere::WireExt> gAtmoExtBlock;
 
@@ -55,32 +53,21 @@ void apply_atmo_ext(atmosphere::Settings& out) noexcept {
     if (ext)
         atmosphere::decode_ext(*ext, out.sky_tint);
 }
-// ---- hero trails (bridge worker + view thread -> Present) ----
 std::shared_ptr<const weather::trails::Wire> gTrailsBlock;
-// This replay's hero track store: filled while the replay plays (the view thread), saved by
-// the bridge worker, drawn from by Present. Cells are written once, so a frame depends only
-// on its time.
 struct TrackStore {
-    std::string path; // the store file (empty: no replay open)
+    std::string path;
     weather::trails::Store store;
-    // Bumped whenever cells change anywhere but at a hero's newest end (a load, a cell filled
-    // in behind others): Present then rebuilds every segment instead of adding the new ones.
     std::uint64_t generation = 1;
-    // Cells added at a hero's newest end since this generation: (slot, grid).
     std::vector<std::pair<std::uint32_t, std::int32_t>> journal;
     bool dirty = false;
-    std::chrono::steady_clock::time_point changed; // when cells or seen time were last added
-    // The previous playing frame, to fill the cells between it and this one.
+    std::chrono::steady_clock::time_point changed;
     double prev_time = -1.0;
     std::vector<std::pair<std::uint32_t, std::array<float, 3>>> prev;
-    std::string replay;   // the replay the store belongs to (its file name, no extension)
-    // The replay reader's file beside the store (<store>.replay) and its write time when
-    // adopted (0: none yet).
+    std::string replay;
     std::filesystem::file_time_type adopted{};
-    std::string playing;  // the replay the game has loaded, as last published
+    std::string playing;
 };
 
-// A replay's file name without folders or extension, lower case ("139468139").
 std::string replay_stem(const char* name) {
     std::string s = name ? name : "";
     const auto slash = s.find_last_of("/\\");
@@ -98,7 +85,6 @@ std::string replay_stem(const char* name) {
     return s;
 }
 
-// The open store belongs to the replay the game is playing.
 bool store_matches(const TrackStore& t) {
     return !t.path.empty() && !t.replay.empty() && t.replay == t.playing;
 }
@@ -106,13 +92,10 @@ std::mutex gTrailsMutex;
 TrackStore gTracks;
 std::atomic<bool> gTracksOn{false};
 
-// ---- replay clock (view thread -> Present) ----
 std::atomic<double> gReplayTime{-1.0};
 std::atomic<double> gTickInterval{1.0 / 64.0};
 std::atomic<bool> gPlaying{false};
 std::atomic<bool> gSeeking{false};
-// The heroes seen by the same view as the clock, kept with that clock's time so a frame
-// never pairs one replay time with another time's positions.
 struct Heroes {
     double time = -1.0;
     uint32_t count = 0;
@@ -120,34 +103,21 @@ struct Heroes {
 };
 std::mutex gHeroesMutex;
 Heroes gHeroes;
-// Hero wake radius (world units): a little wider than a hero's capsule.
 constexpr float kHeroWakeRadius = 56.0f;
 
-// ---- Stage plumes (game thread writes, Present thread reads) ----
 std::mutex gEmittersMutex;
 std::array<env::DirectionalEmitter, env::kMaxFluidEmitters> gEmitters{};
 std::atomic<uint32_t> gEmitterCount{0};
 
-// ---- Localized fog volumes & scatter lights (L3-11) ----
 std::mutex gFogVolumesMutex;
 std::array<fog::FogVolume, fog::kMaxFogVolumes> gFogVolumes{};
 std::atomic<uint32_t> gFogVolumeCount{0};
 std::array<fog::StageLightScatter, fog::kMaxFogScatterLights> gFogScatterLights{};
 std::atomic<uint32_t> gFogScatterLightCount{0};
 
-// ---- Present-thread state ----
 std::filesystem::path cache_directory();
 void set_status(const char* text) noexcept;
 
-// GPU timing for the weather pass, for evidence-based tuning. Active only while
-// <cache>/profile exists (checked every 2 s). Queries are read a few frames later
-// without flushing or waiting, so profiling never stalls the game.
-// Development-only: while <cache>/snap exists, write the back buffer as composited by the
-// weather pass (before ReShade, capture and the UI) 2 s after each new weather block, as a
-// BMP beside the status log. It shows exactly what the GPU produced, unlike desktop capture.
-// A test script can also ask for one frame by name: write a label (letters, digits, '-'
-// and '_') into <cache>/snap-now; the next weather frame is saved as snap-<label>.bmp and
-// the request file is removed, so frames can be taken at a paused replay tick on demand.
 struct Snapshot {
     uint32_t block = 0;
     ULONGLONG due = 0;
@@ -185,8 +155,6 @@ void maybe_snapshot(ID3D11Device* device, ID3D11DeviceContext* ctx, ID3D11Textur
                     label = "now";
                 std::filesystem::remove(request, ec);
                 if (write_snapshot(device, ctx, back_buffer, dir / ("snap-" + label + ".bmp"))) {
-                    // The replay time each frame was drawn at, so a script can tell a running
-                    // weather clock from a frozen one.
                     if (FILE* f = _wfopen((dir / L"snaps.txt").c_str(), L"ab")) {
                         std::fprintf(f, "%s time %.4f playing %d\n", label.c_str(),
                                      gReplayTime.load(std::memory_order_relaxed),
@@ -254,7 +222,7 @@ bool write_snapshot(ID3D11Device* device, ID3D11DeviceContext* ctx, ID3D11Textur
             std::memcpy(header + 10, &offset, 4);
             std::memcpy(header + 14, &info, 4);
             std::memcpy(header + 18, &w, 4);
-            std::memcpy(header + 22, &h, 4); // negative: rows stored top-down
+            std::memcpy(header + 22, &h, 4);
             std::memcpy(header + 26, &planes, 2);
             std::memcpy(header + 28, &bits, 2);
             std::memcpy(header + 34, &image, 4);
@@ -282,7 +250,7 @@ bool write_snapshot(ID3D11Device* device, ID3D11DeviceContext* ctx, ID3D11Textur
 
 class GpuProfiler {
 public:
-    static constexpr int kMarks = 6; // start, copies, view, fluid, atmosphere, precipitation
+    static constexpr int kMarks = 6;
     void initialize(ID3D11Device* device) noexcept {
         D3D11_QUERY_DESC dj{D3D11_QUERY_TIMESTAMP_DISJOINT, 0};
         D3D11_QUERY_DESC ts{D3D11_QUERY_TIMESTAMP, 0};
@@ -306,7 +274,7 @@ public:
             return;
         const int index = static_cast<int>(next_ % slots_.size());
         if (slots_[index].pending)
-            return; // the GPU has not finished that frame yet; skip timing this one
+            return;
         current_ = index;
         ++next_;
         slots_[index].marks = 0;
@@ -399,7 +367,6 @@ private:
     ULONGLONG checked_ = 0, since_ = 0;
 };
 
-// A sky image read or built off the Present thread (files can take a while to decode).
 struct LoadedSky {
     bool ok = false;
     bool cube = false;
@@ -415,14 +382,12 @@ struct SkyLoad {
 };
 
 struct Gpu {
-    ID3D11Device* device = nullptr; // identity only; resources hold their own references
-    // The view builder and atmosphere passes need no shader prep or map grid, so the fog
-    // layer and sky swap also draw with the weather Off.
+    ID3D11Device* device = nullptr;
     bool base_ready = false;
     bool weather_ready = false;
     atmosphere::RendererDX11 atmo;
-    std::string sky_key;  // the sky uploaded to `atmo` ("" none)
-    std::string sky_failed; // a sky whose load failed, retried after sky_retry
+    std::string sky_key;
+    std::string sky_failed;
     ULONGLONG sky_retry = 0;
     std::unique_ptr<SkyLoad> sky_load;
     env::WindFluidSolverDX11 solver;
@@ -435,36 +400,29 @@ struct Gpu {
     ComPtr<ID3D11Texture2D> depth;
     ComPtr<ID3D11ShaderResourceView> depth_srv;
     D3D11_TEXTURE2D_DESC depth_desc{};
-    // A frozen secondary view's own copies (RenderOptions::freeze_simulation), so a preview
-    // at another size never reallocates the main viewport's.
     ComPtr<ID3D11Texture2D> pip_color;
     ComPtr<ID3D11ShaderResourceView> pip_color_srv;
     D3D11_TEXTURE2D_DESC pip_color_desc{};
     ComPtr<ID3D11Texture2D> pip_depth;
     ComPtr<ID3D11ShaderResourceView> pip_depth_srv;
     D3D11_TEXTURE2D_DESC pip_depth_desc{};
-    // The track store, its generation and window whose segments are uploaded, and how much
-    // of the store's journal of new cells has been added since.
     std::string trails_path;
     std::uint64_t trails_generation = 0;
     double trails_start = -1.0, trails_end = -1.0;
     std::size_t trails_journal = 0;
-    std::string grid_map;                              // map whose grid is uploaded to the solver
-    std::shared_ptr<const map_grid::MapGrid> grid_cpu; // the same grid, for CPU queries
-    // The drift potential uploaded to the coating, and what it was baked from.
+    std::string grid_map;
+    std::shared_ptr<const map_grid::MapGrid> grid_cpu;
     const map_grid::MapGrid* drift_grid = nullptr;
-    const map_grid::MapGrid* reach_grid = nullptr; // the grid the wall-reach map is from
-    int drift_direction = -1; // wind direction, whole degrees
-    int drift_strength = -1;  // wind shaping, hundredths
-    bool failed = false; // shader or resource creation failed for this device
+    const map_grid::MapGrid* reach_grid = nullptr;
+    int drift_direction = -1;
+    int drift_strength = -1;
+    bool failed = false;
     GpuProfiler profiler;
 };
 std::unique_ptr<Gpu> gGpu;
 constexpr uint32_t kIdleReclaimFrames = 120;
 uint32_t gIdleFrames = 0;
 
-// The camera-preview PiP's full-resolution input copies (its own colour and
-// depth, so a PiP capture never disturbs the main view's copies).
 void reclaim_pip_copies() noexcept {
     if (!gGpu)
         return;
@@ -476,10 +434,6 @@ void reclaim_pip_copies() noexcept {
     gGpu->pip_depth_desc = {};
 }
 
-// Reclaim GPU render targets, fluid ping-pong textures, and sky textures after
-// sustained idle time when weather, atmosphere, wet ground and plumes are all
-// off. Keeps `grid_cpu` so Stage Mode ground height queries stay available;
-// surfaces re-allocate lazily with identical quality when re-enabled.
 void reclaim_gpu_surfaces() noexcept {
     if (!gGpu)
         return;
@@ -513,14 +467,9 @@ void reclaim_gpu_surfaces() noexcept {
     gGpu->failed = false;
 }
 
-// The drift potential is baked at half the grid's resolution (44 u cells on Midtown): it
-// says where and how much, the shader draws every edge from depth and noise.
 constexpr uint32_t kDriftCells = 512;
-// Wind speed (u/s) at which the wind's shaping of the drifts is full.
 constexpr float kDriftFullWind = 400.0f;
 
-// Rebakes the drift potential when the map or the steady wind changes. It depends only on
-// the grid and the shot's settings, so every replay time and export sees the same drifts.
 void ensure_drift(Gpu& gpu, const weather::Settings& settings) {
     if (!gpu.grid_cpu)
         return;
@@ -541,28 +490,22 @@ void ensure_drift(Gpu& gpu, const weather::Settings& settings) {
         *gpu.grid_cpu, std::cos(float(degrees) * kDegToRad), std::sin(float(degrees) * kDegToRad),
         float(strength) / 100.0f, kDriftCells);
     if (drift.empty() || !gpu.env.set_drift_map(kDriftCells, drift.data()))
-        gpu.env.set_drift_map(0, nullptr); // even cover rather than a stale map
+        gpu.env.set_drift_map(0, nullptr);
 }
 
-
-// ---- map grid bake (background thread -> Present) ----
 struct Bake {
     std::string map;
     std::future<std::shared_ptr<map_grid::MapGrid>> result;
 };
-// gBake, gFailedMap and gGridCache are shared by the Present thread (ensure_grid) and the
-// editor poll thread (start_map_grid_prep, which starts the bake as soon as weather arrives).
 std::mutex gBakeMutex;
 std::unique_ptr<Bake> gBake;
-std::string gFailedMap; // a map whose bake failed; not retried until it changes
-// The last grid baked or loaded, kept for the process so a reclaim or a new device uploads
-// it again without another load.
+std::string gFailedMap;
 struct GridCache {
     std::string map;
     std::shared_ptr<map_grid::MapGrid> grid;
 };
 GridCache gGridCache;
-std::string gBakedFrom; // VPK stem the last successful bake used (may be the fallback)
+std::string gBakedFrom;
 std::mutex gBakedFromMutex;
 
 char gStatus[512] = "weather off";
@@ -570,8 +513,6 @@ std::mutex gStatusMutex;
 
 std::filesystem::path cache_directory();
 
-// The status line changes rarely; each change is appended to weather-status.log in
-// the map-grid cache folder so a live session can be diagnosed afterwards.
 void set_status(const char* text) noexcept {
     std::lock_guard<std::mutex> lock(gStatusMutex);
     if (std::strncmp(gStatus, text, sizeof(gStatus)) == 0)
@@ -620,9 +561,6 @@ std::shared_ptr<map_grid::MapGrid> bake_grid(std::string map) {
     map_grid::BakeOptions options;
     options.grid_n = 1024;
     std::string error;
-    // Match replays (including Street Brawl) name their map "start" in the header;
-    // start.vpk is a stub with no world physics. Matches are played on dl_midtown, so a
-    // named map that is missing or has no collision falls back to it.
     for (const std::string& name : {map, std::string("dl_midtown")}) {
         const auto vpk = maps / (name + ".vpk");
         std::error_code ec;
@@ -677,8 +615,6 @@ bool shaders_ready() noexcept {
     return gPrepDone.load();
 }
 
-// The view builder, the atmosphere passes and the profiler: everything the fog layer and
-// sky swap need.
 bool ensure_base(ID3D11Device* device) {
     if (!gGpu || gGpu->device != device) {
         gGpu = std::make_unique<Gpu>();
@@ -775,9 +711,6 @@ LoadedSky load_sky(atmosphere::SkyKind kind, std::uint32_t index, std::string pa
     return out;
 }
 
-// Keeps the shot's sky uploaded: loads a new choice on a worker, then uploads it here (on
-// the Present thread). An export waits for the load so every recorded frame has its sky.
-// Returns whether the requested sky is ready to draw.
 bool ensure_sky(Gpu& gpu, ID3D11DeviceContext* ctx, const atmosphere::Settings& atmo,
                 bool exporting) {
     (void)ctx;
@@ -799,7 +732,7 @@ bool ensure_sky(Gpu& gpu, ID3D11DeviceContext* ctx, const atmosphere::Settings& 
                 gpu.sky_load.reset();
             } else if (gpu.sky_load->result.wait_for(std::chrono::seconds(0)) !=
                        std::future_status::ready) {
-                return false; // let the load in flight finish first (never block on it)
+                return false;
             }
         }
         if (!exporting && key == gpu.sky_failed && GetTickCount64() < gpu.sky_retry)
@@ -838,9 +771,6 @@ bool ensure_sky(Gpu& gpu, ID3D11DeviceContext* ctx, const atmosphere::Settings& 
     return true;
 }
 
-// Starts loading (or baking) `map`'s grid on a worker unless it is loaded, in flight or
-// failed. Any thread: the editor poll thread calls it as soon as weather arrives, so the
-// grid loads alongside the shader prep instead of after it. Caller holds gBakeMutex.
 bool start_bake_locked(const std::string& map) {
     if (map.empty() || map == gFailedMap || gBake || (gGridCache.grid && gGridCache.map == map))
         return false;
@@ -864,7 +794,6 @@ void start_map_grid_prep(const std::string& map) noexcept {
     }
 }
 
-// The grid for `map` is uploaded once its background bake finishes.
 bool ensure_grid(const std::string& map) {
     Gpu& gpu = *gGpu;
     if (gpu.grid_map == map && gpu.solver.has_grid())
@@ -876,10 +805,8 @@ bool ensure_grid(const std::string& map) {
         if (map.empty() || map == gFailedMap)
             return false;
         if (gGridCache.grid && gGridCache.map == map) {
-            grid = gGridCache.grid; // loaded before (a reclaim or a new device): upload again
+            grid = gGridCache.grid;
         } else {
-            // Never drop an unfinished future: its destructor would block this frame until
-            // the old bake ends. A different map waits for the bake in flight to finish first.
             if (gBake && gBake->map != map) {
                 if (gBake->result.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
                     return false;
@@ -955,8 +882,6 @@ DXGI_FORMAT typeless_depth(DXGI_FORMAT format, DXGI_FORMAT& srv_format) {
     }
 }
 
-// The textures one view's inputs are copied into (the main viewport's, or a frozen
-// secondary view's).
 struct InputCopies {
     ComPtr<ID3D11Texture2D>& color;
     ComPtr<ID3D11ShaderResourceView>& color_srv;
@@ -966,7 +891,6 @@ struct InputCopies {
     D3D11_TEXTURE2D_DESC& depth_desc;
 };
 
-// Copies the back buffer and the scene depth into textures the passes can sample.
 bool copy_inputs(ID3D11Device* device, ID3D11DeviceContext* ctx, ID3D11Texture2D* back_buffer,
                  ID3D11Texture2D* scene_depth, InputCopies gpu, bool quiet = false) {
     D3D11_TEXTURE2D_DESC cd{};
@@ -1029,10 +953,8 @@ bool copy_inputs(ID3D11Device* device, ID3D11DeviceContext* ctx, ID3D11Texture2D
     return true;
 }
 
-} // namespace
+}
 
-// Adopts the replay reader's cells for the open store `path` when their file is newer than
-// the ones adopted (`always`: whenever the file exists, as when the store was just opened).
 void adopt_replay_cells(const std::string& path, bool always) {
     try {
         const auto seed = std::filesystem::u8path(path + ".replay");
@@ -1054,7 +976,7 @@ void adopt_replay_cells(const std::string& path, bool always) {
             set_status(text);
             std::lock_guard<std::mutex> lock(gTrailsMutex);
             if (gTracks.path == path)
-                gTracks.adopted = when; // not again until it changes
+                gTracks.adopted = when;
             return;
         }
         std::lock_guard<std::mutex> lock(gTrailsMutex);
@@ -1065,7 +987,7 @@ void adopt_replay_cells(const std::string& path, bool always) {
         ++gTracks.generation;
         gTracks.journal.clear();
         gTracks.dirty = true;
-        gTracks.changed = std::chrono::steady_clock::time_point{}; // save soon
+        gTracks.changed = std::chrono::steady_clock::time_point{};
         char text[120];
         std::snprintf(text, sizeof(text), "weather: hero tracks from the replay (%zu cells)",
                       read.size());
@@ -1075,8 +997,6 @@ void adopt_replay_cells(const std::string& path, bool always) {
     }
 }
 
-// Opens the replay's track store the editor names (saving the previous one), and saves the
-// open store while it has unsaved cells: every few seconds while playing, at once on a pause.
 void update_trail_recording() noexcept {
     try {
         const auto block = std::atomic_load(&gTrailsBlock);
@@ -1093,7 +1013,6 @@ void update_trail_recording() noexcept {
             std::lock_guard<std::mutex> lock(gTrailsMutex);
             reopen = want != gTracks.path;
             reopen = reopen || want_replay != gTracks.replay;
-            // Once playback has stopped adding (a pause, a stop, a seek), or every 20 s.
             const bool due = now - gTracks.changed > std::chrono::seconds(1) ||
                              now - last_save > std::chrono::seconds(20);
             if (gTracks.dirty && !gTracks.path.empty() && (reopen || due)) {
@@ -1103,8 +1022,6 @@ void update_trail_recording() noexcept {
                 last_save = now;
             }
         }
-        // The replay reader's cells, when its file is new or newer than the one adopted (it is
-        // written once, in the background, after Dolly opens the replay).
         if (!reopen && !want.empty()) {
             static auto last_look = std::chrono::steady_clock::time_point{};
             if (now - last_look > std::chrono::seconds(2)) {
@@ -1118,7 +1035,7 @@ void update_trail_recording() noexcept {
                 {
                     std::lock_guard<std::mutex> lock(gTrailsMutex);
                     if (gTracks.path == save_path)
-                        gTracks.dirty = true; // try again later
+                        gTracks.dirty = true;
                 }
                 char text[200];
                 std::snprintf(text, sizeof(text), "weather: hero tracks not saved (%s)",
@@ -1174,9 +1091,7 @@ void poll_editor_block(const unsigned char* memory) noexcept {
     if (accept_seqlocked(
             memory + weather::kWireOffset, gBlock,
             [](const weather::Wire& w) { return weather::decode(w).has_value(); }, wire)) {
-        start_shader_prep(); // compile ahead of the first weather frame
-        // Load (or bake) the map grid alongside, rather than after the shaders and the first
-        // weather frame: anything that draws with the grid starts it.
+        start_shader_prep();
         const auto settings = weather::decode(wire);
         const auto atmo_block = std::atomic_load(&gAtmoBlock);
         const auto atmo = atmo_block ? atmosphere::decode(*atmo_block) : std::nullopt;
@@ -1201,8 +1116,7 @@ double hero_track_coverage() noexcept {
         const double now = gReplayTime.load(std::memory_order_relaxed);
         std::lock_guard<std::mutex> lock(gTrailsMutex);
         if (gTracks.path != controls->store_path || !store_matches(gTracks))
-            return -1.0; // still opening, or another replay is loaded
-        // The ten seconds up to the moment on screen (where fresh tracks show).
+            return -1.0;
         const double start = std::max(0.0, now - 10.0), end = std::max(now, start + 1e-3);
         double covered = 0.0;
         for (const auto& range : gTracks.store.seen())
@@ -1216,8 +1130,6 @@ double hero_track_coverage() noexcept {
 void publish_clock(double replay_time, double tick_interval, bool playing, bool paused,
                    bool seeking, const float (*heroes)[3], uint32_t hero_count,
                    const uint32_t* slots, const char* replay_name) noexcept {
-    // Hero tracks: every hero seen while the replay moves forward (never paused or seeking),
-    // into this replay's store, on its fixed grid of cells.
     if (gTracksOn.load(std::memory_order_relaxed)) {
         try {
             std::lock_guard<std::mutex> lock(gTrailsMutex);
@@ -1226,7 +1138,7 @@ void publish_clock(double replay_time, double tick_interval, bool playing, bool 
                 std::string stem = replay_stem(replay_name);
                 if (stem != tracks.playing) {
                     tracks.playing = std::move(stem);
-                    ++tracks.generation; // drawn or not, by whether it matches
+                    ++tracks.generation;
                     tracks.journal.clear();
                 }
             }
@@ -1245,10 +1157,6 @@ void publish_clock(double replay_time, double tick_interval, bool playing, bool 
                 }
                 std::sort(now.begin(), now.end(),
                           [](const auto& a, const auto& b) { return a.first < b.first; });
-                // Steps over about five cells (a hitch, a skip) leave their cells to a smoother
-                // pass: a long straight line baked in for good is worse. Heavy weather at 4x
-                // can still take ~0.3 s a frame. Frames without heroes (the roster not read
-                // yet) mark nothing as seen.
                 if (tracks.prev_time >= 0.0 && step > 0.0 && step <= 0.35 && !now.empty() &&
                     !tracks.prev.empty()) {
                     std::vector<std::int32_t> written;
@@ -1263,9 +1171,6 @@ void publish_clock(double replay_time, double tick_interval, bool playing, bool 
                                               before->second.data(), hero.second.data(),
                                               &written);
                         for (const std::int32_t grid : written) {
-                            // Filled in behind later cells: only a joint that already joined
-                            // the cells around it changes what is drawn (a rebuild); otherwise
-                            // its two new joints are added (the one after it as its successor's).
                             const auto effect = tracks.store.insert_effect(hero.first, grid);
                             if (effect.rejoin || tracks.journal.size() > (1u << 20)) {
                                 ++tracks.generation;
@@ -1282,7 +1187,7 @@ void publish_clock(double replay_time, double tick_interval, bool playing, bool 
                                    tracks.dirty;
                     tracks.changed = std::chrono::steady_clock::now();
                 }
-                if (step != 0.0) { // a repeated frame keeps the frame before it
+                if (step != 0.0) {
                     tracks.prev_time = replay_time;
                     tracks.prev.swap(now);
                 }
@@ -1356,8 +1261,6 @@ bool ground_height_at(float x, float y, float ref_z, float& out_z) noexcept {
             return false;        const std::size_t cx = std::min<std::size_t>(std::size_t(fx), g.width - 1);
         const std::size_t cy = std::min<std::size_t>(std::size_t(fy), g.height - 1);
         const std::size_t index = cy * g.width + cx;
-        // Prefer the highest walkable floor at or below the camera (with a small
-        // allowance for curbs/stairs), else fall back to street_z.
         float best = map_grid::kNoFloorZ;
         const auto& floors = g.floor_z[index];
         for (int k = 0; k < map_grid::kFloorLayers; ++k) {
@@ -1396,7 +1299,6 @@ std::atomic<std::uint64_t> gProbeSerial{0};
 std::mutex gProbeResultMutex;
 SurfaceProbeResult gProbeResult;
 
-// Staged copies of a frame's per-view calibration candidates.
 struct CalibrationStage {
     std::array<ComPtr<ID3D11Buffer>, kProbeCalibrationSlots> buffers;
     std::array<std::uint32_t, kProbeCalibrationSlots> bytes{};
@@ -1410,8 +1312,6 @@ struct CalibrationStage {
     }
 };
 
-// Copy the calibration candidates too; the projection is only trusted after
-// read_per_view_projection validates the buffer contents.
 void copy_calibration(ID3D11Device* device, ID3D11DeviceContext* context,
                       const depth::SceneFrame* frame, CalibrationStage& stage) noexcept {
     std::array<depth::ProjectionBuffer, kProbeCalibrationSlots> buffers{};
@@ -1449,8 +1349,6 @@ void copy_calibration(ID3D11Device* device, ID3D11DeviceContext* context,
     }
 }
 
-// Map the staged candidates and pick the one validated projection. `stalled`
-// reports a candidate the GPU has not finished (scanning stops there).
 void resolve_calibration(ID3D11DeviceContext* context, const CalibrationStage& stage,
                          std::uint32_t width, std::uint32_t height, UINT map_flags,
                          depth::Projection& chosen, bool& have_projection, bool& ambiguous,
@@ -1475,7 +1373,6 @@ void resolve_calibration(ID3D11DeviceContext* context, const CalibrationStage& s
             chosen = candidate;
             have_projection = true;
         } else {
-            // Duplicated per-view bindings are fine; conflicting ones are not.
             ambiguous |= chosen.inverse_z != candidate.inverse_z ||
                          chosen.position != candidate.position ||
                          chosen.forward != candidate.forward || chosen.up != candidate.up ||
@@ -1528,7 +1425,6 @@ bool probe_depth_format(DXGI_FORMAT format, DXGI_FORMAT& staging) noexcept {
     case DXGI_FORMAT_D32_FLOAT:
         staging = DXGI_FORMAT_R32_TYPELESS;
         return true;
-    // D32_FLOAT_S8X24: the first four bytes of each texel are the float depth.
     case DXGI_FORMAT_R32G8X24_TYPELESS:
     case DXGI_FORMAT_D32_FLOAT_S8X24_UINT:
         staging = DXGI_FORMAT_R32G8X24_TYPELESS;
@@ -1594,8 +1490,6 @@ bool probe_world_position(const depth::Projection& projection, double device_z, 
     return true;
 }
 
-// Map the pending 1x1 copy and publish its world point. Returns false while the
-// GPU has not finished (or the sample is unusable this frame).
 bool finish_probe(ID3D11DeviceContext* context) noexcept {
     if (!gProbe.pending || !context)
         return false;
@@ -1604,8 +1498,6 @@ bool finish_probe(ID3D11DeviceContext* context) noexcept {
         context->Map(gProbe.staging.Get(), 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT,
                      &mapped);
     if (result == DXGI_ERROR_WAS_STILL_DRAWING) {
-        // After a long stall, leave the staging copy untouched for one frame
-        // before reusing it; never write into a resource the GPU may still read.
         if (++gProbe.attempts > 8) {
             gProbe.pending = false;
             gProbe.attempts = 9;
@@ -1630,7 +1522,7 @@ bool finish_probe(ID3D11DeviceContext* context) noexcept {
                             D3D11_MAP_FLAG_DO_NOT_WAIT, chosen, have_projection, ambiguous,
                             stalled);
         if (stalled)
-            gProbe.attempts = 9; // drop this sample rather than rescan next frame
+            gProbe.attempts = 9;
     }
     gProbe.pending = false;
     float world[3]{};
@@ -1656,7 +1548,7 @@ void issue_probe(ID3D11Device* device, ID3D11DeviceContext* context,
         return;
     if (gProbe.device.Get() != device || gProbe.format != staging_format) {
         gProbe.reset();
-        gProbe.device = device; // ComPtr holds its own reference
+        gProbe.device = device;
         gProbe.format = staging_format;
     }
     if (!gProbe.staging) {
@@ -1673,8 +1565,6 @@ void issue_probe(ID3D11Device* device, ID3D11DeviceContext* context,
             return;
     }
     copy_calibration(device, context, frame, gProbe.calibration);
-    // Screen (CSS pixels) -> scene pixel. The scene target can be smaller than
-    // the recording (internal resolution), so normalize by the requested view.
     const float screen_x = gProbeScreenX.load(std::memory_order_relaxed);
     const float screen_y = gProbeScreenY.load(std::memory_order_relaxed);
     const float view_w = std::max(1.0f, gProbeViewW.load(std::memory_order_relaxed));
@@ -1697,7 +1587,7 @@ void issue_probe(ID3D11Device* device, ID3D11DeviceContext* context,
     gProbe.attempts = 0;
     gProbe.pending = true;
 }
-} // namespace
+}
 
 void request_surface_probe(float screen_x, float screen_y, float view_w, float view_h) noexcept {
     if (!std::isfinite(screen_x) || !std::isfinite(screen_y) || !std::isfinite(view_w) ||
@@ -1737,7 +1627,6 @@ void surface_probe_present(ID3D11Device* device, ID3D11DeviceContext* context,
             return;
         if (!device || !context)
             return;
-        // Layered takes and recordings never service a live placement probe.
         const auto recorder = video::status().state;
         if (recorder == video::State::starting || recorder == video::State::recording ||
             recorder == video::State::finalizing ||
@@ -1763,13 +1652,9 @@ void surface_probe_present(ID3D11Device* device, ID3D11DeviceContext* context,
 }
 
 namespace {
-// ---- drag-start surface snapshot (UI request -> Present full-screen readback) ----
-// One full-screen depth copy per tile drag, taken before the drag's 3D preview
-// exists, decoded into a CPU array of device depth and looked up per frame on
-// the CPU. The staging texture lives only between the copy and its decode.
-constexpr int kSnapshotMaxMisses = 4;       // Presents with no usable depth before giving up
-constexpr int kSnapshotMaxMapWaits = 2;     // non-blocking tries before a blocking map
-constexpr int kSnapshotRecaptureSettle = 2; // Presents skipped when the pose changed mid-drag
+constexpr int kSnapshotMaxMisses = 4;
+constexpr int kSnapshotMaxMapWaits = 2;
+constexpr int kSnapshotRecaptureSettle = 2;
 constexpr double kSnapshotPoseTolerance = 0.1;
 
 enum class SnapshotState { Idle, Pending, Ready, Unavailable };
@@ -1783,7 +1668,6 @@ struct SurfaceSnapshot {
     std::uint32_t width = 0, height = 0;
     std::vector<float> device_z;
     depth::Projection projection{};
-    // The copy in flight (Present thread).
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11Texture2D> staging;
     DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
@@ -1823,7 +1707,6 @@ bool same_pose(const std::array<double, 7>& a, const double* b) noexcept {
     return true;
 }
 
-// Caller holds gSnapshotMutex.
 void snapshot_give_up(SurfaceSnapshot& snap) noexcept {
     snap.release_gpu();
     snap.release_cpu();
@@ -1831,14 +1714,11 @@ void snapshot_give_up(SurfaceSnapshot& snap) noexcept {
     gSnapshotPending.store(false, std::memory_order_release);
 }
 
-// Copy this Present's verified scene depth into a full-size staging texture.
-// False when the frame has no usable depth (a miss).
 bool issue_snapshot(ID3D11Device* device, ID3D11DeviceContext* context,
                     const depth::SceneFrame* frame, SurfaceSnapshot& snap) noexcept {
     if (!device || !context || !frame || frame->result != depth::SceneResult::ready ||
         !frame->texture() || !frame->width || !frame->height)
         return false;
-    // Layered takes and recordings never pay for a placement snapshot.
     const auto recorder = video::status().state;
     if (recorder == video::State::starting || recorder == video::State::recording ||
         recorder == video::State::finalizing ||
@@ -1865,7 +1745,6 @@ bool issue_snapshot(ID3D11Device* device, ID3D11DeviceContext* context,
     staging.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
     if (FAILED(device->CreateTexture2D(&staging, nullptr, snap.staging.GetAddressOf())))
         return false;
-    // Depth-stencil sources copy whole subresources (mip 0, slice 0).
     context->CopySubresourceRegion(snap.staging.Get(), 0, 0, 0, 0, frame->texture(), 0,
                                    nullptr);
     copy_calibration(device, context, frame, snap.calibration);
@@ -1878,8 +1757,6 @@ bool issue_snapshot(ID3D11Device* device, ID3D11DeviceContext* context,
     return true;
 }
 
-// Map the copy, decode every row into the CPU array and drop the staging
-// texture. Returns false only while the GPU has not finished the copy.
 bool finish_snapshot(ID3D11DeviceContext* context, SurfaceSnapshot& snap) noexcept {
     const bool wait = snap.map_waits >= kSnapshotMaxMapWaits;
     D3D11_MAPPED_SUBRESOURCE mapped{};
@@ -1904,7 +1781,6 @@ bool finish_snapshot(ID3D11DeviceContext* context, SurfaceSnapshot& snap) noexce
         resolve_calibration(context, snap.calibration, snap.copy_width, snap.copy_height, 0,
                             chosen, have_projection, ambiguous, stalled);
     const std::uint32_t width = snap.copy_width, height = snap.copy_height;
-    // The staging texture and calibration copies are never kept across drags.
     snap.release_gpu();
     if (!decoded_ok || !have_projection || ambiguous || stalled || !chosen.valid() ||
         !chosen.view_valid) {
@@ -1919,7 +1795,7 @@ bool finish_snapshot(ID3D11DeviceContext* context, SurfaceSnapshot& snap) noexce
     gSnapshotPending.store(false, std::memory_order_release);
     return true;
 }
-} // namespace
+}
 
 namespace snapshot_detail {
 bool decode_depth_texels(const void* data, std::size_t row_pitch, std::uint32_t width,
@@ -1937,7 +1813,7 @@ bool decode_depth_texels(const void* data, std::size_t row_pitch, std::uint32_t 
             stride = 4;
             break;
         case DXGI_FORMAT_R32G8X24_TYPELESS:
-            stride = 8; // float depth, then 8 stencil bits and 24 unused
+            stride = 8;
             break;
         default:
             return false;
@@ -1989,7 +1865,7 @@ bool surface_snapshot_resident() noexcept {
     std::lock_guard<std::mutex> lock(gSnapshotMutex);
     return !gSnapshot.device_z.empty() || gSnapshot.staging != nullptr;
 }
-} // namespace snapshot_detail
+}
 
 void begin_surface_snapshot(const double camera_pose[7]) noexcept {
     if (!camera_pose)
@@ -1999,9 +1875,7 @@ void begin_surface_snapshot(const double camera_pose[7]) noexcept {
             return;
     std::lock_guard<std::mutex> lock(gSnapshotMutex);
     if (gSnapshot.state != SnapshotState::Idle && same_pose(gSnapshot.pose, camera_pose))
-        return; // Pending, Ready or given up for this very view: keep it
-    // A different view mid-drag: the preview may still be on screen for a
-    // frame or two after the UI hides it, so let those Presents pass first.
+        return;
     const bool recapture = gSnapshot.state != SnapshotState::Idle;
     gSnapshot.release_gpu();
     gSnapshot.release_cpu();
@@ -2028,7 +1902,6 @@ bool sample_surface_snapshot(float screen_x, float screen_y, float view_w, float
     if (snap.state != SnapshotState::Ready || !snap.width || !snap.height ||
         snap.device_z.size() != std::size_t(snap.width) * snap.height)
         return false;
-    // Screen (CSS pixels) -> scene texel, exactly as the 1x1 probe maps it.
     const double fx = std::clamp(double(screen_x) / double(view_w), 0.0, 1.0);
     const double fy = std::clamp(double(screen_y) / double(view_h), 0.0, 1.0);
     const std::uint32_t px =
@@ -2037,7 +1910,7 @@ bool sample_surface_snapshot(float screen_x, float screen_y, float view_w, float
         std::min<std::uint32_t>(snap.height - 1, std::uint32_t(fy * double(snap.height - 1)));
     const float device_z = snap.device_z[std::size_t(py) * snap.width + px];
     if (!std::isfinite(device_z))
-        return false; // sky or empty
+        return false;
     const float ndc_x = float(fx) * 2.0f - 1.0f;
     const float ndc_y = 1.0f - float(fy) * 2.0f;
     float world[3]{};
@@ -2124,14 +1997,13 @@ bool panel_atmosphere(atmosphere::Settings& out) noexcept {
 
 bool wants_heroes() noexcept {
     if (gTracksOn.load(std::memory_order_relaxed))
-        return true; // hero tracks are kept whenever a replay is open
+        return true;
     if (lens_rain_runtime::wet_ground() > 0.0f)
-        return true; // wet ground keeps heroes dry via HeroMask
+        return true;
     const auto block = std::atomic_load(&gBlock);
     if (!block)
         return false;
     const auto settings = weather::decode(*block);
-    // Wakes push the wind around heroes; the coating keeps heroes clean.
     return settings && settings->enabled() && (settings->hero_wakes || settings->coating > 0.0f);
 }
 
@@ -2208,12 +2080,9 @@ uint32_t take_fog_scatter_lights(
     std::copy_n(gFogScatterLights.begin(), count, out.begin());
     return count;
 }
-} // namespace
+}
 
 namespace {
-// Present thread: copies the published plumes and widens each emitter's floor-relative
-// height band across the map's floor span so a plume's 3D sphere is never sliced off at
-// a balcony, rooftop or bridge ledge.
 uint32_t take_emitters(std::array<env::DirectionalEmitter, env::kMaxFluidEmitters>& out,
                        const env::FluidGridInfo* mg) {
     uint32_t count = 0;
@@ -2235,18 +2104,13 @@ uint32_t take_emitters(std::array<env::DirectionalEmitter, env::kMaxFluidEmitter
     }
     return count;
 }
-} // namespace
+}
 
 bool wants_scene_depth() noexcept {
-    // A live Surface placement probe needs the scene target even when the shot
-    // has no weather; the probe itself costs one 1x1 copy while dragging.
     if (wants_surface_probe())
         return true;
-    // Stage plumes and localized fog volumes draw over the scene depth, weather on or off.
     if (emitter_count() > 0 || fog_volume_count() > 0)
         return true;
-    // A drag-start surface snapshot needs exactly one depth frame; once it is
-    // Ready (or given up) the scene target is no longer requested for it.
     if (surface_snapshot_pending())
         return true;
     if (lens_rain_runtime::wet_ground() > 0.0f)
@@ -2266,12 +2130,6 @@ bool wants_scene_depth() noexcept {
 }
 
 namespace {
-// Keeps the GPU's trail segments those of the store's cells inside the shot's window: new
-// cells at a hero's newest end are added as they arrive; anything else rebuilds them all.
-// Only the tracks that can show at `time` are uploaded: those walked in the last `reach`
-// seconds (a track is filled in after that), with half a minute to spare either side so a
-// playing replay rebuilds them about twice a minute. Anything outside the editor's window
-// never shows.
 void ensure_trails(Gpu& gpu, ID3D11DeviceContext* ctx, double time, double reach) {
     const auto block = std::atomic_load(&gTrailsBlock);
     const auto controls = block ? weather::trails::decode(*block) : std::nullopt;
@@ -2315,7 +2173,6 @@ void ensure_trails(Gpu& gpu, ID3D11DeviceContext* ctx, double time, double reach
                                                static_cast<uint32_t>(segments.size())))
         return;
     if (!rebuild) {
-        // Out of room: start over with all of them.
         std::lock_guard<std::mutex> lock(gTrailsMutex);
         segments = store_matches(gTracks) ? gTracks.store.segments(start, end)
                                           : std::vector<env::TrailSegment>{};
@@ -2323,7 +2180,6 @@ void ensure_trails(Gpu& gpu, ID3D11DeviceContext* ctx, double time, double reach
     }
     const bool ok = gpu.env.set_hero_trails(segments.data(),
                                             static_cast<uint32_t>(segments.size()));
-    // Logged when it fails or the store changes, not on every rebuild.
     static std::string logged;
     char text[160];
     std::snprintf(text, sizeof(text), "weather: hero tracks %s (%zu segments)",
@@ -2334,22 +2190,17 @@ void ensure_trails(Gpu& gpu, ID3D11DeviceContext* ctx, double time, double reach
         set_status(text);
     }
 }
-} // namespace
+}
 
 void render(ID3D11Device* device, ID3D11DeviceContext* ctx, IDXGISwapChain* chain,
             ID3D11RenderTargetView* target, const depth::SceneFrame* frame,
             const RenderOptions& options) noexcept {
-    // A frozen secondary view (a preview picture-in-picture) reads the weather the main
-    // viewport prepared and changes none of it: no probes, idle reclaim, profiler, status,
-    // fluid steps, track or drift uploads, and its own input copies.
     const bool pip = options.freeze_simulation;
     const auto note = [pip](const char* text) {
         if (!pip)
             set_status(text);
     };
     try {
-        // The depth surface probe is independent of the weather pass: it runs
-        // before the weather gate so Surface placement works with weather off.
         if (!pip) {
             surface_probe_present(device, ctx, frame);
             surface_snapshot_present(device, ctx, frame);
@@ -2389,9 +2240,6 @@ void render(ID3D11Device* device, ID3D11DeviceContext* ctx, IDXGISwapChain* chai
             gIdleFrames = 0;
         if (!device || !ctx || !target || (!chain && !options.source_color && !pip))
             return;
-        // Layered takes: weather belongs in Color and World, in the Effects passes only when
-        // the shot includes it, and never in Players (or the depth master, which it never
-        // writes). The fog layer and sky swap belong in Color and World only.
         const auto plate = video::current_plate();
         if (plate == video::Plate::Players || plate == video::Plate::Depth)
             return;
@@ -2401,7 +2249,6 @@ void render(ID3D11Device* device, ID3D11DeviceContext* ctx, IDXGISwapChain* chai
         bool draw_wet = !draw_weather && wet_on &&
                         !(effects_plate && !(settings && settings->include_in_effects));
         const bool draw_atmo = atmo_on && !effects_plate;
-        // Plumes are scene objects: Color and World, never the Effects passes.
         bool draw_plumes = plumes_on && !effects_plate;
         if (!draw_weather && !draw_wet && !draw_atmo && !draw_plumes)
             return;
@@ -2413,12 +2260,10 @@ void render(ID3D11Device* device, ID3D11DeviceContext* ctx, IDXGISwapChain* chai
             note("weather: waiting for the replay clock");
             draw_weather = false;
         }
-        // With no map named yet, plumes keep the grid already uploaded.
         std::string grid_name = block ? weather::map_name(*block) : std::string();
         if (grid_name.empty() && gGpu)
             grid_name = gGpu->grid_map;
         if (pip) {
-            // Draw only what the main viewport has fully prepared.
             if (!gGpu || !gGpu->base_ready)
                 return;
             const bool prepared = shaders_ready() && gGpu->weather_ready &&
@@ -2429,9 +2274,7 @@ void render(ID3D11Device* device, ID3D11DeviceContext* ctx, IDXGISwapChain* chai
                 draw_plumes = false;
             }
         } else if ((draw_weather || draw_wet || draw_plumes) && !shaders_ready()) {
-            // The grid loads alongside the shader prep, never after it.
             start_map_grid_prep(grid_name);
-            // An export never skips a frame's weather: it waits for the shaders instead.
             if (recording) {
                 prepare_weather_now();
             } else {
@@ -2443,7 +2286,6 @@ void render(ID3D11Device* device, ID3D11DeviceContext* ctx, IDXGISwapChain* chai
             }
         }
         if (pip) {
-            // Nothing to prepare: checked above.
         } else if (draw_weather || draw_wet || draw_plumes) {
             const std::string& map = grid_name;
             if (!ensure_gpu(device) || !ensure_grid(map)) {
@@ -2452,7 +2294,6 @@ void render(ID3D11Device* device, ID3D11DeviceContext* ctx, IDXGISwapChain* chai
                 draw_plumes = false;
             }
         } else if (draw_atmo && atmo && atmo->fog_on() && atmo->fog_clear_indoors) {
-            // Best-effort grid load so Clear indoors can mask roofed spaces even with Weather Off.
             std::string map = block ? weather::map_name(*block) : std::string();
             if (map.empty() && gGpu)
                 map = gGpu->grid_map;
@@ -2473,8 +2314,6 @@ void render(ID3D11Device* device, ID3D11DeviceContext* ctx, IDXGISwapChain* chai
             return;
         }
 
-        // The colour `target` shows: an explicit source, a frozen view's own target texture,
-        // or the swap chain's back buffer.
         ComPtr<ID3D11Texture2D> back_buffer;
         if (options.source_color) {
             back_buffer = options.source_color;
@@ -2524,14 +2363,13 @@ void render(ID3D11Device* device, ID3D11DeviceContext* ctx, IDXGISwapChain* chai
                 bytes = bd.ByteWidth > buffers[i].offset ? bd.ByteWidth - buffers[i].offset : 0;
             }
             if (buffers[i].offset != 0)
-                continue; // the per-view layout starts at the buffer origin
+                continue;
             candidates[used] = buffers[i].buffer;
             sizes[used] = bytes;
             ++used;
         }
 
         Gpu& gpu = *gGpu;
-        // This view's input copies.
         ID3D11Texture2D* const color_tex = copies.color.Get();
         ID3D11ShaderResourceView* const color_srv = copies.color_srv.Get();
         ID3D11ShaderResourceView* const depth_srv = copies.depth_srv.Get();
@@ -2561,10 +2399,7 @@ void render(ID3D11Device* device, ID3D11DeviceContext* ctx, IDXGISwapChain* chai
             return;
         }
 
-        // The sky swap goes first: the weather's haze, flakes and the fog layer then draw over
-        // the new sky, and puddles reflect it.
         bool sky_drawn = false;
-        // A frozen view draws the sky the main viewport has uploaded, never loads one.
         const bool sky_ready =
             draw_atmo && (pip ? (atmo->sky_on() && !gpu.sky_key.empty() && gpu.atmo.has_sky())
                               : ensure_sky(gpu, ctx, *atmo, recording));
@@ -2588,9 +2423,6 @@ void render(ID3D11Device* device, ID3D11DeviceContext* ctx, IDXGISwapChain* chai
         };
         if (!draw_weather) {
             if (draw_wet || plume_count || fog_vol_count) {
-                // Wet ground, Stage plumes, or localized fog volumes with Weather Off.
-                // splashes and plumes in calm air, without stepping the fluid or drawing
-                // precipitation.
                 refresh_color_after_sky();
                 const bool exporting = !pip && recording && video::wants_fixed_step();
                 env::EnvRenderParams wet_render{};
@@ -2603,7 +2435,6 @@ void render(ID3D11Device* device, ID3D11DeviceContext* ctx, IDXGISwapChain* chai
                 wet_render.standalone_plumes = plume_count > 0 || fog_vol_count > 0;
                 wet_render.wet_ground = draw_wet ? wet_amount : 0.0f;
                 wet_render.march_steps = pip ? 32 : (exporting ? 128 : 64);
-                // Plumes drift on the replay clock, or on the wall clock with no replay.
                 double drift_time = std::max(0.0, time);
                 if (plume_count && time < 0.0)
                     drift_time = std::fmod(std::chrono::duration<double>(
@@ -2614,7 +2445,6 @@ void render(ID3D11Device* device, ID3D11DeviceContext* ctx, IDXGISwapChain* chai
                 wet_render.hero_trails = !settings || settings->hero_tracks;
                 wet_render.hero_kickup = true;
                 wet_render.high_quality = !settings || settings->quality == weather::Quality::High;
-                // Wet ground alone keeps its full-size pass; plumes and fog volumes march like weather.
                 wet_render.allow_half_res = (plume_count > 0 || fog_vol_count > 0) && !exporting && !pip;
                 wet_render.puddle_reflections =
                     plate == video::Plate::Unspecified || plate == video::Plate::Color;
@@ -2676,7 +2506,7 @@ void render(ID3D11Device* device, ID3D11DeviceContext* ctx, IDXGISwapChain* chai
             note(text);
             return;
         }
-        refresh_color_after_sky(); // the weather reads the new sky
+        refresh_color_after_sky();
         weather::Resolved resolved = weather::resolve(*settings);
         if (draw_atmo && atmo->fog_on()) {
             std::memcpy(resolved.render.fog_tint, atmo->fog_color, sizeof(resolved.render.fog_tint));
@@ -2688,10 +2518,6 @@ void render(ID3D11Device* device, ID3D11DeviceContext* ctx, IDXGISwapChain* chai
         resolved.render.wet_ground = lens_rain_runtime::wet_ground();
         const double start =
             static_cast<double>(block->start_tick) * gTickInterval.load(std::memory_order_relaxed);
-        // The shot start anchors the wind's history, so playback, scrubbing and every export
-        // frame rate reach the same state at the same replay time.
-        // Hero wakes: the heroes where the view saw them at this replay time (none when the
-        // shot turns wakes off or the game's player offsets are unavailable).
         std::array<env::FluidBody, env::kMaxFluidBodies> bodies{};
         uint32_t body_count = 0;
         if (settings->hero_wakes) {
@@ -2705,7 +2531,6 @@ void render(ID3D11Device* device, ID3D11DeviceContext* ctx, IDXGISwapChain* chai
                 }
             }
         }
-        // The coating leaves the same heroes clean, wakes on or off.
         {
             std::lock_guard<std::mutex> lock(gHeroesMutex);
             if (gHeroes.time == time) {
@@ -2720,15 +2545,13 @@ void render(ID3D11Device* device, ID3D11DeviceContext* ctx, IDXGISwapChain* chai
         if (resolved.render.enable_coating && !pip) {
             ensure_drift(gpu, *settings);
             if (gpu.reach_grid != gpu.grid_cpu.get() && gpu.grid_cpu) {
-                // The enclosure's farthest tap is 60 u out (EnclosureDir).
                 gpu.reach_grid = gpu.grid_cpu.get();
                 const auto mask = map_grid::wall_reach_mask(*gpu.grid_cpu, 60.0f);
                 if (mask.empty() || !gpu.env.set_wall_reach(gpu.grid_cpu->width,
                                                             gpu.grid_cpu->height, mask.data()))
-                    gpu.env.set_wall_reach(0, 0, nullptr); // search everywhere instead
+                    gpu.env.set_wall_reach(0, 0, nullptr);
             }
         }
-        // A track is filled in six fill-in times after it was walked (kTrailFade).
         if (!pip)
             ensure_trails(gpu, ctx, time, 6.0 * resolved.render.trail_fill_seconds + 1.0);
         static uint32_t logged_heroes = ~0u;
@@ -2738,7 +2561,6 @@ void render(ID3D11Device* device, ID3D11DeviceContext* ctx, IDXGISwapChain* chai
             std::snprintf(text, sizeof(text), "weather: hero wakes from %u heroes", body_count);
             note(text);
         }
-        // A frozen view reads the wind as the main viewport last stepped it.
         if (!pip)
             gpu.solver.step_replay_time(ctx, time, resolved.fluid, bodies.data(), body_count,
                                         plume_count ? plumes.data() : nullptr, plume_count, start);
@@ -2759,20 +2581,15 @@ void render(ID3D11Device* device, ID3D11DeviceContext* ctx, IDXGISwapChain* chai
                 resolved.precipitation.dof_strength = strength;
             }
         }
-        // Fixed-step exports are not real time: march with twice the step budget.
         const auto recorder = video::status().state;
         const bool exporting =
             !pip && (recorder == video::State::starting || recorder == video::State::recording) &&
             video::wants_fixed_step();
         const bool high_quality = settings->quality == weather::Quality::High;
         resolved.render.march_steps = pip ? 32 : (exporting ? 128 : 64);
-        // Exports always march at full size; so does a small frozen preview (its own size
-        // never reallocates the main viewport's half-resolution target).
         resolved.render.allow_half_res = !exporting && !pip;
         resolved.render.high_quality = high_quality;
         resolved.precipitation.high_quality = high_quality;
-        // Puddles mirror the frame only in the full-colour picture; the World and Effects
-        // plates keep the sky's sheen, so no plate carries another plate's content.
         resolved.render.puddle_reflections =
             plate == video::Plate::Unspecified || plate == video::Plate::Color;
         // The Effects plates' black / white difference must not see the scene colour.
@@ -2879,4 +2696,4 @@ const char* status() noexcept {
     return copy;
 }
 
-} // namespace dolly::weather_runtime
+}

@@ -16,9 +16,6 @@
 namespace dolly {
 namespace {
 std::atomic<ULONGLONG> session_seen{0};
-// A missing controller heartbeat must never silently end an active take: the
-// desktop can be busy for seconds while the game is still recording. Only an
-// explicit disconnect (or a long heartbeat gap) detaches the media session.
 constexpr ULONGLONG kRecordingDisconnectGraceMs = 30000;
 std::atomic<ULONGLONG> disconnected_since{0};
 std::atomic<bool> session_detached{true};
@@ -28,9 +25,6 @@ std::wstring mapping_name;
 ULONGLONG next_open = 0, next_status = 0;
 std::uint32_t accepted = 0, publication = 0, command_error = 0;
 wchar_t command_message[384]{};
-// How long voices are declined around one Dolly-issued replay pause/resume. Long
-// enough to cover the game's own cue, short enough that the first sounds of a
-// resumed replay are the only other thing inside it.
 constexpr unsigned kUiSilenceWindowMs = 250;
 bool video_active() noexcept {
     const auto state = video::status().state;
@@ -96,8 +90,6 @@ void consume() noexcept {
         reject(L"Media protocol differs from this Dolly build.");
         return;
     }
-    // Motion blur (B-18): reserved bits 11..13 samples code, 14..15 angle code.
-    // All zero is today's command; an older DLL rejects them as a protocol change.
     const auto samples_code = (command.reserved >> 11) & 7u;
     const auto angle_code = (command.reserved >> 14) & 3u;
     if (samples_code > 4 || angle_code > 2 || (angle_code && !samples_code) ||
@@ -172,10 +164,6 @@ void consume() noexcept {
         sound_capture_stop();
         break;
     case 9:
-        // Arm the voice silence window immediately before Dolly sends its own
-        // replay pause/resume command. A build without the sound hooks rejects
-        // it, so the desktop can say the game's own cue will still play instead
-        // of reporting a silence that never happened.
         if (!sound_silence_ui_voices(kUiSilenceWindowMs))
             reject(L"The sound hooks are unavailable; the replay pause cue will still play.");
         break;

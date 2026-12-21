@@ -8,7 +8,6 @@
 namespace shutter_dx11 {
 namespace {
 
-// The exact piecewise sRGB transfer the Post-FX shader uses. Texel loads only.
 constexpr char kShaders[] = R"(
 cbuffer Params : register(b0) { float4 g; }
 Texture2D t0 : register(t0);
@@ -43,7 +42,6 @@ bool compile(const char* entry, const char* target, Microsoft::WRL::ComPtr<ID3DB
                                 target, D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &errors));
 }
 
-// The back buffer's typeless group and its UNORM (never _SRGB) view.
 bool formats(DXGI_FORMAT format, DXGI_FORMAT& typeless, DXGI_FORMAT& unorm) {
     switch (format) {
     case DXGI_FORMAT_R8G8B8A8_UNORM:
@@ -70,7 +68,7 @@ bool sum_format_ok(ID3D11Device* device, DXGI_FORMAT format) {
     return SUCCEEDED(device->CheckFormatSupport(format, &support)) && (support & need) == need;
 }
 
-} // namespace
+}
 
 bool Accumulator::fail(const char* message) {
     error_ = message;
@@ -180,8 +178,6 @@ bool Accumulator::prepare(ID3D11Device* device, const D3D11_TEXTURE2D_DESC& back
     plain.SampleDesc = {1, 0};
     plain.Usage = D3D11_USAGE_DEFAULT;
 
-    // Swap-chain buffers are not shader-readable: copy (or MSAA-resolve) into
-    // this typeless texture and read its raw encoded bytes through UNORM.
     auto source = plain;
     source.Format = typeless;
     source.BindFlags = D3D11_BIND_SHADER_RESOURCE;
@@ -242,7 +238,6 @@ bool Accumulator::draw(ID3D11DeviceContext* context, ID3D11PixelShader* shader,
     dx11_state::StateScope scope(context);
     ID3D11RenderTargetView* targets[] = {output};
     ID3D11ShaderResourceView* no_views[dx11_state::kStateScopeSrvSlots] = {};
-    // Unbind every PS input first so the output is never also bound as an SRV.
     context->PSSetShaderResources(0, dx11_state::kStateScopeSrvSlots, no_views);
     context->OMSetRenderTargets(1, targets, nullptr);
     const float factor[4] = {0, 0, 0, 0};
@@ -266,7 +261,6 @@ bool Accumulator::draw(ID3D11DeviceContext* context, ID3D11PixelShader* shader,
     context->PSSetConstantBuffers(0, 1, &constants);
     context->PSSetShaderResources(0, 1, &input);
     context->Draw(3, 0);
-    // Leave no view of our textures bound when the scope restores.
     context->PSSetShaderResources(0, 1, no_views);
     return true;
 }
@@ -306,4 +300,4 @@ bool Accumulator::resolve(ID3D11DeviceContext* context, std::uint32_t count) {
                 opaque_blend_.Get(), float(samples_) / float(count));
 }
 
-} // namespace shutter_dx11
+}

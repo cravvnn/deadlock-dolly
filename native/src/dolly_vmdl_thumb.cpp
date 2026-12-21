@@ -69,9 +69,6 @@ bool icontains(std::string_view text, std::string_view needle) {
     return false;
 }
 
-// Only skip truly non-visible editor/collision/tool proxy materials; keep glass,
-// windows, crystals, foliage and FX cards so vehicle cabins, lanterns, gold
-// crates and foliage keep their full silhouette in the neutral clay preview.
 bool helper_material(std::string_view name) {
     return icontains(name, "nodraw") || icontains(name, "editor_transparent")
            || icontains(name, "toolsclip") || icontains(name, "toolsplayerclip")
@@ -79,7 +76,6 @@ bool helper_material(std::string_view name) {
            || icontains(name, "shadow_proxy") || icontains(name, "occluder")
            || icontains(name, "collision");
 }
-
 
 std::uint32_t read_u32_at(const std::uint8_t* data, std::size_t size,
                           std::size_t offset) noexcept {
@@ -103,11 +99,6 @@ std::uint16_t read_u16_at(const std::uint8_t* data, std::size_t size,
 bool finite3(float x, float y, float z) noexcept {
     return std::isfinite(x) && std::isfinite(y) && std::isfinite(z);
 }
-
-
-// ---------------------------------------------------------------------------
-// MeshOptimizer vertex/index codecs, versions 0 and 1.
-// ---------------------------------------------------------------------------
 
 constexpr std::uint32_t kVertexBlockBytes = 8192;
 constexpr std::uint32_t kVertexBlockMax = 256;
@@ -390,10 +381,6 @@ bool meshopt_vertex_impl(const std::uint8_t* source, std::size_t source_size,
     return static_cast<std::size_t>(end - pointer) == tail_pad;
 }
 
-// ---------------------------------------------------------------------------
-// MeshOptimizer index codec.
-// ---------------------------------------------------------------------------
-
 void push_edge(std::array<std::pair<std::uint32_t, std::uint32_t>, 16>& fifo,
                int& offset, std::uint32_t a, std::uint32_t b) noexcept {
     fifo[static_cast<std::size_t>(offset)] = {a, b};
@@ -611,10 +598,6 @@ bool decode_kv3_bytes(const std::uint8_t* data, std::size_t size, Kv3Doc& doc,
         return false;
     }
 }
-
-// ---------------------------------------------------------------------------
-// Half floats, formats and the small model-scene description.
-// ---------------------------------------------------------------------------
 
 float half_to_float(std::uint16_t value) noexcept {
     const std::uint32_t sign = (value & 0x8000u) << 16;
@@ -1212,7 +1195,7 @@ bool read_vertex_buffer_from_mbuf(const std::uint8_t* data, std::size_t size,
         std::memcpy(out.data.get(), data + payload, expected);
     } else {
         if (zstd) {
-            return false;  // Dolly carries no zstd decoder; fail closed.
+            return false;
         }
         out.data.reset(new (std::nothrow) std::uint8_t[expected]);
         if (!out.data) {
@@ -1858,8 +1841,6 @@ bool run_vertex_jobs(std::vector<VertexDecodeJob>& jobs) noexcept {
 
 void fill_background(std::vector<std::uint8_t>& color, std::uint32_t width,
                      std::uint32_t height) noexcept {
-    // Match Kara's single clean Asset Browser tile fill (#17171A) edge-to-edge
-    // so thumbnails never show a dark box inside the card.
     const std::uint8_t flat[3] = {23, 23, 26};
     for (std::uint32_t y = 0; y < height; ++y) {
         std::uint8_t* row = color.data() + static_cast<std::size_t>(y) * width * 3;
@@ -2000,8 +1981,6 @@ void draw_ground_shadow(std::vector<std::uint8_t>& color, std::uint32_t width,
 
 void shade_light(const Vec3& normal, const Vec3& view, float height_t,
                  float out_light[3]) noexcept {
-    // Camera-facing normal: warm upper-front-left key, cool right-front fill,
-    // hemisphere sky/ground ambient and a subtle Kara-blue Fresnel rim.
     constexpr float key_x = 0.549f;
     constexpr float key_y = -0.150f;
     constexpr float key_z = 0.822f;
@@ -2322,8 +2301,6 @@ bool collect_triangles(const MeshData& mesh,
         }
     }
 
-    // Distribute kMaxTriangles proportionally across ALL draw calls so dense
-    // multi-submesh models keep every part (roof, body, wheels, accents).
     for (const DrawCall& draw : draw_calls) {
         if (draw.index_buffer >= mesh.index_buffers.size()
             || draw.vertex_buffer >= mesh.vertex_buffers.size()) {
@@ -2520,8 +2497,6 @@ void rasterize(const std::vector<Triangle>& triangles, std::size_t begin,
         const float inverse_area = 1.0f / area;
         Vec3 normal{triangle.normal[0][0], triangle.normal[0][1],
                     triangle.normal[0][2]};
-        // Orient normal to face the camera (opposite to camera.forward) so
-        // double-sided foliage, thin cards and mirrored shells shade cleanly.
         if (dot(normal, camera.forward) > 0.0f) {
             normal = normal * -1.0f;
         }
@@ -2540,8 +2515,6 @@ void rasterize(const std::vector<Triangle>& triangles, std::size_t begin,
         std::uint8_t shaded[3] = {};
         if (tex) {
             shade_light(normal, camera.forward, height_t, light);
-            // Slightly lift lighting floor for textured albedo so dark metals
-            // and wood props remain clearly legible at 96x96.
             for (int c = 0; c < 3; ++c) {
                 light[c] = std::min(1.45f, 0.22f + light[c] * 0.96f);
             }
@@ -2637,12 +2610,12 @@ bool render_mesh(const std::vector<Triangle>& triangles, const Bounds& bounds,
                       (bounds.max[1] - bounds.min[1]) * 0.5f,
                       (bounds.max[2] - bounds.min[2]) * 0.5f};
     const float radius = std::max(0.001f, std::sqrt(dot(extent, extent)));
-    const float fov = 0.55850536f;  // 32 degrees
+    const float fov = 0.55850536f;
     const float tan_half = std::tan(fov * 0.5f);
     const float aspect =
         static_cast<float>(render_width) / static_cast<float>(render_height);
-    const float azimuth = 0.6632251f;    // 38 degrees
-    const float elevation = 0.4363323f;  // 25 degrees
+    const float azimuth = 0.6632251f;
+    const float elevation = 0.4363323f;
     const Vec3 view_direction{std::cos(elevation) * std::cos(azimuth),
                               std::cos(elevation) * std::sin(azimuth),
                               std::sin(elevation)};
@@ -2653,8 +2626,6 @@ bool render_mesh(const std::vector<Triangle>& triangles, const Bounds& bounds,
     }
     const Vec3 up = normalize(cross(right, forward));
 
-    // Frame tightly to the actual rendered triangles' projected silhouette so
-    // flat foliage, thin poles, wide vehicles and tall heroes all fill ~80%.
     float min_px = std::numeric_limits<float>::infinity();
     float max_px = -std::numeric_limits<float>::infinity();
     float min_py = std::numeric_limits<float>::infinity();
@@ -2804,7 +2775,7 @@ bool render_mesh(const std::vector<Triangle>& triangles, const Bounds& bounds,
     return true;
 }
 
-}  // namespace
+}
 
 bool render_thumbnail_textured(const std::uint8_t* data, std::size_t size,
                                const MaterialTexture* textures,
@@ -3071,7 +3042,6 @@ bool extract_vmat_color(const std::uint8_t* vmat_data, std::size_t vmat_size,
                 }
             }
         }
-        // Fallback: inspect RERL external resource references for a `_color_` / `_albedo_` `.vtex`.
         if (color_path.empty()) {
             if (const Block* rerl = find_block(blocks, kTag('R', 'E', 'R', 'L'))) {
                 if (rerl->offset <= vmat_size && rerl->size <= vmat_size - rerl->offset
@@ -3148,8 +3118,8 @@ bool meshopt_decode_index(const std::uint8_t* source, std::size_t source_size,
                               destination, destination_count);
 }
 
-}  // namespace detail
-}  // namespace dolly::vmdl
+}
+}
 
 DOLLY_VMDL_THUMB_EXPORT int dolly_render_vmdl_thumbnail(
     const std::uint8_t* vmdl_data, std::size_t vmdl_size, std::uint32_t width,

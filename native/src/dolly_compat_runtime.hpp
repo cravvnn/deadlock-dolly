@@ -24,7 +24,7 @@ struct CompatResolution {
     std::uintptr_t view_table = 0;
     std::uintptr_t globals = 0;
     std::uintptr_t engine_client = 0;
-    std::uintptr_t render_fraction = 0; // Enabled only by an exact clock-field review.
+    std::uintptr_t render_fraction = 0;
     unsigned camera_layout_revision = 0;
     std::uintptr_t view_setup_delegate = 0;
     const unsigned char* setup_prologue = kSetupPrologue;
@@ -48,7 +48,6 @@ inline bool section_range(HMODULE module, const char* wanted, std::uintptr_t& st
     std::memcpy(&nt, base + dos.e_lfanew, sizeof(nt));
     if (nt.Signature != IMAGE_NT_SIGNATURE)
         return false;
-    // Read the section table from the mapped image, never from the local copy.
     auto section = reinterpret_cast<const IMAGE_SECTION_HEADER*>(
         base + dos.e_lfanew + 4 + sizeof(IMAGE_FILE_HEADER) + nt.FileHeader.SizeOfOptionalHeader);
     for (unsigned i = 0; i < nt.FileHeader.NumberOfSections; ++i, ++section) {
@@ -73,7 +72,6 @@ inline std::uintptr_t relative_target(std::uintptr_t instruction, std::size_t op
         + static_cast<std::int64_t>(bits));
 }
 
-// Find the unique return address of a direct call to ``setup`` inside .text.
 inline std::uintptr_t locate_caller(std::uintptr_t text, std::size_t size,
                                     std::uintptr_t setup, bool& unique) {
     unique = false;
@@ -157,7 +155,6 @@ inline std::uintptr_t locate_vtable(HMODULE module, const char* class_name) {
     return 0;
 }
 
-// Resolve the client globals pointer from the SetGlobals store pattern.
 inline std::uintptr_t locate_globals(std::uintptr_t text, std::size_t size,
                                      std::uintptr_t& fallback) {
     fallback = 0;
@@ -192,7 +189,6 @@ inline std::uintptr_t locate_globals(std::uintptr_t text, std::size_t size,
     return 0;
 }
 
-// Resolve the engine-client interface pointer from the aspect-source virtual call.
 inline std::uintptr_t locate_engine_client(std::uintptr_t setup, std::size_t setup_size) {
     const unsigned char anchor[] = {0x48, 0x8b, 0x01, 0xff, 0x90, 0xb0, 0x02, 0x00, 0x00};
     const unsigned char leap[] = {0x48, 0x8b, 0x0d};
@@ -213,7 +209,7 @@ inline std::uintptr_t locate_engine_client(std::uintptr_t setup, std::size_t set
     return candidate;
 }
 
-}  // namespace compat_detail
+}
 
 inline CompatResolution resolve_client_profile(HMODULE client, bool allow_signature,
                                               const dolly_remote::Definitions* remote = nullptr) {
@@ -262,8 +258,6 @@ inline CompatResolution resolve_client_profile(HMODULE client, bool allow_signat
     }
     if (!allow_signature)
         return result;
-    // Every CompatResolution address is relative to the client base, exactly
-    // like the exact-hash table; the bridge adds gClient at each use.
     const auto base = reinterpret_cast<std::uintptr_t>(client);
     // A published profile's own signature is checked before the legacy bundled
     // fallback: it identifies this exact build, while the bundled patterns only
@@ -299,8 +293,6 @@ inline CompatResolution resolve_client_profile(HMODULE client, bool allow_signat
     }
     for (std::size_t i = 0; i < dolly_compat::kCompatClientProfileCount; ++i) {
         const auto& profile = dolly_compat::kCompatClientProfiles[i];
-        // The September 29 virtual wrapper and moved view fields have only an
-        // exact-build review. Legacy AOB discovery cannot establish that chain.
         if (profile.camera_layout_revision || !profile.signature || !profile.signature_size)
             continue;
         std::size_t offset = 0;
@@ -319,7 +311,6 @@ inline CompatResolution resolve_client_profile(HMODULE client, bool allow_signat
         const std::uintptr_t engine_client = compat_detail::locate_engine_client(setup, 0x860);
         if (!unique_caller || !caller || !view_table || !globals || !engine_client)
             continue;
-        // Require the discovered setup to keep the reviewed prologue shape.
         if (std::memcmp(reinterpret_cast<const void*>(setup), kSetupPrologue,
                         sizeof(kSetupPrologue)) != 0)
             continue;

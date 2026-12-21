@@ -1,6 +1,3 @@
-// Weather-stack shader bytecode cache: embedded DXBC, disk cache, run-time compiler.
-// See dolly_shader_cache.hpp.
-
 #include "dolly_shader_cache.hpp"
 
 #include "dolly_zstd_lz4.hpp"
@@ -52,7 +49,7 @@ struct DiskShaderHeader {
 static_assert(sizeof(DiskShaderHeader) == 88, "disk shader header layout");
 
 struct Entry {
-    std::shared_ptr<const std::vector<uint8_t>> owner; // heap bytes (decoded / disk / compiled)
+    std::shared_ptr<const std::vector<uint8_t>> owner;
     const uint8_t* data = nullptr;
     size_t size = 0;
     BytecodeOrigin origin = BytecodeOrigin::None;
@@ -92,8 +89,6 @@ std::string hex(const uint8_t* bytes, size_t n) {
     return out;
 }
 
-// ---- hashing ----
-
 class Hasher {
 public:
     Hasher() noexcept {
@@ -122,7 +117,6 @@ public:
                                    0) < 0)
             good_ = false;
     }
-    // A uint32 little-endian length, then the bytes.
     void field(const void* data, size_t size) noexcept {
         const uint32_t n = static_cast<uint32_t>(size);
         add(&n, sizeof(n));
@@ -137,8 +131,6 @@ private:
     BCRYPT_HASH_HANDLE hash_ = nullptr;
     bool good_ = true;
 };
-
-// ---- the disk cache ----
 
 std::wstring env_var(const wchar_t* name, bool& set) {
     SetLastError(ERROR_SUCCESS);
@@ -184,7 +176,6 @@ void reject_disk_entry(const std::filesystem::path& path) noexcept {
     ++gDiskRejects;
 }
 
-// A valid cached DXBC for `key`, or nothing (a bad file is deleted).
 std::shared_ptr<const std::vector<uint8_t>> read_disk(const Key& key, uint64_t compiler) {
     std::shared_ptr<const std::vector<uint8_t>> none;
     const auto path = disk_path(key, compiler);
@@ -311,8 +302,6 @@ void write_disk(const Key& key, uint64_t compiler, const std::vector<uint8_t>& d
     }
 }
 
-// ---- compiling ----
-
 bool compile(const ShaderRequest& r, std::vector<uint8_t>& out, std::string* error) {
     std::vector<D3D_SHADER_MACRO> macros;
     macros.reserve(r.define_count + 1);
@@ -360,7 +349,6 @@ bool resolve_source(const ShaderRequest& in, ShaderRequest& r, uint8_t digest[32
     return true;
 }
 
-// Fills `entry` for `key` from the embedded table or the disk, or by compiling.
 bool load_entry(const ShaderRequest& r, const Key& key, bool fresh, Entry& entry,
                 std::string* error) {
     if (!fresh) {
@@ -382,7 +370,6 @@ bool load_entry(const ShaderRequest& r, const Key& key, bool fresh, Entry& entry
                     return true;
                 }
             }
-            // A damaged embedded blob falls through to the disk cache and the compiler.
         }
         if (auto bytes = read_disk(key, compiler_version())) {
             entry = {bytes, bytes->data(), bytes->size(), BytecodeOrigin::DiskCache};
@@ -461,7 +448,6 @@ bool create_with_retry(const ShaderRequest& request, Shader** out, std::string* 
             set_error(error, std::string(kind) + " creation failed for " + request_name(request));
             return false;
         }
-        // The device refused cached or embedded bytecode: drop a disk copy and compile afresh.
         ++gCreateRetries;
         if (bc.origin == BytecodeOrigin::DiskCache) {
             ShaderRequest r;
@@ -483,7 +469,7 @@ bool create_with_retry(const ShaderRequest& request, Shader** out, std::string* 
     }
 }
 
-} // namespace
+}
 
 bool sha256(const void* data, size_t size, uint8_t out[32]) noexcept {
     Hasher h;
@@ -597,8 +583,6 @@ void precompile_batch(const ShaderRequest* requests, size_t count) noexcept {
     if (!requests || count == 0)
         return;
     try {
-        // Requests already in the process cache, or embedded and stored raw, need nothing.
-        // The rest (packed embedded blobs to unpack, disk entries, compiles) go to workers.
         std::vector<ShaderRequest> pending;
         std::set<Key> seen;
         for (size_t i = 0; i < count; ++i) {
@@ -618,7 +602,6 @@ void precompile_batch(const ShaderRequest* requests, size_t count) noexcept {
         }
         if (pending.empty())
             return;
-        // Unpacking an embedded blob takes well under a millisecond: do those here.
         std::vector<ShaderRequest> heavy;
         for (const ShaderRequest& r : pending) {
             Key key{};
@@ -679,7 +662,6 @@ uint64_t compiler_version() noexcept {
         HMODULE module = GetModuleHandleW(L"d3dcompiler_47.dll");
         if (!module)
             return 0;
-        // RT_VERSION is 16 (the narrow macro does not convert to LPCWSTR).
         HRSRC info = FindResourceW(module, MAKEINTRESOURCEW(VS_VERSION_INFO), MAKEINTRESOURCEW(16));
         if (!info)
             return 0;
@@ -717,4 +699,4 @@ void clear_process_cache() noexcept {
     gCache.clear();
 }
 
-} // namespace dolly::shaders
+}

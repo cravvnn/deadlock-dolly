@@ -37,7 +37,6 @@ inline constexpr std::size_t kPieceBytes = 40;
 // Key eases (wire ids of dolly.path.SPEED_EASES).
 enum Ease : std::uint32_t { kEaseLinear = 0, kEaseSmooth = 1, kEaseStep = 2, kEases = 3 };
 
-// scene_anim_speed (242) ops in pose[0].
 enum Op : std::uint32_t { kOpAdd = 0, kOpEdit = 1, kOpEase = 2, kOpDelete = 3, kOpReset = 4,
                           kOps = 5 };
 
@@ -55,7 +54,6 @@ struct Point {
     double t = 0, s = 1;
 };
 
-// Breakpoints (t, s) of the authored curve on [0, duration] (gain 1, unclamped).
 inline std::vector<Point> points(const Key* keys, std::size_t n, double duration) {
     std::vector<Point> pts;
     if (!keys || n == 0) {
@@ -87,7 +85,6 @@ inline std::vector<Point> points(const Key* keys, std::size_t n, double duration
     return pts;
 }
 
-// Output seconds of a linear piece of length dt from speed e0 to e1.
 inline double span_out(double dt, double e0, double e1) noexcept {
     const double r = (e1 - e0) / e0;
     return dt / e0 * (std::fabs(r) > 1e-9 ? std::log1p(r) / r : 1 - r / 2);
@@ -95,7 +92,6 @@ inline double span_out(double dt, double e0, double e1) noexcept {
 
 class Map {
 public:
-    // The map of `keys` over [0, duration] at `gain` (dolly.speed_curve.compile_map).
     bool compile(const Key* keys, std::size_t n, double duration, double gain = 1.0) {
         pieces_.clear();
         shot_duration_ = out_duration_ = 0;
@@ -107,7 +103,7 @@ public:
             double a = pts[i].t, sa = pts[i].s, b = pts[i + 1].t, sb = pts[i + 1].s;
             if (b <= a || a >= duration)
                 continue;
-            if (b > duration) {  // a key past the shot end
+            if (b > duration) {
                 sb = sa + (sb - sa) * (duration - a) / (b - a);
                 b = duration;
             }
@@ -115,7 +111,7 @@ public:
             sb *= gain;
             double cuts[4] = {a, 0, 0, 0};
             std::size_t count = 1;
-            for (const double bound : {kSpeedMin, kSpeedMax})  // split where the clamp starts or ends
+            for (const double bound : {kSpeedMin, kSpeedMax})
                 if ((sa - bound) * (sb - bound) < 0)
                     cuts[count++] = a + (b - a) * (bound - sa) / (sb - sa);
             std::sort(cuts, cuts + count);
@@ -203,7 +199,6 @@ public:
         return pieces_.empty() ? 1.0 : high;
     }
 
-    // The effective speed at shot time t (right-continuous at a step).
     double speed_at(double t) const noexcept {
         if (pieces_.empty() || !std::isfinite(t))
             return 1.0;
@@ -212,7 +207,6 @@ public:
         return p.e0 + (p.e1 - p.e0) * u;
     }
 
-    // Output seconds at shot time t.
     double out_time(double t) const noexcept {
         if (pieces_.empty())
             return t;
@@ -225,7 +219,6 @@ public:
         return p.out0 + span_out(t - p.begin, p.e0, e);
     }
 
-    // Shot seconds at output time tau (the inverse of out_time).
     double shot_time(double tau) const noexcept {
         if (pieces_.empty())
             return tau;
@@ -234,7 +227,7 @@ public:
         if (tau >= out_duration_)
             return shot_duration_ + (tau - out_duration_) * pieces_.back().e1;
         std::size_t low = 0, high = pieces_.size();
-        while (low < high) {  // bisect_right over out0
+        while (low < high) {
             const std::size_t middle = low + (high - low) / 2;
             if (pieces_[middle].out0 <= tau)
                 low = middle + 1;
@@ -248,12 +241,10 @@ public:
                         p.begin + p.e0 * x * (std::fabs(z) > 1e-9 ? std::expm1(z) / z : 1 + z / 2));
     }
 
-    // The shot time d_out output seconds after shot time t.
     double advance(double t, double d_out) const noexcept {
         return shot_time(out_time(t) + d_out);
     }
 
-    // Frames of a fixed-step take at fps.
     std::uint64_t frames(double fps) const noexcept {
         const double count = std::ceil(out_duration_ * fps - 1e-6);
         return count < 1 ? 1 : std::uint64_t(count);
@@ -263,7 +254,6 @@ private:
     static bool valid_speed(double v) noexcept {
         return v >= kSpeedMin - 1e-9 && v <= kSpeedMax + 1e-9;
     }
-    // bisect_right over piece begins, clamped to a valid piece.
     std::size_t locate_begin(double t) const noexcept {
         std::size_t low = 0, high = pieces_.size();
         while (low < high) {
@@ -281,8 +271,6 @@ private:
     double out_duration_ = 0;
 };
 
-// scene_anim_speed (242) payload, mirrored by dolly.speed_curve.valid_action.
-// `pose` holds 7 values.
 inline bool valid_action(double value, const double* pose) noexcept {
     if (!pose || !std::isfinite(value))
         return false;
@@ -317,4 +305,4 @@ inline bool valid_action(double value, const double* pose) noexcept {
     return value == 0 && zero(1, 7);
 }
 
-}  // namespace dolly::speed_curve
+}

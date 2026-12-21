@@ -1,5 +1,3 @@
-// AnimGraph2 `.vnmclip_c` reader, track decoder, sampler and per-hero clip
-// index. The format notes live in dolly_vnmclip.hpp.
 #include "dolly_vnmclip.hpp"
 
 #include "dolly_source2_kv3.hpp"
@@ -77,8 +75,6 @@ void set_error(std::string* error, std::string text) {
         *error = std::move(text);
 }
 
-// ----- quaternion and transform math ----------------------------------------------
-
 float dot(const Quat& a, const Quat& b) noexcept {
     return a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w;
 }
@@ -90,7 +86,6 @@ Quat normalized(const Quat& q) noexcept {
     return {q.x / length, q.y / length, q.z / length, q.w / length};
 }
 
-// Shortest-path spherical interpolation; nlerp when nearly parallel.
 Quat slerp(const Quat& a, Quat b, float t) noexcept {
     float cosine = dot(a, b);
     if (cosine < 0.0f) {
@@ -130,7 +125,6 @@ BoneTransform inverse(const BoneTransform& t) noexcept {
     return out;
 }
 
-// `t` applied `count` times (negative counts apply the inverse).
 BoneTransform power(BoneTransform t, long long count) noexcept {
     if (count < 0) {
         t = inverse(t);
@@ -149,8 +143,6 @@ BoneTransform power(BoneTransform t, long long count) noexcept {
 float length3(const float v[3]) noexcept {
     return std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
 }
-
-// ----- KV3 field access -----------------------------------------------------------
 
 bool read_float(const s2::Kv3& v, float& out) noexcept {
     switch (v.type) {
@@ -190,7 +182,6 @@ bool read_range(const s2::Kv3& v, QuantRange& out) noexcept {
            read_float(v["m_flRangeLength"], out.length);
 }
 
-// [tx, ty, tz, scale, qx, qy, qz, qw].
 bool read_transform(const s2::Kv3& v, BoneTransform& out) noexcept {
     float f[8];
     if (!read_floats(v, f, 8))
@@ -207,8 +198,6 @@ bool read_transform(const s2::Kv3& v, BoneTransform& out) noexcept {
     return finite(out);
 }
 
-// ----- compiled resource prefix (RERL) -----------------------------------------------
-
 struct BlockRef {
     std::uint32_t offset = 0, size = 0;
 };
@@ -219,7 +208,6 @@ std::uint32_t u32_at(const std::vector<std::uint8_t>& b, std::size_t at) noexcep
     return v;
 }
 
-// The RERL block's place in a compiled resource whose first bytes are `head`.
 bool find_rerl(const std::vector<std::uint8_t>& head, BlockRef& out) noexcept {
     if (head.size() < 16)
         return false;
@@ -242,7 +230,6 @@ bool find_rerl(const std::vector<std::uint8_t>& head, BlockRef& out) noexcept {
     return false;
 }
 
-// Resource names listed by a RERL block (bytes = the block alone).
 std::vector<std::string> rerl_names(const std::vector<std::uint8_t>& block) {
     std::vector<std::string> names;
     if (block.size() < 8)
@@ -273,9 +260,7 @@ std::string first_skeleton(const std::vector<std::string>& names) {
     return {};
 }
 
-}  // namespace
-
-// ----- quantization ------------------------------------------------------------------
+}
 
 float decode_float(std::uint16_t value, const QuantRange& range) noexcept {
     return range.start + (float(value) / 65535.0f) * range.length;
@@ -332,8 +317,6 @@ void encode_quat48(const Quat& input, std::uint16_t out[3]) noexcept {
     out[2] = words[2];
 }
 
-// ----- decoded clip --------------------------------------------------------------------
-
 bool DecodedClip::valid() const noexcept {
     return frame_count > 0 && frame_offsets.size() == frame_count && !tracks.empty() &&
            track_keys.size() == tracks.size() && track_parents.size() == tracks.size() &&
@@ -387,7 +370,7 @@ void frame_pair(const DecodedClip& clip, double t, std::uint32_t& f0, std::uint3
     alpha = float(f - double(f0));
 }
 
-}  // namespace
+}
 
 BoneTransform DecodedClip::root_motion_at(double time_s) const noexcept {
     if (root_motion.size() <= 1 || frame_count <= 1)
@@ -397,8 +380,6 @@ BoneTransform DecodedClip::root_motion_at(double time_s) const noexcept {
     frame_pair(*this, time_s, f0, f1, alpha);
     return blend(root_motion[f0], root_motion[f1], alpha);
 }
-
-// ----- parsing ---------------------------------------------------------------------------
 
 bool parse_clip_document(const s2::Kv3Doc& doc, DecodedClip& out, std::string* error) {
     const s2::Kv3& root = doc.root;
@@ -506,8 +487,6 @@ bool parse_clip_document(const s2::Kv3Doc& doc, DecodedClip& out, std::string* e
     if (out.root_motion.empty())
         out.root_motion.push_back(BoneTransform{});
     out.root_total = BoneTransform{};
-    // No (or an unreadable) m_totalDelta: the delta from first to last root
-    // sample is the whole clip's travel, so a looping clip still carries on each lap.
     if (motion["m_totalDelta"].is_null() || !read_transform(motion["m_totalDelta"], out.root_total))
         out.root_total = rig::concat(out.root_motion.back(), inverse(out.root_motion.front()));
     out.average_speed = 0.0f;
@@ -531,7 +510,6 @@ bool parse_clip_document(const s2::Kv3Doc& doc, DecodedClip& out, std::string* e
         out.has_root_motion ? RootMotionSource::Native : RootMotionSource::None;
     out.locomotion_default_tie = false;
 
-    // Every frame of every animated track must decode to finite numbers.
     for (std::uint32_t f = 0; f < out.frame_count; ++f)
         for (std::uint32_t t = 0; t < out.tracks.size(); ++t)
             if (out.tracks[t].words() && !finite(out.frame_track(f, t))) {
@@ -620,7 +598,6 @@ bool bind_skeleton(DecodedClip& clip, std::shared_ptr<const rig::Skeleton> skele
         clip.track_keys[t] = rig::bone_key(skeleton->names[t]);
         clip.lookup.emplace_back(clip.track_keys[t], t);
     }
-    // Duplicate names keep their first track.
     std::stable_sort(clip.lookup.begin(), clip.lookup.end(),
                      [](const auto& a, const auto& b) { return a.first < b.first; });
     clip.skeleton = std::move(skeleton);
@@ -752,7 +729,6 @@ bool bind_skeleton(DecodedClip& clip, std::shared_ptr<const rig::Skeleton> skele
             if (us != std::string_view::npos && us + 1 < st.size() &&
                 parse_compass_tok(st.substr(us + 1), ux, uy))
                 return true;
-            // Also check penultimate token (e.g. run_n_faster).
             if (us != std::string_view::npos && us > 0) {
                 const std::size_t prev = st.rfind('_', us - 1);
                 const std::string_view mid =
@@ -795,9 +771,6 @@ bool bind_skeleton(DecodedClip& clip, std::shared_ptr<const rig::Skeleton> skele
         const bool is_dash_stem = !is_non_loco_stem(stem) && has_tok(stem, "dash");
         const bool is_slide_stem = !is_non_loco_stem(stem) && has_tok(stem, "slide");
         const bool is_horiz_loco = is_grounded_loco_stem(stem) || is_dash_stem || is_slide_stem;
-        // Reject tiny/Z-only native root-motion jitter on horizontal locomotion, dash, or
-        // slide clips (e.g. astro/bebop/drifter/necro dash_air_* with dx=0, dy=0 or
-        // priest/punkgoat dash_ground with 0..4u noise) so Tier 2/3 can synthesize cleanly.
         if (clip.has_root_motion && is_horiz_loco) {
             const float planar_total =
                 std::hypot(clip.root_total.position[0], clip.root_total.position[1]);
@@ -825,7 +798,6 @@ bool bind_skeleton(DecodedClip& clip, std::shared_ptr<const rig::Skeleton> skele
             sanitize_cardinal(stem, /*strict=*/false);
         } else if (!clip.additive && clip.frame_count > 2 && clip.duration > 0.05f &&
                    is_grounded_loco_stem(stem)) {
-            // Tier 2: Foot-plant stride extraction with flight-phase momentum bridging.
             int foot_tracks[2]{-1, -1};
             static constexpr std::pair<const char*, const char*> kFootPairs[] = {
                 {"ball_l", "ball_r"},
@@ -898,10 +870,6 @@ bool bind_skeleton(DecodedClip& clip, std::shared_ptr<const rig::Skeleton> skele
                         total_wdy += dysum;
                     }
                 }
-                // Flight-phase momentum bridging: when both feet are airborne between
-                // push-off and landing (e.g. Rem / familiar and full-stride runs), carry
-                // the cycle's mid-stance ground velocity through the flight phase instead
-                // of zeroing velocity in mid-air or copying toe-off whip spikes.
                 if (stance_count > 0 && stance_count < steps && total_w > 0.05f) {
                     const float mean_dx = total_wdx / total_w;
                     const float mean_dy = total_wdy / total_w;
@@ -913,7 +881,6 @@ bool bind_skeleton(DecodedClip& clip, std::shared_ptr<const rig::Skeleton> skele
                     }
                 }
                 const bool is_cyclic_loco = !has_tok(stem, "start") && is_grounded_loco_stem(stem);
-                // 3-tap smoothing keeps frame-to-frame travel fluid without skating.
                 std::vector<float> sm_dx(steps, 0.0f), sm_dy(steps, 0.0f);
                 const bool cyclic_smooth = clip.seamless || is_cyclic_loco;
                 for (std::uint32_t f = 0; f < steps; ++f) {
@@ -933,10 +900,6 @@ bool bind_skeleton(DecodedClip& clip, std::shared_ptr<const rig::Skeleton> skele
                     synth[f + 1].position[0] = cx;
                     synth[f + 1].position[1] = cy;
                 }
-                // Valve's native run/walk/crouch-run cycles travel at constant treadmill
-                // velocity (96% have min/max > 0.90). Distribute the foot-measured cycle
-                // displacement uniformly on cyclic locomotion so heel-strike / rollover
-                // noise never creates a first-step pause or mid-stride surge when looped.
                 if (is_cyclic_loco && steps > 0) {
                     const float lin_dx = cx / float(steps);
                     const float lin_dy = cy / float(steps);
@@ -967,11 +930,10 @@ bool bind_skeleton(DecodedClip& clip, std::shared_ptr<const rig::Skeleton> skele
             }
         }
 
-        // Tier 3: Physics-velocity fallback for slides, ground/air dashes, and hovering runs.
         if (!clip.has_root_motion && !clip.additive && clip.frame_count > 1 &&
             clip.duration > 0.01f && !is_non_loco_stem(stem)) {
             float vx = 0.0f, vy = 0.0f, speed = 0.0f;
-            int curve = 0;  // 0 linear, 1 front-loaded dash, 2 decelerating getup
+            int curve = 0;
             if (has_tok(stem, "slide_getup")) {
                 vx = 1.0f;
                 speed = 260.0f;
@@ -1100,8 +1062,6 @@ bool bind_skeleton(DecodedClip& clip, std::shared_ptr<const rig::Skeleton> skele
             }
         }
 
-        // Default "Tie motion" ON for locomotion / dash / slide / roll / mantle clips;
-        // OFF for idles, emotes, aims, reloads, and reactions.
         const bool default_tie_stem =
             !is_non_loco_stem(stem) &&
             (is_grounded_loco_stem(stem) || has_tok(stem, "dash") || has_tok(stem, "slide") ||
@@ -1109,8 +1069,6 @@ bool bind_skeleton(DecodedClip& clip, std::shared_ptr<const rig::Skeleton> skele
              has_tok(stem, "lunge") || has_tok(stem, "leap") || has_tok(stem, "charge"));
         clip.locomotion_default_tie = clip.has_root_motion && !clip.additive && default_tie_stem;
 
-        // Smoothly close minor/unclosed loop seams on cyclic locomotion & idle clips when
-        // extended and looped on the timeline (single play and exact seamless clips are untouched).
         const bool is_cyclic_idle = has_tok(stem, "idle") && !has_tok(stem, "aim_") &&
                                     !has_tok(stem, "reload") && !has_tok(stem, "to_") &&
                                     !has_tok(stem, "shoot") && !has_tok(stem, "landing_impact");
@@ -1119,8 +1077,6 @@ bool bind_skeleton(DecodedClip& clip, std::shared_ptr<const rig::Skeleton> skele
     }
     return true;
 }
-
-// ----- sampling -------------------------------------------------------------------------
 
 double clip_time(const DecodedClip& clip, double time_s, bool loop) noexcept {
     const double duration = clip.duration;
@@ -1156,15 +1112,14 @@ bool same_proportions(const DecodedClip& clip, const rig::Skeleton& target,
     return matched == 0 || agree * 10 >= matched * 8;
 }
 
-// Root-child offsets scale with the skeletons' proportions (pelvis height).
 float offset_scale(const DecodedClip& clip, std::size_t track, const BoneTransform& target) {
     if (!clip.skeleton)
         return 1.0f;
     const int parent = clip.track_parents[track];
     if (parent >= 0 && clip.track_parents[std::size_t(parent)] >= 0)
-        return 0.0f;  // deeper bones keep the target's own offsets
+        return 0.0f;
     if (parent < 0)
-        return 1.0f;  // a root bone carries the clip's motion
+        return 1.0f;
     const float a = length3(target.position);
     const float b = length3(clip.skeleton->bind_local[track].position);
     if (!(b > 1e-3f) || !(a > 1e-3f))
@@ -1172,10 +1127,6 @@ float offset_scale(const DecodedClip& clip, std::size_t track, const BoneTransfo
     return std::clamp(a / b, 0.25f, 4.0f);
 }
 
-// Additive clips are deltas on top of the base pose (the AnimGraph2 additive
-// blend): rotation base * delta, translation base + delta, scale base + delta
-// (an additive clip stores a zero scale delta). Shipping clips usually carry a
-// ready "+non_additive" variant, which the index plays instead.
 BoneTransform apply_additive(const BoneTransform& base, const BoneTransform& delta) noexcept {
     BoneTransform out;
     out.rotation = normalized(rig::quat_multiply(base.rotation, delta.rotation));
@@ -1185,9 +1136,6 @@ BoneTransform apply_additive(const BoneTransform& base, const BoneTransform& del
     return out;
 }
 
-// A root the clip does not drive (a model's cloth sheet roots) follows the
-// first driven root rigidly, so with In place off it travels with the body
-// instead of staying at the origin.
 template <class TrackOf>
 void carry_undriven_roots(const DecodedClip& clip, const rig::Skeleton& base, BoneTransform* out,
                           TrackOf&& track_of, bool use_target_rest = false) noexcept {
@@ -1218,9 +1166,6 @@ void carry_undriven_roots(const DecodedClip& clip, const rig::Skeleton& base, Bo
         }
 }
 
-// Per-thread scratch for cross-character sampling: model-space transforms
-// of the clip's skeleton (bind, this frame, its first frame) and of the
-// target (bind, this frame). Static storage, so sampling never allocates.
 struct RetargetScratch {
     std::array<BoneTransform, rig::kMaxBones> source_bind, source_anim, source_first;
     std::array<BoneTransform, rig::kMaxBones> target_bind, target_anim;
@@ -1230,8 +1175,6 @@ RetargetScratch& retarget_scratch() noexcept {
     return scratch;
 }
 
-// Model-space transforms of `skeleton`'s bind pose; false unless every
-// parent precedes its child.
 bool bind_model(const rig::Skeleton& skeleton, BoneTransform* out) noexcept {
     if (skeleton.size() > rig::kMaxBones || skeleton.parents.size() != skeleton.size() ||
         skeleton.bind_local.size() != skeleton.size())
@@ -1246,8 +1189,6 @@ bool bind_model(const rig::Skeleton& skeleton, BoneTransform* out) noexcept {
     return true;
 }
 
-// The pelvis height ratio target / clip skeleton (bind, model space), kept
-// within [0.4, 2.5]; 1 when either has no pelvis.
 template <class TrackOf>
 float pelvis_ratio(const DecodedClip& clip, const rig::Skeleton& base,
                    const BoneTransform* source_bind, const BoneTransform* target_bind,
@@ -1320,7 +1261,6 @@ bool sample_retarget(const DecodedClip& clip, const rig::Skeleton& base,
         }
     }
     const BoneTransform motion = root_motion(clip, time_s, loop, in_place);
-    // The clip skeleton's pose this frame (and its first frame, for In place).
     auto pose_at = [&](std::uint32_t a, std::uint32_t b, float mix, float close_w,
                        BoneTransform* model) {
         for (std::size_t tr = 0; tr < tracks; ++tr) {
@@ -1360,10 +1300,6 @@ bool sample_retarget(const DecodedClip& clip, const rig::Skeleton& base,
         const Quat source_rest = normalized(source_bind[tr].rotation);
         const Quat target_rest = normalized(target_bind[i].rotation);
         if (clip.additive) {
-            // The local delta, carried from the clip bone's bind frame into
-            // the target bone's: conj(T) * S * delta * conj(S) * T.
-            // `delta.position` lives in the parent bone's bind space, not the
-            // child bone's own space.
             const BoneTransform delta = blend(clip.frame_track(f0, tr), clip.frame_track(f1, tr), alpha);
             const Quat bridge = normalized(rig::quat_multiply(rig::quat_conjugate(target_rest), source_rest));
             const Quat turned = normalized(rig::quat_multiply(
@@ -1395,7 +1331,6 @@ bool sample_retarget(const DecodedClip& clip, const rig::Skeleton& base,
             target_anim[i] = parent >= 0 ? rig::concat(parent_anim, out[i]) : out[i];
             continue;
         }
-        // Model-space target: the clip's turn from its bind on the target's bind.
         BoneTransform model;
         const Quat turn = rig::quat_multiply(normalized(source_anim[tr].rotation),
                                              rig::quat_conjugate(source_rest));
@@ -1417,8 +1352,6 @@ bool sample_retarget(const DecodedClip& clip, const rig::Skeleton& base,
             s = model;
             s.scale = b.scale;
             if (in_place && clip.track_parents[tr] < 0) {
-                // A travelling clip root holds its first ground position
-                // (height and turn stay); the pelvis keeps its own sway.
                 for (int k = 0; k < 2; ++k)
                     s.position[k] =
                         target_bind[i].position[k] +
@@ -1512,8 +1445,6 @@ bool sample_impl(const DecodedClip& clip, const rig::Skeleton& base, double time
         }
         if (root) {
             if (in_place && clip.track_parents[tr] < 0) {
-                // A travelling clip root holds its first ground position (height
-                // and turn stay); the pelvis keeps its own sway.
                 const BoneTransform first = model_track(0, 0, 0.0f, 0.0f, tr);
                 const float scale = clip.additive ? 1.0f : std::max(scale_of(i), 0.0f);
                 const float k = scale > 0.0f ? scale : 1.0f;
@@ -1528,13 +1459,12 @@ bool sample_impl(const DecodedClip& clip, const rig::Skeleton& base, double time
     return true;
 }
 
-}  // namespace
+}
 
 BoneTransform root_motion(const DecodedClip& clip, double time_s, bool loop,
                           bool in_place) noexcept {
     if (!clip.valid() || !std::isfinite(time_s))
         return BoneTransform{};
-    // Root motion for this time, carried over whole loops unless in place.
     BoneTransform motion = clip.root_motion_at(clip_time(clip, time_s, loop));
     if (in_place) {
         const BoneTransform first = clip.root_motion.front();
@@ -1567,7 +1497,6 @@ bool make_binding(const DecodedClip& clip, const rig::Skeleton& target, ClipBind
             if (out.track[i] >= 0)
                 out.offset_scale[i] =
                     offset_scale(clip, std::size_t(out.track[i]), target.bind_local[i]);
-        // The target's model-space bind for model-space retargeting.
         if (clip.skeleton && target.size() <= rig::kMaxBones) {
             out.target_bind.resize(target.size());
             if (!bind_model(target, out.target_bind.data()))
@@ -1585,8 +1514,6 @@ bool sample_clip(const DecodedClip& clip, const ClipBinding& binding, const rig:
     for (const std::int32_t track : binding.track)
         if (track >= std::int32_t(clip.tracks.size()))
             return false;
-    // A retargeted binding carries its target's bind; a base of another size
-    // than that bind (never in practice) measures its own.
     const bool retarget = !binding.same_skeleton && clip.skeleton != nullptr;
     const BoneTransform* target_bind =
         binding.target_bind.size() == base.size() ? binding.target_bind.data() : nullptr;
@@ -1627,8 +1554,6 @@ bool sample_clip(const DecodedClip& clip, const ClipBinding& binding, const rig:
                  std::size_t out_count) noexcept {
     return sample_clip(clip, binding, base, clock.time_s, clock.loop, in_place, out, out_count);
 }
-
-// ----- naming and catalog ------------------------------------------------------------------
 
 const char* category_label(Category category) noexcept {
     switch (category) {
@@ -1689,7 +1614,6 @@ Category classify_category(std::string_view input) noexcept {
 }
 
 std::string display_name(std::string_view stem) {
-    // Words split on '_', '-' and spaces; compass headings and "ui" stay upper case.
     std::string out;
     out.reserve(stem.size());
     std::size_t at = 0;
@@ -1774,7 +1698,7 @@ std::vector<ClipEntry> fold_non_additive(std::vector<ClipEntry> raw) {
             continue;
         const auto it = visible.find(lowered(base_clip_path(entry.path)));
         if (it == visible.end()) {
-            out.push_back(std::move(entry));  // an orphan variant stays playable
+            out.push_back(std::move(entry));
             continue;
         }
         ClipEntry& base = out[it->second];
@@ -1808,8 +1732,6 @@ const ClipEntry* ClipIndex::find(std::uint32_t id) const noexcept {
     return nullptr;
 }
 
-// ----- library ------------------------------------------------------------------------------
-
 struct ClipLibrary::Impl {
     std::unique_ptr<s2::VpkReader> vpk;
     std::unordered_map<std::string, std::vector<File>> dirs;
@@ -1831,8 +1753,6 @@ std::shared_ptr<ClipLibrary> ClipLibrary::open(const std::filesystem::path& vpk,
     const auto started = std::chrono::steady_clock::now();
     std::shared_ptr<ClipLibrary> library(new ClipLibrary());
     try {
-        // Particles, physics, and vdata too: Stage FX size specs, external .vphys_c FE cloth,
-        // and `scripts/heroes.vdata_c` true hero movement velocities.
         library->impl_->vpk = std::make_unique<s2::VpkReader>(
             vpk, std::vector<std::string>{"vnmclip_c", "vnmskel_c", "vmdl_c", "vpcf_c", "vphys_c",
                                           "vdata_c"});
@@ -1941,7 +1861,6 @@ std::string ClipLibrary::model_skeleton(const std::string& vmdl_path) const {
         path += "_c";
     std::vector<std::uint8_t> head;
     BlockRef rerl;
-    // Models carry ~100 blocks; the table always fits the first 16 KiB.
     if (!read_prefix(path, 16384, head) || !find_rerl(head, rerl) || rerl.size > (1u << 20))
         return {};
     std::vector<std::uint8_t> block;
@@ -1960,7 +1879,6 @@ std::string ClipLibrary::dir_skeleton(const std::string& dir_input, Batch* batch
     }
     std::string skeleton;
     if (const auto* files = clips_in(dir)) {
-        // A base clip first: its RERL leads with the skeleton.
         for (const auto& file : *files) {
             std::vector<std::uint8_t> head;
             BlockRef rerl;
@@ -2059,7 +1977,6 @@ bool ClipLibrary::hero_speeds_for_clip(std::string_view clip_path, HeroMoveSpeed
                     impl_->dir_hero_speeds[dir] = speeds;
             }
         } catch (const std::exception&) {
-            // Optional calibration data: leave map empty if a test VPK has a malformed vdata.
         }
     });
     if (impl_->dir_hero_speeds.empty())
@@ -2078,8 +1995,6 @@ bool ClipLibrary::hero_speeds_for_clip(std::string_view clip_path, HeroMoveSpeed
     out = it->second;
     return true;
 }
-
-// ----- indexes --------------------------------------------------------------------------------
 
 std::filesystem::path default_cache_dir() {
     std::filesystem::path root;
@@ -2116,7 +2031,6 @@ std::vector<std::string> hero_clip_dirs(const ClipLibrary& library, std::string_
                dir == "clip";
     };
     std::vector<std::string> own, named, any;
-    // The model's own clips folder needs no skeleton scan when it matches.
     for (const char* leaf : {"/clips", "/clip"}) {
         const std::string dir = folder + leaf;
         if (library.clips_in(dir) && (skeleton.empty() || library.dir_skeleton(dir) == skeleton))
@@ -2124,7 +2038,6 @@ std::vector<std::string> hero_clip_dirs(const ClipLibrary& library, std::string_
     }
     if (!own.empty() || skeleton.empty())
         return own;
-    // Elsewhere (Lash's clips sit in heroes_staging/lash_v2): match by skeleton.
     ClipLibrary::Batch batch(library);
     for (const auto& dir : library.clip_dirs()) {
         if (!starts_with(dir, "models/"))
@@ -2193,7 +2106,6 @@ struct RawClip {
     ClipEntry entry;
 };
 
-// The bulky members a metadata scan never reads.
 const std::vector<std::string>& metadata_skip() {
     static const std::vector<std::string> keys{
         "m_trackCompressionSettings", "m_compressedPoseOffsets", "m_compressedPoseData",
@@ -2201,7 +2113,6 @@ const std::vector<std::string>& metadata_skip() {
     return keys;
 }
 
-// Metadata only: the DATA tree without the pose blob or track settings.
 bool read_clip_info(ClipLibrary::Batch& reader, const std::string& path, ClipEntry& entry) {
     std::vector<std::uint8_t> bytes;
     if (!reader.read(path, bytes))
@@ -2243,7 +2154,7 @@ std::filesystem::path cache_file(const IndexOptions& options, const ClipLibrary&
     return options.cache_dir / name;
 }
 
-}  // namespace
+}
 
 bool save_index_cache(const std::filesystem::path& file, const ClipIndex& index) {
     std::string out(kCacheMagic, sizeof(kCacheMagic));
@@ -2328,7 +2239,6 @@ bool load_index_cache(const std::filesystem::path& file, std::uint64_t content_h
     }
     if (!r.ok || r.at != data.size())
         return false;
-    // Names, ids and categories are derived again so they follow the code.
     for (auto& c : raw) {
         c.stem = clip_stem(c.path);
         c.name = display_name(c.stem);
@@ -2442,8 +2352,6 @@ bool build_hero_index(const ClipLibrary& library, std::string_view vmdl_path,
     return true;
 }
 
-// ----- decode cache ---------------------------------------------------------------------------
-
 ClipCache::ClipCache(Loader loader, std::size_t capacity)
     : loader_(std::move(loader)), capacity_(std::max<std::size_t>(1, capacity)) {}
 
@@ -2463,7 +2371,7 @@ std::shared_ptr<const DecodedClip> ClipCache::get(const std::string& path, std::
         return nullptr;
     std::lock_guard<std::mutex> lock(mutex_);
     const auto it = items_.find(path);
-    if (it != items_.end()) {  // another thread decoded it meanwhile
+    if (it != items_.end()) {
         order_.splice(order_.begin(), order_, it->second);
         return it->second->second;
     }
@@ -2535,4 +2443,4 @@ ClipCache::Loader library_loader(std::shared_ptr<const ClipLibrary> library) {
     };
 }
 
-}  // namespace dolly::vnmclip
+}

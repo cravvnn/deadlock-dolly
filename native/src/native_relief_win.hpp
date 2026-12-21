@@ -1,12 +1,3 @@
-// Reversible render relief applied while a replay is seeking or the engine's
-// vertex-buffer queue is near capacity.
-//
-// Included from bridge_win.cpp's anonymous namespace after native_effects_win.hpp,
-// so it reuses the verified typed ConVar interface (gFindCvar / gGetCvarData /
-// gSetCvar) and the checked read helpers. Every cvar value is saved before it is
-// changed and restored exactly; a missing, unsafe or unsupported cvar is skipped
-// rather than guessed. No name is written without verifying the resolved object
-// still reports that name.
 #pragma once
 #include <array>
 #include <cmath>
@@ -128,7 +119,6 @@ struct ReliefCvar {
             std::memcpy(typed, &v, 4);
             expected = v;
         }
-        // Preserves native change callbacks, clamping and change counts.
         gSetCvar(&ref, 0, typed, reinterpret_cast<void*>(ref.data + 0x58), nullptr);
         double actual = 0;
         return read(actual) && actual == expected;
@@ -147,8 +137,6 @@ struct SeekRelief {
             auto& item = items[i];
             if (!item.bound && !item.bind(kReliefSpecs[i].name, kReliefSpecs[i].value))
                 continue;
-            // A restore that never succeeded still holds the user's value;
-            // re-reading now would capture the relief value instead.
             if (item.active) {
                 item.write(kReliefSpecs[i].value);
                 continue;
@@ -157,8 +145,6 @@ struct SeekRelief {
             if (!item.read(current))
                 continue;
             item.restore = current;
-            // The game can clamp the relief value. Whatever it changed is
-            // still restored on leave().
             double applied = 0;
             item.active = item.write(kReliefSpecs[i].value) || !item.read(applied) ||
                           applied != current;
@@ -182,9 +168,6 @@ struct SeekRelief {
             active = false;
             restore_failures = 0;
         } else if (++restore_failures > 8) {
-            // Give up retrying rather than spin forever; the game resets its own
-            // cvars on exit and the user can retune after the session. The
-            // next session starts with a full retry budget.
             active = false;
             restore_failures = 0;
         }
@@ -198,8 +181,6 @@ inline void seek_relief_tick(bool engage) noexcept {
     else
         gSeekRelief.leave();
 }
-// The worker is exiting and no later tick will retry. leave() gives up after
-// a bounded number of failures, so this ends.
 inline void seek_relief_release() noexcept {
     while (gSeekRelief.active)
         gSeekRelief.leave();

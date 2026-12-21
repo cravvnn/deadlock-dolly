@@ -34,7 +34,6 @@ void store(V3 v, float out[3]) {
     out[2] = float(v.z);
 }
 
-// Double-precision quaternion (x, y, z, w) for the chain rotations.
 struct Q {
     double x = 0, y = 0, z = 0, w = 1;
 };
@@ -57,7 +56,6 @@ Quat tof(Q q) {
     return quat_normalize(Quat{float(q.x), float(q.y), float(q.z), float(q.w)});
 }
 V3 rotate(Q q, V3 v) {
-    // v' = v + 2w (u x v) + 2 u x (u x v)
     const V3 u{q.x, q.y, q.z};
     const V3 t = cross(u, v) * 2.0;
     return v + t * q.w + cross(u, t);
@@ -67,7 +65,6 @@ Q axis_angle(V3 axis, double radians) {
     const double s = std::sin(radians * 0.5);
     return norm(Q{a.x * s, a.y * s, a.z * s, std::cos(radians * 0.5)});
 }
-// The shortest rotation taking direction `a` onto direction `b`.
 Q from_to(V3 a, V3 b) {
     a = unit(a);
     b = unit(b);
@@ -76,7 +73,6 @@ Q from_to(V3 a, V3 b) {
         const V3 c = cross(a, b);
         return norm(Q{c.x, c.y, c.z, 1.0 + d});
     }
-    // Opposite: half a turn about any axis perpendicular to `a`.
     V3 side = cross(a, V3{1, 0, 0});
     if (length(side) < 1e-6)
         side = cross(a, V3{0, 1, 0});
@@ -92,9 +88,6 @@ bool descends(const std::vector<std::int16_t>& parents, int bone, int ancestor) 
     return false;
 }
 
-// The bend side of one chain in the posed frame: the natural side turned
-// with the torso / pelvis frame, made perpendicular to the shoulder -> target
-// axis (the fallback takes over smoothly as the two line up).
 V3 pole_side(const LimbChain& chain, Q frame, V3 axis) {
     const V3 pole = rotate(frame, from(chain.pole));
     const V3 fallback = rotate(frame, from(chain.fallback));
@@ -113,14 +106,12 @@ V3 pole_side(const LimbChain& chain, Q frame, V3 axis) {
     return unit(p);
 }
 
-// The posed frame the chain's natural side turns with.
 Q chain_frame(const LimbChain& chain, const std::vector<BoneTransform>& posed) {
     if (chain.frame_bone < 0 || std::size_t(chain.frame_bone) >= posed.size())
         return Q{};
     return norm(mul(toq(posed[std::size_t(chain.frame_bone)].rotation), conj(toq(chain.frame_bind))));
 }
 
-// The roll that turns the natural side onto the limb's current bend.
 double natural_roll(const LimbChain& chain, Q frame, V3 a, V3 b, V3 c) {
     const V3 axis = unit(c - a);
     const V3 elbow = b - a;
@@ -134,7 +125,6 @@ double natural_roll(const LimbChain& chain, Q frame, V3 a, V3 b, V3 c) {
     return std::isfinite(roll) ? roll : 0.0;
 }
 
-// The FK parent frame a delta turns about: posed parent over its base pose.
 Q delta_frame(const ModelSolve& solve, int bone) {
     const int parent = solve.parents[std::size_t(bone)];
     if (parent < 0)
@@ -143,8 +133,6 @@ Q delta_frame(const ModelSolve& solve, int bone) {
                     conj(toq(solve.base[std::size_t(parent)].rotation))));
 }
 
-// A model-space turn `turn` of a bone whose parent's posed frame (over its
-// base) is `frame`, folded into the bone's delta: frame^-1 * turn * frame * delta.
 void fold(std::vector<Quat>& deltas, int bone, Q frame, Q turn) {
     const Q delta = toq(deltas[std::size_t(bone)]);
     deltas[std::size_t(bone)] = tof(mul(conj(frame), mul(turn, mul(frame, delta))));
@@ -214,7 +202,7 @@ void report_limbs(const IkRig& rig, const ModelSolve& solve, IkReport& report) {
     }
 }
 
-}  // namespace
+}
 
 std::uint32_t IkRig::mask() const noexcept {
     std::uint32_t bits = 0;
@@ -235,7 +223,7 @@ IkRig build_ik_rig(const Skeleton& bind, const RigMap& map) {
     rig.pelvis = map.pelvis;
     for (std::size_t limb = 0; limb < kLimbCount; ++limb) {
         const bool arm = limb < 2;
-        const int side = int(limb & 1);  // 0 left, 1 right
+        const int side = int(limb & 1);
         LimbChain chain;
         chain.upper = arm ? map.arm_upper[side] : map.leg_upper[side];
         chain.lower = arm ? map.arm_lower[side] : map.leg_lower[side];
@@ -246,12 +234,9 @@ IkRig build_ik_rig(const Skeleton& bind, const RigMap& map) {
         chain.frame_bone = bind.parents[std::size_t(chain.upper)];
         if (chain.frame_bone >= 0)
             chain.frame_bind = quat_normalize(model[std::size_t(chain.frame_bone)].rotation);
-        // Anatomical sides in the bind model axes (+X forward, +Y left, +Z up).
         const double out = side == 0 ? 1.0 : -1.0;
         const V3 natural = arm ? unit(V3{-1.0, 0.35 * out, -0.3}) : V3{1.0, 0.0, 0.0};
         const V3 fallback = arm ? V3{0.0, 0.0, -1.0} : V3{0.0, 0.0, 1.0};
-        // Prefer the bind skeleton's own bend when its limb is visibly bent
-        // and agrees with the anatomical side.
         V3 pole = natural;
         const V3 a = position(model[std::size_t(chain.upper)]);
         const V3 b = position(model[std::size_t(chain.lower)]);
@@ -277,8 +262,6 @@ float soft_reach(float distance, float upper, float lower, float hold) noexcept 
     if (std::isfinite(hold) && hold > 0.0f)
         low = std::min(low, double(hold));
     double knee = 0.99 * total, ceiling = double(kIkSoftReach) * total;
-    // A limb the FK already holds straighter than the band keeps that reach
-    // exactly (turning IK on never bends it); only beyond it does it ease.
     if (std::isfinite(hold) && double(hold) > knee) {
         knee = std::min(double(hold), total);
         ceiling = std::max(ceiling, std::min(total, knee + 0.0009 * total));
@@ -293,8 +276,6 @@ float soft_reach(float distance, float upper, float lower, float hold) noexcept 
 float stretch_factor(float distance, float total) noexcept {
     if (!std::isfinite(distance) || !std::isfinite(total) || !(total > 1e-6f))
         return 1.0f;
-    // The knee of the soft reach band (0.99): a stretched leg reaches its
-    // target exactly instead of easing short of it.
     const double knee = 0.99 * double(total);
     if (!(double(distance) > knee))
         return 1.0f;
@@ -365,14 +346,11 @@ bool apply_limb_ik(const Skeleton& shown, const std::vector<Attachment>& attach,
             if (stretched && !solve_model(out, next, attach, solve))
                 return false;
         }
-        // Each limb's FK reach before any IK, the floor of its reach band.
         float hold[kLimbCount]{};
         for (std::size_t limb = 0; limb < kLimbCount; ++limb)
             if (rig.limbs[limb].valid())
                 hold[limb] = float(length(position(solve.posed[std::size_t(rig.limbs[limb].end)]) -
                                           position(solve.posed[std::size_t(rig.limbs[limb].upper)])));
-        // Two passes: the second starts from the first's FK, so float error in
-        // the folded rotations is removed (sub-micro-unit reach).
         for (int pass = 0; pass < 2; ++pass) {
             if (pass == 1 && !solve_model(out, next, attach, solve))
                 return false;
@@ -411,9 +389,6 @@ bool apply_limb_ik(const Skeleton& shown, const std::vector<Attachment>& attach,
                 const Q turn_lower = from_to(rotate(turn_upper, c - b), tip - elbow);
                 if (!finite3(elbow) || !finite3(tip))
                     continue;
-                // Fold the model-space turns into the three deltas: the upper
-                // turns by R1, the lower by R2 after R1, and the end undoes
-                // both so the hand or ankle keeps its orientation.
                 const Q upper_frame = delta_frame(solve, chain.upper);
                 const Q lower_frame = delta_frame(solve, chain.lower);
                 const Q end_frame = delta_frame(solve, chain.end);
@@ -461,7 +436,6 @@ std::vector<BoneOverride> bake_limb(const Skeleton& skeleton, const IkRig& rig, 
         const Q now = toq(after[std::size_t(bone)]);
         const BoneAngles* own = pose.find(key);
         const Q mine = own ? toq(angles_quat(*own)) : Q{};
-        // after = override' * rest and before = override * rest.
         BoneAngles angles = quat_angles(tof(mul(now, mul(conj(was), mine))));
         for (float* v : {&angles.pitch, &angles.yaw, &angles.roll}) {
             if (!std::isfinite(*v))
@@ -475,4 +449,4 @@ std::vector<BoneOverride> bake_limb(const Skeleton& skeleton, const IkRig& rig, 
     return out;
 }
 
-}  // namespace dolly::rig
+}

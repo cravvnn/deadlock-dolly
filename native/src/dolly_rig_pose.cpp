@@ -35,7 +35,6 @@ int to_int(std::string_view text) noexcept {
     return value;
 }
 
-// Lowercased '_' tokens (at most 12; longer names keep their first 12).
 struct Tokens {
     std::array<std::string, 12> items;
     std::size_t count = 0;
@@ -91,15 +90,12 @@ Region limb_region(Role role, Side side) noexcept {
     return Region::Other;
 }
 
-// Region a name states on its own, or Count when it must inherit.
 Region named_region(const Tokens& tokens, Side side) noexcept {
     static constexpr std::string_view kFace[] = {
         "eye",     "eyes",      "jaw",     "jawbone", "jawline", "lip",      "lips",    "brow",
         "cheek",   "cheekbone", "nose",    "nostril", "tongue",  "teeth",    "ear",     "chin",
         "mouth",   "lid",       "squint",  "forehead", "temple", "philtrum", "nasolabial",
         "glasses", "aboveeye",  "nosebridge", "throat", "face"};
-    // Optional appendages read as Extras wherever they hang (hair under the
-    // head, a cloak tail on the pelvis, Ivy's wings on the chest).
     static constexpr std::string_view kAppendage[] = {"wing", "wings", "tail", "hair",
                                                       "braid", "ponytail"};
     for (std::size_t i = 0; i < tokens.count; ++i)
@@ -120,7 +116,6 @@ Region named_region(const Tokens& tokens, Side side) noexcept {
     return Region::Count;
 }
 
-// The anatomical role a bare base name ("arm_upper", "spine") names.
 Role role_of(std::string_view base) noexcept {
     if (any_of(base, {"pelvis", "hips", "hip"}))
         return Role::Pelvis;
@@ -149,24 +144,12 @@ Role role_of(std::string_view base) noexcept {
     return Role::None;
 }
 
-// Body prefixes in front of a role name. Baba rides a walking bench with her
-// whole upper body as "baba_*"; the Midboss carries three arm pairs, "up_*"
-// on its head (its main arms), "mid_*" and "lo_*" on its chest; the Walker's
-// torso is "up_body_0" over "front_*" and "back_*" leg pairs; Mo & Krill's
-// rider is "rider_*". A prefix naming the character's only or main chain of
-// that kind ranks 1, an extra limb set or second body 2. Baba's pigeon
-// ("pidge_*") is an accessory: Other, never a role. 0: not a body prefix.
-// A companion's or second body's bones (Krill's "rider_*", Mirage's detached
-// "darm_*", Calico's cat form, Pocket's frog, Baba's pigeon, Rat King's
-// minions, Grey Talon's owl): Extras whatever limb they name. The Midboss'
-// "mid_*" / "lo_*" arms are its own and stay in their arm regions.
 bool companion_prefix(std::string_view prefix) noexcept {
     if (any_of(prefix, {"rider", "darm", "cat", "frog", "pidge", "pigeon", "owl"}))
         return true;
     return prefix.size() > 6 && prefix.substr(0, 6) == "minion" && numeric(prefix.substr(6));
 }
 
-// Body surface under the torso (pecs, belly) that is not an appendage.
 bool torso_word(const Tokens& tokens) noexcept {
     for (std::size_t i = 0; i < tokens.count; ++i)
         if (any_of(tokens.items[i], {"pect", "pec", "pecs", "pectoral", "breast", "breasts",
@@ -177,9 +160,6 @@ bool torso_word(const Tokens& tokens) noexcept {
     return false;
 }
 
-// "end" and "jnt" mark helpers on their own (tips, aim targets); a joint
-// named so that carries real bones (Midboss' "tongue_end_edge_L", Calico's
-// "necklaceBase_JNT") is a real joint. Only those two markers are soft.
 bool soft_helper(const Tokens& tokens, std::string_view name) noexcept {
     if (name.empty() || name[0] == '$' || tokens.has("iktarget") || tokens.has("offset") ||
         tokens.has("fx") || tokens.has("attachworld") || tokens.contains("hier") ||
@@ -199,9 +179,7 @@ int prefix_rank(std::string_view prefix) noexcept {
     return 0;
 }
 
-}  // namespace
-
-// ----- math ------------------------------------------------------------------
+}
 
 Quat quat_multiply(const Quat& a, const Quat& b) noexcept {
     return {a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y,
@@ -236,7 +214,6 @@ Quat angles_quat(const BoneAngles& angles) noexcept {
 }
 
 void quat_rotate(const Quat& q, const float in[3], float out[3]) noexcept {
-    // v' = v + 2w (u x v) + 2 u x (u x v)
     const float ux = q.x, uy = q.y, uz = q.z;
     const float tx = 2.0f * (uy * in[2] - uz * in[1]);
     const float ty = 2.0f * (uz * in[0] - ux * in[2]);
@@ -279,8 +256,6 @@ Matrix3x4 to_matrix(const BoneTransform& transform) noexcept {
     return out;
 }
 
-// ----- skeleton --------------------------------------------------------------
-
 bool valid_skeleton(const Skeleton& skeleton) noexcept {
     const std::size_t count = skeleton.names.size();
     if (count == 0 || count > kMaxBones || skeleton.parents.size() != count ||
@@ -307,8 +282,6 @@ bool valid_skeleton(const Skeleton& skeleton) noexcept {
     }
     return true;
 }
-
-// ----- classification ----------------------------------------------------------
 
 int bone_move_target(const BoneClass& cls, std::string_view name) noexcept {
     const auto same = [&](std::string_view word) {
@@ -385,8 +358,6 @@ BoneClass classify_name(std::string_view name) noexcept {
             base.push_back('_');
         base += token;
     }
-    // An accessory creature (Baba's pigeon) never takes a role or a limb
-    // region, whatever its bones are called.
     if (prefix_rank(first) < 0) {
         result.region = result.helper ? Region::Other : Region::Extras;
         return result;
@@ -395,7 +366,6 @@ BoneClass classify_name(std::string_view name) noexcept {
         Role role = role_of(base);
         int rank = 0;
         if (role == Role::None) {
-            // "<body>_<role>": a rider body or an extra limb set.
             const auto cut = base.find('_');
             if (cut != std::string::npos) {
                 const int prefixed = prefix_rank(std::string_view(base).substr(0, cut));
@@ -417,13 +387,10 @@ BoneClass classify_name(std::string_view name) noexcept {
         result.role = role;
         result.chain = chain;
     }
-    // Helpers (IK targets, offsets, tips, cloth) all list under Other.
     if (result.helper) {
         result.region = Region::Other;
         return result;
     }
-    // A companion body keeps its roles (Krill's rider head and arms) but
-    // lists under Extras.
     if (tokens.count >= 2 && companion_prefix(first)) {
         result.region = Region::Extras;
         return result;
@@ -446,8 +413,6 @@ BoneClass classify_name(std::string_view name) noexcept {
         result.region = limb_region(result.role, result.side);
         return result;
     }
-    // Twist / helper copies of a core limb bone ("arm_upper_L_TWIST1") keep
-    // the limb's region.
     if (tokens.count >= 2) {
         const std::string pair = tokens.items[0] + "_" + tokens.items[1];
         Role limb = Role::None;
@@ -481,8 +446,6 @@ std::vector<BoneClass> classify(const Skeleton& skeleton) {
     };
     for (std::size_t i = 0; i < count; ++i)
         classes[i] = classify_name(skeleton.names[i]);
-    // A soft helper ("..._end", "..._JNT") that carries a real bone is a joint.
-    // Walk bottom-up so chained soft helpers above a real bone all promote.
     std::vector<char> real_child(count, 0);
     for (std::size_t i = count; i-- > 0;) {
         if (classes[i].helper && real_child[i]) {
@@ -525,9 +488,6 @@ std::vector<BoneClass> classify(const Skeleton& skeleton) {
             body = torso_word(tokenize(skeleton.names[i]));
         } catch (...) {
         }
-        // Whatever hangs off the torso besides its own surface, or off the
-        // root, is an optional appendage: wings, tails, capes, weapons,
-        // bags, props and pets list under Extras.
         if (inherited == Region::Torso)
             classes[i].region = body ? Region::Torso : Region::Extras;
         else if (inherited == Region::Other || inherited == Region::Count)
@@ -547,8 +507,6 @@ bool RigMap::riggable() const noexcept {
 
 namespace {
 
-// Steps from `bone` up to `ancestor` (1: its parent), or -1 when `ancestor`
-// is not above it.
 int steps_up(const Skeleton& skeleton, int bone, int ancestor) noexcept {
     if (bone < 0 || ancestor < 0)
         return -1;
@@ -563,13 +521,11 @@ int steps_up(const Skeleton& skeleton, int bone, int ancestor) noexcept {
     return -1;
 }
 
-}  // namespace
+}
 
 RigMap build_rig_map(const Skeleton& skeleton, const std::vector<BoneClass>& classes) {
     RigMap map;
     const std::size_t count = std::min(skeleton.names.size(), classes.size());
-    // The best bone of one role and side: the closest one below `below` (its
-    // chain parent) when there is one, else the lowest rank, then the first.
     const auto best = [&](Role role, Side side, int below, int above) {
         int pick = -1, pick_steps = 0, pick_rank = 0;
         for (std::size_t i = 0; i < count; ++i) {
@@ -599,7 +555,6 @@ RigMap build_rig_map(const Skeleton& skeleton, const std::vector<BoneClass>& cla
     const auto center = [&](Role role) { return best(role, Side::Center, -1, -1); };
     map.pelvis = center(Role::Pelvis);
     map.head = center(Role::Head);
-    // Spine and neck chains: every bone of the best rank present.
     const auto chain_of = [&](Role role, std::vector<int>& out) {
         int rank = 256;
         for (std::size_t i = 0; i < count; ++i)
@@ -655,8 +610,6 @@ std::uint32_t control_mask(const RigMap& map) noexcept {
     return mask;
 }
 
-// ----- controls ------------------------------------------------------------------
-
 const ControlInfo& control_info(Control control) noexcept {
     static constexpr ControlInfo kInfo[kControlCount] = {
         {"head_pitch", "Head pitch", -60.0f, 60.0f},
@@ -686,8 +639,6 @@ float clamp_control(Control control, float degrees) noexcept {
         return 0.0f;
     return std::clamp(degrees, info.min_deg, info.max_deg);
 }
-
-// ----- pose ------------------------------------------------------------------------
 
 std::uint32_t bone_key(std::string_view name) noexcept {
     std::uint32_t hash = 2166136261u;
@@ -959,8 +910,6 @@ void apply_axis(std::vector<Quat>& deltas, int bone, const float axis[3], float 
     apply(deltas, bone, quat_axis_angle(axis, degrees * kDegToRad));
 }
 
-// Bend axis that swings `from -> to` toward `target` (model space, bind pose):
-// rotating a direction d about d x t moves d toward t.
 void bend_axis(const std::vector<BoneTransform>& bind, int from, int to, const float target[3],
                const float fallback[3], float axis[3]) {
     axis[0] = fallback[0];
@@ -984,7 +933,6 @@ void bend_axis(const std::vector<BoneTransform>& bind, int from, int to, const f
     axis[2] = c[2] / cl;
 }
 
-// The first child of `bone` that is a core role, else its first child.
 int child_of(const Skeleton& skeleton, int bone, int preferred) {
     if (preferred >= 0 && std::size_t(preferred) < skeleton.parents.size() &&
         skeleton.parents[std::size_t(preferred)] == bone)
@@ -995,7 +943,7 @@ int child_of(const Skeleton& skeleton, int bone, int preferred) {
     return -1;
 }
 
-}  // namespace
+}
 
 std::vector<Quat> pose_deltas(const Skeleton& skeleton, const RigMap& map, const Pose& pose,
                               const Skeleton* reference) {
@@ -1018,7 +966,6 @@ std::vector<Quat> posed_carry(const Skeleton& skeleton, const Skeleton* referenc
             continue;
         const Quat& a = posed[std::size_t(parent)].rotation;
         const Quat& b = upright[std::size_t(parent)].rotation;
-        // An unchanged frame stays exactly the model axes (no rounding).
         if (a.x == b.x && a.y == b.y && a.z == b.z && a.w == b.w)
             continue;
         carry[i] = quat_normalize(quat_multiply(quat_normalize(posed[std::size_t(parent)].rotation),
@@ -1043,8 +990,6 @@ std::vector<Quat> quick_deltas(const Skeleton& skeleton, const RigMap& map, cons
         edited |= v != 0.0f;
     if (!edited)
         return deltas;
-    // The anatomical axes of each bone: the model axes on an upright base,
-    // else carried by its parent from the upright reference onto this pose.
     const std::vector<Quat> carry = posed_carry(skeleton, reference);
     const auto axis_of = [&carry](int bone, const float axis[3], float out[3]) {
         if (bone < 0 || std::size_t(bone) >= carry.size()) {
@@ -1066,7 +1011,6 @@ std::vector<Quat> quick_deltas(const Skeleton& skeleton, const RigMap& map, cons
     static constexpr float kY[3] = {0, 1, 0}, kNegY[3] = {0, -1, 0};
     static constexpr float kZ[3] = {0, 0, 1};
 
-    // Head and neck: the head carries 60%, the neck chain shares 40%.
     const auto head_split = [&](const float axis[3], float degrees) {
         if (degrees == 0.0f)
             return;
@@ -1100,9 +1044,6 @@ std::vector<Quat> quick_deltas(const Skeleton& skeleton, const RigMap& map, cons
         const Control elbow = side == 0 ? Control::ElbowL : Control::ElbowR;
         const Control stride = side == 0 ? Control::LegStrideL : Control::LegStrideR;
         const Control knee = side == 0 ? Control::KneeL : Control::KneeR;
-        // Raise lifts the arm out to its side (abduction about +/-X); swing
-        // brings it forward (about -Y). Raise is applied first. Both turn in
-        // the chest's frame (the clavicle's parent), not a clip's shrug.
         const int arm = map.arm_upper[side];
         const int clavicle = map.clavicle[side];
         const int frame = clavicle >= 0 && arm >= 0 &&
@@ -1120,8 +1061,6 @@ std::vector<Quat> quick_deltas(const Skeleton& skeleton, const RigMap& map, cons
         turn_arm(side == 0 ? kX : kNegX, value(raise));
         turn_arm(kNegY, value(swing));
         if (map.arm_lower[side] >= 0 && value(elbow) != 0.0f) {
-            // The hinge rides the upper arm: forward and its fallback are
-            // carried by the elbow's parent.
             static constexpr float kForward[3] = {1, 0, 0};
             float forward[3], fallback[3], axis[3]{};
             axis_of(map.arm_lower[side], kForward, forward);
@@ -1146,7 +1085,6 @@ std::vector<Quat> quick_deltas(const Skeleton& skeleton, const RigMap& map, cons
 }
 
 void apply_overrides(const Skeleton& skeleton, const Pose& pose, std::vector<Quat>& deltas) {
-    // Deep tier last: a bone override composes on top of every other layer.
     if (pose.bones.empty() || deltas.size() != skeleton.size())
         return;
     for (std::size_t i = 0; i < skeleton.size(); ++i) {
@@ -1158,7 +1096,6 @@ void apply_overrides(const Skeleton& skeleton, const Pose& pose, std::vector<Qua
 
 namespace {
 
-// Uniform-scale CTransform inverse: concat(inverse(t), t) is the identity.
 BoneTransform inverse(const BoneTransform& t) noexcept {
     BoneTransform out{};
     out.rotation = quat_conjugate(quat_normalize(t.rotation));
@@ -1192,7 +1129,6 @@ std::vector<int> carried_parents(const Skeleton& skeleton, const std::vector<Att
         attached[std::size_t(a.bone)] = 1;
         parent[std::size_t(a.bone)] = a.carrier;
     }
-    // Every chain must reach a root within `count` steps.
     for (std::size_t i = 0; i < count; ++i) {
         int at = int(i);
         for (std::size_t steps = 0; at >= 0; ++steps) {
@@ -1204,7 +1140,7 @@ std::vector<int> carried_parents(const Skeleton& skeleton, const std::vector<Att
     return parent;
 }
 
-}  // namespace
+}
 
 bool valid_attachments(const Skeleton& skeleton, const std::vector<Attachment>& attach) noexcept {
     try {
@@ -1257,8 +1193,6 @@ bool solve_model(const Skeleton& skeleton, const std::vector<Quat>& deltas,
         bind[i] = parent < 0 ? local : concat(bind[std::size_t(parent)], local);
         if (!deltas.empty()) {
             const Quat delta = quat_normalize(deltas[i]);
-            // Delta about the bind-pose model axes carried by the posed parent:
-            // local' = inv(bindParent) * delta * bindParent * local.
             if (parent < 0) {
                 local.rotation = quat_normalize(quat_multiply(delta, local.rotation));
             } else {
@@ -1271,7 +1205,6 @@ bool solve_model(const Skeleton& skeleton, const std::vector<Quat>& deltas,
         done[i] = 1;
     };
     for (std::size_t i = 0; i < count; ++i) {
-        // Parents first: a carrier may come after the bone it carries.
         chain.clear();
         for (int at = int(i); at >= 0 && !done[std::size_t(at)]; at = parents[std::size_t(at)])
             chain.push_back(at);
@@ -1304,8 +1237,6 @@ bool solve_world(const Skeleton& skeleton, const std::vector<Quat>& deltas,
     return true;
 }
 
-// ----- idle presets ----------------------------------------------------------------
-
 const PresetEntry* idle_presets(std::size_t& count) noexcept {
     count = generated::kIdlePresetCount;
     return generated::kIdlePresets;
@@ -1326,7 +1257,6 @@ const PresetAttach* preset_attachments(const PresetEntry& entry) noexcept {
 }
 
 const PresetEntry* find_idle_preset(std::string_view model) noexcept {
-    // Normalize: forward slashes, lowercase, drop a compiled "_c" suffix.
     char path[256];
     if (model.size() >= 2 && model[model.size() - 2] == '_' &&
         lower(model[model.size() - 1]) == 'c')
@@ -1342,8 +1272,6 @@ const PresetEntry* find_idle_preset(std::string_view model) noexcept {
     }
     static constexpr std::string_view kShadow = "models/dolly_stock/";
     if (len > kShadow.size() && std::string_view(path, kShadow.size()) == kShadow) {
-        // "models/dolly_stock/..." -> "models/..." so stock shadow copies
-        // inherit the canonical hero's idle pose preset.
         std::memmove(path + 7, path + kShadow.size(), len - kShadow.size());
         len -= (kShadow.size() - 7);
     }
@@ -1411,15 +1339,11 @@ std::vector<Attachment> resolve_attachments(const Skeleton& idle, const PresetAt
             continue;
         a.offset = concat(inverse(model[std::size_t(a.carrier)]), model[std::size_t(a.bone)]);
         out.push_back(a);
-        // A pair that repeats a bone, lands in its own subtree or closes a loop
-        // with an earlier pair is dropped; the earlier ones stay.
         if (carried_parents(idle, out).empty())
             out.pop_back();
     }
     return out;
 }
-
-// ----- posed bounds ---------------------------------------------------------------
 
 bool Bounds::valid() const noexcept {
     for (int axis = 0; axis < 3; ++axis)
@@ -1478,8 +1402,6 @@ bool contains(const Bounds& outer, const Bounds& inner) noexcept {
     return true;
 }
 
-// ----- viewport handles -----------------------------------------------------------
-
 bool all_bone(const std::vector<BoneClass>& classes, const std::vector<std::int16_t>& parents,
               std::size_t bone) noexcept {
     if (bone >= classes.size())
@@ -1489,8 +1411,6 @@ bool all_bone(const std::vector<BoneClass>& classes, const std::vector<std::int1
         return false;
     if (cls.role != Role::None)
         return cls.rank <= 1 && cls.region != Region::Extras;
-    // An appendage's root joint: the first Extras bone of its chain (Ivy's
-    // wing_0, a tail_0, a cape's first joint) with a real bone below it.
     if (cls.region != Region::Extras || bone >= parents.size())
         return false;
     int ancestor = parents[bone];
@@ -1520,8 +1440,6 @@ std::vector<int> handle_bones(const std::vector<BoneClass>& classes,
                               std::size_t cap) {
     std::vector<int> picked, plain, helpers;
     const bool all = region == Region::Count;
-    // Depth of each bone inside its region's chain (0 at a chain root), so a
-    // capped region keeps every appendage's first joints.
     std::vector<int> depth(classes.size(), 0);
     if (parents.size() == classes.size())
         for (std::size_t bone = 0; bone < classes.size(); ++bone) {
@@ -1543,8 +1461,6 @@ std::vector<int> handle_bones(const std::vector<BoneClass>& classes,
         const BoneClass& cls = classes[bone];
         const bool role = cls.role != Role::None && !cls.helper;
         if (all) {
-            // "All": main body role joints first, then each appendage's root
-            // up to the handle cap (an extra limb set stays in its region).
             if (parents.size() == classes.size() ? all_bone(classes, parents, bone)
                                                   : role && cls.rank <= 1)
                 (role ? picked : plain).push_back(int(bone));
@@ -1561,7 +1477,6 @@ std::vector<int> handle_bones(const std::vector<BoneClass>& classes,
     };
     std::stable_sort(plain.begin(), plain.end(), shallow_first);
     std::stable_sort(helpers.begin(), helpers.end(), shallow_first);
-    // Role bones first, then plain bones, then (under Other) helpers.
     for (const auto* group : {&plain, &helpers})
         for (int bone : *group)
             if (picked.size() < cap)
@@ -1623,8 +1538,6 @@ ViewportClick resolve_click(bool over_chrome, bool dragging, bool gizmo_handle, 
     return ViewportClick::None;
 }
 
-// ----- viewport bone rotate rings ---------------------------------------------------
-
 namespace {
 
 constexpr double kPi = 3.14159265358979323846;
@@ -1679,7 +1592,7 @@ float segment_sq(float px, float py, const float a[2], const float b[2]) noexcep
     return dx * dx + dy * dy;
 }
 
-}  // namespace
+}
 
 bool ring_project(const RingCamera& camera, const double world[3], float& x, float& y) noexcept {
     RingBasis basis{};
@@ -1751,7 +1664,6 @@ bool build_rings(const RingCamera& camera, const double centre[3], const Quat& f
     for (int ring = 0; ring < 3; ++ring) {
         const float* a = shape.axes[ring];
         shape.facing[ring] = float(std::abs(a[0] * view[0] + a[1] * view[1] + a[2] * view[2]));
-        // u x v = a, so a growing parameter is a positive (right-hand) turn.
         const bool upright = std::abs(a[2]) < 0.9f;
         const double h[3] = {upright ? 0.0 : 1.0, 0.0, upright ? 1.0 : 0.0};
         double u[3] = {a[1] * h[2] - a[2] * h[1], a[2] * h[0] - a[0] * h[2],
@@ -1805,7 +1717,6 @@ int pick_ring(const RingShape& shape, float x, float y, float tolerance, int* se
 bool ring_drag_begin(const RingShape& shape, int ring, float x, float y, RingDrag& drag) noexcept {
     if (ring < 0 || ring > 2 || !shape.centre_visible || !finite(x) || !finite(y))
         return false;
-    // The ring point nearest the mouse is the grab.
     int grab = -1;
     float best = 0.0f;
     for (int k = 0; k < kRingSegments; ++k) {
@@ -1829,7 +1740,6 @@ bool ring_drag_begin(const RingShape& shape, int ring, float x, float y, RingDra
     next.radius_px = shape.radius_px > 1.0f ? shape.radius_px : kRingRadiusPx;
     next.anchor[0] = x;
     next.anchor[1] = y;
-    // Screen tangent of a positive turn at the grab.
     const float* from = shape.points[ring][shape.visible[ring][before] ? before : grab];
     const float* to = shape.points[ring][shape.visible[ring][after] ? after : grab];
     float tx = to[0] - from[0], ty = to[1] - from[1];
@@ -1846,7 +1756,6 @@ bool ring_drag_begin(const RingShape& shape, int ring, float x, float y, RingDra
         next.tangent[0] = 1.0f;
         next.tangent[1] = 0.0f;
     }
-    // Which way the screen angle runs for a positive turn (screen y points down).
     const float a0 = screen_angle(shape.centre, from[0], from[1]);
     const float a1 = screen_angle(shape.centre, to[0], to[1]);
     const float da = std::remainder(a1 - a0, 2.0f * float(kPi));
@@ -1863,7 +1772,6 @@ double ring_drag_update(RingDrag& drag, float x, float y) noexcept {
         return drag.turned * 180.0 / kPi;
     if (drag.angular) {
         const float dx = x - drag.centre[0], dy = y - drag.centre[1];
-        // Right on the centre the angle is noise: hold until the pointer leaves it.
         if (dx * dx + dy * dy >= 4.0f) {
             const float angle = std::atan2(dy, dx);
             const float step = std::remainder(angle - drag.last_angle, 2.0f * float(kPi));
@@ -1918,8 +1826,6 @@ bool bone_frames(const Skeleton& skeleton, const std::vector<Quat>& deltas,
             frames[i] = base;
             continue;
         }
-        // Posed-over-bind change of the FK parent: the delta turns about the
-        // bind model axes this carries (solve_model's conjugation).
         const Quat change = quat_multiply(posed[std::size_t(parent)].rotation,
                                           quat_conjugate(bind[std::size_t(parent)].rotation));
         frames[i] = quat_normalize(quat_multiply(base, change));
@@ -1928,16 +1834,12 @@ bool bone_frames(const Skeleton& skeleton, const std::vector<Quat>& deltas,
     return true;
 }
 
-// ----- wire ---------------------------------------------------------------------------
-
 const Pose* PoseConfig::find(std::uint32_t uid) const noexcept {
     for (const auto& entry : entries)
         if (entry.uid == uid)
             return &entry.pose;
     return nullptr;
 }
-
-// ----- clip rows ---------------------------------------------------------------
 
 bool encode_clip_row(const ClipRef& clip, float out[3]) noexcept {
     if (!clip.active() || !out || !finite(clip.time) || clip.time < 0.0f ||
@@ -1961,7 +1863,6 @@ bool decode_clip_row(const float value[3], ClipRef& out) noexcept {
     for (int i = 0; i < 3; ++i)
         if (!finite(value[i]) || value[i] < 0.0f)
             return false;
-    // Both packed words are exact integers below 2^24 by construction.
     if (value[0] != std::floor(value[0]) || value[1] != std::floor(value[1]) ||
         value[0] >= float(1u << 19) || value[1] >= float(1u << 24) || value[2] > kClipMaxTime)
         return false;
@@ -1984,8 +1885,6 @@ bool decode_clip_row(const float value[3], ClipRef& out) noexcept {
 }
 
 namespace {
-// An amount in [0, max] rounded to its 0.01 step (exactly the float of the
-// integer centi value / 100, so encode -> decode -> encode is a fixed point).
 bool cloth_amount(float& value, float max) noexcept {
     if (!finite(value))
         return false;
@@ -1993,7 +1892,7 @@ bool cloth_amount(float& value, float max) noexcept {
     value = float(centi) / 100.0f;
     return true;
 }
-}  // namespace
+}
 
 bool normalize_cloth(ClothSettings& settings) noexcept {
     ClothSettings result = settings;
@@ -2093,10 +1992,7 @@ bool decode_detail_row(const float value[3], Pose& out, DetailGroup* group) noex
     return true;
 }
 
-// ----- freeze to pose -------------------------------------------------------------
-
 BoneAngles quat_angles(const Quat& input) noexcept {
-    // angles_quat = yaw(Z) * pitch(Y) * roll(X): the aerospace Z-Y-X order.
     const Quat q = quat_normalize(input);
     constexpr double kRadToDeg = 180.0 / 3.14159265358979323846;
     const double x = q.x, y = q.y, z = q.z, w = q.w;
@@ -2454,7 +2350,6 @@ bool decode(const RigWireBlock& block, PoseConfig& out) {
         return false;
     PoseConfig result;
     result.sequence = header.sequence;
-    // Characters whose point look target still waits for its point row.
     std::vector<std::uint32_t> pending_points;
     auto pending = [&pending_points](std::uint32_t uid) {
         return std::find(pending_points.begin(), pending_points.end(), uid) != pending_points.end();
@@ -2501,7 +2396,6 @@ bool decode(const RigWireBlock& block, PoseConfig& out) {
             }
             entry->pose.clip = clip;
         } else if (row.key == kClothKey) {
-            // One row per character, and only for non-default settings.
             ClothSettings cloth;
             if (!entry->pose.cloth.is_default() || !decode_cloth_row(row.value, cloth) ||
                 cloth.is_default()) {
@@ -2510,7 +2404,6 @@ bool decode(const RigWireBlock& block, PoseConfig& out) {
             }
             entry->pose.cloth = cloth;
         } else if (row.key == kDetailKey) {
-            // One row per non-default group; a repeated group is rejected.
             Pose decoded;
             DetailGroup group{};
             if (!decode_detail_row(row.value, decoded, &group) || decoded.group_default(group) ||
@@ -2527,7 +2420,6 @@ bool decode(const RigWireBlock& block, PoseConfig& out) {
                 continue;
             }
         } else if (row.key == kMeshGroupKey) {
-            // One bodygroups row per character.
             MeshGroupMask mesh;
             if (entry->pose.mesh.active || !decode_mesh_row(row.value, mesh)) {
                 ++result.rejected;
@@ -2554,7 +2446,6 @@ bool decode(const RigWireBlock& block, PoseConfig& out) {
             }
             pending_points.erase(std::find(pending_points.begin(), pending_points.end(), row.uid));
         } else if (row.key == kRootPositionKey || row.key == kRootRotationKey) {
-            // One row each; a game clip never writes either.
             const bool position = row.key == kRootPositionKey;
             std::array<float, 3>& into = position ? entry->pose.root_pos : entry->pose.root_rot;
             const bool taken = into[0] != 0.0f || into[1] != 0.0f || into[2] != 0.0f;
@@ -2576,9 +2467,7 @@ bool decode(const RigWireBlock& block, PoseConfig& out) {
             ++result.rejected;
         }
     }
-    // A point target whose point row never came keeps the camera.
     result.rejected += std::uint32_t(pending_points.size());
-    // Drop entries whose every row was rejected or zero.
     result.entries.erase(std::remove_if(result.entries.begin(), result.entries.end(),
                                         [](const PoseEntry& e) { return e.pose.empty(); }),
                          result.entries.end());
@@ -2586,4 +2475,4 @@ bool decode(const RigWireBlock& block, PoseConfig& out) {
     return true;
 }
 
-}  // namespace dolly::rig
+}

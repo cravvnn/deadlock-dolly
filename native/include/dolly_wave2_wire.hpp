@@ -25,7 +25,6 @@
 
 namespace wave2 {
 
-// ---- Offsets inside FX filter page tail (zero mapping growth) ---------------
 inline constexpr std::size_t kPostFxExtOffset = dolly::kEditorFxFilterOffset + 14720;
 inline constexpr std::size_t kCameraExtOffset = dolly::kEditorFxFilterOffset + 14784;
 inline constexpr std::size_t kShaderCurvesOffset = dolly::kEditorFxFilterOffset + 15040;
@@ -45,8 +44,8 @@ inline constexpr char kPostFxExtMagic[8] = {'D', 'L', 'Y', 'P', 'F', 'X', '0', '
 inline constexpr std::uint32_t kPostFxExtAbi = 1;
 inline constexpr std::uint32_t kPfx2GodRays = 1u << 0;
 inline constexpr std::uint32_t kPfx2GodRaysAutoSun = 1u << 1;
-inline constexpr std::uint32_t kPfx2FocusPeaking = 1u << 2; // non-recorded viewfinder only
-inline constexpr std::uint32_t kPfx2Zebras = 1u << 3;       // non-recorded viewfinder only
+inline constexpr std::uint32_t kPfx2FocusPeaking = 1u << 2;
+inline constexpr std::uint32_t kPfx2Zebras = 1u << 3;
 inline constexpr std::uint32_t kPfx2FlagMask = 0xFu;
 
 #pragma pack(push, 1)
@@ -55,16 +54,16 @@ struct PostFxExtWire {
     std::uint32_t sequence;
     std::uint32_t abi;
     std::uint32_t flags;
-    std::uint32_t peaking_color; // 0 Cyan, 1 Red, 2 Green, 3 Amber
-    float god_rays_intensity;    // 0..2
-    float god_rays_decay;        // 0.70..0.99
-    float god_rays_sun_x;        // 0..1
-    float god_rays_sun_y;        // 0..1
-    float god_rays_tint;         // 0..1 (warm gold -> cool dawn)
-    float focus_distance;        // 10..5000 units
-    float focus_band;            // 0.02..0.50 relative band
-    float peaking_strength;      // 0.2..1.0
-    float zebra_threshold;       // 0.70..1.00
+    std::uint32_t peaking_color;
+    float god_rays_intensity;
+    float god_rays_decay;
+    float god_rays_sun_x;
+    float god_rays_sun_y;
+    float god_rays_tint;
+    float focus_distance;
+    float focus_band;
+    float peaking_strength;
+    float zebra_threshold;
     float reserved;
 };
 #pragma pack(pop)
@@ -141,7 +140,6 @@ inline constexpr char kCameraExtMagic[8] = {'D', 'L', 'Y', 'C', 'A', 'M', '0', '
 inline constexpr std::uint32_t kCameraExtAbi = 1;
 inline constexpr std::uint32_t kCam2CollisionGuard = 1u << 0;
 inline constexpr std::uint32_t kCam2ClipOverride = 1u << 1;
-// Bit 2 reserved.
 inline constexpr std::uint32_t kCam2SplineDrag = 1u << 3;
 inline constexpr std::uint32_t kCam2FlagMask = kCam2CollisionGuard | kCam2ClipOverride | kCam2SplineDrag;
 
@@ -171,10 +169,10 @@ struct CameraExtWire {
     std::uint32_t abi;
     std::uint32_t flags;
     std::uint32_t mod_count;
-    float collision_cushion; // 4..96 units
-    float floor_clearance;   // 4..64 units
-    float near_clip;         // 1..128 units (Source 2 min 1.0)
-    float far_clip;          // 512..65536 units
+    float collision_cushion;
+    float floor_clearance;
+    float near_clip;
+    float far_clip;
     ModifierWire mods[kMaxCameraMods];
     std::uint32_t pad[4];
 };
@@ -268,9 +266,6 @@ inline CameraExtWire encode_camera_ext(const CameraExt& s, std::uint32_t seq = 0
     return w;
 }
 
-// Deterministic camera collision guard (XG-L3-04): lifts camera above floor +
-// clearance and pushes camera away from a sampled surface/wall hit when within
-// `cushion`.
 inline bool apply_camera_collision_guard(double pos[3], double floor_z, bool has_floor,
                                          const double* hit_pos, const double* hit_normal,
                                          double cushion, double floor_clearance) noexcept {
@@ -314,8 +309,6 @@ struct CollisionCapsule {
     double radius = 24.0;
 };
 
-// Deterministic model/hero collision guard (XG-L3-04): keeps the camera outside
-// every capsule's surface plus `cushion` units.
 inline bool apply_camera_model_collision_guard(double pos[3], const CollisionCapsule* caps,
                                                std::size_t count, double cushion) noexcept {
     if (!caps || count == 0)
@@ -348,8 +341,6 @@ inline bool apply_camera_model_collision_guard(double pos[3], const CollisionCap
     return adjusted;
 }
 
-// Deterministic non-destructive camera modifier stack evaluation (XG-L3-01).
-// Mirrors dolly/camera_modifiers.py bit-for-bit.
 inline void apply_camera_modifiers(const CameraExt& ext, double t, double pos[3],
                                    double angles[3]) noexcept {
     const double kPi = 3.14159265358979323846;
@@ -360,7 +351,6 @@ inline void apply_camera_modifiers(const CameraExt& ext, double t, double pos[3]
         const double w = std::clamp(double(m.weight), 0.0, 1.0);
         switch (m.kind) {
         case kModSpringDrag: {
-            // Smooth damped lag bias on yaw/pitch/up driven by stiffness p0 and damping p1.
             const double freq = std::clamp(double(m.p0 > 0.0f ? m.p0 : 2.0f), 0.25, 12.0);
             const double amp = std::clamp(double(m.p1 != 0.0f ? m.p1 : 4.0f), 0.0, 64.0);
             const double lag = std::sin(t * freq * 0.5) * std::exp(-0.08 * std::fmod((std::max)(0.0, t), 10.0));
@@ -404,7 +394,6 @@ inline void apply_camera_modifiers(const CameraExt& ext, double t, double pos[3]
             break;
         }
         case kModSafeMath: {
-            // Parametric wave term: p0=amp_z, p1=freq_hz, p2=amp_roll_deg, p3=phase_rad.
             const double wave = std::sin(t * double(m.p1) * 2.0 * kPi + double(m.p3));
             pos[2] += wave * double(m.p0) * w;
             angles[2] += wave * double(m.p2) * w;
@@ -429,7 +418,7 @@ inline constexpr std::size_t kShaderUniformNameBytes = 32;
 struct ShaderCurveWire {
     char uniform_name[kShaderUniformNameBytes];
     std::uint32_t key_count;
-    std::uint32_t component_mask; // bit0..3 -> x,y,z,w (1 = scalar float)
+    std::uint32_t component_mask;
     float base_value;
     float key_times[kMaxShaderCurveKeys];
     float key_values[kMaxShaderCurveKeys];
@@ -466,7 +455,7 @@ inline float evaluate_shader_curve(const ShaderCurveWire& c, double t) noexcept 
             if (span <= 1e-6)
                 return c.key_values[i + 1];
             double u = std::clamp((t - ta) / span, 0.0, 1.0);
-            u = u * u * (3.0 - 2.0 * u); // smooth Hermite interpolation
+            u = u * u * (3.0 - 2.0 * u);
             return float(double(c.key_values[i]) + (double(c.key_values[i + 1]) - double(c.key_values[i])) * u);
         }
     }
@@ -483,11 +472,11 @@ inline constexpr std::size_t kMaxCutAttachSlots = 8;
 #pragma pack(push, 1)
 struct CutAttachWire {
     std::uint32_t target_handle;
-    std::uint32_t role_id;           // 0 None, 1 Selected, 2 Victim, 3 Killer, 4 HeroSlot
-    std::uint32_t point;             // 0 Eyes, 1 Weapon, 2 Bone
-    std::uint32_t lock_vertical_aim; // 0/1
+    std::uint32_t role_id;
+    std::uint32_t point;
+    std::uint32_t lock_vertical_aim;
     std::uint32_t bone_key;
-    float offsets[6];                // Forward, Right, Up, Pitch, Yaw, Roll
+    float offsets[6];
     float fov;
     float pad[2];
 };
@@ -508,4 +497,4 @@ static_assert(kCutAttachOffset + sizeof(CutAttachBlockWire) <=
 static_assert(kCutAttachOffset + sizeof(CutAttachBlockWire) <= dolly::kEditorStageFxCpOffset,
               "DLYCUT02 ends strictly before DLYFX002");
 
-} // namespace wave2
+}

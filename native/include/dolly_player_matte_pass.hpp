@@ -86,8 +86,6 @@ bool redirect_matte(ID3D11DeviceContext* c, ID3D11RenderTargetView* target,
                     classes[i]->Release();
         }
     } restore(c);
-    // Preserve the original depth attachment exactly, including a null view
-    // on late material passes. Do not impose a depth buffer they never used.
     Microsoft::WRL::ComPtr<ID3D11BlendState> coverageBlend;
     if (preserveMaterial && coverageAlpha && restore.blend) {
         D3D11_BLEND_DESC desc{};

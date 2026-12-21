@@ -1,6 +1,3 @@
-// Camera-preview PiP (B-16): Present <-> view-callback handoff. A single
-// writer (Present) publishes the target through a seqlock of atomics, so the
-// view callback never blocks and never reads a torn camera.
 #include "dolly_camera_pip_runtime.hpp"
 
 #include <atomic>
@@ -13,10 +10,6 @@ std::atomic<double> gPose[7]{};
 std::atomic<double> gLens{0}, gTime{0};
 std::atomic<bool> gCinema{false};
 std::atomic<std::uint32_t> gBurst{0};
-// The view callback renders the target for at most this many views after the
-// last publish: Present re-publishes every frame of a burst, so a Present that
-// stops running (a hung overlay, an unhooked swap chain) can never leave the
-// game stuck on the preview camera.
 constexpr int kLeaseViews = 16;
 std::atomic<int> gLease{0};
 
@@ -26,12 +19,11 @@ std::atomic<std::uint32_t> gRenderedBurst{0};
 std::atomic<std::uint64_t> gRenderedFrames{0}, gMainFrames{0};
 std::atomic<double> gPinnedFov{0}, gPinnedAspect{0}, gRenderedFov{0};
 std::atomic<bool> gAspectChannel{false}, gBasisValid{false};
-// The main view's pose source (single writer: the view callback).
 std::atomic<std::uint32_t> gSourceSequence{0};
 std::atomic<bool> gSourceLocked{false}, gSourceShaped{false};
 std::atomic<double> gSourcePose[7]{};
 std::atomic<double> gSourceTime{0};
-} // namespace
+}
 
 void publish_target(const PipCameraTarget& target) noexcept {
     const std::uint32_t begin = gSequence.load(std::memory_order_relaxed) + 1;
@@ -173,4 +165,4 @@ double rendered_fov() noexcept {
     return gRenderedFov.load(std::memory_order_acquire);
 }
 
-} // namespace dolly::camera_pip
+}

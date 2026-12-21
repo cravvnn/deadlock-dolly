@@ -19,9 +19,6 @@ public:
             clear_device();
             return;
         }
-        // The render callback republishes the same device every Present. Only
-        // a real change is a new generation; otherwise the tracker would be
-        // destroyed and recreated on every frame.
         if (published_ && device_ == device && immediate_ == immediate && width_ == width &&
             height_ == height)
             return;
@@ -40,10 +37,8 @@ public:
         ++generation_;
         tracker_generation_ = 0;
     }
-    // Depth recording requested or released. Hooks stay installed.
     void request(bool enabled) noexcept { requested_ = enabled; }
     void note_hooks(bool installed) noexcept { hooks_ = installed; }
-    // Record the result of creating or dropping the tracker for this generation.
     void note_tracker(bool valid) noexcept { tracker_generation_ = valid ? generation_ : 0; }
     bool published() const noexcept { return published_; }
     bool requested() const noexcept { return requested_; }

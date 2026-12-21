@@ -93,7 +93,6 @@ void append_json_double(std::string& out, double value, int precision = 4) {
         value = 0.0;
     char buf[64];
     std::snprintf(buf, sizeof(buf), "%.*f", precision, value);
-    // Strip trailing zeros after decimal point for compact JSON.
     char* dot = std::strchr(buf, '.');
     if (dot) {
         char* end = buf + std::strlen(buf) - 1;
@@ -128,7 +127,7 @@ void append_json_vec3d(std::string& out, const double v[3], int precision = 4) {
     out.push_back(']');
 }
 
-}  // namespace
+}
 
 bool classify_scene_entity(std::string_view designer_name, std::string_view model_path,
                            std::string& out_kind, int& out_priority) noexcept {
@@ -139,7 +138,6 @@ bool classify_scene_entity(std::string_view designer_name, std::string_view mode
         std::string mp = lower_copy(model_path);
         std::replace(mp.begin(), mp.end(), '\\', '/');
 
-        // Reject empty/non-model paths and engine/camera/invisible helper geometry.
         if (mp.size() < 12 || mp.rfind("models/", 0) != 0)
             return false;
         const bool is_vmdl = (mp.size() >= 5 && mp.compare(mp.size() - 5, 5, ".vmdl") == 0) ||
@@ -160,10 +158,8 @@ bool classify_scene_entity(std::string_view designer_name, std::string_view mode
             has(dn, "point_")) {
             return false;
         }
-        // Skip player hero body models (already lifted in heroes[]).
         if (has(mp, "models/heroes_staging/") || has(mp, "models/heroes_wip/") ||
             has(mp, "models/heroes/")) {
-            // Allow deployed hero turrets, drones, walls, illusions/props owned by heroes.
             if (!has(mp, "turret") && !has(mp, "zombietrooper") && !has(mp, "wall") &&
                 !has(mp, "statue") && !has(mp, "portal") && !has(mp, "door") &&
                 !has(mp, "bomb") && !has(mp, "trolley") && !has(dn, "turret") &&
@@ -172,7 +168,6 @@ bool classify_scene_entity(std::string_view designer_name, std::string_view mode
             }
         }
 
-        // Priority 1: Map Objectives (Guardians, Walkers, Patrons, Shrines, Mid Boss).
         if (has(dn, "boss_tier1") || has(dn, "boss_tier_1") || has(dn, "barrack_boss") ||
             has(mp, "boss_tier_01") || has(mp, "brazier_guardian") || has(mp, "boss_defense")) {
             out_kind = "guardian";
@@ -205,7 +200,6 @@ bool classify_scene_entity(std::string_view designer_name, std::string_view mode
             return true;
         }
 
-        // Priority 2: Combat NPCs, Neutrals, Sinner's Sacrifice, and Hero Deployables/Turrets.
         if (has(dn, "trooper_neutral") || has(dn, "super_neutral") || has(dn, "neutral") ||
             has(mp, "neutral_") || has(mp, "gargoyle") || has(mp, "slot_machine") ||
             has(mp, "sinner")) {
@@ -230,7 +224,6 @@ bool classify_scene_entity(std::string_view designer_name, std::string_view mode
             return true;
         }
 
-        // Priority 3: Breakables, Pickups, Soul Urn, Runes, and Nearby Dynamic Map Props.
         if (has(dn, "breakable") || has(dn, "crate") || has(dn, "pickup") || has(dn, "urn") ||
             has(dn, "idol") || has(dn, "powerup") || has(mp, "props_gameplay/") ||
             has(mp, "gold_crate") || has(mp, "crystal_crate") || has(mp, "models/items/")) {
@@ -399,7 +392,6 @@ std::vector<rig::BoneOverride> solve_frame_pose_overrides(
         bind_model.size() != bind_skeleton.size())
         return {};
 
-    // Map lowercase bone name -> bind skeleton index.
     std::unordered_map<std::string, std::size_t> name_to_bind;
     name_to_bind.reserve(bind_skeleton.size());
     for (std::size_t i = 0; i < bind_skeleton.size(); ++i)
@@ -427,7 +419,6 @@ std::vector<rig::BoneOverride> solve_frame_pose_overrides(
             target_model[bind_idx].position[1] = raw.pos[1];
             target_model[bind_idx].position[2] = raw.pos[2];
         }
-        // Skip root bones (parent < 0) so PlacedObject.angles owns world yaw.
         if (bind_skeleton.parents[bind_idx] >= 0)
             skip[bind_idx] = 0;
     }
@@ -633,4 +624,4 @@ std::string serialize_lift_json(const ReplayLiftCapture& capture) {
     return out;
 }
 
-}  // namespace dolly::replay_lift
+}

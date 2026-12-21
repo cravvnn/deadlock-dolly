@@ -40,7 +40,7 @@ constexpr MorphControlInfo kControls[kMorphControlCount] = {
 float pos(float v) noexcept { return v > 0.0f ? v : 0.0f; }
 float neg(float v) noexcept { return v < 0.0f ? -v : 0.0f; }
 
-}  // namespace
+}
 
 const char* morph_control_name(MorphControl control) noexcept {
     return std::size_t(control) < kMorphControlCount ? kControls[std::size_t(control)].name : "";
@@ -126,15 +126,12 @@ void solve_morph_weights(const MorphRig& rig, const FaceChannels& c, std::vector
     const bool lowerer = rig.has(C::BrowLowerer);
     for (int s = 0; s < 2; ++s) {
         const auto set = [&v, s](C control, float value) { v[std::size_t(control)][s] += value; };
-        // Eyes: Blink closes (below 0 opens wide); eyes-wide squint opens too.
         const float wide = neg(c.blink[s]) + 0.5f * neg(c.squint[s]);
         set(C::EyeClosedAndLidRaiser, wide - pos(c.blink[s]));
         set(C::EyeClosed, pos(c.blink[s]));
         set(C::UpperLidRaiser, wide);
         set(C::Squint, pos(c.squint[s]));
         set(C::CheekRaiser, c.cheek[s] + 0.5f * pos(c.smile[s]) + 0.3f * pos(c.squint[s]));
-        // Brows: up raises the whole brow; Tilt raises the inner (above 0)
-        // or the outer (below 0) half; down lowers it, the inner half most.
         set(C::InnerBrowRaiser, pos(c.brows[s]) + pos(c.tilt));
         set(C::OuterBrowRaiser, pos(c.brows[s]) + neg(c.tilt));
         if (lowerer && inner_lowerer) {
@@ -144,8 +141,6 @@ void solve_morph_weights(const MorphRig& rig, const FaceChannels& c, std::vector
             const float down = neg(c.brows[s]) + 0.6f * neg(c.tilt);
             set(lowerer ? C::BrowLowerer : C::InnerBrowLowerer, down);
         }
-        // Mouth corners: a model without a corner puller smiles by stretching
-        // the lips with a slight chin raise.
         if (puller) {
             set(C::LipCornerPuller, pos(c.smile[s]));
         } else {
@@ -157,7 +152,6 @@ void solve_morph_weights(const MorphRig& rig, const FaceChannels& c, std::vector
         else
             set(C::LowerLipDepressor, 0.4f * neg(c.smile[s]));
     }
-    // Centre channels reach both sides.
     both(C::LipStretcher, neg(c.pucker));
     both(C::LipPuckerer, pos(c.pucker));
     both(C::UpperLipForward, 0.6f * pos(c.pucker));
@@ -186,4 +180,4 @@ void solve_morph_weights(const MorphRig& rig, const FaceChannels& c, std::vector
         }
 }
 
-}  // namespace dolly::rig
+}

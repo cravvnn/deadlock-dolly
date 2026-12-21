@@ -14,26 +14,7 @@ namespace {
 using Vec3 = Camera::Vec3;
 using Angles = Camera::Angles;
 constexpr float kPi = 3.14159265358979323846f;
-// A real rewind is seconds; the published tick+fraction clock can wobble by
-// about one replay tick (worst case a few tens of milliseconds). Keep the
-// reset guard well above the wobble and well below a genuine seek back.
 constexpr double kRewindTolerance = 0.5;
-// Camera-following coverage and its density budget. The asset maps CP2 into a
-// forward-biased local-space box (min = {2%, -100%, 5%}, max = {100%, +100%,
-// 100%}), so depth also scales the FOV-limited lateral extent. Close coverage
-// doubles both horizontal axes and the emission, keeping the same particle
-// density: 120/s x 8 s = 960 live per effect, below the 1024-per-effect cap,
-// 5,760 particles across the six colours. The above-250 regime already
-// saturates its cap (~85/s effective with a 12 s lifetime), so its emission
-// stays at 600/s total and the coverage grows 1.5x instead of 2x.
-// Per-preset tuning now lives in kPresets below; the confetti row keeps these
-// reviewed values exactly (720/600/720 close, 1200/900/600 far).
-// Preset library. Ids are protocol-stable: append only, never reorder, because
-// the editor sends the index. The tuning mirrors the original confetti model
-// (emission per second, forward depth, lateral spread, lifetime, size hint and
-// the downward origin shift of the close regime); snow entries start from the
-// same model and are tuned live. Despawn-on-ground uses the contact table when
-// a preset has one, and falls back to the persistent table otherwise.
 struct Preset {
     const char* id;
     std::array<const char*, 6> persistent;
@@ -361,7 +342,6 @@ constexpr std::array<BuildOffsets, 63> kBuilds{{
       0xc304f0,
       {0x48, 0x8b, 0x05, 0x51, 0x60, 0xc6, 0x01, 0xc3},
       {0x40, 0x53, 0x48, 0x83, 0xec, 0x20, 0x8b, 0xda, 0xe8, 0xf3, 0xa6, 0xb5, 0x00, 0x48, 0x85, 0xc0}},
-    // Build 6801: complete wrappers, callees and named manager lifecycle reviewed.
     {0x17a9d50,
      0xc07800,
      0xc3fad0,
@@ -370,15 +350,12 @@ constexpr std::array<BuildOffsets, 63> kBuilds{{
      0xc30c60,
      {0x48, 0x8b, 0x05, 0x91, 0xf0, 0xc7, 0x01, 0xc3},
      {0x40, 0x53, 0x48, 0x83, 0xec, 0x20, 0x8b, 0xda, 0xe8, 0xe3, 0x90, 0xb7, 0x00, 0x48, 0x85, 0xc0}},
-    // Build6806: complete relocated wrappers/callees and named manager lifecycle.
     {0x17a9cd0, 0xc07780, 0xc3fa50, 0xc3fbf0, 0xc080e0, 0xc30be0,
      {0x48, 0x8b, 0x05, 0x11, 0xf1, 0xc7, 0x01, 0xc3},
      {0x40, 0x53, 0x48, 0x83, 0xec, 0x20, 0x8b, 0xda, 0xe8, 0xe3, 0x90, 0xb7, 0x00, 0x48, 0x85, 0xc0}},
-    // Build6807: complete relocated wrappers/callees and named manager lifecycle.
     {0x17a9ce0, 0xc07780, 0xc3fa50, 0xc3fbf0, 0xc080e0, 0xc30be0,
      {0x48, 0x8b, 0x05, 0xc1, 0xf0, 0xc7, 0x01, 0xc3},
      {0x40, 0x53, 0x48, 0x83, 0xec, 0x20, 0x8b, 0xda, 0xe8, 0xf3, 0x90, 0xb7, 0x00, 0x48, 0x85, 0xc0}},
-    // Build6810: complete relocated wrappers/callees and named manager lifecycle.
     {0x17a9cc0,
       0xc07780,
       0xc3fa50,
@@ -387,7 +364,6 @@ constexpr std::array<BuildOffsets, 63> kBuilds{{
       0xc30be0,
       {0x48, 0x8b, 0x05, 0x81, 0xf0, 0xc7, 0x01, 0xc3},
       {0x40, 0x53, 0x48, 0x83, 0xec, 0x20, 0x8b, 0xda, 0xe8, 0xd3, 0x90, 0xb7, 0x00, 0x48, 0x85, 0xc0}},
-    // Build6812: complete relocated wrappers/callees and named manager lifecycle.
     {0x17ab830,
       0xc07780,
       0xc3fa50,
@@ -396,7 +372,6 @@ constexpr std::array<BuildOffsets, 63> kBuilds{{
       0xc30be0,
       {0x48, 0x8b, 0x05, 0x21, 0xe5, 0xc7, 0x01, 0xc3},
       {0x40, 0x53, 0x48, 0x83, 0xec, 0x20, 0x8b, 0xda, 0xe8, 0x43, 0xac, 0xb7, 0x00, 0x48, 0x85, 0xc0}},
-    // Build6814: complete relocated wrappers/callees and named manager lifecycle.
     {0x17ab8d0,
       0xc07820,
       0xc3faf0,
@@ -495,11 +470,9 @@ constexpr std::array<BuildOffsets, 63> kBuilds{{
       0xc45f20,
       {0x48, 0x8b, 0x05, 0x01, 0x59, 0xc9, 0x01, 0xc3},
       {0x40, 0x53, 0x48, 0x83, 0xec, 0x20, 0x8b, 0xda, 0xe8, 0x03, 0x9c, 0xb8, 0x00, 0x48, 0x85, 0xc0}},
-    // Build6844: six independently reviewed particle wrappers.
     {0x17cfac0, 0xc1cac0, 0xc54d90, 0xc54f30, 0xc1d420, 0xc45f20,
       {0x48, 0x8b, 0x05, 0x31, 0x69, 0xc9, 0x01, 0xc3},
       {0x40, 0x53, 0x48, 0x83, 0xec, 0x20, 0x8b, 0xda, 0xe8, 0x93, 0x9b, 0xb8, 0x00, 0x48, 0x85, 0xc0}},
-    // Build6848: six independently reviewed particle wrappers.
     {0x17cfde0, 0xc1cad0, 0xc54da0, 0xc54f40, 0xc1d430, 0xc45f30,
         {0x48, 0x8b, 0x05, 0x51, 0x66, 0xc9, 0x01, 0xc3},
         {0x40, 0x53, 0x48, 0x83, 0xec, 0x20, 0x8b, 0xda, 0xe8, 0xa3, 0x9e, 0xb8, 0x00, 0x48, 0x85, 0xc0}},
@@ -739,7 +712,6 @@ enum class State {
     manager_unavailable,
     create_failed
 };
-// Reason a live effect was released; published in diagnostics order.
 enum class StopReason {
     disabled,
     reconfigured,
@@ -848,9 +820,6 @@ void resolvePausedSimLocked() noexcept {
     const std::uintptr_t csize = moduleImageSize(client);
     if (!csize)
         return;
-    // Walk SetParticleControl -> SetControlPoint -> InnerSetControlPoint to
-    // extract CGameParticleManager's active-particle vector and entry layout
-    // without maintaining a separate per-build table.
     std::array<unsigned char, 72> ctrl{};
     if (!readMem(client + control_offset, ctrl) || ctrl[0x3a] != 0xe8)
         return;
@@ -1031,9 +1000,6 @@ void updateVolumeLocked(const Camera& camera) {
                 camera.origin.z};
     if (close)
         origin.z -= height * preset.close_drop;
-    // Packaged effects spawn in a forward-biased local box; pull the origin
-    // back by half the depth so the volume straddles the camera instead of
-    // sitting in front of it (a 180-degree turn still has particles in frame).
     origin.x -= forward.x * (depth + overscan) * 0.5f;
     origin.y -= forward.y * (depth + overscan) * 0.5f;
     for (int particle : particles) {
@@ -1085,7 +1051,7 @@ const char* stateText(State value) {
         return "native Source 2 confetti unavailable for this game build";
     }
 }
-} // namespace
+}
 
 bool initialize(std::uintptr_t client_base) noexcept {
     std::scoped_lock lock(mutex);
@@ -1154,10 +1120,6 @@ void on_frame(double replay_time, bool replay_active, bool seeking, const Camera
     }
     const bool valid_time = std::isfinite(replay_time) && replay_time >= 0.0;
     if (have_time && valid_time) {
-        // The published replay clock is rebuilt from the current tick and the
-        // renderer's interpolation fraction, so a fraction wobble can step the
-        // value back by up to a tick. Only a real rewind may reset the effects;
-        // every observed backward delta is kept for diagnostics.
         const double backward = last_time - replay_time;
         if (backward > counts.max_backward_delta)
             counts.max_backward_delta = backward;
@@ -1230,7 +1192,6 @@ void api_destroy_and_release(int handle, bool immediate) noexcept {
     using Destroy = void(__fastcall*)(void*, int, bool);
     using Release = void(__fastcall*)(void*, int);
     std::scoped_lock lock(mutex);
-    // Without a particle manager the engine already dropped every effect.
     if (!client || handle < 0 || !manager())
         return;
     reinterpret_cast<Destroy>(client + destroy_offset)(nullptr, handle, immediate);
@@ -1274,15 +1235,12 @@ bool api_simulate_paused(int handle, float dt) noexcept {
         !readMem(effect_addr + paused_sim.coll_off, coll_addr) || !coll_addr ||
         !readMem(coll_addr, coll_vt))
         return false;
-    // Skip unallocated, pending-removal, or still-async-creating effects.
     if (!(flags30 & 0x20) || (flags30 & 0x02) || (flags31 & 0x20))
         return false;
     if (!verifyPausedVtablesLocked(eff_vt, coll_vt))
         return false;
     const float step = std::clamp(dt, 1.0f / 240.0f, 0.05f);
     auto* eff_bytes = reinterpret_cast<std::uint8_t*>(effect_addr);
-    // Mark simulate-during-pause (m_bShouldSimulateDuringGamePaused) and BBox
-    // dirty (m_bNeedsBBoxUpdate) so Source 2 updates bounds and draw lists.
     eff_bytes[0x31] |= 0x08;
     eff_bytes[0x30] |= 0x04;
     using SetFlagFn = void(__fastcall*)(void*, std::uint32_t);
@@ -1302,7 +1260,6 @@ bool api_simulate_paused(int handle, float dt) noexcept {
         reinterpret_cast<ClearUpdFn>(coll_v[0x200 / 8])(coll_ptr, false);
     }
     reinterpret_cast<CollSimFn>(coll_v[0x108 / 8])(coll_ptr, step);
-    // Clear m_bIsFirstFrame once the effect has stepped.
     eff_bytes[0x30] &= static_cast<std::uint8_t>(~0x08u);
     return true;
 }
@@ -1373,4 +1330,4 @@ Diagnostics diagnostics() noexcept {
     return result;
 }
 
-} // namespace dolly::confetti
+}

@@ -43,15 +43,11 @@ void anim_sync_playhead(EditorAction action) noexcept;
 namespace {
 std::atomic<HWND> gWindow{nullptr};
 std::atomic<bool> gConnected{false}, gOverlay{false}, gInput{false}, gFocused{false};
-// Stage fixed-step FPS decoded from EditorConfig.reserved bits 29..31; 0 while
-// disconnected, outside a Stage session or once the editor closes.
 std::atomic<std::uint32_t> gStageStepFps{0};
 std::atomic<EditorOwner> gOwner{EditorOwner::Disabled};
 std::atomic<bool> gAnimCameraLock{false};
 std::atomic<bool> gAnimCameraSolo{false};
-// Unfocused is never an assigned owner and marks an inactive menu handoff.
 std::atomic<EditorOwner> gReShadePriorOwner{EditorOwner::Unfocused};
-// Deferred F7/F8/F9 transitions run only after the actual ReShade menu closes.
 std::atomic<unsigned> gReShadeDeferred{0};
 std::shared_ptr<const EditorConfig> gConfig;
 std::shared_ptr<const EditorDofConfig> gDofConfig;
@@ -62,26 +58,17 @@ std::shared_ptr<const EditorLevelViewConfig> gLevelViewConfig;
 std::shared_ptr<const EditorExtraKeysConfig> gExtraKeysConfig;
 std::shared_ptr<const EditorCinemaConfig> gCinemaConfig;
 std::shared_ptr<const cinema::ShakeKeysWire> gShakeKeysConfig;
-// One-shot live reset armed by the level-view key; consumed on the next
-// rendered manual frame, so no project action, event or Undo step is created.
 std::atomic<bool> gLevelViewRequest{false};
-// F8 viewport orbit: pointer steps from the overlay, merged until the camera
-// owner applies them to its live manual pose (same frame rules as level view).
 std::mutex gOrbitMutex;
 OrbitStep gOrbitPending{};
 bool gOrbitHas = false;
-// Shift + Scroll Dolly Zoom from viewport flight: compounded factor and the
-// subject distance before the first queued notch, consumed with the orbit step.
 double gPanelDollyFactor = 1.0;
 double gPanelDollyDistance = 300.0;
 bool gPanelDollyHas = false;
-// Camera-preview PiP Jump / Swap: one pending live-pose jump (same frame
-// rules as the orbit step; the latest request wins).
 std::mutex gPipJumpMutex;
 CameraPose gPipJumpPose{};
 double gPipJumpLens = 0.0;
 bool gPipJumpHas = false;
-// Boundless RMB mouse-look; its OS work runs only on the game window thread.
 boundless_look::Controller gBoundlessLook;
 std::shared_ptr<const EditorObjectConfig> gObjectConfig;
 std::shared_ptr<const EditorCameraList> gCameraList;
@@ -107,7 +94,6 @@ std::uint32_t gStageFxCpSequence = 0;
 // DLYCON01: additive Stage constraints page strictly after DLYFX002.
 std::shared_ptr<const stage_constraints::Config> gStageConstraintsConfig;
 std::uint32_t gStageConstraintsSequence = 0;
-// Wave 2 additive blocks in the unused FX filter page tail (zero mapping growth).
 std::shared_ptr<const wave2::PostFxExt> gWave2PostFx;
 std::uint32_t gWave2PostFxSeq = 0;
 std::shared_ptr<const wave2::CameraExt> gWave2Camera;
@@ -154,8 +140,6 @@ std::uint32_t gReplayEventsTotalTicks = 0;
 std::atomic<double> gSpeed{400};
 std::atomic<double> gLiteFramingFactor{1.0};
 std::atomic<double> gFollowFovOverride{0.0};
-// Live Dolly Zoom (Vertigo, B-04): pending wheel-free factor (legacy API) and
-// the slider's absolute target zoom (0 = none).
 std::atomic<bool> gDollyZoomEnabled{false};
 std::atomic<double> gDollyZoomDistance{300.0};
 std::atomic<double> gDollyZoomPendingFactor{1.0};
@@ -165,7 +149,6 @@ void clear_dolly_zoom_requests() noexcept {
     gDollyZoomTargetZoom.store(0.0, std::memory_order_release);
 }
 std::atomic<long> gMouseX{0}, gMouseY{0}, gFramingWheel{0};
-// Live wheel-burst tracking; camera -2 means no burst has been applied yet.
 struct FramingWheelState {
     int camera = -2;
     double value = 0;
@@ -173,15 +156,8 @@ struct FramingWheelState {
 };
 FramingWheelState gFramingWheelState;
 std::atomic<bool> gKeys[256]{}, gBlocked[256]{}, gFocusBlocked[256]{};
-// GetTickCount64 at which a recorded-down or blocked key was first seen
-// physically released; 0 while not tracked (see heal_stale_keys).
 std::atomic<std::uint64_t> gKeyReleasedSince[256]{};
 std::atomic<std::uint64_t> gStaleKeysHealed{0};
-// A key-up message lost across an owner/focus switch (ReShade, the game's
-// own UI, a hotkey utility) left gKeys/gBlocked set forever. A key the OS
-// reports released this long, while its up message never arrived, is stale.
-// Longer than any queued raw/legacy duplicate of the same press, so healing
-// can never turn one held F7/F8/F9/F10 press into a second toggle.
 constexpr std::uint64_t kStaleKeyMs = 400;
 std::atomic<bool> gNoLegacyMouse{false}, gTextInput{false};
 std::atomic<std::uint64_t> gRawMousePackets{0}, gRelativeMousePackets{0}, gAcceptedMotionPackets{0};
@@ -226,7 +202,6 @@ RawMouseRegistration query_raw_mouse_registration() noexcept {
             }
     return out;
 }
-// Re-read only the wheel-routing mode (safe from the window thread).
 bool refresh_no_legacy_mouse() noexcept {
     const bool no_legacy = query_raw_mouse_registration().no_legacy;
     gNoLegacyMouse = no_legacy;
@@ -285,9 +260,6 @@ void reset_keys(bool lost_input = false) noexcept {
             gBlocked[i] = true;
         }
     }
-    // Ownership changes must preserve observed down edges. Windows can deliver
-    // the same press through raw and legacy input, followed by auto-repeat. A
-    // reset between those messages used to turn one F7/F8 press into many.
     gMouseX = 0;
     gMouseY = 0;
 }
@@ -295,14 +267,6 @@ bool mouse_button_vk(unsigned vk) noexcept {
     return vk == VK_LBUTTON || vk == VK_RBUTTON || vk == VK_MBUTTON || vk == VK_XBUTTON1 ||
            vk == VK_XBUTTON2;
 }
-// Clear keys whose up message was lost: recorded down (gKeys) or blocked
-// (gBlocked) while `held` has reported them released for kStaleKeyMs. Clearing
-// never dispatches anything; the next real press is a fresh down edge. A
-// stuck F7/F8/F9/F10 swallowed the next press (was_down), and a stuck Ctrl /
-// Alt / Shift made modifiers() non-zero so no plain F8/F9/F10 binding matched
-// until an owner change (for example Stop / restore) blocked it. Mouse buttons
-// are skipped: GetAsyncKeyState reads physical buttons, which differ from the
-// logical ones when the user swapped them.
 template <class Held>
 unsigned heal_stale_keys(std::uint64_t now, Held&& held) noexcept {
     unsigned healed = 0;
@@ -324,21 +288,16 @@ unsigned heal_stale_keys(std::uint64_t now, Held&& held) noexcept {
         gKeyReleasedSince[i] = 0;
         ++healed;
     }
-    // Generic Ctrl/Alt/Shift heal on their own OS state like the sided keys.
     if (healed)
         gStaleKeysHealed.fetch_add(healed, std::memory_order_relaxed);
     return healed;
 }
 void unblock_released() noexcept {
-    // The worker only clears old-focus blocks; it never creates input from keys
-    // pressed while unfocused. Actual movement comes from the game's messages.
     for (unsigned i = 1; i < 256; ++i)
         if (gFocusBlocked[i].load() && !(GetAsyncKeyState(int(i)) & 0x8000)) {
             gBlocked[i] = false;
             gFocusBlocked[i] = false;
         }
-    // Self-heal lost key-ups only while the game window really has focus (the
-    // OS key state is then the game's), never from synthetic key_event tests.
     if (focused() && configured())
         heal_stale_keys(GetTickCount64(),
                         [](unsigned vk) { return (GetAsyncKeyState(int(vk)) & 0x8000) != 0; });
@@ -362,7 +321,6 @@ bool cursor_mode(EditorOwner owner) noexcept {
             if (applied)
                 gCursorClipped = true;
         } else if (gBoundlessLook.engaged() && owner == EditorOwner::Panel) {
-            // The window thread owns the clip while a boundless look is held.
             applied = true;
         } else {
             applied = gClipCursor(nullptr) != FALSE;
@@ -379,9 +337,6 @@ bool cursor_mode(EditorOwner owner) noexcept {
     return applied;
 }
 void reconcile_cursor_mode() noexcept {
-    // A launch can request Flight before the first replay view is ready. The
-    // render callback marks that transition; only this worker performs the OS
-    // operation. Reasserting Flight does not clear held movement or mouse deltas.
     static std::uint64_t applied_refresh = 0;
     const auto refresh = gCursorRefresh.load();
     if (refresh != applied_refresh && cursor_mode(gOwner.load()))
@@ -434,10 +389,6 @@ bool reserved_input_configured(unsigned vk) noexcept {
         if (b.vk && b.vk == vk && b.modifiers == modifiers())
             return true;
     }
-    // Level view is a plain single key, so it is swallowed only in the two owner
-    // modes that actually act on it. Swallowing it everywhere (as the framing
-    // guide's modifier chord does) would silently eat the game's own key while
-    // the panel is disabled, in the game UI, unfocused or behind ReShade.
     if (owner == EditorOwner::Panel || owner == EditorOwner::Flight) {
         auto level = std::atomic_load(&gLevelViewConfig);
         const auto b = level ? packed_binding(level->reserved) : EditorBinding{};
@@ -462,15 +413,10 @@ bool reserved_input_configured(unsigned vk) noexcept {
         if (i == 11u && !gGameMenu.load() && owner != EditorOwner::GameUI &&
             owner != EditorOwner::Disabled && owner != EditorOwner::Console)
             continue;
-        // In the console only function-key shortcuts leave it (F8, F9, F10);
-        // a text-key binding stays the console's typing.
         if ((owner != EditorOwner::Console || function_key(vk)) &&
             c->bindings[i].vk == vk && c->bindings[i].modifiers == modifiers())
             return true;
     }
-    // In Replay Game UI (F9 Heroes UI, never Stage Play Hero), swallow Dolly's
-    // replay transport bindings (PlayPause, SeekBack, SeekForward) so pressing
-    // P / , / . controls the Fast Replay stream instead of game spectator binds.
     if (owner == EditorOwner::GameUI && !gGameMenu.load() && !editor_snapshot().stage) {
         for (unsigned i : {2u, 7u, 8u}) {
             if (c->bindings[i].vk == vk && c->bindings[i].modifiers == modifiers())
@@ -528,17 +474,8 @@ void dispatch(EditorAction action) noexcept {
         }
         if (owner == EditorOwner::Panel) {
             const auto state = editor_snapshot();
-            // A held endpoint or Stop has no manual camera writer. Merely
-            // hiding the panel steals game input without moving the camera.
-            // Return through the same acknowledged flight handoff as the
-            // Fly camera button; keep recovery controls visible until ready.
-            // A missing/coherency-retry view cannot confirm a usable camera.
-            // Keep the panel available for recovery unless a known shot is
-            // running, when F8 should remain only a visibility control.
             if (state.busy || (!state.ready && !state.playing))
                 return;
-            // A Stage view is always editable once its shot stops: the live
-            // map never pauses, so Stage closes the panel through flight too.
             if (state.ready && (state.paused || state.stage) && !state.manual_active &&
                 !state.playing) {
                 editor_enqueue(EditorAction::Flight);
@@ -567,9 +504,6 @@ void dispatch(EditorAction action) noexcept {
     }
     editor_enqueue(action);
 }
-// Arm the one-shot level-view reset. The key is only meaningful while the
-// editor owns the live paused manual camera; anything else is a silent no-op,
-// matching the enabled state of the other live framing controls.
 void editor_request_level_view() noexcept {
     // Level view is a free-camera gesture: it always ends the camera lock.
     gAnimCameraLock.store(false, std::memory_order_release);
@@ -639,23 +573,16 @@ void leave_game_menu() noexcept {
     ++gCursorRefresh;
     cursor_mode(gOwner.load());
 }
-// The editor shortcuts that stay live while the game owns input: Panel (F8),
-// Game UI (F9) and Flight (F10), each at its configured binding.
 constexpr bool in_game_shortcut(unsigned action) noexcept {
     return action == unsigned(EditorAction::Panel) || action == unsigned(EditorAction::GameUI) ||
            action == unsigned(EditorAction::Flight);
 }
-// Replay transport shortcuts allowed in F9 Replay Game UI (never Stage Play Hero):
-// PlayPause (P), SeekBack (,) and SeekForward (.).
 constexpr bool game_ui_replay_shortcut(unsigned action) noexcept {
     return action == unsigned(EditorAction::PlayPause) ||
            action == unsigned(EditorAction::SeekBack) ||
            action == unsigned(EditorAction::SeekForward);
 }
 void dispatch_key_press(unsigned vk) noexcept {
-    // Raw-input and window-message callers check foreground ownership before
-    // recording a key. Shortcuts run only on that key's fresh down edge, never
-    // when an unrelated modifier changes or a held key sends another message.
     if (!configured())
         return;
     if (vk == VK_F7) {
@@ -664,8 +591,6 @@ void dispatch_key_press(unsigned vk) noexcept {
         auto owner = gOwner.load();
         bool open = owner != EditorOwner::Console;
         if (editor_enqueue(EditorAction::Console, open ? 1 : 0)) {
-            // Opening suspends input immediately. Closing retains Console ownership
-            // until the controller confirms hideconsole and requests Panel ownership.
             if (open)
                 editor_set_owner(EditorOwner::Console);
         }
@@ -695,11 +620,6 @@ void dispatch_key_press(unsigned vk) noexcept {
         enter_game_menu();
         return;
     }
-    // Escape closes an open picker first, then rail drawers. A live Scene
-    // sandbox tile or gizmo gesture outranks both: Escape cancels just that
-    // gesture and never closes drawers or hands the camera back to flight.
-    // With neither open it behaves like F8. Text edits and modal popups keep
-    // Escape; game UI/console own their Escape.
     if (vk == VK_ESCAPE && gOwner.load() == EditorOwner::Panel && !gTextInput.load()) {
         if (overlay_request_sandbox_cancel())
             return;
@@ -743,13 +663,9 @@ void dispatch_key_press(unsigned vk) noexcept {
                                         });
     if (scene_key)
         return;
-    // The Curves dock's Easy Ease: the overlay applies a plain F9 over the
-    // dock, so it never also fires the F9 binding (Game UI by default).
     if (vk == VK_F9 && owner == EditorOwner::Panel && !gTextInput.load() && !modifiers() &&
         overlay_curve_ease_key_live())
         return;
-    // The framing guide is a panel/flight toggle; its binding lives in the
-    // optional block so the stable action table is untouched.
     if (auto grid = std::atomic_load(&gFramingGridConfig)) {
         const auto grid_binding = packed_binding(grid->reserved);
         if (grid_binding.vk && binding_down(grid_binding) && !gTextInput.load() &&
@@ -758,10 +674,6 @@ void dispatch_key_press(unsigned vk) noexcept {
             return;
         }
     }
-    // The Object Picker is its own mode, toggled by its own binding (default B),
-    // which also lives in the optional block. It opens from Panel/Flight and
-    // closes when already open. While open it owns the panel and accepts the
-    // same key to close, like a mode switch.
     if (auto objects = std::atomic_load(&gObjectConfig)) {
         const auto object_binding = packed_binding(objects->reserved);
         if (object_binding.vk && binding_down(object_binding) && !gTextInput.load() &&
@@ -816,26 +728,14 @@ void dispatch_key_press(unsigned vk) noexcept {
     for (unsigned i = 0; i < 12; ++i) {
         if ((owner == EditorOwner::ReShade || reshade_overlay_open()) && i != 9 && i != 10)
             continue;
-        // The console and a Dolly text edit / scene gesture keep every key
-        // except the function-key ownership shortcuts: F8 Panel, F9 Game UI
-        // and F10 Flight (F7 is handled above). F9/F10 used to be dropped in
-        // the console and F10 during any text edit or open popup.
         if (owner == EditorOwner::Console && (!in_game_shortcut(i) || !function_key(vk)))
             continue;
         if (owner == EditorOwner::Panel && (gTextInput.load() || sandbox_busy) &&
             (!in_game_shortcut(i) || !function_key(vk)))
             continue;
-        // Game UI passes ordinary controls (Escape included) through; Panel,
-        // Game UI and Flight shortcuts always stay live, and in Replay mode
-        // (never Stage Play Hero) PlayPause / SeekBack / SeekForward stay live
-        // so the user can pause, resume and seek directly inside F9 Heroes UI.
         if (owner == EditorOwner::GameUI && !in_game_shortcut(i) &&
             !(game_ui_replay_shortcut(i) && !editor_snapshot().stage))
             continue;
-        // Before the first camera exists the editor is enabled in Disabled
-        // owner mode: the same three shortcuts work so the replay can be
-        // scrubbed, a hero selected or the camera opened, while every other
-        // control passes to the game.
         if (owner == EditorOwner::Disabled && !in_game_shortcut(i))
             continue;
         // Capture and replay pause must remain usable with flight's Shift/Ctrl movement modifiers.
@@ -868,23 +768,18 @@ void key_event(unsigned vk, bool down) noexcept {
     bool was_down = gKeys[vk].exchange(down);
     if (vk == VK_ESCAPE && down && !was_down && !gBlocked[vk].load() &&
         gOwner.load() == EditorOwner::Console) {
-        editor_enqueue(EditorAction::Console, 0); // release input only after confirmed hideconsole
+        editor_enqueue(EditorAction::Console, 0);
     }
     if (!down) {
         gBlocked[vk] = false;
         gFocusBlocked[vk] = false;
     }
-    // Win32 raw-input keyboard VKs distinguish left/right modifier keys while
-    // normal window messages often use the generic VK. Keep generic matches.
     if (vk == VK_LCONTROL || vk == VK_RCONTROL)
         gKeys[VK_CONTROL] = down || gKeys[vk == VK_LCONTROL ? VK_RCONTROL : VK_LCONTROL].load();
     if (vk == VK_LMENU || vk == VK_RMENU)
         gKeys[VK_MENU] = down || gKeys[vk == VK_LMENU ? VK_RMENU : VK_LMENU].load();
     if (vk == VK_LSHIFT || vk == VK_RSHIFT)
         gKeys[VK_SHIFT] = down || gKeys[vk == VK_LSHIFT ? VK_RSHIFT : VK_LSHIFT].load();
-    // A release seen through one channel (raw VK_LMENU, legacy VK_MENU) also
-    // lifts the focus-regain block on its twin, so returning with Alt / Shift /
-    // Ctrl still held never leaves the modifier blocked after it is let go.
     if (!down) {
         const unsigned pairs[][3] = {{VK_MENU, VK_LMENU, VK_RMENU},
                                      {VK_CONTROL, VK_LCONTROL, VK_RCONTROL},
@@ -923,8 +818,6 @@ void framing_wheel(long units) noexcept {
     if (!owns_input() || gOwner.load() != EditorOwner::Flight || (gViewFlags.load() & 6) != 6 ||
         !c || (c->playback_flags & kEditorPlaybackStateMask))
         return;
-    // Bound backlog even when the game stops producing views. Partial wheel
-    // detents are retained, including high-resolution mouse/trackpad input.
     auto previous = gFramingWheel.load();
     while (!gFramingWheel.compare_exchange_weak(
         previous, std::clamp<long>(previous + units, -12000, 12000))) {
@@ -934,8 +827,6 @@ bool on_game_window_thread() noexcept {
     HWND window = gWindow.load();
     return window && GetWindowThreadProcessId(window, nullptr) == GetCurrentThreadId();
 }
-// The screen point of a right-button press (client coordinates in lparam,
-// or the OS cursor for a raw-only press): the boundless look's anchor.
 void note_boundless_press(HWND window, LPARAM lparam, bool from_message) noexcept {
     POINT at{};
     if (from_message) {
@@ -960,25 +851,18 @@ void process_raw(RAWINPUT* raw, bool suppress) noexcept {
                 ++gRelativeMousePackets;
             if (gOwner.load() == EditorOwner::Flight && !gGameMenu.load() && !reshade_overlay_open() &&
                 !(m.usFlags & MOUSE_MOVE_ABSOLUTE) && (gViewFlags.load() & 4)) {
-                // Never accumulate motion while blocked by console/UI or stalled frames.
                 auto clamp = [](LONG value) { return std::clamp<LONG>(value, -2000, 2000); };
                 gMouseX.fetch_add(clamp(m.lLastX));
                 gMouseY.fetch_add(clamp(m.lLastY));
                 if (m.lLastX || m.lLastY)
                     ++gAcceptedMotionPackets;
             }
-            // Panel: relative counts feed the boundless RMB look (ignored
-            // unless it is engaged); absolute pointers (tablets, remote
-            // desktop) never park the cursor.
             if (gOwner.load() == EditorOwner::Panel && !gGameMenu.load() &&
                 !reshade_overlay_open() && !(m.usFlags & MOUSE_MOVE_ABSOLUTE)) {
-                // A raw-only right press anchors at the cursor it happened on.
                 if ((m.usButtonFlags & RI_MOUSE_RIGHT_BUTTON_DOWN) && !gBoundlessLook.engaged())
                     note_boundless_press(gWindow.load(), 0, false);
                 if ((m.usButtonFlags & RI_MOUSE_RIGHT_BUTTON_UP) && !gBoundlessLook.engaged())
                     gBoundlessLook.note_button_up();
-                // Engage first, so the packet that arrives as the look is
-                // granted already turns the camera.
                 if (gBoundlessLook.wanted() && !gBoundlessLook.engaged() && on_game_window_thread())
                     editor_boundless_look_window_tick(WM_INPUT);
                 gBoundlessLook.add_raw(m.lLastX, m.lLastY);
@@ -1008,11 +892,6 @@ void process_raw(RAWINPUT* raw, bool suppress) noexcept {
                         m.usButtonFlags &= ~ups[i];
                 }
             }
-            // Every raw wheel re-reads the registration: a NOLEGACY
-            // re-registration after Alt+Tab makes legacy WM_MOUSEWHEEL vanish
-            // (the notch must come from here), and a later legacy
-            // re-registration brings it back (the notch must then come only
-            // from WM_MOUSEWHEEL, or it would count twice).
             const bool any_wheel = (m.usButtonFlags & (RI_MOUSE_WHEEL | RI_MOUSE_HWHEEL)) != 0;
             const bool raw_wheel = any_wheel && refresh_no_legacy_mouse();
             if (raw_wheel && (m.usButtonFlags & RI_MOUSE_WHEEL))
@@ -1097,18 +976,15 @@ BOOL WINAPI clip_cursor_hook(const RECT* rect) {
     if (owns_input() && gOwner.load() == EditorOwner::Panel)
         return gClipCursor(nullptr);
     if (rect && gGameMenu.load())
-        gGameMenuGameClip = true;  // diagnostic: the game recaptured the mouse
+        gGameMenuGameClip = true;
     return gClipCursor(rect);
 }
-// Window thread only: carry out one boundless-look decision.
 void apply_boundless_actions(const boundless_look::WindowActions& actions,
                              bool warp = true) noexcept {
     if (actions.clip && gClipCursor && !actions.clip_rect.empty()) {
         const RECT clip{LONG(actions.clip_rect.left), LONG(actions.clip_rect.top),
                         LONG(actions.clip_rect.right), LONG(actions.clip_rect.bottom)};
         gClipCursor(&clip);
-        // Close the narrow window where another thread force-released between
-        // tick() and gClipCursor(&clip).
         if (!gBoundlessLook.engaged())
             gClipCursor(nullptr);
     }
@@ -1117,12 +993,12 @@ void apply_boundless_actions(const boundless_look::WindowActions& actions,
     if (warp && actions.warp && gSetCursorPos)
         gSetCursorPos(int(actions.warp_to.x), int(actions.warp_to.y));
     if (actions.released_now)
-        ++gCursorRefresh; // the worker re-applies the owner's own clip (Flight)
+        ++gCursorRefresh;
 }
 void release_boundless_look() noexcept {
     apply_boundless_actions(gBoundlessLook.release());
 }
-} // namespace
+}
 bool editor_stage_mode() noexcept {
     auto c = std::atomic_load(&gConfig);
     return c && gConnected.load() && (c->reserved & kEditorConfigStage) != 0;
@@ -1193,7 +1069,6 @@ EditorSnapshot editor_snapshot() noexcept {
         result.confetti_despawn_on_ground = (confetti & (1u << 17)) != 0;
         if (confetti_height >= 100 && confetti_height <= 1500)
             result.confetti_spawn_height = double(confetti_height);
-        // Bits 18..21: particle preset; 22..27: intensity x 20 (0 = not published).
         result.confetti_preset = int((confetti >> 18) & 0xfu);
         const auto intensity = (confetti >> 22) & 0x3fu;
         if (intensity >= 2)
@@ -1347,7 +1222,6 @@ EditorBinding editor_scene_key(SceneKey key) noexcept {
     return EditorBinding{kDefaults[index][0], kDefaults[index][1]};
 }
 bool editor_scene_key_matches(unsigned vk, unsigned modifiers, std::uint32_t mask) noexcept {
-    // The replay loop chords match exactly (no loose modifiers).
     for (unsigned index = 0; index < kReplayKeyCount; ++index) {
         if (!(mask & replay_key_mask_bit(ReplayKey(index))))
             continue;
@@ -1374,9 +1248,6 @@ bool editor_level_view_config(EditorLevelViewConfig& out) noexcept {
     out = *level;
     return true;
 }
-// Arm the one-shot reset. The key is only meaningful while the editor owns the
-// live paused manual camera; anything else is a silent no-op, matching the
-// enabled state of the other live framing controls.
 bool editor_level_view_request() noexcept {
     return gLevelViewRequest.exchange(false, std::memory_order_acq_rel);
 }
@@ -1386,8 +1257,6 @@ bool editor_apply_level_view(CameraPose& pose) noexcept {
     auto level = std::atomic_load(&gLevelViewConfig);
     if (!level || !gConnected.load())
         return false;
-    // Level the horizon and return to the published normal framing. Only the
-    // live manual pose changes: no saved camera, project state or Undo entry.
     pose[5] = 0.0;
     if (std::isfinite(level->standard_aspect) && level->standard_aspect >= .5 &&
         level->standard_aspect <= 4.0)
@@ -1450,13 +1319,10 @@ bool editor_apply_orbit_view(CameraPose& pose) noexcept {
         gPanelDollyHas = false;
         gPanelDollyFactor = 1.0;
     }
-    // Only the live manual pose moves: no saved camera, project state or Undo
-    // entry, exactly like level view. Flight resumes from wherever it lands.
     if (!gConnected.load() || gOwner.load() != EditorOwner::Panel)
         return false;
     bool moved = orbit && orbit_apply(pose, step);
     if (dolly) {
-        // Shift + Scroll: the live Vertigo step after the flight's own move.
         const CameraPose before = pose;
         editor_apply_dolly_zoom_step(pose, dolly_factor, dolly_distance);
         moved |= before != pose;
@@ -1496,7 +1362,6 @@ bool editor_apply_pip_jump(CameraPose& pose, double& lens_scale) noexcept {
         lens = gPipJumpLens;
         gPipJumpHas = false;
     }
-    // Only the live manual pose moves, exactly like an orbit step.
     if (!gConnected.load() || gOwner.load() != EditorOwner::Panel)
         return false;
     pose = target;
@@ -1504,8 +1369,6 @@ bool editor_apply_pip_jump(CameraPose& pose, double& lens_scale) noexcept {
     return true;
 }
 void editor_set_boundless_rmb_look(bool on) noexcept {
-    // Withdrawn while held (Escape with RMB still down, a mode switch): wake
-    // the window thread so the cursor unclips now, not at the next mouse event.
     if (gBoundlessLook.request(on)) {
         HWND window = gWindow.load();
         if (window)
@@ -1514,8 +1377,6 @@ void editor_set_boundless_rmb_look(bool on) noexcept {
 }
 bool editor_force_release_boundless_rmb_look() noexcept {
     const auto actions = gBoundlessLook.force_release();
-    // ClipCursor is process-wide: unclip from any thread. Only the window
-    // thread puts the cursor back at its anchor.
     if (actions.unclip && gClipCursor)
         gClipCursor(nullptr);
     boundless_look::WindowActions rest = actions;
@@ -1544,7 +1405,6 @@ bool editor_boundless_look_window_tick(unsigned message) noexcept {
     if (GetCursorPos(&cursor) && GetClientRect(window, &client) && ClientToScreen(window, &origin))
         area = {long(client.left + origin.x), long(client.top + origin.y),
                 long(client.right + origin.x), long(client.bottom + origin.y)};
-    // The logical right button (swapped buttons included) as the window saw it.
     const bool rmb = gKeys[VK_RBUTTON].load(std::memory_order_relaxed);
     const auto actions = gBoundlessLook.tick(rmb, allowed, {long(cursor.x), long(cursor.y)}, area);
     apply_boundless_actions(actions);
@@ -1711,7 +1571,6 @@ EditorBinding editor_replay_key(ReplayKey key) noexcept {
     const unsigned index = unsigned(key);
     if (index >= kReplayKeyCount)
         return EditorBinding{};
-    // keys[] carries vk | modifiers << 16; without a block, the defaults.
     std::uint32_t packed = demo_workspace_wire::kDefaultKeys[index];
     if (auto ws = std::atomic_load(&gDemoWorkspaceSnapshot))
         packed = ws->keys[index];
@@ -1888,8 +1747,6 @@ video::Status editor_recording_status() noexcept {
     return video::status();
 }
 bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_override) noexcept {
-    // Menu requests may originate from a render-thread button. They only queue
-    // adapter work here; the worker changes input/cursor ownership afterwards.
     if (action == EditorAction::ReShade)
         return configured() && !gReShadeDeferred.load() &&
                reshade_request_overlay(!reshade_overlay_open());
@@ -1902,7 +1759,6 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
         action == EditorAction::ViewCamera || action == EditorAction::PreviousView ||
         action == EditorAction::NextView || action == EditorAction::SceneSandboxFocusCamera)
         gAnimCameraLock.store(false, std::memory_order_release);
-    // Appended UI actions retain the original action IDs.
     if (!std::isfinite(value) ||
         std::uint32_t(action) > std::uint32_t(kEditorActionLast))
         return false;
@@ -1914,15 +1770,12 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
     auto state = editor_snapshot();
     if (!state.enabled && !clear_preview)
         return false;
-    // A Stage session has no replay to pause, seek, step or follow through.
     if (state.stage &&
         (action == EditorAction::PlayPause || action == EditorAction::SeekBack ||
          action == EditorAction::SeekForward || action == EditorAction::StepReplayTicks ||
          action == EditorAction::SeekReplayTick || action == EditorAction::FocusReplayPlayer ||
          (action >= EditorAction::SetLoopIn && action <= EditorAction::DismissDemoResume)))
         return false;
-    // Follow, the bone camera, Player POV, and Replay HUD read a replay's
-    // players and ticks; a live stage has neither.
     if (state.stage &&
         (action == EditorAction::StartGameFollow || action == EditorAction::StopGameFollow ||
          action == EditorAction::SetReplayHud ||
@@ -1934,11 +1787,9 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
     if ((action == EditorAction::SetVideoAeCamera || action == EditorAction::SetVideoUsdCamera) &&
         (state.busy || pose_override || (value != 0 && value != 1)))
         return false;
-    // Reference SFX: a Stage-only export setting.
     if (action == EditorAction::SetVideoSfxRef &&
         (!state.stage || state.busy || pose_override || (value != 0 && value != 1)))
         return false;
-    // Sky and fog: only the fog colour carries a pose (the colour and the merge flag).
     if (std::uint32_t(action) >= std::uint32_t(EditorAction::SetFogColor) &&
         std::uint32_t(action) <= std::uint32_t(EditorAction::ResetAtmosphere) &&
         (!atmosphere::valid_panel_value(unsigned(action) - unsigned(EditorAction::SetFogColor),
@@ -1952,19 +1803,14 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
     if (action == EditorAction::SetSkyTint &&
         (value != 0 || !pose_override || !atmosphere::valid_fog_color(pose_override->data())))
         return false;
-    // Stage Collab: a known op with op-shaped arguments; never a camera edit.
     if (action == EditorAction::CollabCommand &&
         (!pose_override || !valid_collab_command(value, *pose_override)))
         return false;
-    // Camera-preview PiP aim / FOV edit: a well-formed payload on a ready,
-    // paused panel camera (never while playing, busy or in a picker).
     if (action == EditorAction::PipCameraEdit &&
         (!pose_override || !camera_pip::valid_pip_camera_edit(value, *pose_override) ||
          !state.ready || state.playing || state.busy || state.bone_picker ||
          state.object_picker || state.owner != EditorOwner::Panel))
         return false;
-    // Parametric physical camera rig compilation (L3-19): valid rig params on a
-    // ready, non-playing session (Stage or Replay).
     if (action == EditorAction::ApplyCameraRig) {
         if (!pose_override || !state.ready || state.playing || state.busy)
             return false;
@@ -1979,7 +1825,6 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
             p[6] < 0.0 || p[6] > 1000.0 || p[6] != std::floor(p[6]))
             return false;
     }
-    // Stage constraints & 1-click prop hand-off (L2-07): Stage/scene action.
     if (action == EditorAction::SceneStageConstraint) {
         if (!pose_override || !std::isfinite(value) || value < 0.0 || value != std::floor(value))
             return false;
@@ -1990,7 +1835,6 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
         if (p[0] < 0.0 || p[0] >= double(kConstraintOpCount) || p[0] != std::floor(p[0]))
             return false;
     }
-    // Live Play-Hero take recorder (L2-13) and Ragdoll pose settle (L2-14): Stage only.
     if (action == EditorAction::SceneHeroTake) {
         if (!state.stage || !pose_override || !std::isfinite(value) || value < 0.0 ||
             value >= 64.0 || value != std::floor(value))
@@ -2046,7 +1890,6 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
         (!state.ready || state.busy || state.owner != EditorOwner::Panel || pose_override ||
          (value != 0 && value != 1)))
         return false;
-    // Pause map events: a Stage-only setting; a Replay session never sends it.
     if (action == EditorAction::SetStageMapEvents &&
         (!state.stage || !state.ready || pose_override || (value != 0 && value != 1)))
         return false;
@@ -2129,9 +1972,6 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
     }
     if (camera_action) {
         EditorCameraList list{};
-        // The Anim dock's Camera lane may target any camera of the shot: pose[4]
-        // == kEditorFullShotCameraTarget, pose[3] the camera's own time, both
-        // checked against the full-shot guide and the list revision.
         const bool full_shot =
             pose_override && (*pose_override)[4] == kEditorFullShotCameraTarget &&
             (action == EditorAction::SelectCamera || action == EditorAction::DeleteCamera ||
@@ -2159,8 +1999,6 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
         if (action == EditorAction::SetCameraTime && (*pose_override)[1] < 0)
             return false;
     }
-    // While inspecting, only recovery/ownership and picker actions may escape
-    // to Python. In particular no capture, seek or recording of this view.
     if (state.bone_picker && !clear_preview && action != EditorAction::CancelBonePicker &&
         action != EditorAction::FinishBonePicker && action != EditorAction::GameUI &&
         action != EditorAction::Console && action != EditorAction::Panel &&
@@ -2173,9 +2011,6 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
         return false;
     if (action == EditorAction::CancelBonePicker && (!state.bone_picker || value != 0))
         return false;
-    // Object Picker: its own exclusive mode. Open needs a live paused view;
-    // cancel/place/select/delete are only valid while it is open, and place
-    // carries the world point in the event pose.
     if (action == EditorAction::ObjectPickerOpen &&
         (state.object_picker || !state.ready || !state.paused || state.busy ||
          state.playing || state.bone_picker || state.owner != EditorOwner::Panel ||
@@ -2197,9 +2032,6 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
     if (action == EditorAction::ObjectDelete &&
         (value < 0 || value >= 64 || value != std::floor(value)))
         return false;
-    // Object transform: value is the selected index; the pose carries the full
-    // new transform (position[3], angles[3], scale in pose[6]). The editor
-    // transaction validates ranges again before committing.
     if (action == EditorAction::ObjectTransform &&
         (!state.object_picker || !pose_override || value < 0 || value >= 64 ||
          value != std::floor(value)))
@@ -2242,8 +2074,6 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
         action == EditorAction::SceneSandboxAddThreePointRig ||
         action == EditorAction::SceneSandboxRigMirror ||
         action == EditorAction::SceneSandboxRigPoseLib;
-    // Animation timeline (180..183): `value` is a placed index (an add or a
-    // capture) or a strip / key index; pose[0] is the op.
     const bool anim_action = action == EditorAction::SceneAnimTimeline ||
                              action == EditorAction::SceneAnimClip ||
                              action == EditorAction::SceneAnimPoseKey ||
@@ -2253,8 +2083,6 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
          !anim::valid_action(unsigned(action) - unsigned(EditorAction::SceneAnimTimeline), value,
                              pose_override->data())))
         return false;
-    // Stage FX (192..193): the catalog row id or cue index in `value`, the
-    // rest in the pose; the desktop resolves both against the saved shot.
     const bool stage_fx_action =
         action == EditorAction::SceneAnimFxAdd || action == EditorAction::SceneAnimFxEdit;
     if (stage_fx_action &&
@@ -2264,9 +2092,6 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
          !stage_fx::valid_action(unsigned(action) - unsigned(EditorAction::SceneAnimFxAdd), value,
                                  pose_override->data())))
         return false;
-    // Camera cut switcher (195, 196): the camera id or cut index in `value`,
-    // the op and times in the pose; the desktop re-validates both against
-    // the shot. Never while playing, recording or exporting.
     const bool camera_cut_action =
         action == EditorAction::SceneAnimCamera || action == EditorAction::SceneAnimCut;
     if (camera_cut_action &&
@@ -2276,8 +2101,6 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
          !camera_cuts::valid_action(unsigned(action) - unsigned(EditorAction::SceneAnimCamera),
                                     value, pose_override->data())))
         return false;
-    // Speed curve keys (242): the key index in `value`, the op, time, speed
-    // and ease in the pose; same gate as the cut switcher.
     const bool speed_action = action == EditorAction::SceneAnimSpeed;
     if (speed_action &&
         (!state.ready || state.busy || state.playing || state.attach_preview ||
@@ -2285,9 +2108,6 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
          editor_recording_locks_cameras(editor_recording_status().state) || !pose_override ||
          !speed_curve::valid_action(value, pose_override->data())))
         return false;
-    // Anim clipboard (208): the op in `value`; a stage carries the kind, a
-    // chunk base and five 48-bit index masks, paste / duplicate the playhead.
-    // The desktop resolves every index against the saved shot.
     if (action == EditorAction::SceneAnimClipboard) {
         if (!pose_override || !state.ready || state.busy || state.playing ||
             state.attach_preview || state.blender_exporting ||
@@ -2340,9 +2160,6 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
             if (p[i] != 0.0)
                 return false;
     }
-    // Prop attachment (194): the packed request in `value`, the prop's new
-    // position / angles / scale in the pose (local on attach, world on
-    // detach); the desktop re-validates both indices against the shot.
     if (action == EditorAction::SceneSandboxAttach) {
         rig::AttachRequest request;
         if (!pose_override || !rig::decode_attach_request(value, request) ||
@@ -2356,8 +2173,6 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
         if (p[6] < 0.05 || p[6] > 20.0)
             return false;
     }
-    // Cinematography pack (188..191): every payload rides in the pose; the
-    // desktop validates the target uid against the shot before committing.
     if (action == EditorAction::SetFramingGuide || action == EditorAction::SetCameraLookAt ||
         action == EditorAction::SetDofFocusTarget || action == EditorAction::SetCameraShake) {
         if (!pose_override || value < 0 || value != std::floor(value) || value > 4294967295.0)
@@ -2425,14 +2240,6 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
             if ((*pose_override)[6] < 0.05 || (*pose_override)[6] > 20.0)
                 return false;
         } else if (action == EditorAction::SceneSandboxSetSoftness) {
-            // pose[0] is the light softness 0..1 (a plume's jet speed / 2000);
-            // pose[1] is 0 (keep the intensity) or the Soft reflection
-            // preset's intensity 0..100, committed in the same Undo step;
-            // pose[2] the barn's vertical softness (-1 linked, else 0..1) and
-            // pose[3] the luminaire scale (0 keeps pose[2] and pose[3] as they
-            // are, else 0.1..10); pose[4] 0, or 1..4 a plume's Smoke / Steam /
-            // Mist / Ember preset (scene_sandbox::kPlumePresetCount).
-            // pose[5..6] are zero.
             const auto& p = *pose_override;
             if (p[0] < 0.0 || p[0] > 1.0 || p[1] < 0.0 || p[1] > 100.0 ||
                 !(p[2] == double(scene_sandbox::kSoftYLinked) || (p[2] >= 0.0 && p[2] <= 1.0)) ||
@@ -2446,9 +2253,6 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
                 if (p[i] != 0.0)
                     return false;
         } else if (action == EditorAction::SceneSandboxSetFlags) {
-            // pose[0] is the row flag word (bits 0..10 except derived kRowRig;
-            // includes attach_camera=512 and natural_falloff=1024 on lights,
-            // plus retired bits 5..6 accepted and dropped by the editor).
             const double raw = (*pose_override)[0];
             constexpr unsigned kAllowed =
                 (scene_sandbox::kRowFlagMask & ~scene_sandbox::kRowRig) |
@@ -2462,8 +2266,6 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
                 if ((*pose_override)[i] != 0.0)
                     return false;
         } else if (action == EditorAction::SceneSandboxAddThreePointRig) {
-            // pose[0] mood preset (0 studio neutral, 1 warm noir, 2 cool rim);
-            // nothing else is carried.
             const auto& p = *pose_override;
             if (p[0] < 0 || p[0] >= double(kThreePointRigPresets) || p[0] != std::floor(p[0]))
                 return false;
@@ -2475,8 +2277,6 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
                 if ((*pose_override)[i] != 0.0)
                     return false;
         } else if (action == EditorAction::SceneSandboxRigPoseLib) {
-            // pose[0] op (0 apply, 1 save, 2 delete), pose[1] library pose id
-            // (0 for a save), pose[2..6] zero.
             const auto& p = *pose_override;
             if (p[0] < 0 || p[0] >= double(kPoseLibOps) || p[0] != std::floor(p[0]) ||
                 p[1] < 0 || p[1] > double(kPoseLibMaxId) || p[1] != std::floor(p[1]) ||
@@ -2487,8 +2287,6 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
                     return false;
         } else if (action == EditorAction::SceneSandboxPlaceProp ||
                    action == EditorAction::SceneSandboxPlaceLight) {
-            // A light type 0..4, kPlacePlume (5) for a volumetric plume, or
-            // kPlaceFogVolume (6) for a localized SDF fog volume.
             if (action == EditorAction::SceneSandboxPlaceLight &&
                 value > double(scene_sandbox::kPlaceFogVolume))
                 return false;
@@ -2496,8 +2294,6 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
                 if (std::abs((*pose_override)[i]) > 1.0e6)
                     return false;
         } else if (action == EditorAction::SceneSandboxAimFromCamera) {
-            // pose carries the live camera x, y, z, pitch, yaw, roll; the object
-            // inherits it (lights drop roll) in Python.
             for (unsigned i = 0; i < 6; ++i)
                 if (std::abs((*pose_override)[i]) > 1.0e6)
                     return false;
@@ -2507,14 +2303,11 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
                 control != std::floor(control) || std::abs((*pose_override)[1]) > 360.0)
                 return false;
         } else if (action == EditorAction::SceneSandboxRigPreset) {
-            // pose[0] is the base preset id: 0 bind, 1 idle.
             const double preset = (*pose_override)[0];
             if (preset < 0 || preset >= double(rig::Preset::Count) ||
                 preset != std::floor(preset))
                 return false;
         } else if (action == EditorAction::SceneSandboxRigClip) {
-            // pose[0] clip id (0 clears), [1] time, [2] speed, [3] flags
-            // (rig::kClipFlag*), [4] 1 merges a scrub / speed gesture.
             const auto& p = *pose_override;
             const bool clearing = p[0] == 0.0;
             const bool speed_ok =
@@ -2526,8 +2319,6 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
                 p[3] != std::floor(p[3]) || (p[4] != 0 && p[4] != 1))
                 return false;
         } else if (action == EditorAction::SceneSandboxRigCloth) {
-            // pose[0] flags (rig::kClothFlag*), [1] stiffness, [2] damping
-            // (0..1), [3] gravity, [4] wind (0..2), [5] 1 merges a slider drag.
             const auto& p = *pose_override;
             if (p[0] < 0 || p[0] > 7 || p[0] != std::floor(p[0]) || p[1] < 0 || p[1] > 1 ||
                 p[2] < 0 || p[2] > 1 || p[3] < 0 || p[3] > double(rig::kClothStrengthMax) ||
@@ -2572,8 +2363,6 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
                         return false;
             }
         } else if (action == EditorAction::SceneSandboxRigMeshGroups) {
-            // pose[0] op: 0 sets the mask, [1] its low and [2] its high 32
-            // bits; 1 resets to the model default (mask words 0). [3..6] zero.
             const auto& p = *pose_override;
             if ((p[0] != 0 && p[0] != 1) || p[3] != 0 || p[4] != 0 || p[5] != 0 || p[6] != 0)
                 return false;
@@ -2582,9 +2371,6 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
                     (p[0] == 1 && p[i] != 0))
                     return false;
         } else if (action == EditorAction::SceneSandboxRigProp) {
-            // pose[0] hero prop id (rig::hero_props, the table index); the
-            // editor spawns it onto the character's bone, or removes it when
-            // the character already holds it. [1..6] zero.
             const auto& p = *pose_override;
             std::size_t props = 0;
             rig::hero_props(props);
@@ -2595,15 +2381,11 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
                     return false;
         } else if (action == EditorAction::SceneSandboxRigDetail &&
                    (*pose_override)[0] == double(rig::kDetailLookTarget)) {
-            // The Look at target: pose[1] mode, [2] uid or x, [3] y, [4] z,
-            // [5] 1 merges a drag, [6] zero.
             if (!rig::valid_look_target_request(pose_override->data()))
                 return false;
         } else if (action == EditorAction::SceneSandboxRigDetail &&
                    ((*pose_override)[0] == double(rig::kDetailRoot) ||
                     (*pose_override)[0] == double(rig::kDetailRootMerge))) {
-            // The animator's Root: pose[1..3] x, y, z (model units), [4..6]
-            // pitch, yaw, roll (degrees); kDetailRootMerge merges a drag.
             const auto& p = *pose_override;
             for (unsigned i = 1; i < 7; ++i) {
                 const double limit =
@@ -2612,10 +2394,6 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
                     return false;
             }
         } else if (action == EditorAction::SceneSandboxRigDetail) {
-            // pose[0] group (rig::DetailGroup), [1] controls 0..3 and [2]
-            // controls 4..7 of the group as biased bytes (value + 128, low
-            // byte first), [3] 1 merges a slider drag, 2 pairs a Face +
-            // FaceExpr section reset into one undo step, [4..6] zero.
             const auto& p = *pose_override;
             const bool pair_reset =
                 p[3] == 2 && (p[0] == double(int(rig::DetailGroup::Face)) ||
@@ -2637,8 +2415,6 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
                 }
             }
         } else if (action == EditorAction::SceneSandboxRigFreeze) {
-            // pose[0] token, [1] slot, [2] total (0..64), [3] bone key (0 only
-            // for an empty freeze), [4..6] pitch, yaw, roll degrees.
             const auto& p = *pose_override;
             const bool empty = p[2] == 0;
             if (p[0] < 1 || p[0] > 4294967295.0 || p[0] != std::floor(p[0]) || p[1] < 0 ||
@@ -2653,7 +2429,6 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
                     return false;
         } else if (action == EditorAction::SceneSandboxRigBone ||
                    action == EditorAction::SceneSandboxRigReset) {
-            // pose[0] is a bone key (bit 31) or, for a whole-pose reset, 0.
             const double key = (*pose_override)[0];
             const bool whole = action == EditorAction::SceneSandboxRigReset && key == 0;
             if (!whole && (key < double(rig::kBoneKeyBit) || key > 4294967295.0 ||
@@ -2771,8 +2546,6 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
          (std::abs(value) != 1 && std::abs(value) != 2 && std::abs(value) != 5 &&
           std::abs(value) != 10 && std::abs(value) != 25)))
         return false;
-    // The Shot slider holds a float, which at the end of the shot can read
-    // just past the duration. That is a seek to the shot's last moment.
     if (action == EditorAction::SeekShot && value > state.duration &&
         float(value) <= float(state.duration))
         value = state.duration;
@@ -2802,7 +2575,6 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
         return false;
     if (action == EditorAction::SetWeatherQuality && value != 0.0 && value != 1.0)
         return false;
-    // Wave 1 closeout actions (219..222):
     if (action == EditorAction::ToggleAutoExposureLock && (pose_override || value != 0))
         return false;
     if (action == EditorAction::SetExposurePin &&
@@ -2826,7 +2598,6 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
     if ((action == EditorAction::SetLensMotionReaction || action == EditorAction::SetWetGround) &&
         (pose_override || !lens_rain::valid_extra_value(value)))
         return false;
-    // Post-FX (223..228): toggles and scalars carry their value in pose[0].
     if (action == EditorAction::SetPostFxToggle &&
         (!pose_override || !post_fx::valid_toggle(value, (*pose_override)[0])))
         return false;
@@ -2841,7 +2612,6 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
     if ((action == EditorAction::BrowsePostFxLut || action == EditorAction::ResetPostFx) &&
         (pose_override || value != 0))
         return false;
-    // Live FX filter (229..232): a system travels as its resource id's halves.
     if (action == EditorAction::SetFxHidden &&
         (!pose_override || !fx_filter::valid_hidden(value, (*pose_override)[0], (*pose_override)[1],
                                                     (*pose_override)[2])))
@@ -2854,8 +2624,6 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
         return false;
     if (action == EditorAction::ResetFxFilter && (pose_override || value != 0))
         return false;
-    // Replay loop region and bookmarks (233..241); the desktop re-validates
-    // against the open workspace and refuses in Stage / read-only sessions.
     if ((action == EditorAction::SetLoopIn || action == EditorAction::SetLoopOut) &&
         (pose_override || !demo_workspace_wire::valid_loop_point(value)))
         return false;
@@ -2878,23 +2646,16 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
     if (action == EditorAction::SetExportLoopRange &&
         (pose_override || (value != 0 && value != 1)))
         return false;
-    // Browse FX star (211): a catalog row id, no pose; the desktop resolves it
-    // against vpk_particles.idx.
     if (action == EditorAction::SceneAnimFxFavorite &&
         (pose_override || value != std::floor(value) || value < 0 ||
          value >= double(sandbox_catalog::particles::kMaxRows)))
         return false;
-    // Anim audio (213): value 0, the op and its times / gain in the pose; the
-    // desktop re-validates markers and the track. Playback sync (op 9) never
-    // edits the shot, so it is accepted while the dock plays.
     if (action == EditorAction::SceneAnimAudio &&
         (!pose_override || !state.ready ||
          !anim_audio_valid_request(value, pose_override->data())))
         return false;
-    // Face Cap (214): value 0, no pose.
     if (action == EditorAction::SceneOpenFaceCapture && (pose_override || value != 0))
         return false;
-    // Placed object rename (212): value = object index, pose[0..5] = encoded name words.
     if (action == EditorAction::SceneSandboxRename) {
         if (!pose_override || value != std::floor(value) || value < 0 ||
             value >= double(scene_sandbox::kMaxItems) || (*pose_override)[6] != 0.0)
@@ -2922,9 +2683,6 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
     if (action == EditorAction::SeekReplayTick && (!state.ready || state.busy || state.playing || state.attach_preview || !valid_lite_seek_tick(value)))return false;
     if (action == EditorAction::SaveShot && (value != 0 || state.busy || state.playing))return false;
     if (action == EditorAction::SetFraming) {
-        // The pose override carries the wheel scale factor (Python owns the
-        // target key and its base value), not an absolute aspect ratio.
-        // Extreme factors are valid; the resulting curve value is clamped.
         if (!pose_override || !state.ready || !state.paused || !state.manual_active ||
             state.playing || state.busy || value != std::floor(value) || value < -1 ||
             (value >= 0 && value >= state.camera_count) || (*pose_override)[6] <= 0)
@@ -2933,8 +2691,6 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
             if (!std::isfinite(component))
                 return false;
     } else if (pose_override && !editor_action_accepts_pose(action))
-        // One shared list (dolly_editor.hpp): an action missing from it is
-        // dropped here before any of its own checks run.
         return false;
     if (action == EditorAction::SetSpeed) {
         if (value < 1 || value > 10000)
@@ -2952,8 +2708,6 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
     // ring keeps the order, so Python reads the synced playhead.
     if (action == EditorAction::Capture && state.stage)
         anim_sync_playhead(action);
-    // The worker holds the ring only while it copies it. Wait that out rather
-    // than drop a click or the end of a drag; give up only if it stays held.
     const auto lock_deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(10);
     while (gEventLock.test_and_set(std::memory_order_acquire)) {
         if (std::chrono::steady_clock::now() >= lock_deadline) {
@@ -2998,8 +2752,6 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
     return true;
 }
 std::size_t editor_event_ring_free() noexcept {
-    // Same short wait as editor_enqueue; a ring that stays held reads as full
-    // so a multi-event gesture never starts half way.
     const auto lock_deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(10);
     while (gEventLock.test_and_set(std::memory_order_acquire)) {
         if (std::chrono::steady_clock::now() >= lock_deadline)
@@ -3024,20 +2776,16 @@ void editor_set_owner(EditorOwner owner) noexcept {
         reshade_request_overlay(false);
     if (owner == EditorOwner::ReShade && !reshade_overlay_open() && !reshade_overlay_pending())
         return;
-    // Flight, game UI, console or ReShade own the camera or input now.
     if (owner != EditorOwner::Panel)
         gAnimCameraLock.store(false, std::memory_order_release);
     if (owner == EditorOwner::Disabled)
         gAnimCameraSolo.store(false, std::memory_order_release);
-    // A Dolly text edit only exists in the panel. The overlay clears it on its
-    // next frame, but a frame that never comes (minimized, loading, device
-    // reset) left it set and blocked the panel's shortcuts on return.
     if (owner != EditorOwner::Panel)
         gTextInput = false;
     if (gOwner.exchange(owner) == owner)
         return;
-    gTextInput = false; // a new owner starts without a Dolly text edit
-    gGameMenu = false;  // any owner change ends the game-menu handoff
+    gTextInput = false;
+    gGameMenu = false;
     ++gCursorRefresh;
     editor_reset_motion();
     cursor_mode(owner);
@@ -3122,14 +2870,6 @@ void editor_update_view(bool ready, bool paused, bool manual, const CameraPose& 
     gViewSequence.fetch_add(1, std::memory_order_release);
 }
 double framing_wheel_step(double live, double stored, int camera, double factor) noexcept {
-    // Continue from the value this wheel already produced while it is still the
-    // live pose. Python commits the parked key on its own poll cadence, so
-    // re-reading the published curve for every event would recompute the same
-    // target and stall the zoom. Re-anchor only when the camera changes, the
-    // live pose was moved outside the wheel, or the published curve changed to
-    // a value this wheel did not produce (a desktop edit). A timeout would
-    // snap the view back to the selected camera's stored framing whenever the
-    // wheel rests on a clamp.
     double base = stored;
     if (gFramingWheelState.camera == camera && std::abs(live - gFramingWheelState.value) <= 1e-6) {
         // A parked commit lands as the value this wheel just produced; keep
@@ -3174,10 +2914,7 @@ void apply_framing_wheel(CameraPose& pose, const EditorConfig& config, long whee
     if (dz_on && (wheel != 0 || dz_factor != 1.0 || dz_target > 0.0) &&
         !(config.playback_flags & kEditorPlaybackStateMask) && (gViewFlags.load() & 6) == 6 &&
         !editor_recording_locks_cameras(editor_recording_status().state)) {
-        // Live Dolly Zoom ("Vertigo"): counter-translate along forward axis with no keyframes.
         double factor = dz_factor * std::pow(.9, double(wheel) / WHEEL_DELTA);
-        // The slider's absolute target resolves once against the live zoom, so
-        // repeated requests before a game tick never compound.
         if (dz_target > 0.0 && std::isfinite(pose[6]) && pose[6] > 0.0)
             factor *= dz_target / std::clamp(pose[6], 0.5, 4.0);
         double dist = gDollyZoomDistance.load(std::memory_order_acquire);
@@ -3190,10 +2927,6 @@ void apply_framing_wheel(CameraPose& pose, const EditorConfig& config, long whee
         (gViewFlags.load() & 6) != 6 ||
         editor_recording_locks_cameras(editor_recording_status().state))
         return;
-    // Anchor to the selected camera's stored framing for immediate on-screen
-    // feedback. The published event carries only the scale factor: Python owns
-    // the final target and base, so a stale selection or live pose cannot
-    // redirect or rebase the edit.
     const int selected = config.camera_count ? int(config.selected_camera) : -1;
     double stored = pose[6];
     if (auto path = visualization_snapshot()) {
@@ -3212,14 +2945,9 @@ void apply_framing_wheel(CameraPose& pose, const EditorConfig& config, long whee
         pose[6] = next;
 }
 bool flight_movement_active(unsigned view_flags, EditorOwner owner, bool input_owned) noexcept {
-    // Manual flight stays armed for both the paused camera and playback
-    // free-cam: the view's manual bit, not the replay pause state, decides
-    // whether held movement reaches the camera. The ready bit still suspends
-    // movement during seeks or a lost view.
     return input_owned && owner == EditorOwner::Flight && (view_flags & 5) == 5;
 }
 void apply_panel_framing(CameraPose& pose, double dt, bool input_owned) noexcept {
-    // The typed lens edit comes from the panel; movement remains flight-owned.
     if (gOwner.load() == EditorOwner::Panel && input_owned &&
         (gViewFlags.load() & 7) == 7 && std::isfinite(dt) && dt >= 0 && dt <= .1) {
         if (auto config = std::atomic_load(&gConfig))
@@ -3266,9 +2994,6 @@ void editor_integrate_flight(CameraPose& pose, double dt) noexcept {
     const auto wheel = gFramingWheel.exchange(0);
     apply_framing_wheel(pose, *c, wheel);
 }
-// 0: the game window lost focus, 1: it regained focus, -1: not a focus message.
-// A WM_ACTIVATE with a non-zero high word (the window is minimized) is a loss
-// whatever its activation state says.
 int focus_message_state(UINT message, WPARAM wparam) noexcept {
     switch (message) {
     case WM_KILLFOCUS:
@@ -3291,16 +3016,12 @@ bool editor_window_message(HWND window, UINT message, WPARAM wparam, LPARAM lpar
     if ((message == WM_CAPTURECHANGED && lparam != 0 &&
          reinterpret_cast<HWND>(lparam) != window) ||
         message == WM_ENTERSIZEMOVE || message == WM_ENTERMENULOOP) {
-        // Another window or modal loop took the mouse: force-release so a held
-        // look never stays clipped behind it or re-engages on the same message.
         key_event(VK_RBUTTON, false);
         editor_force_release_boundless_rmb_look();
         return false;
     }
     const int focus = focus_message_state(message, wparam);
     if (focus == 0) {
-        // Every loss message clears (WM_ACTIVATE, WM_ACTIVATEAPP, WM_KILLFOCUS
-        // can arrive in any order); nothing is accepted while unfocused.
         release_boundless_look();
         gFocused = false;
         ++gCursorRefresh;
@@ -3309,10 +3030,6 @@ bool editor_window_message(HWND window, UINT message, WPARAM wparam, LPARAM lpar
         return false;
     }
     if (focus == 1) {
-        // Regain arrives as WM_ACTIVATEAPP, WM_ACTIVATE and WM_SETFOCUS (and
-        // the worker's foreground poll). Only the first resets: a second
-        // reset_keys(true) blocked a W / S pressed right after returning,
-        // leaving movement dead until the key was released and pressed again.
         if (!gFocused.exchange(true)) {
             ++gCursorRefresh;
             reset_keys(true);
@@ -3328,9 +3045,6 @@ bool editor_window_message(HWND window, UINT message, WPARAM wparam, LPARAM lpar
         ++gLegacyMouseMoves;
     bool before = owns_input();
     if (message == WM_MOUSEWHEEL) {
-        // A legacy wheel message proves legacy delivery is on: RIDEV_NOLEGACY
-        // suppresses it. A stale NOLEGACY flag (Raw Input re-registered on
-        // Alt+Tab) used to drop every notch until the next poll.
         if (gNoLegacyMouse.load())
             gNoLegacyMouse = false;
         framing_wheel(static_cast<SHORT>(HIWORD(wparam)));
@@ -3342,7 +3056,6 @@ bool editor_window_message(HWND window, UINT message, WPARAM wparam, LPARAM lpar
                             sizeof(RAWINPUTHEADER));
         if (got != UINT(-1) && got >= sizeof(RAWINPUTHEADER) && raw.header.dwSize <= got)
             process_raw(&raw, false);
-        // DefWindowProc is required to release foreground RAWINPUT storage.
         result = DefWindowProcW(window, message, wparam, lparam);
         return true;
     }
@@ -3425,8 +3138,6 @@ void editor_worker_tick(unsigned char* memory, bool connected) noexcept {
     const bool was_connected = gConnected.exchange(connected);
     if (was_connected != connected)
         ++gCursorRefresh;
-    // A heartbeat lapse disabled input. The desktop does not republish an
-    // unchanged config, so re-apply it and its owner when the heartbeat returns.
     if (connected && !was_connected)
         accepted = owner_sequence = ~0u;
     static double configured_speed = -1;
@@ -3545,14 +3256,10 @@ void editor_worker_tick(unsigned char* memory, bool connected) noexcept {
                                  return valid_editor_object_config(value);
                              },
                              objects)) {
-            // Publish the accepted status so the editor can confirm the
-            // runtime holds the list. Written with the object seqlock.
             EditorObjectStatus status{};
             std::memcpy(status.magic, "DLYOBS01", 8);
             status.sequence = objects.sequence;
             status.abi = 1;
-            // bit 0 available (a valid list was accepted), bit 1 active
-            // (mode open), bit 2 preview.
             status.flags = 1u;
             if (objects.flags & 1u)
                 status.flags |= 2u;
@@ -4054,7 +3761,6 @@ void editor_worker_tick(unsigned char* memory, bool connected) noexcept {
                 } catch (...) {
                 }
             }
-            // Publish live runtime diagnostics in the unused tail of the sandbox page.
             {
                 static std::uint32_t gSandboxStatusSeq = 0;
                 const auto st = scene_sandbox_runtime::status();
@@ -4235,7 +3941,6 @@ void editor_worker_tick(unsigned char* memory, bool connected) noexcept {
             std::lock_guard<std::mutex> lock(gPipJumpMutex);
             gPipJumpHas = false;
         }
-        // A lost editor connection must never leave the cursor clipped.
         editor_force_release_boundless_rmb_look();
         std::atomic_store(&gObjectConfig, std::shared_ptr<const EditorObjectConfig>{});
         std::atomic_store(&gCameraList, std::shared_ptr<const EditorCameraList>{});
@@ -4310,8 +4015,6 @@ void editor_worker_tick(unsigned char* memory, bool connected) noexcept {
         if (!configured() || !focused() ||
             (!reshade_owner_tracked() && !reshade_overlay_open() && !reshade_overlay_pending()))
             continue;
-        // The modifier snapshot belongs to this edge, not the later worker
-        // poll. Preserve existing edge deduplication with raw/legacy delivery.
         key_event(VK_CONTROL, (menu_input.modifiers & 1) != 0);
         key_event(VK_MENU, (menu_input.modifiers & 2) != 0);
         key_event(VK_SHIFT, (menu_input.modifiers & 4) != 0);
@@ -4323,12 +4026,7 @@ void editor_worker_tick(unsigned char* memory, bool connected) noexcept {
             track_reshade_owner();
         if (!open && !pending && reshade_owner_tracked()) {
             const auto previous = gReShadePriorOwner.exchange(EditorOwner::Unfocused);
-            // ReShade can consume key-up messages before Dolly's WndProc sees
-            // them. Clear that menu context and block still-held physical keys.
             reset_keys(true);
-            // An explicit controller owner change takes precedence over a stale
-            // menu-close acknowledgement. Home / the menu close button restore
-            // the owner suspended when the real ReShade menu first opened.
             if (gOwner.load() == EditorOwner::ReShade) {
                 editor_set_owner(previous == EditorOwner::Unfocused ||
                                          previous == EditorOwner::ReShade
@@ -4360,8 +4058,6 @@ void editor_worker_tick(unsigned char* memory, bool connected) noexcept {
     unblock_released();
     static ULONGLONG last_registration_check = 0;
     auto tick_now = GetTickCount64();
-    // Right after a focus change the game re-registers Raw Input; poll every
-    // pass for a few seconds so wheel routing follows it at once.
     const bool recheck = tick_now < gRawRegistrationRecheckUntil.load();
     if (!last_registration_check || recheck || tick_now - last_registration_check > 1000) {
         const auto registration = query_raw_mouse_registration();
@@ -4453,4 +4149,4 @@ void editor_worker_tick(unsigned char* memory, bool connected) noexcept {
     }
     publish_seqlocked(memory + kEditorStatusOffset, status);
 }
-} // namespace dolly
+}

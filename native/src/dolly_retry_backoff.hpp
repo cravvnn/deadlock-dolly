@@ -24,8 +24,7 @@ struct RetryBackoff {
         delay = delay > 0 ? std::min(delay * 2, limit) : first;
         next = now + delay;
     }
-    // Wait a fixed time without growing the backoff (a cheap, transient failure).
     void defer(double now, double seconds) noexcept { next = now + seconds; }
     void clear() noexcept { delay = next = 0; }
 };
-} // namespace dolly
+}

@@ -24,8 +24,6 @@ bool is_space(char c) noexcept {
     return c == ' ' || c == '\t' || c == '\r' || c == '\v' || c == '\f';
 }
 
-// Splits one line into whitespace-separated tokens (at most `cap`); returns the
-// count, or cap + 1 when there are more.
 std::size_t tokens(std::string_view line, std::string_view* out, std::size_t cap) {
     std::size_t n = 0, i = 0;
     while (i < line.size()) {
@@ -83,8 +81,6 @@ struct Grade {
     float lift = 0.0f, roll = 1.0f, pivot_gain = 1.0f;
 };
 
-// The reference grade: an S-curve, saturation about luma, split-toned shadows
-// and highlights, a highlight roll-off and a lifted black.
 void grade(const Grade& g, const float in[3], float out[3]) noexcept {
     float x[3];
     for (int i = 0; i < 3; ++i) {
@@ -107,8 +103,6 @@ void grade(const Grade& g, const float in[3], float out[3]) noexcept {
 void preset_colour(int preset, const float in[3], float out[3]) noexcept {
     switch (preset) {
     case kPresetPrintFilmWarm: {
-        // Print-film emulation: dense teal-leaning shadows, warm rolled highlights,
-        // and saturated reds held dense rather than neon.
         static const Grade g{0.55f, 0.90f, {-0.030f, 0.012f, 0.040f},
                              {0.035f, 0.008f, -0.060f}, 0.012f, 1.12f, 1.03f};
         float y[3];
@@ -166,7 +160,7 @@ std::filesystem::path utf8_path(std::string_view text) {
 #endif
 }
 
-} // namespace
+}
 
 const char* preset_label(int preset) noexcept {
     static const char* const labels[] = {"Neutral",       "Print Film Warm", "Teal & Amber",
@@ -208,7 +202,7 @@ bool parse_cube(std::string_view text, CubeLut& out, std::string* error) {
             if (rows)
                 return fail(error, "A .cube keyword follows the table data.");
             if (tok[0] == "TITLE")
-                continue; // the title may hold any text
+                continue;
             if (tok[0] == "LUT_1D_SIZE" || tok[0] == "LUT_1D_INPUT_RANGE")
                 return fail(error, "1D LUTs are not supported; use a 3D .cube.");
             if (tok[0] == "LUT_3D_SIZE") {
@@ -405,7 +399,7 @@ std::uint16_t float_to_half(float value) noexcept {
     if (((bits >> 23) & 0xffu) == 0xffu)
         return std::uint16_t(sign | 0x7c00u | (mantissa ? 0x200u : 0u));
     if (exponent >= 31)
-        return std::uint16_t(sign | 0x7bffu); // clamp to the largest finite half
+        return std::uint16_t(sign | 0x7bffu);
     if (exponent <= 0) {
         if (exponent < -10)
             return std::uint16_t(sign);
@@ -418,7 +412,7 @@ std::uint16_t float_to_half(float value) noexcept {
     }
     std::uint32_t half = sign | (std::uint32_t(exponent) << 10) | (mantissa >> 13);
     if (mantissa & 0x1000u)
-        ++half; // round half up; carries into the exponent correctly
+        ++half;
     return std::uint16_t(half);
 }
 
@@ -437,4 +431,4 @@ std::vector<std::uint16_t> to_rgba16f(const CubeLut& lut) {
     return texels;
 }
 
-} // namespace post_fx
+}

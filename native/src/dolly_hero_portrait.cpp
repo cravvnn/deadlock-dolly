@@ -117,8 +117,6 @@ std::string portrait_stem(const char* model) {
     const std::string name = hero_stem(model);
     if (name.empty())
         return {};
-    // Generated from scripts/heroes.vdata: model stem -> compiled portrait
-    // stem (panorama images compile as <name>.<ext> -> <name>_<ext>).
     static constexpr const char* portraits[][2] = {
         {"abrams", "bull_sm_psd"},
         {"apollo", "fencer_sm_psd"},
@@ -214,7 +212,7 @@ std::string portrait_stem(const char* model) {
             return entry[1];
     return name + "_sm_psd";
 }
-} // namespace
+}
 
 std::string hero_portrait_key(const char* model_path) noexcept {
     try {
@@ -257,7 +255,7 @@ HeroPortrait decode_hero_portrait(const Bytes& b) noexcept {
             return {};
         for (std::size_t i = 0; i < count; ++i) {
             const auto row = table + i * 12;
-            if (u32(b, row) != 0x41544144) // DATA
+            if (u32(b, row) != 0x41544144)
                 continue;
             const std::size_t data = row + 4ull + u32(b, row + 4), size = u32(b, row + 8);
             if (data > payload || size > payload - data || size < 40 || u16(b, data) != 1)
@@ -382,4 +380,4 @@ std::vector<std::pair<std::string, HeroPortrait>> load_hero_portraits(
     }
     return out;
 }
-} // namespace dolly
+}

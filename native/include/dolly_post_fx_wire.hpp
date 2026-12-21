@@ -38,7 +38,6 @@ constexpr std::uint32_t kWireAbi = 1;
 constexpr std::size_t kWireOffset = dolly::kEditorAnimWaveOffset + 4352;
 constexpr std::size_t kAnimWaveBlockBytes = 4120; // sizeof(EditorAnimWaveConfig)
 
-// Effect switches in flag-bit and SetPostFxToggle order.
 enum Toggle : unsigned {
     kToggleLut = 0,
     kToggleHalation = 1,
@@ -54,14 +53,12 @@ constexpr std::uint32_t kFlagFlare = 1u << kToggleFlare;
 constexpr std::uint32_t kFlagGrain = 1u << kToggleGrain;
 constexpr std::uint32_t kFlagVignette = 1u << kToggleVignette;
 constexpr std::uint32_t kFlagWarpAutoZoom = 1u << kToggleWarpAutoZoom;
-// Not a drawer switch: the editor sets it while a layered export or a still
-// (Color plus layers or depth) records, so the warp never misaligns the layers.
 constexpr std::uint32_t kFlagWarpHold = 1u << 6;
 constexpr std::uint32_t kFlagMask = ((1u << kToggleCount) - 1u) | kFlagWarpHold;
 
 enum WarpMode : std::uint32_t { kWarpOff = 0, kWarpFisheye = 1, kWarpPanini = 2 };
 constexpr std::uint32_t kWarpModeCount = 3;
-constexpr std::uint32_t kPresetSlots = 6; // 0..4 built-in, 5 custom
+constexpr std::uint32_t kPresetSlots = 6;
 
 // Scalar controls in wire and SetPostFxScalar order.
 enum Param : unsigned {
@@ -87,25 +84,25 @@ struct Range {
     float low, high;
 };
 constexpr Range kRanges[kParamCount] = {
-    {0.0f, 1.0f},   // lut_intensity
-    {0.0f, 1.0f},   // halation_amount
-    {0.5f, 2.0f},   // halation_spread
-    {0.2f, 0.95f},  // halation_threshold
-    {0.0f, 1.0f},   // halation_tint (red .. amber)
-    {0.0f, 1.0f},   // flare_intensity
-    {0.25f, 2.0f},  // flare_length
-    {0.5f, 0.98f},  // flare_threshold
-    {0.0f, 1.0f},   // flare_tint (cyan .. gold)
-    {0.0f, 1.0f},   // dirt_amount
-    {0.0f, 1.0f},   // warp_strength
-    {0.0f, 1.0f},   // grain_amount
-    {0.5f, 3.0f},   // grain_size
-    {0.0f, 1.0f},   // vignette_amount
-    {0.2f, 1.0f},   // vignette_softness
+    {0.0f, 1.0f},
+    {0.0f, 1.0f},
+    {0.5f, 2.0f},
+    {0.2f, 0.95f},
+    {0.0f, 1.0f},
+    {0.0f, 1.0f},
+    {0.25f, 2.0f},
+    {0.5f, 0.98f},
+    {0.0f, 1.0f},
+    {0.0f, 1.0f},
+    {0.0f, 1.0f},
+    {0.0f, 1.0f},
+    {0.5f, 3.0f},
+    {0.0f, 1.0f},
+    {0.2f, 1.0f},
 };
 constexpr float kDefaults[kParamCount] = {0.85f, 0.5f, 1.0f, 0.5f, 0.5f,  0.5f, 1.0f, 0.86f,
                                           0.0f,  0.4f, 0.7f, 0.4f, 1.0f, 0.4f, 0.65f};
-constexpr std::uint32_t kDefaultPreset = 1; // Print Film Warm
+constexpr std::uint32_t kDefaultPreset = 1;
 
 #pragma pack(push, 1)
 struct Wire {
@@ -149,12 +146,10 @@ struct Settings {
     float value(Param p) const noexcept {
         return values[p];
     }
-    // Whether any visible effect is on (auto-zoom alone draws nothing).
     bool any_active() const noexcept {
         return (flags & (kFlagLut | kFlagHalation | kFlagFlare | kFlagGrain | kFlagVignette)) != 0 ||
                warp != kWarpOff;
     }
-    // Stages A..C (bright pass, bloom, streak) are needed only for these.
     bool needs_bloom() const noexcept {
         return (flags & (kFlagHalation | kFlagFlare)) != 0;
     }
@@ -221,7 +216,6 @@ inline Wire encode(const Settings& s, std::uint32_t sequence = 0) noexcept {
     return w;
 }
 
-// Drawer action payloads (EditorAction SetPostFxToggle .. ResetPostFx).
 inline bool valid_toggle(double index, double on) noexcept {
     return std::isfinite(index) && index == std::floor(index) && index >= 0 &&
            index < kToggleCount && (on == 0.0 || on == 1.0);
@@ -242,4 +236,4 @@ inline bool valid_preset(double value) noexcept {
            value < kPresetSlots;
 }
 
-} // namespace post_fx
+}

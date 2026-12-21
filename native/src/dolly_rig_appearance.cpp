@@ -24,7 +24,6 @@ bool finite_transform(const BoneTransform& t) noexcept {
                1e-8f;
 }
 
-// Lowercase, forward slashes, no compiled "_c" suffix.
 std::string model_key(std::string_view model) {
     std::string key(model);
     for (char& c : key)
@@ -36,9 +35,6 @@ std::string model_key(std::string_view model) {
     return key;
 }
 
-// Curated against the build-6891 pak01_dir.vpk (rig_appearance_tests checks
-// every path). Offsets put each prop in the hand's grip, on the head or on
-// the hip; ids are the index, so the table only ever grows at the end.
 constexpr HeroProp kHeroProps[] = {
     {"models/heroes_staging/bebop/", "Hook Hand",
      "models/heroes_staging/bebop/bebop_hand_projectile.vmdl_c", AttachPoint::HandR,
@@ -104,7 +100,7 @@ constexpr HeroProp kHeroProps[] = {
      AttachPoint::HandL, {3.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.0f}, 1.0f},
 };
 
-}  // namespace
+}
 
 std::uint64_t MeshGroups::all_bits() const noexcept {
     const std::size_t n = count();
@@ -153,8 +149,6 @@ MeshGroupChoice parse_mesh_group(std::string_view name) {
     }
     out.bodygroup = std::string(name.substr(0, at < 64 ? at : 64));
     out.choice = choice;
-    // The choice name often repeats its bodygroup ("flame_hair_off") or ends
-    // in "_choice"; the drawer shows only what tells the choices apart.
     std::string_view label = name.substr(amp + 3);
     const auto same = [](std::string_view a, std::string_view b) {
         if (a.size() != b.size())
@@ -208,7 +202,6 @@ std::vector<Bodygroup> bodygroups(const MeshGroups& groups) {
         labels[slot].push_back(parsed.label);
     }
     for (std::size_t k = 0; k < keys.size(); ++k) {
-        // Choice order, stable for equal indices.
         std::vector<std::size_t> order(picks[k].size());
         for (std::size_t i = 0; i < order.size(); ++i)
             order[i] = i;
@@ -317,15 +310,12 @@ bool local_transform(const float position[3], const float angles[3], float scale
     if (!position || !angles || !finite3(position) || !finite3(angles) || !std::isfinite(scale) ||
         !(scale > 0.0f))
         return false;
-    // Source: yaw about Z, then pitch about Y, then roll about X (column basis
-    // [forward | left | up]), exactly what scene_sandbox::build_transform writes.
     const double cy = std::cos(double(angles[1]) * kRadians * 0.5);
     const double sy = std::sin(double(angles[1]) * kRadians * 0.5);
     const double cp = std::cos(double(angles[0]) * kRadians * 0.5);
     const double sp = std::sin(double(angles[0]) * kRadians * 0.5);
     const double cr = std::cos(double(angles[2]) * kRadians * 0.5);
     const double sr = std::sin(double(angles[2]) * kRadians * 0.5);
-    // q = qz(yaw) * qy(pitch) * qx(roll)
     BoneTransform t{};
     t.rotation.w = float(cy * cp * cr + sy * sp * sr);
     t.rotation.x = float(cy * cp * sr - sy * sp * cr);
@@ -349,7 +339,6 @@ void source_angles(const Quat& rotation, float out[3]) noexcept {
         yaw = std::atan2(fy, fx);
         roll = std::atan2(lz, uz);
     } else {
-        // Looking straight up or down: fold the roll into the yaw.
         yaw = std::atan2(-double(m.m[0][1]), double(m.m[1][1]));
     }
     out[0] = float(pitch * kDegrees);
@@ -476,4 +465,4 @@ bool attached_pose_to_local(const BoneTransform& frame, const double world[7], d
     return true;
 }
 
-}  // namespace dolly::rig
+}

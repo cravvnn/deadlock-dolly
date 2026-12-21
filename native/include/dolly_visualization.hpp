@@ -46,12 +46,12 @@ struct VisualizationHeader {
 static_assert(sizeof(VisualizationHeader) == kVisualizationHeaderBytes, "Viewer header layout");
 #pragma pack(push, 1)
 struct VisualizationMultiCamHeader {
-    std::uint32_t master_bytes;      // 0 without cut strips (matches flag bit 2)
-    std::uint32_t active_cam_id;     // the edited camera (its path is the main path)
-    std::uint32_t camera_mask;       // cameras with a compiled path below (never the active one)
-    std::uint32_t reserved;          // 0
-    std::uint32_t cam_bytes[8];      // each camera's path bytes (0 when absent / active)
-    std::uint32_t cam_key_counts[8]; // authored keys per camera (the active one's too)
+    std::uint32_t master_bytes;
+    std::uint32_t active_cam_id;
+    std::uint32_t camera_mask;
+    std::uint32_t reserved;
+    std::uint32_t cam_bytes[8];
+    std::uint32_t cam_key_counts[8];
 };
 #pragma pack(pop)
 static_assert(sizeof(VisualizationMultiCamHeader) == 80, "ABI 6 multicam header");
@@ -67,8 +67,6 @@ struct VisualizationCamera {
     std::uint32_t index = 0;
     CameraPose authored_pose{};
     std::uint32_t source = 0;
-    // The key's outgoing segment ease word (dolly_path.hpp kCameraEase*; 0
-    // when the shot's interpolation applies).
     std::uint32_t ease = 0;
     struct Tangent { std::uint32_t mode = 0; double incoming = 0, outgoing = 0; };
     std::array<Tangent, 3> tangents{};
@@ -76,8 +74,6 @@ struct VisualizationCamera {
 
 class VisualizationPath {
 public:
-    // Parse/sample only on the worker. Failed loads preserve the prior object.
-    // Publish successful objects immutably; the draw callback never resamples.
     bool load(const void* data, std::size_t bytes, std::string& error);
     bool enabled() const noexcept { return enabled_; }
     std::uint32_t selected_camera() const noexcept { return selected_camera_; }
@@ -92,12 +88,9 @@ public:
     // supported aspect/framing channel. Lock-free and allocation-free.
     bool evaluate_pose(double time, CameraPose& out,
                        double* lens_scale = nullptr) const noexcept;
-    // Camera cut strips: the cut-assembled camera (every camera, switching
-    // instantly at each cut), evaluated like evaluate_pose. False without it.
     bool has_master() const noexcept { return has_master_; }
     bool evaluate_master(double time, CameraPose& out,
                          double* lens_scale = nullptr) const noexcept;
-    // evaluate_master when present (and `solo` is off), else evaluate_pose.
     bool evaluate_playback(double time, CameraPose& out, double* lens_scale = nullptr,
                            bool solo = false) const noexcept {
         return has_master_ && !solo ? evaluate_master(time, out, lens_scale)
@@ -111,22 +104,17 @@ public:
     }
     bool evaluate_camera_track(std::uint32_t cam_id, double time, CameraPose& out,
                                double* lens_scale = nullptr) const noexcept;
-    // That camera's authored key times (empty when it has no track).
     const std::vector<double>& camera_track_key_times(std::uint32_t cam_id) const noexcept;
-    // That camera's per-key source (0 manual, 1 Attach), parallel to its key
-    // times (empty when it has no track).
     const std::vector<std::uint32_t>& camera_track_key_sources(std::uint32_t cam_id) const noexcept;
     // The edited camera's id (ABI 6; 0 for an older or single-camera packet).
     std::uint32_t active_camera_id() const noexcept { return active_camera_id_; }
     bool multicam() const noexcept { return track_mask_ != 0; }
     const std::vector<CameraPose>& points() const noexcept { return points_; }
     const std::vector<double>& point_times() const noexcept { return point_times_; }
-    // Every authored key, independent of the world-guide marker budget.
     const std::vector<VisualizationCamera>& graph_keys() const noexcept { return graph_keys_; }
     const std::vector<VisualizationCamera>& cameras() const noexcept { return cameras_; }
     const std::vector<std::uint8_t>& breaks() const noexcept { return breaks_; }
     const std::vector<std::uint8_t>& channel_breaks() const noexcept { return channel_breaks_; }
-    // Entry i marks a discontinuity between points i-1 and i for that channel.
     bool channel_breaks(std::size_t i, unsigned channel) const noexcept {
         return i < channel_breaks_.size() && channel < 7 && (channel_breaks_[i] & (1u << channel));
     }
@@ -155,17 +143,12 @@ private:
     std::uint32_t active_camera_id_ = 0;
 };
 
-// Full-shot graph actions use viewer metadata rather than weakening the
-// separate 32-row camera-list page validation.
 bool valid_visualization_curve_action(const VisualizationPath& path, double index,
                                       const CameraPose& request, bool select) noexcept;
 // value packs index*12 + XYZ-axis*4 + Auto/Flat/Linked/Broken. The seven
 // request fields retain revision, atomic slope pair, key time and session.
 bool valid_visualization_tangent_action(const VisualizationPath& path, double value,
                                         const CameraPose& request) noexcept;
-// SetCameraEase: value is the key index (any key with an outgoing segment);
-// the request is a curve request (revision, 0, ease word, key time, session)
-// whose word is valid_camera_ease_word.
 bool valid_visualization_ease_action(const VisualizationPath& path, double value,
                                      const CameraPose& request) noexcept;
 
@@ -176,16 +159,11 @@ struct VisualizationPreview {
     double time = 0;
     std::shared_ptr<const VisualizationPath> path;
     std::shared_ptr<const VisualizationPath> base;
-    // A separate render-only envelope; invalid drafts never replace the
-    // authoritative editor/path snapshot. A disabled envelope has no path.
     bool load(const void* data, std::size_t bytes, const VisualizationPath& committed,
               std::string& error);
 };
 
 struct VisualizationView {
-    // Final applied Source pose and horizontal FOV from the verified main
-    // view callback. pose[6] is the framing control; viewport dimensions
-    // describe the rendered image containing the overlay.
     CameraPose pose{};
     double horizontal_fov = 0;
     double width = 0, height = 0;
@@ -223,32 +201,19 @@ bool project_visualization_line(const VisualizationView& view, const std::array<
                                 const std::array<double, 3>& b, VisualizationPoint& screen_a,
                                 VisualizationPoint& screen_b) noexcept;
 
-// Free-cam view of the Anim camera: the lens the camera owner renders for an
-// evaluated camera-path pose, as half-angle tangents of the visible frame.
-// `lens_scale` is VisualizationPath::evaluate_pose's lens (tan of the vertical
-// half angle, scaled by the framing aspect; 0 keeps the live lens), `framing`
-// the pose's aspect channel, `fallback_horizontal_fov` the live view's lens,
-// `view_aspect` the rendered image and `matte_aspect` an aspect matte (0 off)
-// that crops the frame. False on any non-finite or degenerate input.
 struct VisualizationFrustumLens {
     double tan_x = 0, tan_y = 0;
 };
 bool visualization_frustum_lens(double lens_scale, double framing, double fallback_horizontal_fov,
                                 double view_aspect, double matte_aspect,
                                 VisualizationFrustumLens& out) noexcept;
-// World-space wireframe of a camera frustum `depth` units deep: the apex, the
-// focal-plane corners (top-left, top-right, bottom-right, bottom-left, honouring
-// roll) and the up-indicator triangle above the top edge.
 struct VisualizationFrustumWorld {
     std::array<double, 3> apex{};
     std::array<std::array<double, 3>, 4> corners{};
-    std::array<std::array<double, 3>, 3> up{};  // left base, apex, right base
+    std::array<std::array<double, 3>, 3> up{};
 };
 bool visualization_frustum_world(const CameraPose& pose, const VisualizationFrustumLens& lens,
                                  double depth, VisualizationFrustumWorld& out) noexcept;
-// Projected frustum: four apex edges, four focal-plane edges and the three up
-// triangle edges, each clipped like every other guide; `tag` anchors the CAM
-// label above the up triangle when that point is on screen.
 constexpr std::size_t kVisualizationFrustumLines = 11;
 struct VisualizationFrustum {
     std::array<VisualizationLine, kVisualizationFrustumLines> lines{};
@@ -260,4 +225,4 @@ bool project_visualization_frustum(const CameraPose& pose, const VisualizationFr
                                    double depth, const VisualizationView& view,
                                    VisualizationFrustum& out) noexcept;
 
-} // namespace dolly
+}

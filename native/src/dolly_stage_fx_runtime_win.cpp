@@ -47,8 +47,6 @@ stage_fx::PreviewController gPreview;
 ParticleBackend gBackend;
 std::mutex gPreviewMutex;
 stage_fx::PreviewRequest gPreviewRequest;
-// disable() may come from the bridge worker (a disconnect or session end);
-// the engine calls stay on the game thread, which honours it next frame.
 std::atomic<bool> gStopRequested{false};
 
 struct Context {
@@ -56,8 +54,6 @@ struct Context {
     const anim::Timeline* timeline;
 };
 
-// A body anchor's attach point; a muzzle without a socket falls back to the
-// hand that holds the gun.
 rig::AttachPoint attach_point(stage_fx::Anchor anchor) noexcept {
     switch (anchor) {
     case stage_fx::Anchor::HandR:
@@ -76,8 +72,6 @@ rig::AttachPoint attach_point(stage_fx::Anchor anchor) noexcept {
     }
 }
 
-// A rough standing height per anchor (units at scale 1) while the rig has not
-// published its frames yet.
 float fallback_height(stage_fx::Anchor anchor) noexcept {
     switch (anchor) {
     case stage_fx::Anchor::Pelvis:
@@ -98,14 +92,12 @@ float fallback_height(stage_fx::Anchor anchor) noexcept {
     }
 }
 
-// The muzzle socket a muzzle anchor rides (rig::Muzzle order).
 std::size_t muzzle_slot(stage_fx::Anchor anchor) noexcept {
     return anchor == stage_fx::Anchor::MuzzleL   ? 1u
            : anchor == stage_fx::Anchor::MuzzleR ? 2u
                                                  : 0u;
 }
 
-// Resolve an object's anchor frame (world origin + rotation) at timeline time `t`.
 bool resolve_anchor_frame(const Context& context, std::uint32_t uid, stage_fx::Anchor anchor,
                           double t, float base[3], float rotation[4]) noexcept {
     const auto* item = context.scene ? context.scene->find(uid) : nullptr;
@@ -156,8 +148,6 @@ bool resolve_anchor_frame(const Context& context, std::uint32_t uid, stage_fx::A
     return true;
 }
 
-// Where one cue sits at `t`: its own position and angles for a world cue,
-// else on its anchor frame (stage_fx::place_on_frame).
 bool resolve(void* raw, const stage_fx::Cue& cue, double t, float origin[3],
              float angles[3]) noexcept {
     const auto& context = *static_cast<const Context*>(raw);
@@ -182,7 +172,6 @@ bool resolve_cp_target(void* raw, std::uint32_t uid, stage_fx::Anchor anchor, do
     return resolve_anchor_frame(context, uid, anchor, t, origin, rotation);
 }
 
-// Characters a cue or CP target rides by a body anchor skip the rig-info throttle.
 void publish_targets(const stage_fx::Config* fx, const stage_fx::CpConfig* cp) noexcept {
     std::uint32_t uids[scene_sandbox_runtime::kFxTargetCount]{};
     std::size_t count = 0;
@@ -209,12 +198,11 @@ void publish_targets(const stage_fx::Config* fx, const stage_fx::CpConfig* cp) n
     scene_sandbox_runtime::set_fx_targets(uids, count);
 }
 
-// The clip worker's cached size spec of an effect (never blocks).
 stage_fx::SpecState lookup_spec(void*, const char* path, stage_fx::SizeSpec& out) noexcept {
     return size_spec(path, out);
 }
 
-} // namespace
+}
 
 stage_fx::SpecState size_spec(const char* path, stage_fx::SizeSpec& out) noexcept {
     try {
@@ -279,12 +267,10 @@ void on_frame(double clock_time, bool active, bool seeking, bool paused_game_clo
     const auto scene = editor_scene_sandbox_snapshot();
     const auto timeline = editor_scene_anim_snapshot();
     Context context{scene.get(), timeline.get()};
-    // The live FX filter (B-11): hidden, unsoloed or Hide all cues never play,
-    // live and in exports; the dock still lists every cue.
     const stage_fx::Config* play = fx.get();
     if (const auto filter = editor_fx_filter_snapshot();
         filter && filter->stage() && fx_filter::filters_cues(*filter)) {
-        static stage_fx::Config filtered;  // guarded by gMutex
+        static stage_fx::Config filtered;
         fx_filter::filter_cues(*fx, *filter, filtered);
         play = &filtered;
     }
@@ -345,4 +331,4 @@ stage_fx::PreviewDiagnostics preview_diagnostics() noexcept {
     return gPreview.diagnostics();
 }
 
-} // namespace dolly::stage_fx_runtime
+}

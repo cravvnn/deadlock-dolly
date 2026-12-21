@@ -112,7 +112,6 @@ struct Cache {
     std::uintptr_t pawn = 0, identity = 0, node = 0, name_pointer = 0;
     std::uint32_t name_offset = 0, handle = 0, entity_index = 0;
     std::uint64_t model = 0;
-    // Weapon point: resolved bone index and its per-frame transform array.
     std::uintptr_t bone_array = 0;
     std::uintptr_t model_handle_slot = 0, model_handle = 0, model_object = 0, model_state = 0;
     std::uint32_t bone_count = 0;
@@ -144,7 +143,6 @@ inline Offsets offsets_from(const EditorAttachConfig& config) noexcept {
     return offsets;
 }
 
-// FNV-1a 64 over a model path, matching dolly.native_effects.model_token.
 inline std::uint64_t model_token(const char* text) noexcept {
     std::uint64_t value = 14695981039346656037ull;
     for (const unsigned char* p = reinterpret_cast<const unsigned char*>(text); *p; ++p) {
@@ -198,9 +196,6 @@ inline bool identity_list_has_player(std::uintptr_t entity_system, unsigned head
     return false;
 }
 
-// Search the client image window [first, last) for a CGameEntitySystem
-// pointer, preferring one whose identity lists hold a player. The window is
-// copied a page at a time; a page that cannot be read is skipped.
 inline bool scan_entity_window(std::uintptr_t first, std::uintptr_t last, std::uintptr_t base,
                                std::uintptr_t size, std::uintptr_t vtable,
                                std::uintptr_t& out) noexcept {
@@ -336,15 +331,13 @@ inline std::uintptr_t resolve_entity_handle(std::uint32_t handle) noexcept {
 }
 
 inline bool scan_identity_players(std::uintptr_t entity_system, std::vector<PlayerEntity>& out) noexcept {
-    // The linked-list heads moved/renamed on 6817. Walk the regular identity
-    // chunks instead, accepting only reviewed player/clone pawn instances.
     const auto base = reinterpret_cast<std::uintptr_t>(configured_client);
     if (!base)
         return false;
     const std::uintptr_t player_vtable = base + dolly::reviewed::FollowTarget::PLAYER_PAWN_VTABLE;
     const std::uintptr_t clone_vtable =
         base + dolly::reviewed::FollowTarget::FAMILIAR_CLONE_PAWN_VTABLE;
-    constexpr unsigned chunk_count = 0x40;   // 32,768 identities, enough for 15-bit handles
+    constexpr unsigned chunk_count = 0x40;
     constexpr unsigned chunk_slots = 512;
     for (unsigned chunk_index = 0; chunk_index < chunk_count; ++chunk_index) {
         std::uintptr_t chunk = 0;
@@ -453,15 +446,6 @@ inline bool discover_model_name(std::uintptr_t node, std::uint32_t& offset, std:
     return false;
 }
 
-// ---------------------------------------------------------------------------
-// Weapon point: resolve a bone name (weapon_bone_R and fallbacks) to the
-// selected model's pose transform index. Resolve the resource through that
-// model's own binding and verify its name before reading its complete skeleton.
-// The current pose buffer can include merged bones beyond the base skeleton.
-// Resolution runs on the worker; the callback validates cached identities and
-// reads one 32-byte transform per frame.
-// ---------------------------------------------------------------------------
-
 inline bool read_c_string(std::uintptr_t address, char* out, std::size_t capacity) noexcept {
     if (!out || capacity < 2)
         return false;
@@ -475,8 +459,6 @@ inline bool read_c_string(std::uintptr_t address, char* out, std::size_t capacit
         return false;
     const bool block_read = read_memory(address, raw, size);
     for (std::size_t length = 0; length < size; ++length) {
-        // A short NUL-terminated string may end immediately before an
-        // inaccessible page. Do not require readable padding past its NUL.
         if (!block_read && !read_value(address + length, raw[length]))
             return false;
         if (raw[length] == 0) {
@@ -518,22 +500,17 @@ inline bool valid_bone_name(const char* text) noexcept {
 inline unsigned skeleton_name_score(std::uintptr_t data, std::uint32_t entries,
                                     std::uint32_t stride) noexcept;
 
-// Rank all candidate headers within the existing bounded object window.
-// A reduced physics skeleton may precede the render skeleton in one object.
 inline bool find_bone_vector(std::uintptr_t object, std::uintptr_t& data, std::uint32_t& entries,
                              std::uint32_t& entry_stride) noexcept {
     unsigned best_score = 0;
     bool found = false;
-    unsigned name_budget = 4096; // Shared across candidate headers in this object.
+    unsigned name_budget = 4096;
     for (int pass = 0; pass < 2; ++pass) {
         const std::uint32_t stride = pass == 0 ? 8 : 16;
         // Large hero models (for example Bebop) keep the render-skeleton name
         // vector deeper in the resource object than the original 0x600 window.
         for (std::uint32_t offset = 0; offset + 0x18 <= 0x4000; offset += 8) {
             std::uintptr_t pointer = 0;
-            // Count fields are 32-bit. Adjacent bytes can be nonzero in
-            // live resource objects; reading QWORDs made valid models fail
-            // depending on those unrelated bytes.
             std::uint32_t count = 0, capacity = 0;
             if (!read_value(object + offset, pointer) || !read_value(object + offset + 8, count) ||
                 !read_value(object + offset + 0x10, capacity))
@@ -564,10 +541,6 @@ inline bool find_bone_vector(std::uintptr_t object, std::uintptr_t& data, std::u
                 continue;
             const unsigned score =
                 skeleton_name_score(pointer, static_cast<std::uint32_t>(count), stride);
-            // Reviewed render skeletons normally begin with root_motion, but
-            // Bebop's starts at the pelvis; accept a strongly marker-scored,
-            // full-length list too. Short reduced physics/attachment tables
-            // stay rejected (the smoke fixture covers that case).
             if (!root_first && (score < 6 || count < 64))
                 continue;
             if (score &&
@@ -595,8 +568,6 @@ inline const char* const* weapon_bone_candidates(unsigned& count) noexcept {
     return kNames;
 }
 
-// How many skeleton markers a vector names: the bone list scores high, while
-// attachment/prop lists score low or zero.
 inline unsigned skeleton_name_score(std::uintptr_t data, std::uint32_t entries,
                                     std::uint32_t stride) noexcept {
     static const char* const kMarkers[] = {"pelvis", "spine_0", "neck_0",      "head",
@@ -620,8 +591,6 @@ inline unsigned skeleton_name_score(std::uintptr_t data, std::uint32_t entries,
     return score;
 }
 
-// A candidate pose buffer: transform 0 carries a scale and unit quaternion,
-// and its position stays near the node origin.
 inline bool pose_root_valid(std::uintptr_t pointer, const float origin[3],
                             double max_distance) noexcept {
     float first[8]{};
@@ -668,12 +637,6 @@ inline bool locate_bone_array(const Offsets& offsets, std::uintptr_t node,
     return false;
 }
 
-// A texture/skin mod may replace a hero model with a resource whose internal
-// name differs (for example "magician_default.vmdl") while it still occupies
-// the same model slot. The exact name token is the strict identity; when it
-// differs, accept only a resource in the SAME folder whose file stem is a
-// "_"-suffixed variant of the selected player's reported model stem (or the
-// reverse), which still rejects an unrelated model.
 inline bool same_model_variant(const char* resource, const char* reported) noexcept {
     if (!resource || !reported)
         return false;
@@ -717,9 +680,6 @@ inline bool same_model_variant(const char* resource, const char* reported) noexc
            extends(reported, reported_stem, reported_end, resource, resource_stem, resource_end);
 }
 
-// Worker thread: resolve the attach bone for a target whose node is known.
-// Weapon points pick the best-ranked candidate bone; bone points match the
-// authored 64-bit name hash against the skeleton name vector.
 inline bool resolve_bone(const Offsets& offsets, std::uintptr_t node,
                          const dolly::AttachSegment& segment, Cache& cache, const char*& error,
                          bool collect_picker = false) noexcept {
@@ -742,9 +702,6 @@ inline bool resolve_bone(const Offsets& offsets, std::uintptr_t node,
         return false;
     }
     if (model_token(resource_path) != cache.model) {
-        // A skin/mod may replace the model with a differently named resource in
-        // the same folder; accept it as the same model family so its skeleton
-        // can still be resolved.
         char reported_path[256]{};
         if (!read_c_string(cache.name_pointer, reported_path, sizeof(reported_path)) ||
             !same_model_variant(resource_path, reported_path)) {
@@ -826,10 +783,6 @@ inline bool resolve_bone(const Offsets& offsets, std::uintptr_t node,
     }
     std::uintptr_t bone_array = 0;
     std::uint32_t pose_count = 0;
-    // The game can replace the pose buffer between reads or allocate a
-    // LOD-trimmed buffer with fewer bones than the full LOD0 skeleton
-    // (skeleton_instance_lod_optimization). Accept any valid pose buffer that
-    // contains the root (and the requested attach bone when not Eyes/picker).
     const bool need_target_bone =
         segment.point == dolly::AttachPoint::bone || segment.point == dolly::AttachPoint::weapon;
     for (unsigned attempt = 0;; ++attempt) {
@@ -862,8 +815,6 @@ inline bool resolve_bone(const Offsets& offsets, std::uintptr_t node,
             catalog->model = cache.model;
             char model_path[256]{};
             if (read_c_string(cache.name_pointer, model_path, sizeof(model_path))) {
-                // Normal launcher executable: <game>/bin/win64/citadel.exe.
-                // Disk access stays on the catalog worker, never Camera/Present.
                 const auto exe = std::filesystem::path(module_path(nullptr));
                 catalog->portrait = dolly::load_hero_portrait(
                     exe.parent_path().parent_path().parent_path() / "citadel/pak01_dir.vpk",
@@ -880,7 +831,6 @@ inline bool resolve_bone(const Offsets& offsets, std::uintptr_t node,
                     error = "The full bone catalog changed while it was read. Reopen the picker.";
                     return false;
                 }
-                // These are the same serializable names accepted by AttachKey.
                 if ((bone.name[0] >= 'A' && bone.name[0] <= 'Z') ||
                     (bone.name[0] >= 'a' && bone.name[0] <= 'z') || bone.name[0] == '_' ||
                     bone.name[0] == '$')
@@ -895,10 +845,6 @@ inline bool resolve_bone(const Offsets& offsets, std::uintptr_t node,
     return true;
 }
 
-// Worker thread: resolve the recorded target by handle first, then by a unique
-// model match. Handles are recycled, so a handle match additionally requires
-// the model to agree when the payload recorded one. The weapon point also
-// resolves the target's weapon bone here.
 inline bool resolve(HMODULE client, const Offsets& offsets, const dolly::AttachTarget& expected,
                     const dolly::AttachSegment& segment, Cache& out, const char*& error,
                     bool collect_picker = false) noexcept {
@@ -983,9 +929,6 @@ inline bool resolve(HMODULE client, const Offsets& offsets, const dolly::AttachT
     return true;
 }
 
-// Non-player live replay scene entity discovered from CGameEntitySystem chunks
-// (Guardians, Walkers, Patrons, Shrines, Mid Boss, Troopers, Neutrals, Turrets,
-// breakables, and nearby dynamic map props).
 struct SceneEntity {
     std::uintptr_t instance = 0;
     std::uintptr_t identity = 0;
@@ -1001,8 +944,6 @@ struct SceneEntity {
     char model_path[256]{};
 };
 
-// Walk CGameEntitySystem chunks for non-player live entities that have a valid
-// CGameSceneNode, finite non-zero origin, and discoverable .vmdl model path.
 inline bool walk_scene_entities(std::uintptr_t entity_system, const Offsets& offsets,
                                 std::vector<SceneEntity>& out,
                                 std::size_t max_candidates = 512) noexcept {
@@ -1115,7 +1056,6 @@ inline bool sample_scene_entity_valid(const Offsets& offsets, const SceneEntity&
     return true;
 }
 
-// Render callback: allocation-free identity re-check and pose read.
 inline bool sample(const Offsets& offsets, const Cache& cache, const dolly::AttachSegment& segment,
                    dolly::AttachSample& out, const char*& error) noexcept {
     if (!cache.ready) {
@@ -1165,10 +1105,6 @@ inline bool sample(const Offsets& offsets, const Cache& cache, const dolly::Atta
             error = "The attach weapon bone pose was outside the verified range; the shot stopped.";
             return false;
         }
-        // Position follows the weapon bone; the default aim follows the
-        // player's eye angles (the bone quaternion points along the rig's own
-        // axes and would face the camera into the body). Authored offsets
-        // still adjust both.
         float aim[3]{};
         float player_origin[3]{};
         float root_transform[8]{};
@@ -1183,12 +1119,6 @@ inline bool sample(const Offsets& offsets, const Cache& cache, const dolly::Atta
             error = "The attach player motion was not readable; the shot stopped.";
             return false;
         }
-        // At view setup the readable skeleton may still contain the previous
-        // root translation. Mesh submission later uses the current scene origin.
-        // Preserve the bone's local animation, then rebase the whole skeleton
-        // onto that current origin before camera offsets or smoothing.
-        // Bone zero is not necessarily the movement root (Bebop starts with
-        // pelvis). Subtract only the named root, preserving the pelvis height.
         if (!read_memory(cache.bone_array + std::uint64_t(cache.root_index) * 32, root_transform,
                          sizeof(root_transform)) ||
             !std::isfinite(root_transform[0]) || !std::isfinite(root_transform[1]) ||
@@ -1239,8 +1169,6 @@ inline bool sample(const Offsets& offsets, const Cache& cache, const dolly::Atta
     return true;
 }
 
-// Copy a shared-memory record under its seqlock: the sequence at +8 is odd
-// while writing and even when done, and the copy skips it.
 template <typename T>
 inline void publish_seqlocked(unsigned char* destination, const T& value) noexcept {
     static_assert(sizeof(T) > 12, "A seqlocked record starts with magic and sequence");
@@ -1256,7 +1184,6 @@ inline void publish_seqlocked(unsigned char* destination, const T& value) noexce
     InterlockedExchange(sequence, odd + 1);
 }
 
-// Worker thread: publish the live player roster for the editor target picker.
 inline void publish_bones(unsigned char* mapping, const Cache* cache) noexcept {
     if (!mapping)
         return;
@@ -1266,20 +1193,15 @@ inline void publish_bones(unsigned char* mapping, const Cache* cache) noexcept {
     attach_runtime::publish_seqlocked(mapping + kEditorBonesOffset, bones);
 }
 
-// A validated player scene node, for per-frame origin reads (weather hero wakes).
 struct HeroNode {
     std::uint32_t entity_index = 0;
     std::uintptr_t pawn = 0, node = 0;
 };
 struct HeroNodes {
-    std::uint32_t count = 0, origin = 0, owner = 0; // origin/owner: scene node offsets
+    std::uint32_t count = 0, origin = 0, owner = 0;
     HeroNode heroes[kEditorRosterPlayers]{};
 };
 
-// Worker thread: publish the live player roster for the editor target picker.
-// The seqlock mirrors the status writer: odd while writing, even when done.
-// `heroes`, when given, receives the same players' scene nodes sorted by entity index
-// (empty when the reviewed offsets are unavailable).
 inline void publish_roster(unsigned char* mapping, HMODULE client,
                            HeroNodes* heroes = nullptr) noexcept {
     if (heroes)
@@ -1334,8 +1256,6 @@ inline void publish_roster(unsigned char* mapping, HMODULE client,
                 }
                 roster.players[roster.count++] = entry;
             }
-            // Worker-thread batch decode of any newly seen hero portraits in one
-            // VPK directory pass so the Replay player picker shows icons immediately.
             try {
                 std::vector<std::string> missing;
                 for (std::uint32_t i = 0; i < roster.count; ++i) {
@@ -1398,10 +1318,9 @@ inline void publish_roster(unsigned char* mapping, HMODULE client,
     }
     attach_runtime::publish_seqlocked(mapping + kEditorRosterOffset, roster);
     if (heroes)
-        // A stable order: the wake shader blends heroes in sequence.
         std::sort(
             heroes->heroes, heroes->heroes + heroes->count,
             [](const HeroNode& a, const HeroNode& b) { return a.entity_index < b.entity_index; });
 }
 
-} // namespace attach_runtime
+}

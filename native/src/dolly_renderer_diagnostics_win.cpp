@@ -35,8 +35,6 @@ static_assert(sizeof(QueueHeader) == 24 && sizeof(QueueNode) == 16, "Reviewed re
 bool read_bytes(std::uintptr_t from, void* destination, std::size_t size) noexcept {
     if (from < 0x10000 || size > std::numeric_limits<std::uintptr_t>::max() - from)
         return false;
-    // ReadProcessMemory validates the entire range and fails on concurrently
-    // unmapped memory. No direct pointer dereference or engine callback occurs.
     SIZE_T got = 0;
     return ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<const void*>(from), destination,
                              size, &got) &&
@@ -162,7 +160,7 @@ void sample_queue(RendererDiagnostics& result) noexcept {
             ? "Renderer vertex-buffer queue is near capacity; Dolly paused its in-game drawing so the engine can recover. Stop replay skipping if the game remains slow."
             : "Read-only queue observation. Head/tail frame stamps are samples, not queue-wide minimum/maximum values.");
 }
-} // namespace
+}
 void renderer_diagnostics_probe(std::uintptr_t module, const char* sha256) noexcept {
     renderer = module;
     verified = false;
@@ -224,4 +222,4 @@ void renderer_diagnostics_tick(unsigned char* memory) noexcept {
     sample_queue(result);
     publish(memory, result);
 }
-} // namespace dolly
+}

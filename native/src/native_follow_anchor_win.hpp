@@ -1,5 +1,3 @@
-// Included after checked memory, replay and editor helpers, inside bridge scope.
-// Exact reviewed profiles. Correct a private blend input, never persistent game state.
 #include "dolly_follow_anchor_generated.hpp"
 
 const FollowAnchorProfile* gFollowAnchorProfile = &kFollowAnchorProfiles[0];
@@ -41,8 +39,6 @@ static bool follow_anchor_enabled() noexcept {
            after.data == ref.data;
 }
 
-// Bind the exact current ThirdPerson camera, observer serial and tracked pawn.
-// The local player-pawn alternative is explicitly opted into by each profile.
 static bool follow_anchor_target(std::uintptr_t camera, std::uintptr_t pawn,
                                  std::uint32_t& target) noexcept {
     std::uintptr_t current = 0, table = 0, controller = 0, system = 0, observer = 0, services = 0;
@@ -89,7 +85,6 @@ static bool follow_anchor_target(std::uintptr_t camera, std::uintptr_t pawn,
     if (!resolve(target, selected) || selected != pawn || !read_value(pawn, table) ||
         table != gClient + gFollowAnchorProfile->pawn_table)
         return false;
-    // Recheck the ownership chain rather than treating mixed reads as a sample.
     std::uintptr_t again = 0;
     std::uint32_t handle_again = 0;
     unsigned char mode_again = 0;
@@ -123,8 +118,6 @@ static bool follow_anchor_session(dolly::EditorFollowConfig& config,
         return false;
     command = std::atomic_load(&gCommand);
     DemoState demo{};
-    // A POV segment times the take without replacing the game spectator view.
-    // It needs the same anchor correction as released Follow, including arm/hold.
     const bool game_owned = command &&
         (command->wire.mode == std::uint32_t(Mode::Release) ||
          ((command->wire.flags & kGamePov) && !(command->wire.flags & (kFrozen | kAspect)) &&
@@ -132,18 +125,12 @@ static bool follow_anchor_session(dolly::EditorFollowConfig& config,
           (command->wire.mode == std::uint32_t(Mode::Hold) ||
            command->wire.mode == std::uint32_t(Mode::Play) ||
            command->wire.mode == std::uint32_t(Mode::HoldCurrent))));
-    // A Stage session ("stage:<map>") is accepted while no replay plays; a
-    // .dem keeps the exact replay identity rule.
     if (!game_owned)
         return false;
     const bool demo_ok = read_demo(demo);
     return session_matches(command->wire.demo_name, demo_ok, demo);
 }
 
-// Stage mode: the local controller's own player pawn (the Hideout hero), read
-// through the reviewed profile's controller global, pawn handle and entity
-// list. Zero when no profile matched, any identity check fails, or the
-// controller owns an observer instead (a spectating Midtown stage).
 static std::uint32_t stage_local_pawn_handle() noexcept {
     const FollowAnchorProfile* profile = gFollowAnchorProfile;
     if (!profile || !gClient)
@@ -178,7 +165,6 @@ __declspec(noinline) static void __fastcall follow_composition_hook(
     context.camera = reinterpret_cast<std::uintptr_t>(camera);
     context.pawn = reinterpret_cast<std::uintptr_t>(pawn);
     const auto previous = gFollowAnchorContext;
-    // Every invocation scopes its own context, including nested rejected calls.
     gFollowAnchorContext = nullptr;
     if (follow_anchor_session(config, context.command) &&
         follow_anchor_target(context.camera, context.pawn, context.handle) &&
@@ -239,7 +225,7 @@ static CapabilityResult install_follow_anchor(HMODULE client) {
         }
     if (!gFollowAnchorProfile)
         return {CapabilityState::NotRequired,
-                CapabilityReason::None}; // Existing reviewed behavior.
+                CapabilityReason::None};
     for (std::size_t index = 0; index < gFollowAnchorProfile->count; ++index) {
         const auto& span = gFollowAnchorProfile->spans[index];
         std::vector<unsigned char> actual(span.size);
@@ -286,8 +272,6 @@ static void publish_follow_anchor(unsigned char* memory) noexcept {
     value.blends = gFollowAnchorBlends.load();
     value.corrections = gFollowAnchorCorrections.load();
     value.rejected = gFollowAnchorRejected.load();
-    // dolly/native_bridge.py FOLLOW_ANCHOR_DIAGNOSTICS_OFFSET; ends where the
-    // capability snapshot begins.
     constexpr std::size_t kFollowAnchorDiagnosticsOffset = kControlBytes + 23088;
     static_assert(kFollowAnchorDiagnosticsOffset + sizeof(value) == kCapabilitiesOffset,
                   "Optional Follow diagnostics overlap the capability snapshot");

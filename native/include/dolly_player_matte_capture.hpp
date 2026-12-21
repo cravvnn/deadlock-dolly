@@ -35,9 +35,6 @@ public:
     std::vector<unsigned char> pixels;
     bool prepare(ID3D11DeviceContext* c,unsigned w,unsigned h,ID3D11PixelShader* material=nullptr,bool hdr=false,bool preserveMaterial=false) {
         if(context || !c || c->GetType()!=D3D11_DEVICE_CONTEXT_IMMEDIATE || !w || !h || w>8192 || h>8192)return false;
-        // Preserve the original rasterization and depth coordinates. Normalize
-        // only the readback: upscalers can use a smaller viewport inside a
-        // full-resolution scene allocation, whose unused pixels are padding.
         normalizeViewport=preserveMaterial;
         if(normalizeViewport && !read_viewport(c,w,h,captureViewport)) {failure=E_INVALIDARG;return false;}
         Com<ID3D11Device> device;c->GetDevice(&device);width=w;height=h;bytesPerPixel=hdr?8:4;
@@ -61,7 +58,7 @@ public:
         d.BindFlags=0;d.Usage=D3D11_USAGE_STAGING;d.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
         failure=device->CreateTexture2D(&d,nullptr,&staging);if(FAILED(failure))return false;
         D3D11_QUERY_DESC q{D3D11_QUERY_EVENT,0};failure=device->CreateQuery(&q,&query);if(FAILED(failure))return false;
-        pixels.resize(std::size_t(w)*h*bytesPerPixel); // Allocate before changing state or calling the original.
+        pixels.resize(std::size_t(w)*h*bytesPerPixel);
         const FLOAT black[4]{};c->ClearRenderTargetView(view.Get(),black);
         context=c;return true;
     }
@@ -75,26 +72,17 @@ public:
     template<class Draw> bool begin(ID3D11DeviceContext* c,unsigned w,unsigned h,Draw original,ID3D11PixelShader* material=nullptr,bool preserveDepth=false,bool hdr=false) {
         return prepare(c,w,h,material,hdr) && append(c,original,preserveDepth) && finish(c);
     }
-    // Called only after capture admission is closed and writers have drained.
-    // Keep CPU pixels for diagnostics; release COM resources before DLL teardown.
     void release_gpu() noexcept {
         query.Reset();view.Reset();white.Reset();staging.Reset();target.Reset();context.Reset();pending=false;
     }
-    // Reuse one completed slot for the next frame of a bounded sequence. The
-    // target is cleared again so no pixel from the previous frame survives.
     bool recycle(ID3D11DeviceContext* c) noexcept {
         if(!context || context.Get()!=c || pending || !complete)return false;
         const FLOAT black[4]{};c->ClearRenderTargetView(view.Get(),black);
         complete=false;failure=S_OK;return true;
     }
-    // Diagnostic control: paint the target so a readback path can prove it is
-    // not blind before an empty capture is blamed on the redirected draw.
     void clear(ID3D11DeviceContext* c,const FLOAT rgba[4]) noexcept {
         if(context.Get()==c && view)c->ClearRenderTargetView(view.Get(),rgba);
     }
-    // Bounded diagnostic read: copy a small centre region of the target and
-    // count non-zero bytes, so a redirect that writes nothing is visible draw
-    // by draw instead of only after the frame seals.
     unsigned probe_content(ID3D11DeviceContext* c) noexcept {
         if(!context || context.Get()!=c || !target || !staging || pending || width<256 || height<256)return 0;
         D3D11_BOX box{};

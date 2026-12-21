@@ -53,7 +53,6 @@ public:
         drop_sources();
         drop_buffers();
     }
-    // Drop an in-flight copy without reading it; keep pooled staging buffers.
     void abandon() noexcept {
         drop_sources();
         if (!retained)
@@ -87,7 +86,6 @@ public:
         const bool sameDevice = stagingDevice == device;
         if (stagingDevice)
             stagingDevice->Release();
-        // Fixed-size staging can be reused only on its creating device.
         if (sameDevice && instance && instanceCapacity == 32 && identity && identityCapacity == 4)
             ++reuseHits;
         else {
@@ -126,8 +124,6 @@ public:
         ids->AddRef();
         expectedId = expectedInstance;
         started = true;
-        // Snapshot only the identity and proposed record. poll rejects any
-        // different GPU identity before accepting the copied record.
         const D3D11_BOX idBox{byteOffset, 0, 0, byteOffset + 4, 1, 1};
         const UINT recordOffset = expectedInstance * 32;
         const D3D11_BOX recordBox{recordOffset, 0, 0, recordOffset + 32, 1, 1};
@@ -136,7 +132,6 @@ public:
         c->End(query);
         return true;
     }
-    // 0 pending, 1 completed, -1 rejected/error. No waiting or Flush.
     int poll(ID3D11DeviceContext* c) noexcept {
         if (!context || c != context)
             return -1;

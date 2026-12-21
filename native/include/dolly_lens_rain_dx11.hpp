@@ -18,22 +18,16 @@
 
 namespace lens_rain {
 
-// Picture area inside the back buffer, in pixels. Zero width or height means
-// the whole back buffer.
 struct PictureRect {
     std::uint32_t x = 0, y = 0, width = 0, height = 0;
 };
 
 class Renderer {
 public:
-    // Returns false (and leaves the back buffer unchanged) when the pass
-    // cannot run, for example an unsupported back-buffer format.
     bool render(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11Texture2D* back_buffer,
                 const Simulator& simulator, const Settings& settings, PictureRect rect = {});
     void release();
     const char* last_error() const { return error_; }
-    // Brings the shaders' bytecode into the process cache (embedded at build time). Safe on
-    // any thread.
     static void precompile() noexcept;
 
 private:
@@ -69,4 +63,4 @@ private:
     const char* error_ = "";
 };
 
-} // namespace lens_rain
+}

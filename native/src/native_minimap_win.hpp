@@ -1,4 +1,3 @@
-// Included in bridge scope after read_demo. Exact-build HUD repair only.
 #pragma once
 using MinimapUpdate = void(__fastcall*)(void*, void*);
 MinimapUpdate gOriginalMinimapUpdate = nullptr;
@@ -17,9 +16,6 @@ __declspec(noinline) static void __fastcall minimap_update_hook(void* self, void
         return read_value(address, value);
     };
     const auto replay = []() noexcept {
-        // Full-packet reconstruction may temporarily deactivate the client.
-        // The reviewed demo player's Playing accessor scopes the guard without
-        // requiring an already reconstructed camera or entity scene.
         std::uintptr_t demo = 0, table = 0;
         if (!read_value(gEngine + gEngineLayout.demo_global, demo) || !read_value(demo, table) ||
             table != gEngine + gEngineLayout.demo_table)
@@ -39,7 +35,7 @@ __declspec(noinline) static void __fastcall minimap_update_hook(void* self, void
 static bool install_minimap_guard(HMODULE client) {
     namespace profile = reviewed::ReplayCamera;
     if (!module_matches(client, profile::CLIENT_SHA256, profile::MINIMAP_CLIENT_IMAGE_SIZE))
-        return true; // This optional repair cannot widen older/unknown profiles.
+        return true;
     const auto expected = gClient + profile::MINIMAP_VTABLE;
     if (compat_detail::locate_vtable(client, "CHudMinimap") != expected)
         return false;
@@ -51,8 +47,6 @@ static bool install_minimap_guard(HMODULE client) {
         std::memcmp(range, profile::MINIMAP_RANGE_READ_BYTES, sizeof(range)))
         return false;
     auto target = reinterpret_cast<void*>(gClient + profile::MINIMAP_UPDATE);
-    // Publish the original before enabling; both callback and trampoline remain
-    // resident until process exit, like the core camera and other HUD hooks.
     if (MH_CreateHook(target, reinterpret_cast<void*>(minimap_update_hook),
                       reinterpret_cast<void**>(&gOriginalMinimapUpdate)) != MH_OK ||
         !gOriginalMinimapUpdate || MH_EnableHook(target) != MH_OK)
@@ -71,7 +65,6 @@ static void minimap_guard_diagnostics() noexcept {
     if (now < next || skipped == written)
         return;
     next = now + 1000;
-    // Worker-only bounded evidence. Never perform file I/O in the UI callback.
     FILE* file = nullptr;
     const auto path = beside_module(L"dolly_minimap_guard.txt");
     if (!_wfopen_s(&file, path.c_str(), L"wb") && file) {

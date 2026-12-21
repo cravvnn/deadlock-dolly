@@ -35,7 +35,6 @@ struct Wire {
     std::uint32_t sequence;
     std::uint32_t abi;
     std::uint32_t flags;
-    // Shot start tick: seeds the shot's drops.
     std::int32_t start_tick;
     float amount;
     float size;
@@ -91,8 +90,8 @@ static_assert(kWireOffset + sizeof(WireExtras) <= 2 * 1024 * 1024 + 59456,
 struct Controls {
     bool enabled = false;
     Settings look;
-    float motion_reaction = 0.0f; // 0..1, 0 = the legacy lens
-    float wet_ground = 0.0f;      // 0..1, 0 = no wet ground (the legacy env pass)
+    float motion_reaction = 0.0f;
+    float wet_ground = 0.0f;
 };
 
 inline bool in_range(float value, Range range) noexcept {
@@ -118,7 +117,6 @@ inline std::optional<Controls> decode(const Wire& wire) noexcept {
     c.look.trails = wire.trails;
     c.look.refraction = wire.refraction;
     c.look.softness = wire.softness;
-    // A fixed scramble of the shot start keeps neighbouring shots visibly different.
     c.look.seed = static_cast<std::uint32_t>(wire.start_tick) * 2654435761u ^ 0x1e35a7bdu;
     return c;
 }
@@ -141,13 +139,10 @@ inline std::optional<Controls> decode(const WireExtras& wire) noexcept {
     return c;
 }
 
-// The surface extras' drawer actions (SetLensMotionReaction, SetWetGround): 0..1.
 inline bool valid_extra_value(double value) noexcept {
     return std::isfinite(value) && value >= 0.0 && value <= 1.0;
 }
 
-// In-game Scene drawer controls in EditorAction order from SetLensRain: the switch,
-// then the six look controls. Whether `value` is valid for the control at `index`.
 inline bool valid_panel_value(unsigned index, double value) noexcept {
     if (!std::isfinite(value))
         return false;
@@ -159,4 +154,4 @@ inline bool valid_panel_value(unsigned index, double value) noexcept {
     return value >= r.low && value <= r.high;
 }
 
-} // namespace lens_rain
+}

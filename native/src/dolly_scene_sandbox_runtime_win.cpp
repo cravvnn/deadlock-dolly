@@ -97,12 +97,10 @@ struct SceneSystemLayout {
     std::uintptr_t morph_set_count;
 };
 constexpr SceneSystemLayout kSceneLayouts[] = {
-    // Build 6905: verified against retained 6897 scenesystem.dll.
     {0x952EC0, 0x61E808, 0x14CCF0, 0x955338, 0x955340, 0xCEC30, 0x0D8F20, 0x0DA780, 0x0D8890,
      0x0D3290, 0x0DBE10, 0x0D3780, 0x0D6FA0, 0x0DBC10, 0x04E720, 0x04E790, 0x17FE22,
      kMeshMaskSetterBytes6905, sizeof(kMeshMaskSetterBytes6905), 0x569AC, kSceneFlexGateBytes6905,
      sizeof(kSceneFlexGateBytes6905), 0x5D155, 0x4DEA5D, 0x4DDF50},
-    // Builds 6883-6899.
     {0x952E80, 0x61E808, 0x14CC00, 0x9552F8, 0x955300, 0xCEB40, 0x0D8E30, 0x0DA690, 0x0D87A0,
      0x0D31A0, 0x0DBD20, 0x0D3690, 0x0D6EB0, 0x0DBB20, 0x04E670, 0x04E6E0, 0x17FD32,
      kMeshMaskSetterBytes6883, sizeof(kMeshMaskSetterBytes6883), 0x568FC, kSceneFlexGateBytes6883,
@@ -135,7 +133,6 @@ constexpr std::size_t kResourceSlotBlockingLoad = 40;
 constexpr std::size_t kResourceSlotStatusName = 51;
 constexpr std::size_t kResourceSlotHandle = 79;
 constexpr std::size_t kMeshSlotCreateSceneObject = 19;
-// CSceneBarnLightObject (analysis/scene-sandbox-6883/SHADOW_RE_NOTES.md §5).
 constexpr std::uintptr_t kSceneBarnVtable = 0x61AF18;
 constexpr std::size_t kSlotCreateBarn = 37;
 constexpr std::size_t kSlotAttributes = 127;
@@ -143,14 +140,12 @@ constexpr std::size_t kSlotAttributeSync = 138;
 constexpr unsigned char kSceneObjectBoundsPrologue[] = {
     0x48, 0x89, 0x7C, 0x24, 0x10, 0x55, 0x48, 0x8D, 0x6C,
     0x24, 0xA9, 0x48, 0x81, 0xEC, 0xB0, 0x00, 0x00, 0x00};
-// Bodygroups (analysis/scene-sandbox-6883/stage19-appearance/RE_NOTES.md).
 constexpr std::size_t kObjectMeshMaskByte = 0xAF;
 constexpr std::size_t kAttributesMeshMask = 0x420;
 constexpr unsigned char kMeshMaskGetterBytes[] = {
     0x0F, 0xB6, 0x87, 0xAF, 0x00, 0x00, 0x00, 0x84, 0xC0, 0x75, 0x1C, 0x48, 0x8B,
     0x87, 0xC0, 0x00, 0x00, 0x00, 0x48, 0x85, 0xC0, 0x74, 0x09, 0x48, 0x8B, 0x80,
     0x20, 0x04, 0x00, 0x00, 0xEB, 0x07, 0x48, 0xC7, 0xC0, 0xFF, 0xFF, 0xFF, 0xFF};
-// Face morphs (build 6895, analysis/stage43-mrph-re/MRPH_RE_NOTES.md):
 constexpr const char* kMeshSystemSha256s[] = {
     // Build 6905 (byte-identical flex alloc/count bodies at 0x266E5 / 0x39F60).
     "0901b78f9af5c66e3c60fb1d323fc4b41b91a34fd07ec2e44b7a6d1a9caa72cb",
@@ -158,7 +153,6 @@ constexpr const char* kMeshSystemSha256s[] = {
     "9f6f2e301ba15faf2e59503395dcd8d3324b7a21a7cf5d2eddea354a14314065",
     // Build 6897 (byte-identical flex alloc/count bodies at 0x266E5 / 0x39F60).
     "50b3729f152eb92847919ab1a426ea2301945dd1e6be61862f848132f0414a8d",
-    // Build 6895.
     "ed5b0842c4edc23279212ee5f732effddc2957a22e0ecb60a0d3bd4c18538a17",
 };
 constexpr std::uintptr_t kMeshFlexAlloc = 0x266E5;
@@ -196,14 +190,12 @@ constexpr unsigned char kSceneFlexProducerBytes[] = {
     0x8B, 0x80, 0x08, 0x01, 0x00, 0x00, 0x48, 0x8B, 0x90, 0x10, 0x01, 0x00,
     0x00, 0x4C, 0x89, 0x64, 0x24, 0x28, 0x4C, 0x89, 0x74, 0x24, 0x20, 0xE8,
     0x27, 0xEF, 0xFF, 0xFF};
-// scenesystem flex_fetch1: FETCH1 reads one bounds-checked controller value.
 constexpr unsigned char kSceneFlexFetch1Bytes[] = {
     0x83, 0xFF, 0x1F, 0x0F, 0x8F, 0x0E, 0x08, 0x00, 0x00, 0x48, 0x63, 0x46,
     0x04, 0x85, 0xC0, 0x0F, 0x88, 0x02, 0x08, 0x00, 0x00, 0x41, 0x3B, 0xC6,
     0x0F, 0x8D, 0xF9, 0x07, 0x00, 0x00, 0x49, 0x0F, 0xBF, 0x0C, 0x44, 0x85,
     0xC9, 0x0F, 0x88, 0xEC, 0x07, 0x00, 0x00, 0x41, 0x3B, 0xCF, 0x0F, 0x8D,
     0xE3, 0x07, 0x00, 0x00, 0x41, 0x8B, 0x4C, 0x8D, 0x00, 0xFF, 0xC7};
-// scenesystem morph_set_count: a morph set's morph count.
 constexpr unsigned char kSceneMorphSetCountBytes[] = {
     0x48, 0x8B, 0x81, 0x88, 0x01, 0x00, 0x00, 0x48, 0x85, 0xC0, 0x75, 0x01,
     0xC3, 0x8B, 0x40, 0x20, 0xC3};
@@ -278,10 +270,8 @@ constexpr ClientNormalizer kClientNormalizers[] = {
     // Drop-shadow pair: the 6890 bodies shifted +0x2D0 (SHADOW_RE_NOTES.md §6.5).
     {"ada7a97b3c50f7566147742d592d9e46ca6196c39ef12736650c7f3c29d4e975", 0x04434000, 0x22D4840,
      0x651FB0, 0x651F00},
-    // Build 6890: the 6883 body relocated by exact masked whole-function match.
     {"404b84b60c7edbbb47ea93d042b78ab0f67e253b092cfa39e3073c02f2b9c28a", 0x04434000, 0x22D4D90,
      0, 0},
-    // Build 6889: the 6883 body relocated by exact masked whole-function match.
     {"f37eb95acf098c1ffde42cae8700000e7ed5f51c0d6235104fcbd4e6e4553050", 0x0443B000, 0x22D7A20,
      0, 0},
     {"7e9e58a80b53e38d1f81dbe7fb075a052fe5d0e3c8c06fb18abbfae88e6095d7", 0x04438000, 0x22D58F0,
@@ -361,7 +351,6 @@ constexpr std::size_t kObjectBoundsBlock = 0x20;
 constexpr std::size_t kBoundsBlockMins = 0x00;
 constexpr std::size_t kBoundsBlockMaxs = 0x10;
 
-// Engine entry points, resolved only after every gate passes.
 using CreateLightFn = void*(__fastcall*)(void*, const void*, void*);
 using DeleteObjectFn = void(__fastcall*)(void*, void*);
 using SyncFlagsFn = void(__fastcall*)(void*, void*);
@@ -404,7 +393,7 @@ static_assert(sizeof(ResourceManifestLoadDesc) == 0x38, "ResourceManifestLoadDes
 struct LoadSlot {
     std::atomic<std::uint64_t> hash{0};
     std::atomic<std::uint32_t> length{0};
-    std::atomic<std::uint32_t> state{0};  // 0 empty, 1 pending, 2 ready, 3 failed
+    std::atomic<std::uint32_t> state{0};
     std::atomic<void*> handle{nullptr};
     std::atomic<std::uint32_t> last_used_tick{0};
     void* manifest = nullptr;
@@ -416,50 +405,27 @@ struct LoadSlot {
     bool error_fallback = false;
     char path[scene_sandbox::kModelBytes]{};
 };
-// A live CSceneAnimatableObject: its copied skeleton, the classifier output
-// and the bone palette the runtime writes.
 struct RigState {
     rig::Skeleton skeleton;
-    // The bind skeleton with the bundled idle preset's locals swapped in,
-    // built once at spawn (no lookup or I/O per pose); empty when the model
-    // has no preset or it does not fit this skeleton.
     rig::Skeleton idle;
-    // The preset's held accessories (a weapon or prop the skeleton hangs off
-    // the root) re-parented onto the hand that carries them in the idle, so a
-    // posed arm keeps its weapon. Idle pose only; the bind pose stays raw.
     std::vector<rig::Attachment> attach;
     std::vector<rig::BoneClass> classes;
     rig::RigMap map;
     std::vector<rig::Matrix3x4> matrices;
-    // Bind-pose model-space rotation of every bone (cached once at load) so
-    // update_rig can publish each bone's posed body orientation in world space.
     std::vector<rig::Quat> bind_model_rot;
-    // Animation clips. `shape` is what the clip worker binds clips to (built
-    // once at spawn); `clip_pose` carries the skeleton's names and parents and
-    // receives each sampled frame in its bind_local, so a frame allocates
-    // nothing. `applied` / `anchor` time the committed clip on the stage clock.
     std::shared_ptr<const clip_service::Shape> shape;
     rig::Skeleton clip_pose;
     std::shared_ptr<const clip_service::Prepared> prepared;
     rig::ClipRef applied{};
     double anchor = 0.0;
-    // The frame on the palette, so a held (paused) frame is not re-solved.
     std::uint32_t shown_id = 0;
     double shown_time = -1.0;
     bool shown_in_place = false, shown_loop = false, shown_idle = false;
     bool animating = false;
-    // The last solve previewed the Bind rest rig (Posed | Bind on Bind).
     bool bind_shown = false;
-    // The last solve let a playing clip own the legs (Pin feet bypassed), so
-    // a pause or stop re-solves and republishes RigInfo at once.
     bool clip_driving_legs = false;
     std::uint32_t solved_tick = ~0u;
     double info_at = -1.0;
-    // The model's bone constraints (twist and helper bones that follow their
-    // drivers), bound on the clip worker at spawn; null until they land (the
-    // plain FK pose shows meanwhile) and for a model without any. `twist`
-    // keeps each twist continuous while one clip plays forward; a still pose
-    // always solves fresh, so it looks the same every time it is loaded.
     std::shared_ptr<const rig::ConstraintRig> constraints;
     bool constraints_pending = false;
     rig::TwistHistory twist;
@@ -468,19 +434,10 @@ struct RigState {
     bool twist_idle = false;
     bool twist_from_timeline = false;
     std::uint32_t twist_revision = 0;
-    // Secondary motion (coat, hair, chains): the detected chains, rebuilt
-    // once the constraints land so no constraint slave is ever simulated,
-    // and the live simulation. `cloth_at` is the wall time of the last step;
-    // `cloth_clip` / `cloth_time` / `cloth_idle` detect a cut.
     std::shared_ptr<const rig::ClothRig> cloth;
-    // The model's FE cloth description (body shapes, rods, control offsets),
-    // read with the constraints; null until then and for a model without one.
     std::shared_ptr<const rig::ClothFeModel> cloth_fe;
     rig::ClothState cloth_state;
     double cloth_at = -1.0;
-    // The shot clock of the last step while a camera path plays, so a
-    // fixed-step export steps the drape by exactly one frame per frame and
-    // every pass of a take starts from the same snapped rest.
     double cloth_shot_time = -1.0;
     bool cloth_from_shot = false;
     double cloth_anim_time = -1.0;
@@ -489,30 +446,17 @@ struct RigState {
     std::uint32_t cloth_clip = 0;
     double cloth_time = -1.0;
     bool cloth_idle = false;
-    // The last solve carried pose edits (quick pose, bones, hands / face /
-    // extras or limb IK): a Reset back to none snaps the drape to rest.
     bool cloth_posed = false;
     bool cloth_from_timeline = false;
     std::uint32_t cloth_revision = 0;
-    bool cloth_live = false;  // the last solve applied the pass
-    // Hands, face and extras: the bones this skeleton offers for each
-    // control (mapped once at spawn), the scratch skeleton a preset hand or
-    // a Smile / Brows shift poses on, and the camera Look at camera last aimed
-    // at (re-solved when the camera moves).
+    bool cloth_live = false;
     rig::ExpressionRig expressions;
     rig::Skeleton shaped;
     // Limb IK: the four two-bone chains (mapped once at spawn) and the scratch
     // skeleton a pelvis offset moves.
     rig::IkRig ik;
     rig::Skeleton lifted;
-    // Bodygroups: the model's mesh groups once the worker read them, the
-    // mask the engine gave the object at spawn (the model default) and the
-    // mask Dolly last wrote (`mesh_written` false: never touched).
     std::shared_ptr<const rig::MeshGroups> mesh;
-    // Face morphs: the model's flex controllers mapped to the face channels
-    // (empty without FACS controllers or on an unreviewed build) and the raw
-    // values last written to the object (`morph_written` false: the engine's
-    // zeroes still stand).
     rig::MorphRig morph_rig;
     std::vector<float> morph_weights;
     std::vector<float> morph_scratch;
@@ -522,22 +466,15 @@ struct RigState {
     std::uint64_t mesh_spawn = ~0ull;
     bool mesh_written = false;
     std::uint64_t mesh_applied = 0;
-    // World frame of each attach point (rig::AttachPoint) on the last solve,
-    // bit per point that resolved: what attached props ride on.
     rig::BoneTransform attach_frames[rig::kAttachPointCount]{};
     std::uint32_t attach_valid = 0;
-    // The model's muzzle sockets (bound by the worker with the constraints)
-    // and their world frames on the last solve: Stage FX muzzle anchors.
     rig::BoundMuzzle muzzles[rig::kMuzzleCount]{};
     rig::BoneTransform muzzle_frames[rig::kMuzzleCount]{};
     std::uint32_t muzzle_valid = 0;
     std::uint32_t muzzle_authored = 0;
-    // Every bone's world frame on the last solve (props on any bone).
     std::vector<rig::BoneTransform> world_frames;
     double look_camera[3]{};
     bool look_live = false;
-    // Animation timeline: the two sampled strips of a crossfade (blended into
-    // clip_pose) and the timeline time / revision the palette last showed.
     std::vector<rig::BoneTransform> fade_a, fade_b;
     double anim_shown = -1.0;
     std::uint32_t anim_shown_revision = 0;
@@ -547,17 +484,13 @@ struct RigState {
     bool anim_had_timeline = false;
     bool has_idle() const noexcept { return idle.size() == skeleton.size() && idle.size(); }
 };
-// `object` is the prop, the CreateLightObject light, or the first frustum of a
-// barn light; `barn` holds every frustum of a barn light (up to six).
 struct Owned {
     LiveItem state{};
     void* object = nullptr;
     std::shared_ptr<RigState> rig;
     std::array<void*, scene_sandbox::kMaxBarnFrusta> barn{};
     std::uint32_t barn_count = 0;
-    // The prop's CShadowDecalSceneObject (Citadel drop shadow), or null.
     void* drop_shadow = nullptr;
-    // Last applied effective visibility for an attached prop (-1 = uninitialized).
     std::int8_t attached_visible = -1;
     // Debounced post-drag shadow-atlas respawn state for moved shadowed lights.
     scene_sandbox::ShadowRefreshState shadow_refresh{};
@@ -565,7 +498,6 @@ struct Owned {
 
 enum class LoadState : std::uint32_t { Empty = 0, Pending = 1, Ready = 2, Failed = 3 };
 
-// Configuration and state.
 std::shared_ptr<const Config> gDesired;
 std::atomic<bool> gReady{false};
 std::atomic<bool> gFatal{false};
@@ -589,7 +521,6 @@ std::atomic_flag gLock = ATOMIC_FLAG_INIT;
 std::atomic_flag gErrorLock = ATOMIC_FLAG_INIT;
 char gLastErrorText[192]{};
 
-// Verified modules and entry points.
 std::uintptr_t gSceneBase = 0, gResourceBase = 0, gMeshBase = 0, gClientBase = 0;
 void* gScene = nullptr;
 void* gResource = nullptr;
@@ -613,27 +544,19 @@ GetHandleFn gGetHandle = nullptr;
 CreateMeshFn gCreateMesh = nullptr;
 DestroyFn gOriginalDestroy = nullptr;
 bool gDestroyHooked = false;
-// Barn lights are optional: without every reviewed entry point, spot, omni and
-// barn rows keep the CreateLightObject path.
 CreateBarnFn gCreateBarn = nullptr;
 AttributesFn gAttributes = nullptr;
-// Bodygroups: GetOrCreateAttributes plus both pinned mask bodies.
 AttributesFn gMeshMaskAttributes = nullptr;
 bool gMeshMaskReady = false;
-// Face morphs: meshsystem's hash and every pinned flex body matched.
 bool gMorphReady = false;
 std::atomic<std::uint32_t> gAttachedProps{0};
 AttributeSyncFn gAttributeSync = nullptr;
 ObjectBoundsFn gObjectBounds = nullptr;
 bool gBarnReady = false;
-// Citadel drop shadows: only on a client whose hash, image size and entry
-// bytes match a reviewed row.
 DropUpdateFn gDropUpdate = nullptr;
 DropDestroyFn gDropDestroy = nullptr;
 std::atomic<std::uint32_t> gDropShadows{0};
 
-// Game-thread reconcile state. `Owned` adds the engine handle to the pure
-// LiveItem; the reconciler receives a compact copy of the pure part only.
 std::array<Owned, scene_sandbox::kMaxItems> gLive{};
 std::array<LiveItem, scene_sandbox::kMaxItems> gReconcileInput{};
 std::size_t gLiveCount = 0;
@@ -641,9 +564,6 @@ std::uint32_t gAppliedSequence = 0;
 std::uint32_t gAppliedLoadRevision = 0;
 std::uint32_t gHandlesGeneration = 0;
 
-// Live gizmo preview supplied by the overlay. It is merged into a private copy
-// of the desired list on the game thread, so the published block (and its
-// sequence) is never mutated and a dropped overlay frame costs nothing.
 struct DragOverride {
     bool active = false;
     std::uint32_t uid = 0;
@@ -655,8 +575,6 @@ std::mutex gDragMutex;
 DragOverride gDrag;
 std::uint64_t gDragRevision = 0;
 std::uint64_t gAppliedDragRevision = 0;
-// Live rotate-ring preview of one bone (guarded by gDragMutex like gDrag). The
-// game thread copies it once per tick into gBoneDragLive, which solve_rig reads.
 struct BoneDragOverride {
     bool active = false;
     std::uint32_t uid = 0;
@@ -667,17 +585,13 @@ BoneDragOverride gBoneDrag;
 std::uint64_t gBoneDragRevision = 0;
 std::uint64_t gAppliedBoneDragRevision = 0;
 BoneDragOverride gBoneDragLive;
-// The character last solved with a ring override, so a release re-solves it.
 std::uint32_t gBoneDragSolvedUid = 0;
-// Live drag of one IK limb's viewport handle (guarded by gDragMutex like the
-// others). The game thread copies it once per tick into gIkDragLive.
 struct IkDragOverride {
     bool active = false;
     std::uint32_t uid = 0;
     rig::Limb limb = rig::Limb::ArmL;
     float target[3]{};
     float roll = 0.0f;
-    // A modal pelvis move instead of a limb target.
     bool pelvis = false;
     float pelvis_z = 0.0f;
 };
@@ -686,86 +600,67 @@ std::uint64_t gIkDragRevision = 0;
 std::uint64_t gAppliedIkDragRevision = 0;
 IkDragOverride gIkDragLive;
 std::uint32_t gIkDragSolvedUid = 0;
-// Live clip preview (hover or scrub) of one character, guarded by gDragMutex
-// like the drag overrides. The game thread copies it once per tick into
-// gClipPreviewLive; a hover preview starts its own clock when it begins.
 struct ClipPreview {
     bool active = false;
     std::uint32_t uid = 0;
     std::uint32_t id = 0;
-    float time = -1.0f;  // < 0: play from the start, looping
-    std::int8_t in_place = -1;  // -1 the committed clip's In place, else 0 / 1
+    float time = -1.0f;
+    std::int8_t in_place = -1;
 };
 ClipPreview gClipPreview;
 std::uint64_t gClipPreviewRevision = 0;
 ClipPreview gClipPreviewLive;
 double gClipPreviewStart = 0.0;
-// Scene drawer tile drag preview. The overlay's request (guarded by
-// gPreviewMutex) and the game thread's single preview object, kept apart
-// from gLive: it is never a placed row, so it never reaches the reconciler,
-// the counts, Undo or the sound block.
 struct DragPreviewRequest {
     bool active = false;
-    bool hold = false;  // the drop: keep in place until the placed row spawns
+    bool hold = false;
     bool character = false;
-    char model[scene_sandbox::kModelBytes]{};  // normalized source path
-    char wire[scene_sandbox::kModelBytes]{};   // as given (idle preset lookup)
+    char model[scene_sandbox::kModelBytes]{};
+    char wire[scene_sandbox::kModelBytes]{};
     float position[3]{};
     float angles[3]{};
     float scale = 1.0f;
-    std::uint32_t stamp = 0;  // gTicks of the last set
+    std::uint32_t stamp = 0;
 };
 std::mutex gPreviewMutex;
 DragPreviewRequest gPreviewRequest;
 std::uint64_t gPreviewRevision = 0;
-// Game thread only (and the teardown paths that own gLock).
 struct DragPreviewLive {
     void* object = nullptr;
     void* world = nullptr;
     char model[scene_sandbox::kModelBytes]{};
     bool character = false;
-    bool failed = false;  // the model failed: wait for another model
-    bool posed = false;   // an animatable showing the idle pose
+    bool failed = false;
+    bool posed = false;
     bool holding = false;
     double hold_until = 0.0;
     std::uint32_t hold_baseline_uid = 0;
     float position[3]{};
     float angles[3]{};
     float scale = 1.0f;
-    std::vector<rig::BoneTransform> model_space;  // idle pose, model space
-    std::vector<rig::Matrix3x4> matrices;         // world palette scratch
+    std::vector<rig::BoneTransform> model_space;
+    std::vector<rig::Matrix3x4> matrices;
 };
 DragPreviewLive gDragPreview;
 std::atomic<std::uint32_t> gPreviewShown{0};
 std::atomic<std::uint32_t> gPreviewPosed{0};
 constexpr double kPreviewHoldSeconds = 0.5;
-// An overlay that stops refreshing a held tile (it stopped drawing: a hidden
-// panel, Flight) leaves no preview behind.
 constexpr std::uint32_t kPreviewStaleTicks = 90;
-// A placed row this close to the dropped preview (units) has taken over.
 constexpr float kPreviewHandoffReach = 48.0f;
-// The stage clock clips play on: replay time while the replay moves (so a
-// recording keeps clips in step with the footage), else the wall clock.
 std::atomic<double> gReplayTime{0.0};
 std::atomic<bool> gReplayMoving{false};
 std::atomic<std::uint32_t> gReplayStamp{0};
 double gStageTime = 0.0;
 double gLastWall = -1.0;
-// The Stage timescale the wall clock runs at (set_stage_timescale).
 std::atomic<double> gStageTimescale{1.0};
 double gLastReplay = -1.0;
 double gLastShot = -1.0;
-// What each character's clip showed on the last tick, and Freeze to pose.
 std::mutex gClipMutex;
 std::array<ClipStatus, scene_sandbox::kMaxItems> gClipStatus{};
 std::atomic<std::uint32_t> gFreezeUid{0};
 std::uint32_t gFreezeReadyUid = 0;
 std::vector<rig::BoneOverride> gFreezeBones;
-// Cloth Reset from the drawer: the uid whose drape snaps to rest next tick.
 std::atomic<std::uint32_t> gClothResetUid{0};
-// The main view's camera (set_view_camera), for Look at camera. A torn read
-// across the three values is one frame of a moving camera; it is never used
-// once it is older than kViewCameraTicks.
 std::atomic<double> gViewCamera[3]{};
 std::atomic<double> gViewCameraAngles[3]{};
 std::atomic<bool> gViewCameraAnglesSet{false};
@@ -774,13 +669,9 @@ std::uint64_t gAppliedCamLightRevision = 0;
 std::atomic<std::uint32_t> gViewCameraStamp{0};
 std::atomic<bool> gViewCameraSet{false};
 constexpr std::uint32_t kViewCameraTicks = 30;
-// How far the camera moves before a looking character re-solves (units).
 constexpr double kLookResolve = 0.05;
-// A hero's eye height over its origin (world units at scale 1) when Look at
-// aims at an unposed character with no head socket solved yet.
 constexpr double kLookHeadHeight = 66.0;
 
-// Model cache slots (async manifests via ResourceSystem013 slot 22/25).
 std::array<LoadSlot, kModelSlots> gSlots;
 
 // Animation timeline (DLYANM01). The bridge worker submits the decoded
@@ -796,30 +687,22 @@ std::atomic<std::uint32_t> gStageConstraintsRevision{0};
 std::uint32_t gAppliedConstraintsRevision = 0;
 std::uint32_t gStageConstraintsShownRevision = 0;
 bool gStageConstraintsActive = false;
-// The shot's speed curve (gain 1) for the Anim dock's Play; guarded by gAnimMutex.
 std::shared_ptr<const speed_curve::Map> gAnimSpeedCurve;
 std::atomic<std::uint32_t> gAnimRevision{0};
 std::uint32_t gAppliedAnimRevision = 0;
 std::shared_ptr<const anim::Timeline> gAnim;
-bool gAnimPlaying = false;     // the dock's Play (guarded)
-// Game thread: the Anim clock advances this tick (Play, a moving replay or a
-// running shot; never a scrub or a paused playhead). A timeline clip then
-// counts as playing for Pin feet.
+bool gAnimPlaying = false;
 bool gAnimClockMoving = false;
 bool gAnimScrubbingLive = false;
-// Play just started (guarded): the game thread rewinds a timeline that does
-// not loop and rests at its end before its next step.
 bool gAnimRestart = false;
-bool gAnimLoopRangeActive = false; // custom [in, out] loop range on ruler (guarded)
-double gAnimLoopStart = 0.0;       // guarded
-double gAnimLoopEnd = 0.0;         // guarded
-bool gAnimScrubbing = false;   // a live playhead drag or collab mirror (guarded)
-bool gAnimScrubFx = true;      // false while collab mirrors a paused peer (guarded)
-double gAnimScrubTime = 0.0;   // guarded
-double gAnimScrubDuration = 0.0; // >0 while Collab mirrors a longer peer timeline (guarded)
-AnimClock gAnimClockOut{};     // guarded
-// Game thread: the timeline time this tick and the publication whose
-// playhead it last adopted.
+bool gAnimLoopRangeActive = false;
+double gAnimLoopStart = 0.0;
+double gAnimLoopEnd = 0.0;
+bool gAnimScrubbing = false;
+bool gAnimScrubFx = true;
+double gAnimScrubTime = 0.0;
+double gAnimScrubDuration = 0.0;
+AnimClock gAnimClockOut{};
 double gAnimTime = 0.0;
 double gAnimShownTime = -1.0;
 std::uint32_t gAnimMovesRevision = 0;
@@ -829,9 +712,7 @@ std::uint32_t gAnimAdopted = 0;
 // a moving clock back, while an explicit seek or shot switch bumps the epoch.
 double gAnimAdoptedPlayhead = 0.0;
 std::uint32_t gAnimAdoptedEpoch = 0;
-bool gAnimMoves = false;  // the last reconcile applied move keys
-// The shot clock: shot seconds while a camera path plays (and records), so a
-// capture shows the timeline frame-accurately from the shot start.
+bool gAnimMoves = false;
 std::atomic<double> gShotTime{-1.0};
 std::atomic<std::uint32_t> gCinemaLookAtUid{0};
 std::atomic<std::uint32_t> gCinemaFocusUid{0};
@@ -843,15 +724,12 @@ bool fx_target(std::uint32_t uid) noexcept {
     return false;
 }
 std::atomic<std::uint32_t> gShotStamp{0};
-// Game thread: this tick's clocks for secondary motion (cloth). A live shot
-// steps the drape by shot seconds, a moving replay by replay seconds; only
-// paused interactive editing falls back to the wall clock.
 struct ClothClock {
     bool shot_live = false;
     double shot = -1.0;
     bool moving = false;
     double replay = 0.0;
-    double timescale = 1.0;  // the Stage timescale for wall-clock steps
+    double timescale = 1.0;
 };
 ClothClock gClothClock{};
 
@@ -1035,9 +913,6 @@ void delete_object(void* object) noexcept {
     }
 }
 
-// Delete a prop's drop-shadow decal through the client, which first clears
-// the owner's bit 56 and republishes it. The slot is cleared even if the
-// engine call faults, so a decal pointer never outlives this call.
 void destroy_drop_shadow(Owned& owned) noexcept {
     if (!owned.drop_shadow)
         return;
@@ -1051,8 +926,6 @@ void destroy_drop_shadow(Owned& owned) noexcept {
 
 bool read_bounds(void* object, rig::Bounds& out) noexcept;
 
-// Owner origin height and the ground argument for its decal (the base of a
-// model whose origin is not at its feet, else the client's prop FLT_MAX).
 float drop_shadow_ground(void* object, const rig::Bounds* bounds) noexcept {
     if (!bounds || !bounds->valid())
         return scene_sandbox::kDropShadowEngineGround;
@@ -1079,8 +952,6 @@ void call_drop_update(Owned& owned, bool character, float ground, const rig::Bou
     };
     __try {
         auto* decal = static_cast<unsigned char*>(owned.drop_shadow);
-        // Same matrix, new silhouette (a pose edit): invalidate the cached
-        // matrix hash so the update re-fits the box and re-renders the tile.
         if (decal && reshaped && *reinterpret_cast<void**>(decal + kDecalOwner) == owned.object) {
             float pre_mins[3]{}, pre_maxs[3]{};
             if (decal_sane(decal, pre_mins, pre_maxs))
@@ -1093,10 +964,6 @@ void call_drop_update(Owned& owned, bool character, float ground, const rig::Bou
             float mins[3]{}, maxs[3]{};
             if (!decal_sane(decal, mins, maxs))
                 return;
-            // UpdateDropShadow fits box1 from static bind bounds around the
-            // spawn origin. For rigged characters whose posed bones reach past
-            // that box (lunges, IK, root-motion clips), widen box1 XY and the
-            // decal's scene bounds so the street shadow never clips on a box edge.
             bool expanded = false;
             if (character && posed_mins && posed_maxs) {
                 if (scene_sandbox::expand_drop_shadow_box(mins, maxs, posed_mins, posed_maxs)) {
@@ -1141,9 +1008,6 @@ void count_drop_shadows() noexcept {
     gDropShadows.store(count, std::memory_order_relaxed);
 }
 
-// Delete every engine object a row owns (all barn frusta, or the single
-// prop/light object) and forget the handles. The decal goes first because
-// it points at the prop.
 void delete_engine_objects(Owned& owned) noexcept {
     destroy_drop_shadow(owned);
     if (owned.barn_count) {
@@ -1159,8 +1023,6 @@ void delete_engine_objects(Owned& owned) noexcept {
 
 void reset_anim_transport() noexcept;
 
-// Delete the tile drag preview object (unless its world already freed it) and
-// forget it. The overlay's request stays: a held tile respawns it next tick.
 void destroy_drag_preview(bool objects_invalid) noexcept {
     if (gDragPreview.object && !objects_invalid)
         delete_object(gDragPreview.object);
@@ -1290,9 +1152,6 @@ void apply_visibility(void* object, const Item& item) noexcept {
         bytes[kObjectLightDesc + 0x7A] = visible ? 1 : 0;
         return;
     }
-    // Props: the render byte alone is ignored for model objects; object flag
-    // bit 1 is the draw switch every view honours (and the client deletes a
-    // hidden owner's drop-shadow decal).
     auto* object_flags = reinterpret_cast<std::uint64_t*>(bytes + kObjectFlags);
     *object_flags = scene_sandbox::apply_object_visible_flag(*object_flags, visible);
     // Bit 38 of the type flags is the shadow-caster bit the client's
@@ -1335,8 +1194,6 @@ void remove_owned(std::size_t index) noexcept {
     gLive[--gLiveCount] = Owned{};
 }
 
-// `rig_state` is a pointer so callers that hold SEH frames (create_item) never
-// construct a shared_ptr temporary.
 void add_owned(void* object, const Item& item, LiveState state,
                const std::shared_ptr<RigState>* rig_state = nullptr) noexcept {
     if (find_owned(item.uid) || gLiveCount >= gLive.size())
@@ -1604,8 +1461,6 @@ void request_model(const char* path) noexcept {
     LoadSlot* target = find_slot(path);
     if (target) {
         const auto existing_state = LoadState(target->state.load(std::memory_order_acquire));
-        // Retry a previously failed non-fallback model after a short cooldown
-        // so transient Stage streaming stalls never permanently leave empty space.
         if (existing_state != LoadState::Failed || target->error_fallback ||
             now_ms - target->failed_ms < kFailedRetryCooldownMs) {
             return;
@@ -1667,9 +1522,6 @@ void request_model(const char* path) noexcept {
         set_error(Error::ModelFailed, "A stock model resolved to the engine error fallback; the row is skipped.");
         return;
     }
-    // Enqueue a non-blocking async manifest into CResourceSystem's own
-    // streaming queue (slot 22, blocking = 0) so engine worker + render
-    // threads stream the VMDL without blocking the frame.
     void* manifest = enqueue_model_manifest(slot.path, false);
     if (!manifest) {
         slot.failed_ms = now_ms;
@@ -1727,8 +1579,6 @@ void poll_pending_models() noexcept {
             release_manifest(slot.manifest);
             if (slot.retries < kMaxModelRetries) {
                 ++slot.retries;
-                // Nudge Source 2's streaming queue on retry with immediate=1
-                // while staying non-blocking (blocking=0) to avoid render-thread stalls.
                 void* retry_manifest = enqueue_model_manifest(slot.path, true);
                 if (retry_manifest) {
                     slot.manifest = retry_manifest;
@@ -1853,8 +1703,6 @@ bool verify_modules(std::uintptr_t client_base) noexcept {
         set_error(Error::ModuleMismatch, "The ResourceSystem013 vtable slots moved.");
         return false;
     }
-    // MeshSystem001 has no documented static singleton; the export is the only
-    // supported acquisition path.
     void* mesh_interface = scene_interface("MeshSystem001", mesh);
     if (!mesh_interface) {
         gFatal.store(true, std::memory_order_release);
@@ -1891,8 +1739,6 @@ bool verify_modules(std::uintptr_t client_base) noexcept {
     gStatusName = reinterpret_cast<StatusNameFn>(gResourceVtable[kResourceSlotStatusName]);
     gGetHandle = reinterpret_cast<GetHandleFn>(gResourceVtable[kResourceSlotHandle]);
     gCreateMesh = reinterpret_cast<CreateMeshFn>(gMeshVtable[kMeshSlotCreateSceneObject]);
-    // Barn lights need three more exact scene slots and the reviewed bounds
-    // refresh body; scenesystem alone is enough, no client code is called.
     gBarnReady = false;
     gCreateBarn = nullptr;
     gAttributes = nullptr;
@@ -1909,8 +1755,6 @@ bool verify_modules(std::uintptr_t client_base) noexcept {
         gObjectBounds = reinterpret_cast<ObjectBoundsFn>(gSceneBase + gSceneLayout->object_bounds);
         gBarnReady = true;
     }
-    // Bodygroups are optional too: the exact attributes slot and both mask
-    // bodies, or the toggles stay off.
     gMeshMaskReady = false;
     gMeshMaskAttributes = nullptr;
     if (exact_slot(gSceneVtable, kSlotAttributes, gSceneBase, gSceneLayout->attributes_slot) &&
@@ -1921,8 +1765,6 @@ bool verify_modules(std::uintptr_t client_base) noexcept {
         gMeshMaskAttributes = reinterpret_cast<AttributesFn>(gSceneVtable[kSlotAttributes]);
         gMeshMaskReady = true;
     }
-    // Face morphs are optional: every pinned flex body first, then the
-    // meshsystem hash (one read of the file), or the morphs stay off.
     bool mesh_hashed = false;
     for (const char* expected : kMeshSystemSha256s) {
         if (hash_matches(mesh, expected)) {
@@ -1944,9 +1786,6 @@ bool verify_modules(std::uintptr_t client_base) noexcept {
         bytes_match(gSceneBase + gSceneLayout->morph_set_count, kSceneMorphSetCountBytes,
                     sizeof(kSceneMorphSetCountBytes)) &&
         mesh_hashed;
-    // The client normalizer is optional: hashing client.dll is only worth it
-    // when the image size already matches a reviewed row, and the pure fallback
-    // covers any other build without weakening the module gate above.
     gNormalize = nullptr;
     gDropUpdate = nullptr;
     gDropDestroy = nullptr;
@@ -1996,10 +1835,6 @@ void uninstall_destroy_hook() noexcept {
     gOriginalDestroy = nullptr;
 }
 
-// ----- riggable characters -------------------------------------------------
-
-// Raw ModelSkeletonData_t view, read under SEH. Every vector must report the
-// same bone count and a non-null data pointer before anything is copied.
 struct SkeletonView {
     std::int32_t count = 0;
     const void* names = nullptr;
@@ -2040,7 +1875,6 @@ bool read_skeleton_view(const void* model, SkeletonView& view) noexcept {
     }
 }
 
-// Copy the raw arrays into caller-owned buffers (POD only, so SEH is legal).
 bool copy_skeleton(const SkeletonView& view, std::int16_t* parents, float* positions,
                    float* rotations, float* scales, char* names) noexcept {
     const std::size_t count = std::size_t(view.count);
@@ -2065,9 +1899,6 @@ bool copy_skeleton(const SkeletonView& view, std::int16_t* parents, float* posit
     }
 }
 
-// One model flex controller read under SEH (POD out-params only): a readable
-// NUL-terminated printable ASCII name shorter than kFlexNameBytes and the
-// stored range (the caller checks it).
 bool read_flex_controller(const void* model, std::int32_t index, char* name, float& low,
                           float& high) noexcept {
     __try {
@@ -2112,8 +1943,6 @@ bool read_flex_count(const void* model, std::int32_t& count) noexcept {
     }
 }
 
-// The model's flex controllers mapped to the face channels; an empty rig on
-// an unreviewed build, a model without controllers or any unreadable entry.
 rig::MorphRig load_morph_rig(const void* model) noexcept {
     if (!gMorphReady || !model)
         return {};
@@ -2137,8 +1966,6 @@ rig::MorphRig load_morph_rig(const void* model) noexcept {
     }
 }
 
-// The object's flex value vector is the one meshsystem sized for `count`
-// controllers.
 bool flex_values(void* object, std::size_t count, float*& data) noexcept {
     data = nullptr;
     __try {
@@ -2163,8 +1990,6 @@ bool write_flex_values(float* data, const float* values, std::size_t count) noex
     }
 }
 
-// Turn a character's morphs off (an object that does not hold the vector
-// the model's controllers promise): the jaw bone opens again.
 void drop_morphs(RigState& state) noexcept {
     state.morph_rig = rig::MorphRig{};
     state.morph_weights.clear();
@@ -2172,9 +1997,6 @@ void drop_morphs(RigState& state) noexcept {
     state.expressions.morph_jaw = false;
 }
 
-// The model's skeleton when it is a posable character, else null.
-// `model_path` (the published models/.../*.vmdl_c) picks the hero's face
-// calibration.
 std::shared_ptr<RigState> load_rig(const void* model, const char* model_path = nullptr) noexcept {
     SkeletonView view{};
     if (!read_skeleton_view(model, view))
@@ -2211,8 +2033,6 @@ std::shared_ptr<RigState> load_rig(const void* model, const char* model_path = n
             model_path ? std::string_view(model_path, strnlen(model_path, scene_sandbox::kModelBytes))
                        : std::string_view();
         state->expressions = rig::build_expression_rig(skeleton, state->classes, state->map, path);
-        // Face morphs (Billy, Victor, Rem): the jawOpen morph opens the
-        // mouth, so the jaw bone keeps only Jaw side.
         state->morph_rig = load_morph_rig(model);
         state->expressions.morph_jaw = state->morph_rig.has_jaw();
         state->ik = rig::build_ik_rig(skeleton, state->map);
@@ -2229,8 +2049,6 @@ std::shared_ptr<RigState> load_rig(const void* model, const char* model_path = n
     }
 }
 
-// The animatable object's palette must still be the one meshsystem sized for
-// this skeleton before any write.
 bool palette(void* object, std::size_t bones, unsigned char*& data) noexcept {
     data = nullptr;
     __try {
@@ -2264,8 +2082,6 @@ void refresh_bounds(void* object) noexcept {
     }
 }
 
-// The culling box slot 28 last stored for `object` (the bind mesh box right
-// after refresh_bounds).
 bool read_bounds(void* object, rig::Bounds& out) noexcept {
     __try {
         const auto* block =
@@ -2289,10 +2105,6 @@ void push_bounds(void* object, const rig::Bounds& bounds) noexcept {
     }
 }
 
-// Raised arms, held weapons and striding legs reach past the bind mesh box the
-// engine culls with: grow it to the posed bones (padded, scaled) so a
-// character near the screen edge never loses a limb. Never shrinks the mesh
-// box; an unreadable or implausible box leaves the engine's own in place.
 void refresh_posed_bounds(void* object, const RigState& state, const Item& item) noexcept {
     refresh_bounds(object);
     rig::Bounds mesh{};
@@ -2340,26 +2152,15 @@ const rig::Pose* shown_pose(std::uint32_t uid, rig::Pose& keyed) noexcept {
     }
 }
 
-// The clip frame a character shows this tick: the base skeleton with the
-// sampled locals and the carried accessories the clip keeps on their hands.
 struct ClipFrame {
     bool active = false;
     bool changed = true;
     const rig::Skeleton* base = nullptr;
     const std::vector<rig::Attachment>* attach = nullptr;
     ClipStatus status{};
-    // The clip and its unwrapped time (seconds; a loop keeps counting up), so
-    // the twist history and cloth solver can tell a continuing clip from a cut
-    // or a jump. Timeline crossfades stay continuous across dominant-strip flips.
     std::uint32_t id = 0;
     double time = 0.0;
-    // The shown frame moves on its own clock (an unpaused clip, a live hover
-    // preview, timeline strips under a moving Anim clock); false for a paused
-    // clip, a scrub or a held frame.
     bool playing = false;
-    // The shown frame moves the legs: a committed clip or hover preview, or a
-    // timeline strip with a Full or Lower Body region. Upper Body, Arms and
-    // Head strips leave Pin feet in force (anim::strip_drives_legs).
     bool drives_legs = true;
     bool from_timeline = false;
     double timeline_time = 0.0;
@@ -2394,8 +2195,6 @@ void erase_clip_status(std::uint32_t uid) noexcept {
             slot = ClipStatus{};
 }
 
-// Game thread (anim::chain_offset): the ground root motion the sampler shows
-// for a strip of the character whose RigState is `context`.
 bool chain_motion(void* context, const anim::Strip& strip, double clip_time,
                   anim::Planar& out) {
     const auto& state = *static_cast<const RigState*>(context);
@@ -2409,12 +2208,6 @@ bool chain_motion(void* context, const anim::Strip& strip, double clip_time,
     return true;
 }
 
-// Game thread: the timeline's clip strips of one character at gAnimTime. One
-// strip samples straight into clip_pose; two overlapping strips sample into
-// the fade scratch and crossfade (positions lerp, rotations slerp). A strip
-// still decoding on the worker leaves the other at full weight. Chained
-// strips carry the ground travel of the strips before them (continuous root
-// motion), and past the last strip its final frame holds.
 void timeline_clip(RigState& state, const Item& item, const rig::Pose* pose,
                    ClipFrame& frame) noexcept {
     anim::ClipLayer layers[2];
@@ -2455,7 +2248,6 @@ void timeline_clip(RigState& state, const Item& item, const rig::Pose* pose,
                                       layers[i].clip_time, strip.loop, strip.in_place, out,
                                       bones))
                 return false;
-            // The chain's ground travel goes under the roots.
             anim::Planar offset;
             if (!anim::chain_offset(*gAnim, layers[i].index, &chain_motion, &state, offset))
                 settled = false;
@@ -2514,10 +2306,8 @@ void timeline_clip(RigState& state, const Item& item, const rig::Pose* pose,
             frame.status.failed = true;
             return;
         }
-        // shown_id 0 marks a timeline frame, so a committed clip resamples.
         state.shown_id = 0;
         state.shown_time = -1.0;
-        // A chain whose earlier clips still decode resamples once they land.
         state.anim_shown = settled ? gAnimTime : -1.0;
         state.anim_shown_revision = gAppliedAnimRevision;
         state.anim_shown_idle = idle;
@@ -2534,8 +2324,6 @@ void timeline_clip(RigState& state, const Item& item, const rig::Pose* pose,
     frame.status.retargeted = shown.retargeted;
     frame.status.has_root_motion = shown.clip->has_root_motion;
     {
-        // The marker follows the mesh: each sampled layer's travel, blended
-        // like the frame itself.
         float travel[2][2]{};
         for (std::size_t i = 0; i < count; ++i) {
             if (!ready[i] || (!blend && i != dominant))
@@ -2561,7 +2349,6 @@ void timeline_clip(RigState& state, const Item& item, const rig::Pose* pose,
     frame.base = &state.clip_pose;
     frame.attach = &shown.attach;
     frame.id = strip.clip_id;
-    // Any sampled layer whose region reaches the legs owns the feet.
     frame.drives_legs = false;
     for (std::size_t i = 0; i < count; ++i)
         if (ready[i] && (blend || i == dominant) && anim::strip_drives_legs(layers[i].strip->mask))
@@ -2572,12 +2359,6 @@ void timeline_clip(RigState& state, const Item& item, const rig::Pose* pose,
     frame.timeline_revision = gAppliedAnimRevision;
 }
 
-// Game thread. The evaluation stack: a live preview of this character wins,
-// then its timeline clip strips, then its committed clip on the stage clock,
-// else no clip (the Idle / Bind base). Quick controls, overrides (or the
-// timeline's pose keys) and a ring drag layer on top in solve_rig.
-// A clip still decoding on the worker leaves the base in place for a frame or
-// two; nothing here reads the disk or decodes.
 void evaluate_clip(RigState& state, const Item& item, const rig::Pose* pose,
                    ClipFrame& frame) noexcept {
     frame = ClipFrame{};
@@ -2609,8 +2390,6 @@ void evaluate_clip(RigState& state, const Item& item, const rig::Pose* pose,
             time = std::max(0.0, wall_seconds() - gClipPreviewStart);
         }
     } else if (gAnim && gAnim->has_strips(item.uid)) {
-        // Timeline clip strips own this character's clip (its committed clip
-        // waits); no strip under the playhead shows the base.
         timeline_clip(state, item, pose, frame);
         frame.playing = frame.active && gAnimClockMoving;
         return;
@@ -2682,20 +2461,12 @@ void evaluate_clip(RigState& state, const Item& item, const rig::Pose* pose,
                             : committed && !committed->paused;
 }
 
-// Detect the character's secondary chains (bind skeleton, its classes and,
-// once loaded, its constraint slaves and FE cloth description). Cheap: one
-// pass over the names, a nearest-node search over the cloth sheet and, with
-// FE, the body shapes bound to their bones and the coat's clearance measured
-// in the bind and idle poses. Runs at spawn and once when the worker's read
-// lands, never per frame. A model without any stays null.
 void build_cloth(RigState& state) noexcept {
     try {
         const std::vector<char>* constrained =
             state.constraints && state.constraints->fits(state.skeleton)
                 ? &state.constraints->constrained
                 : nullptr;
-        // The idle the coat rests in: its slack against the body there, so
-        // a standing pose never pops.
         rig::ConstrainedSolve rest;
         const bool has_rest =
             state.cloth_fe && state.has_idle() &&
@@ -2713,8 +2484,6 @@ void build_cloth(RigState& state) noexcept {
     }
 }
 
-// The scene wind for secondary motion: the shot weather when it is on, else
-// a light breeze.
 rig::ClothEnvironment cloth_wind() noexcept {
     weather::Settings settings;
     if (weather_runtime::panel_settings(settings))
@@ -2723,15 +2492,12 @@ rig::ClothEnvironment cloth_wind() noexcept {
     return rig::cloth_environment(false, 0.0f, 0.0f, 1.0f);
 }
 
-// Whether a drape still moves on its own (wind, settling) and so needs a
-// solve every tick even with no clip playing.
 bool cloth_ticking(const RigState& state, const rig::Pose* pose) noexcept {
     if (!state.cloth)
         return false;
     const rig::ClothSettings settings = pose ? pose->cloth : rig::ClothSettings{};
     if (!settings.enabled)
-        return state.cloth_live;  // one more solve puts the plain pose back
-    // A shot or Anim loop/scrub cut re-snaps the drape on its first frame.
+        return state.cloth_live;
     if (rig::cloth_shot_cut(gClothClock.shot_live, gClothClock.shot, state.cloth_from_shot,
                        state.cloth_shot_time))
         return true;
@@ -2746,8 +2512,6 @@ bool cloth_ticking(const RigState& state, const rig::Pose* pose) noexcept {
     return !state.cloth_live || !state.cloth_state.settled;
 }
 
-// Game thread: picks up the character's bound constraints once the worker
-// has them. True on the tick they arrive (the pose re-solves with them).
 bool poll_constraints(RigState& state) noexcept {
     if (!state.constraints_pending || !state.shape)
         return false;
@@ -2782,8 +2546,6 @@ bool poll_constraints(RigState& state) noexcept {
     return true;
 }
 
-// Bodygroups landing from the worker: true once, when the drawer's view of
-// the character should be republished.
 bool poll_mesh_groups(RigState& state) noexcept {
     if (!state.mesh_pending || !state.shape)
         return false;
@@ -2803,9 +2565,6 @@ bool poll_mesh_groups(RigState& state) noexcept {
     return true;
 }
 
-// The twist history for this solve: kept while the same clip plays on from
-// the previous frame, reset on any cut (another clip, a backward or long
-// jump, a base change); none for a still pose.
 rig::TwistHistory* twist_history(RigState& state, const ClipFrame* clip, bool idle) noexcept {
     if (!state.constraints || !clip || !clip->active || !clip->id) {
         state.twist_clip = 0;
@@ -2837,14 +2596,6 @@ bool constraints_enabled() noexcept {
     return !(length == 1 && value[0] == L'0');
 }
 
-// Freeze to pose for the character the overlay asked about: the frame it
-// shows, solved without carriers so every bone keeps its own parent, as at
-// most 64 overrides on its base preset. Carried accessories and their
-// children never take a row (the base re-carries them). Constrained bones
-// (twist and helper bones) take no row from the frame either: their
-// constraints re-derive them from the frozen drivers, and a row would turn
-// them a second time. Only the user's own turn on one is kept, which layers
-// on top exactly as it does now.
 void solve_freeze(const RigState& state, const rig::Skeleton& shown,
                   const std::vector<rig::Quat>& deltas, const rig::Pose* pose, bool idle,
                   std::uint32_t uid) {
@@ -2863,9 +2614,6 @@ void solve_freeze(const RigState& state, const rig::Skeleton& shown,
         if (parent >= 0 && skip[std::size_t(parent)])
             skip[i] = 1;
     }
-    // Keep live Hands / Face / Extras controls from double-composing over frozen
-    // clip bone rows: skip bones currently driven by active detail controls and
-    // preserve only pre-existing user overrides on them (same rule as constraints).
     std::vector<char> keep_own(base.size(), 0);
     auto mark_live = [&](int bone) {
         if (bone >= 0 && std::size_t(bone) < skip.size() && !skip[std::size_t(bone)])
@@ -2890,9 +2638,6 @@ void solve_freeze(const RigState& state, const rig::Skeleton& shown,
                 for (int j = 0; j < chain.count; ++j)
                     mark_live(chain.bones[j]);
         }
-        // Face and expression: the eyes, the lids that follow them, the jaw,
-        // the tongue and every face bone the Face / FaceExpr controls (a
-        // preset times its Strength plus the sliders) currently move.
         const rig::FaceLive face = rig::face_live(*pose, exp);
         if (face.eyes) {
             mark_live(exp.face.eyes[0]);
@@ -2934,7 +2679,7 @@ void solve_freeze(const RigState& state, const rig::Skeleton& shown,
     for (std::size_t i = 0; i < skip.size(); ++i) {
         if (!keep_own[i] || skip[i])
             continue;
-        skip[i] = 1;  // its children keep their own rows
+        skip[i] = 1;
         if (i >= deltas.size())
             continue;
         const float w = std::min(1.0f, std::fabs(rig::quat_normalize(deltas[i]).w));
@@ -2956,9 +2701,6 @@ void solve_freeze(const RigState& state, const rig::Skeleton& shown,
     gFreezeReadyUid = uid;
 }
 
-// The secondary pass of one solve: steps the drape by the wall time since
-// the last solve (nothing within the same instant) and snaps it to rest on a
-// cut (another clip, a jump in its time, a base change) or a drawer Reset.
 void solve_cloth(RigState& state, std::uint32_t uid, const rig::Pose* pose,
                  const ClipFrame* clip, bool idle, const rig::BoneTransform& root,
                  std::vector<rig::BoneTransform>& model) noexcept {
@@ -2996,16 +2738,11 @@ void solve_cloth(RigState& state, std::uint32_t uid, const rig::Pose* pose,
                                  ? (state.cloth_from_timeline &&
                                     state.cloth_revision == timeline_rev)
                                  : (!state.cloth_from_timeline && clip_id == state.cloth_clip);
-    // A shot or Anim loop/scrub starting (or jumping back) snaps the drape to
-    // rest whatever the character plays (a clip, pose or move keys, idle or
-    // bind), so loops never whip cloth and every export pass starts identically.
     step.cut = rig::cloth_shot_cut(clock.shot_live, clock.shot, state.cloth_from_shot,
                               state.cloth_shot_time) ||
                anim_cut || !same_source || idle != state.cloth_idle ||
                (clip_id && (clip_time < state.cloth_time ||
                             clip_time - state.cloth_time > kLongestStep));
-    // A pose Reset (edits gone) re-drapes from rest at once, even on a held
-    // (paused) clip frame, instead of swinging back from the old pose.
     const bool posed = pose && (pose->edited() || pose->ik.active());
     step.cut = step.cut || (state.cloth_posed && !posed);
     state.cloth_posed = posed;
@@ -3030,8 +2767,6 @@ void solve_cloth(RigState& state, std::uint32_t uid, const rig::Pose* pose,
 bool view_camera(double out[3]) noexcept;
 const rig::Pose* attached_pose(std::uint32_t uid) noexcept;
 
-// Game thread: the config the current reconcile applies (kept alive by
-// gLookHold), through which a Look at target finds its object.
 std::shared_ptr<const Config> gLookHold;
 const Config* gLookConfig = nullptr;
 
@@ -3040,10 +2775,6 @@ void set_look_config(const std::shared_ptr<const Config>& hold, const Config* co
     gLookConfig = hold ? config : nullptr;
 }
 
-// Where a character with Look at on aims (world units): the viewport camera,
-// a placed object (a character's head socket on its last solve, else its
-// origin lifted to head height for an unposed hero), or a world point. False
-// when the target is unknown (the eyes then stay as posed).
 bool look_position(const rig::Pose& pose, std::uint32_t self, double out[3]) noexcept {
     const rig::LookAim& aim = pose.look_aim;
     if (aim.mode == rig::LookMode::Point) {
@@ -3119,9 +2850,6 @@ bool view_camera(double out[3]) noexcept {
     return std::isfinite(out[0]) && std::isfinite(out[1]) && std::isfinite(out[2]);
 }
 
-// Whether a character with Look at on should re-solve: its target (the
-// camera, an object or a point) moved since its last solve, or it appeared or
-// went away.
 bool look_moved(const RigState& state, const rig::Pose* pose, std::uint32_t uid) noexcept {
     if (!pose || !pose->looking() || !(state.expressions.features & rig::kFeatureEyes))
         return state.look_live;
@@ -3149,12 +2877,6 @@ std::shared_ptr<RigInfo> solve_rig(RigState& state, const Item& item, const Clip
     rig::Pose keyed;
     const rig::Pose* pose = shown_pose(item.uid, keyed);
     try {
-        // Bind (Posed | Bind): preview the raw rest rig. No clip, quick
-        // control, override, Root, limb IK, hands / face / extras or cloth is
-        // applied, and none is cleared: Posed shows them all again. A
-        // character with no pose at all (an unedited one in Bind sends no
-        // row) previews Bind too. Decided before any live drag, so a stale
-        // ring or IK drag can never turn the rest rig back into a pose.
         const bool bind_preview = rig::shows_bind(pose);
         state.bind_shown = bind_preview;
         if (bind_preview) {
@@ -3162,8 +2884,6 @@ std::shared_ptr<RigInfo> solve_rig(RigState& state, const Item& item, const Clip
             clip = nullptr;
             state.clip_driving_legs = false;
         }
-        // A live rotate-ring drag replaces one bone's published angles for
-        // this solve only; the published pose itself is never mutated.
         rig::Pose dragged;
         if (!bind_preview && gBoneDragLive.active && gBoneDragLive.uid == item.uid) {
             if (pose)
@@ -3172,7 +2892,6 @@ std::shared_ptr<RigInfo> solve_rig(RigState& state, const Item& item, const Clip
                                                  gBoneDragLive.angles[2]});
             pose = &dragged;
         }
-        // A live IK handle drag does the same for one limb's target.
         if (!bind_preview && gIkDragLive.active && gIkDragLive.uid == item.uid &&
             gIkDragLive.pelvis) {
             if (pose && pose != &dragged)
@@ -3190,10 +2909,6 @@ std::shared_ptr<RigInfo> solve_rig(RigState& state, const Item& item, const Clip
             limb.roll = rig::quantize_ik_roll(gIkDragLive.roll);
             pose = &dragged;
         }
-        // The idle preset is the base layer; a clip frame replaces it, and
-        // the quick controls and bone overrides compose on top of either
-        // exactly as they do on the bind pose. Held weapons stay on their
-        // hands in Idle, and under a clip whenever it does not move them.
         const bool idle = pose && pose->preset == rig::Preset::Idle && state.has_idle();
         const bool clipped = clip && clip->active && clip->base && clip->attach;
         // A playing clip owns the legs: Pin feet (leg IK, and the pelvis lock
@@ -3205,9 +2920,6 @@ std::shared_ptr<RigInfo> solve_rig(RigState& state, const Item& item, const Clip
         state.clip_driving_legs = clip_driving_legs;
         if (clip_driving_legs && pose && rig::without_leg_pins(*pose, unpinned))
             pose = &unpinned;
-        // The animator's Root moves the whole rig (bones, attach points,
-        // muzzles, cloth, look and IK handles) on top of the object's world
-        // transform; the placed object itself never moves. Clips never drive it.
         const rig::BoneTransform object_root = root;
         root = rig::posed_root(root, pose);
         const rig::Skeleton& base = clipped ? *clip->base : idle ? state.idle : state.skeleton;
@@ -3219,9 +2931,6 @@ std::shared_ptr<RigInfo> solve_rig(RigState& state, const Item& item, const Clip
         // turns the head (Ivy, Vyper, Rem) keep Jaw and Tongue aligned.
         const rig::Skeleton* upright = clipped ? &state.skeleton : nullptr;
         const rig::Skeleton* face_reference = (clipped || idle) ? &state.skeleton : nullptr;
-        // Hands, face and extras: a preset hand starts from the bind fingers
-        // and Smile / Brows shift the face bones, on a scratch copy of the
-        // base; Look at aims at its target (the main view's camera by default).
         const bool details = pose && !pose->details_default() && state.expressions.fits(base);
         const rig::Skeleton& shown =
             details && rig::shape_skeleton(base, state.skeleton, state.expressions, *pose,
@@ -3269,20 +2978,13 @@ std::shared_ptr<RigInfo> solve_rig(RigState& state, const Item& item, const Clip
                 rig::limb_report(shown, attach, state.ik, deltas, 0.0f, ik_report);
             }
         }
-        // The model's constraints run on the FK pose (twist bones follow their
-        // hands, helpers their drivers), then the user's own turns on those
-        // bones layer on top. The rotate-ring frames come from the same solve.
         rig::TwistHistory* history = twist_history(state, clipped ? clip : nullptr, idle);
         rig::ConstrainedSolve constrained;
         if (!rig::solve_constrained(*posed_on, deltas, attach, state.constraints.get(), history,
                                     constrained, want_info) ||
             constrained.model.size() != state.matrices.size())
             return {};
-        // Secondary motion last: coat, hair and chains drape over whatever
-        // the FK and constraint passes produced (idle, hand pose or clip);
-        // a bone the user turned by hand keeps its pose.
         if (bind_preview) {
-            // The rest rig hangs no drape; Posed re-snaps it from rest.
             state.cloth_live = false;
             state.cloth_state = rig::ClothState{};
         } else {
@@ -3298,8 +3000,6 @@ std::shared_ptr<RigInfo> solve_rig(RigState& state, const Item& item, const Clip
             frame.rotation = rig::quat_normalize(frame.rotation);
             state.world_frames[bone] = frame;
         }
-        // Attach points after every pass (FK, IK, constraints, cloth): held
-        // props follow exactly what the palette shows.
         state.attach_valid = 0;
         for (std::size_t point = 0; point < rig::kAttachPointCount; ++point) {
             const int bone = rig::attach_bone(state.map, rig::AttachPoint(point));
@@ -3337,13 +3037,8 @@ std::shared_ptr<RigInfo> solve_rig(RigState& state, const Item& item, const Clip
         }
         solved = true;
         if (gFreezeUid.load(std::memory_order_acquire) == item.uid && bind_preview) {
-            // Bind shows the rest rig, not the pose: freezing it would replace
-            // every saved edit and the clip with nothing. Refused (the drawer
-            // greys the button); Posed freezes as usual.
             gFreezeUid.store(0, std::memory_order_release);
         } else if (gFreezeUid.load(std::memory_order_acquire) == item.uid) {
-            // The frozen rows hold the clip frame, quick pose and overrides;
-            // hands, face and extras stay live controls on top of them.
             const auto plain = pose && pose->edited()
                                    ? rig::pose_deltas(base, state.map, *pose, upright)
                                    : std::vector<rig::Quat>{};
@@ -3354,8 +3049,6 @@ std::shared_ptr<RigInfo> solve_rig(RigState& state, const Item& item, const Clip
             return {};
         auto info = std::make_shared<RigInfo>();
         info->idle_available = state.has_idle();
-        // The drawer's mode (Posed | Bind) and whether the idle base shows.
-        // `idle_available` says separately whether Posed stands on the idle base.
         info->preset = bind_preview ? rig::Preset::Bind : rig::kPosed;
         info->clip_driving_legs = clip_driving_legs;
         info->uid = item.uid;
@@ -3377,7 +3070,6 @@ std::shared_ptr<RigInfo> solve_rig(RigState& state, const Item& item, const Clip
         }
         info->cloth_live = state.cloth_live;
         info->detail_features = state.expressions.features;
-        // A model's FACS morphs light up the same face controls and presets.
         if (gMorphReady && state.morph_rig.usable())
             info->detail_features |= state.morph_rig.features;
         info->looking = state.look_live;
@@ -3400,8 +3092,6 @@ std::shared_ptr<RigInfo> solve_rig(RigState& state, const Item& item, const Clip
             info->object_position[axis] = object_root.position[axis];
         info->object_rotation = rig::quat_normalize(object_root.rotation);
         if (clip && clip->active) {
-            // The clip's ground travel in world space (the object's turn and
-            // scale applied): where the mesh actually stands.
             const float local[3]{clip->travel[0] * world_root.scale,
                                  clip->travel[1] * world_root.scale, 0.0f};
             float world[3]{};
@@ -3437,8 +3127,6 @@ std::shared_ptr<RigInfo> solve_rig(RigState& state, const Item& item, const Clip
                                                          state.mesh_spawn, state.mesh.get());
         }
         info->mesh_mask = state.mesh_written ? state.mesh_applied : info->mesh_default;
-        // The frames the viewport rotate rings turn about (pure math, bounded
-        // by the skeleton; an unsolvable set just leaves the rings on the root).
         if (frames.size() == state.matrices.size()) {
             info->frames.resize(frames.size() * 4);
             for (std::size_t bone = 0; bone < frames.size(); ++bone) {
@@ -3495,12 +3183,8 @@ bool apply_rig_pose(Owned& owned, const Item& item, bool force = true) noexcept 
     rig::Pose keyed;
     const rig::Pose* pose = shown_pose(item.uid, keyed);
     ClipFrame clip;
-    // No pose at all is Bind too (an unedited character in Bind sends no row).
     const bool bind_preview = rig::shows_bind(pose);
     if (bind_preview) {
-        // Bind previews the rest rig: the clip is left alone (its clock keeps
-        // running, so Posed resumes it in place) and a shown rest rig is not
-        // re-solved every tick.
         if (!force && state.bind_shown && !state.animating && !state.cloth_live) {
             state.anim_solved = gAnimTime;
             state.anim_solved_revision = gAppliedAnimRevision;
@@ -3564,13 +3248,9 @@ bool apply_rig_pose(Owned& owned, const Item& item, bool force = true) noexcept 
     return true;
 }
 
-// Game thread, every tick: advance the stage clock, then re-solve each
-// character whose clip moves (a playing clip, a hover or scrub preview, a
-// clip that just stopped, or a pending freeze). The palette, the posed-limb
-// bounds and the grounded drop shadow follow every new frame.
 struct StageStep {
-    double wall = 0.0;    // wall seconds since the last tick (<= 0.1), timescaled
-    double replay = 0.0;  // replay seconds while the replay moves
+    double wall = 0.0;
+    double replay = 0.0;
     bool moving = false;
     bool shot_live = false;
     double shot = -1.0;
@@ -3579,8 +3259,6 @@ struct StageStep {
 StageStep advance_stage_clock() noexcept {
     StageStep result;
     const double wall = wall_seconds();
-    // The Stage timescale slows or speeds the wall clock (single clips, Anim
-    // Play); a moving replay or shot already carries its own speed.
     result.timescale = stage_timescale();
     const double wall_step =
         gLastWall < 0.0 ? 0.0 : std::clamp(wall - gLastWall, 0.0, 0.1) * result.timescale;
@@ -3625,11 +3303,6 @@ void publish_anim_clock(bool playing, bool scrubbing, bool scrub_fx, bool shot,
     gAnimClockOut.loop = gAnim ? gAnim->loop : true;
 }
 
-// Game thread, every tick: adopt a new timeline and run its clock. A camera
-// path playing (or recording) drives it with shot seconds; else a live scrub
-// holds it; else a moving replay advances it by the replay's own step; else
-// the dock's Play advances it on the wall clock; else it holds the playhead
-// the editor last published.
 void advance_anim_clock(const StageStep& step) noexcept {
     const std::uint32_t revision = gAnimRevision.load(std::memory_order_acquire);
     if (revision != gAppliedAnimRevision) {
@@ -3674,9 +3347,6 @@ void advance_anim_clock(const StageStep& step) noexcept {
                            tick - gShotStamp.load(std::memory_order_acquire) <= 3u;
     const double duration = gAnim->duration;
     if (gAnim->sequence != gAnimAdopted) {
-        // Only a publication that moved the playhead or bumped its seek epoch
-        // (or the first one) sets the clock; a selection, pose or strip edit
-        // republishes the old playhead and epoch and keeps the moving clock.
         const bool adopt = anim::adopts_playhead(gAnimAdopted != 0, gAnimAdoptedPlayhead,
                                                  gAnimAdoptedEpoch, gAnim->playhead,
                                                  gAnim->playhead_epoch);
@@ -3686,9 +3356,6 @@ void advance_anim_clock(const StageStep& step) noexcept {
         if (adopt && !shot_live && !scrubbing && !step.moving && !playing)
             gAnimTime = gAnim->playhead;
     }
-    // Play and a moving replay loop (or stop) at the end of the longest
-    // animation, not the duration's empty tail; a camera shot and a scrub keep
-    // the whole duration.
     const double play_end = anim::playback_end(*gAnim);
     double eff_start = 0.0;
     double eff_end = play_end;
@@ -3713,7 +3380,6 @@ void advance_anim_clock(const StageStep& step) noexcept {
                 std::lock_guard<std::mutex> lock(gAnimMutex);
                 gAnimRestart = false;
             }
-            // Play at (or outside) the active loop span starts cleanly from eff_start.
             if (gAnim->loop && eff_start > 0.0) {
                 if (gAnimTime < eff_start - 1e-3 || gAnimTime >= eff_end - 1e-3)
                     gAnimTime = eff_start;
@@ -3722,8 +3388,6 @@ void advance_anim_clock(const StageStep& step) noexcept {
             }
         }
         bool ended = false;
-        // A speed curve: the wall step is output time, the clock moves by
-        // the shot time it maps to.
         const double delta = speed_map && !speed_map->empty()
                                  ? speed_map->advance(gAnimTime, step.wall) - gAnimTime
                                  : step.wall;
@@ -3734,7 +3398,6 @@ void advance_anim_clock(const StageStep& step) noexcept {
             gAnimPlaying = playing = false;
         }
     } else {
-        // An explicit jump (End == duration) keeps its place with Loop on.
         gAnimTime = anim::seek_time(gAnimTime, duration, gAnim->loop);
     }
     gAnimClockMoving = !scrubbing && (playing || shot_live || step.moving);
@@ -3742,8 +3405,6 @@ void advance_anim_clock(const StageStep& step) noexcept {
     publish_anim_clock(playing, scrubbing, scrub_fx, shot_live, step.moving);
 }
 
-// The dock's transport and scrub, dropped with no editor action (Escape, a
-// session change, a world teardown, shutdown). Never touches ImGui.
 void reset_anim_transport() noexcept {
     std::lock_guard<std::mutex> lock(gAnimMutex);
     gAnimPlaying = false;
@@ -3755,9 +3416,6 @@ void reset_anim_transport() noexcept {
     gAnimClockOut.fx_active = gAnimClockOut.shot;
 }
 
-// Apply every move key at gAnimTime onto `config` (position, angles, scale,
-// visibility, and a light's intensity, color, radius and cones). True when
-// any row changed.
 bool apply_anim_moves(Config& config) noexcept {
     if (!gAnim || gAnim->moves.empty())
         return false;
@@ -3777,7 +3435,6 @@ bool apply_anim_moves(Config& config) noexcept {
         else
             item.flags &= ~scene_sandbox::kRowVisible;
         if (item.plume() && sample.light) {
-            // A plume keys its density, color, radius, cone and jet speed.
             item.intensity = std::clamp(sample.intensity, 0.0f, scene_sandbox::kPlumeDensityMax);
             for (int axis = 0; axis < 3; ++axis)
                 item.color[axis] = std::clamp(sample.color[axis], 0.0f, 1.0f);
@@ -3833,8 +3490,6 @@ bool apply_stage_constraints(Config& config) noexcept {
             if (anchor == stage_constraints::Anchor::Origin)
                 return false;
             out_target = base_target;
-            // Use live character anchor/socket/bone frames when the target is a live rig,
-            // falling back to anatomical height offsets on its world frame.
             for (std::size_t li = 0; li < gLiveCount; ++li) {
                 const Owned& owned = gLive[li];
                 if (owned.state.uid != target_uid || !owned.rig)
@@ -3939,7 +3594,6 @@ void animate_clips(const Config& config) noexcept {
             (!timeline && state.anim_had_timeline) ||
             (timeline && (state.anim_solved != gAnimTime ||
                           state.anim_solved_revision != gAppliedAnimRevision));
-        // Constraints landing from the worker re-solve a still pose once.
         const bool constraints_arrived = poll_constraints(state);
         const bool arrived = poll_mesh_groups(state) || constraints_arrived;
         const bool wants =
@@ -3956,8 +3610,6 @@ void animate_clips(const Config& config) noexcept {
             sync_drop_shadow(owned, *item, true);
     }
 }
-
-// ----- bodygroups and attached props ---------------------------------------
 
 // The mask the draw loop uses for `object` (the 0x4E6E0 getter).
 bool read_mesh_mask(void* object, std::uint64_t& out) noexcept {
@@ -4010,9 +3662,6 @@ bool write_mesh_mask(void* object, std::uint64_t mask) noexcept {
     }
 }
 
-// Bring one character's mask in line with its pose: the picked mask, or
-// back to the spawn mask once the pick is reset. An untouched character is
-// never written.
 void sync_mesh_mask(Owned& owned) noexcept {
     if (!gMeshMaskReady || !owned.object || !owned.rig)
         return;
@@ -4044,7 +3693,6 @@ const rig::Pose* attached_pose(std::uint32_t uid) noexcept {
     return pose && pose->attach.active() && pose->attach.parent != uid ? pose : nullptr;
 }
 
-// Write a prop's world matrix when it moved; true when it did.
 bool write_object_matrix(void* object, const rig::Matrix3x4& matrix) noexcept {
     __try {
         auto* target = static_cast<unsigned char*>(object) + kObjectPropMatrix;
@@ -4062,10 +3710,6 @@ bool write_object_matrix(void* object, const rig::Matrix3x4& matrix) noexcept {
 bool update_barn_light(Owned& owned, const Item& item, void* world) noexcept;
 void update_light_object(void* object, const Item& item) noexcept;
 
-// Track 1A: Parent Anything to Anything (full scene hierarchy).
-// Resolves props, lights (CreateLightObject + Barn), plumes and rigs attached
-// to any parent object or character socket/bone, in topological parent-first
-// order with cycle protection (up to depth 8). Runs after every solve of the tick.
 void follow_attached(const Config& config) noexcept {
     void* world_ptr = gWorld.load(std::memory_order_acquire);
     std::array<rig::BoneTransform, scene_sandbox::kMaxItems> solved_world{};
@@ -4111,7 +3755,6 @@ void follow_attached(const Config& config) noexcept {
     };
 
     std::uint32_t attached = 0;
-    // Multi-pass topological resolution (up to 8 levels deep) with cycle guard.
     for (int pass = 0; pass < 8; ++pass) {
         bool progressed = false;
         for (std::size_t index = 0; index < gLiveCount; ++index) {
@@ -4127,7 +3770,6 @@ void follow_attached(const Config& config) noexcept {
             if (!item)
                 continue;
             const rig::PropAttach& attach = pose->attach;
-            // Cycle guard: never attach to self, and wait if parent is itself attached & unsolved.
             if (attach.parent == owned.state.uid)
                 continue;
             std::size_t parent_idx = gLiveCount;
@@ -4191,12 +3833,6 @@ void follow_attached(const Config& config) noexcept {
     gAttachedProps.store(attached, std::memory_order_relaxed);
 }
 
-// ----- Onion-skin ghosts ------------------------------------------------------------
-// The overlay names a character; the tick picks its ghost targets
-// (blocking::ghost_targets: Pose keys, else Move keys, else the clip either
-// side of the playhead), solves them only when a target, the timeline, the
-// character or its published pose change (or a clip strip is still decoding),
-// and publishes them under gOnionMutex.
 std::atomic<std::uint32_t> gOnionTarget{0};
 std::mutex gOnionMutex;
 std::shared_ptr<const OnionSkinSnapshot> gOnion;
@@ -4216,11 +3852,6 @@ void publish_onion(std::shared_ptr<const OnionSkinSnapshot> snapshot) noexcept {
     gOnion = std::move(snapshot);
 }
 
-// The character's timeline clip strips at `time` as a skeleton (the clip
-// pose's names and parents with the sampled locals, the chain's ground travel
-// under the roots) and the accessories that clip keeps on its hands, sampled
-// like timeline_clip without touching the live frame. False with no strip
-// there or no clip decoded yet; `settled` false while one still decodes.
 bool ghost_clip_base(const RigState& state, const Item& item, bool idle, double time,
                      rig::Skeleton& out, std::vector<rig::Attachment>& attach, bool& settled) {
     if (!gAnim || !gAnim->has_strips(item.uid) || !state.shape ||
@@ -4279,11 +3910,6 @@ bool ghost_clip_base(const RigState& state, const Item& item, bool idle, double 
     return true;
 }
 
-// One ghost: the character as it shows at `time`. The Move track places the
-// root (the placed transform without move keys); its clip strips there are
-// the base (else Idle / Bind); the pose layers come from `key` (a Pose key
-// ghost), else the pose track at `time`, else the published pose, and solve
-// FK (with limb IK) on that base.
 bool solve_ghost(const RigState& state, const Item& item, double time, const anim::PoseKey* key,
                  std::vector<float>& origins, bool& settled) {
     Item placed = item;
@@ -4311,7 +3937,6 @@ bool solve_ghost(const RigState& state, const Item& item, double time, const ani
     root.rotation = rig::quat_normalize(
         {transform.quat[0], transform.quat[1], transform.quat[2], transform.quat[3]});
     const rig::Pose* published = gAppliedPose ? gAppliedPose->find(item.uid) : nullptr;
-    // Bind previews the rest rig: no ghost (no published pose is Bind too).
     if (rig::shows_bind(published))
         return false;
     rig::Pose pose = *published;
@@ -4347,8 +3972,6 @@ bool solve_ghost(const RigState& state, const Item& item, double time, const ani
     std::vector<rig::BoneTransform> model;
     if (!rig::solve_model(*posed_on, deltas, attach, model))
         return false;
-    // The ghost stands where the pose would: the animator's Root (keyed or
-    // published) on top of the object, exactly as solve_rig places the rig.
     root = rig::posed_root(root, &pose);
     origins.resize(model.size() * 3);
     for (std::size_t bone = 0; bone < model.size(); ++bone) {
@@ -4367,7 +3990,6 @@ void update_onion_skin(const Config& config) noexcept {
         if (gLive[index].state.uid == uid && gLive[index].object && gLive[index].rig)
             owned = &gLive[index];
     blocking::GhostTarget previous, next;
-    // Bind previews the rest rig: no onion-skin ghosts until Posed returns.
     const bool bind = rig::shows_bind(gAppliedPose ? gAppliedPose->find(uid) : nullptr);
     if (owned && !bind && gAnim && blocking::ghost_track(*gAnim, uid))
         blocking::ghost_targets(*gAnim, uid, gAnimTime, previous, next);
@@ -4414,8 +4036,6 @@ void update_onion_skin(const Config& config) noexcept {
         fill(previous, snapshot->previous);
         fill(next, snapshot->next);
         publish_onion(std::move(snapshot));
-        // A clip still decoding solves again next tick (shown meanwhile on
-        // the base, so the ghosts never blink out).
         gOnionCache = settled ? want : OnionCache{};
         gOnionCache.published = true;
     } catch (...) {
@@ -4424,9 +4044,6 @@ void update_onion_skin(const Config& config) noexcept {
     }
 }
 
-
-// The tick's last pass: bodygroups, then held props on their bones, then the
-// onion-skin ghosts.
 void sync_appearance(const Config& config) noexcept {
     for (std::size_t index = 0; index < gLiveCount; ++index)
         sync_mesh_mask(gLive[index]);
@@ -4460,8 +4077,6 @@ void* create_mesh(void* model, const scene_sandbox::Transform& transform, const 
     }
 }
 
-// Spawn one resolved prop model. No SEH here (it owns a shared_ptr); every
-// engine call goes through the SEH-guarded helpers above.
 void create_prop(const Item& item, void* model, const scene_sandbox::Transform& transform,
                  void* world) noexcept {
     // A rig row whose model carries a posable character skeleton becomes a
@@ -4471,8 +4086,6 @@ void create_prop(const Item& item, void* model, const scene_sandbox::Transform& 
     if (item.rig())
         rig_state = load_rig(model_data(model), item.wire_model);
     if (rig_state) {
-        // Bundled idle preset (compiled table, O(log n) lookup by model path):
-        // resolved once here, never on a pose update.
         if (const rig::PresetEntry* preset = rig::find_idle_preset(item.wire_model)) {
             try {
                 if (rig::apply_preset(rig_state->skeleton, rig::preset_bones(*preset),
@@ -4484,7 +4097,6 @@ void create_prop(const Item& item, void* model, const scene_sandbox::Transform& 
                 rig_state->attach.clear();
             }
         }
-        // What the clip worker binds clips to, built once here.
         try {
             auto shape = std::make_shared<clip_service::Shape>();
             shape->model = item.wire_model;
@@ -4505,17 +4117,11 @@ void create_prop(const Item& item, void* model, const scene_sandbox::Transform& 
             rig_state->shape.reset();
             rig_state->clip_pose = rig::Skeleton{};
         }
-        // Secondary chains, rebuilt without constraint slaves once the
-        // constraints land.
         build_cloth(*rig_state);
-        // Queue the model's bone constraints on the worker (one read per
-        // model); the first solves below run without them until they land.
-        // DOLLY_RIG_CONSTRAINTS=0 leaves them off (A/B comparisons).
         if (rig_state->shape && constraints_enabled()) {
             rig_state->constraints_pending = true;
             poll_constraints(*rig_state);
         }
-        // And its bodygroups (one read per model path).
         if (rig_state->shape) {
             rig_state->mesh_pending = true;
             poll_mesh_groups(*rig_state);
@@ -4557,13 +4163,10 @@ void create_prop(const Item& item, void* model, const scene_sandbox::Transform& 
     }
 }
 
-// ----- barn lights (CSceneBarnLightObject) ---------------------------------
-
 void* create_barn_object(const unsigned char* desc, void* world) noexcept {
     __try {
         void* object = gCreateBarn(gScene, desc, world);
         if (object && *reinterpret_cast<std::uintptr_t*>(object) != gSceneBase + kSceneBarnVtable) {
-            // Not the reviewed class: never write into an unknown layout.
             gDeleteObject(gScene, object);
             return nullptr;
         }
@@ -4624,8 +4227,6 @@ bool configure_barn_object(void* object, const scene_sandbox::BarnLight& light,
     }
 }
 
-// Create every frustum of `light` into `owned`. All or nothing: a partial set
-// is deleted again.
 bool spawn_barn_frusta(Owned& owned, const scene_sandbox::BarnLight& light, const Item& item,
                        void* world) noexcept {
     const auto owner =
@@ -4668,12 +4269,10 @@ void create_barn_light(const Item& item, void* world) noexcept {
         owned->barn = staged.barn;
         owned->barn_count = staged.barn_count;
     } else {
-        delete_engine_objects(staged);  // the live table is full
+        delete_engine_objects(staged);
     }
 }
 
-// Live edit: rewrite each frustum in place; a changed frustum count (shadow
-// toggle on a wide light) re-creates the set. Returns true when recreated.
 bool update_barn_light(Owned& owned, const Item& item, void* world) noexcept {
     scene_sandbox::BarnLight light{};
     if (!scene_sandbox::build_barn_light(item, light))
@@ -4694,9 +4293,6 @@ bool update_barn_light(Owned& owned, const Item& item, void* world) noexcept {
     return false;
 }
 
-// Create one light or prop. A prop whose model is still loading leaves no live
-// entry so the next load revision retries it; a failed model records Failed so
-// the reconciler never spins on a bad path.
 void create_item(const Item& item, void* world) noexcept {
     // Before any engine call, prove the world is still registered and carries
     // the reviewed CSceneWorld vtable.
@@ -4799,8 +4395,6 @@ bool update_light(Owned& owned, const Item& item, void* world) noexcept {
     return false;
 }
 
-// Recreate an existing live light handle so Source 2 reallocates fresh
-// shadow-atlas tiles after a move/reshape settles.
 bool respawn_light(Owned& owned, const Item& item, void* world) noexcept {
     if (!world_alive(world) || !item.is_light || owned.state.state != LiveState::Spawned)
         return false;
@@ -4908,8 +4502,6 @@ void flush_shadow_refreshes(const Config& current, void* world, const DragOverri
 
 void apply_plan(const Plan& plan, const Config& desired, void* world) noexcept {
     if (!world_alive(world)) {
-        // The world died between the tick's validation and this call. Drop the
-        // handles without touching a scene system that no longer owns them.
         drop_all(true);
         return;
     }
@@ -4935,7 +4527,6 @@ void apply_plan(const Plan& plan, const Config& desired, void* world) noexcept {
             // follow pass writes its world matrix.
             if (!attached_pose(item->uid))
                 update_transform(owned->object, *item);
-            // Bone palettes are world space: a moved character re-solves.
             if (owned->rig)
                 apply_rig_pose(*owned, *item);
             sync_drop_shadow(*owned, *item);
@@ -5002,11 +4593,8 @@ void apply_plan(const Plan& plan, const Config& desired, void* world) noexcept {
     recount_live_counts(desired);
 }
 
-// ----- Scene drawer tile drag preview ----------------------------------------------
-
 Item drag_preview_item(const DragPreviewRequest& request) noexcept {
     Item item{};
-    // Visible, no shadow and outside the Players matte: a staging ghost.
     item.flags = scene_sandbox::kRowVisible;
     item.library_index = scene_sandbox::kStockPropIndex;
     for (int axis = 0; axis < 3; ++axis) {
@@ -5019,8 +4607,6 @@ Item drag_preview_item(const DragPreviewRequest& request) noexcept {
     return item;
 }
 
-// Write the idle pose at the preview's current root into its palette (bone
-// palettes are world space) and grow its culling box to the posed bones.
 void pose_drag_preview(const scene_sandbox::Transform& transform) noexcept {
     DragPreviewLive& preview = gDragPreview;
     if (!preview.posed || !preview.object ||
@@ -5050,10 +4636,6 @@ void pose_drag_preview(const scene_sandbox::Transform& transform) noexcept {
         push_bounds(preview.object, posed);
 }
 
-// The idle pose of a character model in model space (held weapons on their
-// carriers), or empty when the model is not a posable character. The same
-// skeleton read and preset tables create_prop uses; no constraint, cloth or
-// clip work is queued for a preview.
 std::vector<rig::BoneTransform> drag_preview_pose(void* model, const char* wire) noexcept {
     std::vector<rig::BoneTransform> posed;
     std::shared_ptr<RigState> rig_state = load_rig(model_data(model), wire);
@@ -5079,8 +4661,6 @@ std::vector<rig::BoneTransform> drag_preview_pose(void* model, const char* wire)
     return posed;
 }
 
-// Spawn the preview once its model is resident (a first drag of a model
-// queues the same async load a placement would).
 void spawn_drag_preview(const DragPreviewRequest& request, void* world) noexcept {
     DragPreviewLive& preview = gDragPreview;
     const Item item = drag_preview_item(request);
@@ -5107,7 +4687,6 @@ void spawn_drag_preview(const DragPreviewRequest& request, void* world) noexcept
     if (!posed.empty()) {
         object = create_mesh(model, transform, kAnimatableDesc, item, world);
         unsigned char* data = nullptr;
-        // meshsystem fell back to a static object: keep it, unposed.
         if (object && !palette(object, posed.size(), data))
             posed.clear();
     }
@@ -5139,9 +4718,6 @@ void spawn_drag_preview(const DragPreviewRequest& request, void* world) noexcept
     gPreviewPosed.store(preview.posed ? 1u : 0u, std::memory_order_relaxed);
 }
 
-// Highest uid among existing placed rows of the preview's model near the drop,
-// recorded once when entering hold so dropping a second copy within 48 u does
-// not retire immediately on the already-placed copy.
 std::uint32_t drag_preview_max_existing_uid() noexcept {
     const DragPreviewLive& preview = gDragPreview;
     std::uint32_t highest = 0;
@@ -5161,7 +4737,6 @@ std::uint32_t drag_preview_max_existing_uid() noexcept {
     return highest;
 }
 
-// A newly placed row of the preview's model now stands where it was dropped.
 bool drag_preview_handed_off() noexcept {
     const DragPreviewLive& preview = gDragPreview;
     for (std::size_t index = 0; index < gLiveCount; ++index) {
@@ -5181,7 +4756,6 @@ bool drag_preview_handed_off() noexcept {
     return false;
 }
 
-// Move the live preview to the request's pose (the overlay's drop point).
 void follow_drag_preview(const DragPreviewRequest& request) noexcept {
     DragPreviewLive& preview = gDragPreview;
     if (!preview.object)
@@ -5205,8 +4779,6 @@ void follow_drag_preview(const DragPreviewRequest& request) noexcept {
     preview.scale = request.scale;
 }
 
-// Game thread, every tick with a live world (before the reconcile, so the
-// placed row of a drop and the held preview share at most one frame).
 void tick_drag_preview(void* world) noexcept {
     DragPreviewRequest request;
     std::uint64_t revision = 0;
@@ -5223,7 +4795,6 @@ void tick_drag_preview(void* world) noexcept {
             destroy_drag_preview(false);
         return;
     }
-    // Drop the request this tick read, unless a new drag replaced it.
     auto retire = [&] {
         destroy_drag_preview(false);
         std::lock_guard<std::mutex> lock(gPreviewMutex);
@@ -5237,8 +4808,6 @@ void tick_drag_preview(void* world) noexcept {
         preview.character = request.character;
     }
     if (request.hold) {
-        // The drop: settle on the final drop point once, then hold still
-        // until the placed row spawns there, or time out.
         const double now = wall_seconds();
         if (!preview.holding) {
             follow_drag_preview(request);
@@ -5276,7 +4845,7 @@ bool initialize_locked(std::uintptr_t client_base) noexcept {
     gReady.store(true, std::memory_order_release);
     return true;
 }
-} // namespace
+}
 
 void submit_desired(const Config& config) noexcept {
     try {
@@ -5413,8 +4982,6 @@ void clear_ik_drag_override() noexcept {
 }
 
 std::uint64_t live_drag_fingerprint() noexcept {
-    // FNV-1a over every active live override, so the camera-preview PiP
-    // recaptures exactly when a dragged prop, light, bone or limb moves.
     std::uint64_t hash = 1469598103934665603ull;
     const auto mix = [&hash](const void* data, std::size_t size) {
         const auto* bytes = static_cast<const unsigned char*>(data);
@@ -5602,7 +5169,6 @@ ClipPoseState sample_clip_pose(std::uint32_t uid, std::uint32_t id, double time,
         const bool idle = info->preset == rig::Preset::Idle && info->idle_available && shape->idle &&
                           shape->idle->size() == shape->bind->size();
         const rig::Skeleton& base = idle ? *shape->idle : *shape->bind;
-        // Overlay thread only: the scratch transforms grow once.
         thread_local std::vector<rig::BoneTransform> scratch;
         if (!clip_service::sample_positions(*prepared, base, time, loop, in_place, scratch,
                                             out.positions))
@@ -5722,8 +5288,6 @@ void set_anim_playing(bool playing) noexcept {
     std::lock_guard<std::mutex> lock(gAnimMutex);
     const bool was = gAnimPlaying;
     gAnimPlaying = playing && gAnimDesired;
-    // The end-of-timeline check runs on the game thread against its own
-    // clock, so it never races advance_anim_clock().
     gAnimRestart = gAnimPlaying && !was ? true : gAnimPlaying && gAnimRestart;
     gAnimClockOut.playing = gAnimPlaying;
     gAnimClockOut.fx_active =
@@ -5801,8 +5365,6 @@ double stage_timescale() noexcept {
     return gStageTimescale.load(std::memory_order_acquire);
 }
 
-// Game thread: the plumes and localized fog volumes last handed to the weather
-// pass (count ~0u forces the next publish).
 std::array<env::DirectionalEmitter, env::kMaxFluidEmitters> gPlumes{};
 std::uint32_t gPlumeCount = ~0u;
 std::array<fog::FogVolume, fog::kMaxFogVolumes> gFogVolumes{};
@@ -5825,8 +5387,6 @@ bool same_array(const std::array<T, N>& a, std::uint32_t count_a, const std::arr
     return true;
 }
 
-// Hands the visible plumes, localized fog volumes, and Stage scatter lights of
-// `config` (none when null) to the weather pass, only when they changed.
 void publish_plumes(const Config* config) noexcept {
     std::array<env::DirectionalEmitter, env::kMaxFluidEmitters> next{};
     const std::uint32_t count = config ? scene_sandbox::collect_plume_emitters(
@@ -5883,26 +5443,35 @@ void tick_on_game_thread() noexcept {
         std::atomic_flag& lock;
         ~Unlock() { lock.clear(std::memory_order_release); }
     } unlock{gLock};
-    if (stopping) {
-        // Session release: delete every Dolly object while the scene system and
-        // world are still valid, then let shutdown() finish the teardown.
+    auto clear_session_overrides = []() noexcept {
         clear_drag_override();
         clear_bone_drag_override();
         clear_ik_drag_override();
         clear_clip_preview();
+        clear_drag_preview();
         reset_anim_transport();
         gFreezeUid.store(0, std::memory_order_release);
         gClothResetUid.store(0, std::memory_order_release);
-        clear_drag_preview();
+    };
+    auto drop_destroyed_world = [&]() noexcept {
+        clear_session_overrides();
+        destroy_drag_preview(true);
+        drop_all(true);
+        clear_plumes();
+        set_look_config({}, nullptr);
+        gWorld.store(nullptr, std::memory_order_release);
+        gWorldReady.store(0, std::memory_order_relaxed);
+        gWorldGeneration.fetch_add(1, std::memory_order_acq_rel);
+        gHandlesGeneration = gWorldGeneration.load(std::memory_order_relaxed);
+    };
+    if (stopping) {
+        clear_session_overrides();
         publish_onion(nullptr);
         gOnionCache = OnionCache{};
         void* dying = gWorld.load(std::memory_order_acquire);
         destroy_drag_preview(!(gDragPreview.world && gDragPreview.world == dying &&
                                world_alive(dying)));
-        if (dying && world_alive(dying))
-            drop_all(false);
-        else
-            drop_all(true);
+        drop_all(!(dying && world_alive(dying)));
         clear_plumes();
         set_look_config({}, nullptr);
         release_models();
@@ -5914,46 +5483,12 @@ void tick_on_game_thread() noexcept {
         return;
     }
     if (void* killed = gKilledWorld.exchange(nullptr, std::memory_order_acq_rel)) {
-        if (killed == gWorld.load(std::memory_order_acquire)) {
-            // The override pointed at objects in the destroyed world.
-            clear_drag_override();
-            clear_bone_drag_override();
-            clear_ik_drag_override();
-            clear_clip_preview();
-            clear_drag_preview();
-            reset_anim_transport();
-            gFreezeUid.store(0, std::memory_order_release);
-            gClothResetUid.store(0, std::memory_order_release);
-            destroy_drag_preview(true);
-            drop_all(true);
-            clear_plumes();
-            set_look_config({}, nullptr);
-            gWorld.store(nullptr, std::memory_order_release);
-            gWorldReady.store(0, std::memory_order_relaxed);
-            gWorldGeneration.fetch_add(1, std::memory_order_acq_rel);
-            gHandlesGeneration = gWorldGeneration.load(std::memory_order_relaxed);
-        }
+        if (killed == gWorld.load(std::memory_order_acquire))
+            drop_destroyed_world();
     }
     void* world = gWorld.load(std::memory_order_acquire);
     if (world && !world_alive(world)) {
-        // The world died without the hook (or before it was installed). Its
-        // objects are gone with it; never dereference them again.
-        clear_drag_override();
-        clear_bone_drag_override();
-        clear_ik_drag_override();
-        clear_clip_preview();
-        clear_drag_preview();
-        reset_anim_transport();
-        gFreezeUid.store(0, std::memory_order_release);
-        gClothResetUid.store(0, std::memory_order_release);
-        destroy_drag_preview(true);
-        drop_all(true);
-        clear_plumes();
-        set_look_config({}, nullptr);
-        gWorld.store(nullptr, std::memory_order_release);
-        gWorldReady.store(0, std::memory_order_relaxed);
-        gWorldGeneration.fetch_add(1, std::memory_order_acq_rel);
-        gHandlesGeneration = gWorldGeneration.load(std::memory_order_relaxed);
+        drop_destroyed_world();
         world = nullptr;
         set_error(Error::WorldStale, "The replay scene world was destroyed; handles dropped.");
     }
@@ -5979,8 +5514,6 @@ void tick_on_game_thread() noexcept {
         }
     }
     if (!world) {
-        // World-only Stage FX cues still need the Anim clock even before the
-        // sandbox world is observed.
         advance_anim_clock(advance_stage_clock());
         return;
     }
@@ -5994,8 +5527,6 @@ void tick_on_game_thread() noexcept {
         advance_anim_clock(advance_stage_clock());
         return;
     }
-    // A live gizmo drag overrides one row's pose for this reconcile only. The
-    // private copy is reused so a 120 fps drag allocates nothing per frame.
     DragOverride drag{};
     std::uint64_t drag_revision = 0;
     BoneDragOverride bone_drag{};
@@ -6015,7 +5546,6 @@ void tick_on_game_thread() noexcept {
     }
     gBoneDragLive = bone_drag;
     gIkDragLive = ik_drag;
-    // A hover preview of a new character or clip starts its own clock.
     if (preview.active && (!gClipPreviewLive.active || gClipPreviewLive.uid != preview.uid ||
                            gClipPreviewLive.id != preview.id))
         gClipPreviewStart = wall_seconds();
@@ -6071,8 +5601,6 @@ void tick_on_game_thread() noexcept {
         ik_revision == gAppliedIkDragRevision && !anim_changed && anim_moves == gAnimMoves &&
         !constraints_changed && constraints_active == gStageConstraintsActive &&
         !cam_lights_changed) {
-        // Playing clips still move every frame (the held gizmo pose and the
-        // timeline's moves stay on the private copy while they rest).
         const Config& current = override_used ? override_config : *desired;
         set_look_config(desired, &current);
         animate_clips(current);
@@ -6089,8 +5617,6 @@ void tick_on_game_thread() noexcept {
     override_used = false;
     if (drag.active || anim_moves || constraints_active || has_cam_lights) {
         override_config = *desired;
-        // Keyed moves first; Stage constraints resolve on top of keyed moves;
-        // camera-mounted lights resolve against live view; a live gizmo drag wins.
         if (anim_moves && apply_anim_moves(override_config))
             override_used = true;
         if (constraints_active && apply_stage_constraints(override_config))
@@ -6130,8 +5656,6 @@ void tick_on_game_thread() noexcept {
     set_look_config(desired, effective);
     apply_plan(plan, *effective, world);
     if (pose_changed) {
-        // A pose edit re-solves every live character; a row the plan just
-        // created or moved was already solved with the same pose.
         for (std::size_t index = 0; index < gLiveCount; ++index) {
             if (!gLive[index].rig || !gLive[index].object)
                 continue;
@@ -6144,9 +5668,6 @@ void tick_on_game_thread() noexcept {
         gAppliedPoseRevision = pose_revision;
     } else if (bone_revision != gAppliedBoneDragRevision ||
                ik_revision != gAppliedIkDragRevision) {
-        // A ring or IK handle drag frame: re-solve only the dragged character
-        // (and, on release, the one it last overrode) so a 120 fps drag stays
-        // cheap.
         const std::uint32_t current = bone_drag.active ? bone_drag.uid : 0;
         const std::uint32_t current_ik = ik_drag.active ? ik_drag.uid : 0;
         for (std::size_t index = 0; index < gLiveCount; ++index) {
@@ -6312,4 +5833,4 @@ std::size_t copy_last_error(char* dst, std::size_t cap) noexcept {
     return 0;
 }
 
-} // namespace dolly::scene_sandbox_runtime
+}

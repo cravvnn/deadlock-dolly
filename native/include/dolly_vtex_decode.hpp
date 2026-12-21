@@ -17,27 +17,21 @@ namespace dolly::vtex {
 struct DecodedImage {
     std::uint32_t width = 0;
     std::uint32_t height = 0;
-    std::vector<std::uint8_t> rgba;  // width * height * 4, top-down RGBA8
+    std::vector<std::uint8_t> rgba;
 };
 
-// Decodes one mip level <= `max_dim` (or the smallest available mip) from a
-// `.vtex_c` buffer (which may be a bounded prefix of the full VPK entry).
-// Returns false if the header or chosen mip is unsupported or truncated.
 bool decode_vtex_mip(const std::uint8_t* data, std::size_t size,
                      std::uint32_t max_dim, DecodedImage& out) noexcept;
 
-// Decodes a Source 2 `.vtex_c` portrait card (or square icon) and crops/scales
-// it cleanly into a rounded-corner `out_w x out_h` RGBA8 thumbnail.
 bool render_portrait_card(const std::uint8_t* vtex_data, std::size_t vtex_size,
                           std::uint32_t out_w, std::uint32_t out_h,
                           std::uint8_t* out_rgba) noexcept;
 
 namespace detail {
 
-// Block decoders exposed for deterministic unit tests (4x4 RGBA8 output, stride 16).
 void decode_bc1_block(const std::uint8_t block[8], std::uint8_t out_rgba[64]) noexcept;
 void decode_bc3_block(const std::uint8_t block[16], std::uint8_t out_rgba[64]) noexcept;
 void decode_bc7_block(const std::uint8_t block[16], std::uint8_t out_rgba[64]) noexcept;
 
-}  // namespace detail
-}  // namespace dolly::vtex
+}
+}

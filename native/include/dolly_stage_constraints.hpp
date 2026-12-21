@@ -137,13 +137,13 @@ struct Config {
 
 struct Transform {
     float position[3]{};
-    float angles[3]{};  // Source 2 pitch, yaw, roll in degrees.
+    float angles[3]{};
 };
 
 struct EvaluationOrder {
-    std::vector<std::uint32_t> ordered_indices;  // indices into Config::constraints
-    std::vector<std::uint32_t> rejected_ids;     // constraint ids excluded due to cycles
-    std::vector<std::uint32_t> cycle_uids;       // object uids involved in cycles
+    std::vector<std::uint32_t> ordered_indices;
+    std::vector<std::uint32_t> rejected_ids;
+    std::vector<std::uint32_t> cycle_uids;
 };
 
 using AnchorResolver = std::function<bool(std::uint32_t target_uid, Anchor anchor,
@@ -153,19 +153,14 @@ using AnchorResolver = std::function<bool(std::uint32_t target_uid, Anchor ancho
 bool decode(const WireBlock& block, Config& out) noexcept;
 bool encode(const Config& config, std::uint32_t sequence, WireBlock& out) noexcept;
 
-// Evaluate a single constraint's influence in [0, 1] at time `t`.
 float evaluate_influence(const Config& config, const Constraint& c, double t) noexcept;
 
-// Cycle-guarded deterministic topological sort (Kahn's algorithm with min-heap).
 EvaluationOrder resolve_order(const Config& config);
 
-// Compute exact maintain_offset (offset_pos, offset_rot) so evaluating `kind`
-// at this pose produces `slave` with zero world-space pop.
 bool compute_maintain_offset(const Transform& slave, const Transform& target, Kind kind,
                              float out_offset_pos[3], float out_offset_rot[3]) noexcept;
 
-// Evaluate all non-cyclic constraints in topological order on `transforms` in-place.
 EvaluationOrder evaluate(const Config& config, std::unordered_map<std::uint32_t, Transform>& transforms,
                          double t, const AnchorResolver& anchor_resolver = {});
 
-}  // namespace dolly::stage_constraints
+}

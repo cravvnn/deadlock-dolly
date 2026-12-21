@@ -6,7 +6,6 @@
 
 namespace dx11_state {
 
-// Pixel-shader SRV slots saved and restored.
 constexpr UINT kStateScopeSrvSlots = 8;
 
 class StateScope {
@@ -47,7 +46,6 @@ public:
         c->DSSetShader(ds_, nullptr, 0);
         c->PSSetShader(ps_, nullptr, 0);
         c->PSSetConstantBuffers(0, 1, &ps_cb_);
-        // Restore RTVs before SRVs so D3D11 never sees an RTV/SRV hazard.
         c->OMSetRenderTargets(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT, rtvs_, dsv_);
         c->PSSetShaderResources(0, kStateScopeSrvSlots, ps_srv_);
         c->PSSetSamplers(0, 1, &ps_sampler_);
@@ -101,4 +99,4 @@ private:
     UINT stencil_ref_ = 0;
 };
 
-} // namespace dx11_state
+}

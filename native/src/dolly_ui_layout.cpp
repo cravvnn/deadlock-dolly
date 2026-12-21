@@ -1,4 +1,3 @@
-// Layout preferences belong to presentation, never to the camera project or IPC.
 #include "dolly_overlay_panel.hpp"
 #include "dolly_overlay.hpp"
 #include "dolly_ui_storage.hpp"
@@ -22,14 +21,11 @@ void OverlayPanel::read_layout_line(ImGuiContext*, ImGuiSettingsHandler*, void* 
     int value = 0;
     if (std::sscanf(line, "ReducedMotion=%d", &value) == 1) panel.reduced_motion_ = value != 0;
     if (std::sscanf(line, "MainTab=%d", &value) == 1 && value >= 0 && value < 5) panel.lite_page_ = value;
-    // The timeline tab is session navigation. Legacy TimelineMode entries must
-    // not replace Replay on startup, nor reset a tab during a later INI load.
     if (std::sscanf(line, "CurveGroup=%d", &value) == 1 && value >= 0 && value < 4) panel.curve_group_ = value;
     if (std::sscanf(line, "StageMapEventsPaused=%d", &value) == 1 && (value == 0 || value == 1))
         panel.stage_map_events_paused_ = value != 0;
     if (std::sscanf(line, "CurveCompare=%d", &value) == 1 && (value == 0 || value == 1)) panel.curve_compare_ = value != 0;
     if (std::sscanf(line, "CurveLanes=%d", &value) == 1 && value > 0 && value < 8) panel.curve_lanes_ = unsigned(value);
-    // Stage Collab presence and Follow smoothness (local UI only).
     if (std::sscanf(line, "CollabCameras=%d", &value) == 1 && (value == 0 || value == 1))
         panel.collab_show_cameras_ = value != 0;
     if (std::sscanf(line, "CollabTags=%d", &value) == 1 && (value == 0 || value == 1))
@@ -42,7 +38,6 @@ void OverlayPanel::read_layout_line(ImGuiContext*, ImGuiSettingsHandler*, void* 
     if (std::sscanf(line, "CurveAxes=%d,%d,%d", &axes[0], &axes[1], &axes[2]) == 3 &&
         axes[0] >= 0 && axes[0] <= 2 && axes[1] >= 3 && axes[1] <= 5 && axes[2] == 6)
         std::copy(std::begin(axes), std::end(axes), panel.curve_axes_);
-    // Per-mode Kara rail arrangements (Replay top rail and Stage side edges).
     auto parse_list = [](const char* text, std::vector<unsigned>& out) -> bool {
         std::vector<unsigned> parsed;
         const char* p = text;
@@ -91,7 +86,6 @@ void OverlayPanel::read_layout_line(ImGuiContext*, ImGuiSettingsHandler*, void* 
             if (valid_partition(panel.rail_replay_left_, tmp, {0, 1, 2, 3, 5, 12, 14, 4})) {
                 panel.rail_replay_right_ = std::move(tmp);
             } else if (valid_partition(panel.rail_replay_left_, tmp, {0, 1, 2, 3, 5, 12, 9, 4})) {
-                // Migrate legacy Replay layout: swap Settings (9) -> Camera viewport (14).
                 auto replace_settings = [](std::vector<unsigned>& vec) {
                     for (unsigned& v : vec)
                         if (v == OverlayPanel::kRailTabSettings)
@@ -113,7 +107,6 @@ void OverlayPanel::read_layout_line(ImGuiContext*, ImGuiSettingsHandler*, void* 
     } else if (std::strncmp(line, "StageRight=", 11) == 0) {
         std::vector<unsigned> tmp;
         if (parse_list(line + 11, tmp)) {
-            // Current 8-button Stage layout (supports dragging buttons between edges).
             if (valid_partition(panel.rail_stage_left_, tmp, {6, 10, 11, 8, 7, 13, 14, 4})) {
                 panel.rail_stage_right_ = std::move(tmp);
             } else if (valid_partition(panel.rail_stage_left_, tmp, {6, 10, 11, 8, 7, 13, 9, 4})) {
@@ -126,8 +119,6 @@ void OverlayPanel::read_layout_line(ImGuiContext*, ImGuiSettingsHandler*, void* 
                 replace_settings(tmp);
                 panel.rail_stage_right_ = std::move(tmp);
             } else if (valid_partition(panel.rail_stage_left_, tmp, {6, 10, 11, 7, 13, 9, 4})) {
-                // Migrate legacy 7-button Stage saves by inserting FX (8) after Weather (11)
-                // and replacing Settings (9) with Camera viewport (14).
                 auto migrate = [](std::vector<unsigned>& vec) -> bool {
                     for (unsigned& v : vec)
                         if (v == OverlayPanel::kRailTabSettings)
@@ -152,7 +143,6 @@ void OverlayPanel::read_layout_line(ImGuiContext*, ImGuiSettingsHandler*, void* 
 void OverlayPanel::write_layout(ImGuiContext*, ImGuiSettingsHandler* handler, ImGuiTextBuffer* out) {
     const auto& panel = *static_cast<OverlayPanel*>(handler->UserData);
     out->appendf("[DollyUI][Preferences]\nReducedMotion=%d\n", int(panel.reduced_motion_));
-    // Retain a Replay value for older readers without persisting the last tab.
     out->appendf("MainTab=%d\nTimelineMode=0\nCurveGroup=%d\nCurveCompare=%d\nCurveLanes=%u\nCurveAxes=%d,%d,%d\nStageMapEventsPaused=%d\n\n",
                  panel.lite_page_,
                  panel.curve_group_, int(panel.curve_compare_), panel.curve_lanes_,
@@ -188,13 +178,9 @@ void OverlayPanel::initialize_layout() {
     handler.ReadLineFn = read_layout_line;
     handler.WriteAllFn = write_layout;
     ImGui::AddSettingsHandler(&handler);
-    // Keep user data outside the replaceable portable application folder.
-    // ImGui must never perform its own truncate-in-place autosave or shutdown save.
     io.IniFilename = nullptr;
     io.IniSavingRate = .5f;
     io.WantSaveIniSettings = false;
-    // A re-created device keeps this session's layout when its last save
-    // failed: the copy on disk is older than what the user arranged.
     const std::wstring unsaved_file = std::move(layout_unsaved_file_);
     const std::string unsaved = std::move(layout_unsaved_);
     layout_unsaved_file_.clear();
@@ -251,14 +237,9 @@ bool OverlayPanel::flush_layout(bool force) noexcept {
     if (!layout_save_requested_ && !io.WantSaveIniSettings &&
         !(force && context.SettingsDirtyTimer > 0))
         return true;
-    // A failed write backs off (1 s doubling to 60 s) since it runs inside
-    // Present. ImGui re-flags a changed layout through WantSaveIniSettings;
-    // only a payload that differs from the failed one retries any sooner.
     const double now = ImGui::GetTime();
     if (!force && layout_save_backoff_.waiting(now) && !io.WantSaveIniSettings)
         return false;
-    // The last applied window geometry and the custom preferences are now in
-    // the same completed frame. A failed write remains pending for retry.
     try {
         std::size_t length = 0;
         const char* memory = ImGui::SaveIniSettingsToMemory(&length);
@@ -292,4 +273,4 @@ bool OverlayPanel::flush_layout(bool force) noexcept {
         return false;
     }
 }
-} // namespace dolly
+}

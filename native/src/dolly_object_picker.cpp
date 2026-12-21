@@ -13,8 +13,6 @@ bool finite(const Vec3& v) noexcept {
     return std::isfinite(v[0]) && std::isfinite(v[1]) && std::isfinite(v[2]);
 }
 
-// Same Source convention as dolly_visualization: Z up, yaw 0 faces +X, positive
-// pitch looks down. Kept local so this unit owns no cross-module coupling.
 struct Basis {
     Vec3 forward{}, right{}, up{};
 };
@@ -34,7 +32,7 @@ bool valid_view(const VisualizationView& view) noexcept {
            view.horizontal_fov < 179 && std::isfinite(view.width) && std::isfinite(view.height) &&
            view.width > 0 && view.height > 0 && view.width <= 65536 && view.height <= 65536;
 }
-} // namespace
+}
 
 bool object_screen_ray(const VisualizationView& view, double screen_x, double screen_y,
                        std::array<double, 3>& direction) noexcept {
@@ -44,7 +42,6 @@ bool object_screen_ray(const VisualizationView& view, double screen_x, double sc
     const double tan_y = tan_x / (view.width / view.height);
     if (!std::isfinite(tan_x) || !std::isfinite(tan_y) || tan_x <= 0 || tan_y <= 0)
         return false;
-    // Normalized device coordinates in [-1, 1]; +x right, +y up, +z forward.
     const double ndc_x = (screen_x / view.width) * 2.0 - 1.0;
     const double ndc_y = 1.0 - (screen_y / view.height) * 2.0;
     const Basis basis = angle_vectors(view.pose);
@@ -75,10 +72,10 @@ bool object_place_on_plane(const std::array<double, 3>& origin,
     if (!finite(origin) || !finite(direction) || !std::isfinite(plane_z))
         return false;
     if (std::abs(direction[2]) < 1e-9)
-        return false;  // Parallel to the plane.
+        return false;
     const double t = (plane_z - origin[2]) / direction[2];
     if (!std::isfinite(t) || t <= 0)
-        return false;  // Behind the camera or degenerate.
+        return false;
     point = {origin[0] + direction[0] * t, origin[1] + direction[1] * t, plane_z};
     return finite(point);
 }
@@ -92,7 +89,6 @@ bool object_place_view(const VisualizationView& view, double screen_x, double sc
     const std::array<double, 3> origin{view.pose[0], view.pose[1], view.pose[2]};
     if (mode == PlaceMode::Ground && object_place_on_plane(origin, direction, plane_z, point))
         return true;
-    // Distance mode, or a ground ray that misses the plane (parallel/behind).
     return object_place_distance(origin, direction, distance, point);
 }
 
@@ -138,17 +134,13 @@ bool object_move_in_view_plane(const VisualizationView& view,
         !project_visualization_point(view, rprobe, rtip) ||
         !project_visualization_point(view, uprobe, utip))
         return false;
-    // Screen basis: right axis projected (x), and screen-up is -y for the up axis.
     const double rx = double(rtip.x) - double(base.x), ry = double(rtip.y) - double(base.y);
     const double ux = double(utip.x) - double(base.x), uy = double(utip.y) - double(base.y);
-    // Invert the 2x2 mapping [rx ux; ry uy] * (a, b) = (screen_dx, screen_dy) so a
-    // grab-style drag moves the object with the cursor.
     const double det = rx * uy - ux * ry;
     if (!std::isfinite(det) || std::abs(det) < 1e-6)
         return false;
-    // [rx ux; ry uy] * (a,b) = probe * (screen_dx, screen_dy).
-    const double a = (probe * screen_dx * uy - probe * screen_dy * ux) / det;  // along right
-    const double b = (rx * probe * screen_dy - ry * probe * screen_dx) / det;  // along up
+    const double a = (probe * screen_dx * uy - probe * screen_dy * ux) / det;
+    const double b = (rx * probe * screen_dy - ry * probe * screen_dx) / det;
     if (!std::isfinite(a) || !std::isfinite(b))
         return false;
     delta = {right[0] * a + up[0] * b, right[1] * a + up[1] * b, right[2] * a + up[2] * b};
@@ -167,8 +159,6 @@ bool object_move_along_axis(const VisualizationView& view, const std::array<doub
     const Vec3 unit{axis[0] / length, axis[1] / length, axis[2] / length};
     if (!finite(unit))
         return false;
-    // A 50-unit probe keeps the projected span well above float noise without
-    // pushing the tip far from the object.
     const double probe = 50.0;
     const Vec3 tip{origin[0] + unit[0] * probe, origin[1] + unit[1] * probe,
                    origin[2] + unit[2] * probe};
@@ -179,11 +169,9 @@ bool object_move_along_axis(const VisualizationView& view, const std::array<doub
     const double span_x = double(end.x) - double(base.x);
     const double span_y = double(end.y) - double(base.y);
     const double span = std::sqrt(span_x * span_x + span_y * span_y);
-    // The axis aimed at the camera collapses to a point; dragging an invisible
-    // handle must never move the object by an unbounded amount.
     if (!std::isfinite(span) || span < 0.5)
         return false;
-    const double sx = span_x / probe, sy = span_y / probe; // screen pixels per world unit
+    const double sx = span_x / probe, sy = span_y / probe;
     const double denominator = sx * sx + sy * sy;
     if (!std::isfinite(denominator) || denominator <= 0)
         return false;
@@ -198,7 +186,6 @@ bool object_move_along_axis(const VisualizationView& view, const std::array<doub
 double object_rotate_from_drag(double base_yaw, double screen_dx) noexcept {
     if (!std::isfinite(base_yaw) || !std::isfinite(screen_dx))
         return base_yaw;
-    // ~0.5 degrees per pixel; positive drag turns right (increasing yaw).
     return std::remainder(base_yaw + screen_dx * 0.5, 360.0);
 }
 
@@ -206,7 +193,6 @@ double object_scale_from_drag(double base_scale, double screen_dy, double min_sc
                               double max_scale) noexcept {
     if (!std::isfinite(base_scale) || !std::isfinite(screen_dy) || base_scale <= 0)
         return base_scale;
-    // Drag up (negative dy) grows the object.
     const double factor = std::exp(-screen_dy / 200.0);
     const double result = base_scale * factor;
     if (!std::isfinite(result))
@@ -351,9 +337,8 @@ bool object_drop_step(DropState& state, double dt, double gravity, double floor_
         return false;
     if (state.resting)
         return false;
-    // Bound dt so a long stall cannot integrate a huge step and tunnel.
     const double step = std::clamp(dt, 0.0, 0.05);
-    state.velocity -= gravity * step;  // positive gravity accelerates downward
+    state.velocity -= gravity * step;
     state.z += state.velocity * step;
     if (state.z <= floor_z) {
         state.z = floor_z;
@@ -367,4 +352,4 @@ bool object_drop_step(DropState& state, double dt, double gravity, double floor_
     return true;
 }
 
-} // namespace dolly
+}

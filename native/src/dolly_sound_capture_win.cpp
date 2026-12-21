@@ -15,7 +15,6 @@
 
 namespace dolly {
 namespace {
-// Addresses are published only after exact-profile or unique AOB resolution.
 dolly_sound_compat::Resolution sound_symbols{};
 constexpr unsigned kCapacity = 8192;
 constexpr unsigned kMaxVoices = 4096;
@@ -34,8 +33,6 @@ std::uintptr_t sound_base = 0;
 std::atomic<bool> installed{false};
 std::atomic<bool> recording{false};
 std::atomic<unsigned> inflight{0};
-// Interface voices are declined while this QPC deadline is in the future. Dolly
-// arms it immediately before its own replay pause/resume console commands.
 std::atomic<std::uint64_t> ui_silence_until_qpc{0};
 constexpr unsigned kUiSilenceMaxMs = 2000;
 std::atomic<std::uint64_t> dropped{0};
@@ -51,10 +48,8 @@ unsigned head = 0, tail = 0;
 LARGE_INTEGER frequency{};
 thread_local char current_event[128]{};
 
-// True while the armed window covers this voice. Called on the audio thread
-// before any voice is allocated.
 bool sound_ui_voice_silenced(const char* asset) noexcept {
-    (void)asset;  // The window is the rule; the asset is kept for diagnostics.
+    (void)asset;
     const auto until = ui_silence_until_qpc.load(std::memory_order_acquire);
     if (!until)
         return false;
@@ -62,7 +57,6 @@ bool sound_ui_voice_silenced(const char* asset) noexcept {
     QueryPerformanceCounter(&now);
     if (ui_voice_silenced(std::uint64_t(now.QuadPart), until))
         return true;
-    // Expire once, so a finished transition leaves no armed state behind.
     std::uint64_t expected = until;
     ui_silence_until_qpc.compare_exchange_strong(expected, 0, std::memory_order_acq_rel,
                                                  std::memory_order_relaxed);
@@ -211,10 +205,6 @@ void drain() noexcept {
 }
 std::int64_t __fastcall voice_start_hook(std::uint64_t first, void* parameters,
                                          const char* asset) noexcept {
-    // Declining before the original call makes this a mute rather than a filter:
-    // the voice is never allocated, so nothing is mixed, rendered or captured.
-    // A negative slot is the same "no voice" result the engine returns when it
-    // cannot allocate one, which every caller already handles.
     if (sound_ui_voice_silenced(asset))
         return kNoVoice;
     const auto slot = original_voice_start(first, parameters, asset);
@@ -232,8 +222,6 @@ std::int64_t __fastcall voice_start_hook(std::uint64_t first, void* parameters,
         entry.slot = std::int32_t(slot);
         entry.voice_id = -1;
         const auto parameter_address = reinterpret_cast<std::uintptr_t>(parameters);
-        // Initial gain and legacy ramp-time metadata are profile-specific floats.
-        // The nearby pitch percentage is an integer, not this rate column.
         read(parameter_address + sound_symbols.parameter_volume_offset, entry.source_volume);
         read(parameter_address + sound_symbols.parameter_rate_offset, entry.source_rate_parameter);
         read(parameter_address, entry.source_x);
@@ -357,10 +345,8 @@ void poll_released_voices() noexcept {
         enqueue(entry);
     }
 }
-} // namespace
+}
 
-// Read a bounded PE section snapshot: scans never dereference arbitrary image
-// memory and allocation/read failure simply leaves this optional feature off.
 bool resolve_sound_image(void* module, bool exact, dolly_sound_compat::Resolution& symbols) {
     const auto base = reinterpret_cast<std::uintptr_t>(module);
     IMAGE_DOS_HEADER dos{};
@@ -508,9 +494,6 @@ void* host_framerate_cvar = nullptr;
 std::atomic<bool> movie_installed{false};
 std::atomic<std::uintptr_t> movie_reader_base{0};
 
-// The recorder's field-clock getter (fcf00) returns output_frame / movie_fps.
-// Secondary slot0 is the adjusting destructor thunk, used only as an identity
-// check. Read the frame clock rather than the writer's512-sample block edges.
 bool read_movie_audio(std::uintptr_t base, MovieAudioSample& sample) noexcept {
     __try {
         const bool season2 = reinterpret_cast<std::uintptr_t>(host_framerate_cvar) ==
@@ -578,13 +561,11 @@ float __fastcall movie_get_framerate_hook(void* self) noexcept {
     }
     return movie_framerate(self);
 }
-} // namespace
+}
 
 bool movie_audio_install(void* engine_module, void* sound_module, bool exact_pcm_pair, bool season2, bool build6861,
                          bool build6864, bool build6866, bool build6905, bool build6912, bool build6913,
                          bool build6915) noexcept {
-    // A second call only adds the sample map: soundsystem.dll can load after
-    // the accessor was redirected, and the map needs the reviewed pair.
     const bool installed_before = movie_installed.load(std::memory_order_acquire);
     const bool add_reader = exact_pcm_pair && sound_module &&
                             !movie_reader_base.load(std::memory_order_acquire);
@@ -609,8 +590,6 @@ bool movie_audio_install(void* engine_module, void* sound_module, bool exact_pcm
         host_framerate_cvar = reinterpret_cast<void*>(base + layout.host_cvar);
     }
     if (add_reader) {
-        // Read-only clock support is restricted to the reviewed engine/sound
-        // pair. The native video frame samples this same stream clock.
         const auto time_slot = reinterpret_cast<void**>(base + layout.audio_table);
         const auto frame_slot = reinterpret_cast<void**>(base + layout.table + 6 * 8);
         constexpr unsigned char frame_getter[] = {0x48, 0x8b, 0x81, 0xd8, 0, 0, 0, 0xc3};
@@ -631,8 +610,6 @@ bool movie_audio_install(void* engine_module, void* sound_module, bool exact_pcm
         VirtualProtect(slot, sizeof(void*), old, &ignored);
         movie_installed.store(true, std::memory_order_release);
     }
-    // Publish a process-scoped capability marker. The desktop can then refuse a
-    // fixed-step audio take before it records the wrong speed.
     wchar_t temp[MAX_PATH]{};
     const DWORD length = GetTempPathW(MAX_PATH, temp);
     if (length) {
@@ -681,7 +658,7 @@ bool sound_capture_open_outputs(const wchar_t* csv_path, void*& csv,
                                     CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
         if (states == INVALID_HANDLE_VALUE) {
             CloseHandle(events);
-            DeleteFileW(csv_path); // Created by this call (CREATE_NEW).
+            DeleteFileW(csv_path);
             return false;
         }
         csv = events;
@@ -786,8 +763,6 @@ bool sound_silence_ui_voices(unsigned milliseconds) noexcept {
     QueryPerformanceCounter(&now);
     const auto until = std::uint64_t(now.QuadPart) +
                        std::uint64_t(frequency.QuadPart) * clamped / 1000;
-    // Repeated arming extends the window instead of shortening it, so a burst of
-    // pause/resume commands keeps one continuous window open.
     auto current = ui_silence_until_qpc.load(std::memory_order_relaxed);
     while (until > current &&
            !ui_silence_until_qpc.compare_exchange_weak(current, until,
@@ -823,4 +798,4 @@ const char* sound_capture_error() noexcept {
     default: return "";
     }
 }
-} // namespace dolly
+}

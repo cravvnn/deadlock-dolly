@@ -26,7 +26,7 @@ bool ascii_iequals(std::string_view a, std::string_view b) noexcept {
     return true;
 }
 
-} // namespace
+}
 
 float evaluate_sdf_density(const FogVolume& volume, const float p[3]) noexcept {
     if (!p || volume.active_weight <= 0.001f || volume.density <= 0.0f)
@@ -112,4 +112,4 @@ BackendSelection select_backend(std::string_view client_sha256,
     return out;
 }
 
-} // namespace dolly::fog
+}

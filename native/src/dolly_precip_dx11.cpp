@@ -140,19 +140,18 @@ KindStyle kind_style(PrecipitationKind kind) noexcept {
     }
 }
 
-// What looks 1 and 2 change per kind. Look 0 reads none of it.
 struct LookStyle {
-    float count;      // flakes, times the look-0 count
-    float exposure;   // streak exposure, times the kind's
-    float aspect;     // longest streak, in flake radii
-    float extinction; // 1/u: how fast particles dissolve into the haze with distance
-    float fog[3];     // the haze albedo they dissolve into
-    float fine_share; // look 2: share of particles that are fine specks
-    float fine_size;  // their radius, times the kind's size
+    float count;
+    float exposure;
+    float aspect;
+    float extinction;
+    float fog[3];
+    float fine_share;
+    float fine_size;
     float fine_alpha, big_alpha;
-    float blur_floor; // a streak never dims below this share of its flake's opacity
-    float opacity;    // times the kind's opacity
-    float size;       // times the kind's size
+    float blur_floor;
+    float opacity;
+    float size;
 };
 
 LookStyle look_style(PrecipitationKind kind, uint32_t look, float rate,
@@ -163,12 +162,10 @@ LookStyle look_style(PrecipitationKind kind, uint32_t look, float rate,
     const bool two = look >= 2;
     switch (kind) {
     case PrecipitationKind::Snow:
-        // A heavier fall has a thicker veil behind it.
         s = {two ? 3.4f : 1.8f, 0.9f, 5.6f, 0.00028f + 0.00014f * std::clamp(rate, 0.0f, 2.0f),
              {0.80f, 0.84f, 0.90f}, 0.70f, 0.45f, 0.98f, 1.0f, 0.65f, 1.8f, 1.15f};
         break;
     case PrecipitationKind::Sand:
-        // Readable, varied, wind-streaked sand grains; High adds a finer micro-silt layer.
         s = {(two ? 5.0f : 2.4f) * (high_quality ? 1.3f : 1.0f), 1.25f, 11.5f, 0.00038f,
              {0.76f, 0.62f, 0.42f}, high_quality ? 0.74f : 0.68f, 0.58f, 0.92f, 0.96f, 0.66f,
              high_quality ? 3.9f : 3.6f, 1.18f};
@@ -210,7 +207,7 @@ void normalized_delta(const float a[3], const float b[3], float out[4]) noexcept
         out[i] = l > 1e-9f ? d[i] / l : 0.0f;
 }
 
-} // namespace
+}
 
 uint32_t precipitation_flake_count(const PrecipitationParams& params) noexcept {
     if (params.kind == PrecipitationKind::None || !(params.rate > 0.0f))
@@ -225,7 +222,7 @@ uint32_t precipitation_flake_count(const PrecipitationParams& params) noexcept {
 }
 
 struct PrecipitationRendererDX11::Impl {
-    ComPtr<ID3D11Device> device; // creates the test looks on first use
+    ComPtr<ID3D11Device> device;
     ComPtr<ID3D11VertexShader> vs[kPrecipitationLooks];
     ComPtr<ID3D11PixelShader> ps[kPrecipitationLooks];
     ComPtr<ID3D11Buffer> constants;
@@ -247,8 +244,6 @@ bool PrecipitationRendererDX11::initialize(ID3D11Device* device, std::string* ou
         return false;
     }
     impl_->device = device;
-    // Only the shipped look is created here (embedded at build time); the others are
-    // created by render() the first time a test asks for them.
     if (!ensure_look(kShippedPrecipitationLook, out_error)) {
         shutdown();
         return false;
@@ -365,9 +360,7 @@ bool PrecipitationRendererDX11::render(ID3D11DeviceContext* ctx,
     cb.camera_pos[2] = camera.position[2];
     cb.camera_pos[3] = camera.reversed_z ? 1.0f : 0.0f;
 
-    // Camera basis from the inverse view-projection, so it matches the projection exactly.
     float c0[3], cx[3], cy[3];
-    // With a GPU-built view the shader derives its own basis; the CPU matrices are unset.
     if (!camera.gpu_view) {
         unproject(camera.inv_view_proj, 0.0f, 0.0f, 0.5f, c0);
         unproject(camera.inv_view_proj, 1.0f, 0.0f, 0.5f, cx);
@@ -469,4 +462,4 @@ bool PrecipitationRendererDX11::render(ID3D11DeviceContext* ctx,
     return true;
 }
 
-} // namespace dolly::env
+}
