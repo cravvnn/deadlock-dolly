@@ -267,19 +267,27 @@ float4 ps_god_rays(VOut i) : SV_Target {
     float intensity = g_w2_a.z;
     float decay = g_w2_a.w;
     bool has_depth = g_w2_b.y > 0.5;
+    uint dw = 1u, dh = 1u;
+    if (has_depth)
+        t1.GetDimensions(dw, dh);
+    float2 dims = max(float2(dw, dh), float2(1.0, 1.0));
+    float2 half_px = 0.5 / dims;
+    int2 max_q = max(int2(dw, dh) - 1, int2(0, 0));
     float jitter = frac(52.9829189 * frac(dot(i.pos.xy, float2(0.06711056, 0.00583715))));
     float2 delta = (sun_uv - uv) * (1.0 / 48.0) * 0.90;
     float2 cur = uv + delta * jitter;
     float illum = 1.0;
     float3 acc = 0.0;
-    [unroll] for (int s = 0; s < 48; ++s) {
+    [loop] for (int s = 0; s < 48; ++s) {
         cur += delta;
         if (cur.x < 0.0 || cur.x > 1.0 || cur.y < 0.0 || cur.y > 1.0)
             break;
         float3 sc = decode(t0.SampleLevel(linear_clamp, cur, 0.0).rgb);
         float sky_mask = 1.0;
         if (has_depth) {
-            float d = read_depth_uv(cur);
+            float2 clamped = clamp(cur, half_px, 1.0 - half_px);
+            int2 q = clamp(int2(floor(clamped * dims)), int2(0, 0), max_q);
+            float d = t1.Load(int3(q, 0)).r;
             sky_mask = is_sky_depth(d) ? 1.0 : 0.0;
         }
         float luma = dot(sc, LUMA);
