@@ -4,6 +4,7 @@
 #include "dolly_scene_sandbox_runtime.hpp"
 #include "dolly_lite.hpp"
 #include "dolly_rail_design.hpp"
+#include "dolly_rail_icons.h"
 #include "dolly_visualization_runtime.hpp"
 #include "dolly_ui_tokens_generated.hpp"
 #include "imgui_internal.h"
@@ -195,16 +196,10 @@ bool kara_is_dock_hot() {
            ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows);
 }
 void send_anim_playhead(RailDesignState& d, double time_s) {
-    CameraPose tp{};
-    tp[0] = 1;
-    tp[1] = time_s;
-    d.send(EditorAction::SceneAnimTimeline, 0, &tp);
+    d.send_pose(EditorAction::SceneAnimTimeline, 0, {1, time_s});
 }
 void send_stage_loop(RailDesignState& d, bool next_on) {
-    CameraPose tp{};
-    tp[0] = 2;
-    tp[1] = next_on ? 1 : 0;
-    d.send(EditorAction::SceneAnimTimeline, 0.0, &tp);
+    d.send_pose(EditorAction::SceneAnimTimeline, 0.0, {2, next_on ? 1 : 0});
 }
 void curve_tooltip(float scale, const char* title, const char* value, const char* help) {
     using namespace ImGui;
@@ -494,102 +489,37 @@ bool kara_box_btn(ImDrawList* dl, ImVec2 p0, ImVec2 p1, float s, float w_design,
 }
 
 void draw_kara_video_icon(ImDrawList* dl, ImVec2 center, float size, ImU32 col, float sw) {
-    const float u = size / 18.f, ox = center.x - 9.f * u, oy = center.y - 9.f * u;
-    auto P = [&](float x, float y) { return ImVec2(ox + x * u, oy + y * u); };
-    dl->AddRect(P(2.0f, 4.0f), P(12.0f, 14.0f), col, 1.5f * u, 0, sw);
-    const ImVec2 lens[4]{P(12.0f, 7.5f), P(16.6f, 4.9f), P(16.6f, 13.1f), P(12.0f, 10.5f)};
-    dl->AddPolyline(lens, 4, col, ImDrawFlags_None, sw);
+    rail_icons::DrawMiniCam(dl, center, 1.f, col, size, sw);
 }
-
 void draw_kara_camera_outline(ImDrawList* dl, ImVec2 center, float size, ImU32 col, float sw) {
-    const float u = size / 18.f, ox = center.x - 9.f * u, oy = center.y - 9.f * u;
-    auto P = [&](float x, float y) { return ImVec2(ox + x * u, oy + y * u); };
-    const ImVec2 body[8]{P(2.0f, 5.8f), P(5.0f, 5.8f), P(6.3f, 3.8f), P(11.7f, 3.8f),
-                         P(13.0f, 5.8f), P(16.0f, 5.8f), P(16.0f, 14.2f), P(2.0f, 14.2f)};
-    dl->AddPolyline(body, 8, col, ImDrawFlags_Closed, sw);
-    dl->AddCircle(P(9.0f, 9.9f), 2.55f * u, col, 16, sw);
+    rail_icons::DrawGlyphOps(dl, center, size / 18.f, col,
+                             "p -7 -3.2 -4 -3.2 -2.7 -5.2 2.7 -5.2 4 -3.2 7 -3.2 7 5.2 -7 5.2 ; C 0 0.9 2.55",
+                             sw / (size / 18.f));
 }
-
-void draw_kara_expand_icon(ImDrawList* dl, ImVec2 center, float size, ImU32 col, float sw,
-                           bool shrink) {
-    const float u = size / 18.f, ox = center.x - 9.f * u, oy = center.y - 9.f * u;
-    auto P = [&](float x, float y) { return ImVec2(ox + x * u, oy + y * u); };
-    if (!shrink) {
-        const ImVec2 a1[3]{P(10.5f, 3.5f), P(14.5f, 3.5f), P(14.5f, 7.5f)};
-        const ImVec2 a2[3]{P(7.5f, 14.5f), P(3.5f, 14.5f), P(3.5f, 10.5f)};
-        dl->AddPolyline(a1, 3, col, ImDrawFlags_None, sw);
-        dl->AddPolyline(a2, 3, col, ImDrawFlags_None, sw);
-    } else {
-        const ImVec2 a1[3]{P(10.0f, 4.0f), P(10.0f, 8.0f), P(14.0f, 8.0f)};
-        const ImVec2 a2[3]{P(8.0f, 14.0f), P(8.0f, 10.0f), P(4.0f, 10.0f)};
-        dl->AddPolyline(a1, 3, col, ImDrawFlags_None, sw);
-        dl->AddPolyline(a2, 3, col, ImDrawFlags_None, sw);
-    }
-    dl->AddLine(P(14.5f, 3.5f), P(10.0f, 8.0f), col, sw);
-    dl->AddLine(P(3.5f, 14.5f), P(8.0f, 10.0f), col, sw);
+void draw_kara_expand_icon(ImDrawList* dl, ImVec2 center, float size, ImU32 col, float sw, bool shrink) {
+    rail_icons::DrawGlyphOps(
+        dl, center, size / 18.f, col,
+        shrink ? "P 1 -5 1 -1 5 -1 ; P -1 5 -1 1 -5 1 ; L 5.5 -5.5 1 -1 L -5.5 5.5 -1 1"
+               : "P 1.5 -5.5 5.5 -5.5 5.5 -1.5 ; P -1.5 5.5 -5.5 5.5 -5.5 1.5 ; L 5.5 -5.5 1 -1 L -5.5 5.5 -1 1",
+        sw / (size / 18.f));
 }
-
 void draw_kara_trash_icon(ImDrawList* dl, ImVec2 center, float size, ImU32 col, float sw) {
-    const float u = size / 18.f, ox = center.x - 9.f * u, oy = center.y - 9.f * u;
-    auto P = [&](float x, float y) { return ImVec2(ox + x * u, oy + y * u); };
-    dl->AddLine(P(3.5f, 5.2f), P(14.5f, 5.2f), col, sw);
-    const ImVec2 lid[4]{P(6.8f, 5.2f), P(6.8f, 3.4f), P(11.2f, 3.4f), P(11.2f, 5.2f)};
-    const ImVec2 cup[4]{P(4.8f, 5.2f), P(5.5f, 14.4f), P(12.5f, 14.4f), P(13.2f, 5.2f)};
-    dl->AddPolyline(lid, 4, col, ImDrawFlags_None, sw);
-    dl->AddPolyline(cup, 4, col, ImDrawFlags_None, sw);
-    dl->AddLine(P(7.5f, 7.6f), P(7.7f, 12.2f), col, sw);
-    dl->AddLine(P(10.5f, 7.6f), P(10.3f, 12.2f), col, sw);
+    rail_icons::DrawGlyphOps(dl, center, size / 18.f, col,
+                             "L -5.5 -3.8 5.5 -3.8 P -2.2 -3.8 -2.2 -5.6 2.2 -5.6 2.2 -3.8 ; "
+                             "P -4.2 -3.8 -3.5 5.4 3.5 5.4 4.2 -3.8 ; L -1.5 -1.4 -1.3 3.2 L 1.5 -1.4 1.3 3.2",
+                             sw / (size / 18.f));
 }
-
 void draw_kara_undo_icon(ImDrawList* dl, ImVec2 center, float size, ImU32 col, float sw, bool redo) {
-    const float u = size / 18.f, dir = redo ? 1.f : -1.f;
-    auto P = [&](float dx, float dy) { return ImVec2(center.x + dx * dir * u, center.y + dy * u); };
-    const ImVec2 head[3]{P(1.4f, -4.4f), P(4.4f, -1.6f), P(1.4f, 1.2f)};
-    const ImVec2 arc[5]{P(4.2f, -1.6f), P(-2.2f, -1.6f), P(-4.5f, 0.2f), P(-4.5f, 3.0f), P(-1.8f, 4.4f)};
-    dl->AddPolyline(head, 3, col, ImDrawFlags_None, sw);
-    dl->AddPolyline(arc, 5, col, ImDrawFlags_None, sw);
+    rail_icons::DrawGlyphOps(
+        dl, center, size / 18.f, col,
+        redo ? "P 1.4 -4.4 4.4 -1.6 1.4 1.2 ; P 4.2 -1.6 -2.2 -1.6 -4.5 0.2 -4.5 3 -1.8 4.4 ;"
+             : "P -1.4 -4.4 -4.4 -1.6 -1.4 1.2 ; P -4.2 -1.6 2.2 -1.6 4.5 0.2 4.5 3 1.8 4.4 ;",
+        sw / (size / 18.f));
 }
-
 void draw_kara_transport_icon(ImDrawList* dl, ImVec2 c, float s, ImU32 col, int kind) {
-    const float sw = 1.35f * s;
-    switch (kind) {
-    case 0:
-        dl->AddLine(ImVec2(c.x - 4.5f * s, c.y - 4.5f * s), ImVec2(c.x - 4.5f * s, c.y + 4.5f * s), col, sw);
-        dl->AddTriangle(ImVec2(c.x - 2.f * s, c.y), ImVec2(c.x + 4.5f * s, c.y - 4.2f * s),
-                        ImVec2(c.x + 4.5f * s, c.y + 4.2f * s), col, sw);
-        break;
-    case 1: case 3: {
-        const float dir = kind == 1 ? 1.f : -1.f;
-        const ImVec2 p[3]{ImVec2(c.x + 2.2f * dir * s, c.y - 4.2f * s),
-                          ImVec2(c.x - 2.2f * dir * s, c.y),
-                          ImVec2(c.x + 2.2f * dir * s, c.y + 4.2f * s)};
-        dl->AddPolyline(p, 3, col, ImDrawFlags_None, sw);
-        break;
-    }
-    case 2:
-        dl->AddTriangle(ImVec2(c.x - 3.5f * s, c.y - 4.8f * s), ImVec2(c.x + 4.8f * s, c.y),
-                        ImVec2(c.x - 3.5f * s, c.y + 4.8f * s), col, sw);
-        break;
-    case 4:
-        dl->AddTriangle(ImVec2(c.x + 2.f * s, c.y), ImVec2(c.x - 4.5f * s, c.y - 4.2f * s),
-                        ImVec2(c.x - 4.5f * s, c.y + 4.2f * s), col, sw);
-        dl->AddLine(ImVec2(c.x + 4.5f * s, c.y - 4.5f * s), ImVec2(c.x + 4.5f * s, c.y + 4.5f * s), col, sw);
-        break;
-    case 5: {
-        const ImVec2 top[4]{ImVec2(c.x - 4.5f * s, c.y - 1.f * s), ImVec2(c.x - 4.5f * s, c.y - 3.5f * s),
-                            ImVec2(c.x + 3.5f * s, c.y - 3.5f * s), ImVec2(c.x + 1.5f * s, c.y - 5.5f * s)};
-        const ImVec2 bot[4]{ImVec2(c.x + 4.5f * s, c.y + 1.f * s), ImVec2(c.x + 4.5f * s, c.y + 3.5f * s),
-                            ImVec2(c.x - 3.5f * s, c.y + 3.5f * s), ImVec2(c.x - 1.5f * s, c.y + 5.5f * s)};
-        dl->AddPolyline(top, 4, col, ImDrawFlags_None, sw);
-        dl->AddPolyline(bot, 4, col, ImDrawFlags_None, sw);
-        break;
-    }
-    case 6:
-        dl->AddRectFilled(ImVec2(c.x - 3.8f * s, c.y - 4.5f * s), ImVec2(c.x - 1.2f * s, c.y + 4.5f * s), col, s);
-        dl->AddRectFilled(ImVec2(c.x + 1.2f * s, c.y - 4.5f * s), ImVec2(c.x + 3.8f * s, c.y + 4.5f * s), col, s);
-        break;
-    default: break;
-    }
+    static constexpr int kMap[7]{0, 1, 2, 4, 5, 6, 3};
+    if (kind >= 0 && kind < 7)
+        rail_icons::DrawTransportGlyph(dl, c, s, kMap[kind], col, false, true);
 }
 
 void kara_draw_side_resizer(ImDrawList* dl, const KaraCurveLayout& L, RailDesignState& d) {
@@ -1533,9 +1463,7 @@ void OverlayPanel::toggle_curve_playback(const EditorSnapshot& state, const Edit
             cinematic_token_ = prev.token;
         if (!++cinematic_token_)
             ++cinematic_token_;
-        CameraPose p{};
-        p[0] = list.revision;
-        if (d.send(EditorAction::PrepareCinematic, cinematic_token_, &p)) {
+        if (d.send_pose(EditorAction::PrepareCinematic, cinematic_token_, {list.revision})) {
             cinematic_revision_ = list.revision;
             cinematic_preparing_ = true;
         }
@@ -2932,10 +2860,7 @@ void OverlayPanel::draw_curve_anim_workspace(const EditorSnapshot& state,
     auto send_easing = [&](int index, anim::Easing easing) {
         if (!editable || index < 0 || !has_key(index) || (key_easing(index) == easing && !key_bezier(index).on))
             return;
-        CameraPose p{};
-        p[0] = 2;
-        p[1] = double(easing);
-        if (d.send(key_action, double(index), &p))
+        if (d.send_pose(key_action, double(index), {2, double(easing)}))
             hold(3, index)->easing = int(easing);
     };
     auto send_value = [&](int index, double value, bool retime, double time, double original_time) {
@@ -3434,9 +3359,7 @@ void OverlayPanel::draw_curve_anim_workspace(const EditorSnapshot& state,
                     else if (result.same(anim::bezier_preset(anim::Easing::Smooth)))
                         send_easing(owner, anim::Easing::Smooth);
                     else {
-                        CameraPose p{};
-                        p[0] = 5; p[1] = result.x1; p[2] = result.y1; p[3] = result.x2; p[4] = result.y2;
-                        if (d.send(key_action, double(owner), &p)) {
+                        if (d.send_pose(key_action, double(owner), {5, result.x1, result.y1, result.x2, result.y2})) {
                             auto* held = hold(2, owner);
                             held->handles[0] = result.x1; held->handles[1] = result.y1;
                             held->handles[2] = result.x2; held->handles[3] = result.y2;
@@ -3732,8 +3655,7 @@ void OverlayPanel::draw_curve_speed_workspace(const EditorSnapshot& state,
     auto send = [&](double index, std::uint32_t op, double a = 0, double b = 0, double c = 0) {
         if (!editable)
             return false;
-        CameraPose p{double(op), a, b, c, 0, 0, 0};
-        return d.send(EditorAction::SceneAnimSpeed, index, &p);
+        return d.send_pose(EditorAction::SceneAnimSpeed, index, {double(op), a, b, c, 0, 0, 0});
     };
     static const char* const kEaseNames[sc::kEases]{"Linear", "Smooth", "Step"};
 

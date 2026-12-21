@@ -578,35 +578,9 @@ bool Button(const char* label, float w, Btn type, bool disabled, Align align,
     return pressed;
 }
 
-bool ChevronButton(const char* idStr, Dir dir, bool disabled, bool fieldFill) {
-    ImRect r = Place(34.0f, 34.0f);
-    ImGuiID id = ImGui::GetID(idStr);
-    if (!ImGui::ItemAdd(r, id))
-        return false;
-    bool hov = false, held = false, pressed = false;
-    if (!disabled)
-        pressed = SafeButtonBehavior(r, id, &hov, &held);
-    else
-        ClaimHover(r, id);
-    if (hov && !disabled)
-        ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-    const HoverPress hp = HoverT(id, !disabled && hov, !disabled && held);
-    const ImVec4 rest_fill = fieldFill ? theme::bg_field_soft : theme::button_default;
-    ImVec4 fill = disabled
-                      ? theme::bg_field_soft
-                      : theme::Mix(theme::Mix(rest_fill, theme::button_hover, hp.hover),
-                                   theme::button_pressed, hp.press);
-    ImDrawList* dl = DL();
-    dl->AddRectFilled(r.Min, r.Max, C(fill), 4.0f * S());
-    ImU32 col = C(disabled ? theme::icon_disabled : theme::text_primary);
-    if (dir == Dir::Left)
-        Stroke(dl, r.Min, {ImVec2(19, 13.5f), ImVec2(15, 17), ImVec2(19, 20.5f)}, 1.0f, col);
-    else
-        Stroke(dl, r.Min, {ImVec2(15, 13.5f), ImVec2(19, 17), ImVec2(15, 20.5f)}, 1.0f, col);
-    return pressed;
-}
-
-bool ArrowButton(const char* idStr, Dir dir, bool quiet, bool disabled) {
+namespace {
+bool DirButton(const char* idStr, Dir dir, bool quiet, bool disabled, bool fieldFill,
+               float strokeW) {
     ImRect r = Place(34.0f, 34.0f);
     ImGuiID id = ImGui::GetID(idStr);
     if (!ImGui::ItemAdd(r, id))
@@ -621,22 +595,108 @@ bool ArrowButton(const char* idStr, Dir dir, bool quiet, bool disabled) {
     const HoverPress hp = HoverT(id, !disabled && hov, !disabled && held);
     ImDrawList* dl = DL();
     if (!quiet) {
-        ImVec4 fill = disabled
-                          ? theme::bg_field_soft
-                          : theme::Mix(theme::Mix(theme::button_default, theme::button_hover, hp.hover),
-                                       theme::button_pressed, hp.press);
+        const ImVec4 rest = fieldFill ? theme::bg_field_soft : theme::button_default;
+        const ImVec4 fill = disabled ? theme::bg_field_soft
+                                     : theme::Mix(theme::Mix(rest, theme::button_hover, hp.hover),
+                                                  theme::button_pressed, hp.press);
         dl->AddRectFilled(r.Min, r.Max, C(fill), 4.0f * S());
     }
-    ImU32 col = C(disabled ? theme::icon_disabled
-                           : quiet ? theme::Mix(theme::text_muted, theme::text_primary, hp.hover)
-                                   : theme::text_primary);
-    if (dir == Dir::Left)
+    const ImU32 col = C(disabled ? theme::icon_disabled
+                                 : quiet ? theme::Mix(theme::text_muted, theme::text_primary, hp.hover)
+                                         : theme::text_primary);
+    if (strokeW <= 1.1f) {
+        if (dir == Dir::Left)
+            Stroke(dl, r.Min, {ImVec2(19, 13.5f), ImVec2(15, 17), ImVec2(19, 20.5f)}, strokeW, col);
+        else
+            Stroke(dl, r.Min, {ImVec2(15, 13.5f), ImVec2(19, 17), ImVec2(15, 20.5f)}, strokeW, col);
+    } else if (dir == Dir::Left) {
         Stroke(dl, ImVec2(r.Min.x + 15.3f * S(), r.Min.y + 14.0f * S()),
-               {ImVec2(3, 0), ImVec2(0, 3), ImVec2(3, 6)}, 1.4f, col);
-    else
+               {ImVec2(3, 0), ImVec2(0, 3), ImVec2(3, 6)}, strokeW, col);
+    } else {
         Stroke(dl, ImVec2(r.Min.x + 15.8f * S(), r.Min.y + 14.0f * S()),
-               {ImVec2(0, 0), ImVec2(3, 3), ImVec2(0, 6)}, 1.4f, col);
+               {ImVec2(0, 0), ImVec2(3, 3), ImVec2(0, 6)}, strokeW, col);
+    }
     return pressed;
+}
+
+bool DrawListPopup(const char* popupId, const ImRect& anchor, int* current,
+                   const char* const* items, int count, const char* emptyText, float minPopW,
+                   bool defaultShadow, bool onlyOnChange, const char* itemId) {
+    bool changed = false;
+    const ListLook& L = DropdownListLook();
+    const int rows = emptyText ? 1 : std::max(1, count);
+    const float s = S(), pad = L.pad * s, rowH = L.rowH * s, pitch = rowH + L.rowGap * s;
+    const float popW = std::max(anchor.GetWidth(), minPopW * s);
+    const float popH = rowH * rows + (rows > 1 ? L.rowGap * s * (rows - 1) : 0.0f) + pad * 2.0f;
+    const float dispH = ImGui::GetIO().DisplaySize.y;
+    ImVec2 pos(anchor.Min.x, anchor.Max.y + L.gap * s);
+    if (dispH > 0.0f && pos.y + popH > dispH - (defaultShadow ? 8.0f * s : 0.0f))
+        pos.y = anchor.Min.y - L.gap * s - popH;
+    if (defaultShadow && dispH > 0.0f) {
+        const float minY = 8.0f * s;
+        pos.y = std::clamp(pos.y, minY, std::max(minY, dispH - popH - 8.0f * s));
+    }
+    ImGui::SetNextWindowPos(pos);
+    ImGui::SetNextWindowSize(ImVec2(popW, popH));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
+    ImGui::PushStyleVar(ImGuiStyleVar_PopupBorderSize, 0.0f);
+    if (ImGui::BeginPopup(popupId, ImGuiWindowFlags_NoBackground |
+                                       ImGuiWindowFlags_NoScrollWithMouse |
+                                       ImGuiWindowFlags_NoScrollbar)) {
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        ImVec2 p = ImGui::GetCursorScreenPos();
+        ImRect box(p, ImVec2(p.x + popW, p.y + popH));
+        if (L.shadow.w > 0.0f || defaultShadow)
+            DropShadow(dl, box, L.radius, L.shadow.w > 0.0f ? L.shadow : ImVec4(0, 0, 0, 0.45f),
+                       L.shadow.w > 0.0f ? L.shadowBlur : 18.0f,
+                       L.shadow.w > 0.0f ? L.shadowY : 4.0f);
+        dl->AddRectFilled(box.Min, box.Max, C(L.bg), L.radius * s);
+        if (L.border.w > 0.0f)
+            InsideStroke(dl, box, L.radius, C(L.border));
+        const float textY = (L.rowH - 18.0f) * 0.5f * s;
+        if (emptyText)
+            PaintText(dl, L.role, emptyText,
+                      ImVec2(box.Min.x + pad + L.textX * s, box.Min.y + pad + textY), 18.0f,
+                      C(L.textEmpty));
+        for (int i = 0; i < count; ++i) {
+            ImRect ir(ImVec2(box.Min.x + pad, box.Min.y + pad + pitch * i),
+                      ImVec2(box.Max.x - pad, box.Min.y + pad + pitch * i + rowH));
+            ImGui::PushID(i);
+            bool ih = false, ihd = false;
+            ImGuiID iid = ImGui::GetID(itemId);
+            ImGui::ItemAdd(ir, iid);
+            if (SafeButtonBehavior(ir, iid, &ih, &ihd)) {
+                if (current && (!onlyOnChange || *current != i)) {
+                    *current = i;
+                    changed = true;
+                }
+                ImGui::CloseCurrentPopup();
+            }
+            ImGui::PopID();
+            if (ih && defaultShadow)
+                ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+            const bool sel = current && *current == i;
+            if (ih || sel)
+                dl->AddRectFilled(ir.Min, ir.Max, C(ih ? L.rowHover : L.rowSelected),
+                                  L.rowRadius * s);
+            PaintText(dl, L.role, items[i], ImVec2(ir.Min.x + L.textX * s, ir.Min.y + textY),
+                      18.0f, C(ih || sel ? L.textSelected : L.text));
+        }
+        ImGui::SetCursorScreenPos(p);
+        ImGui::Dummy(ImVec2(popW, popH));
+        ImGui::EndPopup();
+    }
+    ImGui::PopStyleVar(2);
+    return changed;
+}
+}
+
+bool ChevronButton(const char* idStr, Dir dir, bool disabled, bool fieldFill) {
+    return DirButton(idStr, dir, false, disabled, fieldFill, 1.0f);
+}
+
+bool ArrowButton(const char* idStr, Dir dir, bool quiet, bool disabled) {
+    return DirButton(idStr, dir, quiet, disabled, false, 1.4f);
 }
 
 static void FieldChrome(ImDrawList* dl, const ImRect& r) {
@@ -710,63 +770,8 @@ bool Dropdown(const char* idStr, int* current, const char* const* items, int cou
                C(disabled ? theme::icon_disabled : theme::text_muted));
     }
 
-    bool changed = false;
-    const ListLook& L = DropdownListLook();
-    const int rows = emptyText ? 1 : listCount;
-    const float s = S(), pad = L.pad * s, rowH = L.rowH * s;
-    const float pitch = rowH + L.rowGap * s;
-    const float popW = r.GetWidth(),
-                popH = rowH * rows + (rows > 1 ? L.rowGap * s * (rows - 1) : 0.0f) + pad * 2.0f;
-    ImVec2 pos(r.Min.x, r.Max.y + L.gap * s);
-    if (pos.y + popH > ImGui::GetIO().DisplaySize.y)
-        pos.y = r.Min.y - L.gap * s - popH;
-    ImGui::SetNextWindowPos(pos);
-    ImGui::SetNextWindowSize(ImVec2(popW, popH));
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
-    ImGui::PushStyleVar(ImGuiStyleVar_PopupBorderSize, 0.0f);
-    if (ImGui::BeginPopup(popupId, ImGuiWindowFlags_NoBackground |
-                                       ImGuiWindowFlags_NoScrollWithMouse |
-                                       ImGuiWindowFlags_NoScrollbar)) {
-        ImDrawList* dl = ImGui::GetWindowDrawList();
-        ImVec2 p = ImGui::GetCursorScreenPos();
-        ImRect box(p, ImVec2(p.x + popW, p.y + popH));
-        if (L.shadow.w > 0.0f)
-            DropShadow(dl, box, L.radius, L.shadow, L.shadowBlur, L.shadowY);
-        dl->AddRectFilled(box.Min, box.Max, C(L.bg), L.radius * s);
-        if (L.border.w > 0.0f)
-            InsideStroke(dl, box, L.radius, C(L.border));
-        const float textY = (L.rowH - 18.0f) * 0.5f * s;
-        if (emptyText) {
-            PaintText(dl, L.role, emptyText,
-                      ImVec2(box.Min.x + pad + L.textX * s, box.Min.y + pad + textY), 18.0f,
-                      C(L.textEmpty));
-        }
-        for (int i = 0; i < listCount; ++i) {
-            ImRect ir(ImVec2(box.Min.x + pad, box.Min.y + pad + pitch * i),
-                      ImVec2(box.Max.x - pad, box.Min.y + pad + pitch * i + rowH));
-            ImGui::PushID(i);
-            ImGuiID iid = ImGui::GetID("##item");
-            ImGui::ItemAdd(ir, iid);
-            bool ih = false, ihd = false;
-            if (SafeButtonBehavior(ir, iid, &ih, &ihd)) {
-                *current = i;
-                changed = true;
-                ImGui::CloseCurrentPopup();
-            }
-            ImGui::PopID();
-            bool sel = current && *current == i;
-            if (ih || sel)
-                dl->AddRectFilled(ir.Min, ir.Max, C(ih ? L.rowHover : L.rowSelected),
-                                  L.rowRadius * s);
-            PaintText(dl, L.role, listItems[i], ImVec2(ir.Min.x + L.textX * s, ir.Min.y + textY),
-                      18.0f, C(ih || sel ? L.textSelected : L.text));
-        }
-        ImGui::SetCursorScreenPos(p);
-        ImGui::Dummy(ImVec2(popW, popH));
-        ImGui::EndPopup();
-    }
-    ImGui::PopStyleVar(2);
-    return changed;
+    return DrawListPopup(popupId, r, current, listItems, listCount, emptyText, 0.0f, false, false,
+                         "##item");
 }
 
 void Field(const char* value, float w, bool disabled) {
@@ -1060,74 +1065,94 @@ void ShortcutChip(const char* keys, float w) {
             ShowTooltip(tip);
 }
 
+namespace {
+int StepperArrows(ImDrawList* dl, const ImRect& r, float divX, const char* idStr, bool pDis,
+                  bool nDis, int nextVal, bool* outOpenDd = nullptr, ImRect* outDdRect = nullptr,
+                  bool ddDisabled = false) {
+    const float s = S();
+    const ImRect prevRect(ImVec2(divX + 2.0f * s, r.Min.y + 3.0f * s),
+                          ImVec2(divX + 30.0f * s, r.Max.y - 3.0f * s));
+    const ImRect nextRect(ImVec2(divX + 30.0f * s, r.Min.y + 3.0f * s),
+                          ImVec2(divX + 58.0f * s, r.Max.y - 3.0f * s));
+    int result = 0;
+    ImGui::PushID(idStr);
+    if (outOpenDd && outDdRect) {
+        ImGuiID ddId = ImGui::GetID("dd");
+        bool ddHov = false, ddHeld = false;
+        if (ImGui::ItemAdd(*outDdRect, ddId)) {
+            if (!ddDisabled && SafeButtonBehavior(*outDdRect, ddId, &ddHov, &ddHeld))
+                *outOpenDd = true;
+            if (ddDisabled)
+                ddHov = ClaimHover(*outDdRect, ddId);
+            if (ddHov && !ddDisabled)
+                ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+        }
+    }
+    auto hit_arrow = [&](const char* key, const ImRect& ar, bool dis, int code, bool& hov,
+                         bool& held) -> ImGuiID {
+        ImGuiID aid = ImGui::GetID(key);
+        if (ImGui::ItemAdd(ar, aid)) {
+            if (!dis && SafeButtonBehavior(ar, aid, &hov, &held))
+                result = code;
+            if (hov && !dis)
+                ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+        }
+        return aid;
+    };
+    bool pHov = false, pHeld = false, nHov = false, nHeld = false;
+    const ImGuiID prevId = hit_arrow("prev", prevRect, pDis, -1, pHov, pHeld);
+    const ImGuiID nextId = hit_arrow("next", nextRect, nDis, nextVal, nHov, nHeld);
+    ImGui::PopID();
+    auto paint_arrow = [&](ImGuiID aid, const ImRect& ar, bool dis, bool hov, bool held,
+                           bool isPrev) {
+        const HoverPress hp = HoverT(aid, !dis && hov, !dis && held);
+        if (hp.hover > 0.01f || hp.press > 0.01f) {
+            ImVec4 bg = theme::Mix(theme::button_default, theme::button_pressed, hp.press);
+            bg.w *= std::max(hp.hover, hp.press);
+            dl->AddRectFilled(ar.Min, ar.Max, C(bg), 4.0f * s);
+        }
+        const ImVec4 col = dis ? theme::icon_disabled
+                               : theme::Mix(theme::text_muted, theme::text_primary, hp.hover);
+        if (isPrev)
+            Stroke(dl, ImVec2(ar.Min.x + 12.0f * s, ar.Min.y + 10.0f * s),
+                   {ImVec2(4, 0), ImVec2(0, 4), ImVec2(4, 8)}, 1.3f, C(col));
+        else
+            Stroke(dl, ImVec2(ar.Min.x + 12.0f * s, ar.Min.y + 10.0f * s),
+                   {ImVec2(0, 0), ImVec2(4, 4), ImVec2(0, 8)}, 1.3f, C(col));
+    };
+    paint_arrow(prevId, prevRect, pDis, pHov, pHeld, true);
+    paint_arrow(nextId, nextRect, nDis, nHov, nHeld, false);
+    return result;
+}
+}
+
 int JoinedStepper(const char* idStr, int* current, const char* const* items, int count, float w,
                   bool disabled, ImTextureID leadingIcon, bool prevDisabled, bool nextDisabled) {
     const float s = S();
     const float bh = (g.row.active && g.row.h > 0.0f) ? std::min(34.0f, g.row.h) : 34.0f;
     ImRect r = Place(w, bh);
     ImGuiID baseId = ImGui::GetID(idStr);
-    const float arrowsW = 60.0f * s;
-    const ImRect ddRect(r.Min, ImVec2(r.Max.x - arrowsW, r.Max.y));
+    ImRect ddRect(r.Min, ImVec2(r.Max.x - 60.0f * s, r.Max.y));
     const float divX = std::round(ddRect.Max.x);
-    const ImRect prevRect(ImVec2(divX + 2.0f * s, r.Min.y + 3.0f * s),
-                          ImVec2(divX + 30.0f * s, r.Max.y - 3.0f * s));
-    const ImRect nextRect(ImVec2(divX + 30.0f * s, r.Min.y + 3.0f * s),
-                          ImVec2(divX + 58.0f * s, r.Max.y - 3.0f * s));
-
     ImDrawList* dl = DL();
+    char popupId[64];
+    snprintf(popupId, sizeof(popupId), "##jsdd%08x", baseId);
+    bool open_dd = false;
+    int result = 0;
     {
         AlphaScope dim(disabled);
         FieldChrome(dl, r);
         dl->AddLine(ImVec2(divX, r.Min.y + 1.0f * s), ImVec2(divX, r.Max.y - 1.0f * s),
                     C(theme::border_default), std::max(1.0f, std::round(s)));
-    }
-
-    int result = 0;
-    bool open_dd = false;
-    char popupId[64];
-    snprintf(popupId, sizeof(popupId), "##jsdd%08x", baseId);
-    ImGui::PushID(idStr);
-    ImGuiID ddId = ImGui::GetID("dd");
-    bool ddHov = false, ddHeld = false;
-    if (ImGui::ItemAdd(ddRect, ddId)) {
-        if (!disabled && SafeButtonBehavior(ddRect, ddId, &ddHov, &ddHeld))
-            open_dd = true;
-        if (disabled)
-            ddHov = ClaimHover(ddRect, ddId);
-        if (ddHov && !disabled)
-            ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-    }
-    const bool pDis = disabled || prevDisabled || count <= 1;
-    const bool nDis = disabled || nextDisabled || count <= 1;
-    ImGuiID prevId = ImGui::GetID("prev");
-    bool pHov = false, pHeld = false;
-    if (ImGui::ItemAdd(prevRect, prevId)) {
-        if (!pDis && SafeButtonBehavior(prevRect, prevId, &pHov, &pHeld))
-            result = -1;
-        if (pHov && !pDis)
-            ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-    }
-    ImGuiID nextId = ImGui::GetID("next");
-    bool nHov = false, nHeld = false;
-    if (ImGui::ItemAdd(nextRect, nextId)) {
-        if (!nDis && SafeButtonBehavior(nextRect, nextId, &nHov, &nHeld))
-            result = 2;
-        if (nHov && !nDis)
-            ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-    }
-    ImGui::PopID();
-    if (open_dd && !ImGui::IsPopupOpen(popupId))
-        ImGui::OpenPopup(popupId);
-
-    {
-        AlphaScope dim(disabled);
+        result = StepperArrows(dl, r, divX, idStr, disabled || prevDisabled || count <= 1,
+                               disabled || nextDisabled || count <= 1, 2, &open_dd, &ddRect,
+                               disabled);
         const char* value = (current && *current >= 0 && *current < count) ? items[*current] : "";
         float textLeft = 12.0f;
         if (leadingIcon) {
             const ImVec2 p0(ddRect.Min.x + 8.0f * s, ddRect.Min.y + 7.0f * s);
-            const ImVec2 p1(p0.x + 20.0f * s, p0.y + 20.0f * s);
-            dl->AddImageRounded(leadingIcon, p0, p1, ImVec2(0, 0), ImVec2(1, 1),
-                                C(ImVec4(1, 1, 1, 1)), 4.0f * s);
+            dl->AddImageRounded(leadingIcon, p0, ImVec2(p0.x + 20.0f * s, p0.y + 20.0f * s),
+                                ImVec2(0, 0), ImVec2(1, 1), C(ImVec4(1, 1, 1, 1)), 4.0f * s);
             textLeft = 36.0f;
         }
         dl->PushClipRect(ddRect.Min, ImVec2(ddRect.Max.x - 24.0f * s, ddRect.Max.y), true);
@@ -1138,86 +1163,11 @@ int JoinedStepper(const char* idStr, int* current, const char* const* items, int
         Stroke(dl, ImVec2(ddRect.Max.x - 16.0f * s, ddRect.Min.y + 15.0f * s),
                {ImVec2(0, 0), ImVec2(4, 4), ImVec2(8, 0)}, 1.4f,
                C(disabled ? theme::icon_disabled : theme::text_muted));
-
-        const HoverPress pHp = HoverT(prevId, !pDis && pHov, !pDis && pHeld);
-        if (pHp.hover > 0.01f || pHp.press > 0.01f) {
-            ImVec4 bg = theme::Mix(theme::button_default, theme::button_pressed, pHp.press);
-            bg.w *= std::max(pHp.hover, pHp.press);
-            dl->AddRectFilled(prevRect.Min, prevRect.Max, C(bg), 4.0f * s);
-        }
-        const ImVec4 pCol = pDis ? theme::icon_disabled
-                                 : theme::Mix(theme::text_muted, theme::text_primary, pHp.hover);
-        Stroke(dl, ImVec2(prevRect.Min.x + 12.0f * s, prevRect.Min.y + 10.0f * s),
-               {ImVec2(4, 0), ImVec2(0, 4), ImVec2(4, 8)}, 1.3f, C(pCol));
-
-        const HoverPress nHp = HoverT(nextId, !nDis && nHov, !nDis && nHeld);
-        if (nHp.hover > 0.01f || nHp.press > 0.01f) {
-            ImVec4 bg = theme::Mix(theme::button_default, theme::button_pressed, nHp.press);
-            bg.w *= std::max(nHp.hover, nHp.press);
-            dl->AddRectFilled(nextRect.Min, nextRect.Max, C(bg), 4.0f * s);
-        }
-        const ImVec4 nCol = nDis ? theme::icon_disabled
-                                 : theme::Mix(theme::text_muted, theme::text_primary, nHp.hover);
-        Stroke(dl, ImVec2(nextRect.Min.x + 12.0f * s, nextRect.Min.y + 10.0f * s),
-               {ImVec2(0, 0), ImVec2(4, 4), ImVec2(0, 8)}, 1.3f, C(nCol));
     }
-
-    const ListLook& L = DropdownListLook();
-    const float pad = L.pad * s, rowH = L.rowH * s, pitch = rowH + L.rowGap * s;
-    const float popW = std::max(r.GetWidth(), 160.0f * s);
-    const float popH = rowH * std::max(1, count) +
-                       (count > 1 ? L.rowGap * s * (count - 1) : 0.0f) + pad * 2.0f;
-    const float dispH = ImGui::GetIO().DisplaySize.y;
-    ImVec2 pos(r.Min.x, r.Max.y + L.gap * s);
-    if (dispH > 0.0f && pos.y + popH > dispH - 8.0f * s)
-        pos.y = r.Min.y - L.gap * s - popH;
-    if (dispH > 0.0f) {
-        const float minY = 8.0f * s;
-        pos.y = std::clamp(pos.y, minY, std::max(minY, dispH - popH - 8.0f * s));
-    }
-    ImGui::SetNextWindowPos(pos);
-    ImGui::SetNextWindowSize(ImVec2(popW, popH));
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
-    ImGui::PushStyleVar(ImGuiStyleVar_PopupBorderSize, 0.0f);
-    if (ImGui::BeginPopup(popupId, ImGuiWindowFlags_NoBackground |
-                                       ImGuiWindowFlags_NoScrollWithMouse |
-                                       ImGuiWindowFlags_NoScrollbar)) {
-        ImDrawList* pdl = ImGui::GetWindowDrawList();
-        ImVec2 p = ImGui::GetCursorScreenPos();
-        ImRect box(p, ImVec2(p.x + popW, p.y + popH));
-        DropShadow(pdl, box, L.radius, L.shadow.w > 0.0f ? L.shadow : ImVec4(0, 0, 0, 0.45f),
-                   L.shadow.w > 0.0f ? L.shadowBlur : 18.0f, L.shadow.w > 0.0f ? L.shadowY : 4.0f);
-        pdl->AddRectFilled(box.Min, box.Max, C(L.bg), L.radius * s);
-        if (L.border.w > 0.0f)
-            InsideStroke(pdl, box, L.radius, C(L.border));
-        for (int i = 0; i < count; ++i) {
-            ImRect row(ImVec2(p.x + pad, p.y + pad + i * pitch),
-                       ImVec2(p.x + popW - pad, p.y + pad + i * pitch + rowH));
-            ImGui::SetCursorScreenPos(row.Min);
-            ImGui::PushID(i);
-            const bool sel = (current && *current == i);
-            if (ImGui::InvisibleButton("##jitem", row.GetSize())) {
-                if (current && *current != i) {
-                    *current = i;
-                    result = 1;
-                }
-                ImGui::CloseCurrentPopup();
-            }
-            const bool ihov = ImGui::IsItemHovered();
-            if (ihov)
-                ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-            if (ihov || sel)
-                pdl->AddRectFilled(row.Min, row.Max, C(ihov ? L.rowHover : L.rowSelected),
-                                   L.rowRadius * s);
-            PaintText(pdl, L.role, items[i], ImVec2(row.Min.x + L.textX * s, row.Min.y + 6.0f * s),
-                      18.0f, C((sel || ihov) ? L.textSelected : L.text));
-            ImGui::PopID();
-        }
-        ImGui::SetCursorScreenPos(ImVec2(p.x, p.y + popH));
-        ImGui::Dummy(ImVec2(popW, 0));
-        ImGui::EndPopup();
-    }
-    ImGui::PopStyleVar(2);
+    if (open_dd && !ImGui::IsPopupOpen(popupId))
+        ImGui::OpenPopup(popupId);
+    if (DrawListPopup(popupId, r, current, items, count, nullptr, 160.0f, true, true, "##jitem"))
+        result = 1;
     return result;
 }
 
@@ -1240,36 +1190,29 @@ void PushPopupMenuStyle(float s) {
     ImGui::PushStyleColor(ImGuiCol_Text, theme::text_primary);
     ImGui::PushStyleColor(ImGuiCol_TextDisabled, theme::text_dim);
 }
+bool FinishPopupMenu(bool open, float s) {
+    if (open) {
+        ImFont* f = fonts::Get(Role::Body);
+        ImGui::PushFont(f);
+        ImGui::SetWindowFontScale(ExactWindowFontScale(f, fonts::PixelSize(Role::Body) * s));
+    } else {
+        ImGui::PopStyleColor(7);
+        ImGui::PopStyleVar(6);
+    }
+    return open;
+}
 }
 
 bool BeginPopupMenu(const char* id, ImGuiWindowFlags flags) {
     const float s = S();
     PushPopupMenuStyle(s);
-    const bool open = ImGui::BeginPopup(id, flags);
-    if (open) {
-        ImFont* f = fonts::Get(Role::Body);
-        ImGui::PushFont(f);
-        ImGui::SetWindowFontScale(ExactWindowFontScale(f, fonts::PixelSize(Role::Body) * s));
-    } else {
-        ImGui::PopStyleColor(7);
-        ImGui::PopStyleVar(6);
-    }
-    return open;
+    return FinishPopupMenu(ImGui::BeginPopup(id, flags), s);
 }
 
 bool BeginPopupContextMenu(const char* id, ImGuiPopupFlags popup_flags) {
     const float s = S();
     PushPopupMenuStyle(s);
-    const bool open = ImGui::BeginPopupContextItem(id, popup_flags);
-    if (open) {
-        ImFont* f = fonts::Get(Role::Body);
-        ImGui::PushFont(f);
-        ImGui::SetWindowFontScale(ExactWindowFontScale(f, fonts::PixelSize(Role::Body) * s));
-    } else {
-        ImGui::PopStyleColor(7);
-        ImGui::PopStyleVar(6);
-    }
-    return open;
+    return FinishPopupMenu(ImGui::BeginPopupContextItem(id, popup_flags), s);
 }
 
 void EndPopupMenu() {
@@ -1286,34 +1229,8 @@ int JoinedTextStepper(const char* idStr, const char* text, float w, bool disable
         w = std::ceil(TextWidth(text ? text : "", Role::BodyMedium) + 24.0f + 60.0f);
     const float bh = (g.row.active && g.row.h > 0.0f) ? std::min(34.0f, g.row.h) : 34.0f;
     ImRect r = Place(w, bh);
-    const float arrowsW = 60.0f * s;
-    const float divX = std::round(r.Max.x - arrowsW);
-    const ImRect prevRect(ImVec2(divX + 2.0f * s, r.Min.y + 3.0f * s),
-                          ImVec2(divX + 30.0f * s, r.Max.y - 3.0f * s));
-    const ImRect nextRect(ImVec2(divX + 30.0f * s, r.Min.y + 3.0f * s),
-                          ImVec2(divX + 58.0f * s, r.Max.y - 3.0f * s));
+    const float divX = std::round(r.Max.x - 60.0f * s);
     ImDrawList* dl = DL();
-    int result = 0;
-    const bool pDis = disabled || prevDisabled;
-    const bool nDis = disabled || nextDisabled;
-    ImGui::PushID(idStr);
-    ImGuiID prevId = ImGui::GetID("prev");
-    bool pHov = false, pHeld = false;
-    if (ImGui::ItemAdd(prevRect, prevId)) {
-        if (!pDis && SafeButtonBehavior(prevRect, prevId, &pHov, &pHeld))
-            result = -1;
-        if (pHov && !pDis)
-            ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-    }
-    ImGuiID nextId = ImGui::GetID("next");
-    bool nHov = false, nHeld = false;
-    if (ImGui::ItemAdd(nextRect, nextId)) {
-        if (!nDis && SafeButtonBehavior(nextRect, nextId, &nHov, &nHeld))
-            result = 1;
-        if (nHov && !nDis)
-            ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-    }
-    ImGui::PopID();
     AlphaScope dim(disabled);
     FieldChrome(dl, r);
     dl->AddLine(ImVec2(divX, r.Min.y + 1.0f * s), ImVec2(divX, r.Max.y - 1.0f * s),
@@ -1323,25 +1240,7 @@ int JoinedTextStepper(const char* idStr, const char* text, float w, bool disable
               ImVec2(r.Min.x + 12.0f * s, r.Min.y + 8.0f * s), 18.0f,
               C(disabled ? theme::text_dim : theme::text_primary));
     dl->PopClipRect();
-    const HoverPress pHp = HoverT(prevId, !pDis && pHov, !pDis && pHeld);
-    if (pHp.hover > 0.01f || pHp.press > 0.01f) {
-        ImVec4 bg = theme::Mix(theme::button_default, theme::button_pressed, pHp.press);
-        bg.w *= std::max(pHp.hover, pHp.press);
-        dl->AddRectFilled(prevRect.Min, prevRect.Max, C(bg), 4.0f * s);
-    }
-    Stroke(dl, ImVec2(prevRect.Min.x + 12.0f * s, prevRect.Min.y + 10.0f * s),
-           {ImVec2(4, 0), ImVec2(0, 4), ImVec2(4, 8)}, 1.3f,
-           C(pDis ? theme::icon_disabled : theme::Mix(theme::text_muted, theme::text_primary, pHp.hover)));
-    const HoverPress nHp = HoverT(nextId, !nDis && nHov, !nDis && nHeld);
-    if (nHp.hover > 0.01f || nHp.press > 0.01f) {
-        ImVec4 bg = theme::Mix(theme::button_default, theme::button_pressed, nHp.press);
-        bg.w *= std::max(nHp.hover, nHp.press);
-        dl->AddRectFilled(nextRect.Min, nextRect.Max, C(bg), 4.0f * s);
-    }
-    Stroke(dl, ImVec2(nextRect.Min.x + 12.0f * s, nextRect.Min.y + 10.0f * s),
-           {ImVec2(0, 0), ImVec2(4, 4), ImVec2(0, 8)}, 1.3f,
-           C(nDis ? theme::icon_disabled : theme::Mix(theme::text_muted, theme::text_primary, nHp.hover)));
-    return result;
+    return StepperArrows(dl, r, divX, idStr, disabled || prevDisabled, disabled || nextDisabled, 1);
 }
 
 bool Segmented(const char* idStr, int* current, const char* const* labels, int count, float w,
@@ -2303,6 +2202,29 @@ void OverrideItems(const char* id, const char* const* items, int count, const ch
         for (const std::string& s : e.items)
             e.ptrs.push_back(s.c_str());
     }
+}
+
+std::string FitText(std::string_view text, float maxWidthDesign, Role r, const char* ellipsis) {
+    std::string fitted(text);
+    if (fitted.size() > 512)
+        fitted.resize(512);
+    if (TextWidth(fitted.c_str(), r) <= maxWidthDesign)
+        return fitted;
+    const std::string suffix = ellipsis ? std::string(ellipsis) : std::string();
+    while (!fitted.empty()) {
+        fitted.pop_back();
+        while (!fitted.empty() && (static_cast<unsigned char>(fitted.back()) & 0xC0) == 0x80)
+            fitted.pop_back();
+        if (suffix.empty()) {
+            if (TextWidth(fitted.c_str(), r) <= maxWidthDesign)
+                return fitted;
+        } else if (!fitted.empty()) {
+            std::string candidate = fitted + suffix;
+            if (TextWidth(candidate.c_str(), r) <= maxWidthDesign)
+                return candidate;
+        }
+    }
+    return {};
 }
 
 void Placeholder(const char* name, float height) {

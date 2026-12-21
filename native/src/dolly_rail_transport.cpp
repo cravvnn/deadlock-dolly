@@ -134,570 +134,261 @@ float curves_bar_card_height(const RailDesignState* d) {
 }
 
 void draw_mini_cam_icon(ImDrawList* dl, ImVec2 c, float s, ImU32 col) {
-    const float u = (13.f / 18.f) * s;
-    const float lw = std::max(1.05f, 1.2f * s);
-    const float ox = c.x - 9.f * u, oy = c.y - 9.f * u;
-    auto P = [&](float x, float y) { return ImVec2(ox + x * u, oy + y * u); };
-    dl->AddRect(P(2.0f, 4.0f), P(12.0f, 14.0f), col, 1.5f * u, 0, lw);
-    const ImVec2 lens[4]{P(12.0f, 7.5f), P(16.6f, 4.9f), P(16.6f, 13.1f), P(12.0f, 10.5f)};
-    dl->AddPolyline(lens, 4, col, ImDrawFlags_None, lw);
+    rail_icons::DrawMiniCam(dl, c, s, col, 13.f);
 }
 
 void draw_transport_glyph(ImDrawList* dl, ImVec2 c, float s, int kind, ImU32 col) {
-    if (kind == 0) {
-        dl->AddLine(ImVec2(c.x - 4.5f * s, c.y - 4.5f * s), ImVec2(c.x - 4.5f * s, c.y + 4.5f * s),
-                    col, 1.5f * s);
-        const ImVec2 tri[3]{ImVec2(c.x + 4.5f * s, c.y - 4.2f * s),
-                            ImVec2(c.x - 2.2f * s, c.y),
-                            ImVec2(c.x + 4.5f * s, c.y + 4.2f * s)};
-        dl->AddPolyline(tri, 3, col, ImDrawFlags_Closed, 1.4f * s);
-    } else if (kind == 1) {
-        const ImVec2 chev[3]{ImVec2(c.x + 2.f * s, c.y - 3.8f * s),
-                             ImVec2(c.x - 2.2f * s, c.y),
-                             ImVec2(c.x + 2.f * s, c.y + 3.8f * s)};
-        dl->AddPolyline(chev, 3, col, ImDrawFlags_None, 1.5f * s);
-    } else if (kind == 2) {
-        dl->AddTriangleFilled(ImVec2(c.x - 3.2f * s, c.y - 4.8f * s),
-                              ImVec2(c.x + 5.0f * s, c.y),
-                              ImVec2(c.x - 3.2f * s, c.y + 4.8f * s), col);
-    } else if (kind == 3) {
-        dl->AddRectFilled(ImVec2(c.x - 3.8f * s, c.y - 4.5f * s),
-                          ImVec2(c.x - 1.2f * s, c.y + 4.5f * s), col, 0.8f * s);
-        dl->AddRectFilled(ImVec2(c.x + 1.2f * s, c.y - 4.5f * s),
-                          ImVec2(c.x + 3.8f * s, c.y + 4.5f * s), col, 0.8f * s);
-    } else if (kind == 4) {
-        const ImVec2 chev[3]{ImVec2(c.x - 2.f * s, c.y - 3.8f * s),
-                             ImVec2(c.x + 2.2f * s, c.y),
-                             ImVec2(c.x - 2.f * s, c.y + 3.8f * s)};
-        dl->AddPolyline(chev, 3, col, ImDrawFlags_None, 1.5f * s);
-    } else if (kind == 5) {
-        dl->AddLine(ImVec2(c.x + 4.5f * s, c.y - 4.5f * s), ImVec2(c.x + 4.5f * s, c.y + 4.5f * s),
-                    col, 1.5f * s);
-        const ImVec2 tri[3]{ImVec2(c.x - 4.5f * s, c.y - 4.2f * s),
-                            ImVec2(c.x + 2.2f * s, c.y),
-                            ImVec2(c.x - 4.5f * s, c.y + 4.2f * s)};
-        dl->AddPolyline(tri, 3, col, ImDrawFlags_Closed, 1.4f * s);
-    } else if (kind == 6) {
-        const ImVec2 top_line[4]{ImVec2(c.x - 4.5f * s, c.y - 0.5f * s),
-                                 ImVec2(c.x - 4.5f * s, c.y - 2.3f * s),
-                                 ImVec2(c.x - 3.3f * s, c.y - 3.5f * s),
-                                 ImVec2(c.x + 4.5f * s, c.y - 3.5f * s)};
-        dl->AddPolyline(top_line, 4, col, ImDrawFlags_None, 1.45f * s);
-        const ImVec2 top_head[3]{ImVec2(c.x + 2.5f * s, c.y - 5.5f * s),
-                                 ImVec2(c.x + 4.5f * s, c.y - 3.5f * s),
-                                 ImVec2(c.x + 2.5f * s, c.y - 1.5f * s)};
-        dl->AddPolyline(top_head, 3, col, ImDrawFlags_None, 1.45f * s);
-        const ImVec2 bot_line[4]{ImVec2(c.x + 4.5f * s, c.y + 0.5f * s),
-                                 ImVec2(c.x + 4.5f * s, c.y + 2.3f * s),
-                                 ImVec2(c.x + 3.3f * s, c.y + 3.5f * s),
-                                 ImVec2(c.x - 4.5f * s, c.y + 3.5f * s)};
-        dl->AddPolyline(bot_line, 4, col, ImDrawFlags_None, 1.45f * s);
-        const ImVec2 bot_head[3]{ImVec2(c.x - 2.5f * s, c.y + 1.5f * s),
-                                 ImVec2(c.x - 4.5f * s, c.y + 3.5f * s),
-                                 ImVec2(c.x - 2.5f * s, c.y + 5.5f * s)};
-        dl->AddPolyline(bot_head, 3, col, ImDrawFlags_None, 1.45f * s);
-    }
+    rail_icons::DrawTransportGlyph(dl, c, s, kind, col);
 }
 
 void draw_kara_eye(ImDrawList* dl, ImVec2 c, float s, bool open, ImU32 col) {
-    const float w = 6.2f * s, h = 3.4f * s;
-    if (open) {
-        ImVec2 top[7], bot[7];
-        for (int i = 0; i < 7; ++i) {
-            const float u = float(i) / 6.f;
-            const float x = c.x - w + u * 2.f * w;
-            const float y = std::sin(u * 3.14159265f) * h;
-            top[i] = ImVec2(x, c.y - y);
-            bot[i] = ImVec2(x, c.y + y);
-        }
-        dl->AddPolyline(top, 7, col, ImDrawFlags_None, 1.25f * s);
-        dl->AddPolyline(bot, 7, col, ImDrawFlags_None, 1.25f * s);
-        dl->AddCircle(c, 1.9f * s, col, 14, 1.25f * s);
-    } else {
-        ImVec2 arc[7];
-        for (int i = 0; i < 7; ++i) {
-            const float u = float(i) / 6.f;
-            const float x = c.x - w + u * 2.f * w;
-            const float y = std::sin(u * 3.14159265f) * (2.6f * s);
-            arc[i] = ImVec2(x, c.y - 0.6f * s + y);
-        }
-        dl->AddPolyline(arc, 7, col, ImDrawFlags_None, 1.25f * s);
-        dl->AddLine(ImVec2(c.x - 3.6f * s, c.y + 1.4f * s), ImVec2(c.x - 4.8f * s, c.y + 3.2f * s), col, 1.2f * s);
-        dl->AddLine(ImVec2(c.x, c.y + 2.0f * s), ImVec2(c.x, c.y + 4.1f * s), col, 1.2f * s);
-        dl->AddLine(ImVec2(c.x + 3.6f * s, c.y + 1.4f * s), ImVec2(c.x + 4.8f * s, c.y + 3.2f * s), col, 1.2f * s);
-    }
+    rail_icons::DrawGlyphOps(
+        dl, c, s, col,
+        open ? "A 0 0 6.2 3.4 -3.14159 0 A 0 0 6.2 3.4 0 3.14159 C 0 0 1.9"
+             : "A 0 -0.6 6.2 2.6 0 3.14159 L -3.6 1.4 -4.8 3.2 L 0 2 0 4.1 L 3.6 1.4 4.8 3.2",
+        1.25f);
 }
 
 void draw_kara_kbd(ImDrawList* dl, ImVec2 pos, float s, const char* key, float& out_w) {
     const float tw = rail_kit::TextWidth(key, rail_kit::Role::Small);
     const float w = std::max(20.f, std::ceil(tw) + 12.f);
-    const float h = 20.f;
-    const ImVec2 a = pos;
-    const ImVec2 b(pos.x + w * s, pos.y + h * s);
-    dl->AddRectFilled(a, b, rail_theme::U32(rail_theme::bg_field_soft), 4.f * s);
-    dl->AddRect(a, b, rail_theme::U32(52, 52, 58, 255), 4.f * s, 0, s);
+    const ImVec2 b(pos.x + w * s, pos.y + 20.f * s);
+    dl->AddRectFilled(pos, b, rail_theme::U32(rail_theme::bg_field_soft), 4.f * s);
+    dl->AddRect(pos, b, rail_theme::U32(52, 52, 58, 255), 4.f * s, 0, s);
     rail_kit::PaintText(dl, rail_kit::Role::Small, key,
-                        ImVec2(a.x + (w - tw) * 0.5f * s, a.y + 3.f * s), 14.f,
+                        ImVec2(pos.x + (w - tw) * 0.5f * s, pos.y + 3.f * s), 14.f,
                         rail_theme::U32(rail_theme::text_hover));
     out_w = w;
 }
 
 void draw_kara_close_x(ImDrawList* dl, ImVec2 c, float s, ImU32 col) {
-    const float r = 4.2f * s;
-    dl->AddLine(ImVec2(c.x - r, c.y - r), ImVec2(c.x + r, c.y + r), col, 1.35f * s);
-    dl->AddLine(ImVec2(c.x + r, c.y - r), ImVec2(c.x - r, c.y + r), col, 1.35f * s);
+    rail_icons::DrawGlyphOps(dl, c, s, col, "L -4.2 -4.2 4.2 4.2 L 4.2 -4.2 -4.2 4.2", 1.35f);
 }
 
 void draw_kara_reset_icon(ImDrawList* dl, ImVec2 c, float s, ImU32 col) {
-    const float r = 4.6f * s;
-    ImVec2 top_arc[9], bot_arc[9];
-    for (int i = 0; i < 9; ++i) {
-        const float u = float(i) / 8.f;
-        const float a0 = -2.85f + u * 2.55f;
-        const float a1 = 0.28f + u * 2.55f;
-        top_arc[i] = ImVec2(c.x + std::cos(a0) * r, c.y + std::sin(a0) * r);
-        bot_arc[i] = ImVec2(c.x + std::cos(a1) * r, c.y + std::sin(a1) * r);
-    }
-    dl->AddPolyline(top_arc, 9, col, ImDrawFlags_None, 1.2f * s);
-    dl->AddPolyline(bot_arc, 9, col, ImDrawFlags_None, 1.2f * s);
-    const ImVec2 tl = top_arc[0];
-    dl->AddLine(ImVec2(tl.x, tl.y - 2.6f * s), tl, col, 1.2f * s);
-    dl->AddLine(ImVec2(tl.x + 2.6f * s, tl.y), tl, col, 1.2f * s);
-    const ImVec2 br = bot_arc[0];
-    dl->AddLine(ImVec2(br.x, br.y + 2.6f * s), br, col, 1.2f * s);
-    dl->AddLine(ImVec2(br.x - 2.6f * s, br.y), br, col, 1.2f * s);
+    rail_icons::DrawGlyphOps(
+        dl, c, s, col,
+        "A 0 0 4.6 4.6 -2.85 -0.30 A 0 0 4.6 4.6 0.28 2.83 "
+        "L -4.4 -3.9 -4.4 -1.3 L -1.8 -1.3 -4.4 -1.3 L 4.4 3.9 4.4 1.3 L 1.8 1.3 4.4 1.3",
+        1.2f);
 }
 
 void draw_kara_bookmark_flag(ImDrawList* dl, ImVec2 c, float s, ImU32 col) {
-    const ImVec2 pts[5]{ImVec2(c.x - 4.5f * s, c.y - 5.5f * s),
-                        ImVec2(c.x + 4.5f * s, c.y - 5.5f * s),
-                        ImVec2(c.x + 4.5f * s, c.y + 1.5f * s),
-                        ImVec2(c.x, c.y + 5.5f * s),
-                        ImVec2(c.x - 4.5f * s, c.y + 1.5f * s)};
-    dl->AddConvexPolyFilled(pts, 5, col);
+    rail_icons::DrawGlyphOps(dl, c, s, col, "f -4.5 -5.5 4.5 -5.5 4.5 1.5 0 5.5 -4.5 1.5 ;");
 }
 
 void draw_kara_range_band(ImDrawList* dl, ImVec2 c, float s, bool on) {
     const ImU32 fill = on ? rail_theme::U32(47, 92, 183, 155) : rail_theme::U32(95, 95, 102, 70);
     const ImU32 rim = on ? rail_theme::U32(rail_theme::pin_kill) : rail_theme::U32(92, 92, 98, 200);
-    dl->AddRectFilled(ImVec2(c.x - 12.f * s, c.y - 6.f * s),
-                      ImVec2(c.x + 12.f * s, c.y + 6.f * s), fill, 1.f * s);
-    dl->AddRectFilled(ImVec2(c.x - 12.f * s, c.y - 6.f * s),
-                      ImVec2(c.x - 10.f * s, c.y + 6.f * s), rim);
-    dl->AddRectFilled(ImVec2(c.x + 10.f * s, c.y - 6.f * s),
-                      ImVec2(c.x + 12.f * s, c.y + 6.f * s), rim);
+    rail_icons::DrawGlyphOps(dl, c, s, fill, "r -12 -6 12 6 1");
+    rail_icons::DrawGlyphOps(dl, c, s, rim, "r -12 -6 -10 6 0 r 10 -6 12 6 0");
 }
 
 void draw_kara_slider_pic(ImDrawList* dl, ImVec2 c, float s, bool on) {
-    const ImU32 track_rim = on ? rail_theme::U32(74, 74, 80, 255) : rail_theme::U32(62, 62, 68, 170);
-    const ImU32 thumb_fill = on ? rail_theme::U32(23, 23, 26, 255) : rail_theme::U32(23, 23, 26, 110);
-    const ImU32 thumb_rim = on ? rail_theme::U32(rail_theme::pin_kill) : rail_theme::U32(92, 92, 98, 200);
-    dl->AddRect(ImVec2(c.x - 14.f * s, c.y - 5.f * s), ImVec2(c.x + 14.f * s, c.y + 5.f * s),
-                track_rim, 5.f * s, 0, s);
-    dl->AddRectFilled(ImVec2(c.x - 8.f * s, c.y - 5.f * s), ImVec2(c.x + 5.f * s, c.y + 5.f * s),
-                      thumb_fill, 5.f * s);
-    dl->AddRect(ImVec2(c.x - 8.f * s, c.y - 5.f * s), ImVec2(c.x + 5.f * s, c.y + 5.f * s),
-                thumb_rim, 5.f * s, 0, s);
+    rail_icons::DrawGlyphOps(
+        dl, c, s, on ? rail_theme::U32(74, 74, 80, 255) : rail_theme::U32(62, 62, 68, 170),
+        "R -14 -5 14 5 5", 1.f);
+    rail_icons::DrawGlyphOps(
+        dl, c, s, on ? rail_theme::U32(23, 23, 26, 255) : rail_theme::U32(23, 23, 26, 110),
+        "r -8 -5 5 5 5", 1.f);
+    rail_icons::DrawGlyphOps(
+        dl, c, s, on ? rail_theme::U32(rail_theme::pin_kill) : rail_theme::U32(92, 92, 98, 200),
+        "R -8 -5 5 5 5", 1.f);
 }
 
 void draw_kara_vbar_pic(ImDrawList* dl, ImVec2 c, float s, bool on) {
     const ImU32 bar = on ? rail_theme::U32(52, 52, 58, 255) : rail_theme::U32(52, 52, 58, 140);
     const ImU32 rim = on ? rail_theme::U32(rail_theme::pin_kill) : rail_theme::U32(92, 92, 98, 200);
     const ImU32 fill = on ? rail_theme::U32(23, 23, 26, 255) : rail_theme::U32(23, 23, 26, 110);
-    dl->AddRectFilled(ImVec2(c.x - 2.5f * s, c.y - 8.f * s), ImVec2(c.x + 2.5f * s, c.y + 8.f * s),
-                      bar, 2.5f * s);
-    dl->AddCircleFilled(ImVec2(c.x, c.y - 5.5f * s), 3.3f * s, fill, 12);
-    dl->AddCircle(ImVec2(c.x, c.y - 5.5f * s), 3.3f * s, rim, 12, s);
-    dl->AddCircleFilled(ImVec2(c.x, c.y + 5.5f * s), 3.3f * s, fill, 12);
-    dl->AddCircle(ImVec2(c.x, c.y + 5.5f * s), 3.3f * s, rim, 12, s);
+    rail_icons::DrawGlyphOps(dl, c, s, bar, "r -2.5 -8 2.5 8 2.5");
+    rail_icons::DrawGlyphOps(dl, c, s, fill, "c 0 -5.5 3.3 c 0 5.5 3.3");
+    rail_icons::DrawGlyphOps(dl, c, s, rim, "C 0 -5.5 3.3 C 0 5.5 3.3", 1.f);
 }
 
 void draw_kara_cam_tag_pic(ImDrawList* dl, ImVec2 c, float s, const char* num, bool on) {
-    const ImU32 fill = on ? rail_theme::U32(23, 23, 26, 255) : rail_theme::U32(23, 23, 26, 100);
-    const ImU32 rim = on ? rail_theme::U32(93, 93, 93, 255) : rail_theme::U32(72, 72, 78, 170);
-    const ImU32 txt = on ? rail_theme::U32(rail_theme::text_muted) : rail_theme::U32(92, 92, 98, 200);
-    dl->AddRectFilled(ImVec2(c.x - 8.f * s, c.y - 8.f * s), ImVec2(c.x + 8.f * s, c.y + 8.f * s),
-                      fill, 3.f * s);
-    dl->AddRect(ImVec2(c.x - 8.f * s, c.y - 8.f * s), ImVec2(c.x + 8.f * s, c.y + 8.f * s),
-                rim, 3.f * s, 0, s);
+    rail_icons::DrawGlyphOps(
+        dl, c, s, on ? rail_theme::U32(23, 23, 26, 255) : rail_theme::U32(23, 23, 26, 100),
+        "r -8 -8 8 8 3");
+    rail_icons::DrawGlyphOps(
+        dl, c, s, on ? rail_theme::U32(93, 93, 93, 255) : rail_theme::U32(72, 72, 78, 170),
+        "R -8 -8 8 8 3", 1.f);
     const float tw = rail_kit::TextWidth(num, rail_kit::Role::Small);
     rail_kit::PaintText(dl, rail_kit::Role::Small, num,
-                        ImVec2(c.x - tw * 0.5f * s, c.y - 6.5f * s), 13.f, txt);
+                        ImVec2(c.x - tw * 0.5f * s, c.y - 6.5f * s), 13.f,
+                        on ? rail_theme::U32(rail_theme::text_muted)
+                           : rail_theme::U32(92, 92, 98, 200));
 }
 
 constexpr rail_icons::Rail kara_customise_drawer_icon(unsigned tab, bool stage_layout) noexcept {
-    switch (tab) {
-    case OverlayPanel::kRailTabCamera:     return rail_icons::Rail::Camera;
-    case OverlayPanel::kRailTabFollow:     return rail_icons::Rail::Follow;
-    case OverlayPanel::kRailTabBone:       return rail_icons::Rail::Bone;
-    case OverlayPanel::kRailTabLook:       return rail_icons::Rail::Look;
-    case OverlayPanel::kRailTabExport:     return rail_icons::Rail::Export;
-    case OverlayPanel::kRailTabCampaths:   return rail_icons::Rail::Campaths;
-    case OverlayPanel::kRailTabScene:      return stage_layout ? rail_icons::Rail::SceneCube
-                                                               : rail_icons::Rail::Scene;
-    case OverlayPanel::kRailTabRig:        return rail_icons::Rail::Rig;
-    case OverlayPanel::kRailTabFx:         return rail_icons::Rail::Fx;
-    case OverlayPanel::kRailTabSettings:   return rail_icons::Rail::Settings;
-    case OverlayPanel::kRailTabLibrary:    return rail_icons::Rail::Library;
-    case OverlayPanel::kRailTabWeather:    return rail_icons::Rail::Weather;
-    case OverlayPanel::kRailTabModeStage:  return rail_icons::Rail::Stage;
-    case OverlayPanel::kRailTabModeCamera: return rail_icons::Rail::Camera;
-    case OverlayPanel::kRailTabViewport:   return rail_icons::Rail::Viewport;
-    default:                               return rail_icons::Rail::Camera;
-    }
+    constexpr rail_icons::Rail kMap[15]{
+        rail_icons::Rail::Camera,   rail_icons::Rail::Follow,   rail_icons::Rail::Bone,
+        rail_icons::Rail::Look,     rail_icons::Rail::Export,   rail_icons::Rail::Campaths,
+        rail_icons::Rail::Scene,    rail_icons::Rail::Rig,      rail_icons::Rail::Fx,
+        rail_icons::Rail::Settings, rail_icons::Rail::Library,  rail_icons::Rail::Weather,
+        rail_icons::Rail::Stage,    rail_icons::Rail::Camera,   rail_icons::Rail::Viewport,
+    };
+    if (tab == OverlayPanel::kRailTabScene && stage_layout)
+        return rail_icons::Rail::SceneCube;
+    return tab < 15 ? kMap[tab] : rail_icons::Rail::Camera;
 }
 
 void draw_kara_customise_pic(ImDrawList* dl, ImVec2 c, float s, int part, bool on,
                              const char* speed_lbl, const char* time_lbl,
                              bool stage_layout = false, ImTextureID hero_tex = (ImTextureID)0) {
     const ImU32 ic = on ? rail_theme::U32(rail_theme::text_hover) : rail_theme::U32(92, 92, 98, 210);
-    const float sw = 1.25f * s;
+    auto text_pic = [&](const char* txt) {
+        const float tw = rail_kit::TextWidth(txt, rail_kit::Role::Small);
+        rail_kit::PaintText(dl, rail_kit::Role::Small, txt,
+                            ImVec2(c.x - tw * 0.5f * s, c.y - 6.5f * s), 13.f, ic);
+    };
     switch (part) {
-    case kPartSearch: {
-        dl->AddCircle(ImVec2(c.x - 1.2f * s, c.y - 1.2f * s), 4.0f * s, ic, 16, sw);
-        dl->AddLine(ImVec2(c.x + 1.8f * s, c.y + 1.8f * s),
-                    ImVec2(c.x + 5.2f * s, c.y + 5.2f * s), ic, 1.35f * s);
+    case kPartSearch:
+        rail_icons::DrawGlyphOps(dl, c, s, ic, "C -1.2 -1.2 4 w 1.35 L 1.8 1.8 5.2 5.2");
         break;
-    }
-    case kPartCollab: {
-        dl->AddCircle(ImVec2(c.x - 1.8f * s, c.y - 2.6f * s), 2.1f * s, ic, 14, sw);
-        ImVec2 sh1[7];
-        for (int i = 0; i < 7; ++i) {
-            const float u = float(i) / 6.f;
-            const float a = 3.14159265f * (1.f - u);
-            sh1[i] = ImVec2(c.x - 1.8f * s + std::cos(a) * 4.2f * s,
-                            c.y + 5.2f * s - std::sin(a) * 3.4f * s);
-        }
-        dl->AddPolyline(sh1, 7, ic, ImDrawFlags_None, sw);
-        dl->AddCircle(ImVec2(c.x + 3.0f * s, c.y - 2.1f * s), 1.8f * s, ic, 12, sw);
-        ImVec2 sh2[5];
-        for (int i = 0; i < 5; ++i) {
-            const float u = float(i) / 4.f;
-            const float a = 1.55f * (1.f - u);
-            sh2[i] = ImVec2(c.x + 2.8f * s + std::cos(a) * 3.6f * s,
-                            c.y + 5.2f * s - std::sin(a) * 3.1f * s);
-        }
-        dl->AddPolyline(sh2, 5, ic, ImDrawFlags_None, sw);
+    case kPartCollab:
+        rail_icons::DrawGlyphOps(dl, c, s, ic,
+                                 "C -1.8 -2.6 2.1 A -1.8 5.2 4.2 3.4 -3.14159 0 "
+                                 "C 3 -2.1 1.8 A 2.8 5.2 3.6 3.1 -1.55 0");
         break;
-    }
-    case kPartOutliner: {
-        dl->AddLine(ImVec2(c.x - 6.0f * s, c.y - 4.4f * s),
-                    ImVec2(c.x + 6.0f * s, c.y - 4.4f * s), ic, sw);
-        const ImVec2 tr[3]{ImVec2(c.x - 4.6f * s, c.y - 3.0f * s),
-                           ImVec2(c.x - 4.6f * s, c.y + 4.4f * s),
-                           ImVec2(c.x - 2.8f * s, c.y + 4.4f * s)};
-        dl->AddPolyline(tr, 3, ic, ImDrawFlags_None, sw);
-        dl->AddLine(ImVec2(c.x - 4.6f * s, c.y), ImVec2(c.x - 2.8f * s, c.y), ic, sw);
-        dl->AddLine(ImVec2(c.x - 1.9f * s, c.y), ImVec2(c.x + 5.55f * s, c.y), ic, sw);
-        dl->AddLine(ImVec2(c.x - 1.9f * s, c.y + 4.4f * s),
-                    ImVec2(c.x + 6.0f * s, c.y + 4.4f * s), ic, sw);
+    case kPartOutliner:
+        rail_icons::DrawGlyphOps(dl, c, s, ic,
+                                 "L -6 -4.4 6 -4.4 P -4.6 -3 -4.6 4.4 -2.8 4.4 ; "
+                                 "L -4.6 0 -2.8 0 L -1.9 0 5.55 0 L -1.9 4.4 6 4.4");
         break;
-    }
-    case kPartVTools: {
-        dl->AddRect(ImVec2(c.x - 1.5f * s, c.y - 1.5f * s),
-                    ImVec2(c.x + 1.5f * s, c.y + 1.5f * s), ic, 0.f, 0, sw);
-        const ImVec2 up[3]{ImVec2(c.x - 2.0f * s, c.y - 3.6f * s),
-                           ImVec2(c.x, c.y - 5.6f * s),
-                           ImVec2(c.x + 2.0f * s, c.y - 3.6f * s)};
-        const ImVec2 dn[3]{ImVec2(c.x - 2.0f * s, c.y + 3.6f * s),
-                           ImVec2(c.x, c.y + 5.6f * s),
-                           ImVec2(c.x + 2.0f * s, c.y + 3.6f * s)};
-        const ImVec2 lf[3]{ImVec2(c.x - 3.6f * s, c.y - 2.0f * s),
-                           ImVec2(c.x - 5.6f * s, c.y),
-                           ImVec2(c.x - 3.6f * s, c.y + 2.0f * s)};
-        const ImVec2 rt[3]{ImVec2(c.x + 3.6f * s, c.y - 2.0f * s),
-                           ImVec2(c.x + 5.6f * s, c.y),
-                           ImVec2(c.x + 3.6f * s, c.y + 2.0f * s)};
-        dl->AddPolyline(up, 3, ic, ImDrawFlags_None, sw);
-        dl->AddPolyline(dn, 3, ic, ImDrawFlags_None, sw);
-        dl->AddPolyline(lf, 3, ic, ImDrawFlags_None, sw);
-        dl->AddPolyline(rt, 3, ic, ImDrawFlags_None, sw);
+    case kPartVTools:
+        rail_icons::DrawGlyphOps(dl, c, s, ic,
+                                 "R -1.5 -1.5 1.5 1.5 0 P -2 -3.6 0 -5.6 2 -3.6 ; "
+                                 "P -2 3.6 0 5.6 2 3.6 ; P -3.6 -2 -5.6 0 -3.6 2 ; "
+                                 "P 3.6 -2 5.6 0 3.6 2 ;");
         break;
-    }
-    case kPartVNav: {
-        const ImVec2 lc(c.x - 0.8f * s, c.y - 0.8f * s);
-        dl->AddCircle(lc, 4.7f * s, ic, 16, sw);
-        dl->AddLine(ImVec2(c.x + 2.6f * s, c.y + 2.6f * s),
-                    ImVec2(c.x + 5.5f * s, c.y + 5.5f * s), ic, 1.35f * s);
-        dl->AddLine(ImVec2(lc.x, lc.y - 2.2f * s), ImVec2(lc.x, lc.y + 2.2f * s), ic, sw);
-        dl->AddLine(ImVec2(lc.x - 2.2f * s, lc.y), ImVec2(lc.x + 2.2f * s, lc.y), ic, sw);
+    case kPartVNav:
+        rail_icons::DrawGlyphOps(dl, c, s, ic,
+                                 "C -0.8 -0.8 4.7 w 1.35 L 2.6 2.6 5.5 5.5 "
+                                 "w 1.25 L -0.8 -3 -0.8 1.4 L -3 -0.8 1.4 -0.8");
         break;
-    }
-    case kPartVBall: {
-        ImVec2 ell[18];
-        for (int i = 0; i < 18; ++i) {
-            const float a = float(i) * (6.2831853f / 18.f);
-            ell[i] = ImVec2(c.x + std::cos(a) * 7.2f * s, c.y + 1.4f * s + std::sin(a) * 2.8f * s);
-        }
-        dl->AddPolyline(ell, 18, ic, ImDrawFlags_Closed, sw);
-        dl->AddLine(ImVec2(c.x, c.y + 1.4f * s), ImVec2(c.x, c.y - 6.0f * s), ic, sw);
+    case kPartVBall:
+        rail_icons::DrawGlyphOps(dl, c, s, ic, "A 0 1.4 7.2 2.8 0 6.283185 L 0 1.4 0 -6");
         break;
-    }
-    case kPartMarks: {
+    case kPartMarks:
         draw_kara_bookmark_flag(dl, c, s, on ? rail_theme::U32(245, 166, 76, 255) : ic);
         break;
-    }
-    case kPartCams: {
-        draw_kara_cam_tag_pic(dl, c, s, "1", on);
-        break;
-    }
+    case kPartCams: draw_kara_cam_tag_pic(dl, c, s, "1", on); break;
     case kPartKills: {
         const ImU32 kcol = on ? rail_theme::U32(rail_theme::pin_kill) : ic;
         const ImU32 dcol = on ? rail_theme::U32(rail_theme::pin_death) : ic;
-        const float lx = c.x - 4.5f * s, rx = c.x + 4.5f * s;
-        dl->AddLine(ImVec2(lx, c.y - 6.5f * s), ImVec2(lx, c.y + 7.5f * s), kcol, 1.5f * s);
-        dl->AddCircleFilled(ImVec2(lx, c.y - 5.5f * s), 2.3f * s, kcol, 12);
-        dl->AddLine(ImVec2(rx, c.y - 7.5f * s), ImVec2(rx, c.y + 6.5f * s), dcol, 1.5f * s);
-        dl->AddCircleFilled(ImVec2(rx, c.y + 5.5f * s), 2.3f * s, dcol, 12);
+        rail_icons::DrawGlyphOps(dl, c, s, kcol, "w 1.5 L -4.5 -6.5 -4.5 7.5 c -4.5 -5.5 2.3");
+        rail_icons::DrawGlyphOps(dl, c, s, dcol, "w 1.5 L 4.5 -7.5 4.5 6.5 c 4.5 5.5 2.3");
         break;
     }
-    case kPartPreview: {
-        draw_kara_slider_pic(dl, c, s, on);
-        break;
-    }
+    case kPartPreview: draw_kara_slider_pic(dl, c, s, on); break;
     case kPartFights: {
         const ImU32 bg = on ? rail_theme::U32(245, 166, 76, 92) : rail_theme::U32(100, 100, 108, 55);
         const ImU32 kcol = on ? rail_theme::U32(rail_theme::pin_kill) : ic;
         const ImU32 dcol = on ? rail_theme::U32(rail_theme::pin_death) : ic;
-        dl->AddRectFilled(ImVec2(c.x - 11.f * s, c.y - 7.f * s),
-                          ImVec2(c.x + 11.f * s, c.y + 7.f * s), bg, 2.f * s);
-        dl->AddLine(ImVec2(c.x - 5.5f * s, c.y - 4.f * s), ImVec2(c.x - 5.5f * s, c.y + 4.f * s), kcol, s);
-        dl->AddLine(ImVec2(c.x - 0.5f * s, c.y - 4.f * s), ImVec2(c.x - 0.5f * s, c.y + 4.f * s), kcol, s);
-        dl->AddLine(ImVec2(c.x + 4.5f * s, c.y - 4.f * s), ImVec2(c.x + 4.5f * s, c.y + 4.f * s), dcol, s);
+        rail_icons::DrawGlyphOps(dl, c, s, bg, "r -11 -7 11 7 2");
+        rail_icons::DrawGlyphOps(dl, c, s, kcol, "w 1 L -5.5 -4 -5.5 4 L -0.5 -4 -0.5 4");
+        rail_icons::DrawGlyphOps(dl, c, s, dcol, "w 1 L 4.5 -4 4.5 4");
         break;
     }
-    case kPartSide: {
-        draw_kara_vbar_pic(dl, c, s, on);
+    case kPartSide: draw_kara_vbar_pic(dl, c, s, on); break;
+    case kPartEdit: draw_kara_range_band(dl, c, s, on); break;
+    case kPartLift:
+        rail_icons::DrawGlyphOps(dl, c, s, ic,
+                                 "L 0 2.5 0 -4.5 P -3 -1.5 0 -4.5 3 -1.5 ; P -5 2.5 -5 4.5 5 4.5 5 2.5 ;");
         break;
-    }
-    case kPartEdit: {
-        draw_kara_range_band(dl, c, s, on);
+    case kPartSpeed: text_pic((speed_lbl && *speed_lbl) ? speed_lbl : "1x"); break;
+    case kPartReadout: text_pic((time_lbl && *time_lbl) ? time_lbl : "11:20"); break;
+    case kPartResume:
+        rail_icons::DrawGlyphOps(dl, c, s, ic, "w 1.4 p -3 -4.4 4.2 0 -3 4.4 ;");
         break;
-    }
-    case kPartLift: {
-        dl->AddLine(ImVec2(c.x, c.y + 2.5f * s), ImVec2(c.x, c.y - 4.5f * s), ic, sw);
-        const ImVec2 arr[3]{ImVec2(c.x - 3.0f * s, c.y - 1.5f * s),
-                            ImVec2(c.x, c.y - 4.5f * s),
-                            ImVec2(c.x + 3.0f * s, c.y - 1.5f * s)};
-        dl->AddPolyline(arr, 3, ic, ImDrawFlags_None, sw);
-        const ImVec2 tray[4]{ImVec2(c.x - 5.0f * s, c.y + 2.5f * s),
-                             ImVec2(c.x - 5.0f * s, c.y + 4.5f * s),
-                             ImVec2(c.x + 5.0f * s, c.y + 4.5f * s),
-                             ImVec2(c.x + 5.0f * s, c.y + 2.5f * s)};
-        dl->AddPolyline(tray, 4, ic, ImDrawFlags_None, sw);
+    case kPartCine:
+        rail_icons::DrawGlyphOps(
+            dl, c, s,
+            on ? rail_theme::U32(rail_theme::accent_default) : rail_theme::U32(72, 72, 80, 120),
+            "r -13 -8 13 8 3");
+        rail_icons::DrawGlyphOps(dl, c, s, on ? rail_theme::U32(255, 255, 255, 255) : ic,
+                                 "w 1.35 p -2.3 -3.5 3.4 0 -2.3 3.5 ;");
         break;
-    }
-    case kPartSpeed: {
-        const char* txt = (speed_lbl && *speed_lbl) ? speed_lbl : "1x";
-        const float tw = rail_kit::TextWidth(txt, rail_kit::Role::Small);
-        rail_kit::PaintText(dl, rail_kit::Role::Small, txt,
-                            ImVec2(c.x - tw * 0.5f * s, c.y - 6.5f * s), 13.f, ic);
+    case kPartFov:
+        rail_icons::DrawGlyphOps(dl, c, s, ic, "P -5.5 -4.5 0 4.5 5.5 -4.5 ; A 0 -0.3 3 1.4 -3.14159 0");
         break;
-    }
-    case kPartReadout: {
-        const char* txt = (time_lbl && *time_lbl) ? time_lbl : "11:20";
-        const float tw = rail_kit::TextWidth(txt, rail_kit::Role::Small);
-        rail_kit::PaintText(dl, rail_kit::Role::Small, txt,
-                            ImVec2(c.x - tw * 0.5f * s, c.y - 6.5f * s), 13.f, ic);
-        break;
-    }
-    case kPartResume: {
-        const ImVec2 tri[3]{ImVec2(c.x - 3.0f * s, c.y - 4.4f * s),
-                            ImVec2(c.x + 4.2f * s, c.y),
-                            ImVec2(c.x - 3.0f * s, c.y + 4.4f * s)};
-        dl->AddPolyline(tri, 3, ic, ImDrawFlags_Closed, 1.4f * s);
-        break;
-    }
-    case kPartCine: {
-        const ImU32 bg = on ? rail_theme::U32(rail_theme::accent_default) : rail_theme::U32(72, 72, 80, 120);
-        const ImU32 tri_col = on ? rail_theme::U32(255, 255, 255, 255) : ic;
-        dl->AddRectFilled(ImVec2(c.x - 13.f * s, c.y - 8.f * s),
-                          ImVec2(c.x + 13.f * s, c.y + 8.f * s), bg, 3.f * s);
-        const ImVec2 tri[3]{ImVec2(c.x - 2.3f * s, c.y - 3.5f * s),
-                            ImVec2(c.x + 3.4f * s, c.y),
-                            ImVec2(c.x - 2.3f * s, c.y + 3.5f * s)};
-        dl->AddPolyline(tri, 3, tri_col, ImDrawFlags_Closed, 1.35f * s);
-        break;
-    }
-    case kPartFov: {
-        const ImVec2 cone[3]{ImVec2(c.x - 5.5f * s, c.y - 4.5f * s),
-                             ImVec2(c.x, c.y + 4.5f * s),
-                             ImVec2(c.x + 5.5f * s, c.y - 4.5f * s)};
-        dl->AddPolyline(cone, 3, ic, ImDrawFlags_None, sw);
-        ImVec2 arc[7];
-        for (int i = 0; i < 7; ++i) {
-            const float u = float(i) / 6.f;
-            const float x = c.x - 3.0f * s + u * 6.0f * s;
-            const float y = c.y - 0.3f * s - std::sin(u * 3.14159265f) * 1.4f * s;
-            arc[i] = ImVec2(x, y);
-        }
-        dl->AddPolyline(arc, 7, ic, ImDrawFlags_None, sw);
-        break;
-    }
-    case kPartPlayer: {
+    case kPartPlayer:
         if (hero_tex) {
-            const ImVec2 a0(c.x - 10.f * s, c.y - 10.f * s);
-            const ImVec2 a1(c.x + 10.f * s, c.y + 10.f * s);
-            dl->AddImageRounded(hero_tex, a0, a1, ImVec2(0.f, 0.f), ImVec2(1.f, 1.f),
-                                on ? rail_theme::U32(255, 255, 255, 255) : rail_theme::U32(160, 160, 168, 120),
+            const ImVec2 a0(c.x - 10.f * s, c.y - 10.f * s), a1(c.x + 10.f * s, c.y + 10.f * s);
+            dl->AddImageRounded(hero_tex, a0, a1, ImVec2(0, 0), ImVec2(1, 1),
+                                on ? rail_theme::U32(255, 255, 255, 255)
+                                   : rail_theme::U32(160, 160, 168, 120),
                                 3.f * s);
             dl->AddRect(a0, a1, rail_theme::U32(255, 255, 255, on ? 28 : 16), 3.f * s, 0, s);
             break;
         }
-        const ImU32 tile = on ? rail_theme::U32(26, 28, 34, 255) : rail_theme::U32(24, 24, 28, 120);
-        const ImU32 trim = on ? rail_theme::U32(54, 58, 68, 255) : rail_theme::U32(62, 62, 68, 140);
-        dl->AddRectFilled(ImVec2(c.x - 10.f * s, c.y - 10.f * s),
-                          ImVec2(c.x + 10.f * s, c.y + 10.f * s), tile, 3.f * s);
-        dl->AddRect(ImVec2(c.x - 10.f * s, c.y - 10.f * s),
-                    ImVec2(c.x + 10.f * s, c.y + 10.f * s), trim, 3.f * s, 0, s);
-        dl->AddCircle(ImVec2(c.x, c.y - 2.6f * s), 2.3f * s, ic, 14, sw);
-        ImVec2 sh[7];
-        for (int i = 0; i < 7; ++i) {
-            const float u = float(i) / 6.f;
-            const float a = 3.14159265f * (1.f - u);
-            sh[i] = ImVec2(c.x + std::cos(a) * 4.2f * s, c.y + 5.6f * s - std::sin(a) * 3.4f * s);
-        }
-        dl->AddPolyline(sh, 7, ic, ImDrawFlags_None, sw);
+        rail_icons::DrawGlyphOps(
+            dl, c, s, on ? rail_theme::U32(26, 28, 34, 255) : rail_theme::U32(24, 24, 28, 120),
+            "r -10 -10 10 10 3");
+        rail_icons::DrawGlyphOps(
+            dl, c, s, on ? rail_theme::U32(54, 58, 68, 255) : rail_theme::U32(62, 62, 68, 140),
+            "R -10 -10 10 10 3", 1.f);
+        rail_icons::DrawGlyphOps(dl, c, s, ic, "C 0 -2.6 2.3 A 0 5.6 4.2 3.4 -3.14159 0");
         break;
-    }
-    case kPartCamera: {
+    case kPartCamera:
+    case kPartCurveSource:
         draw_mini_cam_icon(dl, c, s, ic);
         break;
-    }
-    case kPartSeek: {
-        dl->AddLine(ImVec2(c.x - 5.0f * s, c.y), ImVec2(c.x + 1.5f * s, c.y), ic, sw);
-        const ImVec2 head[3]{ImVec2(c.x - 1.0f * s, c.y - 2.5f * s),
-                             ImVec2(c.x + 1.5f * s, c.y),
-                             ImVec2(c.x - 1.0f * s, c.y + 2.5f * s)};
-        dl->AddPolyline(head, 3, ic, ImDrawFlags_None, sw);
-        dl->AddLine(ImVec2(c.x + 4.5f * s, c.y - 4.5f * s),
-                    ImVec2(c.x + 4.5f * s, c.y + 4.5f * s), ic, sw);
+    case kPartSeek:
+        rail_icons::DrawGlyphOps(dl, c, s, ic, "L -5 0 1.5 0 P -1 -2.5 1.5 0 -1 2.5 ; L 4.5 -4.5 4.5 4.5");
         break;
-    }
-    case kPartPauseAfter: {
-        dl->AddLine(ImVec2(c.x - 2.5f * s, c.y - 4.3f * s),
-                    ImVec2(c.x - 2.5f * s, c.y + 4.3f * s), ic, 1.5f * s);
-        dl->AddLine(ImVec2(c.x + 2.5f * s, c.y - 4.3f * s),
-                    ImVec2(c.x + 2.5f * s, c.y + 4.3f * s), ic, 1.5f * s);
+    case kPartPauseAfter:
+        rail_icons::DrawGlyphOps(dl, c, s, ic, "w 1.5 L -2.5 -4.3 -2.5 4.3 L 2.5 -4.3 2.5 4.3");
         break;
-    }
-    case kPartAnimAdd: {
-        dl->AddLine(ImVec2(c.x - 4.5f * s, c.y), ImVec2(c.x + 4.5f * s, c.y), ic, sw);
-        dl->AddLine(ImVec2(c.x, c.y - 4.5f * s), ImVec2(c.x, c.y + 4.5f * s), ic, sw);
+    case kPartAnimAdd:
+        rail_icons::DrawGlyphOps(dl, c, s, ic, "L -4.5 0 4.5 0 L 0 -4.5 0 4.5");
         break;
-    }
-    case kPartAnimRec: {
-        const ImU32 red = on ? rail_theme::U32(255, 72, 77, 255) : ic;
-        dl->AddCircleFilled(ImVec2(c.x - 5.5f * s, c.y), 3.3f * s, red, 14);
-        const ImVec2 dpts[4]{ImVec2(c.x + 5.5f * s, c.y - 3.8f * s),
-                             ImVec2(c.x + 9.3f * s, c.y),
-                             ImVec2(c.x + 5.5f * s, c.y + 3.8f * s),
-                             ImVec2(c.x + 1.7f * s, c.y)};
-        dl->AddConvexPolyFilled(dpts, 4, on ? rail_theme::U32(232, 200, 121, 255) : ic);
+    case kPartAnimRec:
+        rail_icons::DrawGlyphOps(dl, c, s, on ? rail_theme::U32(255, 72, 77, 255) : ic, "c -5.5 0 3.3");
+        rail_icons::DrawGlyphOps(dl, c, s, on ? rail_theme::U32(232, 200, 121, 255) : ic,
+                                 "f 5.5 -3.8 9.3 0 5.5 3.8 1.7 0 ;");
         break;
-    }
-    case kPartAnimTools: {
-        const ImVec2 ptr[4]{ImVec2(c.x - 3.8f * s, c.y - 5.0f * s),
-                            ImVec2(c.x - 3.8f * s, c.y + 4.2f * s),
-                            ImVec2(c.x - 0.5f * s, c.y + 1.4f * s),
-                            ImVec2(c.x + 3.8f * s, c.y + 1.4f * s)};
-        dl->AddPolyline(ptr, 4, ic, ImDrawFlags_Closed, sw);
+    case kPartAnimTools:
+        rail_icons::DrawGlyphOps(dl, c, s, ic, "p -3.8 -5 -3.8 4.2 -0.5 1.4 3.8 1.4 ;");
         break;
-    }
-    case kPartAnimBlend: {
-        const char* txt = "0.15";
-        const float tw = rail_kit::TextWidth(txt, rail_kit::Role::Small);
-        rail_kit::PaintText(dl, rail_kit::Role::Small, txt,
-                            ImVec2(c.x - tw * 0.5f * s, c.y - 6.5f * s), 13.f, ic);
+    case kPartAnimBlend: text_pic("0.15"); break;
+    case kPartAnimOverlays:
+        rail_icons::DrawGlyphOps(dl, c, s, ic, "A 0 3 6 6.5 -3.14159 0 c -6 3 1.7 c 6 3 1.7");
         break;
-    }
-    case kPartAnimOverlays: {
-        ImVec2 arc[7];
-        for (int i = 0; i < 7; ++i) {
-            const float u = float(i) / 6.f;
-            arc[i] = ImVec2(c.x - 6.0f * s + u * 12.0f * s,
-                            c.y + 3.0f * s - std::sin(u * 3.14159265f) * 6.5f * s);
-        }
-        dl->AddPolyline(arc, 7, ic, ImDrawFlags_None, sw);
-        dl->AddCircleFilled(arc[0], 1.7f * s, ic, 10);
-        dl->AddCircleFilled(arc[6], 1.7f * s, ic, 10);
+    case kPartCurveNorm:
+        rail_icons::DrawGlyphOps(dl, c, s, rail_theme::U32(120, 120, 128, 170),
+                                 "w 1 L -6.5 -4.5 6.5 -4.5 L -6.5 4.5 6.5 4.5");
+        rail_icons::DrawGlyphOps(dl, c, s, ic, "P -6 3 -2 -3.5 2 3.5 6 -2.5 ;");
         break;
-    }
-    case kPartCurveSource: {
-        draw_mini_cam_icon(dl, c, s, ic);
+    case kPartCurveFit:
+        rail_icons::DrawGlyphOps(dl, c, s, ic,
+                                 "P -5.5 -1.5 -5.5 -4.8 -2 -4.8 ; P 5.5 1.5 5.5 4.8 2 4.8 ; "
+                                 "L -5.2 -4.5 -1.2 -0.8 L 5.2 4.5 1.2 0.8");
         break;
-    }
-    case kPartCurveNorm: {
-        dl->AddLine(ImVec2(c.x - 6.5f * s, c.y - 4.5f * s),
-                    ImVec2(c.x + 6.5f * s, c.y - 4.5f * s), rail_theme::U32(120, 120, 128, 170), s);
-        dl->AddLine(ImVec2(c.x - 6.5f * s, c.y + 4.5f * s),
-                    ImVec2(c.x + 6.5f * s, c.y + 4.5f * s), rail_theme::U32(120, 120, 128, 170), s);
-        const ImVec2 wv[4]{ImVec2(c.x - 6.0f * s, c.y + 3.0f * s),
-                           ImVec2(c.x - 2.0f * s, c.y - 3.5f * s),
-                           ImVec2(c.x + 2.0f * s, c.y + 3.5f * s),
-                           ImVec2(c.x + 6.0f * s, c.y - 2.5f * s)};
-        dl->AddPolyline(wv, 4, ic, ImDrawFlags_None, sw);
+    case kPartCurveEase:
+        rail_icons::DrawGlyphOps(dl, c, s, ic,
+                                 "P -6 4.5 -4.5 3.9 -3 2.8 -1.5 1.1 0 0 1.5 -1.1 3 -2.8 4.5 -3.9 6 -4.5 ;");
+        rail_icons::DrawGlyphOps(dl, c, s, on ? rail_theme::U32(232, 200, 121, 255) : ic,
+                                 "c -6 4.5 1.7 c 6 -4.5 1.7");
         break;
-    }
-    case kPartCurveFit: {
-        const ImVec2 tl[3]{ImVec2(c.x - 5.5f * s, c.y - 1.5f * s),
-                           ImVec2(c.x - 5.5f * s, c.y - 4.8f * s),
-                           ImVec2(c.x - 2.0f * s, c.y - 4.8f * s)};
-        const ImVec2 br[3]{ImVec2(c.x + 5.5f * s, c.y + 1.5f * s),
-                           ImVec2(c.x + 5.5f * s, c.y + 4.8f * s),
-                           ImVec2(c.x + 2.0f * s, c.y + 4.8f * s)};
-        dl->AddPolyline(tl, 3, ic, ImDrawFlags_None, sw);
-        dl->AddPolyline(br, 3, ic, ImDrawFlags_None, sw);
-        dl->AddLine(ImVec2(c.x - 5.2f * s, c.y - 4.5f * s),
-                    ImVec2(c.x - 1.2f * s, c.y - 0.8f * s), ic, sw);
-        dl->AddLine(ImVec2(c.x + 5.2f * s, c.y + 4.5f * s),
-                    ImVec2(c.x + 1.2f * s, c.y + 0.8f * s), ic, sw);
+    case kPartCurveUndo:
+        rail_icons::DrawGlyphOps(dl, c, s, ic,
+                                 "P -2 -4.8 -5.5 -2 -2 0.8 ; P -5 -2 2.5 -2 5.2 1 2.2 4.5 ;");
         break;
-    }
-    case kPartCurveEase: {
-        ImVec2 scv[9];
-        for (int i = 0; i < 9; ++i) {
-            const float u = float(i) / 8.f;
-            const float smooth = u * u * (3.f - 2.f * u);
-            scv[i] = ImVec2(c.x - 6.0f * s + u * 12.0f * s, c.y + 4.5f * s - smooth * 9.0f * s);
-        }
-        dl->AddPolyline(scv, 9, ic, ImDrawFlags_None, sw);
-        dl->AddCircleFilled(scv[0], 1.7f * s, on ? rail_theme::U32(232, 200, 121, 255) : ic, 10);
-        dl->AddCircleFilled(scv[8], 1.7f * s, on ? rail_theme::U32(232, 200, 121, 255) : ic, 10);
-        break;
-    }
-    case kPartCurveUndo: {
-        const ImVec2 head[3]{ImVec2(c.x - 2.0f * s, c.y - 4.8f * s),
-                             ImVec2(c.x - 5.5f * s, c.y - 2.0f * s),
-                             ImVec2(c.x - 2.0f * s, c.y + 0.8f * s)};
-        dl->AddPolyline(head, 3, ic, ImDrawFlags_None, sw);
-        const ImVec2 arc[4]{ImVec2(c.x - 5.0f * s, c.y - 2.0f * s),
-                            ImVec2(c.x + 2.5f * s, c.y - 2.0f * s),
-                            ImVec2(c.x + 5.2f * s, c.y + 1.0f * s),
-                            ImVec2(c.x + 2.2f * s, c.y + 4.5f * s)};
-        dl->AddPolyline(arc, 4, ic, ImDrawFlags_None, sw);
-        break;
-    }
-    default: {
-        if (part >= int(kPartDrawerBase) && part < int(kPartCount)) {
-            const unsigned tab = unsigned(part - int(kPartDrawerBase));
-            rail_icons::DrawRail(dl, kara_customise_drawer_icon(tab, stage_layout), c, s * 0.72f,
-                                 ic);
-        } else {
+    default:
+        if (part >= int(kPartDrawerBase) && part < int(kPartCount))
+            rail_icons::DrawRail(dl, kara_customise_drawer_icon(unsigned(part - int(kPartDrawerBase)), stage_layout),
+                                 c, s * 0.72f, ic);
+        else
             dl->AddCircleFilled(c, 3.f * s, ic, 12);
-        }
         break;
-    }
     }
 }
 
 void draw_kara_shortcut_pic(ImDrawList* dl, ImVec2 c, float s, int icon_id) {
     const ImU32 ic = rail_theme::U32(rail_theme::text_hover);
-    const float sw = 1.2f * s;
     switch (icon_id) {
-    case 0:
-        draw_transport_glyph(dl, c, s * 0.9f, 2, ic);
-        break;
+    case 0: draw_transport_glyph(dl, c, s * 0.9f, 2, ic); break;
     case 1:
         draw_transport_glyph(dl, ImVec2(c.x - 4.5f * s, c.y), s * 0.85f, 1, ic);
         draw_transport_glyph(dl, ImVec2(c.x + 4.5f * s, c.y), s * 0.85f, 4, ic);
@@ -706,151 +397,58 @@ void draw_kara_shortcut_pic(ImDrawList* dl, ImVec2 c, float s, int icon_id) {
         draw_transport_glyph(dl, ImVec2(c.x - 6.0f * s, c.y), s * 0.78f, 0, ic);
         draw_transport_glyph(dl, ImVec2(c.x + 6.0f * s, c.y), s * 0.78f, 5, ic);
         break;
-    case 3:
-        draw_transport_glyph(dl, c, s * 0.85f, 5, ic);
+    case 3: draw_transport_glyph(dl, c, s * 0.85f, 5, ic); break;
+    case 4:
+        rail_icons::DrawGlyphOps(dl, c, s, rail_theme::U32(93, 93, 98, 255), "w 1 L -11 3 11 3");
+        rail_icons::DrawGlyphOps(dl, c, s, rail_theme::U32(130, 130, 138, 255),
+                                 "w 1 L -9 3 -9 0.5 L -4.5 3 -4.5 0.5 L 0 3 0 -1.5 L 4.5 3 4.5 0.5 L 9 3 9 0.5");
+        rail_icons::DrawGlyphOps(dl, c, s, rail_theme::U32(255, 255, 255, 255), "w 1.3 L 1.5 -5.5 1.5 5");
         break;
-    case 4: {
-        dl->AddLine(ImVec2(c.x - 11.f * s, c.y + 3.f * s), ImVec2(c.x + 11.f * s, c.y + 3.f * s),
-                    rail_theme::U32(93, 93, 98, 255), s);
-        for (int i = -2; i <= 2; ++i)
-            dl->AddLine(ImVec2(c.x + i * 4.5f * s, c.y + 3.f * s),
-                        ImVec2(c.x + i * 4.5f * s, c.y + (i == 0 ? -1.5f : 0.5f) * s),
-                        rail_theme::U32(130, 130, 138, 255), s);
-        dl->AddLine(ImVec2(c.x + 1.5f * s, c.y - 5.5f * s), ImVec2(c.x + 1.5f * s, c.y + 5.f * s),
-                    rail_theme::U32(255, 255, 255, 255), 1.3f * s);
+    case 5: draw_kara_cam_tag_pic(dl, c, s * 0.92f, "2", true); break;
+    case 6:
+        rail_icons::DrawGlyphOps(dl, c, s, rail_theme::U32(110, 110, 118, 255), "w 1 L -11 3 11 3");
+        rail_icons::DrawGlyphOps(dl, c, s, ic, "w 1 L -9 3 -9 -2.5 L -4.5 3 -4.5 0 L 0 3 0 -2.5 L 4.5 3 4.5 0 L 9 3 9 -2.5");
         break;
-    }
-    case 5:
-        draw_kara_cam_tag_pic(dl, c, s * 0.92f, "2", true);
-        break;
-    case 6: {
-        dl->AddLine(ImVec2(c.x - 11.f * s, c.y + 3.f * s), ImVec2(c.x + 11.f * s, c.y + 3.f * s),
-                    rail_theme::U32(110, 110, 118, 255), s);
-        for (int i = -2; i <= 2; ++i)
-            dl->AddLine(ImVec2(c.x + i * 4.5f * s, c.y + 3.f * s),
-                        ImVec2(c.x + i * 4.5f * s, c.y - (i % 2 == 0 ? 2.5f : 0.f) * s),
-                        ic, s);
-        break;
-    }
-    case 7:
-        draw_kara_vbar_pic(dl, c, s * 0.9f, true);
-        break;
+    case 7: draw_kara_vbar_pic(dl, c, s * 0.9f, true); break;
     case 8:
-        dl->AddRect(ImVec2(c.x - 10.f * s, c.y - 5.f * s), ImVec2(c.x + 10.f * s, c.y + 5.f * s),
-                    ic, 2.f * s, 0, s);
-        dl->AddLine(ImVec2(c.x - 6.f * s, c.y + 2.f * s), ImVec2(c.x + 6.f * s, c.y + 2.f * s),
-                    rail_theme::U32(120, 120, 128, 255), s);
+        rail_icons::DrawGlyphOps(dl, c, s, ic, "w 1 R -10 -5 10 5 2");
+        rail_icons::DrawGlyphOps(dl, c, s, rail_theme::U32(120, 120, 128, 255), "w 1 L -6 2 6 2");
         break;
-    case 9:
-        draw_kara_eye(dl, c, s * 0.9f, true, ic);
-        break;
-    case 10:
-        draw_kara_range_band(dl, c, s * 0.9f, true);
-        break;
-    case 11:
-        draw_kara_bookmark_flag(dl, c, s * 0.9f, rail_theme::U32(245, 166, 76, 255));
-        break;
-    case 12:
-        draw_transport_glyph(dl, c, s * 0.9f, 6, ic);
-        break;
-    case 13:
-        draw_kara_range_band(dl, c, s * 0.9f, false);
-        break;
-    case 14:
-        draw_kara_customise_pic(dl, c, s * 0.9f, kPartSearch, true, "", "");
-        break;
-    case 15: {
-        const ImVec2 ch[3]{ImVec2(c.x - 4.f * s, c.y - 2.f * s),
-                           ImVec2(c.x, c.y + 2.5f * s),
-                           ImVec2(c.x + 4.f * s, c.y - 2.f * s)};
-        dl->AddPolyline(ch, 3, ic, ImDrawFlags_None, 1.35f * s);
-        break;
-    }
-    case 16: {
-        const ImVec2 d[4]{ImVec2(c.x, c.y - 4.5f * s), ImVec2(c.x + 4.5f * s, c.y),
-                          ImVec2(c.x, c.y + 4.5f * s), ImVec2(c.x - 4.5f * s, c.y)};
-        dl->AddConvexPolyFilled(d, 4, rail_theme::U32(232, 180, 74, 255));
-        break;
-    }
+    case 9: draw_kara_eye(dl, c, s * 0.9f, true, ic); break;
+    case 10: draw_kara_range_band(dl, c, s * 0.9f, true); break;
+    case 11: draw_kara_bookmark_flag(dl, c, s * 0.9f, rail_theme::U32(245, 166, 76, 255)); break;
+    case 12: draw_transport_glyph(dl, c, s * 0.9f, 6, ic); break;
+    case 13: draw_kara_range_band(dl, c, s * 0.9f, false); break;
+    case 14: draw_kara_customise_pic(dl, c, s * 0.9f, kPartSearch, true, "", ""); break;
+    case 15: rail_icons::DrawGlyphOps(dl, c, s, ic, "w 1.35 P -4 -2 0 2.5 4 -2 ;"); break;
+    case 16: rail_icons::DrawGlyphOps(dl, c, s, rail_theme::U32(232, 180, 74, 255), "f 0 -4.5 4.5 0 0 4.5 -4.5 0 ;"); break;
     case 17:
-        dl->AddLine(ImVec2(c.x - 8.f * s, c.y + 3.f * s), ImVec2(c.x + 5.f * s, c.y - 3.f * s),
-                    rail_theme::U32(242, 193, 78, 220), sw);
-        dl->AddCircleFilled(ImVec2(c.x + 5.f * s, c.y - 3.f * s), 3.0f * s,
-                            rail_theme::U32(242, 193, 78, 255), 12);
-        dl->AddCircle(ImVec2(c.x + 5.f * s, c.y - 3.f * s), 3.0f * s,
-                      rail_theme::U32(255, 255, 255, 255), 12, s);
+        rail_icons::DrawGlyphOps(dl, c, s, rail_theme::U32(242, 193, 78, 220), "w 1.2 L -8 3 5 -3 c 5 -3 3");
+        rail_icons::DrawGlyphOps(dl, c, s, rail_theme::U32(255, 255, 255, 255), "w 1 C 5 -3 3");
         break;
-    case 18: {
-        ImVec2 pts[9];
-        for (int i = 0; i < 9; ++i) {
-            const float u = float(i) / 8.f;
-            const float e = u * u * (3.f - 2.f * u);
-            pts[i] = ImVec2(c.x - 7.f * s + u * 14.f * s, c.y + 4.5f * s - e * 9.f * s);
-        }
-        dl->AddPolyline(pts, 9, ic, ImDrawFlags_None, 1.35f * s);
+    case 18:
+        rail_icons::DrawGlyphOps(dl, c, s, ic,
+                                 "w 1.35 P -7 4.5 -5.25 3.9 -3.5 2.8 -1.75 1.1 0 0 1.75 -1.1 3.5 -2.8 5.25 -3.9 7 -4.5 ;");
         break;
-    }
-    case 19: {
-        const float r = 4.5f * s;
-        dl->AddLine(ImVec2(c.x + 1.f * s, c.y - r), ImVec2(c.x + r, c.y - r), ic, sw);
-        dl->AddLine(ImVec2(c.x + r, c.y - r), ImVec2(c.x + r, c.y - 1.f * s), ic, sw);
-        dl->AddLine(ImVec2(c.x + r, c.y - r), ImVec2(c.x + 1.f * s, c.y - 1.f * s), ic, sw);
-        dl->AddLine(ImVec2(c.x - 1.f * s, c.y + r), ImVec2(c.x - r, c.y + r), ic, sw);
-        dl->AddLine(ImVec2(c.x - r, c.y + r), ImVec2(c.x - r, c.y + 1.f * s), ic, sw);
-        dl->AddLine(ImVec2(c.x - r, c.y + r), ImVec2(c.x - 1.f * s, c.y + 1.f * s), ic, sw);
+    case 19:
+        rail_icons::DrawGlyphOps(dl, c, s, ic,
+                                 "w 1.2 L 1 -4.5 4.5 -4.5 L 4.5 -4.5 4.5 -1 L 4.5 -4.5 1 -1 "
+                                 "L -1 4.5 -4.5 4.5 L -4.5 4.5 -4.5 1 L -4.5 4.5 -1 1");
         break;
-    }
-    case 20:
-        dl->AddLine(ImVec2(c.x - 6.f * s, c.y - 5.f * s), ImVec2(c.x + 6.f * s, c.y - 5.f * s), ic, sw);
-        dl->AddLine(ImVec2(c.x - 6.f * s, c.y + 5.f * s), ImVec2(c.x + 6.f * s, c.y + 5.f * s), ic, sw);
-        dl->AddLine(ImVec2(c.x, c.y - 3.f * s), ImVec2(c.x, c.y + 3.f * s), ic, sw);
-        break;
-    case 21:
-        dl->AddLine(ImVec2(c.x - 4.5f * s, c.y - 3.5f * s), ImVec2(c.x + 4.5f * s, c.y - 3.5f * s), ic, sw);
-        dl->AddRect(ImVec2(c.x - 3.5f * s, c.y - 3.5f * s), ImVec2(c.x + 3.5f * s, c.y + 4.5f * s),
-                    ic, 0.f, 0, sw);
-        break;
-    case 22:
-        draw_kara_reset_icon(dl, c, s * 0.9f, ic);
-        break;
+    case 20: rail_icons::DrawGlyphOps(dl, c, s, ic, "w 1.2 L -6 -5 6 -5 L -6 5 6 5 L 0 -3 0 3"); break;
+    case 21: rail_icons::DrawGlyphOps(dl, c, s, ic, "w 1.2 L -4.5 -3.5 4.5 -3.5 R -3.5 -3.5 3.5 4.5 0"); break;
+    case 22: draw_kara_reset_icon(dl, c, s * 0.9f, ic); break;
     case 23:
-        dl->AddRectFilled(ImVec2(c.x - 10.f * s, c.y - 4.5f * s), ImVec2(c.x + 10.f * s, c.y + 4.5f * s),
-                          rail_theme::U32(41, 41, 45, 255), 2.f * s);
-        dl->AddRect(ImVec2(c.x - 10.f * s, c.y - 4.5f * s), ImVec2(c.x + 10.f * s, c.y + 4.5f * s),
-                    rail_theme::U32(93, 93, 93, 255), 2.f * s, 0, s);
+        rail_icons::DrawGlyphOps(dl, c, s, rail_theme::U32(41, 41, 45, 255), "r -10 -4.5 10 4.5 2");
+        rail_icons::DrawGlyphOps(dl, c, s, rail_theme::U32(93, 93, 93, 255), "w 1 R -10 -4.5 10 4.5 2");
         break;
-    case 24:
-        draw_kara_customise_pic(dl, c, s * 0.9f, kPartVTools, true, "", "");
-        break;
-    case 25:
-        draw_mini_cam_icon(dl, c, s * 0.9f, ic);
-        break;
-    case 26: {
-        dl->AddRect(ImVec2(c.x - 3.8f * s, c.y - 0.5f * s), ImVec2(c.x + 3.8f * s, c.y + 5.f * s),
-                    ic, 1.2f * s, 0, sw);
-        ImVec2 sh[7];
-        for (int i = 0; i < 7; ++i) {
-            const float u = float(i) / 6.f;
-            const float a = 3.14159265f * (1.f - u);
-            sh[i] = ImVec2(c.x + std::cos(a) * 2.2f * s, c.y - 0.5f * s - std::sin(a) * 3.4f * s);
-        }
-        dl->AddPolyline(sh, 7, ic, ImDrawFlags_None, sw);
-        break;
-    }
-    case 27:
-        dl->AddLine(ImVec2(c.x, c.y - 4.f * s), ImVec2(c.x, c.y + 4.f * s), ic, 1.35f * s);
-        dl->AddLine(ImVec2(c.x - 4.f * s, c.y), ImVec2(c.x + 4.f * s, c.y), ic, 1.35f * s);
-        break;
-    case 28:
-        draw_kara_customise_pic(dl, c, s * 0.9f, kPartVBall, true, "", "");
-        break;
-    case 29:
-        dl->AddQuad(ImVec2(c.x, c.y - 3.8f * s), ImVec2(c.x + 6.5f * s, c.y),
-                    ImVec2(c.x, c.y + 3.8f * s), ImVec2(c.x - 6.5f * s, c.y), ic, sw);
-        break;
-    default:
-        dl->AddCircleFilled(c, 2.5f * s, ic, 10);
-        break;
+    case 24: draw_kara_customise_pic(dl, c, s * 0.9f, kPartVTools, true, "", ""); break;
+    case 25: draw_mini_cam_icon(dl, c, s * 0.9f, ic); break;
+    case 26: rail_icons::DrawGlyphOps(dl, c, s, ic, "w 1.2 R -3.8 -0.5 3.8 5 1.2 A 0 -0.5 2.2 3.4 -3.14159 0"); break;
+    case 27: rail_icons::DrawGlyphOps(dl, c, s, ic, "w 1.35 L 0 -4 0 4 L -4 0 4 0"); break;
+    case 28: draw_kara_customise_pic(dl, c, s * 0.9f, kPartVBall, true, "", ""); break;
+    case 29: rail_icons::DrawGlyphOps(dl, c, s, ic, "w 1.2 p 0 -3.8 6.5 0 0 3.8 -6.5 0 ;"); break;
+    default: dl->AddCircleFilled(c, 2.5f * s, ic, 10); break;
     }
 }
 }
@@ -1381,10 +979,7 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
                 if (hov)
                     k::ShowTooltip("Rebuild In to Out in Stage, with the cameras inside it.");
                 if (clk && !dis) {
-                    CameraPose lp{};
-                    lp[0] = loop_complete ? double(loop_in) : 0.0;
-                    lp[1] = loop_complete ? double(loop_out) : 0.0;
-                    d.send(EditorAction::ReplayLiftToStage, 0.0, &lp);
+                    d.send_pose(EditorAction::ReplayLiftToStage, 0.0, {loop_complete ? double(loop_in) : 0.0, loop_complete ? double(loop_out) : 0.0});
                 }
                 tx += lw + 10.f;
             }
@@ -1953,10 +1548,7 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
                             const std::int64_t no = which == 2 ? loop_drag_tick_ : loop_out;
                             loop_drag_ = 0;
                             if (has_in && has_out) {
-                                CameraPose pose{};
-                                pose[0] = double(ni);
-                                pose[1] = double(no);
-                                d.send(EditorAction::SetLoopRange, 0.0, &pose);
+                                d.send_pose(EditorAction::SetLoopRange, 0.0, {double(ni), double(no)});
                             } else {
                                 d.send(which == 1 ? EditorAction::SetLoopIn : EditorAction::SetLoopOut,
                                        double(which == 1 ? ni : no));
@@ -2003,10 +1595,7 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
                 if (ImGui::MenuItem(match_lbl, nullptr, false, have_cam_span && ws_editable)) {
                     const double t0 = cam_tick_of(0);
                     const double t1 = cam_tick_of(int(cam_vis->cameras().size()) - 1);
-                    CameraPose pose{};
-                    pose[0] = std::max(double(min_tick), t0);
-                    pose[1] = std::min(double(max_tick), std::max(t0 + 16.0, t1));
-                    d.send(EditorAction::SetLoopRange, 0.0, &pose);
+                    d.send_pose(EditorAction::SetLoopRange, 0.0, {std::max(double(min_tick), t0), std::min(double(max_tick), std::max(t0 + 16.0, t1))});
                 }
                 char loop_toggle_key[32]{}, loop_clear_key[32]{};
                 replay_key_label(ReplayKey::LoopToggle, loop_toggle_key, sizeof(loop_toggle_key));
@@ -3121,9 +2710,7 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
                             cinematic_token_ = previous.token;
                         if (!++cinematic_token_)
                             ++cinematic_token_;
-                        CameraPose p{};
-                        p[0] = list.revision;
-                        if (d.send(EditorAction::PrepareCinematic, cinematic_token_, &p)) {
+                        if (d.send_pose(EditorAction::PrepareCinematic, cinematic_token_, {list.revision})) {
                             cinematic_revision_ = list.revision;
                             cinematic_preparing_ = true;
                         }

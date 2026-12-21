@@ -207,8 +207,7 @@ void clamp_kara_popup(float scale) {
 
 bool send_pose(RailDesignState& d, EditorAction act, double val, double p0 = 0, double p1 = 0,
                double p2 = 0, double p3 = 0, double p4 = 0, double p5 = 0, double p6 = 0) {
-    CameraPose p{p0, p1, p2, p3, p4, p5, p6};
-    return d.send(act, val, &p);
+    return d.send_pose(act, val, {p0, p1, p2, p3, p4, p5, p6});
 }
 
 void disclosure_badge(const char* label, bool* open, const char* badge,
@@ -425,9 +424,7 @@ void three_point_popup(RailDesignState& d, const char* name, unsigned selected_i
             if (ImGui::IsItemHovered())
                 k::ShowTooltip(kThreePointTips[preset]);
             if (pressed && !measuring) {
-                CameraPose p{};
-                p[0] = double(preset);
-                if (d.send(EditorAction::SceneSandboxAddThreePointRig, selected_index, &p))
+                if (d.send_pose(EditorAction::SceneSandboxAddThreePointRig, selected_index, {double(preset)}))
                     ImGui::CloseCurrentPopup();
             }
         }
@@ -580,15 +577,7 @@ bool row_dropdown(const char* label, const char* id, int* value, const char* con
 // code points so a display name with "Â·" never renders a broken glyph.
 std::string sandbox_fit(std::string_view text, float width_design,
                         k::Role role = k::Role::Small) {
-    std::string fitted(text);
-    if (fitted.size() > 512)
-        fitted.resize(512);
-    while (!fitted.empty() && k::TextWidth(fitted.c_str(), role) > width_design) {
-        fitted.pop_back();
-        while (!fitted.empty() && (static_cast<unsigned char>(fitted.back()) & 0xC0) == 0x80)
-            fitted.pop_back();
-    }
-    return fitted;
+    return k::FitText(text, width_design, role);
 }
 void sandbox_star(ImDrawList* dl, ImVec2 centre, float radius, ImU32 colour, bool filled,
                   float thickness) {
@@ -778,10 +767,7 @@ void rig_quick_group(RailDesignState& d, SandboxUiState& sandbox, const ss::Item
         const double now = ImGui::GetTime();
         if ((e.changed || e.released) && !d.measuring &&
             (e.released || now - n.sent_at >= 0.03)) {
-            CameraPose p{};
-            p[0] = double(index);
-            p[1] = n.value;
-            if (d.send(EditorAction::SceneSandboxRigControl, selected_index, &p)) {
+            if (d.send_pose(EditorAction::SceneSandboxRigControl, selected_index, {double(index), n.value})) {
                 n.sent_at = now;
                 n.streaming = true;
                 n.pending_until = now + 0.6;
@@ -987,12 +973,7 @@ void rig_bone_card(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& 
         k::VGap(4);
     }
     if ((commit || live_send) && !d.measuring) {
-        CameraPose p{};
-        p[0] = double(key);
-        p[1] = edited[0];
-        p[2] = edited[1];
-        p[3] = edited[2];
-        if (d.send(EditorAction::SceneSandboxRigBone, selected_index, &p)) {
+        if (d.send_pose(EditorAction::SceneSandboxRigBone, selected_index, {double(key), edited[0], edited[1], edited[2]})) {
             sandbox.rig_bone_sent_at = now;
             for (auto* num : axis_nums)
                 if (num) {
@@ -1004,9 +985,7 @@ void rig_bone_card(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& 
     k::VGap(6);
     k::BeginRow(30, 6);
     if (k::Button("Reset bone##sandbox-rig-bone-reset", k::HUG, k::Btn::Secondary, !published)) {
-        CameraPose p{};
-        p[0] = double(key);
-        d.send(EditorAction::SceneSandboxRigReset, selected_index, &p);
+        d.send_pose(EditorAction::SceneSandboxRigReset, selected_index, {double(key)});
     }
     k::EndRow();
 }
@@ -1240,14 +1219,7 @@ double clip_flags(bool loop, bool in_place, bool paused) {
 }
 bool clip_send(RailDesignState& d, unsigned selected_index, std::uint32_t id, float time,
                float speed, bool loop, bool in_place, bool paused, bool merge) {
-    CameraPose p{};
-    p[0] = double(id);
-    p[1] = double(std::clamp(time, 0.0f, rig::kClipMaxTime));
-    p[2] = double(std::clamp(std::round(speed * 100.0f) / 100.0f, rig::kClipSpeedMin,
-                             rig::kClipSpeedMax));
-    p[3] = clip_flags(loop, in_place, paused);
-    p[4] = merge ? 1.0 : 0.0;
-    return d.send(EditorAction::SceneSandboxRigClip, double(selected_index), &p);
+    return d.send_pose(EditorAction::SceneSandboxRigClip, double(selected_index), {double(id), double(std::clamp(time, 0.0f, rig::kClipMaxTime)), double(std::clamp(std::round(speed * 100.0f) / 100.0f, rig::kClipSpeedMin, rig::kClipSpeedMax)), clip_flags(loop, in_place, paused), merge ? 1.0 : 0.0});
 }
 
 void clip_time_text(char* out, std::size_t size, float time, float duration) {
@@ -1953,15 +1925,7 @@ ImVec4 last_item_rect() {
 // drags stream live (about 20 Hz) and merge into one step per character.
 bool cloth_send(RailDesignState& d, unsigned selected_index, const rig::ClothSettings& c,
                 bool merge) {
-    CameraPose p{};
-    p[0] = double((c.enabled ? rig::kClothFlagEnabled : 0u) |
-                  (c.freeze ? rig::kClothFlagFreeze : 0u) | (c.tails ? rig::kClothFlagTails : 0u));
-    p[1] = double(std::clamp(c.stiffness, 0.0f, 1.0f));
-    p[2] = double(std::clamp(c.damping, 0.0f, 1.0f));
-    p[3] = double(std::clamp(c.gravity, 0.0f, rig::kClothStrengthMax));
-    p[4] = double(std::clamp(c.wind, 0.0f, rig::kClothStrengthMax));
-    p[5] = merge ? 1.0 : 0.0;
-    return d.send(EditorAction::SceneSandboxRigCloth, selected_index, &p);
+    return d.send_pose(EditorAction::SceneSandboxRigCloth, selected_index, {double((c.enabled ? rig::kClothFlagEnabled : 0u) | (c.freeze ? rig::kClothFlagFreeze : 0u) | (c.tails ? rig::kClothFlagTails : 0u)), double(std::clamp(c.stiffness, 0.0f, 1.0f)), double(std::clamp(c.damping, 0.0f, 1.0f)), double(std::clamp(c.gravity, 0.0f, rig::kClothStrengthMax)), double(std::clamp(c.wind, 0.0f, rig::kClothStrengthMax)), merge ? 1.0 : 0.0});
 }
 
 void cloth_page(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& item,
@@ -2383,14 +2347,7 @@ void look_target_rows(RailDesignState& d, SandboxUiState& sandbox, const ss::Ite
     for (const auto& name : names)
         labels.push_back(name.c_str());
     auto send = [&](int mode, double a, double b, double c, bool merge) {
-        CameraPose p{};
-        p[0] = double(rig::kDetailLookTarget);
-        p[1] = double(mode);
-        p[2] = a;
-        p[3] = b;
-        p[4] = c;
-        p[5] = merge ? 1.0 : 0.0;
-        return d.send(EditorAction::SceneSandboxRigDetail, selected_index, &p);
+        return d.send_pose(EditorAction::SceneSandboxRigDetail, selected_index, {double(rig::kDetailLookTarget), double(mode), a, b, c, merge ? 1.0 : 0.0});
     };
     auto clamp_point = [](double v) {
         return std::round(
@@ -3279,11 +3236,7 @@ void pose_library_popup(RailDesignState& d, unsigned selected_index, bool posed,
                                  : "Pose the character first.");
         if (save && !d.measuring) {
             if (d.pose_lib_mask > 0) {
-                CameraPose p{};
-                p[0] = 1.0;
-                p[1] = 0.0;
-                p[2] = double(d.pose_lib_mask);
-                d.send(EditorAction::ScenePoseLibraryV2, double(selected_index), &p);
+                d.send_pose(EditorAction::ScenePoseLibraryV2, double(selected_index), {1.0, 0.0, double(d.pose_lib_mask)});
             } else {
                 pose_library_send(d, selected_index, 1, 0);
             }
@@ -3343,11 +3296,7 @@ void pose_library_popup(RailDesignState& d, unsigned selected_index, bool posed,
                                   ImVec2(row_width, row_height)) &&
                 !d.measuring) {
                 if (d.pose_lib_mask > 0) {
-                    CameraPose p{};
-                    p[0] = 0.0;
-                    p[1] = double(entry.id);
-                    p[2] = double(d.pose_lib_mask);
-                    d.send(EditorAction::ScenePoseLibraryV2, double(selected_index), &p);
+                    d.send_pose(EditorAction::ScenePoseLibraryV2, double(selected_index), {0.0, double(entry.id), double(d.pose_lib_mask)});
                 } else {
                     pose_library_send(d, selected_index, 0, entry.id);
                 }
@@ -3607,9 +3556,7 @@ void rig_page(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& item,
         if (!hero_take_recording) {
             if (k::Button("Record live take##rig-hero-take-start", 0, k::Btn::Secondary) &&
                 !d.measuring) {
-                CameraPose p{};
-                p[0] = double(kHeroTakeOpStart);
-                d.send(EditorAction::SceneHeroTake, double(selected_index), &p);
+                d.send_pose(EditorAction::SceneHeroTake, double(selected_index), {double(kHeroTakeOpStart)});
             }
             k::ItemTooltip("Record your live Play-Hero movement in Stage and bake Move + "
                            "locomotion Clip strips onto the Anim timeline.");
@@ -3618,15 +3565,11 @@ void rig_page(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& item,
             if (k::Button("Stop & bake take##rig-hero-take-stop",
                           std::max(80.0f, k::Avail() - cancel_w - 6.0f), k::Btn::Secondary) &&
                 !d.measuring) {
-                CameraPose p{};
-                p[0] = double(kHeroTakeOpStopBake);
-                d.send(EditorAction::SceneHeroTake, double(selected_index), &p);
+                d.send_pose(EditorAction::SceneHeroTake, double(selected_index), {double(kHeroTakeOpStopBake)});
             }
             k::ItemTooltip("Finish recording and bake captured motion onto the Anim timeline.");
             if (k::Button("Cancel##rig-hero-take-cancel", 0, k::Btn::Secondary) && !d.measuring) {
-                CameraPose p{};
-                p[0] = double(kHeroTakeOpCancel);
-                d.send(EditorAction::SceneHeroTake, double(selected_index), &p);
+                d.send_pose(EditorAction::SceneHeroTake, double(selected_index), {double(kHeroTakeOpCancel)});
             }
         }
         k::EndRow();
@@ -3860,9 +3803,7 @@ void OverlayPanel::draw_rig_drawer(const EditorSnapshot& s, bool measuring, bool
         if (k::Segmented("##rig-base-seg", &base_idx, kBaseLabels, 2, seg_w)) {
             const int target_id = base_idx == 1 ? int(rig::Preset::Bind) : int(rig::kPosed);
             if (target_id != preset) {
-                CameraPose p{};
-                p[0] = double(target_id);
-                if (d.send(EditorAction::SceneSandboxRigPreset, selected_index, &p)) {
+                if (d.send_pose(EditorAction::SceneSandboxRigPreset, selected_index, {double(target_id)})) {
                     sandbox.rig_preset_pending = target_id;
                     sandbox.rig_preset_uid = item.uid;
                     sandbox.rig_preset_until = now + 1;
@@ -4650,33 +4591,17 @@ bool send_look_at(RailDesignState& d, const cinema::Settings& c) {
     return d.send(EditorAction::SetCameraLookAt, double(c.look_at_uid), &p);
 }
 bool send_focus(RailDesignState& d, const cinema::Settings& c) {
-    CameraPose p{};
-    p[0] = double(c.focus_anchor);
-    p[1] = std::clamp(std::round(c.focus_offset * 10.0) / 10.0, -cinema::kFocusOffsetLimit,
-                      cinema::kFocusOffsetLimit);
-    p[2] = std::clamp(std::round(c.focus_smoothing * 100.0) / 100.0, 0.0, cinema::kSmoothingMax);
-    return d.send(EditorAction::SetDofFocusTarget, double(c.focus_uid), &p);
+    return d.send_pose(EditorAction::SetDofFocusTarget, double(c.focus_uid), {double(c.focus_anchor), std::clamp(std::round(c.focus_offset * 10.0) / 10.0, -cinema::kFocusOffsetLimit, cinema::kFocusOffsetLimit), std::clamp(std::round(c.focus_smoothing * 100.0) / 100.0, 0.0, cinema::kSmoothingMax)});
 }
 bool send_shake(RailDesignState& d, const cinema::Settings& c) {
-    CameraPose p{};
-    p[0] = std::clamp(std::round(c.shake_intensity * 100.0) / 100.0, 0.0, cinema::kIntensityMax);
-    p[1] = std::clamp(std::round(c.shake_speed * 100.0) / 100.0, cinema::kSpeedMin,
-                      cinema::kSpeedMax);
-    p[2] = double(std::clamp(c.shake_seed, cinema::kSeedMin, cinema::kSeedMax));
-    return d.send(EditorAction::SetCameraShake, double(c.shake), &p);
+    return d.send_pose(EditorAction::SetCameraShake, double(c.shake), {std::clamp(std::round(c.shake_intensity * 100.0) / 100.0, 0.0, cinema::kIntensityMax), std::clamp(std::round(c.shake_speed * 100.0) / 100.0, cinema::kSpeedMin, cinema::kSpeedMax), double(std::clamp(c.shake_seed, cinema::kSeedMin, cinema::kSeedMax))});
 }
 
 bool send_shake_key_add(RailDesignState& d, double time, double intensity, double speed) {
-    CameraPose p{};
-    p[0] = std::clamp(std::round(time * 100.0) / 100.0, 0.0, cinema::kShakeKeyTimeMax);
-    p[1] = std::clamp(std::round(intensity * 100.0) / 100.0, 0.0, cinema::kIntensityMax);
-    p[2] = std::clamp(std::round(speed * 100.0) / 100.0, cinema::kSpeedMin, cinema::kSpeedMax);
-    return d.send(EditorAction::SetCameraShake, double(cinema::kShakeKeyOpAdd), &p);
+    return d.send_pose(EditorAction::SetCameraShake, double(cinema::kShakeKeyOpAdd), {std::clamp(std::round(time * 100.0) / 100.0, 0.0, cinema::kShakeKeyTimeMax), std::clamp(std::round(intensity * 100.0) / 100.0, 0.0, cinema::kIntensityMax), std::clamp(std::round(speed * 100.0) / 100.0, cinema::kSpeedMin, cinema::kSpeedMax)});
 }
 bool send_shake_key_delete(RailDesignState& d, std::uint32_t index) {
-    CameraPose p{};
-    p[0] = double(index);
-    return d.send(EditorAction::SetCameraShake, double(cinema::kShakeKeyOpDelete), &p);
+    return d.send_pose(EditorAction::SetCameraShake, double(cinema::kShakeKeyOpDelete), {double(index)});
 }
 bool send_shake_key_clear(RailDesignState& d) {
     CameraPose p{};
@@ -4694,12 +4619,7 @@ void draw_camera_cinema(RailDesignState& d, const EditorSnapshot& snap, bool loc
         guide = cinema::FramingGuide{0, 0, d.guide_opacity};
     }
     auto send_guide = [&](const cinema::FramingGuide& g) {
-        CameraPose p{};
-        p[0] = double(g.aspect);
-        p[1] = double(std::min(g.opacity, 100u));
-        p[2] = double(g.guides & cinema::kGuideBits);
-        p[3] = double(std::min(g.social_safe, cinema::kSocialPresetCount - 1));
-        return d.send(EditorAction::SetFramingGuide, 0, &p);
+        return d.send_pose(EditorAction::SetFramingGuide, 0, {double(g.aspect), double(std::min(g.opacity, 100u)), double(g.guides & cinema::kGuideBits), double(std::min(g.social_safe, cinema::kSocialPresetCount - 1))});
     };
     if (!unfold_guides) {
         k::VGap(10);
@@ -5119,15 +5039,7 @@ void draw_camera_rig(RailDesignState& d, const EditorSnapshot& snap, bool locked
     }
     if (k::Button("Build camera path##cam-rig-build", 0, k::Btn::Secondary, locked || snap.playing) &&
         !d.measuring) {
-        CameraPose p{};
-        p[0] = double(d.camera_rig_type);
-        p[1] = double(d.camera_rig_ease);
-        p[2] = d.camera_rig_duration;
-        p[3] = d.camera_rig_radius;
-        p[4] = d.camera_rig_sweep;
-        p[5] = d.camera_rig_lift;
-        p[6] = double(d.camera_rig_samples);
-        d.send(EditorAction::ApplyCameraRig, 0.0, &p);
+        d.send_pose(EditorAction::ApplyCameraRig, 0.0, {double(d.camera_rig_type), double(d.camera_rig_ease), d.camera_rig_duration, d.camera_rig_radius, d.camera_rig_sweep, d.camera_rig_lift, double(d.camera_rig_samples)});
     }
     k::ItemTooltip("Compile this rig into standard camera keyframes around the current view or "
                    "Cinematography Look-At target.");
@@ -5380,9 +5292,7 @@ void draw_post_fx(RailDesignState& d, const EditorSnapshot& s, bool locked) {
         }
         k::EndRow();
         if (changed) {
-            CameraPose pose{};
-            pose[0] = value ? 1.0 : 0.0;
-            d.send(EditorAction::SetPostFxToggle, double(index), &pose);
+            d.send_pose(EditorAction::SetPostFxToggle, double(index), {value ? 1.0 : 0.0});
         }
         return on;
     };
@@ -5398,9 +5308,7 @@ void draw_post_fx(RailDesignState& d, const EditorSnapshot& s, bool locked) {
         n.value = value;
         n.active = e.active;
         if (e.released) {
-            CameraPose pose{};
-            pose[0] = std::clamp(double(value), double(r.low), double(r.high));
-            if (d.send(EditorAction::SetPostFxScalar, double(param), &pose))
+            if (d.send_pose(EditorAction::SetPostFxScalar, double(param), {std::clamp(double(value), double(r.low), double(r.high))}))
                 n.pending_until = ImGui::GetTime() + 1.0;
         }
     };
@@ -5582,11 +5490,7 @@ void draw_post_fx(RailDesignState& d, const EditorSnapshot& s, bool locked) {
                                               : "Add key at current playhead.");
                     }
                     if (pressed) {
-                        CameraPose kp{};
-                        kp[0] = on_key ? 3.0 : 1.0;
-                        kp[1] = cur_t;
-                        kp[2] = double(val);
-                        d.send(EditorAction::SetShaderCurve, double(ci), &kp);
+                        d.send_pose(EditorAction::SetShaderCurve, double(ci), {on_key ? 3.0 : 1.0, cur_t, double(val)});
                     }
                 }
                 {
@@ -5609,9 +5513,7 @@ void draw_post_fx(RailDesignState& d, const EditorSnapshot& s, bool locked) {
                         k::ShowTooltip("Unpin this ReShade uniform.");
                     }
                     if (xpressed) {
-                        CameraPose kp{};
-                        kp[0] = 2.0;
-                        d.send(EditorAction::SetShaderCurve, double(ci), &kp);
+                        d.send_pose(EditorAction::SetShaderCurve, double(ci), {2.0});
                     }
                 }
                 k::EndRow();
@@ -5664,9 +5566,7 @@ void draw_post_fx(RailDesignState& d, const EditorSnapshot& s, bool locked) {
         k::HGap(kPostFxIndent);
         bool zoom = p.on(post_fx::kToggleWarpAutoZoom);
         if (k::Checkbox("Auto-zoom to hide edges##pfx-warp-zoom", &zoom)) {
-            CameraPose pose{};
-            pose[0] = zoom ? 1.0 : 0.0;
-            d.send(EditorAction::SetPostFxToggle, double(post_fx::kToggleWarpAutoZoom), &pose);
+            d.send_pose(EditorAction::SetPostFxToggle, double(post_fx::kToggleWarpAutoZoom), {zoom ? 1.0 : 0.0});
         }
         k::ItemTooltip("Zoom in just enough that no stretched edge pixel shows.");
         k::EndRow();
@@ -6069,13 +5969,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                 d.follow_pub_custom = pub_custom;
             }
             auto send_follow_live = [&] {
-                CameraPose p{};
-                p[0] = d.follow[1];
-                p[1] = d.follow[2];
-                p[2] = -1.0;
-                p[3] = d.follow_mode == 1 ? 2.0 : 3.0;
-                p[4] = d.follow_custom ? 1.0 : 0.0;
-                d.send(EditorAction::StartGameFollow, d.follow[0], &p);
+                d.send_pose(EditorAction::StartGameFollow, d.follow[0], {d.follow[1], d.follow[2], -1.0, d.follow_mode == 1 ? 2.0 : 3.0, d.follow_custom ? 1.0 : 0.0});
             };
             if (s.stage) {
                 k::Notice("Follow is for Replay mode and is unavailable on a live stage.");
@@ -6166,15 +6060,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                     send_follow_live();
                 k::VGap(15);
                 if (k::Button("Apply follow", 0, k::Btn::Secondary, index < 0) && index >= 0) {
-                    CameraPose p{};
-                    p[0] = d.follow[1];
-                    p[1] = d.follow[2];
-                    p[2] = index;
-                    p[3] = roster.players[index].handle;
-                    p[4] = roster.players[index].entity_index;
-                    p[5] = std::uint32_t(roster.players[index].model);
-                    p[6] = std::uint32_t(roster.players[index].model >> 32);
-                    d.send(EditorAction::StartGameFollow, d.follow[0], &p);
+                    d.send_pose(EditorAction::StartGameFollow, d.follow[0], {d.follow[1], d.follow[2], index, roster.players[index].handle, roster.players[index].entity_index, std::uint32_t(roster.players[index].model), std::uint32_t(roster.players[index].model >> 32)});
                 }
             }
         }
@@ -6454,10 +6340,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                                      !list_ok || s.selected_camera >= list.total;
                 bool aim = s.attach_lock_vertical_aim;
                 if (k::Checkbox("Lock vertical aim", &aim, aim_off)) {
-                    CameraPose p{};
-                    p[0] = list.revision;
-                    p[1] = s.selected_camera;
-                    d.send(EditorAction::SetAttachVerticalAimLock, aim ? 1 : 0, &p);
+                    d.send_pose(EditorAction::SetAttachVerticalAimLock, aim ? 1 : 0, {list.revision, s.selected_camera});
                 }
                 k::ItemTooltip(
                     "Follow the player without tilting with aim. Detach, change this setting, then Attach here again to keep your view.");
@@ -6997,12 +6880,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                                          double a3 = 0.0) {
                     if (measuring)
                         return;
-                    CameraPose p{};
-                    p[0] = double(op);
-                    p[1] = a1;
-                    p[2] = a2;
-                    p[3] = a3;
-                    d.send(EditorAction::SceneAnimAudio, 0.0, &p);
+                    d.send_pose(EditorAction::SceneAnimAudio, 0.0, {double(op), a1, a2, a3});
                 };
                 const double now_t = ImGui::GetTime();
                 if (!measuring && (!sb.catalog.loaded || now_t - sb.last_poll > 1.0)) {
@@ -8527,9 +8405,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                             const double word = scene_flag_word(
                                 placed, make_visible, (eff & ss::kRowShadows) != 0,
                                 (eff & ss::kRowPlayers) != 0, (eff & ss::kRowVolumetricFog) != 0);
-                            CameraPose p{};
-                            p[0] = word;
-                            if (d.send(EditorAction::SceneSandboxSetFlags, index, &p))
+                            if (d.send_pose(EditorAction::SceneSandboxSetFlags, index, {word}))
                                 sandbox.set_pending_flags(placed.uid, std::uint32_t(word), now);
                         } else {
                             sandbox.selected = index;
@@ -8688,9 +8564,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                     n.active = e.active;
                     if ((e.changed || e.released) && !measuring &&
                         (e.released || now - n.sent_at >= 0.03)) {
-                        CameraPose p{};
-                        p[0] = n.value;
-                        if (d.send(action, selected_index, &p)) {
+                        if (d.send_pose(action, selected_index, {n.value})) {
                             n.sent_at = now;
                             n.streaming = true;
                             n.pending_until = now + 0.6;
@@ -8708,9 +8582,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                                           bool attach_cam, bool natural_falloff) {
                     const double word = scene_flag_word(*item, visible, shadows, players, fog,
                                                         attach_cam, natural_falloff);
-                    CameraPose p{};
-                    p[0] = word;
-                    if (d.send(EditorAction::SceneSandboxSetFlags, selected_index, &p))
+                    if (d.send_pose(EditorAction::SceneSandboxSetFlags, selected_index, {word}))
                         sandbox.set_pending_flags(item->uid, std::uint32_t(word), now);
                 };
                 auto send_flags_ex = [&](bool visible, bool shadows, bool players, bool fog) {
@@ -8933,9 +8805,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                             type = index;
                     if (row_dropdown("Light type", "##sandbox-type", &type, types, 5, false, 0,
                                      76)) {
-                        CameraPose p{};
-                        p[0] = wire[type];
-                        d.send(EditorAction::SceneSandboxSetLightType, selected_index, &p);
+                        d.send_pose(EditorAction::SceneSandboxSetLightType, selected_index, {wire[type]});
                     }
                     k::VGap(10);
                     // Colour: a clickable swatch (#HEX) opens Kara's compact HSV
@@ -9093,9 +8963,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                         n.value = std::clamp(double(percent) / 100.0, 0.0, 1.0);
                         n.active = e.active;
                         if (e.released) {
-                            CameraPose p{};
-                            p[0] = std::round(n.value * 10000.0) / 10000.0;
-                            if (d.send(EditorAction::SceneSandboxSetSoftness, selected_index, &p))
+                            if (d.send_pose(EditorAction::SceneSandboxSetSoftness, selected_index, {std::round(n.value * 10000.0) / 10000.0}))
                                 n.pending_until = ImGui::GetTime() + 1;
                         }
                         if (e.hovered && !e.active)
@@ -9150,10 +9018,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                             k::BeginRow(30, 6);
                             if (k::Button("Soft reflection##sandbox-soft-reflection") &&
                                 !measuring) {
-                                CameraPose p{};
-                                p[0] = double(ss::kSoftReflectionSoftness);
-                                p[1] = double(ss::soft_reflection_intensity(item->intensity));
-                                d.send(EditorAction::SceneSandboxSetSoftness, selected_index, &p);
+                                d.send_pose(EditorAction::SceneSandboxSetSoftness, selected_index, {double(ss::kSoftReflectionSoftness), double(ss::soft_reflection_intensity(item->intensity))});
                             }
                             k::ItemTooltip(kSoftReflectionTip);
                             k::EndRow();
@@ -9204,10 +9069,8 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                             outer.active = e.active;
                             if ((e.changed || e.released) && !measuring &&
                                 (e.released || now - outer.sent_at >= 0.03)) {
-                                CameraPose p{};
-                                p[1] = std::clamp(outer.value, 1.0, 89.5);
-                                p[0] = std::min(double(item->inner_cone), p[1]);
-                                if (d.send(EditorAction::SceneSandboxSetCone, selected_index, &p)) {
+                                const double outer_clamped = std::clamp(outer.value, 1.0, 89.5);
+                                if (d.send_pose(EditorAction::SceneSandboxSetCone, selected_index, {std::min(double(item->inner_cone), outer_clamped), outer_clamped})) {
                                     outer.sent_at = now;
                                     outer.streaming = true;
                                     outer.pending_until = now + 0.6;
@@ -9470,15 +9333,11 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                         const float sw = std::floor((k::Avail() - 4.0f) * 0.5f);
                         if (k::Tab("Box##sandbox-fog-box", !is_sphere, sw) && is_sphere &&
                             !measuring) {
-                            CameraPose p{};
-                            p[0] = double(ss::kWireOmni);
-                            d.send(EditorAction::SceneSandboxSetLightType, selected_index, &p);
+                            d.send_pose(EditorAction::SceneSandboxSetLightType, selected_index, {double(ss::kWireOmni)});
                         }
                         if (k::Tab("Sphere##sandbox-fog-sphere", is_sphere, 0, false) &&
                             !is_sphere && !measuring) {
-                            CameraPose p{};
-                            p[0] = double(ss::kWireSpot);
-                            d.send(EditorAction::SceneSandboxSetLightType, selected_index, &p);
+                            d.send_pose(EditorAction::SceneSandboxSetLightType, selected_index, {double(ss::kWireSpot)});
                         }
                         k::EndRow();
                     }
@@ -9540,12 +9399,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                         az.value = vz;
                         az.active = ez.active;
                         if ((ey.released || ez.released) && !measuring) {
-                            CameraPose p{};
-                            p[0] = std::clamp(ay.value, double(fog::kAspectMin),
-                                              double(fog::kAspectMax));
-                            p[1] = std::clamp(az.value, double(fog::kAspectMin),
-                                              double(fog::kAspectMax));
-                            if (d.send(EditorAction::SceneSandboxSetCone, selected_index, &p)) {
+                            if (d.send_pose(EditorAction::SceneSandboxSetCone, selected_index, {std::clamp(ay.value, double(fog::kAspectMin), double(fog::kAspectMax)), std::clamp(az.value, double(fog::kAspectMin), double(fog::kAspectMax))})) {
                                 ay.pending_until = now + 0.8;
                                 az.pending_until = now + 0.8;
                             }
@@ -9569,12 +9423,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                         hfade.value = vh;
                         hfade.active = eh.active;
                         if ((ee.released || eh.released) && !measuring) {
-                            CameraPose p{};
-                            p[0] = std::round(std::clamp(edge.value / 100.0, 0.0, 1.0) * 10000.0) /
-                                   10000.0;
-                            p[2] = std::round(std::clamp(hfade.value / 100.0, 0.0, 1.0) * 10000.0) /
-                                   10000.0;
-                            if (d.send(EditorAction::SceneSandboxSetSoftness, selected_index, &p)) {
+                            if (d.send_pose(EditorAction::SceneSandboxSetSoftness, selected_index, {std::round(std::clamp(edge.value / 100.0, 0.0, 1.0) * 10000.0) / 10000.0, 0.0, std::round(std::clamp(hfade.value / 100.0, 0.0, 1.0) * 10000.0) / 10000.0})) {
                                 edge.pending_until = now + 1;
                                 hfade.pending_until = now + 1;
                             }
@@ -9782,10 +9631,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                             std::snprintf(mute_label, sizeof(mute_label), "%s###con-mute-%u",
                                           row_title, c->id);
                             if (k::Checkbox(mute_label, &active) && !measuring) {
-                                CameraPose p{};
-                                p[0] = double(kConstraintOpToggleMute);
-                                p[1] = active ? 0.0 : 1.0;
-                                d.send(EditorAction::SceneStageConstraint, double(c->id), &p);
+                                d.send_pose(EditorAction::SceneStageConstraint, double(c->id), {double(kConstraintOpToggleMute), active ? 0.0 : 1.0});
                             }
                             k::ItemTooltip(c->muted
                                                ? "Enable this constraint (right-click to remove)."
@@ -9809,9 +9655,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                                 char rm_id[32];
                                 std::snprintf(rm_id, sizeof(rm_id), "x##con-rm-%u", c->id);
                                 if (k::Button(rm_id, rm_w, k::Btn::Danger) && !measuring) {
-                                    CameraPose p{};
-                                    p[0] = double(kConstraintOpRemove);
-                                    d.send(EditorAction::SceneStageConstraint, double(c->id), &p);
+                                    d.send_pose(EditorAction::SceneStageConstraint, double(c->id), {double(kConstraintOpRemove)});
                                 }
                                 k::ItemTooltip("Remove constraint");
                             }
@@ -9830,13 +9674,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                             n.value = pct;
                             n.active = e.active;
                             if (e.released && !measuring) {
-                                CameraPose p{};
-                                p[0] = double(kConstraintOpSetInfluence);
-                                p[1] = std::round(std::clamp(n.value / 100.0, 0.0, 1.0) * 10000.0) /
-                                       10000.0;
-                                p[2] = c->key_count > 0 ? 1.0 : 0.0;
-                                p[3] = 0.0;
-                                if (d.send(EditorAction::SceneStageConstraint, double(c->id), &p))
+                                if (d.send_pose(EditorAction::SceneStageConstraint, double(c->id), {double(kConstraintOpSetInfluence), std::round(std::clamp(n.value / 100.0, 0.0, 1.0) * 10000.0) / 10000.0, c->key_count > 0 ? 1.0 : 0.0, 0.0}))
                                     n.pending_until = now + 0.8;
                             }
                             k::NextColumn();
@@ -11054,10 +10892,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
         const bool can = live && s.paused && !s.playing && !s.attach_preview &&
                          !s.bone_picker && !locked && list_ok;
         auto request = [&](EditorAction action, double value, double arg = 0) {
-            CameraPose p{};
-            p[0] = list.revision;
-            p[1] = arg;
-            return d.send(action, value, &p);
+            return d.send_pose(action, value, {list.revision, arg});
         };
         if (d.clear) {
             k::SectionTitle("Clear cameras?");
@@ -11323,11 +11158,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                         n.value = value;
                         n.active = e.active;
                         if (!bank && e.released) {
-                            CameraPose p{};
-                            p[0] = lite_arrive_edit_revisions_[i];
-                            p[1] = value;
-                            p[2] = 1;
-                            d.send(EditorAction::SetCameraTime, index, &p);
+                            d.send_pose(EditorAction::SetCameraTime, index, {lite_arrive_edit_revisions_[i], value, 1});
                         }
                         if (bank) {
                             if ((e.active || e.released) && cam.time != bank_anchor_time_) {

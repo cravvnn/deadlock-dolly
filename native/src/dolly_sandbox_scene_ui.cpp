@@ -3,6 +3,7 @@
 #include "dolly_object_picker.hpp"
 #include "dolly_overlay.hpp"
 #include "dolly_rail_design.hpp"
+#include "dolly_rail_icons.h"
 #include "dolly_rig_appearance.hpp"
 #include "dolly_scene_sandbox.hpp"
 #include "dolly_scene_sandbox_runtime.hpp"
@@ -513,15 +514,7 @@ void polyline(ImDrawList* dl, const VisualizationView& view, const Vec3* points,
 // Truncate a published label to the width a pill can hold. Cuts whole UTF-8
 // code points so a display name never renders a broken glyph.
 std::string fit_label(std::string_view text, float width_design) {
-    std::string fitted(text);
-    if (fitted.size() > 512)
-        fitted.resize(512);
-    while (!fitted.empty() && k::TextWidth(fitted.c_str(), k::Role::Small) > width_design) {
-        fitted.pop_back();
-        while (!fitted.empty() && (static_cast<unsigned char>(fitted.back()) & 0xC0) == 0x80)
-            fitted.pop_back();
-    }
-    return fitted;
+    return k::FitText(text, width_design, k::Role::Small);
 }
 
 void draw_light_helper(ImDrawList* dl, const VisualizationView& view, const ss::Item& item,
@@ -896,26 +889,21 @@ void orbit_pivot(const EditorSnapshot& state, const SandboxUiState& sandbox,
 }
 }
 
+#define SB_GET(ret, name, expr, def) \
+    ret OverlayPanel::name() const noexcept { return rail_design_ ? (expr) : (def); }
+#define SB_BOOL(name, expr) \
+    bool OverlayPanel::name() const noexcept { return rail_design_ && (expr); }
+
 bool OverlayPanel::sandbox_interaction_active() const noexcept {
     return (rail_design_ && rail_design_->sandbox.busy()) || anim_.drag != 0 ||
            anim_.pan_button >= 0 || anim_.bar_drag != 0 || anim_.vbar_drag ||
            curve_anim_drag_.active || curve_bezier_drag_.active;
 }
-bool OverlayPanel::sandbox_drag_active() const noexcept {
-    return rail_design_ && rail_design_->sandbox.drag_active;
-}
-int OverlayPanel::sandbox_drop_pill_frame() const noexcept {
-    return rail_design_ ? rail_design_->sandbox.drop_pill_frame : -1;
-}
-bool OverlayPanel::sandbox_drop_pill_foreground() const noexcept {
-    return rail_design_ && rail_design_->sandbox.drop_pill_foreground;
-}
-bool OverlayPanel::sandbox_override_active() const noexcept {
-    return rail_design_ && rail_design_->sandbox.gizmo.override_active;
-}
-unsigned OverlayPanel::sandbox_selection() const noexcept {
-    return rail_design_ ? rail_design_->sandbox.selected : ~0u;
-}
+SB_BOOL(sandbox_drag_active, rail_design_->sandbox.drag_active)
+SB_GET(int, sandbox_drop_pill_frame, rail_design_->sandbox.drop_pill_frame, -1)
+SB_BOOL(sandbox_drop_pill_foreground, rail_design_->sandbox.drop_pill_foreground)
+SB_BOOL(sandbox_override_active, rail_design_->sandbox.gizmo.override_active)
+SB_GET(unsigned, sandbox_selection, rail_design_->sandbox.selected, ~0u)
 void OverlayPanel::clear_sandbox_override() noexcept {
     if (!rail_design_)
         return;
@@ -1036,317 +1024,178 @@ void OverlayPanel::cancel_sandbox_interaction() noexcept {
     weather_runtime::clear_surface_probe();
     weather_runtime::clear_surface_snapshot();
 }
-unsigned OverlayPanel::sandbox_page() const noexcept {
-    return rail_design_ ? unsigned(rail_design_->sandbox.page) : 0u;
-}
-unsigned OverlayPanel::sandbox_filter() const noexcept {
-    return rail_design_ ? unsigned(rail_design_->sandbox.filter) : 0u;
-}
-std::size_t OverlayPanel::sandbox_visible_count() const noexcept {
-    return rail_design_ ? rail_design_->sandbox.visible.size() : 0u;
-}
+SB_GET(unsigned, sandbox_page, unsigned(rail_design_->sandbox.page), 0u)
+SB_GET(unsigned, sandbox_filter, unsigned(rail_design_->sandbox.filter), 0u)
+SB_GET(std::size_t, sandbox_visible_count, rail_design_->sandbox.visible.size(), 0u)
 bool OverlayPanel::sandbox_disclosure(unsigned index) const noexcept {
-    if (!rail_design_)
-        return false;
-    const auto& sandbox = rail_design_->sandbox;
-    return index == 0 ? sandbox.placement_open
-                      : index == 1 ? sandbox.beam_open : sandbox.transform_open;
+    if (!rail_design_) return false;
+    const auto& sb = rail_design_->sandbox;
+    return index == 0 ? sb.placement_open : index == 1 ? sb.beam_open : sb.transform_open;
 }
-unsigned OverlayPanel::sandbox_drop_source() const noexcept {
-    return rail_design_ ? unsigned(rail_design_->sandbox.drop_source) : 0u;
-}
-float OverlayPanel::sandbox_drag_yaw() const noexcept {
-    return rail_design_ ? rail_design_->sandbox.drag_yaw : 0.0f;
-}
-int OverlayPanel::sandbox_drag_light_frame() const noexcept {
-    return rail_design_ ? rail_design_->sandbox.drag_light_helper_frame : -1;
-}
-ImVec4 OverlayPanel::sandbox_favorite_rect() const noexcept {
-    return rail_design_ ? rail_design_->sandbox.favorite_rect : ImVec4();
-}
-std::uint32_t OverlayPanel::sandbox_rig_bone_key() const noexcept {
-    return rail_design_ ? rail_design_->sandbox.rig_bone_key : 0u;
-}
-int OverlayPanel::sandbox_rig_hover_bone() const noexcept {
-    return rail_design_ ? rail_design_->sandbox.rig_hover_bone : -1;
-}
-int OverlayPanel::sandbox_rig_region() const noexcept {
-    return rail_design_ ? rail_design_->sandbox.rig_region : -1;
-}
+SB_GET(unsigned, sandbox_drop_source, unsigned(rail_design_->sandbox.drop_source), 0u)
+SB_GET(float, sandbox_drag_yaw, rail_design_->sandbox.drag_yaw, 0.0f)
+SB_GET(int, sandbox_drag_light_frame, rail_design_->sandbox.drag_light_helper_frame, -1)
+SB_GET(ImVec4, sandbox_favorite_rect, rail_design_->sandbox.favorite_rect, ImVec4())
+SB_GET(std::uint32_t, sandbox_rig_bone_key, rail_design_->sandbox.rig_bone_key, 0u)
+SB_GET(int, sandbox_rig_hover_bone, rail_design_->sandbox.rig_hover_bone, -1)
+SB_GET(int, sandbox_rig_region, rail_design_->sandbox.rig_region, -1)
 void OverlayPanel::set_sandbox_rig_show_bone(bool show) noexcept {
-    if (rail_design_)
-        rail_design_->sandbox.rig_show_bone = show;
+    if (rail_design_) rail_design_->sandbox.rig_show_bone = show;
 }
-bool OverlayPanel::sandbox_gizmo_active() const noexcept {
-    return rail_design_ && rail_design_->sandbox.gizmo.active;
-}
+SB_BOOL(sandbox_gizmo_active, rail_design_->sandbox.gizmo.active)
 ImVec4 OverlayPanel::sandbox_header_rect(unsigned which) const noexcept {
     return rail_design_ && which < 2 ? rail_design_->sandbox.header_rects[which] : ImVec4();
 }
-bool OverlayPanel::sandbox_gizmo_modal() const noexcept {
-    return rail_design_ && rail_design_->sandbox.gizmo.active && rail_design_->sandbox.gizmo.modal;
-}
-int OverlayPanel::sandbox_hover_axis() const noexcept {
-    return rail_design_ ? rail_design_->sandbox.hover_axis : -1;
-}
-int OverlayPanel::sandbox_tool() const noexcept {
-    return rail_design_ ? rail_design_->sandbox.tool : 0;
-}
+SB_BOOL(sandbox_gizmo_modal, rail_design_->sandbox.gizmo.active && rail_design_->sandbox.gizmo.modal)
+SB_GET(int, sandbox_hover_axis, rail_design_->sandbox.hover_axis, -1)
+SB_GET(int, sandbox_tool, rail_design_->sandbox.tool, 0)
 void OverlayPanel::set_sandbox_tool(int tool) noexcept {
-    if (rail_design_)
-        rail_design_->sandbox.tool = std::clamp(tool, 0, 2);
+    if (rail_design_) rail_design_->sandbox.tool = std::clamp(tool, 0, 2);
 }
-int OverlayPanel::sandbox_gizmo_mode() const noexcept {
-    return rail_design_ ? rail_design_->sandbox.gizmo.mode : -1;
-}
-int OverlayPanel::sandbox_gizmo_axis() const noexcept {
-    return rail_design_ ? rail_design_->sandbox.gizmo.axis : -1;
-}
+SB_GET(int, sandbox_gizmo_mode, rail_design_->sandbox.gizmo.mode, -1)
+SB_GET(int, sandbox_gizmo_axis, rail_design_->sandbox.gizmo.axis, -1)
 double OverlayPanel::sandbox_gizmo_live(unsigned index) const noexcept {
     return rail_design_ && index < 7 ? rail_design_->sandbox.gizmo.live[index] : 0.0;
 }
-bool OverlayPanel::sandbox_fly_active() const noexcept {
-    return rail_design_ && rail_design_->sandbox.fly.active;
-}
-bool OverlayPanel::viewport_fly_hides_cursor() const noexcept {
-    return rail_design_ && (rail_design_->sandbox.fly.active || rail_design_->sandbox.fly.pending);
-}
-int OverlayPanel::sandbox_fly_steps() const noexcept {
-    return rail_design_ ? rail_design_->sandbox.fly.steps : 0;
-}
-double OverlayPanel::sandbox_fly_speed() const noexcept {
-    return rail_design_ ? rail_design_->sandbox.fly.speed : 1.0;
-}
-double OverlayPanel::sandbox_fly_dolly_distance() const noexcept {
-    return rail_design_ && rail_design_->sandbox.fly.dz_locked
-               ? rail_design_->sandbox.fly.dz_distance
-               : 0.0;
-}
-int OverlayPanel::sandbox_fly_dolly_steps() const noexcept {
-    return rail_design_ ? rail_design_->sandbox.fly.dz_steps : 0;
-}
-bool OverlayPanel::sandbox_gizmo_trackball() const noexcept {
-    return rail_design_ && rail_design_->sandbox.gizmo.active &&
-           rail_design_->sandbox.gizmo.trackball;
-}
-bool OverlayPanel::sandbox_gizmo_surface() const noexcept {
-    return rail_design_ && rail_design_->sandbox.gizmo.active &&
-           rail_design_->sandbox.gizmo.surface_snap && rail_design_->sandbox.gizmo.surface_hit;
-}
+SB_BOOL(sandbox_fly_active, rail_design_->sandbox.fly.active)
+SB_BOOL(viewport_fly_hides_cursor, rail_design_->sandbox.fly.active || rail_design_->sandbox.fly.pending)
+SB_GET(int, sandbox_fly_steps, rail_design_->sandbox.fly.steps, 0)
+SB_GET(double, sandbox_fly_speed, rail_design_->sandbox.fly.speed, 1.0)
+SB_GET(double, sandbox_fly_dolly_distance,
+       rail_design_->sandbox.fly.dz_locked ? rail_design_->sandbox.fly.dz_distance : 0.0, 0.0)
+SB_GET(int, sandbox_fly_dolly_steps, rail_design_->sandbox.fly.dz_steps, 0)
+SB_BOOL(sandbox_gizmo_trackball, rail_design_->sandbox.gizmo.active && rail_design_->sandbox.gizmo.trackball)
+SB_BOOL(sandbox_gizmo_surface,
+        rail_design_->sandbox.gizmo.active && rail_design_->sandbox.gizmo.surface_snap &&
+            rail_design_->sandbox.gizmo.surface_hit)
 int OverlayPanel::sandbox_gizmo_surface_source() const noexcept {
     return sandbox_gizmo_surface() ? rail_design_->sandbox.gizmo.surface_source : -1;
 }
-unsigned OverlayPanel::sandbox_gizmo_mods() const noexcept {
-    return rail_design_ && rail_design_->sandbox.gizmo.active ? rail_design_->sandbox.gizmo.mods
-                                                              : 0u;
-}
-ImVec4 OverlayPanel::sandbox_modal_hud_rect() const noexcept {
-    return rail_design_ ? rail_design_->sandbox.gizmo.hud_rect : ImVec4();
-}
-int OverlayPanel::sandbox_modal_hud_frame() const noexcept {
-    return rail_design_ ? rail_design_->sandbox.gizmo.hud_frame : -1;
-}
-int OverlayPanel::sandbox_modal_guide_frame() const noexcept {
-    return rail_design_ ? rail_design_->sandbox.gizmo.guide_frame : -1;
-}
-bool OverlayPanel::sandbox_rig_show_bone() const noexcept {
-    return rail_design_ && rail_design_->sandbox.rig_show_bone;
-}
+SB_GET(unsigned, sandbox_gizmo_mods,
+       rail_design_->sandbox.gizmo.active ? rail_design_->sandbox.gizmo.mods : 0u, 0u)
+SB_GET(ImVec4, sandbox_modal_hud_rect, rail_design_->sandbox.gizmo.hud_rect, ImVec4())
+SB_GET(int, sandbox_modal_hud_frame, rail_design_->sandbox.gizmo.hud_frame, -1)
+SB_GET(int, sandbox_modal_guide_frame, rail_design_->sandbox.gizmo.guide_frame, -1)
+SB_BOOL(sandbox_rig_show_bone, rail_design_->sandbox.rig_show_bone)
 ImVec4 OverlayPanel::sandbox_axis_tip(unsigned axis) const noexcept {
-    if (!rail_design_ || axis >= 3)
-        return {};
-    const auto& sandbox = rail_design_->sandbox;
-    return ImVec4(sandbox.axis_tips[axis].x, sandbox.axis_tips[axis].y, 0.0f,
-                  (sandbox.axis_tips_shown >> axis) & 1u ? 1.0f : 0.0f);
+    if (!rail_design_ || axis >= 3) return {};
+    const auto& sb = rail_design_->sandbox;
+    return ImVec4(sb.axis_tips[axis].x, sb.axis_tips[axis].y, 0.0f,
+                  (sb.axis_tips_shown >> axis) & 1u ? 1.0f : 0.0f);
 }
-int OverlayPanel::sandbox_ring_hover() const noexcept {
-    return rail_design_ ? rail_design_->sandbox.ring_hover : -1;
-}
-bool OverlayPanel::sandbox_ring_active() const noexcept {
-    return rail_design_ && rail_design_->sandbox.ring.active;
-}
+SB_GET(int, sandbox_ring_hover, rail_design_->sandbox.ring_hover, -1)
+SB_BOOL(sandbox_ring_active, rail_design_->sandbox.ring.active)
 ImVec4 OverlayPanel::sandbox_ring_angles() const noexcept {
-    if (!rail_design_)
-        return ImVec4();
-    const auto& ring = rail_design_->sandbox.ring;
-    return ImVec4(ring.live[0], ring.live[1], ring.live[2], float(ring.ring));
+    if (!rail_design_) return ImVec4();
+    const auto& r = rail_design_->sandbox.ring;
+    return ImVec4(r.live[0], r.live[1], r.live[2], float(r.ring));
 }
 bool OverlayPanel::sandbox_quick_group(unsigned group) const noexcept {
     return rail_design_ && group < 4 && rail_design_->sandbox.quick_open[group];
 }
 ImVec4 OverlayPanel::sandbox_clip_rect(unsigned which) const noexcept {
-    if (!rail_design_)
-        return ImVec4();
-    const auto& clips = rail_design_->sandbox.clips;
-    return which == 0 ? clips.first_row_rect : which == 1 ? clips.first_star_rect : clips.list_rect;
+    if (!rail_design_) return ImVec4();
+    const auto& c = rail_design_->sandbox.clips;
+    return which == 0 ? c.first_row_rect : which == 1 ? c.first_star_rect : c.list_rect;
 }
-unsigned OverlayPanel::sandbox_clip_visible() const noexcept {
-    return rail_design_ ? unsigned(rail_design_->sandbox.clips.visible.size()) : 0u;
-}
+SB_GET(unsigned, sandbox_clip_visible, unsigned(rail_design_->sandbox.clips.visible.size()), 0u)
 bool OverlayPanel::sandbox_clip_favorite(std::uint32_t id) const noexcept {
     return rail_design_ && rail_design_->sandbox.clips.favorites.count(id) != 0;
 }
-int OverlayPanel::sandbox_clip_cursor() const noexcept {
-    return rail_design_ ? rail_design_->sandbox.clips.cursor : -1;
-}
+SB_GET(int, sandbox_clip_cursor, rail_design_->sandbox.clips.cursor, -1)
 ImVec4 OverlayPanel::sandbox_shadow_rect(unsigned which) const noexcept {
-    if (!rail_design_ || which >= std::size(rail_design_->sandbox.shadow_rects))
-        return {};
-    return rail_design_->sandbox.shadow_rects[which];
+    return rail_design_ && which < std::size(rail_design_->sandbox.shadow_rects)
+               ? rail_design_->sandbox.shadow_rects[which] : ImVec4();
 }
 ImVec4 OverlayPanel::sandbox_rig_rect(unsigned which) const noexcept {
-    if (!rail_design_ || which >= std::size(rail_design_->sandbox.rig_rects))
-        return {};
-    return rail_design_->sandbox.rig_rects[which];
+    return rail_design_ && which < std::size(rail_design_->sandbox.rig_rects)
+               ? rail_design_->sandbox.rig_rects[which] : ImVec4();
 }
 ImVec4 OverlayPanel::sandbox_key_rect(unsigned which) const noexcept {
-    if (!rail_design_ || which >= std::size(rail_design_->sandbox.key_rects))
-        return {};
-    return rail_design_->sandbox.key_rects[which];
+    return rail_design_ && which < std::size(rail_design_->sandbox.key_rects)
+               ? rail_design_->sandbox.key_rects[which] : ImVec4();
 }
-int OverlayPanel::sandbox_rig_page() const noexcept {
-    return rail_design_ ? rail_design_->sandbox.rig_page : 0;
-}
-rig::ClothSettings OverlayPanel::sandbox_cloth_shown() const noexcept {
-    return rail_design_ ? rail_design_->sandbox.cloth_edit.value : rig::ClothSettings{};
-}
-int OverlayPanel::sandbox_pose_section() const noexcept {
-    return rail_design_ ? rail_design_->sandbox.pose_section : -1;
-}
+SB_GET(int, sandbox_rig_page, rail_design_->sandbox.rig_page, 0)
+SB_GET(rig::ClothSettings, sandbox_cloth_shown, rail_design_->sandbox.cloth_edit.value, rig::ClothSettings{})
+SB_GET(int, sandbox_pose_section, rail_design_->sandbox.pose_section, -1)
 void OverlayPanel::set_sandbox_pose_section(int section) noexcept {
-    if (rail_design_)
-        rail_design_->sandbox.pose_section = section;
+    if (rail_design_) rail_design_->sandbox.pose_section = section;
 }
-int OverlayPanel::sandbox_hand_side() const noexcept {
-    return rail_design_ ? rail_design_->sandbox.hand_side : 0;
-}
-float OverlayPanel::anim_chain_blend() const noexcept {
-    return rail_design_ ? rail_design_->sandbox.chain_blend : 0.0f;
-}
-int OverlayPanel::sandbox_ik_limb() const noexcept {
-    return rail_design_ ? rail_design_->sandbox.ik_limb : -1;
-}
+SB_GET(int, sandbox_hand_side, rail_design_->sandbox.hand_side, 0)
+SB_GET(float, anim_chain_blend, rail_design_->sandbox.chain_blend, 0.0f)
+SB_GET(int, sandbox_ik_limb, rail_design_->sandbox.ik_limb, -1)
 ImVec2 OverlayPanel::sandbox_ik_hover() const noexcept {
-    if (!rail_design_)
-        return ImVec2(-1, -1);
-    return ImVec2(float(rail_design_->sandbox.ik_hover), float(rail_design_->sandbox.ik_hover_axis));
+    return rail_design_ ? ImVec2(float(rail_design_->sandbox.ik_hover),
+                                 float(rail_design_->sandbox.ik_hover_axis))
+                        : ImVec2(-1, -1);
 }
-bool OverlayPanel::sandbox_ik_drag_active() const noexcept {
-    return rail_design_ && rail_design_->sandbox.ik_drag.active;
-}
+SB_BOOL(sandbox_ik_drag_active, rail_design_->sandbox.ik_drag.active)
 ImVec4 OverlayPanel::sandbox_ik_live() const noexcept {
-    if (!rail_design_)
-        return ImVec4();
-    const auto& drag = rail_design_->sandbox.ik_drag;
-    return ImVec4(drag.live[0], drag.live[1], drag.live[2], float(drag.limb));
+    if (!rail_design_) return ImVec4();
+    const auto& d = rail_design_->sandbox.ik_drag;
+    return ImVec4(d.live[0], d.live[1], d.live[2], float(d.limb));
 }
-rig::LimbIk OverlayPanel::sandbox_ik_shown() const noexcept {
-    return rail_design_ ? rail_design_->sandbox.ik_edit.value : rig::LimbIk{};
-}
+SB_GET(rig::LimbIk, sandbox_ik_shown, rail_design_->sandbox.ik_edit.value, rig::LimbIk{})
 int OverlayPanel::sandbox_detail_shown(unsigned detail) const noexcept {
-    if (!rail_design_ || detail >= rig::kDetailCount)
-        return 0;
-    return rail_design_->sandbox.detail_edit.value[detail];
+    return rail_design_ && detail < rig::kDetailCount ? rail_design_->sandbox.detail_edit.value[detail] : 0;
 }
-bool OverlayPanel::sandbox_clip_freezing() const noexcept {
-    if (!rail_design_)
-        return false;
-    const auto& freeze = rail_design_->sandbox.clips.freeze;
-    return freeze.waiting || freeze.streaming;
-}
+SB_BOOL(sandbox_clip_freezing,
+        rail_design_->sandbox.clips.freeze.waiting || rail_design_->sandbox.clips.freeze.streaming)
 ImVec4 OverlayPanel::clip_popup_widget_rect(unsigned which) const noexcept {
-    if (!rail_design_)
-        return ImVec4();
+    if (!rail_design_) return ImVec4();
     const auto& p = rail_design_->sandbox.clip_popup;
-    switch (which) {
-    case 0: return p.rect;
-    case 1: return p.title_rect;
-    case 2: return p.close_rect;
-    case 3: return p.list_rect;
-    case 4: return p.first_row_rect;
-    case 5: return p.first_star_rect;
-    case 6: return p.canvas_rect;
-    case 7: return p.search_rect;
-    case 8: return p.resize_rect;
-    case 9: return p.scope_rect[0];
-    case 10: return p.scope_rect[1];
-    case 11: return p.favorites_rect;
-    default: break;
-    }
-    if (which >= 12 && which < 12 + unsigned(clip_browse::kCategoryFacets))
-        return p.category_rect[which - 12];
-    if (which >= 20 && which < 20 + unsigned(clip_browse::kBadgeFacets))
-        return p.badge_rect[which - 20];
-    if (which == 40)
-        return p.chain_rect;
-    if (which == 41)
-        return p.preview_rect;
-    if (which == 42)
-        return p.deck_rect;
+    const ImVec4 fixed[12]{p.rect, p.title_rect, p.close_rect, p.list_rect, p.first_row_rect,
+                           p.first_star_rect, p.canvas_rect, p.search_rect, p.resize_rect,
+                           p.scope_rect[0], p.scope_rect[1], p.favorites_rect};
+    if (which < 12) return fixed[which];
+    if (which < 12 + unsigned(clip_browse::kCategoryFacets)) return p.category_rect[which - 12];
+    if (which >= 20 && which < 20 + unsigned(clip_browse::kBadgeFacets)) return p.badge_rect[which - 20];
+    if (which == 40) return p.chain_rect;
+    if (which == 41) return p.preview_rect;
+    if (which == 42) return p.deck_rect;
     return ImVec4();
 }
-bool OverlayPanel::clip_popup_preview_open() const noexcept {
-    return rail_design_ && rail_design_->sandbox.clip_popup.preview_open;
-}
-unsigned OverlayPanel::clip_popup_visible() const noexcept {
-    return rail_design_ ? unsigned(rail_design_->sandbox.clip_popup.filtered.visible.size()) : 0u;
-}
+SB_BOOL(clip_popup_preview_open, rail_design_->sandbox.clip_popup.preview_open)
+SB_GET(unsigned, clip_popup_visible, unsigned(rail_design_->sandbox.clip_popup.filtered.visible.size()), 0u)
 int OverlayPanel::clip_popup_badge_count(unsigned facet) const noexcept {
     return rail_design_ && facet < unsigned(clip_browse::kBadgeFacets)
-               ? rail_design_->sandbox.clip_popup.filtered.badge_counts[facet]
-               : 0;
+               ? rail_design_->sandbox.clip_popup.filtered.badge_counts[facet] : 0;
 }
 int OverlayPanel::clip_popup_category_count(unsigned facet) const noexcept {
     return rail_design_ && facet < unsigned(clip_browse::kCategoryFacets)
-               ? rail_design_->sandbox.clip_popup.filtered.category_counts[facet]
-               : 0;
+               ? rail_design_->sandbox.clip_popup.filtered.category_counts[facet] : 0;
 }
-std::uint32_t OverlayPanel::clip_popup_focus() const noexcept {
-    return rail_design_ ? rail_design_->sandbox.clip_popup.focus : 0u;
-}
-std::uint32_t OverlayPanel::clip_popup_selected() const noexcept {
-    return rail_design_ ? rail_design_->sandbox.clip_popup.selected : 0u;
-}
+SB_GET(std::uint32_t, clip_popup_focus, rail_design_->sandbox.clip_popup.focus, 0u)
+SB_GET(std::uint32_t, clip_popup_selected, rail_design_->sandbox.clip_popup.selected, 0u)
 ImVec4 OverlayPanel::clip_popup_orbit() const noexcept {
-    if (!rail_design_)
-        return ImVec4();
+    if (!rail_design_) return ImVec4();
     const auto& p = rail_design_->sandbox.clip_popup;
     return ImVec4(p.orbit.yaw, p.orbit.pitch, p.orbit.zoom, float(p.gesture));
 }
 ImVec4 OverlayPanel::clip_popup_joint(unsigned kept) const noexcept {
-    if (!rail_design_)
-        return ImVec4();
+    if (!rail_design_) return ImVec4();
     const auto& p = rail_design_->sandbox.clip_popup.projected;
-    if (kept >= p.x.size())
-        return ImVec4(0, 0, 0, float(p.count));
-    return ImVec4(p.x[kept], p.y[kept], p.visible[kept] ? 1.f : 0.f, float(p.count));
+    return kept >= p.x.size() ? ImVec4(0, 0, 0, float(p.count))
+                              : ImVec4(p.x[kept], p.y[kept], p.visible[kept] ? 1.f : 0.f, float(p.count));
 }
-unsigned OverlayPanel::clip_popup_stick_bones() const noexcept {
-    return rail_design_ ? unsigned(rail_design_->sandbox.clip_popup.stick.bones.size()) : 0u;
-}
-double OverlayPanel::clip_popup_clock() const noexcept {
-    return rail_design_ ? rail_design_->sandbox.clip_popup.clock : 0.0;
-}
+SB_GET(unsigned, clip_popup_stick_bones, unsigned(rail_design_->sandbox.clip_popup.stick.bones.size()), 0u)
+SB_GET(double, clip_popup_clock, rail_design_->sandbox.clip_popup.clock, 0.0)
 void OverlayPanel::set_clip_popup_search(const char* text) noexcept {
-    if (!rail_design_)
-        return;
-    auto& search = rail_design_->sandbox.clip_popup.search;
-    std::snprintf(search, sizeof(search), "%s", text ? text : "");
+    if (rail_design_)
+        std::snprintf(rail_design_->sandbox.clip_popup.search,
+                      sizeof(rail_design_->sandbox.clip_popup.search), "%s", text ? text : "");
 }
 void OverlayPanel::set_sandbox_clip_category(int category) noexcept {
-    if (rail_design_)
-        rail_design_->sandbox.clips.category = category;
+    if (rail_design_) rail_design_->sandbox.clips.category = category;
 }
-bool OverlayPanel::sandbox_orbit_active() const noexcept {
-    return rail_design_ && rail_design_->sandbox.orbit.active;
-}
+SB_BOOL(sandbox_orbit_active, rail_design_->sandbox.orbit.active)
 ImVec4 OverlayPanel::sandbox_orbit_pivot() const noexcept {
-    if (!rail_design_)
-        return ImVec4();
-    const auto& orbit = rail_design_->sandbox.orbit;
-    return ImVec4(float(orbit.pivot[0]), float(orbit.pivot[1]), float(orbit.pivot[2]),
-                  orbit.pan ? 1.f : 0.f);
+    if (!rail_design_) return ImVec4();
+    const auto& o = rail_design_->sandbox.orbit;
+    return ImVec4(float(o.pivot[0]), float(o.pivot[1]), float(o.pivot[2]), o.pan ? 1.f : 0.f);
 }
+#undef SB_GET
+#undef SB_BOOL
 
 void OverlayPanel::update_viewport_orbit(const EditorSnapshot& state, bool over_chrome) {
     if (!rail_design_)
@@ -4632,11 +4481,7 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
                    !io.KeyShift) {
             const Vec3& w = walked[selected];
             if (w[0] != 0.0 || w[1] != 0.0 || w[2] != 0.0) {
-                CameraPose p{};
-                p[0] = w[0];
-                p[1] = w[1];
-                p[2] = w[2];
-                d.send(EditorAction::SceneSandboxFocusCamera, selected, &p);
+                d.send_pose(EditorAction::SceneSandboxFocusCamera, selected, {w[0], w[1], w[2]});
             } else {
                 d.send(EditorAction::SceneSandboxFocusCamera, selected);
             }
@@ -4737,15 +4582,7 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
                         }
                     }
                     if (found) {
-                        CameraPose p{};
-                        p[0] = pose[0];
-                        p[1] = pose[1];
-                        p[2] = double(hit_z);
-                        p[3] = pose[3];
-                        p[4] = pose[4];
-                        p[5] = pose[5];
-                        p[6] = pose[6];
-                        if (d.send(EditorAction::SceneSandboxTransform, idx, &p))
+                        if (d.send_pose(EditorAction::SceneSandboxTransform, idx, {pose[0], pose[1], double(hit_z), pose[3], pose[4], pose[5], pose[6]}))
                             dropped_any = true;
                     }
                 }
@@ -4882,283 +4719,183 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
         }
     }
 
-    // Modal transform: a Blender-style full-viewport axis line through the
-    // start pose while an axis is locked, and a calm HUD pill under the top
-    // rail with the mode, axis, live value and the confirm / cancel keys.
-    if (sandbox.gizmo.active && sandbox.gizmo.modal) {
-        auto& gizmo = sandbox.gizmo;
-        const std::array<ImVec4, 3> axis_colours{t::curve_x, t::curve_y,
-                                                 t::camera_marker_selected};
-        if (gizmo.axis >= 0 && gizmo.axis < 3 && gizmo.mode != 2) {
-            Vec3 a{gizmo.start[0], gizmo.start[1], gizmo.start[2]};
-            Vec3 b = a;
-            const double reach = 2.0 * double(ss::kPositionLimit);
-            a[std::size_t(gizmo.axis)] -= reach;
-            b[std::size_t(gizmo.axis)] += reach;
-            VisualizationPoint pa{}, pb{};
-            if (project_visualization_line(view, a, b, pa, pb)) {
-                const ImVec4 colour = axis_colours[std::size_t(gizmo.axis)];
-                dl->AddLine(ImVec2(pa.x, pa.y), ImVec2(pb.x, pb.y), tint(colour, 0.28f),
-                            4.0f * scale);
-                dl->AddLine(ImVec2(pa.x, pa.y), ImVec2(pb.x, pb.y), tint(colour, 0.95f),
-                            1.4f * scale);
-                gizmo.guide_frame = ImGui::GetFrameCount();
-            }
-        }
-        static constexpr const char* kModeNames[3]{"Move", "Rotate", "Scale"};
-        static constexpr const char* kAxisNames[3]{"X", "Y", "Z"};
-        const int mode = std::clamp(gizmo.mode, 0, 2);
-        const bool locked = gizmo.axis >= 0 && gizmo.axis < 3;
-        char title[48];
-        const bool surface = mode == 0 && gizmo.surface_snap && gizmo.surface_hit;
-        const bool trackball = mode == 1 && gizmo.trackball;
-        if (mode == 2)
-            std::snprintf(title, sizeof(title), "Scale");
-        else if (trackball)
-            std::snprintf(title, sizeof(title), "Rotate \xC2\xB7 Trackball");
-        else if (surface)
-            std::snprintf(title, sizeof(title), "Move \xC2\xB7 Surface%s%s",
-                          locked ? " " : "", locked ? kAxisNames[gizmo.axis] : "");
-        else
-            std::snprintf(title, sizeof(title), "%s \xC2\xB7 %s", kModeNames[mode],
-                          locked ? kAxisNames[gizmo.axis] : mode == 0 ? "Free" : "Yaw");
-        const unsigned held = gizmo.mods;
-        const char* const pace = (held & 1u) ? " Fine" : (held & 2u) ? " Fast" : "";
-        char value[64];
-        if (mode == 0 && locked) {
-            std::snprintf(value, sizeof(value), "%+.1f u%s%s",
-                          gizmo.live[gizmo.axis] - gizmo.start[gizmo.axis], pace,
-                          (held & 4u) ? " Snap" : "");
-        } else if (mode == 0) {
-            const double dx = gizmo.live[0] - gizmo.start[0];
-            const double dy = gizmo.live[1] - gizmo.start[1];
-            const double dz = gizmo.live[2] - gizmo.start[2];
-            std::snprintf(value, sizeof(value), "%.1f u%s%s", std::sqrt(dx * dx + dy * dy + dz * dz),
-                          pace, (held & 4u) ? " Snap" : "");
-        } else if (trackball) {
-            const double start_angles[3]{gizmo.start[3], gizmo.start[4], gizmo.start[5]};
-            const ss::Quat a = ss::quat_from_angles(start_angles);
-            const ss::Quat b{gizmo.trackball_q[0], gizmo.trackball_q[1], gizmo.trackball_q[2],
-                             gizmo.trackball_q[3]};
-            const double dot = std::clamp(
-                std::abs(a.w * b.w + a.x * b.x + a.y * b.y + a.z * b.z), 0.0, 1.0);
-            std::snprintf(value, sizeof(value), "%.1f\xC2\xB0%s", 2.0 * std::acos(dot) * 180.0 / kModalPi,
-                          pace);
-        } else if (mode == 1) {
-            double shown = gizmo.turn;
-            if (sandbox.snap_angle || (held & 4u))
-                shown = scrub::Snap(shown, scrub::kGizmoSnapAngle);
-            std::snprintf(value, sizeof(value), "%+.1f\xC2\xB0%s%s", shown, pace,
-                          (held & 4u) ? " Snap" : "");
+    const auto draw_crosshair = [&](ImDrawList* list, ImVec2 pt, float r, float arm, float gap,
+                                    ImU32 col, float lw, float circle_lw) {
+        list->AddCircle(pt, r * scale, col, 20, circle_lw * scale);
+        if (gap > 0.f) {
+            list->AddLine(ImVec2(pt.x - arm * scale, pt.y), ImVec2(pt.x - gap * scale, pt.y), col, lw * scale);
+            list->AddLine(ImVec2(pt.x + gap * scale, pt.y), ImVec2(pt.x + arm * scale, pt.y), col, lw * scale);
+            list->AddLine(ImVec2(pt.x, pt.y - arm * scale), ImVec2(pt.x, pt.y - gap * scale), col, lw * scale);
+            list->AddLine(ImVec2(pt.x, pt.y + gap * scale), ImVec2(pt.x, pt.y + arm * scale), col, lw * scale);
         } else {
-            std::snprintf(value, sizeof(value), "%.2fx%s%s", gizmo.live[6], pace,
-                          (held & 4u) ? " Snap" : "");
+            list->AddLine(ImVec2(pt.x - arm * scale, pt.y), ImVec2(pt.x + arm * scale, pt.y), col, lw * scale);
+            list->AddLine(ImVec2(pt.x, pt.y - arm * scale), ImVec2(pt.x, pt.y + arm * scale), col, lw * scale);
         }
-        char keys[3][24];
-        for (int axis = 0; axis < 3; ++axis)
-            scene_key_label(SceneKey(unsigned(SceneKey::AxisX) + unsigned(axis)), keys[axis],
-                            sizeof(keys[axis]));
-        char hint[160];
-        char rotate_key[24];
-        scene_key_label(SceneKey::Rotate, rotate_key, sizeof(rotate_key));
-        if (mode == 2)
-            std::snprintf(hint, sizeof(hint),
-                          "LMB / Enter Confirm \xC2\xB7 RMB / Esc Cancel");
-        else if (mode == 1 && rotate_key[0])
-            std::snprintf(hint, sizeof(hint),
-                          "LMB / Enter Confirm \xC2\xB7 RMB / Esc Cancel \xC2\xB7 %s %s %s Axis "
-                          "\xC2\xB7 %s %s",
-                          keys[0][0] ? keys[0] : "-", keys[1][0] ? keys[1] : "-",
-                          keys[2][0] ? keys[2] : "-", rotate_key,
-                          trackball ? "Screen" : "Trackball");
-        else if (mode == 0)
-            std::snprintf(hint, sizeof(hint),
-                          "LMB / Enter Confirm \xC2\xB7 RMB / Esc Cancel \xC2\xB7 %s %s %s Axis "
-                          "\xC2\xB7 Ctrl Fine \xC2\xB7 L-Alt Surface",
-                          keys[0][0] ? keys[0] : "-", keys[1][0] ? keys[1] : "-",
-                          keys[2][0] ? keys[2] : "-");
-        else
-            std::snprintf(hint, sizeof(hint),
-                          "LMB / Enter Confirm \xC2\xB7 RMB / Esc Cancel \xC2\xB7 %s %s %s Axis",
-                          keys[0][0] ? keys[0] : "-", keys[1][0] ? keys[1] : "-",
-                          keys[2][0] ? keys[2] : "-");
+    };
+    const auto draw_modal_hud = [&](const char* title, const char* value, const char* hint,
+                                    const ImVec4& dot_colour, ImVec4& out_rect, int& out_frame) {
         const float pad = 14, dot_gap = 16, gap = 10, divider_gap = 14;
         const float title_w = std::ceil(k::TextWidth(title, k::Role::BodyMedium));
-        const float value_w = std::ceil(k::TextWidth(value, k::Role::Body));
-        const float hint_w = std::ceil(k::TextWidth(hint, k::Role::Small));
-        const float width_design =
-            pad + dot_gap + title_w + gap + value_w + divider_gap * 2 + hint_w + pad;
+        const float value_w = value[0] ? std::ceil(k::TextWidth(value, k::Role::Body)) : 0.0f;
+        const float hint_w = hint[0] ? std::ceil(k::TextWidth(hint, k::Role::Small)) : 0.0f;
+        const float width_design = pad + dot_gap + title_w + (value[0] ? gap + value_w : 0.0f) +
+                                   (hint[0] ? divider_gap * 2 + hint_w : 0.0f) + pad;
         const float width = width_design * scale, height = 32 * scale;
         const ImVec2 min(std::round(display_w * .5f - width * .5f), std::round(top + 14 * scale));
         const ImVec2 max(min.x + width, min.y + height);
         dl->AddRectFilled(min, max, tint(t::bg_surface, 0.94f), 16 * scale);
         dl->AddRect(min, max, t::U32(t::border_default), 16 * scale, 0, scale);
-        const ImVec4 dot_colour =
-            locked && mode != 2 ? axis_colours[std::size_t(gizmo.axis)] : t::accent_default;
         dl->AddCircleFilled(ImVec2(min.x + (pad + 4) * scale, min.y + height * .5f), 4 * scale,
                             t::U32(dot_colour), 16);
         float x = min.x + (pad + dot_gap) * scale;
         k::PaintText(dl, k::Role::BodyMedium, title, ImVec2(x, min.y + 7 * scale), 18,
                      t::U32(t::text_primary));
-        x += (title_w + gap) * scale;
-        k::PaintText(dl, k::Role::Body, value, ImVec2(x, min.y + 7 * scale), 18,
-                     t::U32(t::text_primary));
-        x += (value_w + divider_gap) * scale;
-        dl->AddLine(ImVec2(x, min.y + 9 * scale), ImVec2(x, max.y - 9 * scale),
-                    t::U32(t::border_default), scale);
-        x += divider_gap * scale;
-        k::PaintText(dl, k::Role::Small, hint, ImVec2(x, min.y + 8 * scale), 16,
-                     t::U32(t::text_muted));
-        gizmo.hud_rect = ImVec4(min.x, min.y, max.x, max.y);
-        gizmo.hud_frame = ImGui::GetFrameCount();
+        x += title_w * scale;
+        if (value[0]) {
+            x += gap * scale;
+            k::PaintText(dl, k::Role::Body, value, ImVec2(x, min.y + 7 * scale), 18,
+                         t::U32(t::text_primary));
+            x += value_w * scale;
+        }
+        if (hint[0]) {
+            x += divider_gap * scale;
+            dl->AddLine(ImVec2(x, min.y + 9 * scale), ImVec2(x, max.y - 9 * scale),
+                        t::U32(t::border_default), scale);
+            x += divider_gap * scale;
+            k::PaintText(dl, k::Role::Small, hint, ImVec2(x, min.y + 8 * scale), 16,
+                         t::U32(t::text_muted));
+        }
+        out_rect = ImVec4(min.x, min.y, max.x, max.y);
+        out_frame = ImGui::GetFrameCount();
+    };
+    const auto draw_axis_guide = [&](const Vec3& origin, const Vec3& dir, const ImVec4& colour,
+                                     int& out_frame) {
+        const double reach = 2.0 * double(ss::kPositionLimit);
+        const Vec3 a{origin[0] - dir[0] * reach, origin[1] - dir[1] * reach, origin[2] - dir[2] * reach};
+        const Vec3 b{origin[0] + dir[0] * reach, origin[1] + dir[1] * reach, origin[2] + dir[2] * reach};
+        VisualizationPoint pa{}, pb{};
+        if (project_visualization_line(view, a, b, pa, pb)) {
+            dl->AddLine(ImVec2(pa.x, pa.y), ImVec2(pb.x, pb.y), tint(colour, 0.28f), 4.0f * scale);
+            dl->AddLine(ImVec2(pa.x, pa.y), ImVec2(pb.x, pb.y), tint(colour, 0.95f), 1.4f * scale);
+            out_frame = ImGui::GetFrameCount();
+        }
+    };
+    const auto fill_axis_keys = [](char keys[3][24]) {
+        for (int axis = 0; axis < 3; ++axis)
+            scene_key_label(SceneKey(unsigned(SceneKey::AxisX) + unsigned(axis)), keys[axis], 24);
+    };
+    const std::array<ImVec4, 3> kAxisColours{t::curve_x, t::curve_y, t::camera_marker_selected};
+    static constexpr const char* kAxisNames[3]{"X", "Y", "Z"};
+
+    if (sandbox.gizmo.active && sandbox.gizmo.modal) {
+        auto& gizmo = sandbox.gizmo;
+        if (gizmo.axis >= 0 && gizmo.axis < 3 && gizmo.mode != 2) {
+            Vec3 dir{0, 0, 0};
+            dir[std::size_t(gizmo.axis)] = 1.0;
+            draw_axis_guide({gizmo.start[0], gizmo.start[1], gizmo.start[2]}, dir,
+                            kAxisColours[std::size_t(gizmo.axis)], gizmo.guide_frame);
+        }
+        static constexpr const char* kModeNames[3]{"Move", "Rotate", "Scale"};
+        const int mode = std::clamp(gizmo.mode, 0, 2);
+        const bool locked = gizmo.axis >= 0 && gizmo.axis < 3;
+        char title[48], value[64], hint[160], keys[3][24], rotate_key[24];
+        const bool surface = mode == 0 && gizmo.surface_snap && gizmo.surface_hit;
+        const bool trackball = mode == 1 && gizmo.trackball;
+        if (mode == 2) std::snprintf(title, sizeof(title), "Scale");
+        else if (trackball) std::snprintf(title, sizeof(title), "Rotate \xC2\xB7 Trackball");
+        else if (surface) std::snprintf(title, sizeof(title), "Move \xC2\xB7 Surface%s%s", locked ? " " : "", locked ? kAxisNames[gizmo.axis] : "");
+        else std::snprintf(title, sizeof(title), "%s \xC2\xB7 %s", kModeNames[mode], locked ? kAxisNames[gizmo.axis] : mode == 0 ? "Free" : "Yaw");
+        const unsigned held = gizmo.mods;
+        const char* const pace = (held & 1u) ? " Fine" : (held & 2u) ? " Fast" : "";
+        const char* const snap = (held & 4u) ? " Snap" : "";
+        if (mode == 0 && locked) {
+            std::snprintf(value, sizeof(value), "%+.1f u%s%s", gizmo.live[gizmo.axis] - gizmo.start[gizmo.axis], pace, snap);
+        } else if (mode == 0) {
+            const double dx = gizmo.live[0] - gizmo.start[0], dy = gizmo.live[1] - gizmo.start[1], dz = gizmo.live[2] - gizmo.start[2];
+            std::snprintf(value, sizeof(value), "%.1f u%s%s", std::sqrt(dx * dx + dy * dy + dz * dz), pace, snap);
+        } else if (trackball) {
+            const double sa[3]{gizmo.start[3], gizmo.start[4], gizmo.start[5]};
+            const ss::Quat a = ss::quat_from_angles(sa);
+            const ss::Quat b{gizmo.trackball_q[0], gizmo.trackball_q[1], gizmo.trackball_q[2], gizmo.trackball_q[3]};
+            const double dot = std::clamp(std::abs(a.w * b.w + a.x * b.x + a.y * b.y + a.z * b.z), 0.0, 1.0);
+            std::snprintf(value, sizeof(value), "%.1f\xC2\xB0%s", 2.0 * std::acos(dot) * 180.0 / kModalPi, pace);
+        } else if (mode == 1) {
+            double shown = gizmo.turn;
+            if (sandbox.snap_angle || (held & 4u)) shown = scrub::Snap(shown, scrub::kGizmoSnapAngle);
+            std::snprintf(value, sizeof(value), "%+.1f\xC2\xB0%s%s", shown, pace, snap);
+        } else {
+            std::snprintf(value, sizeof(value), "%.2fx%s%s", gizmo.live[6], pace, snap);
+        }
+        fill_axis_keys(keys);
+        scene_key_label(SceneKey::Rotate, rotate_key, sizeof(rotate_key));
+        const char* k0 = keys[0][0] ? keys[0] : "-";
+        const char* k1 = keys[1][0] ? keys[1] : "-";
+        const char* k2 = keys[2][0] ? keys[2] : "-";
+        if (mode == 2) std::snprintf(hint, sizeof(hint), "LMB / Enter Confirm \xC2\xB7 RMB / Esc Cancel");
+        else if (mode == 1 && rotate_key[0]) std::snprintf(hint, sizeof(hint), "LMB / Enter Confirm \xC2\xB7 RMB / Esc Cancel \xC2\xB7 %s %s %s Axis \xC2\xB7 %s %s", k0, k1, k2, rotate_key, trackball ? "Screen" : "Trackball");
+        else if (mode == 0) std::snprintf(hint, sizeof(hint), "LMB / Enter Confirm \xC2\xB7 RMB / Esc Cancel \xC2\xB7 %s %s %s Axis \xC2\xB7 Ctrl Fine \xC2\xB7 L-Alt Surface", k0, k1, k2);
+        else std::snprintf(hint, sizeof(hint), "LMB / Enter Confirm \xC2\xB7 RMB / Esc Cancel \xC2\xB7 %s %s %s Axis", k0, k1, k2);
+        draw_modal_hud(title, value, hint, locked && mode != 2 ? kAxisColours[std::size_t(gizmo.axis)] : t::accent_default,
+                       gizmo.hud_rect, gizmo.hud_frame);
     }
 
-    // Modal bone transform: the same calm HUD pill under the top rail, with
-    // an axis guide through the bone while an axis is locked. A G on a bone
-    // that cannot move shows a short hint in the same place.
     if (bm.active || bm.hint_until > now) {
-        const auto hud = [&](const char* title, const char* value, const char* hint,
-                             const ImVec4& dot_colour) {
-            const float pad = 14, dot_gap = 16, gap = 10, divider_gap = 14;
-            const float title_w = std::ceil(k::TextWidth(title, k::Role::BodyMedium));
-            const float value_w = value[0] ? std::ceil(k::TextWidth(value, k::Role::Body)) : 0.0f;
-            const float hint_w = hint[0] ? std::ceil(k::TextWidth(hint, k::Role::Small)) : 0.0f;
-            const float width_design = pad + dot_gap + title_w + (value[0] ? gap + value_w : 0.0f) +
-                                       (hint[0] ? divider_gap * 2 + hint_w : 0.0f) + pad;
-            const float width = width_design * scale, height = 32 * scale;
-            const ImVec2 min(std::round(display_w * .5f - width * .5f),
-                             std::round(top + 14 * scale));
-            const ImVec2 max(min.x + width, min.y + height);
-            dl->AddRectFilled(min, max, tint(t::bg_surface, 0.94f), 16 * scale);
-            dl->AddRect(min, max, t::U32(t::border_default), 16 * scale, 0, scale);
-            dl->AddCircleFilled(ImVec2(min.x + (pad + 4) * scale, min.y + height * .5f), 4 * scale,
-                                t::U32(dot_colour), 16);
-            float x = min.x + (pad + dot_gap) * scale;
-            k::PaintText(dl, k::Role::BodyMedium, title, ImVec2(x, min.y + 7 * scale), 18,
-                         t::U32(t::text_primary));
-            x += title_w * scale;
-            if (value[0]) {
-                x += gap * scale;
-                k::PaintText(dl, k::Role::Body, value, ImVec2(x, min.y + 7 * scale), 18,
-                             t::U32(t::text_primary));
-                x += value_w * scale;
-            }
-            if (hint[0]) {
-                x += divider_gap * scale;
-                dl->AddLine(ImVec2(x, min.y + 9 * scale), ImVec2(x, max.y - 9 * scale),
-                            t::U32(t::border_default), scale);
-                x += divider_gap * scale;
-                k::PaintText(dl, k::Role::Small, hint, ImVec2(x, min.y + 8 * scale), 16,
-                             t::U32(t::text_muted));
-            }
-            bm.hud_rect = ImVec4(min.x, min.y, max.x, max.y);
-            bm.hud_frame = ImGui::GetFrameCount();
-        };
         const auto info = bm.active ? scene_sandbox_runtime::rig_info(bm.uid) : nullptr;
-        if (bm.active && info && bm.bone >= 0 &&
-            std::size_t(bm.bone) < info->world_origins.size() / 3) {
+        if (bm.active && info && bm.bone >= 0 && std::size_t(bm.bone) < info->world_origins.size() / 3) {
             const std::size_t bone = std::size_t(bm.bone);
-            const Vec3 origin{info->world_origins[bone * 3], info->world_origins[bone * 3 + 1],
-                              info->world_origins[bone * 3 + 2]};
+            const Vec3 origin{info->world_origins[bone * 3], info->world_origins[bone * 3 + 1], info->world_origins[bone * 3 + 2]};
             const ImVec4 ring_colours[3]{t::Rgb(ui::rail::DANGER), t::curve_y, t::curve_x};
-            const std::array<ImVec4, 3> axis_colours{t::curve_x, t::curve_y,
-                                                     t::camera_marker_selected};
-            static constexpr const char* kAxisNames[3]{"X", "Y", "Z"};
             const bool locked = bm.axis >= 0 && bm.axis < 3;
-            // The guide: the locked ring's axis, the locked model axis, or the
-            // pelvis's up axis, through the bone.
-            Vec3 direction{};
-            ImVec4 guide_colour = t::accent_default;
-            bool guide = false;
-            if (bm.kind == 0 && locked) {
-                for (int axis = 0; axis < 3; ++axis)
-                    direction[std::size_t(axis)] = double(bm.axes[bm.axis][axis]);
-                guide_colour = ring_colours[bm.axis];
-                guide = true;
-            } else if (bm.kind == 1 && locked) {
-                direction = ik_world_axis(*info, bm.axis);
-                guide_colour = axis_colours[std::size_t(bm.axis)];
-                guide = true;
-            } else if (bm.kind == 2) {
-                direction = ik_world_axis(*info, 2);
-                guide_colour = t::camera_marker_selected;
-                guide = true;
-            }
-            if (guide) {
-                const double reach = 2.0 * double(ss::kPositionLimit);
-                const Vec3 a{origin[0] - direction[0] * reach, origin[1] - direction[1] * reach,
-                             origin[2] - direction[2] * reach};
-                const Vec3 b{origin[0] + direction[0] * reach, origin[1] + direction[1] * reach,
-                             origin[2] + direction[2] * reach};
-                VisualizationPoint pa{}, pb{};
-                if (project_visualization_line(view, a, b, pa, pb)) {
-                    dl->AddLine(ImVec2(pa.x, pa.y), ImVec2(pb.x, pb.y), tint(guide_colour, 0.28f),
-                                4.0f * scale);
-                    dl->AddLine(ImVec2(pa.x, pa.y), ImVec2(pb.x, pb.y), tint(guide_colour, 0.95f),
-                                1.4f * scale);
-                    bm.guide_frame = ImGui::GetFrameCount();
-                }
-            }
-            char title[112];
-            char value[48];
+            if (bm.kind == 0 && locked)
+                draw_axis_guide(origin, {double(bm.axes[bm.axis][0]), double(bm.axes[bm.axis][1]), double(bm.axes[bm.axis][2])},
+                                ring_colours[bm.axis], bm.guide_frame);
+            else if (bm.kind == 1 && locked)
+                draw_axis_guide(origin, ik_world_axis(*info, bm.axis), kAxisColours[std::size_t(bm.axis)], bm.guide_frame);
+            else if (bm.kind == 2)
+                draw_axis_guide(origin, ik_world_axis(*info, 2), t::camera_marker_selected, bm.guide_frame);
+            char title[112], value[48], keys[3][24], hint[160];
             const unsigned held = bm.mods;
             const char* const pace = (held & 1u) ? " Fine" : (held & 2u) ? " Fast" : "";
             const char* const snap = (held & 4u) ? " Snap" : "";
             ImVec4 dot = t::accent_default;
             if (bm.kind == 0) {
                 const int which = locked ? bm.axis : std::clamp(bm.auto_axis, 0, 2);
-                if (locked)
-                    std::snprintf(title, sizeof(title), "Rotate %s Â· %s", bm.name,
-                                  kRingNames[which]);
-                else
-                    std::snprintf(title, sizeof(title), "Rotate %s Â· %s (view)", bm.name,
-                                  kRingNames[which]);
-                std::snprintf(value, sizeof(value), "%+.1fÂ°%s%s", double(bm.live[which]),
-                              pace, snap);
-                if (locked)
-                    dot = ring_colours[which];
+                std::snprintf(title, sizeof(title), locked ? "Rotate %s Â· %s" : "Rotate %s Â· %s (view)", bm.name, kRingNames[which]);
+                std::snprintf(value, sizeof(value), "%+.1fÂ°%s%s", double(bm.live[which]), pace, snap);
+                if (locked) dot = ring_colours[which];
             } else if (bm.kind == 1) {
                 std::snprintf(title, sizeof(title), "Move %s Â· %s IK Â· %s", bm.name,
                               rig::kLimbLabels[std::clamp(bm.limb, 0, int(rig::kLimbCount) - 1)],
                               locked ? kAxisNames[bm.axis] : "Free");
                 if (locked) {
-                    std::snprintf(value, sizeof(value), "%+.1f u%s%s",
-                                  double(bm.live[bm.axis] - bm.start[bm.axis]), pace, snap);
-                    dot = axis_colours[std::size_t(bm.axis)];
+                    std::snprintf(value, sizeof(value), "%+.1f u%s%s", double(bm.live[bm.axis] - bm.start[bm.axis]), pace, snap);
+                    dot = kAxisColours[std::size_t(bm.axis)];
                 } else {
-                    const double dx = bm.live[0] - bm.start[0], dy = bm.live[1] - bm.start[1],
-                                 dz = bm.live[2] - bm.start[2];
-                    std::snprintf(value, sizeof(value), "%.1f u%s%s",
-                                  std::sqrt(dx * dx + dy * dy + dz * dz), pace, snap);
+                    const double dx = bm.live[0] - bm.start[0], dy = bm.live[1] - bm.start[1], dz = bm.live[2] - bm.start[2];
+                    std::snprintf(value, sizeof(value), "%.1f u%s%s", std::sqrt(dx * dx + dy * dy + dz * dz), pace, snap);
                 }
             } else {
                 std::snprintf(title, sizeof(title), "Move %s Â· Height", bm.name);
                 std::snprintf(value, sizeof(value), "%+.1f u%s%s", double(bm.live[2]), pace, snap);
             }
-            char keys[3][24];
-            for (int axis = 0; axis < 3; ++axis)
-                scene_key_label(SceneKey(unsigned(SceneKey::AxisX) + unsigned(axis)), keys[axis],
-                                sizeof(keys[axis]));
-            char hint[160];
+            fill_axis_keys(keys);
             if (bm.kind == 2)
-                std::snprintf(hint, sizeof(hint),
-                              "LMB / Enter Confirm Â· RMB / Esc Cancel Â· Ctrl Fine");
+                std::snprintf(hint, sizeof(hint), "LMB / Enter Confirm Â· RMB / Esc Cancel Â· Ctrl Fine");
             else
-                std::snprintf(hint, sizeof(hint),
-                              "LMB / Enter Confirm Â· RMB / Esc Cancel Â· %s %s %s %s",
-                              keys[0][0] ? keys[0] : "-", keys[1][0] ? keys[1] : "-",
-                              keys[2][0] ? keys[2] : "-",
+                std::snprintf(hint, sizeof(hint), "LMB / Enter Confirm Â· RMB / Esc Cancel Â· %s %s %s %s",
+                              keys[0][0] ? keys[0] : "-", keys[1][0] ? keys[1] : "-", keys[2][0] ? keys[2] : "-",
                               bm.kind == 0 ? "Pitch / Yaw / Roll" : "Axis");
-            hud(title, value, hint, dot);
+            draw_modal_hud(title, value, hint, dot, bm.hud_rect, bm.hud_frame);
             if (bm.kind == 0) {
                 ImVec2 at{};
                 if (project_world(view, origin, at))
                     dl->AddLine(at, io.MousePos, tint(dot, 0.55f), 1.0f * scale);
             }
         } else if (!bm.active && bm.hint_until > now) {
-            hud(bm.hint, "", "", t::text_muted);
+            draw_modal_hud(bm.hint, "", "", t::text_muted, bm.hud_rect, bm.hud_frame);
         }
     }
+    (void)draw_crosshair;
 
     if (sandbox.gizmo.active && !sandbox.gizmo.modal) {
         const auto& gizmo = sandbox.gizmo;
@@ -5314,446 +5051,208 @@ void OverlayPanel::draw_stage_view_tools(const EditorSnapshot& state) {
     ImGui::PushStyleVar(ImGuiStyleVar_Alpha,
                         ImGui::GetStyle().Alpha * d.stage_tools_alpha);
 
-    if (show_vtools) {
-        float target_y = d.stage_vtools_custom_pos ? d.stage_vtools_pos.y : default_y;
-        target_y = std::clamp(target_y, 12.f * s, std::max(12.f * s, io.DisplaySize.y - strip_h - 12.f * s));
-        float open_l = 0.f, gap_l = 12.f * s;
-        const float left_reach = compute_edge_reach(0, target_y, target_y + strip_h, open_l, gap_l);
-        float target_x = d.stage_vtools_custom_pos ? d.stage_vtools_pos.x : (left_reach + gap_l);
-        if (open_l > 0.f && !d.stage_vtools_dragging)
-            target_x = std::max(target_x, open_l + gap_l);
+    auto step_toolstrip_pos = [&](int side, float min_y, float box_top_off, bool custom_pos,
+                                  ImVec2 custom_pt, bool dragging, RailDesignState::Spring& sx,
+                                  RailDesignState::Spring& sy, float& out_x, float& out_y) {
+        float target_y = std::clamp(custom_pos ? custom_pt.y : default_y, min_y,
+                                    std::max(min_y, io.DisplaySize.y - strip_h - 12.f * s));
+        float open_edge = 0.f, gap = 12.f * s;
+        const float reach = compute_edge_reach(side, target_y - box_top_off, target_y + strip_h,
+                                               open_edge, gap);
+        float target_x = custom_pos
+                             ? custom_pt.x
+                             : (side == 0 ? (reach + gap) : (io.DisplaySize.x - reach - strip_w - gap));
+        if (open_edge > 0.f && !dragging)
+            target_x = side == 0 ? std::max(target_x, open_edge + gap)
+                                 : std::min(target_x, io.DisplaySize.x - open_edge - strip_w - gap);
         target_x = std::clamp(target_x, 12.f * s, std::max(12.f * s, io.DisplaySize.x - strip_w - 12.f * s));
-
-        if (d.stage_vtools_dragging || !d.stage_vtools_x.initialized) {
-            d.stage_vtools_x.snap(target_x);
-            d.stage_vtools_y.snap(target_y);
+        if (dragging || !sx.initialized) {
+            sx.snap(target_x);
+            sy.snap(target_y);
         } else {
-            d.stage_vtools_x.set(target_x, true);
-            d.stage_vtools_y.set(target_y, true);
-            d.stage_vtools_x.step(io.DeltaTime, 20.f, reduced_motion_, true, 0.2f, 1.0f);
-            d.stage_vtools_y.step(io.DeltaTime, 20.f, reduced_motion_, true, 0.2f, 1.0f);
+            sx.set(target_x, true);
+            sy.set(target_y, true);
+            sx.step(io.DeltaTime, 20.f, reduced_motion_, true, 0.2f, 1.0f);
+            sy.step(io.DeltaTime, 20.f, reduced_motion_, true, 0.2f, 1.0f);
         }
-        float vx = d.stage_vtools_x.value;
-        const float vy = d.stage_vtools_y.value;
-        if (!d.stage_vtools_dragging && open_l > 0.f && vx < open_l + 12.f * s) {
-            vx = std::min(open_l + 12.f * s, io.DisplaySize.x - strip_w - 12.f * s);
-            d.stage_vtools_x.value = vx;
-            d.stage_vtools_x.velocity = 0.f;
+        out_x = sx.value;
+        out_y = sy.value;
+        if (!dragging && open_edge > 0.f) {
+            if (side == 0 && out_x < open_edge + 12.f * s) {
+                out_x = std::min(open_edge + 12.f * s, io.DisplaySize.x - strip_w - 12.f * s);
+                sx.value = out_x;
+                sx.velocity = 0.f;
+            } else if (side == 1) {
+                const float lim = io.DisplaySize.x - open_edge - strip_w - 12.f * s;
+                if (out_x > lim) {
+                    out_x = std::max(12.f * s, lim);
+                    sx.value = out_x;
+                    sx.velocity = 0.f;
+                }
+            }
         }
-        const ImVec2 vp(std::round(vx), std::round(vy));
+    };
+    auto draw_toolstrip_win = [&](const char* win_id, const char* grip_id, const char* ctx_id,
+                                  const char* btn_fmt, const char* hide_label, unsigned hide_bit,
+                                  int part_idx, int icon_base, const char* const tips[4],
+                                  ImVec2 vp, bool& custom_pos, ImVec2& custom_pt, bool& dragging,
+                                  auto&& on_button) {
         ImGui::SetNextWindowPos(vp);
         ImGui::SetNextWindowSize(ImVec2(strip_w, strip_h));
-        if (ImGui::Begin("##kara-vtools-win", nullptr, tool_flags)) {
+        if (ImGui::Begin(win_id, nullptr, tool_flags)) {
             ImGui::SetWindowFontScale(s / rail_font_dpi_);
             auto* wdl = ImGui::GetWindowDrawList();
             const ImVec2 ve(vp.x + strip_w, vp.y + strip_h);
+            d.bar_part_rects[part_idx] = ImVec4(vp.x, vp.y, ve.x, ve.y);
             wdl->AddRectFilled(vp, ve, t::U32(t::bg_window), 6.f * s);
             wdl->AddRect(vp, ve,
-                         d.stage_vtools_dragging ? rail_theme::U32(69, 69, 75, 255)
-                                                 : t::U32(t::border_default),
+                         dragging ? rail_theme::U32(69, 69, 75, 255) : t::U32(t::border_default),
                          6.f * s, 0, s);
-
             ImGui::SetCursorScreenPos(vp);
-            ImGui::InvisibleButton("##kara-vtools-grip", ImVec2(strip_w, 16.f * s));
+            ImGui::InvisibleButton(grip_id, ImVec2(strip_w, 16.f * s));
             const bool ghov = ImGui::IsItemHovered();
             if (ghov && ImGui::IsMouseDoubleClicked(0)) {
-                d.stage_vtools_custom_pos = false;
-                d.stage_vtools_dragging = false;
+                custom_pos = false;
+                dragging = false;
             } else if (ghov && ImGui::IsMouseClicked(0)) {
-                d.stage_vtools_dragging = true;
+                dragging = true;
                 d.stage_strip_grab = ImVec2(io.MousePos.x - vp.x, io.MousePos.y - vp.y);
             }
-            if (d.stage_vtools_dragging) {
+            if (dragging) {
                 if (ImGui::IsMouseDown(0)) {
-                    d.stage_vtools_custom_pos = true;
-                    d.stage_vtools_pos =
-                        ImVec2(io.MousePos.x - d.stage_strip_grab.x,
-                               io.MousePos.y - d.stage_strip_grab.y);
+                    custom_pos = true;
+                    custom_pt = ImVec2(io.MousePos.x - d.stage_strip_grab.x,
+                                       io.MousePos.y - d.stage_strip_grab.y);
                 } else {
-                    d.stage_vtools_dragging = false;
+                    dragging = false;
                 }
             }
             if (ghov && ImGui::IsMouseClicked(1) && !d.rmb_hold_suppress_menu)
-                ImGui::OpenPopup("##kara-vtools-ctx");
-            draw_grip6(wdl, vp, ghov, d.stage_vtools_dragging);
-
-            auto draw_stage_svg = [&](ImDrawList* dl, ImVec2 c, int icon_id, ImU32 col) {
-                const float u = (22.f / 16.f) * s;
-                const float sw = 1.375f * s;
-                const float ox = c.x - 8.f * u;
-                const float oy = c.y - 8.f * u;
-                auto P = [&](float x, float y) { return ImVec2(ox + x * u, oy + y * u); };
-                auto poly = [&](std::initializer_list<ImVec2> pts, bool closed = false) {
-                    dl->PathClear();
-                    for (const auto& pt : pts)
-                        dl->PathLineTo(pt);
-                    dl->PathStroke(col, closed ? ImDrawFlags_Closed : ImDrawFlags_None, sw);
-                };
-                switch (icon_id) {
-                case 0:
-                    dl->AddRect(P(6.5f, 6.5f), P(9.5f, 9.5f), col, 0.f, 0, sw);
-                    poly({P(6.f, 4.5f), P(8.f, 2.5f), P(10.f, 4.5f)});
-                    poly({P(6.f, 11.5f), P(8.f, 13.5f), P(10.f, 11.5f)});
-                    poly({P(4.5f, 6.f), P(2.5f, 8.f), P(4.5f, 10.f)});
-                    poly({P(11.5f, 6.f), P(13.5f, 8.f), P(11.5f, 10.f)});
-                    break;
-                case 1:
-                    dl->PathClear();
-                    dl->PathArcTo(P(8.f, 8.f), 5.f * u, 0.0f, 5.497787f, 28);
-                    dl->PathStroke(col, ImDrawFlags_None, sw);
-                    poly({P(11.75f, 2.f), P(11.75f, 4.75f), P(9.f, 4.75f)});
-                    break;
-                case 2:
-                    dl->AddRect(P(2.5f, 9.5f), P(6.5f, 13.5f), col, 0.f, 0, sw);
-                    poly({P(2.5f, 6.5f), P(2.5f, 2.5f), P(13.5f, 2.5f), P(13.5f, 13.5f),
-                          P(9.5f, 13.5f)});
-                    dl->AddLine(P(7.f, 9.f), P(11.f, 5.f), col, sw);
-                    poly({P(8.f, 5.f), P(11.f, 5.f), P(11.f, 8.f)});
-                    break;
-                case 3:
-                    dl->AddRect(P(6.5f, 6.5f), P(9.5f, 9.5f), col, 0.f, 0, sw);
-                    dl->AddLine(P(8.f, 6.5f), P(8.f, 2.5f), col, sw);
-                    poly({P(6.5f, 4.f), P(8.f, 2.5f), P(9.5f, 4.f)});
-                    dl->AddLine(P(9.5f, 8.f), P(13.5f, 8.f), col, sw);
-                    poly({P(12.f, 6.5f), P(13.5f, 8.f), P(12.f, 9.5f)});
-                    dl->PathClear();
-                    dl->PathArcTo(P(8.f, 8.f), 5.f * u, 1.772f, 2.944f, 14);
-                    dl->PathStroke(col, ImDrawFlags_None, sw);
-                    break;
-                case 4:
-                    dl->AddCircle(P(7.5f, 7.5f), 5.f * u, col, 24, sw);
-                    dl->AddLine(P(11.04f, 11.04f), P(13.5f, 13.5f), col, sw);
-                    dl->AddLine(P(7.5f, 5.5f), P(7.5f, 9.5f), col, sw);
-                    dl->AddLine(P(5.5f, 7.5f), P(9.5f, 7.5f), col, sw);
-                    break;
-                case 5:
-                    dl->PathClear();
-                    dl->PathLineTo(P(5.5f, 8.5f));
-                    dl->PathLineTo(P(5.5f, 4.5f));
-                    dl->PathArcTo(P(6.5f, 4.5f), 1.f * u, 3.14159265f, 6.28318530f, 8);
-                    dl->PathLineTo(P(7.5f, 6.5f));
-                    dl->PathStroke(col, ImDrawFlags_None, sw);
-
-                    dl->PathClear();
-                    dl->PathLineTo(P(7.5f, 4.5f));
-                    dl->PathLineTo(P(7.5f, 3.5f));
-                    dl->PathArcTo(P(8.5f, 3.5f), 1.f * u, 3.14159265f, 6.28318530f, 8);
-                    dl->PathLineTo(P(9.5f, 6.5f));
-                    dl->PathStroke(col, ImDrawFlags_None, sw);
-
-                    dl->PathClear();
-                    dl->PathArcTo(P(10.5f, 4.5f), 1.f * u, 3.14159265f, 6.28318530f, 8);
-                    dl->PathLineTo(P(11.5f, 6.5f));
-                    dl->PathStroke(col, ImDrawFlags_None, sw);
-
-                    dl->PathClear();
-                    dl->PathArcTo(P(12.5f, 6.5f), 1.f * u, 3.14159265f, 6.28318530f, 8);
-                    dl->PathLineTo(P(13.5f, 9.5f));
-                    dl->PathBezierCubicCurveTo(P(13.5f, 12.0f), P(12.0f, 13.5f), P(9.5f, 13.5f), 10);
-                    dl->PathBezierCubicCurveTo(P(7.3f, 13.5f), P(6.2f, 12.8f), P(5.0f, 11.2f), 8);
-                    dl->PathLineTo(P(2.8f, 8.4f));
-                    dl->PathArcTo(P(3.6f, 7.8f), 1.f * u, 2.50f, 5.45f, 8);
-                    dl->PathLineTo(P(5.5f, 8.5f));
-                    dl->PathStroke(col, ImDrawFlags_None, sw);
-                    break;
-                case 6:
-                    poly({P(4.5f, 3.5f), P(2.5f, 3.5f), P(2.5f, 5.5f)});
-                    poly({P(11.5f, 3.5f), P(13.5f, 3.5f), P(13.5f, 5.5f)});
-                    poly({P(4.5f, 12.5f), P(2.5f, 12.5f), P(2.5f, 10.5f)});
-                    poly({P(11.5f, 12.5f), P(13.5f, 12.5f), P(13.5f, 10.5f)});
-                    dl->PathClear();
-                    dl->PathLineTo(P(4.25f, 8.f));
-                    dl->PathBezierCubicCurveTo(P(5.3f, 6.3f), P(6.5f, 5.5f), P(8.f, 5.5f), 10);
-                    dl->PathBezierCubicCurveTo(P(9.5f, 5.5f), P(10.7f, 6.3f), P(11.75f, 8.f), 10);
-                    dl->PathBezierCubicCurveTo(P(10.7f, 9.7f), P(9.5f, 10.5f), P(8.f, 10.5f), 10);
-                    dl->PathBezierCubicCurveTo(P(6.5f, 10.5f), P(5.3f, 9.7f), P(4.25f, 8.f), 10);
-                    dl->PathStroke(col, ImDrawFlags_Closed, sw);
-                    dl->AddCircleFilled(P(8.f, 8.f), 0.9f * u, col, 12);
-                    break;
-                case 7:
-                    poly({P(8.f, 4.5f), P(14.f, 8.f), P(8.f, 11.5f), P(2.f, 8.f)}, true);
-                    dl->AddLine(P(5.f, 6.25f), P(11.f, 9.75f), col, sw);
-                    dl->AddLine(P(11.f, 6.25f), P(5.f, 9.75f), col, sw);
-                    break;
-                default:
-                    break;
-                }
-            };
-
-            d.bar_part_rects[kPartVTools] = ImVec4(vp.x, vp.y, ve.x, ve.y);
-            static const char* const kToolTips[4]{
-                "Move (G)", "Rotate (R)", "Scale (S)", "Move, rotate and scale (T)"};
+                ImGui::OpenPopup(ctx_id);
+            draw_grip6(wdl, vp, ghov, dragging);
             for (int i = 0; i < 4; ++i) {
                 const ImVec2 b0(vp.x + 3.f * s, vp.y + (16.f + i * 36.f) * s);
                 const ImVec2 b1(b0.x + 34.f * s, b0.y + 34.f * s);
                 ImGui::SetCursorScreenPos(b0);
                 char bid[32];
-                std::snprintf(bid, sizeof(bid), "##kara-vtool-%d", i);
-                if (ImGui::InvisibleButton(bid, ImVec2(34.f * s, 34.f * s)))
-                    sandbox.tool = i;
-                const bool hov = ImGui::IsItemHovered();
-                if (hov && ImGui::IsMouseClicked(1) && !d.rmb_hold_suppress_menu)
-                    ImGui::OpenPopup("##kara-vtools-ctx");
-                const bool on = sandbox.tool == i;
-                if (on)
-                    wdl->AddRectFilled(b0, b1, t::U32(t::button_default), 4.f * s);
-                else if (hov)
-                    wdl->AddRectFilled(b0, b1, t::U32(t::bg_field_soft), 4.f * s);
-                const ImU32 ic = t::U32(on || hov ? t::text_primary : t::text_muted);
-                const ImVec2 c((b0.x + b1.x) * 0.5f, (b0.y + b1.y) * 0.5f);
-                draw_stage_svg(wdl, c, i, ic);
-                if (hov)
-                    k::ShowTooltip(kToolTips[i]);
-            }
-            if (rail_kit::BeginPopupMenu("##kara-vtools-ctx")) {
-                if (ImGui::MenuItem("Hide object tools")) {
-                    d.bar_hidden_mask |= (1u << 20);
-                    d.bar_mine_mask = d.bar_hidden_mask;
-                    d.customise_preset = 2;
-                }
-                if (ImGui::MenuItem("Reset position", nullptr, false, d.stage_vtools_custom_pos))
-                    d.stage_vtools_custom_pos = false;
-                rail_kit::EndPopupMenu();
-            }
-        }
-        ImGui::End();
-    }
-
-    float vnav_x = 0.f, vnav_y = default_y;
-    {
-        const float min_y = show_vball ? (94.f * s) : (12.f * s);
-        float target_y = d.stage_vnav_custom_pos ? d.stage_vnav_pos.y : default_y;
-        target_y = std::clamp(target_y, min_y, std::max(min_y, io.DisplaySize.y - strip_h - 12.f * s));
-        const float box_top = show_vball ? (target_y - 86.f * s) : target_y;
-        float open_r = 0.f, gap_r = 12.f * s;
-        const float right_reach = compute_edge_reach(1, box_top, target_y + strip_h, open_r, gap_r);
-        float target_x = d.stage_vnav_custom_pos
-                             ? d.stage_vnav_pos.x
-                             : (io.DisplaySize.x - right_reach - strip_w - gap_r);
-        if (open_r > 0.f && !d.stage_vnav_dragging)
-            target_x = std::min(target_x, io.DisplaySize.x - open_r - strip_w - gap_r);
-        target_x = std::clamp(target_x, 12.f * s, std::max(12.f * s, io.DisplaySize.x - strip_w - 12.f * s));
-
-        if (d.stage_vnav_dragging || !d.stage_vnav_x.initialized) {
-            d.stage_vnav_x.snap(target_x);
-            d.stage_vnav_y.snap(target_y);
-        } else {
-            d.stage_vnav_x.set(target_x, true);
-            d.stage_vnav_y.set(target_y, true);
-            d.stage_vnav_x.step(io.DeltaTime, 20.f, reduced_motion_, true, 0.2f, 1.0f);
-            d.stage_vnav_y.step(io.DeltaTime, 20.f, reduced_motion_, true, 0.2f, 1.0f);
-        }
-        vnav_x = d.stage_vnav_x.value;
-        vnav_y = d.stage_vnav_y.value;
-        if (!d.stage_vnav_dragging && open_r > 0.f) {
-            const float limit_x = io.DisplaySize.x - open_r - strip_w - 12.f * s;
-            if (vnav_x > limit_x) {
-                vnav_x = std::max(12.f * s, limit_x);
-                d.stage_vnav_x.value = vnav_x;
-                d.stage_vnav_x.velocity = 0.f;
-            }
-        }
-    }
-
-    if (show_vnav) {
-        const ImVec2 vp(std::round(vnav_x), std::round(vnav_y));
-        ImGui::SetNextWindowPos(vp);
-        ImGui::SetNextWindowSize(ImVec2(strip_w, strip_h));
-        if (ImGui::Begin("##kara-vnav-win", nullptr, tool_flags)) {
-            ImGui::SetWindowFontScale(s / rail_font_dpi_);
-            auto* wdl = ImGui::GetWindowDrawList();
-            const ImVec2 ve(vp.x + strip_w, vp.y + strip_h);
-            d.bar_part_rects[kPartVNav] = ImVec4(vp.x, vp.y, ve.x, ve.y);
-            wdl->AddRectFilled(vp, ve, t::U32(t::bg_window), 6.f * s);
-            wdl->AddRect(vp, ve,
-                         d.stage_vnav_dragging ? rail_theme::U32(69, 69, 75, 255)
-                                               : t::U32(t::border_default),
-                         6.f * s, 0, s);
-
-            ImGui::SetCursorScreenPos(vp);
-            ImGui::InvisibleButton("##kara-vnav-grip", ImVec2(strip_w, 16.f * s));
-            const bool ghov = ImGui::IsItemHovered();
-            if (ghov && ImGui::IsMouseDoubleClicked(0)) {
-                d.stage_vnav_custom_pos = false;
-                d.stage_vnav_dragging = false;
-            } else if (ghov && ImGui::IsMouseClicked(0)) {
-                d.stage_vnav_dragging = true;
-                d.stage_strip_grab = ImVec2(io.MousePos.x - vp.x, io.MousePos.y - vp.y);
-            }
-            if (d.stage_vnav_dragging) {
-                if (ImGui::IsMouseDown(0)) {
-                    d.stage_vnav_custom_pos = true;
-                    d.stage_vnav_pos =
-                        ImVec2(io.MousePos.x - d.stage_strip_grab.x,
-                               io.MousePos.y - d.stage_strip_grab.y);
-                } else {
-                    d.stage_vnav_dragging = false;
-                }
-            }
-            if (ghov && ImGui::IsMouseClicked(1) && !d.rmb_hold_suppress_menu)
-                ImGui::OpenPopup("##kara-vnav-ctx");
-            draw_grip6(wdl, vp, ghov, d.stage_vnav_dragging);
-
-            auto draw_nav_svg = [&](ImDrawList* dl, ImVec2 c, int nav_id, ImU32 col) {
-                const float u = (22.f / 16.f) * s;
-                const float sw = 1.375f * s;
-                const float ox = c.x - 8.f * u;
-                const float oy = c.y - 8.f * u;
-                auto P = [&](float x, float y) { return ImVec2(ox + x * u, oy + y * u); };
-                auto poly = [&](std::initializer_list<ImVec2> pts, bool closed = false) {
-                    dl->PathClear();
-                    for (const auto& pt : pts)
-                        dl->PathLineTo(pt);
-                    dl->PathStroke(col, closed ? ImDrawFlags_Closed : ImDrawFlags_None, sw);
-                };
-                if (nav_id == 0) {
-                    dl->AddCircle(P(7.5f, 7.5f), 5.f * u, col, 24, sw);
-                    dl->AddLine(P(11.04f, 11.04f), P(13.5f, 13.5f), col, sw);
-                    dl->AddLine(P(7.5f, 5.5f), P(7.5f, 9.5f), col, sw);
-                    dl->AddLine(P(5.5f, 7.5f), P(9.5f, 7.5f), col, sw);
-                } else if (nav_id == 1) {
-                    dl->PathClear();
-                    dl->PathLineTo(P(5.5f, 8.5f));
-                    dl->PathLineTo(P(5.5f, 4.5f));
-                    dl->PathArcTo(P(6.5f, 4.5f), 1.f * u, 3.14159265f, 6.28318530f, 8);
-                    dl->PathLineTo(P(7.5f, 6.5f));
-                    dl->PathStroke(col, ImDrawFlags_None, sw);
-
-                    dl->PathClear();
-                    dl->PathLineTo(P(7.5f, 4.5f));
-                    dl->PathLineTo(P(7.5f, 3.5f));
-                    dl->PathArcTo(P(8.5f, 3.5f), 1.f * u, 3.14159265f, 6.28318530f, 8);
-                    dl->PathLineTo(P(9.5f, 6.5f));
-                    dl->PathStroke(col, ImDrawFlags_None, sw);
-
-                    dl->PathClear();
-                    dl->PathArcTo(P(10.5f, 4.5f), 1.f * u, 3.14159265f, 6.28318530f, 8);
-                    dl->PathLineTo(P(11.5f, 6.5f));
-                    dl->PathStroke(col, ImDrawFlags_None, sw);
-
-                    dl->PathClear();
-                    dl->PathArcTo(P(12.5f, 6.5f), 1.f * u, 3.14159265f, 6.28318530f, 8);
-                    dl->PathLineTo(P(13.5f, 9.5f));
-                    dl->PathBezierCubicCurveTo(P(13.5f, 12.0f), P(12.0f, 13.5f), P(9.5f, 13.5f), 10);
-                    dl->PathBezierCubicCurveTo(P(7.3f, 13.5f), P(6.2f, 12.8f), P(5.0f, 11.2f), 8);
-                    dl->PathLineTo(P(2.8f, 8.4f));
-                    dl->PathArcTo(P(3.6f, 7.8f), 1.f * u, 2.50f, 5.45f, 8);
-                    dl->PathLineTo(P(5.5f, 8.5f));
-                    dl->PathStroke(col, ImDrawFlags_None, sw);
-                } else if (nav_id == 2) {
-                    poly({P(4.5f, 3.5f), P(2.5f, 3.5f), P(2.5f, 5.5f)});
-                    poly({P(11.5f, 3.5f), P(13.5f, 3.5f), P(13.5f, 5.5f)});
-                    poly({P(4.5f, 12.5f), P(2.5f, 12.5f), P(2.5f, 10.5f)});
-                    poly({P(11.5f, 12.5f), P(13.5f, 12.5f), P(13.5f, 10.5f)});
-                    dl->PathClear();
-                    dl->PathLineTo(P(4.25f, 8.f));
-                    dl->PathBezierCubicCurveTo(P(5.3f, 6.3f), P(6.5f, 5.5f), P(8.f, 5.5f), 10);
-                    dl->PathBezierCubicCurveTo(P(9.5f, 5.5f), P(10.7f, 6.3f), P(11.75f, 8.f), 10);
-                    dl->PathBezierCubicCurveTo(P(10.7f, 9.7f), P(9.5f, 10.5f), P(8.f, 10.5f), 10);
-                    dl->PathBezierCubicCurveTo(P(6.5f, 10.5f), P(5.3f, 9.7f), P(4.25f, 8.f), 10);
-                    dl->PathStroke(col, ImDrawFlags_Closed, sw);
-                    dl->AddCircleFilled(P(8.f, 8.f), 0.9f * u, col, 12);
-                } else {
-                    poly({P(8.f, 4.5f), P(14.f, 8.f), P(8.f, 11.5f), P(2.f, 8.f)}, true);
-                    dl->AddLine(P(5.f, 6.25f), P(11.f, 9.75f), col, sw);
-                    dl->AddLine(P(11.f, 6.25f), P(5.f, 9.75f), col, sw);
-                }
-            };
-
-            static const char* const kNavTips[4]{
-                "Zoom: click or drag up/down", "Pan: drag view", "Look through camera (C)",
-                "Floor grid"};
-            for (int i = 0; i < 4; ++i) {
-                const ImVec2 b0(vp.x + 3.f * s, vp.y + (16.f + i * 36.f) * s);
-                const ImVec2 b1(b0.x + 34.f * s, b0.y + 34.f * s);
-                ImGui::SetCursorScreenPos(b0);
-                char bid[32];
-                std::snprintf(bid, sizeof(bid), "##kara-vnav-%d", i);
+                std::snprintf(bid, sizeof(bid), btn_fmt, i);
                 const bool clicked = ImGui::InvisibleButton(bid, ImVec2(34.f * s, 34.f * s));
                 const bool hov = ImGui::IsItemHovered();
                 if (hov && ImGui::IsMouseClicked(1) && !d.rmb_hold_suppress_menu)
-                    ImGui::OpenPopup("##kara-vnav-ctx");
-                if (clicked) {
-                    if (i == 0 && sandbox.selected < scene_count)
-                        d.send(EditorAction::SceneSandboxFocusCamera, sandbox.selected);
-                    else if (i == 2) {
-                        d.stage_look_cam = !d.stage_look_cam;
-                        editor_set_anim_camera_lock(d.stage_look_cam);
-                        if (d.stage_look_cam && state.camera_count > 0)
-                            d.send(EditorAction::SeekShot, lite_shot_time_);
-                    } else if (i == 3) {
-                        d.stage_floor_grid = !d.stage_floor_grid;
-                    }
-                }
-                if ((i == 0 || i == 1) && ImGui::IsItemActivated()) {
-                    d.stage_vnav_zoom_dragging = (i == 0);
-                    d.stage_vnav_pan_dragging = (i == 1);
-                    d.stage_vnav_drag_last = io.MousePos;
-                }
-                if (i == 0 && d.stage_vnav_zoom_dragging) {
-                    if (ImGui::IsMouseDown(0)) {
-                        const float dy = io.MousePos.y - d.stage_vnav_drag_last.y;
-                        d.stage_vnav_drag_last = io.MousePos;
-                        if (std::abs(dy) > 0.5f) {
-                            const double yaw = state.pose[4] * (3.141592653589793 / 180.0);
-                            const double pitch = state.pose[3] * (3.141592653589793 / 180.0);
-                            const double step = -double(dy) * 3.5;
-                            CameraPose next = state.pose;
-                            next[0] += std::cos(pitch) * std::cos(yaw) * step;
-                            next[1] += std::cos(pitch) * std::sin(yaw) * step;
-                            next[2] += -std::sin(pitch) * step;
-                            editor_request_pip_jump(next, 0.0);
-                        }
-                        ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeNS);
-                    } else {
-                        d.stage_vnav_zoom_dragging = false;
-                    }
-                }
-                if (i == 1 && d.stage_vnav_pan_dragging) {
-                    if (ImGui::IsMouseDown(0)) {
-                        const float dx = io.MousePos.x - d.stage_vnav_drag_last.x;
-                        const float dy = io.MousePos.y - d.stage_vnav_drag_last.y;
-                        d.stage_vnav_drag_last = io.MousePos;
-                        if (std::abs(dx) > 0.5f || std::abs(dy) > 0.5f) {
-                            const double yaw = state.pose[4] * (3.141592653589793 / 180.0);
-                            const double cy = std::cos(yaw), sy = std::sin(yaw);
-                            CameraPose next = state.pose;
-                            next[0] += -sy * double(dx) * 1.8;
-                            next[1] += cy * double(dx) * 1.8;
-                            next[2] += double(dy) * 1.8;
-                            editor_request_pip_jump(next, 0.0);
-                        }
-                        ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeAll);
-                    } else {
-                        d.stage_vnav_pan_dragging = false;
-                    }
-                }
-                const bool on = (i == 3 && d.stage_floor_grid) ||
-                                (i == 2 && (d.stage_look_cam || state.playing)) ||
-                                (i == 0 && d.stage_vnav_zoom_dragging) ||
-                                (i == 1 && d.stage_vnav_pan_dragging);
-                if (on)
-                    wdl->AddRectFilled(b0, b1, t::U32(t::button_default), 4.f * s);
-                else if (hov)
-                    wdl->AddRectFilled(b0, b1, t::U32(t::bg_field_soft), 4.f * s);
-                const ImU32 ic = t::U32(on || hov ? t::text_primary : t::text_muted);
-                const ImVec2 c((b0.x + b1.x) * 0.5f, (b0.y + b1.y) * 0.5f);
-                draw_nav_svg(wdl, c, i, ic);
+                    ImGui::OpenPopup(ctx_id);
+                const bool on = on_button(i, clicked);
+                if (on || hov)
+                    wdl->AddRectFilled(b0, b1, t::U32(on ? t::button_default : t::bg_field_soft),
+                                       4.f * s);
+                rail_icons::DrawStageToolIcon(wdl, ImVec2((b0.x + b1.x) * 0.5f, (b0.y + b1.y) * 0.5f),
+                                              s, icon_base + i,
+                                              t::U32(on || hov ? t::text_primary : t::text_muted));
                 if (hov)
-                    k::ShowTooltip(kNavTips[i]);
+                    k::ShowTooltip(tips[i]);
             }
-            if (rail_kit::BeginPopupMenu("##kara-vnav-ctx")) {
-                if (ImGui::MenuItem("Hide view buttons")) {
-                    d.bar_hidden_mask |= (1u << 21);
+            if (rail_kit::BeginPopupMenu(ctx_id)) {
+                if (ImGui::MenuItem(hide_label)) {
+                    d.bar_hidden_mask |= (1u << hide_bit);
                     d.bar_mine_mask = d.bar_hidden_mask;
                     d.customise_preset = 2;
                 }
-                if (ImGui::MenuItem("Reset position", nullptr, false, d.stage_vnav_custom_pos))
-                    d.stage_vnav_custom_pos = false;
+                if (ImGui::MenuItem("Reset position", nullptr, false, custom_pos))
+                    custom_pos = false;
                 rail_kit::EndPopupMenu();
             }
         }
         ImGui::End();
+    };
+
+    if (show_vtools) {
+        float vx = 0.f, vy = default_y;
+        step_toolstrip_pos(0, 12.f * s, 0.f, d.stage_vtools_custom_pos, d.stage_vtools_pos,
+                           d.stage_vtools_dragging, d.stage_vtools_x, d.stage_vtools_y, vx, vy);
+        static const char* const kToolTips[4]{
+            "Move (G)", "Rotate (R)", "Scale (S)", "Move, rotate and scale (T)"};
+        draw_toolstrip_win("##kara-vtools-win", "##kara-vtools-grip", "##kara-vtools-ctx",
+                           "##kara-vtool-%d", "Hide object tools", 20, kPartVTools, 0, kToolTips,
+                           ImVec2(std::round(vx), std::round(vy)), d.stage_vtools_custom_pos,
+                           d.stage_vtools_pos, d.stage_vtools_dragging,
+                           [&](int i, bool clicked) {
+                               if (clicked)
+                                   sandbox.tool = i;
+                               return sandbox.tool == i;
+                           });
+    }
+
+    float vnav_x = 0.f, vnav_y = default_y;
+    step_toolstrip_pos(1, show_vball ? (94.f * s) : (12.f * s), show_vball ? (86.f * s) : 0.f,
+                       d.stage_vnav_custom_pos, d.stage_vnav_pos, d.stage_vnav_dragging,
+                       d.stage_vnav_x, d.stage_vnav_y, vnav_x, vnav_y);
+
+    if (show_vnav) {
+        static const char* const kNavTips[4]{
+            "Zoom: click or drag up/down", "Pan: drag view", "Look through camera (C)", "Floor grid"};
+        draw_toolstrip_win("##kara-vnav-win", "##kara-vnav-grip", "##kara-vnav-ctx",
+                           "##kara-vnav-%d", "Hide view buttons", 21, kPartVNav, 4, kNavTips,
+                           ImVec2(std::round(vnav_x), std::round(vnav_y)), d.stage_vnav_custom_pos,
+                           d.stage_vnav_pos, d.stage_vnav_dragging,
+                           [&](int i, bool clicked) {
+                               if (clicked) {
+                                   if (i == 0 && sandbox.selected < scene_count)
+                                       d.send(EditorAction::SceneSandboxFocusCamera, sandbox.selected);
+                                   else if (i == 2) {
+                                       d.stage_look_cam = !d.stage_look_cam;
+                                       editor_set_anim_camera_lock(d.stage_look_cam);
+                                       if (d.stage_look_cam && state.camera_count > 0)
+                                           d.send(EditorAction::SeekShot, lite_shot_time_);
+                                   } else if (i == 3) {
+                                       d.stage_floor_grid = !d.stage_floor_grid;
+                                   }
+                               }
+                               if ((i == 0 || i == 1) && ImGui::IsItemActivated()) {
+                                   d.stage_vnav_zoom_dragging = (i == 0);
+                                   d.stage_vnav_pan_dragging = (i == 1);
+                                   d.stage_vnav_drag_last = io.MousePos;
+                               }
+                               if (i == 0 && d.stage_vnav_zoom_dragging) {
+                                   if (ImGui::IsMouseDown(0)) {
+                                       const float dy = io.MousePos.y - d.stage_vnav_drag_last.y;
+                                       d.stage_vnav_drag_last = io.MousePos;
+                                       if (std::abs(dy) > 0.5f) {
+                                           const double yaw = state.pose[4] * (3.141592653589793 / 180.0);
+                                           const double pitch = state.pose[3] * (3.141592653589793 / 180.0);
+                                           const double step = -double(dy) * 3.5;
+                                           CameraPose next = state.pose;
+                                           next[0] += std::cos(pitch) * std::cos(yaw) * step;
+                                           next[1] += std::cos(pitch) * std::sin(yaw) * step;
+                                           next[2] += -std::sin(pitch) * step;
+                                           editor_request_pip_jump(next, 0.0);
+                                       }
+                                       ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeNS);
+                                   } else {
+                                       d.stage_vnav_zoom_dragging = false;
+                                   }
+                               }
+                               if (i == 1 && d.stage_vnav_pan_dragging) {
+                                   if (ImGui::IsMouseDown(0)) {
+                                       const float dx = io.MousePos.x - d.stage_vnav_drag_last.x;
+                                       const float dy = io.MousePos.y - d.stage_vnav_drag_last.y;
+                                       d.stage_vnav_drag_last = io.MousePos;
+                                       if (std::abs(dx) > 0.5f || std::abs(dy) > 0.5f) {
+                                           const double yaw = state.pose[4] * (3.141592653589793 / 180.0);
+                                           CameraPose next = state.pose;
+                                           next[0] += -std::sin(yaw) * double(dx) * 1.8;
+                                           next[1] += std::cos(yaw) * double(dx) * 1.8;
+                                           next[2] += double(dy) * 1.8;
+                                           editor_request_pip_jump(next, 0.0);
+                                       }
+                                       ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeAll);
+                                   } else {
+                                       d.stage_vnav_pan_dragging = false;
+                                   }
+                               }
+                               return (i == 3 && d.stage_floor_grid) ||
+                                      (i == 2 && (d.stage_look_cam || state.playing)) ||
+                                      (i == 0 && d.stage_vnav_zoom_dragging) ||
+                                      (i == 1 && d.stage_vnav_pan_dragging);
+                           });
     }
 
     if (show_vball) {

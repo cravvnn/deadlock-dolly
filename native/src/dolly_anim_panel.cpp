@@ -4,6 +4,7 @@
 #include "dolly_lite.hpp"
 #include "dolly_overlay_panel.hpp"
 #include "dolly_rail_design.hpp"
+#include "dolly_rail_icons.h"
 #include "dolly_sandbox_catalog.hpp"
 #include "dolly_visualization_runtime.hpp"
 #include "imgui_internal.h"
@@ -154,83 +155,25 @@ constexpr float kVBarGutter = 14, kVBarGap = 4, kVThumbMin = 20;
 constexpr float kSideX0 = 1084.0f, kSideW = 16.0f, kSideReserve = 22.0f;
 
 void draw_anim_tr_glyph(ImDrawList* dl, ImVec2 c, float s, int kind, ImU32 col) {
-    const float lw = std::max(1.2f, 1.4f * s);
-    if (kind == 0) {
-        dl->AddLine(ImVec2(c.x - 4.5f * s, c.y - 4.5f * s),
-                    ImVec2(c.x - 4.5f * s, c.y + 4.5f * s), col, lw);
-        dl->AddTriangleFilled(ImVec2(c.x - 2.5f * s, c.y),
-                              ImVec2(c.x + 4.5f * s, c.y - 4.5f * s),
-                              ImVec2(c.x + 4.5f * s, c.y + 4.5f * s), col);
-    } else if (kind == 1) {
-        const ImVec2 p[3]{ImVec2(c.x + 2.5f * s, c.y - 4.2f * s),
-                          ImVec2(c.x - 2.2f * s, c.y),
-                          ImVec2(c.x + 2.5f * s, c.y + 4.2f * s)};
-        dl->AddPolyline(p, 3, col, ImDrawFlags_None, lw);
-    } else if (kind == 2) {
-        dl->AddTriangleFilled(ImVec2(c.x - 3.5f * s, c.y - 5.0f * s),
-                              ImVec2(c.x + 5.0f * s, c.y),
-                              ImVec2(c.x - 3.5f * s, c.y + 5.0f * s), col);
-    } else if (kind == 3) {
-        dl->AddRectFilled(ImVec2(c.x - 4.0f * s, c.y - 4.5f * s),
-                          ImVec2(c.x - 1.3f * s, c.y + 4.5f * s), col, 1.f * s);
-        dl->AddRectFilled(ImVec2(c.x + 1.3f * s, c.y - 4.5f * s),
-                          ImVec2(c.x + 4.0f * s, c.y + 4.5f * s), col, 1.f * s);
-    } else if (kind == 4) {
-        const ImVec2 p[3]{ImVec2(c.x - 2.5f * s, c.y - 4.2f * s),
-                          ImVec2(c.x + 2.2f * s, c.y),
-                          ImVec2(c.x - 2.5f * s, c.y + 4.2f * s)};
-        dl->AddPolyline(p, 3, col, ImDrawFlags_None, lw);
-    } else if (kind == 5) {
-        dl->AddTriangleFilled(ImVec2(c.x - 4.5f * s, c.y - 4.5f * s),
-                              ImVec2(c.x + 2.5f * s, c.y),
-                              ImVec2(c.x - 4.5f * s, c.y + 4.5f * s), col);
-        dl->AddLine(ImVec2(c.x + 4.5f * s, c.y - 4.5f * s),
-                    ImVec2(c.x + 4.5f * s, c.y + 4.5f * s), col, lw);
-    } else {
-        const ImVec2 top_line[4]{ImVec2(c.x - 4.5f * s, c.y - 0.5f * s),
-                                 ImVec2(c.x - 4.5f * s, c.y - 2.3f * s),
-                                 ImVec2(c.x - 3.3f * s, c.y - 3.5f * s),
-                                 ImVec2(c.x + 4.5f * s, c.y - 3.5f * s)};
-        dl->AddPolyline(top_line, 4, col, ImDrawFlags_None, lw);
-        const ImVec2 top_head[3]{ImVec2(c.x + 2.5f * s, c.y - 5.5f * s),
-                                 ImVec2(c.x + 4.5f * s, c.y - 3.5f * s),
-                                 ImVec2(c.x + 2.5f * s, c.y - 1.5f * s)};
-        dl->AddPolyline(top_head, 3, col, ImDrawFlags_None, lw);
-        const ImVec2 bot_line[4]{ImVec2(c.x + 4.5f * s, c.y + 0.5f * s),
-                                 ImVec2(c.x + 4.5f * s, c.y + 2.3f * s),
-                                 ImVec2(c.x + 3.3f * s, c.y + 3.5f * s),
-                                 ImVec2(c.x - 4.5f * s, c.y + 3.5f * s)};
-        dl->AddPolyline(bot_line, 4, col, ImDrawFlags_None, lw);
-        const ImVec2 bot_head[3]{ImVec2(c.x - 2.5f * s, c.y + 1.5f * s),
-                                 ImVec2(c.x - 4.5f * s, c.y + 3.5f * s),
-                                 ImVec2(c.x - 2.5f * s, c.y + 5.5f * s)};
-        dl->AddPolyline(bot_head, 3, col, ImDrawFlags_None, lw);
-    }
+    rail_icons::DrawTransportGlyph(dl, c, s, kind, col, true);
 }
 
 void draw_anim_overlay_glyph(ImDrawList* dl, ImVec2 c, float s, int kind, ImU32 col) {
     const float lw = std::max(1.05f, 1.15f * s);
     auto pt = [&](float x, float y) { return ImVec2(c.x + (x - 8.f) * s, c.y + (y - 8.f) * s); };
     if (kind == 0) {
-        dl->AddCircle(pt(4.f, 12.5f), 2.0f * s, col, 14, lw);
-        dl->AddCircle(pt(12.f, 3.5f), 2.0f * s, col, 14, lw);
-        dl->PathClear();
-        dl->PathLineTo(pt(6.f, 12.5f));
-        dl->PathLineTo(pt(11.75f, 12.5f));
-        dl->PathArcTo(pt(11.75f, 10.25f), 2.25f * s, IM_PI * 0.5f, -IM_PI * 0.5f, 10);
-        dl->PathLineTo(pt(4.25f, 8.f));
-        dl->PathArcTo(pt(4.25f, 5.75f), 2.25f * s, IM_PI * 0.5f, IM_PI * 1.5f, 10);
-        dl->PathLineTo(pt(10.f, 3.5f));
-        dl->PathStroke(col, ImDrawFlags_None, lw);
+        rail_icons::DrawGlyphOps(dl, c, s, col,
+                                 "C -4 4.5 2 C 4 -4.5 2 L -2 4.5 3.75 4.5 "
+                                 "A 3.75 2.25 2.25 2.25 1.5708 -1.5708 L 3.75 0 -3.75 0 "
+                                 "A -3.75 -2.25 2.25 2.25 1.5708 4.7124 L -3.75 -4.5 2 -4.5",
+                                 1.15f);
     } else if (kind == 1) {
         dl->PathClear();
         dl->PathLineTo(pt(4.f, 13.f));
         dl->PathLineTo(pt(4.f, 7.f));
         dl->PathArcTo(pt(8.f, 7.f), 4.f * s, IM_PI, IM_PI * 2.f, 14);
-        dl->PathLineTo(pt(12.f, 13.f));
-        dl->PathLineTo(pt(10.f, 11.75f));
-        dl->PathLineTo(pt(8.f, 13.f));
-        dl->PathLineTo(pt(6.f, 11.75f));
+        for (const ImVec2 p : {pt(12.f, 13.f), pt(10.f, 11.75f), pt(8.f, 13.f), pt(6.f, 11.75f)})
+            dl->PathLineTo(p);
         dl->PathStroke(col, ImDrawFlags_Closed, lw);
     } else if (kind == 2) {
         dl->PathClear();
@@ -244,99 +187,39 @@ void draw_anim_overlay_glyph(ImDrawList* dl, ImVec2 c, float s, int kind, ImU32 
         dl->PathLineTo(pt(6.9f, 10.8f));
         dl->PathStroke(col, ImDrawFlags_Closed, lw);
     } else {
-        const ImVec2 tl[3]{pt(2.5f, 5.5f), pt(2.5f, 2.5f), pt(5.5f, 2.5f)};
-        const ImVec2 tr[3]{pt(10.5f, 2.5f), pt(13.5f, 2.5f), pt(13.5f, 5.5f)};
-        const ImVec2 br[3]{pt(13.5f, 10.5f), pt(13.5f, 13.5f), pt(10.5f, 13.5f)};
-        const ImVec2 bl[3]{pt(5.5f, 13.5f), pt(2.5f, 13.5f), pt(2.5f, 10.5f)};
-        dl->AddPolyline(tl, 3, col, ImDrawFlags_None, lw);
-        dl->AddPolyline(tr, 3, col, ImDrawFlags_None, lw);
-        dl->AddPolyline(br, 3, col, ImDrawFlags_None, lw);
-        dl->AddPolyline(bl, 3, col, ImDrawFlags_None, lw);
-        dl->AddRect(pt(6.5f, 6.5f), pt(9.5f, 9.5f), col, 0.f, 0, lw);
+        rail_icons::DrawGlyphOps(
+            dl, c, s, col,
+            "P -5.5 -2.5 -5.5 -5.5 -2.5 -5.5 ; P 2.5 -5.5 5.5 -5.5 5.5 -2.5 ; "
+            "P 5.5 2.5 5.5 5.5 2.5 5.5 ; P -2.5 5.5 -5.5 5.5 -5.5 2.5 ; R -1.5 -1.5 1.5 1.5 0",
+            1.15f);
     }
 }
 
 void draw_anim_padlock(ImDrawList* dl, ImVec2 c, float s, bool locked, ImU32 col) {
-    const float lw = std::max(1.05f, 1.15f * s);
-    auto pt = [&](float x, float y) { return ImVec2(c.x + (x - 8.f) * s, c.y + (y - 8.f) * s); };
-    const ImVec2 b0 = pt(3.5f, 7.5f), b1 = pt(12.5f, 13.5f);
-    if (locked) {
-        dl->AddRectFilled(b0, b1, col, 1.5f * s);
-        dl->AddLine(pt(8.0f, 9.75f), pt(8.0f, 11.4f), rail_theme::U32(28, 28, 32, 255), lw);
-    } else {
-        dl->AddRect(b0, b1, col, 1.5f * s, 0, lw);
-    }
-    dl->PathClear();
-    dl->PathLineTo(pt(5.5f, 7.5f));
-    dl->PathLineTo(pt(5.5f, 5.5f));
-    dl->PathArcTo(pt(8.0f, 5.5f), 2.5f * s, IM_PI, IM_PI * 2.0f, 12);
+    rail_icons::DrawGlyphOps(dl, c, s, col,
+                             locked ? "r -4.5 -0.5 4.5 5.5 1.5 P -2.5 -0.5 -2.5 -2.5 ; A 0 -2.5 2.5 2.5 3.14159 6.28318 L 2.5 -2.5 2.5 -0.5"
+                                    : "R -4.5 -0.5 4.5 5.5 1.5 P -2.5 -0.5 -2.5 -2.5 ; A 0 -2.5 2.5 2.5 3.14159 6.28318 L 2.5 -2.5 2.5 -1.7",
+                             1.15f);
     if (locked)
-        dl->PathLineTo(pt(10.5f, 7.5f));
-    else
-        dl->PathLineTo(pt(10.5f, 6.3f));
-    dl->PathStroke(col, ImDrawFlags_None, lw);
+        rail_icons::DrawGlyphOps(dl, c, s, rail_theme::U32(28, 28, 32, 255), "L 0 1.75 0 3.4", 1.15f);
 }
 
 void draw_anim_row_icon(ImDrawList* dl, ImVec2 c, float s, int kind, ImU32 col) {
-    const float lw = std::max(1.0f, 1.1f * s);
-    auto pt = [&](float x, float y) { return ImVec2(c.x + (x - 8.f) * s, c.y + (y - 8.f) * s); };
-    if (kind == 0) {
-        const ImVec2 body[8]{pt(2.5f, 4.9f), pt(5.4f, 4.9f), pt(6.6f, 3.0f), pt(9.4f, 3.0f),
-                             pt(10.6f, 4.9f), pt(13.5f, 4.9f), pt(13.5f, 13.0f), pt(2.5f, 13.0f)};
-        dl->AddPolyline(body, 8, col, ImDrawFlags_Closed, lw);
-        dl->AddCircle(pt(8.0f, 8.8f), 2.35f * s, col, 16, lw);
-    } else if (kind == 1) {
-        dl->AddRect(pt(2.0f, 4.0f), pt(9.5f, 12.0f), col, 1.5f * s, 0, lw);
-        const ImVec2 lens[4]{pt(9.5f, 6.7f), pt(13.5f, 4.8f), pt(13.5f, 11.2f), pt(9.5f, 9.3f)};
-        dl->AddPolyline(lens, 4, col, ImDrawFlags_Closed, lw);
-    } else if (kind == 2) {
-        dl->AddCircle(pt(8.0f, 5.2f), 2.2f * s, col, 14, lw);
-        ImVec2 sh[9];
-        for (int i = 0; i < 9; ++i) {
-            const float u = float(i) / 8.f;
-            const float a = IM_PI * (1.f - u);
-            sh[i] = pt(8.0f + std::cos(a) * 4.0f, 13.0f - std::sin(a) * 3.5f);
-        }
-        dl->AddPolyline(sh, 9, col, ImDrawFlags_None, lw);
-    } else if (kind == 3) {
-        dl->AddCircle(pt(8.0f, 8.0f), 2.5f * s, col, 14, lw);
-        dl->AddLine(pt(8.0f, 2.2f), pt(8.0f, 3.9f), col, lw);
-        dl->AddLine(pt(8.0f, 12.1f), pt(8.0f, 13.8f), col, lw);
-        dl->AddLine(pt(2.2f, 8.0f), pt(3.9f, 8.0f), col, lw);
-        dl->AddLine(pt(12.1f, 8.0f), pt(13.8f, 8.0f), col, lw);
-        dl->AddLine(pt(3.9f, 3.9f), pt(5.1f, 5.1f), col, lw);
-        dl->AddLine(pt(10.9f, 10.9f), pt(12.1f, 12.1f), col, lw);
-        dl->AddLine(pt(12.1f, 3.9f), pt(10.9f, 5.1f), col, lw);
-        dl->AddLine(pt(5.1f, 10.9f), pt(3.9f, 12.1f), col, lw);
-    } else if (kind == 4) {
-        const ImVec2 hex[6]{pt(8.0f, 2.2f), pt(13.2f, 5.0f), pt(13.2f, 11.0f),
-                            pt(8.0f, 13.8f), pt(2.8f, 11.0f), pt(2.8f, 5.0f)};
-        dl->AddPolyline(hex, 6, col, ImDrawFlags_Closed, lw);
-        dl->AddLine(pt(2.8f, 5.0f), pt(8.0f, 8.0f), col, lw);
-        dl->AddLine(pt(13.2f, 5.0f), pt(8.0f, 8.0f), col, lw);
-        dl->AddLine(pt(8.0f, 8.0f), pt(8.0f, 13.8f), col, lw);
-    } else if (kind == 5) {
-        const ImVec2 stem[4]{pt(6.0f, 12.0f), pt(6.0f, 4.0f), pt(12.5f, 2.8f), pt(12.5f, 10.8f)};
-        dl->AddPolyline(stem, 4, col, ImDrawFlags_None, lw);
-        dl->AddCircle(pt(4.25f, 12.0f), 1.75f * s, col, 12, lw);
-        dl->AddCircle(pt(10.75f, 10.8f), 1.75f * s, col, 12, lw);
-    } else {
-        const ImVec2 star[8]{pt(7.0f, 2.5f), pt(8.3f, 5.7f), pt(11.5f, 7.0f), pt(8.3f, 8.3f),
-                             pt(7.0f, 11.5f), pt(5.7f, 8.3f), pt(2.5f, 7.0f), pt(5.7f, 5.7f)};
-        dl->AddPolyline(star, 8, col, ImDrawFlags_Closed, lw);
-        dl->AddLine(pt(12.0f, 10.5f), pt(12.0f, 13.5f), col, lw);
-        dl->AddLine(pt(10.5f, 12.0f), pt(13.5f, 12.0f), col, lw);
-    }
+    static constexpr const char* kRowOps[7]{
+        "p -5.5 -3.1 -2.6 -3.1 -1.4 -5 1.4 -5 2.6 -3.1 5.5 -3.1 5.5 5 -5.5 5 ; C 0 0.8 2.35",
+        "R -6 -4 1.5 4 1.5 p 1.5 -1.3 5.5 -3.2 5.5 3.2 1.5 1.3 ;",
+        "C 0 -2.8 2.2 A 0 5 4 3.5 -3.14159 0",
+        "C 0 0 2.5 L 0 -5.8 0 -4.1 L 0 4.1 0 5.8 L -5.8 0 -4.1 0 L 4.1 0 5.8 0 "
+        "L -4.1 -4.1 -2.9 -2.9 L 2.9 2.9 4.1 4.1 L 4.1 -4.1 2.9 -2.9 L -2.9 2.9 -4.1 4.1",
+        "p 0 -5.8 5.2 -3 5.2 3 0 5.8 -5.2 3 -5.2 -3 ; L -5.2 -3 0 0 L 5.2 -3 0 0 L 0 0 0 5.8",
+        "P -2 4 -2 -4 4.5 -5.2 4.5 2.8 ; C -3.75 4 1.75 C 2.75 2.8 1.75",
+        "p -1 -5.5 0.3 -2.3 3.5 -1 0.3 0.3 -1 3.5 -2.3 0.3 -5.5 -1 -2.3 -2.3 ; L 4 2.5 4 5.5 L 2.5 4 5.5 4",
+    };
+    rail_icons::DrawGlyphOps(dl, c, s, col, kRowOps[kind >= 0 && kind < 7 ? kind : 6], 1.1f);
 }
 
 void draw_anim_cam_chip_icon(ImDrawList* dl, ImVec2 c, float s, ImU32 col) {
-    const float u = (12.f / 18.f) * s;
-    const float lw = std::max(1.05f, 1.15f * s);
-    const float ox = c.x - 9.f * u, oy = c.y - 9.f * u;
-    auto P = [&](float x, float y) { return ImVec2(ox + x * u, oy + y * u); };
-    dl->AddRect(P(2.0f, 4.0f), P(12.0f, 14.0f), col, 1.5f * u, 0, lw);
-    const ImVec2 lens[4]{P(12.0f, 7.5f), P(16.6f, 4.9f), P(16.6f, 13.1f), P(12.0f, 10.5f)};
-    dl->AddPolyline(lens, 4, col, ImDrawFlags_None, lw);
+    rail_icons::DrawMiniCam(dl, c, s, col, 12.f, std::max(1.05f, 1.15f * s));
 }
 constexpr k::HelpRow kHelpPlayback[]{{"[Space]", "Play / pause"},
                                      {"Drag playhead", "Scrub + sync replay ([Shift] snaps)"},
@@ -735,11 +618,7 @@ void OverlayPanel::stop_anim_audio_sync() noexcept {
     if (!anim_.audio_sync_playing)
         return;
     if (rail_design_) {
-        CameraPose p{};
-        p[0] = double(kAnimAudioPlayback);
-        p[1] = 0.0;
-        p[2] = anim_.audio_sync_time;
-        rail_design_->send(EditorAction::SceneAnimAudio, 0.0, &p);
+        rail_design_->send_pose(EditorAction::SceneAnimAudio, 0.0, {double(kAnimAudioPlayback), 0.0, anim_.audio_sync_time});
     }
     anim_.audio_sync_playing = false;
 }
@@ -946,13 +825,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                 resend = true;
         }
         if (resend) {
-            CameraPose p{};
-            p[0] = double(kAnimAudioPlayback);
-            p[1] = want ? 1.0 : 0.0;
-            p[2] = t;
-            p[3] = loop_a;
-            p[4] = loop_b;
-            if (d.send(EditorAction::SceneAnimAudio, 0.0, &p)) {
+            if (d.send_pose(EditorAction::SceneAnimAudio, 0.0, {double(kAnimAudioPlayback), want ? 1.0 : 0.0, t, loop_a, loop_b})) {
                 anim_.audio_sync_playing = want;
                 anim_.audio_sync_loop_a = loop_a;
                 anim_.audio_sync_loop_b = loop_b;
@@ -1139,25 +1012,13 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
         return true;
     };
     auto send_muzzle_flash = [&](std::uint32_t uid, double time) {
-        CameraPose p{};
-        p[0] = stage_fx::kEditMuzzle;
-        p[1] = double(uid);
-        p[2] = std::round(std::clamp(time, 0.0, double(stage_fx::kStartMax)) * 10000.0) / 10000.0;
-        p[3] = double(stage_fx::Anchor::Muzzle);
-        p[4] = double(stage_fx::kMuzzleBurst);
-        d.send(EditorAction::SceneAnimFxEdit, 0.0, &p);
+        d.send_pose(EditorAction::SceneAnimFxEdit, 0.0, {stage_fx::kEditMuzzle, double(uid), std::round(std::clamp(time, 0.0, double(stage_fx::kStartMax)) * 10000.0) / 10000.0, double(stage_fx::Anchor::Muzzle), double(stage_fx::kMuzzleBurst)});
     };
     auto camera_request = [&](EditorAction action, int index, double arg = 0.0,
                               double arg2 = 0.0) {
         if (!camera_list_ok || index < 0 || std::size_t(index) >= camera_count)
             return false;
-        CameraPose p{};
-        p[0] = double(camera_list.revision);
-        p[1] = arg;
-        p[2] = arg2;
-        p[3] = graph->graph_keys()[std::size_t(index)].time;
-        p[4] = kEditorFullShotCameraTarget;
-        return d.send(action, double(index), &p);
+        return d.send_pose(action, double(index), {double(camera_list.revision), arg, arg2, graph->graph_keys()[std::size_t(index)].time, kEditorFullShotCameraTarget});
     };
 
     // Selection helpers shared by single-click, Shift/Ctrl-click, marquee box
@@ -1312,18 +1173,11 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
             ImGuiCond_Appearing, ImVec2(0.0f, add_open_above ? 1.0f : 0.0f));
         if (rail_kit::BeginPopupMenu("##anim-add-menu")) {
             if (ImGui::MenuItem("Cut to next camera", nullptr, false, editable)) {
-                CameraPose p{};
-                p[0] = camera_cuts::kCutAdd;
-                p[1] = std::clamp(now, 0.0, double(anim::kDurationMax));
-                p[2] = std::min(double(anim::kDurationMax) - p[1], 1.5);
-                p[3] = double(cameras.active == 0u ? 1u : 0u);
-                d.send(EditorAction::SceneAnimCut, 0.0, &p);
+                const double t0 = std::clamp(now, 0.0, double(anim::kDurationMax));
+                d.send_pose(EditorAction::SceneAnimCut, 0.0, {camera_cuts::kCutAdd, t0, std::min(double(anim::kDurationMax) - t0, 1.5), double(cameras.active == 0u ? 1u : 0u)});
             }
             if (ImGui::MenuItem("Pose key", "I", false, editable && chosen_character)) {
-                CameraPose p{};
-                p[0] = 0;
-                p[1] = std::clamp(now, 0.0, double(anim::kDurationMax));
-                d.send(EditorAction::SceneAnimPoseKey, double(selected), &p);
+                d.send_pose(EditorAction::SceneAnimPoseKey, double(selected), {0, std::clamp(now, 0.0, double(anim::kDurationMax))});
             }
             if (ImGui::MenuItem("Move key", nullptr, false, editable && chosen)) {
                 CameraPose p{};
@@ -1342,15 +1196,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                     const float length =
                         std::max(anim::kStripMinLength,
                                  clip_seconds(scene.get(), chosen->uid, pose->clip.id) / speed);
-                    CameraPose p{};
-                    p[0] = 0;
-                    p[1] = double(pose->clip.id);
-                    p[2] = std::clamp(now, 0.0, double(anim::kDurationMax));
-                    p[3] = std::min(double(anim::kDurationMax), double(length));
-                    p[4] = speed;
-                    p[5] = (pose->clip.loop ? anim::kStripLoop : 0u) |
-                           (pose->clip.in_place ? anim::kStripInPlace : 0u);
-                    d.send(EditorAction::SceneAnimClip, double(selected), &p);
+                    d.send_pose(EditorAction::SceneAnimClip, double(selected), {0, double(pose->clip.id), std::clamp(now, 0.0, double(anim::kDurationMax)), std::min(double(anim::kDurationMax), double(length)), speed, (pose->clip.loop ? anim::kStripLoop : 0u) | (pose->clip.in_place ? anim::kStripInPlace : 0u)});
                 } else {
                     auto& popup = d.sandbox.clip_popup;
                     clip_popup_close(d);
@@ -1376,10 +1222,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
             }
             ImGui::Separator();
             if (ImGui::MenuItem("Audio marker", "M", false, editable && transport)) {
-                CameraPose p{};
-                p[0] = double(kAnimAudioAddMarker);
-                p[1] = std::round(std::clamp(now, 0.0, kAnimAudioTimeLimit) * 10000.0) / 10000.0;
-                d.send(EditorAction::SceneAnimAudio, 0.0, &p);
+                d.send_pose(EditorAction::SceneAnimAudio, 0.0, {double(kAnimAudioAddMarker), std::round(std::clamp(now, 0.0, kAnimAudioTimeLimit) * 10000.0) / 10000.0});
             }
             if (stage_ui_ && scene_count > 1) {
                 if (ImGui::MenuItem("Focus selected object", nullptr, anim_focus_selected_))
@@ -1437,10 +1280,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                                ? "Auto-Key on: every edit in Scene and Rig adds a key at the playhead."
                                : "Auto-Key: every edit adds a key at the playhead.");
         if (rclk && timeline) {
-            CameraPose p{};
-            p[0] = 3;
-            p[1] = autokey_on ? 0 : 1;
-            if (d.send(EditorAction::SceneAnimTimeline, 0, &p)) {
+            if (d.send_pose(EditorAction::SceneAnimTimeline, 0, {3, autokey_on ? 0 : 1})) {
                 anim_.autokey_pending = autokey_on ? 0 : 1;
                 anim_.autokey_until = ImGui::GetTime() + 1.0;
             }
@@ -1639,10 +1479,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                 else if (bi == 4)
                     jump_stop(true);
                 else if (bi == 5) {
-                    CameraPose p{};
-                    p[0] = 2;
-                    p[1] = loop ? 0 : 1;
-                    d.send(EditorAction::SceneAnimTimeline, 0, &p);
+                    d.send_pose(EditorAction::SceneAnimTimeline, 0, {2, loop ? 0 : 1});
                 }
             }
         }
@@ -1722,10 +1559,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                         const double rounded = std::round(sp * 100.0) / 100.0;
                         playhead_limit = rounded;
                         if (std::abs(sp - duration) > 1e-4) {
-                            CameraPose p{};
-                            p[0] = 0;
-                            p[1] = rounded;
-                            d.send(EditorAction::SceneAnimTimeline, 0, &p);
+                            d.send_pose(EditorAction::SceneAnimTimeline, 0, {0, rounded});
                         }
                     }
                 }
@@ -1847,36 +1681,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                 dl->AddLine(pt(8.0f, 5.0f), pt(8.0f, 6.0f), ic, st);
                 dl->AddLine(pt(11.75f, 6.75f), pt(11.0f, 7.4f), ic, st);
             } else {
-                const float u = (18.f / 16.f) * s;
-                auto hp = [&](float x, float y) { return ImVec2(c.x + (x - 8.f) * u, c.y + (y - 8.f) * u); };
-                dl->PathClear();
-                dl->PathLineTo(hp(5.5f, 8.5f));
-                dl->PathLineTo(hp(5.5f, 4.5f));
-                dl->PathArcTo(hp(6.5f, 4.5f), 1.0f * u, IM_PI, IM_PI * 2.0f, 8);
-                dl->PathLineTo(hp(7.5f, 6.5f));
-                dl->PathStroke(ic, ImDrawFlags_None, st);
-
-                dl->PathClear();
-                dl->PathLineTo(hp(7.5f, 4.5f));
-                dl->PathLineTo(hp(7.5f, 3.5f));
-                dl->PathArcTo(hp(8.5f, 3.5f), 1.0f * u, IM_PI, IM_PI * 2.0f, 8);
-                dl->PathLineTo(hp(9.5f, 6.5f));
-                dl->PathStroke(ic, ImDrawFlags_None, st);
-
-                dl->PathClear();
-                dl->PathArcTo(hp(10.5f, 4.5f), 1.0f * u, IM_PI, IM_PI * 2.0f, 8);
-                dl->PathLineTo(hp(11.5f, 6.5f));
-                dl->PathStroke(ic, ImDrawFlags_None, st);
-
-                dl->PathClear();
-                dl->PathArcTo(hp(12.5f, 6.5f), 1.0f * u, IM_PI, IM_PI * 2.0f, 8);
-                dl->PathLineTo(hp(13.5f, 9.5f));
-                dl->PathBezierCubicCurveTo(hp(13.5f, 12.0f), hp(12.0f, 13.5f), hp(9.5f, 13.5f), 8);
-                dl->PathBezierCubicCurveTo(hp(7.3f, 13.5f), hp(6.2f, 12.8f), hp(5.0f, 11.2f), 6);
-                dl->PathLineTo(hp(2.8f, 8.4f));
-                dl->PathArcTo(hp(3.6f, 7.8f), 1.0f * u, 2.50f, 5.45f, 8);
-                dl->PathLineTo(hp(5.5f, 8.5f));
-                dl->PathStroke(ic, ImDrawFlags_None, st);
+                rail_icons::DrawStageToolIcon(dl, c, s, 5, ic, 18.f, st);
             }
             if (hov)
                 k::ShowTooltip(kToolTips[ti]);
@@ -2120,14 +1925,9 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                 if (stage(items))
                     d.send(EditorAction::SceneAnimClipboard, double(kAnimClipCopy), &none);
             } else if (pressed(ImGuiKey_V, true, false)) {
-                CameraPose p{};
-                p[0] = playhead;
-                d.send(EditorAction::SceneAnimClipboard, double(kAnimClipPaste), &p);
+                d.send_pose(EditorAction::SceneAnimClipboard, double(kAnimClipPaste), {playhead});
             } else if (pressed_mod(ImGuiKey_V, true, false, true) && chosen && chosen->uid != 0) {
-                CameraPose p{};
-                p[0] = playhead;
-                p[1] = double(chosen->uid);
-                d.send(EditorAction::SceneAnimClipboard, double(kAnimClipPasteToTarget), &p);
+                d.send_pose(EditorAction::SceneAnimClipboard, double(kAnimClipPasteToTarget), {playhead, double(chosen->uid)});
             } else if (pressed(ImGuiKey_D, true, false)) {
                 const auto items = selection();
                 CameraPose p{};
@@ -2146,9 +1946,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                     if (it.kind == 2 || it.kind == 3)
                         keys_only.push_back(it);
                 if (stage(keys_only)) {
-                    CameraPose p{};
-                    p[0] = double(want);
-                    d.send(EditorAction::SceneAnimClipboard, double(kAnimClipBatchEasing), &p);
+                    d.send_pose(EditorAction::SceneAnimClipboard, double(kAnimClipBatchEasing), {double(want)});
                 }
             } else if (const bool step_prev = pressed(ImGuiKey_Comma, false, false);
                        step_prev || pressed(ImGuiKey_Period, false, false)) {
@@ -2162,10 +1960,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
             } else if (pressed(ImGuiKey_RightBracket, false, true)) {
                 align(true, true);
             } else if (pressed(ImGuiKey_M, false, false)) {
-                CameraPose p{};
-                p[0] = double(kAnimAudioAddMarker);
-                p[1] = std::round(std::clamp(now, 0.0, kAnimAudioTimeLimit) * 10000.0) / 10000.0;
-                d.send(EditorAction::SceneAnimAudio, 0.0, &p);
+                d.send_pose(EditorAction::SceneAnimAudio, 0.0, {double(kAnimAudioAddMarker), std::round(std::clamp(now, 0.0, kAnimAudioTimeLimit) * 10000.0) / 10000.0});
             } else if (pressed_mod(ImGuiKey_M, false, false, true)) {
                 anim_.wave_open = !anim_.wave_open;
             } else if (pressed_mod(ImGuiKey_C, false, false, true)) {
@@ -3080,20 +2875,13 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
             const double split_t = std::clamp(std::round(time_of(mouse.x) * 100.0) / 100.0,
                                               double(cut.start) + 0.1, cut.end() - 0.1);
             if (split_t > double(cut.start) + 0.05 && split_t < cut.end() - 0.05) {
-                CameraPose p{};
-                p[0] = camera_cuts::kCutSplit;
-                p[1] = split_t;
-                p[2] = double((cut.cam_id + 1u) %
-                              std::max<std::uint32_t>(2u, std::uint32_t(cameras.camera_count())));
-                d.send(EditorAction::SceneAnimCut, double(hit_index), &p);
+                d.send_pose(EditorAction::SceneAnimCut, double(hit_index), {camera_cuts::kCutSplit, split_t, double((cut.cam_id + 1u) % std::max<std::uint32_t>(2u, std::uint32_t(cameras.camera_count())))});
             }
         } else if (hit_kind == 8 && !hit_row_locked && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
             const auto& cut = cameras.cuts[std::size_t(hit_index)];
             set_single_sel(8, hit_index);
             if (cut.cam_id != cameras.active && cameras.has(cut.cam_id)) {
-                CameraPose p{};
-                p[0] = camera_cuts::kCameraSelect;
-                d.send(EditorAction::SceneAnimCamera, double(cut.cam_id), &p);
+                d.send_pose(EditorAction::SceneAnimCamera, double(cut.cam_id), {camera_cuts::kCameraSelect});
             }
         } else if (hit_kind == 8 && !hit_row_locked) {
             const auto& cut = cameras.cuts[std::size_t(hit_index)];
@@ -3187,14 +2975,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                         double(anim::kTrimMax));
                     const double packed = anim::pack_strip_flags(
                         st.loop, st.in_place, st.mask, st.additive, st.weight);
-                    CameraPose p1{};
-                    p1[0] = 1;
-                    p1[1] = st.start;
-                    p1[2] = first_len;
-                    p1[3] = st.trim_in;
-                    p1[4] = st.speed;
-                    p1[5] = packed;
-                    d.send(EditorAction::SceneAnimClip, double(hit_index), &p1);
+                    d.send_pose(EditorAction::SceneAnimClip, double(hit_index), {1, st.start, first_len, st.trim_in, st.speed, packed});
                     int obj_idx = -1;
                     for (unsigned oi = 0; oi < scene_count; ++oi)
                         if (scene->items[oi].uid == st.uid) {
@@ -3212,14 +2993,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                         p2[5] = packed;
                         if (d.send(EditorAction::SceneAnimClip, double(obj_idx), &p2) &&
                             second_trim > 1e-4) {
-                            CameraPose p3{};
-                            p3[0] = 1;
-                            p3[1] = split_t;
-                            p3[2] = second_len;
-                            p3[3] = second_trim;
-                            p3[4] = st.speed;
-                            p3[5] = packed;
-                            d.send(EditorAction::SceneAnimClip, double(new_idx), &p3);
+                            d.send_pose(EditorAction::SceneAnimClip, double(new_idx), {1, split_t, second_len, second_trim, st.speed, packed});
                         }
                         set_single_sel(1, new_idx);
                     }
@@ -3502,15 +3276,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
             anim_.draft_strip = draft;
             if (!held) {
                 if (anim_.moved && anim_.drag_index >= 0) {
-                    CameraPose p{};
-                    p[0] = 1;
-                    p[1] = draft.start;
-                    p[2] = draft.length;
-                    p[3] = draft.trim_in;
-                    p[4] = draft.speed;
-                    p[5] = anim::pack_strip_flags(draft.loop, draft.in_place, draft.mask,
-                                                  draft.additive, draft.weight);
-                    d.send(EditorAction::SceneAnimClip, double(anim_.drag_index), &p);
+                    d.send_pose(EditorAction::SceneAnimClip, double(anim_.drag_index), {1, draft.start, draft.length, draft.trim_in, draft.speed, anim::pack_strip_flags(draft.loop, draft.in_place, draft.mask, draft.additive, draft.weight)});
                 }
                 anim_.drag = DragNone;
                 anim_.drag_snap_active = false;
@@ -3617,23 +3383,11 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                 if (anim_.moved && same_fx) {
                     if (anim_.fx_draft_start != anim_.fx_origin_start ||
                         anim_.fx_draft_length != anim_.fx_origin_length) {
-                        CameraPose p{};
-                        p[0] = stage_fx::kEditMove;
-                        p[1] = anim_.fx_draft_start;
-                        p[2] = anim_.fx_draft_length;
-                        d.send(EditorAction::SceneAnimFxEdit, double(anim_.drag_index), &p);
+                        d.send_pose(EditorAction::SceneAnimFxEdit, double(anim_.drag_index), {stage_fx::kEditMove, anim_.fx_draft_start, anim_.fx_draft_length});
                     }
                     if (anim_.drag == DragFxMove && anim_.fx_draft_track != anim_.fx_origin_track) {
                         const auto& cue = fx->cues[std::size_t(anim_.drag_index)];
-                        CameraPose p{};
-                        p[0] = stage_fx::kEditRetarget;
-                        p[1] = double(cue.uid);
-                        p[2] = double(std::uint32_t(cue.anchor));
-                        p[3] = std::clamp(double(cue.scale), double(stage_fx::kScaleMin),
-                                          double(stage_fx::kScaleMax));
-                        p[4] = std::clamp(double(cue.cp1_radius), 0.0, double(stage_fx::kCp1Max));
-                        p[5] = double(anim_.fx_draft_track);
-                        d.send(EditorAction::SceneAnimFxEdit, double(anim_.drag_index), &p);
+                        d.send_pose(EditorAction::SceneAnimFxEdit, double(anim_.drag_index), {stage_fx::kEditRetarget, double(cue.uid), double(std::uint32_t(cue.anchor)), std::clamp(double(cue.scale), double(stage_fx::kScaleMin), double(stage_fx::kScaleMax)), std::clamp(double(cue.cp1_radius), 0.0, double(stage_fx::kCp1Max)), double(anim_.fx_draft_track)});
                     }
                 }
                 anim_.drag = DragNone;
@@ -3661,11 +3415,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                     const auto& blend = timing->blends[index];
                     const double rounded = std::round(draft * 10000.0) / 10000.0;
                     if (std::abs(rounded - double(blend.blend)) > 1e-5) {
-                        CameraPose p{};
-                        p[0] = camera_cuts::kCutBlend;
-                        p[1] = rounded;
-                        p[2] = double(blend.blend > 0 ? blend.ease : 1u);
-                        d.send(EditorAction::SceneAnimCut, double(anim_.drag_index), &p);
+                        d.send_pose(EditorAction::SceneAnimCut, double(anim_.drag_index), {camera_cuts::kCutBlend, rounded, double(blend.blend > 0 ? blend.ease : 1u)});
                     }
                 }
                 anim_.drag = DragNone;
@@ -3718,11 +3468,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                 if (anim_.moved && same_cut) {
                     if (anim_.cut_draft_start != anim_.cut_origin_start ||
                         anim_.cut_draft_length != anim_.cut_origin_length) {
-                        CameraPose p{};
-                        p[0] = camera_cuts::kCutEdit;
-                        p[1] = anim_.cut_draft_start;
-                        p[2] = std::max(camera_cuts::kCutMin, double(anim_.cut_draft_length));
-                        d.send(EditorAction::SceneAnimCut, double(anim_.drag_index), &p);
+                        d.send_pose(EditorAction::SceneAnimCut, double(anim_.drag_index), {camera_cuts::kCutEdit, anim_.cut_draft_start, std::max(camera_cuts::kCutMin, double(anim_.cut_draft_length))});
                     }
                 } else if (!anim_.moved) {
                     send_playhead(std::clamp(time_of(mouse.x), double(anim_.cut_origin_start),
@@ -3751,10 +3497,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                                                 ? EditorAction::SceneAnimPoseKey
                                                 : EditorAction::SceneAnimMoveKey;
                 if (anim_.moved) {
-                    CameraPose p{};
-                    p[0] = 1;
-                    p[1] = anim_.draft_time;
-                    if (d.send(action, double(anim_.drag_index), &p))
+                    if (d.send_pose(action, double(anim_.drag_index), {1, anim_.draft_time}))
                         start_hold(anim_.drag == DragPoseKey ? 2 : 3, anim_.drag_index,
                                    double(anim_.draft_time));
                 } else {
@@ -3817,38 +3560,17 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                             const double ns = std::clamp(
                                 double(it.origin_start) + dt, 0.0,
                                 double(anim::kDurationMax) - double(st.length));
-                            CameraPose p{};
-                            p[0] = 1;
-                            p[1] = ns;
-                            p[2] = st.length;
-                            p[3] = st.trim_in;
-                            p[4] = st.speed;
-                            p[5] = anim::pack_strip_flags(st.loop, st.in_place, st.mask,
-                                                          st.additive, st.weight);
-                            d.send(EditorAction::SceneAnimClip, double(it.index), &p);
+                            d.send_pose(EditorAction::SceneAnimClip, double(it.index), {1, ns, st.length, st.trim_in, st.speed, anim::pack_strip_flags(st.loop, st.in_place, st.mask, st.additive, st.weight)});
                         } else if (it.kind == 2 && timeline && it.index >= 0 &&
                                    std::size_t(it.index) < timeline->poses.size()) {
-                            CameraPose p{};
-                            p[0] = 1;
-                            p[1] = std::clamp(double(it.origin_start) + dt, 0.0,
-                                              double(anim::kDurationMax));
-                            d.send(EditorAction::SceneAnimPoseKey, double(it.index), &p);
+                            d.send_pose(EditorAction::SceneAnimPoseKey, double(it.index), {1, std::clamp(double(it.origin_start) + dt, 0.0, double(anim::kDurationMax))});
                         } else if (it.kind == 3 && timeline && it.index >= 0 &&
                                    std::size_t(it.index) < timeline->moves.size()) {
-                            CameraPose p{};
-                            p[0] = 1;
-                            p[1] = std::clamp(double(it.origin_start) + dt, 0.0,
-                                              double(anim::kDurationMax));
-                            d.send(EditorAction::SceneAnimMoveKey, double(it.index), &p);
+                            d.send_pose(EditorAction::SceneAnimMoveKey, double(it.index), {1, std::clamp(double(it.origin_start) + dt, 0.0, double(anim::kDurationMax))});
                         } else if (it.kind == 5 && fx && it.index >= 0 &&
                                    std::uint32_t(it.index) < fx_count &&
                                    fx->cues[std::size_t(it.index)].id == it.fx_id) {
-                            CameraPose p{};
-                            p[0] = stage_fx::kEditMove;
-                            p[1] = std::clamp(double(it.origin_start) + dt, 0.0,
-                                              double(stage_fx::kStartMax));
-                            p[2] = it.origin_length;
-                            d.send(EditorAction::SceneAnimFxEdit, double(it.index), &p);
+                            d.send_pose(EditorAction::SceneAnimFxEdit, double(it.index), {stage_fx::kEditMove, std::clamp(double(it.origin_start) + dt, 0.0, double(stage_fx::kStartMax)), it.origin_length});
                         }
                     }
                 }
@@ -4248,21 +3970,14 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                         continue;
                     if (kara_menu_item(cameras.name(id), cut.cam_id == id) &&
                         cut.cam_id != id) {
-                        CameraPose p{};
-                        p[0] = camera_cuts::kCutSwitch;
-                        p[1] = double(id);
-                        d.send(EditorAction::SceneAnimCut, double(index), &p);
+                        d.send_pose(EditorAction::SceneAnimCut, double(index), {camera_cuts::kCutSwitch, double(id)});
                     }
                 }
                 ImGui::EndMenu();
             }
             if (kara_begin_menu("Blend", timing != nullptr && blend_editable)) {
                 auto send_blend = [&](double seconds, std::uint32_t ease) {
-                    CameraPose p{};
-                    p[0] = camera_cuts::kCutBlend;
-                    p[1] = std::round(seconds * 10000.0) / 10000.0;
-                    p[2] = double(ease);
-                    d.send(EditorAction::SceneAnimCut, double(index), &p);
+                    d.send_pose(EditorAction::SceneAnimCut, double(index), {camera_cuts::kCutBlend, std::round(seconds * 10000.0) / 10000.0, double(ease)});
                 };
                 const double current = double(cut_blend.blend);
                 const std::uint32_t ease = current > 0 ? cut_blend.ease : 1u;
@@ -4294,16 +4009,11 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                                    now <= cut.end() - camera_cuts::kCutMin &&
                                    cut_count < camera_cuts::kMaxCuts;
             if (kara_menu_item("Split cut at playhead", false, can_split)) {
-                CameraPose p{};
-                p[0] = camera_cuts::kCutSplit;
-                p[1] = std::round(now * 10000.0) / 10000.0;
-                d.send(EditorAction::SceneAnimCut, double(index), &p);
+                d.send_pose(EditorAction::SceneAnimCut, double(index), {camera_cuts::kCutSplit, std::round(now * 10000.0) / 10000.0});
             }
             ImGui::Separator();
             if (kara_menu_item("Delete cut")) {
-                CameraPose p{};
-                p[0] = camera_cuts::kCutDelete;
-                d.send(EditorAction::SceneAnimCut, double(index), &p);
+                d.send_pose(EditorAction::SceneAnimCut, double(index), {camera_cuts::kCutDelete});
                 clear_sel();
             }
         } else if (cut_lane_menu) {
@@ -4320,11 +4030,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                     if (!cameras.has(id))
                         continue;
                     if (kara_menu_item(cameras.name(id), id == cameras.active)) {
-                        CameraPose p{};
-                        p[0] = camera_cuts::kCutAdd;
-                        p[1] = std::round(anim_.menu_time * 10000.0) / 10000.0;
-                        p[2] = std::round(length * 10000.0) / 10000.0;
-                        d.send(EditorAction::SceneAnimCut, double(id), &p);
+                        d.send_pose(EditorAction::SceneAnimCut, double(id), {camera_cuts::kCutAdd, std::round(anim_.menu_time * 10000.0) / 10000.0, std::round(length * 10000.0) / 10000.0});
                     }
                 }
                 ImGui::EndMenu();
@@ -4431,10 +4137,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                                    &p);
                         }
                     } else {
-                        CameraPose p{};
-                        p[0] = 2;
-                        p[1] = double(easing);
-                        d.send(key_action, double(anim_.menu_index), &p);
+                        d.send_pose(key_action, double(anim_.menu_index), {2, double(easing)});
                     }
                 }
             }
@@ -4530,17 +4233,13 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                         std::sort(idxs.begin(), idxs.end(), std::greater<int>());
                         idxs.erase(std::unique(idxs.begin(), idxs.end()), idxs.end());
                         for (int idx : idxs) {
-                            CameraPose p{};
-                            p[0] = 3;
-                            d.send(act, double(idx), &p);
+                            d.send_pose(act, double(idx), {3});
                         }
                     };
                     send_desc_keys(del_poses, EditorAction::SceneAnimPoseKey);
                     send_desc_keys(del_moves, EditorAction::SceneAnimMoveKey);
                 } else {
-                    CameraPose p{};
-                    p[0] = 3;
-                    d.send(key_action, double(anim_.menu_index), &p);
+                    d.send_pose(key_action, double(anim_.menu_index), {3});
                 }
                 clear_sel();
             }
@@ -4593,14 +4292,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
             }
             auto edit_full = [&](bool clip_loop, bool in_place, anim::StripMask mask,
                                  bool additive, float weight) {
-                CameraPose p{};
-                p[0] = 1;
-                p[1] = strip.start;
-                p[2] = strip.length;
-                p[3] = strip.trim_in;
-                p[4] = strip.speed;
-                p[5] = anim::pack_strip_flags(clip_loop, in_place, mask, additive, weight);
-                d.send(EditorAction::SceneAnimClip, double(anim_.menu_index), &p);
+                d.send_pose(EditorAction::SceneAnimClip, double(anim_.menu_index), {1, strip.start, strip.length, strip.trim_in, strip.speed, anim::pack_strip_flags(clip_loop, in_place, mask, additive, weight)});
             };
             auto edit = [&](bool clip_loop, bool in_place) {
                 edit_full(clip_loop, in_place, strip.mask, strip.additive, strip.weight);
@@ -4611,9 +4303,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
             {
                 const bool can_bake_root = !strip.in_place && mi.state != 0;
                 if (kara_menu_item("Bake movement to Move keys", false, can_bake_root)) {
-                    CameraPose p{};
-                    p[0] = 5;
-                    d.send(EditorAction::SceneAnimClip, double(anim_.menu_index), &p);
+                    d.send_pose(EditorAction::SceneAnimClip, double(anim_.menu_index), {5});
                 }
                 if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
                     k::ShowTooltip(
@@ -4694,21 +4384,10 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
             if (speed_reset)
                 anim_.menu_speed = 1.0f;
             if ((speed_done || speed_reset) && anim_.menu_speed != strip.speed) {
-                CameraPose p{};
-                p[0] = 1;
-                p[1] = strip.start;
-                p[2] = strip.length;
-                p[3] = strip.trim_in;
-                p[4] = std::clamp(anim_.menu_speed, rig::kClipSpeedMin, rig::kClipSpeedMax);
-                p[5] = anim::pack_strip_flags(strip.loop, strip.in_place, strip.mask,
-                                              strip.additive, strip.weight);
-                d.send(EditorAction::SceneAnimClip, double(anim_.menu_index), &p);
+                d.send_pose(EditorAction::SceneAnimClip, double(anim_.menu_index), {1, strip.start, strip.length, strip.trim_in, std::clamp(anim_.menu_speed, rig::kClipSpeedMin, rig::kClipSpeedMax), anim::pack_strip_flags(strip.loop, strip.in_place, strip.mask, strip.additive, strip.weight)});
             }
             if (kara_menu_item("Duplicate after")) {
-                CameraPose p{};
-                p[0] = 4;
-                p[1] = d.sandbox.chain_blend;
-                d.send(EditorAction::SceneAnimClip, double(anim_.menu_index), &p);
+                d.send_pose(EditorAction::SceneAnimClip, double(anim_.menu_index), {4, d.sandbox.chain_blend});
             }
             ImGui::Separator();
             const bool fx_room = fx_count < stage_fx::kMaxCues;
@@ -4729,10 +4408,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
             }
             if (kara_menu_item("Add clip FX", false, fx_room)) {
                 request_fx_tracks(strip.uid, std::max(1, fx_track_count(strip.uid, 0)));
-                CameraPose p{};
-                p[0] = stage_fx::kEditClipFx;
-                p[1] = double(anim_.menu_index);
-                d.send(EditorAction::SceneAnimFxEdit, 0.0, &p);
+                d.send_pose(EditorAction::SceneAnimFxEdit, 0.0, {stage_fx::kEditClipFx, double(anim_.menu_index)});
             }
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
                 k::ShowTooltip(kClipFxTip);
@@ -4746,9 +4422,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                 k::ShowTooltip(kMuzzleFlashTip);
             ImGui::Separator();
             if (kara_menu_item("Delete")) {
-                CameraPose p{};
-                p[0] = 2;
-                d.send(EditorAction::SceneAnimClip, double(anim_.menu_index), &p);
+                d.send_pose(EditorAction::SceneAnimClip, double(anim_.menu_index), {2});
                 clear_sel();
             }
         } else if (obj_header_menu && scene) {
@@ -4834,10 +4508,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
             if (kara_menu_item(end_lbl, false,
                                rounded_at >= double(anim::kDurationMin) &&
                                    rounded_at <= double(anim::kDurationMax))) {
-                CameraPose p{};
-                p[0] = 0;
-                p[1] = rounded_at;
-                d.send(EditorAction::SceneAnimTimeline, 0, &p);
+                d.send_pose(EditorAction::SceneAnimTimeline, 0, {0, rounded_at});
             }
             if (state.duration >= double(anim::kDurationMin) &&
                 state.duration <= double(anim::kDurationMax)) {
@@ -4846,10 +4517,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                 std::snprintf(fit_lbl, sizeof(fit_lbl), "Fit timeline to shot (%.2f s)",
                               rounded_shot);
                 if (kara_menu_item(fit_lbl, false, std::abs(rounded_shot - duration) > 0.01)) {
-                    CameraPose p{};
-                    p[0] = 0;
-                    p[1] = rounded_shot;
-                    d.send(EditorAction::SceneAnimTimeline, 0, &p);
+                    d.send_pose(EditorAction::SceneAnimTimeline, 0, {0, rounded_shot});
                 }
             }
             if (kara_menu_item("Set Loop In here", false,
@@ -4859,10 +4527,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                 anim_.loop_out = std::clamp(std::max(eff_loop_out, anim_.loop_in + loop_min_span),
                                             anim_.loop_in + loop_min_span, double(duration));
                 if (!loop) {
-                    CameraPose p{};
-                    p[0] = 2;
-                    p[1] = 1;
-                    d.send(EditorAction::SceneAnimTimeline, 0, &p);
+                    d.send_pose(EditorAction::SceneAnimTimeline, 0, {2, 1});
                 }
             }
             if (kara_menu_item("Set Loop Out here", false, menu_at >= loop_min_span)) {
@@ -4871,10 +4536,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                 anim_.loop_in = std::clamp(std::min(eff_loop_in, anim_.loop_out - loop_min_span),
                                            0.0, anim_.loop_out - loop_min_span);
                 if (!loop) {
-                    CameraPose p{};
-                    p[0] = 2;
-                    p[1] = 1;
-                    d.send(EditorAction::SceneAnimTimeline, 0, &p);
+                    d.send_pose(EditorAction::SceneAnimTimeline, 0, {2, 1});
                 }
             }
             if (anim_.loop_range_custom && kara_menu_item("Reset Loop range")) {
@@ -4911,17 +4573,13 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                 std::snprintf(item, sizeof(item), "%s  (%u key%s)##cam%u", cameras.name(id),
                               cameras.keys[id], cameras.keys[id] == 1 ? "" : "s", id);
                 if (kara_menu_item(item, id == cameras.active) && id != cameras.active) {
-                    CameraPose p{};
-                    p[0] = camera_cuts::kCameraSelect;
-                    d.send(EditorAction::SceneAnimCamera, double(id), &p);
+                    d.send_pose(EditorAction::SceneAnimCamera, double(id), {camera_cuts::kCameraSelect});
                 }
             }
             ImGui::Separator();
             const bool room = cameras.next_free() < camera_cuts::kMaxCameras;
             if (kara_menu_item("Add Camera", false, room)) {
-                CameraPose p{};
-                p[0] = camera_cuts::kCameraAdd;
-                d.send(EditorAction::SceneAnimCamera, 0.0, &p);
+                d.send_pose(EditorAction::SceneAnimCamera, 0.0, {camera_cuts::kCameraAdd});
             }
             {
                 char item[48];
@@ -4939,9 +4597,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                 char item[48];
                 std::snprintf(item, sizeof(item), "Delete %s", cameras.name(cameras.active));
                 if (kara_menu_item(item)) {
-                    CameraPose p{};
-                    p[0] = camera_cuts::kCameraDelete;
-                    d.send(EditorAction::SceneAnimCamera, double(cameras.active), &p);
+                    d.send_pose(EditorAction::SceneAnimCamera, double(cameras.active), {camera_cuts::kCameraDelete});
                     clear_sel();
                 }
             }
@@ -4965,11 +4621,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                 std::snprintf(item, sizeof(item), "Cut here -> %s",
                               cameras.name(cameras.active));
                 if (kara_menu_item(item, false, can_cut)) {
-                    CameraPose p{};
-                    p[0] = camera_cuts::kCutAdd;
-                    p[1] = std::round(now * 10000.0) / 10000.0;
-                    p[2] = std::round(length * 10000.0) / 10000.0;
-                    d.send(EditorAction::SceneAnimCut, double(cameras.active), &p);
+                    d.send_pose(EditorAction::SceneAnimCut, double(cameras.active), {camera_cuts::kCutAdd, std::round(now * 10000.0) / 10000.0, std::round(length * 10000.0) / 10000.0});
                 }
                 bool solo = editor_anim_camera_solo();
                 char solo_item[64];
@@ -4998,10 +4650,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
             ImGui::CloseCurrentPopup();
         } else {
             auto send_audio = [&](unsigned op, double arg = 0.0) {
-                CameraPose p{};
-                p[0] = double(op);
-                p[1] = arg;
-                return d.send(EditorAction::SceneAnimAudio, 0.0, &p);
+                return d.send_pose(EditorAction::SceneAnimAudio, 0.0, {double(op), arg});
             };
             popup_header("Audio & markers");
             ImGui::Separator();
@@ -5105,10 +4754,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
             popup_header(anim_.bus_menu_clip_label[0] ? anim_.bus_menu_clip_label : "Audio clip");
             ImGui::Separator();
             if (kara_menu_item("Delete clip")) {
-                CameraPose p{};
-                p[0] = double(kAnimAudioRemoveClip);
-                p[1] = double(anim_.bus_menu_clip_id);
-                d.send(EditorAction::SceneAnimAudio, 0.0, &p);
+                d.send_pose(EditorAction::SceneAnimAudio, 0.0, {double(kAnimAudioRemoveClip), double(anim_.bus_menu_clip_id)});
             }
         }
         rail_kit::EndPopupMenu();
@@ -5151,204 +4797,120 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
             const bool remove = kara_menu_item("Delete marker");
             item_rect(2);
             if (remove) {
-                CameraPose p{};
-                p[0] = double(kAnimAudioRemoveMarker);
-                p[1] = double(index);
-                d.send(EditorAction::SceneAnimAudio, 0.0, &p);
+                d.send_pose(EditorAction::SceneAnimAudio, 0.0, {double(kAnimAudioRemoveMarker), double(index)});
             }
         }
         rail_kit::EndPopupMenu();
     }
-    // Rename a camera: Kara's compact popup, the name prefilled and focused
-    // (23 UTF-8 bytes at most). Enter or Save commits one SceneAnimCamera
-    // kCameraRename; Esc or Cancel leaves it. While the field has focus the
-    // editor's flight hotkeys stand down (io.WantTextInput).
-    if (anim_.cam_rename_request) {
-        anim_.cam_rename_request = false;
-        ImGui::OpenPopup("##anim-cam-rename");
-    }
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(10 * s, 10 * s));
-    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(6 * s, 8 * s));
-    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 4 * s);
-    ImGui::PushStyleVar(ImGuiStyleVar_PopupBorderSize, 1 * s);
-    ImGui::PushStyleColor(ImGuiCol_PopupBg, t::Rgb(0x131418));
-    ImGui::PushStyleColor(ImGuiCol_Border, t::border_default);
-    ImGui::PushStyleColor(ImGuiCol_FrameBg, t::bg_field);
-    if (rail_kit::BeginPopupMenu("##anim-cam-rename")) {
-        ImGui::SetWindowFontScale(popup_font_scale);
-        if (!editable || !cameras.has(anim_.cam_rename_id)) {
-            ImGui::CloseCurrentPopup();
-        } else {
-            k::PaintText(ImGui::GetWindowDrawList(), k::Role::Small, "Rename camera",
-                         ImGui::GetCursorScreenPos(), 14, t::U32(t::text_muted));
-            ImGui::Dummy(ImVec2(1, 14 * s));
-            if (anim_.cam_rename_focus) {
-                ImGui::SetKeyboardFocusHere();
-                anim_.cam_rename_focus = false;
-            }
-            ImGui::SetNextItemWidth(200 * s);
-            const bool entered = ImGui::InputText(
-                "##anim-cam-rename-text", anim_.cam_rename, camera_cuts::kNameMaxBytes + 1,
-                ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_AutoSelectAll);
-            double words[camera_cuts::kNameWords]{};
-            std::size_t length = std::strlen(anim_.cam_rename);
-            const char* text = anim_.cam_rename;
-            while (length && *text == ' ') {
-                ++text;
-                --length;
-            }
-            while (length && text[length - 1] == ' ')
-                --length;
-            char trimmed[camera_cuts::kNameBytes]{};
-            std::memcpy(trimmed, text, std::min(length, camera_cuts::kNameMaxBytes));
-            const bool valid = camera_cuts::encode_name(trimmed, words);
-            ImGui::BeginDisabled(!valid);
-            const bool save = ImGui::Button("Save##anim-cam-rename-save", ImVec2(96 * s, 26 * s));
-            ImGui::EndDisabled();
-            ImGui::SameLine();
-            const bool cancel =
-                ImGui::Button("Cancel##anim-cam-rename-cancel", ImVec2(96 * s, 26 * s)) ||
-                ImGui::IsKeyPressed(ImGuiKey_Escape);
-            if ((save || entered) && valid) {
-                CameraPose p{};
-                p[0] = camera_cuts::kCameraRename;
-                for (std::size_t w = 0; w < camera_cuts::kNameWords; ++w)
-                    p[1 + w] = words[w];
-                d.send(EditorAction::SceneAnimCamera, double(anim_.cam_rename_id), &p);
-                ImGui::CloseCurrentPopup();
-            } else if (cancel) {
-                ImGui::CloseCurrentPopup();
-            }
+    auto draw_rename_popup = [&](bool& req, bool& focus, const char* pop_id, const char* title,
+                                 const char* input_id, const char* save_id, const char* cancel_id,
+                                 char* buf, std::size_t buf_cap, bool allow, bool* out_open,
+                                 auto&& on_validate, auto&& on_commit) {
+        if (req) {
+            req = false;
+            ImGui::OpenPopup(pop_id);
         }
-        rail_kit::EndPopupMenu();
-    }
-    ImGui::PopStyleColor(3);
-    ImGui::PopStyleVar(4);
-    // Rename a marker: the same compact popup, its label prefilled (23 UTF-8
-    // bytes at most). Enter or Save sends one SceneAnimAudio RenameMarker with
-    // the label packed as four exact 48-bit chunks; Esc or Cancel leaves it.
-    if (anim_.marker_rename_request) {
-        anim_.marker_rename_request = false;
-        ImGui::OpenPopup("##anim-marker-rename");
-    }
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(10 * s, 10 * s));
-    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(6 * s, 8 * s));
-    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 4 * s);
-    ImGui::PushStyleVar(ImGuiStyleVar_PopupBorderSize, 1 * s);
-    ImGui::PushStyleColor(ImGuiCol_PopupBg, t::Rgb(0x131418));
-    ImGui::PushStyleColor(ImGuiCol_Border, t::border_default);
-    ImGui::PushStyleColor(ImGuiCol_FrameBg, t::bg_field);
-    anim_.marker_rename_open = false;
-    if (rail_kit::BeginPopupMenu("##anim-marker-rename")) {
-        ImGui::SetWindowFontScale(popup_font_scale);
-        const int index = anim_.marker_rename_index;
-        if (!editable || index < 0 || unsigned(index) >= marker_count) {
-            ImGui::CloseCurrentPopup();
-        } else {
-            anim_.marker_rename_open = true;
-            k::PaintText(ImGui::GetWindowDrawList(), k::Role::Small, "Rename marker",
-                         ImGui::GetCursorScreenPos(), 14, t::U32(t::text_muted));
-            ImGui::Dummy(ImVec2(1, 14 * s));
-            if (anim_.marker_rename_focus) {
-                ImGui::SetKeyboardFocusHere();
-                anim_.marker_rename_focus = false;
-            }
-            ImGui::SetNextItemWidth(200 * s);
-            const bool entered = ImGui::InputText(
-                "##anim-marker-rename-text", anim_.marker_rename, sizeof(anim_.marker_rename),
-                ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_AutoSelectAll);
-            double chunks[kAnimAudioRenameChunks]{};
-            const bool valid = anim_marker_label_chunks(anim_.marker_rename, chunks);
-            ImGui::BeginDisabled(!valid);
-            const bool save =
-                ImGui::Button("Save##anim-marker-rename-save", ImVec2(96 * s, 26 * s));
-            ImGui::EndDisabled();
-            ImGui::SameLine();
-            const bool cancel =
-                ImGui::Button("Cancel##anim-marker-rename-cancel", ImVec2(96 * s, 26 * s)) ||
-                ImGui::IsKeyPressed(ImGuiKey_Escape);
-            if ((save || entered) && valid) {
-                CameraPose p{};
-                p[0] = double(kAnimAudioRenameMarker);
-                p[1] = double(index);
-                for (unsigned c = 0; c < kAnimAudioRenameChunks; ++c)
-                    p[2 + c] = chunks[c];
-                d.send(EditorAction::SceneAnimAudio, 0.0, &p);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(10 * s, 10 * s));
+        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(6 * s, 8 * s));
+        ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 4 * s);
+        ImGui::PushStyleVar(ImGuiStyleVar_PopupBorderSize, 1 * s);
+        ImGui::PushStyleColor(ImGuiCol_PopupBg, t::Rgb(0x131418));
+        ImGui::PushStyleColor(ImGuiCol_Border, t::border_default);
+        ImGui::PushStyleColor(ImGuiCol_FrameBg, t::bg_field);
+        if (out_open)
+            *out_open = false;
+        if (rail_kit::BeginPopupMenu(pop_id)) {
+            ImGui::SetWindowFontScale(popup_font_scale);
+            if (!allow) {
                 ImGui::CloseCurrentPopup();
-            } else if (cancel) {
-                ImGui::CloseCurrentPopup();
+            } else {
+                if (out_open)
+                    *out_open = true;
+                k::PaintText(ImGui::GetWindowDrawList(), k::Role::Small, title,
+                             ImGui::GetCursorScreenPos(), 14, t::U32(t::text_muted));
+                ImGui::Dummy(ImVec2(1, 14 * s));
+                if (focus) {
+                    ImGui::SetKeyboardFocusHere();
+                    focus = false;
+                }
+                ImGui::SetNextItemWidth(200 * s);
+                const bool entered = ImGui::InputText(
+                    input_id, buf, buf_cap,
+                    ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_AutoSelectAll);
+                const bool valid = on_validate();
+                ImGui::BeginDisabled(!valid);
+                const bool save = ImGui::Button(save_id, ImVec2(96 * s, 26 * s));
+                ImGui::EndDisabled();
+                ImGui::SameLine();
+                const bool cancel = ImGui::Button(cancel_id, ImVec2(96 * s, 26 * s)) ||
+                                    ImGui::IsKeyPressed(ImGuiKey_Escape);
+                if ((save || entered) && valid) {
+                    on_commit();
+                    ImGui::CloseCurrentPopup();
+                } else if (cancel) {
+                    ImGui::CloseCurrentPopup();
+                }
             }
+            rail_kit::EndPopupMenu();
         }
-        rail_kit::EndPopupMenu();
-    }
-    ImGui::PopStyleColor(3);
-    ImGui::PopStyleVar(4);
-    if (anim_.obj_rename_request) {
-        anim_.obj_rename_request = false;
-        ImGui::OpenPopup("##anim-obj-rename");
-    }
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(10 * s, 10 * s));
-    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(6 * s, 8 * s));
-    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 4 * s);
-    ImGui::PushStyleVar(ImGuiStyleVar_PopupBorderSize, 1 * s);
-    ImGui::PushStyleColor(ImGuiCol_PopupBg, t::Rgb(0x131418));
-    ImGui::PushStyleColor(ImGuiCol_Border, t::border_default);
-    ImGui::PushStyleColor(ImGuiCol_FrameBg, t::bg_field);
-    if (rail_kit::BeginPopupMenu("##anim-obj-rename")) {
-        ImGui::SetWindowFontScale(popup_font_scale);
-        int found_idx = -1;
-        if (editable && scene) {
-            for (unsigned i = 0; i < scene_count; ++i)
-                if (scene->items[i].uid == anim_.obj_rename_uid)
-                    found_idx = int(i);
-        }
-        if (found_idx < 0) {
-            ImGui::CloseCurrentPopup();
-        } else {
-            k::PaintText(ImGui::GetWindowDrawList(), k::Role::Small, "Rename object",
-                         ImGui::GetCursorScreenPos(), 14, t::U32(t::text_muted));
-            ImGui::Dummy(ImVec2(1, 14 * s));
-            if (anim_.obj_rename_focus) {
-                ImGui::SetKeyboardFocusHere();
-                anim_.obj_rename_focus = false;
-            }
-            ImGui::SetNextItemWidth(200 * s);
-            const bool entered = ImGui::InputText(
-                "##anim-obj-rename-text", anim_.obj_rename, camera_cuts::kNameMaxBytes + 1,
-                ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_AutoSelectAll);
-            double words[camera_cuts::kNameWords]{};
-            std::size_t length = std::strlen(anim_.obj_rename);
-            const char* text = anim_.obj_rename;
-            while (length && *text == ' ') {
-                ++text;
-                --length;
-            }
-            while (length && text[length - 1] == ' ')
-                --length;
-            char trimmed[camera_cuts::kNameBytes]{};
-            std::memcpy(trimmed, text, std::min(length, camera_cuts::kNameMaxBytes));
-            const bool valid = camera_cuts::encode_name(trimmed, words);
-            ImGui::BeginDisabled(!valid);
-            const bool save = ImGui::Button("Save##anim-obj-rename-save", ImVec2(96 * s, 26 * s));
-            ImGui::EndDisabled();
-            ImGui::SameLine();
-            const bool cancel =
-                ImGui::Button("Cancel##anim-obj-rename-cancel", ImVec2(96 * s, 26 * s)) ||
-                ImGui::IsKeyPressed(ImGuiKey_Escape);
-            if ((save || entered) && valid) {
-                CameraPose p{};
-                for (std::size_t w = 0; w < camera_cuts::kNameWords; ++w)
-                    p[w] = words[w];
-                d.send(EditorAction::SceneSandboxRename, double(found_idx), &p);
-                ImGui::CloseCurrentPopup();
-            } else if (cancel) {
-                ImGui::CloseCurrentPopup();
-            }
-        }
-        rail_kit::EndPopupMenu();
-    }
-    ImGui::PopStyleColor(3);
-    ImGui::PopStyleVar(4);
+        ImGui::PopStyleColor(3);
+        ImGui::PopStyleVar(4);
+    };
+    auto encode_trimmed_name = [](const char* raw, double (&words)[camera_cuts::kNameWords]) {
+        std::size_t len = std::strlen(raw);
+        while (len && *raw == ' ') { ++raw; --len; }
+        while (len && raw[len - 1] == ' ') --len;
+        char trimmed[camera_cuts::kNameBytes]{};
+        std::memcpy(trimmed, raw, std::min(len, camera_cuts::kNameMaxBytes));
+        return camera_cuts::encode_name(trimmed, words);
+    };
+    double cam_words[camera_cuts::kNameWords]{};
+    draw_rename_popup(anim_.cam_rename_request, anim_.cam_rename_focus, "##anim-cam-rename",
+                      "Rename camera", "##anim-cam-rename-text", "Save##anim-cam-rename-save",
+                      "Cancel##anim-cam-rename-cancel", anim_.cam_rename,
+                      camera_cuts::kNameMaxBytes + 1, editable && cameras.has(anim_.cam_rename_id),
+                      nullptr, [&] { return encode_trimmed_name(anim_.cam_rename, cam_words); },
+                      [&] {
+                          CameraPose p{};
+                          p[0] = camera_cuts::kCameraRename;
+                          for (std::size_t w = 0; w < camera_cuts::kNameWords; ++w)
+                              p[1 + w] = cam_words[w];
+                          d.send(EditorAction::SceneAnimCamera, double(anim_.cam_rename_id), &p);
+                      });
+    double marker_chunks[kAnimAudioRenameChunks]{};
+    draw_rename_popup(anim_.marker_rename_request, anim_.marker_rename_focus,
+                      "##anim-marker-rename", "Rename marker", "##anim-marker-rename-text",
+                      "Save##anim-marker-rename-save", "Cancel##anim-marker-rename-cancel",
+                      anim_.marker_rename, sizeof(anim_.marker_rename),
+                      editable && anim_.marker_rename_index >= 0 &&
+                          unsigned(anim_.marker_rename_index) < marker_count,
+                      &anim_.marker_rename_open,
+                      [&] { return anim_marker_label_chunks(anim_.marker_rename, marker_chunks); },
+                      [&] {
+                          CameraPose p{};
+                          p[0] = double(kAnimAudioRenameMarker);
+                          p[1] = double(anim_.marker_rename_index);
+                          for (unsigned c = 0; c < kAnimAudioRenameChunks; ++c)
+                              p[2 + c] = marker_chunks[c];
+                          d.send(EditorAction::SceneAnimAudio, 0.0, &p);
+                      });
+    int obj_rename_idx = -1;
+    if (editable && scene)
+        for (unsigned i = 0; i < scene_count; ++i)
+            if (scene->items[i].uid == anim_.obj_rename_uid)
+                obj_rename_idx = int(i);
+    double obj_words[camera_cuts::kNameWords]{};
+    draw_rename_popup(anim_.obj_rename_request, anim_.obj_rename_focus, "##anim-obj-rename",
+                      "Rename object", "##anim-obj-rename-text", "Save##anim-obj-rename-save",
+                      "Cancel##anim-obj-rename-cancel", anim_.obj_rename,
+                      camera_cuts::kNameMaxBytes + 1, obj_rename_idx >= 0, nullptr,
+                      [&] { return encode_trimmed_name(anim_.obj_rename, obj_words); },
+                      [&] {
+                          CameraPose p{};
+                          for (std::size_t w = 0; w < camera_cuts::kNameWords; ++w)
+                              p[w] = obj_words[w];
+                          d.send(EditorAction::SceneSandboxRename, double(obj_rename_idx), &p);
+                      });
     bool fx_menu_preview_live = false;
     if (rail_kit::BeginPopupMenu("##anim-fx-menu")) {
         ImGui::SetWindowFontScale(popup_font_scale);
@@ -5406,15 +4968,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
             }
             auto retarget = [&](std::uint32_t uid, std::uint32_t anchor, float scale, float cp1,
                                 int track) {
-                CameraPose p{};
-                p[0] = stage_fx::kEditRetarget;
-                p[1] = double(uid);
-                p[2] = double(anchor);
-                p[3] = std::clamp(double(scale), double(stage_fx::kScaleMin),
-                                  double(stage_fx::kScaleMax));
-                p[4] = std::clamp(double(cp1), 0.0, double(stage_fx::kCp1Max));
-                p[5] = double(std::clamp(track, 0, int(stage_fx::kTrackMax)));
-                d.send(EditorAction::SceneAnimFxEdit, double(index), &p);
+                d.send_pose(EditorAction::SceneAnimFxEdit, double(index), {stage_fx::kEditRetarget, double(uid), double(anchor), std::clamp(double(scale), double(stage_fx::kScaleMin), double(stage_fx::kScaleMax)), std::clamp(double(cp1), 0.0, double(stage_fx::kCp1Max)), double(std::clamp(track, 0, int(stage_fx::kTrackMax)))});
             };
             const ImGuiID active_id = ImGui::GetActiveID();
             const bool placing = anim_.fx_menu_placing;
@@ -5661,14 +5215,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                         cur_tr ? std::uint32_t(cur_tr->target_anchor) : 0u;
                     auto send_cp_track = [&](std::uint32_t interp, std::uint32_t tuid,
                                              std::uint32_t tanchor) {
-                        CameraPose p{};
-                        p[0] = stage_fx::kEditCpTrack;
-                        p[1] = double(sel_cp);
-                        p[2] = stage_fx::kCpTrackSet;
-                        p[3] = double(interp);
-                        p[4] = double(tuid);
-                        p[5] = double(tuid ? tanchor : 0u);
-                        d.send(EditorAction::SceneAnimFxEdit, double(index), &p);
+                        d.send_pose(EditorAction::SceneAnimFxEdit, double(index), {stage_fx::kEditCpTrack, double(sel_cp), stage_fx::kCpTrackSet, double(interp), double(tuid), double(tuid ? tanchor : 0u)});
                     };
                     popup_section("Curve");
                     for (std::uint32_t m = 0; m < stage_fx::kCpInterpCount; ++m) {
@@ -5712,27 +5259,14 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                     if (ImGui::Selectable("+ Set Key##fx-cp-key-add", false,
                                           ImGuiSelectableFlags_DontClosePopups,
                                           ImVec2(74 * s, 0))) {
-                        CameraPose p{};
-                        p[0] = stage_fx::kEditCpKey;
-                        p[1] = double(sel_cp);
-                        p[2] = std::round(local_t * 1000.0) / 1000.0;
-                        p[3] = std::round(double(anim_.fx_menu_cp_value[0]) * 1000.0) / 1000.0;
-                        p[4] = std::round(double(anim_.fx_menu_cp_value[1]) * 1000.0) / 1000.0;
-                        p[5] = std::round(double(anim_.fx_menu_cp_value[2]) * 1000.0) / 1000.0;
-                        p[6] = double(cur_interp);
-                        d.send(EditorAction::SceneAnimFxEdit, double(index), &p);
+                        d.send_pose(EditorAction::SceneAnimFxEdit, double(index), {stage_fx::kEditCpKey, double(sel_cp), std::round(local_t * 1000.0) / 1000.0, std::round(double(anim_.fx_menu_cp_value[0]) * 1000.0) / 1000.0, std::round(double(anim_.fx_menu_cp_value[1]) * 1000.0) / 1000.0, std::round(double(anim_.fx_menu_cp_value[2]) * 1000.0) / 1000.0, double(cur_interp)});
                     }
                     ImGui::SameLine();
                     ImGui::BeginDisabled(!cur_tr || cur_tr->key_count == 0);
                     if (ImGui::Selectable("Del Key##fx-cp-key-del", false,
                                           ImGuiSelectableFlags_DontClosePopups,
                                           ImVec2(74 * s, 0))) {
-                        CameraPose p{};
-                        p[0] = stage_fx::kEditCpTrack;
-                        p[1] = double(sel_cp);
-                        p[2] = stage_fx::kCpTrackDeleteKey;
-                        p[3] = std::round(local_t * 1000.0) / 1000.0;
-                        d.send(EditorAction::SceneAnimFxEdit, double(index), &p);
+                        d.send_pose(EditorAction::SceneAnimFxEdit, double(index), {stage_fx::kEditCpTrack, double(sel_cp), stage_fx::kCpTrackDeleteKey, std::round(local_t * 1000.0) / 1000.0});
                     }
                     ImGui::EndDisabled();
                     ImGui::SameLine();
@@ -5740,20 +5274,14 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                     if (ImGui::Selectable("Clear##fx-cp-clear", false,
                                           ImGuiSelectableFlags_DontClosePopups,
                                           ImVec2(72 * s, 0))) {
-                        CameraPose p{};
-                        p[0] = stage_fx::kEditCpTrack;
-                        p[1] = double(sel_cp);
-                        p[2] = stage_fx::kCpTrackClear;
-                        d.send(EditorAction::SceneAnimFxEdit, double(index), &p);
+                        d.send_pose(EditorAction::SceneAnimFxEdit, double(index), {stage_fx::kEditCpTrack, double(sel_cp), stage_fx::kCpTrackClear});
                     }
                     ImGui::EndDisabled();
                 }
             }
             ImGui::Separator();
             if (kara_menu_item("Delete FX##fx-delete")) {
-                CameraPose p{};
-                p[0] = stage_fx::kEditDelete;
-                d.send(EditorAction::SceneAnimFxEdit, double(index), &p);
+                d.send_pose(EditorAction::SceneAnimFxEdit, double(index), {stage_fx::kEditDelete});
                 clear_sel();
             }
         }
@@ -6025,10 +5553,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                 const float commit = d.anim_len_live;
                 d.anim_len_dragging = false;
                 if (std::abs(commit - d.anim_len_origin) > 0.05f) {
-                    CameraPose p{};
-                    p[0] = 0;
-                    p[1] = double(commit);
-                    d.send(EditorAction::SceneAnimTimeline, 0, &p);
+                    d.send_pose(EditorAction::SceneAnimTimeline, 0, {0, double(commit)});
                 }
             }
         } else if (ehov) {
@@ -6149,28 +5674,11 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
             const float room = limit_x - label_x;
             if (room < 10.0f)
                 continue;
-            if (k::TextWidth(text, k::Role::Chip) > room) {
-                // Elide on a UTF-8 boundary with a trailing ellipsis.
-                static constexpr char kEllipsis[] = "\xE2\x80\xA6";
-                std::size_t keep = std::strlen(text);
-                char elided[40];
-                bool fits = false;
-                while (keep > 0) {
-                    --keep;
-                    while (keep > 0 && (static_cast<unsigned char>(text[keep]) & 0xC0) == 0x80)
-                        --keep;
-                    std::snprintf(elided, sizeof(elided), "%.*s%s", int(keep), text, kEllipsis);
-                    if (keep >= 1 && k::TextWidth(elided, k::Role::Chip) <= room) {
-                        fits = true;
-                        break;
-                    }
-                }
-                if (!fits)
-                    continue;
-                std::snprintf(text, sizeof(text), "%s", elided);
-            }
+            const std::string fitted = k::FitText(text, room, k::Role::Chip, "\xE2\x80\xA6");
+            if (fitted.empty())
+                continue;
             const ImVec4 ink = hot ? t::Rgb(0xFFF1C9) : t::Mix(t::text_muted, gold, .55f);
-            k::PaintText(dl, k::Role::Chip, text,
+            k::PaintText(dl, k::Role::Chip, fitted.c_str(),
                          ImVec2(o.x + label_x * s, strip_top + .5f * s), kMarkerStripH,
                          t::U32(ink));
             ++anim_.marker_labels_drawn;
@@ -6230,11 +5738,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
         auto send_bus_op = [&](unsigned op, double a1 = 0.0, double a2 = 0.0) {
             if (!editable || !transport)
                 return;
-            CameraPose p{};
-            p[0] = double(op);
-            p[1] = a1;
-            p[2] = a2;
-            d.send(EditorAction::SceneAnimAudio, 0.0, &p);
+            d.send_pose(EditorAction::SceneAnimAudio, 0.0, {double(op), a1, a2});
         };
 
         auto draw_speaker = [&](ImVec2 c, ImU32 col, bool is_muted) {
@@ -8294,14 +7798,7 @@ bool edit_strip(RailDesignState& d, const anim::Strip& strip, int index, bool lo
                 bool in_place, float speed) {
     if (index < 0)
         return false;
-    CameraPose p{};
-    p[0] = 1;
-    p[1] = strip.start;
-    p[2] = strip.length;
-    p[3] = strip.trim_in;
-    p[4] = std::clamp(std::round(speed * 100.0f) / 100.0f, rig::kClipSpeedMin, rig::kClipSpeedMax);
-    p[5] = (loop ? anim::kStripLoop : 0u) | (in_place ? anim::kStripInPlace : 0u);
-    return d.send(EditorAction::SceneAnimClip, double(index), &p);
+    return d.send_pose(EditorAction::SceneAnimClip, double(index), {1, strip.start, strip.length, strip.trim_in, std::clamp(std::round(speed * 100.0f) / 100.0f, rig::kClipSpeedMin, rig::kClipSpeedMax), (loop ? anim::kStripLoop : 0u) | (in_place ? anim::kStripInPlace : 0u)});
 }
 
 std::string chain_tooltip(const RailDesignState& d, std::uint32_t uid) {
@@ -8335,21 +7832,10 @@ bool chain(RailDesignState& d, unsigned selected_index, std::uint32_t uid, std::
     if (const auto timeline = editor_scene_anim_snapshot()) {
         const double now = anim_panel_time();
         if (std::abs(now - double(timeline->playhead)) > 1e-4) {
-            CameraPose clock{};
-            clock[0] = 1;
-            clock[1] = std::clamp(now, 0.0, double(timeline->duration));
-            d.send(EditorAction::SceneAnimTimeline, 0, &clock);
+            d.send_pose(EditorAction::SceneAnimTimeline, 0, {1, std::clamp(now, 0.0, double(timeline->duration))});
         }
     }
-    CameraPose p{};
-    p[0] = 3;
-    p[1] = double(id);
-    p[2] = length;
-    p[3] = std::clamp(double(d.sandbox.chain_blend), 0.0, double(anim::kChainBlendMax));
-    p[4] = speed;
-    p[5] = (loop ? anim::kStripLoop : 0u) | (in_place ? anim::kStripInPlace : 0u);
-    p[6] = promote;
-    return d.send(EditorAction::SceneAnimClip, double(selected_index), &p);
+    return d.send_pose(EditorAction::SceneAnimClip, double(selected_index), {3, double(id), length, std::clamp(double(d.sandbox.chain_blend), 0.0, double(anim::kChainBlendMax)), speed, (loop ? anim::kStripLoop : 0u) | (in_place ? anim::kStripInPlace : 0u), promote});
 }
 }
 
@@ -9063,14 +8549,7 @@ void OverlayPanel::draw_fx_browser(const EditorSnapshot& state) {
         CameraPose p{};
         const bool ok = send_fx_add_cue(d, row, chosen, at_time, state.pose, &p);
         if (ok && anim_.fx_add_override && anim_.fx_add_track > 0 && fx_cur < stage_fx::kMaxCues) {
-            CameraPose tp{};
-            tp[0] = stage_fx::kEditRetarget;
-            tp[1] = p[0];
-            tp[2] = p[1];
-            tp[3] = 1.0;
-            tp[4] = 0.0;
-            tp[5] = double(std::clamp(anim_.fx_add_track, 0, int(stage_fx::kTrackMax)));
-            d.send(EditorAction::SceneAnimFxEdit, double(fx_cur), &tp);
+            d.send_pose(EditorAction::SceneAnimFxEdit, double(fx_cur), {stage_fx::kEditRetarget, p[0], p[1], 1.0, 0.0, double(std::clamp(anim_.fx_add_track, 0, int(stage_fx::kTrackMax)))});
         }
         return ok;
     };

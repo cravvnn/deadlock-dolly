@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <cmath>
 #include <memory>
+#include <string>
+#include <string_view>
 #include "imgui_internal.h"
 #include "dolly_rail_theme.hpp"
 #include "dolly_rail_fonts.hpp"
@@ -84,6 +86,8 @@ ImRect Place(float w, float h);
 float CursorY();
 
 float TextWidth(const char* text, Role r = Role::Body);
+std::string FitText(std::string_view text, float maxWidthDesign, Role r = Role::Small,
+                    const char* ellipsis = nullptr);
 void PaintText(ImDrawList* dl, Role r, const char* text, ImVec2 boxTopLeft, float lineHeight,
                ImU32 col);
 void Text(const char* text, const ImVec4& col = theme::text_primary, Role r = Role::Body,

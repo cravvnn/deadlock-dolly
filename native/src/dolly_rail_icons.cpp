@@ -322,4 +322,220 @@ void DrawRail(ImDrawList* dl, Rail id, ImVec2 center, float scale, ImU32 col) {
     }
 }
 
+void DrawGlyphOps(ImDrawList* dl, ImVec2 center, float s, ImU32 col, const char* ops,
+                  float strokeDefault) {
+    if (!dl || !ops)
+        return;
+    float sw = std::fmax(1.0f, strokeDefault * s);
+    auto num = [&](float& v) -> bool {
+        while (*ops == ' ' || *ops == ',' || *ops == '\t')
+            ++ops;
+        char* end = nullptr;
+        v = std::strtof(ops, &end);
+        if (end == ops)
+            return false;
+        ops = end;
+        return true;
+    };
+    auto P = [&](float x, float y) { return ImVec2(center.x + x * s, center.y + y * s); };
+    while (*ops) {
+        while (*ops == ' ' || *ops == ',' || *ops == '\t' || *ops == ';')
+            ++ops;
+        if (!*ops)
+            break;
+        const char cmd = *ops++;
+        float a, b, c, d, e, f;
+        if (cmd == 'w') {
+            if (num(a))
+                sw = std::fmax(1.0f, (a > 0.f ? a : strokeDefault) * s);
+        } else if (cmd == 'L') {
+            if (num(a) && num(b) && num(c) && num(d))
+                dl->AddLine(P(a, b), P(c, d), col, sw);
+        } else if (cmd == 'R' || cmd == 'r') {
+            if (num(a) && num(b) && num(c) && num(d) && num(e)) {
+                if (cmd == 'R')
+                    dl->AddRect(P(a, b), P(c, d), col, e * s, 0, sw);
+                else
+                    dl->AddRectFilled(P(a, b), P(c, d), col, e * s);
+            }
+        } else if (cmd == 'C' || cmd == 'c') {
+            if (num(a) && num(b) && num(c)) {
+                if (cmd == 'C')
+                    dl->AddCircle(P(a, b), c * s, col, 18, sw);
+                else
+                    dl->AddCircleFilled(P(a, b), c * s, col, 14);
+            }
+        } else if (cmd == 'A') {
+            if (num(a) && num(b) && num(c) && num(d) && num(e) && num(f)) {
+                ImVec2 pts[19];
+                constexpr int N = 16;
+                for (int i = 0; i <= N; ++i) {
+                    const float ang = e + (f - e) * (float(i) / float(N));
+                    pts[i] = P(a + std::cos(ang) * c, b + std::sin(ang) * d);
+                }
+                dl->AddPolyline(pts, N + 1, col, ImDrawFlags_None, sw);
+            }
+        } else if (cmd == 'P' || cmd == 'p' || cmd == 'f') {
+            ImVec2 pts[24];
+            int n = 0;
+            while (*ops && *ops != ';') {
+                while (*ops == ' ' || *ops == ',')
+                    ++ops;
+                if (!*ops || *ops == ';' || ((*ops >= 'A' && *ops <= 'Z') || (*ops >= 'a' && *ops <= 'z')))
+                    break;
+                if (!num(a) || !num(b))
+                    break;
+                if (n < 24)
+                    pts[n++] = P(a, b);
+            }
+            if (n >= 2) {
+                if (cmd == 'f' && n >= 3)
+                    dl->AddConvexPolyFilled(pts, n, col);
+                else
+                    dl->AddPolyline(pts, n, col,
+                                    cmd == 'p' ? ImDrawFlags_Closed : ImDrawFlags_None, sw);
+            }
+        }
+    }
+}
+
+void DrawTransportGlyph(ImDrawList* dl, ImVec2 center, float s, int kind, ImU32 col,
+                        bool filledSkip, bool outlinePlay) {
+    static constexpr const char* kOps[7] = {
+        "w 1.5 L -4.5 -4.5 -4.5 4.5 w 1.4 p 4.5 -4.2 -2.2 0 4.5 4.2 ;",
+        "w 1.5 P 2.2 -4 -2.2 0 2.2 4 ;",
+        "f -3.2 -4.8 5 0 -3.2 4.8 ;",
+        "r -3.8 -4.5 -1.2 4.5 0.8 r 1.2 -4.5 3.8 4.5 0.8",
+        "w 1.5 P -2.2 -4 2.2 0 -2.2 4 ;",
+        "w 1.5 L 4.5 -4.5 4.5 4.5 w 1.4 p -4.5 -4.2 2.2 0 -4.5 4.2 ;",
+        "w 1.45 P -4.5 -0.5 -4.5 -2.3 -3.3 -3.5 4.5 -3.5 ; P 2.5 -5.5 4.5 -3.5 2.5 -1.5 ; "
+        "P 4.5 0.5 4.5 2.3 3.3 3.5 -4.5 3.5 ; P -2.5 1.5 -4.5 3.5 -2.5 5.5 ;",
+    };
+    if (kind == 0 && filledSkip) {
+        DrawGlyphOps(dl, center, s, col,
+                     "w 1.4 L -4.5 -4.5 -4.5 4.5 f -2.5 0 4.5 -4.5 4.5 4.5 ;", 1.4f);
+        return;
+    }
+    if (kind == 5 && filledSkip) {
+        DrawGlyphOps(dl, center, s, col,
+                     "w 1.4 L 4.5 -4.5 4.5 4.5 f -4.5 -4.5 2.5 0 -4.5 4.5 ;", 1.4f);
+        return;
+    }
+    if (kind == 2 && outlinePlay) {
+        DrawGlyphOps(dl, center, s, col, "w 1.35 p -3.5 -4.8 4.8 0 -3.5 4.8 ;", 1.35f);
+        return;
+    }
+    if (kind >= 0 && kind < 7)
+        DrawGlyphOps(dl, center, s, col, kOps[kind], 1.4f);
+}
+
+void DrawMiniCam(ImDrawList* dl, ImVec2 center, float s, ImU32 col, float sizePx, float strokePx) {
+    const float u = (sizePx / 18.f) * s;
+    const float lw = strokePx > 0.f ? strokePx : std::fmax(1.05f, 1.2f * s);
+    const float ox = center.x - 9.f * u, oy = center.y - 9.f * u;
+    auto P = [&](float x, float y) { return ImVec2(ox + x * u, oy + y * u); };
+    dl->AddRect(P(2.0f, 4.0f), P(12.0f, 14.0f), col, 1.5f * u, 0, lw);
+    const ImVec2 lens[4]{P(12.0f, 7.5f), P(16.6f, 4.9f), P(16.6f, 13.1f), P(12.0f, 10.5f)};
+    dl->AddPolyline(lens, 4, col, ImDrawFlags_None, lw);
+}
+
+void DrawStageToolIcon(ImDrawList* dl, ImVec2 center, float s, int id, ImU32 col, float boxPx,
+                       float strokePx) {
+    const float u = (boxPx / 16.f) * s;
+    const float sw = strokePx > 0.f ? strokePx : 1.375f * s;
+    const float ox = center.x - 8.f * u, oy = center.y - 8.f * u;
+    auto P = [&](float x, float y) { return ImVec2(ox + x * u, oy + y * u); };
+    auto poly = [&](std::initializer_list<ImVec2> pts, bool closed = false) {
+        dl->PathClear();
+        for (const auto& pt : pts)
+            dl->PathLineTo(pt);
+        dl->PathStroke(col, closed ? ImDrawFlags_Closed : ImDrawFlags_None, sw);
+    };
+    switch (id) {
+    case 0:
+        dl->AddRect(P(6.5f, 6.5f), P(9.5f, 9.5f), col, 0.f, 0, sw);
+        poly({P(6.f, 4.5f), P(8.f, 2.5f), P(10.f, 4.5f)});
+        poly({P(6.f, 11.5f), P(8.f, 13.5f), P(10.f, 11.5f)});
+        poly({P(4.5f, 6.f), P(2.5f, 8.f), P(4.5f, 10.f)});
+        poly({P(11.5f, 6.f), P(13.5f, 8.f), P(11.5f, 10.f)});
+        break;
+    case 1:
+        dl->PathClear();
+        dl->PathArcTo(P(8.f, 8.f), 5.f * u, 0.0f, 5.497787f, 28);
+        dl->PathStroke(col, ImDrawFlags_None, sw);
+        poly({P(11.75f, 2.f), P(11.75f, 4.75f), P(9.f, 4.75f)});
+        break;
+    case 2:
+        dl->AddRect(P(2.5f, 9.5f), P(6.5f, 13.5f), col, 0.f, 0, sw);
+        poly({P(2.5f, 6.5f), P(2.5f, 2.5f), P(13.5f, 2.5f), P(13.5f, 13.5f), P(9.5f, 13.5f)});
+        dl->AddLine(P(7.f, 9.f), P(11.f, 5.f), col, sw);
+        poly({P(8.f, 5.f), P(11.f, 5.f), P(11.f, 8.f)});
+        break;
+    case 3:
+        dl->AddRect(P(6.5f, 6.5f), P(9.5f, 9.5f), col, 0.f, 0, sw);
+        dl->AddLine(P(8.f, 6.5f), P(8.f, 2.5f), col, sw);
+        poly({P(6.5f, 4.f), P(8.f, 2.5f), P(9.5f, 4.f)});
+        dl->AddLine(P(9.5f, 8.f), P(13.5f, 8.f), col, sw);
+        poly({P(12.f, 6.5f), P(13.5f, 8.f), P(12.f, 9.5f)});
+        dl->PathClear();
+        dl->PathArcTo(P(8.f, 8.f), 5.f * u, 1.772f, 2.944f, 14);
+        dl->PathStroke(col, ImDrawFlags_None, sw);
+        break;
+    case 4:
+        dl->AddCircle(P(7.5f, 7.5f), 5.f * u, col, 24, sw);
+        dl->AddLine(P(11.04f, 11.04f), P(13.5f, 13.5f), col, sw);
+        dl->AddLine(P(7.5f, 5.5f), P(7.5f, 9.5f), col, sw);
+        dl->AddLine(P(5.5f, 7.5f), P(9.5f, 7.5f), col, sw);
+        break;
+    case 5:
+        dl->PathClear();
+        dl->PathLineTo(P(5.5f, 8.5f));
+        dl->PathLineTo(P(5.5f, 4.5f));
+        dl->PathArcTo(P(6.5f, 4.5f), 1.f * u, 3.14159265f, 6.28318530f, 8);
+        dl->PathLineTo(P(7.5f, 6.5f));
+        dl->PathStroke(col, ImDrawFlags_None, sw);
+        dl->PathClear();
+        dl->PathLineTo(P(7.5f, 4.5f));
+        dl->PathLineTo(P(7.5f, 3.5f));
+        dl->PathArcTo(P(8.5f, 3.5f), 1.f * u, 3.14159265f, 6.28318530f, 8);
+        dl->PathLineTo(P(9.5f, 6.5f));
+        dl->PathStroke(col, ImDrawFlags_None, sw);
+        dl->PathClear();
+        dl->PathArcTo(P(10.5f, 4.5f), 1.f * u, 3.14159265f, 6.28318530f, 8);
+        dl->PathLineTo(P(11.5f, 6.5f));
+        dl->PathStroke(col, ImDrawFlags_None, sw);
+        dl->PathClear();
+        dl->PathArcTo(P(12.5f, 6.5f), 1.f * u, 3.14159265f, 6.28318530f, 8);
+        dl->PathLineTo(P(13.5f, 9.5f));
+        dl->PathBezierCubicCurveTo(P(13.5f, 12.0f), P(12.0f, 13.5f), P(9.5f, 13.5f), 10);
+        dl->PathBezierCubicCurveTo(P(7.3f, 13.5f), P(6.2f, 12.8f), P(5.0f, 11.2f), 8);
+        dl->PathLineTo(P(2.8f, 8.4f));
+        dl->PathArcTo(P(3.6f, 7.8f), 1.f * u, 2.50f, 5.45f, 8);
+        dl->PathLineTo(P(5.5f, 8.5f));
+        dl->PathStroke(col, ImDrawFlags_None, sw);
+        break;
+    case 6:
+        poly({P(4.5f, 3.5f), P(2.5f, 3.5f), P(2.5f, 5.5f)});
+        poly({P(11.5f, 3.5f), P(13.5f, 3.5f), P(13.5f, 5.5f)});
+        poly({P(4.5f, 12.5f), P(2.5f, 12.5f), P(2.5f, 10.5f)});
+        poly({P(11.5f, 12.5f), P(13.5f, 12.5f), P(13.5f, 10.5f)});
+        dl->PathClear();
+        dl->PathLineTo(P(4.25f, 8.f));
+        dl->PathBezierCubicCurveTo(P(5.3f, 6.3f), P(6.5f, 5.5f), P(8.f, 5.5f), 10);
+        dl->PathBezierCubicCurveTo(P(9.5f, 5.5f), P(10.7f, 6.3f), P(11.75f, 8.f), 10);
+        dl->PathBezierCubicCurveTo(P(10.7f, 9.7f), P(9.5f, 10.5f), P(8.f, 10.5f), 10);
+        dl->PathBezierCubicCurveTo(P(6.5f, 10.5f), P(5.3f, 9.7f), P(4.25f, 8.f), 10);
+        dl->PathStroke(col, ImDrawFlags_Closed, sw);
+        dl->AddCircleFilled(P(8.f, 8.f), 0.9f * u, col, 12);
+        break;
+    case 7:
+        poly({P(8.f, 4.5f), P(14.f, 8.f), P(8.f, 11.5f), P(2.f, 8.f)}, true);
+        dl->AddLine(P(5.f, 6.25f), P(11.f, 9.75f), col, sw);
+        dl->AddLine(P(11.f, 6.25f), P(5.f, 9.75f), col, sw);
+        break;
+    default:
+        break;
+    }
+}
+
 }

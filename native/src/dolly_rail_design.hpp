@@ -1107,6 +1107,19 @@ struct RailDesignState {
         }
         return true;
     }
+    struct PoseArg {
+        double v;
+        template <class T> constexpr PoseArg(T x) noexcept : v(double(x)) {}
+    };
+    bool send_pose(EditorAction action, double value = 0,
+                   std::initializer_list<PoseArg> args = {}) {
+        CameraPose p{};
+        std::size_t i = 0;
+        for (PoseArg a : args)
+            if (i < p.size())
+                p[i++] = a.v;
+        return send(action, value, &p);
+    }
     Number& number(const char* id, double published, bool scene_owned = false) {
         auto& n = numbers[ImGui::GetID(id)];
         if (scene_owned)

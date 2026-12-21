@@ -37,4 +37,20 @@ void DrawRail(ImDrawList* dl, Rail id, ImVec2 center, float scale, ImU32 col);
 void StrokeSvg(ImDrawList* dl, const char* svg, ImVec2 origin, float scale, float thickness,
                ImU32 col, bool roundCaps = true);
 
+// Shared Kara toolbar/timeline primitives centered at `center` (design scale `s`).
+// kind: 0=Prev, 1=StepBack, 2=Play, 3=Pause, 4=StepFwd, 5=Next, 6=Loop.
+void DrawTransportGlyph(ImDrawList* dl, ImVec2 center, float s, int kind, ImU32 col,
+                        bool filledSkip = false, bool outlinePlay = false);
+void DrawMiniCam(ImDrawList* dl, ImVec2 center, float s, ImU32 col, float sizePx = 13.0f,
+                 float strokePx = 0.0f);
+// Stage viewport tool icons (0=Move,1=Rotate,2=Scale,3=All,4=Zoom,5=Hand,6=EyeCam,7=Grid).
+void DrawStageToolIcon(ImDrawList* dl, ImVec2 center, float s, int id, ImU32 col,
+                       float boxPx = 22.0f, float strokePx = 0.0f);
+// Compact center-relative vector op stream (coordinates in design px scaled by `s`):
+// L x1 y1 x2 y2 | R/r x1 y1 x2 y2 rad (stroke/fill rect) | C/c x y rad (stroke/fill circle)
+// P/p/f x1 y1 ... ; (open/closed polyline or filled convex poly) | A cx cy rx ry a0 a1 (elliptic arc)
+// w width (stroke width multiplier, 0 resets to default).
+void DrawGlyphOps(ImDrawList* dl, ImVec2 center, float s, ImU32 col, const char* ops,
+                  float strokeDefault = 1.25f);
+
 } // namespace dolly::rail_icons
