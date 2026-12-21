@@ -92,6 +92,7 @@ template <class T> struct Com {
 };
 
 ID3D11Texture2D* depth_source = nullptr;
+depth::DepthViewportRect depth_viewport{};
 D3D11_TEXTURE2D_DESC depth_built_desc{};
 Com<ID3D11Texture2D> depth_copies[2];
 Com<ID3D11ShaderResourceView> depth_views[2];
@@ -637,13 +638,30 @@ void publish_depth(ID3D11Device* device, ID3D11DeviceContext* context, Runtime* 
         }
         D3D11_TEXTURE2D_DESC source{};
         depth_source->GetDesc(&source);
-        if (!depth_copies[0].p || source.Width != depth_built_desc.Width ||
-            source.Height != depth_built_desc.Height || source.Format != depth_built_desc.Format) {
+        const depth::DepthViewportRect vp =
+            (depth_viewport.valid() && depth_viewport.tex_w == source.Width &&
+             depth_viewport.tex_h == source.Height)
+                ? depth_viewport
+                : depth::DepthViewportRect::full(source.Width, source.Height);
+        D3D11_TEXTURE2D_DESC cropped = source;
+        cropped.Width = vp.vp_w;
+        cropped.Height = vp.vp_h;
+        const auto copy_depth = [&](ID3D11Texture2D* dst) {
+            if (vp.is_subrect()) {
+                const D3D11_BOX box{vp.vp_x, vp.vp_y, 0, vp.vp_x + vp.vp_w, vp.vp_y + vp.vp_h, 1};
+                context->CopySubresourceRegion(dst, 0, 0, 0, 0, depth_source, 0, &box);
+            } else {
+                context->CopyResource(dst, depth_source);
+            }
+        };
+        if (!depth_copies[0].p || cropped.Width != depth_built_desc.Width ||
+            cropped.Height != depth_built_desc.Height ||
+            cropped.Format != depth_built_desc.Format) {
             Com<ID3D11Texture2D> copies[2];
             Com<ID3D11ShaderResourceView> views[2];
-            if (!build_depth_resources(device, source, copies, views))
+            if (!build_depth_resources(device, cropped, copies, views))
                 return;
-            context->CopyResource(copies[0].p, depth_source);
+            copy_depth(copies[0].p);
             target->update_texture_bindings(
                 "DEPTH",
                 reshade::api::resource_view{reinterpret_cast<std::uint64_t>(views[0].p)},
@@ -653,13 +671,13 @@ void publish_depth(ID3D11Device* device, ID3D11DeviceContext* context, Runtime* 
                 depth_copies[i] = std::move(copies[i]);
                 depth_views[i] = std::move(views[i]);
             }
-            depth_built_desc = source;
+            depth_built_desc = cropped;
             depth_ping = 1;
             publish_depth_ready(target, true);
             return;
         }
         const unsigned index = depth_ping;
-        context->CopyResource(depth_copies[index].p, depth_source);
+        copy_depth(depth_copies[index].p);
         depth_ping ^= 1;
         target->update_texture_bindings(
             "DEPTH",
@@ -670,7 +688,9 @@ void publish_depth(ID3D11Device* device, ID3D11DeviceContext* context, Runtime* 
     }
 }
 
-void reshade_set_scene_depth(ID3D11Texture2D* texture) noexcept {
+void reshade_set_scene_depth(ID3D11Texture2D* texture,
+                             depth::DepthViewportRect viewport) noexcept {
+    depth_viewport = texture ? viewport : depth::DepthViewportRect{};
     if (texture == depth_source)
         return;
     if (texture)

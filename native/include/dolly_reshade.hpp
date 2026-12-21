@@ -1,4 +1,5 @@
 #pragma once
+#include "dolly_depth_viewport.hpp"
 #include <cstdint>
 #include <vector>
 
@@ -55,7 +56,8 @@ bool reshade_render(IDXGISwapChain* chain, ID3D11Device* device, ID3D11DeviceCon
 // for this Present so depth-semantic effects sample it instead of ReShade's
 // absent automatic depth source. Passing nullptr clears the binding. The
 // texture is reference-counted until it is replaced or the device is released.
-void reshade_set_scene_depth(ID3D11Texture2D* texture) noexcept;
+void reshade_set_scene_depth(ID3D11Texture2D* texture,
+                             depth::DepthViewportRect viewport = {}) noexcept;
 
 // Render lock must be held, all calls to reshade_render stopped. Call before
 // ResizeBuffers, device removal, or overlay device teardown. This releases all

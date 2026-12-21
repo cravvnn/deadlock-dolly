@@ -1,4 +1,5 @@
 #pragma once
+#include "dolly_depth_viewport.hpp"
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -21,6 +22,8 @@ struct Projection {
 };
 
 enum class Format { d24s8, d32_float };
+bool read_per_view_projection(const void* bytes, std::size_t size,
+                              const DepthViewportRect& viewport, Projection& output) noexcept;
 bool read_per_view_projection(const void* bytes, std::size_t size, std::uint32_t width,
                               std::uint32_t height, Projection& output) noexcept;
 bool convert(const void* source, std::size_t source_bytes, std::size_t row_pitch,
@@ -35,6 +38,7 @@ struct Frame {
     double replay_time = 0;
     Projection projection;
     std::uint64_t capture_pts_100ns = 0;
+    DepthViewportRect viewport{};
 };
 // Standard single-part scanline OpenEXR, one 32-bit FLOAT Z channel, without
 // lossy conversion or compression. Call only on an output worker. The stream

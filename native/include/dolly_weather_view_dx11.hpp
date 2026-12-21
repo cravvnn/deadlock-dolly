@@ -31,7 +31,7 @@ public:
     // invalid and the weather passes draw nothing for that frame.
     ID3D11ShaderResourceView* build(ID3D11DeviceContext* ctx, ID3D11Buffer* const* candidates,
                                     const uint32_t* sizes, uint32_t count, uint32_t width,
-                                    uint32_t height);
+                                    uint32_t height, uint32_t vp_x = 0, uint32_t vp_y = 0);
 
     bool ready() const noexcept;
 

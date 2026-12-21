@@ -892,7 +892,8 @@ struct InputCopies {
 };
 
 bool copy_inputs(ID3D11Device* device, ID3D11DeviceContext* ctx, ID3D11Texture2D* back_buffer,
-                 ID3D11Texture2D* scene_depth, InputCopies gpu, bool quiet = false) {
+                 ID3D11Texture2D* scene_depth, const depth::DepthViewportRect& depth_vp,
+                 InputCopies gpu, bool quiet = false) {
     D3D11_TEXTURE2D_DESC cd{};
     back_buffer->GetDesc(&cd);
     if (cd.SampleDesc.Count != 1 || cd.ArraySize != 1)
@@ -920,17 +921,23 @@ bool copy_inputs(ID3D11Device* device, ID3D11DeviceContext* ctx, ID3D11Texture2D
     const DXGI_FORMAT copy_format = typeless_depth(dd.Format, srv_format);
     if (copy_format == DXGI_FORMAT_UNKNOWN || dd.SampleDesc.Count != 1 || dd.ArraySize != 1)
         return false;
-    if (!gpu.depth || dd.Width != gpu.depth_desc.Width || dd.Height != gpu.depth_desc.Height ||
+    const depth::DepthViewportRect vp =
+        (depth_vp.valid() && depth_vp.tex_w == dd.Width && depth_vp.tex_h == dd.Height)
+            ? depth_vp
+            : depth::DepthViewportRect::full(dd.Width, dd.Height);
+    if (!gpu.depth || vp.vp_w != gpu.depth_desc.Width || vp.vp_h != gpu.depth_desc.Height ||
         dd.Format != gpu.depth_desc.Format) {
         char text[160];
         std::snprintf(text, sizeof(text), "weather: scene depth %ux%u (format %d) for a %ux%u frame",
-                      dd.Width, dd.Height, int(dd.Format), gpu.color_desc.Width,
+                      vp.vp_w, vp.vp_h, int(dd.Format), gpu.color_desc.Width,
                       gpu.color_desc.Height);
         if (!quiet)
             set_status(text);
         gpu.depth.Reset();
         gpu.depth_srv.Reset();
         D3D11_TEXTURE2D_DESC d = dd;
+        d.Width = vp.vp_w;
+        d.Height = vp.vp_h;
         d.Format = copy_format;
         d.MipLevels = 1;
         d.Usage = D3D11_USAGE_DEFAULT;
@@ -947,9 +954,16 @@ bool copy_inputs(ID3D11Device* device, ID3D11DeviceContext* ctx, ID3D11Texture2D
             return false;
         }
         gpu.depth_desc = dd;
+        gpu.depth_desc.Width = vp.vp_w;
+        gpu.depth_desc.Height = vp.vp_h;
     }
     ctx->CopyResource(gpu.color.Get(), back_buffer);
-    ctx->CopyResource(gpu.depth.Get(), scene_depth);
+    if (vp.is_subrect()) {
+        const D3D11_BOX box{vp.vp_x, vp.vp_y, 0, vp.vp_x + vp.vp_w, vp.vp_y + vp.vp_h, 1};
+        ctx->CopySubresourceRegion(gpu.depth.Get(), 0, 0, 0, 0, scene_depth, 0, &box);
+    } else {
+        ctx->CopyResource(gpu.depth.Get(), scene_depth);
+    }
     return true;
 }
 
@@ -1350,7 +1364,7 @@ void copy_calibration(ID3D11Device* device, ID3D11DeviceContext* context,
 }
 
 void resolve_calibration(ID3D11DeviceContext* context, const CalibrationStage& stage,
-                         std::uint32_t width, std::uint32_t height, UINT map_flags,
+                         const depth::DepthViewportRect& viewport, UINT map_flags,
                          depth::Projection& chosen, bool& have_projection, bool& ambiguous,
                          bool& stalled) noexcept {
     for (std::uint32_t index = 0; index < stage.count; ++index) {
@@ -1365,7 +1379,7 @@ void resolve_calibration(ID3D11DeviceContext* context, const CalibrationStage& s
             continue;
         depth::Projection candidate{};
         const bool valid = depth::read_per_view_projection(buffer.pData, stage.bytes[index],
-                                                           width, height, candidate);
+                                                           viewport, candidate);
         context->Unmap(stage.buffers[index].Get(), 0);
         if (!valid)
             continue;
@@ -1391,6 +1405,7 @@ struct ProbeGpu {
     float screen[2]{};
     float view[2]{};
     std::uint32_t width = 0, height = 0;
+    depth::DepthViewportRect viewport{};
     int attempts = 0;
 
     void reset() noexcept {
@@ -1402,6 +1417,7 @@ struct ProbeGpu {
         serial = 0;
         attempts = 0;
         width = height = 0;
+        viewport = {};
     }
 };
 ProbeGpu gProbe;
@@ -1518,7 +1534,7 @@ bool finish_probe(ID3D11DeviceContext* context) noexcept {
     bool ambiguous = false;
     if (depth_ok && gProbe.calibration.count) {
         bool stalled = false;
-        resolve_calibration(context, gProbe.calibration, gProbe.width, gProbe.height,
+        resolve_calibration(context, gProbe.calibration, gProbe.viewport,
                             D3D11_MAP_FLAG_DO_NOT_WAIT, chosen, have_projection, ambiguous,
                             stalled);
         if (stalled)
@@ -1564,6 +1580,11 @@ void issue_probe(ID3D11Device* device, ID3D11DeviceContext* context,
         if (FAILED(device->CreateTexture2D(&staging, nullptr, gProbe.staging.GetAddressOf())))
             return;
     }
+    const depth::DepthViewportRect vp =
+        (frame->viewport.valid() && frame->viewport.tex_w == desc.Width &&
+         frame->viewport.tex_h == desc.Height)
+            ? frame->viewport
+            : depth::DepthViewportRect::full(desc.Width, desc.Height);
     copy_calibration(device, context, frame, gProbe.calibration);
     const float screen_x = gProbeScreenX.load(std::memory_order_relaxed);
     const float screen_y = gProbeScreenY.load(std::memory_order_relaxed);
@@ -1571,10 +1592,8 @@ void issue_probe(ID3D11Device* device, ID3D11DeviceContext* context,
     const float view_h = std::max(1.0f, gProbeViewH.load(std::memory_order_relaxed));
     const double fx = double(screen_x) / double(view_w);
     const double fy = double(screen_y) / double(view_h);
-    const std::uint32_t px = std::min<std::uint32_t>(
-        desc.Width - 1, std::uint32_t(std::clamp(fx, 0.0, 1.0) * double(desc.Width - 1)));
-    const std::uint32_t py = std::min<std::uint32_t>(
-        desc.Height - 1, std::uint32_t(std::clamp(fy, 0.0, 1.0) * double(desc.Height - 1)));
+    std::uint32_t px = 0, py = 0;
+    vp.sample_texel(fx, fy, px, py);
     D3D11_BOX range{px, py, 0, px + 1, py + 1, 1};
     context->CopySubresourceRegion(gProbe.staging.Get(), 0, 0, 0, 0, frame->texture(), 0, &range);
     gProbe.serial = gProbeSerial.load(std::memory_order_relaxed);
@@ -1582,8 +1601,9 @@ void issue_probe(ID3D11Device* device, ID3D11DeviceContext* context,
     gProbe.screen[1] = screen_y;
     gProbe.view[0] = view_w;
     gProbe.view[1] = view_h;
-    gProbe.width = desc.Width;
-    gProbe.height = desc.Height;
+    gProbe.width = vp.vp_w;
+    gProbe.height = vp.vp_h;
+    gProbe.viewport = vp;
     gProbe.attempts = 0;
     gProbe.pending = true;
 }
@@ -1673,6 +1693,7 @@ struct SurfaceSnapshot {
     DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
     CalibrationStage calibration;
     std::uint32_t copy_width = 0, copy_height = 0;
+    depth::DepthViewportRect copy_viewport{};
     bool copied = false;
     int map_waits = 0;
 
@@ -1682,6 +1703,7 @@ struct SurfaceSnapshot {
         device.Reset();
         format = DXGI_FORMAT_UNKNOWN;
         copy_width = copy_height = 0;
+        copy_viewport = {};
         copied = false;
         map_waits = 0;
     }
@@ -1733,10 +1755,15 @@ bool issue_snapshot(ID3D11Device* device, ID3D11DeviceContext* context,
     DXGI_FORMAT staging_format = DXGI_FORMAT_UNKNOWN;
     if (!probe_depth_format(desc.Format, staging_format))
         return false;
+    const depth::DepthViewportRect vp =
+        (frame->viewport.valid() && frame->viewport.tex_w == desc.Width &&
+         frame->viewport.tex_h == desc.Height)
+            ? frame->viewport
+            : depth::DepthViewportRect::full(desc.Width, desc.Height);
     snap.release_gpu();
     D3D11_TEXTURE2D_DESC staging{};
-    staging.Width = desc.Width;
-    staging.Height = desc.Height;
+    staging.Width = vp.vp_w;
+    staging.Height = vp.vp_h;
     staging.MipLevels = 1;
     staging.ArraySize = 1;
     staging.Format = staging_format;
@@ -1745,13 +1772,19 @@ bool issue_snapshot(ID3D11Device* device, ID3D11DeviceContext* context,
     staging.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
     if (FAILED(device->CreateTexture2D(&staging, nullptr, snap.staging.GetAddressOf())))
         return false;
-    context->CopySubresourceRegion(snap.staging.Get(), 0, 0, 0, 0, frame->texture(), 0,
-                                   nullptr);
+    if (vp.is_subrect()) {
+        const D3D11_BOX box{vp.vp_x, vp.vp_y, 0, vp.vp_x + vp.vp_w, vp.vp_y + vp.vp_h, 1};
+        context->CopySubresourceRegion(snap.staging.Get(), 0, 0, 0, 0, frame->texture(), 0, &box);
+    } else {
+        context->CopySubresourceRegion(snap.staging.Get(), 0, 0, 0, 0, frame->texture(), 0,
+                                       nullptr);
+    }
     copy_calibration(device, context, frame, snap.calibration);
     snap.device = device;
     snap.format = staging_format;
-    snap.copy_width = desc.Width;
-    snap.copy_height = desc.Height;
+    snap.copy_width = vp.vp_w;
+    snap.copy_height = vp.vp_h;
+    snap.copy_viewport = vp;
     snap.map_waits = 0;
     snap.copied = true;
     return true;
@@ -1778,8 +1811,8 @@ bool finish_snapshot(ID3D11DeviceContext* context, SurfaceSnapshot& snap) noexce
     depth::Projection chosen{};
     bool have_projection = false, ambiguous = false, stalled = false;
     if (decoded_ok)
-        resolve_calibration(context, snap.calibration, snap.copy_width, snap.copy_height, 0,
-                            chosen, have_projection, ambiguous, stalled);
+        resolve_calibration(context, snap.calibration, snap.copy_viewport, 0, chosen,
+                            have_projection, ambiguous, stalled);
     const std::uint32_t width = snap.copy_width, height = snap.copy_height;
     snap.release_gpu();
     if (!decoded_ok || !have_projection || ambiguous || stalled || !chosen.valid() ||
@@ -1904,10 +1937,8 @@ bool sample_surface_snapshot(float screen_x, float screen_y, float view_w, float
         return false;
     const double fx = std::clamp(double(screen_x) / double(view_w), 0.0, 1.0);
     const double fy = std::clamp(double(screen_y) / double(view_h), 0.0, 1.0);
-    const std::uint32_t px =
-        std::min<std::uint32_t>(snap.width - 1, std::uint32_t(fx * double(snap.width - 1)));
-    const std::uint32_t py =
-        std::min<std::uint32_t>(snap.height - 1, std::uint32_t(fy * double(snap.height - 1)));
+    std::uint32_t px = 0, py = 0;
+    depth::DepthViewportRect::full(snap.width, snap.height).sample_texel(fx, fy, px, py);
     const float device_z = snap.device_z[std::size_t(py) * snap.width + px];
     if (!std::isfinite(device_z))
         return false;
@@ -2241,7 +2272,8 @@ void render(ID3D11Device* device, ID3D11DeviceContext* ctx, IDXGISwapChain* chai
         if (!device || !ctx || !target || (!chain && !options.source_color && !pip))
             return;
         const auto plate = video::current_plate();
-        if (plate == video::Plate::Players || plate == video::Plate::Depth)
+        if (plate == video::Plate::Players || plate == video::Plate::Depth ||
+            (plate == video::Plate::World && video::clean_world_plate()))
             return;
         const bool effects_plate =
             plate == video::Plate::EffectsBlack || plate == video::Plate::EffectsWhite;
@@ -2339,7 +2371,10 @@ void render(ID3D11Device* device, ID3D11DeviceContext* ctx, IDXGISwapChain* chai
                               gGpu->pip_depth, gGpu->pip_depth_srv, gGpu->pip_depth_desc}
                 : InputCopies{gGpu->color, gGpu->color_srv, gGpu->color_desc, gGpu->depth,
                               gGpu->depth_srv, gGpu->depth_desc};
-        if (!copy_inputs(device, ctx, back_buffer.Get(), frame->texture(), copies, pip)) {
+        const depth::DepthViewportRect depth_vp =
+            frame->viewport.valid() ? frame->viewport
+                                    : depth::DepthViewportRect::full(frame->width, frame->height);
+        if (!copy_inputs(device, ctx, back_buffer.Get(), frame->texture(), depth_vp, copies, pip)) {
             if (profiler)
                 profiler->end(ctx);
             note("weather: unsupported back buffer or depth format");
@@ -2389,8 +2424,8 @@ void render(ID3D11Device* device, ID3D11DeviceContext* ctx, IDXGISwapChain* chai
         camera.width = copies.color_desc.Width;
         camera.height = copies.color_desc.Height;
         camera.reversed_z = true;
-        camera.gpu_view =
-            gpu.view.build(ctx, candidates.data(), sizes.data(), used, frame->width, frame->height);
+        camera.gpu_view = gpu.view.build(ctx, candidates.data(), sizes.data(), used, depth_vp.vp_w,
+                                         depth_vp.vp_h, depth_vp.vp_x, depth_vp.vp_y);
         if (profiler)
             profiler->mark(ctx);
         if (!camera.gpu_view) {

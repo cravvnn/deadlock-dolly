@@ -291,39 +291,86 @@ def read_bundle_frame(bundle: Path, index: int) -> tuple[int, int, bytes]:
 def write_hero_stills(width: int, height: int, pixels: bytes, folder: Path) -> tuple[Path, Path]:
     import math
     folder = Path(folder)
+    alpha_path = folder / "hero_alpha.png"
+    isolated_path = folder / "hero_isolated.png"
+    preview = player_layer._preview_channel
+    try:
+        import numpy as np
+    except ImportError:
+        np = None
+    if np is not None:
+        arr = np.frombuffer(pixels, dtype="<f2", count=width * height * 4).reshape(height, width, 4)
+        matte_buf = np.zeros((height, width), dtype=">u2")
+        color_buf = np.zeros((height, width, 4), dtype=np.uint8)
+        strip_rows = 256
+        for y0 in range(0, height, strip_rows):
+            y1 = min(height, y0 + strip_rows)
+            strip = arr[y0:y1]
+            alpha = strip[:, :, 3].astype(np.float64)
+            if not bool(np.all(np.isfinite(alpha) & (alpha >= 0.0) & (alpha <= 1.0))):
+                raise ValueError("Invalid Players alpha.")
+            vis = alpha > 0.0
+            if not bool(np.any(vis)):
+                continue
+            rgb = strip[:, :, :3].astype(np.float64)
+            vis_rgb = rgb[vis]
+            if not bool(np.all(np.isfinite(vis_rgb))):
+                raise ValueError("Invalid Players color.")
+            vis_a = np.minimum(alpha[vis], 1.0)
+            matte_scaled = vis_a * 65535.0
+            matte_u16 = np.rint(matte_scaled).astype(">u2")
+            matte_strip = matte_buf[y0:y1]
+            matte_strip[vis] = matte_u16
+            unpremul = np.maximum(0.0, vis_rgb / vis_a[:, None])
+            mapped = unpremul / (1.0 + unpremul)
+            low = mapped <= 0.0031308
+            mapped = np.where(low, mapped * 12.92, 1.055 * np.power(mapped, 1.0 / 2.4) - 0.055)
+            mapped = np.clip(mapped, 0.0, 1.0) * 255.0
+            rgb8 = np.rint(mapped).astype(np.uint8)
+            near = np.abs(mapped - (np.floor(mapped) + 0.5)) < 1e-10
+            if bool(np.any(near)):
+                raw_unpremul = vis_rgb / vis_a[:, None]
+                for idx in np.argwhere(near):
+                    rgb8[idx[0], idx[1]] = preview(float(raw_unpremul[idx[0], idx[1]]))
+            a8 = np.rint(vis_a * 255.0).astype(np.uint8)
+            color_strip = color_buf[y0:y1]
+            color_strip[vis, :3] = rgb8
+            color_strip[vis, 3] = a8
+        _png(alpha_path, width, height, 16, 0, (memoryview(matte_buf[y]) for y in range(height)))
+        _png(isolated_path, width, height, 8, 6, (memoryview(color_buf[y]) for y in range(height)))
+        return alpha_path, isolated_path
+
     row_format = struct.Struct("<%de" % (width * 4))
     stride = width * 8
     empty_alpha = bytes(width * 2)
     empty_rgba = bytes(width * 4)
-    preview = player_layer._preview_channel
-
-    def rows():
-        for y in range(height):
-            values = row_format.unpack_from(pixels, y * stride)
-            alphas = values[3::4]
-            if any(not math.isfinite(a) or not 0 <= a <= 1 for a in alphas):
-                raise ValueError("Invalid Players alpha.")
-            if not any(alphas):
-                yield empty_alpha, empty_rgba
+    matte_rows: list[bytes] = []
+    color_rows: list[bytes] = []
+    for y in range(height):
+        values = row_format.unpack_from(pixels, y * stride)
+        alphas = values[3::4]
+        if any(not math.isfinite(a) or not 0 <= a <= 1 for a in alphas):
+            raise ValueError("Invalid Players alpha.")
+        if not any(alphas):
+            matte_rows.append(empty_alpha)
+            color_rows.append(empty_rgba)
+            continue
+        matte = bytearray(width * 2)
+        color = bytearray(width * 4)
+        for x, alpha in enumerate(alphas):
+            if alpha <= 0:
                 continue
-            matte = bytearray(width * 2)
-            color = bytearray(width * 4)
-            for x, alpha in enumerate(alphas):
-                if alpha <= 0:
-                    continue
-                alpha = min(alpha, 1.0)
-                struct.pack_into(">H", matte, x * 2, round(alpha * 65535))
-                r, g, b = values[x * 4:x * 4 + 3]
-                if not all(math.isfinite(v) for v in (r, g, b)):
-                    raise ValueError("Invalid Players color.")
-                color[x * 4:x * 4 + 4] = bytes((preview(r / alpha), preview(g / alpha),
-                                                preview(b / alpha), round(alpha * 255)))
-            yield matte, color
-
-    alpha_path = folder / "hero_alpha.png"
-    isolated_path = folder / "hero_isolated.png"
-    _png(alpha_path, width, height, 16, 0, (matte for matte, _ in rows()))
-    _png(isolated_path, width, height, 8, 6, (color for _, color in rows()))
+            alpha = min(alpha, 1.0)
+            struct.pack_into(">H", matte, x * 2, round(alpha * 65535))
+            r, g, b = values[x * 4:x * 4 + 3]
+            if not all(math.isfinite(v) for v in (r, g, b)):
+                raise ValueError("Invalid Players color.")
+            color[x * 4:x * 4 + 4] = bytes((preview(r / alpha), preview(g / alpha),
+                                            preview(b / alpha), round(alpha * 255)))
+        matte_rows.append(bytes(matte))
+        color_rows.append(bytes(color))
+    _png(alpha_path, width, height, 16, 0, matte_rows)
+    _png(isolated_path, width, height, 8, 6, color_rows)
     return alpha_path, isolated_path
 
 

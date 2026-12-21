@@ -415,6 +415,50 @@ void check(D3D_DRIVER_TYPE driver) {
     t.context.p->Draw(3, 0);
     require(t.tracker->consume(t.context.p).result == SceneResult::ready,
             "A full scene pass did not recover from an incompatible draw");
+    // Case 1 <100% render scale: an integer-aligned sub-rect viewport (>= 64x64)
+    // inside a larger scene depth texture is verified and carries DepthViewportRect,
+    // while a later fullscreen overwrite without an intervening clear is rejected.
+    {
+        Surface sub_scene(t.device.p, "scratchrendertarget_1118301577_256x128_1_1.vtex", 256, 128);
+        std::array<unsigned char, 640> sub_cb{};
+        const auto put_sub = [&sub_cb](unsigned offset, float value) {
+            std::memcpy(sub_cb.data() + offset, &value, 4);
+        };
+        for (unsigned offset : {128u, 148u, 168u, 188u, 192u, 212u, 372u, 436u})
+            put_sub(offset, 1);
+        put_sub(236, 7.0f);
+        put_sub(248, -1.0f);
+        put_sub(260, -1.0f);
+        put_sub(264, 1.0f / 7.0f);
+        put_sub(320, 0.0f);
+        put_sub(324, 0.0f);
+        put_sub(328, 128.0f);
+        put_sub(332, 64.0f);
+        put_sub(336, 1.0f / 128.0f);
+        put_sub(340, 1.0f / 64.0f);
+        put_sub(376, 7.0f);
+        put_sub(380, std::numeric_limits<float>::infinity());
+        put_sub(456, -1.0f);
+        t.context.p->UpdateSubresource(t.cb.p, 0, nullptr, sub_cb.data(), 0, 0);
+        t.bind(t.context.p, sub_scene.view.p, 1, 128, 64);
+        t.context.p->ClearDepthStencilView(sub_scene.view.p, D3D11_CLEAR_DEPTH, 0.0f, 0);
+        t.context.p->Draw(3, 0);
+        auto sub_frame = t.tracker->consume(t.context.p);
+        require(sub_frame.result == SceneResult::ready && sub_frame.width == 256 &&
+                    sub_frame.height == 128 && sub_frame.viewport.is_subrect() &&
+                    sub_frame.viewport.vp_w == 128 && sub_frame.viewport.vp_h == 64,
+                "Case 1 <100% render-scale sub-rect viewport was rejected");
+        // Overwriting the sub-rect pass with a fullscreen depth pass without clearing
+        // must fail closed as incompatible_view.
+        t.bind(t.context.p, sub_scene.view.p, 1, 128, 64);
+        t.context.p->ClearDepthStencilView(sub_scene.view.p, D3D11_CLEAR_DEPTH, 0.0f, 0);
+        t.context.p->Draw(3, 0);
+        const D3D11_VIEWPORT full_overwrite{0, 0, 256, 128, 0, 1};
+        t.context.p->RSSetViewports(1, &full_overwrite);
+        t.context.p->Draw(3, 0);
+        require(t.tracker->consume(t.context.p).result == SceneResult::incompatible_view,
+                "Fullscreen depth overwrite of a sub-rect world pass was silently accepted");
+    }
     // EQUAL depth writes can only re-store values they compared equal to, so
     // they must not invalidate the verified scene sample or its calibration.
     t.bind(t.context.p, scene.view.p);

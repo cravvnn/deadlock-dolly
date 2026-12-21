@@ -638,8 +638,10 @@ float4 PrecipPS(VSOut i) : SV_Target {
     int2 px = clamp(int2(i.pos.xy), int2(0, 0), int2(screenInfo.xy) - 1);
     uint dw, dh;
     sceneDepth.GetDimensions(dw, dh);
-    int2 dq = clamp(int2((float2(px) + 0.5) * float2(dw, dh) * screenInfo.zw), int2(0, 0),
-                    int2(dw, dh) - 1);
+    float2 dDims = max(float2(dw, dh), float2(1.0, 1.0));
+    float2 halfPx = 0.5 / dDims;
+    float2 dUv = clamp((float2(px) + 0.5) * screenInfo.zw, halfPx, 1.0 - halfPx);
+    int2 dq = clamp(int2(floor(dUv * dDims)), int2(0, 0), int2(dw, dh) - 1);
     float depth = sceneDepth.Load(int3(dq, 0));
     bool sky = cameraPos.w > 0.5 ? (depth <= 1e-6) : (depth >= 1.0 - 1e-6);
     if (!sky) {

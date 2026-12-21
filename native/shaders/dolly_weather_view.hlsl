@@ -11,6 +11,10 @@ cbuffer BuildConstants : register(b0) {
     uint width;
     uint height;
     uint stride;
+    uint vpX;
+    uint vpY;
+    uint pad0;
+    uint pad1;
 };
 
 ByteAddressBuffer candidates : register(t0);
@@ -64,7 +68,7 @@ float4x4 Inverse(float4x4 m) {
 }
 
 bool ValidView(uint b) {
-    if (!Near(At(b, 320), 0.0, 1e-4) || !Near(At(b, 324), 0.0, 1e-4) ||
+    if (!Near(At(b, 320), float(vpX), 1e-4) || !Near(At(b, 324), float(vpY), 1e-4) ||
         abs(At(b, 328) - float(width)) > 0.5 || abs(At(b, 332) - float(height)) > 0.5)
         return false;
     if (!Near(At(b, 140), 0.0, 1e-4) || !Near(At(b, 156), 0.0, 1e-4) ||

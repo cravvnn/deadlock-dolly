@@ -109,14 +109,15 @@ bool Projection::linearize(double device_z, float& distance) const noexcept {
     return valid() && linearize_valid(*this, device_z, distance);
 }
 
-bool read_per_view_projection(const void* bytes, std::size_t size, std::uint32_t width,
-                              std::uint32_t height, Projection& output) noexcept {
-    if (!bytes || size < 464 || !dimensions(width, height))
+bool read_per_view_projection(const void* bytes, std::size_t size,
+                              const DepthViewportRect& viewport, Projection& output) noexcept {
+    if (!bytes || size < 464 || !viewport.valid() || !dimensions(viewport.vp_w, viewport.vp_h))
         return false;
     const auto* data = static_cast<const unsigned char*>(bytes);
     const auto at = [data](std::size_t offset) { return f32(data + offset); };
-    if (!near(at(320), 0) || !near(at(324), 0) || at(328) != width || at(332) != height ||
-        !near(at(336) * width, 1) || !near(at(340) * height, 1))
+    if (!near(at(320), double(viewport.vp_x)) || !near(at(324), double(viewport.vp_y)) ||
+        at(328) != viewport.vp_w || at(332) != viewport.vp_h ||
+        !near(at(336) * viewport.vp_w, 1) || !near(at(340) * viewport.vp_h, 1))
         return false;
     Projection candidate{{at(256), at(260), at(264), at(268)}, at(368), at(372)};
     if (!candidate.valid())
@@ -130,8 +131,8 @@ bool read_per_view_projection(const void* bytes, std::size_t size, std::uint32_t
     const double w_scale = std::abs(at(248));
     constexpr double jitter_rounding = 1 + 4 * std::numeric_limits<float>::epsilon();
     if (!std::isfinite(w_scale) || !std::isfinite(at(200)) || !std::isfinite(at(216)) ||
-        std::abs(at(200)) * width > 2 * w_scale * jitter_rounding ||
-        std::abs(at(216)) * height > 2 * w_scale * jitter_rounding)
+        std::abs(at(200)) * viewport.vp_w > 2 * w_scale * jitter_rounding ||
+        std::abs(at(216)) * viewport.vp_h > 2 * w_scale * jitter_rounding)
         return false;
     const double scale_x = at(192), scale_y = at(212);
     if (!std::isfinite(scale_x) || scale_x == 0 || !std::isfinite(scale_y) || scale_y == 0)
@@ -192,6 +193,11 @@ bool read_per_view_projection(const void* bytes, std::size_t size, std::uint32_t
     candidate.view_valid = true;
     output = candidate;
     return true;
+}
+
+bool read_per_view_projection(const void* bytes, std::size_t size, std::uint32_t width,
+                              std::uint32_t height, Projection& output) noexcept {
+    return read_per_view_projection(bytes, size, DepthViewportRect::full(width, height), output);
 }
 
 bool convert(const void* source, std::size_t source_bytes, std::size_t row_pitch,

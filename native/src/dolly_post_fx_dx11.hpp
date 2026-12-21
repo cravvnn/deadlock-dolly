@@ -57,6 +57,14 @@ struct FrameInputs {
     bool allow_warp = true;
 };
 
+struct DepthParams {
+    bool reversed_z = true;
+    bool has_projection = false;
+    float inv_z[4]{0.0f, 0.0f, 0.0f, 0.0f};
+    float vp_min = 0.0f;
+    float vp_max = 1.0f;
+};
+
 class Renderer {
 public:
     bool render(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11Texture2D* back_buffer,
@@ -64,11 +72,10 @@ public:
                 const std::shared_ptr<const LutTexels>& lut);
     bool render_god_rays(ID3D11Device* device, ID3D11DeviceContext* context,
                          ID3D11Texture2D* back_buffer, ID3D11ShaderResourceView* depth_srv,
-                         const wave2::PostFxExt& ext);
+                         const wave2::PostFxExt& ext, const DepthParams& depth = {});
     bool render_viewfinder(ID3D11Device* device, ID3D11DeviceContext* context,
                            ID3D11Texture2D* back_buffer, ID3D11ShaderResourceView* depth_srv,
-                           const wave2::PostFxExt& ext, float near_clip = 4.0f,
-                           float far_clip = 24000.0f);
+                           const wave2::PostFxExt& ext, const DepthParams& depth = {});
     bool note_idle_frame();
     void release_resources();
     void release();

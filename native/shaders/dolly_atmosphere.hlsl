@@ -53,7 +53,10 @@ bool IsSky(float d) {
 float ReadDepthPx(float2 px) {
     uint dw, dh;
     sceneDepth.GetDimensions(dw, dh);
-    int2 q = clamp(int2((px + 0.5) * float2(dw, dh) * screenInfo.zw), int2(0, 0), int2(dw, dh) - 1);
+    float2 dims = max(float2(dw, dh), float2(1.0, 1.0));
+    float2 halfPx = 0.5 / dims;
+    float2 uv = clamp((px + 0.5) * screenInfo.zw, halfPx, 1.0 - halfPx);
+    int2 q = clamp(int2(floor(uv * dims)), int2(0, 0), int2(dw, dh) - 1);
     return sceneDepth.Load(int3(q, 0));
 }
 float3 WorldFromPixelDepth(float2 px, float d) {

@@ -1,0 +1,42 @@
+[
+  {
+    "name": "M1: ignore vpW/vpH and sample texW/texH reads unrendered poison margin",
+    "replace": [
+      [
+        "    /\\ LET limit == publishedVp",
+        "    /\\ LET limit == publishedTex"
+      ]
+    ],
+    "expect": "NoPoisonMarginRead"
+  },
+  {
+    "name": "M2: omit 0.5-texel inward clamp overruns active subrect boundary",
+    "replace": [
+      [
+        "           sampledIndex == limit - 1",
+        "           sampledIndex == limit"
+      ]
+    ],
+    "expect": "NoPoisonMarginRead"
+  },
+  {
+    "name": "M3: fullscreen pass silently overwrites subrect world viewport",
+    "replace": [
+      [
+        "            ELSE /\\ vpSize' = 0\n                 /\\ trackerState' = \"incompatible\"\n                 /\\ UNCHANGED frameWorldVp",
+        "            ELSE /\\ vpSize' = v\n                 /\\ trackerState' = \"ready\"\n                 /\\ UNCHANGED frameWorldVp"
+      ]
+    ],
+    "expect": "WorldViewportConsistent"
+  },
+  {
+    "name": "M4: stale DepthViewportRect survives ResizeBuffers",
+    "replace": [
+      [
+        "    /\\ publishedTex' = 0\n    /\\ publishedVp' = 0",
+        "    /\\ UNCHANGED <<publishedTex, publishedVp>>"
+      ]
+    ],
+    "expect": "PublishedRectMatchesCurrentTexture"
+  }
+]

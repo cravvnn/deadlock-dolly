@@ -1046,7 +1046,8 @@ void render_overlay(IDXGISwapChain* chain) {
         const auto snapshot = video::status();
         if (media_session_active() && (snapshot.state == video::State::starting ||
                                        snapshot.state == video::State::recording ||
-                                       editor.focused || weather_runtime::wants_scene_depth())) {
+                                       editor.focused || weather_runtime::wants_scene_depth() ||
+                                       post_fx_runtime::wants_scene_depth())) {
             UINT depth_width = snapshot.width, depth_height = snapshot.height;
             if ((!depth_width || !depth_height) && chain) {
                 ID3D11Texture2D* buffer = nullptr;
@@ -1064,7 +1065,8 @@ void render_overlay(IDXGISwapChain* chain) {
                                    reinterpret_cast<std::uintptr_t>(immediate), depth_width,
                                    depth_height);
                 depth_live.request(video::wants_depth() || reshade_available() ||
-                                   weather_runtime::wants_scene_depth());
+                                   weather_runtime::wants_scene_depth() ||
+                                   post_fx_runtime::wants_scene_depth());
                 depth::set_white_clear(video::wants_white_clear());
                 const bool matte_hooks =
                     (video::wants_white_clear() || video::wants_shot_only()) && !depth_live.hooks();
@@ -1090,7 +1092,7 @@ void render_overlay(IDXGISwapChain* chain) {
                 scene_frame = depth_tracker->consume(immediate);
                 scene_sample = &scene_frame;
                 if (scene_frame.result == depth::SceneResult::ready)
-                    reshade_set_scene_depth(scene_frame.texture());
+                    reshade_set_scene_depth(scene_frame.texture(), scene_frame.viewport);
             }
         }
     }
@@ -1223,7 +1225,8 @@ void render_overlay(IDXGISwapChain* chain) {
         const double rendered_fov = camera_pip::rendered_fov();
         post_fx_runtime::render(device, immediate, target, layered_export, pip_capture,
                                 pip_capture ? float(rendered_fov > 0.0 ? rendered_fov : pip_req.fov)
-                                            : 0.0f);
+                                            : 0.0f,
+                                scene_sample);
     }
     CleanUser clean_user{};
     clean_user.sample = scene_sample;
@@ -1360,7 +1363,7 @@ void render_overlay(IDXGISwapChain* chain) {
         capture_cut_thumbnail(chain);
     DeviceStateScope graphics_scope;
     if (panel)
-        post_fx_runtime::render_viewfinder(device, immediate, target);
+        post_fx_runtime::render_viewfinder(device, immediate, target, scene_sample);
     ImGui_ImplDX11_NewFrame();
     ImGui_ImplWin32_NewFrame();
     io.DisplayFramebufferScale = io.DisplaySize.x > 0 && io.DisplaySize.y > 0

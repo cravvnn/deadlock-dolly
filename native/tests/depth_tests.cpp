@@ -97,6 +97,48 @@ int main(int argc, char** argv) {
         require(std::isinf(parsed.far_clip), "Retained far clip must stay infinite");
         require(!read_per_view_projection(per_view.data(), per_view.size(), 16, 3, parsed),
                 "Projection for a different viewport accepted");
+        // DepthViewportRect sub-rect calibration and 0.5-texel inward clamp contract.
+        {
+            const DepthViewportRect full_rect = DepthViewportRect::full(256, 128);
+            require(full_rect.valid() && !full_rect.is_subrect(),
+                    "Full viewport rect misclassified");
+            const DepthViewportRect sub_rect{256, 128, 16, 8, 128, 64};
+            require(sub_rect.valid() && sub_rect.is_subrect(),
+                    "Sub-rect viewport misclassified");
+            require(!DepthViewportRect{256, 128, 200, 0, 100, 64}.valid(),
+                    "Out-of-bounds sub-rect accepted");
+            for (double uv : {-1.0, 0.0, 0.5, 1.0, 2.0}) {
+                std::uint32_t sx = 0, sy = 0;
+                sub_rect.sample_texel(uv, uv, sx, sy);
+                require(sx >= 16 && sx <= 143 && sy >= 8 && sy <= 71,
+                        "sample_texel escaped active sub-rect bounds");
+                double su = 0, sv = 0;
+                sub_rect.sample_uv(uv, uv, su, sv);
+                require(su >= (16.5 / 256.0) - 1e-12 && su <= (143.5 / 256.0) + 1e-12 &&
+                            sv >= (8.5 / 128.0) - 1e-12 && sv <= (71.5 / 128.0) + 1e-12,
+                        "sample_uv failed 0.5-texel inward clamp");
+            }
+            auto sub_per_view = per_view;
+            const auto put_sub = [&sub_per_view](unsigned offset, float value) {
+                std::uint32_t bits = 0;
+                std::memcpy(&bits, &value, 4);
+                for (unsigned i = 0; i < 4; ++i)
+                    sub_per_view[offset + i] = static_cast<unsigned char>(bits >> (i * 8));
+            };
+            put_sub(320, 16.0f);
+            put_sub(324, 8.0f);
+            put_sub(328, 128.0f);
+            put_sub(332, 64.0f);
+            put_sub(336, 1.0f / 128.0f);
+            put_sub(340, 1.0f / 64.0f);
+            Projection sub_parsed;
+            require(read_per_view_projection(sub_per_view.data(), sub_per_view.size(), sub_rect,
+                                             sub_parsed),
+                    "Valid sub-rect per-view projection rejected");
+            require(!read_per_view_projection(sub_per_view.data(), sub_per_view.size(), 256, 128,
+                                              sub_parsed),
+                    "Sub-rect projection wrongly accepted for full texture");
+        }
         const auto saved_per_view = per_view;
         // A rolled, translated camera with temporal clip-X/Y offsets is still
         // non-oblique: Z/W and therefore linear depth do not change. Exercise

@@ -22,7 +22,9 @@ template <class T> struct Com {
 };
 constexpr std::size_t kSlots = 3;
 constexpr std::size_t kCalibrationSlots = 14;
-constexpr std::uint64_t kByteLimit = 128ULL * 1024 * 1024;
+// 512 MiB fits 3 pipelined 8K (7680x4320x4 = 132.7 MiB) staging slots and
+// falls back to single-slot synchronous stills up to 16K (~512 MiB).
+constexpr std::uint64_t kByteLimit = 512ULL * 1024 * 1024;
 bool same_device(ID3D11DeviceContext* context, ID3D11Texture2D* source,
                  ID3D11Device* expected) noexcept {
     Com<ID3D11Device> context_device, source_device;
@@ -43,8 +45,10 @@ struct Readback::Impl {
     std::array<Slot, kSlots> slots;
     Com<ID3D11Device> device;
     std::uint32_t width = 0, height = 0;
+    DepthViewportRect viewport{};
     DXGI_FORMAT dxgi = DXGI_FORMAT_UNKNOWN;
     Format format = Format::d24s8;
+    std::size_t max_slots = kSlots;
     std::size_t head = 0, count = 0;
     HRESULT failure = S_OK;
     const char* reason = "none";
@@ -59,7 +63,9 @@ struct Readback::Impl {
         }
         device.reset();
         width = height = 0;
+        viewport = {};
         dxgi = DXGI_FORMAT_UNKNOWN;
+        max_slots = kSlots;
         head = count = 0;
         failure = S_OK;
         reason = "none";
@@ -117,11 +123,25 @@ ReadbackResult Readback::enqueue(ID3D11Device* device, ID3D11DeviceContext* cont
     }
     D3D11_TEXTURE2D_DESC desc{};
     source->GetDesc(&desc);
-    if (!desc.Width || !desc.Height || desc.Width != frame.width || desc.Height != frame.height ||
-        desc.Width > 16384 || desc.Height > 16384 || desc.MipLevels != 1 || desc.ArraySize != 1 ||
-        desc.SampleDesc.Count != 1 || !(desc.BindFlags & D3D11_BIND_DEPTH_STENCIL) ||
-        std::uint64_t(desc.Width) * desc.Height * 4 * kSlots > kByteLimit)
+    DepthViewportRect vp{};
+    if (frame.viewport.valid()) {
+        vp = frame.viewport;
+        if (vp.tex_w != desc.Width || vp.tex_h != desc.Height || vp.vp_w != frame.width ||
+            vp.vp_h != frame.height)
+            return ReadbackResult::invalid;
+    } else {
+        if (desc.Width != frame.width || desc.Height != frame.height)
+            return ReadbackResult::invalid;
+        vp = DepthViewportRect::full(desc.Width, desc.Height);
+    }
+    const std::uint64_t frame_bytes = std::uint64_t(vp.vp_w) * vp.vp_h * 4;
+    if (!desc.Width || !desc.Height || desc.Width > 16384 || desc.Height > 16384 ||
+        desc.MipLevels != 1 || desc.ArraySize != 1 || desc.SampleDesc.Count != 1 ||
+        !(desc.BindFlags & D3D11_BIND_DEPTH_STENCIL) || !vp.valid() || !frame_bytes ||
+        frame_bytes > kByteLimit)
         return ReadbackResult::invalid;
+    const std::size_t slot_capacity = std::min<std::size_t>(
+        kSlots, std::max<std::size_t>(1, static_cast<std::size_t>(kByteLimit / frame_bytes)));
     Format format;
     DXGI_FORMAT staging_format;
     if (desc.Format == DXGI_FORMAT_R24G8_TYPELESS || desc.Format == DXGI_FORMAT_D24_UNORM_S8_UINT) {
@@ -133,22 +153,27 @@ ReadbackResult Readback::enqueue(ID3D11Device* device, ID3D11DeviceContext* cont
     } else {
         return ReadbackResult::invalid;
     }
-    if (state.device.p && (state.device.p != device || state.width != desc.Width ||
-                           state.height != desc.Height || state.dxgi != staging_format))
+    if (state.device.p && (state.device.p != device || state.width != vp.vp_w ||
+                           state.height != vp.vp_h || state.viewport != vp ||
+                           state.dxgi != staging_format))
         return ReadbackResult::invalid;
-    if (state.count == kSlots)
+    if (state.count == (state.device.p ? state.max_slots : slot_capacity))
         return ReadbackResult::full;
     if (!state.device.p) {
         state.device.p = device;
         device->AddRef();
-        state.width = desc.Width;
-        state.height = desc.Height;
+        state.width = vp.vp_w;
+        state.height = vp.vp_h;
+        state.viewport = vp;
         state.dxgi = staging_format;
         state.format = format;
+        state.max_slots = slot_capacity;
     }
-    auto& slot = state.slots[(state.head + state.count) % kSlots];
+    auto& slot = state.slots[(state.head + state.count) % state.max_slots];
     if (!slot.staging.p) {
         auto staging = desc;
+        staging.Width = vp.vp_w;
+        staging.Height = vp.vp_h;
         staging.Format = staging_format;
         staging.Usage = D3D11_USAGE_STAGING;
         staging.BindFlags = 0;
@@ -171,7 +196,12 @@ ReadbackResult Readback::enqueue(ID3D11Device* device, ID3D11DeviceContext* cont
             slot.sizes[i] = copy_bytes[i];
         }
     }
-    context->CopyResource(slot.staging.p, source);
+    if (vp.is_subrect()) {
+        const D3D11_BOX box{vp.vp_x, vp.vp_y, 0, vp.vp_x + vp.vp_w, vp.vp_y + vp.vp_h, 1};
+        context->CopySubresourceRegion(slot.staging.p, 0, 0, 0, 0, source, 0, &box);
+    } else {
+        context->CopyResource(slot.staging.p, source);
+    }
     for (std::size_t i = 0; i < calibration_count; ++i) {
         D3D11_BOX range{calibration[i].offset, 0, 0, calibration[i].offset + copy_bytes[i], 1, 1};
         context->CopySubresourceRegion(slot.calibration[i].p, 0, 0, 0, 0, calibration[i].buffer, 0,
@@ -181,6 +211,9 @@ ReadbackResult Readback::enqueue(ID3D11Device* device, ID3D11DeviceContext* cont
     if (FAILED(state.failure))
         return ReadbackResult::failed;
     slot.frame = frame;
+    slot.frame.width = vp.vp_w;
+    slot.frame.height = vp.vp_h;
+    slot.frame.viewport = vp;
     slot.calibration_count = calibration_count;
     ++state.count;
     return ReadbackResult::ready;
@@ -237,8 +270,8 @@ ReadbackResult Readback::poll(ID3D11DeviceContext* context, RawFrame& output) no
                 break;
             }
             Projection candidate;
-            const bool valid = read_per_view_projection(buffer.pData, slot.sizes[i], state.width,
-                                                        state.height, candidate);
+            const bool valid = read_per_view_projection(buffer.pData, slot.sizes[i],
+                                                        state.viewport, candidate);
             context->Unmap(slot.calibration[i].p, 0);
             if (valid) {
                 ++state.valid_calibrations;
@@ -294,7 +327,7 @@ ReadbackResult Readback::poll(ID3D11DeviceContext* context, RawFrame& output) no
         return ReadbackResult::failed;
     }
     state.reason = "ready";
-    state.head = (state.head + 1) % kSlots;
+    state.head = (state.head + 1) % state.max_slots;
     --state.count;
     return ReadbackResult::ready;
 }

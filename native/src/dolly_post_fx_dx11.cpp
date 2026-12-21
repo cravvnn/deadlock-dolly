@@ -28,7 +28,9 @@ cbuffer Params : register(b0) {
     float4 g_grain;   // on, amount, size, frame
     float4 g_vig;     // on, amount, softness, 0
     float4 g_w2_a;    // god_rays: sun_x, sun_y, intensity, decay  | viewfinder: focus_dist, focus_band, peak_str, zebra_thresh
-    float4 g_w2_b;    // god_rays: tint, has_depth, 0, 0           | viewfinder: flags (bit0 peak, bit1 zebra), color_idx, has_depth, near_clip
+    float4 g_w2_b;    // god_rays: tint, has_depth, 0, 0           | viewfinder: flags (bit0 peak, bit1 zebra), color_idx, has_depth, 0
+    float4 g_w2_c;    // Projection::inverse_z {a, b, c, d}
+    float4 g_w2_d;    // vp_min, vp_max, reversed_z (1/0), has_projection (1/0)
 };
 Texture2D t0 : register(t0);
 Texture2D t1 : register(t1);
@@ -240,6 +242,22 @@ float4 ps_composite(VOut i) : SV_Target {
     return float4(result, raw.a);
 }
 
+// Sample depth from t1 with 0.5-texel inward clamp and exact Load (never bilinearly
+// blending sky and foreground across edges).
+float read_depth_uv(float2 uv) {
+    uint dw, dh;
+    t1.GetDimensions(dw, dh);
+    float2 dims = max(float2(dw, dh), float2(1.0, 1.0));
+    float2 half_px = 0.5 / dims;
+    float2 clamped = clamp(uv, half_px, 1.0 - half_px);
+    int2 q = clamp(int2(floor(clamped * dims)), int2(0, 0), int2(dw, dh) - 1);
+    return t1.Load(int3(q, 0)).r;
+}
+
+bool is_sky_depth(float d) {
+    return g_w2_d.z > 0.5 ? (d <= 1e-6) : (d >= 1.0 - 1e-6);
+}
+
 // L3-16: Depth-occluded radial crepuscular god rays (48 jittered taps toward sun screen UV).
 float4 ps_god_rays(VOut i) : SV_Target {
     float2 uv = i.uv;
@@ -261,9 +279,8 @@ float4 ps_god_rays(VOut i) : SV_Target {
         float3 sc = decode(t0.SampleLevel(linear_clamp, cur, 0.0).rgb);
         float sky_mask = 1.0;
         if (has_depth) {
-            float d = t1.SampleLevel(linear_clamp, cur, 0.0).r;
-            // Reversed-Z (0 = far sky) or standard-Z (1 = far sky): accept clear sky/far pixels only.
-            sky_mask = (d < 0.0020 || d > 0.9980) ? 1.0 : 0.0;
+            float d = read_depth_uv(cur);
+            sky_mask = is_sky_depth(d) ? 1.0 : 0.0;
         }
         float luma = dot(sc, LUMA);
         float bright = saturate((luma - 0.18) * 1.9) * sky_mask;
@@ -305,13 +322,26 @@ float4 ps_viewfinder(VOut i) : SV_Target {
 
         float in_band = 1.0;
         if (has_depth) {
-            float d = max(t1.SampleLevel(linear_clamp, uv, 0.0).r, 1e-6);
-            // Reversed-Z linear distance: dist = near / d.
-            float near_z = max(g_w2_b.w, 1.0);
-            float dist = near_z / d;
-            float target = max(g_w2_a.x, 10.0);
-            float half_w = max(target * g_w2_a.y, 4.0);
-            in_band = 1.0 - smoothstep(half_w * 0.5, half_w * 1.4, abs(dist - target));
+            if (g_w2_d.w > 0.5) {
+                float d = read_depth_uv(uv);
+                float vp_min = g_w2_d.x;
+                float vp_max = g_w2_d.y;
+                float span = max(vp_max - vp_min, 1e-6);
+                float z = (d - vp_min) / span;
+                float denom = g_w2_c.z * z + g_w2_c.w;
+                float dist = 1e30;
+                if (d >= vp_min && d <= vp_max && abs(denom) > 1e-12) {
+                    float linear_dist = -(g_w2_c.x * z + g_w2_c.y) / denom;
+                    if (linear_dist > 0.0)
+                        dist = linear_dist;
+                }
+                float target = max(g_w2_a.x, 10.0);
+                float half_w = max(target * g_w2_a.y, 4.0);
+                in_band = 1.0 - smoothstep(half_w * 0.5, half_w * 1.4, abs(dist - target));
+            } else {
+                // Fail closed when depth calibration is missing.
+                in_band = 0.0;
+            }
         }
         float ci = g_w2_b.y;
         float3 pcol = ci < 0.5 ? float3(0.22, 0.85, 1.00)
@@ -350,6 +380,8 @@ struct Constants {
     float vig[4];
     float w2_a[4];
     float w2_b[4];
+    float w2_c[4];
+    float w2_d[4];
 };
 static_assert(sizeof(Constants) % 16 == 0, "Constant buffer size");
 
@@ -981,7 +1013,7 @@ bool Renderer::render(ID3D11Device* device, ID3D11DeviceContext* context,
 bool Renderer::render_god_rays(ID3D11Device* device, ID3D11DeviceContext* context,
                                ID3D11Texture2D* back_buffer,
                                ID3D11ShaderResourceView* depth_srv,
-                               const wave2::PostFxExt& ext) {
+                               const wave2::PostFxExt& ext, const DepthParams& depth) {
     error_ = "";
     if (!ext.god_rays())
         return false;
@@ -1020,6 +1052,7 @@ bool Renderer::render_god_rays(ID3D11Device* device, ID3D11DeviceContext* contex
     k.w2_a[3] = ext.god_rays_decay;
     k.w2_b[0] = ext.god_rays_tint;
     k.w2_b[1] = depth_srv ? 1.0f : 0.0f;
+    k.w2_d[2] = depth.reversed_z ? 1.0f : 0.0f;
 
     D3D11_MAPPED_SUBRESOURCE mapped{};
     if (FAILED(context->Map(constants_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped)))
@@ -1062,8 +1095,7 @@ bool Renderer::render_god_rays(ID3D11Device* device, ID3D11DeviceContext* contex
 bool Renderer::render_viewfinder(ID3D11Device* device, ID3D11DeviceContext* context,
                                  ID3D11Texture2D* back_buffer,
                                  ID3D11ShaderResourceView* depth_srv,
-                                 const wave2::PostFxExt& ext, float near_clip,
-                                 float /*far_clip*/) {
+                                 const wave2::PostFxExt& ext, const DepthParams& depth) {
     error_ = "";
     if (!ext.viewfinder_active())
         return false;
@@ -1103,7 +1135,13 @@ bool Renderer::render_viewfinder(ID3D11Device* device, ID3D11DeviceContext* cont
     k.w2_b[0] = float((ext.peaking() ? 1 : 0) + (ext.zebras() ? 2 : 0));
     k.w2_b[1] = float(ext.peaking_color);
     k.w2_b[2] = depth_srv ? 1.0f : 0.0f;
-    k.w2_b[3] = (std::max)(1.0f, near_clip);
+    k.w2_b[3] = 0.0f;
+    for (int i = 0; i < 4; ++i)
+        k.w2_c[i] = depth.inv_z[i];
+    k.w2_d[0] = depth.vp_min;
+    k.w2_d[1] = depth.vp_max;
+    k.w2_d[2] = depth.reversed_z ? 1.0f : 0.0f;
+    k.w2_d[3] = depth.has_projection ? 1.0f : 0.0f;
 
     D3D11_MAPPED_SUBRESOURCE mapped{};
     if (FAILED(context->Map(constants_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped)))

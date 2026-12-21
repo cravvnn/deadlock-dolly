@@ -21,6 +21,7 @@ constexpr uint32_t kMinBytes = 464;
 
 struct BuildConstants {
     uint32_t count, width, height, stride;
+    uint32_t vp_x, vp_y, pad0, pad1;
 };
 constexpr uint32_t kViewDataBytes = 2 * 64 + 3 * 16;
 
@@ -119,7 +120,8 @@ bool GpuViewBuilderDX11::ready() const noexcept {
 ID3D11ShaderResourceView* GpuViewBuilderDX11::build(ID3D11DeviceContext* ctx,
                                                     ID3D11Buffer* const* candidates,
                                                     const uint32_t* sizes, uint32_t count,
-                                                    uint32_t width, uint32_t height) {
+                                                    uint32_t width, uint32_t height,
+                                                    uint32_t vp_x, uint32_t vp_y) {
     if (!ctx || !impl_->initialized || (count && (!candidates || !sizes)) || !width || !height)
         return nullptr;
     uint32_t used = 0;
@@ -131,7 +133,7 @@ ID3D11ShaderResourceView* GpuViewBuilderDX11::build(ID3D11DeviceContext* ctx,
                                    0, &box);
         ++used;
     }
-    const BuildConstants c{used, width, height, kStride};
+    const BuildConstants c{used, width, height, kStride, vp_x, vp_y, 0u, 0u};
     ctx->UpdateSubresource(impl_->constants.Get(), 0, nullptr, &c, 0, 0);
     ID3D11ShaderResourceView* srvs[1] = {impl_->candidates_srv.Get()};
     ID3D11UnorderedAccessView* uavs[1] = {impl_->view_uav.Get()};

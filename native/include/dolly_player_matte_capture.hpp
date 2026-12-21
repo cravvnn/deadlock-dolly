@@ -5,6 +5,7 @@
 #include <vector>
 #include <cstring>
 #include <cmath>
+#include "dolly_depth_viewport.hpp"
 #include "dolly_player_matte_pass.hpp"
 namespace dolly::player_capture {
 class MatteCapture {
@@ -39,10 +40,18 @@ public:
         if(normalizeViewport && !read_viewport(c,w,h,captureViewport)) {failure=E_INVALIDARG;return false;}
         Com<ID3D11Device> device;c->GetDevice(&device);width=w;height=h;bytesPerPixel=hdr?8:4;
         if(normalizeViewport) {
+            const depth::DepthViewportRect vp{
+                w, h,
+                static_cast<std::uint32_t>(std::lround(captureViewport.TopLeftX)),
+                static_cast<std::uint32_t>(std::lround(captureViewport.TopLeftY)),
+                static_cast<std::uint32_t>(std::lround(captureViewport.Width)),
+                static_cast<std::uint32_t>(std::lround(captureViewport.Height))};
             sourceColumns.resize(w);
-            for(unsigned x=0;x<w;++x)
-                sourceColumns[x]=static_cast<unsigned>(captureViewport.TopLeftX+
-                    (double(x)+.5)*captureViewport.Width/w)*bytesPerPixel;
+            for(unsigned x=0;x<w;++x) {
+                std::uint32_t sx = 0, sy = 0;
+                vp.sample_texel((double(x) + 0.5) / double(w), 0.5, sx, sy);
+                sourceColumns[x] = sx * bytesPerPixel;
+            }
         }
         if(material)white=material;
         else if(!preserveMaterial) {
@@ -110,7 +119,13 @@ public:
         D3D11_MAPPED_SUBRESOURCE m{};failure=c->Map(staging.Get(),0,D3D11_MAP_READ,D3D11_MAP_FLAG_DO_NOT_WAIT,&m);
         if(failure==DXGI_ERROR_WAS_STILL_DRAWING)return 0;
         if(FAILED(failure)){pending=false;return -1;}
-        const bool scaled=normalizeViewport && (captureViewport.Width!=width || captureViewport.Height!=height);
+        const depth::DepthViewportRect vp{
+            width, height,
+            static_cast<std::uint32_t>(std::lround(captureViewport.TopLeftX)),
+            static_cast<std::uint32_t>(std::lround(captureViewport.TopLeftY)),
+            static_cast<std::uint32_t>(std::lround(captureViewport.Width)),
+            static_cast<std::uint32_t>(std::lround(captureViewport.Height))};
+        const bool scaled=normalizeViewport && vp.is_subrect();
         unsigned previousRow=~0u;
         for(unsigned y=0;y<height;++y) {
             auto* output=pixels.data()+std::size_t(y)*width*bytesPerPixel;
@@ -118,8 +133,8 @@ public:
                 std::memcpy(output,static_cast<const unsigned char*>(m.pData)+std::size_t(y)*m.RowPitch,width*bytesPerPixel);
                 continue;
             }
-            const unsigned sourceY=static_cast<unsigned>(captureViewport.TopLeftY+
-                (double(y)+.5)*captureViewport.Height/height);
+            std::uint32_t sx = 0, sourceY = 0;
+            vp.sample_texel(0.5, (double(y) + 0.5) / double(height), sx, sourceY);
             if(sourceY==previousRow) {
                 std::memcpy(output,output-std::size_t(width)*bytesPerPixel,width*bytesPerPixel);
             } else {

@@ -1,6 +1,7 @@
 #include "dolly_post_fx_runtime.hpp"
 
 #include "dolly_cube_lut.hpp"
+#include "dolly_depth_scene.hpp"
 #include "dolly_editor.hpp"
 #include "dolly_post_fx_dx11.hpp"
 #include "dolly_post_fx_wire.hpp"
@@ -10,6 +11,8 @@
 #include <d3d11.h>
 #include <wrl/client.h>
 
+#include <algorithm>
+#include <array>
 #include <atomic>
 #include <cmath>
 #include <cstdio>
@@ -52,6 +55,211 @@ View gView;
 pfx::Renderer gRenderer;
 pfx::Renderer gResolveRenderer;
 std::uint32_t gLiveFrame = 0;
+
+struct DepthCopy {
+    Microsoft::WRL::ComPtr<ID3D11Device> device;
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> texture;
+    Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> srv;
+    std::uint32_t width = 0, height = 0;
+    DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
+
+    void reset() noexcept {
+        srv.Reset();
+        texture.Reset();
+        device.Reset();
+        width = height = 0;
+        format = DXGI_FORMAT_UNKNOWN;
+    }
+};
+DepthCopy gDepth;
+
+constexpr std::size_t kCalibSlots = 14;
+struct CalibReader {
+    Microsoft::WRL::ComPtr<ID3D11Device> device;
+    std::array<Microsoft::WRL::ComPtr<ID3D11Buffer>, kCalibSlots> buffers;
+    std::array<std::uint32_t, kCalibSlots> bytes{};
+    std::uint32_t count = 0;
+    depth::DepthViewportRect pending_vp{};
+    bool pending = false;
+    depth::Projection projection{};
+    depth::DepthViewportRect valid_vp{};
+    bool valid = false;
+
+    void reset() noexcept {
+        for (auto& b : buffers)
+            b.Reset();
+        bytes.fill(0);
+        device.Reset();
+        count = 0;
+        pending_vp = {};
+        pending = false;
+        projection = {};
+        valid_vp = {};
+        valid = false;
+    }
+};
+CalibReader gCalib;
+
+DXGI_FORMAT typeless_depth(DXGI_FORMAT src, DXGI_FORMAT& srv_format) noexcept {
+    switch (src) {
+    case DXGI_FORMAT_R24G8_TYPELESS:
+    case DXGI_FORMAT_D24_UNORM_S8_UINT:
+    case DXGI_FORMAT_R24_UNORM_X8_TYPELESS:
+        srv_format = DXGI_FORMAT_R24_UNORM_X8_TYPELESS;
+        return DXGI_FORMAT_R24G8_TYPELESS;
+    case DXGI_FORMAT_R32_TYPELESS:
+    case DXGI_FORMAT_D32_FLOAT:
+    case DXGI_FORMAT_R32_FLOAT:
+        srv_format = DXGI_FORMAT_R32_FLOAT;
+        return DXGI_FORMAT_R32_TYPELESS;
+    default:
+        srv_format = DXGI_FORMAT_UNKNOWN;
+        return DXGI_FORMAT_UNKNOWN;
+    }
+}
+
+ID3D11ShaderResourceView* prepare_depth(ID3D11Device* device, ID3D11DeviceContext* context,
+                                        const depth::SceneFrame* scene,
+                                        depth::DepthViewportRect& out_vp) noexcept {
+    out_vp = {};
+    if (!device || !context || !scene || scene->result != depth::SceneResult::ready ||
+        !scene->texture())
+        return nullptr;
+    D3D11_TEXTURE2D_DESC dd{};
+    scene->texture()->GetDesc(&dd);
+    DXGI_FORMAT srv_format = DXGI_FORMAT_UNKNOWN;
+    const DXGI_FORMAT copy_format = typeless_depth(dd.Format, srv_format);
+    if (copy_format == DXGI_FORMAT_UNKNOWN || dd.SampleDesc.Count != 1 || dd.ArraySize != 1)
+        return nullptr;
+    const depth::DepthViewportRect vp =
+        (scene->viewport.valid() && scene->viewport.tex_w == dd.Width &&
+         scene->viewport.tex_h == dd.Height)
+            ? scene->viewport
+            : depth::DepthViewportRect::full(dd.Width, dd.Height);
+    if (!vp.valid())
+        return nullptr;
+    if (gDepth.device.Get() != device || !gDepth.texture || gDepth.width != vp.vp_w ||
+        gDepth.height != vp.vp_h || gDepth.format != copy_format) {
+        gDepth.reset();
+        D3D11_TEXTURE2D_DESC d = dd;
+        d.Width = vp.vp_w;
+        d.Height = vp.vp_h;
+        d.Format = copy_format;
+        d.MipLevels = 1;
+        d.Usage = D3D11_USAGE_DEFAULT;
+        d.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        d.CPUAccessFlags = 0;
+        d.MiscFlags = 0;
+        D3D11_SHADER_RESOURCE_VIEW_DESC sv{};
+        sv.Format = srv_format;
+        sv.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+        sv.Texture2D.MipLevels = 1;
+        if (FAILED(device->CreateTexture2D(&d, nullptr, gDepth.texture.GetAddressOf())) ||
+            FAILED(device->CreateShaderResourceView(gDepth.texture.Get(), &sv,
+                                                    gDepth.srv.GetAddressOf()))) {
+            gDepth.reset();
+            return nullptr;
+        }
+        gDepth.device = device;
+        gDepth.width = vp.vp_w;
+        gDepth.height = vp.vp_h;
+        gDepth.format = copy_format;
+    }
+    if (vp.is_subrect()) {
+        const D3D11_BOX box{vp.vp_x, vp.vp_y, 0, vp.vp_x + vp.vp_w, vp.vp_y + vp.vp_h, 1};
+        context->CopySubresourceRegion(gDepth.texture.Get(), 0, 0, 0, 0, scene->texture(), 0, &box);
+    } else {
+        context->CopyResource(gDepth.texture.Get(), scene->texture());
+    }
+    out_vp = vp;
+    return gDepth.srv.Get();
+}
+
+void update_calibration(ID3D11Device* device, ID3D11DeviceContext* context,
+                        const depth::SceneFrame* scene,
+                        const depth::DepthViewportRect& vp) noexcept {
+    if (!device || !context || !scene || !vp.valid())
+        return;
+    if (gCalib.device.Get() != device) {
+        gCalib.reset();
+        gCalib.device = device;
+    }
+    if (gCalib.valid && gCalib.valid_vp != vp)
+        gCalib.valid = false;
+    if (gCalib.pending) {
+        bool stalled = false;
+        bool have = false, ambiguous = false;
+        depth::Projection chosen{};
+        for (std::uint32_t i = 0; i < gCalib.count; ++i) {
+            D3D11_MAPPED_SUBRESOURCE mapped{};
+            const HRESULT hr = context->Map(gCalib.buffers[i].Get(), 0, D3D11_MAP_READ,
+                                            D3D11_MAP_FLAG_DO_NOT_WAIT, &mapped);
+            if (hr == DXGI_ERROR_WAS_STILL_DRAWING) {
+                stalled = true;
+                break;
+            }
+            if (FAILED(hr))
+                continue;
+            depth::Projection cand{};
+            const bool ok = depth::read_per_view_projection(mapped.pData, gCalib.bytes[i],
+                                                            gCalib.pending_vp, cand);
+            context->Unmap(gCalib.buffers[i].Get(), 0);
+            if (!ok)
+                continue;
+            if (!have) {
+                chosen = cand;
+                have = true;
+            } else {
+                ambiguous |= chosen.inverse_z != cand.inverse_z ||
+                             chosen.viewport_min != cand.viewport_min ||
+                             chosen.viewport_max != cand.viewport_max;
+            }
+        }
+        if (stalled)
+            return;
+        gCalib.pending = false;
+        if (have && !ambiguous && gCalib.pending_vp == vp) {
+            gCalib.projection = chosen;
+            gCalib.valid_vp = vp;
+            gCalib.valid = true;
+        }
+    }
+    std::array<depth::ProjectionBuffer, kCalibSlots> inputs{};
+    const std::size_t n = scene->calibration(inputs.data(), inputs.size());
+    std::uint32_t copied = 0;
+    for (std::size_t i = 0; i < n && copied < kCalibSlots; ++i) {
+        const auto& in = inputs[i];
+        if (!in.buffer)
+            continue;
+        D3D11_BUFFER_DESC bd{};
+        in.buffer->GetDesc(&bd);
+        if (in.offset > bd.ByteWidth)
+            continue;
+        const std::uint32_t avail = bd.ByteWidth - in.offset;
+        const std::uint32_t sz = (std::min)(640u, in.bytes ? (std::min)(in.bytes, avail) : avail);
+        if (sz < 464)
+            continue;
+        if (!gCalib.buffers[copied] || gCalib.bytes[copied] != sz) {
+            gCalib.buffers[copied].Reset();
+            D3D11_BUFFER_DESC sd{};
+            sd.ByteWidth = sz;
+            sd.Usage = D3D11_USAGE_STAGING;
+            sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+            if (FAILED(device->CreateBuffer(&sd, nullptr, gCalib.buffers[copied].GetAddressOf())))
+                continue;
+            gCalib.bytes[copied] = sz;
+        }
+        const D3D11_BOX box{in.offset, 0, 0, in.offset + sz, 1, 1};
+        context->CopySubresourceRegion(gCalib.buffers[copied].Get(), 0, 0, 0, 0, in.buffer, 0,
+                                       &box);
+        ++copied;
+    }
+    if (copied > 0) {
+        gCalib.count = copied;
+        gCalib.pending_vp = vp;
+        gCalib.pending = true;
+    }
+}
 
 std::string lut_key(const pfx::Settings& s) {
     if (s.preset == pfx::kPresetCustom)
@@ -172,6 +380,11 @@ bool lut_error(char* out, std::size_t size) noexcept {
     return true;
 }
 
+bool wants_scene_depth() noexcept {
+    const auto w2 = editor_wave2_post_fx();
+    return w2 && (w2->god_rays() || w2->peaking());
+}
+
 bool wants_render() noexcept {
     const auto settings = current();
     const auto w2 = editor_wave2_post_fx();
@@ -181,13 +394,17 @@ bool wants_render() noexcept {
             gResolveRenderer.note_idle_frame();
         return true;
     }
-    gRenderer.note_idle_frame();
+    if (gRenderer.note_idle_frame() && !wants_scene_depth()) {
+        gDepth.reset();
+        gCalib.reset();
+    }
     gResolveRenderer.note_idle_frame();
     return false;
 }
 
 void render(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11RenderTargetView* target,
-            bool layered_export, bool is_pip_capture, float fov_override) noexcept {
+            bool layered_export, bool is_pip_capture, float fov_override,
+            const depth::SceneFrame* scene_sample) noexcept {
     try {
         auto settings = current();
         const auto w2 = editor_wave2_post_fx();
@@ -202,8 +419,13 @@ void render(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11RenderTarg
         Microsoft::WRL::ComPtr<ID3D11Texture2D> back_buffer;
         if (!resource || FAILED(resource.As(&back_buffer)))
             return;
-        if (rays)
-            gRenderer.render_god_rays(device, context, back_buffer.Get(), nullptr, *w2);
+        if (rays) {
+            depth::DepthViewportRect vp{};
+            ID3D11ShaderResourceView* depth_srv = prepare_depth(device, context, scene_sample, vp);
+            pfx::DepthParams dp{};
+            dp.reversed_z = true;
+            gRenderer.render_god_rays(device, context, back_buffer.Get(), depth_srv, *w2, dp);
+        }
         if (!pfx_on)
             return;
         if (video::shutter_accumulating())
@@ -231,7 +453,8 @@ void render(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11RenderTarg
 }
 
 void render_viewfinder(ID3D11Device* device, ID3D11DeviceContext* context,
-                       ID3D11RenderTargetView* target) noexcept {
+                       ID3D11RenderTargetView* target,
+                       const depth::SceneFrame* scene_sample) noexcept {
     try {
         const auto w2 = editor_wave2_post_fx();
         if (!w2 || !w2->viewfinder_active() || !device || !context || !target)
@@ -244,11 +467,24 @@ void render_viewfinder(ID3D11Device* device, ID3D11DeviceContext* context,
         Microsoft::WRL::ComPtr<ID3D11Texture2D> back_buffer;
         if (!resource || FAILED(resource.As(&back_buffer)))
             return;
-        const auto cam = editor_wave2_camera();
-        const float near_clip = (cam && cam->clip_override()) ? cam->near_clip : 4.0f;
-        const float far_clip = (cam && cam->clip_override()) ? cam->far_clip : 24000.0f;
-        gRenderer.render_viewfinder(device, context, back_buffer.Get(), nullptr, *w2, near_clip,
-                                    far_clip);
+        ID3D11ShaderResourceView* depth_srv = nullptr;
+        pfx::DepthParams dp{};
+        dp.reversed_z = true;
+        if (w2->peaking() && scene_sample) {
+            depth::DepthViewportRect vp{};
+            depth_srv = prepare_depth(device, context, scene_sample, vp);
+            if (depth_srv) {
+                update_calibration(device, context, scene_sample, vp);
+                if (gCalib.valid && gCalib.valid_vp == vp && gCalib.projection.valid()) {
+                    dp.has_projection = true;
+                    for (int i = 0; i < 4; ++i)
+                        dp.inv_z[i] = static_cast<float>(gCalib.projection.inverse_z[i]);
+                    dp.vp_min = static_cast<float>(gCalib.projection.viewport_min);
+                    dp.vp_max = static_cast<float>(gCalib.projection.viewport_max);
+                }
+            }
+        }
+        gRenderer.render_viewfinder(device, context, back_buffer.Get(), depth_srv, *w2, dp);
     } catch (...) {
     }
 }
@@ -275,6 +511,8 @@ void render_resolved(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11T
 }
 
 void release() noexcept {
+    gDepth.reset();
+    gCalib.reset();
     gRenderer.release();
     gResolveRenderer.release();
 }

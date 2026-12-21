@@ -242,6 +242,82 @@ void check(D3D_DRIVER_TYPE driver, DXGI_FORMAT format, DXGI_FORMAT view_format) 
                 std::strstr(queue.diagnostic(), "conflicting camera calibrations"),
             "Conflicting temporal offsets were resolved by binding order");
     queue.reset();
+    // Sub-rect crop readback (Case 1 <100% render scale) and 8K (512 MiB cap) admission.
+    if (driver == D3D_DRIVER_TYPE_WARP && format == DXGI_FORMAT_R32_TYPELESS) {
+        D3D11_TEXTURE2D_DESC sub_desc{};
+        sub_desc.Width = 128;
+        sub_desc.Height = 96;
+        sub_desc.MipLevels = sub_desc.ArraySize = sub_desc.SampleDesc.Count = 1;
+        sub_desc.Format = DXGI_FORMAT_R32_TYPELESS;
+        sub_desc.Usage = D3D11_USAGE_DEFAULT;
+        sub_desc.BindFlags = D3D11_BIND_DEPTH_STENCIL;
+        Com<ID3D11Texture2D> sub_tex;
+        require(SUCCEEDED(device.p->CreateTexture2D(&sub_desc, nullptr, &sub_tex.p)),
+                "Create sub-rect depth failed");
+        D3D11_DEPTH_STENCIL_VIEW_DESC sub_dsv_desc{};
+        sub_dsv_desc.Format = DXGI_FORMAT_D32_FLOAT;
+        sub_dsv_desc.ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2D;
+        Com<ID3D11DepthStencilView> sub_dsv;
+        require(SUCCEEDED(device.p->CreateDepthStencilView(sub_tex.p, &sub_dsv_desc, &sub_dsv.p)),
+                "Create sub-rect DSV failed");
+        context.p->ClearDepthStencilView(sub_dsv.p, D3D11_CLEAR_DEPTH, 0.5f, 0);
+        const DepthViewportRect sub_vp{128, 96, 16, 8, 80, 64};
+        std::array<unsigned char, 1024> sub_cb{};
+        const auto put_s = [&sub_cb](unsigned offset, float value) {
+            std::memcpy(sub_cb.data() + 128 + offset, &value, 4);
+        };
+        for (unsigned offset : {128u, 148u, 168u, 188u, 192u, 212u, 372u, 436u})
+            put_s(offset, 1);
+        put_s(236, 7.0f);
+        put_s(248, -1.0f);
+        put_s(260, -1.0f);
+        put_s(264, 1.0f / 7.0f);
+        put_s(320, 16.0f);
+        put_s(324, 8.0f);
+        put_s(328, 80.0f);
+        put_s(332, 64.0f);
+        put_s(336, 1.0f / 80.0f);
+        put_s(340, 1.0f / 64.0f);
+        put_s(376, 7.0f);
+        put_s(380, std::numeric_limits<float>::infinity());
+        put_s(456, -1.0f);
+        context.p->UpdateSubresource(calibration.p, 0, nullptr, sub_cb.data(), 0, 0);
+        ProjectionBuffer sub_bindings[] = {{calibration.p, 128, 640}};
+        Frame sub_frame{80, 64, 9, 3.0, {}, 0, sub_vp};
+        require(queue.enqueue(device.p, context.p, sub_tex.p, sub_frame, sub_bindings, 1) ==
+                    ReadbackResult::ready,
+                "Sub-rect depth enqueue failed");
+        context.p->Flush();
+        RawFrame sub_raw;
+        auto sub_res = ReadbackResult::pending;
+        const auto sub_end = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (sub_res == ReadbackResult::pending && std::chrono::steady_clock::now() < sub_end) {
+            sub_res = queue.poll(context.p, sub_raw);
+            if (sub_res == ReadbackResult::pending)
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        require(sub_res == ReadbackResult::ready && sub_raw.frame.width == 80 &&
+                    sub_raw.frame.height == 64 && sub_raw.pixels.size() == 80 * 64 * 4,
+                "Sub-rect depth readback did not crop cleanly to active viewport");
+        queue.reset();
+
+        // 8K (7680x4320, 132.7 MiB/frame) must be admitted within the 512 MiB cap.
+        D3D11_TEXTURE2D_DESC desc_8k{};
+        desc_8k.Width = 7680;
+        desc_8k.Height = 4320;
+        desc_8k.MipLevels = desc_8k.ArraySize = desc_8k.SampleDesc.Count = 1;
+        desc_8k.Format = DXGI_FORMAT_R32_TYPELESS;
+        desc_8k.Usage = D3D11_USAGE_DEFAULT;
+        desc_8k.BindFlags = D3D11_BIND_DEPTH_STENCIL;
+        Com<ID3D11Texture2D> tex_8k;
+        require(SUCCEEDED(device.p->CreateTexture2D(&desc_8k, nullptr, &tex_8k.p)),
+                "Create 8K depth texture failed");
+        Frame frame_8k{7680, 4320, 1, 1.0, {{0, -1, 1.0 / 7.0, 0}, 0, 1}};
+        require(queue.enqueue(device.p, context.p, tex_8k.p, frame_8k, nullptr, 0) ==
+                    ReadbackResult::ready,
+                "8K depth readback was rejected by legacy 128 MiB staging cap");
+        queue.reset();
+    }
 }
 }
 int main(int argc, char**) {

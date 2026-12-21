@@ -40,6 +40,39 @@ class NumericBoundaryTests(unittest.TestCase):
             matte, color = screenshot.write_hero_stills(2, 1, pixels, folder)
             self.assertEqual(png_rows(matte)[1], b'\0\xff\xff\0\0')
             self.assertEqual(png_rows(color)[1], b'\0\0\0\0\xff\0\0\0\0')
+            # B05 parity: vectorized NumPy path must match scalar _preview_channel bit-for-bit.
+            from dolly import player_layer
+            samples = [
+                (0.0, 0.0, 0.0, 0.0),
+                (float('nan'), float('-inf'), float('inf'), 0.0),
+                (-0.5, 0.0, 0.001, 0.25),
+                (0.1, 0.5, 2.5, 0.5),
+                (10.0, 100.0, 500.0, 1.0),
+                (0.0005, 0.003, 0.18, 0.75),
+                (0.015, 0.33, 0.99, 0.999),
+                (0.0, 1.0, 4.0, 0.125),
+            ]
+            raw = b''.join(struct.pack('<4e', *px) for px in samples)
+            v_matte, v_color = screenshot.write_hero_stills(len(samples), 1, raw, folder)
+            expected_matte = bytearray(b'\0')
+            expected_color = bytearray(b'\0')
+            unpacked = struct.unpack('<%de' % (len(samples) * 4), raw)
+            for i in range(len(samples)):
+                r, g, b, a = unpacked[i * 4:i * 4 + 4]
+                if a <= 0:
+                    expected_matte.extend(b'\0\0')
+                    expected_color.extend(b'\0\0\0\0')
+                else:
+                    a = min(a, 1.0)
+                    expected_matte.extend(struct.pack('>H', round(a * 65535)))
+                    expected_color.extend(bytes((
+                        player_layer._preview_channel(r / a),
+                        player_layer._preview_channel(g / a),
+                        player_layer._preview_channel(b / a),
+                        round(a * 255),
+                    )))
+            self.assertEqual(png_rows(v_matte)[1], bytes(expected_matte))
+            self.assertEqual(png_rows(v_color)[1], bytes(expected_color))
 
     def test_camera_comparison_rejects_overflow_and_preserves_tolerance(self):
         huge = 1e308

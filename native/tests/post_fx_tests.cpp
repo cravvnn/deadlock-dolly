@@ -671,7 +671,7 @@ void gpu_tests() {
         };
         // Synthetic twilight sky with bright sun disc + dark foreground pillar occluder.
         Image scene(std::size_t(w) * h, 0xff1a1612u);
-        std::vector<float> depth(std::size_t(w) * h, 0.0005f); // reversed-Z far sky
+        std::vector<float> depth(std::size_t(w) * h, 0.0f); // reversed-Z far sky
         for (UINT y = 0; y < h; ++y) {
             for (UINT x = 0; x < w; ++x) {
                 const float u = float(x) / float(w), v = float(y) / float(h);
@@ -689,7 +689,7 @@ void gpu_tests() {
                     r = 0.12f;
                     g = 0.13f;
                     b = 0.15f;
-                    depth[std::size_t(y) * w + x] = 0.0125f; // ~320 units linear depth
+                    depth[std::size_t(y) * w + x] = 0.0125f; // ~320 units linear depth (near=4)
                 }
                 const auto ch = [](float c) -> std::uint32_t {
                     return std::uint32_t(std::clamp(c, 0.0f, 1.0f) * 255.0f + 0.5f);
@@ -708,12 +708,26 @@ void gpu_tests() {
         gr.god_rays_sun_x = 0.72f;
         gr.god_rays_sun_y = 0.24f;
         gr.god_rays_tint = 0.25f;
+        pfx::DepthParams rev_dp{};
+        rev_dp.reversed_z = true;
         auto gr_tex = upload(gpu, scene, w, h);
         const bool gr_ok = renderer.render_god_rays(gpu.device.Get(), gpu.context.Get(),
-                                                    gr_tex.Get(), depth_srv.Get(), gr);
+                                                    gr_tex.Get(), depth_srv.Get(), gr, rev_dp);
         const auto gr_out = download(gpu, gr_tex.Get());
         expect(gr_ok && compare(gr_out, scene).mean > 0.5,
                "L3-16 DX11 WARP crepuscular god rays illuminate sky around occluder");
+
+        // B03 regression: reversed-Z near-plane foreground (d = 0.9995) MUST occlude
+        // god rays instead of being misclassified as sky by the legacy d > 0.9980 test.
+        std::vector<float> near_wall(std::size_t(w) * h, 0.9995f);
+        ComPtr<ID3D11ShaderResourceView> near_srv;
+        expect(make_depth_srv(near_wall, w, h, near_srv), "Near-plane depth SRV created");
+        auto gr_occ_tex = upload(gpu, scene, w, h);
+        const bool gr_occ_ok = renderer.render_god_rays(gpu.device.Get(), gpu.context.Get(),
+                                                        gr_occ_tex.Get(), near_srv.Get(), gr, rev_dp);
+        const auto gr_occ_out = download(gpu, gr_occ_tex.Get());
+        expect(gr_occ_ok && compare(gr_occ_out, scene).max <= 1,
+               "B03: reversed-Z near-plane foreground occludes god rays completely");
 
         wave2::PostFxExt vf{};
         vf.flags = wave2::kPfx2FocusPeaking | wave2::kPfx2Zebras;
@@ -722,12 +736,62 @@ void gpu_tests() {
         vf.focus_band = 0.25f;
         vf.peaking_strength = 0.90f;
         vf.zebra_threshold = 0.90f;
+        pfx::DepthParams calib_dp{};
+        calib_dp.reversed_z = true;
+        calib_dp.has_projection = true;
+        calib_dp.inv_z[0] = 0.0f;
+        calib_dp.inv_z[1] = -1.0f;
+        calib_dp.inv_z[2] = 1.0f / 4.0f;
+        calib_dp.inv_z[3] = 0.0f;
+        calib_dp.vp_min = 0.0f;
+        calib_dp.vp_max = 1.0f;
         auto vf_tex = upload(gpu, scene, w, h);
         const bool vf_ok = renderer.render_viewfinder(gpu.device.Get(), gpu.context.Get(),
-                                                      vf_tex.Get(), depth_srv.Get(), vf);
+                                                      vf_tex.Get(), depth_srv.Get(), vf, calib_dp);
         const auto vf_out = download(gpu, vf_tex.Get());
         expect(vf_ok && compare(vf_out, scene).mean > 0.5,
                "L3-04 DX11 WARP focus peaking & zebra viewfinder draws onto target");
+
+        // B03 regression: focus peaking with depth but missing calibration fails closed.
+        wave2::PostFxExt vf_peak_only = vf;
+        vf_peak_only.flags = wave2::kPfx2FocusPeaking;
+        pfx::DepthParams uncalib_dp{};
+        uncalib_dp.reversed_z = true;
+        uncalib_dp.has_projection = false;
+        auto vf_uncalib_tex = upload(gpu, scene, w, h);
+        const bool vf_uncalib_ok = renderer.render_viewfinder(
+            gpu.device.Get(), gpu.context.Get(), vf_uncalib_tex.Get(), depth_srv.Get(),
+            vf_peak_only, uncalib_dp);
+        expect(vf_uncalib_ok && compare(download(gpu, vf_uncalib_tex.Get()), scene).max <= 1,
+               "B03: uncalibrated focus peaking fails closed when depth calibration is absent");
+
+        // B03 regression: calibrated finite-far reversed-Z Projection::linearize
+        // (near=4, far=200 -> inv_z={0, -800, 196, 4}; at d=0.0125, dist=124.03 vs near/d=320).
+        pfx::DepthParams finite_dp{};
+        finite_dp.reversed_z = true;
+        finite_dp.has_projection = true;
+        finite_dp.inv_z[0] = 0.0f;
+        finite_dp.inv_z[1] = -800.0f;
+        finite_dp.inv_z[2] = 196.0f;
+        finite_dp.inv_z[3] = 4.0f;
+        finite_dp.vp_min = 0.0f;
+        finite_dp.vp_max = 1.0f;
+        wave2::PostFxExt vf_at_true = vf_peak_only;
+        vf_at_true.focus_distance = 124.0f;
+        vf_at_true.focus_band = 0.15f;
+        wave2::PostFxExt vf_at_wrong = vf_peak_only;
+        vf_at_wrong.focus_distance = 320.0f;
+        vf_at_wrong.focus_band = 0.15f;
+        auto vf_true_tex = upload(gpu, scene, w, h);
+        auto vf_wrong_tex = upload(gpu, scene, w, h);
+        renderer.render_viewfinder(gpu.device.Get(), gpu.context.Get(), vf_true_tex.Get(),
+                                   depth_srv.Get(), vf_at_true, finite_dp);
+        renderer.render_viewfinder(gpu.device.Get(), gpu.context.Get(), vf_wrong_tex.Get(),
+                                   depth_srv.Get(), vf_at_wrong, finite_dp);
+        const auto diff_true = compare(download(gpu, vf_true_tex.Get()), scene);
+        const auto diff_wrong = compare(download(gpu, vf_wrong_tex.Get()), scene);
+        expect(diff_true.mean > 0.2 && diff_wrong.max <= 1,
+               "B03: focus peaking uses calibrated Projection::linearize instead of near/d");
     }
 }
 

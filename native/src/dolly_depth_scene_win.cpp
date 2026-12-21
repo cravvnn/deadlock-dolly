@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <mutex>
@@ -130,6 +131,7 @@ void note_family(const char* name, std::uint32_t width, std::uint32_t height) no
 struct SceneResources {
     Com<ID3D11Texture2D> depth;
     std::uint32_t width = 0, height = 0;
+    DepthViewportRect viewport{};
     std::array<Com<ID3D11Buffer>, kBindings> buffers;
     std::array<std::uint32_t, kBindings> sizes{};
     std::size_t count = 0;
@@ -163,19 +165,32 @@ struct Event {
 void append_event(std::vector<Event>& events, Event event) {
     if (event.source) {
         const auto* target = event.source->depth.p;
-        events.erase(std::remove_if(events.begin(), events.end(),
-                                    [&](const Event& existing) {
-                                        if (!existing.source || existing.source->depth.p != target)
-                                            return false;
-                                        if (event.clear)
-                                            return existing.clear;
-                                        if (event.incompatible_view)
-                                            return existing.incompatible_view;
-                                        if (event.uncalibrated)
-                                            return existing.uncalibrated;
-                                        return true;
-                                    }),
-                     events.end());
+        bool keep_prior_viewport_mismatch = false;
+        if (!event.clear && !event.incompatible_view && !event.uncalibrated) {
+            for (auto it = events.rbegin(); it != events.rend(); ++it) {
+                if (!it->source || it->source->depth.p != target || it->uncalibrated)
+                    continue;
+                if (!it->clear && !it->incompatible_view &&
+                    it->source->viewport != event.source->viewport)
+                    keep_prior_viewport_mismatch = true;
+                break;
+            }
+        }
+        if (!keep_prior_viewport_mismatch) {
+            events.erase(std::remove_if(events.begin(), events.end(),
+                                        [&](const Event& existing) {
+                                            if (!existing.source || existing.source->depth.p != target)
+                                                return false;
+                                            if (event.clear)
+                                                return existing.clear;
+                                            if (event.incompatible_view)
+                                                return existing.incompatible_view;
+                                            if (event.uncalibrated)
+                                                return existing.uncalibrated;
+                                            return true;
+                                        }),
+                         events.end());
+        }
     }
     if (events.size() >= kMaxEvents) {
         note_failure("event budget");
@@ -336,6 +351,7 @@ struct SceneTracker::Impl {
                 frame.resources.reset();
                 frame.result = SceneResult::incompatible_view;
                 frame.width = frame.height = 0;
+                frame.viewport = {};
             }
             return;
         }
@@ -347,6 +363,7 @@ struct SceneTracker::Impl {
                 frame.resources.reset();
                 frame.result = SceneResult::missing;
                 frame.width = frame.height = 0;
+                frame.viewport = {};
             }
             return;
         }
@@ -355,7 +372,18 @@ struct SceneTracker::Impl {
                 frame.resources.reset();
                 frame.result = SceneResult::cleared;
                 frame.width = frame.height = 0;
+                frame.viewport = {};
             }
+            return;
+        }
+        if (frame.result == SceneResult::ready && frame.resources &&
+            frame.resources->depth.p == event.source->depth.p && frame.viewport.valid() &&
+            event.source->viewport != frame.viewport) {
+            note_failure("viewport overwrite");
+            frame.resources.reset();
+            frame.result = SceneResult::incompatible_view;
+            frame.width = frame.height = 0;
+            frame.viewport = {};
             return;
         }
         if (first_source.p) {
@@ -365,7 +393,7 @@ struct SceneTracker::Impl {
             if (!same && incoming_area < chosen_area)
                 return;
             if (!same && incoming_area == chosen_area) {
-                frame = {SceneResult::ambiguous, {}, 0, 0};
+                frame = {SceneResult::ambiguous, {}, 0, 0, {}};
                 return;
             }
             if (!same) {
@@ -381,7 +409,8 @@ struct SceneTracker::Impl {
             first_width = event.source->width;
             first_height = event.source->height;
         }
-        frame = {SceneResult::ready, event.source, event.source->width, event.source->height};
+        frame = {SceneResult::ready, event.source, event.source->width, event.source->height,
+                 event.source->viewport};
     }
     bool snapshot(ID3D11DeviceContext* context, SceneResources& target) {
         std::array<ID3D11Buffer*, kBindings> bindings{};
@@ -470,20 +499,36 @@ void SceneTracker::draw(ID3D11DeviceContext* context) noexcept {
         UINT count = 1;
         D3D11_VIEWPORT viewport{};
         context->RSGetViewports(&count, &viewport);
-        const bool full_viewport = count == 1 && viewport.TopLeftX == 0 &&
-                                   viewport.TopLeftY == 0 && viewport.Width == texture_width &&
-                                   viewport.Height == texture_height && viewport.MinDepth == 0 &&
-                                   viewport.MaxDepth == 1;
+        const auto aligned_int = [](float v) noexcept {
+            return std::isfinite(v) && v >= 0.0f && std::abs(v - std::round(v)) <= 0.001f;
+        };
+        DepthViewportRect vp_rect{};
+        bool valid_viewport = false;
+        if (count == 1 && viewport.MinDepth == 0.0f && viewport.MaxDepth == 1.0f &&
+            aligned_int(viewport.TopLeftX) && aligned_int(viewport.TopLeftY) &&
+            aligned_int(viewport.Width) && aligned_int(viewport.Height)) {
+            vp_rect.tex_w = texture_width;
+            vp_rect.tex_h = texture_height;
+            vp_rect.vp_x = static_cast<std::uint32_t>(std::lround(viewport.TopLeftX));
+            vp_rect.vp_y = static_cast<std::uint32_t>(std::lround(viewport.TopLeftY));
+            vp_rect.vp_w = static_cast<std::uint32_t>(std::lround(viewport.Width));
+            vp_rect.vp_h = static_cast<std::uint32_t>(std::lround(viewport.Height));
+            const bool full_viewport = vp_rect.vp_x == 0 && vp_rect.vp_y == 0 &&
+                                       vp_rect.vp_w == texture_width &&
+                                       vp_rect.vp_h == texture_height;
+            const bool scaled_subrect = vp_rect.valid() && vp_rect.vp_w >= 64 && vp_rect.vp_h >= 64;
+            valid_viewport = vp_rect.valid() && (full_viewport || scaled_subrect);
+        }
         const bool reversed_test = desc.DepthFunc == D3D11_COMPARISON_GREATER_EQUAL ||
                                    desc.DepthFunc == D3D11_COMPARISON_GREATER;
         const bool value_preserving = desc.DepthFunc == D3D11_COMPARISON_EQUAL;
-        const bool supported = full_viewport && reversed_test;
-        const bool harmless = full_viewport && value_preserving;
+        const bool supported = valid_viewport && reversed_test;
+        const bool harmless = valid_viewport && value_preserving;
         std::lock_guard<std::mutex> lock(impl->mutex);
         impl->note_target(texture.p);
         if (!supported && !harmless &&
             (!impl->first_source.p || impl->first_source.p == texture.p)) {
-            if (full_viewport) {
+            if (valid_viewport) {
                 char reason[64]{};
                 std::snprintf(reason, sizeof(reason), "depth function=%s",
                               comparison_name(desc.DepthFunc));
@@ -500,18 +545,21 @@ void SceneTracker::draw(ID3D11DeviceContext* context) noexcept {
         const bool reused = supported && !record->events.empty() &&
                             !record->events.back().clear &&
                             !record->events.back().incompatible_view &&
-                            record->events.back().source->depth.p == texture.p;
+                            record->events.back().source->depth.p == texture.p &&
+                            record->events.back().source->viewport == vp_rect;
         std::shared_ptr<SceneResources> snapshot;
         if (reused) {
             snapshot = record->events.back().source;
             snapshot->width = texture_width;
             snapshot->height = texture_height;
+            snapshot->viewport = vp_rect;
         } else {
             snapshot = std::make_shared<SceneResources>();
             snapshot->depth.p = texture.p;
             texture.p->AddRef();
             snapshot->width = texture_width;
             snapshot->height = texture_height;
+            snapshot->viewport = vp_rect;
         }
         const bool usable = supported && impl->snapshot(context, *snapshot);
         const bool uncalibrated = supported && !usable;
