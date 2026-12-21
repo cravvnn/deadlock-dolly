@@ -1079,6 +1079,10 @@ private:
     void draw_curve_workspace(const EditorSnapshot& state, const EditorCameraList& list);
     void draw_curve_anim_workspace(const EditorSnapshot& state, const EditorCameraList& list);
     void draw_curve_speed_workspace(const EditorSnapshot& state, const EditorCameraList& list);
+    void send_curve_undo_redo(std::uint32_t revision, bool redo);
+    void toggle_curve_playback(const EditorSnapshot& state, const EditorCameraList& list,
+                               const anim::Timeline* stage_tl, bool can_stage_play,
+                               bool can_replay_play, bool can_stop_replay, bool rewind_stage_end);
     bool draw_dock_modes();
     void draw_anim_workspace(const EditorSnapshot& state);
     bool anim_view_ = false;

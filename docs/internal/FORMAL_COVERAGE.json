@@ -1611,7 +1611,7 @@
     },
     {
       "path": "dolly/curve_workspace.py",
-      "sha256": "00fe0c30074a961bbdd673d044f0b2afe19c14a0f4c58761a766011590cad846",
+      "sha256": "cba49592a2bf468dc271c9bbd0b789974ce3faccc0a0995c3de5c5872c0a8ee3",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "stateful partial/open",
@@ -14651,7 +14651,7 @@
     },
     {
       "path": "native/src/dolly_curve_panel.cpp",
-      "sha256": "61b841cfba30ffb77e5eef08bf16dc8b315d93f32201b11c53ec10e7df873acc",
+      "sha256": "f9d26320adebcd6d8793cc97cbb8c4bbdaafefa5893a61248507d450289c6068",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -15475,7 +15475,7 @@
     },
     {
       "path": "native/src/dolly_overlay_panel.hpp",
-      "sha256": "abfbdd4092800b8fe0108a112ad1ccb30d3ae6cc4fc2777fb36aa4b6b97a07f2",
+      "sha256": "5638a4518d52592b60e22b0b7fc94c525e18ac51fef94fe2a4d5ac8bbafca4ff",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
