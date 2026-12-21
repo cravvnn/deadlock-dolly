@@ -93,6 +93,14 @@ void OverlayPanel::handle_studio_hotkeys(const EditorSnapshot& state) {
             studio_palette_open_ = false;
             return;
         }
+        if (!typing && !rail_drawers_open() && !curve_gesture_active() &&
+            !sandbox_interaction_active() &&
+            !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId) && sandbox_has_selection()) {
+            const auto scene_ptr = editor_scene_sandbox_snapshot();
+            clear_sandbox_selection(scene_ptr.get(), ImGui::GetTime());
+            escape_handled_frame_ = ImGui::GetFrameCount();
+            return;
+        }
     }
 
     const EditorBinding settings_binding = editor_scene_key(SceneKey::Settings);
@@ -511,12 +519,7 @@ void OverlayPanel::draw_studio_palette(const EditorSnapshot& state) {
             } else if (e.arg == 5) {
                 d.send(EditorAction::SaveShot, 0);
             } else if (e.arg == 6) {
-                sandbox.selected = ~0u;
-                sandbox.multi_select_mask = 0;
-                sandbox.select_pending = true;
-                sandbox.select_pending_seq = scene_ptr ? scene_ptr->sequence : 0;
-                sandbox.select_pending_until = ImGui::GetTime() + 1.0;
-                d.send(EditorAction::SceneSandboxSelect, -1);
+                clear_sandbox_selection(scene_ptr.get(), ImGui::GetTime());
             } else if (e.arg == 8) {
                 studio_settings_open_ = true;
                 studio_settings_focus_ = true;

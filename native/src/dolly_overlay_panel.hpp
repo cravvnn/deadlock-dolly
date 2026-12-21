@@ -87,6 +87,7 @@ public:
                studio_collab_open_ || studio_swap_open();
     }
     bool studio_swap_open() const noexcept;
+    bool sandbox_has_selection() const noexcept;
     bool curve_gesture_active() const noexcept {
         return curve_anim_drag_.active || curve_bezier_drag_.active ||
                curve_camera_ease_drag_.active || curve_scrubbing_ || curve_anim_scrubbing_ ||
@@ -732,6 +733,7 @@ private:
     void update_viewport_fly(const EditorSnapshot& state, bool over_chrome, bool cancel);
     void sync_sandbox_selection(const SceneSandboxConfig& scene, unsigned scene_count,
                                 bool published, double now);
+    void clear_sandbox_selection(const SceneSandboxConfig* scene, double now) noexcept;
     void draw_kara_transport(const EditorSnapshot& state);
     void draw_replay_loop_handles(const EditorSnapshot& state, const ReplayLoopFrame& frame);
     bool draw_replay_loop_lane(const EditorSnapshot& state, const ReplayLoopFrame& frame,

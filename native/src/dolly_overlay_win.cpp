@@ -1400,7 +1400,8 @@ void render_overlay(IDXGISwapChain* chain) {
             panel_ui.draw_camera_pip(state);
             pip_drawn = panel_ui.pip_open();
             rail_drawers_open.store(
-                panel_ui.rail_drawers_open() || panel_ui.curve_gesture_active(),
+                panel_ui.rail_drawers_open() || panel_ui.curve_gesture_active() ||
+                    panel_ui.sandbox_has_selection(),
                 std::memory_order_release);
         }
     }

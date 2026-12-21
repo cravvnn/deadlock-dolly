@@ -1313,6 +1313,118 @@ static void stage_ui_captures(const char* output) {
         dolly::scene_sandbox_stub = saved_scene;
         dolly::stage_constraints_stub = saved_cons;
         settle(4);
+
+        // 5. Stage prop deselection: empty-space click, Esc cascade, Deselect button, and
+        //    freeing the MMB orbit pivot away from the placed prop's XYZ orb.
+        {
+            dolly::scene_sandbox_stub = saved_scene;
+            dolly::scene_sandbox_stub.selected = 0; // Crate prop at (300, -150, -20)
+            dolly::scene_sandbox_stub.sequence += 2;
+            panel.close_rail_drawers();
+            settle(20);
+            require(panel.sandbox_selection() == 0 && panel.sandbox_has_selection(),
+                    "Stage deselect: crate was not selected");
+            // Empty-space left click deselects the prop and emits SceneSandboxSelect(-1).
+            observed_actions.clear();
+            const ImVec2 empty_vp(1400.0f, 180.0f);
+            io.AddMousePosEvent(empty_vp.x, empty_vp.y);
+            settle(2);
+            io.AddMouseButtonEvent(0, true);
+            frame();
+            require(panel.sandbox_pointer_consumed(),
+                    "Stage deselect: empty-space click was not consumed");
+            io.AddMouseButtonEvent(0, false);
+            frame();
+            require(panel.sandbox_selection() == ~0u && !panel.sandbox_has_selection(),
+                    "Stage deselect: empty-space click did not clear selection");
+            const auto* sel_act = find_act(observed_actions, dolly::EditorAction::SceneSandboxSelect);
+            require(sel_act && sel_act->value == -1.0,
+                    "Stage deselect: empty-space click did not emit SceneSandboxSelect(-1)");
+            dolly::scene_sandbox_stub.selected = dolly::scene_sandbox::kAllSelected;
+            dolly::scene_sandbox_stub.sequence += 2;
+            settle(4);
+
+            // With no prop selected, MMB orbit pivots in front of the camera instead of the crate.
+            dolly::orbit_steps.clear();
+            io.AddMousePosEvent(empty_vp.x, empty_vp.y);
+            settle(2);
+            io.AddMouseButtonEvent(2, true);
+            frame();
+            io.AddMousePosEvent(empty_vp.x + 20.0f, empty_vp.y);
+            frame();
+            require(!dolly::orbit_steps.empty(), "Stage deselect: MMB orbit did not run when deselected");
+            const auto& step = dolly::orbit_steps.back();
+            const double crate_dist = std::hypot(step.pivot[0] - 300.0, step.pivot[1] - (-150.0));
+            require(crate_dist > 50.0,
+                    "Stage deselect: orbit pivot stayed locked on the deselected prop");
+            io.AddMouseButtonEvent(2, false);
+            settle(2);
+
+            // Esc cascade: with Scene drawer open, first Esc closes drawer (keeping selection),
+            // second Esc deselects the prop.
+            dolly::scene_sandbox_stub.selected = 0;
+            dolly::scene_sandbox_stub.sequence += 2;
+            settle(4);
+            if (auto* pill = find("##rail-tab6")) {
+                ctx->NavNextActivateId = pill->GetID("##rail-button");
+                frame();
+                settle(30);
+            }
+            require(panel.rail_scene_drawer_open() && panel.sandbox_selection() == 0,
+                    "Stage deselect: Scene drawer did not open with crate selected");
+            panel.escape_rail_drawers();
+            settle(12);
+            require(!panel.rail_scene_drawer_open() && panel.sandbox_selection() == 0,
+                    "Stage deselect: first Esc did not close the drawer while keeping selection");
+            observed_actions.clear();
+            panel.escape_rail_drawers();
+            frame();
+            require(panel.sandbox_selection() == ~0u,
+                    "Stage deselect: second Esc did not deselect the prop");
+            const auto* esc_act = find_act(observed_actions, dolly::EditorAction::SceneSandboxSelect);
+            require(esc_act && esc_act->value == -1.0,
+                    "Stage deselect: Esc did not emit SceneSandboxSelect(-1)");
+
+            // Scene drawer Deselect button clears selection cleanly.
+            dolly::scene_sandbox_stub.selected = 0;
+            dolly::scene_sandbox_stub.sequence += 2;
+            settle(4);
+            if (auto* pill = find("##rail-tab6")) {
+                ctx->NavNextActivateId = pill->GetID("##rail-button");
+                frame();
+                settle(30);
+            }
+            const auto desel_acts = activate(6, "Deselect##sandbox-deselect");
+            const auto* btn_act = find_act(desel_acts, dolly::EditorAction::SceneSandboxSelect);
+            require(btn_act && btn_act->value == -1.0 && panel.sandbox_selection() == ~0u,
+                    "Stage deselect: Deselect button did not clear selection");
+
+            // Rig drawer open on a character rig: empty-space click must NOT drop the character.
+            dolly::scene_sandbox_stub.selected = 1; // Character rig
+            dolly::scene_sandbox_stub.sequence += 2;
+            panel.close_rail_drawers();
+            settle(40);
+            if (auto* pill = find("##rail-tab7")) {
+                ctx->NavNextActivateId = pill->GetID("##rail-button");
+                frame();
+                settle(40);
+            }
+            require(panel.rail_rig_drawer_open() && panel.sandbox_selection() == 1,
+                    "Stage deselect: Rig drawer did not open with character selected");
+            observed_actions.clear();
+            io.AddMousePosEvent(empty_vp.x, empty_vp.y);
+            settle(2);
+            io.AddMouseButtonEvent(0, true);
+            frame();
+            io.AddMouseButtonEvent(0, false);
+            frame();
+            require(panel.sandbox_selection() == 1 && observed_actions.empty(),
+                    "Stage deselect: empty click in Rig drawer unexpectedly dropped the character");
+
+            panel.close_rail_drawers();
+            dolly::scene_sandbox_stub = saved_scene;
+            settle(4);
+        }
     }
     io.AddMousePosEvent(-100, -100);
     settle(2);

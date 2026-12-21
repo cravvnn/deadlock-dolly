@@ -1253,7 +1253,7 @@ void OverlayPanel::update_viewport_orbit(const EditorSnapshot& state, bool over_
         }
     }
     if (camera_live && io.MouseWheel != 0.0f && !over_chrome && !gesture &&
-        (sandbox.selected < scene_count || rail_rig_drawer_open())) {
+        (sandbox.selected < scene_count || rail_rig_drawer_open() || orbit.active)) {
         OrbitStep step{};
         if (orbit.active) {
             for (int axis = 0; axis < 3; ++axis)
@@ -1718,6 +1718,7 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
     ImGui::SetCursorPos(ImVec2(0, 0));
     ImGui::InvisibleButton("##sandbox-scene-hit", ImGui::GetWindowSize(),
                            ImGuiButtonFlags_MouseButtonLeft);
+    const bool scene_hit_hovered = ImGui::IsItemHovered();
     if (sandbox.drag_active || gizmo_wheel_mode(sandbox))
         ImGui::SetKeyOwner(ImGuiKey_MouseWheelY, ImGui::GetItemID());
     const auto consume_wheel = [&] { io.MouseWheel = 0.0f; };
@@ -4156,6 +4157,46 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
             } else if (object_gizmo && may_move(index)) {
                 begin_gizmo_drag(scene.items[index], sandbox.tool == 3 ? 0 : sandbox.tool, -1,
                                  false);
+            }
+        } else if (!io.KeyShift && !sandbox.bone_picker.open() && !studio_palette_open_ &&
+                   !studio_settings_open_ && !studio_collab_open_ && !d.customise_open &&
+                   !d.shortcuts_open && scene_hit_hovered &&
+                   (sandbox.selected < scene_count || sandbox.multi_select_mask != 0)) {
+            bool over_ui_part = false;
+            auto hit_rect = [&](const ImVec4& rect) {
+                return rect.z > rect.x + .5f && rect.w > rect.y + .5f &&
+                       io.MousePos.x >= rect.x - 4 * scale &&
+                       io.MousePos.x <= rect.z + 4 * scale &&
+                       io.MousePos.y >= rect.y - 4 * scale &&
+                       io.MousePos.y <= rect.w + 4 * scale;
+            };
+            for (const ImVec4& rect : d.bar_part_rects) {
+                if (hit_rect(rect)) {
+                    over_ui_part = true;
+                    break;
+                }
+            }
+            if (!over_ui_part) {
+                for (const ImVec4& rect : rail_tab_rects_) {
+                    if (hit_rect(rect)) {
+                        over_ui_part = true;
+                        break;
+                    }
+                }
+            }
+            if (!over_ui_part) {
+                const bool rig_drawer_rig = rail_rig_drawer_open() &&
+                                            sandbox.selected < scene_count &&
+                                            scene.items[sandbox.selected].rig();
+                if (rig_drawer_rig) {
+                    if (sandbox.rig_bone_viewport_uid != 0) {
+                        sandbox.rig_bone_viewport_uid = 0;
+                        sandbox_pointer_consumed_ = true;
+                    }
+                } else {
+                    sandbox_pointer_consumed_ = true;
+                    clear_sandbox_selection(&scene, now);
+                }
             }
         }
     }

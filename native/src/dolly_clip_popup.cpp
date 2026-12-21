@@ -520,6 +520,17 @@ void OverlayPanel::escape_rail_drawers() noexcept {
         escape_handled_frame_ = esc_frame;
         return;
     }
+    if (rail_selected_ >= 0 || rail_paths_open_) {
+        close_rail_drawers();
+        return;
+    }
+    if (sandbox_has_selection()) {
+        const auto scene_ptr = editor_scene_sandbox_snapshot();
+        clear_sandbox_selection(scene_ptr.get(),
+                                ImGui::GetCurrentContext() ? ImGui::GetTime() : 0.0);
+        escape_handled_frame_ = esc_frame;
+        return;
+    }
     close_rail_drawers();
 }
 

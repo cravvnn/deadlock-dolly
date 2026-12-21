@@ -1016,6 +1016,24 @@ void OverlayPanel::sync_sandbox_selection(const SceneSandboxConfig& scene, unsig
     if (sandbox.selected != ~0u && sandbox.selected >= scene_count)
         sandbox.selected = ~0u;
 }
+bool OverlayPanel::sandbox_has_selection() const noexcept {
+    return rail_design_ && (rail_design_->sandbox.selected != ~0u ||
+                            rail_design_->sandbox.multi_select_mask != 0);
+}
+void OverlayPanel::clear_sandbox_selection(const SceneSandboxConfig* scene, double now) noexcept {
+    if (!rail_design_)
+        return;
+    auto& d = *rail_design_;
+    auto& sandbox = d.sandbox;
+    sandbox.selected = ~0u;
+    sandbox.multi_select_mask = 0;
+    sandbox.rig_bone_viewport_uid = 0;
+    sandbox.mirror_uid = 0;
+    sandbox.select_pending = true;
+    sandbox.select_pending_seq = scene ? scene->sequence : 0;
+    sandbox.select_pending_until = now + 1.0;
+    d.send(EditorAction::SceneSandboxSelect, -1);
+}
 namespace {
 namespace sr = scene_sandbox_runtime;
 using Clips = SandboxUiState::Clips;
@@ -8138,6 +8156,9 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                     k::EndPopupMenu();
                 }
                 if (k::BeginPopupMenu("##sandbox-more-popup")) {
+                    if (ImGui::MenuItem("Deselect", "Esc", false, selected_index < scene_count) &&
+                        !measuring)
+                        clear_sandbox_selection(&scene, now);
                     if (ImGui::MenuItem("Save scene", "Ctrl+S", false, !s.busy && !s.playing))
                         d.send(EditorAction::SaveShot, 0);
                     ImGui::PushStyleColor(ImGuiCol_Text, t::danger);
@@ -8311,6 +8332,8 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                                 (eff & ss::kRowPlayers) != 0, (eff & ss::kRowVolumetricFog) != 0);
                             if (d.send_pose(EditorAction::SceneSandboxSetFlags, index, {word}))
                                 sandbox.set_pending_flags(placed.uid, std::uint32_t(word), now);
+                        } else if (selected && !ImGui::GetIO().KeyShift) {
+                            clear_sandbox_selection(&scene, now);
                         } else {
                             sandbox.selected = index;
                             sandbox.select_pending = true;
@@ -8606,17 +8629,27 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                                 "never the Players layer.");
                         }
                     };
+                const float deselect_w =
+                    std::ceil(k::TextWidth("Deselect", k::Role::Small)) + 16.0f;
                 const std::string inspector_title =
                     sandbox_fit(item->name[0]        ? item->name
                                 : item->is_light     ? "Light"
                                 : item->plume()      ? "Plume"
                                 : item->fog_volume() ? "Fog volume"
                                                      : "Prop",
-                                k::Avail() - 80, k::Role::Title);
-                k::SectionTitle(inspector_title.c_str(),
-                                item->is_light || item->plume() || item->fog_volume()
-                                    ? "Drawn by Dolly and saved with the shot."
-                                    : "Places the stock model in the scene.");
+                                std::max(80.0f, k::Avail() - deselect_w - 30.0f), k::Role::Title);
+                k::BeginRow(26, 6);
+                k::Text(inspector_title.c_str(), t::text_primary, k::Role::Title, 18);
+                k::InfoIcon(item->is_light || item->plume() || item->fog_volume()
+                                ? "Drawn by Dolly and saved with the shot."
+                                : "Places the stock model in the scene.");
+                k::Spring(deselect_w);
+                if (k::Button("Deselect##sandbox-deselect", deselect_w, k::Btn::Quiet) &&
+                    !measuring)
+                    clear_sandbox_selection(&scene, now);
+                k::ItemTooltip("Deselect this object (Esc or click empty viewport space) to hide "
+                               "its gizmo and free the orbit pivot.");
+                k::EndRow();
                 k::VGap(15);
                 {
                     static const char* const kToolLabels[3]{"Move", "Rotate", "Scale"};
