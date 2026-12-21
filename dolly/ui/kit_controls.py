@@ -1072,6 +1072,45 @@ class RowLayout:
         self._notify()
         return widget
 
+    def combo(self, variable, values, *, width="fill", state="readonly", on_select=None, style="Kit.TCombobox"):
+        kw = {"textvariable": variable, "values": values, "style": style}
+        if state is not None:
+            kw["state"] = state
+        box = self.widget(ttk.Combobox(self.canvas, **kw), width=width)
+        if on_select is not None:
+            box.bind("<<ComboboxSelected>>", on_select, add="+")
+        return box
+
+    def entry(self, variable, *, width="fill", state="normal", style="Kit.TEntry",
+              on_return=None, on_commit=None, elide=False):
+        kw = {"textvariable": variable, "style": style}
+        if state != "normal":
+            kw["state"] = state
+        field = self.widget(ttk.Entry(self.canvas, **kw), width=width)
+        if elide:
+            kit_fields.elide_at_rest(field, variable)
+        if on_return is not None:
+            field.bind("<Return>", on_return, add="+")
+        if on_commit is not None:
+            field.bind("<Return>", on_commit, add="+")
+            field.bind("<FocusOut>", on_commit, add="+")
+        return field
+
+    def check(self, text="", variable=None, command=None, *, textvariable=None,
+              style="Kit.TCheckbutton", info=None):
+        kw = {"variable": variable, "style": style}
+        if textvariable is not None:
+            kw["textvariable"] = textvariable
+        else:
+            kw["text"] = text
+        if command is not None:
+            kw["command"] = command
+        box = self.widget(ttk.Checkbutton(self.canvas, **kw))
+        if info:
+            self.gap(5)
+            self.info(info)
+        return box
+
     def button(self, text, command=None, *, kind="secondary", state="normal", width=None):
         button = CanvasButton(self.canvas, text=text, command=command, kind=kind, scale=self.scale,
                               plate=self.plate, width=width, state=state, surface=self.surface)

@@ -120,9 +120,8 @@ class SettingsPage:
 
         updates = self.updates_card = page.add_card("Updates")
         row = updates.row(height=18)
-        self.auto_updates_checkbox = row.widget(ttk.Checkbutton(
-            row.host, text="Automatically check for updates", variable=self.auto_updates,
-            command=commands.save_update_preference, style="Kit.TCheckbutton"))
+        self.auto_updates_checkbox = row.check("Automatically check for updates", self.auto_updates,
+                                               commands.save_update_preference)
         row.gap(5)
         self.updates_info = row.info(UPDATES_INFO)
         self.update_check_button, = self._buttons(updates, (("Check for updates", commands.check_updates),))
@@ -139,12 +138,9 @@ class SettingsPage:
         row = display.row()
         row.label("Desktop scale", width=LABEL_WIDTH)
         row.gap(10)
-        self.ui_scale_combo = row.widget(
-            ttk.Combobox(row.host, textvariable=self.ui_scale_choice, values=UI_SCALE_LABELS,
-                         state="readonly", style="Kit.TCombobox"),
-            width="fill")
-        if commands.save_ui_scale is not None:
-            self.ui_scale_combo.bind("<<ComboboxSelected>>", lambda _e: commands.save_ui_scale(), add="+")
+        self.ui_scale_combo = row.combo(
+            self.ui_scale_choice, UI_SCALE_LABELS,
+            on_select=(lambda _e: commands.save_ui_scale()) if commands.save_ui_scale is not None else None)
         if commands.restart_app is not None:
             row.gap(10)
             self.ui_scale_restart_button = row.button("Restart Dolly", commands.restart_app, width=LABEL_WIDTH)
@@ -164,10 +160,7 @@ class SettingsPage:
             trouble_buttons.append(("Refresh 3D character previews", commands.refresh_previews))
         for text, command in trouble_buttons:
             self._buttons(tools, ((text, command),))
-        row = tools.row(height=18)
-        self.show_log_checkbox = row.widget(ttk.Checkbutton(
-            row.host, text="Show log", variable=state.show_log, command=commands.toggle_log,
-            style="Kit.TCheckbutton"))
+        self.show_log_checkbox = tools.row(height=18).check("Show log", state.show_log, commands.toggle_log)
 
         game = self.game_card = page.add_card("Game & Files")
         self.game_path_entry, self.game_path_cover, _ = self._path_row(
@@ -185,10 +178,8 @@ class SettingsPage:
             "Some game output before the engine logger starts may be unavailable. "
             "Turn this off before a new launch to use standard game logging when troubleshooting."))
         self.nvidia_dlss = tk.BooleanVar(page, value=state.nvidia_dlss_initial)
-        row = dlss.row(height=18)
-        self.dlss_checkbox = row.widget(ttk.Checkbutton(
-            row.host, text="Enable NVIDIA DLSS support", variable=self.nvidia_dlss,
-            command=commands.save_dlss_preference, style="Kit.TCheckbutton"))
+        self.dlss_checkbox = dlss.row(height=18).check(
+            "Enable NVIDIA DLSS support", self.nvidia_dlss, commands.save_dlss_preference)
         dlss.text("Applies to the next launch. Then choose NVIDIA DLSS in the game's Video settings. "
                   "Requires a compatible NVIDIA GPU; affects previews and recorded Color video.", top=15)
 
@@ -208,18 +199,14 @@ class SettingsPage:
         presence = self.presence_card = page.add_card("Discord Rich Presence")
         self.discord_presence = tk.BooleanVar(page, value=state.discord_presence_initial)
         self.discord_status = tk.StringVar(page, value="Requires the Discord desktop app and activity sharing enabled in Discord.")
-        row = presence.row(height=18)
-        self.discord_presence_checkbox = row.widget(ttk.Checkbutton(
-            row.host, text="Show Dolly activity in Discord", variable=self.discord_presence,
-            command=commands.save_discord_preference, style="Kit.TCheckbutton"))
+        self.discord_presence_checkbox = presence.row(height=18).check(
+            "Show Dolly activity in Discord", self.discord_presence, commands.save_discord_preference)
         presence.text(textvariable=self.discord_status, top=15)
 
         mods = self.mods_card = page.add_card("Replay Mod Overrides")
         self.allow_mod_overrides = tk.BooleanVar(page, value=state.allow_mod_overrides_initial)
-        row = mods.row(height=18)
-        self.mod_overrides_checkbox = row.widget(ttk.Checkbutton(
-            row.host, text="Load installed mod overrides", variable=self.allow_mod_overrides,
-            command=commands.save_mod_preference, style="Kit.TCheckbutton"))
+        self.mod_overrides_checkbox = mods.row(height=18).check(
+            "Load installed mod overrides", self.allow_mod_overrides, commands.save_mod_preference)
         mods.text("Extra mods can change the captured view or override Dolly's interface hiding. "
                   "This applies to the next replay session.", top=15)
 
@@ -230,7 +217,7 @@ class SettingsPage:
         row = card.row()
         row.label(label, width=LABEL_WIDTH)
         row.gap(10)
-        entry = row.widget(ttk.Entry(row.host, textvariable=variable, style="Kit.TEntry"), width="fill")
+        entry = row.entry(variable)
         cover = elide_at_rest(entry, variable)
         row.gap(10)
         return entry, cover, row.button(button, command, width=LABEL_WIDTH)

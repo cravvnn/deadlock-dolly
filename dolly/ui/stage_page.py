@@ -763,52 +763,31 @@ class CanvasRail:
             self._repeat = None
 
 
-class StagePage(ttk.Frame):
+class _ScrollableCanvasPage(ttk.Frame):
 
-    CARD_MAX = 613
-    CARD_PAD = 20
-    CARD_GAP = 15
     CARD_RADIUS = 6
-    TITLE_GAP = 15
-    DISCLOSURE_GAP = 10
-    END_GAP = END_GAP          # under the viewport while the cards overflow (UPDATE 9)
 
-    def __init__(self, parent):
-        super().__init__(parent)
-        self.scale = s = ui_scale(self)
-        self.inset = px(s, self.CARD_PAD) + hairline(s)
-        self.card_width = px(s, self.CARD_MAX)
+    def _init_scroll_page(self, *, extra_backdrop=()):
+        self.scale = ui_scale(self)
+        t = ui_theme.TOKENS
         self.content_height = 0
-        self.canvas = tk.Canvas(self, background=ui_theme.TOKENS["bg"], highlightthickness=0,
-                                borderwidth=0, takefocus=0, yscrollincrement=WHEEL_UNIT_PIXELS)
+        self._foot_packed = False
+        self._view = (0.0, 1.0)
+        self.canvas = tk.Canvas(self, background=t["bg"], highlightthickness=0, borderwidth=0,
+                                takefocus=0, yscrollincrement=WHEEL_UNIT_PIXELS)
         self.canvas.pack(side="left", fill="y")
-        self.side = tk.Canvas(self, background=ui_theme.TOKENS["bg"], highlightthickness=0, borderwidth=0,
+        self.side = tk.Canvas(self, background=t["bg"], highlightthickness=0, borderwidth=0,
                               takefocus=0, width=1, height=1)
         self.side.pack(side="left", fill="both", expand=True)
         # Under the viewport while the cards overflow: the gap to the footer's links.
-        self.foot = tk.Canvas(self, background=ui_theme.TOKENS["bg"], highlightthickness=0, borderwidth=0,
+        self.foot = tk.Canvas(self, background=t["bg"], highlightthickness=0, borderwidth=0,
                               takefocus=0, height=1)
-        self._foot_packed = False
         self.scrollbar = CanvasRail(self.canvas, self._yview)
-        self._bar_place = None
-        self._view = (0.0, 1.0)
         self.canvas.configure(yscrollcommand=self._scrolled)
-        self._entries = []
-        self._plates = {}
-        self._holders = {}
-        self._disclosures = []
-        self._heights = {}
-        self._fit = None
-        self._fitting = False
-        self._strips = tuple(self.canvas.create_image(0, 0, anchor="nw", state="hidden",
-                                                      tags=("card_plate", "plate_strip")) for _ in range(2))
-        self._strip_images = (None, None)
-        self._strip_key = None
-        self.sheet = tk.Frame(self.canvas, background=ui_theme.TOKENS["panel"], borderwidth=0,
+        self.sheet = tk.Frame(self.canvas, background=t["panel"], borderwidth=0,
                               highlightthickness=0, takefocus=0)
         self.retained = False
         self._sheet_item = None
-        self._sheet_key = None
         if set_window_region(self.sheet, ()):
             self.retained = retain_surface(self.sheet)
             self._sheet_item = self.canvas.create_window(0, 0, anchor="nw", window=self.sheet, state="hidden")
@@ -821,15 +800,168 @@ class StagePage(ttk.Frame):
         self.bind("<Configure>", lambda e: self.layout() if e.widget is self else None, add="+")
         self.side.bind("<Configure>", self._side_resized, add="+")
         self.foot.bind("<Configure>", self._foot_resized, add="+")
-        self.bind_id = self.winfo_toplevel().bind("<MouseWheel>", self._wheel, add="+")
         self.bind("<Map>", self._mapped, add="+")
-        self.bind("<Unmap>", lambda e: self.scroller.stop() if e.widget is self else None, add="+")
+        self.bind("<Unmap>", self._unmapped, add="+")
         self.bind("<Destroy>", self._destroyed, add="+")
+        self.bind_id = self.winfo_toplevel().bind("<MouseWheel>", self._wheel, add="+")
         self.backdrop = Backdrop.of(self)
         if self.backdrop is not None:
             self.backdrop.attach(self.canvas, self.open_areas)
             self.backdrop.attach(self.side)
             self.backdrop.attach(self.foot)
+            for widget, areas in extra_backdrop:
+                self.backdrop.attach(widget, areas)
+
+    def _compact(self) -> bool:
+        widget = self.master
+        while widget is not None:
+            mode = getattr(widget, "mode", None)
+            if mode in ("design", "compact"):
+                return mode == "compact"
+            widget = getattr(widget, "master", None)
+        return False
+
+    def _watched_heights(self):
+        return ()
+
+    def _scrolled(self, first, last):
+        view = (float(first), float(last))
+        if view != self._view:
+            self._view = view
+            if self.canvas.winfo_ismapped():
+                _discard_expose(self.canvas)
+        self.scrollbar.set(first, last)
+        self._follow_view()
+        if any(widget.winfo_reqheight() != height for widget, height in self._watched_heights()):
+            self.layout()
+
+    def _follow_view(self):
+        self.scrollbar.follow()
+        if self.backdrop is not None:
+            self.backdrop.sync(self.canvas)
+        fade = getattr(self, "fade", None)
+        if fade is not None:
+            fade.update()
+
+    def _yview(self, *args):
+        self.scroller.stop()
+        self.canvas.yview(*args)
+        self._follow_view()
+
+    def _scroll_units(self, units):
+        canvas = self.canvas
+        before = canvas.canvasy(0)
+        canvas.yview_scroll(units, "units")
+        self._follow_view()
+        return int(round((canvas.canvasy(0) - before) / WHEEL_UNIT_PIXELS))
+
+    def _resized(self, event=None):
+        self.scroller.stop()
+        if event is not None and hasattr(self, "_viewport"):
+            self._viewport = (event.width, event.height)
+        self.layout()
+
+    def _side_resized(self, _event=None):
+        if self.backdrop is not None:
+            self.backdrop.sync(self.side, redraw=True)
+
+    def _foot_resized(self, _event=None):
+        if self.backdrop is not None:
+            self.backdrop.sync(self.foot, redraw=True)
+
+    def scroll_page_wheel(self, event):
+        notch = WHEEL_PIXELS_PER_NOTCH * self.scale
+        if getattr(event, "delta", 0):
+            pixels = -event.delta / 120 * notch
+        else:
+            pixels = -notch if getattr(event, "num", 0) == 4 else notch
+        first, last = self.canvas.yview()
+        if (pixels < 0 and first <= 0.0) or (pixels > 0 and last >= 1.0):
+            self.scroller.stop()
+            return
+        self.scroller.add(pixels)
+
+    def _unmapped(self, event):
+        if event.widget is self:
+            self.scroller.stop()
+
+    @staticmethod
+    def _widget_disabled(widget) -> bool:
+        if isinstance(widget, ttk.Widget):
+            return bool(widget.instate(["disabled"]))
+        return "state" in widget.keys() and str(widget.cget("state")) == "disabled"
+
+    def _make_bubble_tip(self, text):
+        canvas, s, t = self.canvas, self.scale, ui_theme.TOKENS
+        pad_x, pad_y = px(s, 12), px(s, 8)
+        tip = tk.Canvas(canvas, background=t["panel"], highlightthickness=0, borderwidth=0, takefocus=0)
+        label = tip.create_text(pad_x, pad_y, text=text, anchor="nw", fill=t["text"],
+                                font=fonts.font(self, "body"), width=px(s, BUBBLE_WIDTH))
+        x0, y0, x1, y1 = tip.bbox(label)
+        w, h = x1 - x0 + 2 * pad_x, y1 - y0 + 2 * pad_y
+        tip.configure(width=w, height=h)
+        r = min(px(s, BUBBLE_RADIUS), w // 2, h // 2)
+        for rect, color in (
+            ((r, 0, w - r, h), t["field"]), ((0, r, w, h - r), t["field"]),
+            ((r, 0, w - r, 1), t["edge"]), ((r, h - 1, w - r, h), t["edge"]),
+            ((0, r, 1, h - r), t["edge"]), ((w - 1, r, w, h - r), t["edge"]),
+        ):
+            tip.create_rectangle(*rect, fill=color, width=0)
+        root = canvas.winfo_toplevel()
+        for which, cx, cy in (("nw", 0, 0), ("ne", w - r, 0), ("sw", 0, h - r), ("se", w - r, h - r)):
+            tip.create_image(cx, cy, anchor="nw", image=art.corner_rgba(root, r, t["field"], t["edge"], which))
+        tip.tag_raise(label)
+        return tip, w, h
+
+    def close_bubble(self, handle):
+        if handle is not None:
+            tip, item = handle
+            try:
+                self.canvas.delete(item)
+                tip.destroy()
+            except tk.TclError:
+                pass
+
+    def _destroyed(self, event):
+        if event.widget is self:
+            self.scroller.stop()
+            self.scrollbar._cancel_repeat()
+            safe_unbind(self.winfo_toplevel(), "<MouseWheel>", self.bind_id)
+            if self.backdrop is not None:
+                for target in (self.canvas, self.side, self.foot, getattr(self, "dock", None)):
+                    if target is not None:
+                        self.backdrop.detach(target)
+
+
+class StagePage(_ScrollableCanvasPage):
+
+    CARD_MAX = 613
+    CARD_PAD = 20
+    CARD_GAP = 15
+    CARD_RADIUS = 6
+    TITLE_GAP = 15
+    DISCLOSURE_GAP = 10
+    END_GAP = END_GAP          # under the viewport while the cards overflow (UPDATE 9)
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self._init_scroll_page()
+        s = self.scale
+        self.inset = px(s, self.CARD_PAD) + hairline(s)
+        self.card_width = px(s, self.CARD_MAX)
+        self._bar_place = None
+        self._entries = []
+        self._plates = {}
+        self._holders = {}
+        self._disclosures = []
+        self._heights = {}
+        self._fit = None
+        self._fitting = False
+        self._strips = tuple(self.canvas.create_image(0, 0, anchor="nw", state="hidden",
+                                                      tags=("card_plate", "plate_strip")) for _ in range(2))
+        self._strip_images = (None, None)
+        self._strip_key = None
+        self._sheet_key = None
 
 
     def add_card(self, title: str, *, info: str | None = None, title_gap: int = TITLE_GAP,
@@ -946,15 +1078,6 @@ class StagePage(ttk.Frame):
         finally:
             self._fitting = False
 
-    def _compact(self) -> bool:
-        widget = self.master
-        while widget is not None:
-            mode = getattr(widget, "mode", None)
-            if mode in ("design", "compact"):
-                return mode == "compact"
-            widget = getattr(widget, "master", None)
-        return False
-
     def _layout_foot(self, content) -> None:
         gap = end_gap(self.scale, self._compact())
         page = self.winfo_height()
@@ -1024,55 +1147,17 @@ class StagePage(ttk.Frame):
             areas.append((0, y, column, height))
         return [area for area in areas if area[2] > area[0] and area[3] > area[1]]
 
-    def _scrolled(self, first, last):
-        view = (float(first), float(last))
-        if view != self._view:
-            self._view = view
-            if self.canvas.winfo_ismapped():
-                _discard_expose(self.canvas)
-        self.scrollbar.set(first, last)
-        self._follow_view()
-        if any(frame.winfo_reqheight() != height for frame, height in self._heights.items()):
-            self.layout()
-
-
-    def _follow_view(self):
-        self.scrollbar.follow()
-        if self.backdrop is not None:
-            self.backdrop.sync(self.canvas)
-
-    def _yview(self, *args):
-        self.scroller.stop()
-        self.canvas.yview(*args)
-        self._follow_view()
-
-    def _scroll_units(self, units):
-        canvas = self.canvas
-        before = canvas.canvasy(0)
-        canvas.yview_scroll(units, "units")
-        self._follow_view()
-        return int(round((canvas.canvasy(0) - before) / WHEEL_UNIT_PIXELS))
+    def _watched_heights(self):
+        return self._heights.items()
 
     def _mapped(self, event):
         if event.widget is self and self.retained and self.sheet is not None:
             self.after_idle(lambda s=self.sheet: refresh_retained_surface(s))
 
-    def _resized(self, _event=None):
-        self.scroller.stop()
-        self.layout()
-
-    def _side_resized(self, _event=None):
-        if self.backdrop is not None:
-            self.backdrop.sync(self.side, redraw=True)
-
-    def _foot_resized(self, _event=None):
-        if self.backdrop is not None:
-            self.backdrop.sync(self.foot, redraw=True)
-
     def _wheel(self, event):
         target = event.widget
         while target is not None and target is not self:
-            if isinstance(target, (StagePage, ttk.Treeview, tk.Text, tk.Listbox,
+            if isinstance(target, (_ScrollableCanvasPage, ttk.Treeview, tk.Text, tk.Listbox,
                                    ttk.Combobox, tk.Spinbox, ttk.Spinbox, tk.Scrollbar, ttk.Scrollbar)):
                 return
             target = getattr(target, "master", None)
@@ -1092,18 +1177,6 @@ class StagePage(ttk.Frame):
         if owned and self.canvas.yview() != (0.0, 1.0):
             self.scroll_page_wheel(event)
             return "break"
-
-    def scroll_page_wheel(self, event):
-        notch = WHEEL_PIXELS_PER_NOTCH * self.scale
-        if event.delta:
-            pixels = -event.delta / 120 * notch
-        else:
-            pixels = -notch if getattr(event, "num", 0) == 4 else notch
-        first, last = self.canvas.yview()
-        if (pixels < 0 and first <= 0.0) or (pixels > 0 and last >= 1.0):
-            self.scroller.stop()
-            return
-        self.scroller.add(pixels)
 
     def _scroll_to(self, y):
         total, viewport = self.content_height, self.canvas.winfo_height()
@@ -1154,19 +1227,13 @@ class StagePage(ttk.Frame):
             widget = self.nametowidget(path)
         except KeyError:
             return 0
-        if not self.winfo_viewable():
-            return 0
-        if isinstance(widget, ttk.Widget):
-            if widget.instate(["disabled"]):
-                return 0
-        elif "state" in widget.keys() and str(widget.cget("state")) == "disabled":
+        if not self.winfo_viewable() or self._widget_disabled(widget):
             return 0
         plate = self._plate_of(widget)
         if plate is not None and not plate.visible:
             return 0
         self.reveal(widget)
         return 1
-
 
     def open_bubble(self, widget, text):
         canvas, s = self.canvas, self.scale
@@ -1175,25 +1242,7 @@ class StagePage(ttk.Frame):
                 return None
         except tk.TclError:
             return None
-        t = ui_theme.TOKENS
-        pad_x, pad_y = px(s, 12), px(s, 8)
-        tip = tk.Canvas(canvas, background=t["panel"], highlightthickness=0, borderwidth=0, takefocus=0)
-        label = tip.create_text(pad_x, pad_y, text=text, anchor="nw", fill=t["text"],
-                                font=fonts.font(self, "body"), width=px(s, BUBBLE_WIDTH))
-        x0, y0, x1, y1 = tip.bbox(label)
-        w, h = x1 - x0 + 2 * pad_x, y1 - y0 + 2 * pad_y
-        tip.configure(width=w, height=h)
-        r = min(px(s, BUBBLE_RADIUS), w // 2, h // 2)
-        tip.create_rectangle(r, 0, w - r, h, fill=t["field"], width=0)
-        tip.create_rectangle(0, r, w, h - r, fill=t["field"], width=0)
-        tip.create_rectangle(r, 0, w - r, 1, fill=t["edge"], width=0)
-        tip.create_rectangle(r, h - 1, w - r, h, fill=t["edge"], width=0)
-        tip.create_rectangle(0, r, 1, h - r, fill=t["edge"], width=0)
-        tip.create_rectangle(w - 1, r, w, h - r, fill=t["edge"], width=0)
-        root = canvas.winfo_toplevel()
-        for which, x, y in (("nw", 0, 0), ("ne", w - r, 0), ("sw", 0, h - r), ("se", w - r, h - r)):
-            tip.create_image(x, y, anchor="nw", image=art.corner_rgba(root, r, t["field"], t["edge"], which))
-        tip.tag_raise(label)
+        tip, w, h = self._make_bubble_tip(text)
         left, top = canvas.canvasx(0), canvas.canvasy(0)
         ox = left + widget.winfo_rootx() - canvas.winfo_rootx()
         oy = top + widget.winfo_rooty() - canvas.winfo_rooty()
@@ -1204,25 +1253,6 @@ class StagePage(ttk.Frame):
         item = canvas.create_window(x, y, window=tip, anchor="nw", tags=("bubble",))
         tk.Misc.lift(tip)
         return tip, item
-
-    def close_bubble(self, handle):
-        if handle is not None:
-            tip, item = handle
-            try:
-                self.canvas.delete(item)
-                tip.destroy()
-            except tk.TclError:
-                pass
-
-    def _destroyed(self, event):
-        if event.widget is self:
-            self.scroller.stop()
-            self.scrollbar._cancel_repeat()
-            safe_unbind(self.winfo_toplevel(), "<MouseWheel>", self.bind_id)
-            if self.backdrop is not None:
-                self.backdrop.detach(self.canvas)
-                self.backdrop.detach(self.side)
-                self.backdrop.detach(self.foot)
 
 
 def bleed_left(holder, widget, pixels: int) -> None:

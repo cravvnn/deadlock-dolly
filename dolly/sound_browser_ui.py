@@ -292,10 +292,62 @@ class KaraSearchField(tk.Canvas):
             self._ph_label.place_forget()
 
 
-class SoundListCanvas(tk.Canvas):
+class _ScrollableListCanvas(tk.Canvas):
+    """Shared vertical scroll, wheel, pointer binding, and slim thumb overlay."""
+
+    def __init__(self, parent, *, takefocus: int = 0):
+        self.s = ui_scale(parent)
+        self._scroll_y = 0.0
+        super().__init__(
+            parent, background=T["panel"], highlightthickness=0, borderwidth=0,
+            takefocus=takefocus, width=1, height=1,
+        )
+        for ev, cb in (
+            ("<Configure>", lambda _e: self._draw()),
+            ("<Motion>", self._on_motion),
+            ("<Leave>", self._on_leave),
+            ("<Button-1>", self._on_press),
+            ("<B1-Motion>", self._on_drag),
+            ("<ButtonRelease-1>", self._on_release),
+            ("<MouseWheel>", self._on_wheel),
+        ):
+            self.bind(ev, cb, add="+")
+
+    def _total_height(self) -> float:
+        return 0.0
+
+    def _wheel_step(self) -> float:
+        return float(px(self.s, 48))
+
+    def _max_scroll(self) -> float:
+        return max(0.0, float(self._total_height() - max(1, self.winfo_height())))
+
+    def _clamp_scroll(self) -> None:
+        self._scroll_y = max(0.0, min(self._max_scroll(), self._scroll_y))
+
+    def _on_wheel(self, event) -> str:
+        self._scroll_y += (-1.0 if event.delta > 0 else 1.0) * self._wheel_step()
+        self._clamp_scroll()
+        self._draw()
+        return "break"
+
+    def _draw_scroll_thumb(self, top, w: int, h: int, min_thumb_dp: int, *, active: bool = False) -> None:
+        max_sc = self._max_scroll()
+        if max_sc <= 0:
+            return
+        s = self.s
+        total = max(1.0, self._total_height())
+        thumb_h = max(px(s, min_thumb_dp), int(h * (h / total)))
+        ty0 = int((self._scroll_y / max_sc) * (h - thumb_h))
+        tw = px(s, 4)
+        tx0 = w - tw - px(s, 2)
+        col = T["scroll_hover"] if active else T["track"]
+        _draw_rounded_rect(self, top, tx0, ty0, tx0 + tw, ty0 + thumb_h, px(s, 2), col, surface=T["panel"])
+
+
+class SoundListCanvas(_ScrollableListCanvas):
 
     def __init__(self, parent, *, on_select=None, on_play=None, on_add=None, on_drag_start=None):
-        s = self.s = ui_scale(parent)
         self._on_select = on_select
         self._on_play = on_play
         self._on_add = on_add
@@ -306,26 +358,21 @@ class SoundListCanvas(tk.Canvas):
         self._selected = -1
         self._hover = -1
         self._hover_btn = ""
-        self._scroll_y = 0.0
         self._thumb_drag: tuple[float, float] | None = None
         self._press_xy: tuple[int, int] | None = None
         self._dragging = False
         self._btn_rects: dict[str, tuple[float, float, float, float]] = {}
-        super().__init__(
-            parent, background=T["panel"], highlightthickness=0, borderwidth=0,
-            takefocus=1, width=1, height=1,
-        )
-        self.bind("<Configure>", lambda _e: self._draw(), add="+")
-        self.bind("<Motion>", self._on_motion, add="+")
-        self.bind("<Leave>", self._on_leave, add="+")
-        self.bind("<Button-1>", self._on_press, add="+")
-        self.bind("<B1-Motion>", self._on_drag, add="+")
-        self.bind("<ButtonRelease-1>", self._on_release, add="+")
+        super().__init__(parent, takefocus=1)
         self.bind("<Double-1>", self._on_double, add="+")
-        self.bind("<MouseWheel>", self._on_wheel, add="+")
 
     def _row_h(self) -> int:
         return px(self.s, 44 if self._mode == "Conversations" else 32)
+
+    def _total_height(self) -> float:
+        return float(len(self._items) * self._row_h())
+
+    def _wheel_step(self) -> float:
+        return self._row_h() * 2.2
 
     def set_items(self, mode: str, items: list, *, show_hero_col: bool = True, select_first: bool = True) -> None:
         self._mode = mode
@@ -355,32 +402,19 @@ class SoundListCanvas(tk.Canvas):
         if notify and callable(self._on_select):
             self._on_select(idx)
 
-    def _max_scroll(self) -> float:
-        total = len(self._items) * self._row_h()
-        return max(0.0, float(total - max(1, self.winfo_height())))
-
-    def _clamp_scroll(self) -> None:
-        self._scroll_y = max(0.0, min(self._max_scroll(), self._scroll_y))
-
     def _index_at_y(self, y: float) -> int:
         idx = int((y + self._scroll_y) // max(1, self._row_h()))
         return idx if 0 <= idx < len(self._items) else -1
 
-    def _on_wheel(self, event) -> str:
-        delta = -1.0 if event.delta > 0 else 1.0
-        self._scroll_y += delta * self._row_h() * 2.2
-        self._clamp_scroll()
-        self._draw()
-        return "break"
+    def _hit_btn(self, x: float, y: float) -> str:
+        for key, (x0, y0, x1, y1) in self._btn_rects.items():
+            if x0 <= x <= x1 and y0 <= y <= y1:
+                return key
+        return ""
 
     def _on_motion(self, event) -> None:
         idx = self._index_at_y(event.y)
-        btn = ""
-        if idx == self._hover:
-            for key, (x0, y0, x1, y1) in self._btn_rects.items():
-                if x0 <= event.x <= x1 and y0 <= event.y <= y1:
-                    btn = key
-                    break
+        btn = self._hit_btn(event.x, event.y) if idx == self._hover else ""
         if idx != self._hover or btn != self._hover_btn:
             self._hover = idx
             self._hover_btn = btn
@@ -403,15 +437,14 @@ class SoundListCanvas(tk.Canvas):
         if idx < 0:
             return
         if idx == self._hover:
-            for key, (x0, y0, x1, y1) in self._btn_rects.items():
-                if x0 <= event.x <= x1 and y0 <= event.y <= y1:
-                    self._selected = idx
-                    self._draw()
-                    if key == "play" and callable(self._on_play):
-                        self._on_play(idx)
-                    elif key == "add" and callable(self._on_add):
-                        self._on_add(idx)
-                    return
+            key = self._hit_btn(event.x, event.y)
+            if key:
+                self._selected = idx
+                self._draw()
+                cb = self._on_play if key == "play" else self._on_add
+                if callable(cb):
+                    cb(idx)
+                return
         self.select_index(idx, notify=True)
 
     def _on_drag(self, event) -> None:
@@ -514,23 +547,12 @@ class SoundListCanvas(tk.Canvas):
                                      text=_elide_text(small, row.hero_name, hero_w),
                                      anchor="e", font=small, fill=T["muted"])
 
-        # Slim 4 px overlay scroll thumb (shown only on overflow; no clam arrows)
-        max_sc = self._max_scroll()
-        if max_sc > 0:
-            total = len(self._items) * rh
-            thumb_h = max(px(s, 28), int(h * (h / total)))
-            frac = self._scroll_y / max_sc
-            ty0 = int(frac * (h - thumb_h))
-            tw = px(s, 4)
-            tx0 = w - tw - px(s, 2)
-            col = T["scroll_hover"] if self._thumb_drag is not None else T["track"]
-            _draw_rounded_rect(self, top, tx0, ty0, tx0 + tw, ty0 + thumb_h, px(s, 2), col, surface=T["panel"])
+        self._draw_scroll_thumb(top, w, h, 28, active=self._thumb_drag is not None)
 
 
-class ConversationScriptCanvas(tk.Canvas):
+class ConversationScriptCanvas(_ScrollableListCanvas):
 
     def __init__(self, parent, *, on_play_turn=None, on_add_turn=None, on_drag_turn=None):
-        s = self.s = ui_scale(parent)
         self._on_play_turn = on_play_turn
         self._on_add_turn = on_add_turn
         self._on_drag_turn = on_drag_turn
@@ -540,22 +562,14 @@ class ConversationScriptCanvas(tk.Canvas):
         self._playing_progress: float = 0.0
         self._hover_idx: int = -1
         self._hover_plus: bool = False
-        self._scroll_y: float = 0.0
         self._content_h: float = 0.0
         self._bubble_hits: list[tuple[float, float, float, float, int]] = []
         self._plus_hits: list[tuple[float, float, float, float, int]] = []
         self._press_xy: tuple[int, int, int] | None = None
-        super().__init__(
-            parent, background=T["panel"], highlightthickness=0, borderwidth=0,
-            takefocus=0, width=1, height=1,
-        )
-        self.bind("<Configure>", lambda _e: self._draw(), add="+")
-        self.bind("<Motion>", self._on_motion, add="+")
-        self.bind("<Leave>", self._on_leave, add="+")
-        self.bind("<Button-1>", self._on_press, add="+")
-        self.bind("<B1-Motion>", self._on_drag, add="+")
-        self.bind("<ButtonRelease-1>", self._on_release, add="+")
-        self.bind("<MouseWheel>", self._on_wheel, add="+")
+        super().__init__(parent, takefocus=0)
+
+    def _total_height(self) -> float:
+        return self._content_h
 
     def set_chain(self, chain: vs.ConversationChain | None) -> None:
         self._chain = chain
@@ -574,27 +588,18 @@ class ConversationScriptCanvas(tk.Canvas):
         self._playing_progress = max(0.0, min(1.0, float(progress)))
         self._draw()
 
-    def _clamp_scroll(self) -> None:
-        max_sc = max(0.0, self._content_h - max(1, self.winfo_height()))
-        self._scroll_y = max(0.0, min(max_sc, self._scroll_y))
-
-    def _on_wheel(self, event) -> str:
-        self._scroll_y += (-1.0 if event.delta > 0 else 1.0) * px(self.s, 48)
-        self._clamp_scroll()
-        self._draw()
-        return "break"
+    @staticmethod
+    def _hit_list(x: float, y: float, hits) -> int:
+        for x0, y0, x1, y1, idx in hits:
+            if x0 <= x <= x1 and y0 <= y <= y1:
+                return idx
+        return -1
 
     def _on_motion(self, event) -> None:
-        h_idx, on_plus = -1, False
-        for x0, y0, x1, y1, idx in self._plus_hits:
-            if x0 <= event.x <= x1 and y0 <= event.y <= y1:
-                h_idx, on_plus = idx, True
-                break
-        if h_idx < 0:
-            for x0, y0, x1, y1, idx in self._bubble_hits:
-                if x0 <= event.x <= x1 and y0 <= event.y <= y1:
-                    h_idx = idx
-                    break
+        h_idx = self._hit_list(event.x, event.y, self._plus_hits)
+        on_plus = h_idx >= 0
+        if not on_plus:
+            h_idx = self._hit_list(event.x, event.y, self._bubble_hits)
         if h_idx != self._hover_idx or on_plus != self._hover_plus:
             self._hover_idx, self._hover_plus = h_idx, on_plus
             self._draw()
@@ -606,15 +611,14 @@ class ConversationScriptCanvas(tk.Canvas):
 
     def _on_press(self, event) -> None:
         self._press_xy = None
-        for x0, y0, x1, y1, idx in self._plus_hits:
-            if x0 <= event.x <= x1 and y0 <= event.y <= y1:
-                if callable(self._on_add_turn):
-                    self._on_add_turn(idx)
-                return
-        for x0, y0, x1, y1, idx in self._bubble_hits:
-            if x0 <= event.x <= x1 and y0 <= event.y <= y1:
-                self._press_xy = (event.x, event.y, idx)
-                return
+        idx = self._hit_list(event.x, event.y, self._plus_hits)
+        if idx >= 0:
+            if callable(self._on_add_turn):
+                self._on_add_turn(idx)
+            return
+        idx = self._hit_list(event.x, event.y, self._bubble_hits)
+        if idx >= 0:
+            self._press_xy = (event.x, event.y, idx)
 
     def _on_drag(self, event) -> None:
         if self._press_xy is None or self._chain is None:
@@ -668,27 +672,18 @@ class ConversationScriptCanvas(tk.Canvas):
                 disc_col = T["accent_disabled"] if is_b else T["button"]
                 initial = (turn.hero_name[:1] or "?").upper()
                 turn_tag = f"{turn.convo_turn:02d}"
-                if not is_b:
-                    dx = pad_x + disc_d // 2
-                    dy = y + disc_d // 2
-                    self.create_image(dx, dy, anchor="center", image=art.dot_rgba(top, disc_d, disc_col))
-                    self.create_text(dx, dy, text=initial, font=init_font, fill=T["text"])
-                    self.create_text(pad_x + disc_d + px(s, 7), dy, text=turn.hero_name, anchor="w",
-                                     font=small, fill=T["muted"])
-                    nw = small.measure(turn.hero_name)
-                    self.create_text(pad_x + disc_d + px(s, 13) + nw, dy, text=turn_tag, anchor="w",
-                                     font=dur_font, fill=T["dim"])
-                else:
-                    rx = pad_x + usable_w
-                    dx = rx - disc_d // 2
-                    dy = y + disc_d // 2
-                    self.create_image(dx, dy, anchor="center", image=art.dot_rgba(top, disc_d, disc_col))
-                    self.create_text(dx, dy, text=initial, font=init_font, fill=T["text"])
-                    self.create_text(rx - disc_d - px(s, 7), dy, text=turn.hero_name, anchor="e",
-                                     font=small, fill=T["muted"])
-                    nw = small.measure(turn.hero_name)
-                    self.create_text(rx - disc_d - px(s, 13) - nw, dy, text=turn_tag, anchor="e",
-                                     font=dur_font, fill=T["dim"])
+                edge_x = (pad_x + usable_w) if is_b else pad_x
+                sign = -1 if is_b else 1
+                anchor = "e" if is_b else "w"
+                dx = edge_x + sign * (disc_d // 2)
+                dy = y + disc_d // 2
+                self.create_image(dx, dy, anchor="center", image=art.dot_rgba(top, disc_d, disc_col))
+                self.create_text(dx, dy, text=initial, font=init_font, fill=T["text"])
+                self.create_text(edge_x + sign * (disc_d + px(s, 7)), dy, text=turn.hero_name,
+                                 anchor=anchor, font=small, fill=T["muted"])
+                nw = small.measure(turn.hero_name)
+                self.create_text(edge_x + sign * (disc_d + px(s, 13) + nw), dy, text=turn_tag,
+                                 anchor=anchor, font=dur_font, fill=T["dim"])
                 y += disc_d + px(s, 5)
             prev_speaker = turn.hero_key
 
@@ -755,13 +750,7 @@ class ConversationScriptCanvas(tk.Canvas):
             y = by1
 
         self._content_h = y + self._scroll_y + px(s, 8)
-        max_sc = max(0.0, self._content_h - h)
-        if max_sc > 0:
-            thumb_h = max(px(s, 24), int(h * (h / max(1.0, self._content_h))))
-            ty0 = int((self._scroll_y / max_sc) * (h - thumb_h))
-            tw = px(s, 4)
-            tx0 = w - tw - px(s, 2)
-            _draw_rounded_rect(self, top, tx0, ty0, tx0 + tw, ty0 + thumb_h, px(s, 2), T["track"], surface=T["panel"])
+        self._draw_scroll_thumb(top, w, h, 24)
 
 
 class MultiBusTrackCanvas(tk.Canvas):

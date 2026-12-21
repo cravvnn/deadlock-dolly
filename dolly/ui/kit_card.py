@@ -21,6 +21,7 @@ a hidden card leaves the strips and the sheet's region.
 from __future__ import annotations
 
 import tkinter as tk
+from tkinter import ttk
 
 from .. import ui_theme
 from . import fonts
@@ -168,6 +169,18 @@ class KitRow(_Element):
 
     def widget(self, widget, *, width=None, height=None):
         return self.core.widget(widget, width=width, height=height)
+
+    def combo(self, variable, values, *, width="fill", state="readonly", on_select=None, style="Kit.TCombobox"):
+        return self.core.combo(variable, values, width=width, state=state, on_select=on_select, style=style)
+
+    def entry(self, variable, *, width="fill", state="normal", style="Kit.TEntry",
+              on_return=None, on_commit=None, elide=False):
+        return self.core.entry(variable, width=width, state=state, style=style,
+                               on_return=on_return, on_commit=on_commit, elide=elide)
+
+    def check(self, text="", variable=None, command=None, *, textvariable=None,
+              style="Kit.TCheckbutton", info=None):
+        return self.core.check(text, variable, command, textvariable=textvariable, style=style, info=info)
 
     def button(self, text, command=None, *, kind="secondary", state="normal", width=None) -> CanvasButton:
         return self.core.button(text, command, kind=kind, state=state, width=width)
@@ -350,6 +363,24 @@ class _Container:
 
     def block(self, widget, *, top=None, height=None, bleed_left=0) -> KitBlock:
         return self._add(KitBlock(self, widget, top=top, height=height, bleed_left=bleed_left))
+
+    def treeview(self, columns, *, height=6, block_height=None, top=None, selectmode="browse",
+                 style="Kit.Treeview", on_select=None, on_double=None, bleed_left=0):
+        s = self.card.page.scale
+        tree = ttk.Treeview(self.card.host, columns=tuple(c[0] for c in columns), show="headings",
+                            height=height, selectmode=selectmode, style=style)
+        for cid, heading, width, minwidth, *rest in columns:
+            stretch = rest[0] if rest else False
+            anchor = rest[1] if len(rest) > 1 else "w"
+            tree.heading(cid, text=heading, anchor=anchor)
+            tree.column(cid, width=px(s, width), minwidth=px(s, minwidth), stretch=stretch, anchor=anchor)
+        if on_select is not None:
+            tree.bind("<<TreeviewSelect>>", on_select, add="+")
+        if on_double is not None:
+            tree.bind("<Double-Button-1>", on_double, add="+")
+        block = (self.block(tree, top=top, height=block_height, bleed_left=bleed_left)
+                 if block_height is not None else None)
+        return tree, block
 
     def flow(self, *, gap=10, row_gap=10, indent=0, top=None) -> KitFlow:
         return self._add(KitFlow(self, gap=gap, row_gap=row_gap, indent=indent, top=top))

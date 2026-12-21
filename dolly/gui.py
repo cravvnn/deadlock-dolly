@@ -415,6 +415,20 @@ def _layer_frame_count(layer_dir, folder, black) -> int:
     return 0
 
 
+class _ForwardProp:
+    """Descriptor forwarding get/set to an attribute on a lazily initialized helper."""
+
+    def __init__(self, owner_attr: str, field: str):
+        self._owner_attr = owner_attr
+        self._field = field
+
+    def __get__(self, obj, objtype=None):
+        return self if obj is None else getattr(getattr(obj, self._owner_attr), self._field)
+
+    def __set__(self, obj, value):
+        setattr(getattr(obj, self._owner_attr), self._field, value)
+
+
 class DollyApp:
     @property
     def layer_pipeline(self):
@@ -422,77 +436,15 @@ class DollyApp:
             self._layer_pipeline = LayerPipeline()
         return self._layer_pipeline
 
-    @property
-    def _pending_auto_play(self):
-        return self.layer_pipeline.pending_auto_play
-
-    @_pending_auto_play.setter
-    def _pending_auto_play(self, value):
-        self.layer_pipeline.pending_auto_play = value
-
-    @property
-    def _auto_finish_layered(self):
-        return self.layer_pipeline.auto_finish_layered
-
-    @_auto_finish_layered.setter
-    def _auto_finish_layered(self, value):
-        self.layer_pipeline.auto_finish_layered = value
-
-    @property
-    def _take_playing_seen(self):
-        return self.layer_pipeline.take_playing_seen
-
-    @_take_playing_seen.setter
-    def _take_playing_seen(self, value):
-        self.layer_pipeline.take_playing_seen = value
-
-    @property
-    def _pending_combine(self):
-        return self.layer_pipeline.pending_combine
-
-    @_pending_combine.setter
-    def _pending_combine(self, value):
-        self.layer_pipeline.pending_combine = value
-
-    @property
-    def _pending_capture(self):
-        return self.layer_pipeline.pending_capture
-
-    @_pending_capture.setter
-    def _pending_capture(self, value):
-        self.layer_pipeline.pending_capture = value
-
-    @property
-    def _pipeline_advance(self):
-        return self.layer_pipeline.advance_pending
-
-    @_pipeline_advance.setter
-    def _pipeline_advance(self, value):
-        self.layer_pipeline.advance_pending = value
-
-    @property
-    def _base_capture(self):
-        return self.layer_pipeline.base_capture
-
-    @_base_capture.setter
-    def _base_capture(self, value):
-        self.layer_pipeline.base_capture = value
-
-    @property
-    def _layer_queue(self):
-        return self.layer_pipeline.queue
-
-    @_layer_queue.setter
-    def _layer_queue(self, value):
-        self.layer_pipeline.queue = value
-
-    @property
-    def _active_layer_take(self):
-        return self.layer_pipeline.active_take
-
-    @_active_layer_take.setter
-    def _active_layer_take(self, value):
-        self.layer_pipeline.active_take = value
+    _pending_auto_play = _ForwardProp("layer_pipeline", "pending_auto_play")
+    _auto_finish_layered = _ForwardProp("layer_pipeline", "auto_finish_layered")
+    _take_playing_seen = _ForwardProp("layer_pipeline", "take_playing_seen")
+    _pending_combine = _ForwardProp("layer_pipeline", "pending_combine")
+    _pending_capture = _ForwardProp("layer_pipeline", "pending_capture")
+    _pipeline_advance = _ForwardProp("layer_pipeline", "advance_pending")
+    _base_capture = _ForwardProp("layer_pipeline", "base_capture")
+    _layer_queue = _ForwardProp("layer_pipeline", "queue")
+    _active_layer_take = _ForwardProp("layer_pipeline", "active_take")
 
     @property
     def operations(self):
@@ -500,45 +452,21 @@ class DollyApp:
             self._operations = OperationQueue()
         return self._operations
 
-    @property
-    def events(self):
-        return self.operations.events
+    events = _ForwardProp("operations", "events")
+    jobs = _ForwardProp("operations", "jobs")
+    _dropped_logs = _ForwardProp("operations", "dropped_logs")
+    closed = _ForwardProp("operations", "closed")
+    busy = _ForwardProp("operations", "busy")
 
-    @events.setter
-    def events(self, value):
-        self.operations.events = value
-
-    @property
-    def jobs(self):
-        return self.operations.jobs
-
-    @jobs.setter
-    def jobs(self, value):
-        self.operations.jobs = value
-
-    @property
-    def _dropped_logs(self):
-        return self.operations.dropped_logs
-
-    @_dropped_logs.setter
-    def _dropped_logs(self, value):
-        self.operations.dropped_logs = value
-
-    @property
-    def closed(self):
-        return self.operations.closed
-
-    @closed.setter
-    def closed(self, value):
-        self.operations.closed = value
-
-    @property
-    def busy(self):
-        return self.operations.busy
-
-    @busy.setter
-    def busy(self, value):
-        self.operations.busy = value
+    def _init_vars(self, specs):
+        for name, spec in specs.items():
+            if isinstance(spec, bool):
+                var = tk.BooleanVar(value=spec)
+            elif isinstance(spec, float):
+                var = tk.DoubleVar(value=spec)
+            else:
+                var = tk.StringVar(value=spec)
+            setattr(self, name, var)
 
     def __init__(self, root: tk.Tk):
         self.root = root
@@ -567,167 +495,114 @@ class DollyApp:
         self.controller = Controller(log_callback=self._enqueue_log)
         self.video_export = VideoExport(self.controller)
         self.worker = self.operations.start(self._operation_failure_kind)
-        self.game_path = tk.StringVar()
-        self.demo_path = tk.StringVar()
-        self.protocol = tk.StringVar(value="Netconsole")
-        self.camera_driver = tk.StringVar(value="Native (experimental)")
-        self.status_text = tk.StringVar(value="Choose a replay and press START to begin editing.")
-        self.session_text = tk.StringVar(value="Game not connected")
-        self.driver_indicator = tk.StringVar(value="DRIVER · NATIVE")
-        self.project_text = tk.StringVar(value="Untitled shot")
-        self.busy_text = tk.StringVar(value="")
-        self.start_tick = tk.StringVar(value="0")
-        self.tick_rate = tk.StringVar(value="64")
-        self.warmup_seconds = tk.StringVar(value="2")
-        self.interpolation = tk.StringVar(value=NEW_SHOT_INTERPOLATION)
-        self.rotation = tk.StringVar(value="shortest")
-        self.standard_aspect = tk.StringVar(value="16:9")
-        self.lens_interpolation = tk.StringVar(value="smooth")
-        self.confetti_enabled = tk.BooleanVar(value=False)
-        self.confetti_spawn_height = tk.StringVar(value=_number(CONFETTI_SPAWN_HEIGHT_DEFAULT))
-        self.confetti_despawn_on_ground = tk.BooleanVar(value=False)
-        self.particles_preset = tk.StringVar(value=PARTICLE_LABELS[PARTICLE_DEFAULT])
-        self.particles_intensity = tk.StringVar(value=_number(PARTICLE_INTENSITY_DEFAULT))
-        self.debug_view = tk.StringVar(value=debug_view_label(DEBUG_VIEW_DEFAULT))
-        self.weather_preset = tk.StringVar(value=weather_model.WEATHER_LABELS[weather_model.WEATHER_DEFAULT])
+        self._init_vars({
+            "game_path": "", "demo_path": "", "protocol": "Netconsole",
+            "camera_driver": "Native (experimental)",
+            "status_text": "Choose a replay and press START to begin editing.",
+            "session_text": "Game not connected", "driver_indicator": "DRIVER · NATIVE",
+            "project_text": "Untitled shot", "busy_text": "",
+            "start_tick": "0", "tick_rate": "64", "warmup_seconds": "2",
+            "interpolation": NEW_SHOT_INTERPOLATION, "rotation": "shortest",
+            "standard_aspect": "16:9", "lens_interpolation": "smooth",
+            "confetti_enabled": False, "confetti_spawn_height": _number(CONFETTI_SPAWN_HEIGHT_DEFAULT),
+            "confetti_despawn_on_ground": False,
+            "particles_preset": PARTICLE_LABELS[PARTICLE_DEFAULT],
+            "particles_intensity": _number(PARTICLE_INTENSITY_DEFAULT),
+            "debug_view": debug_view_label(DEBUG_VIEW_DEFAULT),
+            "weather_preset": weather_model.WEATHER_LABELS[weather_model.WEATHER_DEFAULT],
+            "weather_include_effects": bool(weather_model.WEATHER_OFF.include_in_effects),
+            "weather_hero_wakes": bool(weather_model.WEATHER_OFF.hero_wakes),
+            "weather_hero_tracks": bool(weather_model.WEATHER_OFF.hero_tracks),
+            "weather_quality": weather_model.WEATHER_QUALITY_LABELS[weather_model.WEATHER_QUALITY_DEFAULT],
+            "weather_lens_rain": bool(weather_model.WEATHER_OFF.lens_rain),
+            "fog_color_text": "", "sky_choice": skybox.SKY_LABELS[skybox.SKY_OFF], "sky_status": "",
+            "scene_mode": "weather", "scene_object_search": "", "scene_object_category": "All",
+            "scene_object_count": "0 / 64",
+            "scene_catalog_status": "Open Objects and lights to browse Deadlock's stock models.",
+            "selected_text": "No camera selected", "path_summary": "0 cameras · 0.00 s",
+            "track_name": "", "track_mode": "linear", "restore_value": "",
+            "track_time": "0", "track_value": "0", "setup_name": "", "setup_value": "1",
+            "shot_time": 0.0, "time_text": "0", "speed": "1", "rate": "120", "smoothing": "Balanced",
+            "frozen": False, "hide_hud": True, "seek_relief": True,
+            "capture_mode": "Replay timing", "segment_seconds": "3", "show_coordinates": False,
+        })
         self.weather_values = {name: tk.DoubleVar(value=getattr(weather_model.WEATHER_OFF, name))
                                for name in WEATHER_SLIDERS}
-        self.weather_include_effects = tk.BooleanVar(value=weather_model.WEATHER_OFF.include_in_effects)
-        self.weather_hero_wakes = tk.BooleanVar(value=weather_model.WEATHER_OFF.hero_wakes)
-        self.weather_hero_tracks = tk.BooleanVar(value=weather_model.WEATHER_OFF.hero_tracks)
-        self.weather_quality = tk.StringVar(
-            value=weather_model.WEATHER_QUALITY_LABELS[weather_model.WEATHER_QUALITY_DEFAULT])
-        self.weather_lens_rain = tk.BooleanVar(value=weather_model.WEATHER_OFF.lens_rain)
         self.atmosphere_values = {name: tk.DoubleVar(value=0.0) for name in ATMOSPHERE_SLIDERS}
-        self.fog_color_text = tk.StringVar(value="")
-        self.sky_choice = tk.StringVar(value=skybox.SKY_LABELS[skybox.SKY_OFF])
-        self.sky_status = tk.StringVar(value="")
-        self.scene_mode = tk.StringVar(value="weather")
-        self.scene_object_search = tk.StringVar()
-        self.scene_object_category = tk.StringVar(value="All")
-        self.scene_object_count = tk.StringVar(value="0 / 64")
-        self.scene_catalog_status = tk.StringVar(
-            value="Open Objects and lights to browse Deadlock's stock models.")
         self.scene_object_vars = {
             "search": self.scene_object_search,
-            "name": tk.StringVar(),
-            "pos_x": tk.StringVar(value="0"), "pos_y": tk.StringVar(value="0"),
-            "pos_z": tk.StringVar(value="0"),
-            "ang_pitch": tk.StringVar(value="0"), "ang_yaw": tk.StringVar(value="0"),
-            "ang_roll": tk.StringVar(value="0"), "scale": tk.StringVar(value="1"),
-            "light_type": tk.StringVar(value="Spot"),
-            "color_r": tk.StringVar(value="1.00"), "color_g": tk.StringVar(value="0.85"),
-            "color_b": tk.StringVar(value="0.65"),
-            "intensity": tk.DoubleVar(value=3.0), "radius": tk.DoubleVar(value=640.0),
-            "inner_cone": tk.DoubleVar(value=22.0), "outer_cone": tk.DoubleVar(value=42.0),
-            "softness": tk.DoubleVar(value=0.0),
-            "cast_shadows": tk.BooleanVar(value=True),
-            "include_in_players": tk.BooleanVar(value=False),
-            "visible": tk.BooleanVar(value=True),
+            **{k: tk.StringVar(value=v) for k, v in (
+                ("name", ""), ("pos_x", "0"), ("pos_y", "0"), ("pos_z", "0"),
+                ("ang_pitch", "0"), ("ang_yaw", "0"), ("ang_roll", "0"), ("scale", "1"),
+                ("light_type", "Spot"), ("color_r", "1.00"), ("color_g", "0.85"), ("color_b", "0.65"),
+            )},
+            **{k: tk.DoubleVar(value=v) for k, v in (
+                ("intensity", 3.0), ("radius", 640.0), ("inner_cone", 22.0),
+                ("outer_cone", 42.0), ("softness", 0.0),
+            )},
+            **{k: tk.BooleanVar(value=v) for k, v in (
+                ("cast_shadows", True), ("include_in_players", False), ("visible", True),
+            )},
         }
         self._scene_selected = -1
-        self._vpk_catalog = None
-        self._vpk_catalog_state = None
+        self._vpk_catalog = self._vpk_catalog_state = None
         self._vpk_catalog_error = ""
-        self._vpk_thumbs_warmed = False
-        self._vpk_particles_started = False
-        self.selected_text = tk.StringVar(value="No camera selected")
-        self.path_summary = tk.StringVar(value="0 cameras · 0.00 s")
-        self.coordinates_dialog = None
-        self.camera_rigs_dialog = None
+        self._vpk_thumbs_warmed = self._vpk_particles_started = False
+        self.coordinates_dialog = self.camera_rigs_dialog = None
         self.key_vars = {field: tk.StringVar(value=("1.77777778" if field == "aspect_ratio" else "0")) for field in FIELDS}
-        self.track_name = tk.StringVar()
-        self.track_mode = tk.StringVar(value="linear")
-        self.restore_value = tk.StringVar()
-        self.track_time = tk.StringVar(value="0")
-        self.track_value = tk.StringVar(value="0")
-        self.setup_name = tk.StringVar()
-        self.setup_value = tk.StringVar(value="1")
-        self.shot_time = tk.DoubleVar(value=0.0)
-        self.time_text = tk.StringVar(value="0")
-        self.speed = tk.StringVar(value="1")
-        self.rate = tk.StringVar(value="120")
-        self.smoothing = tk.StringVar(value="Balanced")
-        self.frozen = tk.BooleanVar(value=False)
-        self.hide_hud = tk.BooleanVar(value=True)
-        self.seek_relief = tk.BooleanVar(value=True)
-        self.capture_mode = tk.StringVar(value="Replay timing")
-        self.segment_seconds = tk.StringVar(value="3")
         self._tick_rate_prompted = set()
-        self.show_coordinates = tk.BooleanVar(value=False)
         self.app_settings = self._load_app_settings()
-        self.allow_mod_overrides = tk.BooleanVar(value=self.app_settings.allow_mod_overrides)
-        self.skip_game_mods = tk.BooleanVar(value=self.app_settings.skip_game_mods)
-        self.classic_map_no_snow = tk.BooleanVar(value=self.app_settings.classic_map_no_snow)
         self._fast_replay_panel = None
         clean = getattr(self.controller, "clean_fast_replay_cache", None)
         if self.app_settings.game_path and callable(clean):
             clean(self.app_settings.game_path)
-        self.full_editor = tk.BooleanVar(value=True)
-        self.video_path = tk.StringVar(value=str(default_video_path(self.project.name,
-            Path(self.app_settings.export_folder) if self.app_settings.export_folder else None)))
-        self.video_source = tk.StringVar(value="Camera path")
-        self.video_pov_duration = tk.StringVar(value="10")
-        self._pov_project = None
-        self.export_loop_range = tk.BooleanVar(value=False)
-        self._take_range = None
-        self._fx_adopted_key = None
-        self.video_fps = tk.StringVar(value="60")
-        self.video_bitrate = tk.StringVar(value="20 Mbps")
-        self.video_codec = tk.StringVar(value=CODEC_BY_KEY[DEFAULT_CODEC_KEY][0])
-        self.video_format = tk.StringVar(value=dict(CONTAINER_CHOICES)[DEFAULT_CONTAINER])
-        self.player_processing = tk.StringVar(value="Background")
-        self.players_scratch = tk.StringVar(value="")
-        self._player_encode_cancel = None
-        self._player_encode_progress = 0
-        self.video_fixed_step = tk.BooleanVar(value=True)
-        self.video_shutter_samples = tk.StringVar(value="Off")
-        self.video_shutter_angle = tk.StringVar(value="180°")
-        self.video_depth = tk.BooleanVar(value=False)
-        self.video_depth_exr = tk.BooleanVar(value=False)
-        self.video_depth.trace_add("write", self._sync_depth_controls)
-        self.video_layer_world = tk.BooleanVar(value=False)
-        self.video_clean_world_plate = tk.BooleanVar(value=False)
-        self.video_layer_players = tk.BooleanVar(value=False)
-        self.video_layer_effects = tk.BooleanVar(value=False)
-        self.video_layer_sky = tk.BooleanVar(value=False)
-        self.video_export_speed = tk.StringVar(value="1")
         _saved_ffmpeg = resolve_ffmpeg(self.app_settings.ffmpeg_path)
         _active_ffmpeg = _saved_ffmpeg or default_ffmpeg_path()
-        self.ffmpeg_path = tk.StringVar(value=str(_active_ffmpeg) if _active_ffmpeg else "")
-        self.video_status_text = tk.StringVar(value="Launch a replay to record video.")
+        self._init_vars({
+            "allow_mod_overrides": bool(self.app_settings.allow_mod_overrides),
+            "skip_game_mods": bool(self.app_settings.skip_game_mods),
+            "classic_map_no_snow": bool(self.app_settings.classic_map_no_snow),
+            "full_editor": True,
+            "video_path": str(default_video_path(
+                self.project.name,
+                Path(self.app_settings.export_folder) if self.app_settings.export_folder else None)),
+            "video_source": "Camera path", "video_pov_duration": "10", "export_loop_range": False,
+            "video_fps": "60", "video_bitrate": "20 Mbps",
+            "video_codec": CODEC_BY_KEY[DEFAULT_CODEC_KEY][0],
+            "video_format": dict(CONTAINER_CHOICES)[DEFAULT_CONTAINER],
+            "player_processing": "Background", "players_scratch": "",
+            "video_fixed_step": True, "video_shutter_samples": "Off", "video_shutter_angle": "180°",
+            "video_depth": False, "video_depth_exr": False,
+            "video_layer_world": False, "video_clean_world_plate": False,
+            "video_layer_players": False, "video_layer_effects": False, "video_layer_sky": False,
+            "video_export_speed": "1",
+            "ffmpeg_path": str(_active_ffmpeg) if _active_ffmpeg else "",
+            "video_status_text": "Launch a replay to record video.",
+            "video_game_audio": False, "video_reconstructed_audio": False,
+            "video_ae_camera": False, "video_usd_camera": False, "video_sfx_ref": True,
+            "video_output_template": file_ops.OUTPUT_TEMPLATE_PRESETS[0][0],
+            "video_timing_sidecar": False, "video_save_project": False,
+            "reshade_runtime_path": getattr(self.app_settings, "reshade_runtime_path", ""),
+            "reshade_status_text": "Choose the ReShade runtime to enable its in-game menu.",
+            "replay_folder": self.app_settings.replay_folder,
+            "launch_options": self.app_settings.launch_options,
+        })
+        self._pov_project = self._take_range = self._fx_adopted_key = None
+        self._player_encode_cancel = None
+        self._player_encode_progress = 0
+        self.video_depth.trace_add("write", self._sync_depth_controls)
         self._take_rates = capture_estimate.RateMemory()
         self._take_progress = capture_estimate.TakeProgress(self._take_rates)
-        self.video_game_audio = tk.BooleanVar(value=False)
-        self.video_reconstructed_audio = tk.BooleanVar(value=False)
-        self.video_ae_camera = tk.BooleanVar(value=False)
-        self.video_usd_camera = tk.BooleanVar(value=False)
-        self.video_sfx_ref = tk.BooleanVar(value=True)
         self.video_sfx_ref.trace_add("write", self._sync_sfx_ref_controls)
         self._output_template_presets = file_ops.OUTPUT_TEMPLATE_PRESETS
-        self.video_output_template = tk.StringVar(value=file_ops.OUTPUT_TEMPLATE_PRESETS[0][0])
-        self.video_timing_sidecar = tk.BooleanVar(value=False)
-        self.video_save_project = tk.BooleanVar(value=False)
-        self._take_sidecar_policy = None
-        self._sfx_ref_take = None
-        self.clip_audio = None
-        self._pending_auto_play = False
+        self._take_sidecar_policy = self._sfx_ref_take = self.clip_audio = None
+        self._pending_auto_play = self._auto_finish_layered = self._pipeline_advance = self._take_playing_seen = False
         self._take_play_speed = 1.0
-        self._take_stage_speed = None
+        self._take_stage_speed = self._base_capture = self._active_layer_take = self._pending_combine = None
         self._stage_export = False
-        self._auto_finish_layered = False
-        self._base_capture = None
         self._layer_queue = []
-        self._active_layer_take = None
-        self._pending_combine = None
-        self._pipeline_advance = False
-        self._take_playing_seen = False
-        self.reshade_runtime_path = tk.StringVar(value=getattr(self.app_settings, "reshade_runtime_path", ""))
-        self.reshade_status_text = tk.StringVar(value="Choose the ReShade runtime to enable its in-game menu.")
         self.game_path.set(self.app_settings.game_path)
         self.demo_path.set(self.app_settings.demo_path)
-        self.replay_folder = tk.StringVar(value=self.app_settings.replay_folder)
-        self.launch_options = tk.StringVar(value=self.app_settings.launch_options)
         screenshot_ui.init(self)
         self.editor_move_speed = tk.StringVar(value=_number(self.app_settings.movement_speed))
         self.editor_sensitivity = tk.StringVar(value=_number(self.app_settings.mouse_sensitivity))
@@ -1647,26 +1522,21 @@ class DollyApp:
             ).pack(side="left")
             return r
 
-        r_eng = _row("Render engine")
-        for val, lbl in (("eevee", "EEVEE 5.3 (Real-Time NPR)"), ("cycles", "Cycles (Raytraced)")):
-            tk.Radiobutton(
-                r_eng, text=lbl, variable=engine_var, value=val,
-                bg=BG_DARK, fg=TEXT, selectcolor=SURFACE,
-                activebackground=BG_DARK, activeforeground=TEXT,
-                font=(UI_FONT, 9),
-            ).pack(side="left", padx=(0, 14))
+        def _radios(label_text, var, choices, pad_x=14):
+            r = _row(label_text)
+            for val, lbl in choices:
+                tk.Radiobutton(
+                    r, text=lbl, variable=var, value=val,
+                    bg=BG_DARK, fg=TEXT, selectcolor=SURFACE,
+                    activebackground=BG_DARK, activeforeground=TEXT,
+                    font=(UI_FONT, 9),
+                ).pack(side="left", padx=(0, pad_x))
 
-        r_var = _row("Map look")
-        for val, lbl in (
+        _radios("Render engine", engine_var, (("eevee", "EEVEE 5.3 (Real-Time NPR)"), ("cycles", "Cycles (Raytraced)")))
+        _radios("Map look", variant_var, (
             ("current", "Current installed map"),
             ("classic_no_snow", "Classic (no snow)" + ("" if classic_ready else " [download in Settings]")),
-        ):
-            tk.Radiobutton(
-                r_var, text=lbl, variable=variant_var, value=val,
-                bg=BG_DARK, fg=TEXT, selectcolor=SURFACE,
-                activebackground=BG_DARK, activeforeground=TEXT,
-                font=(UI_FONT, 9),
-            ).pack(side="left", padx=(0, 12))
+        ), pad_x=12)
 
         r_map = _row("Map slicing")
         map_labels = {
@@ -1679,29 +1549,13 @@ class DollyApp:
         map_display = tk.StringVar(
             master=dlg, value="Visible Frustum Only (Fastest — Nothing Behind Camera)"
         )
-        map_combo = ttk.Combobox(
+        ttk.Combobox(
             r_map, textvariable=map_display, state="readonly", width=44,
             values=tuple(map_labels.keys()),
-        )
-        map_combo.pack(side="left", fill="x", expand=True)
+        ).pack(side="left", fill="x", expand=True)
 
-        r_tex = _row("Map textures")
-        for val, lbl in (("1024", "1K Fast (recommended)"), ("0", "Full native (heavy VRAM)")):
-            tk.Radiobutton(
-                r_tex, text=lbl, variable=tex_var, value=val,
-                bg=BG_DARK, fg=TEXT, selectcolor=SURFACE,
-                activebackground=BG_DARK, activeforeground=TEXT,
-                font=(UI_FONT, 9),
-            ).pack(side="left", padx=(0, 14))
-
-        r_pad = _row("Slice padding")
-        for val, lbl in (("400", "10 m (tight)"), ("600", "15 m (balanced)"), ("1200", "30 m (wide)")):
-            tk.Radiobutton(
-                r_pad, text=lbl, variable=margin_var, value=val,
-                bg=BG_DARK, fg=TEXT, selectcolor=SURFACE,
-                activebackground=BG_DARK, activeforeground=TEXT,
-                font=(UI_FONT, 9),
-            ).pack(side="left", padx=(0, 10))
+        _radios("Map textures", tex_var, (("1024", "1K Fast (recommended)"), ("0", "Full native (heavy VRAM)")))
+        _radios("Slice padding", margin_var, (("400", "10 m (tight)"), ("600", "15 m (balanced)"), ("1200", "30 m (wide)")), pad_x=10)
 
         r_bl = _row("Blender 5.3+")
         tk.Entry(
@@ -2108,14 +1962,23 @@ class DollyApp:
         stage.register_page(str(self.setup_tab), title=title, subtitle=subtitle,
                             primary=self.play_replay_button)
 
-    def _save_discord_preference(self):
+    def _save_bool_pref(self, field, var, title, *, on_ok=None, status=None):
+        enabled = bool(var.get())
         try:
-            self._commit_settings(discord_presence=self.discord_presence.get())
+            self._commit_settings(**{field: enabled})
         except Exception as exc:
-            self.discord_presence.set(self.app_settings.discord_presence)
-            self._error("Save Discord preference", exc)
-            return
-        self._refresh_discord_presence()
+            var.set(getattr(self.app_settings, field))
+            self._error(title, exc)
+            return False
+        if on_ok is not None:
+            on_ok(enabled)
+        if status is not None:
+            self.status_text.set(status(enabled) if callable(status) else status)
+        return True
+
+    def _save_discord_preference(self):
+        DollyApp._save_bool_pref(self, "discord_presence", self.discord_presence, "Save Discord preference",
+                             on_ok=lambda _on: self._refresh_discord_presence())
 
     def _refresh_discord_presence(self, status=None):
         service = getattr(self, "_discord_presence", None)
@@ -2136,13 +1999,8 @@ class DollyApp:
             LOG.debug("Discord activity update unavailable", exc_info=True)
 
     def _save_dlss_preference(self):
-        try:
-            self._commit_settings(nvidia_dlss=self.nvidia_dlss.get())
-        except Exception as exc:
-            self.nvidia_dlss.set(self.app_settings.nvidia_dlss)
-            self._error("Save NVIDIA DLSS preference", exc)
-            return
-        self.status_text.set("NVIDIA DLSS support preference saved for the next launch.")
+        DollyApp._save_bool_pref(self, "nvidia_dlss", self.nvidia_dlss, "Save NVIDIA DLSS preference",
+                             status="NVIDIA DLSS support preference saved for the next launch.")
 
     def _save_ui_scale_preference(self):
         choice_var = getattr(self, "ui_scale_choice", None)
@@ -2194,19 +2052,15 @@ class DollyApp:
         self._guard("Save mod loading preference", save)
 
     def _save_skip_game_mods(self):
-        enabled = bool(self.skip_game_mods.get())
-        try:
-            self._commit_settings(skip_game_mods=enabled)
-        except Exception as exc:
-            self.skip_game_mods.set(self.app_settings.skip_game_mods)
-            self._error("Save vanilla assets preference", exc)
-            return
-        self._vpk_catalog = None
-        self._vpk_catalog_state = None
-        if getattr(self, "scene_view", None) is not None and self.scene_mode.get() == "objects":
-            self._refresh_scene_catalog()
-        self.status_text.set("The next launch will use stock assets only (installed mods skipped)." if enabled
-                             else "The next launch will load installed mods as usual.")
+        def _after(enabled):
+            self._vpk_catalog = self._vpk_catalog_state = None
+            if getattr(self, "scene_view", None) is not None and self.scene_mode.get() == "objects":
+                self._refresh_scene_catalog()
+        DollyApp._save_bool_pref(self, 
+            "skip_game_mods", self.skip_game_mods, "Save vanilla assets preference", on_ok=_after,
+            status=lambda on: ("The next launch will use stock assets only (installed mods skipped)." if on
+                               else "The next launch will load installed mods as usual."),
+        )
 
     def _refresh_seasonal_map_status(self):
         view = getattr(self, "library_view", None)
@@ -2217,28 +2071,24 @@ class DollyApp:
         view.refresh_seasonal_map(cache_ready=seasonal_map.cache_status(game_path=game or None)["ready"])
 
     def _save_classic_map_no_snow(self):
-        enabled = bool(self.classic_map_no_snow.get())
-        try:
-            self._commit_settings(classic_map_no_snow=enabled)
-        except Exception as exc:
-            self.classic_map_no_snow.set(self.app_settings.classic_map_no_snow)
-            self._error("Save classic map preference", exc)
-            return
-        self._refresh_seasonal_map_status()
-        if enabled:
-            from . import seasonal_map
-            game = self.game_path.get().strip() if hasattr(self, "game_path") else ""
-            ready = seasonal_map.cache_status(game_path=game or None)["ready"]
-            self.status_text.set(
-                "Saved pre-winter maps (Midtown & Hideout) and snow-off will apply on the next launch."
-                if ready else
-                "Seasonal snow will be turned off with the dusk skybox on the next launch. "
-                "Click Full map to download the pre-winter maps once (~1.5 GB) and save them locally."
-            )
-            if not ready:
-                self._open_seasonal_map_dialog()
-        else:
-            self.status_text.set("The next launch will use Deadlock's current seasonal map as usual.")
+        def _after(enabled):
+            self._refresh_seasonal_map_status()
+            if enabled:
+                from . import seasonal_map
+                game = self.game_path.get().strip() if hasattr(self, "game_path") else ""
+                ready = seasonal_map.cache_status(game_path=game or None)["ready"]
+                self.status_text.set(
+                    "Saved pre-winter maps (Midtown & Hideout) and snow-off will apply on the next launch."
+                    if ready else
+                    "Seasonal snow will be turned off with the dusk skybox on the next launch. "
+                    "Click Full map to download the pre-winter maps once (~1.5 GB) and save them locally."
+                )
+                if not ready:
+                    self._open_seasonal_map_dialog()
+            else:
+                self.status_text.set("The next launch will use Deadlock's current seasonal map as usual.")
+        DollyApp._save_bool_pref(self, "classic_map_no_snow", self.classic_map_no_snow,
+                             "Save classic map preference", on_ok=_after)
 
     def _open_seasonal_map_dialog(self):
         from .ui.seasonal_map_dialog import open_seasonal_map_dialog
@@ -3602,16 +3452,10 @@ class DollyApp:
         self._log(report.details())
 
     def _build_advanced_startup(self):
-        dialog = tk.Toplevel(self.root)
-        self.advanced_startup_dialog = dialog
-        chrome.style_title_bar(dialog)
-        dialog.title("Advanced launch · Deadlock Dolly")
-        dialog.configure(bg=BG)
-        dialog.geometry(self._window_size(1080, 662))
-        dialog.transient(self.root)
+        dialog, tab = DollyApp._open_kara_dialog(self, 
+            "advanced_startup_dialog", "Advanced launch · Deadlock Dolly",
+            size=(1080, 662), pad=(24, 22, 24, 24))
         dialog.protocol("WM_DELETE_WINDOW", dialog.withdraw)
-        tab = ttk.Frame(dialog, padding=self._px((24, 22, 24, 24)))
-        tab.pack(fill="both", expand=True)
         tab.columnconfigure(0, weight=1)
         tk.Label(tab, text="Advanced launch · Deadlock Dolly", bg=BG, fg=TEXT,
                  font=fonts.font(dialog, "page_title"), anchor="w").grid(
@@ -4090,14 +3934,7 @@ class DollyApp:
         return self._submit("Saving preferences", save, complete)
 
     def _open_launch_options(self):
-        dialog = tk.Toplevel(self.root)
-        chrome.style_title_bar(dialog)
-        dialog.title("Launch options · Deadlock Dolly")
-        dialog.configure(bg=BG)
-        dialog.geometry(self._window_size(720, 354))
-        dialog.transient(self.root)
-        body = ttk.Frame(dialog, padding=self._px((24, 22, 24, 20)))
-        body.pack(fill="both", expand=True)
+        dialog, body = DollyApp._open_kara_dialog(self, None, "Launch options · Deadlock Dolly", size=(720, 354))
         body.columnconfigure(0, weight=1)
         tk.Label(body, text="Launch options · Deadlock Dolly", bg=BG, fg=TEXT,
                  font=fonts.font(dialog, "page_title"), anchor="w").grid(
@@ -4575,19 +4412,53 @@ class DollyApp:
                 self.status_text.set("Health panel restored to its saved setting.")
             self.restore_guidance_dialog = None
 
-    def _show_restore_guidance(self):
-        dialog = getattr(self, "restore_guidance_dialog", None)
-        if dialog is not None and dialog.winfo_exists():
-            dialog.lift()
-            return
+    def _open_kara_dialog(self, attr, title, *, size=None, minsize=None, icon=False, pad=(24, 22, 24, 20)):
+        if attr:
+            existing = getattr(self, attr, None)
+            if existing is not None and existing.winfo_exists():
+                existing.lift()
+                return None, None
         dialog = tk.Toplevel(self.root)
-        self.restore_guidance_dialog = dialog
+        if attr:
+            setattr(self, attr, dialog)
         chrome.style_title_bar(dialog)
-        dialog.title("Restore the game health panel")
+        if icon:
+            apply_window_icon(dialog)
+        dialog.title(title)
         dialog.configure(bg=BG)
+        if size is not None:
+            dialog.geometry(self._window_size(*size))
+        if minsize is not None:
+            dialog.minsize(*self._window_dimensions(*minsize))
         dialog.transient(self.root)
-        body = ttk.Frame(dialog, padding=self._px((24, 22, 24, 20)))
+        body = ttk.Frame(dialog, padding=self._px(pad))
         body.pack(fill="both", expand=True)
+        return dialog, body
+
+    def _add_two_col_card(self, body, row_idx, title, rows, *, uniform, pady=(0, 0)):
+        card = ttk.Frame(body, style="Rounded.Card.TFrame", padding=self._px(20))
+        card.grid(row=row_idx, column=0, sticky="ew", pady=self._px(pady))
+        card.columnconfigure((0, 1), weight=1, uniform=uniform)
+        ttk.Label(card, text=title, style="CardTitle.TLabel").grid(
+            row=0, column=0, columnspan=2, sticky="w", pady=self._px((0, 15)))
+        for index, (label, var, values) in enumerate(rows):
+            cell = ttk.Frame(card, style="Card.TFrame")
+            cell.grid(row=1 + index // 2, column=index % 2, sticky="ew",
+                      padx=self._px((0, 20 if index % 2 == 0 else 0)), pady=self._px((0, 10)))
+            cell.columnconfigure(0, minsize=self._px(104))
+            cell.columnconfigure(1, weight=1)
+            ttk.Label(cell, text=label, style="CardMuted.TLabel").grid(
+                row=0, column=0, sticky="w", padx=self._px((0, 10)))
+            widget = (ttk.Combobox(cell, textvariable=var, values=values, state="readonly",
+                                   width=1, style="Card.TCombobox")
+                      if values else ttk.Entry(cell, textvariable=var, width=1, style="Card.TEntry"))
+            widget.grid(row=0, column=1, sticky="ew")
+        return card
+
+    def _show_restore_guidance(self):
+        dialog, body = DollyApp._open_kara_dialog(self, "restore_guidance_dialog", "Restore the game health panel")
+        if dialog is None:
+            return
         tk.Label(body, text="Restore the game health panel", bg=BG, fg=TEXT,
                  font=fonts.font(dialog, "page_title"), anchor="w").pack(
                      fill="x", pady=self._px((0, 15)))
@@ -4632,98 +4503,57 @@ class DollyApp:
         return self._submit("Opening replay controls", open_controls, focused)
 
     def _open_camera_rigs(self):
-        from . import branding, camera_rigs, editor_dispatch
-        if self.camera_rigs_dialog is not None and self.camera_rigs_dialog.winfo_exists():
-            self.camera_rigs_dialog.lift()
+        from . import camera_rigs, editor_dispatch
+        dialog, body = DollyApp._open_kara_dialog(self, 
+            "camera_rigs_dialog", "Physical camera rigs",
+            size=(540, 390), minsize=(500, 360), icon=True,
+        )
+        if dialog is None:
             return
-        dialog = tk.Toplevel(self.root)
-        self.camera_rigs_dialog = dialog
-        chrome.style_title_bar(dialog)
-        branding.apply_window_icon(dialog)
-        dialog.title("Physical camera rigs")
-        dialog.configure(bg=BG)
-        dialog.geometry(self._window_size(540, 390))
-        dialog.minsize(*self._window_dimensions(500, 360))
-        dialog.transient(self.root)
-        body = ttk.Frame(dialog, padding=self._px((24, 22, 24, 20)))
-        body.pack(fill="both", expand=True)
         body.columnconfigure(0, weight=1)
         title_font = fonts.font(dialog, "page_title")
-        title_h = title_font.metrics("linespace") + self._px(10)
         title_canvas = tk.Canvas(
-            body, bg=BG, height=title_h, highlightthickness=0, bd=0,
+            body, bg=BG, height=title_font.metrics("linespace") + self._px(10),
+            highlightthickness=0, bd=0,
         )
-        title_canvas.create_text(
-            0, self._px(2), text="Physical camera rigs", anchor="nw",
-            fill=TEXT, font=title_font,
-        )
+        title_canvas.create_text(0, self._px(2), text="Physical camera rigs", anchor="nw",
+                                 fill=TEXT, font=title_font)
         title_canvas.grid(row=0, column=0, sticky="ew", pady=self._px((0, 12)))
-        card = ttk.Frame(body, style="Rounded.Card.TFrame", padding=self._px(20))
-        card.grid(row=1, column=0, sticky="ew")
-        card.columnconfigure((0, 1), weight=1, uniform="rig_fields")
-        ttk.Label(card, text="Rig Parameters", style="CardTitle.TLabel").grid(
-            row=0, column=0, columnspan=2, sticky="w", pady=self._px((0, 15)))
 
         seed = self.project.keyframes[0] if self.project.keyframes else None
-        sx = seed.x if seed is not None else 0.0
-        sy = seed.y if seed is not None else 0.0
-        sz = seed.z if seed is not None else 64.0
+        sx, sy, sz = (seed.x, seed.y, seed.z) if seed is not None else (0.0, 0.0, 64.0)
         rig_type_var = tk.StringVar(value="orbit")
         ease_var = tk.StringVar(value="ease_in_out")
         duration_var = tk.StringVar(value="4.0")
         radius_var = tk.StringVar(value="220.0")
         sweep_var = tk.StringVar(value="360.0")
         lift_var = tk.StringVar(value="0.0")
-
-        rows = (
+        DollyApp._add_two_col_card(self, body, 1, "Rig Parameters", (
             ("Rig type", rig_type_var, camera_rigs.RIG_TYPES),
             ("Ease", ease_var, camera_rigs.RIG_EASES),
             ("Duration (s)", duration_var, None),
             ("Radius / Boom", radius_var, None),
             ("Sweep (°)", sweep_var, None),
             ("Lift Z", lift_var, None),
-        )
-        for index, (label, var, values) in enumerate(rows):
-            cell = ttk.Frame(card, style="Card.TFrame")
-            cell.grid(row=1 + index // 2, column=index % 2, sticky="ew",
-                      padx=self._px((0, 20 if index % 2 == 0 else 0)), pady=self._px((0, 10)))
-            cell.columnconfigure(0, minsize=self._px(104))
-            cell.columnconfigure(1, weight=1)
-            ttk.Label(cell, text=label, style="CardMuted.TLabel").grid(
-                row=0, column=0, sticky="w", padx=self._px((0, 10)))
-            widget = (ttk.Combobox(cell, textvariable=var, values=values, state="readonly",
-                                   width=1, style="Card.TCombobox")
-                      if values else ttk.Entry(cell, textvariable=var, width=1, style="Card.TEntry"))
-            widget.grid(row=0, column=1, sticky="ew")
+        ), uniform="rig_fields")
 
         def _compile():
             try:
-                rtype = rig_type_var.get()
-                start_t = seed.time if seed is not None else 0.0
-                dur = float(duration_var.get())
-                span = float(radius_var.get())
-                a0 = seed.yaw if seed is not None else 0.0
                 sweep = float(sweep_var.get())
-                a1 = a0 + sweep
-                lift = float(lift_var.get())
-                samples = max(camera_rigs.DEFAULT_SAMPLES, int(abs(sweep) // 15) + 1)
-                fov = seed.fov if seed is not None else 90.0
-                aspect = seed.aspect_ratio if seed is not None else self.project.standard_aspect
-                lens = seed.lens_scale if seed is not None else None
                 rig = camera_rigs.build_quick_rig(
-                    rtype,
+                    rig_type_var.get(),
                     anchor=(sx, sy, sz),
-                    yaw=a0,
-                    start_time=start_t,
-                    duration=dur,
-                    span=span,
+                    yaw=seed.yaw if seed is not None else 0.0,
+                    start_time=seed.time if seed is not None else 0.0,
+                    duration=float(duration_var.get()),
+                    span=float(radius_var.get()),
                     sweep=sweep,
-                    lift=lift,
+                    lift=float(lift_var.get()),
                     ease=ease_var.get(),
-                    samples=samples,
-                    fov=fov,
-                    aspect_ratio=aspect,
-                    lens_scale=lens,
+                    samples=max(camera_rigs.DEFAULT_SAMPLES, int(abs(sweep) // 15) + 1),
+                    fov=seed.fov if seed is not None else 90.0,
+                    aspect_ratio=seed.aspect_ratio if seed is not None else self.project.standard_aspect,
+                    lens_scale=seed.lens_scale if seed is not None else None,
                 )
                 editor_dispatch.apply_camera_rig(self, rig, publish=self._publish_native_editor)
             except Exception as exc:
@@ -4739,57 +4569,31 @@ class DollyApp:
                    command=_compile).pack(side="left", padx=self._px((10, 0)))
 
     def _open_coordinates(self):
-        if self.coordinates_dialog is not None and self.coordinates_dialog.winfo_exists():
-            self.coordinates_dialog.lift()
+        dialog, body = DollyApp._open_kara_dialog(self, 
+            "coordinates_dialog", "Camera coordinates & shot timing",
+            size=(620, 658), minsize=(580, 600),
+        )
+        if dialog is None:
             return
-        dialog = tk.Toplevel(self.root)
-        self.coordinates_dialog = dialog
-        chrome.style_title_bar(dialog)
-        dialog.title("Camera coordinates & shot timing")
-        dialog.configure(bg=BG)
-        dialog.geometry(self._window_size(620, 658))
-        dialog.minsize(*self._window_dimensions(580, 600))
-        dialog.transient(self.root)
-        body = ttk.Frame(dialog, padding=self._px((24, 22, 24, 20)))
-        body.pack(fill="both", expand=True)
         body.columnconfigure(0, weight=1)
         tk.Label(body, text="Camera coordinates & shot timing", bg=BG, fg=TEXT,
                  font=fonts.font(dialog, "page_title"), anchor="w").grid(
                      row=0, column=0, sticky="ew", pady=self._px((0, 15)))
-        camera_card = ttk.Frame(body, style="Rounded.Card.TFrame", padding=self._px(20))
-        camera_card.grid(row=1, column=0, sticky="ew", pady=self._px((0, 15)))
-        camera_card.columnconfigure((0, 1), weight=1, uniform="coordinate")
-        ttk.Label(camera_card, text="Camera Coordinates", style="CardTitle.TLabel").grid(
-            row=0, column=0, columnspan=2, sticky="w", pady=self._px((0, 15)))
-        for index, (field, label) in enumerate(zip(FIELDS, FIELD_LABELS)):
-            cell = ttk.Frame(camera_card, style="Card.TFrame")
-            cell.grid(row=1 + index // 2, column=index % 2, sticky="ew", padx=self._px((0, 20 if index % 2 == 0 else 0)), pady=self._px((0, 10)))
-            cell.columnconfigure(0, minsize=self._px(104))
-            cell.columnconfigure(1, weight=1)
-            ttk.Label(cell, text=label, style="CardMuted.TLabel").grid(row=0, column=0, sticky="w", padx=self._px((0, 10)))
-            entry = ttk.Entry(cell, textvariable=self.key_vars[field], width=1, style="Card.TEntry")
-            entry.grid(row=0, column=1, sticky="ew")
+        camera_card = DollyApp._add_two_col_card(self, 
+            body, 1, "Camera Coordinates",
+            tuple((label, self.key_vars[field], None) for field, label in zip(FIELDS, FIELD_LABELS)),
+            uniform="coordinate", pady=(0, 15),
+        )
         actions = ttk.Frame(camera_card, style="Card.TFrame")
         actions.grid(row=5, column=0, columnspan=2, sticky="w", pady=self._px((4, 14)))
         ttk.Button(actions, text="Update selected", style="Card.TButton", command=self._update_key).pack(side="left", padx=self._px((0, 10)))
         ttk.Button(actions, text="Add entered camera", style="Card.TButton", command=self._add_key).pack(side="left")
-        timing_card = ttk.Frame(body, style="Rounded.Card.TFrame", padding=self._px(20))
-        timing_card.grid(row=2, column=0, sticky="ew")
-        timing_card.columnconfigure((0, 1), weight=1, uniform="timing")
-        ttk.Label(timing_card, text="Shot Timing & Movement", style="CardTitle.TLabel").grid(
-            row=0, column=0, columnspan=2, sticky="w", pady=self._px((0, 15)))
-        for index, (label, variable, values) in enumerate((("Start replay tick", self.start_tick, None), ("Ticks / second", self.tick_rate, None),
-                                                         ("Pre-roll (s)", self.warmup_seconds, None),
-                                                         ("Position curve", self.interpolation, ("spline", "smooth", "linear", "track")),
-                                                         ("Rotation", self.rotation, ("shortest", "unwrapped")))):
-            cell = ttk.Frame(timing_card, style="Card.TFrame")
-            cell.grid(row=1 + index // 2, column=index % 2, sticky="ew", padx=self._px((0, 20 if index % 2 == 0 else 0)), pady=self._px((0, 10)))
-            cell.columnconfigure(0, minsize=self._px(104))
-            cell.columnconfigure(1, weight=1)
-            ttk.Label(cell, text=label, style="CardMuted.TLabel").grid(row=0, column=0, sticky="w", padx=self._px((0, 10)))
-            widget = (ttk.Combobox(cell, textvariable=variable, values=values, state="readonly", width=1, style="Card.TCombobox")
-                      if values else ttk.Entry(cell, textvariable=variable, width=1, style="Card.TEntry"))
-            widget.grid(row=0, column=1, sticky="ew")
+        timing_card = DollyApp._add_two_col_card(self, body, 2, "Shot Timing & Movement", (
+            ("Start replay tick", self.start_tick, None), ("Ticks / second", self.tick_rate, None),
+            ("Pre-roll (s)", self.warmup_seconds, None),
+            ("Position curve", self.interpolation, ("spline", "smooth", "linear", "track")),
+            ("Rotation", self.rotation, ("shortest", "unwrapped")),
+        ), uniform="timing")
         actions = ttk.Frame(timing_card, style="Card.TFrame")
         actions.grid(row=4, column=0, columnspan=2, sticky="ew", pady=self._px((5, 0)))
         ttk.Button(actions, text="Use current replay tick", style="Card.TButton", command=self._use_current_tick).pack(side="left")
@@ -4809,16 +4613,10 @@ class DollyApp:
         self.status_text.set(self.capture_hint.get())
 
     def _build_fixed_dialog(self):
-        self.fixed_dialog = tk.Toplevel(self.root)
-        chrome.style_title_bar(self.fixed_dialog)
-        self.fixed_dialog.title("Fixed camera values")
-        self.fixed_dialog.geometry(self._window_size(820, 360))
-        self.fixed_dialog.minsize(*self._window_dimensions(740, 300))
-        self.fixed_dialog.configure(bg=BG)
-        self.fixed_dialog.transient(self.root)
+        self.fixed_dialog, body = DollyApp._open_kara_dialog(self, 
+            None, "Fixed camera values", size=(820, 360), minsize=(740, 300), pad=(24, 22, 24, 24),
+        )
         self.fixed_dialog.protocol("WM_DELETE_WINDOW", self.fixed_dialog.withdraw)
-        body = ttk.Frame(self.fixed_dialog, padding=self._px((24, 22, 24, 24)))
-        body.pack(fill="both", expand=True)
         body.rowconfigure(1, weight=1)
         body.columnconfigure(0, weight=1)
         tk.Label(body, text="Fixed camera values", bg=BG, fg=TEXT,
@@ -6726,12 +6524,15 @@ class DollyApp:
         finally:
             self._refresh_curve()
 
-    def _change_position_curve(self, index, channel, value):
-        """Commit one authored world-coordinate edit without retiming or seeking."""
-        if not self._shot_edit_ready():
+    def _curve_edit(self, title, operation, *, require_ready=True):
+        if require_ready and not self._shot_edit_ready():
             self._refresh_curve()
             return
+        self._guard(title, operation)
+        self._refresh_curve()
 
+    def _change_position_curve(self, index, channel, value):
+        """Commit one authored world-coordinate edit without retiming or seeking."""
         def operation():
             if channel not in POSITION_CHANNELS:
                 raise ValueError("Choose X, Y or Z for the position graph.")
@@ -6751,8 +6552,7 @@ class DollyApp:
             self._commit_camera(keys, key.time)
             self.status_text.set(f"Camera {index + 1} {channel.upper()} set to {position:g} world units.")
 
-        self._guard("Edit position curve", operation)
-        self._refresh_curve()
+        DollyApp._curve_edit(self, "Edit position curve", operation)
 
     def _change_rotation_curve(self, index, channel, value):
         if channel not in CURVE_CHANNELS:
@@ -6769,14 +6569,10 @@ class DollyApp:
             self.status_text.set(f"Camera {index + 1} {channel} curve set to {degrees:.2f}°. "
                                  "Preview to check the view.")
 
-        self._guard("Edit rotation curve", operation)
-        self._refresh_curve()
+        DollyApp._curve_edit(self, "Edit rotation curve", operation, require_ready=False)
 
     def _reset_rotation_curve(self, channel):
         if channel not in CURVE_CHANNELS:
-            return
-        if not self._shot_edit_ready():
-            self._refresh_curve()
             return
 
         def operation():
@@ -6785,8 +6581,7 @@ class DollyApp:
                 self._commit_camera(keys)
                 self.status_text.set(f"Reset the {channel} curve to the camera keys.")
 
-        self._guard("Reset rotation curve", operation)
-        self._refresh_curve()
+        DollyApp._curve_edit(self, "Reset rotation curve", operation)
 
     def _reset_aspect(self):
         def operation():

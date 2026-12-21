@@ -133,20 +133,16 @@ class LookPage:
         row = editor.row()
         row.label("Variable name")
         row.gap(10)
-        self.track_name_entry = row.widget(
-            ttk.Entry(row.host, textvariable=state.track_name, style="Kit.TEntry"), width="fill")
+        self.track_name_entry = row.entry(state.track_name)
         self.track_name_cover = kit_fields.elide_at_rest(self.track_name_entry, state.track_name)
         row = editor.row()
         row.label("Curve")
         row.gap(10)
-        self.track_mode_combo = row.widget(
-            ttk.Combobox(row.host, textvariable=state.track_mode, values=CURVES, state="readonly",
-                         style="Kit.TCombobox"), width=120)
+        self.track_mode_combo = row.combo(state.track_mode, CURVES, width=120)
         row.gap(20)
         row.label("Restore · optional")
         row.gap(10)
-        self.restore_entry = row.widget(
-            ttk.Entry(row.host, textvariable=state.restore_value, style="Kit.TEntry"), width="fill")
+        self.restore_entry = row.entry(state.restore_value)
         self.value_table, self.value_tree, self.value_block = self._table(editor, commands.tree, ("time", "value"),
                                                                           ("Shot seconds", "Value"), (120, 451))
         self.value_tree.bind("<<TreeviewSelect>>", commands.select_value)
@@ -154,14 +150,12 @@ class LookPage:
         row = editor.row(top=5)
         row.label("Time")
         row.gap(10)
-        self.track_time_entry = row.widget(
-            ttk.Entry(row.host, textvariable=state.track_time, style="Kit.TEntry"), width=80)
+        self.track_time_entry = row.entry(state.track_time, width=80)
         row.gap(20)
         row.label("Value", info=RANGE_INFO)
         self.range_info = next(control for control in row.controls() if isinstance(control, CanvasInfoIcon))
         row.gap(10)
-        self.track_value_entry = row.widget(
-            ttk.Entry(row.host, textvariable=state.track_value, style="Kit.TEntry"), width="fill")
+        self.track_value_entry = row.entry(state.track_value)
         row.gap(20)
         self.put_value_button = row.button("Add / Replace", commands.put_value)
         row.gap(10)
@@ -169,14 +163,10 @@ class LookPage:
 
         particles = self.particles_card = side.add_card("Particles")
         row = particles.row()
-        self.confetti_checkbox = row.widget(
-            ttk.Checkbutton(row.host, text="Enable", variable=state.confetti_enabled,
-                            command=commands.particles_changed, style="Kit.TCheckbutton"))
+        self.confetti_checkbox = row.check("Enable", state.confetti_enabled, commands.particles_changed)
         row.gap(10)
-        self.particles_combo = row.widget(
-            ttk.Combobox(row.host, textvariable=state.particles_preset, values=tuple(state.particle_labels),
-                         state="readonly", style="Kit.TCombobox"), width="fill")
-        self.particles_combo.bind("<<ComboboxSelected>>", lambda _event: commands.particles_changed(), add="+")
+        self.particles_combo = row.combo(state.particles_preset, tuple(state.particle_labels),
+                                         on_select=lambda _event: commands.particles_changed())
         numbers = []
         for label, variable, widest, design, unit in (
                 ("Intensity", state.particles_intensity, "0.25", 32, state.intensity_unit),
@@ -192,16 +182,12 @@ class LookPage:
             row.label(unit, tone="dim")
             numbers.append(entry)
         self.intensity_entry, self.spawn_height_entry = numbers
-        row = particles.row(height=18)
-        self.despawn_checkbox = row.widget(
-            ttk.Checkbutton(row.host, text="Despawn on ground", variable=state.confetti_despawn_on_ground,
-                            command=commands.particles_changed, style="Kit.TCheckbutton"))
+        self.despawn_checkbox = particles.row(height=18).check(
+            "Despawn on ground", state.confetti_despawn_on_ground, commands.particles_changed)
 
         dof = self.dof_card = side.add_card("Citadel Depth of Field")
-        row = dof.row(height=18)
-        self.citadel_dof_checkbox = row.widget(
-            ttk.Checkbutton(row.host, text="Enable DOF", variable=self.citadel_enabled,
-                            command=commands.toggle_citadel_dof, style="Kit.TCheckbutton"))
+        self.citadel_dof_checkbox = dof.row(height=18).check(
+            "Enable DOF", self.citadel_enabled, commands.toggle_citadel_dof)
         body = fonts.font(page, "body")
         caption = max(CAPTION_WIDTH, math.ceil(max(body.measure(SENSOR_WIDEST), body.measure(FOCUS_WIDEST)) / s))
         # Sliders report while they move and commit on release, as the ttk scales did.
@@ -224,11 +210,9 @@ class LookPage:
         self.fixed_values_button = fixed.row().button("Fixed values…", commands.show_fixed_values)
 
         debug = self.debug_card = side.add_card("Debug View", info=DEBUG_VIEW_INFO)
-        row = debug.row()
-        self.debug_view_combo = row.widget(
-            ttk.Combobox(row.host, textvariable=state.debug_view, values=tuple(state.debug_view_labels),
-                         state="disabled", style="Kit.TCombobox"), width="fill")
-        self.debug_view_combo.bind("<<ComboboxSelected>>", lambda _event: commands.debug_view_changed(), add="+")
+        self.debug_view_combo = debug.row().combo(
+            state.debug_view, tuple(state.debug_view_labels), state="disabled",
+            on_select=lambda _event: commands.debug_view_changed())
 
         page.bento([((tracks,), (particles,)), ((editor,), (dof, fixed, debug))],
                    grow={tracks: self.track_block, editor: self.value_block})

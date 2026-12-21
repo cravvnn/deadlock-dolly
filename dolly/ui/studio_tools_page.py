@@ -147,8 +147,16 @@ class StudioToolsPage:
         if status_text is not None:
             self.moment_status.set(status_text)
 
+    @staticmethod
+    def _add_detail_fields(detail, specs, meta_var):
+        for idx, (lbl, var) in enumerate(specs):
+            drow = detail.row(top=0 if idx == 0 else ROW_GAP, height=18)
+            drow.label(lbl, width=SIDE_LABEL_W, tone="muted")
+            drow.gap(8)
+            drow.label(textvariable=var, width=SIDE_VALUE_W, tone="text")
+        detail.text(textvariable=meta_var, top=10, tone="dim", wrap=True)
+
     def _build_catalog_views(self, main, side):
-        s = self.page.scale
         card = self.moment_card = main.add_card("Moment Finder", info=MOMENT_INFO)
         self.moment_query = tk.StringVar(card.host, value="")
         self.moment_status = tk.StringVar(card.host, value="Index a replay folder or search indexed moments.")
@@ -156,32 +164,19 @@ class StudioToolsPage:
         row = card.row()
         row.label("Search", width=52)
         row.gap(8)
-        entry = row.widget(ttk.Entry(row.host, textvariable=self.moment_query, style="Kit.TEntry"), width="fill")
-        entry.bind("<Return>", lambda _e: self.refresh_moments())
+        row.entry(self.moment_query, on_return=lambda _e: self.refresh_moments())
         row.gap(8)
         self.search_moments_button = row.button("Search", self.refresh_moments, kind="primary", width=76)
         row.gap(CLUSTER_GAP)
         self.index_folder_button = row.button("Index Folder…", self._on_index_folder, width=116)
 
-        self.moment_tree = ttk.Treeview(
-            card.host,
-            columns=("demo", "hero", "event", "tick"),
-            show="headings",
-            height=6,
-            selectmode="browse",
-            style="Kit.Treeview",
+        self.moment_tree, _ = card.treeview(
+            (("demo", "Demo", 195, 110, True, "w"), ("hero", "Hero", 114, 80, False, "w"),
+             ("event", "Event", 186, 110, True, "w"), ("tick", "Tick", 72, 54, False, "e")),
+            block_height=224, top=SECTION_GAP,
+            on_select=lambda _e: self._sync_moment_detail(),
+            on_double=lambda _e: self._on_jump_moment(),
         )
-        self.moment_tree.heading("demo", text="Demo", anchor="w")
-        self.moment_tree.heading("hero", text="Hero", anchor="w")
-        self.moment_tree.heading("event", text="Event", anchor="w")
-        self.moment_tree.heading("tick", text="Tick", anchor="e")
-        self.moment_tree.column("demo", width=px(s, 195), minwidth=px(s, 110), stretch=True, anchor="w")
-        self.moment_tree.column("hero", width=px(s, 114), minwidth=px(s, 80), stretch=False, anchor="w")
-        self.moment_tree.column("event", width=px(s, 186), minwidth=px(s, 110), stretch=True, anchor="w")
-        self.moment_tree.column("tick", width=px(s, 72), minwidth=px(s, 54), stretch=False, anchor="e")
-        self.moment_tree.bind("<<TreeviewSelect>>", lambda _e: self._sync_moment_detail())
-        self.moment_tree.bind("<Double-Button-1>", lambda _e: self._on_jump_moment())
-        card.block(self.moment_tree, top=SECTION_GAP, height=224)
         card.row(top=10, height=18).label(textvariable=self.moment_status, tone="dim")
 
         detail = self.moment_detail_card = side.add_card("Selected Moment", edge="card_edge_pinned")
@@ -190,19 +185,13 @@ class StudioToolsPage:
         self.moment_sel_event = tk.StringVar(detail.host, value="—")
         self.moment_sel_tick = tk.StringVar(detail.host, value="—")
         self.moment_sel_meta = tk.StringVar(detail.host, value="Select a moment from the catalog to inspect or jump.")
-        for idx, (lbl, var) in enumerate((
-            ("Demo", self.moment_sel_demo),
-            ("Hero", self.moment_sel_hero),
-            ("Event", self.moment_sel_event),
-            ("Tick", self.moment_sel_tick),
-        )):
-            drow = detail.row(top=0 if idx == 0 else ROW_GAP, height=18)
-            drow.label(lbl, width=SIDE_LABEL_W, tone="muted")
-            drow.gap(8)
-            drow.label(textvariable=var, width=SIDE_VALUE_W, tone="text")
-        detail.text(textvariable=self.moment_sel_meta, top=10, tone="dim", wrap=True)
-        act_row = detail.row(top=14)
-        self.jump_moment_button = act_row.button(
+        self._add_detail_fields(
+            detail,
+            (("Demo", self.moment_sel_demo), ("Hero", self.moment_sel_hero),
+             ("Event", self.moment_sel_event), ("Tick", self.moment_sel_tick)),
+            self.moment_sel_meta,
+        )
+        self.jump_moment_button = detail.row(top=14).button(
             "Jump to Moment", self._on_jump_moment, kind="primary", width=SIDE_CONTENT_W
         )
 
@@ -247,28 +236,15 @@ class StudioToolsPage:
             self.side_action_buttons.append(r.button(lbl, cb, width=SIDE_CONTENT_W))
 
     def _build_history_views(self, main, side):
-        s = self.page.scale
         card = self.history_card = main.add_card("Recent Takes (Last 20)", info=HISTORY_INFO)
         self.history_status = tk.StringVar(card.host, value="No recorded takes yet.")
-        self.history_tree = ttk.Treeview(
-            card.host,
-            columns=("file", "fps", "codec", "size"),
-            show="headings",
-            height=6,
-            selectmode="browse",
-            style="Kit.Treeview",
+        self.history_tree, _ = card.treeview(
+            (("file", "Output file", 250, 140, True, "w"), ("fps", "FPS", 68, 52, False, "e"),
+             ("codec", "Codec", 130, 84, False, "w"), ("size", "Resolution", 118, 84, False, "e")),
+            block_height=224, top=4,
+            on_select=lambda _e: self._sync_history_detail(),
+            on_double=lambda _e: self._on_recall_take(),
         )
-        self.history_tree.heading("file", text="Output file", anchor="w")
-        self.history_tree.heading("fps", text="FPS", anchor="e")
-        self.history_tree.heading("codec", text="Codec", anchor="w")
-        self.history_tree.heading("size", text="Resolution", anchor="e")
-        self.history_tree.column("file", width=px(s, 250), minwidth=px(s, 140), stretch=True, anchor="w")
-        self.history_tree.column("fps", width=px(s, 68), minwidth=px(s, 52), stretch=False, anchor="e")
-        self.history_tree.column("codec", width=px(s, 130), minwidth=px(s, 84), stretch=False, anchor="w")
-        self.history_tree.column("size", width=px(s, 118), minwidth=px(s, 84), stretch=False, anchor="e")
-        self.history_tree.bind("<<TreeviewSelect>>", lambda _e: self._sync_history_detail())
-        self.history_tree.bind("<Double-Button-1>", lambda _e: self._on_recall_take())
-        card.block(self.history_tree, top=4, height=224)
         hrow = card.row(top=10)
         hrow.label(textvariable=self.history_status, tone="dim")
         hrow.push()
@@ -281,16 +257,12 @@ class StudioToolsPage:
         self.history_sel_meta = tk.StringVar(
             detail.host, value="Select a take to recall its Export settings or open its folder."
         )
-        for idx, (lbl, var) in enumerate((
-            ("File", self.history_sel_file),
-            ("Format", self.history_sel_format),
-            ("Passes", self.history_sel_passes),
-        )):
-            drow = detail.row(top=0 if idx == 0 else ROW_GAP, height=18)
-            drow.label(lbl, width=SIDE_LABEL_W, tone="muted")
-            drow.gap(8)
-            drow.label(textvariable=var, width=SIDE_VALUE_W, tone="text")
-        detail.text(textvariable=self.history_sel_meta, top=10, tone="dim", wrap=True)
+        self._add_detail_fields(
+            detail,
+            (("File", self.history_sel_file), ("Format", self.history_sel_format),
+             ("Passes", self.history_sel_passes)),
+            self.history_sel_meta,
+        )
         act_row = detail.row(top=14)
         self.recall_take_button = act_row.button("Recall Settings", self._on_recall_take, kind="primary", width=124)
         act_row.gap(7)

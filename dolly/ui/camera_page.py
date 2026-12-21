@@ -176,22 +176,19 @@ class CameraPage:
         row = card.row()
         row.label("Capture timing")
         row.gap(10)
-        self.capture_mode_combo = row.widget(
-            ttk.Combobox(row.host, textvariable=state.capture_mode, values=CAPTURE_MODES, state="readonly",
-                         style="Kit.TCombobox"), width=140)
-        self.capture_mode_combo.bind("<<ComboboxSelected>>", commands.capture_mode_changed)
+        self.capture_mode_combo = row.combo(state.capture_mode, CAPTURE_MODES, width=140,
+                                            on_select=commands.capture_mode_changed)
         row.gap(20)
         row.label("Spacing")
         row.gap(10)
-        self.segment_entry = row.widget(
-            ttk.Entry(row.host, textvariable=state.segment_seconds, style="Kit.TEntry",
-                      state="disabled" if state.capture_mode.get() == "Replay timing" else "normal"), width=34)
+        self.segment_entry = row.entry(
+            state.segment_seconds, width=34,
+            state="disabled" if state.capture_mode.get() == "Replay timing" else "normal")
         row.gap(5)
         row.label("s")
-        row = card.row(height=18)
-        self.capture_hotkey_checkbox = row.widget(
-            ttk.Checkbutton(row.host, textvariable=state.hotkey_label, variable=state.hotkey_enabled,
-                            command=commands.toggle_capture_hotkey, style="Kit.TCheckbutton"))
+        self.capture_hotkey_checkbox = card.row(height=18).check(
+            variable=state.hotkey_enabled, command=commands.toggle_capture_hotkey,
+            textvariable=state.hotkey_label)
 
     def _build_cameras(self, main, state, commands):
         card = self.cameras_card = main.add_card("Cameras", bottom=10)
@@ -266,18 +263,13 @@ class CameraPage:
             row = card.row()
             row.label(label, width=100)
             row.gap(10)
-            entry = row.widget(ttk.Entry(row.host, textvariable=state.key_vars[field], style="Kit.TEntry"),
-                               width="fill")
-            entry.bind("<Return>", lambda _event: commands.update_key())
-            self.key_entries[field] = entry
+            self.key_entries[field] = row.entry(state.key_vars[field], on_return=lambda _event: commands.update_key())
         self.lens_entry = self.key_entries["aspect_ratio"]
         row = card.row()
         row.label("Normal", width=100)
         row.gap(10)
-        self.standard_combo = row.widget(
-            ttk.Combobox(row.host, textvariable=state.standard_aspect, values=tuple(state.aspect_presets),
-                         style="Kit.TCombobox"), width="fill")
-        self.standard_combo.bind("<<ComboboxSelected>>", lambda _event: commands.apply_options())
+        self.standard_combo = row.combo(state.standard_aspect, tuple(state.aspect_presets), state=None,
+                                        on_select=lambda _event: commands.apply_options())
         self.standard_combo.bind("<Return>", lambda _event: commands.apply_options())
         row.gap(10)
         self.reset_aspect_button = row.button("Reset", commands.reset_aspect)
@@ -298,38 +290,28 @@ class CameraPage:
         self.attach_lock_vertical_aim = tk.BooleanVar(card.host, value=False)
         self.attach_clearance = tk.StringVar(card.host, value="Exact offset")
         self.source_blend = tk.StringVar(card.host, value="0")
-        row = card.row(height=18)
-        self.attach_checkbox = row.widget(ttk.Checkbutton(row.host, text="Attach to player",
-                                                          variable=self.attach_enabled, style="Kit.TCheckbutton"))
+        self.attach_checkbox = card.row(height=18).check("Attach to player", self.attach_enabled)
         row = card.row()
         row.label("Player", width=75, info="Load a replay to list players.")
         self.attach_note = row.core.cells[-1].info
         row.gap(10)
-        self.attach_player_combo = row.widget(
-            ttk.Combobox(row.host, textvariable=self.attach_player, values=(), state="readonly",
-                         style="Kit.TCombobox"), width="fill")
+        self.attach_player_combo = row.combo(self.attach_player, ())
         row = card.row()
         row.label("Attach point", width=75)
         row.gap(10)
-        self.attach_point_combo = row.widget(
-            ttk.Combobox(row.host, textvariable=self.attach_point, values=ATTACH_POINTS, state="readonly",
-                         style="Kit.TCombobox"), width="fill")
+        self.attach_point_combo = row.combo(self.attach_point, ATTACH_POINTS)
         self.bone_row = card.section()
         row = self.bone_row.row()
         row.label("Bone", width=75)
         row.gap(10)
-        self.attach_bone_combo = row.widget(ttk.Combobox(row.host, textvariable=self.attach_bone, values=(),
-                                                         style="Kit.TCombobox"), width="fill")
+        self.attach_bone_combo = row.combo(self.attach_bone, (), state=None)
         row = card.row()
         self.bone_picker_button = row.button("Bone Picker...", commands.open_bone_picker)
         row.gap(10)
         self.cancel_picker_button = row.button("Cancel picker", commands.cancel_bone_picker)
-        row = card.row(height=18)
-        self.attach_lock_checkbox = row.widget(ttk.Checkbutton(
-            row.host, text="Lock vertical aim", variable=self.attach_lock_vertical_aim,
-            style="Kit.TCheckbutton"))
-        row.gap(5)
-        row.info("Bone/weapon follows position and yaw without tilting with aim. "
+        self.attach_lock_checkbox = card.row(height=18).check(
+            "Lock vertical aim", self.attach_lock_vertical_aim,
+            info="Bone/weapon follows position and yaw without tilting with aim. "
                  "Detach, change this setting, then Snap again to keep your view. Eyes is unaffected.")
         card.text("Offsets", tone="text", wrap=False)
         self.attach_sliders = {}
@@ -338,15 +320,11 @@ class CameraPage:
             self.attach_vars[name] = tk.StringVar(card.host, value="0")
             self._slider_row(card, name, label, self.attach_vars[name], low, high)
         self._slider_row(card, "smooth", "Smooth", self.attach_smoothing, 0, 1)
-        row = card.row(height=18)
-        self.attach_hide_checkbox = row.widget(ttk.Checkbutton(row.host, text="Hide this hero",
-                                                               variable=self.attach_hide, style="Kit.TCheckbutton"))
+        self.attach_hide_checkbox = card.row(height=18).check("Hide this hero", self.attach_hide)
         row = card.row()
         row.label("Clearance", width=75, info=CLEARANCE_INFO)
         row.gap(10)
-        self.attach_clearance_combo = row.widget(
-            ttk.Combobox(row.host, textvariable=self.attach_clearance, values=CLEARANCES, state="readonly",
-                         style="Kit.TCombobox"), width="fill")
+        self.attach_clearance_combo = row.combo(self.attach_clearance, CLEARANCES)
         advanced = self.rotation_disclosure = card.disclosure("Rotation & transition")
         for name, label in (("yaw", "Yaw"), ("roll", "Roll")):
             self.attach_vars[name] = tk.StringVar(card.host, value="0")
@@ -376,7 +354,7 @@ class CameraPage:
         slider = row.widget(KitSlider(row.host, from_=low, to=high, variable=variable, format="compact"),
                             width="fill", height=12)
         row.gap(10)
-        entry = row.widget(ttk.Entry(row.host, textvariable=variable, style="Kit.TEntry"), width=50)
+        entry = row.entry(variable, width=50)
         self.attach_sliders[name] = (slider, entry)
         return row
 

@@ -145,22 +145,6 @@ class ExportActions:
     output_template_changed: Callable[..., object] | None = None
 
 
-def _dropdown(row, variable, values, width="fill"):
-    return row.widget(ttk.Combobox(row.host, textvariable=variable, values=values, state="readonly",
-                                   style="Kit.TCombobox"), width=width)
-
-
-def _check(row, text, variable, command=None):
-    options = {"command": command} if command is not None else {}
-    return row.widget(ttk.Checkbutton(row.host, text=text, variable=variable, style="Kit.TCheckbutton", **options))
-
-
-def _entry(row, variable):
-    entry = row.widget(ttk.Entry(row.host, textvariable=variable, style="Kit.TEntry"), width="fill")
-    kit_fields.elide_at_rest(entry, variable)
-    return entry
-
-
 class ExportPage:
     def __init__(self, parent, state: ExportState, commands: ExportActions):
         page = self.export_page = KitPage(parent, columns=EXPORT_COLUMNS, fade=True)
@@ -185,12 +169,11 @@ class ExportPage:
         row = card.row()
         row.label("Source", width=LABEL_WIDTH)
         row.gap(10)
-        self.video_source_combo = _dropdown(row, state.video_source, SOURCES)
-        self.video_source_combo.bind("<<ComboboxSelected>>", commands.video_source_changed)
+        self.video_source_combo = row.combo(state.video_source, SOURCES, on_select=commands.video_source_changed)
         row = self.video_pov_controls = card.row()
         row.label("Replay seconds", info=POV_INFO)
         row.gap(10)
-        self.video_pov_duration_combo = _dropdown(row, state.video_pov_duration, POV_SECONDS, width=80)
+        self.video_pov_duration_combo = row.combo(state.video_pov_duration, POV_SECONDS, width=80)
         row.set_visible(False)
         self.video_pov_hint = card.text(POV_HINT, top=6)
         self.video_pov_hint.set_visible(False)
@@ -198,8 +181,8 @@ class ExportPage:
         self.video_pov_range_row = None
         if state.export_loop_range is not None:
             row = self.video_range_row = card.row(height=18, top=8)
-            self.video_range_check = _check(row, "Use In/Out range", state.export_loop_range,
-                                            commands.export_loop_range_changed)
+            self.video_range_check = row.check("Use In/Out range", state.export_loop_range,
+                                               commands.export_loop_range_changed)
             row.gap(10)
             self.video_range_text = tk.StringVar(row.host)
             row.label(textvariable=self.video_range_text)
@@ -213,11 +196,11 @@ class ExportPage:
         row = card.row(top=15)
         row.label("Format", width=LABEL_WIDTH)
         row.gap(10)
-        self.video_format_combo = _dropdown(row, state.video_format, state.format_choices)
+        self.video_format_combo = row.combo(state.video_format, state.format_choices)
         row = card.row()
         row.label("Output file", width=LABEL_WIDTH)
         row.gap(10)
-        self.video_path_entry = _entry(row, state.video_path)
+        self.video_path_entry = row.entry(state.video_path, elide=True)
         row.gap(10)
         self.video_browse_button = row.button("Browse...", commands.browse_video)
         row.gap(10)
@@ -227,22 +210,18 @@ class ExportPage:
             row = card.row()
             row.label("Naming", width=LABEL_WIDTH)
             row.gap(10)
-            self.video_output_template_combo = _dropdown(
-                row, state.video_output_template, state.output_template_choices,
-            )
-            if commands.output_template_changed is not None:
-                self.video_output_template_combo.bind(
-                    "<<ComboboxSelected>>", commands.output_template_changed,
-                )
+            self.video_output_template_combo = row.combo(
+                state.video_output_template, state.output_template_choices,
+                on_select=commands.output_template_changed)
 
         row = card.row(top=15)
         row.label("Video FPS", width=LABEL_WIDTH)
         row.gap(10)
-        self.video_fps_combo = _dropdown(row, state.video_fps, FPS_CHOICES, width=90)
+        self.video_fps_combo = row.combo(state.video_fps, FPS_CHOICES, width=90)
         row.gap(20)
         row.label("Export speed")
         row.gap(10)
-        self.video_speed_combo = _dropdown(row, state.video_export_speed, SPEED_CHOICES)
+        self.video_speed_combo = row.combo(state.video_export_speed, SPEED_CHOICES)
         self._speed_curve_project = state.speed_curve_project
         self._video_export_speed = state.video_export_speed
         self.video_speed_hint_text = tk.StringVar(master=self.page)
@@ -251,41 +230,39 @@ class ExportPage:
         if state.speed_curve_project is not None:
             self._trace(state.video_export_speed, lambda *_args: self.sync_speed_curve())
             self.page.bind("<Map>", lambda _event: self.sync_speed_curve(), add="+")
-        self.video_fixed_checkbox = _check(card.row(height=18), "Fixed-step export (frame-accurate)",
-                                           state.video_fixed_step)
+        self.video_fixed_checkbox = card.row(height=18).check(
+            "Fixed-step export (frame-accurate)", state.video_fixed_step)
         self._build_motion_blur(card, state)
 
         files = self.video_files_disclosure = card.disclosure("Audio & camera files", top=15)
         row = files.body.row(height=18)
-        self.video_game_audio_check = _check(row, "Include game audio", state.video_game_audio)
+        self.video_game_audio_check = row.check("Include game audio", state.video_game_audio)
         row.gap(20)
-        self.video_reconstructed_audio_check = _check(row, "Include reconstructed audio",
-                                                      state.video_reconstructed_audio)
+        self.video_reconstructed_audio_check = row.check(
+            "Include reconstructed audio", state.video_reconstructed_audio)
         row.gap(5)
         self.video_audio_info = row.info(AUDIO_INFO)
         section = self.video_camera_options = files.body.section()
         row = section.row(height=18)
-        self.video_ae_camera_check = _check(row, "Export After Effects camera (.jsx)", state.video_ae_camera)
+        self.video_ae_camera_check = row.check("Export After Effects camera (.jsx)", state.video_ae_camera)
         row.gap(20)
-        self.video_usd_camera_check = _check(row, "Export USD camera (.usda)", state.video_usd_camera)
+        self.video_usd_camera_check = row.check("Export USD camera (.usda)", state.video_usd_camera)
         self.video_sfx_ref_check = None
         if state.video_sfx_ref is not None:
-            self.video_sfx_ref_check = _check(section.row(height=18), "Export reference SFX (.wav)",
-                                              state.video_sfx_ref)
+            self.video_sfx_ref_check = section.row(height=18).check(
+                "Export reference SFX (.wav)", state.video_sfx_ref)
         self.video_timing_sidecar_check = None
         self.video_save_project_check = None
         if state.video_timing_sidecar is not None or state.video_save_project is not None:
             row = section.row(height=18)
             if state.video_timing_sidecar is not None:
-                self.video_timing_sidecar_check = _check(
-                    row, "Write NLE timing sidecar (metadata/)", state.video_timing_sidecar,
-                )
+                self.video_timing_sidecar_check = row.check(
+                    "Write NLE timing sidecar (metadata/)", state.video_timing_sidecar)
             if state.video_timing_sidecar is not None and state.video_save_project is not None:
                 row.gap(20)
             if state.video_save_project is not None:
-                self.video_save_project_check = _check(
-                    row, "Save reloadable shot project (.dolly.json)", state.video_save_project,
-                )
+                self.video_save_project_check = row.check(
+                    "Save reloadable shot project (.dolly.json)", state.video_save_project)
 
     def _build_motion_blur(self, card, state):
         self.video_blur_combo = self.video_shutter_combo = None
@@ -296,9 +273,9 @@ class ExportPage:
         row = self.video_blur_row = card.row(top=10)
         row.label("Motion blur", width=LABEL_WIDTH, info=MOTION_BLUR_INFO)
         row.gap(10)
-        self.video_blur_combo = _dropdown(row, state.video_shutter_samples, BLUR_CHOICES, width=90)
+        self.video_blur_combo = row.combo(state.video_shutter_samples, BLUR_CHOICES, width=90)
         row.gap(10)
-        self.video_shutter_combo = _dropdown(row, state.video_shutter_angle, SHUTTER_CHOICES, width=90)
+        self.video_shutter_combo = row.combo(state.video_shutter_angle, SHUTTER_CHOICES, width=90)
         row.gap(10)
         self.video_blur_note_text = tk.StringVar(master=self.page)
         row.label(textvariable=self.video_blur_note_text)
@@ -355,31 +332,26 @@ class ExportPage:
         combos = []
         row = encoder.body.row(height=18)
         row.label("Encoder")
-        row = encoder.body.row(top=4)
-        combos.append(_dropdown(row, state.video_codec, state.codec_choices))
+        combos.append(encoder.body.row(top=4).combo(state.video_codec, state.codec_choices))
         row = encoder.body.row(top=10)
         row.label("Bitrate", width=68)
         row.gap(8)
-        combos.append(_dropdown(row, state.video_bitrate, state.bitrate_choices))
+        combos.append(row.combo(state.video_bitrate, state.bitrate_choices))
         row = encoder.body.row(height=18, top=10)
         row.label("Players processing", info=PROCESSING_INFO)
-        row = encoder.body.row(top=4)
-        combos.append(_dropdown(row, state.player_processing, PROCESSING_MODES))
+        combos.append(encoder.body.row(top=4).combo(state.player_processing, PROCESSING_MODES))
         self.video_codec_combo, self.video_bitrate_combo, self.player_processing_combo = combos
         row = encoder.body.row(height=18, top=10)
         row.label("Players scratch folder", info=SCRATCH_INFO)
-        row = encoder.body.row(top=4)
-        self.players_scratch_entry = _entry(row, state.players_scratch)
+        self.players_scratch_entry = encoder.body.row(top=4).entry(state.players_scratch, elide=True)
         kit_fields.placeholder(self.players_scratch_entry, state.players_scratch, "Output folder")
         scratch_flow = encoder.body.flow(top=8)
         self.players_scratch_browse = scratch_flow.button(
             "Browse scratch folder...", commands.browse_players_scratch)
 
         ffmpeg = self.ffmpeg_disclosure = card.disclosure("FFmpeg runtime", top=15)
-        row = ffmpeg.body.row(height=18)
-        row.label("Executable")
-        row = ffmpeg.body.row(top=4)
-        self.ffmpeg_path_entry = _entry(row, state.ffmpeg_path)
+        ffmpeg.body.row(height=18).label("Executable")
+        self.ffmpeg_path_entry = ffmpeg.body.row(top=4).entry(state.ffmpeg_path, elide=True)
         flow = ffmpeg.body.flow(top=8)
         self.ffmpeg_browse_button = flow.button("Browse FFmpeg...", commands.browse_ffmpeg)
         flow.button("Save path", commands.save_ffmpeg_preference)
@@ -387,38 +359,33 @@ class ExportPage:
 
     def _build_passes(self, side, state, commands):
         card = self.export_passes_card = side.add_card("Output Passes", info=PASSES_INFO)
-        row = card.row(height=18)
-        self.video_depth_checkbox = _check(row, "Depth master (.mov)", state.video_depth, commands.depth_toggled)
-        row.gap(5)
-        row.info(DEPTH_INFO)
+        self.video_depth_checkbox = card.row(height=18).check(
+            "Depth master (.mov)", state.video_depth, commands.depth_toggled, info=DEPTH_INFO)
         row = self.video_depth_exr_row = card.row(height=18)
         row.gap(17)
-        self.video_depth_exr_checkbox = _check(row, "EXR sequence (float)", state.video_depth_exr)
+        self.video_depth_exr_checkbox = row.check("EXR sequence (float)", state.video_depth_exr)
         self.video_depth_exr_checkbox.configure(state="normal" if state.video_depth.get() else "disabled")
-        self.video_layer_checkboxes = []
-        row = card.row(height=18, top=15)
-        self.video_layer_checkboxes.append(_check(row, "World layer", state.video_layer_world, commands.layer_toggled))
+        self.video_layer_checkboxes = [
+            card.row(height=18, top=15).check("World layer", state.video_layer_world, commands.layer_toggled),
+        ]
         self.video_clean_world_checkbox = None
         self.video_clean_world_row = None
         if state.video_clean_world_plate is not None:
             row = self.video_clean_world_row = card.row(height=18)
             row.gap(17)
-            self.video_clean_world_checkbox = _check(
-                row, "Clean World plate", state.video_clean_world_plate, commands.layer_toggled)
-            row.gap(5)
-            row.info(CLEAN_PLATE_INFO)
+            self.video_clean_world_checkbox = row.check(
+                "Clean World plate", state.video_clean_world_plate, commands.layer_toggled, info=CLEAN_PLATE_INFO)
             self.video_clean_world_checkbox.configure(
                 state="normal" if state.video_layer_world.get() else "disabled")
-        for index, (title, variable) in enumerate((("Players layer (alpha)", state.video_layer_players),
-                                                   ("Effects layer (alpha)", state.video_layer_effects))):
-            row = card.row(height=18)
-            self.video_layer_checkboxes.append(_check(row, title, variable, commands.layer_toggled))
-            if index == 0:
-                row.gap(5)
-                row.info(PLAYERS_ALPHA_INFO)
+        for title, variable, info in (
+            ("Players layer (alpha)", state.video_layer_players, PLAYERS_ALPHA_INFO),
+            ("Effects layer (alpha)", state.video_layer_effects, None),
+        ):
+            self.video_layer_checkboxes.append(
+                card.row(height=18).check(title, variable, commands.layer_toggled, info=info))
         if state.video_layer_sky is not None:
-            row = card.row(height=18)
-            self.video_layer_checkboxes.append(_check(row, "Sky layer (skybox matte)", state.video_layer_sky, commands.layer_toggled))
+            self.video_layer_checkboxes.append(
+                card.row(height=18).check("Sky layer (skybox matte)", state.video_layer_sky, commands.layer_toggled))
         self._video_depth = state.video_depth
         self._video_layer_world = state.video_layer_world
         self._trace(state.video_depth, lambda *_args: self.sync_pass_options())

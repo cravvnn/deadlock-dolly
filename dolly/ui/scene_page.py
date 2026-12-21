@@ -218,18 +218,14 @@ class ScenePage:
         row = weather.row()
         row.label("Preset", width=55)
         row.gap(10)
-        self.preset_combo = row.widget(
-            ttk.Combobox(row.host, textvariable=state.preset, values=tuple(state.preset_labels),
-                         state="readonly", style="Kit.TCombobox"), width="fill")
-        self.preset_combo.bind("<<ComboboxSelected>>", lambda _event: commands.weather_changed(), add="+")
+        self.preset_combo = row.combo(state.preset, tuple(state.preset_labels),
+                                      on_select=lambda _event: commands.weather_changed())
         quality_var = state.quality if state.quality is not None else tk.StringVar(page, state.quality_labels[0])
         qrow = weather.row(top=8)
         qrow.label("Quality", width=55, info=QUALITY_INFO)
         qrow.gap(10)
-        self.quality_combo = qrow.widget(
-            ttk.Combobox(qrow.host, textvariable=quality_var, values=tuple(state.quality_labels),
-                         state="readonly", style="Kit.TCombobox"), width="fill")
-        self.quality_combo.bind("<<ComboboxSelected>>", lambda _event: commands.weather_changed(), add="+")
+        self.quality_combo = qrow.combo(quality_var, tuple(state.quality_labels),
+                                        on_select=lambda _event: commands.weather_changed())
         self.notice = tk.StringVar(page, OFF_NOTICE)
         weather.row(height=18).label(textvariable=self.notice, tone="dim")
         sliders(weather, state.controls["Weather"])
@@ -239,36 +235,22 @@ class ScenePage:
 
         wind = self.wind_card = main.add_card("Wind", info=WIND_INFO)
         sliders(wind, state.controls["Wind"])
-        row = wind.row(top=10, height=18)
-        self.hero_checkbox = row.widget(
-            ttk.Checkbutton(row.host, text="Hero wakes", variable=state.hero_wakes,
-                            command=commands.weather_changed, style="Kit.TCheckbutton"))
-        row.gap(5)
-        row.info(HERO_INFO)
+        self.hero_checkbox = wind.row(top=10, height=18).check(
+            "Hero wakes", state.hero_wakes, commands.weather_changed, info=HERO_INFO)
 
         ground = self.ground_card = side.add_card("Ground and Haze", info=GROUND_INFO)
         sliders(ground, state.controls["Ground and Haze"])
-        row = ground.row(top=10, height=18)
-        self.effects_checkbox = row.widget(
-            ttk.Checkbutton(row.host, text="Include in Effects layer", variable=state.include_in_effects,
-                            command=commands.weather_changed, style="Kit.TCheckbutton"))
-        row.gap(5)
-        row.info(EFFECTS_INFO)
-        row = ground.row(top=10, height=18)
+        self.effects_checkbox = ground.row(top=10, height=18).check(
+            "Include in Effects layer", state.include_in_effects, commands.weather_changed, info=EFFECTS_INFO)
         tracks = state.hero_tracks if state.hero_tracks is not None else tk.BooleanVar(page, True)
-        self.tracks_checkbox = row.widget(
-            ttk.Checkbutton(row.host, text="Hero tracks", variable=tracks,
-                            command=commands.weather_changed, style="Kit.TCheckbutton"))
-        row.gap(5)
-        row.info(TRAILS_INFO)
+        self.tracks_checkbox = ground.row(top=10, height=18).check(
+            "Hero tracks", tracks, commands.weather_changed, info=TRAILS_INFO)
         self.trails_status = tk.StringVar(page, TRAILS_NONE)
         ground.row(top=5, height=18).label(textvariable=self.trails_status, tone="dim")
 
         lens = self.lens_card = main.add_card("Lens", info=LENS_INFO)
-        row = lens.row(height=18)
-        self.lens_checkbox = row.widget(
-            ttk.Checkbutton(row.host, text="Rain on the lens", variable=state.lens_rain,
-                            command=commands.weather_changed, style="Kit.TCheckbutton"))
+        self.lens_checkbox = lens.row(height=18).check(
+            "Rain on the lens", state.lens_rain, commands.weather_changed)
         sliders(lens, state.controls["Lens"], first_top=10)
 
         self.atmosphere_sliders: dict[str, KitSlider] = {}
@@ -290,19 +272,15 @@ class ScenePage:
             row = atmo.row(top=12)
             row.label("Sky", width=55)
             row.gap(10)
-            self.sky_combo = row.widget(
-                ttk.Combobox(row.host, textvariable=state.sky, values=tuple(state.sky_labels),
-                             state="readonly", style="Kit.TCombobox"), width="fill")
-            self.sky_combo.bind("<<ComboboxSelected>>", lambda _event: commands.atmosphere_changed(),
-                                add="+")
+            self.sky_combo = row.combo(state.sky, tuple(state.sky_labels),
+                                       on_select=lambda _event: commands.atmosphere_changed())
             row.gap(CLUSTER_GAP)
             self.sky_browse_button = row.button("Browse\u2026", lambda: commands.sky_browse())
             if state.sky_status is not None:
                 atmo.row(top=5, height=18).label(textvariable=state.sky_status, tone="dim")
             sliders(atmo, sky_controls, first_top=8, values=state.atmosphere,
                     target=self.atmosphere_sliders, changed=commands.atmosphere_changed)
-            row = atmo.row(top=10)
-            self.sky_reset_button = row.button("Reset sky", lambda: commands.sky_reset())
+            self.sky_reset_button = atmo.row(top=10).button("Reset sky", lambda: commands.sky_reset())
         self._weather_bento = (
             [((mode_card, weather), (precip,)), ((wind, lens), (ground, self.atmosphere_card))]
             if self.atmosphere_card is not None
@@ -358,24 +336,16 @@ class ScenePage:
 
         row = catalog.row(top=SECTION_GAP)
         self._search_var = self._object_var(state, "search", tk.StringVar, "")
-        self.catalog_search = row.widget(
-            ttk.Entry(row.host, textvariable=self._search_var,
-                      style="Kit.TEntry"),
-            width="fill")
+        self.catalog_search = row.entry(self._search_var)
         self._search_trace = self._search_var.trace_add(
             "write", lambda *_args: None if self._refreshing else commands.catalog_changed())
-        self.catalog_search.bind(
-            "<Destroy>", lambda _e: self._cleanup_search_trace(), add="+")
+        self.catalog_search.bind("<Destroy>", lambda _e: self._cleanup_search_trace(), add="+")
         row.gap(CLUSTER_GAP)
         self._category = state.category or tk.StringVar(page, "All")
         from .. import vpk_models
         self._filter_var = tk.StringVar(page, self._category.get() or "All")
-        self.category_combo = row.widget(
-            ttk.Combobox(row.host, textvariable=self._filter_var,
-                         values=vpk_models.PROP_CATEGORY_FILTERS, state="readonly",
-                         style="Kit.TCombobox"),
-            width=156)
-        self.category_combo.bind("<<ComboboxSelected>>", self._filter_combo_selected, add="+")
+        self.category_combo = row.combo(self._filter_var, vpk_models.PROP_CATEGORY_FILTERS,
+                                        width=156, on_select=self._filter_combo_selected)
         self.category_buttons: dict[str, ttk.Button] = {}
 
         grid_host = tk.Frame(catalog.host, background=t["field"], borderwidth=0,
@@ -420,15 +390,10 @@ class ScenePage:
         placed = self.placed_card = side.add_card("Placed objects", info=PLACED_INFO,
                                                   edge="card_edge_pinned")
         placed.trailing.label("", textvariable=self._object_count, tone="dim")
-        self.placed_tree = ttk.Treeview(placed.host, columns=("kind", "name"), show="headings",
-                                        height=6, selectmode="browse")
-        self.placed_tree.heading("kind", text="Type", anchor="w")
-        self.placed_tree.heading("name", text="Name", anchor="w")
-        self.placed_tree.column("kind", width=px(s, 64), minwidth=px(s, 54), stretch=False)
-        self.placed_tree.column("name", width=px(s, 175), minwidth=px(s, 100), stretch=True)
-        self.placed_tree.configure(style="Kit.Treeview")
-        self.placed_tree.bind("<<TreeviewSelect>>", self._placed_selected)
-        self._placed_tree_block = placed.block(self.placed_tree, top=SECTION_GAP, height=150)
+        self.placed_tree, self._placed_tree_block = placed.treeview(
+            (("kind", "Type", 64, 54, False, "w"), ("name", "Name", 175, 100, True, "w")),
+            block_height=150, top=SECTION_GAP, on_select=self._placed_selected,
+        )
         row = placed.row(top=SECTION_GAP)
         self.duplicate_object_button = row.button("Duplicate",
                                                   lambda: commands.duplicate_object())
@@ -462,27 +427,19 @@ class ScenePage:
         ):
             variables[name] = self._object_var(state, name, factory, value)
 
+        on_transform = lambda _event: commands.object_changed("transform")
+        on_flags = lambda: commands.object_changed("flags")
         row = inspector.row()
         row.label("Name", width=44)
         row.gap(6)
-        self.name_entry = row.widget(ttk.Entry(row.host, textvariable=variables["name"],
-                                                style="Kit.TEntry"), width="fill")
+        self.name_entry = row.entry(variables["name"], on_commit=on_transform)
 
         row = inspector.row(top=SECTION_GAP, height=20)
-        self.visible_checkbox = row.widget(
-            ttk.Checkbutton(row.host, text="Visible", variable=variables["visible"],
-                            command=lambda: commands.object_changed("flags"),
-                            style="Kit.TCheckbutton"))
+        self.visible_checkbox = row.check("Visible", variables["visible"], on_flags)
         row.gap(10)
-        self.shadows_checkbox = row.widget(
-            ttk.Checkbutton(row.host, text="Shadows", variable=variables["cast_shadows"],
-                            command=lambda: commands.object_changed("flags"),
-                            style="Kit.TCheckbutton"))
+        self.shadows_checkbox = row.check("Shadows", variables["cast_shadows"], on_flags)
         row.gap(10)
-        self.players_checkbox = row.widget(
-            ttk.Checkbutton(row.host, text="Players", variable=variables["include_in_players"],
-                            command=lambda: commands.object_changed("flags"),
-                            style="Kit.TCheckbutton"))
+        self.players_checkbox = row.check("Players", variables["include_in_players"], on_flags)
 
         for title, keys, top in (
             ("Pos", ("pos_x", "pos_y", "pos_z"), SECTION_GAP),
@@ -494,62 +451,38 @@ class ScenePage:
             for idx, key in enumerate(keys):
                 if idx:
                     row.gap(TIGHT_GAP)
-                self._entries[key] = row.widget(
-                    ttk.Entry(row.host, textvariable=variables[key], style="Kit.TEntry"), width=64)
+                self._entries[key] = row.entry(variables[key], width=64, on_commit=on_transform)
 
         row = inspector.row(top=ROW_GAP)
         row.label("Scale", width=44)
         row.gap(6)
-        self._entries["scale"] = row.widget(
-            ttk.Entry(row.host, textvariable=variables["scale"], style="Kit.TEntry"), width=64)
+        self._entries["scale"] = row.entry(variables["scale"], width=64, on_commit=on_transform)
         row.gap(CLUSTER_GAP)
         self.focus_camera_button = row.button("Focus", lambda: commands.focus_camera())
         row.gap(TIGHT_GAP)
         self.aim_from_camera_button = row.button("Aim", lambda: commands.aim_from_camera())
 
-        for key in ("pos_x", "pos_y", "pos_z", "ang_pitch", "ang_yaw", "ang_roll", "scale"):
-            entry = self._entries[key]
-            entry.bind("<Return>", lambda _event: commands.object_changed("transform"), add="+")
-            entry.bind("<FocusOut>", lambda _event: commands.object_changed("transform"), add="+")
-        self.name_entry.bind("<Return>", lambda _event: commands.object_changed("transform"), add="+")
-        self.name_entry.bind("<FocusOut>", lambda _event: commands.object_changed("transform"), add="+")
-
         light_card = self.light_card = side.add_card("Light", edge="card_edge_pinned")
         row = light_card.row()
         row.label("Type", width=44)
         row.gap(6)
-        self.light_combo = row.widget(
-            ttk.Combobox(row.host, textvariable=variables["light_type"],
-                         values=tuple(state.light_labels), state="readonly",
-                         style="Kit.TCombobox"), width=124)
-        self.light_combo.bind("<<ComboboxSelected>>",
-                              lambda _event: commands.object_changed("light_type"), add="+")
+        self.light_combo = row.combo(variables["light_type"], tuple(state.light_labels), width=124,
+                                     on_select=lambda _event: commands.object_changed("light_type"))
         row.gap(10)
-        self.fog_checkbox = row.widget(
-            ttk.Checkbutton(row.host, text="Fog", variable=variables["volumetric_fog"],
-                            command=lambda: commands.object_changed("flags"),
-                            style="Kit.TCheckbutton"))
+        self.fog_checkbox = row.check("Fog", variables["volumetric_fog"], on_flags)
         row = light_card.row(top=ROW_GAP, height=20)
-        self.attach_camera_checkbox = row.widget(
-            ttk.Checkbutton(row.host, text="Camera mount", variable=variables["attach_camera"],
-                            command=lambda: commands.object_changed("flags"),
-                            style="Kit.TCheckbutton"))
+        self.attach_camera_checkbox = row.check("Camera mount", variables["attach_camera"], on_flags)
         row.gap(10)
-        self.natural_falloff_checkbox = row.widget(
-            ttk.Checkbutton(row.host, text="Natural falloff", variable=variables["natural_falloff"],
-                            command=lambda: commands.object_changed("flags"),
-                            style="Kit.TCheckbutton"))
+        self.natural_falloff_checkbox = row.check("Natural falloff", variables["natural_falloff"], on_flags)
 
         row = light_card.row(top=SECTION_GAP)
         row.label("RGB", width=44)
         row.gap(6)
+        on_color = lambda _event: commands.object_changed("color")
         for idx, key in enumerate(("color_r", "color_g", "color_b")):
             if idx:
                 row.gap(TIGHT_GAP)
-            entry = self._entries[key] = row.widget(
-                ttk.Entry(row.host, textvariable=variables[key], style="Kit.TEntry"), width=64)
-            entry.bind("<Return>", lambda _event: commands.object_changed("color"), add="+")
-            entry.bind("<FocusOut>", lambda _event: commands.object_changed("color"), add="+")
+            self._entries[key] = row.entry(variables[key], width=64, on_commit=on_color)
 
         sliders = []
         self._slider_labels = {}
