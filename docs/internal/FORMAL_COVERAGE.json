@@ -13997,7 +13997,7 @@
     },
     {
       "path": "native/src/dolly_anim_panel.cpp",
-      "sha256": "12cbb7fec2ae9c93b4dc6b3e533dbd561c20a8e7e47da4cb6b97b5f273ab74ae",
+      "sha256": "89aa857ca4dce591dc005affb87792790f77d5c86aebb04f5456c6eadf243c3b",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -14194,7 +14194,7 @@
     },
     {
       "path": "native/src/dolly_bone_picker_ui.cpp",
-      "sha256": "9ddb4cb6fb201a502315afbe1561e5959589cc8ae54cc29e8cfd259b4b35d360",
+      "sha256": "77b20651461ee84688f76ae8106a91af85abc66d5d7bd185c43292a76f7b6c7c",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -14651,7 +14651,7 @@
     },
     {
       "path": "native/src/dolly_curve_panel.cpp",
-      "sha256": "59910d675248acae124c607486f23b4731828e23842ed35ad89d7616b529331a",
+      "sha256": "61b841cfba30ffb77e5eef08bf16dc8b315d93f32201b11c53ec10e7df873acc",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -15429,7 +15429,7 @@
     },
     {
       "path": "native/src/dolly_overlay_panel.cpp",
-      "sha256": "7bd0628eb55074d78742b506c8a5a75106924235764f827132e3c531ed137104",
+      "sha256": "0efb926beaa3adec9c61df89dce9e4e3fa31980c9045863b2db3323f2a4aab88",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -15475,7 +15475,7 @@
     },
     {
       "path": "native/src/dolly_overlay_panel.hpp",
-      "sha256": "3de4544e44a85abdeafec1c0186ce9d10aefa0b1ecfc1a3c91e155dfeb5e1bd7",
+      "sha256": "dc50c2f71a1e525c560362faf69602765abcf1e772c8889ebf2f0fae46cc9c42",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",

@@ -1045,36 +1045,7 @@ private:
     void draw_rail_picker(const EditorSnapshot& state, float bar_offset, Controls&& controls);
     void remap_panel_colors(ImGuiStyle& style) const;
     ImVec4 panel_color(unsigned rgb, float alpha = 1.0f) const;
-    ImVec4 lite_color(unsigned rgb) const { return panel_color(rgb); }
-    bool layout_editing_ = false, reduced_motion_ = false, classic_layout_ = false, layout_custom_ = false;
-    bool compact_controls_ = false, compact_paths_ = false, card_open_ = false;
-    bool editor_custom_ = false, editor_position_pending_ = false, editor_dragging_ = false;
-    ImVec2 editor_position_{};
-    ImVec2 drag_start_[3]{}, drag_mouse_[3]{}, outer_position_[2]{};
-    bool outer_position_pending_[2]{};
-    unsigned section_slots_[5][4]={{0,1,2,3},{0,1,2,3},{0,1,2,3},{0,1,2,3},{0,1,2,3}};
-    float section_heights_[5][4]={{230,160,0,0},{170,200,0,0},{150,330,0,0},{290,140,140,160},{140,230,150,120}};
-    ImVec2 section_positions_[4]{};
-    unsigned section_columns_[4]{}, card_index_ = 0;
-    int section_column_pref_[5][4]={{-1,-1,-1,-1},{-1,-1,-1,-1},{-1,-1,-1,-1},{-1,-1,-1,-1},{-1,-1,-1,-1}};
-    float column_weights_[5][3]={{1,1,1},{1,1,1},{1,1,1},{1,1,1},{1,1,1}};
-    // Natural content measurements never include the padding used to align a
-    // visual row. Only an explicit resize changes section_minimum_.
-    float section_minimum_[5][4]{}, section_extra_draw_[4]{}, section_draw_heights_[4]{};
-    float section_widths_[4]{}, column_widths_[3]{}, column_x_[3]{};
-    ImVec2 section_canvas_{}, section_ghost_{};
-    const char* section_names_[4]{};
-    bool section_ghost_active_ = false;
-    int section_resize_ = -1;
-    ImVec2 resize_mouse_{}, resize_size_{};
-    float sidebar_resize_width_ = 0;
-    float sidebar_width_pending_ = -1;
-    bool sidebar_width_current_ = false;
-    ImVec2 sidebar_resize_mouse_{};
-    float card_target_y_ = 0;
-    float card_vertical_scale_ = 1;
-    double sections_changed_at_[5]={-10,-10,-10,-10,-10};
-    struct SectionPayload { int page; unsigned index; };
+    bool reduced_motion_ = false;
     void save_layout();
     unsigned previous_camera_total_ = 0, camera_row_page_ = 0;
     unsigned camera_pending_first_ = ~0u, camera_pending_page_ = 0;
@@ -1168,12 +1139,8 @@ private:
     ImVec2 curve_before_points_[7]{};
     std::shared_ptr<const VisualizationPath> curve_before_;
     void draw_curve_workspace(const EditorSnapshot& state, const EditorCameraList& list);
-    bool draw_timeline_modes();
-    void draw_curve_source_header(const EditorSnapshot& state);
     void draw_curve_anim_workspace(const EditorSnapshot& state, const EditorCameraList& list);
     void draw_curve_speed_workspace(const EditorSnapshot& state, const EditorCameraList& list);
-    void draw_curve_rail_footer(const EditorSnapshot& state, const EditorCameraList& list,
-                                const char* reason, bool can_select, bool matching, bool locked);
     bool draw_dock_modes();
     void draw_anim_workspace(const EditorSnapshot& state);
     bool anim_view_ = false;
@@ -1436,20 +1403,10 @@ private:
     // either changes) and last frame's projected trail and ghost.
     struct BlockingCache;
     std::shared_ptr<BlockingCache> blocking_cache_;
-    unsigned layout_card_index_ = 0;
     int replay_player_filter_ = -1;
 public:
     static void roster_label(const EditorRosterEntry& entry, char* out, std::size_t capacity);
 private:
-    struct SliderRow {
-        bool committed = false, active = false;
-    };
-    void action_button(const char* label, EditorAction action, float width = 0, double value = 0,
-                       bool primary = false);
-    SliderRow slider_row(const char* id, const char* label, float* value, float minimum,
-                         float maximum, const char* format, float label_width = 58.0f,
-                         const VisualizationPath* timeline = nullptr, bool replay_track = false,
-                         bool unclamped_entry = false);
     ImFont* panel_font = nullptr;
     ImFont* heading_font = nullptr;
     ImFont* title_font = nullptr;

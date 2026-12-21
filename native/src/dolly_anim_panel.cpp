@@ -714,7 +714,7 @@ void OverlayPanel::set_dock_mode(unsigned mode) noexcept {
 bool OverlayPanel::draw_dock_modes() {
     // Kara Replay Bar v5: when not fullscreen Curves, the attached top #tab strip
     // owns the 3 mode tabs (Replay | Curves | Anim) and populates dock_mode_rects_.
-    if (rail_drawing_ && !(curve_view_ && curve_fullscreen_))
+    if (!(curve_view_ && curve_fullscreen_))
         return false;
     const unsigned mode = timeline_mode();
     bool changed = false;
