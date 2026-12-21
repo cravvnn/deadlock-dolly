@@ -14651,7 +14651,7 @@
     },
     {
       "path": "native/src/dolly_curve_panel.cpp",
-      "sha256": "7ea82091bea39598180b9a6dec8a130fe79e0d5ad952dd02a6370c3e91068495",
+      "sha256": "7b44b68dbeaa8edeb524a3a801816a1b9cecd2d6581b5f3f0e2b12ca588d31a9",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -15877,7 +15877,7 @@
     },
     {
       "path": "native/src/dolly_rail_drawers.cpp",
-      "sha256": "c020c24d165916c956d41cf69b2a1f32370794e65fd48677eb41d3d46feb3753",
+      "sha256": "c3aa33adb34d1775f1fc836311f3efca6b2e7ade5012757ba392658c6f67b08e",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -16224,7 +16224,7 @@
     },
     {
       "path": "native/src/dolly_rail_transport.cpp",
-      "sha256": "16995677f85ace2bd81e9e4e2546e9301f3173b325668d07da815a6ee20af93e",
+      "sha256": "6d90b265a0e1e6edfb703bff8dc90a811997452eaf71a5efd4974287a6f7273e",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",

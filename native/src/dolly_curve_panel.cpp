@@ -441,6 +441,87 @@ void drag_ease_handle_2d(const CurveEaseSegment& seg, int handle, ImVec2 mouse, 
     out_hy = hy;
 }
 
+struct ShownEaseHandle {
+    int slot = 0, handle = 0;
+    CurveEaseSegment seg;
+};
+struct EaseHandleEval {
+    int hit = -1;
+    int drag_shown = -1;
+};
+template <class GetHandles>
+EaseHandleEval kara_draw_ease_handles(ImDrawList* dl, const ShownEaseHandle* shown, int count,
+                                      ImVec2 plot_min, ImVec2 plot_max, float s, bool hovered,
+                                      bool can_hit, bool drag_active, int drag_slot,
+                                      ImVec2* out_slot_points, GetHandles&& get_handles) {
+    EaseHandleEval res{};
+    if (count <= 0)
+        return res;
+    const auto& io = ImGui::GetIO();
+    float best = 12.f * s;
+    ImVec2 pts[3]{}, anchors[3]{};
+    const ImVec2 lo(plot_min.x + 6 * s, plot_min.y + 6 * s);
+    const ImVec2 hi(plot_max.x - 6 * s, plot_max.y - 6 * s);
+    for (int i = 0; i < count; ++i) {
+        const auto& sh = shown[i];
+        double h[4]{};
+        get_handles(sh.seg.from, h);
+        anchors[i] = sh.handle == 0 ? sh.seg.p0 : sh.seg.p1;
+        pts[i] = clamp_handle_to_rect(
+            anchors[i], ease_handle_screen(sh.seg, sh.handle, h[sh.handle * 2], h[sh.handle * 2 + 1]),
+            lo, hi);
+        out_slot_points[sh.slot] = pts[i];
+        if (drag_active && drag_slot == sh.slot)
+            res.drag_shown = i;
+        if (hovered && can_hit && !drag_active) {
+            const float dist = std::hypot(io.MousePos.x - pts[i].x, io.MousePos.y - pts[i].y);
+            if (dist < best) {
+                best = dist;
+                res.hit = i;
+            }
+        }
+    }
+    for (int i = 0; i < count; ++i) {
+        const bool grabbed = res.drag_shown == i, hot = grabbed || res.hit == i;
+        dl->AddLine(anchors[i], pts[i],
+                    hot ? rail_theme::U32(212, 212, 216, 255) : rail_theme::U32(139, 139, 147, 255), s);
+        handle_dot(dl, pts[i], s, hot, grabbed);
+    }
+    return res;
+}
+
+struct CurvePlayGate {
+    std::shared_ptr<const anim::Timeline> stage_tl;
+    bool can_stage_play = false, can_replay_play = false, can_stop_replay = false, is_playing = false;
+};
+CurvePlayGate compute_curve_play_gate(const EditorSnapshot& state, bool matching, bool locked,
+                                      bool cinematic_preparing) {
+    CurvePlayGate g;
+    g.stage_tl = editor_scene_anim_snapshot();
+    const bool stage_playing = state.stage && scene_sandbox_runtime::anim_clock().playing;
+    g.can_stage_play = state.stage && g.stage_tl != nullptr && state.ready && !state.busy &&
+                       !locked && !state.playing && !state.attach_preview;
+    g.can_replay_play = !state.stage && state.ready && !state.busy && !locked &&
+                        state.camera_count >= 2 && matching && !state.playing &&
+                        state.paused && !state.attach_preview && !cinematic_preparing;
+    g.can_stop_replay = !state.stage && state.playing && !locked;
+    g.is_playing = state.stage ? stage_playing : g.can_stop_replay;
+    return g;
+}
+
+int poll_curve_f9_ease(bool live) {
+    const auto& io = ImGui::GetIO();
+    if (!live || !ImGui::IsKeyPressed(ImGuiKey_F9, false) || io.KeyAlt)
+        return -1;
+    if (!io.KeyCtrl && !io.KeyShift)
+        return 1;
+    if (!io.KeyCtrl && io.KeyShift)
+        return 0;
+    if (io.KeyCtrl && io.KeyShift)
+        return 2;
+    return -1;
+}
+
 template <class OnPick>
 void kara_draw_cam_group_list(ImDrawList* dl, const KaraCurveLayout& L, int current_group,
                               ImVec4* group_rects, OnPick&& on_pick) {
@@ -1035,9 +1116,7 @@ KaraCurveTopActions kara_draw_curve_top(ImDrawList* dl, const KaraCurveLayout& L
             dl->AddRectFilled(i0, i1, t::U32(t::button_default), 4.f * s);
         const ImVec2 ic((i0.x + i1.x) * 0.5f, (i0.y + i1.y) * 0.5f);
         const ImU32 icol = t::U32(ihov || d.shortcuts_open ? t::text_primary : t::text_muted);
-        dl->AddCircle(ic, 6.2f * s, icol, 20, 1.25f * s);
-        dl->AddCircleFilled(ImVec2(ic.x, ic.y - 2.3f * s), 0.9f * s, icol, 10);
-        dl->AddLine(ImVec2(ic.x, ic.y - 0.3f * s), ImVec2(ic.x, ic.y + 3.1f * s), icol, 1.3f * s);
+        rail_icons::DrawGlyphOps(dl, ic, s, icol, "C 0 0 6.2 c 0 -2.3 0.9 w 1.3 L 0 -0.3 0 3.1");
         if (ihov)
             k::ShowTooltip("Shortcuts and timeline anatomy");
         rx -= 10.f;
@@ -1789,18 +1868,10 @@ void OverlayPanel::draw_curve_workspace(const EditorSnapshot& state, const Edito
         curve_view_end_ = std::max(0.1, double(state.duration));
     }
 
-    const auto stage_tl = editor_scene_anim_snapshot();
-    const bool stage_anim_playing = state.stage && scene_sandbox_runtime::anim_clock().playing;
-    const bool can_stage_play = state.stage && stage_tl != nullptr && state.ready && !state.busy &&
-                                !locked && !state.playing && !state.attach_preview;
-    const bool can_replay_play = !state.stage && state.ready && !state.busy && !locked &&
-                                 state.camera_count >= 2 && matching && !state.playing &&
-                                 state.paused && !state.attach_preview && !cinematic_preparing_;
-    const bool can_stop_replay = !state.stage && state.playing && !locked;
-    const bool is_playing_now = state.stage ? stage_anim_playing : can_stop_replay;
+    const auto pg = compute_curve_play_gate(state, matching, locked, cinematic_preparing_);
     auto toggle_play = [&] {
-        toggle_curve_playback(state, list, stage_tl.get(), can_stage_play, can_replay_play,
-                              can_stop_replay, true);
+        toggle_curve_playback(state, list, pg.stage_tl.get(), pg.can_stage_play,
+                              pg.can_replay_play, pg.can_stop_replay, true);
     };
 
     const ImGuiID space_owner = GetID("##curve-space");
@@ -1842,11 +1913,11 @@ void OverlayPanel::draw_curve_workspace(const EditorSnapshot& state, const Edito
     targs.cur_time = double(lite_shot_time_);
     targs.tot_time = showing ? shot_end : double(state.duration);
     targs.line2 = key_line2;
-    targs.playing = is_playing_now;
-    targs.can_play = state.stage ? can_stage_play : (can_replay_play || can_stop_replay);
+    targs.playing = pg.is_playing;
+    targs.can_play = state.stage ? pg.can_stage_play : (pg.can_replay_play || pg.can_stop_replay);
     targs.can_step = can_select && state.camera_count > 0;
-    targs.loop_on = state.stage && stage_tl != nullptr && stage_tl->loop;
-    targs.can_loop = state.stage && stage_tl != nullptr && state.ready && !state.busy && !locked && !state.playing;
+    targs.loop_on = state.stage && pg.stage_tl != nullptr && pg.stage_tl->loop;
+    targs.can_loop = state.stage && pg.stage_tl != nullptr && state.ready && !state.busy && !locked && !state.playing;
     targs.can_fit = showing;
     bool source_changed = false;
     const auto tact = kara_draw_curve_top(
@@ -2387,8 +2458,7 @@ void OverlayPanel::draw_curve_workspace(const EditorSnapshot& state, const Edito
             auto unchanged_axis = [&](std::size_t from) {
                 return std::abs(gkeys[from + 1].pose[channel] - gkeys[from].pose[channel]) <= 1e-4;
             };
-            struct ShownHandle { int slot = 0, handle = 0; CurveEaseSegment seg; };
-            ShownHandle shown_handles[3];
+            ShownEaseHandle shown_handles[3];
             int shown_count = 0;
             if (sel + 1 < gkeys.size() && !stepped(sel) && !unchanged_axis(sel)) {
                 const CurveEaseSegment seg = segment_of(sel);
@@ -2406,35 +2476,12 @@ void OverlayPanel::draw_curve_workspace(const EditorSnapshot& state, const Edito
                         shown_handles[shown_count++] = {0, 0, seg};
                 }
             }
-            int ease_hit = -1, drag_shown = -1;
-            float ease_best = 12.f * s;
-            ImVec2 shown_points[3]{}, shown_anchors[3]{};
-            const ImVec2 hlo(plot_min.x + 6 * s, plot_min.y + 6 * s);
-            const ImVec2 hhi(plot_max.x - 6 * s, plot_max.y - 6 * s);
-            for (int i = 0; i < shown_count; ++i) {
-                const auto& sh = shown_handles[i];
-                double h[4];
-                segment_handles(std::size_t(sh.seg.from), h);
-                shown_anchors[i] = sh.handle == 0 ? sh.seg.p0 : sh.seg.p1;
-                const ImVec2 raw_p = ease_handle_screen(sh.seg, sh.handle, h[sh.handle * 2], h[sh.handle * 2 + 1]);
-                shown_points[i] = clamp_handle_to_rect(shown_anchors[i], raw_p, hlo, hhi);
-                curve_camera_handle_points_[sh.slot] = shown_points[i];
-                if (ease_drag.active && ease_drag.slot == sh.slot)
-                    drag_shown = i;
-                if (hovered && !ease_drag.active && !curve_editing()) {
-                    const float dist = std::hypot(io.MousePos.x - shown_points[i].x, io.MousePos.y - shown_points[i].y);
-                    if (dist < ease_best) {
-                        ease_best = dist;
-                        ease_hit = i;
-                    }
-                }
-            }
-            for (int i = 0; i < shown_count; ++i) {
-                const bool grabbed = (drag_shown == i), hot = grabbed || (ease_hit == i);
-                dl->AddLine(shown_anchors[i], shown_points[i],
-                            hot ? rail_theme::U32(212, 212, 216, 255) : rail_theme::U32(139, 139, 147, 255), s);
-                handle_dot(dl, shown_points[i], s, hot, grabbed);
-            }
+            const auto ev = kara_draw_ease_handles(
+                dl, shown_handles, shown_count, plot_min, plot_max, s, hovered, !curve_editing(),
+                ease_drag.active, ease_drag.slot, curve_camera_handle_points_,
+                [&](int from, double* h) { segment_handles(std::size_t(from), h); });
+            const int ease_hit = ev.hit;
+            int drag_shown = ev.drag_shown;
             if (ease_hit >= 0) {
                 hit = ~0u;
                 handle_hovered = true;
@@ -2649,9 +2696,9 @@ void OverlayPanel::draw_curve_workspace(const EditorSnapshot& state, const Edito
     bargs.ease_custom = (cur_ease < 0 && ease_target >= 0 && (target_word || dragging_target));
     bargs.can_undo = can_select && ((list.flags & 1u) != 0);
     bargs.can_redo = can_select && ((list.flags & 2u) != 0);
-    bargs.playing = is_playing_now;
-    bargs.can_play = state.stage ? can_stage_play : can_replay_play;
-    bargs.can_stop = state.stage ? can_stage_play : can_stop_replay;
+    bargs.playing = pg.is_playing;
+    bargs.can_play = state.stage ? pg.can_stage_play : pg.can_replay_play;
+    bargs.can_stop = state.stage ? pg.can_stage_play : pg.can_stop_replay;
     bargs.stage_loop_on = targs.loop_on;
     bargs.stage_loop_ok = targs.can_loop;
     const auto bact = kara_draw_curve_bottom(dl, L, d, state, bargs, curve_ease_rects_);
@@ -2673,14 +2720,8 @@ void OverlayPanel::draw_curve_workspace(const EditorSnapshot& state, const Edito
         send_stage_loop(d, !targs.loop_on);
 
     curve_ease_key_live_ = kara_is_dock_hot() && !io.WantTextInput && ease_ok;
-    if (curve_ease_key_live_ && IsKeyPressed(ImGuiKey_F9, false) && !io.KeyAlt) {
-        if (!io.KeyCtrl && !io.KeyShift && cur_ease != 1)
-            send_ease(unsigned(ease_target), kCameraEasePreset | 1u);
-        else if (!io.KeyCtrl && io.KeyShift && cur_ease != 0)
-            send_ease(unsigned(ease_target), kCameraEasePreset | 0u);
-        else if (io.KeyCtrl && io.KeyShift && cur_ease != 2)
-            send_ease(unsigned(ease_target), kCameraEasePreset | 2u);
-    }
+    if (const int f9 = poll_curve_f9_ease(curve_ease_key_live_); f9 >= 0 && cur_ease != f9)
+        send_ease(unsigned(ease_target), kCameraEasePreset | unsigned(f9));
 
     // Stream live preview at 10 Hz while dragging a key value.
     if (editable && curve_editing() && curve_preview_token_ && GetTime() - curve_preview_sent_at_ >= 0.1) {
@@ -3242,8 +3283,7 @@ void OverlayPanel::draw_curve_anim_workspace(const EditorSnapshot& state,
     };
     auto eased = [&](int owner) { return key_bezier(owner).on || key_easing(owner) != anim::Easing::Step; };
     auto unchanged_axis = [&](int from, int to) { return std::abs(key_value(to) - key_value(from)) <= 1e-4; };
-    struct Shown { int slot = 0, handle = 0; CurveEaseSegment g; };
-    Shown shown_handles[3];
+    ShownEaseHandle shown_handles[3];
     int shown_count = 0;
     if (curve_anim_key_ >= 0 && !curve_anim_drag_.active) {
         if (next_key >= 0 && eased(curve_anim_key_) && !unchanged_axis(curve_anim_key_, next_key)) {
@@ -3262,35 +3302,18 @@ void OverlayPanel::draw_curve_anim_workspace(const EditorSnapshot& state,
     }
     int handle_hit = -1, drag_shown = -1;
     if (shown_count) {
-        float handle_best = 12 * s;
-        ImVec2 shown_points[3]{}, shown_anchors[3]{};
-        const ImVec2 handle_lo(box0.x + 6 * s, box0.y + 6 * s), handle_hi(box1.x - 6 * s, box1.y - 6 * s);
-        for (int i = 0; i < shown_count; ++i) {
-            const auto& sh = shown_handles[i];
-            float h[4];
-            segment_handles(sh.g.from, h);
-            shown_anchors[i] = sh.handle == 0 ? sh.g.p0 : sh.g.p1;
-            const ImVec2 raw_point = ease_handle_screen(sh.g, sh.handle, h[sh.handle * 2], h[sh.handle * 2 + 1]);
-            shown_points[i] = clamp_handle_to_rect(shown_anchors[i], raw_point, handle_lo, handle_hi);
-            curve_bezier_points_[sh.slot] = shown_points[i];
-            if (curve_bezier_drag_.active && curve_bezier_drag_.slot == sh.slot)
-                drag_shown = i;
-            if (hovered && !curve_bezier_drag_.active) {
-                const float dist = std::hypot(io.MousePos.x - shown_points[i].x, io.MousePos.y - shown_points[i].y);
-                if (dist < handle_best) {
-                    handle_best = dist;
-                    handle_hit = i;
-                }
-            }
-        }
         dl->PushClipRect(box0, box1, true);
-        for (int i = 0; i < shown_count; ++i) {
-            const bool grabbed = drag_shown == i, hot = grabbed || handle_hit == i;
-            dl->AddLine(shown_anchors[i], shown_points[i],
-                        hot ? rail_theme::U32(212, 212, 216, 255) : rail_theme::U32(139, 139, 147, 255), s);
-            handle_dot(dl, shown_points[i], s, hot, grabbed);
-        }
+        const auto ev = kara_draw_ease_handles(
+            dl, shown_handles, shown_count, box0, box1, s, hovered, true, curve_bezier_drag_.active,
+            curve_bezier_drag_.slot, curve_bezier_points_, [&](int owner, double* hd) {
+                float hf[4]{};
+                segment_handles(owner, hf);
+                for (int j = 0; j < 4; ++j)
+                    hd[j] = double(hf[j]);
+            });
         dl->PopClipRect();
+        handle_hit = ev.hit;
+        drag_shown = ev.drag_shown;
         if (handle_hit >= 0) {
             hit = -1;
             SetMouseCursor(ImGuiMouseCursor_Hand);
@@ -3306,11 +3329,11 @@ void OverlayPanel::draw_curve_anim_workspace(const EditorSnapshot& state,
             const auto& sh = shown_handles[handle_hit];
             auto& drag = curve_bezier_drag_;
             drag = {};
-            segment_handles(sh.g.from, drag.handles);
+            segment_handles(sh.seg.from, drag.handles);
             std::copy(drag.handles, drag.handles + 4, drag.original);
             drag.active = true;
             drag.key = curve_anim_key_;
-            drag.segment = sh.g.from;
+            drag.segment = sh.seg.from;
             drag.handle = sh.handle;
             drag.slot = sh.slot;
             drag.mouse = io.MousePos;
@@ -3342,7 +3365,7 @@ void OverlayPanel::draw_curve_anim_workspace(const EditorSnapshot& state,
             drag = {};
         } else {
             double hx = 0, hy = 0;
-            drag_ease_handle_2d(shown_handles[drag_shown].g, drag.handle, io.MousePos, s,
+            drag_ease_handle_2d(shown_handles[drag_shown].seg, drag.handle, io.MousePos, s,
                                 anim::kBezierYMin, anim::kBezierYMax, hx, hy);
             drag.handles[drag.handle * 2] = float(hx);
             drag.handles[drag.handle * 2 + 1] = float(hy);
@@ -3512,13 +3535,10 @@ void OverlayPanel::draw_curve_anim_workspace(const EditorSnapshot& state,
                         curve_anim_pan_start_[1], &curve_anim_time_full_);
 
     curve_ease_key_live_ = kara_is_dock_hot() && !io.WantTextInput && editable && curve_anim_key_ >= 0;
-    if (curve_ease_key_live_ && IsKeyPressed(ImGuiKey_F9, false) && !io.KeyAlt) {
-        if (!io.KeyCtrl && !io.KeyShift)
-            send_easing(curve_anim_key_, anim::Easing::Smooth);
-        else if (!io.KeyCtrl && io.KeyShift)
-            send_easing(curve_anim_key_, anim::Easing::Linear);
-        else if (io.KeyCtrl && io.KeyShift)
-            send_easing(curve_anim_key_, anim::Easing::Step);
+    if (const int f9 = poll_curve_f9_ease(curve_ease_key_live_); f9 >= 0) {
+        static constexpr anim::Easing kMap[3]{anim::Easing::Linear, anim::Easing::Smooth,
+                                              anim::Easing::Step};
+        send_easing(curve_anim_key_, kMap[f9]);
     }
 
     if (timeline)
@@ -3666,18 +3686,10 @@ void OverlayPanel::draw_curve_speed_workspace(const EditorSnapshot& state,
     draw_dock_modes();
 
     const bool selected = speed_sel_ >= 0 && speed_sel_ < key_count, idle = !speed_drag_.active;
-    const auto stage_tl = editor_scene_anim_snapshot();
-    const bool stage_anim_playing = state.stage && scene_sandbox_runtime::anim_clock().playing;
-    const bool can_stage_play = state.stage && stage_tl != nullptr && state.ready && !state.busy &&
-                                !locked && !state.playing && !state.attach_preview;
-    const bool can_replay_play = !state.stage && state.ready && !state.busy && !locked &&
-                                 state.camera_count >= 2 && matching && !state.playing &&
-                                 state.paused && !state.attach_preview && !cinematic_preparing_;
-    const bool can_stop_replay = !state.stage && state.playing && !locked;
-    const bool is_playing_now = state.stage ? stage_anim_playing : can_stop_replay;
+    const auto pg = compute_curve_play_gate(state, matching, locked, cinematic_preparing_);
     auto toggle_play = [&] {
-        toggle_curve_playback(state, list, stage_tl.get(), can_stage_play, can_replay_play,
-                              can_stop_replay, false);
+        toggle_curve_playback(state, list, pg.stage_tl.get(), pg.can_stage_play,
+                              pg.can_replay_play, pg.can_stop_replay, false);
     };
 
     char line2[64];
@@ -3691,11 +3703,11 @@ void OverlayPanel::draw_curve_speed_workspace(const EditorSnapshot& state,
     targs.cur_time = now;
     targs.tot_time = shot;
     targs.line2 = line2;
-    targs.playing = is_playing_now;
-    targs.can_play = state.stage ? can_stage_play : (can_replay_play || can_stop_replay);
+    targs.playing = pg.is_playing;
+    targs.can_play = state.stage ? pg.can_stage_play : (pg.can_replay_play || pg.can_stop_replay);
     targs.can_step = can_select;
-    targs.loop_on = state.stage && stage_tl != nullptr && stage_tl->loop;
-    targs.can_loop = state.stage && stage_tl != nullptr && state.ready && !state.busy && !locked && !state.playing;
+    targs.loop_on = state.stage && pg.stage_tl != nullptr && pg.stage_tl->loop;
+    targs.can_loop = state.stage && pg.stage_tl != nullptr && state.ready && !state.busy && !locked && !state.playing;
     targs.is_speed = true;
     targs.can_speed_add = editable && idle && key_count < int(sc::kMaxKeys);
     targs.can_speed_del = editable && idle && selected;
@@ -3955,8 +3967,8 @@ void OverlayPanel::draw_curve_speed_workspace(const EditorSnapshot& state,
         } else if (can_select) {
             const double t_new = x_time(io.MousePos.x);
             lite_shot_time_ = float(t_new);
-            if (state.stage && stage_tl)
-                send_anim_playhead(d, std::clamp(t_new, 0.0, double(stage_tl->duration)));
+            if (state.stage && pg.stage_tl)
+                send_anim_playhead(d, std::clamp(t_new, 0.0, double(pg.stage_tl->duration)));
         }
     }
     if (hover_key >= 0 && !speed_drag_.active) {
@@ -3996,9 +4008,9 @@ void OverlayPanel::draw_curve_speed_workspace(const EditorSnapshot& state,
     bargs.ease_labels[1] = "Smooth";
     bargs.can_undo = can_select && ((list.flags & 1u) != 0);
     bargs.can_redo = can_select && ((list.flags & 2u) != 0);
-    bargs.playing = is_playing_now;
-    bargs.can_play = state.stage ? can_stage_play : can_replay_play;
-    bargs.can_stop = state.stage ? can_stage_play : can_stop_replay;
+    bargs.playing = pg.is_playing;
+    bargs.can_play = state.stage ? pg.can_stage_play : pg.can_replay_play;
+    bargs.can_stop = state.stage ? pg.can_stage_play : pg.can_stop_replay;
     bargs.stage_loop_on = targs.loop_on;
     bargs.stage_loop_ok = targs.can_loop;
     const auto bact = kara_draw_curve_bottom(dl, L, d, state, bargs, curve_ease_rects_);

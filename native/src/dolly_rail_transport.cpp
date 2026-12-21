@@ -35,40 +35,88 @@ void fit_text_ellipsis(const char* src, float max_w, rail_fonts::Role role, char
     out[0] = '\0';
     if (!src || !*src || max_w <= 4.f)
         return;
-    if (rail_kit::TextWidth(src, role) <= max_w) {
-        std::snprintf(out, cap, "%s", src);
-        return;
+    const std::string fitted = rail_kit::FitText(src, max_w, role, "...");
+    std::snprintf(out, cap, "%s", fitted.c_str());
+}
+
+const char* format_key_tip(char* buf, std::size_t n, const char* base, const char* key) {
+    if (key && key[0])
+        std::snprintf(buf, n, "%s \xC2\xB7 %s", base, key);
+    else
+        std::snprintf(buf, n, "%s", base);
+    return buf;
+}
+
+template <class OnStep, class OnTip>
+void draw_bar_stepper_arrows(ImDrawList* dl, ImVec2 origin, float x0, float y0, float s,
+                             const char* prev_id, const char* next_id, bool disabled,
+                             OnStep&& on_step, OnTip&& on_tip) {
+    namespace t = rail_theme;
+    for (int dir = -1; dir <= 1; dir += 2) {
+        const float ax = x0 + (dir < 0 ? 0.f : 28.f);
+        const ImVec2 a0(origin.x + ax * s, origin.y + y0 * s);
+        const ImVec2 a1(origin.x + (ax + 28.f) * s, origin.y + (y0 + 28.f) * s);
+        ImGui::SetCursorScreenPos(a0);
+        const bool clk = ImGui::InvisibleButton(dir < 0 ? prev_id : next_id, ImVec2(28.f * s, 28.f * s));
+        const bool hov = ImGui::IsItemHovered();
+        if (hov && !disabled)
+            dl->AddRectFilled(a0, a1, t::U32(28, 28, 31, 255), 4.f * s);
+        rail_icons::DrawTransportGlyph(dl, ImVec2((a0.x + a1.x) * 0.5f, (a0.y + a1.y) * 0.5f), s,
+                                       dir < 0 ? 1 : 4,
+                                       t::U32(disabled ? t::text_dim : hov ? t::text_primary : t::text_muted));
+        if (hov)
+            on_tip(dir);
+        if (clk && !disabled)
+            on_step(dir);
     }
-    const char* ell = "...";
-    const float ell_w = rail_kit::TextWidth(ell, role);
-    if (ell_w >= max_w) {
-        std::snprintf(out, cap, "%s", ell);
+}
+
+void draw_bar_context_menu(const char* popup_id, RailDesignState& d, ImVec2& bar_offset,
+                           bool is_tab) {
+    if (!rail_kit::BeginPopupMenu(popup_id))
         return;
+    if (ImGui::MenuItem("Customise bar...")) {
+        if (is_tab)
+            d.bar_collapsed = false;
+        d.customise_open = true;
+        d.shortcuts_open = false;
     }
-    const std::size_t len = std::strlen(src);
-    std::size_t lo = 0, hi = std::min(len, cap > 4 ? cap - 4 : 0);
-    while (lo < hi) {
-        const std::size_t mid = (lo + hi + 1) / 2;
-        std::size_t cut = mid;
-        // Avoid splitting a UTF-8 continuation byte.
-        while (cut > 0 && (static_cast<unsigned char>(src[cut]) & 0xC0u) == 0x80u)
-            --cut;
-        if (cut == 0) {
-            hi = mid - 1;
-            continue;
+    if (ImGui::MenuItem("Shortcuts and anatomy")) {
+        if (is_tab)
+            d.bar_collapsed = false;
+        d.shortcuts_open = true;
+        d.customise_open = false;
+    }
+    ImGui::Separator();
+    if (ImGui::MenuItem(is_tab && d.bar_collapsed ? "Show timeline" : "Hide timeline")) {
+        d.bar_collapsed = is_tab ? !d.bar_collapsed : true;
+        if (d.bar_collapsed)
+            d.customise_open = d.shortcuts_open = false;
+    }
+    if (ImGui::MenuItem("Reset bar position", nullptr, false,
+                        bar_offset.x != 0.f || bar_offset.y != 0.f)) {
+        bar_offset = ImVec2();
+        d.bar_drag_raw_offset = ImVec2();
+    }
+    rail_kit::EndPopupMenu();
+}
+
+void finish_floating_panel_drag(ImVec2& offset, ImVec2& raw_offset, bool& drag_active, float s) {
+    const auto& io = ImGui::GetIO();
+    const bool bg = GImGui->ActiveId == ImGui::GetCurrentWindow()->MoveId;
+    if (bg && ImGui::IsMouseDragging(0)) {
+        if (!drag_active) {
+            drag_active = true;
+            raw_offset = offset;
         }
-        std::memcpy(out, src, cut);
-        std::memcpy(out + cut, ell, 4);
-        if (rail_kit::TextWidth(out, role) <= max_w)
-            lo = mid;
-        else
-            hi = mid - 1;
+        raw_offset.x += io.MouseDelta.x;
+        raw_offset.y += io.MouseDelta.y;
+        offset = ImVec2(std::abs(raw_offset.x) < 18.f * s ? 0.f : raw_offset.x, raw_offset.y);
+    } else {
+        drag_active = false;
     }
-    std::size_t cut = lo;
-    while (cut > 0 && (static_cast<unsigned char>(src[cut]) & 0xC0u) == 0x80u)
-        --cut;
-    std::memcpy(out, src, cut);
-    std::memcpy(out + cut, ell, 4);
+    if (ImGui::IsWindowHovered() && !ImGui::IsAnyItemHovered() && ImGui::IsMouseDoubleClicked(0))
+        offset = raw_offset = ImVec2();
 }
 
 void format_replay_mmss(double seconds, char* out, std::size_t cap) {
@@ -913,18 +961,10 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
                         k::ShowTooltip(tip_txt);
                     return clk && can_edit;
                 };
-                auto tip_with_key = [](char* buf, std::size_t n, const char* base,
-                                       const char* key) -> const char* {
-                    if (key && key[0])
-                        std::snprintf(buf, n, "%s \xC2\xB7 %s", base, key);
-                    else
-                        std::snprintf(buf, n, "%s", base);
-                    return buf;
-                };
                 char key_buf[32]{}, tip_buf[128]{};
                 replay_key_label(ReplayKey::AddMarker, key_buf, sizeof(key_buf));
                 if (seg_btn("##kara-add-mark", "Add mark", tx + 3.f, 84.f, false,
-                            tip_with_key(tip_buf, sizeof(tip_buf), "Add a mark here", key_buf))) {
+                            format_key_tip(tip_buf, sizeof(tip_buf), "Add a mark here", key_buf))) {
                     CameraPose pose{};
                     d.send(EditorAction::SetDemoMarker, double(cursor_tick), &pose);
                 }
@@ -937,7 +977,7 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
                 }
                 replay_key_label(ReplayKey::LoopIn, key_buf, sizeof(key_buf));
                 if (seg_btn("##kara-set-in", "In", tx + 89.f, 34.f, has_in,
-                            tip_with_key(tip_buf, sizeof(tip_buf), "Set In", key_buf)))
+                            format_key_tip(tip_buf, sizeof(tip_buf), "Set In", key_buf)))
                     d.send(EditorAction::SetLoopIn, double(cursor_tick));
                 if (ws_available) {
                     loop_rects_[kLoopInPill] = ImVec4(screen(tx + 89.f, kTopY + 3.f).x,
@@ -948,7 +988,7 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
                 }
                 replay_key_label(ReplayKey::LoopOut, key_buf, sizeof(key_buf));
                 if (seg_btn("##kara-set-out", "Out", tx + 125.f, 40.f, has_out,
-                            tip_with_key(tip_buf, sizeof(tip_buf), "Set Out", key_buf)))
+                            format_key_tip(tip_buf, sizeof(tip_buf), "Set Out", key_buf)))
                     d.send(EditorAction::SetLoopOut, double(cursor_tick));
                 if (ws_available) {
                     loop_rects_[kLoopOutPill] = ImVec4(screen(tx + 125.f, kTopY + 3.f).x,
@@ -994,20 +1034,13 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
                     "##tr-prev", "##tr-back", "##tr-play", "##tr-fwd", "##tr-next", "##tr-loop"};
                 auto transport_tip = [](int bi, char* buf, std::size_t n) -> const char* {
                     char key[32]{};
-                    auto fmt = [&](const char* base) -> const char* {
-                        if (key[0])
-                            std::snprintf(buf, n, "%s \xC2\xB7 %s", base, key);
-                        else
-                            std::snprintf(buf, n, "%s", base);
-                        return buf;
-                    };
                     switch (bi) {
                     case 0: return "Previous mark / kill / fight (right-click for Jump menu)";
-                    case 1: action_key_label(EditorAction::SeekBack, key, sizeof(key)); return fmt("Back 5 ticks");
-                    case 2: action_key_label(EditorAction::PlayPause, key, sizeof(key)); return fmt("Play or pause");
-                    case 3: action_key_label(EditorAction::SeekForward, key, sizeof(key)); return fmt("Forward 5 ticks");
+                    case 1: action_key_label(EditorAction::SeekBack, key, sizeof(key)); return format_key_tip(buf, n, "Back 5 ticks", key);
+                    case 2: action_key_label(EditorAction::PlayPause, key, sizeof(key)); return format_key_tip(buf, n, "Play or pause", key);
+                    case 3: action_key_label(EditorAction::SeekForward, key, sizeof(key)); return format_key_tip(buf, n, "Forward 5 ticks", key);
                     case 4: return "Next mark / kill / fight (right-click for Jump menu)";
-                    case 5: replay_key_label(ReplayKey::LoopToggle, key, sizeof(key)); return fmt("Loop In to Out");
+                    case 5: replay_key_label(ReplayKey::LoopToggle, key, sizeof(key)); return format_key_tip(buf, n, "Loop In to Out", key);
                     default: return "";
                     }
                 };
@@ -1257,10 +1290,7 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
                     dl->AddRectFilled(imn, imx, t::U32(t::button_default), 4.f * s);
                 const ImVec2 ic((imn.x + imx.x) * 0.5f, (imn.y + imx.y) * 0.5f);
                 const ImU32 icol = t::U32(ihov || d.shortcuts_open ? t::text_primary : t::text_muted);
-                dl->AddCircle(ic, 6.2f * s, icol, 20, 1.25f * s);
-                dl->AddCircleFilled(ImVec2(ic.x, ic.y - 2.3f * s), 0.9f * s, icol, 10);
-                dl->AddLine(ImVec2(ic.x, ic.y - 0.3f * s), ImVec2(ic.x, ic.y + 3.1f * s), icol,
-                            1.3f * s);
+                rail_icons::DrawGlyphOps(dl, ic, s, icol, "C 0 0 6.2 c 0 -2.3 0.9 w 1.3 L 0 -0.3 0 3.1");
                 if (ihov)
                     k::ShowTooltip("Shortcuts and timeline anatomy");
             }
@@ -2562,28 +2592,15 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
                 }
                 dl->AddLine(screen(bx + pw_name, kBottomY + 4.f),
                             screen(bx + pw_name, kBottomY + 30.f), t::U32(t::border_default), s);
-                const bool pdis = players.empty() || state.playing || state.attach_preview;
-                for (int dir = -1; dir <= 1; dir += 2) {
-                    const float ax = bx + pw_name + 3.f + (dir < 0 ? 0.f : 28.f);
-                    const ImVec2 a0 = screen(ax, kBottomY + 3.f);
-                    const ImVec2 a1 = screen(ax + 28.f, kBottomY + 31.f);
-                    ImGui::SetCursorScreenPos(a0);
-                    const bool aclk = ImGui::InvisibleButton(
-                        dir < 0 ? "##previous-player" : "##next-player", ImVec2(28.f * s, 28.f * s));
-                    const bool ahov = ImGui::IsItemHovered();
-                    if (ahov && !pdis)
-                        dl->AddRectFilled(a0, a1, rail_theme::U32(28, 28, 31, 255), 4.f * s);
-                    draw_transport_glyph(dl, ImVec2((a0.x + a1.x) * 0.5f, (a0.y + a1.y) * 0.5f), s,
-                                         dir < 0 ? 1 : 4,
-                                         t::U32(pdis ? t::text_dim
-                                                : ahov ? t::text_primary
-                                                       : t::text_muted));
-                    if (aclk && !pdis) {
+                draw_bar_stepper_arrows(
+                    dl, o, bx + pw_name + 3.f, kBottomY + 3.f, s, "##previous-player",
+                    "##next-player", players.empty() || state.playing || state.attach_preview,
+                    [&](int dir) {
                         player = (player + int(players.size()) + dir) % int(players.size());
                         replay_player_filter_ = players[player];
                         d.send(EditorAction::FocusReplayPlayer, replay_player_filter_);
-                    }
-                }
+                    },
+                    [](int) {});
                 bx += pw_tot + 10.f;
             }
 
@@ -2620,37 +2637,18 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
                              15.f, t::U32(state.camera_count ? t::text_primary : t::text_dim));
                 dl->AddLine(screen(bx + cw_lbl, kBottomY + 4.f),
                             screen(bx + cw_lbl, kBottomY + 30.f), t::U32(t::border_default), s);
-                const bool cdis =
-                    !state.paused || state.playing || state.attach_preview || !state.camera_count;
-                for (int dir = -1; dir <= 1; dir += 2) {
-                    const float ax = bx + cw_lbl + 3.f + (dir < 0 ? 0.f : 28.f);
-                    const ImVec2 a0 = screen(ax, kBottomY + 3.f);
-                    const ImVec2 a1 = screen(ax + 28.f, kBottomY + 31.f);
-                    ImGui::SetCursorScreenPos(a0);
-                    const bool aclk = ImGui::InvisibleButton(
-                        dir < 0 ? "##prev-camera" : "##next-camera", ImVec2(28.f * s, 28.f * s));
-                    const bool ahov = ImGui::IsItemHovered();
-                    if (ahov && !cdis)
-                        dl->AddRectFilled(a0, a1, rail_theme::U32(28, 28, 31, 255), 4.f * s);
-                    draw_transport_glyph(dl, ImVec2((a0.x + a1.x) * 0.5f, (a0.y + a1.y) * 0.5f), s,
-                                         dir < 0 ? 1 : 4,
-                                         t::U32(cdis ? t::text_dim
-                                                : ahov ? t::text_primary
-                                                       : t::text_muted));
-                    if (ahov) {
+                draw_bar_stepper_arrows(
+                    dl, o, bx + cw_lbl + 3.f, kBottomY + 3.f, s, "##prev-camera", "##next-camera",
+                    !state.paused || state.playing || state.attach_preview || !state.camera_count,
+                    [&](int dir) { d.send(dir < 0 ? EditorAction::PreviousView : EditorAction::NextView); },
+                    [](int dir) {
                         char cam_key[32]{}, cam_tip[96]{};
                         action_key_label(dir < 0 ? EditorAction::PreviousView : EditorAction::NextView,
                                          cam_key, sizeof(cam_key));
-                        const char* base = dir < 0 ? "Previous camera" : "Next camera";
-                        if (cam_key[0])
-                            std::snprintf(cam_tip, sizeof(cam_tip), "%s \xC2\xB7 %s", base, cam_key);
-                        else
-                            std::snprintf(cam_tip, sizeof(cam_tip), "%s", base);
-                        k::ShowTooltip(cam_tip);
-                    }
-                    if (aclk && !cdis)
-                        d.send(dir < 0 ? EditorAction::PreviousView : EditorAction::NextView);
-                }
+                        k::ShowTooltip(format_key_tip(cam_tip, sizeof(cam_tip),
+                                                      dir < 0 ? "Previous camera" : "Next camera",
+                                                      cam_key));
+                    });
                 bx += cw_tot + 10.f;
             }
 
@@ -2720,11 +2718,7 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
                     char cine_key[32]{}, cine_tip[96]{};
                     action_key_label(can_stop_play ? EditorAction::Stop : EditorAction::PlayPath,
                                      cine_key, sizeof(cine_key));
-                    if (cine_key[0])
-                        std::snprintf(cine_tip, sizeof(cine_tip), "%s \xC2\xB7 %s", cine_lbl, cine_key);
-                    else
-                        std::snprintf(cine_tip, sizeof(cine_tip), "%s", cine_lbl);
-                    k::ShowTooltip(cine_tip);
+                    k::ShowTooltip(format_key_tip(cine_tip, sizeof(cine_tip), cine_lbl, cine_key));
                 }
                 record_part(kPartCine, ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
                 rx -= 15.f;
@@ -2782,26 +2776,7 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
             !timeline_panning_)
             ImGui::OpenPopup("##kara-bar-ctx");
     }
-    if (rail_kit::BeginPopupMenu("##kara-bar-ctx")) {
-        if (ImGui::MenuItem("Customise bar...")) {
-            d.customise_open = true;
-            d.shortcuts_open = false;
-        }
-        if (ImGui::MenuItem("Shortcuts and anatomy")) {
-            d.shortcuts_open = true;
-            d.customise_open = false;
-        }
-        ImGui::Separator();
-        if (ImGui::MenuItem("Hide timeline")) {
-            d.bar_collapsed = true;
-            d.customise_open = false;
-            d.shortcuts_open = false;
-        }
-        if (ImGui::MenuItem("Reset bar position", nullptr, false,
-                            rail_bar_offset_.x != 0.f || rail_bar_offset_.y != 0.f))
-            rail_bar_offset_ = ImVec2();
-        rail_kit::EndPopupMenu();
-    }
+    draw_bar_context_menu("##kara-bar-ctx", d, rail_bar_offset_, false);
     ImGui::End();
     ImGui::PopStyleVar(2);
     }
@@ -2954,50 +2929,12 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
                     tdl->AddRectFilled(mn, mx, rail_theme::U32(28, 28, 31, 255), 4.f * s);
                 const ImU32 ic = t::U32(active || hov ? t::text_primary : t::text_muted);
                 const ImVec2 c(mn.x + 14.f * s, mn.y + 14.f * s);
-                if (icon_kind == 0) {
-                    tdl->AddCircle(ImVec2(c.x - 1.f * s, c.y - 1.f * s), 4.2f * s, ic, 16, 1.3f * s);
-                    tdl->AddLine(ImVec2(c.x + 2.2f * s, c.y + 2.2f * s),
-                                 ImVec2(c.x + 5.2f * s, c.y + 5.2f * s), ic, 1.4f * s);
-                } else if (icon_kind == 1) {
-                    tdl->AddCircle(ImVec2(c.x - 1.8f * s, c.y - 2.6f * s), 2.1f * s, ic, 14, 1.25f * s);
-                    ImVec2 sh1[7];
-                    for (int si = 0; si < 7; ++si) {
-                        const float u = float(si) / 6.f;
-                        const float a = 3.14159265f * (1.f - u);
-                        sh1[si] = ImVec2(c.x - 1.8f * s + std::cos(a) * 4.2f * s,
-                                         c.y + 5.2f * s - std::sin(a) * 3.4f * s);
-                    }
-                    tdl->AddPolyline(sh1, 7, ic, ImDrawFlags_None, 1.25f * s);
-                    tdl->AddCircle(ImVec2(c.x + 3.0f * s, c.y - 2.1f * s), 1.8f * s, ic, 12, 1.2f * s);
-                    ImVec2 sh2[5];
-                    for (int si = 0; si < 5; ++si) {
-                        const float u = float(si) / 4.f;
-                        const float a = 1.55f * (1.f - u);
-                        sh2[si] = ImVec2(c.x + 2.8f * s + std::cos(a) * 3.6f * s,
-                                         c.y + 5.2f * s - std::sin(a) * 3.1f * s);
-                    }
-                    tdl->AddPolyline(sh2, 5, ic, ImDrawFlags_None, 1.2f * s);
-                } else if (icon_kind == 2) {
-                    tdl->AddLine(ImVec2(c.x - 6.0f * s, c.y - 4.4f * s),
-                                 ImVec2(c.x + 6.0f * s, c.y - 4.4f * s), ic, 1.25f * s);
-                    const ImVec2 tr[3]{ImVec2(c.x - 4.6f * s, c.y - 3.0f * s),
-                                       ImVec2(c.x - 4.6f * s, c.y + 4.4f * s),
-                                       ImVec2(c.x - 2.8f * s, c.y + 4.4f * s)};
-                    tdl->AddPolyline(tr, 3, ic, ImDrawFlags_None, 1.25f * s);
-                    tdl->AddLine(ImVec2(c.x - 4.6f * s, c.y),
-                                 ImVec2(c.x - 2.8f * s, c.y), ic, 1.25f * s);
-                    tdl->AddLine(ImVec2(c.x - 1.9f * s, c.y),
-                                 ImVec2(c.x + 5.55f * s, c.y), ic, 1.25f * s);
-                    tdl->AddLine(ImVec2(c.x - 1.9f * s, c.y + 4.4f * s),
-                                 ImVec2(c.x + 6.0f * s, c.y + 4.4f * s), ic, 1.25f * s);
-                } else {
-                    for (int ri = -1; ri <= 1; ++ri) {
-                        const float ry = c.y + ri * 4.f * s;
-                        tdl->AddLine(ImVec2(c.x - 5.f * s, ry), ImVec2(c.x + 5.f * s, ry), ic, 1.2f * s);
-                        const float kx = c.x + (ri == 0 ? 2.f : -2.f) * s;
-                        tdl->AddCircleFilled(ImVec2(kx, ry), 1.7f * s, ic, 10);
-                    }
-                }
+                static constexpr const char* kTabIcons[4]{
+                    "C -1 -1 4.2 w 1.4 L 2.2 2.2 5.2 5.2",
+                    "C -1.8 -2.6 2.1 A -1.8 5.2 4.2 3.4 -3.14159 0 C 3 -2.1 1.8 A 2.8 5.2 3.6 3.1 -1.55 0",
+                    "L -6 -4.4 6 -4.4 P -4.6 -3 -4.6 4.4 -2.8 4.4 ; L -4.6 0 -2.8 0 L -1.9 0 5.55 0 L -1.9 4.4 6 4.4",
+                    "w 1.2 L -5 -4 5 -4 c -2 -4 1.7 L -5 0 5 0 c 2 0 1.7 L -5 4 5 4 c -2 4 1.7"};
+                rail_icons::DrawGlyphOps(tdl, c, s, ic, kTabIcons[std::clamp(icon_kind, 0, 3)]);
                 k::PaintText(tdl, k::Role::BodyMedium, lbl, ImVec2(mn.x + 25.f * s, mn.y + 6.5f * s),
                              15.f, ic);
                 if (badge_txt && badge_w > 0.f) {
@@ -3082,32 +3019,7 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
                 !timeline_panning_)
                 ImGui::OpenPopup("##kara-tab-ctx");
         }
-        if (rail_kit::BeginPopupMenu("##kara-tab-ctx")) {
-            if (ImGui::MenuItem("Customise bar...")) {
-                d.bar_collapsed = false;
-                d.customise_open = true;
-                d.shortcuts_open = false;
-            }
-            if (ImGui::MenuItem("Shortcuts and anatomy")) {
-                d.bar_collapsed = false;
-                d.shortcuts_open = true;
-                d.customise_open = false;
-            }
-            ImGui::Separator();
-            if (ImGui::MenuItem(d.bar_collapsed ? "Show timeline" : "Hide timeline")) {
-                d.bar_collapsed = !d.bar_collapsed;
-                if (d.bar_collapsed) {
-                    d.customise_open = false;
-                    d.shortcuts_open = false;
-                }
-            }
-            if (ImGui::MenuItem("Reset bar position", nullptr, false,
-                                rail_bar_offset_.x != 0.f || rail_bar_offset_.y != 0.f)) {
-                rail_bar_offset_ = ImVec2();
-                d.bar_drag_raw_offset = ImVec2();
-            }
-            rail_kit::EndPopupMenu();
-        }
+        draw_bar_context_menu("##kara-tab-ctx", d, rail_bar_offset_, true);
         ImGui::End();
         ImGui::PopStyleVar();
         if (!bar_dragging_this_frame)
@@ -3130,6 +3042,40 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
                              t::U32(t::text_muted), 4.f * s, ImDrawFlags_RoundCornersAll, s);
         }
     }
+
+    auto begin_kara_panel = [&](const char* win_id, float panel_h_design, ImVec2 panel_offset,
+                                const char* title, const char* subtitle, float sub_x,
+                                const char* close_id, bool& open_flag, ImVec2& out_po,
+                                ImDrawList*& out_dl) {
+        const float pw = 1120.f * s, ph = panel_h_design * s;
+        const float bx = (io.DisplaySize.x - pw) * 0.5f + rail_bar_offset_.x;
+        const float by = std::max(8.f * s, tab_origin.y - ph - 6.f * s);
+        ImGui::SetNextWindowPos(ImVec2(bx + panel_offset.x, std::max(8.f * s, by + panel_offset.y)));
+        ImGui::SetNextWindowSize(ImVec2(pw, ph));
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2());
+        ImGui::Begin(win_id, nullptr, flags);
+        ImGui::SetWindowFontScale(s / rail_font_dpi_);
+        out_po = ImGui::GetWindowPos();
+        out_dl = ImGui::GetWindowDrawList();
+        out_dl->AddRectFilled(out_po, ImVec2(out_po.x + pw, out_po.y + ph), t::U32(t::bg_surface), 6.f * s);
+        out_dl->AddRect(ImVec2(out_po.x + 0.5f * s, out_po.y + 0.5f * s),
+                        ImVec2(out_po.x + pw - 0.5f * s, out_po.y + ph - 0.5f * s),
+                        t::U32(t::border_default), 6.f * s, 0, s);
+        k::BeginRegion(out_po, 1120.f);
+        k::At(20, 16);
+        k::Text(title, t::text_primary, k::Role::Title, 24);
+        k::At(sub_x, 22);
+        k::Text(subtitle, t::text_dim, k::Role::Body, 16);
+        ImGui::SetCursorScreenPos(ImVec2(out_po.x + 1068.f * s, out_po.y + 15.f * s));
+        if (ImGui::InvisibleButton(close_id, ImVec2(28.f * s, 28.f * s)))
+            open_flag = false;
+        const bool chov = ImGui::IsItemHovered();
+        const ImVec2 cmn = ImGui::GetItemRectMin(), cmx = ImGui::GetItemRectMax();
+        if (chov)
+            out_dl->AddRectFilled(cmn, cmx, t::U32(28, 28, 31, 255), 4.f * s);
+        draw_kara_close_x(out_dl, ImVec2((cmn.x + cmx.x) * 0.5f, (cmn.y + cmx.y) * 0.5f), s,
+                          t::U32(chov ? t::text_primary : t::text_muted));
+    };
 
     if (d.customise_open && !curves_full) {
         d.customise_hover_part = -1;
@@ -3265,27 +3211,11 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
             }
             max_col_h = std::max(max_col_h, h);
         }
-        const float cw = 1120.f * s;
-        const float ch = (62.f + max_col_h + 22.f) * s;
-        const float base_x = (io.DisplaySize.x - cw) * 0.5f + rail_bar_offset_.x;
-        const float base_y = std::max(8.f * s, tab_origin.y - ch - 6.f * s);
-        ImGui::SetNextWindowPos(ImVec2(base_x + d.custom_panel_offset.x,
-                                       std::max(8.f * s, base_y + d.custom_panel_offset.y)));
-        ImGui::SetNextWindowSize(ImVec2(cw, ch));
-        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2());
-        ImGui::Begin("##kara-customise-panel", nullptr, flags);
-        ImGui::SetWindowFontScale(s / rail_font_dpi_);
-        const ImVec2 po = ImGui::GetWindowPos();
-        auto* pdl = ImGui::GetWindowDrawList();
-        pdl->AddRectFilled(po, ImVec2(po.x + cw, po.y + ch), t::U32(t::bg_surface), 6.f * s);
-        pdl->AddRect(ImVec2(po.x + 0.5f * s, po.y + 0.5f * s),
-                     ImVec2(po.x + cw - 0.5f * s, po.y + ch - 0.5f * s),
-                     t::U32(t::border_default), 6.f * s, 0, s);
-        k::BeginRegion(po, 1120.f);
-        k::At(20, 16);
-        k::Text("Customise", t::text_primary, k::Role::Title, 24);
-        k::At(156, 22);
-        k::Text("Click a part to hide it or bring it back", t::text_dim, k::Role::Body, 16);
+        ImVec2 po{};
+        ImDrawList* pdl = nullptr;
+        begin_kara_panel("##kara-customise-panel", 62.f + max_col_h + 22.f, d.custom_panel_offset,
+                         "Customise", "Click a part to hide it or bring it back", 156.f,
+                         "##kara-custom-close", d.customise_open, po, pdl);
         static const char* const kPresetLabels[3]{"Full", "Minimal", "Mine"};
         int pre = d.customise_preset == 2                  ? 2
                   : d.bar_hidden_mask == 0u                ? 0
@@ -3294,12 +3224,7 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
         k::At(738, 12);
         if (k::Segmented("##kara-custom-presets", &pre, kPresetLabels, 3, 210)) {
             d.customise_preset = pre;
-            if (pre == 0)
-                d.bar_hidden_mask = 0u;
-            else if (pre == 1)
-                d.bar_hidden_mask = kMinimalBarMask;
-            else
-                d.bar_hidden_mask = d.bar_mine_mask;
+            d.bar_hidden_mask = pre == 0 ? 0u : pre == 1 ? kMinimalBarMask : d.bar_mine_mask;
         }
         const bool reset_disabled = d.bar_hidden_mask == 0u && rail_bar_offset_.x == 0.f &&
                                     rail_bar_offset_.y == 0.f && d.bar_lane_h == 32.f;
@@ -3321,17 +3246,6 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
             draw_kara_reset_icon(pdl, ImVec2(rmn.x + 16.f * s, (rmn.y + rmx.y) * 0.5f), s, rcol);
             k::PaintText(pdl, k::Role::BodyMedium, "Reset",
                          ImVec2(rmn.x + 28.f * s, rmn.y + 6.5f * s), 15.f, rcol);
-        }
-        ImGui::SetCursorScreenPos(ImVec2(po.x + 1068.f * s, po.y + 15.f * s));
-        if (ImGui::InvisibleButton("##kara-custom-close", ImVec2(28.f * s, 28.f * s)))
-            d.customise_open = false;
-        {
-            const bool chov = ImGui::IsItemHovered();
-            const ImVec2 cmn = ImGui::GetItemRectMin(), cmx = ImGui::GetItemRectMax();
-            if (chov)
-                pdl->AddRectFilled(cmn, cmx, rail_theme::U32(28, 28, 31, 255), 4.f * s);
-            draw_kara_close_x(pdl, ImVec2((cmn.x + cmx.x) * 0.5f, (cmn.y + cmx.y) * 0.5f), s,
-                              t::U32(chov ? t::text_primary : t::text_muted));
         }
         char pic_speed_buf[16]{};
         const float live_spd = state.playback_speed > 0.f ? float(state.playback_speed) : 1.f;
@@ -3438,67 +3352,21 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
             }
         }
         k::EndRegion();
-        const bool pbg = GImGui->ActiveId == ImGui::GetCurrentWindow()->MoveId;
-        if (pbg && ImGui::IsMouseDragging(0)) {
-            if (!d.custom_panel_drag_active) {
-                d.custom_panel_drag_active = true;
-                d.custom_panel_raw_offset = d.custom_panel_offset;
-            }
-            d.custom_panel_raw_offset.x += io.MouseDelta.x;
-            d.custom_panel_raw_offset.y += io.MouseDelta.y;
-            float nx = d.custom_panel_raw_offset.x;
-            if (std::abs(nx) < 18.f * s)
-                nx = 0.f;
-            d.custom_panel_offset = ImVec2(nx, d.custom_panel_raw_offset.y);
-        } else {
-            d.custom_panel_drag_active = false;
-        }
-        if (ImGui::IsWindowHovered() && !ImGui::IsAnyItemHovered() &&
-            ImGui::IsMouseDoubleClicked(0)) {
-            d.custom_panel_offset = ImVec2();
-            d.custom_panel_raw_offset = ImVec2();
-        }
+        finish_floating_panel_drag(d.custom_panel_offset, d.custom_panel_raw_offset,
+                                   d.custom_panel_drag_active, s);
         ImGui::End();
         ImGui::PopStyleVar();
     }
 
     if (d.shortcuts_open && !curves_full) {
         d.customise_hover_part = -1;
-        const float kw = 1120.f * s;
-        const float kh = 472.f * s;
-        const float base_x = (io.DisplaySize.x - kw) * 0.5f + rail_bar_offset_.x;
-        const float base_y = std::max(8.f * s, tab_origin.y - kh - 6.f * s);
-        ImGui::SetNextWindowPos(ImVec2(base_x + d.keys_panel_offset.x,
-                                       std::max(8.f * s, base_y + d.keys_panel_offset.y)));
-        ImGui::SetNextWindowSize(ImVec2(kw, kh));
-        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2());
-        ImGui::Begin("##kara-keys-panel", nullptr, flags);
-        ImGui::SetWindowFontScale(s / rail_font_dpi_);
-        const ImVec2 po = ImGui::GetWindowPos();
-        auto* pdl = ImGui::GetWindowDrawList();
-        pdl->AddRectFilled(po, ImVec2(po.x + kw, po.y + kh), t::U32(t::bg_surface), 6.f * s);
-        pdl->AddRect(ImVec2(po.x + 0.5f * s, po.y + 0.5f * s),
-                     ImVec2(po.x + kw - 0.5f * s, po.y + kh - 0.5f * s),
-                     t::U32(t::border_default), 6.f * s, 0, s);
-        k::BeginRegion(po, 1120.f);
-        const char* mode_title =
-            curve_view_ ? "Curves" : anim_view_ ? "Anim" : "Replay";
-        k::At(20, 16);
-        k::Text(mode_title, t::text_primary, k::Role::Title, 24);
+        const char* mode_title = curve_view_ ? "Curves" : anim_view_ ? "Anim" : "Replay";
         const float cap_x = 20.f + std::ceil(k::TextWidth(mode_title, k::Role::Title)) + 16.f;
-        k::At(cap_x, 22);
-        k::Text("Point at a row to see it on the bar", t::text_dim, k::Role::Body, 16);
-        ImGui::SetCursorScreenPos(ImVec2(po.x + 1068.f * s, po.y + 15.f * s));
-        if (ImGui::InvisibleButton("##kara-keys-close", ImVec2(28.f * s, 28.f * s)))
-            d.shortcuts_open = false;
-        {
-            const bool chov = ImGui::IsItemHovered();
-            const ImVec2 cmn = ImGui::GetItemRectMin(), cmx = ImGui::GetItemRectMax();
-            if (chov)
-                pdl->AddRectFilled(cmn, cmx, t::U32(t::Rgb(0x1C1C1F)), 4.f * s);
-            draw_kara_close_x(pdl, ImVec2((cmn.x + cmx.x) * 0.5f, (cmn.y + cmx.y) * 0.5f), s,
-                              t::U32(chov ? t::text_primary : t::text_muted));
-        }
+        ImVec2 po{};
+        ImDrawList* pdl = nullptr;
+        begin_kara_panel("##kara-keys-panel", 472.f, d.keys_panel_offset, mode_title,
+                         "Point at a row to see it on the bar", cap_x, "##kara-keys-close",
+                         d.shortcuts_open, po, pdl);
 
         const ImVec2 a0(po.x + 20.f * s, po.y + 58.f * s);
         const ImVec2 a1(po.x + 1100.f * s, po.y + 186.f * s);
@@ -3813,26 +3681,8 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
             }
         }
         k::EndRegion();
-        const bool kbg = GImGui->ActiveId == ImGui::GetCurrentWindow()->MoveId;
-        if (kbg && ImGui::IsMouseDragging(0)) {
-            if (!d.keys_panel_drag_active) {
-                d.keys_panel_drag_active = true;
-                d.keys_panel_raw_offset = d.keys_panel_offset;
-            }
-            d.keys_panel_raw_offset.x += io.MouseDelta.x;
-            d.keys_panel_raw_offset.y += io.MouseDelta.y;
-            float nx = d.keys_panel_raw_offset.x;
-            if (std::abs(nx) < 18.f * s)
-                nx = 0.f;
-            d.keys_panel_offset = ImVec2(nx, d.keys_panel_raw_offset.y);
-        } else {
-            d.keys_panel_drag_active = false;
-        }
-        if (ImGui::IsWindowHovered() && !ImGui::IsAnyItemHovered() &&
-            ImGui::IsMouseDoubleClicked(0)) {
-            d.keys_panel_offset = ImVec2();
-            d.keys_panel_raw_offset = ImVec2();
-        }
+        finish_floating_panel_drag(d.keys_panel_offset, d.keys_panel_raw_offset,
+                                   d.keys_panel_drag_active, s);
         ImGui::End();
         ImGui::PopStyleVar();
     }
