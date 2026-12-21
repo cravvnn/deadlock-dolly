@@ -552,6 +552,10 @@ def parse_default_ents(text: str) -> MapEnvironment:
     )
 
 
+def _s2v_extract(exe: Path, vpk: Path, vpk_path: str, out_dir: Path, *, extra_args: Sequence[str] = (), timeout: int = 120):
+    return _run_s2v([str(exe), "-i", str(vpk), "--vpk_filepath", vpk_path, "-d", *extra_args, "-o", str(out_dir)], timeout=timeout)
+
+
 def _extract_world_cubemap_probes(
     exe: Path,
     target_vpk: Path,
@@ -569,34 +573,20 @@ def _extract_world_cubemap_probes(
     if not existing:
         if progress:
             progress(f"Extracting {slug} indoor HDRI radiance probes (first time only)...")
-        _run_s2v(
-            [
-                str(exe),
-                "-i", str(target_vpk),
-                "--vpk_filepath", f"maps/{slug}/cubemaps/env_cubemap_array.vtex_c",
-                "-d",
-                "-o", str(cm_dir),
-            ],
-            timeout=120,
-        )
+        _s2v_extract(exe, target_vpk, f"maps/{slug}/cubemaps/env_cubemap_array.vtex_c", cm_dir, timeout=120)
         existing = list(cm_dir.rglob("*env_cubemap_array_f*.exr"))
     if not existing:
         return probes
-    by_idx: dict[int, str] = {}
-    for p in existing:
-        m = re.search(r"_f(\d+)\.exr$", p.name, re.I)
-        if m:
-            by_idx[int(m.group(1))] = str(p.resolve())
+    by_idx = {
+        int(m.group(1)): str(p.resolve())
+        for p in existing
+        if (m := re.search(r"_f(\d+)\.exr$", p.name, re.I))
+    }
     return tuple(
         MapProbeEntity(
-            array_index=pr.array_index,
-            origin=pr.origin,
-            indoor_level=pr.indoor_level,
+            array_index=pr.array_index, origin=pr.origin, indoor_level=pr.indoor_level,
             exr_path=by_idx.get(pr.array_index, pr.exr_path),
-            box_mins=pr.box_mins,
-            box_maxs=pr.box_maxs,
-            edge_fade_dists=pr.edge_fade_dists,
-            angles=pr.angles,
+            box_mins=pr.box_mins, box_maxs=pr.box_maxs, edge_fade_dists=pr.edge_fade_dists, angles=pr.angles,
         )
         for pr in probes
     )
@@ -617,50 +607,30 @@ def _extract_world_lightmaps(
     if dc_hits:
         return str(dc_hits[0].resolve()), (str(lum_hits[0].resolve()) if lum_hits else "")
 
-    info = _run_s2v(
-        [str(exe), "-i", str(target_vpk), "--vpk_filepath", f"maps/{slug}/world.vwrld_c", "-b", "DATA"],
-        timeout=60,
-    )
+    info = _run_s2v([str(exe), "-i", str(target_vpk), "--vpk_filepath", f"maps/{slug}/world.vwrld_c", "-b", "DATA"], timeout=60)
     if info.returncode != 0:
         return "", ""
-    dc_res = ""
-    lum_res = ""
+    res_map = {"dc": "", "lum": ""}
     for match in re.findall(r'resource:"([^"]+\.vtex)"', info.stdout or ""):
         low = match.casefold()
         if "directional_irradiance_sh2_dc.vtex" in low:
-            dc_res = match + "_c"
+            res_map["dc"] = match + "_c"
         elif "directional_irradiance_sh2_lum.vtex" in low:
-            lum_res = match + "_c"
+            res_map["lum"] = match + "_c"
 
-    dc_path = ""
-    lum_path = ""
-    if dc_res:
-        if progress:
-            progress(f"Extracting {slug} baked Source 2 irradiance lightmap (EXR)...")
-        r = _run_s2v(
-            [
-                str(exe), "-i", str(target_vpk), "--vpk_filepath", dc_res,
-                "-d", "--texture_decode_flags", "none", "-o", str(lm_dir),
-            ],
-            timeout=300,
-        )
-        if r.returncode == 0:
-            hits = list(lm_dir.rglob("*directional_irradiance_sh2_dc*.exr"))
-            if hits:
-                dc_path = str(hits[0].resolve())
-    if lum_res:
-        r = _run_s2v(
-            [
-                str(exe), "-i", str(target_vpk), "--vpk_filepath", lum_res,
-                "-d", "--texture_decode_flags", "none", "-o", str(lm_dir),
-            ],
-            timeout=180,
-        )
-        if r.returncode == 0:
-            hits = list(lm_dir.rglob("*directional_irradiance_sh2_lum*.png"))
-            if hits:
-                lum_path = str(hits[0].resolve())
-    return dc_path, lum_path
+    paths: dict[str, str] = {"dc": "", "lum": ""}
+    for key, glob, timeout, msg in (
+        ("dc", "*directional_irradiance_sh2_dc*.exr", 300, f"Extracting {slug} baked Source 2 irradiance lightmap (EXR)..."),
+        ("lum", "*directional_irradiance_sh2_lum*.png", 180, ""),
+    ):
+        if not res_map[key]:
+            continue
+        if msg and progress:
+            progress(msg)
+        r = _s2v_extract(exe, target_vpk, res_map[key], lm_dir, extra_args=("--texture_decode_flags", "none"), timeout=timeout)
+        if r.returncode == 0 and (hits := list(lm_dir.rglob(glob))):
+            paths[key] = str(hits[0].resolve())
+    return paths["dc"], paths["lum"]
 
 
 def _extract_skybox_exr(
@@ -686,11 +656,7 @@ def _extract_skybox_exr(
     try:
         info = _run_s2v([str(exe), "-i", str(pak01), "-f", norm, "--block", "DATA"], timeout=30)
         if info.returncode == 0 and info.stdout:
-            m = re.search(
-                r'm_name\s*=\s*"g_flBrightnessExposureBias"[^}]*?m_flValue\s*=\s*([-+]?\d+(?:\.\d+)?)',
-                info.stdout,
-                re.S,
-            )
+            m = re.search(r'm_name\s*=\s*"g_flBrightnessExposureBias"[^}]*?m_flValue\s*=\s*([-+]?\d+(?:\.\d+)?)', info.stdout, re.S)
             if m:
                 exposure_bias = float(m.group(1))
     except Exception:
@@ -700,17 +666,11 @@ def _extract_skybox_exr(
     sky_dir.mkdir(parents=True, exist_ok=True)
     stem = Path(norm[:-2]).stem
     for ext in (".exr", ".png", ".hdr"):
-        hits = list(sky_dir.rglob(f"{stem}{ext}"))
-        if hits:
+        if hits := list(sky_dir.rglob(f"{stem}{ext}")):
             return str(hits[0].resolve()), exposure_bias
-    res = _run_s2v(
-        [str(exe), "-i", str(pak01), "--vpk_filepath", norm, "-d", "-o", str(sky_dir)],
-        timeout=60,
-    )
-    if res.returncode == 0:
+    if _s2v_extract(exe, pak01, norm, sky_dir, timeout=60).returncode == 0:
         for ext in (".exr", ".png", ".hdr"):
-            hits = list(sky_dir.rglob(f"*{ext}"))
-            if hits:
+            if hits := list(sky_dir.rglob(f"*{ext}")):
                 return str(hits[0].resolve()), exposure_bias
     return "", exposure_bias
 
@@ -1192,13 +1152,51 @@ def _remap_gltf_material_assets(
             target = (world_dir / uri).resolve()
             if map_texture_max_size > 0:
                 target = _downscale_cached_png(target, world_dir, map_texture_max_size)
-            try:
-                im["uri"] = Path(os.path.relpath(target, out_parent)).as_posix()
-            except ValueError:
-                im["uri"] = target.as_uri()
+            im["uri"] = _rel_uri(target, out_parent)
         new_images.append(im)
     new_samplers = [dict(samplers_src[old]) for old in sorted(used_samplers)]
     return mat_remap, new_materials, new_textures, new_images, new_samplers
+
+
+def _rel_uri(target: Path, out_parent: Path) -> str:
+    try:
+        return Path(os.path.relpath(target, out_parent)).as_posix()
+    except ValueError:
+        return target.as_uri()
+
+
+def _write_gltf_doc(
+    out_path: Path,
+    src_doc: dict[str, Any],
+    scene_name: str,
+    root_nodes: list[int],
+    nodes: list[dict[str, Any]],
+    meshes: list[dict[str, Any]],
+    accessors: list[dict[str, Any]],
+    buffer_views: list[dict[str, Any]],
+    buffers: list[dict[str, Any]],
+    *,
+    materials: list[dict[str, Any]] = (),
+    textures: list[dict[str, Any]] = (),
+    images: list[dict[str, Any]] = (),
+    samplers: list[dict[str, Any]] = (),
+    skins: list[dict[str, Any]] = (),
+) -> None:
+    out_doc: dict[str, Any] = {
+        "asset": dict(src_doc.get("asset") or {"version": "2.0"}),
+        "scene": 0,
+        "scenes": [{"name": scene_name, "nodes": root_nodes}],
+        "nodes": nodes,
+        "meshes": meshes,
+        "accessors": accessors,
+        "bufferViews": buffer_views,
+        "buffers": buffers,
+    }
+    for k, v in (("materials", materials), ("textures", textures), ("images", images), ("samplers", samplers), ("skins", skins)):
+        if v:
+            out_doc[k] = v
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(json.dumps(out_doc, separators=(",", ":")), encoding="utf-8")
 
 
 def _source_pos_to_gltf_yup(pos_u: Sequence[float]) -> np.ndarray:
@@ -1758,26 +1756,11 @@ def _write_rebatched_gltf(
 
         total_bytes = bf.tell()
 
-    out_doc: dict[str, Any] = {
-        "asset": dict(doc.get("asset") or {"version": "2.0"}),
-        "scene": 0,
-        "scenes": [{"name": "DollyRebatchedSlice", "nodes": list(range(len(nodes_out)))}],
-        "nodes": nodes_out,
-        "meshes": meshes_out,
-        "accessors": accessors,
-        "bufferViews": buffer_views,
-        "buffers": [{"uri": bin_path.name, "byteLength": total_bytes}],
-    }
-    if new_materials:
-        out_doc["materials"] = new_materials
-    if new_textures:
-        out_doc["textures"] = new_textures
-    if new_images:
-        out_doc["images"] = new_images
-    if new_samplers:
-        out_doc["samplers"] = new_samplers
-
-    out_path.write_text(json.dumps(out_doc, separators=(",", ":")), encoding="utf-8")
+    _write_gltf_doc(
+        out_path, doc, "DollyRebatchedSlice", list(range(len(nodes_out))),
+        nodes_out, meshes_out, accessors, buffer_views, [{"uri": bin_path.name, "byteLength": total_bytes}],
+        materials=new_materials, textures=new_textures, images=new_images, samplers=new_samplers,
+    )
     return len(nodes_out)
 
 
@@ -1866,14 +1849,10 @@ def _write_subset_gltf(
     buf_remap = {old: new for new, old in enumerate(sorted(used_buffers))}
     skin_remap = {old: new for new, old in enumerate(sorted(used_skins))}
 
-    def _rel_uri(uri: str) -> str:
-        if not uri or uri.startswith("data:"):
-            return uri
-        target = (world_dir / uri).resolve()
-        try:
-            return Path(os.path.relpath(target, out_path.parent.resolve())).as_posix()
-        except ValueError:
-            return target.as_uri()
+    out_parent = out_path.parent.resolve()
+
+    def _rel_buf_uri(uri: str) -> str:
+        return _rel_uri((world_dir / uri).resolve(), out_parent) if (uri and not uri.startswith("data:")) else uri
 
     new_nodes = []
     for old in sorted_nodes:
@@ -1946,7 +1925,7 @@ def _write_subset_gltf(
     for old in sorted(used_buffers):
         b = dict(buffers_src[old])
         if "uri" in b:
-            b["uri"] = _rel_uri(b["uri"])
+            b["uri"] = _rel_buf_uri(b["uri"])
         new_buffers.append(b)
 
     new_skins = []
@@ -1963,32 +1942,11 @@ def _write_subset_gltf(
 
     scene_idx = doc.get("scene", 0)
     scenes_src = doc.get("scenes") or [{"nodes": []}]
-    orig_roots = scenes_src[scene_idx].get("nodes") or []
-    new_roots = [node_remap[r] for r in orig_roots if r in node_remap]
-
-    subset: dict[str, Any] = {
-        "asset": dict(doc.get("asset") or {"version": "2.0"}),
-        "scene": 0,
-        "scenes": [{"name": "DollySlice", "nodes": new_roots}],
-        "nodes": new_nodes,
-        "meshes": new_meshes,
-        "accessors": new_accessors,
-        "bufferViews": new_bvs,
-        "buffers": new_buffers,
-    }
-    if new_materials:
-        subset["materials"] = new_materials
-    if new_textures:
-        subset["textures"] = new_textures
-    if new_images:
-        subset["images"] = new_images
-    if new_samplers:
-        subset["samplers"] = new_samplers
-    if new_skins:
-        subset["skins"] = new_skins
-
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    out_path.write_text(json.dumps(subset, separators=(",", ":")), encoding="utf-8")
+    new_roots = [node_remap[r] for r in (scenes_src[scene_idx].get("nodes") or []) if r in node_remap]
+    _write_gltf_doc(
+        out_path, doc, "DollySlice", new_roots, new_nodes, new_meshes, new_accessors, new_bvs, new_buffers,
+        materials=new_materials, textures=new_textures, images=new_images, samplers=new_samplers, skins=new_skins,
+    )
 
 
 def _ensure_world_snow_skyheight(

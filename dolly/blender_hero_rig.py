@@ -107,148 +107,85 @@ def _circle_verts(radius: float, segs: int = 24, plane: str = "XZ", y_off: float
     return verts, edges
 
 
-def _build_widgets(scene) -> dict[str, Any]:
-    col = _ensure_widget_collection(scene)
-    w: dict[str, Any] = {}
+def _loop_edges(n: int, off: int = 0) -> list[tuple[int, int]]:
+    return [(off + i, off + (i + 1) % n) for i in range(n)]
 
-    v_root, e_root = _circle_verts(1.0, 32, "XY", 0.0)
-    n0 = len(v_root)
-    v_root.extend([
-        (0.0, 1.38, 0.0), (-0.28, 1.05, 0.0), (0.28, 1.05, 0.0),
-        (-1.12, 0.0, 0.0), (-0.95, 0.0, 0.0),
-        (0.95, 0.0, 0.0), (1.12, 0.0, 0.0),
-        (0.0, -0.95, 0.0), (0.0, -1.12, 0.0),
-    ])
-    e_root.extend([
-        (n0 + 1, n0), (n0, n0 + 2),
-        (n0 + 3, n0 + 4), (n0 + 5, n0 + 6), (n0 + 7, n0 + 8),
-    ])
-    w["root"] = _make_wire_widget(col, "WGT_Dolly_Root", v_root, e_root)
 
-    v_cog = []
-    e_cog = []
-    for i in range(8):
-        a = (2.0 * math.pi * i) / 8.0 + math.pi / 8.0
-        r = 1.05 if i in (1, 2, 5, 6) else 0.92
-        v_cog.append((math.cos(a) * r, 0.0, math.sin(a) * r))
-        e_cog.append((i, (i + 1) % 8))
-    w["cog"] = _make_wire_widget(col, "WGT_Dolly_COG", v_cog, e_cog)
+def _prism_edges(n: int = 4) -> list[tuple[int, int]]:
+    return _loop_edges(n, 0) + _loop_edges(n, n) + [(i, i + n) for i in range(n)]
 
-    v_pel = [
+
+_WIDGET_SPECS = (
+    ("pelvis", "WGT_Dolly_Pelvis", [
         (0.0, 0.0, 0.85), (0.85, 0.0, 0.0), (0.0, 0.0, -0.85), (-0.85, 0.0, 0.0),
         (0.0, 0.25, 0.55), (0.55, 0.25, 0.0), (0.0, 0.25, -0.55), (-0.55, 0.25, 0.0),
-    ]
-    e_pel = [(0, 1), (1, 2), (2, 3), (3, 0), (4, 5), (5, 6), (6, 7), (7, 4), (0, 4), (1, 5), (2, 6), (3, 7)]
-    w["pelvis"] = _make_wire_widget(col, "WGT_Dolly_Pelvis", v_pel, e_pel)
-
-    vc, ec = _circle_verts(0.65, 24, "XZ", 0.5)
-    w["circle"] = _make_wire_widget(col, "WGT_Dolly_Circle", vc, ec)
-
-    vcb, ecb = _circle_verts(0.82, 24, "XZ", 0.15)
-    w["ring_base"] = _make_wire_widget(col, "WGT_Dolly_RingBase", vcb, ecb)
-
-    vh, eh = _circle_verts(0.85, 24, "XZ", 0.65)
-    nh = len(vh)
-    vh.extend([(0.0, 0.65, -1.10), (-0.20, 0.65, -0.82), (0.20, 0.65, -0.82)])
-    eh.extend([(nh + 1, nh), (nh, nh + 2)])
-    w["head"] = _make_wire_widget(col, "WGT_Dolly_Head", vh, eh)
-
-    v_cl = [
+    ], _prism_edges(4)),
+    ("clavicle", "WGT_Dolly_Clavicle", [
         (0.0, 0.15, 0.25), (0.0, 0.50, 0.42), (0.0, 0.90, 0.30),
         (0.0, 0.90, -0.15), (0.0, 0.50, -0.10), (0.0, 0.15, 0.0),
-    ]
-    e_cl = [(0, 1), (1, 2), (2, 3), (3, 4), (4, 5), (5, 0)]
-    w["clavicle"] = _make_wire_widget(col, "WGT_Dolly_Clavicle", v_cl, e_cl)
-
-    s = 0.58
-    v_box = [
-        (-s, 0.0, -s), (s, 0.0, -s), (s, 0.0, s), (-s, 0.0, s),
-        (-s, 1.0, -s), (s, 1.0, -s), (s, 1.0, s), (-s, 1.0, s),
-    ]
-    e_box = [
-        (0, 1), (1, 2), (2, 3), (3, 0),
-        (4, 5), (5, 6), (6, 7), (7, 4),
-        (0, 4), (1, 5), (2, 6), (3, 7),
-    ]
-    w["cube"] = _make_wire_widget(col, "WGT_Dolly_Cube", v_box, e_box)
-
-    # 8. IK Foot Sole (flat rounded sole aligned along +Y forward, Z=0 floor)
-    v_ft = [
-        (-0.34, -0.25, 0.0), (0.34, -0.25, 0.0),
-        (0.42, 0.35, 0.0), (0.44, 0.90, 0.0),
-        (0.28, 1.18, 0.0), (-0.28, 1.18, 0.0),
-        (-0.44, 0.90, 0.0), (-0.42, 0.35, 0.0),
-        (-0.34, -0.25, 0.14), (0.34, -0.25, 0.14),
-        (0.28, 1.18, 0.14), (-0.28, 1.18, 0.14),
-    ]
-    e_ft = [
-        (0, 1), (1, 2), (2, 3), (3, 4), (4, 5), (5, 6), (6, 7), (7, 0),
-        (0, 8), (1, 9), (8, 9), (4, 10), (5, 11), (10, 11),
-    ]
-    w["foot"] = _make_wire_widget(col, "WGT_Dolly_Foot", v_ft, e_ft)
-
-    v_fr = [
+    ], _loop_edges(6)),
+    ("cube", "WGT_Dolly_Cube", [
+        (-0.58, 0.0, -0.58), (0.58, 0.0, -0.58), (0.58, 0.0, 0.58), (-0.58, 0.0, 0.58),
+        (-0.58, 1.0, -0.58), (0.58, 1.0, -0.58), (0.58, 1.0, 0.58), (-0.58, 1.0, 0.58),
+    ], _prism_edges(4)),
+    # IK Foot Sole (flat rounded sole aligned along +Y forward, Z=0 floor)
+    ("foot", "WGT_Dolly_Foot", [
+        (-0.34, -0.25, 0.0), (0.34, -0.25, 0.0), (0.42, 0.35, 0.0), (0.44, 0.90, 0.0),
+        (0.28, 1.18, 0.0), (-0.28, 1.18, 0.0), (-0.44, 0.90, 0.0), (-0.42, 0.35, 0.0),
+        (-0.34, -0.25, 0.14), (0.34, -0.25, 0.14), (0.28, 1.18, 0.14), (-0.28, 1.18, 0.14),
+    ], _loop_edges(8) + [(0, 8), (1, 9), (8, 9), (4, 10), (5, 11), (10, 11)]),
+    ("foot_roll", "WGT_Dolly_FootRoll", [
         (-0.55, 0.0, 0.0), (-0.35, 0.35, 0.20), (0.0, 0.50, 0.28),
-        (0.35, 0.35, 0.20), (0.55, 0.0, 0.0),
-        (0.35, -0.25, -0.10), (-0.35, -0.25, -0.10),
-    ]
-    e_fr = [(0, 1), (1, 2), (2, 3), (3, 4), (4, 5), (5, 6), (6, 0)]
-    w["foot_roll"] = _make_wire_widget(col, "WGT_Dolly_FootRoll", v_fr, e_fr)
-
-    d = 0.65
-    v_p = [(0, d, 0), (0, -d, 0), (d, 0, 0), (-d, 0, 0), (0, 0, d), (0, 0, -d)]
-    e_p = [
-        (0, 2), (0, 3), (0, 4), (0, 5),
-        (1, 2), (1, 3), (1, 4), (1, 5),
-        (2, 4), (4, 3), (3, 5), (5, 2),
-    ]
-    w["pole"] = _make_wire_widget(col, "WGT_Dolly_Pole", v_p, e_p)
-
-    v_em = [
+        (0.35, 0.35, 0.20), (0.55, 0.0, 0.0), (0.35, -0.25, -0.10), (-0.35, -0.25, -0.10),
+    ], _loop_edges(7)),
+    ("pole", "WGT_Dolly_Pole", [
+        (0, 0.65, 0), (0, -0.65, 0), (0.65, 0, 0), (-0.65, 0, 0), (0, 0, 0.65), (0, 0, -0.65),
+    ], [(0, 2), (0, 3), (0, 4), (0, 5), (1, 2), (1, 3), (1, 4), (1, 5), (2, 4), (4, 3), (3, 5), (5, 2)]),
+    ("eye_master", "WGT_Dolly_EyeMaster", [
         (-1.25, 0.0, -0.45), (1.25, 0.0, -0.45), (1.40, 0.0, 0.0),
         (1.25, 0.0, 0.45), (-1.25, 0.0, 0.45), (-1.40, 0.0, 0.0),
-    ]
-    e_em = [(0, 1), (1, 2), (2, 3), (3, 4), (4, 5), (5, 0)]
-    w["eye_master"] = _make_wire_widget(col, "WGT_Dolly_EyeMaster", v_em, e_em)
-
-    ve, ee = _circle_verts(0.45, 16, "XZ", 0.0)
-    ne = len(ve)
-    ve.extend([(-0.60, 0.0, 0.0), (-0.30, 0.0, 0.0), (0.30, 0.0, 0.0), (0.60, 0.0, 0.0)])
-    ee.extend([(ne, ne + 1), (ne + 2, ne + 3)])
-    w["eye_sub"] = _make_wire_widget(col, "WGT_Dolly_EyeSub", ve, ee)
-
-    v_fc = [
+    ], _loop_edges(6)),
+    ("finger_curl", "WGT_Dolly_FingerCurl", [
         (-0.22, 0.0, -0.10), (0.22, 0.0, -0.10), (0.22, 1.0, -0.10), (-0.22, 1.0, -0.10),
         (-0.22, 0.0, 0.10), (0.22, 0.0, 0.10), (0.22, 1.0, 0.10), (-0.22, 1.0, 0.10),
-    ]
-    e_fc = [
-        (0, 1), (1, 2), (2, 3), (3, 0),
-        (4, 5), (5, 6), (6, 7), (7, 4),
-        (0, 4), (1, 5), (2, 6), (3, 7),
-    ]
-    w["finger_curl"] = _make_wire_widget(col, "WGT_Dolly_FingerCurl", v_fc, e_fc)
+    ], _prism_edges(4)),
+    ("pin", "WGT_Dolly_Pin", [
+        (0.0, 0.0, 0.0), (0.0, 0.72, 0.0), (0.18, 0.85, 0.0), (-0.18, 0.85, 0.0),
+        (0.0, 0.85, 0.18), (0.0, 0.85, -0.18), (0.0, 1.02, 0.0),
+    ], [(0, 1), (1, 2), (1, 3), (1, 4), (1, 5), (2, 6), (3, 6), (4, 6), (5, 6), (2, 4), (4, 3), (3, 5), (5, 2)]),
+    ("prop", "WGT_Dolly_Prop", [
+        (-0.75, 0.0, 0.0), (0.75, 0.0, 0.0), (0.0, 0.0, -0.75), (0.0, 0.0, 0.75), (0.0, 0.0, 0.0), (0.0, 1.0, 0.0),
+        (-0.45, 0.5, -0.45), (0.45, 0.5, -0.45), (0.45, 0.5, 0.45), (-0.45, 0.5, 0.45),
+    ], [(0, 1), (2, 3), (4, 5)] + _loop_edges(4, 6)),
+)
 
-    v_pin = [
-        (0.0, 0.0, 0.0), (0.0, 0.72, 0.0),
-        (0.18, 0.85, 0.0), (-0.18, 0.85, 0.0), (0.0, 0.85, 0.18), (0.0, 0.85, -0.18),
-        (0.0, 1.02, 0.0),
-    ]
-    e_pin = [
-        (0, 1), (1, 2), (1, 3), (1, 4), (1, 5),
-        (2, 6), (3, 6), (4, 6), (5, 6), (2, 4), (4, 3), (3, 5), (5, 2),
-    ]
-    w["pin"] = _make_wire_widget(col, "WGT_Dolly_Pin", v_pin, e_pin)
 
-    sp = 0.75
-    v_pr = [
-        (-sp, 0.0, 0.0), (sp, 0.0, 0.0), (0.0, 0.0, -sp), (0.0, 0.0, sp),
-        (0.0, 0.0, 0.0), (0.0, 1.0, 0.0),
-        (-sp * 0.6, 0.5, -sp * 0.6), (sp * 0.6, 0.5, -sp * 0.6),
-        (sp * 0.6, 0.5, sp * 0.6), (-sp * 0.6, 0.5, sp * 0.6),
+def _build_widgets(scene) -> dict[str, Any]:
+    col = _ensure_widget_collection(scene)
+    w = {k: _make_wire_widget(col, nm, vs, es) for k, nm, vs, es in _WIDGET_SPECS}
+    for key, nm, rad, segs, plane, y_off, extra_v, extra_e in (
+        ("root", "WGT_Dolly_Root", 1.0, 32, "XY", 0.0, [
+            (0.0, 1.38, 0.0), (-0.28, 1.05, 0.0), (0.28, 1.05, 0.0),
+            (-1.12, 0.0, 0.0), (-0.95, 0.0, 0.0), (0.95, 0.0, 0.0), (1.12, 0.0, 0.0),
+            (0.0, -0.95, 0.0), (0.0, -1.12, 0.0),
+        ], [(1, 0), (0, 2), (3, 4), (5, 6), (7, 8)]),
+        ("circle", "WGT_Dolly_Circle", 0.65, 24, "XZ", 0.5, (), ()),
+        ("ring_base", "WGT_Dolly_RingBase", 0.82, 24, "XZ", 0.15, (), ()),
+        ("head", "WGT_Dolly_Head", 0.85, 24, "XZ", 0.65,
+         [(0.0, 0.65, -1.10), (-0.20, 0.65, -0.82), (0.20, 0.65, -0.82)], [(1, 0), (0, 2)]),
+        ("eye_sub", "WGT_Dolly_EyeSub", 0.45, 16, "XZ", 0.0,
+         [(-0.60, 0.0, 0.0), (-0.30, 0.0, 0.0), (0.30, 0.0, 0.0), (0.60, 0.0, 0.0)], [(0, 1), (2, 3)]),
+    ):
+        vs, es = _circle_verts(rad, segs, plane, y_off)
+        n0 = len(vs)
+        vs.extend(extra_v)
+        es.extend((n0 + a, n0 + b) for a, b in extra_e)
+        w[key] = _make_wire_widget(col, nm, vs, es)
+    v_cog = [
+        (math.cos(a) * (1.05 if i in (1, 2, 5, 6) else 0.92), 0.0, math.sin(a) * (1.05 if i in (1, 2, 5, 6) else 0.92))
+        for i in range(8) for a in ((2.0 * math.pi * i) / 8.0 + math.pi / 8.0,)
     ]
-    e_pr = [(0, 1), (2, 3), (4, 5), (6, 7), (7, 8), (8, 9), (9, 6)]
-    w["prop"] = _make_wire_widget(col, "WGT_Dolly_Prop", v_pr, e_pr)
-
+    w["cog"] = _make_wire_widget(col, "WGT_Dolly_COG", v_cog, _loop_edges(8))
     return w
 
 
@@ -360,10 +297,9 @@ def _get_rig_meta(arm):
         return {}
 
 
-def _set_pbone_world_matrix(arm, pb, world_mat):
-    """Set a PoseBone's matrix cleanly in armature space (preserves rotation mode)."""
-    local_mat = arm.matrix_world.inverted() @ world_mat
-    pb.matrix = local_mat
+def _snap_rest_delta(arm, src_mat, src_name: str, dst_pb):
+    eb_src, eb_dst = arm.data.bones[src_name], arm.data.bones[dst_pb.name]
+    dst_pb.matrix = src_mat @ (eb_src.matrix_local.inverted() @ eb_dst.matrix_local)
 
 
 def _snap_limb_ik_to_fk(arm, meta, limb_key: str):
@@ -371,47 +307,26 @@ def _snap_limb_ik_to_fk(arm, meta, limb_key: str):
     if not info:
         return False
     pbs = arm.pose.bones
-    fk_u = pbs.get(info["fk"][0])
-    fk_l = pbs.get(info["fk"][1])
-    fk_e = pbs.get(info["fk"][2])
-    ik_tgt = pbs.get(info["ik_target"])
-    pole = pbs.get(info["pole"])
+    fk_u, fk_l, fk_e = (pbs.get(info["fk"][i]) for i in range(3))
+    ik_tgt, pole = pbs.get(info["ik_target"]), pbs.get(info["pole"])
     if not (fk_u and fk_l and fk_e and ik_tgt):
         return False
     mw = arm.matrix_world
-    # 1. Reset Foot Roll first if leg
     if info.get("foot_roll") and info["foot_roll"] in pbs:
         fr = pbs[info["foot_roll"]]
-        fr.rotation_euler = (0.0, 0.0, 0.0)
-        fr.rotation_quaternion = (1.0, 0.0, 0.0, 0.0)
-    # 2. Snap IK effector to FK hand/foot rest-aligned world matrix
-    # Compute delta between FK end and IK target rest matrices so orientation matches 1:1
-    eb_fk = arm.data.bones[fk_e.name]
-    eb_ik = arm.data.bones[ik_tgt.name]
-    rest_delta = eb_fk.matrix_local.inverted() @ eb_ik.matrix_local
-    ik_tgt.matrix = fk_e.matrix @ rest_delta
+        fr.rotation_euler, fr.rotation_quaternion = (0.0, 0.0, 0.0), (1.0, 0.0, 0.0, 0.0)
+    _snap_rest_delta(arm, fk_e.matrix, fk_e.name, ik_tgt)
     if info.get("ik_toe") and len(info["fk"]) >= 4 and info["fk"][3] in pbs and info["ik_toe"] in pbs:
         fk_t = pbs[info["fk"][3]]
-        ik_t = pbs[info["ik_toe"]]
-        eb_ft = arm.data.bones[fk_t.name]
-        eb_it = arm.data.bones[ik_t.name]
-        ik_t.matrix = fk_t.matrix @ (eb_ft.matrix_local.inverted() @ eb_it.matrix_local)
-    # 3. Snap Pole Target along true FK bend plane (zero elbow/knee pop!)
+        _snap_rest_delta(arm, fk_t.matrix, fk_t.name, pbs[info["ik_toe"]])
     if pole is not None:
-        a = mw @ fk_u.head
-        b = mw @ fk_l.head
-        c = mw @ fk_e.head
-        mid = (a + c) * 0.5
-        bend = b - mid
-        limb_len = (b - a).length + (c - b).length
+        a, b, c = mw @ fk_u.head, mw @ fk_l.head, mw @ fk_e.head
+        bend = b - (a + c) * 0.5
         if bend.length < 1e-3:
-            # Straight limb fallback: use FK upper bone's local +X axis (aligned to bend direction!)
-            bend = (mw.to_3x3() @ fk_u.matrix.to_3x3() @ Vector((1.0, 0.0, 0.0)))
-        bend_dir = bend.normalized()
-        pole_dist = limb_len * (0.55 if limb_key.startswith("leg_") else 0.45)
-        pole_world = b + bend_dir * pole_dist
+            bend = mw.to_3x3() @ fk_u.matrix.to_3x3() @ Vector((1.0, 0.0, 0.0))
+        pole_dist = ((b - a).length + (c - b).length) * (0.55 if limb_key.startswith("leg_") else 0.45)
         pm = pole.matrix.copy()
-        pm.translation = mw.inverted() @ pole_world
+        pm.translation = mw.inverted() @ (b + bend.normalized() * pole_dist)
         pole.matrix = pm
     bpy.context.view_layer.update()
     return True
@@ -427,9 +342,7 @@ def _snap_limb_fk_to_ik(arm, meta, limb_key: str):
     if any(x is None for x in mchs) or any(x is None for x in fks):
         return False
     for mch_pb, fk_pb in zip(mchs, fks):
-        eb_m = arm.data.bones[mch_pb.name]
-        eb_f = arm.data.bones[fk_pb.name]
-        fk_pb.matrix = mch_pb.matrix @ (eb_m.matrix_local.inverted() @ eb_f.matrix_local)
+        _snap_rest_delta(arm, mch_pb.matrix, mch_pb.name, fk_pb)
         bpy.context.view_layer.update()
     return True
 
@@ -573,17 +486,11 @@ class DOLLY_OT_rig_snap_to_game_pose(bpy.types.Operator):
             if dname in pbs:
                 deform_mats[dname] = pbs[dname].matrix.copy()
 
-        # Snap spine, head, clavicles, FK limbs, fingers, weapons, secondary chains in hierarchy order
         for item in bind_map:
-            cname = item["ctrl"]
-            dname = item["deform"]
-            if cname not in pbs or dname not in deform_mats:
-                continue
-            c_pb = pbs[cname]
-            eb_c = arm.data.bones[cname]
-            eb_d = arm.data.bones[dname]
-            c_pb.matrix = deform_mats[dname] @ (eb_d.matrix_local.inverted() @ eb_c.matrix_local)
-            context.view_layer.update()
+            cname, dname = item["ctrl"], item["deform"]
+            if cname in pbs and dname in deform_mats:
+                _snap_rest_delta(arm, deform_mats[dname], dname, pbs[cname])
+                context.view_layer.update()
 
         # Snap IK targets & poles to match the newly snapped FK limbs
         for limb_key in (meta.get("limbs") or {}):
@@ -699,34 +606,26 @@ class DOLLY_PT_rig_main(bpy.types.Panel):
                 if sp_prop and sp_prop in arm:
                     col.prop(arm, f'["{sp_prop}"]', text=f"  {label} Follow Chest", slider=True)
 
-        # Quick Hand Grip (Fist) & Foot Roll Sliders (directly synced to viewport widgets!)
         pbs = arm.pose.bones
-        has_grip = ("CTRL_Fingers_Curl_L" in pbs) or ("CTRL_Fingers_Curl_R" in pbs)
-        has_froll = ("CTRL_FootRoll_L" in pbs) or ("CTRL_FootRoll_R" in pbs)
-        if has_grip or has_froll:
+        hf_rows = [
+            (pref, lbl) for pref, lbl in (("CTRL_Fingers_Curl_", "Grip"), ("CTRL_FootRoll_", "Roll"))
+            if f"{pref}L" in pbs or f"{pref}R" in pbs
+        ]
+        if hf_rows:
             qbox = layout.box()
             qbox.label(text="Hands & Feet", icon="VIEW_PAN")
-            if has_grip:
-                gr = qbox.row(align=True)
-                if "CTRL_Fingers_Curl_L" in pbs:
-                    gr.prop(pbs["CTRL_Fingers_Curl_L"], "rotation_euler", index=0, text="Grip L")
-                if "CTRL_Fingers_Curl_R" in pbs:
-                    gr.prop(pbs["CTRL_Fingers_Curl_R"], "rotation_euler", index=0, text="Grip R")
-            if has_froll:
-                fr = qbox.row(align=True)
-                if "CTRL_FootRoll_L" in pbs:
-                    fr.prop(pbs["CTRL_FootRoll_L"], "rotation_euler", index=0, text="Roll L")
-                if "CTRL_FootRoll_R" in pbs:
-                    fr.prop(pbs["CTRL_FootRoll_R"], "rotation_euler", index=0, text="Roll R")
+            for pref, lbl in hf_rows:
+                r = qbox.row(align=True)
+                for s in ("L", "R"):
+                    if f"{pref}{s}" in pbs:
+                        r.prop(pbs[f"{pref}{s}"], "rotation_euler", index=0, text=f"{lbl} {s}")
 
-        # Head & Eyes Follow
-        if "head_follow" in arm or "eye_follow_head" in arm:
+        he_props = [(k, lbl) for k, lbl in (("head_follow", "Head Follow Neck"), ("eye_follow_head", "Eyes Follow Head")) if k in arm]
+        if he_props:
             fbox = layout.box()
             fbox.label(text="Head & Eyes", icon="HIDE_OFF")
-            if "head_follow" in arm:
-                fbox.prop(arm, '["head_follow"]', text="Head Follow Neck", slider=True)
-            if "eye_follow_head" in arm:
-                fbox.prop(arm, '["eye_follow_head"]', text="Eyes Follow Head", slider=True)
+            for k, lbl in he_props:
+                fbox.prop(arm, f'["{k}"]', text=lbl, slider=True)
 
         # Clean Bone Collection Toggles (2-column grid)
         cbox = layout.box()
@@ -1013,43 +912,39 @@ def build_hero_control_rig(
 
     bpy.ops.object.mode_set(mode="EDIT")
     ebones = arm_data.edit_bones
+    v_z = Vector((0.0, 0.0, 1.0))
+    v_ny = Vector((0.0, -1.0, 0.0))
+
+    def _add_bone(
+        name: str, head, tail, *, parent=None, roll_vec=None, col: str = "Mechanism", pal: str = "THEME10",
+        wgt: str | None = None, scale: float = 1.0, use_bone_size: bool = False,
+        lock: tuple[bool, bool, bool] | None = None, bind: str | None = None, snap: str | None = None,
+        connect: bool = False,
+    ):
+        eb = _create_edit_bone(ebones, name, head, tail, parent=parent, roll_vec=roll_vec)
+        if connect:
+            eb.use_connect = True
+        _register_visual(name, col, pal, wgt, scale, None, use_bone_size)
+        if lock is not None:
+            lock_specs.append((name, *lock))
+        if bind is not None:
+            _bind_deform(ebones, bind, eb, snap)
+        return eb
+
+    # Align roll so +X points along x_target -> IK pole_angle = 0.0 is mathematically exact (Z = X x Y).
+    def _roll_for_x_along(head_pt, tail_pt, x_target, fallback=None):
+        by = _safe_vec(tail_pt - head_pt, Vector((0.0, 0.0, -1.0)))
+        return _safe_vec(x_target.cross(by), fallback or v_z)
 
     pelvis_h = ebones[b_pelvis].head.copy()
     head_h = ebones[b_head].head.copy() if b_head else (pelvis_h + Vector((0.0, 0.0, 0.85)))
-    char_h = max(1.1, head_h.z + 0.25)
-    u = char_h / 2.35
+    u = max(1.1, head_h.z + 0.25) / 2.35
 
-    eb_root = _create_edit_bone(
-        ebones, "CTRL_Root",
-        Vector((0.0, 0.0, 0.0)),
-        Vector((0.0, -0.55 * u, 0.0)),
-        roll_vec=Vector((0.0, 0.0, 1.0)),
-    )
-    _register_visual("CTRL_Root", "Main", "THEME09", "root", 0.62 * u, None, False)
-
-    eb_cog = _create_edit_bone(
-        ebones, "CTRL_COG",
-        pelvis_h,
-        pelvis_h + Vector((0.0, 0.0, 0.28 * u)),
-        parent=eb_root,
-        roll_vec=Vector((0.0, -1.0, 0.0)),
-    )
-    _register_visual("CTRL_COG", "Main", "THEME09", "cog", 0.42 * u, None, False)
-    lock_specs.append(("CTRL_COG", False, False, True))
-
-    eb_pelvis = _create_edit_bone(
-        ebones, "CTRL_Pelvis",
-        pelvis_h,
-        pelvis_h + Vector((0.0, 0.0, -0.18 * u)),
-        parent=eb_cog,
-        roll_vec=Vector((0.0, -1.0, 0.0)),
-    )
-    _register_visual("CTRL_Pelvis", "Main", "THEME09", "pelvis", 0.30 * u, None, False)
-    lock_specs.append(("CTRL_Pelvis", False, False, True))
-    _bind_deform(ebones, b_pelvis, eb_pelvis, "CTRL_Pelvis")
+    eb_root = _add_bone("CTRL_Root", Vector((0.0, 0.0, 0.0)), Vector((0.0, -0.55 * u, 0.0)), roll_vec=v_z, col="Main", pal="THEME09", wgt="root", scale=0.62 * u)
+    eb_cog = _add_bone("CTRL_COG", pelvis_h, pelvis_h + Vector((0.0, 0.0, 0.28 * u)), parent=eb_root, roll_vec=v_ny, col="Main", pal="THEME09", wgt="cog", scale=0.42 * u, lock=(False, False, True))
+    eb_pelvis = _add_bone("CTRL_Pelvis", pelvis_h, pelvis_h + Vector((0.0, 0.0, -0.18 * u)), parent=eb_cog, roll_vec=v_ny, col="Main", pal="THEME09", wgt="pelvis", scale=0.30 * u, lock=(False, False, True), bind=b_pelvis, snap="CTRL_Pelvis")
 
     prev_spine_eb = eb_cog
-    spine_ctrl_ebs = []
     for idx, sp_name in enumerate(b_spines):
         sp_h = ebones[sp_name].head.copy()
         if idx + 1 < len(b_spines):
@@ -1062,118 +957,53 @@ def build_hero_control_rig(
             sp_t = sp_h + Vector((0.0, 0.0, 0.20 * u))
         is_chest = (idx == len(b_spines) - 1)
         cname = "CTRL_Chest" if is_chest else f"CTRL_Spine_{idx}"
-        eb_sp = _create_edit_bone(
-            ebones, cname, sp_h, sp_t,
-            parent=prev_spine_eb,
-            roll_vec=Vector((0.0, -1.0, 0.0)),
+        prev_spine_eb = _add_bone(
+            cname, sp_h, sp_t, parent=prev_spine_eb, roll_vec=v_ny, col="Main", pal="THEME09",
+            wgt="ring_base" if is_chest else "circle", scale=(0.44 if is_chest else 0.38) * u,
+            lock=(True, False, True), bind=sp_name, snap=cname,
         )
-        _register_visual(cname, "Main", "THEME09", "ring_base" if is_chest else "circle", (0.44 if is_chest else 0.38) * u, None, False)
-        lock_specs.append((cname, True, False, True))
-        _bind_deform(ebones, sp_name, eb_sp, cname)
-        prev_spine_eb = eb_sp
-        spine_ctrl_ebs.append(eb_sp)
-
     eb_chest = prev_spine_eb
 
     eb_neck = eb_chest
     if b_neck:
         nk_h = ebones[b_neck].head.copy()
         nk_t = ebones[b_head].head.copy() if b_head else (nk_h + Vector((0.0, 0.0, 0.16 * u)))
-        eb_neck = _create_edit_bone(
-            ebones, "CTRL_Neck", nk_h, nk_t,
-            parent=eb_chest,
-            roll_vec=Vector((0.0, -1.0, 0.0)),
-        )
-        _register_visual("CTRL_Neck", "Main", "THEME09", "circle", 0.19 * u, None, False)
-        lock_specs.append(("CTRL_Neck", True, False, True))
-        _bind_deform(ebones, b_neck, eb_neck, "CTRL_Neck")
+        eb_neck = _add_bone("CTRL_Neck", nk_h, nk_t, parent=eb_chest, roll_vec=v_ny, col="Main", pal="THEME09", wgt="circle", scale=0.19 * u, lock=(True, False, True), bind=b_neck, snap="CTRL_Neck")
 
     eb_head = eb_neck
     if b_head:
         hd_h = ebones[b_head].head.copy()
         hd_t = hd_h + Vector((0.0, 0.0, 0.28 * u))
-        # Head Follow mechanism: rest-matched child of CTRL_Neck gives 0.00 deg drift at rest even on sloped necks!
-        eb_head_tgt = _create_edit_bone(
-            ebones, "MCH_Head_FollowTarget", hd_h, hd_t,
-            parent=eb_neck,
-            roll_vec=Vector((0.0, -1.0, 0.0)),
-        )
-        _register_visual("MCH_Head_FollowTarget", "Mechanism", "THEME10", None, 1.0, None)
-        eb_head_par = _create_edit_bone(
-            ebones, "MCH_Head_Parent", hd_h, hd_t,
-            parent=eb_root,
-            roll_vec=Vector((0.0, -1.0, 0.0)),
-        )
-        _register_visual("MCH_Head_Parent", "Mechanism", "THEME10", None, 1.0, None)
+        # Rest-matched child of CTRL_Neck avoids drift at rest even on sloped necks.
+        _add_bone("MCH_Head_FollowTarget", hd_h, hd_t, parent=eb_neck, roll_vec=v_ny)
+        eb_head_par = _add_bone("MCH_Head_Parent", hd_h, hd_t, parent=eb_root, roll_vec=v_ny)
         head_follow_bones = {"mch": "MCH_Head_Parent", "target": "MCH_Head_FollowTarget"}
-
-        eb_head = _create_edit_bone(
-            ebones, "CTRL_Head", hd_h, hd_t,
-            parent=eb_head_par,
-            roll_vec=Vector((0.0, -1.0, 0.0)),
-        )
-        _register_visual("CTRL_Head", "Main", "THEME09", "head", 0.28 * u, None, False)
-        lock_specs.append(("CTRL_Head", True, False, True))
-        _bind_deform(ebones, b_head, eb_head, "CTRL_Head")
+        eb_head = _add_bone("CTRL_Head", hd_h, hd_t, parent=eb_head_par, roll_vec=v_ny, col="Main", pal="THEME09", wgt="head", scale=0.28 * u, lock=(True, False, True), bind=b_head, snap="CTRL_Head")
 
     if b_eye_l and b_eye_r and b_head:
-        el_h = ebones[b_eye_l].head.copy()
-        er_h = ebones[b_eye_r].head.copy()
-        eye_mid = (el_h + er_h) * 0.5
-        eye_sep = max(0.04, (el_h - er_h).length)
+        el_h, er_h = ebones[b_eye_l].head.copy(), ebones[b_eye_r].head.copy()
         tgt_dist = max(0.45, 0.55 * u)
-        tgt_center = eye_mid + Vector((0.0, -tgt_dist, 0.0))
-
-        eb_eye_par = _create_edit_bone(
-            ebones, "MCH_Eyes_Parent", tgt_center, tgt_center + Vector((0.0, -0.10 * u, 0.0)),
-            parent=eb_root, roll_vec=Vector((0.0, 0.0, 1.0)),
-        )
-        _register_visual("MCH_Eyes_Parent", "Mechanism", "THEME10", None, 1.0, None)
-
-        eb_eyes_tgt = _create_edit_bone(
-            ebones, "CTRL_Eyes_Target", tgt_center, tgt_center + Vector((0.0, -0.09 * u, 0.0)),
-            parent=eb_eye_par, roll_vec=Vector((0.0, 0.0, 1.0)),
-        )
-        _register_visual("CTRL_Eyes_Target", "Face & Eyes", "THEME06", "eye_master", 0.11 * u, None, False)
-        lock_specs.append(("CTRL_Eyes_Target", False, True, True))
-
+        tgt_center = (el_h + er_h) * 0.5 + Vector((0.0, -tgt_dist, 0.0))
+        eb_eye_par = _add_bone("MCH_Eyes_Parent", tgt_center, tgt_center + Vector((0.0, -0.10 * u, 0.0)), parent=eb_root, roll_vec=v_z)
+        eb_eyes_tgt = _add_bone("CTRL_Eyes_Target", tgt_center, tgt_center + Vector((0.0, -0.09 * u, 0.0)), parent=eb_eye_par, roll_vec=v_z, col="Face & Eyes", pal="THEME06", wgt="eye_master", scale=0.11 * u, lock=(False, True, True))
         eye_sub_info = []
         for side, eb_def_name, epos, pal in (("L", b_eye_l, el_h, "THEME04"), ("R", b_eye_r, er_h, "THEME01")):
             sub_pos = epos + Vector((0.0, -tgt_dist, 0.0))
-            eb_sub = _create_edit_bone(
-                ebones, f"CTRL_Eye_{side}", sub_pos, sub_pos + Vector((0.0, -0.05 * u, 0.0)),
-                parent=eb_eyes_tgt, roll_vec=Vector((0.0, 0.0, 1.0)),
-            )
-            _register_visual(f"CTRL_Eye_{side}", "Face & Eyes", pal, "eye_sub", 0.055 * u, None, False)
-            lock_specs.append((f"CTRL_Eye_{side}", False, True, True))
-
-            eb_mch_eye = _create_edit_bone(
-                ebones, f"MCH_Eye_{side}", epos, epos + Vector((0.0, -0.08 * u, 0.0)),
-                parent=eb_head, roll_vec=Vector((0.0, 0.0, 1.0)),
-            )
-            _register_visual(f"MCH_Eye_{side}", "Mechanism", "THEME10", None, 1.0, None)
-            _bind_deform(ebones, eb_def_name, eb_mch_eye, None)
+            _add_bone(f"CTRL_Eye_{side}", sub_pos, sub_pos + Vector((0.0, -0.05 * u, 0.0)), parent=eb_eyes_tgt, roll_vec=v_z, col="Face & Eyes", pal=pal, wgt="eye_sub", scale=0.055 * u, lock=(False, True, True))
+            _add_bone(f"MCH_Eye_{side}", epos, epos + Vector((0.0, -0.08 * u, 0.0)), parent=eb_head, roll_vec=v_z, bind=eb_def_name)
             eye_sub_info.append((f"MCH_Eye_{side}", f"CTRL_Eye_{side}"))
         eye_setup = {"parent_mch": "MCH_Eyes_Parent", "head_ctrl": eb_head.name, "subs": eye_sub_info}
 
     if b_jaw and b_head:
         jw_h = ebones[b_jaw].head.copy()
-        jw_t = jw_h + Vector((0.0, -0.10 * u, -0.05 * u))
-        eb_jaw = _create_edit_bone(
-            ebones, "CTRL_Jaw", jw_h, jw_t,
-            parent=eb_head, roll_vec=Vector((0.0, 0.0, 1.0)),
-        )
-        _register_visual("CTRL_Jaw", "Face & Eyes", "THEME06", "circle", 0.09 * u, None, False)
-        lock_specs.append(("CTRL_Jaw", True, False, True))
-        _bind_deform(ebones, b_jaw, eb_jaw, "CTRL_Jaw")
+        _add_bone("CTRL_Jaw", jw_h, jw_h + Vector((0.0, -0.10 * u, -0.05 * u)), parent=eb_head, roll_vec=v_z, col="Face & Eyes", pal="THEME06", wgt="circle", scale=0.09 * u, lock=(True, False, True), bind=b_jaw, snap="CTRL_Jaw")
 
     hand_mch_by_side: dict[str, Any] = {}
     lower_arm_mch_by_side: dict[str, Any] = {}
     upper_arm_mch_by_side: dict[str, Any] = {}
 
     for side in ("L", "R"):
-        pal_side = "THEME04" if side == "L" else "THEME01"
-        sign = 1.0 if side == "L" else -1.0
+        pal_side, sign = ("THEME04", 1.0) if side == "L" else ("THEME01", -1.0)
         b_clav = _find(f"clavicle_{side}", f"bip_collar_{side}")
         b_up = _find(f"arm_upper_{side}", f"bip_upperArm_{side}")
         b_lo = _find(f"arm_lower_{side}", f"bip_lowerArm_{side}")
@@ -1181,121 +1011,60 @@ def build_hero_control_rig(
         if not (b_up and b_lo and b_hd):
             continue
 
-        ik_prop = f"arm_ik_{side}"
-        sp_prop = f"arm_ik_follow_{side}"
+        ik_prop, sp_prop = f"arm_ik_{side}", f"arm_ik_follow_{side}"
         _init_arm_prop(arm_obj, ik_prop, 1.0, 0.0, 1.0, f"1.0 = {side} Arm IK; 0.0 = {side} Arm FK")
         _init_arm_prop(arm_obj, sp_prop, 0.0, 0.0, 1.0, f"1.0 = {side} IK Hand follows Chest; 0.0 = World/Root")
 
         eb_clav = eb_chest
         if b_clav:
-            cl_h = ebones[b_clav].head.copy()
-            cl_t = ebones[b_up].head.copy()
-            eb_clav = _create_edit_bone(
-                ebones, f"CTRL_Clavicle_{side}", cl_h, cl_t,
-                parent=eb_chest, roll_vec=Vector((0.0, 0.0, 1.0)),
+            eb_clav = _add_bone(
+                f"CTRL_Clavicle_{side}", ebones[b_clav].head.copy(), ebones[b_up].head.copy(),
+                parent=eb_chest, roll_vec=v_z, col="Arms IK", pal=pal_side, wgt="clavicle", scale=0.85,
+                use_bone_size=True, lock=(True, False, True), bind=b_clav, snap=f"CTRL_Clavicle_{side}",
             )
-            _register_visual(f"CTRL_Clavicle_{side}", "Arms IK", pal_side, "clavicle", 0.85, None, True)
-            lock_specs.append((f"CTRL_Clavicle_{side}", True, False, True))
-            _bind_deform(ebones, b_clav, eb_clav, f"CTRL_Clavicle_{side}")
 
-        p_a = ebones[b_up].head.copy()
-        p_b = ebones[b_lo].head.copy()
-        p_c = ebones[b_hd].head.copy()
+        p_a, p_b, p_c = ebones[b_up].head.copy(), ebones[b_lo].head.copy(), ebones[b_hd].head.copy()
         b_mid0 = _find(f"finger_middle_0_{side}", f"finger_index_0_{side}")
-        if b_mid0:
-            hand_dir = _safe_vec(ebones[b_mid0].head - p_c, _safe_vec(p_c - p_b, Vector((sign, 0.0, -0.3))))
-        else:
-            hand_dir = _safe_vec(p_c - p_b, Vector((sign, 0.0, -0.3)))
+        fb_hdir = _safe_vec(p_c - p_b, Vector((sign, 0.0, -0.3)))
+        hand_dir = _safe_vec(ebones[b_mid0].head - p_c, fb_hdir) if b_mid0 else fb_hdir
         hand_len = max(0.10 * u, min(0.22 * u, (p_c - p_b).length * 0.40))
         p_d = p_c + hand_dir * hand_len
 
-        # True anatomical elbow bend vector (points backward +Y in Deadlock!)
-        mid_ac = (p_a + p_c) * 0.5
-        bend = p_b - mid_ac
-        if bend.length < 0.015:
-            bend = Vector((0.0, 1.0, 0.0))
-        bend_dir = bend.normalized()
+        bend = p_b - (p_a + p_c) * 0.5
+        bend_dir = (bend if bend.length >= 0.015 else Vector((0.0, 1.0, 0.0))).normalized()
         limb_len = (p_b - p_a).length + (p_c - p_b).length
+        r_up, r_lo, r_hd = _roll_for_x_along(p_a, p_b, bend_dir), _roll_for_x_along(p_b, p_c, bend_dir), _roll_for_x_along(p_c, p_d, bend_dir)
 
-        # Align roll so +X points along bend_dir -> IK pole_angle = 0.0 is mathematically exact!
-        # In Blender right-handed bone space (X, Y, Z), Z = X x Y, so align_roll(bend_dir.cross(by))
-        # puts +Z along (bend_dir x by), making +X = Y x Z = +bend_dir (zero elbow pop at rest!).
-        def _roll_for_x_along(head_pt, tail_pt, x_target, fallback=None):
-            by = _safe_vec(tail_pt - head_pt, Vector((0.0, 0.0, -1.0)))
-            return _safe_vec(x_target.cross(by), fallback or Vector((0.0, 0.0, 1.0)))
+        eb_fk_u = _add_bone(f"CTRL_UpperArm_FK_{side}", p_a, p_b, parent=eb_clav, roll_vec=r_up, col="Arms FK", pal=pal_side, wgt="circle", scale=0.16 * u, lock=(True, False, True))
+        eb_fk_l = _add_bone(f"CTRL_LowerArm_FK_{side}", p_b, p_c, parent=eb_fk_u, roll_vec=r_lo, col="Arms FK", pal=pal_side, wgt="circle", scale=0.14 * u, lock=(True, False, True))
+        eb_fk_h = _add_bone(f"CTRL_Hand_FK_{side}", p_c, p_d, parent=eb_fk_l, roll_vec=r_hd, col="Arms FK", pal=pal_side, wgt="circle", scale=0.12 * u, lock=(True, False, True))
 
-        r_up = _roll_for_x_along(p_a, p_b, bend_dir)
-        r_lo = _roll_for_x_along(p_b, p_c, bend_dir)
-        r_hd = _roll_for_x_along(p_c, p_d, bend_dir)
-
-        eb_fk_u = _create_edit_bone(ebones, f"CTRL_UpperArm_FK_{side}", p_a, p_b, parent=eb_clav, roll_vec=r_up)
-        eb_fk_l = _create_edit_bone(ebones, f"CTRL_LowerArm_FK_{side}", p_b, p_c, parent=eb_fk_u, roll_vec=r_lo)
-        eb_fk_h = _create_edit_bone(ebones, f"CTRL_Hand_FK_{side}", p_c, p_d, parent=eb_fk_l, roll_vec=r_hd)
-        for nm, sc in ((eb_fk_u.name, 0.16 * u), (eb_fk_l.name, 0.14 * u), (eb_fk_h.name, 0.12 * u)):
-            _register_visual(nm, "Arms FK", pal_side, "circle", sc, None, False)
-            lock_specs.append((nm, True, False, True))
-
-        eb_ik_u = _create_edit_bone(ebones, f"MCH_UpperArm_IK_{side}", p_a, p_b, parent=eb_clav, roll_vec=r_up)
-        eb_ik_l = _create_edit_bone(ebones, f"MCH_LowerArm_IK_{side}", p_b, p_c, parent=eb_ik_u, roll_vec=r_lo)
-        eb_ik_l.use_connect = True
-        _register_visual(eb_ik_u.name, "Mechanism", "THEME10", None, 1.0, None)
-        _register_visual(eb_ik_l.name, "Mechanism", "THEME10", None, 1.0, None)
-
-        eb_ik_sp = _create_edit_bone(ebones, f"MCH_Hand_IK_Space_{side}", p_c, p_d, parent=eb_root, roll_vec=r_hd)
-        _register_visual(eb_ik_sp.name, "Mechanism", "THEME10", None, 1.0, None)
+        eb_ik_u = _add_bone(f"MCH_UpperArm_IK_{side}", p_a, p_b, parent=eb_clav, roll_vec=r_up)
+        eb_ik_l = _add_bone(f"MCH_LowerArm_IK_{side}", p_b, p_c, parent=eb_ik_u, roll_vec=r_lo, connect=True)
+        eb_ik_sp = _add_bone(f"MCH_Hand_IK_Space_{side}", p_c, p_d, parent=eb_root, roll_vec=r_hd)
         arm_ik_space_bones.append((eb_ik_sp.name, eb_root.name, eb_chest.name, sp_prop))
-
-        eb_ik_h = _create_edit_bone(ebones, f"CTRL_Hand_IK_{side}", p_c, p_d, parent=eb_ik_sp, roll_vec=r_hd)
-        _register_visual(eb_ik_h.name, "Arms IK", "THEME03", "cube", 0.15 * u, None, False)
-        lock_specs.append((eb_ik_h.name, False, False, True))
+        eb_ik_h = _add_bone(f"CTRL_Hand_IK_{side}", p_c, p_d, parent=eb_ik_sp, roll_vec=r_hd, col="Arms IK", pal="THEME03", wgt="cube", scale=0.15 * u, lock=(False, False, True))
 
         pole_pos = p_b + bend_dir * (limb_len * 0.45)
-        eb_pole = _create_edit_bone(
-            ebones, f"CTRL_Elbow_Pole_{side}", pole_pos, pole_pos + Vector((0.0, 0.09 * u, 0.0)),
-            parent=eb_root, roll_vec=Vector((0.0, 0.0, 1.0)),
-        )
-        _register_visual(eb_pole.name, "Arms IK", "THEME03", "pole", 0.09 * u, None, False)
-        lock_specs.append((eb_pole.name, False, True, True))
+        eb_pole = _add_bone(f"CTRL_Elbow_Pole_{side}", pole_pos, pole_pos + Vector((0.0, 0.09 * u, 0.0)), parent=eb_root, roll_vec=v_z, col="Arms IK", pal="THEME03", wgt="pole", scale=0.09 * u, lock=(False, True, True))
 
-        eb_mch_u = _create_edit_bone(ebones, f"MCH_UpperArm_{side}", p_a, p_b, parent=eb_clav, roll_vec=r_up)
-        eb_mch_l = _create_edit_bone(ebones, f"MCH_LowerArm_{side}", p_b, p_c, parent=eb_mch_u, roll_vec=r_lo)
-        eb_mch_h = _create_edit_bone(ebones, f"MCH_Hand_{side}", p_c, p_d, parent=eb_mch_l, roll_vec=r_hd)
-        for nm in (eb_mch_u.name, eb_mch_l.name, eb_mch_h.name):
-            _register_visual(nm, "Mechanism", "THEME10", None, 1.0, None)
+        eb_mch_u = _add_bone(f"MCH_UpperArm_{side}", p_a, p_b, parent=eb_clav, roll_vec=r_up, bind=b_up, snap=eb_fk_u.name)
+        eb_mch_l = _add_bone(f"MCH_LowerArm_{side}", p_b, p_c, parent=eb_mch_u, roll_vec=r_lo, bind=b_lo, snap=eb_fk_l.name)
+        eb_mch_h = _add_bone(f"MCH_Hand_{side}", p_c, p_d, parent=eb_mch_l, roll_vec=r_hd, bind=b_hd, snap=eb_fk_h.name)
 
-        _bind_deform(ebones, b_up, eb_mch_u, eb_fk_u.name)
-        _bind_deform(ebones, b_lo, eb_mch_l, eb_fk_l.name)
-        _bind_deform(ebones, b_hd, eb_mch_h, eb_fk_h.name)
-
-        hand_mch_by_side[side] = eb_mch_h
-        lower_arm_mch_by_side[side] = eb_mch_l
-        upper_arm_mch_by_side[side] = eb_mch_u
-
-        ik_limb_specs.append({
-            "ik_bone": eb_ik_l.name,
-            "ik_target": eb_ik_h.name,
-            "pole": eb_pole.name,
-            "pole_angle": 0.0,
-            "chain_count": 2,
-        })
-        fk_ik_blend_specs.append((eb_mch_u.name, eb_fk_u.name, eb_ik_u.name, ik_prop))
-        fk_ik_blend_specs.append((eb_mch_l.name, eb_fk_l.name, eb_ik_l.name, ik_prop))
-        fk_ik_blend_specs.append((eb_mch_h.name, eb_fk_h.name, eb_ik_h.name, ik_prop))
-
+        hand_mch_by_side[side], lower_arm_mch_by_side[side], upper_arm_mch_by_side[side] = eb_mch_h, eb_mch_l, eb_mch_u
+        ik_limb_specs.append({"ik_bone": eb_ik_l.name, "ik_target": eb_ik_h.name, "pole": eb_pole.name, "pole_angle": 0.0, "chain_count": 2})
+        fk_ik_blend_specs.extend([(eb_mch_u.name, eb_fk_u.name, eb_ik_u.name, ik_prop), (eb_mch_l.name, eb_fk_l.name, eb_ik_l.name, ik_prop), (eb_mch_h.name, eb_fk_h.name, eb_ik_h.name, ik_prop)])
         limb_meta[f"arm_{side}"] = {
-            "ik_prop": ik_prop,
-            "space_prop": sp_prop,
-            "fk": [eb_fk_u.name, eb_fk_l.name, eb_fk_h.name],
-            "mch": [eb_mch_u.name, eb_mch_l.name, eb_mch_h.name],
-            "ik_target": eb_ik_h.name,
-            "pole": eb_pole.name,
+            "ik_prop": ik_prop, "space_prop": sp_prop,
+            "fk": [eb_fk_u.name, eb_fk_l.name, eb_fk_h.name], "mch": [eb_mch_u.name, eb_mch_l.name, eb_mch_h.name],
+            "ik_target": eb_ik_h.name, "pole": eb_pole.name,
         }
 
         finger_chains_found = 0
-        p_idx0 = ebones[_find(f"finger_index_0_{side}")].head.copy() if _find(f"finger_index_0_{side}") else None
-        p_pnk0 = ebones[_find(f"finger_pinky_0_{side}")].head.copy() if _find(f"finger_pinky_0_{side}") else None
-        if p_idx0 and p_pnk0:
-            across_palm = _safe_vec(p_pnk0 - p_idx0, Vector((0.0, 1.0, 0.0)))
+        b_idx0, b_pnk0 = _find(f"finger_index_0_{side}"), _find(f"finger_pinky_0_{side}")
+        if b_idx0 and b_pnk0:
+            across_palm = _safe_vec(ebones[b_pnk0].head - ebones[b_idx0].head, Vector((0.0, 1.0, 0.0)))
             palm_normal = _safe_vec(hand_dir.cross(across_palm), Vector((-sign, 0.0, 0.0)))
             if palm_normal.dot(Vector((-sign, 0.0, 0.0))) < 0.0:
                 palm_normal = -palm_normal
@@ -1303,21 +1072,10 @@ def build_hero_control_rig(
             palm_normal = Vector((-sign, 0.0, 0.0))
 
         curl_pos = p_c + hand_dir * (hand_len * 0.55) - palm_normal * (0.09 * u)
-        eb_curl = _create_edit_bone(
-            ebones, f"CTRL_Fingers_Curl_{side}",
-            curl_pos, curl_pos + hand_dir * (0.11 * u),
-            parent=eb_mch_h,
-            roll_vec=palm_normal,
-        )
-        _register_visual(eb_curl.name, "Fingers", pal_side, "finger_curl", 1.0, None, True)
-        lock_specs.append((eb_curl.name, True, False, False))
+        eb_curl = _add_bone(f"CTRL_Fingers_Curl_{side}", curl_pos, curl_pos + hand_dir * (0.11 * u), parent=eb_mch_h, roll_vec=palm_normal, col="Fingers", pal=pal_side, wgt="finger_curl", scale=1.0, use_bone_size=True, lock=(True, False, False))
 
         for fname in _FINGER_NAMES:
-            segs = []
-            for sfx in ("meta", "0", "1", "2"):
-                bn = _find(f"finger_{fname}_{sfx}_{side}")
-                if bn:
-                    segs.append((sfx, bn))
+            segs = [(sfx, bn) for sfx in ("meta", "0", "1", "2") if (bn := _find(f"finger_{fname}_{sfx}_{side}"))]
             if not segs:
                 continue
             finger_chains_found += 1
@@ -1329,27 +1087,21 @@ def build_hero_control_rig(
                 else:
                     prev_dir = _safe_vec(fh - ebones[segs[s_idx - 1][1]].head, hand_dir) if s_idx > 0 else hand_dir
                     ft = fh + prev_dir * (0.032 * u)
-                # Align +X along inward curl axis: cross(finger_dir, palm_normal)
-                f_dir = _safe_vec(ft - fh, hand_dir)
                 curl_z = _safe_vec(palm_normal, Vector((-sign, 0.0, 0.0)))
                 if fname == "thumb":
-                    # Thumb curls roughly 60 deg rotated inward toward palm
                     curl_z = _safe_vec(palm_normal + Vector((0.0, -0.65, 0.0)), palm_normal)
                 fc_name = f"CTRL_Finger_{fname}_{sfx}_{side}"
-                eb_f = _create_edit_bone(ebones, fc_name, fh, ft, parent=prev_f_eb, roll_vec=curl_z)
-                _register_visual(fc_name, "Fingers Detail", pal_side, "circle", 0.025 * u, None, False)
-                lock_specs.append((fc_name, True, False, True))
-                _bind_deform(ebones, bn, eb_f, fc_name)
+                prev_f_eb = _add_bone(fc_name, fh, ft, parent=prev_f_eb, roll_vec=curl_z, col="Fingers Detail", pal=pal_side, wgt="circle", scale=0.025 * u, lock=(True, False, True), bind=bn, snap=fc_name)
                 if sfx in ("0", "1", "2"):
                     w_curl = 0.45 if fname == "thumb" else (0.70 if sfx == "0" else (1.0 if sfx == "1" else 0.85))
                     finger_curl_links.append((fc_name, eb_curl.name, w_curl))
-                prev_f_eb = eb_f
 
         if finger_chains_found == 0:
             ebones.remove(eb_curl)
             visual_specs[:] = [v for v in visual_specs if v[0] != f"CTRL_Fingers_Curl_{side}"]
 
     thigh_mch_by_side: dict[str, Any] = {}
+    leg_fb = Vector((1.0, 0.0, 0.0))
     for side in ("L", "R"):
         pal_side = "THEME04" if side == "L" else "THEME01"
         b_th = _find(f"leg_upper_{side}", f"bip_hip_{side}")
@@ -1362,143 +1114,56 @@ def build_hero_control_rig(
         ik_prop = f"leg_ik_{side}"
         _init_arm_prop(arm_obj, ik_prop, 1.0, 0.0, 1.0, f"1.0 = {side} Leg IK; 0.0 = {side} Leg FK")
 
-        p_a = ebones[b_th].head.copy()
-        p_b = ebones[b_sh].head.copy()
-        p_c = ebones[b_an].head.copy()
+        p_a, p_b, p_c = ebones[b_th].head.copy(), ebones[b_sh].head.copy(), ebones[b_an].head.copy()
         p_ball = ebones[b_bl].head.copy() if b_bl else (p_c + Vector((0.0, -0.16 * u, -p_c.z + 0.04 * u)))
-        foot_fwd = _safe_vec(Vector((p_ball.x - p_c.x, p_ball.y - p_c.y, 0.0)), Vector((0.0, -1.0, 0.0)))
+        foot_fwd = _safe_vec(Vector((p_ball.x - p_c.x, p_ball.y - p_c.y, 0.0)), v_ny)
         p_toe_tip = Vector((p_ball.x, p_ball.y, 0.0)) + foot_fwd * (0.10 * u)
         p_heel = Vector((p_c.x, p_c.y, 0.0)) - foot_fwd * (0.08 * u)
 
-        # True anatomical knee bend vector (points forward -Y in Deadlock!)
-        mid_ac = (p_a + p_c) * 0.5
-        bend = p_b - mid_ac
-        if bend.length < 0.015:
-            bend = Vector((0.0, -1.0, 0.0))
-        bend_dir = bend.normalized()
+        bend = p_b - (p_a + p_c) * 0.5
+        bend_dir = (bend if bend.length >= 0.015 else v_ny).normalized()
         leg_len = (p_b - p_a).length + (p_c - p_b).length
+        r_th, r_sh, r_ft = _roll_for_x_along(p_a, p_b, bend_dir, leg_fb), _roll_for_x_along(p_b, p_c, bend_dir, leg_fb), v_z
 
-        leg_fb = Vector((1.0, 0.0, 0.0))
-        r_th = _roll_for_x_along(p_a, p_b, bend_dir, leg_fb)
-        r_sh = _roll_for_x_along(p_b, p_c, bend_dir, leg_fb)
-        r_ft = Vector((0.0, 0.0, 1.0))
-
-        eb_fk_t = _create_edit_bone(ebones, f"CTRL_Thigh_FK_{side}", p_a, p_b, parent=eb_pelvis, roll_vec=r_th)
-        eb_fk_s = _create_edit_bone(ebones, f"CTRL_Shin_FK_{side}", p_b, p_c, parent=eb_fk_t, roll_vec=r_sh)
-        eb_fk_f = _create_edit_bone(ebones, f"CTRL_Foot_FK_{side}", p_c, p_ball, parent=eb_fk_s, roll_vec=r_ft)
-        eb_fk_toe = None
-        if b_bl:
-            eb_fk_toe = _create_edit_bone(ebones, f"CTRL_Toe_FK_{side}", p_ball, p_ball + foot_fwd * (0.10 * u), parent=eb_fk_f, roll_vec=r_ft)
-        for nm, sc in [(eb_fk_t.name, 0.22 * u), (eb_fk_s.name, 0.18 * u), (eb_fk_f.name, 0.14 * u)] + ([(eb_fk_toe.name, 0.10 * u)] if eb_fk_toe else []):
-            _register_visual(nm, "Legs FK", pal_side, "circle", sc, None, False)
-            lock_specs.append((nm, True, False, True))
+        eb_fk_t = _add_bone(f"CTRL_Thigh_FK_{side}", p_a, p_b, parent=eb_pelvis, roll_vec=r_th, col="Legs FK", pal=pal_side, wgt="circle", scale=0.22 * u, lock=(True, False, True))
+        eb_fk_s = _add_bone(f"CTRL_Shin_FK_{side}", p_b, p_c, parent=eb_fk_t, roll_vec=r_sh, col="Legs FK", pal=pal_side, wgt="circle", scale=0.18 * u, lock=(True, False, True))
+        eb_fk_f = _add_bone(f"CTRL_Foot_FK_{side}", p_c, p_ball, parent=eb_fk_s, roll_vec=r_ft, col="Legs FK", pal=pal_side, wgt="circle", scale=0.14 * u, lock=(True, False, True))
+        eb_fk_toe = _add_bone(f"CTRL_Toe_FK_{side}", p_ball, p_ball + foot_fwd * (0.10 * u), parent=eb_fk_f, roll_vec=r_ft, col="Legs FK", pal=pal_side, wgt="circle", scale=0.10 * u, lock=(True, False, True)) if b_bl else None
 
         foot_base = Vector((p_c.x, p_c.y, 0.0))
         foot_span = max(0.24 * u, (p_toe_tip - p_heel).length)
-        eb_ik_foot = _create_edit_bone(
-            ebones, f"CTRL_Foot_IK_{side}",
-            foot_base, foot_base + foot_fwd * foot_span,
-            parent=eb_root, roll_vec=Vector((0.0, 0.0, 1.0)),
-        )
-        _register_visual(eb_ik_foot.name, "Legs IK", "THEME03", "foot", 1.0, None, True)
-        lock_specs.append((eb_ik_foot.name, False, False, True))
-
+        eb_ik_foot = _add_bone(f"CTRL_Foot_IK_{side}", foot_base, foot_base + foot_fwd * foot_span, parent=eb_root, roll_vec=v_z, col="Legs IK", pal="THEME03", wgt="foot", scale=1.0, use_bone_size=True, lock=(False, False, True))
         roll_pos = p_heel - foot_fwd * (0.06 * u) + Vector((0.0, 0.0, 0.08 * u))
-        eb_froll = _create_edit_bone(
-            ebones, f"CTRL_FootRoll_{side}",
-            roll_pos, roll_pos + foot_fwd * (0.12 * u),
-            parent=eb_ik_foot, roll_vec=Vector((0.0, 0.0, 1.0)),
-        )
-        _register_visual(eb_froll.name, "Legs IK", "THEME03", "foot_roll", 0.13 * u, None, False)
-        lock_specs.append((eb_froll.name, True, False, True))
+        eb_froll = _add_bone(f"CTRL_FootRoll_{side}", roll_pos, roll_pos + foot_fwd * (0.12 * u), parent=eb_ik_foot, roll_vec=v_z, col="Legs IK", pal="THEME03", wgt="foot_roll", scale=0.13 * u, lock=(True, False, True))
 
-        eb_heel = _create_edit_bone(
-            ebones, f"MCH_Heel_Pivot_{side}", p_heel, p_heel + foot_fwd * (0.10 * u),
-            parent=eb_ik_foot, roll_vec=Vector((0.0, 0.0, 1.0)),
-        )
-        eb_toetip = _create_edit_bone(
-            ebones, f"MCH_ToeTip_Pivot_{side}", p_toe_tip, p_toe_tip + foot_fwd * (0.08 * u),
-            parent=eb_heel, roll_vec=Vector((0.0, 0.0, 1.0)),
-        )
-        eb_ball_piv = _create_edit_bone(
-            ebones, f"MCH_Ball_Pivot_{side}", p_ball, p_ball - foot_fwd * (0.10 * u),
-            parent=eb_toetip, roll_vec=Vector((0.0, 0.0, 1.0)),
-        )
-        eb_ank_tgt = _create_edit_bone(
-            ebones, f"MCH_Ankle_IK_Target_{side}", p_c, p_ball,
-            parent=eb_ball_piv, roll_vec=r_ft,
-        )
-        for nm in (eb_heel.name, eb_toetip.name, eb_ball_piv.name, eb_ank_tgt.name):
-            _register_visual(nm, "Mechanism", "THEME10", None, 1.0, None)
+        eb_heel = _add_bone(f"MCH_Heel_Pivot_{side}", p_heel, p_heel + foot_fwd * (0.10 * u), parent=eb_ik_foot, roll_vec=v_z)
+        eb_toetip = _add_bone(f"MCH_ToeTip_Pivot_{side}", p_toe_tip, p_toe_tip + foot_fwd * (0.08 * u), parent=eb_heel, roll_vec=v_z)
+        eb_ball_piv = _add_bone(f"MCH_Ball_Pivot_{side}", p_ball, p_ball - foot_fwd * (0.10 * u), parent=eb_toetip, roll_vec=v_z)
+        eb_ank_tgt = _add_bone(f"MCH_Ankle_IK_Target_{side}", p_c, p_ball, parent=eb_ball_piv, roll_vec=r_ft)
+        eb_ik_toe = _add_bone(f"CTRL_Toe_IK_{side}", p_ball, p_ball + foot_fwd * (0.10 * u), parent=eb_toetip, roll_vec=r_ft, col="Legs IK", pal="THEME03", wgt="circle", scale=0.085 * u, lock=(True, False, True)) if b_bl else None
+        foot_roll_specs.append({"ctrl": eb_froll.name, "heel": eb_heel.name, "toetip": eb_toetip.name, "ball": eb_ball_piv.name})
 
-        eb_ik_toe = None
-        if b_bl:
-            eb_ik_toe = _create_edit_bone(
-                ebones, f"CTRL_Toe_IK_{side}", p_ball, p_ball + foot_fwd * (0.10 * u),
-                parent=eb_toetip, roll_vec=r_ft,
-            )
-            _register_visual(eb_ik_toe.name, "Legs IK", "THEME03", "circle", 0.085 * u, None, False)
-            lock_specs.append((eb_ik_toe.name, True, False, True))
-
-        foot_roll_specs.append({
-            "ctrl": eb_froll.name,
-            "heel": eb_heel.name,
-            "toetip": eb_toetip.name,
-            "ball": eb_ball_piv.name,
-        })
-
-        eb_ik_t = _create_edit_bone(ebones, f"MCH_Thigh_IK_{side}", p_a, p_b, parent=eb_pelvis, roll_vec=r_th)
-        eb_ik_s = _create_edit_bone(ebones, f"MCH_Shin_IK_{side}", p_b, p_c, parent=eb_ik_t, roll_vec=r_sh)
-        eb_ik_s.use_connect = True
-        _register_visual(eb_ik_t.name, "Mechanism", "THEME10", None, 1.0, None)
-        _register_visual(eb_ik_s.name, "Mechanism", "THEME10", None, 1.0, None)
-
+        eb_ik_t = _add_bone(f"MCH_Thigh_IK_{side}", p_a, p_b, parent=eb_pelvis, roll_vec=r_th)
+        eb_ik_s = _add_bone(f"MCH_Shin_IK_{side}", p_b, p_c, parent=eb_ik_t, roll_vec=r_sh, connect=True)
         pole_pos = p_b + bend_dir * (leg_len * 0.55)
-        eb_pole = _create_edit_bone(
-            ebones, f"CTRL_Knee_Pole_{side}", pole_pos, pole_pos + Vector((0.0, -0.10 * u, 0.0)),
-            parent=eb_root, roll_vec=Vector((0.0, 0.0, 1.0)),
-        )
-        _register_visual(eb_pole.name, "Legs IK", "THEME03", "pole", 0.11 * u, None, False)
-        lock_specs.append((eb_pole.name, False, True, True))
+        eb_pole = _add_bone(f"CTRL_Knee_Pole_{side}", pole_pos, pole_pos + Vector((0.0, -0.10 * u, 0.0)), parent=eb_root, roll_vec=v_z, col="Legs IK", pal="THEME03", wgt="pole", scale=0.11 * u, lock=(False, True, True))
 
-        eb_mch_t = _create_edit_bone(ebones, f"MCH_Thigh_{side}", p_a, p_b, parent=eb_pelvis, roll_vec=r_th)
-        eb_mch_s = _create_edit_bone(ebones, f"MCH_Shin_{side}", p_b, p_c, parent=eb_mch_t, roll_vec=r_sh)
-        eb_mch_f = _create_edit_bone(ebones, f"MCH_Foot_{side}", p_c, p_ball, parent=eb_mch_s, roll_vec=r_ft)
-        eb_mch_toe = None
-        if b_bl:
-            eb_mch_toe = _create_edit_bone(ebones, f"MCH_Toe_{side}", p_ball, p_ball + foot_fwd * (0.10 * u), parent=eb_mch_f, roll_vec=r_ft)
-        for nm in [eb_mch_t.name, eb_mch_s.name, eb_mch_f.name] + ([eb_mch_toe.name] if eb_mch_toe else []):
-            _register_visual(nm, "Mechanism", "THEME10", None, 1.0, None)
-
-        _bind_deform(ebones, b_th, eb_mch_t, eb_fk_t.name)
-        _bind_deform(ebones, b_sh, eb_mch_s, eb_fk_s.name)
-        _bind_deform(ebones, b_an, eb_mch_f, eb_fk_f.name)
-        if b_bl and eb_mch_toe and eb_fk_toe:
-            _bind_deform(ebones, b_bl, eb_mch_toe, eb_fk_toe.name)
+        eb_mch_t = _add_bone(f"MCH_Thigh_{side}", p_a, p_b, parent=eb_pelvis, roll_vec=r_th, bind=b_th, snap=eb_fk_t.name)
+        eb_mch_s = _add_bone(f"MCH_Shin_{side}", p_b, p_c, parent=eb_mch_t, roll_vec=r_sh, bind=b_sh, snap=eb_fk_s.name)
+        eb_mch_f = _add_bone(f"MCH_Foot_{side}", p_c, p_ball, parent=eb_mch_s, roll_vec=r_ft, bind=b_an, snap=eb_fk_f.name)
+        eb_mch_toe = _add_bone(f"MCH_Toe_{side}", p_ball, p_ball + foot_fwd * (0.10 * u), parent=eb_mch_f, roll_vec=r_ft, bind=b_bl, snap=eb_fk_toe.name) if (b_bl and eb_fk_toe) else None
 
         thigh_mch_by_side[side] = eb_mch_t
-
-        ik_limb_specs.append({
-            "ik_bone": eb_ik_s.name,
-            "ik_target": eb_ank_tgt.name,
-            "pole": eb_pole.name,
-            "pole_angle": 0.0,
-            "chain_count": 2,
-        })
-        fk_ik_blend_specs.append((eb_mch_t.name, eb_fk_t.name, eb_ik_t.name, ik_prop))
-        fk_ik_blend_specs.append((eb_mch_s.name, eb_fk_s.name, eb_ik_s.name, ik_prop))
-        fk_ik_blend_specs.append((eb_mch_f.name, eb_fk_f.name, eb_ank_tgt.name, ik_prop))
+        ik_limb_specs.append({"ik_bone": eb_ik_s.name, "ik_target": eb_ank_tgt.name, "pole": eb_pole.name, "pole_angle": 0.0, "chain_count": 2})
+        fk_ik_blend_specs.extend([(eb_mch_t.name, eb_fk_t.name, eb_ik_t.name, ik_prop), (eb_mch_s.name, eb_fk_s.name, eb_ik_s.name, ik_prop), (eb_mch_f.name, eb_fk_f.name, eb_ank_tgt.name, ik_prop)])
         if eb_mch_toe and eb_fk_toe and eb_ik_toe:
             fk_ik_blend_specs.append((eb_mch_toe.name, eb_fk_toe.name, eb_ik_toe.name, ik_prop))
-
         limb_meta[f"leg_{side}"] = {
             "ik_prop": ik_prop,
             "fk": [eb_fk_t.name, eb_fk_s.name, eb_fk_f.name] + ([eb_fk_toe.name] if eb_fk_toe else []),
             "mch": [eb_mch_t.name, eb_mch_s.name, eb_mch_f.name] + ([eb_mch_toe.name] if eb_mch_toe else []),
-            "ik_target": eb_ik_foot.name,
-            "ik_toe": eb_ik_toe.name if eb_ik_toe else "",
-            "foot_roll": eb_froll.name,
-            "pole": eb_pole.name,
+            "ik_target": eb_ik_foot.name, "ik_toe": eb_ik_toe.name if eb_ik_toe else "",
+            "foot_roll": eb_froll.name, "pole": eb_pole.name,
         }
 
     for oname in orig_names:
@@ -1621,11 +1286,10 @@ def build_hero_control_rig(
 
         if cname in ebones:
             continue
-        eb_sec = _create_edit_bone(ebones, cname, head_pt, tail_pt, parent=par_driver)
-        _register_visual(cname, col_n, pal, wgt, sc, None, False)
-        lock_specs.append((cname, not is_weapon, False, True))
-        _bind_deform(ebones, oname, eb_sec, cname)
-        deform_to_driver[oname] = eb_sec
+        deform_to_driver[oname] = _add_bone(
+            cname, head_pt, tail_pt, parent=par_driver, col=col_n, pal=pal, wgt=wgt, scale=sc,
+            lock=(not is_weapon, False, True), bind=oname, snap=cname,
+        )
 
     bpy.ops.object.mode_set(mode="POSE")
     pbones = arm_obj.pose.bones

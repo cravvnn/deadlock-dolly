@@ -271,93 +271,222 @@ def _configure_render_engine(scene, engine_choice: str, width: int, height: int,
     return scene.render.engine
 
 
-def _create_hable_filmic_compositor_group():
-    """Build Deadlock's exact 7-parameter Hable Filmic tonemap node group (basepostprocess_deadlock.vpost_c).
+class _NB:
+    """Compact Blender node graph builder preserving exact node types and coordinates."""
 
-    Parameters dumped verbatim from ``postprocessing/basepostprocess_deadlock.vpost_c``:
-        ExposureBias = 0.8992
-        A (ShoulderStrength) = 0.3538, B (LinearStrength) = 0.3258, C (LinearAngle) = 0.2528
-        D (ToeStrength) = 0.6966, E (ToeNum) = 0.0, F (ToeDenom) = 0.7819, W (WhitePoint) = 3.9996
-        WhiteScale = 1 / H(W) = 1.253515
-    With E == 0: ``H(x) = (x * (A*x + C*B)) / (x * (A*x + B) + D*F) * WhiteScale``.
-    """
+    def __init__(self, nt):
+        self.nt, self.nodes, self.links = nt, nt.nodes, nt.links
+
+    def _wire(self, sock, val):
+        if hasattr(val, "node"):
+            self.links.new(val, sock)
+        else:
+            sock.default_value = val
+
+    def node(self, bl_idname, loc, *, label=None, name=None, parent=None, width=None, color=None, props=None, inputs=None):
+        n = self.nodes.new(bl_idname)
+        n.location = loc
+        if label is not None:
+            n.label = label
+        if name is not None:
+            n.name = name
+        if parent is not None:
+            n.parent = parent
+        if width is not None:
+            n.width = width
+        if color is not None:
+            n.use_custom_color = True
+            n.color = color
+        if props:
+            for k, v in props.items():
+                setattr(n, k, v)
+        if inputs:
+            for k, v in inputs.items():
+                self._wire(n.inputs[k], v)
+        return n
+
+    def m(self, op, a, b=None, c=None, *, loc=(0, 0), clamp=False, parent=None):
+        n = self.node("ShaderNodeMath", loc, parent=parent, props={"operation": op, "use_clamp": bool(clamp)})
+        for i, v in enumerate((a, b, c)):
+            if v is not None:
+                self._wire(n.inputs[i], v if hasattr(v, "node") else float(v))
+        return n.outputs[0]
+
+    def v(self, op, a, b=None, loc=(0, 0), *, label=None, scalar=None, parent=None):
+        n = self.node("ShaderNodeVectorMath", loc, label=label, parent=parent, props={"operation": op})
+        self._wire(n.inputs[0], a)
+        if b is not None:
+            idx = 3 if op == "SCALE" else 1
+            self._wire(n.inputs[idx], b if hasattr(b, "node") else (float(b) if idx == 3 else b))
+        is_scalar = (op in {"DOT_PRODUCT", "LENGTH"}) if scalar is None else scalar
+        return n.outputs["Value" if is_scalar else "Vector"]
+
+    def mix(self, dtype, fac, a, b, loc=(0, 0), *, blend=None, parent=None):
+        props = {"data_type": dtype}
+        if blend is not None:
+            props["blend_type"] = blend
+        n = self.node("ShaderNodeMix", loc, parent=parent, props=props)
+        if dtype == "RGBA":
+            self._wire(n.inputs[0], fac)
+            self._wire(n.inputs[6], a)
+            self._wire(n.inputs[7], b)
+            return n.outputs[2]
+        self._wire(n.inputs["Factor"], fac)
+        self._wire(n.inputs["A"], a)
+        self._wire(n.inputs["B"], b)
+        return n.outputs["Result"]
+
+    def map_range(self, val, fmin, fmax, tmin=0.0, tmax=1.0, loc=(0, 0), *, interp="LINEAR", clamp=True, parent=None):
+        return self.node(
+            "ShaderNodeMapRange", loc, parent=parent, props={"interpolation_type": interp, "clamp": clamp},
+            inputs={"Value": val, "From Min": fmin, "From Max": fmax, "To Min": tmin, "To Max": tmax},
+        ).outputs["Result"]
+
+    def val(self, default, loc, *, label=None, scene_prop=None, parent=None, width=None):
+        n = self.node("ShaderNodeValue", loc, label=label, parent=parent, width=width)
+        n.outputs[0].default_value = float(default)
+        if scene_prop is not None:
+            scene, key, lo, hi, desc = scene_prop
+            _drive_from_scene_prop(n.outputs[0], "default_value", scene, key, default, lo, hi, desc)
+        return n
+
+    def group(self, tree, loc, *, name=None, label=None, width=None, parent=None, color=None, inputs=None):
+        return self.node("ShaderNodeGroup", loc, name=name, label=label, width=width, parent=parent, color=color,
+                         props={"node_tree": tree}, inputs=inputs)
+
+    def link(self, src, dst):
+        self.links.new(src, dst)
+
+
+def _new_node_group(name: str, tree_type: str = "ShaderNodeTree", inputs=(), outputs=(), *, replace: bool = False):
     import bpy
 
-    name = "Dolly | Hable Filmic Tonemap"
     existing = bpy.data.node_groups.get(name)
     if existing is not None:
-        return existing
-    ng = bpy.data.node_groups.new(name, "CompositorNodeTree")
-    ng.interface.new_socket(name="Image", in_out="INPUT", socket_type="NodeSocketColor")
-    exp_in = ng.interface.new_socket(name="Exposure", in_out="INPUT", socket_type="NodeSocketFloat")
-    exp_in.default_value = 2.90
-    fac_in = ng.interface.new_socket(name="Enable", in_out="INPUT", socket_type="NodeSocketFloat")
-    fac_in.default_value = 1.0
-    ng.interface.new_socket(name="Image", in_out="OUTPUT", socket_type="NodeSocketColor")
+        if not replace:
+            return existing, True
+        bpy.data.node_groups.remove(existing)
+    group = bpy.data.node_groups.new(name, tree_type)
+    for spec in inputs:
+        sname, stype, *rest = spec
+        sk = group.interface.new_socket(name=sname, in_out="INPUT", socket_type=stype)
+        if rest:
+            sk.default_value = rest[0]
+        if len(rest) >= 3:
+            sk.min_value, sk.max_value = rest[1], rest[2]
+    for sname, stype in outputs:
+        group.interface.new_socket(name=sname, in_out="OUTPUT", socket_type=stype)
+    return group, False
 
-    nodes, links = ng.nodes, ng.links
-    inp = nodes.new("NodeGroupInput")
-    inp.location = (-780, 0)
-    out = nodes.new("NodeGroupOutput")
-    out.location = (760, 0)
 
-    def _v(op, a, b=None, loc=(0, 0)):
-        n = nodes.new("ShaderNodeVectorMath")
-        n.operation = op
-        n.location = loc
-        if hasattr(a, "node"):
-            links.new(a, n.inputs[0])
-        else:
-            n.inputs[0].default_value = a
-        if b is not None:
-            if op == "SCALE":
-                if hasattr(b, "node"):
-                    links.new(b, n.inputs[3])
-                else:
-                    n.inputs[3].default_value = float(b)
-            else:
-                if hasattr(b, "node"):
-                    links.new(b, n.inputs[1])
-                else:
-                    n.inputs[1].default_value = b
-        return n.outputs["Vector"]
+def _select_normal_or_geom(b: _NB, normal_in, geom, *, x: int = -820, y: int = 140, normalize: bool = True):
+    has_n = b.m("GREATER_THAN", b.v("LENGTH", normal_in, loc=(x, y - 100)), 0.001, loc=(x + 180, y - 100))
+    n_sel = b.mix("VECTOR", has_n, geom.outputs["Normal"], normal_in, loc=(x + 360, y))
+    return b.v("NORMALIZE", n_sel, loc=(x + 540, y)) if normalize else n_sel
 
-    x_pos = _v("MAXIMUM", inp.outputs["Image"], (0.0, 0.0, 0.0), (-580, 40))
 
-    exp_mul = nodes.new("ShaderNodeMath")
-    exp_mul.operation = "MULTIPLY"
-    exp_mul.inputs[1].default_value = 0.8992
-    exp_mul.location = (-580, -140)
-    links.new(inp.outputs["Exposure"], exp_mul.inputs[0])
+def _wire_energy_split_weights(b: _NB, inp, *, rm_scale: float, x0: int, y0: int):
+    one_m = b.m("SUBTRACT", 1.0, inp.outputs["Metallic"], loc=(x0, y0), clamp=True)
+    r_sq = b.m("MULTIPLY", inp.outputs["Roughness"], inp.outputs["Roughness"], loc=(x0, y0 - 160))
+    rm_s = b.m("MULTIPLY", b.m("MULTIPLY", inp.outputs["Metallic"], r_sq, loc=(x0 + 160, y0 - 160)),
+               rm_scale, loc=(x0 + 320, y0 - 160))
+    sh2_w = b.m("MAXIMUM", one_m, rm_s, loc=(x0 + 480, y0), clamp=True)
+    return one_m, sh2_w
 
-    xe = _v("SCALE", x_pos, exp_mul.outputs[0], (-400, 40))
-    ax = _v("SCALE", xe, 0.3538, (-220, 120))
 
-    ax_cb = _v("ADD", ax, (0.08236224, 0.08236224, 0.08236224), (-40, 200))
-    num = _v("MULTIPLY", xe, ax_cb, (140, 200))
+def _read_vmat_dict(mat) -> dict:
+    vmat = mat.get("vmat") if hasattr(mat, "get") else None
+    if isinstance(vmat, dict) or hasattr(vmat, "to_dict"):
+        return vmat.to_dict() if hasattr(vmat, "to_dict") else dict(vmat)
+    return {}
 
-    ax_b = _v("ADD", ax, (0.3258, 0.3258, 0.3258), (-40, -20))
-    xe_axb = _v("MULTIPLY", xe, ax_b, (140, -20))
-    den = _v("ADD", xe_axb, (0.54467154, 0.54467154, 0.54467154), (300, -20))
 
-    ratio = _v("DIVIDE", num, den, (440, 100))
-    scaled = _v("SCALE", ratio, 1.253515, (560, 100))
-    clamped_hi = _v("MINIMUM", scaled, (1.0, 1.0, 1.0), (560, -80))
-    clamped = _v("MAXIMUM", clamped_hi, (0.0, 0.0, 0.0), (560, -220))
+def _forward_socket(nt, src, dst, *, is_color: bool = False) -> None:
+    if src is None:
+        return
+    if src.is_linked:
+        nt.links.new(src.links[0].from_socket, dst)
+    else:
+        dst.default_value = tuple(src.default_value) if is_color else float(src.default_value)
 
-    # 1-click bypass toggle (Enable=1 -> Deadlock Hable Filmic, Enable=0 -> raw linear for AgX).
-    mix_en = nodes.new("ShaderNodeMix")
-    mix_en.data_type = "RGBA"
-    mix_en.location = (640, 0)
-    links.new(inp.outputs["Enable"], mix_en.inputs[0])
-    links.new(inp.outputs["Image"], mix_en.inputs[6])
-    links.new(clamped, mix_en.inputs[7])
-    links.new(mix_en.outputs[2], out.inputs["Image"])
+
+def _load_tex_node(nt, path, loc, *, non_color: bool = False, check_existing: bool = True, props=None):
+    import bpy
+
+    img = bpy.data.images.load(str(path), check_existing=check_existing)
+    if non_color:
+        try:
+            img.colorspace_settings.name = "Non-Color"
+        except TypeError:
+            pass
+    tex = nt.nodes.new("ShaderNodeTexImage")
+    tex.image = img
+    tex.location = loc
+    if props:
+        for k, v in props.items():
+            setattr(tex, k, v)
+    return tex
+
+
+def _non_trivial_tint(vec, *, check_max_one: bool = False):
+    if not isinstance(vec, (list, tuple)) or len(vec) < 3:
+        return None
+    r, g, b = float(vec[0]), float(vec[1]), float(vec[2])
+    if max(r, g, b) <= 0.02 or min(r, g, b) >= 0.98 or (check_max_one and max(r, g, b) > 1.01):
+        return None
+    return (_srgb_to_linear(r), _srgb_to_linear(g), _srgb_to_linear(b), 1.0)
+
+
+def _wire_orig_emission(nt, em_col_in, em_str_in, node) -> None:
+    em_str_val = float(em_str_in.default_value)
+    if em_str_val > 0.01 and (em_col_in.is_linked or max(float(c) for c in em_col_in.default_value[:3]) > 0.01):
+        _forward_socket(nt, em_col_in, node.inputs["Orig Emission"], is_color=True)
+        node.inputs["Orig Emission Strength"].default_value = em_str_val
+
+
+def _wire_env_tex_chain(b: _NB, exr_path: str, rot_z_deg: float, x0: int, y0: int, *, linear_if_exr: bool = True):
+    import bpy
+
+    img = bpy.data.images.load(exr_path, check_existing=True)
+    try:
+        img.colorspace_settings.name = (
+            "Linear Rec.709" if (not linear_if_exr or exr_path.lower().endswith(".exr")) else "sRGB"
+        )
+    except TypeError:
+        pass
+    tc = b.node("ShaderNodeTexCoord", (x0, y0))
+    mp = b.node(
+        "ShaderNodeMapping", (x0 + 200, y0),
+        inputs={"Vector": tc.outputs["Generated"], "Rotation": (0.0, 0.0, math.radians(rot_z_deg))},
+    )
+    return b.node("ShaderNodeTexEnvironment", (x0 + 440, y0), props={"image": img}, inputs={"Vector": mp.outputs["Vector"]})
+
+
+def _create_hable_filmic_compositor_group():
+    """Deadlock's 7-parameter Hable Filmic tonemap (basepostprocess_deadlock.vpost_c)."""
+    ng, exists = _new_node_group(
+        "Dolly | Hable Filmic Tonemap", "CompositorNodeTree",
+        inputs=(("Image", "NodeSocketColor"), ("Exposure", "NodeSocketFloat", 2.90), ("Enable", "NodeSocketFloat", 1.0)),
+        outputs=(("Image", "NodeSocketColor"),),
+    )
+    if exists:
+        return ng
+    b = _NB(ng)
+    inp, out = b.node("NodeGroupInput", (-780, 0)), b.node("NodeGroupOutput", (760, 0))
+    x_pos = b.v("MAXIMUM", inp.outputs["Image"], (0.0, 0.0, 0.0), loc=(-580, 40))
+    xe = b.v("SCALE", x_pos, b.m("MULTIPLY", inp.outputs["Exposure"], 0.8992, loc=(-580, -140)), loc=(-400, 40))
+    ax = b.v("SCALE", xe, 0.3538, loc=(-220, 120))
+    num = b.v("MULTIPLY", xe, b.v("ADD", ax, (0.08236224,) * 3, loc=(-40, 200)), loc=(140, 200))
+    den = b.v("ADD", b.v("MULTIPLY", xe, b.v("ADD", ax, (0.3258,) * 3, loc=(-40, -20)), loc=(140, -20)),
+              (0.54467154,) * 3, loc=(300, -20))
+    scaled = b.v("SCALE", b.v("DIVIDE", num, den, loc=(440, 100)), 1.253515, loc=(560, 100))
+    clamped = b.v("MAXIMUM", b.v("MINIMUM", scaled, (1.0, 1.0, 1.0), loc=(560, -80)), (0.0, 0.0, 0.0), loc=(560, -220))
+    b.link(b.mix("RGBA", inp.outputs["Enable"], inp.outputs["Image"], clamped, loc=(640, 0)), out.inputs["Image"])
     return ng
 
 
 def _setup_deadlock_compositor(scene, env: dict) -> bool:
-    """Wire Blender 5.3 Compositor: sky-safe env_cubemap_fog Mist + Bloom + Vignette + Deadlock Hable Filmic."""
+    """Wire Blender 5.3 Compositor: sky-safe Mist + Bloom + Vignette + Deadlock Hable Filmic."""
     import bpy
 
     try:
@@ -377,20 +506,14 @@ def _setup_deadlock_compositor(scene, env: dict) -> bool:
         ng.interface.new_socket(name="Image", in_out="OUTPUT", socket_type="NodeSocketColor")
         scene.compositing_node_group = ng
         scene.render.use_compositing = True
-        nodes, links = ng.nodes, ng.links
+        b = _NB(ng)
+        rl, out = b.node("CompositorNodeRLayers", (-680, 0)), b.node("NodeGroupOutput", (860, 0))
 
-        rl = nodes.new("CompositorNodeRLayers")
-        rl.location = (-680, 0)
-
-        out = nodes.new("NodeGroupOutput")
-        out.location = (860, 0)
-
-        # 1. Sky-safe Deadlock env_cubemap_fog atmospheric distance haze (NEVER washes out the skybox!).
+        # 1. Sky-safe Deadlock env_cubemap_fog atmospheric distance haze (never washes out skybox).
         fog_src = rl.outputs["Image"]
         if "Mist" in rl.outputs:
             sky_col = env.get("sky_color", [0.06, 0.14, 0.28])
-            is_winter = "winter" in str(env.get("sky_name") or "").casefold()
-            if is_winter:
+            if "winter" in str(env.get("sky_name") or "").casefold():
                 fog_rgb = (0.045, 0.085, 0.195, 1.0)
             else:
                 fog_rgb = (
@@ -399,295 +522,90 @@ def _setup_deadlock_compositor(scene, env: dict) -> bool:
                     max(0.02, min(0.65, float(sky_col[2]) * 0.48 + 0.06)),
                     1.0,
                 )
-            sky_gate = nodes.new("ShaderNodeMath")
-            sky_gate.operation = "LESS_THAN"
-            sky_gate.inputs[1].default_value = 0.995
-            sky_gate.location = (-460, -160)
-            links.new(rl.outputs["Mist"], sky_gate.inputs[0])
+            mist_geom = b.m("MULTIPLY", rl.outputs["Mist"],
+                            b.m("LESS_THAN", rl.outputs["Mist"], 0.995, loc=(-460, -160)), loc=(-300, -160))
+            fog_str = b.val(0.24, (-460, -320), scene_prop=(
+                scene, "dolly_fog_strength", 0.0, 1.0,
+                "Deadlock atmospheric distance fog strength (sky-safe env_cubemap_fog mist)"))
+            fog_mul = b.m("MULTIPLY", mist_geom, fog_str.outputs[0], loc=(-140, -180), clamp=True)
+            fog_src = b.mix("RGBA", fog_mul, rl.outputs["Image"], fog_rgb, loc=(40, 0))
 
-            mist_geom = nodes.new("ShaderNodeMath")
-            mist_geom.operation = "MULTIPLY"
-            mist_geom.location = (-300, -160)
-            links.new(rl.outputs["Mist"], mist_geom.inputs[0])
-            links.new(sky_gate.outputs[0], mist_geom.inputs[1])
-
-            fog_str = nodes.new("ShaderNodeValue")
-            fog_str.outputs[0].default_value = 0.24
-            fog_str.location = (-460, -320)
-            _drive_from_scene_prop(
-                fog_str.outputs[0],
-                "default_value",
-                scene,
-                "dolly_fog_strength",
-                0.24,
-                0.0,
-                1.0,
-                "Deadlock atmospheric distance fog strength (sky-safe env_cubemap_fog mist)",
-            )
-            fog_mul = nodes.new("ShaderNodeMath")
-            fog_mul.operation = "MULTIPLY"
-            fog_mul.use_clamp = True
-            fog_mul.location = (-140, -180)
-            links.new(mist_geom.outputs[0], fog_mul.inputs[0])
-            links.new(fog_str.outputs[0], fog_mul.inputs[1])
-
-            fog_mix = nodes.new("ShaderNodeMix")
-            fog_mix.data_type = "RGBA"
-            fog_mix.inputs[7].default_value = fog_rgb
-            fog_mix.location = (40, 0)
-            links.new(fog_mul.outputs[0], fog_mix.inputs[0])
-            links.new(rl.outputs["Image"], fog_mix.inputs[6])
-            fog_src = fog_mix.outputs[2]
-
-        exp_src = fog_src
+        exp_src, tm_en_n = fog_src, None
         try:
-            exp_val_n = nodes.new("ShaderNodeValue")
-            exp_val_n.outputs[0].default_value = 2.92
-            exp_val_n.location = (120, -200)
-            _drive_from_scene_prop(
-                exp_val_n.outputs[0],
-                "default_value",
-                scene,
-                "dolly_tonemap_exposure",
-                2.92,
-                0.1,
-                8.0,
-                "Deadlock Hable Filmic linear exposure multiplier (2.92 calibrated to Midtown)",
-            )
-            tm_en_n = nodes.new("ShaderNodeValue")
-            tm_en_n.outputs[0].default_value = 1.0
-            tm_en_n.location = (120, -340)
-            _drive_from_scene_prop(
-                tm_en_n.outputs[0],
-                "default_value",
-                scene,
-                "dolly_use_deadlock_tonemap",
-                1.0,
-                0.0,
-                1.0,
-                "1.0 = exact Deadlock Hable Filmic curve (Standard view transform); 0.0 = raw linear for AgX",
-            )
-            eff_exp = nodes.new("ShaderNodeMix")
-            eff_exp.data_type = "FLOAT"
-            eff_exp.inputs["A"].default_value = 1.0
-            eff_exp.location = (240, -240)
-            links.new(tm_en_n.outputs[0], eff_exp.inputs["Factor"])
-            links.new(exp_val_n.outputs[0], eff_exp.inputs["B"])
-
-            exp_sc = nodes.new("ShaderNodeVectorMath")
-            exp_sc.operation = "SCALE"
-            exp_sc.label = "Pre-Bloom Exposure"
-            exp_sc.location = (240, 0)
-            links.new(fog_src, exp_sc.inputs[0])
-            links.new(eff_exp.outputs["Result"], exp_sc.inputs[3])
-
-            wb_temp = nodes.new("ShaderNodeValue")
-            wb_temp.label = "White Balance Temp"
-            wb_temp.outputs[0].default_value = 0.05
-            wb_temp.location = (240, -480)
-            _drive_from_scene_prop(
-                wb_temp.outputs[0],
-                "default_value",
-                scene,
-                "dolly_white_balance_temp",
-                0.05,
-                -1.0,
-                1.0,
-                "Deadlock linear white balance temperature (-1 cool blue, 0 neutral, +1 warm amber)",
-            )
-            wb_tint = nodes.new("ShaderNodeValue")
-            wb_tint.label = "White Balance Tint"
-            wb_tint.outputs[0].default_value = 0.0
-            wb_tint.location = (240, -600)
-            _drive_from_scene_prop(
-                wb_tint.outputs[0],
-                "default_value",
-                scene,
-                "dolly_white_balance_tint",
-                0.0,
-                -1.0,
-                1.0,
-                "Deadlock linear white balance tint (-1 green, 0 neutral, +1 magenta)",
-            )
-            wb_r0 = nodes.new("ShaderNodeMath")
-            wb_r0.operation = "MULTIPLY_ADD"
-            wb_r0.inputs[1].default_value = 0.18
-            wb_r0.inputs[2].default_value = 1.0
-            wb_r0.location = (380, -440)
-            links.new(wb_temp.outputs[0], wb_r0.inputs[0])
-            wb_r = nodes.new("ShaderNodeMath")
-            wb_r.operation = "MULTIPLY_ADD"
-            wb_r.inputs[1].default_value = 0.09
-            wb_r.location = (520, -440)
-            links.new(wb_tint.outputs[0], wb_r.inputs[0])
-            links.new(wb_r0.outputs[0], wb_r.inputs[2])
-
-            wb_g = nodes.new("ShaderNodeMath")
-            wb_g.operation = "MULTIPLY_ADD"
-            wb_g.inputs[1].default_value = -0.14
-            wb_g.inputs[2].default_value = 1.0
-            wb_g.location = (520, -560)
-            links.new(wb_tint.outputs[0], wb_g.inputs[0])
-
-            wb_b0 = nodes.new("ShaderNodeMath")
-            wb_b0.operation = "MULTIPLY_ADD"
-            wb_b0.inputs[1].default_value = -0.18
-            wb_b0.inputs[2].default_value = 1.0
-            wb_b0.location = (380, -680)
-            links.new(wb_temp.outputs[0], wb_b0.inputs[0])
-            wb_b = nodes.new("ShaderNodeMath")
-            wb_b.operation = "MULTIPLY_ADD"
-            wb_b.inputs[1].default_value = 0.09
-            wb_b.location = (520, -680)
-            links.new(wb_tint.outputs[0], wb_b.inputs[0])
-            links.new(wb_b0.outputs[0], wb_b.inputs[2])
-
-            wb_vec = nodes.new("ShaderNodeCombineXYZ")
-            wb_vec.location = (660, -560)
-            links.new(wb_r.outputs[0], wb_vec.inputs["X"])
-            links.new(wb_g.outputs[0], wb_vec.inputs["Y"])
-            links.new(wb_b.outputs[0], wb_vec.inputs["Z"])
-
-            wb_mul = nodes.new("ShaderNodeVectorMath")
-            wb_mul.operation = "MULTIPLY"
-            wb_mul.label = "Deadlock White Balance"
-            wb_mul.location = (310, 0)
-            links.new(exp_sc.outputs["Vector"], wb_mul.inputs[0])
-            links.new(wb_vec.outputs["Vector"], wb_mul.inputs[1])
-            exp_src = wb_mul.outputs["Vector"]
+            exp_val = b.val(2.92, (120, -200), scene_prop=(
+                scene, "dolly_tonemap_exposure", 0.1, 8.0,
+                "Deadlock Hable Filmic linear exposure multiplier (2.92 calibrated to Midtown)"))
+            tm_en_n = b.val(1.0, (120, -340), scene_prop=(
+                scene, "dolly_use_deadlock_tonemap", 0.0, 1.0,
+                "1.0 = exact Deadlock Hable Filmic curve (Standard view transform); 0.0 = raw linear for AgX"))
+            eff_exp = b.mix("FLOAT", tm_en_n.outputs[0], 1.0, exp_val.outputs[0], loc=(240, -240))
+            exp_sc = b.v("SCALE", fog_src, eff_exp, loc=(240, 0), label="Pre-Bloom Exposure")
+            wb_temp = b.val(0.05, (240, -480), label="White Balance Temp", scene_prop=(
+                scene, "dolly_white_balance_temp", -1.0, 1.0,
+                "Deadlock linear white balance temperature (-1 cool blue, 0 neutral, +1 warm amber)"))
+            wb_tint = b.val(0.0, (240, -600), label="White Balance Tint", scene_prop=(
+                scene, "dolly_white_balance_tint", -1.0, 1.0,
+                "Deadlock linear white balance tint (-1 green, 0 neutral, +1 magenta)"))
+            wb_r = b.m("MULTIPLY_ADD", wb_tint.outputs[0], 0.09,
+                       b.m("MULTIPLY_ADD", wb_temp.outputs[0], 0.18, 1.0, loc=(380, -440)), loc=(520, -440))
+            wb_g = b.m("MULTIPLY_ADD", wb_tint.outputs[0], -0.14, 1.0, loc=(520, -560))
+            wb_b = b.m("MULTIPLY_ADD", wb_tint.outputs[0], 0.09,
+                       b.m("MULTIPLY_ADD", wb_temp.outputs[0], -0.18, 1.0, loc=(380, -680)), loc=(520, -680))
+            wb_vec = b.node("ShaderNodeCombineXYZ", (660, -560), inputs={"X": wb_r, "Y": wb_g, "Z": wb_b})
+            exp_src = b.v("MULTIPLY", exp_sc, wb_vec.outputs["Vector"], loc=(310, 0), label="Deadlock White Balance")
         except Exception:
-            tm_en_n = None
-            exp_src = fog_src
+            tm_en_n, exp_src = None, fog_src
 
         bloom_src = exp_src
         try:
-            bloom_val_n = nodes.new("ShaderNodeValue")
-            bloom_val_n.outputs[0].default_value = 0.15
-            bloom_val_n.location = (340, -200)
-            _drive_from_scene_prop(
-                bloom_val_n.outputs[0],
-                "default_value",
-                scene,
-                "dolly_bloom_strength",
-                0.15,
-                0.0,
-                1.5,
-                "Deadlock Bloom glow intensity on emissive signs, windows, and abilities",
-            )
-            glare = nodes.new("CompositorNodeGlare")
-            glare.label = "Deadlock Bloom Core"
-            glare.location = (380, 0)
-            for gtype in ("Bloom", "Fog Glow"):
-                try:
-                    glare.inputs["Type"].default_value = gtype
-                    break
-                except Exception:
-                    continue
-            if "Threshold" in glare.inputs:
-                glare.inputs["Threshold"].default_value = 1.55
-            if "Smoothness" in glare.inputs:
-                glare.inputs["Smoothness"].default_value = 0.18
-            if "Strength" in glare.inputs:
-                links.new(bloom_val_n.outputs[0], glare.inputs["Strength"])
-            if "Size" in glare.inputs:
-                glare.inputs["Size"].default_value = 0.54
-            links.new(exp_src, glare.inputs["Image"])
-
-            veil_str = nodes.new("ShaderNodeMath")
-            veil_str.operation = "MULTIPLY"
-            veil_str.inputs[1].default_value = 0.80
-            veil_str.location = (460, -200)
-            links.new(bloom_val_n.outputs[0], veil_str.inputs[0])
-
-            glare_wide = nodes.new("CompositorNodeGlare")
-            glare_wide.label = "Deadlock Atmospheric Veil"
-            glare_wide.location = (540, 0)
-            for gtype in ("Bloom", "Fog Glow"):
-                try:
-                    glare_wide.inputs["Type"].default_value = gtype
-                    break
-                except Exception:
-                    continue
-            if "Threshold" in glare_wide.inputs:
-                glare_wide.inputs["Threshold"].default_value = 2.05
-            if "Smoothness" in glare_wide.inputs:
-                glare_wide.inputs["Smoothness"].default_value = 0.18
-            if "Strength" in glare_wide.inputs:
-                links.new(veil_str.outputs[0], glare_wide.inputs["Strength"])
-            if "Size" in glare_wide.inputs:
-                glare_wide.inputs["Size"].default_value = 0.84
-            links.new(glare.outputs["Image"], glare_wide.inputs["Image"])
-            bloom_src = glare_wide.outputs["Image"]
+            bloom_val = b.val(0.15, (340, -200), scene_prop=(
+                scene, "dolly_bloom_strength", 0.0, 1.5,
+                "Deadlock Bloom glow intensity on emissive signs, windows, and abilities"))
+            def _glare(lbl, loc, img, thresh, size, strength_sock):
+                g = b.node("CompositorNodeGlare", loc, label=lbl)
+                for gtype in ("Bloom", "Fog Glow"):
+                    try:
+                        g.inputs["Type"].default_value = gtype
+                        break
+                    except Exception:
+                        continue
+                for k, v in (("Threshold", thresh), ("Smoothness", 0.18), ("Size", size)):
+                    if k in g.inputs:
+                        g.inputs[k].default_value = v
+                if "Strength" in g.inputs:
+                    b.link(strength_sock, g.inputs["Strength"])
+                b.link(img, g.inputs["Image"])
+                return g.outputs["Image"]
+            g1 = _glare("Deadlock Bloom Core", (380, 0), exp_src, 1.55, 0.54, bloom_val.outputs[0])
+            veil_str = b.m("MULTIPLY", bloom_val.outputs[0], 0.80, loc=(460, -200))
+            bloom_src = _glare("Deadlock Atmospheric Veil", (540, 0), g1, 2.05, 0.84, veil_str)
         except Exception:
             bloom_src = exp_src
 
-        # 3. Exact Deadlock 7-parameter Hable Filmic Tonemap (with 1-click toggle back to AgX).
         tm_src = bloom_src
         try:
-            hable_ng = _create_hable_filmic_compositor_group()
-            hable = nodes.new("CompositorNodeGroup")
-            hable.node_tree = hable_ng
-            hable.name = "Dolly | Hable Filmic"
-            hable.location = (700, 0)
-            hable.inputs["Exposure"].default_value = 1.0
-            hable.inputs["Enable"].default_value = 1.0
-            if tm_en_n is not None:
-                links.new(tm_en_n.outputs[0], hable.inputs["Enable"])
-            links.new(bloom_src, hable.inputs["Image"])
+            hable = b.node("CompositorNodeGroup", (700, 0), name="Dolly | Hable Filmic",
+                           props={"node_tree": _create_hable_filmic_compositor_group()},
+                           inputs={"Image": bloom_src, "Exposure": 1.0,
+                                   "Enable": tm_en_n.outputs[0] if tm_en_n is not None else 1.0})
             tm_src = hable.outputs["Image"]
         except Exception:
             tm_src = bloom_src
 
-        # 4. Subtle Deadlock basepostprocess_deadlock.vpost_c radial vignette (Radius=0.44, Feather=0.61).
         final_src = tm_src
         try:
-            em = nodes.new("CompositorNodeEllipseMask")
-            em.location = (220, -280)
-            em.inputs["Position"].default_value = (0.5, 0.5)
-            em.inputs["Size"].default_value = (0.86, 0.86)
-            vb = nodes.new("CompositorNodeBlur")
-            vb.location = (400, -280)
-            vb.inputs["Size"].default_value = (260.0, 260.0)
-            links.new(em.outputs["Mask"], vb.inputs["Image"])
-
-            v_inv = nodes.new("ShaderNodeMath")
-            v_inv.operation = "SUBTRACT"
-            v_inv.inputs[0].default_value = 1.0
-            v_inv.use_clamp = True
-            v_inv.location = (540, -280)
-            links.new(vb.outputs["Image"], v_inv.inputs[1])
-
-            v_str = nodes.new("ShaderNodeValue")
-            v_str.outputs[0].default_value = 0.18
-            v_str.location = (400, -440)
-            _drive_from_scene_prop(
-                v_str.outputs[0],
-                "default_value",
-                scene,
-                "dolly_vignette_strength",
-                0.18,
-                0.0,
-                1.0,
-                "Deadlock radial edge vignette darkening strength (basepostprocess_deadlock.vpost_c)",
-            )
-            v_fac = nodes.new("ShaderNodeMath")
-            v_fac.operation = "MULTIPLY"
-            v_fac.use_clamp = True
-            v_fac.location = (660, -280)
-            links.new(v_inv.outputs[0], v_fac.inputs[0])
-            links.new(v_str.outputs[0], v_fac.inputs[1])
-
-            v_mix = nodes.new("ShaderNodeMix")
-            v_mix.data_type = "RGBA"
-            v_mix.inputs[7].default_value = (0.0, 0.0, 0.0, 1.0)
-            v_mix.location = (680, 0)
-            links.new(v_fac.outputs[0], v_mix.inputs[0])
-            links.new(tm_src, v_mix.inputs[6])
-            final_src = v_mix.outputs[2]
+            em = b.node("CompositorNodeEllipseMask", (220, -280), inputs={"Position": (0.5, 0.5), "Size": (0.86, 0.86)})
+            vb = b.node("CompositorNodeBlur", (400, -280), inputs={"Size": (260.0, 260.0), "Image": em.outputs["Mask"]})
+            v_inv = b.m("SUBTRACT", 1.0, vb.outputs["Image"], loc=(540, -280), clamp=True)
+            v_str = b.val(0.18, (400, -440), scene_prop=(
+                scene, "dolly_vignette_strength", 0.0, 1.0,
+                "Deadlock radial edge vignette darkening strength (basepostprocess_deadlock.vpost_c)"))
+            v_fac = b.m("MULTIPLY", v_inv, v_str.outputs[0], loc=(660, -280), clamp=True)
+            final_src = b.mix("RGBA", v_fac, tm_src, (0.0, 0.0, 0.0, 1.0), loc=(680, 0))
         except Exception:
             final_src = tm_src
 
-        links.new(final_src, out.inputs["Image"])
+        b.link(final_src, out.inputs["Image"])
         return True
     except Exception:
         return False
@@ -705,18 +623,12 @@ def _setup_world_and_map_lights(scene, env: dict, map_lights_col, cam_spec: dict
     world.use_nodes = True
     nt = world.node_tree
     nt.nodes.clear()
+    b = _NB(nt)
 
-    out = nt.nodes.new("ShaderNodeOutputWorld")
-    out.location = (820, 0)
-    bg_ibl = nt.nodes.new("ShaderNodeBackground")
-    bg_ibl.label = "Sky Diffuse IBL"
-    bg_ibl.location = (180, 160)
-    bg_glossy = nt.nodes.new("ShaderNodeBackground")
-    bg_glossy.label = "Sky Glossy Reflection"
-    bg_glossy.location = (180, 0)
-    bg_cam = nt.nodes.new("ShaderNodeBackground")
-    bg_cam.label = "Visible Skybox"
-    bg_cam.location = (180, -160)
+    out = b.node("ShaderNodeOutputWorld", (820, 0))
+    bg_ibl = b.node("ShaderNodeBackground", (180, 160), label="Sky Diffuse IBL")
+    bg_glossy = b.node("ShaderNodeBackground", (180, 0), label="Sky Glossy Reflection")
+    bg_cam = b.node("ShaderNodeBackground", (180, -160), label="Visible Skybox")
 
     sky_col = env.get("sky_color", [0.38, 0.52, 0.74])
     sky_int = float(env.get("sky_intensity", 0.8) or 0.8)
@@ -729,55 +641,22 @@ def _setup_world_and_map_lights(scene, env: dict, map_lights_col, cam_spec: dict
     sun_dir_native = Vector(_source_vec_to_native(sun_dir_src)).normalized()
 
     sky_phys_scale = max(0.15, min(6.0, sky_bright_scale * (2.0 ** max(-6.0, min(6.0, sky_exp_bias)))))
-    sky_tint_lin = (
-        max(0.0, min(2.0, float(sky_tint[0]))),
-        max(0.0, min(2.0, float(sky_tint[1]))),
-        max(0.0, min(2.0, float(sky_tint[2]))),
-        1.0,
-    )
+    sky_tint_lin = tuple(max(0.0, min(2.0, float(sky_tint[i]))) for i in range(3)) + (1.0,)
 
     skybox_loaded = False
-    sky_col_sock = None
     if skybox_exr and Path(skybox_exr).is_file():
         try:
-            tex_coord = nt.nodes.new("ShaderNodeTexCoord")
-            tex_coord.location = (-840, 120)
-            mapping = nt.nodes.new("ShaderNodeMapping")
-            mapping.location = (-640, 120)
-            # Align Source 2 skybox cubemap (+X at u=0, -Y front at u=0.25) to Blender world + env_sky yaw:
-            # Z rotation = (-90 - sky_yaw) degrees.
-            mapping.inputs["Rotation"].default_value = (0.0, 0.0, math.radians(-90.0 - sky_yaw))
-            env_tex = nt.nodes.new("ShaderNodeTexEnvironment")
-            env_tex.location = (-400, 120)
-            sky_img = bpy.data.images.load(skybox_exr, check_existing=True)
-            try:
-                sky_img.colorspace_settings.name = "Linear Rec.709" if skybox_exr.lower().endswith(".exr") else "sRGB"
-            except TypeError:
-                pass
-            env_tex.image = sky_img
-            nt.links.new(tex_coord.outputs["Generated"], mapping.inputs["Vector"])
-            nt.links.new(mapping.outputs["Vector"], env_tex.inputs["Vector"])
-            sky_col_sock = env_tex.outputs["Color"]
+            # Align Source 2 cubemap (+X at u=0, -Y front at u=0.25) to Blender world + env_sky yaw.
+            sky_col_sock = _wire_env_tex_chain(b, skybox_exr, -90.0 - sky_yaw, -840, 120).outputs["Color"]
             if any(abs(c - 1.0) > 0.01 for c in sky_tint_lin[:3]):
-                tint_mul = nt.nodes.new("ShaderNodeMix")
-                tint_mul.data_type = "RGBA"
-                tint_mul.blend_type = "MULTIPLY"
-                tint_mul.inputs[0].default_value = 1.0
-                tint_mul.inputs[7].default_value = sky_tint_lin
-                tint_mul.location = (-120, 120)
-                nt.links.new(sky_col_sock, tint_mul.inputs[6])
-                sky_col_sock = tint_mul.outputs[2]
-            nt.links.new(sky_col_sock, bg_ibl.inputs["Color"])
-            nt.links.new(sky_col_sock, bg_glossy.inputs["Color"])
-            nt.links.new(sky_col_sock, bg_cam.inputs["Color"])
-            # 3-way Light Path split calibrated for Deadlock's Hable Filmic tonemapper:
-            #  - Diffuse IBL (~0.72x): grounds un-lightmapped alley props & trucks inside dark street canyons.
-            #  - Glossy reflection (~1.95x): crisp gleam on metals, chrome, brass, and glossy vehicles without
-            #    washing out grazing dielectric snow or painted corrugated metal.
-            #  - Camera ray (~2.05x): preserves rich deep sapphire Deadlock winter/night sky & moon without clipping.
-            bg_ibl.inputs["Strength"].default_value = max(0.45, min(2.2, sky_phys_scale * 0.72))
-            bg_glossy.inputs["Strength"].default_value = max(1.15, min(4.2, sky_phys_scale * 1.95))
-            bg_cam.inputs["Strength"].default_value = max(1.15, min(4.0, sky_phys_scale * 2.05))
+                sky_col_sock = b.mix("RGBA", 1.0, sky_col_sock, sky_tint_lin, (-120, 120), blend="MULTIPLY")
+            for bg, strength in (
+                (bg_ibl, max(0.45, min(2.2, sky_phys_scale * 0.72))),
+                (bg_glossy, max(1.15, min(4.2, sky_phys_scale * 1.95))),
+                (bg_cam, max(1.15, min(4.0, sky_phys_scale * 2.05))),
+            ):
+                b.link(sky_col_sock, bg.inputs["Color"])
+                bg.inputs["Strength"].default_value = strength
             skybox_loaded = True
         except Exception:
             skybox_loaded = False
@@ -785,8 +664,7 @@ def _setup_world_and_map_lights(scene, env: dict, map_lights_col, cam_spec: dict
     active_indoor_probe = None
     cam_samples = (cam_spec or {}).get("samples") or []
     if cam_samples and len(cam_samples) <= 2:
-        c0 = cam_samples[0].get("position") or [0.0, 0.0, 0.0]
-        cx0, cy0, cz0 = float(c0[0]), float(c0[1]), float(c0[2])
+        cx0, cy0, cz0 = [float(v) for v in (cam_samples[0].get("position") or [0.0, 0.0, 0.0])[:3]]
         for pr in (env.get("active_probes") or []):
             exr_p = str(pr.get("exr_path") or "")
             if not exr_p or not Path(exr_p).is_file():
@@ -801,131 +679,61 @@ def _setup_world_and_map_lights(scene, env: dict, map_lights_col, cam_spec: dict
             )
             ilevel = int(pr.get("indoor_level", 0))
             max_span = max(bmax[0] - bmin[0], bmax[1] - bmin[1])
-            is_enclosed = (ilevel >= 1) or (max_span <= 3600.0 and (oz + bmax[2]) <= 900.0)
-            if in_box and is_enclosed:
+            if in_box and (ilevel >= 1 or (max_span <= 3600.0 and (oz + bmax[2]) <= 900.0)):
                 active_indoor_probe = pr
                 break
 
     if active_indoor_probe is not None:
         try:
-            in_img = bpy.data.images.load(str(active_indoor_probe["exr_path"]), check_existing=True)
-            try:
-                in_img.colorspace_settings.name = "Linear Rec.709"
-            except TypeError:
-                pass
-            in_tc = nt.nodes.new("ShaderNodeTexCoord")
-            in_tc.location = (-840, -220)
-            in_mp = nt.nodes.new("ShaderNodeMapping")
-            in_mp.inputs["Rotation"].default_value = (0.0, 0.0, math.radians(-90.0))
-            in_mp.location = (-640, -220)
-            in_env = nt.nodes.new("ShaderNodeTexEnvironment")
-            in_env.image = in_img
-            in_env.location = (-400, -220)
-            nt.links.new(in_tc.outputs["Generated"], in_mp.inputs["Vector"])
-            nt.links.new(in_mp.outputs["Vector"], in_env.inputs["Vector"])
-            nt.links.new(in_env.outputs["Color"], bg_ibl.inputs["Color"])
-            nt.links.new(in_env.outputs["Color"], bg_glossy.inputs["Color"])
-            bg_ibl.inputs["Strength"].default_value = 0.42
-            bg_glossy.inputs["Strength"].default_value = 1.35
+            in_env = _wire_env_tex_chain(b, str(active_indoor_probe["exr_path"]), -90.0, -840, -220, linear_if_exr=False)
+            for bg, strength in ((bg_ibl, 0.42), (bg_glossy, 1.35)):
+                b.link(in_env.outputs["Color"], bg.inputs["Color"])
+                bg.inputs["Strength"].default_value = strength
         except Exception:
             active_indoor_probe = None
 
     if not skybox_loaded:
+        col4 = (float(sky_col[0]), float(sky_col[1]), float(sky_col[2]), 1.0)
+        fallback_strengths = (
+            (bg_ibl, max(0.75, min(2.2, sky_int * 1.25))),
+            (bg_glossy, max(1.25, min(3.4, sky_int * 1.90))),
+            (bg_cam, max(1.40, min(3.8, sky_int * 2.20))),
+        )
         try:
-            sky = nt.nodes.new("ShaderNodeTexSky")
-            sky.location = (-440, 120)
-            if hasattr(sky, "sky_type"):
-                sky.sky_type = "NISHITA"
-            if hasattr(sky, "sun_elevation"):
-                sky.sun_elevation = math.asin(max(-0.99, min(0.99, sun_dir_native.z)))
-            if hasattr(sky, "sun_rotation"):
-                sky.sun_rotation = math.atan2(sun_dir_native.x, sun_dir_native.y)
-            if hasattr(sky, "sun_disc"):
-                sky.sun_disc = False
-            mix = nt.nodes.new("ShaderNodeMix")
-            mix.data_type = "RGBA"
-            mix.location = (-120, 40)
-            mix.inputs[0].default_value = 0.6
-            mix.inputs[6].default_value = (float(sky_col[0]), float(sky_col[1]), float(sky_col[2]), 1.0)
-            nt.links.new(sky.outputs[0], mix.inputs[7])
-            nt.links.new(mix.outputs[2], bg_ibl.inputs["Color"])
-            nt.links.new(mix.outputs[2], bg_glossy.inputs["Color"])
-            nt.links.new(mix.outputs[2], bg_cam.inputs["Color"])
-            bg_ibl.inputs["Strength"].default_value = max(0.75, min(2.2, sky_int * 1.25))
-            bg_glossy.inputs["Strength"].default_value = max(1.25, min(3.4, sky_int * 1.90))
-            bg_cam.inputs["Strength"].default_value = max(1.40, min(3.8, sky_int * 2.20))
+            sky = b.node("ShaderNodeTexSky", (-440, 120))
+            for attr, val in (
+                ("sky_type", "NISHITA"),
+                ("sun_elevation", math.asin(max(-0.99, min(0.99, sun_dir_native.z)))),
+                ("sun_rotation", math.atan2(sun_dir_native.x, sun_dir_native.y)),
+                ("sun_disc", False),
+            ):
+                if hasattr(sky, attr):
+                    setattr(sky, attr, val)
+            sky_out = b.mix("RGBA", 0.6, col4, sky.outputs[0], (-120, 40))
+            for bg, strength in fallback_strengths:
+                b.link(sky_out, bg.inputs["Color"])
+                bg.inputs["Strength"].default_value = strength
         except Exception:
-            col4 = (float(sky_col[0]), float(sky_col[1]), float(sky_col[2]), 1.0)
-            bg_ibl.inputs["Color"].default_value = col4
-            bg_glossy.inputs["Color"].default_value = col4
-            bg_cam.inputs["Color"].default_value = col4
-            bg_ibl.inputs["Strength"].default_value = max(0.75, min(2.2, sky_int * 1.25))
-            bg_glossy.inputs["Strength"].default_value = max(1.25, min(3.4, sky_int * 1.90))
-            bg_cam.inputs["Strength"].default_value = max(1.40, min(3.8, sky_int * 2.20))
+            for bg, strength in fallback_strengths:
+                bg.inputs["Color"].default_value = col4
+                bg.inputs["Strength"].default_value = strength
 
-    lpath = nt.nodes.new("ShaderNodeLightPath")
-    lpath.location = (180, 360)
-    sky_bg_zero = nt.nodes.new("ShaderNodeBackground")
-    sky_bg_zero.inputs["Color"].default_value = (0.0, 0.0, 0.0, 1.0)
-    sky_bg_zero.inputs["Strength"].default_value = 0.0
-    sky_bg_zero.location = (180, -40)
-    sky_bounced = nt.nodes.new("ShaderNodeMath")
-    sky_bounced.operation = "GREATER_THAN"
-    sky_bounced.inputs[1].default_value = 0.5
-    sky_bounced.location = (300, 260)
-    nt.links.new(lpath.outputs["Diffuse Depth"], sky_bounced.inputs[0])
-    mix_ibl_direct = nt.nodes.new("ShaderNodeMixShader")
-    mix_ibl_direct.location = (320, 40)
-    nt.links.new(sky_bounced.outputs[0], mix_ibl_direct.inputs["Fac"])
-    nt.links.new(bg_ibl.outputs["Background"], mix_ibl_direct.inputs[1])
-    nt.links.new(sky_bg_zero.outputs["Background"], mix_ibl_direct.inputs[2])
-    mix_gloss = nt.nodes.new("ShaderNodeMixShader")
-    mix_gloss.location = (480, 100)
-    nt.links.new(lpath.outputs["Is Glossy Ray"], mix_gloss.inputs["Fac"])
-    nt.links.new(mix_ibl_direct.outputs["Shader"], mix_gloss.inputs[1])
-    nt.links.new(bg_glossy.outputs["Background"], mix_gloss.inputs[2])
-    mix_world = nt.nodes.new("ShaderNodeMixShader")
-    mix_world.location = (620, 40)
-    nt.links.new(lpath.outputs["Is Camera Ray"], mix_world.inputs["Fac"])
-    nt.links.new(mix_gloss.outputs["Shader"], mix_world.inputs[1])
-    nt.links.new(bg_cam.outputs["Background"], mix_world.inputs[2])
-    nt.links.new(mix_world.outputs["Shader"], out.inputs["Surface"])
+    lpath = b.node("ShaderNodeLightPath", (180, 360))
+    sky_bg_zero = b.node("ShaderNodeBackground", (180, -40), inputs={"Color": (0.0, 0.0, 0.0, 1.0), "Strength": 0.0})
+    sky_bounced = b.m("GREATER_THAN", lpath.outputs["Diffuse Depth"], 0.5, loc=(300, 260))
+    mix_ibl_direct = b.node("ShaderNodeMixShader", (320, 40), inputs={"Fac": sky_bounced, 1: bg_ibl.outputs["Background"], 2: sky_bg_zero.outputs["Background"]})
+    mix_gloss = b.node("ShaderNodeMixShader", (480, 100), inputs={"Fac": lpath.outputs["Is Glossy Ray"], 1: mix_ibl_direct.outputs["Shader"], 2: bg_glossy.outputs["Background"]})
+    mix_world = b.node("ShaderNodeMixShader", (620, 40), inputs={"Fac": lpath.outputs["Is Camera Ray"], 1: mix_gloss.outputs["Shader"], 2: bg_cam.outputs["Background"]})
+    b.link(mix_world.outputs["Shader"], out.inputs["Surface"])
     if hasattr(world, "cycles_visibility") and hasattr(world.cycles_visibility, "volume_scatter"):
         world.cycles_visibility.volume_scatter = False
 
-    sky_ibl_default = float(bg_ibl.inputs["Strength"].default_value)
-    _drive_from_scene_prop(
-        bg_ibl.inputs["Strength"],
-        "default_value",
-        scene,
-        "dolly_sky_strength",
-        sky_ibl_default,
-        0.0,
-        10.0,
-        "Deadlock skybox HDRI ambient IBL lighting strength",
-    )
-    sky_glossy_default = float(bg_glossy.inputs["Strength"].default_value)
-    _drive_from_scene_prop(
-        bg_glossy.inputs["Strength"],
-        "default_value",
-        scene,
-        "dolly_sky_glossy_strength",
-        sky_glossy_default,
-        0.0,
-        12.0,
-        "Deadlock skybox glossy/metallic reflection IBL strength",
-    )
-    sky_cam_default = float(bg_cam.inputs["Strength"].default_value)
-    _drive_from_scene_prop(
-        bg_cam.inputs["Strength"],
-        "default_value",
-        scene,
-        "dolly_sky_visible_strength",
-        sky_cam_default,
-        0.0,
-        10.0,
-        "Deadlock visible skybox backdrop brightness",
-    )
+    for bg, pname, hi, desc in (
+        (bg_ibl, "dolly_sky_strength", 10.0, "Deadlock skybox HDRI ambient IBL lighting strength"),
+        (bg_glossy, "dolly_sky_glossy_strength", 12.0, "Deadlock skybox glossy/metallic reflection IBL strength"),
+        (bg_cam, "dolly_sky_visible_strength", 10.0, "Deadlock visible skybox backdrop brightness"),
+    ):
+        _drive_from_scene_prop(bg.inputs["Strength"], "default_value", scene, pname, float(bg.inputs["Strength"].default_value), 0.0, hi, desc)
 
     sun_data = bpy.data.lights.new("DollyMap | Sun", type="SUN")
     sun_col = env.get("sun_color", [1.0, 0.94, 0.86])
@@ -1032,45 +840,21 @@ def _setup_world_and_map_lights(scene, env: dict, map_lights_col, cam_spec: dict
                 ldata.cutoff_distance = max(12.0, min(320.0, range_u * SOURCE_METRES * 1.35))
             else:
                 ldata.cutoff_distance = max(4.0, min(80.0, range_u * SOURCE_METRES))
-        # Cycles ignores EEVEE's cutoff_distance and bounces diffuse GI 4x on top of sh2_dc.
-        # Wire a lightweight Cycles light node tree enforcing smooth range attenuation and
-        # direct-only diffuse evaluation (Diffuse Depth < 1) for 1:1 EEVEE <-> Cycles parity.
+        # Enforce smooth range attenuation and direct-only diffuse (Diffuse Depth < 1) for Cycles/EEVEE parity.
         try:
             ldata.use_nodes = True
             lnt = ldata.node_tree
             lnt.nodes.clear()
-            l_out = lnt.nodes.new("ShaderNodeOutputLight")
-            l_out.location = (360, 0)
-            l_em = lnt.nodes.new("ShaderNodeEmission")
-            l_em.inputs["Color"].default_value = (1.0, 1.0, 1.0, 1.0)
-            l_em.location = (160, 0)
-            l_lp = lnt.nodes.new("ShaderNodeLightPath")
-            l_lp.location = (-360, 120)
-            l_d0 = lnt.nodes.new("ShaderNodeMath")
-            l_d0.operation = "LESS_THAN"
-            l_d0.inputs[1].default_value = 0.5
-            l_d0.location = (-120, 140)
-            lnt.links.new(l_lp.outputs["Diffuse Depth"], l_d0.inputs[0])
+            lb = _NB(lnt)
+            l_out = lb.node("ShaderNodeOutputLight", (360, 0))
+            l_lp = lb.node("ShaderNodeLightPath", (-360, 120))
+            l_str = lb.m("LESS_THAN", l_lp.outputs["Diffuse Depth"], 0.5, loc=(-120, 140))
             if getattr(ldata, "use_custom_distance", False) and float(getattr(ldata, "cutoff_distance", 0.0)) > 0.5:
                 cd_val = float(ldata.cutoff_distance)
-                l_mr = lnt.nodes.new("ShaderNodeMapRange")
-                l_mr.interpolation_type = "SMOOTHSTEP"
-                l_mr.clamp = True
-                l_mr.inputs["From Min"].default_value = cd_val * 0.65
-                l_mr.inputs["From Max"].default_value = cd_val
-                l_mr.inputs["To Min"].default_value = 1.0
-                l_mr.inputs["To Max"].default_value = 0.0
-                l_mr.location = (-120, -60)
-                lnt.links.new(l_lp.outputs["Ray Length"], l_mr.inputs["Value"])
-                l_mul = lnt.nodes.new("ShaderNodeMath")
-                l_mul.operation = "MULTIPLY"
-                l_mul.location = (20, 40)
-                lnt.links.new(l_d0.outputs[0], l_mul.inputs[0])
-                lnt.links.new(l_mr.outputs["Result"], l_mul.inputs[1])
-                lnt.links.new(l_mul.outputs[0], l_em.inputs["Strength"])
-            else:
-                lnt.links.new(l_d0.outputs[0], l_em.inputs["Strength"])
-            lnt.links.new(l_em.outputs["Emission"], l_out.inputs["Surface"])
+                l_mr = lb.map_range(l_lp.outputs["Ray Length"], cd_val * 0.65, cd_val, 1.0, 0.0, (-120, -60), interp="SMOOTHSTEP")
+                l_str = lb.m("MULTIPLY", l_str, l_mr, loc=(20, 40))
+            l_em = lb.node("ShaderNodeEmission", (160, 0), inputs={"Color": (1.0, 1.0, 1.0, 1.0), "Strength": l_str})
+            lb.link(l_em.outputs["Emission"], l_out.inputs["Surface"])
         except Exception:
             pass
         if hasattr(ldata, "volume_factor"):
@@ -1113,28 +897,11 @@ def _setup_world_and_map_lights(scene, env: dict, map_lights_col, cam_spec: dict
             pw.use_nodes = True
             pnt = pw.node_tree
             pnt.nodes.clear()
-            p_out = pnt.nodes.new("ShaderNodeOutputWorld")
-            p_out.location = (420, 0)
-            p_bg = pnt.nodes.new("ShaderNodeBackground")
-            p_bg.inputs["Strength"].default_value = 1.15
-            p_bg.location = (180, 0)
-            p_tc = pnt.nodes.new("ShaderNodeTexCoord")
-            p_tc.location = (-520, 0)
-            p_mp = pnt.nodes.new("ShaderNodeMapping")
-            p_mp.inputs["Rotation"].default_value = (0.0, 0.0, math.radians(-90.0))
-            p_mp.location = (-320, 0)
-            p_env = pnt.nodes.new("ShaderNodeTexEnvironment")
-            p_env.location = (-80, 0)
-            p_img = bpy.data.images.load(exr_p, check_existing=True)
-            try:
-                p_img.colorspace_settings.name = "Linear Rec.709"
-            except TypeError:
-                pass
-            p_env.image = p_img
-            pnt.links.new(p_tc.outputs["Generated"], p_mp.inputs["Vector"])
-            pnt.links.new(p_mp.outputs["Vector"], p_env.inputs["Vector"])
-            pnt.links.new(p_env.outputs["Color"], p_bg.inputs["Color"])
-            pnt.links.new(p_bg.outputs["Background"], p_out.inputs["Surface"])
+            pb = _NB(pnt)
+            p_out = pb.node("ShaderNodeOutputWorld", (420, 0))
+            p_env = _wire_env_tex_chain(pb, exr_p, -90.0, -520, 0, linear_if_exr=False)
+            p_bg = pb.node("ShaderNodeBackground", (180, 0), inputs={"Color": p_env.outputs["Color"], "Strength": 1.15})
+            pb.link(p_bg.outputs["Background"], p_out.inputs["Surface"])
 
             if pidx < 3 and hasattr(bpy.data, "lightprobes"):
                 origin = pr.get("origin") or [0.0, 0.0, 0.0]
@@ -1164,331 +931,86 @@ def _setup_world_and_map_lights(scene, env: dict, map_lights_col, cam_spec: dict
 
 
 def _create_atmosphere_controls_group(scene):
-    import bpy
-
-    name = "Dolly | Atmosphere Controls"
-    existing = bpy.data.node_groups.get(name)
-    if existing is not None:
-        return existing
-
-    group = bpy.data.node_groups.new(name, "ShaderNodeTree")
-    group.interface.new_socket(name="Volumetric Fog Density", in_out="OUTPUT", socket_type="NodeSocketFloat")
-    group.interface.new_socket(name="Light Glow Strength", in_out="OUTPUT", socket_type="NodeSocketFloat")
-
-    out = group.nodes.new("NodeGroupOutput")
-    out.location = (280, 0)
-
-    fog_v = group.nodes.new("ShaderNodeValue")
-    fog_v.label = "Volumetric Fog Density"
-    fog_v.outputs[0].default_value = 1.0
-    fog_v.location = (-80, 80)
-    _drive_from_scene_prop(
-        fog_v.outputs[0],
-        "default_value",
-        scene,
-        "dolly_volumetric_fog_density",
-        1.0,
-        0.0,
-        4.0,
-        "Global multiplier for Source 2 env_volumetric_fog_volume density (0 = off)",
+    group, exists = _new_node_group(
+        "Dolly | Atmosphere Controls",
+        outputs=(("Volumetric Fog Density", "NodeSocketFloat"), ("Light Glow Strength", "NodeSocketFloat")),
     )
-    group.links.new(fog_v.outputs[0], out.inputs["Volumetric Fog Density"])
-
-    glow_v = group.nodes.new("ShaderNodeValue")
-    glow_v.label = "Light Glow Strength"
-    glow_v.outputs[0].default_value = 1.0
-    glow_v.location = (-80, -80)
-    _drive_from_scene_prop(
-        glow_v.outputs[0],
-        "default_value",
-        scene,
-        "dolly_light_glow_strength",
-        1.0,
-        0.0,
-        4.0,
-        "Global multiplier for Source 2 street_light_glow_01/02 atmospheric sprites (0 = off)",
-    )
-    group.links.new(glow_v.outputs[0], out.inputs["Light Glow Strength"])
+    if exists:
+        return group
+    b = _NB(group)
+    out = b.node("NodeGroupOutput", (280, 0))
+    for sname, prop, y, desc in (
+        ("Volumetric Fog Density", "dolly_volumetric_fog_density", 80,
+         "Global multiplier for Source 2 env_volumetric_fog_volume density (0 = off)"),
+        ("Light Glow Strength", "dolly_light_glow_strength", -80,
+         "Global multiplier for Source 2 street_light_glow_01/02 atmospheric sprites (0 = off)"),
+    ):
+        v = b.val(1.0, (-80, y), label=sname, scene_prop=(scene, prop, 0.0, 4.0, desc))
+        b.link(v.outputs[0], out.inputs[sname])
     return group
 
 
 def _create_volumetric_fog_volume_group(atmo_ctrl):
-    import bpy
-
-    name = "Dolly | Volumetric Fog Volume"
-    existing = bpy.data.node_groups.get(name)
-    if existing is not None:
-        return existing
-
-    group = bpy.data.node_groups.new(name, "ShaderNodeTree")
-    for sname, stype, dval in (
-        ("Base Density", "NodeSocketFloat", 0.012),
-        ("Tint Color", "NodeSocketColor", (1.0, 1.0, 1.0, 1.0)),
-        ("Is Ellipsoid", "NodeSocketFloat", 0.0),
-        ("Anisotropy", "NodeSocketFloat", 0.25),
-    ):
-        sk = group.interface.new_socket(name=sname, in_out="INPUT", socket_type=stype)
-        sk.default_value = dval
-    group.interface.new_socket(name="Volume", in_out="OUTPUT", socket_type="NodeSocketShader")
-
-    nt = group
-    inp = nt.nodes.new("NodeGroupInput")
-    inp.location = (-920, 0)
-    out = nt.nodes.new("NodeGroupOutput")
-    out.location = (640, 0)
-
-    ctrl = nt.nodes.new("ShaderNodeGroup")
-    ctrl.node_tree = atmo_ctrl
-    ctrl.location = (-680, -280)
-
-    tc = nt.nodes.new("ShaderNodeTexCoord")
-    tc.location = (-920, 260)
-
-    vabs = nt.nodes.new("ShaderNodeVectorMath")
-    vabs.operation = "ABSOLUTE"
-    vabs.location = (-700, 320)
-    nt.links.new(tc.outputs["Object"], vabs.inputs[0])
-    sep = nt.nodes.new("ShaderNodeSeparateXYZ")
-    sep.location = (-520, 320)
-    nt.links.new(vabs.outputs["Vector"], sep.inputs[0])
-    m_xy = nt.nodes.new("ShaderNodeMath")
-    m_xy.operation = "MAXIMUM"
-    m_xy.location = (-340, 360)
-    nt.links.new(sep.outputs["X"], m_xy.inputs[0])
-    nt.links.new(sep.outputs["Y"], m_xy.inputs[1])
-    box_d = nt.nodes.new("ShaderNodeMath")
-    box_d.operation = "MAXIMUM"
-    box_d.location = (-180, 320)
-    nt.links.new(m_xy.outputs[0], box_d.inputs[0])
-    nt.links.new(sep.outputs["Z"], box_d.inputs[1])
-
-    ell_d = nt.nodes.new("ShaderNodeVectorMath")
-    ell_d.operation = "LENGTH"
-    ell_d.location = (-520, 140)
-    nt.links.new(tc.outputs["Object"], ell_d.inputs[0])
-
-    dist_mix = nt.nodes.new("ShaderNodeMix")
-    dist_mix.data_type = "FLOAT"
-    dist_mix.location = (0, 240)
-    nt.links.new(inp.outputs["Is Ellipsoid"], dist_mix.inputs["Factor"])
-    nt.links.new(box_d.outputs[0], dist_mix.inputs["A"])
-    nt.links.new(ell_d.outputs["Value"], dist_mix.inputs["B"])
-
-    fade = nt.nodes.new("ShaderNodeMapRange")
-    fade.interpolation_type = "SMOOTHSTEP"
-    fade.clamp = True
-    fade.inputs["From Min"].default_value = 0.15
-    fade.inputs["From Max"].default_value = 1.0
-    fade.inputs["To Min"].default_value = 1.0
-    fade.inputs["To Max"].default_value = 0.0
-    fade.location = (160, 240)
-    nt.links.new(dist_mix.outputs["Result"], fade.inputs["Value"])
-
-    d_base = nt.nodes.new("ShaderNodeMath")
-    d_base.operation = "MULTIPLY"
-    d_base.location = (0, -80)
-    nt.links.new(inp.outputs["Base Density"], d_base.inputs[0])
-    nt.links.new(ctrl.outputs["Volumetric Fog Density"], d_base.inputs[1])
-
-    d_final = nt.nodes.new("ShaderNodeMath")
-    d_final.operation = "MULTIPLY"
-    d_final.location = (200, 40)
-    nt.links.new(d_base.outputs[0], d_final.inputs[0])
-    nt.links.new(fade.outputs["Result"], d_final.inputs[1])
-
-    pv = nt.nodes.new("ShaderNodeVolumePrincipled")
-    pv.inputs["Emission Strength"].default_value = 0.0
-    pv.location = (380, 0)
-    nt.links.new(inp.outputs["Tint Color"], pv.inputs["Color"])
-    nt.links.new(d_final.outputs[0], pv.inputs["Density"])
-    nt.links.new(inp.outputs["Anisotropy"], pv.inputs["Anisotropy"])
-    nt.links.new(pv.outputs["Volume"], out.inputs["Volume"])
+    group, exists = _new_node_group(
+        "Dolly | Volumetric Fog Volume",
+        inputs=(("Base Density", "NodeSocketFloat", 0.012), ("Tint Color", "NodeSocketColor", (1.0, 1.0, 1.0, 1.0)),
+                ("Is Ellipsoid", "NodeSocketFloat", 0.0), ("Anisotropy", "NodeSocketFloat", 0.25)),
+        outputs=(("Volume", "NodeSocketShader"),),
+    )
+    if exists:
+        return group
+    b = _NB(group)
+    inp, out = b.node("NodeGroupInput", (-920, 0)), b.node("NodeGroupOutput", (640, 0))
+    ctrl = b.group(atmo_ctrl, (-680, -280))
+    tc = b.node("ShaderNodeTexCoord", (-920, 260))
+    sep = b.node("ShaderNodeSeparateXYZ", (-520, 320), inputs={0: b.v("ABSOLUTE", tc.outputs["Object"], loc=(-700, 320))})
+    box_d = b.m("MAXIMUM", b.m("MAXIMUM", sep.outputs["X"], sep.outputs["Y"], loc=(-340, 360)),
+                sep.outputs["Z"], loc=(-180, 320))
+    ell_d = b.v("LENGTH", tc.outputs["Object"], loc=(-520, 140))
+    fade = b.map_range(b.mix("FLOAT", inp.outputs["Is Ellipsoid"], box_d, ell_d, loc=(0, 240)),
+                       0.15, 1.0, 1.0, 0.0, loc=(160, 240), interp="SMOOTHSTEP")
+    d_final = b.m("MULTIPLY", b.m("MULTIPLY", inp.outputs["Base Density"],
+                                  ctrl.outputs["Volumetric Fog Density"], loc=(0, -80)), fade, loc=(200, 40))
+    pv = b.node("ShaderNodeVolumePrincipled", (380, 0), inputs={
+        "Color": inp.outputs["Tint Color"], "Density": d_final,
+        "Anisotropy": inp.outputs["Anisotropy"], "Emission Strength": 0.0,
+    })
+    b.link(pv.outputs["Volume"], out.inputs["Volume"])
     return group
 
 
 def _create_light_glow_sprite_group(atmo_ctrl):
-    import bpy
-
-    name = "Dolly | Light Glow Sprite"
-    existing = bpy.data.node_groups.get(name)
-    if existing is not None:
-        return existing
-
-    group = bpy.data.node_groups.new(name, "ShaderNodeTree")
-    for sname, stype, dval in (
-        ("Glow Color", "NodeSocketColor", (0.4, 0.7, 1.0, 1.0)),
-        ("Strength", "NodeSocketFloat", 0.75),
-        ("Is Beam", "NodeSocketFloat", 0.0),
-    ):
-        sk = group.interface.new_socket(name=sname, in_out="INPUT", socket_type=stype)
-        sk.default_value = dval
-    group.interface.new_socket(name="Shader", in_out="OUTPUT", socket_type="NodeSocketShader")
-
-    nt = group
-    inp = nt.nodes.new("NodeGroupInput")
-    inp.location = (-1080, 0)
-    out = nt.nodes.new("NodeGroupOutput")
-    out.location = (820, 0)
-
-    ctrl = nt.nodes.new("ShaderNodeGroup")
-    ctrl.node_tree = atmo_ctrl
-    ctrl.location = (-860, -340)
-
-    tc = nt.nodes.new("ShaderNodeTexCoord")
-    tc.location = (-1080, 260)
-    sep = nt.nodes.new("ShaderNodeSeparateXYZ")
-    sep.location = (-880, 260)
-    nt.links.new(tc.outputs["UV"], sep.inputs[0])
-
-    ux = nt.nodes.new("ShaderNodeMath")
-    ux.operation = "MULTIPLY_ADD"
-    ux.inputs[1].default_value = 2.0
-    ux.inputs[2].default_value = -1.0
-    ux.location = (-680, 360)
-    nt.links.new(sep.outputs["X"], ux.inputs[0])
-    uy = nt.nodes.new("ShaderNodeMath")
-    uy.operation = "MULTIPLY_ADD"
-    uy.inputs[1].default_value = 2.0
-    uy.inputs[2].default_value = -1.0
-    uy.location = (-680, 200)
-    nt.links.new(sep.outputs["Y"], uy.inputs[0])
-
-    ux2 = nt.nodes.new("ShaderNodeMath")
-    ux2.operation = "MULTIPLY"
-    ux2.location = (-500, 360)
-    nt.links.new(ux.outputs[0], ux2.inputs[0])
-    nt.links.new(ux.outputs[0], ux2.inputs[1])
-    uy2 = nt.nodes.new("ShaderNodeMath")
-    uy2.operation = "MULTIPLY"
-    uy2.location = (-500, 200)
-    nt.links.new(uy.outputs[0], uy2.inputs[0])
-    nt.links.new(uy.outputs[0], uy2.inputs[1])
-
-    q2 = nt.nodes.new("ShaderNodeMath")
-    q2.operation = "ADD"
-    q2.location = (-320, 260)
-    nt.links.new(ux2.outputs[0], q2.inputs[0])
-    nt.links.new(uy2.outputs[0], q2.inputs[1])
-
-    rad_neg = nt.nodes.new("ShaderNodeMath")
-    rad_neg.operation = "MULTIPLY"
-    rad_neg.inputs[1].default_value = -5.2
-    rad_neg.location = (-140, 320)
-    nt.links.new(q2.outputs[0], rad_neg.inputs[0])
-    rad_exp = nt.nodes.new("ShaderNodeMath")
-    rad_exp.operation = "EXPONENT"
-    rad_exp.location = (20, 320)
-    nt.links.new(rad_neg.outputs[0], rad_exp.inputs[0])
-
-    dy = nt.nodes.new("ShaderNodeMath")
-    dy.operation = "SUBTRACT"
-    dy.inputs[1].default_value = 0.80
-    dy.location = (-680, -20)
-    nt.links.new(sep.outputs["Y"], dy.inputs[0])
-    dy_s = nt.nodes.new("ShaderNodeMath")
-    dy_s.operation = "MULTIPLY"
-    dy_s.inputs[1].default_value = 1.65
-    dy_s.location = (-500, -20)
-    nt.links.new(dy.outputs[0], dy_s.inputs[0])
-    dy2 = nt.nodes.new("ShaderNodeMath")
-    dy2.operation = "MULTIPLY"
-    dy2.location = (-340, -20)
-    nt.links.new(dy_s.outputs[0], dy2.inputs[0])
-    nt.links.new(dy_s.outputs[0], dy2.inputs[1])
-    b_r2 = nt.nodes.new("ShaderNodeMath")
-    b_r2.operation = "ADD"
-    b_r2.location = (-180, -20)
-    nt.links.new(ux2.outputs[0], b_r2.inputs[0])
-    nt.links.new(dy2.outputs[0], b_r2.inputs[1])
-    b_neg = nt.nodes.new("ShaderNodeMath")
-    b_neg.operation = "MULTIPLY"
-    b_neg.inputs[1].default_value = -3.8
-    b_neg.location = (-20, -20)
-    nt.links.new(b_r2.outputs[0], b_neg.inputs[0])
-    b_core = nt.nodes.new("ShaderNodeMath")
-    b_core.operation = "EXPONENT"
-    b_core.location = (120, -20)
-    nt.links.new(b_neg.outputs[0], b_core.inputs[0])
-
-    v_fade = nt.nodes.new("ShaderNodeMapRange")
-    v_fade.interpolation_type = "SMOOTHSTEP"
-    v_fade.clamp = True
-    v_fade.inputs["From Min"].default_value = 0.0
-    v_fade.inputs["From Max"].default_value = 0.82
-    v_fade.location = (-340, -220)
-    nt.links.new(sep.outputs["Y"], v_fade.inputs["Value"])
-    x_neg = nt.nodes.new("ShaderNodeMath")
-    x_neg.operation = "MULTIPLY"
-    x_neg.inputs[1].default_value = -5.0
-    x_neg.location = (-340, -400)
-    nt.links.new(ux2.outputs[0], x_neg.inputs[0])
-    x_exp = nt.nodes.new("ShaderNodeMath")
-    x_exp.operation = "EXPONENT"
-    x_exp.location = (-180, -400)
-    nt.links.new(x_neg.outputs[0], x_exp.inputs[0])
-    cone_m = nt.nodes.new("ShaderNodeMath")
-    cone_m.operation = "MULTIPLY"
-    cone_m.location = (-20, -260)
-    nt.links.new(v_fade.outputs["Result"], cone_m.inputs[0])
-    nt.links.new(x_exp.outputs[0], cone_m.inputs[1])
-    cone_s = nt.nodes.new("ShaderNodeMath")
-    cone_s.operation = "MULTIPLY"
-    cone_s.inputs[1].default_value = 0.36
-    cone_s.location = (120, -260)
-    nt.links.new(cone_m.outputs[0], cone_s.inputs[0])
-    b_tot = nt.nodes.new("ShaderNodeMath")
-    b_tot.operation = "ADD"
-    b_tot.location = (260, -120)
-    nt.links.new(b_core.outputs[0], b_tot.inputs[0])
-    nt.links.new(cone_s.outputs[0], b_tot.inputs[1])
-
-    shape_mix = nt.nodes.new("ShaderNodeMix")
-    shape_mix.data_type = "FLOAT"
-    shape_mix.location = (340, 120)
-    nt.links.new(inp.outputs["Is Beam"], shape_mix.inputs["Factor"])
-    nt.links.new(rad_exp.outputs[0], shape_mix.inputs["A"])
-    nt.links.new(b_tot.outputs[0], shape_mix.inputs["B"])
-
-    qmask = nt.nodes.new("ShaderNodeMapRange")
-    qmask.interpolation_type = "SMOOTHSTEP"
-    qmask.clamp = True
-    qmask.inputs["From Min"].default_value = 0.45
-    qmask.inputs["From Max"].default_value = 1.0
-    qmask.inputs["To Min"].default_value = 1.0
-    qmask.inputs["To Max"].default_value = 0.0
-    qmask.location = (160, 240)
-    nt.links.new(q2.outputs[0], qmask.inputs["Value"])
-
-    f_masked = nt.nodes.new("ShaderNodeMath")
-    f_masked.operation = "MULTIPLY"
-    f_masked.location = (480, 160)
-    nt.links.new(shape_mix.outputs["Result"], f_masked.inputs[0])
-    nt.links.new(qmask.outputs["Result"], f_masked.inputs[1])
-
-    s_gain = nt.nodes.new("ShaderNodeMath")
-    s_gain.operation = "MULTIPLY"
-    s_gain.location = (340, -280)
-    nt.links.new(inp.outputs["Strength"], s_gain.inputs[0])
-    nt.links.new(ctrl.outputs["Light Glow Strength"], s_gain.inputs[1])
-
-    em_str = nt.nodes.new("ShaderNodeMath")
-    em_str.operation = "MULTIPLY"
-    em_str.location = (560, 0)
-    nt.links.new(f_masked.outputs[0], em_str.inputs[0])
-    nt.links.new(s_gain.outputs[0], em_str.inputs[1])
-
-    tr = nt.nodes.new("ShaderNodeBsdfTransparent")
-    tr.location = (480, 320)
-    em = nt.nodes.new("ShaderNodeEmission")
-    em.location = (560, -180)
-    nt.links.new(inp.outputs["Glow Color"], em.inputs["Color"])
-    nt.links.new(em_str.outputs[0], em.inputs["Strength"])
-
-    add = nt.nodes.new("ShaderNodeAddShader")
-    add.location = (680, 40)
-    nt.links.new(tr.outputs["BSDF"], add.inputs[0])
-    nt.links.new(em.outputs["Emission"], add.inputs[1])
-    nt.links.new(add.outputs["Shader"], out.inputs["Shader"])
+    group, exists = _new_node_group(
+        "Dolly | Light Glow Sprite",
+        inputs=(("Glow Color", "NodeSocketColor", (0.4, 0.7, 1.0, 1.0)),
+                ("Strength", "NodeSocketFloat", 0.75), ("Is Beam", "NodeSocketFloat", 0.0)),
+        outputs=(("Shader", "NodeSocketShader"),),
+    )
+    if exists:
+        return group
+    b = _NB(group)
+    inp, out = b.node("NodeGroupInput", (-1080, 0)), b.node("NodeGroupOutput", (820, 0))
+    ctrl = b.group(atmo_ctrl, (-860, -340))
+    sep = b.node("ShaderNodeSeparateXYZ", (-880, 260), inputs={0: b.node("ShaderNodeTexCoord", (-1080, 260)).outputs["UV"]})
+    ux = b.m("MULTIPLY_ADD", sep.outputs["X"], 2.0, -1.0, loc=(-680, 360))
+    uy = b.m("MULTIPLY_ADD", sep.outputs["Y"], 2.0, -1.0, loc=(-680, 200))
+    ux2, uy2 = b.m("MULTIPLY", ux, ux, loc=(-500, 360)), b.m("MULTIPLY", uy, uy, loc=(-500, 200))
+    q2 = b.m("ADD", ux2, uy2, loc=(-320, 260))
+    rad_exp = b.m("EXPONENT", b.m("MULTIPLY", q2, -5.2, loc=(-140, 320)), loc=(20, 320))
+    dy_s = b.m("MULTIPLY", b.m("SUBTRACT", sep.outputs["Y"], 0.80, loc=(-680, -20)), 1.65, loc=(-500, -20))
+    b_r2 = b.m("ADD", ux2, b.m("MULTIPLY", dy_s, dy_s, loc=(-340, -20)), loc=(-180, -20))
+    b_core = b.m("EXPONENT", b.m("MULTIPLY", b_r2, -3.8, loc=(-20, -20)), loc=(120, -20))
+    v_fade = b.map_range(sep.outputs["Y"], 0.0, 0.82, 0.0, 1.0, loc=(-340, -220), interp="SMOOTHSTEP")
+    x_exp = b.m("EXPONENT", b.m("MULTIPLY", ux2, -5.0, loc=(-340, -400)), loc=(-180, -400))
+    cone_s = b.m("MULTIPLY", b.m("MULTIPLY", v_fade, x_exp, loc=(-20, -260)), 0.36, loc=(120, -260))
+    shape_mix = b.mix("FLOAT", inp.outputs["Is Beam"], rad_exp, b.m("ADD", b_core, cone_s, loc=(260, -120)), loc=(340, 120))
+    qmask = b.map_range(q2, 0.45, 1.0, 1.0, 0.0, loc=(160, 240), interp="SMOOTHSTEP")
+    em_str = b.m("MULTIPLY", b.m("MULTIPLY", shape_mix, qmask, loc=(480, 160)),
+                 b.m("MULTIPLY", inp.outputs["Strength"], ctrl.outputs["Light Glow Strength"], loc=(340, -280)), loc=(560, 0))
+    tr = b.node("ShaderNodeBsdfTransparent", (480, 320))
+    em = b.node("ShaderNodeEmission", (560, -180), inputs={"Color": inp.outputs["Glow Color"], "Strength": em_str})
+    add = b.node("ShaderNodeAddShader", (680, 40), inputs={0: tr.outputs["BSDF"], 1: em.outputs["Emission"]})
+    b.link(add.outputs["Shader"], out.inputs["Shader"])
     return group
 
 
@@ -1826,23 +1348,13 @@ def _upgrade_source2_materials(
             if not mat.use_nodes or not mat.node_tree:
                 continue
             nt = mat.node_tree
-            vmat = mat.get("vmat") if hasattr(mat, "get") else None
-            shader_name = ""
-            int_params = {}
-            float_params = {}
-            vec_params = {}
-            tex_params = {}
-            if isinstance(vmat, dict) or hasattr(vmat, "to_dict"):
-                vd = vmat.to_dict() if hasattr(vmat, "to_dict") else dict(vmat)
-                shader_name = str(vd.get("ShaderName", "")).casefold()
-                if isinstance(vd.get("IntParams"), dict):
-                    int_params = vd["IntParams"]
-                if isinstance(vd.get("FloatParams"), dict):
-                    float_params = vd["FloatParams"]
-                if isinstance(vd.get("VectorParams"), dict):
-                    vec_params = vd["VectorParams"]
-                if isinstance(vd.get("TextureParams"), dict):
-                    tex_params = vd["TextureParams"]
+            b = _NB(nt)
+            vd = _read_vmat_dict(mat)
+            shader_name = str(vd.get("ShaderName", "")).casefold()
+            int_params = vd["IntParams"] if isinstance(vd.get("IntParams"), dict) else {}
+            float_params = vd["FloatParams"] if isinstance(vd.get("FloatParams"), dict) else {}
+            vec_params = vd["VectorParams"] if isinstance(vd.get("VectorParams"), dict) else {}
+            tex_params = vd["TextureParams"] if isinstance(vd.get("TextureParams"), dict) else {}
 
             mat_low = mat.name.casefold()
             is_blend = "environment_blend" in shader_name
@@ -1925,22 +1437,17 @@ def _upgrade_source2_materials(
                         return
                     coord_sock = _biplanar_coords.get(layer_idx)
                     if coord_sock is None:
-                        geom_bp = nt.nodes.new("ShaderNodeNewGeometry")
-                        geom_bp.location = (-1160, 260 - layer_idx * 160)
+                        y_bp = 260 - layer_idx * 160
+                        geom_bp = b.node("ShaderNodeNewGeometry", (-1160, y_bp))
                         sc_vec = vec_params.get(f"g_vTexCoordScale{layer_idx}")
                         sx = float(sc_vec[0]) if isinstance(sc_vec, (list, tuple)) and len(sc_vec) >= 1 and abs(float(sc_vec[0])) > 1e-4 else 1.0
                         sy = float(sc_vec[1]) if isinstance(sc_vec, (list, tuple)) and len(sc_vec) >= 2 and abs(float(sc_vec[1])) > 1e-4 else sx
                         inv_tile = 1.0 / (128.0 * SOURCE_METRES)
-                        mul_bp = nt.nodes.new("ShaderNodeVectorMath")
-                        mul_bp.operation = "MULTIPLY"
-                        mul_bp.inputs[1].default_value = (sx * inv_tile, sx * inv_tile, sy * inv_tile)
-                        mul_bp.location = (-960, 260 - layer_idx * 160)
-                        nt.links.new(geom_bp.outputs["Position"], mul_bp.inputs[0])
-                        coord_sock = mul_bp.outputs["Vector"]
+                        coord_sock = b.v("MULTIPLY", geom_bp.outputs["Position"], (sx * inv_tile, sx * inv_tile, sy * inv_tile), (-960, y_bp))
                         _biplanar_coords[layer_idx] = coord_sock
                     tex_node.projection = "BOX"
                     tex_node.projection_blend = 0.20
-                    nt.links.new(coord_sock, tex_node.inputs["Vector"])
+                    b.link(coord_sock, tex_node.inputs["Vector"])
 
                 if int_params.get("F_LAYER1_BIPLANAR"):
                     for n_l1 in nt.nodes:
@@ -1949,539 +1456,245 @@ def _upgrade_source2_materials(
 
                 blend_attr_name = mat_blend_attr.get(mat.as_pointer())
                 if is_blend and bc is not None and base_socket is not None and world_dir is not None and blend_attr_name:
-                    c1_path = str(tex_params.get("g_tColor1") or "")
-                    c1_stem = Path(c1_path).stem.casefold()
-                    vcol_node = None
+                    c1_stem = Path(str(tex_params.get("g_tColor1") or "")).stem.casefold()
                     sep_vc_node = None
 
                     def _get_blend_channels():
-                        nonlocal vcol_node, sep_vc_node
+                        nonlocal sep_vc_node
                         if sep_vc_node is None:
-                            vcol_node = nt.nodes.new("ShaderNodeAttribute")
-                            vcol_node.attribute_name = blend_attr_name
-                            vcol_node.location = (-780, 480)
-                            sep_vc_node = nt.nodes.new("ShaderNodeSeparateColor")
-                            sep_vc_node.location = (-580, 480)
-                            nt.links.new(vcol_node.outputs["Color"], sep_vc_node.inputs["Color"])
+                            vcol = b.node("ShaderNodeAttribute", (-780, 480), props={"attribute_name": blend_attr_name})
+                            sep_vc_node = b.node("ShaderNodeSeparateColor", (-580, 480), inputs={"Color": vcol.outputs["Color"]})
                         return sep_vc_node
 
                     def _apply_layer_grade(col_sock, layer_idx: int, y_off: int):
                         out_s = col_sock
                         acsb_n = vec_params.get(f"g_vAlbedoContrastSaturationBrightness{layer_idx}")
                         if isinstance(acsb_n, (list, tuple)) and len(acsb_n) >= 3:
-                            sat_n = max(0.0, min(2.0, float(acsb_n[1])))
-                            bri_n = max(0.15, min(2.0, float(acsb_n[2])))
+                            sat_n, bri_n = max(0.0, min(2.0, float(acsb_n[1]))), max(0.15, min(2.0, float(acsb_n[2])))
                             if abs(sat_n - 1.0) > 0.03 or abs(bri_n - 1.0) > 0.03:
-                                hsv_n = nt.nodes.new("ShaderNodeHueSaturation")
-                                hsv_n.inputs["Saturation"].default_value = sat_n
-                                hsv_n.inputs["Value"].default_value = bri_n
-                                hsv_n.location = (-360, y_off)
-                                nt.links.new(out_s, hsv_n.inputs["Color"])
-                                out_s = hsv_n.outputs["Color"]
-                        tint_n = vec_params.get(f"g_vColorTint{layer_idx}")
-                        if isinstance(tint_n, (list, tuple)) and len(tint_n) >= 3:
-                            tr, tg, tb = float(tint_n[0]), float(tint_n[1]), float(tint_n[2])
-                            if max(tr, tg, tb) > 0.02 and min(tr, tg, tb) < 0.98 and max(tr, tg, tb) <= 1.01:
-                                mul_n = nt.nodes.new("ShaderNodeMix")
-                                mul_n.data_type = "RGBA"
-                                mul_n.blend_type = "MULTIPLY"
-                                mul_n.inputs[0].default_value = 1.0
-                                mul_n.inputs[7].default_value = (
-                                    _srgb_to_linear(tr), _srgb_to_linear(tg), _srgb_to_linear(tb), 1.0
-                                )
-                                mul_n.location = (-220, y_off)
-                                nt.links.new(out_s, mul_n.inputs[6])
-                                out_s = mul_n.outputs[2]
+                                out_s = b.node(
+                                    "ShaderNodeHueSaturation", (-360, y_off),
+                                    inputs={"Saturation": sat_n, "Value": bri_n, "Color": out_s},
+                                ).outputs["Color"]
+                        tint_lin = _non_trivial_tint(vec_params.get(f"g_vColorTint{layer_idx}"), check_max_one=True)
+                        if tint_lin is not None:
+                            out_s = b.mix("RGBA", 1.0, out_s, tint_lin, (-220, y_off), blend="MULTIPLY")
                         return out_s
 
                     def _blend_factor_with_reveal(vcol_chan_sock, reveal_key: str, y_off: int):
-                        cl_node = nt.nodes.new("ShaderNodeClamp")
-                        cl_node.location = (-360, y_off)
-                        nt.links.new(vcol_chan_sock, cl_node.inputs["Value"])
-                        fac_sock = cl_node.outputs["Result"]
-                        rev_png = _find_vtex_png(
-                            world_dir, str(tex_params.get(reveal_key) or ""), map_texture_max_size, vtex_index
-                        )
+                        fac_sock = b.node("ShaderNodeClamp", (-360, y_off), inputs={"Value": vcol_chan_sock}).outputs["Result"]
+                        rev_png = _find_vtex_png(world_dir, str(tex_params.get(reveal_key) or ""), map_texture_max_size, vtex_index)
                         if rev_png is not None:
                             try:
-                                r_img = bpy.data.images.load(str(rev_png), check_existing=True)
-                                try:
-                                    r_img.colorspace_settings.name = "Non-Color"
-                                except TypeError:
-                                    pass
-                                r_tex = nt.nodes.new("ShaderNodeTexImage")
-                                r_tex.image = r_img
-                                r_tex.location = (-560, y_off + 140)
+                                r_tex = _load_tex_node(nt, rev_png, (-560, y_off + 140), non_color=True)
                                 _apply_biplanar_if_enabled(r_tex, 2 if reveal_key.endswith("2") else 3)
-                                lo_ma = nt.nodes.new("ShaderNodeMath")
-                                lo_ma.operation = "MULTIPLY_ADD"
-                                lo_ma.inputs[1].default_value = -0.65
-                                lo_ma.inputs[2].default_value = 0.65
-                                lo_ma.location = (-360, y_off + 140)
-                                nt.links.new(r_tex.outputs["Color"], lo_ma.inputs[0])
-                                hi_add = nt.nodes.new("ShaderNodeMath")
-                                hi_add.operation = "ADD"
-                                hi_add.inputs[1].default_value = 0.35
-                                hi_add.location = (-220, y_off + 140)
-                                nt.links.new(lo_ma.outputs[0], hi_add.inputs[0])
-                                hb_mr = nt.nodes.new("ShaderNodeMapRange")
-                                hb_mr.clamp = True
-                                hb_mr.location = (-220, y_off)
-                                nt.links.new(fac_sock, hb_mr.inputs["Value"])
-                                nt.links.new(lo_ma.outputs[0], hb_mr.inputs["From Min"])
-                                nt.links.new(hi_add.outputs[0], hb_mr.inputs["From Max"])
-                                fac_sock = hb_mr.outputs["Result"]
+                                lo_ma = b.m("MULTIPLY_ADD", r_tex.outputs["Color"], -0.65, 0.65, loc=(-360, y_off + 140))
+                                hi_add = b.m("ADD", lo_ma, 0.35, loc=(-220, y_off + 140))
+                                fac_sock = b.map_range(fac_sock, lo_ma, hi_add, loc=(-220, y_off))
                             except Exception:
                                 pass
                         return fac_sock
 
-                    c2_path = str(tex_params.get("g_tColor2") or "")
-                    c2_png = _find_vtex_png(world_dir, c2_path, map_texture_max_size, vtex_index)
-                    c2_differs_grade = (
-                        vec_params.get("g_vAlbedoContrastSaturationBrightness2")
-                        != vec_params.get("g_vAlbedoContrastSaturationBrightness1")
-                        or vec_params.get("g_vColorTint2") is not None
-                    )
+                    c2_stem = Path(str(tex_params.get("g_tColor2") or "")).stem.casefold()
                     fac2_sock = None
-                    if c2_png is not None and (Path(c2_path).stem.casefold() != c1_stem or c2_differs_grade):
-                        try:
-                            c2_img = bpy.data.images.load(str(c2_png), check_existing=True)
-                            tex2 = nt.nodes.new("ShaderNodeTexImage")
-                            tex2.image = c2_img
-                            tex2.location = (-560, 260)
-                            _apply_biplanar_if_enabled(tex2, 2)
-                            sep_vc = _get_blend_channels()
-                            fac2 = _blend_factor_with_reveal(sep_vc.outputs["Red"], "g_tRevealMask2", 480)
-                            fac2_sock = fac2
-                            c2_graded = _apply_layer_grade(tex2.outputs["Color"], 2, 260)
-                            mix_blend = nt.nodes.new("ShaderNodeMix")
-                            mix_blend.data_type = "RGBA"
-                            mix_blend.location = (-120, 220)
-                            nt.links.new(fac2, mix_blend.inputs[0])
-                            nt.links.new(base_socket, mix_blend.inputs[6])
-                            nt.links.new(c2_graded, mix_blend.inputs[7])
-                            nt.links.new(mix_blend.outputs[2], bc)
-                            base_socket = mix_blend.outputs[2]
-                            stats["blend_wired"] += 1
-                        except Exception:
-                            pass
-
-                    if fac2_sock is not None:
-                        n1_stem = Path(str(tex_params.get("g_tNormalRoughness1") or "")).stem.casefold()
-                        n2_path = str(tex_params.get("g_tNormalRoughness2") or "")
-                        n2_png = _find_vtex_png(world_dir, n2_path, map_texture_max_size, vtex_index)
-                        nrm_in = bsdf.inputs.get("Normal")
-                        if (
-                            n2_png is not None
-                            and Path(n2_path).stem.casefold() != n1_stem
-                            and nrm_in is not None
-                            and nrm_in.is_linked
-                        ):
+                    for layer_i, ch_name, col_key, rev_key, y_tex, y_rev, x_mix in (
+                        (2, "Red", "g_tColor2", "g_tRevealMask2", 260, 480, -120),
+                        (3, "Green", "g_tColor3", "g_tRevealMask3", 40, 340, -20),
+                    ):
+                        cl_path = str(tex_params.get(col_key) or "")
+                        cl_png = _find_vtex_png(world_dir, cl_path, map_texture_max_size, vtex_index)
+                        cl_stem = Path(cl_path).stem.casefold()
+                        differs_grade = (
+                            (vec_params.get("g_vAlbedoContrastSaturationBrightness2") != vec_params.get("g_vAlbedoContrastSaturationBrightness1")
+                             or vec_params.get("g_vColorTint2") is not None)
+                            if layer_i == 2 else
+                            (vec_params.get("g_vAlbedoContrastSaturationBrightness3") is not None
+                             or vec_params.get("g_vColorTint3") is not None)
+                        )
+                        skip_stems = {c1_stem} if layer_i == 2 else {c1_stem, c2_stem}
+                        if cl_png is not None and (cl_stem not in skip_stems or differs_grade):
                             try:
-                                n2_img = bpy.data.images.load(str(n2_png), check_existing=True)
-                                try:
-                                    n2_img.colorspace_settings.name = "Non-Color"
-                                except TypeError:
-                                    pass
-                                n2_tex = nt.nodes.new("ShaderNodeTexImage")
-                                n2_tex.image = n2_img
-                                n2_tex.location = (-560, -240)
-                                _apply_biplanar_if_enabled(n2_tex, 2)
-                                n2_map = nt.nodes.new("ShaderNodeNormalMap")
-                                n2_map.location = (-320, -240)
-                                nt.links.new(n2_tex.outputs["Color"], n2_map.inputs["Color"])
-                                n_mix = nt.nodes.new("ShaderNodeMix")
-                                n_mix.data_type = "VECTOR"
-                                n_mix.location = (-120, -240)
-                                nt.links.new(fac2_sock, n_mix.inputs["Factor"])
-                                nt.links.new(nrm_in.links[0].from_socket, n_mix.inputs["A"])
-                                nt.links.new(n2_map.outputs["Normal"], n_mix.inputs["B"])
-                                nt.links.new(n_mix.outputs["Result"], nrm_in)
+                                tex_l = _load_tex_node(nt, cl_png, (-560, y_tex))
+                                _apply_biplanar_if_enabled(tex_l, layer_i)
+                                fac_l = _blend_factor_with_reveal(_get_blend_channels().outputs[ch_name], rev_key, y_rev)
+                                graded = _apply_layer_grade(tex_l.outputs["Color"], layer_i, y_tex)
+                                base_socket = b.mix("RGBA", fac_l, base_socket, graded, (x_mix, 220))
+                                b.link(base_socket, bc)
+                                if layer_i == 2:
+                                    fac2_sock = fac_l
+                                    stats["blend_wired"] += 1
                             except Exception:
                                 pass
-
-                    c3_path = str(tex_params.get("g_tColor3") or "")
-                    c3_png = _find_vtex_png(world_dir, c3_path, map_texture_max_size, vtex_index)
-                    c3_differs_grade = (
-                        vec_params.get("g_vAlbedoContrastSaturationBrightness3") is not None
-                        or vec_params.get("g_vColorTint3") is not None
-                    )
-                    if c3_png is not None and (
-                        Path(c3_path).stem.casefold() not in {c1_stem, Path(c2_path).stem.casefold()}
-                        or c3_differs_grade
-                    ):
-                        try:
-                            c3_img = bpy.data.images.load(str(c3_png), check_existing=True)
-                            tex3 = nt.nodes.new("ShaderNodeTexImage")
-                            tex3.image = c3_img
-                            tex3.location = (-560, 40)
-                            _apply_biplanar_if_enabled(tex3, 3)
-                            sep_vc3 = _get_blend_channels()
-                            fac3 = _blend_factor_with_reveal(sep_vc3.outputs["Green"], "g_tRevealMask3", 340)
-                            c3_graded = _apply_layer_grade(tex3.outputs["Color"], 3, 40)
-                            mix3 = nt.nodes.new("ShaderNodeMix")
-                            mix3.data_type = "RGBA"
-                            mix3.location = (-20, 220)
-                            nt.links.new(fac3, mix3.inputs[0])
-                            nt.links.new(base_socket, mix3.inputs[6])
-                            nt.links.new(c3_graded, mix3.inputs[7])
-                            nt.links.new(mix3.outputs[2], bc)
-                            base_socket = mix3.outputs[2]
-                        except Exception:
-                            pass
+                        if layer_i == 2 and fac2_sock is not None:
+                            n1_stem = Path(str(tex_params.get("g_tNormalRoughness1") or "")).stem.casefold()
+                            n2_path = str(tex_params.get("g_tNormalRoughness2") or "")
+                            n2_png = _find_vtex_png(world_dir, n2_path, map_texture_max_size, vtex_index)
+                            nrm_in = bsdf.inputs.get("Normal")
+                            if n2_png is not None and Path(n2_path).stem.casefold() != n1_stem and nrm_in is not None and nrm_in.is_linked:
+                                try:
+                                    n2_tex = _load_tex_node(nt, n2_png, (-560, -240), non_color=True)
+                                    _apply_biplanar_if_enabled(n2_tex, 2)
+                                    n2_map = b.node("ShaderNodeNormalMap", (-320, -240), inputs={"Color": n2_tex.outputs["Color"]})
+                                    b.link(b.mix("VECTOR", fac2_sock, nrm_in.links[0].from_socket, n2_map.outputs["Normal"], (-120, -240)), nrm_in)
+                                except Exception:
+                                    pass
 
                     if bool(int_params.get("F_UV_OVERLAY")) and bc is not None and base_socket is not None:
-                        uv_ov_png = _find_vtex_png(
-                            world_dir, str(tex_params.get("g_tColorOverlay") or ""), map_texture_max_size, vtex_index
-                        )
+                        uv_ov_png = _find_vtex_png(world_dir, str(tex_params.get("g_tColorOverlay") or ""), map_texture_max_size, vtex_index)
                         if uv_ov_png is not None:
                             try:
-                                uvo_img = bpy.data.images.load(str(uv_ov_png), check_existing=True)
-                                uvo_tex = nt.nodes.new("ShaderNodeTexImage")
-                                uvo_tex.image = uvo_img
-                                uvo_tex.location = (-560, -40)
+                                uvo_tex = _load_tex_node(nt, uv_ov_png, (-560, -40))
                                 if bool(int_params.get("g_bUseSecondaryUvForOverlay")) and len(obj.data.uv_layers) >= 2:
-                                    uvo_uv = nt.nodes.new("ShaderNodeUVMap")
-                                    uvo_uv.uv_map = obj.data.uv_layers[1].name
-                                    uvo_uv.location = (-780, -40)
-                                    nt.links.new(uvo_uv.outputs["UV"], uvo_tex.inputs["Vector"])
-                                sep_ov = _get_blend_channels()
-                                ov_str = float(float_params.get("g_flOverlayStrength1") or 0.45)
-                                ov_str = max(0.0, min(1.0, ov_str))
-                                ov_mul = nt.nodes.new("ShaderNodeMath")
-                                ov_mul.operation = "MULTIPLY"
-                                ov_mul.use_clamp = True
-                                ov_mul.inputs[1].default_value = ov_str
-                                ov_mul.location = (-340, -40)
-                                nt.links.new(sep_ov.outputs["Blue"], ov_mul.inputs[0])
-                                ov_mix = nt.nodes.new("ShaderNodeMix")
-                                ov_mix.data_type = "RGBA"
-                                ov_mix.blend_type = "OVERLAY"
-                                ov_mix.location = (-20, 140)
-                                nt.links.new(ov_mul.outputs[0], ov_mix.inputs[0])
-                                nt.links.new(base_socket, ov_mix.inputs[6])
-                                nt.links.new(uvo_tex.outputs["Color"], ov_mix.inputs[7])
-                                nt.links.new(ov_mix.outputs[2], bc)
-                                base_socket = ov_mix.outputs[2]
+                                    uvo_uv = b.node("ShaderNodeUVMap", (-780, -40), props={"uv_map": obj.data.uv_layers[1].name})
+                                    b.link(uvo_uv.outputs["UV"], uvo_tex.inputs["Vector"])
+                                ov_str = max(0.0, min(1.0, float(float_params.get("g_flOverlayStrength1") or 0.45)))
+                                ov_mul = b.m("MULTIPLY", _get_blend_channels().outputs["Blue"], ov_str, loc=(-340, -40), clamp=True)
+                                base_socket = b.mix("RGBA", ov_mul, base_socket, uvo_tex.outputs["Color"], (-20, 140), blend="OVERLAY")
+                                b.link(base_socket, bc)
                             except Exception:
                                 pass
 
                 if (
                     bool(int_params.get("F_WORLD_OVERLAY"))
-                    and bc is not None
-                    and base_socket is not None
-                    and world_dir is not None
-                    and not is_parallax
+                    and bc is not None and base_socket is not None and world_dir is not None and not is_parallax
                 ):
-                    wov_png = _find_vtex_png(
-                        world_dir, str(tex_params.get("g_tColorWorldOverlay") or ""), map_texture_max_size, vtex_index
-                    )
+                    wov_png = _find_vtex_png(world_dir, str(tex_params.get("g_tColorWorldOverlay") or ""), map_texture_max_size, vtex_index)
                     if wov_png is not None:
                         try:
-                            wov_img = bpy.data.images.load(str(wov_png), check_existing=True)
-                            wov_tiling_u = float(float_params.get("g_flWorldOverlayTiling") or 720.0)
-                            wov_inv_m = 1.0 / max(1.0, wov_tiling_u * SOURCE_METRES)
-                            wov_str = float(float_params.get("g_flWorldOverlayStrength1") or 0.55)
-                            wov_str = max(0.0, min(1.0, wov_str)) * 0.55
+                            wov_str = max(0.0, min(1.0, float(float_params.get("g_flWorldOverlayStrength1") or 0.55))) * 0.55
                             if wov_str > 0.02:
-                                w_geom = nt.nodes.new("ShaderNodeNewGeometry")
-                                w_geom.location = (-780, -340)
-                                w_sc = nt.nodes.new("ShaderNodeVectorMath")
-                                w_sc.operation = "SCALE"
-                                w_sc.inputs[3].default_value = wov_inv_m
-                                w_sc.location = (-600, -340)
-                                nt.links.new(w_geom.outputs["Position"], w_sc.inputs[0])
-                                w_tex = nt.nodes.new("ShaderNodeTexImage")
-                                w_tex.image = wov_img
-                                w_tex.projection = "BOX"
-                                w_tex.projection_blend = 0.25
-                                w_tex.location = (-400, -340)
-                                nt.links.new(w_sc.outputs["Vector"], w_tex.inputs["Vector"])
-                                w_mix = nt.nodes.new("ShaderNodeMix")
-                                w_mix.data_type = "RGBA"
-                                w_mix.blend_type = "OVERLAY"
-                                w_mix.inputs[0].default_value = wov_str
-                                w_mix.location = (-120, 120)
-                                nt.links.new(base_socket, w_mix.inputs[6])
-                                nt.links.new(w_tex.outputs["Color"], w_mix.inputs[7])
-                                nt.links.new(w_mix.outputs[2], bc)
-                                base_socket = w_mix.outputs[2]
+                                wov_inv_m = 1.0 / max(1.0, float(float_params.get("g_flWorldOverlayTiling") or 720.0) * SOURCE_METRES)
+                                w_geom = b.node("ShaderNodeNewGeometry", (-780, -340))
+                                w_sc = b.v("SCALE", w_geom.outputs["Position"], wov_inv_m, (-600, -340))
+                                w_tex = _load_tex_node(nt, wov_png, (-400, -340), props={"projection": "BOX", "projection_blend": 0.25})
+                                b.link(w_sc, w_tex.inputs["Vector"])
+                                base_socket = b.mix("RGBA", wov_str, base_socket, w_tex.outputs["Color"], (-120, 120), blend="OVERLAY")
+                                b.link(base_socket, bc)
                         except Exception:
                             pass
 
                 if is_parallax and bc is not None:
                     is_window_off = ("_off" in mat_low) or ("backdrop" in mat_low)
-                    c2_png = _find_vtex_png(
-                        world_dir, str(tex_params.get("g_tColor2") or ""), map_texture_max_size, vtex_index
-                    )
-                    c3_png = _find_vtex_png(
-                        world_dir, str(tex_params.get("g_tColor3") or ""), map_texture_max_size, vtex_index
-                    )
-                    mask1_png = _find_vtex_png(
-                        world_dir, str(tex_params.get("g_tMask") or ""), map_texture_max_size, vtex_index
-                    )
-                    mask2_png = _find_vtex_png(
-                        world_dir, str(tex_params.get("g_tMask2") or ""), map_texture_max_size, vtex_index
+                    c2_png, c3_png, mask1_png, mask2_png = (
+                        _find_vtex_png(world_dir, str(tex_params.get(k) or ""), map_texture_max_size, vtex_index)
+                        for k in ("g_tColor2", "g_tColor3", "g_tMask", "g_tMask2")
                     )
 
                     def _make_tint_em(tex_node, level: float, tint_vec, y_loc: int):
                         if level <= 0.005:
                             return None
-                        tr, tg, tb = 1.0, 1.0, 1.0
-                        if isinstance(tint_vec, (list, tuple)) and len(tint_vec) >= 3:
-                            tr, tg, tb = float(tint_vec[0]), float(tint_vec[1]), float(tint_vec[2])
+                        tr, tg, tb = (float(tint_vec[0]), float(tint_vec[1]), float(tint_vec[2])) if isinstance(tint_vec, (list, tuple)) and len(tint_vec) >= 3 else (1.0, 1.0, 1.0)
                         lin_t = (_srgb_to_linear(tr) * level, _srgb_to_linear(tg) * level, _srgb_to_linear(tb) * level)
-                        m_a = nt.nodes.new("ShaderNodeVectorMath")
-                        m_a.operation = "SCALE"
-                        m_a.location = (-360, y_loc)
-                        nt.links.new(tex_node.outputs["Color"], m_a.inputs[0])
-                        nt.links.new(tex_node.outputs["Alpha"], m_a.inputs[3])
-                        m_t = nt.nodes.new("ShaderNodeVectorMath")
-                        m_t.operation = "MULTIPLY"
-                        m_t.inputs[1].default_value = lin_t
-                        m_t.location = (-200, y_loc)
-                        nt.links.new(m_a.outputs["Vector"], m_t.inputs[0])
-                        return m_t.outputs["Vector"]
+                        return b.v("MULTIPLY", b.v("SCALE", tex_node.outputs["Color"], tex_node.outputs["Alpha"], (-360, y_loc)), lin_t, (-200, y_loc))
 
-                    uv1_node = None
-                    if len(obj.data.uv_layers) >= 2:
-                        uv1_node = nt.nodes.new("ShaderNodeUVMap")
-                        uv1_node.uv_map = obj.data.uv_layers[1].name
-                        uv1_node.location = (-820, -140)
+                    uv1_node = b.node("ShaderNodeUVMap", (-820, -140), props={"uv_map": obj.data.uv_layers[1].name}) if len(obj.data.uv_layers) >= 2 else None
+                    l_texs = []
+                    for png_l, y_l, sec_key in ((c2_png, -80, "g_bLayer2UseSecondaryUV"), (c3_png, -340, "g_bLayer3UseSecondaryUV")):
+                        tex_l = None
+                        if png_l is not None and not is_window_off:
+                            try:
+                                tex_l = _load_tex_node(nt, png_l, (-580, y_l))
+                                if bool(int_params.get(sec_key)) and uv1_node is not None:
+                                    b.link(uv1_node.outputs["UV"], tex_l.inputs["Vector"])
+                            except Exception:
+                                tex_l = None
+                        l_texs.append(tex_l)
+                    l2_tex, l3_tex = l_texs
 
-                    l2_tex = None
-                    l3_tex = None
-                    if c2_png is not None and not is_window_off:
-                        try:
-                            l2_tex = nt.nodes.new("ShaderNodeTexImage")
-                            l2_tex.image = bpy.data.images.load(str(c2_png), check_existing=True)
-                            l2_tex.location = (-580, -80)
-                            if bool(int_params.get("g_bLayer2UseSecondaryUV")) and uv1_node is not None:
-                                nt.links.new(uv1_node.outputs["UV"], l2_tex.inputs["Vector"])
-                        except Exception:
-                            l2_tex = None
-                    if c3_png is not None and not is_window_off:
-                        try:
-                            l3_tex = nt.nodes.new("ShaderNodeTexImage")
-                            l3_tex.image = bpy.data.images.load(str(c3_png), check_existing=True)
-                            l3_tex.location = (-580, -340)
-                            if bool(int_params.get("g_bLayer3UseSecondaryUV")) and uv1_node is not None:
-                                nt.links.new(uv1_node.outputs["UV"], l3_tex.inputs["Vector"])
-                        except Exception:
-                            l3_tex = None
-
-                    em_lvl2 = float(float_params.get("g_flEmissiveLevel2") or 0.0)
-                    em_lvl3 = float(float_params.get("g_flEmissiveLevel3") or 0.0)
-                    m2_const = vec_params.get("TextureSelfIllumMask2")
-                    if isinstance(m2_const, (list, tuple)) and len(m2_const) >= 3 and max(float(v) for v in m2_const[:3]) < 0.01:
-                        em_lvl2 = 0.0
-                    m3_const = vec_params.get("TextureLayer3SelfIllumMask")
-                    if isinstance(m3_const, (list, tuple)) and len(m3_const) >= 3 and max(float(v) for v in m3_const[:3]) < 0.01:
-                        em_lvl3 = 0.0
-                    l2_em = _make_tint_em(l2_tex, em_lvl2, vec_params.get("g_vEmissiveTint2"), -160) if l2_tex else None
-                    l3_em = _make_tint_em(l3_tex, em_lvl3, vec_params.get("g_vEmissiveTint3"), -400) if l3_tex else None
+                    em_lvls = []
+                    for lvl_k, const_k in (("g_flEmissiveLevel2", "TextureSelfIllumMask2"), ("g_flEmissiveLevel3", "TextureLayer3SelfIllumMask")):
+                        lvl = float(float_params.get(lvl_k) or 0.0)
+                        mc = vec_params.get(const_k)
+                        if isinstance(mc, (list, tuple)) and len(mc) >= 3 and max(float(v) for v in mc[:3]) < 0.01:
+                            lvl = 0.0
+                        em_lvls.append(lvl)
+                    l2_em = _make_tint_em(l2_tex, em_lvls[0], vec_params.get("g_vEmissiveTint2"), -160) if l2_tex else None
+                    l3_em = _make_tint_em(l3_tex, em_lvls[1], vec_params.get("g_vEmissiveTint3"), -400) if l3_tex else None
 
                     m2_sock = None
                     if mask2_png is not None and l2_tex is not None and l3_tex is not None:
                         try:
-                            m2_img = bpy.data.images.load(str(mask2_png), check_existing=True)
-                            try:
-                                m2_img.colorspace_settings.name = "Non-Color"
-                            except TypeError:
-                                pass
-                            m2_tex = nt.nodes.new("ShaderNodeTexImage")
-                            m2_tex.image = m2_img
-                            m2_tex.location = (-580, -560)
+                            m2_tex = _load_tex_node(nt, mask2_png, (-580, -560), non_color=True)
                             if bool(int_params.get("g_bLayer2UseSecondaryUV")) and uv1_node is not None:
-                                nt.links.new(uv1_node.outputs["UV"], m2_tex.inputs["Vector"])
+                                b.link(uv1_node.outputs["UV"], m2_tex.inputs["Vector"])
                             m2_sock = m2_tex.outputs["Color"]
                         except Exception:
                             m2_sock = None
 
-                    int_col_sock = None
-                    if l2_tex is not None and l3_tex is not None:
-                        m_int = nt.nodes.new("ShaderNodeMix")
-                        m_int.data_type = "RGBA"
-                        m_int.inputs[0].default_value = 0.65
-                        m_int.location = (-40, -100)
-                        if m2_sock is not None:
-                            nt.links.new(m2_sock, m_int.inputs[0])
-                        nt.links.new(l3_tex.outputs["Color"], m_int.inputs[6])
-                        nt.links.new(l2_tex.outputs["Color"], m_int.inputs[7])
-                        int_col_sock = m_int.outputs[2]
-                    elif l2_tex is not None:
-                        int_col_sock = l2_tex.outputs["Color"]
-                    elif l3_tex is not None:
-                        int_col_sock = l3_tex.outputs["Color"]
+                    def _mix_opt(a, b_val, fac, loc):
+                        if a is not None and b_val is not None:
+                            return b.mix("RGBA", fac, b_val, a, loc)
+                        return a if a is not None else b_val
 
-                    int_em_sock = None
-                    if l2_em is not None and l3_em is not None:
-                        me_int = nt.nodes.new("ShaderNodeMix")
-                        me_int.data_type = "RGBA"
-                        me_int.inputs[0].default_value = 0.65
-                        me_int.location = (-40, -280)
-                        if m2_sock is not None:
-                            nt.links.new(m2_sock, me_int.inputs[0])
-                        nt.links.new(l3_em, me_int.inputs[6])
-                        nt.links.new(l2_em, me_int.inputs[7])
-                        int_em_sock = me_int.outputs[2]
-                    elif l2_em is not None:
-                        int_em_sock = l2_em
-                    elif l3_em is not None:
-                        int_em_sock = l3_em
+                    int_col_sock = _mix_opt(l2_tex.outputs["Color"] if l2_tex else None, l3_tex.outputs["Color"] if l3_tex else None, m2_sock if m2_sock is not None else 0.65, (-40, -100))
+                    int_em_sock = _mix_opt(l2_em, l3_em, m2_sock if m2_sock is not None else 0.65, (-40, -280))
 
-                    # Layer 1 front frosted glass mask: g_tMask == Layer 1 opacity, (1 - g_tMask) == interior transmit!
                     m1_sock = None
                     if mask1_png is not None:
                         try:
-                            m1_img = bpy.data.images.load(str(mask1_png), check_existing=True)
-                            try:
-                                m1_img.colorspace_settings.name = "Non-Color"
-                            except TypeError:
-                                pass
-                            m1_tex = nt.nodes.new("ShaderNodeTexImage")
-                            m1_tex.image = m1_img
-                            m1_tex.location = (-580, 180)
-                            m1_sock = m1_tex.outputs["Color"]
+                            m1_sock = _load_tex_node(nt, mask1_png, (-580, 180), non_color=True).outputs["Color"]
                         except Exception:
                             m1_sock = None
 
                     if int_col_sock is not None and base_socket is not None:
-                        mix_win = nt.nodes.new("ShaderNodeMix")
-                        mix_win.data_type = "RGBA"
-                        mix_win.inputs[0].default_value = 0.25
-                        mix_win.location = (120, 80)
-                        if m1_sock is not None:
-                            nt.links.new(m1_sock, mix_win.inputs[0])
-                        nt.links.new(int_col_sock, mix_win.inputs[6])
-                        nt.links.new(base_socket, mix_win.inputs[7])
-                        nt.links.new(mix_win.outputs[2], bc)
-                        base_socket = mix_win.outputs[2]
+                        base_socket = b.mix("RGBA", m1_sock if m1_sock is not None else 0.25, int_col_sock, base_socket, (120, 80))
+                        b.link(base_socket, bc)
 
-                    em_col = bsdf.inputs.get("Emission Color")
-                    em_str = bsdf.inputs.get("Emission Strength")
+                    em_col, em_str = bsdf.inputs.get("Emission Color"), bsdf.inputs.get("Emission Strength")
                     if em_col is not None and em_str is not None:
                         if is_window_off or int_em_sock is None:
                             em_str.default_value = 0.0
                         else:
                             bloom_amt = float(float_params.get("g_flOverrideBloomAmount1") or 1.0)
                             em_boost = max(0.65, min(1.35, 0.72 + (0.08 * bloom_amt if bool(int_params.get("F_OVERRIDE_BLOOM_AMOUNT")) else 0.0)))
-                            if m1_sock is not None:
-                                inv_m1 = nt.nodes.new("ShaderNodeMath")
-                                inv_m1.operation = "SUBTRACT"
-                                inv_m1.inputs[0].default_value = 1.0
-                                inv_m1.use_clamp = True
-                                inv_m1.location = (-40, 120)
-                                nt.links.new(m1_sock, inv_m1.inputs[1])
-                                em_vis = nt.nodes.new("ShaderNodeVectorMath")
-                                em_vis.operation = "SCALE"
-                                em_vis.location = (140, -240)
-                                nt.links.new(int_em_sock, em_vis.inputs[0])
-                                nt.links.new(inv_m1.outputs[0], em_vis.inputs[3])
-                                nt.links.new(em_vis.outputs["Vector"], em_col)
-                            else:
-                                nt.links.new(int_em_sock, em_col)
+                            em_out = b.v("SCALE", int_em_sock, b.m("SUBTRACT", 1.0, m1_sock, loc=(-40, 120), clamp=True), (140, -240)) if m1_sock is not None else int_em_sock
+                            b.link(em_out, em_col)
                             em_str.default_value = em_boost
                     if "backdrop" not in mat_low:
-                        coat = bsdf.inputs.get("Coat Weight")
-                        if coat is not None:
-                            coat.default_value = 0.45
-                        ior = bsdf.inputs.get("IOR")
-                        if ior is not None:
-                            ior.default_value = 1.52
-                        rough = bsdf.inputs.get("Roughness")
-                        if rough is not None and not rough.is_linked:
-                            rough.default_value = 0.06
+                        for s_name, s_val, only_unlinked in (("Coat Weight", 0.45, False), ("IOR", 1.52, False), ("Roughness", 0.06, True)):
+                            sk = bsdf.inputs.get(s_name)
+                            if sk is not None and (not only_unlinked or not sk.is_linked):
+                                sk.default_value = s_val
                     stats["parallax_wired"] += 1
 
                 if bc is not None and base_socket is not None and not is_parallax:
                     acsb = vec_params.get("g_vAlbedoContrastSaturationBrightness1")
                     if isinstance(acsb, (list, tuple)) and len(acsb) >= 3:
-                        sat_v = max(0.0, min(2.0, float(acsb[1])))
-                        bri_v = max(0.15, min(2.0, float(acsb[2])))
+                        sat_v, bri_v = max(0.0, min(2.0, float(acsb[1]))), max(0.15, min(2.0, float(acsb[2])))
                         if abs(sat_v - 1.0) > 0.03 or abs(bri_v - 1.0) > 0.03:
-                            hsv = nt.nodes.new("ShaderNodeHueSaturation")
-                            hsv.inputs["Saturation"].default_value = sat_v
-                            hsv.inputs["Value"].default_value = bri_v
-                            hsv.location = (-160, 260)
-                            nt.links.new(base_socket, hsv.inputs["Color"])
-                            nt.links.new(hsv.outputs["Color"], bc)
-                            base_socket = hsv.outputs["Color"]
+                            base_socket = b.node("ShaderNodeHueSaturation", (-160, 260), inputs={"Saturation": sat_v, "Value": bri_v, "Color": base_socket}).outputs["Color"]
+                            b.link(base_socket, bc)
 
                 if bc is not None and base_socket is not None and world_dir is not None and not is_parallax:
-                    ao_png = _find_vtex_png(
-                        world_dir, str(tex_params.get("g_tAmbientOcclusion") or ""), map_texture_max_size, vtex_index
-                    )
+                    ao_png = _find_vtex_png(world_dir, str(tex_params.get("g_tAmbientOcclusion") or ""), map_texture_max_size, vtex_index)
                     if ao_png is not None:
                         try:
-                            ao_img = bpy.data.images.load(str(ao_png), check_existing=True)
-                            try:
-                                ao_img.colorspace_settings.name = "Non-Color"
-                            except TypeError:
-                                pass
-                            ao_tex = nt.nodes.new("ShaderNodeTexImage")
-                            ao_tex.image = ao_img
-                            ao_tex.location = (-360, 320)
-                            ao_mul = nt.nodes.new("ShaderNodeMix")
-                            ao_mul.data_type = "RGBA"
-                            ao_mul.blend_type = "MULTIPLY"
-                            ao_mul.inputs[0].default_value = 0.85
-                            ao_mul.location = (-140, 220)
-                            nt.links.new(base_socket, ao_mul.inputs[6])
-                            nt.links.new(ao_tex.outputs["Color"], ao_mul.inputs[7])
-                            nt.links.new(ao_mul.outputs[2], bc)
-                            base_socket = ao_mul.outputs[2]
+                            ao_tex = _load_tex_node(nt, ao_png, (-360, 320), non_color=True)
+                            base_socket = b.mix("RGBA", 0.85, base_socket, ao_tex.outputs["Color"], (-140, 220), blend="MULTIPLY")
+                            b.link(base_socket, bc)
                         except Exception:
                             pass
 
                 if bc is not None and base_socket is not None and not is_parallax:
-                    tint = vec_params.get("g_vColorTint1") or vec_params.get("g_vColorTint")
-                    if isinstance(tint, (list, tuple)) and len(tint) >= 3:
-                        tr, tg, tb = float(tint[0]), float(tint[1]), float(tint[2])
+                    tint_lin = _non_trivial_tint(vec_params.get("g_vColorTint1") or vec_params.get("g_vColorTint"), check_max_one=True)
+                    if tint_lin is not None:
                         tmask_raw = str(tex_params.get("g_tTintMask1") or tex_params.get("g_tTintMask") or "")
-                        tmask_png = (
-                            _find_vtex_png(world_dir, tmask_raw, map_texture_max_size, vtex_index)
-                            if tmask_raw and "default_" not in tmask_raw.casefold()
-                            else None
-                        )
+                        tmask_png = _find_vtex_png(world_dir, tmask_raw, map_texture_max_size, vtex_index) if tmask_raw and "default_" not in tmask_raw.casefold() else None
                         tmask_vec = vec_params.get("TextureTintMask1") or vec_params.get("TextureTintMask")
                         tmask_disabled = (
-                            bool(int_params.get("F_TINT_MASK"))
-                            and tmask_png is None
-                            and isinstance(tmask_vec, (list, tuple))
-                            and len(tmask_vec) >= 3
+                            bool(int_params.get("F_TINT_MASK")) and tmask_png is None
+                            and isinstance(tmask_vec, (list, tuple)) and len(tmask_vec) >= 3
                             and max(float(v) for v in tmask_vec[:3]) < 0.01
                         )
-                        if (
-                            not tmask_disabled
-                            and max(tr, tg, tb) > 0.02
-                            and min(tr, tg, tb) < 0.98
-                            and max(tr, tg, tb) <= 1.01
-                        ):
-                            mul = nt.nodes.new("ShaderNodeMix")
-                            mul.data_type = "RGBA"
-                            mul.blend_type = "MULTIPLY"
-                            mul.inputs[0].default_value = 1.0
-                            mul.inputs[7].default_value = (
-                                _srgb_to_linear(tr), _srgb_to_linear(tg), _srgb_to_linear(tb), 1.0
-                            )
-                            mul.location = (-100, 180)
+                        if not tmask_disabled:
+                            tmask_fac = 1.0
                             if tmask_png is not None:
                                 try:
-                                    tm_img = bpy.data.images.load(str(tmask_png), check_existing=True)
-                                    try:
-                                        tm_img.colorspace_settings.name = "Non-Color"
-                                    except TypeError:
-                                        pass
-                                    tm_tex = nt.nodes.new("ShaderNodeTexImage")
-                                    tm_tex.image = tm_img
-                                    tm_tex.location = (-360, 120)
-                                    nt.links.new(tm_tex.outputs["Color"], mul.inputs[0])
+                                    tmask_fac = _load_tex_node(nt, tmask_png, (-360, 120), non_color=True).outputs["Color"]
                                 except Exception:
                                     pass
-                            nt.links.new(base_socket, mul.inputs[6])
-                            nt.links.new(mul.outputs[2], bc)
-                            base_socket = mul.outputs[2]
+                            base_socket = b.mix("RGBA", tmask_fac, base_socket, tint_lin, (-100, 180), blend="MULTIPLY")
+                            b.link(base_socket, bc)
                             stats["tint_wired"] += 1
 
                 is_matte_ground = any(
@@ -2501,135 +1714,67 @@ def _upgrade_source2_materials(
                     r_min = 0.24 if is_matte_ground else (0.22 if is_painted_metal else 0.05)
                     if abs(rc - 1.0) > 0.03 or abs(rb) > 0.03:
                         if rough.is_linked:
-                            r_src = rough.links[0].from_socket
-                            r_ma = nt.nodes.new("ShaderNodeMath")
-                            r_ma.operation = "MULTIPLY_ADD"
-                            r_ma.inputs[1].default_value = rc
-                            r_ma.inputs[2].default_value = 0.5 * (1.0 - rc) + rb
-                            r_ma.location = (-160, -80)
-                            nt.links.new(r_src, r_ma.inputs[0])
-                            r_cl = nt.nodes.new("ShaderNodeClamp")
-                            r_cl.inputs["Min"].default_value = r_min
-                            r_cl.inputs["Max"].default_value = 0.96
-                            r_cl.location = (0, -80)
-                            nt.links.new(r_ma.outputs[0], r_cl.inputs["Value"])
-                            nt.links.new(r_cl.outputs["Result"], rough)
+                            r_ma = b.m("MULTIPLY_ADD", rough.links[0].from_socket, rc, 0.5 * (1.0 - rc) + rb, loc=(-160, -80))
+                            r_cl = b.node("ShaderNodeClamp", (0, -80), inputs={"Value": r_ma, "Min": r_min, "Max": 0.96})
+                            b.link(r_cl.outputs["Result"], rough)
                         else:
-                            r_val = (float(rough.default_value) - 0.5) * rc + 0.5 + rb
-                            rough.default_value = max(r_min, min(0.96, r_val))
+                            rough.default_value = max(r_min, min(0.96, (float(rough.default_value) - 0.5) * rc + 0.5 + rb))
                         stats["roughness_tuned"] = stats.get("roughness_tuned", 0) + 1
 
-                met_in = bsdf.inputs.get("Metallic")
-                coat_w = bsdf.inputs.get("Coat Weight")
-                coat_r = bsdf.inputs.get("Coat Roughness")
-                coat_ior = bsdf.inputs.get("Coat IOR")
+                met_in, coat_w, coat_r, coat_ior = (bsdf.inputs.get(k) for k in ("Metallic", "Coat Weight", "Coat Roughness", "Coat IOR"))
                 if is_simple and not is_parallax:
                     if "simple_metal" in mat_low:
-                        if met_in is not None and not met_in.is_linked:
-                            met_in.default_value = 0.88
-                        if rough is not None and not rough.is_linked:
-                            rough.default_value = 0.28
+                        for sk, v in ((met_in, 0.88), (rough, 0.28)):
+                            if sk is not None and not sk.is_linked:
+                                sk.default_value = v
                     elif "simple_prop_painted" in mat_low:
-                        if met_in is not None and not met_in.is_linked:
-                            met_in.default_value = 0.12
-                        if rough is not None and not rough.is_linked:
-                            rough.default_value = 0.18
-                        if coat_w is not None:
-                            coat_w.default_value = 0.65
-                        if coat_r is not None:
-                            coat_r.default_value = 0.06
-                        if coat_ior is not None:
-                            coat_ior.default_value = 1.50
+                        for sk, v, ul in ((met_in, 0.12, True), (rough, 0.18, True), (coat_w, 0.65, False), (coat_r, 0.06, False), (coat_ior, 1.50, False)):
+                            if sk is not None and (not ul or not sk.is_linked):
+                                sk.default_value = v
                     elif rough is not None and not rough.is_linked and float(rough.default_value) >= 0.95:
                         rough.default_value = 0.72 if "wood" in mat_low else 0.55
 
                 mcb = vec_params.get("g_vLayerMetalnessContrastBrightness1")
-                if (
-                    met_in is not None
-                    and isinstance(mcb, (list, tuple))
-                    and len(mcb) >= 2
-                    and not is_matte_ground
-                    and not is_parallax
-                ):
+                if met_in is not None and isinstance(mcb, (list, tuple)) and len(mcb) >= 2 and not is_matte_ground and not is_parallax:
                     mc, mb = float(mcb[0]), float(mcb[1])
                     if abs(mc - 1.0) > 0.03 or abs(mb) > 0.03:
                         if met_in.is_linked:
-                            m_src = met_in.links[0].from_socket
-                            m_ma = nt.nodes.new("ShaderNodeMath")
-                            m_ma.operation = "MULTIPLY_ADD"
-                            m_ma.inputs[1].default_value = mc
-                            m_ma.inputs[2].default_value = 0.5 * (1.0 - mc) + mb
-                            m_ma.use_clamp = True
-                            m_ma.location = (-120, 40)
-                            nt.links.new(m_src, m_ma.inputs[0])
-                            nt.links.new(m_ma.outputs[0], met_in)
+                            b.link(b.m("MULTIPLY_ADD", met_in.links[0].from_socket, mc, 0.5 * (1.0 - mc) + mb, loc=(-120, 40), clamp=True), met_in)
                         else:
-                            m_val = (float(met_in.default_value) - 0.5) * mc + 0.5 + mb
-                            met_in.default_value = max(0.0, min(1.0, m_val))
+                            met_in.default_value = max(0.0, min(1.0, (float(met_in.default_value) - 0.5) * mc + 0.5 + mb))
                         stats["metalness_tuned"] = stats.get("metalness_tuned", 0) + 1
 
                 if bool(int_params.get("F_CLEAR_COAT")) and not is_parallax:
                     cc_vec = vec_params.get("TextureClearCoatRoughness1") or vec_params.get("TextureClearCoatRoughness")
-                    cc_rough = (
-                        max(0.03, min(0.45, float(cc_vec[0])))
-                        if isinstance(cc_vec, (list, tuple)) and len(cc_vec) >= 1
-                        else 0.08
-                    )
-                    if coat_w is not None:
-                        coat_w.default_value = 1.0
-                    if coat_r is not None:
-                        coat_r.default_value = cc_rough
-                    if coat_ior is not None:
-                        coat_ior.default_value = 1.50
+                    cc_rough = max(0.03, min(0.45, float(cc_vec[0]))) if isinstance(cc_vec, (list, tuple)) and len(cc_vec) >= 1 else 0.08
+                    for sk, v in ((coat_w, 1.0), (coat_r, cc_rough), (coat_ior, 1.50)):
+                        if sk is not None:
+                            sk.default_value = v
                     stats["clearcoat_wired"] = stats.get("clearcoat_wired", 0) + 1
-                elif is_opaque_glass and any(
-                    tok in mat_low for tok in ("car_", "truck_", "vehicle", "vechicle", "taxi", "bus")
-                ):
-                    if coat_w is not None:
-                        coat_w.default_value = 1.0
-                    if coat_r is not None:
-                        coat_r.default_value = 0.05
-                    if coat_ior is not None:
-                        coat_ior.default_value = 1.50
-                elif is_emissive_lamp_glass:
-                    if coat_w is not None:
-                        coat_w.default_value = 0.75
-                    if coat_r is not None:
-                        coat_r.default_value = 0.08
+                elif is_emissive_lamp_glass and not any(tok in mat_low for tok in ("car_", "truck_", "vehicle", "vechicle", "taxi", "bus")):
+                    for sk, v in ((coat_w, 0.75), (coat_r, 0.08)):
+                        if sk is not None:
+                            sk.default_value = v
                 elif is_opaque_glass:
-                    if coat_w is not None:
-                        coat_w.default_value = 1.0
-                    if coat_r is not None:
-                        coat_r.default_value = 0.05
-                    if coat_ior is not None:
-                        coat_ior.default_value = 1.50
+                    for sk, v in ((coat_w, 1.0), (coat_r, 0.05), (coat_ior, 1.50)):
+                        if sk is not None:
+                            sk.default_value = v
 
-                em_str = bsdf.inputs.get("Emission Strength")
-                em_col = bsdf.inputs.get("Emission Color")
+                em_str, em_col = bsdf.inputs.get("Emission Strength"), bsdf.inputs.get("Emission Color")
                 if not is_parallax and em_str is not None and em_col is not None:
                     em_img_name = ""
                     if em_col.is_linked:
                         src_em = em_col.links[0].from_node
                         if src_em.type == "TEX_IMAGE" and src_em.image is not None:
                             em_img_name = src_em.image.name.casefold()
-                    self_illum_on = bool(int_params.get("F_SELF_ILLUM"))
                     tsm_vec = vec_params.get("TextureSelfIllumMask1") or vec_params.get("TextureSelfIllumMask")
-                    const_mask_zero = (
-                        isinstance(tsm_vec, (list, tuple))
-                        and len(tsm_vec) >= 3
-                        and max(float(v) for v in tsm_vec[:3]) < 0.01
-                    )
-                    is_default_mask = any(
-                        tok in em_img_name
-                        for tok in ("default_mask", "default_selfillum", "default_tga", "default_white", "default_color")
-                    )
-                    if self_illum_on:
+                    const_mask_zero = isinstance(tsm_vec, (list, tuple)) and len(tsm_vec) >= 3 and max(float(v) for v in tsm_vec[:3]) < 0.01
+                    is_default_mask = any(tok in em_img_name for tok in ("default_mask", "default_selfillum", "default_tga", "default_white", "default_color"))
+                    if bool(int_params.get("F_SELF_ILLUM")):
                         raw_scale = float_params.get("g_flSelfIllumScale1")
                         if raw_scale is None:
                             raw_scale = float_params.get("g_flSelfIllumScale")
-                        if raw_scale is None:
-                            raw_scale = 1.5
-                        scale = float(raw_scale)
+                        scale = float(1.5 if raw_scale is None else raw_scale)
                         if scale <= 0.0 or (const_mask_zero and (is_default_mask or not em_col.is_linked)):
                             em_str.default_value = 0.0
                         else:
@@ -2645,69 +1790,26 @@ def _upgrade_source2_materials(
                                 raw_alb_f = float_params.get("g_flSelfIllumAlbedoFactor")
                             alb_f = max(0.0, min(1.0, float(raw_alb_f))) if raw_alb_f is not None else 0.0
                             if alb_f > 0.02 and base_socket is not None:
-                                alb_src = base_socket
-                                if alb_f < 0.98:
-                                    alb_mix = nt.nodes.new("ShaderNodeMix")
-                                    alb_mix.data_type = "RGBA"
-                                    alb_mix.inputs[0].default_value = alb_f
-                                    alb_mix.inputs[6].default_value = (1.0, 1.0, 1.0, 1.0)
-                                    alb_mix.location = (-260, -340)
-                                    nt.links.new(base_socket, alb_mix.inputs[7])
-                                    alb_src = alb_mix.outputs[2]
-                                if em_sock is not None and not is_default_mask:
-                                    alb_mul = nt.nodes.new("ShaderNodeMix")
-                                    alb_mul.data_type = "RGBA"
-                                    alb_mul.blend_type = "MULTIPLY"
-                                    alb_mul.inputs[0].default_value = 1.0
-                                    alb_mul.location = (-180, -340)
-                                    nt.links.new(em_sock, alb_mul.inputs[6])
-                                    nt.links.new(alb_src, alb_mul.inputs[7])
-                                    em_sock = alb_mul.outputs[2]
+                                alb_src = b.mix("RGBA", alb_f, (1.0, 1.0, 1.0, 1.0), base_socket, (-260, -340)) if alb_f < 0.98 else base_socket
+                                em_sock = b.mix("RGBA", 1.0, em_sock, alb_src, (-180, -340), blend="MULTIPLY") if (em_sock is not None and not is_default_mask) else alb_src
+                            lin_tint = _non_trivial_tint(vec_params.get("g_vSelfIllumTint1") or vec_params.get("g_vSelfIllumTint"))
+                            if lin_tint is not None:
+                                if em_sock is not None:
+                                    em_sock = b.mix("RGBA", 1.0, em_sock, lin_tint, (-80, -340), blend="MULTIPLY")
                                 else:
-                                    em_sock = alb_src
-                            elif em_sock is None:
-                                pass
-
-                            si_tint = vec_params.get("g_vSelfIllumTint1") or vec_params.get("g_vSelfIllumTint")
-                            if isinstance(si_tint, (list, tuple)) and len(si_tint) >= 3:
-                                sr, sg, sb = float(si_tint[0]), float(si_tint[1]), float(si_tint[2])
-                                if max(sr, sg, sb) > 0.02 and min(sr, sg, sb) < 0.98:
-                                    lin_tint = (_srgb_to_linear(sr), _srgb_to_linear(sg), _srgb_to_linear(sb), 1.0)
-                                    if em_sock is not None:
-                                        si_mul = nt.nodes.new("ShaderNodeMix")
-                                        si_mul.data_type = "RGBA"
-                                        si_mul.blend_type = "MULTIPLY"
-                                        si_mul.inputs[0].default_value = 1.0
-                                        si_mul.inputs[7].default_value = lin_tint
-                                        si_mul.location = (-80, -340)
-                                        nt.links.new(em_sock, si_mul.inputs[6])
-                                        em_sock = si_mul.outputs[2]
-                                    else:
-                                        em_col.default_value = (
-                                            float(em_col.default_value[0]) * lin_tint[0],
-                                            float(em_col.default_value[1]) * lin_tint[1],
-                                            float(em_col.default_value[2]) * lin_tint[2],
-                                            1.0,
-                                        )
+                                    em_col.default_value = tuple(float(em_col.default_value[i]) * lin_tint[i] for i in range(3)) + (1.0,)
                             if em_sock is not None:
-                                nt.links.new(em_sock, em_col)
+                                b.link(em_sock, em_col)
                     else:
                         layer_si1 = float(float_params.get("g_fLayerSelfIllumScale1") or 0.0)
                         ov_si_scale = float(float_params.get("g_flSelfIllumScale") or 0.0)
                         if layer_si1 > 0.08 and world_dir is not None and not is_overlay:
                             p1_raw = str(tex_params.get("g_tPacked1") or "")
-                            p1_png = (
-                                _find_vtex_png(world_dir, p1_raw, map_texture_max_size, vtex_index)
-                                if p1_raw and "default_" not in p1_raw.casefold()
-                                else None
-                            )
+                            p1_png = _find_vtex_png(world_dir, p1_raw, map_texture_max_size, vtex_index) if p1_raw and "default_" not in p1_raw.casefold() else None
                             if p1_png is not None:
                                 try:
-                                    p1_img = bpy.data.images.load(str(p1_png), check_existing=True)
-                                    try:
-                                        p1_img.colorspace_settings.name = "Non-Color"
-                                    except TypeError:
-                                        pass
+                                    p1_tex = _load_tex_node(nt, p1_png, (-440, -360), non_color=True)
+                                    p1_img = p1_tex.image
                                     img_ptr = p1_img.as_pointer()
                                     use_alpha_ch = packed_alpha_cache.get(img_ptr)
                                     if use_alpha_ch is None:
@@ -2719,152 +1821,63 @@ def _upgrade_source2_materials(
                                             p1_img.pixels.foreach_get(px_arr)
                                             use_alpha_ch = bool(float(px_arr[3::4].min()) < 0.98)
                                         packed_alpha_cache[img_ptr] = use_alpha_ch
-                                    p1_tex = nt.nodes.new("ShaderNodeTexImage")
-                                    p1_tex.image = p1_img
-                                    p1_tex.location = (-440, -360)
-                                    if use_alpha_ch:
-                                        mask_sock = p1_tex.outputs["Alpha"]
-                                    else:
-                                        sep_p1 = nt.nodes.new("ShaderNodeSeparateColor")
-                                        sep_p1.location = (-280, -360)
-                                        nt.links.new(p1_tex.outputs["Color"], sep_p1.inputs["Color"])
-                                        mask_sock = sep_p1.outputs["Red"]
+                                    mask_sock = (
+                                        p1_tex.outputs["Alpha"]
+                                        if use_alpha_ch
+                                        else b.node("ShaderNodeSeparateColor", (-280, -360), inputs={"Color": p1_tex.outputs["Color"]}).outputs["Red"]
+                                    )
                                     ltint = vec_params.get("g_vLayerSelfIllumTint1")
                                     if isinstance(ltint, (list, tuple)) and len(ltint) >= 3 and max(float(v) for v in ltint[:3]) > 0.02:
-                                        lt_lin = (
-                                            _srgb_to_linear(float(ltint[0])),
-                                            _srgb_to_linear(float(ltint[1])),
-                                            _srgb_to_linear(float(ltint[2])),
-                                            1.0,
-                                        )
-                                        em_sc = nt.nodes.new("ShaderNodeVectorMath")
-                                        em_sc.operation = "SCALE"
-                                        em_sc.inputs[0].default_value = lt_lin[:3]
-                                        em_sc.location = (-160, -360)
-                                        nt.links.new(mask_sock, em_sc.inputs[3])
-                                        nt.links.new(em_sc.outputs["Vector"], em_col)
+                                        b.link(b.v("SCALE", tuple(_srgb_to_linear(float(ltint[i])) for i in range(3)), mask_sock, (-160, -360)), em_col)
                                     elif base_socket is not None:
-                                        em_sc = nt.nodes.new("ShaderNodeVectorMath")
-                                        em_sc.operation = "SCALE"
-                                        em_sc.location = (-160, -360)
-                                        nt.links.new(base_socket, em_sc.inputs[0])
-                                        nt.links.new(mask_sock, em_sc.inputs[3])
-                                        nt.links.new(em_sc.outputs["Vector"], em_col)
+                                        b.link(b.v("SCALE", base_socket, mask_sock, (-160, -360)), em_col)
                                     else:
-                                        nt.links.new(mask_sock, em_col)
-                                    if use_alpha_ch:
-                                        em_str.default_value = max(0.35, min(6.5, layer_si1))
-                                    else:
-                                        em_str.default_value = max(0.35, min(6.5, layer_si1 * 1.85))
+                                        b.link(mask_sock, em_col)
+                                    em_str.default_value = max(0.35, min(6.5, layer_si1 * (1.0 if use_alpha_ch else 1.85)))
                                 except Exception:
                                     em_str.default_value = 0.0
                             else:
                                 em_str.default_value = 0.0
                         elif is_overlay and ov_si_scale > 0.05 and not const_mask_zero and base_socket is not None:
-                            sitm_png = _find_vtex_png(
-                                world_dir, str(tex_params.get("g_tSelfIllumTintMask") or ""), map_texture_max_size, vtex_index
-                            )
+                            sitm_png = _find_vtex_png(world_dir, str(tex_params.get("g_tSelfIllumTintMask") or ""), map_texture_max_size, vtex_index)
                             ov_em_sock = None
                             if sitm_png is not None:
                                 try:
-                                    sm_img = bpy.data.images.load(str(sitm_png), check_existing=True)
-                                    try:
-                                        sm_img.colorspace_settings.name = "Non-Color"
-                                    except TypeError:
-                                        pass
-                                    sm_tex = nt.nodes.new("ShaderNodeTexImage")
-                                    sm_tex.image = sm_img
-                                    sm_tex.location = (-360, -340)
-                                    sm_mul = nt.nodes.new("ShaderNodeMix")
-                                    sm_mul.data_type = "RGBA"
-                                    sm_mul.blend_type = "MULTIPLY"
-                                    sm_mul.inputs[0].default_value = 1.0
-                                    sm_mul.location = (-160, -340)
-                                    nt.links.new(base_socket, sm_mul.inputs[6])
-                                    nt.links.new(sm_tex.outputs["Color"], sm_mul.inputs[7])
-                                    ov_em_sock = sm_mul.outputs[2]
+                                    sm_tex = _load_tex_node(nt, sitm_png, (-360, -340), non_color=True)
+                                    ov_em_sock = b.mix("RGBA", 1.0, base_socket, sm_tex.outputs["Color"], (-160, -340), blend="MULTIPLY")
                                 except Exception:
                                     ov_em_sock = None
-                            elif (
-                                isinstance(tsm_vec, (list, tuple))
-                                and len(tsm_vec) >= 3
-                                and max(float(v) for v in tsm_vec[:3]) >= 0.5
-                            ):
+                            elif isinstance(tsm_vec, (list, tuple)) and len(tsm_vec) >= 3 and max(float(v) for v in tsm_vec[:3]) >= 0.5:
                                 ov_em_sock = base_socket
                             if ov_em_sock is not None:
-                                ov_si_tint = vec_params.get("g_vSelfIllumTint") or vec_params.get("g_vSelfIllumTint1")
-                                if isinstance(ov_si_tint, (list, tuple)) and len(ov_si_tint) >= 3:
-                                    sr, sg, sb = float(ov_si_tint[0]), float(ov_si_tint[1]), float(ov_si_tint[2])
-                                    if max(sr, sg, sb) > 0.02 and min(sr, sg, sb) < 0.98:
-                                        st_mul = nt.nodes.new("ShaderNodeMix")
-                                        st_mul.data_type = "RGBA"
-                                        st_mul.blend_type = "MULTIPLY"
-                                        st_mul.inputs[0].default_value = 1.0
-                                        st_mul.inputs[7].default_value = (
-                                            _srgb_to_linear(sr), _srgb_to_linear(sg), _srgb_to_linear(sb), 1.0
-                                        )
-                                        st_mul.location = (-60, -340)
-                                        nt.links.new(ov_em_sock, st_mul.inputs[6])
-                                        ov_em_sock = st_mul.outputs[2]
-                                nt.links.new(ov_em_sock, em_col)
+                                ov_tint = _non_trivial_tint(vec_params.get("g_vSelfIllumTint") or vec_params.get("g_vSelfIllumTint1"))
+                                if ov_tint is not None:
+                                    ov_em_sock = b.mix("RGBA", 1.0, ov_em_sock, ov_tint, (-60, -340), blend="MULTIPLY")
+                                b.link(ov_em_sock, em_col)
                                 em_str.default_value = max(0.0, min(6.0, ov_si_scale))
                             else:
                                 em_str.default_value = 0.0
                         elif is_default_mask or (not em_col.is_linked) or float(em_str.default_value) <= 0.01:
                             em_str.default_value = 0.0
 
-                # 7a. Source 2 cosmic_veil.vfx (Deadlock translucent one-way doorway veils: park archways,
-                #     Secret Shop underpass, Amber & Sapphire Base portals). Without this, Blender imports
-                #     cosmic_veil as a 100% opaque bright grey/white wall blocking doorways!
+                # Source 2 cosmic_veil.vfx: translucent one-way doorway veils (otherwise opaque walls in Blender).
                 if "cosmic_veil" in shader_name or "cosmic_veil" in mat_low:
                     out_v = next((n for n in nt.nodes if n.type == "OUTPUT_MATERIAL" and n.is_active_output), None)
                     if out_v is not None:
-                        lp_v = nt.nodes.new("ShaderNodeLightPath")
-                        lp_v.location = (-240, 260)
-                        tr_v = nt.nodes.new("ShaderNodeBsdfTransparent")
-                        tr_v.location = (60, 120)
-                        em_v = nt.nodes.new("ShaderNodeEmission")
-                        em_v.inputs["Color"].default_value = (0.045, 0.038, 0.115, 1.0)
-                        em_v.inputs["Strength"].default_value = 0.85
-                        em_v.location = (60, -80)
-                        fac_v = nt.nodes.new("ShaderNodeMath")
-                        fac_v.operation = "MULTIPLY"
-                        fac_v.use_clamp = True
-                        fac_v.location = (60, 260)
-                        nt.links.new(lp_v.outputs["Is Camera Ray"], fac_v.inputs[0])
-                        veil_mask_png = (
-                            _find_vtex_png(world_dir, str(tex_params.get("g_tMasks") or ""), map_texture_max_size, vtex_index)
-                            if world_dir is not None
-                            else None
-                        )
+                        lp_v = b.node("ShaderNodeLightPath", (-240, 260))
+                        tr_v = b.node("ShaderNodeBsdfTransparent", (60, 120))
+                        em_v = b.node("ShaderNodeEmission", (60, -80), inputs={"Color": (0.045, 0.038, 0.115, 1.0), "Strength": 0.85})
+                        veil_mask_png = _find_vtex_png(world_dir, str(tex_params.get("g_tMasks") or ""), map_texture_max_size, vtex_index) if world_dir is not None else None
+                        veil_fac = 0.12
                         if veil_mask_png is not None:
                             try:
-                                vm_img = bpy.data.images.load(str(veil_mask_png), check_existing=True)
-                                try:
-                                    vm_img.colorspace_settings.name = "Non-Color"
-                                except TypeError:
-                                    pass
-                                vm_tex = nt.nodes.new("ShaderNodeTexImage")
-                                vm_tex.image = vm_img
-                                vm_tex.location = (-460, 40)
-                                vm_ma = nt.nodes.new("ShaderNodeMath")
-                                vm_ma.operation = "MULTIPLY_ADD"
-                                vm_ma.inputs[1].default_value = 0.16
-                                vm_ma.inputs[2].default_value = 0.06
-                                vm_ma.use_clamp = True
-                                vm_ma.location = (-180, 40)
-                                nt.links.new(vm_tex.outputs["Color"], vm_ma.inputs[0])
-                                nt.links.new(vm_ma.outputs[0], fac_v.inputs[1])
+                                vm_tex = _load_tex_node(nt, veil_mask_png, (-460, 40), non_color=True)
+                                veil_fac = b.m("MULTIPLY_ADD", vm_tex.outputs["Color"], 0.16, 0.06, loc=(-180, 40), clamp=True)
                             except Exception:
-                                fac_v.inputs[1].default_value = 0.12
-                        else:
-                            fac_v.inputs[1].default_value = 0.12
-                        mix_v = nt.nodes.new("ShaderNodeMixShader")
-                        mix_v.location = (280, 100)
-                        nt.links.new(fac_v.outputs[0], mix_v.inputs["Fac"])
-                        nt.links.new(tr_v.outputs["BSDF"], mix_v.inputs[1])
-                        nt.links.new(em_v.outputs["Emission"], mix_v.inputs[2])
-                        nt.links.new(mix_v.outputs["Shader"], out_v.inputs["Surface"])
+                                pass
+                        fac_v = b.m("MULTIPLY", lp_v.outputs["Is Camera Ray"], veil_fac, loc=(60, 260), clamp=True)
+                        mix_v = b.node("ShaderNodeMixShader", (280, 100), inputs={"Fac": fac_v, 1: tr_v.outputs["BSDF"], 2: em_v.outputs["Emission"]})
+                        b.link(mix_v.outputs["Shader"], out_v.inputs["Surface"])
                         if hasattr(mat, "surface_render_method"):
                             try:
                                 mat.surface_render_method = "BLENDED"
@@ -2879,16 +1892,8 @@ def _upgrade_source2_materials(
                     out_n = next((n for n in nt.nodes if n.type == "OUTPUT_MATERIAL" and n.is_active_output), None)
                     if out_n is not None:
                         is_add_b = bool(int_params.get("F_ADDITIVE_BLEND"))
-                        op_scale = (
-                            float(float_params["g_flOpacityScale1"])
-                            if float_params.get("g_flOpacityScale1") is not None
-                            else 1.0
-                        )
-                        angle_pow = (
-                            float(float_params["g_flAlphaAnglePower1"])
-                            if float_params.get("g_flAlphaAnglePower1") is not None
-                            else 0.0
-                        )
+                        op_scale = float(float_params["g_flOpacityScale1"]) if float_params.get("g_flOpacityScale1") is not None else 1.0
+                        angle_pow = float(float_params["g_flAlphaAnglePower1"]) if float_params.get("g_flAlphaAnglePower1") is not None else 0.0
                         is_si_add = bool(int_params.get("F_SELF_ILLUM"))
                         unlit_scale_raw = float_params.get("g_flUnlitAdditiveScale1")
                         if unlit_scale_raw is not None:
@@ -2898,19 +1903,13 @@ def _upgrade_source2_materials(
                         else:
                             add_scale = 1.0
 
-                        # Check for intentional pure-black unlit voids (e.g. prof_dynamo_void g_vColorTint1=[0,0,0]).
                         ct_u = vec_params.get("g_vColorTint1") or vec_params.get("g_vColorTint")
                         tc_u = vec_params.get("TextureColor1") or vec_params.get("TextureColor")
-                        is_black_void = (
-                            not is_add_b
-                            and (
-                                (isinstance(ct_u, (list, tuple)) and len(ct_u) >= 3 and max(float(v) for v in ct_u[:3]) < 0.005)
-                                or (isinstance(tc_u, (list, tuple)) and len(tc_u) >= 3 and max(float(v) for v in tc_u[:3]) < 0.005)
-                            )
+                        is_black_void = not is_add_b and any(
+                            isinstance(v, (list, tuple)) and len(v) >= 3 and max(float(x) for x in v[:3]) < 0.005
+                            for v in (ct_u, tc_u)
                         )
-
-                        em_u = nt.nodes.new("ShaderNodeEmission")
-                        em_u.location = (220, -360)
+                        em_u = b.node("ShaderNodeEmission", (220, -360))
                         if is_black_void:
                             em_u.inputs["Color"].default_value = (0.0, 0.0, 0.0, 1.0)
                             em_u.inputs["Strength"].default_value = 0.0
@@ -2919,91 +1918,39 @@ def _upgrade_source2_materials(
                             if is_add_b and is_si_add:
                                 si_t = vec_params.get("g_vSelfIllumTint1") or vec_params.get("g_vSelfIllumTint")
                                 if isinstance(si_t, (list, tuple)) and len(si_t) >= 3 and max(float(v) for v in si_t[:3]) > 0.02:
-                                    lin_st = (
-                                        _srgb_to_linear(float(si_t[0])),
-                                        _srgb_to_linear(float(si_t[1])),
-                                        _srgb_to_linear(float(si_t[2])),
-                                        1.0,
-                                    )
+                                    lin_st = tuple(_srgb_to_linear(float(si_t[i])) for i in range(3)) + (1.0,)
                                     if col_src is not None:
-                                        tm_u = nt.nodes.new("ShaderNodeMix")
-                                        tm_u.data_type = "RGBA"
-                                        tm_u.blend_type = "MULTIPLY"
-                                        tm_u.inputs[0].default_value = 1.0
-                                        tm_u.inputs[7].default_value = lin_st
-                                        tm_u.location = (40, -360)
-                                        nt.links.new(col_src, tm_u.inputs[6])
-                                        col_src = tm_u.outputs[2]
+                                        col_src = b.mix("RGBA", 1.0, col_src, lin_st, (40, -360), blend="MULTIPLY")
                                     else:
                                         em_u.inputs["Color"].default_value = lin_st
                             if col_src is not None:
-                                nt.links.new(col_src, em_u.inputs["Color"])
+                                b.link(col_src, em_u.inputs["Color"])
                             elif bc is not None:
                                 em_u.inputs["Color"].default_value = tuple(bc.default_value)
 
                             str_sock = None
                             if is_add_b and angle_pow < -0.05:
-                                geom_a = nt.nodes.new("ShaderNodeNewGeometry")
-                                geom_a.location = (-360, -560)
-                                dot_a = nt.nodes.new("ShaderNodeVectorMath")
-                                dot_a.operation = "DOT_PRODUCT"
-                                dot_a.location = (-180, -560)
-                                nt.links.new(geom_a.outputs["Normal"], dot_a.inputs[0])
-                                nt.links.new(geom_a.outputs["Incoming"], dot_a.inputs[1])
-                                abs_a = nt.nodes.new("ShaderNodeMath")
-                                abs_a.operation = "ABSOLUTE"
-                                abs_a.location = (-20, -560)
-                                nt.links.new(dot_a.outputs["Value"], abs_a.inputs[0])
-                                inv_a = nt.nodes.new("ShaderNodeMath")
-                                inv_a.operation = "SUBTRACT"
-                                inv_a.inputs[0].default_value = 1.0
-                                inv_a.use_clamp = True
-                                inv_a.location = (120, -560)
-                                nt.links.new(abs_a.outputs[0], inv_a.inputs[1])
-                                pow_a = nt.nodes.new("ShaderNodeMath")
-                                pow_a.operation = "POWER"
-                                pow_a.inputs[1].default_value = max(0.25, min(6.0, abs(angle_pow)))
-                                pow_a.use_clamp = True
-                                pow_a.location = (260, -560)
-                                nt.links.new(inv_a.outputs[0], pow_a.inputs[0])
-                                sc_a = nt.nodes.new("ShaderNodeMath")
-                                sc_a.operation = "MULTIPLY"
-                                sc_a.inputs[1].default_value = add_scale
-                                sc_a.location = (420, -560)
-                                nt.links.new(pow_a.outputs[0], sc_a.inputs[0])
-                                str_sock = sc_a.outputs[0]
+                                geom_a = b.node("ShaderNodeNewGeometry", (-360, -560))
+                                dot_a = b.v("DOT_PRODUCT", geom_a.outputs["Normal"], geom_a.outputs["Incoming"], (-180, -560))
+                                inv_a = b.m("SUBTRACT", 1.0, b.m("ABSOLUTE", dot_a, loc=(-20, -560)), loc=(120, -560), clamp=True)
+                                pow_a = b.m("POWER", inv_a, max(0.25, min(6.0, abs(angle_pow))), loc=(260, -560), clamp=True)
+                                str_sock = b.m("MULTIPLY", pow_a, add_scale, loc=(420, -560))
 
                             if is_add_b and base_tex is not None and bool(int_params.get("F_TRANSLUCENT")):
                                 tt_u = vec_params.get("TextureTranslucency1")
-                                const_opaque_t = (
-                                    isinstance(tt_u, (list, tuple))
-                                    and len(tt_u) >= 3
-                                    and min(float(v) for v in tt_u[:3]) >= 0.99
-                                )
+                                const_opaque_t = isinstance(tt_u, (list, tuple)) and len(tt_u) >= 3 and min(float(v) for v in tt_u[:3]) >= 0.99
                                 if not const_opaque_t:
-                                    am_u = nt.nodes.new("ShaderNodeMath")
-                                    am_u.operation = "MULTIPLY"
-                                    am_u.location = (560, -520)
-                                    nt.links.new(base_tex.outputs["Alpha"], am_u.inputs[0])
-                                    if str_sock is not None:
-                                        nt.links.new(str_sock, am_u.inputs[1])
-                                    else:
-                                        am_u.inputs[1].default_value = add_scale
-                                    str_sock = am_u.outputs[0]
+                                    str_sock = b.m("MULTIPLY", base_tex.outputs["Alpha"], str_sock if str_sock is not None else add_scale, loc=(560, -520))
 
                             if str_sock is not None:
-                                nt.links.new(str_sock, em_u.inputs["Strength"])
+                                b.link(str_sock, em_u.inputs["Strength"])
                             else:
                                 em_u.inputs["Strength"].default_value = add_scale
 
                         if is_add_b:
-                            tr_u = nt.nodes.new("ShaderNodeBsdfTransparent")
-                            tr_u.location = (220, -220)
-                            add_u = nt.nodes.new("ShaderNodeAddShader")
-                            add_u.location = (420, -280)
-                            nt.links.new(tr_u.outputs["BSDF"], add_u.inputs[0])
-                            nt.links.new(em_u.outputs["Emission"], add_u.inputs[1])
-                            nt.links.new(add_u.outputs["Shader"], out_n.inputs["Surface"])
+                            tr_u = b.node("ShaderNodeBsdfTransparent", (220, -220))
+                            add_u = b.node("ShaderNodeAddShader", (420, -280), inputs={0: tr_u.outputs["BSDF"], 1: em_u.outputs["Emission"]})
+                            b.link(add_u.outputs["Shader"], out_n.inputs["Surface"])
                             if hasattr(mat, "surface_render_method"):
                                 try:
                                     mat.surface_render_method = "BLENDED"
@@ -3011,26 +1958,20 @@ def _upgrade_source2_materials(
                                     pass
                             decal_mats.add(mat.as_pointer())
                         else:
-                            nt.links.new(em_u.outputs["Emission"], out_n.inputs["Surface"])
+                            b.link(em_u.outputs["Emission"], out_n.inputs["Surface"])
 
                 if (
-                    rough is not None
-                    and not rough.is_linked
-                    and rough.default_value < 0.12
-                    and not is_glass
-                    and not is_parallax
+                    rough is not None and not rough.is_linked and rough.default_value < 0.12
+                    and not is_glass and not is_parallax
                     and not (isinstance(rcb, (list, tuple)) and len(rcb) >= 2 and float(rcb[1]) < -0.1)
                 ):
                     rough.default_value = 0.65
 
-                # 8. Wire decal / overlay (with Source 2 translucency input/output remap + DITHERED alpha!),
-                #    foliage alpha-cut, and glass alpha.
                 def _find_color_tex_node():
                     if base_tex is not None:
                         return base_tex
                     if bc is not None and bc.is_linked:
-                        stack = [bc.links[0].from_node]
-                        seen_n = set()
+                        stack, seen_n = [bc.links[0].from_node], set()
                         while stack:
                             cur = stack.pop()
                             if cur.as_pointer() in seen_n:
@@ -3039,81 +1980,45 @@ def _upgrade_source2_materials(
                             if cur.type == "TEX_IMAGE" and cur.image is not None:
                                 return cur
                             if cur.type in {"MIX", "MIX_RGB", "HUE_SAT"}:
-                                for inp_s in cur.inputs:
-                                    if inp_s.type == "RGBA" and inp_s.is_linked:
-                                        stack.append(inp_s.links[0].from_node)
+                                stack.extend(inp_s.links[0].from_node for inp_s in cur.inputs if inp_s.type == "RGBA" and inp_s.is_linked)
                     color_vtex = str(tex_params.get("g_tColor") or tex_params.get("g_tColor1") or "")
                     color_stem = Path(color_vtex).stem.casefold() if color_vtex else ""
                     tex_nodes = [n for n in nt.nodes if n.type == "TEX_IMAGE" and n.image is not None]
                     if color_stem:
-                        hit = next(
-                            (
-                                n for n in tex_nodes
-                                if color_stem in (n.image.name + " " + (n.image.filepath or "")).casefold()
-                            ),
-                            None,
-                        )
+                        hit = next((n for n in tex_nodes if color_stem in (n.image.name + " " + (n.image.filepath or "")).casefold()), None)
                         if hit is not None:
                             return hit
                     return next(
-                        (
-                            n for n in tex_nodes
-                            if not any(
-                                tok in (n.image.name + " " + (n.image.filepath or "")).casefold()
-                                for tok in (
-                                    "normal", "_nrm", "_orm", "_ao", "occlusion",
-                                    "tintmask", "selfillum", "default_mask", "_mask",
-                                )
-                            )
-                        ),
+                        (n for n in tex_nodes if not any(
+                            tok in (n.image.name + " " + (n.image.filepath or "")).casefold()
+                            for tok in ("normal", "_nrm", "_orm", "_ao", "occlusion", "tintmask", "selfillum", "default_mask", "_mask")
+                        )),
                         None,
                     )
 
                 def _enable_dithered_alpha():
-                    if hasattr(mat, "surface_render_method"):
-                        try:
-                            mat.surface_render_method = "DITHERED"
-                        except Exception:
-                            pass
-                    elif hasattr(mat, "blend_method"):
-                        try:
-                            mat.blend_method = "BLEND"
-                        except Exception:
-                            pass
+                    for attr, val in (("surface_render_method", "DITHERED"), ("blend_method", "BLEND")):
+                        if hasattr(mat, attr):
+                            try:
+                                setattr(mat, attr, val)
+                            except Exception:
+                                pass
+                            break
 
                 alpha_in = bsdf.inputs.get("Alpha")
                 if is_overlay:
                     decal_mats.add(mat.as_pointer())
                     ov_tex = _find_color_tex_node()
                     if alpha_in is not None:
-                        a_sock = (
-                            alpha_in.links[0].from_socket
-                            if alpha_in.is_linked
-                            else (ov_tex.outputs["Alpha"] if ov_tex is not None else None)
-                        )
+                        a_sock = alpha_in.links[0].from_socket if alpha_in.is_linked else (ov_tex.outputs["Alpha"] if ov_tex is not None else None)
                         if a_sock is not None:
-                            ir = vec_params.get("g_vColorTranslucencyInputRange")
-                            or_ = vec_params.get("g_vColorTranslucencyOutputRange")
-                            if (
-                                isinstance(ir, (list, tuple)) and len(ir) >= 2
-                                and isinstance(or_, (list, tuple)) and len(or_) >= 2
-                            ):
-                                fmin = max(0.0, min(1.0, float(ir[0])))
-                                fmax = max(0.0, min(1.0, float(ir[1])))
-                                tmin = max(0.0, min(1.0, float(or_[0])))
-                                tmax = max(0.0, min(1.0, float(or_[1])))
-                                if abs(fmax - fmin) > 1e-6 and (fmin != 0.0 or fmax != 1.0 or tmin != 0.0 or tmax != 1.0):
-                                    remap = nt.nodes.new("ShaderNodeMapRange")
-                                    remap.clamp = True
-                                    remap.inputs["From Min"].default_value = fmin
-                                    remap.inputs["From Max"].default_value = fmax
-                                    remap.inputs["To Min"].default_value = tmin
-                                    remap.inputs["To Max"].default_value = tmax
-                                    remap.location = (-120, -180)
-                                    nt.links.new(a_sock, remap.inputs["Value"])
-                                    a_sock = remap.outputs["Result"]
+                            ir, or_ = vec_params.get("g_vColorTranslucencyInputRange"), vec_params.get("g_vColorTranslucencyOutputRange")
+                            if isinstance(ir, (list, tuple)) and len(ir) >= 2 and isinstance(or_, (list, tuple)) and len(or_) >= 2:
+                                fmin, fmax, tmin, tmax = (max(0.0, min(1.0, float(v))) for v in (ir[0], ir[1], or_[0], or_[1]))
+                                if abs(fmax - fmin) > 1e-6 and (fmin, fmax, tmin, tmax) != (0.0, 1.0, 0.0, 1.0):
+                                    a_sock = b.map_range(a_sock, fmin, fmax, tmin, tmax, (-120, -180))
                             if not alpha_in.is_linked or alpha_in.links[0].from_socket != a_sock:
-                                nt.links.new(a_sock, alpha_in)
+                                b.link(a_sock, alpha_in)
                     _enable_dithered_alpha()
                     stats["overlay_wired"] += 1
                 elif is_alpha_cut:
@@ -3122,85 +2027,46 @@ def _upgrade_source2_materials(
                     a_ref = max(0.05, min(0.95, float(float_params.get("g_flAlphaTestReference1") or 0.5)))
                     if alpha_in is not None and cut_tex is not None:
                         if a_boost >= 5.0:
-                            boost_mr = nt.nodes.new("ShaderNodeMapRange")
-                            boost_mr.clamp = True
-                            boost_mr.inputs["From Min"].default_value = a_ref * 0.25
-                            boost_mr.inputs["From Max"].default_value = a_ref * 0.80
-                            boost_mr.inputs["To Min"].default_value = 0.0
-                            boost_mr.inputs["To Max"].default_value = 1.0
-                            boost_mr.location = (-120, -180)
-                            nt.links.new(cut_tex.outputs["Alpha"], boost_mr.inputs["Value"])
-                            nt.links.new(boost_mr.outputs["Result"], alpha_in)
+                            b.link(b.map_range(cut_tex.outputs["Alpha"], a_ref * 0.25, a_ref * 0.80, 0.0, 1.0, (-120, -180)), alpha_in)
                         elif not alpha_in.is_linked:
-                            nt.links.new(cut_tex.outputs["Alpha"], alpha_in)
+                            b.link(cut_tex.outputs["Alpha"], alpha_in)
                     _enable_dithered_alpha()
                 elif is_glass and not is_parallax and not bool(int_params.get("F_ADDITIVE_BLEND")):
-                    glass_mask_png = _find_vtex_png(
-                        world_dir, str(tex_params.get("g_tGlass") or ""), map_texture_max_size, vtex_index
-                    )
+                    glass_mask_png = _find_vtex_png(world_dir, str(tex_params.get("g_tGlass") or ""), map_texture_max_size, vtex_index)
                     if glass_mask_png is not None and alpha_in is not None:
                         try:
-                            gm_img = bpy.data.images.load(str(glass_mask_png), check_existing=True)
-                            try:
-                                gm_img.colorspace_settings.name = "Non-Color"
-                            except TypeError:
-                                pass
-                            gm_tex = nt.nodes.new("ShaderNodeTexImage")
-                            gm_tex.image = gm_img
-                            gm_tex.location = (-360, -220)
-                            gm_mr = nt.nodes.new("ShaderNodeMapRange")
-                            gm_mr.clamp = True
-                            gm_mr.inputs["To Min"].default_value = 1.0
-                            gm_mr.inputs["To Max"].default_value = 0.22
-                            gm_mr.location = (-140, -220)
-                            nt.links.new(gm_tex.outputs["Color"], gm_mr.inputs["Value"])
-                            nt.links.new(gm_mr.outputs["Result"], alpha_in)
+                            gm_tex = _load_tex_node(nt, glass_mask_png, (-360, -220), non_color=True)
+                            b.link(b.map_range(gm_tex.outputs["Color"], 0.0, 1.0, 1.0, 0.22, (-140, -220)), alpha_in)
                         except Exception:
                             pass
                     else:
                         glass_tex = _find_color_tex_node()
                         if alpha_in is not None and not alpha_in.is_linked:
                             if glass_tex is not None:
-                                nt.links.new(glass_tex.outputs["Alpha"], alpha_in)
+                                b.link(glass_tex.outputs["Alpha"], alpha_in)
                             else:
                                 alpha_in.default_value = 0.25
                     _enable_dithered_alpha()
-                    coat = bsdf.inputs.get("Coat Weight")
-                    if coat is not None:
-                        coat.default_value = 1.0
+                    if coat_w is not None:
+                        coat_w.default_value = 1.0
                     if rough is not None and not rough.is_linked:
                         rough.default_value = 0.06
 
                 if (
-                    world_dir is not None
-                    and getattr(mat, "use_backface_culling", False)
+                    world_dir is not None and getattr(mat, "use_backface_culling", False)
                     and not bool(int_params.get("F_RENDER_BACKFACES"))
-                    and not is_alpha_cut
-                    and not is_glass
-                    and not is_overlay
+                    and not is_alpha_cut and not is_glass and not is_overlay
                 ):
                     out_bf = next((n for n in nt.nodes if n.type == "OUTPUT_MATERIAL" and n.is_active_output), None)
                     if out_bf is not None and out_bf.inputs["Surface"].is_linked:
                         orig_surf = out_bf.inputs["Surface"].links[0].from_socket
-                        bf_geom = nt.nodes.new("ShaderNodeNewGeometry")
-                        bf_geom.location = (180, 340)
-                        bf_lp = nt.nodes.new("ShaderNodeLightPath")
-                        bf_lp.location = (180, 500)
-                        bf_mul = nt.nodes.new("ShaderNodeMath")
-                        bf_mul.operation = "MULTIPLY"
-                        bf_mul.use_clamp = True
-                        bf_mul.location = (360, 420)
-                        nt.links.new(bf_lp.outputs["Is Camera Ray"], bf_mul.inputs[0])
-                        nt.links.new(bf_geom.outputs["Backfacing"], bf_mul.inputs[1])
-                        bf_tr = nt.nodes.new("ShaderNodeBsdfTransparent")
-                        bf_tr.location = (360, 260)
-                        bf_mix = nt.nodes.new("ShaderNodeMixShader")
-                        bf_mix.label = "Single-Sided Backface Cull"
-                        bf_mix.location = (540, 240)
-                        nt.links.new(bf_mul.outputs[0], bf_mix.inputs["Fac"])
-                        nt.links.new(orig_surf, bf_mix.inputs[1])
-                        nt.links.new(bf_tr.outputs["BSDF"], bf_mix.inputs[2])
-                        nt.links.new(bf_mix.outputs["Shader"], out_bf.inputs["Surface"])
+                        bf_geom = b.node("ShaderNodeNewGeometry", (180, 340))
+                        bf_lp = b.node("ShaderNodeLightPath", (180, 500))
+                        bf_mul = b.m("MULTIPLY", bf_lp.outputs["Is Camera Ray"], bf_geom.outputs["Backfacing"], loc=(360, 420), clamp=True)
+                        bf_tr = b.node("ShaderNodeBsdfTransparent", (360, 260))
+                        bf_mix = b.node("ShaderNodeMixShader", (540, 240), label="Single-Sided Backface Cull",
+                                        inputs={"Fac": bf_mul, 1: orig_surf, 2: bf_tr.outputs["BSDF"]})
+                        b.link(bf_mix.outputs["Shader"], out_bf.inputs["Surface"])
                         out_bf.location = (740, 240)
 
         if obj.material_slots and all(
@@ -3365,74 +2231,25 @@ def _create_baked_light_control_group(
     default_gain: float = 1.15,
     default_snow: float = 0.0,
 ):
-    import bpy
-
-    name = "Dolly | Baked Light Mix"
-    existing = bpy.data.node_groups.get(name)
-    if existing is not None:
-        return existing
-    group = bpy.data.node_groups.new(name, "ShaderNodeTree")
-    group.interface.new_socket(name="Baked Mix", in_out="OUTPUT", socket_type="NodeSocketFloat")
-    group.interface.new_socket(name="Baked Gain", in_out="OUTPUT", socket_type="NodeSocketFloat")
-    group.interface.new_socket(name="Winter Snow", in_out="OUTPUT", socket_type="NodeSocketFloat")
-    nodes, links = group.nodes, group.links
-    out = nodes.new("NodeGroupOutput")
-    out.location = (360, 0)
-
-    mix_val = nodes.new("ShaderNodeValue")
-    mix_val.label = "Baked Light Mix (0=Live, 1=Game)"
-    mix_val.outputs[0].default_value = float(default_mix)
-    mix_val.location = (-160, 120)
-    _drive_from_scene_prop(
-        mix_val.outputs[0],
-        "default_value",
-        scene,
-        "dolly_baked_light_mix",
-        default_mix,
-        0.0,
-        1.0,
-        "Blend between live Cycles/EEVEE lighting (0.0) and 1:1 Source 2 baked SH2 lightmaps (1.0)",
+    group, exists = _new_node_group(
+        "Dolly | Baked Light Mix",
+        outputs=(("Baked Mix", "NodeSocketFloat"), ("Baked Gain", "NodeSocketFloat"), ("Winter Snow", "NodeSocketFloat")),
     )
-    mix_clamp = nodes.new("ShaderNodeClamp")
-    mix_clamp.location = (80, 120)
-    links.new(mix_val.outputs[0], mix_clamp.inputs["Value"])
-
-    gain_val = nodes.new("ShaderNodeValue")
-    gain_val.label = "Baked Light Gain"
-    gain_val.outputs[0].default_value = float(default_gain)
-    gain_val.location = (-160, -40)
-    _drive_from_scene_prop(
-        gain_val.outputs[0],
-        "default_value",
-        scene,
-        "dolly_baked_light_gain",
-        default_gain,
-        0.0,
-        4.0,
-        "Exposure multiplier for Source 2 baked SH2 irradiance",
-    )
-
-    snow_val = nodes.new("ShaderNodeValue")
-    snow_val.label = "Winter Snow Coverage"
-    snow_val.outputs[0].default_value = float(default_snow)
-    snow_val.location = (-160, -200)
-    _drive_from_scene_prop(
-        snow_val.outputs[0],
-        "default_value",
-        scene,
-        "dolly_winter_snow",
-        default_snow,
-        0.0,
-        1.0,
-        "Deadlock citadel_snow coverage on sky-exposed upward surfaces (0=Off, 1=Winter)",
-    )
-    snow_clamp = nodes.new("ShaderNodeClamp")
-    snow_clamp.location = (80, -200)
-    links.new(snow_val.outputs[0], snow_clamp.inputs["Value"])
-
-    links.new(mix_clamp.outputs["Result"], out.inputs["Baked Mix"])
-    links.new(gain_val.outputs[0], out.inputs["Baked Gain"])
-    links.new(snow_clamp.outputs["Result"], out.inputs["Winter Snow"])
+    if exists:
+        return group
+    b = _NB(group)
+    out = b.node("NodeGroupOutput", (360, 0))
+    for sname, lbl, prop, dval, hi, y, clamp, desc in (
+        ("Baked Mix", "Baked Light Mix (0=Live, 1=Game)", "dolly_baked_light_mix", default_mix, 1.0, 120, True,
+         "Blend between live Cycles/EEVEE lighting (0.0) and 1:1 Source 2 baked SH2 lightmaps (1.0)"),
+        ("Baked Gain", "Baked Light Gain", "dolly_baked_light_gain", default_gain, 4.0, -40, False,
+         "Exposure multiplier for Source 2 baked SH2 irradiance"),
+        ("Winter Snow", "Winter Snow Coverage", "dolly_winter_snow", default_snow, 1.0, -200, True,
+         "Deadlock citadel_snow coverage on sky-exposed upward surfaces (0=Off, 1=Winter)"),
+    ):
+        v = b.val(dval, (-160, y), label=lbl, scene_prop=(scene, prop, 0.0, hi, desc))
+        src = b.node("ShaderNodeClamp", (80, y), inputs={"Value": v.outputs[0]}).outputs["Result"] if clamp else v.outputs[0]
+        b.link(src, out.inputs[sname])
     return group
 
 
@@ -3586,243 +2403,63 @@ def _bake_snow_sky_heightmap(
 
 
 def _create_winter_snow_group(ctrl_group, sky_height_info: dict | None):
-    """Build reusable ``Dolly | Winter Snow`` shader group matching Deadlock ``citadel_snow.vmat_c``.
-
-    Verbatim parameters from ``materials/dev/citadel_snow.vmat_c``:
-        TextureColor = [0.619608, 0.701961, 0.952941] sRGB -> (0.3419, 0.4508, 0.8963) linear
-        TextureSlushColor = [0.298039, 0.345098, 0.419608] sRGB -> (0.0723, 0.0976, 0.1470) linear
-        TextureSlushRoughness = 0.0784, g_flNormalConeAngle = 53.15 deg (cos = 0.60)
-    """
-    import bpy
-
-    name = "Dolly | Winter Snow"
-    existing = bpy.data.node_groups.get(name)
-    if existing is not None:
-        return existing
-    group = bpy.data.node_groups.new(name, "ShaderNodeTree")
-    group.interface.new_socket(name="Albedo", in_out="INPUT", socket_type="NodeSocketColor")
-    r_in = group.interface.new_socket(name="Roughness", in_out="INPUT", socket_type="NodeSocketFloat")
-    r_in.default_value = 0.5
-    m_in = group.interface.new_socket(name="Metallic", in_out="INPUT", socket_type="NodeSocketFloat")
-    m_in.default_value = 0.0
-    group.interface.new_socket(name="Albedo", in_out="OUTPUT", socket_type="NodeSocketColor")
-    group.interface.new_socket(name="Roughness", in_out="OUTPUT", socket_type="NodeSocketFloat")
-    group.interface.new_socket(name="Metallic", in_out="OUTPUT", socket_type="NodeSocketFloat")
-    group.interface.new_socket(name="Snow Factor", in_out="OUTPUT", socket_type="NodeSocketFloat")
-
-    nodes, links = group.nodes, group.links
-    inp = nodes.new("NodeGroupInput")
-    inp.location = (-920, 0)
-    out = nodes.new("NodeGroupOutput")
-    out.location = (820, 0)
-
-    ctrl = nodes.new("ShaderNodeGroup")
-    ctrl.node_tree = ctrl_group
-    ctrl.location = (-920, -280)
-
-    geom = nodes.new("ShaderNodeNewGeometry")
-    geom.location = (-920, 260)
-    sep_n = nodes.new("ShaderNodeSeparateXYZ")
-    sep_n.location = (-720, 260)
-    links.new(geom.outputs["Normal"], sep_n.inputs[0])
-
+    """Reusable ``Dolly | Winter Snow`` shader matching Deadlock ``citadel_snow.vmat_c``."""
+    group, exists = _new_node_group(
+        "Dolly | Winter Snow",
+        inputs=(("Albedo", "NodeSocketColor"), ("Roughness", "NodeSocketFloat", 0.5), ("Metallic", "NodeSocketFloat", 0.0)),
+        outputs=(("Albedo", "NodeSocketColor"), ("Roughness", "NodeSocketFloat"),
+                 ("Metallic", "NodeSocketFloat"), ("Snow Factor", "NodeSocketFloat")),
+    )
+    if exists:
+        return group
+    b = _NB(group)
+    inp, out = b.node("NodeGroupInput", (-920, 0)), b.node("NodeGroupOutput", (820, 0))
+    ctrl = b.group(ctrl_group, (-920, -280))
+    geom = b.node("ShaderNodeNewGeometry", (-920, 260))
+    sep_n = b.node("ShaderNodeSeparateXYZ", (-720, 260), inputs={0: geom.outputs["Normal"]})
     # Slope cone: g_flNormalConeAngle = 53.15 deg -> cos(53.15) = 0.60.
-    up_mr = nodes.new("ShaderNodeMapRange")
-    up_mr.clamp = True
-    up_mr.inputs["From Min"].default_value = 0.58
-    up_mr.inputs["From Max"].default_value = 0.78
-    up_mr.location = (-520, 260)
-    links.new(sep_n.outputs["Z"], up_mr.inputs["Value"])
-
-    noise = nodes.new("ShaderNodeTexNoise")
-    noise.inputs["Scale"].default_value = 0.085
-    noise.inputs["Detail"].default_value = 5.0
-    noise.inputs["Roughness"].default_value = 0.60
-    noise.location = (-720, 460)
-    links.new(geom.outputs["Position"], noise.inputs["Vector"])
-    n_mr = nodes.new("ShaderNodeMapRange")
-    n_mr.clamp = True
-    n_mr.inputs["From Min"].default_value = 0.22
-    n_mr.inputs["From Max"].default_value = 0.68
-    n_mr.inputs["To Min"].default_value = 0.80
-    n_mr.inputs["To Max"].default_value = 1.0
-    n_mr.location = (-520, 460)
-    links.new(noise.outputs["Fac"], n_mr.inputs["Value"])
-
-    sn_base = nodes.new("ShaderNodeMath")
-    sn_base.operation = "MULTIPLY"
-    sn_base.location = (-320, 320)
-    links.new(up_mr.outputs["Result"], sn_base.inputs[0])
-    links.new(n_mr.outputs["Result"], sn_base.inputs[1])
-    sn_vis_sock = sn_base.outputs[0]
+    up_mr = b.map_range(sep_n.outputs["Z"], 0.58, 0.78, 0.0, 1.0, loc=(-520, 260))
+    noise = b.node("ShaderNodeTexNoise", (-720, 460),
+                   inputs={"Vector": geom.outputs["Position"], "Scale": 0.085, "Detail": 5.0, "Roughness": 0.60})
+    n_mr = b.map_range(noise.outputs["Fac"], 0.22, 0.68, 0.80, 1.0, loc=(-520, 460))
+    sn_vis = b.m("MULTIPLY", up_mr, n_mr, loc=(-320, 320))
 
     if sky_height_info is not None and sky_height_info.get("image") is not None:
-        jit_noise = nodes.new("ShaderNodeTexNoise")
-        jit_noise.inputs["Scale"].default_value = 1.6
-        jit_noise.inputs["Detail"].default_value = 2.0
-        jit_noise.location = (-920, -560)
-        links.new(geom.outputs["Position"], jit_noise.inputs["Vector"])
-        jit_sub = nodes.new("ShaderNodeVectorMath")
-        jit_sub.operation = "SUBTRACT"
-        jit_sub.inputs[1].default_value = (0.5, 0.5, 0.5)
-        jit_sub.location = (-780, -640)
-        links.new(jit_noise.outputs["Color"], jit_sub.inputs[0])
-        jit_sc = nodes.new("ShaderNodeVectorMath")
-        jit_sc.operation = "MULTIPLY"
-        jit_sc.inputs[1].default_value = (0.44, 0.44, 0.0)
-        jit_sc.location = (-640, -640)
-        links.new(jit_sub.outputs["Vector"], jit_sc.inputs[0])
-        jit_pos = nodes.new("ShaderNodeVectorMath")
-        jit_pos.operation = "ADD"
-        jit_pos.location = (-720, -480)
-        links.new(geom.outputs["Position"], jit_pos.inputs[0])
-        links.new(jit_sc.outputs["Vector"], jit_pos.inputs[1])
-
-        sep_p = nodes.new("ShaderNodeSeparateXYZ")
-        sep_p.location = (-580, -480)
-        links.new(jit_pos.outputs["Vector"], sep_p.inputs[0])
-        sep_pz = nodes.new("ShaderNodeSeparateXYZ")
-        sep_pz.location = (-580, -340)
-        links.new(geom.outputs["Position"], sep_pz.inputs[0])
-
-        u_mr = nodes.new("ShaderNodeMapRange")
-        u_mr.clamp = False
-        u_mr.inputs["From Min"].default_value = float(sky_height_info["x0"])
-        u_mr.inputs["From Max"].default_value = float(sky_height_info["x0"] + sky_height_info["dx"])
-        u_mr.location = (-440, -420)
-        links.new(sep_p.outputs["X"], u_mr.inputs["Value"])
-
-        v_mr = nodes.new("ShaderNodeMapRange")
-        v_mr.clamp = False
-        v_mr.inputs["From Min"].default_value = float(sky_height_info["y0"])
-        v_mr.inputs["From Max"].default_value = float(sky_height_info["y0"] + sky_height_info["dy"])
-        v_mr.location = (-440, -600)
-        links.new(sep_p.outputs["Y"], v_mr.inputs["Value"])
-
-        uv_comb = nodes.new("ShaderNodeCombineXYZ")
-        uv_comb.location = (-280, -500)
-        links.new(u_mr.outputs["Result"], uv_comb.inputs["X"])
-        links.new(v_mr.outputs["Result"], uv_comb.inputs["Y"])
-
-        h_tex = nodes.new("ShaderNodeTexImage")
-        h_tex.name = "Dolly | Snow SkyHeight"
-        h_tex.image = sky_height_info["image"]
-        h_tex.interpolation = "Closest"
-        h_tex.extension = "EXTEND"
-        h_tex.location = (-140, -500)
-        links.new(uv_comb.outputs["Vector"], h_tex.inputs["Vector"])
-
-        sky_z = nodes.new("ShaderNodeMath")
-        sky_z.operation = "MULTIPLY_ADD"
-        sky_z.inputs[1].default_value = float(sky_height_info["dz"])
-        sky_z.inputs[2].default_value = float(sky_height_info["z0"])
-        sky_z.location = (100, -500)
-        links.new(h_tex.outputs["Color"], sky_z.inputs[0])
-
-        occ_depth = nodes.new("ShaderNodeMath")
-        occ_depth.operation = "SUBTRACT"
-        occ_depth.location = (260, -500)
-        links.new(sky_z.outputs[0], occ_depth.inputs[0])
-        links.new(sep_pz.outputs["Z"], occ_depth.inputs[1])
-
-        sky_vis = nodes.new("ShaderNodeMapRange")
-        sky_vis.clamp = True
-        sky_vis.inputs["From Min"].default_value = 0.35
-        sky_vis.inputs["From Max"].default_value = 0.95
-        sky_vis.inputs["To Min"].default_value = 1.0
-        sky_vis.inputs["To Max"].default_value = 0.0
-        sky_vis.location = (420, -500)
-        links.new(occ_depth.outputs[0], sky_vis.inputs["Value"])
-
-        sn_occ = nodes.new("ShaderNodeMath")
-        sn_occ.operation = "MULTIPLY"
-        sn_occ.location = (-140, 320)
-        links.new(sn_base.outputs[0], sn_occ.inputs[0])
-        links.new(sky_vis.outputs["Result"], sn_occ.inputs[1])
-        sn_vis_sock = sn_occ.outputs[0]
-
-        # Exclude Midtown Amber & Sapphire Patron Base interior courtyards (|Source Y| >= 5350u -> |bx| >= 136m)
-        # where Deadlock keeps the Patron ritual platforms & approach stairs warm/clean with zero snow.
+        jn = b.node("ShaderNodeTexNoise", (-920, -560),
+                    inputs={"Vector": geom.outputs["Position"], "Scale": 1.6, "Detail": 2.0})
+        jpos = b.v("ADD", geom.outputs["Position"],
+                   b.v("MULTIPLY", b.v("SUBTRACT", jn.outputs["Color"], (0.5, 0.5, 0.5), loc=(-780, -640)),
+                       (0.44, 0.44, 0.0), loc=(-640, -640)), loc=(-720, -480))
+        sep_p = b.node("ShaderNodeSeparateXYZ", (-580, -480), inputs={0: jpos})
+        sep_pz = b.node("ShaderNodeSeparateXYZ", (-580, -340), inputs={0: geom.outputs["Position"]})
+        u_mr = b.map_range(sep_p.outputs["X"], float(sky_height_info["x0"]),
+                           float(sky_height_info["x0"] + sky_height_info["dx"]), loc=(-440, -420), clamp=False)
+        v_mr = b.map_range(sep_p.outputs["Y"], float(sky_height_info["y0"]),
+                           float(sky_height_info["y0"] + sky_height_info["dy"]), loc=(-440, -600), clamp=False)
+        uv_c = b.node("ShaderNodeCombineXYZ", (-280, -500), inputs={"X": u_mr, "Y": v_mr})
+        h_tex = b.node("ShaderNodeTexImage", (-140, -500), name="Dolly | Snow SkyHeight",
+                       props={"image": sky_height_info["image"], "interpolation": "Closest", "extension": "EXTEND"},
+                       inputs={"Vector": uv_c.outputs["Vector"]})
+        sky_z = b.m("MULTIPLY_ADD", h_tex.outputs["Color"], float(sky_height_info["dz"]),
+                    float(sky_height_info["z0"]), loc=(100, -500))
+        sky_vis = b.map_range(b.m("SUBTRACT", sky_z, sep_pz.outputs["Z"], loc=(260, -500)),
+                              0.35, 0.95, 1.0, 0.0, loc=(420, -500))
+        sn_vis = b.m("MULTIPLY", sn_vis, sky_vis, loc=(-140, 320))
+        # Exclude Midtown Amber & Sapphire Patron Base interior courtyards (|bx| >= 136m).
         if float(sky_height_info.get("dx", 0.0)) > 240.0:
-            bx_abs = nodes.new("ShaderNodeMath")
-            bx_abs.operation = "ABSOLUTE"
-            bx_abs.location = (260, -320)
-            links.new(sep_pz.outputs["X"], bx_abs.inputs[0])
-            base_mask = nodes.new("ShaderNodeMapRange")
-            base_mask.clamp = True
-            base_mask.inputs["From Min"].default_value = 136.0
-            base_mask.inputs["From Max"].default_value = 144.0
-            base_mask.inputs["To Min"].default_value = 1.0
-            base_mask.inputs["To Max"].default_value = 0.0
-            base_mask.location = (420, -320)
-            links.new(bx_abs.outputs[0], base_mask.inputs["Value"])
-            sn_base_excl = nodes.new("ShaderNodeMath")
-            sn_base_excl.operation = "MULTIPLY"
-            sn_base_excl.location = (-40, 320)
-            links.new(sn_vis_sock, sn_base_excl.inputs[0])
-            links.new(base_mask.outputs["Result"], sn_base_excl.inputs[1])
-            sn_vis_sock = sn_base_excl.outputs[0]
+            base_mask = b.map_range(b.m("ABSOLUTE", sep_pz.outputs["X"], loc=(260, -320)),
+                                    136.0, 144.0, 1.0, 0.0, loc=(420, -320))
+            sn_vis = b.m("MULTIPLY", sn_vis, base_mask, loc=(-40, 320))
 
-    sn_fac = nodes.new("ShaderNodeMath")
-    sn_fac.operation = "MULTIPLY"
-    sn_fac.use_clamp = True
-    sn_fac.location = (40, 320)
-    links.new(sn_vis_sock, sn_fac.inputs[0])
-    links.new(ctrl.outputs["Winter Snow"], sn_fac.inputs[1])
-
-    slush_mask = nodes.new("ShaderNodeMapRange")
-    slush_mask.clamp = True
-    slush_mask.inputs["From Min"].default_value = 0.06
-    slush_mask.inputs["From Max"].default_value = 0.35
-    slush_mask.location = (200, 180)
-    links.new(sn_fac.outputs[0], slush_mask.inputs["Value"])
-
-    snow_core = nodes.new("ShaderNodeMapRange")
-    snow_core.clamp = True
-    snow_core.inputs["From Min"].default_value = 0.28
-    snow_core.inputs["From Max"].default_value = 0.72
-    snow_core.location = (200, 360)
-    links.new(sn_fac.outputs[0], snow_core.inputs["Value"])
-
-    slush_col = nodes.new("ShaderNodeMix")
-    slush_col.data_type = "RGBA"
-    slush_col.inputs[7].default_value = (0.0723, 0.0976, 0.1470, 1.0)
-    slush_col.location = (400, 160)
-    links.new(slush_mask.outputs["Result"], slush_col.inputs[0])
-    links.new(inp.outputs["Albedo"], slush_col.inputs[6])
-
-    snow_col = nodes.new("ShaderNodeMix")
-    snow_col.data_type = "RGBA"
-    snow_col.inputs[7].default_value = (0.455, 0.515, 0.835, 1.0)
-    snow_col.location = (600, 200)
-    links.new(snow_core.outputs["Result"], snow_col.inputs[0])
-    links.new(slush_col.outputs[2], snow_col.inputs[6])
-
-    r_slush = nodes.new("ShaderNodeMix")
-    r_slush.data_type = "FLOAT"
-    r_slush.inputs["B"].default_value = 0.08
-    r_slush.location = (400, -40)
-    links.new(slush_mask.outputs["Result"], r_slush.inputs["Factor"])
-    links.new(inp.outputs["Roughness"], r_slush.inputs["A"])
-
-    r_snow = nodes.new("ShaderNodeMix")
-    r_snow.data_type = "FLOAT"
-    r_snow.inputs["B"].default_value = 0.78
-    r_snow.location = (600, -40)
-    links.new(snow_core.outputs["Result"], r_snow.inputs["Factor"])
-    links.new(r_slush.outputs["Result"], r_snow.inputs["A"])
-
-    m_snow = nodes.new("ShaderNodeMix")
-    m_snow.data_type = "FLOAT"
-    m_snow.inputs["B"].default_value = 0.0
-    m_snow.location = (600, -220)
-    links.new(snow_core.outputs["Result"], m_snow.inputs["Factor"])
-    links.new(inp.outputs["Metallic"], m_snow.inputs["A"])
-
-    links.new(snow_col.outputs[2], out.inputs["Albedo"])
-    links.new(r_snow.outputs["Result"], out.inputs["Roughness"])
-    links.new(m_snow.outputs["Result"], out.inputs["Metallic"])
-    links.new(snow_core.outputs["Result"], out.inputs["Snow Factor"])
+    sn_fac = b.m("MULTIPLY", sn_vis, ctrl.outputs["Winter Snow"], loc=(40, 320), clamp=True)
+    slush_mask = b.map_range(sn_fac, 0.06, 0.35, 0.0, 1.0, loc=(200, 180))
+    snow_core = b.map_range(sn_fac, 0.28, 0.72, 0.0, 1.0, loc=(200, 360))
+    slush_col = b.mix("RGBA", slush_mask, inp.outputs["Albedo"], (0.0723, 0.0976, 0.1470, 1.0), loc=(400, 160))
+    b.link(b.mix("RGBA", snow_core, slush_col, (0.455, 0.515, 0.835, 1.0), loc=(600, 200)), out.inputs["Albedo"])
+    r_slush = b.mix("FLOAT", slush_mask, inp.outputs["Roughness"], 0.08, loc=(400, -40))
+    b.link(b.mix("FLOAT", snow_core, r_slush, 0.78, loc=(600, -40)), out.inputs["Roughness"])
+    b.link(b.mix("FLOAT", snow_core, inp.outputs["Metallic"], 0.0, loc=(600, -220)), out.inputs["Metallic"])
+    b.link(snow_core, out.inputs["Snow Factor"])
     return group
 
 
@@ -3886,296 +2523,66 @@ def _load_lightmap_lum_png(lightmap_lum_png: str, max_size: int = 0):
 
 
 def _create_source2_baked_sh2_group(ctrl_group, *, has_lum: bool = True):
-    import bpy
-
-    name = "Dolly | Source 2 BakedSH2" if has_lum else "Dolly | Source 2 BakedSH2 (DC)"
-    existing = bpy.data.node_groups.get(name)
-    if existing is not None:
-        return existing
-
-    group = bpy.data.node_groups.new(name, "ShaderNodeTree")
-    for sname, stype, dval in (
-        ("Albedo", "NodeSocketColor", (0.5, 0.5, 0.5, 1.0)),
-        ("Roughness", "NodeSocketFloat", 0.5),
-        ("Metallic", "NodeSocketFloat", 0.0),
-        ("Normal", "NodeSocketVector", (0.0, 0.0, 0.0)),
-        ("SH2 DC", "NodeSocketColor", (0.0, 0.0, 0.0, 1.0)),
-        ("SH2 LUM", "NodeSocketColor", (0.5, 0.5, 1.0, 1.0)),
-        ("Orig Emission", "NodeSocketColor", (0.0, 0.0, 0.0, 1.0)),
-        ("Orig Emission Strength", "NodeSocketFloat", 0.0),
-    ):
-        sk = group.interface.new_socket(name=sname, in_out="INPUT", socket_type=stype)
-        sk.default_value = dval
-    group.interface.new_socket(name="Base Color", in_out="OUTPUT", socket_type="NodeSocketColor")
-    group.interface.new_socket(name="Emission Color", in_out="OUTPUT", socket_type="NodeSocketColor")
-    group.interface.new_socket(name="Emission Strength", in_out="OUTPUT", socket_type="NodeSocketFloat")
-
-    nt = group
-    inp = nt.nodes.new("NodeGroupInput")
-    inp.location = (-1320, 0)
-    out = nt.nodes.new("NodeGroupOutput")
-    out.location = (1380, 0)
-
-    ctrl = nt.nodes.new("ShaderNodeGroup")
-    ctrl.node_tree = ctrl_group
-    ctrl.location = (-1040, -520)
-
-    geom = nt.nodes.new("ShaderNodeNewGeometry")
-    geom.location = (-1040, -180)
-    n_len = nt.nodes.new("ShaderNodeVectorMath")
-    n_len.operation = "LENGTH"
-    n_len.location = (-860, -120)
-    nt.links.new(inp.outputs["Normal"], n_len.inputs[0])
-    has_n = nt.nodes.new("ShaderNodeMath")
-    has_n.operation = "GREATER_THAN"
-    has_n.inputs[1].default_value = 0.001
-    has_n.location = (-680, -120)
-    nt.links.new(n_len.outputs["Value"], has_n.inputs[0])
-    n_sel = nt.nodes.new("ShaderNodeMix")
-    n_sel.data_type = "VECTOR"
-    n_sel.location = (-500, -120)
-    nt.links.new(has_n.outputs[0], n_sel.inputs["Factor"])
-    nt.links.new(geom.outputs["Normal"], n_sel.inputs["A"])
-    nt.links.new(inp.outputs["Normal"], n_sel.inputs["B"])
-    nrm_sock = n_sel.outputs["Result"]
+    group, exists = _new_node_group(
+        "Dolly | Source 2 BakedSH2" if has_lum else "Dolly | Source 2 BakedSH2 (DC)",
+        inputs=(
+            ("Albedo", "NodeSocketColor", (0.5, 0.5, 0.5, 1.0)), ("Roughness", "NodeSocketFloat", 0.5),
+            ("Metallic", "NodeSocketFloat", 0.0), ("Normal", "NodeSocketVector", (0.0, 0.0, 0.0)),
+            ("SH2 DC", "NodeSocketColor", (0.0, 0.0, 0.0, 1.0)), ("SH2 LUM", "NodeSocketColor", (0.5, 0.5, 1.0, 1.0)),
+            ("Orig Emission", "NodeSocketColor", (0.0, 0.0, 0.0, 1.0)), ("Orig Emission Strength", "NodeSocketFloat", 0.0),
+        ),
+        outputs=(("Base Color", "NodeSocketColor"), ("Emission Color", "NodeSocketColor"), ("Emission Strength", "NodeSocketFloat")),
+    )
+    if exists:
+        return group
+    b = _NB(group)
+    inp, out = b.node("NodeGroupInput", (-1320, 0)), b.node("NodeGroupOutput", (1380, 0))
+    ctrl = b.group(ctrl_group, (-1040, -520))
+    geom = b.node("ShaderNodeNewGeometry", (-1040, -180))
+    nrm_sock = _select_normal_or_geom(b, inp.outputs["Normal"], geom, x=-860, y=-120, normalize=False)
 
     if has_lum:
-        s2 = nt.nodes.new("ShaderNodeVectorMath")
-        s2.operation = "SCALE"
-        s2.inputs[3].default_value = 2.0
-        s2.location = (-860, -380)
-        nt.links.new(inp.outputs["SH2 LUM"], s2.inputs[0])
-
-        sub1 = nt.nodes.new("ShaderNodeVectorMath")
-        sub1.operation = "SUBTRACT"
-        sub1.inputs[1].default_value = (1.0, 1.0, 1.0)
-        sub1.location = (-680, -380)
-        nt.links.new(s2.outputs["Vector"], sub1.inputs[0])
-
-        sep_l = nt.nodes.new("ShaderNodeSeparateXYZ")
-        sep_l.location = (-500, -380)
-        nt.links.new(sub1.outputs["Vector"], sep_l.inputs[0])
-
-        neg_x = nt.nodes.new("ShaderNodeMath")
-        neg_x.operation = "MULTIPLY"
-        neg_x.inputs[1].default_value = -1.0
-        neg_x.location = (-320, -340)
-        nt.links.new(sep_l.outputs["X"], neg_x.inputs[0])
-
-        comb_dir = nt.nodes.new("ShaderNodeCombineXYZ")
-        comb_dir.location = (-160, -380)
-        nt.links.new(neg_x.outputs[0], comb_dir.inputs["X"])
-        nt.links.new(sep_l.outputs["Z"], comb_dir.inputs["Y"])
-        nt.links.new(sep_l.outputs["Y"], comb_dir.inputs["Z"])
-
-        ndot = nt.nodes.new("ShaderNodeVectorMath")
-        ndot.operation = "DOT_PRODUCT"
-        ndot.location = (20, -340)
-        nt.links.new(comb_dir.outputs["Vector"], ndot.inputs[0])
-        nt.links.new(nrm_sock, ndot.inputs[1])
-
-        sh_ma = nt.nodes.new("ShaderNodeMath")
-        sh_ma.operation = "MULTIPLY_ADD"
-        sh_ma.inputs[1].default_value = 0.5641896
-        sh_ma.inputs[2].default_value = 0.2820948
-        sh_ma.location = (180, -340)
-        nt.links.new(ndot.outputs["Value"], sh_ma.inputs[0])
-
-        sh_cl = nt.nodes.new("ShaderNodeMath")
-        sh_cl.operation = "MAXIMUM"
-        sh_cl.inputs[1].default_value = 0.04
-        sh_cl.location = (340, -340)
-        nt.links.new(sh_ma.outputs[0], sh_cl.inputs[0])
-
-        sh_gain = nt.nodes.new("ShaderNodeMath")
-        sh_gain.operation = "MULTIPLY"
-        sh_gain.location = (500, -340)
-        nt.links.new(sh_cl.outputs[0], sh_gain.inputs[0])
-        nt.links.new(ctrl.outputs["Baked Gain"], sh_gain.inputs[1])
-        irrad_scale_sock = sh_gain.outputs[0]
+        sub1 = b.v("SUBTRACT", b.v("SCALE", inp.outputs["SH2 LUM"], 2.0, loc=(-860, -380)),
+                   (1.0, 1.0, 1.0), loc=(-680, -380))
+        sep_l = b.node("ShaderNodeSeparateXYZ", (-500, -380), inputs={0: sub1})
+        comb_dir = b.node("ShaderNodeCombineXYZ", (-160, -380), inputs={
+            "X": b.m("MULTIPLY", sep_l.outputs["X"], -1.0, loc=(-320, -340)),
+            "Y": sep_l.outputs["Z"], "Z": sep_l.outputs["Y"],
+        })
+        ndot = b.v("DOT_PRODUCT", comb_dir.outputs["Vector"], nrm_sock, loc=(20, -340))
+        sh_cl = b.m("MAXIMUM", b.m("MULTIPLY_ADD", ndot, 0.5641896, 0.2820948, loc=(180, -340)), 0.04, loc=(340, -340))
+        irrad_scale = b.m("MULTIPLY", sh_cl, ctrl.outputs["Baked Gain"], loc=(500, -340))
     else:
-        sh0 = nt.nodes.new("ShaderNodeMath")
-        sh0.operation = "MULTIPLY"
-        sh0.inputs[0].default_value = 0.2820948
-        sh0.location = (500, -340)
-        nt.links.new(ctrl.outputs["Baked Gain"], sh0.inputs[1])
-        irrad_scale_sock = sh0.outputs[0]
+        irrad_scale = b.m("MULTIPLY", 0.2820948, ctrl.outputs["Baked Gain"], loc=(500, -340))
 
-    irrad = nt.nodes.new("ShaderNodeVectorMath")
-    irrad.operation = "SCALE"
-    irrad.location = (660, -240)
-    nt.links.new(inp.outputs["SH2 DC"], irrad.inputs[0])
-    nt.links.new(irrad_scale_sock, irrad.inputs[3])
+    irrad = b.v("SCALE", inp.outputs["SH2 DC"], irrad_scale, loc=(660, -240))
+    one_m, sh2_w = _wire_energy_split_weights(b, inp, rm_scale=0.65, x0=180, y0=-560)
+    irrad_d = b.v("SCALE", irrad, sh2_w, loc=(820, -280))
+    albedo_mul = b.mix("RGBA", 1.0, inp.outputs["Albedo"], irrad_d, loc=(980, -220), blend="MULTIPLY")
 
-    one_m = nt.nodes.new("ShaderNodeMath")
-    one_m.operation = "SUBTRACT"
-    one_m.inputs[0].default_value = 1.0
-    one_m.use_clamp = True
-    one_m.location = (180, -560)
-    nt.links.new(inp.outputs["Metallic"], one_m.inputs[1])
+    sep_dc = b.node("ShaderNodeSeparateColor", (-860, 220), inputs={"Color": inp.outputs["SH2 DC"]})
+    dc_max = b.m("MAXIMUM", b.m("MAXIMUM", sep_dc.outputs["Red"], sep_dc.outputs["Green"], loc=(-680, 220)),
+                 sep_dc.outputs["Blue"], loc=(-500, 220))
+    dc_valid = b.map_range(dc_max, 0.004, 0.028, 0.0, 1.0, loc=(-320, 220))
+    eff_mix_0 = b.m("MULTIPLY", ctrl.outputs["Baked Mix"], dc_valid, loc=(500, 180), clamp=True)
+    eff_mix = b.m("MULTIPLY", eff_mix_0, one_m, loc=(660, 180), clamp=True)
+    dc_atten = b.map_range(dc_max, 0.04, 0.28, -0.52, -0.74, loc=(660, 340))
+    live_diff = b.m("MULTIPLY_ADD", eff_mix, dc_atten, 1.0, loc=(820, 180), clamp=True)
+    live_f0 = b.mix("FLOAT", inp.outputs["Metallic"], live_diff, 1.0, loc=(980, 180))
+    b.link(b.v("SCALE", inp.outputs["Albedo"], live_f0, loc=(1160, 180)), out.inputs["Base Color"])
 
-    r_sq = nt.nodes.new("ShaderNodeMath")
-    r_sq.operation = "MULTIPLY"
-    r_sq.location = (180, -720)
-    nt.links.new(inp.outputs["Roughness"], r_sq.inputs[0])
-    nt.links.new(inp.outputs["Roughness"], r_sq.inputs[1])
-
-    rm_b = nt.nodes.new("ShaderNodeMath")
-    rm_b.operation = "MULTIPLY"
-    rm_b.location = (340, -720)
-    nt.links.new(inp.outputs["Metallic"], rm_b.inputs[0])
-    nt.links.new(r_sq.outputs[0], rm_b.inputs[1])
-
-    rm_s = nt.nodes.new("ShaderNodeMath")
-    rm_s.operation = "MULTIPLY"
-    rm_s.inputs[1].default_value = 0.65
-    rm_s.location = (500, -720)
-    nt.links.new(rm_b.outputs[0], rm_s.inputs[0])
-
-    sh2_w = nt.nodes.new("ShaderNodeMath")
-    sh2_w.operation = "MAXIMUM"
-    sh2_w.use_clamp = True
-    sh2_w.location = (660, -560)
-    nt.links.new(one_m.outputs[0], sh2_w.inputs[0])
-    nt.links.new(rm_s.outputs[0], sh2_w.inputs[1])
-
-    irrad_d = nt.nodes.new("ShaderNodeVectorMath")
-    irrad_d.operation = "SCALE"
-    irrad_d.location = (820, -280)
-    nt.links.new(irrad.outputs["Vector"], irrad_d.inputs[0])
-    nt.links.new(sh2_w.outputs[0], irrad_d.inputs[3])
-
-    albedo_mul = nt.nodes.new("ShaderNodeMix")
-    albedo_mul.data_type = "RGBA"
-    albedo_mul.blend_type = "MULTIPLY"
-    albedo_mul.inputs[0].default_value = 1.0
-    albedo_mul.location = (980, -220)
-    nt.links.new(inp.outputs["Albedo"], albedo_mul.inputs[6])
-    nt.links.new(irrad_d.outputs["Vector"], albedo_mul.inputs[7])
-
-    sep_dc = nt.nodes.new("ShaderNodeSeparateColor")
-    sep_dc.location = (-860, 220)
-    nt.links.new(inp.outputs["SH2 DC"], sep_dc.inputs["Color"])
-    dc_rg = nt.nodes.new("ShaderNodeMath")
-    dc_rg.operation = "MAXIMUM"
-    dc_rg.location = (-680, 220)
-    nt.links.new(sep_dc.outputs["Red"], dc_rg.inputs[0])
-    nt.links.new(sep_dc.outputs["Green"], dc_rg.inputs[1])
-    dc_max = nt.nodes.new("ShaderNodeMath")
-    dc_max.operation = "MAXIMUM"
-    dc_max.location = (-500, 220)
-    nt.links.new(dc_rg.outputs[0], dc_max.inputs[0])
-    nt.links.new(sep_dc.outputs["Blue"], dc_max.inputs[1])
-    dc_valid = nt.nodes.new("ShaderNodeMapRange")
-    dc_valid.clamp = True
-    dc_valid.inputs["From Min"].default_value = 0.004
-    dc_valid.inputs["From Max"].default_value = 0.028
-    dc_valid.inputs["To Min"].default_value = 0.0
-    dc_valid.inputs["To Max"].default_value = 1.0
-    dc_valid.location = (-320, 220)
-    nt.links.new(dc_max.outputs[0], dc_valid.inputs["Value"])
-
-    eff_mix_0 = nt.nodes.new("ShaderNodeMath")
-    eff_mix_0.operation = "MULTIPLY"
-    eff_mix_0.use_clamp = True
-    eff_mix_0.location = (500, 180)
-    nt.links.new(ctrl.outputs["Baked Mix"], eff_mix_0.inputs[0])
-    nt.links.new(dc_valid.outputs["Result"], eff_mix_0.inputs[1])
-
-    eff_mix = nt.nodes.new("ShaderNodeMath")
-    eff_mix.operation = "MULTIPLY"
-    eff_mix.use_clamp = True
-    eff_mix.location = (660, 180)
-    nt.links.new(eff_mix_0.outputs[0], eff_mix.inputs[0])
-    nt.links.new(one_m.outputs[0], eff_mix.inputs[1])
-
-    dc_atten = nt.nodes.new("ShaderNodeMapRange")
-    dc_atten.clamp = True
-    dc_atten.inputs["From Min"].default_value = 0.04
-    dc_atten.inputs["From Max"].default_value = 0.28
-    dc_atten.inputs["To Min"].default_value = -0.52
-    dc_atten.inputs["To Max"].default_value = -0.74
-    dc_atten.location = (660, 340)
-    nt.links.new(dc_max.outputs[0], dc_atten.inputs["Value"])
-
-    live_diff_scale = nt.nodes.new("ShaderNodeMath")
-    live_diff_scale.operation = "MULTIPLY_ADD"
-    live_diff_scale.inputs[2].default_value = 1.0
-    live_diff_scale.use_clamp = True
-    live_diff_scale.location = (820, 180)
-    nt.links.new(eff_mix.outputs[0], live_diff_scale.inputs[0])
-    nt.links.new(dc_atten.outputs["Result"], live_diff_scale.inputs[1])
-
-    live_f0_scale = nt.nodes.new("ShaderNodeMix")
-    live_f0_scale.data_type = "FLOAT"
-    live_f0_scale.inputs["B"].default_value = 1.0
-    live_f0_scale.location = (980, 180)
-    nt.links.new(inp.outputs["Metallic"], live_f0_scale.inputs["Factor"])
-    nt.links.new(live_diff_scale.outputs[0], live_f0_scale.inputs["A"])
-
-    bc_att = nt.nodes.new("ShaderNodeVectorMath")
-    bc_att.operation = "SCALE"
-    bc_att.location = (1160, 180)
-    nt.links.new(inp.outputs["Albedo"], bc_att.inputs[0])
-    nt.links.new(live_f0_scale.outputs["Result"], bc_att.inputs[3])
-    nt.links.new(bc_att.outputs["Vector"], out.inputs["Base Color"])
-
-    baked_em_raw = nt.nodes.new("ShaderNodeVectorMath")
-    baked_em_raw.operation = "SCALE"
-    baked_em_raw.location = (940, -400)
-    nt.links.new(albedo_mul.outputs[2], baked_em_raw.inputs[0])
-    nt.links.new(eff_mix_0.outputs[0], baked_em_raw.inputs[3])
-
-    lp_sh2 = nt.nodes.new("ShaderNodeLightPath")
-    lp_sh2.location = (760, -720)
-    lp_d1 = nt.nodes.new("ShaderNodeMath")
-    lp_d1.operation = "LESS_THAN"
-    lp_d1.inputs[1].default_value = 1.5
-    lp_d1.location = (860, -820)
-    nt.links.new(lp_sh2.outputs["Diffuse Depth"], lp_d1.inputs[0])
-    lp_diff_b = nt.nodes.new("ShaderNodeMath")
-    lp_diff_b.operation = "MULTIPLY"
-    lp_diff_b.location = (940, -820)
-    nt.links.new(lp_sh2.outputs["Is Diffuse Ray"], lp_diff_b.inputs[0])
-    nt.links.new(lp_d1.outputs[0], lp_diff_b.inputs[1])
-    lp_diff_s = nt.nodes.new("ShaderNodeMath")
-    lp_diff_s.operation = "MULTIPLY"
-    lp_diff_s.inputs[1].default_value = 0.25
-    lp_diff_s.location = (1020, -820)
-    nt.links.new(lp_diff_b.outputs[0], lp_diff_s.inputs[0])
-    lp_gl_d = nt.nodes.new("ShaderNodeMath")
-    lp_gl_d.operation = "MAXIMUM"
-    lp_gl_d.location = (960, -740)
-    nt.links.new(lp_sh2.outputs["Is Glossy Ray"], lp_gl_d.inputs[0])
-    nt.links.new(lp_diff_s.outputs[0], lp_gl_d.inputs[1])
-    lp_sh2_vis = nt.nodes.new("ShaderNodeMath")
-    lp_sh2_vis.operation = "MAXIMUM"
-    lp_sh2_vis.location = (1040, -680)
-    nt.links.new(lp_sh2.outputs["Is Camera Ray"], lp_sh2_vis.inputs[0])
-    nt.links.new(lp_gl_d.outputs[0], lp_sh2_vis.inputs[1])
-    baked_em = nt.nodes.new("ShaderNodeVectorMath")
-    baked_em.operation = "SCALE"
-    baked_em.location = (1060, -400)
-    nt.links.new(baked_em_raw.outputs["Vector"], baked_em.inputs[0])
-    nt.links.new(lp_sh2_vis.outputs[0], baked_em.inputs[3])
-
-    orig_em_scaled = nt.nodes.new("ShaderNodeVectorMath")
-    orig_em_scaled.operation = "SCALE"
-    orig_em_scaled.location = (1000, -580)
-    nt.links.new(inp.outputs["Orig Emission"], orig_em_scaled.inputs[0])
-    nt.links.new(inp.outputs["Orig Emission Strength"], orig_em_scaled.inputs[3])
-
-    em_sum = nt.nodes.new("ShaderNodeVectorMath")
-    em_sum.operation = "ADD"
-    em_sum.location = (1180, -440)
-    nt.links.new(baked_em.outputs["Vector"], em_sum.inputs[0])
-    nt.links.new(orig_em_scaled.outputs["Vector"], em_sum.inputs[1])
-    nt.links.new(em_sum.outputs["Vector"], out.inputs["Emission Color"])
-
-    one_const = nt.nodes.new("ShaderNodeValue")
-    one_const.outputs[0].default_value = 1.0
-    one_const.location = (1180, -620)
-    nt.links.new(one_const.outputs[0], out.inputs["Emission Strength"])
+    # Preserves exact link chain: Emission Color -> Add -> Scale(vis_gate) -> Scale(eff_mix_0).
+    baked_em_raw = b.v("SCALE", albedo_mul, eff_mix_0, loc=(940, -400))
+    lp = b.node("ShaderNodeLightPath", (760, -720))
+    lp_diff_s = b.m("MULTIPLY", b.m("MULTIPLY", lp.outputs["Is Diffuse Ray"],
+                                    b.m("LESS_THAN", lp.outputs["Diffuse Depth"], 1.5, loc=(860, -820)),
+                                    loc=(940, -820)), 0.25, loc=(1020, -820))
+    lp_vis = b.m("MAXIMUM", lp.outputs["Is Camera Ray"],
+                 b.m("MAXIMUM", lp.outputs["Is Glossy Ray"], lp_diff_s, loc=(960, -740)), loc=(1040, -680))
+    baked_em = b.v("SCALE", baked_em_raw, lp_vis, loc=(1060, -400))
+    orig_em = b.v("SCALE", inp.outputs["Orig Emission"], inp.outputs["Orig Emission Strength"], loc=(1000, -580))
+    b.link(b.v("ADD", baked_em, orig_em, loc=(1180, -440)), out.inputs["Emission Color"])
+    b.link(b.val(1.0, (1180, -620)).outputs[0], out.inputs["Emission Strength"])
     return group
 
 
@@ -4369,160 +2776,35 @@ def _verify_indoor_probe_sky_occlusion(
 
 
 def _create_local_light_probe_group(ctrl_group):
-    import bpy
-
-    name = "Dolly | Local Light Probe"
-    existing = bpy.data.node_groups.get(name)
-    if existing is not None:
-        return existing
-
-    group = bpy.data.node_groups.new(name, "ShaderNodeTree")
-    for sname, stype, dval in (
-        ("Albedo", "NodeSocketColor", (0.5, 0.5, 0.5, 1.0)),
-        ("Metallic", "NodeSocketFloat", 0.0),
-        ("Roughness", "NodeSocketFloat", 0.5),
-        ("Probe DC", "NodeSocketColor", (0.0, 0.0, 0.0, 1.0)),
-        ("Orig Emission", "NodeSocketColor", (0.0, 0.0, 0.0, 1.0)),
-        ("Orig Emission Strength", "NodeSocketFloat", 0.0),
-    ):
-        sk = group.interface.new_socket(name=sname, in_out="INPUT", socket_type=stype)
-        sk.default_value = dval
-    group.interface.new_socket(name="Base Color", in_out="OUTPUT", socket_type="NodeSocketColor")
-    group.interface.new_socket(name="Emission Color", in_out="OUTPUT", socket_type="NodeSocketColor")
-    group.interface.new_socket(name="Emission Strength", in_out="OUTPUT", socket_type="NodeSocketFloat")
-
-    nt = group
-    inp = nt.nodes.new("NodeGroupInput")
-    inp.location = (-920, 0)
-    out = nt.nodes.new("NodeGroupOutput")
-    out.location = (860, 0)
-
-    ctrl = nt.nodes.new("ShaderNodeGroup")
-    ctrl.node_tree = ctrl_group
-    ctrl.location = (-680, -300)
-
-    one_m = nt.nodes.new("ShaderNodeMath")
-    one_m.operation = "SUBTRACT"
-    one_m.inputs[0].default_value = 1.0
-    one_m.use_clamp = True
-    one_m.location = (-420, -140)
-    nt.links.new(inp.outputs["Metallic"], one_m.inputs[1])
-
-    r_sq = nt.nodes.new("ShaderNodeMath")
-    r_sq.operation = "MULTIPLY"
-    r_sq.location = (-620, -480)
-    nt.links.new(inp.outputs["Roughness"], r_sq.inputs[0])
-    nt.links.new(inp.outputs["Roughness"], r_sq.inputs[1])
-
-    rm_b = nt.nodes.new("ShaderNodeMath")
-    rm_b.operation = "MULTIPLY"
-    rm_b.location = (-460, -480)
-    nt.links.new(inp.outputs["Metallic"], rm_b.inputs[0])
-    nt.links.new(r_sq.outputs[0], rm_b.inputs[1])
-
-    rm_s = nt.nodes.new("ShaderNodeMath")
-    rm_s.operation = "MULTIPLY"
-    rm_s.inputs[1].default_value = 0.55
-    rm_s.location = (-300, -480)
-    nt.links.new(rm_b.outputs[0], rm_s.inputs[0])
-
-    sh2_w = nt.nodes.new("ShaderNodeMath")
-    sh2_w.operation = "MAXIMUM"
-    sh2_w.use_clamp = True
-    sh2_w.location = (-160, -400)
-    nt.links.new(one_m.outputs[0], sh2_w.inputs[0])
-    nt.links.new(rm_s.outputs[0], sh2_w.inputs[1])
-
-    g_mul = nt.nodes.new("ShaderNodeMath")
-    g_mul.operation = "MULTIPLY"
-    g_mul.inputs[1].default_value = 0.2820948 * 1.50
-    g_mul.location = (-420, -340)
-    nt.links.new(ctrl.outputs["Baked Gain"], g_mul.inputs[0])
-
-    w1 = nt.nodes.new("ShaderNodeMath")
-    w1.operation = "MULTIPLY"
-    w1.location = (-220, -260)
-    nt.links.new(g_mul.outputs[0], w1.inputs[0])
-    nt.links.new(sh2_w.outputs[0], w1.inputs[1])
-
-    w2 = nt.nodes.new("ShaderNodeMath")
-    w2.operation = "MULTIPLY"
-    w2.location = (-40, -260)
-    nt.links.new(w1.outputs[0], w2.inputs[0])
-    nt.links.new(ctrl.outputs["Baked Mix"], w2.inputs[1])
-
-    irrad = nt.nodes.new("ShaderNodeVectorMath")
-    irrad.operation = "SCALE"
-    irrad.location = (160, -220)
-    nt.links.new(inp.outputs["Probe DC"], irrad.inputs[0])
-    nt.links.new(w2.outputs[0], irrad.inputs[3])
-
-    alb_mul = nt.nodes.new("ShaderNodeMix")
-    alb_mul.data_type = "RGBA"
-    alb_mul.blend_type = "MULTIPLY"
-    alb_mul.inputs[0].default_value = 1.0
-    alb_mul.location = (360, -180)
-    nt.links.new(inp.outputs["Albedo"], alb_mul.inputs[6])
-    nt.links.new(irrad.outputs["Vector"], alb_mul.inputs[7])
-
-    orig_em = nt.nodes.new("ShaderNodeVectorMath")
-    orig_em.operation = "SCALE"
-    orig_em.location = (360, -380)
-    nt.links.new(inp.outputs["Orig Emission"], orig_em.inputs[0])
-    nt.links.new(inp.outputs["Orig Emission Strength"], orig_em.inputs[3])
-
-    lp_pr = nt.nodes.new("ShaderNodeLightPath")
-    lp_pr.location = (220, -560)
-    lp_pr_vis = nt.nodes.new("ShaderNodeMath")
-    lp_pr_vis.operation = "MAXIMUM"
-    lp_pr_vis.location = (360, -560)
-    nt.links.new(lp_pr.outputs["Is Camera Ray"], lp_pr_vis.inputs[0])
-    nt.links.new(lp_pr.outputs["Is Glossy Ray"], lp_pr_vis.inputs[1])
-    probe_em = nt.nodes.new("ShaderNodeVectorMath")
-    probe_em.operation = "SCALE"
-    probe_em.location = (470, -180)
-    nt.links.new(alb_mul.outputs[2], probe_em.inputs[0])
-    nt.links.new(lp_pr_vis.outputs[0], probe_em.inputs[3])
-
-    em_sum = nt.nodes.new("ShaderNodeVectorMath")
-    em_sum.operation = "ADD"
-    em_sum.location = (580, -240)
-    nt.links.new(probe_em.outputs["Vector"], em_sum.inputs[0])
-    nt.links.new(orig_em.outputs["Vector"], em_sum.inputs[1])
-    nt.links.new(em_sum.outputs["Vector"], out.inputs["Emission Color"])
-
-    m_mix = nt.nodes.new("ShaderNodeMath")
-    m_mix.operation = "MULTIPLY"
-    m_mix.location = (-40, 140)
-    nt.links.new(ctrl.outputs["Baked Mix"], m_mix.inputs[0])
-    nt.links.new(one_m.outputs[0], m_mix.inputs[1])
-
-    live_s = nt.nodes.new("ShaderNodeMath")
-    live_s.operation = "MULTIPLY_ADD"
-    live_s.inputs[1].default_value = -0.55
-    live_s.inputs[2].default_value = 1.0
-    live_s.use_clamp = True
-    live_s.location = (160, 140)
-    nt.links.new(m_mix.outputs[0], live_s.inputs[0])
-
-    f0_s = nt.nodes.new("ShaderNodeMix")
-    f0_s.data_type = "FLOAT"
-    f0_s.inputs["B"].default_value = 1.0
-    f0_s.location = (360, 140)
-    nt.links.new(inp.outputs["Metallic"], f0_s.inputs["Factor"])
-    nt.links.new(live_s.outputs[0], f0_s.inputs["A"])
-
-    bc_att = nt.nodes.new("ShaderNodeVectorMath")
-    bc_att.operation = "SCALE"
-    bc_att.location = (580, 140)
-    nt.links.new(inp.outputs["Albedo"], bc_att.inputs[0])
-    nt.links.new(f0_s.outputs["Result"], bc_att.inputs[3])
-    nt.links.new(bc_att.outputs["Vector"], out.inputs["Base Color"])
-
-    one_v = nt.nodes.new("ShaderNodeValue")
-    one_v.outputs[0].default_value = 1.0
-    one_v.location = (580, -420)
-    nt.links.new(one_v.outputs[0], out.inputs["Emission Strength"])
+    group, exists = _new_node_group(
+        "Dolly | Local Light Probe",
+        inputs=(
+            ("Albedo", "NodeSocketColor", (0.5, 0.5, 0.5, 1.0)), ("Metallic", "NodeSocketFloat", 0.0),
+            ("Roughness", "NodeSocketFloat", 0.5), ("Probe DC", "NodeSocketColor", (0.0, 0.0, 0.0, 1.0)),
+            ("Orig Emission", "NodeSocketColor", (0.0, 0.0, 0.0, 1.0)), ("Orig Emission Strength", "NodeSocketFloat", 0.0),
+        ),
+        outputs=(("Base Color", "NodeSocketColor"), ("Emission Color", "NodeSocketColor"), ("Emission Strength", "NodeSocketFloat")),
+    )
+    if exists:
+        return group
+    b = _NB(group)
+    inp, out = b.node("NodeGroupInput", (-920, 0)), b.node("NodeGroupOutput", (860, 0))
+    ctrl = b.group(ctrl_group, (-680, -300))
+    one_m, sh2_w = _wire_energy_split_weights(b, inp, rm_scale=0.55, x0=-620, y0=-320)
+    w2 = b.m("MULTIPLY", b.m("MULTIPLY", b.m("MULTIPLY", ctrl.outputs["Baked Gain"], 0.2820948 * 1.50, loc=(-420, -340)),
+                             sh2_w, loc=(-220, -260)), ctrl.outputs["Baked Mix"], loc=(-40, -260))
+    alb_mul = b.mix("RGBA", 1.0, inp.outputs["Albedo"], b.v("SCALE", inp.outputs["Probe DC"], w2, loc=(160, -220)),
+                    loc=(360, -180), blend="MULTIPLY")
+    orig_em = b.v("SCALE", inp.outputs["Orig Emission"], inp.outputs["Orig Emission Strength"], loc=(360, -380))
+    lp = b.node("ShaderNodeLightPath", (220, -560))
+    probe_em = b.v("SCALE", alb_mul, b.m("MAXIMUM", lp.outputs["Is Camera Ray"], lp.outputs["Is Glossy Ray"], loc=(360, -560)),
+                   loc=(470, -180))
+    b.link(b.v("ADD", probe_em, orig_em, loc=(580, -240)), out.inputs["Emission Color"])
+    live_s = b.m("MULTIPLY_ADD", b.m("MULTIPLY", ctrl.outputs["Baked Mix"], one_m, loc=(-40, 140)),
+                 -0.55, 1.0, loc=(160, 140), clamp=True)
+    b.link(b.v("SCALE", inp.outputs["Albedo"], b.mix("FLOAT", inp.outputs["Metallic"], live_s, 1.0, loc=(360, 140)),
+               loc=(580, 140)), out.inputs["Base Color"])
+    b.link(b.val(1.0, (580, -420)).outputs[0], out.inputs["Emission Strength"])
     return group
 
 
@@ -4671,17 +2953,11 @@ def _apply_local_sh2_probes_to_unlightmapped(
                 if " | BakedSH2" in mat.name or " | LocalProbe" in mat.name:
                     continue
                 ml = mat.name.casefold()
-                vmat_u = mat.get("vmat") if hasattr(mat, "get") else None
-                sh_u = ""
-                if isinstance(vmat_u, dict) or hasattr(vmat_u, "to_dict"):
-                    vd_u = vmat_u.to_dict() if hasattr(vmat_u, "to_dict") else dict(vmat_u)
-                    sh_u = str(vd_u.get("ShaderName", "")).casefold()
+                sh_u = str(_read_vmat_dict(mat).get("ShaderName", "")).casefold()
                 if any(tok in ml or tok in sh_u for tok in skip_probe):
                     continue
 
-                is_overlay_u = ("overlay" in sh_u) or ("decal" in sh_u) or any(
-                    tok in ml for tok in ("sigil", "graffiti", "overlay", "road_paint")
-                )
+                is_overlay_u = ("overlay" in sh_u) or ("decal" in sh_u) or any(tok in ml for tok in ("sigil", "graffiti", "overlay", "road_paint"))
                 is_ground_overlay = is_overlay_u and mean_nz > 0.70 and default_snow > 0.01
                 has_probe = probe_rgb is not None
                 if not is_ground_overlay and not has_probe:
@@ -4701,83 +2977,32 @@ def _apply_local_sh2_probes_to_unlightmapped(
                 if bsdf is None:
                     bpy.data.materials.remove(pmat)
                     continue
-
+                b = _NB(nt)
                 slot_wired = False
                 if is_ground_overlay:
                     alpha_u = bsdf.inputs.get("Alpha")
                     if alpha_u is not None:
-                        sn_ov = nt.nodes.new("ShaderNodeGroup")
-                        sn_ov.label = "Dolly | Snow Overlay Fade"
-                        sn_ov.node_tree = snow_group
-                        sn_ov.location = (-140, -340)
-                        fade_ma = nt.nodes.new("ShaderNodeMath")
-                        fade_ma.operation = "MULTIPLY_ADD"
-                        fade_ma.inputs[1].default_value = -0.82
-                        fade_ma.inputs[2].default_value = 1.0
-                        fade_ma.use_clamp = True
-                        fade_ma.location = (80, -340)
-                        nt.links.new(sn_ov.outputs["Snow Factor"], fade_ma.inputs[0])
-                        a_mul = nt.nodes.new("ShaderNodeMath")
-                        a_mul.operation = "MULTIPLY"
-                        a_mul.use_clamp = True
-                        a_mul.location = (240, -340)
-                        if alpha_u.is_linked:
-                            nt.links.new(alpha_u.links[0].from_socket, a_mul.inputs[0])
-                        else:
-                            a_mul.inputs[0].default_value = float(alpha_u.default_value)
-                        nt.links.new(fade_ma.outputs[0], a_mul.inputs[1])
-                        nt.links.new(a_mul.outputs[0], alpha_u)
+                        sn_ov = b.group(snow_group, (-140, -340), label="Dolly | Snow Overlay Fade")
+                        fade_ma = b.m("MULTIPLY_ADD", sn_ov.outputs["Snow Factor"], -0.82, 1.0, loc=(80, -340), clamp=True)
+                        a_src = alpha_u.links[0].from_socket if alpha_u.is_linked else float(alpha_u.default_value)
+                        b.link(b.m("MULTIPLY", a_src, fade_ma, loc=(240, -340), clamp=True), alpha_u)
                         slot_wired = True
 
-                # 2. Wire Local SH2 Light Probe bounce for un-lightmapped props & overlays!
                 if has_probe:
-                    bc = bsdf.inputs.get("Base Color")
-                    met_in = bsdf.inputs.get("Metallic")
-                    rgh_in = bsdf.inputs.get("Roughness")
-                    em_col_in = bsdf.inputs.get("Emission Color")
-                    em_str_in = bsdf.inputs.get("Emission Strength")
+                    bc, met_in, rgh_in, em_col_in, em_str_in = (
+                        bsdf.inputs.get(k) for k in ("Base Color", "Metallic", "Roughness", "Emission Color", "Emission Strength")
+                    )
                     if bc is not None and em_col_in is not None and em_str_in is not None:
-                        attr_dc = nt.nodes.new("ShaderNodeAttribute")
-                        attr_dc.attribute_type = "OBJECT"
-                        attr_dc.attribute_name = "dolly_probe_dc"
-                        attr_dc.label = "Object SH2 Probe DC"
-                        attr_dc.location = (-140, -140)
-                        pr_node = nt.nodes.new("ShaderNodeGroup")
-                        pr_node.name = "Dolly | Local Light Probe"
-                        pr_node.label = "Dolly | Local Light Probe"
-                        pr_node.node_tree = probe_group
-                        pr_node.width = 220
-                        pr_node.location = (120, -120)
-                        if bc.is_linked:
-                            nt.links.new(bc.links[0].from_socket, pr_node.inputs["Albedo"])
-                        else:
-                            pr_node.inputs["Albedo"].default_value = tuple(bc.default_value)
-                        if met_in is not None:
-                            if met_in.is_linked:
-                                nt.links.new(met_in.links[0].from_socket, pr_node.inputs["Metallic"])
-                            else:
-                                pr_node.inputs["Metallic"].default_value = float(met_in.default_value)
-                        if rgh_in is not None:
-                            if rgh_in.is_linked:
-                                nt.links.new(rgh_in.links[0].from_socket, pr_node.inputs["Roughness"])
-                            else:
-                                pr_node.inputs["Roughness"].default_value = float(rgh_in.default_value)
-                        nt.links.new(attr_dc.outputs["Color"], pr_node.inputs["Probe DC"])
-
-                        em_str_val = float(em_str_in.default_value)
-                        has_orig_em = em_str_val > 0.01 and (
-                            em_col_in.is_linked or max(float(c) for c in em_col_in.default_value[:3]) > 0.01
-                        )
-                        if has_orig_em:
-                            if em_col_in.is_linked:
-                                nt.links.new(em_col_in.links[0].from_socket, pr_node.inputs["Orig Emission"])
-                            else:
-                                pr_node.inputs["Orig Emission"].default_value = tuple(em_col_in.default_value)
-                            pr_node.inputs["Orig Emission Strength"].default_value = em_str_val
-
-                        nt.links.new(pr_node.outputs["Base Color"], bc)
-                        nt.links.new(pr_node.outputs["Emission Color"], em_col_in)
-                        nt.links.new(pr_node.outputs["Emission Strength"], em_str_in)
+                        attr_dc = b.node("ShaderNodeAttribute", (-140, -140), label="Object SH2 Probe DC",
+                                         props={"attribute_type": "OBJECT", "attribute_name": "dolly_probe_dc"})
+                        pr_node = b.group(probe_group, (120, -120), name="Dolly | Local Light Probe",
+                                          label="Dolly | Local Light Probe", width=220, inputs={"Probe DC": attr_dc.outputs["Color"]})
+                        _forward_socket(nt, bc, pr_node.inputs["Albedo"], is_color=True)
+                        _forward_socket(nt, met_in, pr_node.inputs["Metallic"])
+                        _forward_socket(nt, rgh_in, pr_node.inputs["Roughness"])
+                        _wire_orig_emission(nt, em_col_in, em_str_in, pr_node)
+                        for src_k, dst_sk in (("Base Color", bc), ("Emission Color", em_col_in), ("Emission Strength", em_str_in)):
+                            b.link(pr_node.outputs[src_k], dst_sk)
                         slot_wired = True
 
                 if slot_wired:
@@ -4843,14 +3068,9 @@ def _apply_source2_baked_lightmaps(
             if mat is None or not mat.use_nodes or not mat.node_tree:
                 continue
             mat_low = mat.name.casefold()
-            vmat_lm = mat.get("vmat") if hasattr(mat, "get") else None
-            sh_low = ""
-            ip_lm = {}
-            if isinstance(vmat_lm, dict) or hasattr(vmat_lm, "to_dict"):
-                vd_lm = vmat_lm.to_dict() if hasattr(vmat_lm, "to_dict") else dict(vmat_lm)
-                sh_low = str(vd_lm.get("ShaderName", "")).casefold()
-                if isinstance(vd_lm.get("IntParams"), dict):
-                    ip_lm = vd_lm["IntParams"]
+            vd_lm = _read_vmat_dict(mat)
+            sh_low = str(vd_lm.get("ShaderName", "")).casefold()
+            ip_lm = vd_lm["IntParams"] if isinstance(vd_lm.get("IntParams"), dict) else {}
             if any(tok in mat_low for tok in ("overlay", "decal", "glass", "parallax", "sky")) or any(
                 tok in sh_low for tok in ("overlay", "decal", "parallax", "cosmic_veil", "sky")
             ):
@@ -4878,117 +3098,67 @@ def _apply_source2_baked_lightmaps(
             lm_mat = mat.copy()
             lm_mat.name = mat.name + " | BakedSH2"
             nt = lm_mat.node_tree
-            bsdf = nt.nodes[bsdf_src.name]
-            out_node = nt.nodes[out_src.name]
-            surf_in = out_node.inputs["Surface"]
-            if not surf_in.is_linked:
+            bsdf, out_node = nt.nodes[bsdf_src.name], nt.nodes[out_src.name]
+            if not out_node.inputs["Surface"].is_linked:
                 continue
+            b = _NB(nt)
 
-            uv_node = nt.nodes.new("ShaderNodeUVMap")
-            uv_node.uv_map = lm_uv_name
-            uv_node.location = (-740, -440)
+            uv_node = b.node("ShaderNodeUVMap", (-740, -440), props={"uv_map": lm_uv_name})
+            lm_props = {"interpolation": "Linear", "extension": "EXTEND"}
+            dc_tex = b.node("ShaderNodeTexImage", (-500, -340), name="Dolly | Lightmap SH2 DC",
+                            props={**lm_props, "image": dc_img}, inputs={"Vector": uv_node.outputs["UV"]})
+            lum_tex = (
+                b.node("ShaderNodeTexImage", (-500, -600), name="Dolly | Lightmap SH2 LUM",
+                       props={**lm_props, "image": lum_img}, inputs={"Vector": uv_node.outputs["UV"]})
+                if lum_img is not None else None
+            )
 
-            dc_tex = nt.nodes.new("ShaderNodeTexImage")
-            dc_tex.name = "Dolly | Lightmap SH2 DC"
-            dc_tex.image = dc_img
-            dc_tex.interpolation = "Linear"
-            dc_tex.extension = "EXTEND"
-            dc_tex.location = (-500, -340)
-            nt.links.new(uv_node.outputs["UV"], dc_tex.inputs["Vector"])
-
-            lum_tex = None
-            if lum_img is not None:
-                lum_tex = nt.nodes.new("ShaderNodeTexImage")
-                lum_tex.name = "Dolly | Lightmap SH2 LUM"
-                lum_tex.image = lum_img
-                lum_tex.interpolation = "Linear"
-                lum_tex.extension = "EXTEND"
-                lum_tex.location = (-500, -600)
-                nt.links.new(uv_node.outputs["UV"], lum_tex.inputs["Vector"])
-
-            # Deadlock citadel_snow.vmat sky-occluded winter snow on upward-facing outdoor surfaces
-            # (skip on alpha-tested foliage/garlands so wreaths stay crisp pine green!).
-            bc = bsdf.inputs.get("Base Color")
-            alb_sock = bc.links[0].from_socket if (bc is not None and bc.is_linked) else None
-            r_in = bsdf.inputs.get("Roughness")
-            met_in = bsdf.inputs.get("Metallic")
-            nrm_in = bsdf.inputs.get("Normal")
-
+            # Skip snow on alpha-tested foliage/garlands so wreaths stay crisp pine green.
+            bc, r_in, met_in, nrm_in = (bsdf.inputs.get(k) for k in ("Base Color", "Roughness", "Metallic", "Normal"))
             if not is_foliage_mat:
-                snow_node = nt.nodes.new("ShaderNodeGroup")
-                snow_node.label = "Dolly | Winter Snow"
-                snow_node.node_tree = snow_group
-                snow_node.location = (-160, -140)
-                if alb_sock is not None:
-                    nt.links.new(alb_sock, snow_node.inputs["Albedo"])
-                elif bc is not None:
-                    snow_node.inputs["Albedo"].default_value = tuple(bc.default_value)
+                snow_node = b.group(snow_group, (-160, -140), label="Dolly | Winter Snow")
+                if bc is not None:
+                    _forward_socket(nt, bc, snow_node.inputs["Albedo"], is_color=True)
                 else:
                     snow_node.inputs["Albedo"].default_value = (0.5, 0.5, 0.5, 1.0)
-                if r_in is not None:
-                    if r_in.is_linked:
-                        nt.links.new(r_in.links[0].from_socket, snow_node.inputs["Roughness"])
-                    else:
-                        snow_node.inputs["Roughness"].default_value = float(r_in.default_value)
-                    nt.links.new(snow_node.outputs["Roughness"], r_in)
-                rough_snow_sock = snow_node.outputs["Roughness"]
-                if met_in is not None:
-                    if met_in.is_linked:
-                        nt.links.new(met_in.links[0].from_socket, snow_node.inputs["Metallic"])
-                    else:
-                        snow_node.inputs["Metallic"].default_value = float(met_in.default_value)
-                    nt.links.new(snow_node.outputs["Metallic"], met_in)
-                met_snow_sock = snow_node.outputs["Metallic"]
-                snow_alb_sock = snow_node.outputs["Albedo"]
+                for sk_in, sk_name in ((r_in, "Roughness"), (met_in, "Metallic")):
+                    if sk_in is not None:
+                        _forward_socket(nt, sk_in, snow_node.inputs[sk_name])
+                        b.link(snow_node.outputs[sk_name], sk_in)
+                snow_alb_sock, rough_snow_sock, met_snow_sock = (
+                    snow_node.outputs["Albedo"], snow_node.outputs["Roughness"], snow_node.outputs["Metallic"]
+                )
             else:
-                snow_alb_sock = alb_sock
+                snow_alb_sock = bc.links[0].from_socket if (bc is not None and bc.is_linked) else None
                 rough_snow_sock = r_in.links[0].from_socket if (r_in is not None and r_in.is_linked) else None
                 met_snow_sock = met_in.links[0].from_socket if (met_in is not None and met_in.is_linked) else None
 
-            sh2_node = nt.nodes.new("ShaderNodeGroup")
-            sh2_node.name = "Dolly | Source 2 BakedSH2"
-            sh2_node.label = "Dolly | Source 2 BakedSH2"
-            sh2_node.node_tree = sh2_group
-            sh2_node.width = 230
-            sh2_node.location = (120, -340)
-
-            if snow_alb_sock is not None:
-                nt.links.new(snow_alb_sock, sh2_node.inputs["Albedo"])
-            elif bc is not None:
-                sh2_node.inputs["Albedo"].default_value = tuple(bc.default_value)
-            if rough_snow_sock is not None:
-                nt.links.new(rough_snow_sock, sh2_node.inputs["Roughness"])
-            elif r_in is not None:
-                sh2_node.inputs["Roughness"].default_value = float(r_in.default_value)
-            if met_snow_sock is not None:
-                nt.links.new(met_snow_sock, sh2_node.inputs["Metallic"])
-            elif met_in is not None:
-                sh2_node.inputs["Metallic"].default_value = float(met_in.default_value)
-            if nrm_in is not None and nrm_in.is_linked:
-                nt.links.new(nrm_in.links[0].from_socket, sh2_node.inputs["Normal"])
-            nt.links.new(dc_tex.outputs["Color"], sh2_node.inputs["SH2 DC"])
+            sh2_inputs = {"SH2 DC": dc_tex.outputs["Color"]}
             if lum_tex is not None:
-                nt.links.new(lum_tex.outputs["Color"], sh2_node.inputs["SH2 LUM"])
+                sh2_inputs["SH2 LUM"] = lum_tex.outputs["Color"]
+            if nrm_in is not None and nrm_in.is_linked:
+                sh2_inputs["Normal"] = nrm_in.links[0].from_socket
+            sh2_node = b.group(sh2_group, (120, -340), name="Dolly | Source 2 BakedSH2",
+                               label="Dolly | Source 2 BakedSH2", width=230, inputs=sh2_inputs)
+            for sock_out, orig_in, dst_k, is_col in (
+                (snow_alb_sock, bc, "Albedo", True),
+                (rough_snow_sock, r_in, "Roughness", False),
+                (met_snow_sock, met_in, "Metallic", False),
+            ):
+                if sock_out is not None:
+                    b.link(sock_out, sh2_node.inputs[dst_k])
+                elif orig_in is not None:
+                    sh2_node.inputs[dst_k].default_value = tuple(orig_in.default_value) if is_col else float(orig_in.default_value)
 
-            em_col_in = bsdf.inputs.get("Emission Color")
-            em_str_in = bsdf.inputs.get("Emission Strength")
+            em_col_in, em_str_in = bsdf.inputs.get("Emission Color"), bsdf.inputs.get("Emission Strength")
             if em_col_in is not None and em_str_in is not None:
-                em_strength_val = float(em_str_in.default_value)
-                has_orig_em = em_strength_val > 0.01 and (
-                    em_col_in.is_linked or max(float(c) for c in em_col_in.default_value[:3]) > 0.01
-                )
-                if has_orig_em:
-                    if em_col_in.is_linked:
-                        nt.links.new(em_col_in.links[0].from_socket, sh2_node.inputs["Orig Emission"])
-                    else:
-                        sh2_node.inputs["Orig Emission"].default_value = tuple(em_col_in.default_value)
-                    sh2_node.inputs["Orig Emission Strength"].default_value = em_strength_val
+                _wire_orig_emission(nt, em_col_in, em_str_in, sh2_node)
                 if bc is not None:
-                    nt.links.new(sh2_node.outputs["Base Color"], bc)
-                nt.links.new(sh2_node.outputs["Emission Color"], em_col_in)
-                nt.links.new(sh2_node.outputs["Emission Strength"], em_str_in)
+                    b.link(sh2_node.outputs["Base Color"], bc)
+                b.link(sh2_node.outputs["Emission Color"], em_col_in)
+                b.link(sh2_node.outputs["Emission Strength"], em_str_in)
             elif bc is not None and snow_alb_sock is not None:
-                nt.links.new(snow_alb_sock, bc)
+                b.link(snow_alb_sock, bc)
 
             lm_mat_cache[key] = lm_mat
             slot.material = lm_mat
@@ -5013,11 +3183,7 @@ def _apply_source2_baked_lightmaps(
                 if not mat.use_nodes or not mat.node_tree:
                     continue
                 ml = mat.name.casefold()
-                vmat_u = mat.get("vmat") if hasattr(mat, "get") else None
-                sh_u = ""
-                if isinstance(vmat_u, dict) or hasattr(vmat_u, "to_dict"):
-                    vd_u = vmat_u.to_dict() if hasattr(vmat_u, "to_dict") else dict(vmat_u)
-                    sh_u = str(vd_u.get("ShaderName", "")).casefold()
+                sh_u = str(_read_vmat_dict(mat).get("ShaderName", "")).casefold()
                 if any(tok in ml or tok in sh_u for tok in skip_unlm):
                     continue
                 nt = mat.node_tree
@@ -5031,30 +3197,14 @@ def _apply_source2_baked_lightmaps(
                 if em_str_in is not None and float(em_str_in.default_value) > 0.05:
                     continue
                 bc = bsdf.inputs.get("Base Color")
-                r_in = bsdf.inputs.get("Roughness")
-                met_in = bsdf.inputs.get("Metallic")
                 if bc is None:
                     continue
-                sn = nt.nodes.new("ShaderNodeGroup")
-                sn.node_tree = snow_group
-                sn.location = (220, 120)
-                if bc.is_linked:
-                    nt.links.new(bc.links[0].from_socket, sn.inputs["Albedo"])
-                else:
-                    sn.inputs["Albedo"].default_value = tuple(bc.default_value)
-                nt.links.new(sn.outputs["Albedo"], bc)
-                if r_in is not None:
-                    if r_in.is_linked:
-                        nt.links.new(r_in.links[0].from_socket, sn.inputs["Roughness"])
-                    else:
-                        sn.inputs["Roughness"].default_value = float(r_in.default_value)
-                    nt.links.new(sn.outputs["Roughness"], r_in)
-                if met_in is not None:
-                    if met_in.is_linked:
-                        nt.links.new(met_in.links[0].from_socket, sn.inputs["Metallic"])
-                    else:
-                        sn.inputs["Metallic"].default_value = float(met_in.default_value)
-                    nt.links.new(sn.outputs["Metallic"], met_in)
+                b = _NB(nt)
+                sn = b.group(snow_group, (220, 120))
+                for sk, sk_name, is_col in ((bc, "Albedo", True), (bsdf.inputs.get("Roughness"), "Roughness", False), (bsdf.inputs.get("Metallic"), "Metallic", False)):
+                    if sk is not None:
+                        _forward_socket(nt, sk, sn.inputs[sk_name], is_color=is_col)
+                        b.link(sn.outputs[sk_name], sk)
 
     _apply_local_sh2_probes_to_unlightmapped(
         scene,
@@ -5069,39 +3219,18 @@ def _apply_source2_baked_lightmaps(
 
 
 def _create_hero_specular_gate_group():
-    import bpy
-
-    name = "Dolly | Hero Specular Gate"
-    existing = bpy.data.node_groups.get(name)
-    if existing is not None:
-        return existing
-    group = bpy.data.node_groups.new(name, "ShaderNodeTree")
-    r_in = group.interface.new_socket(name="Roughness", in_out="INPUT", socket_type="NodeSocketFloat")
-    r_in.default_value = 0.5
-    group.interface.new_socket(name="Specular IOR Level", in_out="OUTPUT", socket_type="NodeSocketFloat")
-    nodes, links = group.nodes, group.links
-    inp = nodes.new("NodeGroupInput")
-    inp.location = (-420, 0)
-    out = nodes.new("NodeGroupOutput")
-    out.location = (420, 0)
-    r_sub = nodes.new("ShaderNodeMath")
-    r_sub.operation = "SUBTRACT"
-    r_sub.inputs[1].default_value = 0.9960784
-    r_sub.location = (-200, 0)
-    links.new(inp.outputs["Roughness"], r_sub.inputs[0])
-    r_gate = nodes.new("ShaderNodeMath")
-    r_gate.operation = "MULTIPLY_ADD"
-    r_gate.inputs[1].default_value = -255.0
-    r_gate.inputs[2].default_value = 1.0
-    r_gate.use_clamp = True
-    r_gate.location = (0, 0)
-    links.new(r_sub.outputs[0], r_gate.inputs[0])
-    r_half = nodes.new("ShaderNodeMath")
-    r_half.operation = "MULTIPLY"
-    r_half.inputs[1].default_value = 0.5
-    r_half.location = (200, 0)
-    links.new(r_gate.outputs[0], r_half.inputs[0])
-    links.new(r_half.outputs[0], out.inputs["Specular IOR Level"])
+    group, exists = _new_node_group(
+        "Dolly | Hero Specular Gate",
+        inputs=(("Roughness", "NodeSocketFloat", 0.5),),
+        outputs=(("Specular IOR Level", "NodeSocketFloat"),),
+    )
+    if exists:
+        return group
+    b = _NB(group)
+    inp, out = b.node("NodeGroupInput", (-420, 0)), b.node("NodeGroupOutput", (420, 0))
+    r_gate = b.m("MULTIPLY_ADD", b.m("SUBTRACT", inp.outputs["Roughness"], 0.9960784, loc=(-200, 0)),
+                 -255.0, 1.0, loc=(0, 0), clamp=True)
+    b.link(b.m("MULTIPLY", r_gate, 0.5, loc=(200, 0)), out.inputs["Specular IOR Level"])
     return group
 
 
@@ -5117,96 +3246,41 @@ def _create_hero_rim_controls_group(
     shadow_lift: float = 0.94,
     env_tint: tuple[float, float, float] = (1.05, 0.96, 1.00),
 ):
-    """Artist-friendly per-hero Rim & NPR master control card (9 clean sliders, zero math clutter).
-
-    Shared across every material of a hero so tweaking any slider updates the entire character live
-    in the Shading tab (click the gold control node and press Tab), while unplugging any wire on
-    ``Dolly | Deadlock Hero NPR`` unlocks instant per-material overrides.
-    """
-    import bpy
-
+    """Per-hero Rim & NPR master control card (9 sliders/colors in 2 frames)."""
     label = (str(hero_name).strip() if hero_name else "Hero") or "Hero"
-    name = f"Dolly | {label} Rim Controls"
-    existing = bpy.data.node_groups.get(name)
-    if existing is not None:
-        return existing
-
-    group = bpy.data.node_groups.new(name, "ShaderNodeTree")
-    for sname, stype in (
-        ("Rim Color", "NodeSocketColor"),
-        ("Rim Strength", "NodeSocketFloat"),
-        ("Rim Falloff", "NodeSocketFloat"),
-        ("Rim Wrap", "NodeSocketFloat"),
-        ("Direct Rim Boost", "NodeSocketFloat"),
-        ("NPR Sharpness", "NodeSocketFloat"),
-        ("Shadow Softness", "NodeSocketFloat"),
-        ("Shadow Lift", "NodeSocketFloat"),
-        ("Environment Tint", "NodeSocketColor"),
-    ):
-        group.interface.new_socket(name=sname, in_out="OUTPUT", socket_type=stype)
-
-    nodes, links = group.nodes, group.links
-    out = nodes.new("NodeGroupOutput")
-    out.location = (380, 0)
-
-    fr_rim = nodes.new("NodeFrame")
-    fr_rim.label = "1. Rim Light (Whole Character)"
-    fr_rim.use_custom_color = True
-    fr_rim.color = (0.18, 0.28, 0.38)
-
-    fr_npr = nodes.new("NodeFrame")
-    fr_npr.label = "2. Deadlock NPR Shading"
-    fr_npr.use_custom_color = True
-    fr_npr.color = (0.24, 0.22, 0.32)
-
-    col_n = nodes.new("ShaderNodeRGB")
-    col_n.label = "Rim Color (Crisp Silhouette Default)"
-    col_n.outputs[0].default_value = (0.96, 0.96, 0.98, 1.0)
-    col_n.location = (-260, 340)
-    col_n.parent = fr_rim
-    links.new(col_n.outputs[0], out.inputs["Rim Color"])
-
-    rim_sliders = (
-        ("Rim Strength", "Rim Strength (0 = Off / No Fresnel, 0.22 = Rim)", rim_strength, 110),
-        ("Rim Falloff", "Rim Falloff (Lower = Wider, Higher = Tighter)", rim_falloff, -10),
-        ("Rim Wrap", "Rim Wrap (0 = Top Only, 0.22 = Deadlock, 1 = 360)", rim_wrap, -130),
-        ("Direct Rim Boost", "Direct Light Rim Kick", direct_rim_boost, -250),
+    outputs = (
+        ("Rim Color", "NodeSocketColor"), ("Rim Strength", "NodeSocketFloat"), ("Rim Falloff", "NodeSocketFloat"),
+        ("Rim Wrap", "NodeSocketFloat"), ("Direct Rim Boost", "NodeSocketFloat"), ("NPR Sharpness", "NodeSocketFloat"),
+        ("Shadow Softness", "NodeSocketFloat"), ("Shadow Lift", "NodeSocketFloat"), ("Environment Tint", "NodeSocketColor"),
     )
-    for sock_name, lbl, dval, y_pos in rim_sliders:
-        v = nodes.new("ShaderNodeValue")
-        v.label = lbl
-        v.outputs[0].default_value = float(dval)
-        v.width = 240
-        v.location = (-260, y_pos)
-        v.parent = fr_rim
-        links.new(v.outputs[0], out.inputs[sock_name])
-
-    npr_sliders = (
-        ("NPR Sharpness", "NPR Sharpness (0 = Soft, 0.45 = Deadlock, 0.9 = Cel)", npr_sharpness, 220),
-        ("Shadow Softness", "Cast Shadow Edge Softness", shadow_softness, 100),
-        ("Shadow Lift", "NPR Exposure & Fill Strength", shadow_lift, -20),
+    group, exists = _new_node_group(f"Dolly | {label} Rim Controls", outputs=outputs)
+    if exists:
+        return group
+    b = _NB(group)
+    out = b.node("NodeGroupOutput", (380, 0))
+    fr_rim = b.node("NodeFrame", (0, 0), label="1. Rim Light (Whole Character)",
+                    props={"use_custom_color": True, "color": (0.18, 0.28, 0.38)})
+    fr_npr = b.node("NodeFrame", (0, 0), label="2. Deadlock NPR Shading",
+                    props={"use_custom_color": True, "color": (0.24, 0.22, 0.32)})
+    specs = (
+        ("RGB", "Rim Color", "Rim Color (Crisp Silhouette Default)", (0.96, 0.96, 0.98, 1.0), (-260, 340), fr_rim),
+        ("VAL", "Rim Strength", "Rim Strength (0 = Off / No Fresnel, 0.22 = Rim)", rim_strength, (-260, 110), fr_rim),
+        ("VAL", "Rim Falloff", "Rim Falloff (Lower = Wider, Higher = Tighter)", rim_falloff, (-260, -10), fr_rim),
+        ("VAL", "Rim Wrap", "Rim Wrap (0 = Top Only, 0.22 = Deadlock, 1 = 360)", rim_wrap, (-260, -130), fr_rim),
+        ("VAL", "Direct Rim Boost", "Direct Light Rim Kick", direct_rim_boost, (-260, -250), fr_rim),
+        ("VAL", "NPR Sharpness", "NPR Sharpness (0 = Soft, 0.45 = Deadlock, 0.9 = Cel)", npr_sharpness, (40, 220), fr_npr),
+        ("VAL", "Shadow Softness", "Cast Shadow Edge Softness", shadow_softness, (40, 100), fr_npr),
+        ("VAL", "Shadow Lift", "NPR Exposure & Fill Strength", shadow_lift, (40, -20), fr_npr),
+        ("RGB", "Environment Tint", "Environment Tint (Local Map SH2 Bounce)",
+         (float(env_tint[0]), float(env_tint[1]), float(env_tint[2]), 1.0), (40, -240), fr_npr),
     )
-    for sock_name, lbl, dval, y_pos in npr_sliders:
-        v = nodes.new("ShaderNodeValue")
-        v.label = lbl
-        v.outputs[0].default_value = float(dval)
-        v.width = 240
-        v.location = (40, y_pos)
-        v.parent = fr_npr
-        links.new(v.outputs[0], out.inputs[sock_name])
-
-    env_n = nodes.new("ShaderNodeRGB")
-    env_n.label = "Environment Tint (Local Map SH2 Bounce)"
-    env_n.outputs[0].default_value = (
-        float(env_tint[0]),
-        float(env_tint[1]),
-        float(env_tint[2]),
-        1.0,
-    )
-    env_n.location = (40, -240)
-    env_n.parent = fr_npr
-    links.new(env_n.outputs[0], out.inputs["Environment Tint"])
-
+    for kind, sname, lbl, dval, loc, parent in specs:
+        if kind == "RGB":
+            n = b.node("ShaderNodeRGB", loc, label=lbl, parent=parent)
+            n.outputs[0].default_value = dval
+        else:
+            n = b.val(dval, loc, label=lbl, parent=parent, width=240)
+        b.link(n.outputs[0], out.inputs[sname])
     return group
 
 
@@ -5272,150 +3346,35 @@ def _create_hero_colored_ao_group():
 
 
 def _create_hero_npr_rim_group():
-    """Clean-room Deadlock Hero NPR soft white wrap-around Fresnel rim highlight (Cycles + EEVEE)."""
-    import bpy
-
-    name = "Dolly | Hero NPR Rim"
-    existing = bpy.data.node_groups.get(name)
-    if existing is not None:
-        return existing
-    group = bpy.data.node_groups.new(name, "ShaderNodeTree")
-    group.interface.new_socket(name="Base Color", in_out="INPUT", socket_type="NodeSocketColor")
-    group.interface.new_socket(name="Normal", in_out="INPUT", socket_type="NodeSocketVector")
-    col_s = group.interface.new_socket(name="Rim Color", in_out="INPUT", socket_type="NodeSocketColor")
-    col_s.default_value = (0.96, 0.96, 0.98, 1.0)
-    str_s = group.interface.new_socket(name="Strength", in_out="INPUT", socket_type="NodeSocketFloat")
-    str_s.default_value = 0.22
-    str_s.min_value = 0.0
-    str_s.max_value = 2.0
-    fall_s = group.interface.new_socket(name="Falloff", in_out="INPUT", socket_type="NodeSocketFloat")
-    fall_s.default_value = 4.4
-    fall_s.min_value = 1.0
-    fall_s.max_value = 6.0
-    wrap_s = group.interface.new_socket(name="Wrap", in_out="INPUT", socket_type="NodeSocketFloat")
-    wrap_s.default_value = 0.22
-    wrap_s.min_value = 0.0
-    wrap_s.max_value = 1.0
-    ao_sock = group.interface.new_socket(name="Material AO", in_out="INPUT", socket_type="NodeSocketFloat")
-    ao_sock.default_value = 1.0
-    lf_sock = group.interface.new_socket(name="Light Factor", in_out="INPUT", socket_type="NodeSocketFloat")
-    lf_sock.default_value = 1.0
-    group.interface.new_socket(name="Rim Color", in_out="OUTPUT", socket_type="NodeSocketColor")
-    nodes, links = group.nodes, group.links
-    inp = nodes.new("NodeGroupInput")
-    inp.location = (-1040, 0)
-    out = nodes.new("NodeGroupOutput")
-    out.location = (1180, 0)
-
-    geom = nodes.new("ShaderNodeNewGeometry")
-    geom.location = (-820, 260)
-    n_len = nodes.new("ShaderNodeVectorMath")
-    n_len.operation = "LENGTH"
-    n_len.location = (-820, 40)
-    links.new(inp.outputs["Normal"], n_len.inputs[0])
-    has_n = nodes.new("ShaderNodeMath")
-    has_n.operation = "GREATER_THAN"
-    has_n.inputs[1].default_value = 0.001
-    has_n.location = (-620, 40)
-    links.new(n_len.outputs["Value"], has_n.inputs[0])
-    n_sel = nodes.new("ShaderNodeMix")
-    n_sel.data_type = "VECTOR"
-    n_sel.location = (-420, 140)
-    links.new(has_n.outputs[0], n_sel.inputs["Factor"])
-    links.new(geom.outputs["Normal"], n_sel.inputs["A"])
-    links.new(inp.outputs["Normal"], n_sel.inputs["B"])
-    n_norm = nodes.new("ShaderNodeVectorMath")
-    n_norm.operation = "NORMALIZE"
-    n_norm.location = (-220, 140)
-    links.new(n_sel.outputs["Result"], n_norm.inputs[0])
-
-    dot = nodes.new("ShaderNodeVectorMath")
-    dot.operation = "DOT_PRODUCT"
-    dot.location = (-20, 240)
-    links.new(n_norm.outputs["Vector"], dot.inputs[0])
-    links.new(geom.outputs["Incoming"], dot.inputs[1])
-
-    ndotv = nodes.new("ShaderNodeMath")
-    ndotv.operation = "MAXIMUM"
-    ndotv.inputs[1].default_value = 0.0
-    ndotv.location = (160, 240)
-    links.new(dot.outputs["Value"], ndotv.inputs[0])
-
-    inv_nv = nodes.new("ShaderNodeMath")
-    inv_nv.operation = "SUBTRACT"
-    inv_nv.inputs[0].default_value = 1.0
-    inv_nv.use_clamp = True
-    inv_nv.location = (340, 240)
-    links.new(ndotv.outputs[0], inv_nv.inputs[1])
-
-    fall_cl = nodes.new("ShaderNodeMath")
-    fall_cl.operation = "MAXIMUM"
-    fall_cl.inputs[1].default_value = 1.0
-    fall_cl.location = (340, 60)
-    links.new(inp.outputs["Falloff"], fall_cl.inputs[0])
-    pw = nodes.new("ShaderNodeMath")
-    pw.operation = "POWER"
-    pw.location = (520, 200)
-    links.new(inv_nv.outputs[0], pw.inputs[0])
-    links.new(fall_cl.outputs[0], pw.inputs[1])
-
-    # Full-silhouette vertical wrap: strong on crown/shoulders (1.0), lush on side silhouettes (~0.78),
-    # gently tapered on deep undersides (Wrap, default 0.38) so the rim surrounds the character cleanly.
-    sep = nodes.new("ShaderNodeSeparateXYZ")
-    sep.location = (-20, -40)
-    links.new(n_norm.outputs["Vector"], sep.inputs[0])
-    up_map = nodes.new("ShaderNodeMapRange")
-    up_map.interpolation_type = "SMOOTHSTEP"
-    up_map.clamp = True
-    up_map.inputs["From Min"].default_value = -0.85
-    up_map.inputs["From Max"].default_value = 0.65
-    up_map.inputs["To Max"].default_value = 1.0
-    up_map.location = (160, -80)
-    links.new(sep.outputs["Z"], up_map.inputs["Value"])
-    links.new(inp.outputs["Wrap"], up_map.inputs["To Min"])
-
-    ao_gate = nodes.new("ShaderNodeMath")
-    ao_gate.operation = "MULTIPLY_ADD"
-    ao_gate.inputs[1].default_value = 0.75
-    ao_gate.inputs[2].default_value = 0.25
-    ao_gate.use_clamp = True
-    ao_gate.location = (160, -320)
-    links.new(inp.outputs["Material AO"], ao_gate.inputs[0])
-
-    fac = pw.outputs[0]
-    for m_idx, mult_sock in enumerate((
-        up_map.outputs["Result"],
-        ao_gate.outputs[0],
-        inp.outputs["Strength"],
-        inp.outputs["Light Factor"],
-    )):
-        m_n = nodes.new("ShaderNodeMath")
-        m_n.operation = "MULTIPLY"
-        m_n.location = (700, 220 - m_idx * 120)
-        links.new(fac, m_n.inputs[0])
-        links.new(mult_sock, m_n.inputs[1])
-        fac = m_n.outputs[0]
-
-    # Calibrated Deadlock tight silhouette rim gain (crisp edge accent without washing out front cloth).
-    rim_gain = nodes.new("ShaderNodeMath")
-    rim_gain.operation = "MULTIPLY"
-    rim_gain.inputs[1].default_value = 0.24
-    rim_gain.location = (880, 120)
-    links.new(fac, rim_gain.inputs[0])
-
-    tint = nodes.new("ShaderNodeMix")
-    tint.data_type = "RGBA"
-    tint.inputs[0].default_value = 0.88
-    tint.location = (700, -300)
-    links.new(inp.outputs["Base Color"], tint.inputs[6])
-    links.new(inp.outputs["Rim Color"], tint.inputs[7])
-
-    scale = nodes.new("ShaderNodeVectorMath")
-    scale.operation = "SCALE"
-    scale.location = (1020, 0)
-    links.new(tint.outputs[2], scale.inputs[0])
-    links.new(rim_gain.outputs[0], scale.inputs[3])
-    links.new(scale.outputs["Vector"], out.inputs["Rim Color"])
+    """Deadlock Hero NPR wrap-around Fresnel rim highlight (Cycles + EEVEE; zero DIVIDE nodes)."""
+    group, exists = _new_node_group(
+        "Dolly | Hero NPR Rim",
+        inputs=(
+            ("Base Color", "NodeSocketColor"), ("Normal", "NodeSocketVector"),
+            ("Rim Color", "NodeSocketColor", (0.96, 0.96, 0.98, 1.0)),
+            ("Strength", "NodeSocketFloat", 0.22, 0.0, 2.0), ("Falloff", "NodeSocketFloat", 4.4, 1.0, 6.0),
+            ("Wrap", "NodeSocketFloat", 0.22, 0.0, 1.0), ("Material AO", "NodeSocketFloat", 1.0),
+            ("Light Factor", "NodeSocketFloat", 1.0),
+        ),
+        outputs=(("Rim Color", "NodeSocketColor"),),
+    )
+    if exists:
+        return group
+    b = _NB(group)
+    inp, out = b.node("NodeGroupInput", (-1040, 0)), b.node("NodeGroupOutput", (1180, 0))
+    geom = b.node("ShaderNodeNewGeometry", (-820, 260))
+    n_norm = _select_normal_or_geom(b, inp.outputs["Normal"], geom, x=-820, y=140, normalize=True)
+    ndotv = b.m("MAXIMUM", b.v("DOT_PRODUCT", n_norm, geom.outputs["Incoming"], loc=(-20, 240)), 0.0, loc=(160, 240))
+    inv_nv = b.m("SUBTRACT", 1.0, ndotv, loc=(340, 240), clamp=True)
+    fac = b.m("POWER", inv_nv, b.m("MAXIMUM", inp.outputs["Falloff"], 1.0, loc=(340, 60)), loc=(520, 200))
+    sep = b.node("ShaderNodeSeparateXYZ", (-20, -40), inputs={0: n_norm})
+    up_map = b.map_range(sep.outputs["Z"], -0.85, 0.65, inp.outputs["Wrap"], 1.0, loc=(160, -80), interp="SMOOTHSTEP")
+    ao_gate = b.m("MULTIPLY_ADD", inp.outputs["Material AO"], 0.75, 0.25, loc=(160, -320), clamp=True)
+    for i, sock in enumerate((up_map, ao_gate, inp.outputs["Strength"], inp.outputs["Light Factor"])):
+        fac = b.m("MULTIPLY", fac, sock, loc=(700, 220 - i * 120))
+    rim_gain = b.m("MULTIPLY", fac, 0.24, loc=(880, 120))
+    tint = b.mix("RGBA", 0.88, inp.outputs["Base Color"], inp.outputs["Rim Color"], loc=(700, -300))
+    b.link(b.v("SCALE", tint, rim_gain, loc=(1020, 0)), out.inputs["Rim Color"])
     return group
 
 
@@ -5434,19 +3393,7 @@ def _has_blender53_light_nodes() -> bool:
 
 
 def _create_hero_npr_eevee53_per_light_group(colored_ao_group, rim_group):
-    """Clean-room MIT Blender 5.3 native per-light Deadlock Hero NPR shader group.
-
-    Uses EEVEE 5.3's native per-light material lighting nodes (``ShaderNodeLightAccumulation``,
-    ``ShaderNodeLightEvaluation``, ``ShaderNodeLightInfo``, ``ShaderNodeShadowRaycast``) instead of
-    screen-flattened ``ShaderToRGB``:
-      - Evaluates every Sun, Point, Spot, and Area light individually in GPU loop (zero hue wash!)
-      - Exact per-light attenuation via ``LightEvaluation(DIFFUSE, Normal=L).Factor`` (zero division)
-      - Crisp painterly per-light terminator (``NPR Sharpness``) + per-light ``ShadowRaycast``
-      - Warm subsurface transmissive band right along each light's shadow edge (``Transmissive Color``)
-      - Per-light GGX glossy highlights gated by ``no_specular_at_full_roughness`` & ``Highlight Tint``
-      - Per-light directional backlit silhouette rim + soft ambient hemisphere & rough-metal bounce
-      - Full Self-Illumination & Alpha support
-    """
+    """Blender 5.3 native per-light Deadlock Hero NPR shader group."""
     import bpy
 
     name = "Dolly | Deadlock Hero NPR"
@@ -5460,138 +3407,109 @@ def _create_hero_npr_eevee53_per_light_group(colored_ao_group, rim_group):
     p_npr = group.interface.new_panel("Deadlock NPR Shading", default_closed=False) if has_panels else None
     p_surf = group.interface.new_panel("Surface Inputs", default_closed=True) if has_panels else None
 
-    def _add_sock(sname, stype, dval, parent, vmin=None, vmax=None):
-        kw = {"parent": parent} if parent is not None else {}
-        sk = group.interface.new_socket(name=sname, in_out="INPUT", socket_type=stype, **kw)
+    for sname, stype, dval, parent, *bounds in (
+        ("Rim Color", "NodeSocketColor", (0.96, 0.96, 0.98, 1.0), p_rim),
+        ("Rim Strength", "NodeSocketFloat", 0.22, p_rim, 0.0, 2.0),
+        ("Rim Falloff", "NodeSocketFloat", 4.4, p_rim, 1.0, 6.0),
+        ("Rim Wrap", "NodeSocketFloat", 0.22, p_rim, 0.0, 1.0),
+        ("Direct Rim Boost", "NodeSocketFloat", 0.12, p_rim, 0.0, 1.5),
+        ("NPR Sharpness", "NodeSocketFloat", 0.45, p_npr, 0.0, 0.92),
+        ("Shadow Softness", "NodeSocketFloat", 0.30, p_npr, 0.0, 2.0),
+        ("Shadow Lift", "NodeSocketFloat", 0.94, p_npr, 0.0, 1.5),
+        ("Environment Tint", "NodeSocketColor", (1.05, 0.96, 1.00, 1.0), p_npr),
+        ("Transmissive Color", "NodeSocketColor", (0.42, 0.16, 0.14, 1.0), p_npr),
+        ("Transmissive Strength", "NodeSocketFloat", 0.0, p_npr, 0.0, 1.5),
+        ("Base Color", "NodeSocketColor", (0.8, 0.8, 0.8, 1.0), p_surf),
+        ("Normal", "NodeSocketVector", (0.0, 0.0, 0.0), p_surf),
+        ("Roughness", "NodeSocketFloat", 0.5, p_surf, 0.0, 1.0),
+        ("Metallic", "NodeSocketFloat", 0.0, p_surf, 0.0, 1.0),
+        ("Material AO", "NodeSocketFloat", 1.0, p_surf, 0.0, 1.0),
+        ("AO Amount", "NodeSocketFloat", 0.60, p_surf, 0.0, 1.0),
+        ("Highlight Tint", "NodeSocketColor", (1.0, 1.0, 1.0, 1.0), p_surf),
+        ("Alpha", "NodeSocketFloat", 1.0, p_surf, 0.0, 1.0),
+        ("Emission Color", "NodeSocketColor", (0.0, 0.0, 0.0, 1.0), p_surf),
+        ("Emission Strength", "NodeSocketFloat", 0.0, p_surf, 0.0, 20.0),
+    ):
+        sk = group.interface.new_socket(name=sname, in_out="INPUT", socket_type=stype, **({"parent": parent} if parent is not None else {}))
         sk.default_value = dval
-        if vmin is not None and hasattr(sk, "min_value"):
-            sk.min_value = float(vmin)
-        if vmax is not None and hasattr(sk, "max_value"):
-            sk.max_value = float(vmax)
-        return sk
-
-    _add_sock("Rim Color", "NodeSocketColor", (0.96, 0.96, 0.98, 1.0), p_rim)
-    _add_sock("Rim Strength", "NodeSocketFloat", 0.22, p_rim, 0.0, 2.0)
-    _add_sock("Rim Falloff", "NodeSocketFloat", 4.4, p_rim, 1.0, 6.0)
-    _add_sock("Rim Wrap", "NodeSocketFloat", 0.22, p_rim, 0.0, 1.0)
-    _add_sock("Direct Rim Boost", "NodeSocketFloat", 0.12, p_rim, 0.0, 1.5)
-
-    # 2. Deadlock NPR Shading drawer (open by default)
-    _add_sock("NPR Sharpness", "NodeSocketFloat", 0.45, p_npr, 0.0, 0.92)
-    _add_sock("Shadow Softness", "NodeSocketFloat", 0.30, p_npr, 0.0, 2.0)
-    _add_sock("Shadow Lift", "NodeSocketFloat", 0.94, p_npr, 0.0, 1.5)
-    _add_sock("Environment Tint", "NodeSocketColor", (1.05, 0.96, 1.00, 1.0), p_npr)
-    _add_sock("Transmissive Color", "NodeSocketColor", (0.42, 0.16, 0.14, 1.0), p_npr)
-    _add_sock("Transmissive Strength", "NodeSocketFloat", 0.0, p_npr, 0.0, 1.5)
-
-    _add_sock("Base Color", "NodeSocketColor", (0.8, 0.8, 0.8, 1.0), p_surf)
-    _add_sock("Normal", "NodeSocketVector", (0.0, 0.0, 0.0), p_surf)
-    _add_sock("Roughness", "NodeSocketFloat", 0.5, p_surf, 0.0, 1.0)
-    _add_sock("Metallic", "NodeSocketFloat", 0.0, p_surf, 0.0, 1.0)
-    _add_sock("Material AO", "NodeSocketFloat", 1.0, p_surf, 0.0, 1.0)
-    _add_sock("AO Amount", "NodeSocketFloat", 0.60, p_surf, 0.0, 1.0)
-    _add_sock("Highlight Tint", "NodeSocketColor", (1.0, 1.0, 1.0, 1.0), p_surf)
-    _add_sock("Alpha", "NodeSocketFloat", 1.0, p_surf, 0.0, 1.0)
-    _add_sock("Emission Color", "NodeSocketColor", (0.0, 0.0, 0.0, 1.0), p_surf)
-    _add_sock("Emission Strength", "NodeSocketFloat", 0.0, p_surf, 0.0, 20.0)
+        if len(bounds) == 2:
+            if hasattr(sk, "min_value"):
+                sk.min_value = float(bounds[0])
+            if hasattr(sk, "max_value"):
+                sk.max_value = float(bounds[1])
     group.interface.new_socket(name="Shader", in_out="OUTPUT", socket_type="NodeSocketShader")
 
     nodes, links = group.nodes, group.links
-    inp = nodes.new("NodeGroupInput")
-    inp.location = (-2100, 0)
-    out = nodes.new("NodeGroupOutput")
-    out.location = (2200, 0)
-
-    def _mk_frame(label: str, color: tuple[float, float, float]):
-        fr = nodes.new("NodeFrame")
-        fr.label = label
-        fr.use_custom_color = True
-        fr.color = color
-        return fr
-
-    fr_in = _mk_frame("1. Normals, Roughness & Colored AO", (0.18, 0.22, 0.28))
-    fr_lit = _mk_frame("2. Blender 5.3 Per-Light NPR & Shadows", (0.24, 0.20, 0.30))
-    fr_sss = _mk_frame("3. Subsurface Shadow Terminator", (0.30, 0.18, 0.18))
-    fr_spec = _mk_frame("4. Per-Light GGX Specular", (0.20, 0.26, 0.24))
-    fr_rim = _mk_frame("5. Per-Light Soft White Rim", (0.16, 0.28, 0.38))
-    fr_amb = _mk_frame("6. Ambient Fill, Wrap Rim & Output", (0.20, 0.22, 0.26))
+    b = _NB(group)
+    inp = b.node("NodeGroupInput", (-2100, 0))
+    out = b.node("NodeGroupOutput", (2200, 0))
+    fr_in, fr_lit, fr_sss, fr_spec, fr_rim, fr_amb = (
+        b.node("NodeFrame", (0, 0), label=lbl, color=col)
+        for lbl, col in (
+            ("1. Normals, Roughness & Colored AO", (0.18, 0.22, 0.28)),
+            ("2. Blender 5.3 Per-Light NPR & Shadows", (0.24, 0.20, 0.30)),
+            ("3. Subsurface Shadow Terminator", (0.30, 0.18, 0.18)),
+            ("4. Per-Light GGX Specular", (0.20, 0.26, 0.24)),
+            ("5. Per-Light Soft White Rim", (0.16, 0.28, 0.38)),
+            ("6. Ambient Fill, Wrap Rim & Output", (0.20, 0.22, 0.26)),
+        )
+    )
 
     _sec = [fr_in, -1720.0, 820.0, 0]
 
     def _set_sec(fr, x0: float, y0: float):
         _sec[0], _sec[1], _sec[2], _sec[3] = fr, x0, y0, 0
 
-    def _place(n):
+    def _next_loc():
         idx = _sec[3]
         _sec[3] = idx + 1
-        col = idx // 5
-        row = idx % 5
-        n.location = (_sec[1] + col * 210.0, _sec[2] - row * 175.0)
+        return (_sec[1] + (idx // 5) * 210.0, _sec[2] - (idx % 5) * 175.0)
+
+    def _place(n):
+        n.location = _next_loc()
         n.parent = _sec[0]
         return n
 
-    def _m(op, a, b=None, c=None, *, clamp=False):
-        return _shader_math(nodes, links, _place, op, a, b, c, clamp=clamp)
+    def _m(op, a, b_val=None, c=None, *, clamp=False):
+        return _shader_math(nodes, links, _place, op, a, b_val, c, clamp=clamp)
 
-    def _v(op, a, b=None):
-        return _shader_vmath(nodes, links, _place, op, a, b)
+    def _v(op, a, b_val=None):
+        return _shader_vmath(nodes, links, _place, op, a, b_val)
+
+    def _mix(dtype, fac, a, b_val):
+        return b.mix(dtype, fac, a, b_val, _next_loc(), parent=_sec[0])
+
+    def _mr(val, fmin, fmax, tmin=0.0, tmax=1.0):
+        return b.map_range(val, fmin, fmax, tmin, tmax, _next_loc(), interp="SMOOTHSTEP", parent=_sec[0])
 
     _set_sec(fr_in, -1760.0, 820.0)
     geom = _place(nodes.new("ShaderNodeNewGeometry"))
     has_n = _m("GREATER_THAN", _v("LENGTH", inp.outputs["Normal"]), 0.001)
-    n_sel = _place(nodes.new("ShaderNodeMix"))
-    n_sel.data_type = "VECTOR"
-    links.new(has_n, n_sel.inputs["Factor"])
-    links.new(geom.outputs["Normal"], n_sel.inputs["A"])
-    links.new(inp.outputs["Normal"], n_sel.inputs["B"])
-    n_unit = _v("NORMALIZE", n_sel.outputs["Result"])
+    n_unit = _v("NORMALIZE", _mix("VECTOR", has_n, geom.outputs["Normal"], inp.outputs["Normal"]))
 
-    cao = _place(nodes.new("ShaderNodeGroup"))
-    cao.node_tree = colored_ao_group
-    links.new(inp.outputs["Base Color"], cao.inputs["Albedo"])
-    links.new(inp.outputs["Material AO"], cao.inputs["Material AO"])
-    links.new(inp.outputs["AO Amount"], cao.inputs["AO Amount"])
-    albedo_ao = cao.outputs["Color"]
-
-    clean_alb = _place(nodes.new("ShaderNodeMix"))
-    clean_alb.data_type = "RGBA"
-    clean_alb.inputs[0].default_value = 0.22
-    links.new(inp.outputs["Base Color"], clean_alb.inputs[6])
-    links.new(albedo_ao, clean_alb.inputs[7])
-    albedo_lit = clean_alb.outputs[2]
+    albedo_ao = b.group(colored_ao_group, _next_loc(), parent=_sec[0], inputs={
+        "Albedo": inp.outputs["Base Color"], "Material AO": inp.outputs["Material AO"], "AO Amount": inp.outputs["AO Amount"],
+    }).outputs["Color"]
+    albedo_lit = _mix("RGBA", 0.22, inp.outputs["Base Color"], albedo_ao)
 
     rough = _m("MINIMUM", 1.0, _m("MAXIMUM", 0.0, inp.outputs["Roughness"]))
     metal = _m("MINIMUM", 1.0, _m("MAXIMUM", 0.0, inp.outputs["Metallic"]))
     ao_c = _m("MINIMUM", 1.0, _m("MAXIMUM", 0.0, inp.outputs["Material AO"]))
     spec_gate = _m("ADD", _m("MULTIPLY", _m("SUBTRACT", rough, 0.9960784), -255.0), 1.0, clamp=True)
     diff_w = _m("SUBTRACT", 1.0, metal, clamp=True)
-    metal_lobe_w = _m("MULTIPLY", metal, _m("MULTIPLY_ADD", rough, 0.22, 0.28))
-    total_diff_w = _m("MAXIMUM", diff_w, metal_lobe_w, clamp=True)
+    total_diff_w = _m("MAXIMUM", diff_w, _m("MULTIPLY", metal, _m("MULTIPLY_ADD", rough, 0.22, 0.28)), clamp=True)
 
     _set_sec(fr_lit, -760.0, 960.0)
-    ev_d = _place(nodes.new("ShaderNodeLightEvaluation"))
-    ev_d.mode = "DIFFUSE"
-    links.new(geom.outputs["Position"], ev_d.inputs["Position"])
-    links.new(n_unit, ev_d.inputs["Normal"])
-
-    ev_atten = _place(nodes.new("ShaderNodeLightEvaluation"))
-    ev_atten.mode = "DIFFUSE"
-    links.new(geom.outputs["Position"], ev_atten.inputs["Position"])
-    links.new(ev_d.outputs["Direction"], ev_atten.inputs["Normal"])
-
-    ev_g = _place(nodes.new("ShaderNodeLightEvaluation"))
-    ev_g.mode = "GLOSSY"
-    links.new(geom.outputs["Position"], ev_g.inputs["Position"])
-    links.new(n_unit, ev_g.inputs["Normal"])
-    links.new(rough, ev_g.inputs["Roughness"])
-
+    ev_d = b.node("ShaderNodeLightEvaluation", _next_loc(), parent=_sec[0], props={"mode": "DIFFUSE"},
+                  inputs={"Position": geom.outputs["Position"], "Normal": n_unit})
+    ev_atten = b.node("ShaderNodeLightEvaluation", _next_loc(), parent=_sec[0], props={"mode": "DIFFUSE"},
+                      inputs={"Position": geom.outputs["Position"], "Normal": ev_d.outputs["Direction"]})
+    ev_g = b.node("ShaderNodeLightEvaluation", _next_loc(), parent=_sec[0], props={"mode": "GLOSSY"},
+                  inputs={"Position": geom.outputs["Position"], "Normal": n_unit, "Roughness": rough})
     l_info = _place(nodes.new("ShaderNodeLightInfo"))
-    shd = _place(nodes.new("ShaderNodeShadowRaycast"))
-    links.new(geom.outputs["Position"], shd.inputs["Position"])
-    links.new(inp.outputs["Shadow Softness"], shd.inputs["Softness"])
-
-    sep_shd = _place(nodes.new("ShaderNodeSeparateColor"))
-    links.new(shd.outputs["Color"], sep_shd.inputs["Color"])
+    shd = b.node("ShaderNodeShadowRaycast", _next_loc(), parent=_sec[0],
+                 inputs={"Position": geom.outputs["Position"], "Softness": inp.outputs["Shadow Softness"]})
+    sep_shd = b.node("ShaderNodeSeparateColor", _next_loc(), parent=_sec[0], inputs={"Color": shd.outputs["Color"]})
     shd_luma = _m(
         "ADD",
         _m("ADD", _m("MULTIPLY", sep_shd.outputs["Red"], 0.2126), _m("MULTIPLY", sep_shd.outputs["Green"], 0.7152)),
@@ -5599,207 +3517,79 @@ def _create_hero_npr_eevee53_per_light_group(colored_ao_group, rim_group):
     )
     sharp = _m("MINIMUM", 0.94, _m("MAXIMUM", 0.0, inp.outputs["NPR Sharpness"]))
     shd_hw = _m("MAXIMUM", 0.04, _m("MULTIPLY", 0.45, _m("SUBTRACT", 1.0, sharp)))
-    shd_mr = _place(nodes.new("ShaderNodeMapRange"))
-    shd_mr.interpolation_type = "SMOOTHSTEP"
-    shd_mr.clamp = True
-    links.new(shd_luma, shd_mr.inputs["Value"])
-    links.new(_m("SUBTRACT", 0.50, shd_hw), shd_mr.inputs["From Min"])
-    links.new(_m("ADD", 0.50, shd_hw), shd_mr.inputs["From Max"])
-    shd_crisp = shd_mr.outputs["Result"]
+    shd_crisp = _mr(shd_luma, _m("SUBTRACT", 0.50, shd_hw), _m("ADD", 0.50, shd_hw))
 
-    # Per-light signed N dot L -> crisp Deadlock painterly terminator ramp!
     ndotl = _v("DOT_PRODUCT", n_unit, ev_d.outputs["Direction"])
     term_hw = _m("MAXIMUM", 0.02, _m("MULTIPLY", 0.48, _m("SUBTRACT", 1.0, sharp)))
-    term_mr = _place(nodes.new("ShaderNodeMapRange"))
-    term_mr.interpolation_type = "SMOOTHSTEP"
-    term_mr.clamp = True
-    links.new(ndotl, term_mr.inputs["Value"])
-    links.new(_m("SUBTRACT", 0.06, term_hw), term_mr.inputs["From Min"])
-    links.new(_m("ADD", 0.06, term_hw), term_mr.inputs["From Max"])
-    npr_form = term_mr.outputs["Result"]
+    npr_form = _mr(ndotl, _m("SUBTRACT", 0.06, term_hw), _m("ADD", 0.06, term_hw))
 
     light_rgb_pow = _v("SCALE", l_info.outputs["Color"], l_info.outputs["Power"])
     light_irrad = _v("SCALE", light_rgb_pow, ev_atten.outputs["Factor"])
+    shd_floor = _mix("RGBA", _m("MULTIPLY", npr_form, shd_crisp), (0.10, 0.09, 0.10, 1.0), (0.34, 0.33, 0.32, 1.0))
+    direct_diff_light = _v("SCALE", _v("MULTIPLY", light_irrad, shd_floor), total_diff_w)
 
-    # Direct live-scene light contribution (moderated so cool dusk sky/sun accents directional form
-    # without overpowering Deadlock's exposure-controlled hero key).
-    lit_mask = _m("MULTIPLY", npr_form, shd_crisp)
-    shd_floor_mix = _place(nodes.new("ShaderNodeMix"))
-    shd_floor_mix.data_type = "RGBA"
-    shd_floor_mix.inputs[6].default_value = (0.10, 0.09, 0.10, 1.0)
-    shd_floor_mix.inputs[7].default_value = (0.34, 0.33, 0.32, 1.0)
-    links.new(lit_mask, shd_floor_mix.inputs[0])
-    direct_diff_light = _v("SCALE", _v("MULTIPLY", light_irrad, shd_floor_mix.outputs[2]), total_diff_w)
-
-    # 3. Per-Light Warm Transmissive Subsurface Terminator Band (Deadlock's signature warm shadow edge!).
-    # Peaks cleanly right along the shadow terminator: 4 * npr_form * (1 - npr_form).
     _set_sec(fr_sss, -760.0, -80.0)
     sss_bell = _m("MULTIPLY", 4.0, _m("MULTIPLY", npr_form, _m("SUBTRACT", 1.0, npr_form)))
-    sss_w = _m(
-        "MULTIPLY",
-        _m("MULTIPLY", sss_bell, inp.outputs["Transmissive Strength"]),
-        _m("MULTIPLY", _m("MULTIPLY_ADD", shd_crisp, 0.70, 0.30), diff_w),
-    )
+    sss_w = _m("MULTIPLY", _m("MULTIPLY", sss_bell, inp.outputs["Transmissive Strength"]), _m("MULTIPLY", _m("MULTIPLY_ADD", shd_crisp, 0.70, 0.30), diff_w))
     direct_trans_light = _v("SCALE", light_irrad, sss_w)
     trans_tint_col = _v("MULTIPLY", albedo_ao, inp.outputs["Transmissive Color"])
 
     _set_sec(fr_spec, 160.0, -80.0)
-    sep_c = _place(nodes.new("ShaderNodeSeparateColor"))
-    links.new(albedo_ao, sep_c.inputs["Color"])
+    sep_c = b.node("ShaderNodeSeparateColor", _next_loc(), parent=_sec[0], inputs={"Color": albedo_ao})
     max_c = _m("MAXIMUM", _m("MAXIMUM", sep_c.outputs["Red"], sep_c.outputs["Green"]), sep_c.outputs["Blue"])
     f0_boost = _m("MINIMUM", 1.0, _m("MAXIMUM", 0.35, _m("MULTIPLY_ADD", max_c, 12.0, 0.35)))
-    f0_mix = _place(nodes.new("ShaderNodeMix"))
-    f0_mix.data_type = "RGBA"
-    f0_mix.inputs[6].default_value = (0.045, 0.045, 0.045, 1.0)
-    links.new(metal, f0_mix.inputs[0])
-    links.new(albedo_lit, f0_mix.inputs[7])
-    f0 = _v("SCALE", f0_mix.outputs[2], f0_boost)
-
+    f0 = _v("SCALE", _mix("RGBA", metal, (0.045, 0.045, 0.045, 1.0), albedo_lit), f0_boost)
     ndotv = _m("MAXIMUM", 0.0, _v("DOT_PRODUCT", n_unit, geom.outputs["Incoming"]))
-    spec_ao = _m(
-        "ADD",
-        _m("SUBTRACT", _m("POWER", _m("MAXIMUM", 0.001, _m("ADD", ndotv, ao_c)), _m("MAXIMUM", 0.01, _m("MULTIPLY", rough, rough))), 1.0),
-        ao_c,
-        clamp=True,
-    )
+    spec_ao = _m("ADD", _m("SUBTRACT", _m("POWER", _m("MAXIMUM", 0.001, _m("ADD", ndotv, ao_c)), _m("MAXIMUM", 0.01, _m("MULTIPLY", rough, rough))), 1.0), ao_c, clamp=True)
     spec_w = _m("MULTIPLY", _m("MULTIPLY", ev_g.outputs["Factor"], shd_crisp), _m("MULTIPLY", spec_gate, spec_ao))
     direct_spec_light = _v("MULTIPLY", _v("SCALE", light_rgb_pow, spec_w), inp.outputs["Highlight Tint"])
 
-    # 5. Per-light soft-white Deadlock NPR directional rim (accumulated in its own LightAccumulation with
-    # soft-white Diffuse Color so dark coats/skirts/hair get crisp white rim kicks instead of being
-    # crushed by dark albedo!).
     _set_sec(fr_rim, 440.0, 960.0)
-    one_minus_nv = _m("SUBTRACT", 1.0, ndotv, clamp=True)
-    rim_fresnel = _m("POWER", one_minus_nv, _m("MAXIMUM", 1.0, inp.outputs["Rim Falloff"]))
-    rim_dir_mr = _place(nodes.new("ShaderNodeMapRange"))
-    rim_dir_mr.interpolation_type = "SMOOTHSTEP"
-    rim_dir_mr.clamp = True
-    rim_dir_mr.inputs["From Min"].default_value = -0.25
-    rim_dir_mr.inputs["From Max"].default_value = 0.40
-    links.new(ndotl, rim_dir_mr.inputs["Value"])
+    rim_fresnel = _m("POWER", _m("SUBTRACT", 1.0, ndotv, clamp=True), _m("MAXIMUM", 1.0, inp.outputs["Rim Falloff"]))
+    rim_dir = _mr(ndotl, -0.25, 0.40)
     ao_rim_gate = _m("MULTIPLY_ADD", ao_c, 0.75, 0.25, clamp=True)
     rim_w = _m(
-        "MULTIPLY",
-        _m("MULTIPLY", rim_fresnel, rim_dir_mr.outputs["Result"]),
+        "MULTIPLY", _m("MULTIPLY", rim_fresnel, rim_dir),
         _m("MULTIPLY", _m("MULTIPLY", _m("MULTIPLY_ADD", shd_crisp, 0.75, 0.25), ao_rim_gate), _m("MULTIPLY", inp.outputs["Rim Strength"], inp.outputs["Direct Rim Boost"])),
     )
     direct_rim_light = _v("SCALE", light_irrad, rim_w)
+    rim_tint = _mix("RGBA", 0.86, albedo_ao, inp.outputs["Rim Color"])
 
-    rim_tint_mix = _place(nodes.new("ShaderNodeMix"))
-    rim_tint_mix.data_type = "RGBA"
-    rim_tint_mix.inputs[0].default_value = 0.86
-    links.new(albedo_ao, rim_tint_mix.inputs[6])
-    links.new(inp.outputs["Rim Color"], rim_tint_mix.inputs[7])
+    acc = b.node("ShaderNodeLightAccumulation", (1280, 420), parent=fr_amb, inputs={
+        "Diffuse Light": direct_diff_light, "Diffuse Color": albedo_lit,
+        "Glossy Light": direct_spec_light, "Glossy Color": f0,
+        "Transmission Light": direct_trans_light, "Transmission Color": trans_tint_col,
+    })
+    acc_rim = b.node("ShaderNodeLightAccumulation", (1280, 120), parent=fr_amb, inputs={
+        "Diffuse Light": direct_rim_light, "Diffuse Color": rim_tint,
+    })
 
-    acc = nodes.new("ShaderNodeLightAccumulation")
-    acc.location = (1280, 420)
-    acc.parent = fr_amb
-    links.new(direct_diff_light, acc.inputs["Diffuse Light"])
-    links.new(albedo_lit, acc.inputs["Diffuse Color"])
-    links.new(direct_spec_light, acc.inputs["Glossy Light"])
-    links.new(f0, acc.inputs["Glossy Color"])
-    links.new(direct_trans_light, acc.inputs["Transmission Light"])
-    links.new(trans_tint_col, acc.inputs["Transmission Color"])
-
-    acc_rim = nodes.new("ShaderNodeLightAccumulation")
-    acc_rim.location = (1280, 120)
-    acc_rim.parent = fr_amb
-    links.new(direct_rim_light, acc_rim.inputs["Diffuse Light"])
-    links.new(rim_tint_mix.outputs[2], acc_rim.inputs["Diffuse Color"])
-
-    # 6. Exposure-Normalized Camera-Weighted Primary NPR Key + Local SH2 Environment Tint + Tight Wrap Rim
     _set_sec(fr_amb, 1180.0, -240.0)
-    l_mix = _place(nodes.new("ShaderNodeMix"))
-    l_mix.data_type = "VECTOR"
-    l_mix.inputs["Factor"].default_value = 0.50
-    l_mix.inputs["A"].default_value = (0.20, -0.25, 0.94)
-    links.new(geom.outputs["Incoming"], l_mix.inputs["B"])
-    l_npr = _v("NORMALIZE", l_mix.outputs["Result"])
-    ndotl_npr = _v("DOT_PRODUCT", n_unit, l_npr)
+    l_npr = _v("NORMALIZE", _mix("VECTOR", 0.50, (0.20, -0.25, 0.94), geom.outputs["Incoming"]))
+    hemi_f = _mr(_v("DOT_PRODUCT", n_unit, l_npr), -0.68, 0.72)
+    hemi_col = _mix("RGBA", hemi_f, _v("MULTIPLY", (0.56, 0.52, 0.54), inp.outputs["Environment Tint"]), _v("MULTIPLY", (1.46, 1.38, 1.24), inp.outputs["Environment Tint"]))
+    alb_lit_mix = _mix("RGBA", hemi_f, albedo_ao, albedo_lit)
+    amb_diff_rgb = _v("SCALE", _v("MULTIPLY", alb_lit_mix, hemi_col), _m("MULTIPLY", inp.outputs["Shadow Lift"], total_diff_w))
 
-    hemi_mr = _place(nodes.new("ShaderNodeMapRange"))
-    hemi_mr.interpolation_type = "SMOOTHSTEP"
-    hemi_mr.clamp = True
-    hemi_mr.inputs["From Min"].default_value = -0.68
-    hemi_mr.inputs["From Max"].default_value = 0.72
-    links.new(ndotl_npr, hemi_mr.inputs["Value"])
-
-    sh_tinted = _v("MULTIPLY", (0.56, 0.52, 0.54), inp.outputs["Environment Tint"])
-    lit_tinted = _v("MULTIPLY", (1.46, 1.38, 1.24), inp.outputs["Environment Tint"])
-    hemi_col = _place(nodes.new("ShaderNodeMix"))
-    hemi_col.data_type = "RGBA"
-    links.new(hemi_mr.outputs["Result"], hemi_col.inputs[0])
-    links.new(sh_tinted, hemi_col.inputs[6])
-    links.new(lit_tinted, hemi_col.inputs[7])
-
-    alb_lit_mix = _place(nodes.new("ShaderNodeMix"))
-    alb_lit_mix.data_type = "RGBA"
-    links.new(hemi_mr.outputs["Result"], alb_lit_mix.inputs[0])
-    links.new(albedo_ao, alb_lit_mix.inputs[6])
-    links.new(albedo_lit, alb_lit_mix.inputs[7])
-
-    amb_scale = _m("MULTIPLY", inp.outputs["Shadow Lift"], total_diff_w)
-    amb_diff_rgb = _v("SCALE", _v("MULTIPLY", alb_lit_mix.outputs[2], hemi_col.outputs[2]), amb_scale)
-
-    # Full-silhouette soft white Deadlock character wrap rim (hair, cheeks, shoulders, sleeves, coat, skirt).
-    sky_rim = _place(nodes.new("ShaderNodeGroup"))
-    sky_rim.node_tree = rim_group
-    links.new(albedo_ao, sky_rim.inputs["Base Color"])
-    links.new(n_unit, sky_rim.inputs["Normal"])
-    links.new(inp.outputs["Rim Color"], sky_rim.inputs["Rim Color"])
-    links.new(inp.outputs["Rim Strength"], sky_rim.inputs["Strength"])
-    links.new(inp.outputs["Rim Falloff"], sky_rim.inputs["Falloff"])
-    links.new(inp.outputs["Rim Wrap"], sky_rim.inputs["Wrap"])
-    links.new(ao_c, sky_rim.inputs["Material AO"])
-    sky_rim.inputs["Light Factor"].default_value = 0.92
-
-    neg_inc = _v("SCALE", geom.outputs["Incoming"], -1.0)
-    refl_v = _v("REFLECT", neg_inc, n_unit)
-    refl_sep = _place(nodes.new("ShaderNodeSeparateXYZ"))
-    links.new(refl_v, refl_sep.inputs[0])
-    refl_mr = _place(nodes.new("ShaderNodeMapRange"))
-    refl_mr.interpolation_type = "SMOOTHSTEP"
-    refl_mr.clamp = True
-    refl_mr.inputs["From Min"].default_value = -0.35
-    refl_mr.inputs["From Max"].default_value = 0.70
-    refl_mr.inputs["To Min"].default_value = 0.28
-    refl_mr.inputs["To Max"].default_value = 1.65
-    links.new(refl_sep.outputs["Z"], refl_mr.inputs["Value"])
-    met_r_att = _m("MULTIPLY_ADD", rough, -0.62, 1.0, clamp=True)
-    met_ibl_w = _m("MULTIPLY", _m("MULTIPLY", metal, met_r_att), _m("MULTIPLY", refl_mr.outputs["Result"], _m("MULTIPLY", ao_c, 0.72)))
+    sky_rim = b.group(rim_group, _next_loc(), parent=_sec[0], inputs={
+        "Base Color": albedo_ao, "Normal": n_unit, "Rim Color": inp.outputs["Rim Color"],
+        "Strength": inp.outputs["Rim Strength"], "Falloff": inp.outputs["Rim Falloff"],
+        "Wrap": inp.outputs["Rim Wrap"], "Material AO": ao_c, "Light Factor": 0.92,
+    })
+    refl_sep = b.node("ShaderNodeSeparateXYZ", _next_loc(), parent=_sec[0], inputs={0: _v("REFLECT", _v("SCALE", geom.outputs["Incoming"], -1.0), n_unit)})
+    refl_f = _mr(refl_sep.outputs["Z"], -0.35, 0.70, 0.28, 1.65)
+    met_ibl_w = _m("MULTIPLY", _m("MULTIPLY", metal, _m("MULTIPLY_ADD", rough, -0.62, 1.0, clamp=True)), _m("MULTIPLY", refl_f, _m("MULTIPLY", ao_c, 0.72)))
     met_ibl_rgb = _v("SCALE", _v("MULTIPLY", f0, inp.outputs["Environment Tint"]), met_ibl_w)
 
     em_out = _v("SCALE", inp.outputs["Emission Color"], inp.outputs["Emission Strength"])
     amb_total_rgb = _v("ADD", _v("ADD", _v("ADD", amb_diff_rgb, met_ibl_rgb), sky_rim.outputs["Rim Color"]), em_out)
 
-    amb_em = nodes.new("ShaderNodeEmission")
-    amb_em.inputs["Strength"].default_value = 1.0
-    amb_em.location = (1560, -160)
-    amb_em.parent = fr_amb
-    links.new(amb_total_rgb, amb_em.inputs["Color"])
-
-    add_direct = nodes.new("ShaderNodeAddShader")
-    add_direct.location = (1560, 260)
-    add_direct.parent = fr_amb
-    links.new(acc.outputs["Shader"], add_direct.inputs[0])
-    links.new(acc_rim.outputs["Shader"], add_direct.inputs[1])
-
-    add_sh = nodes.new("ShaderNodeAddShader")
-    add_sh.location = (1760, 120)
-    add_sh.parent = fr_amb
-    links.new(add_direct.outputs["Shader"], add_sh.inputs[0])
-    links.new(amb_em.outputs["Emission"], add_sh.inputs[1])
-
-    trans_sh = nodes.new("ShaderNodeBsdfTransparent")
-    trans_sh.location = (1760, -80)
-    trans_sh.parent = fr_amb
-    mix_alpha = nodes.new("ShaderNodeMixShader")
-    mix_alpha.location = (1960, 40)
-    mix_alpha.parent = fr_amb
-    links.new(inp.outputs["Alpha"], mix_alpha.inputs["Fac"])
-    links.new(trans_sh.outputs["BSDF"], mix_alpha.inputs[1])
-    links.new(add_sh.outputs["Shader"], mix_alpha.inputs[2])
-    links.new(mix_alpha.outputs["Shader"], out.inputs["Shader"])
+    amb_em = b.node("ShaderNodeEmission", (1560, -160), parent=fr_amb, inputs={"Color": amb_total_rgb, "Strength": 1.0})
+    add_direct = b.node("ShaderNodeAddShader", (1560, 260), parent=fr_amb, inputs={0: acc.outputs["Shader"], 1: acc_rim.outputs["Shader"]})
+    add_sh = b.node("ShaderNodeAddShader", (1760, 120), parent=fr_amb, inputs={0: add_direct.outputs["Shader"], 1: amb_em.outputs["Emission"]})
+    trans_sh = b.node("ShaderNodeBsdfTransparent", (1760, -80), parent=fr_amb)
+    mix_alpha = b.node("ShaderNodeMixShader", (1960, 40), parent=fr_amb, inputs={"Fac": inp.outputs["Alpha"], 1: trans_sh.outputs["BSDF"], 2: add_sh.outputs["Shader"]})
+    b.link(mix_alpha.outputs["Shader"], out.inputs["Shader"])
     return group
 
 
@@ -6053,182 +3843,44 @@ def _get_or_create_hero_outline_material(tint_srgb: tuple[float, float, float]):
 
 
 def _create_hero_npr_cycles_fill_group():
-    """Clean-room MIT Cycles hero NPR exposure-normalized wrap fill & rim compositor group.
-
-    Matches EEVEE 5.3's camera-weighted primary NPR key + local SH2 ``Environment Tint`` while
-    preserving Cycles' live Principled BSDF glossy/shadows and exact Alpha transparency.
-    """
-    import bpy
-
-    name = "Dolly | Deadlock Hero NPR (Cycles)"
-    existing = bpy.data.node_groups.get(name)
-    if existing is not None:
-        return existing
-
-    group = bpy.data.node_groups.new(name, "ShaderNodeTree")
-    group.interface.new_socket(name="Principled Shader", in_out="INPUT", socket_type="NodeSocketShader")
-    group.interface.new_socket(name="Rim Color", in_out="INPUT", socket_type="NodeSocketColor")
-    group.interface.new_socket(name="Base Color", in_out="INPUT", socket_type="NodeSocketColor")
-    group.interface.new_socket(name="AO Color", in_out="INPUT", socket_type="NodeSocketColor")
-    group.interface.new_socket(name="Normal", in_out="INPUT", socket_type="NodeSocketVector")
-    met_s = group.interface.new_socket(name="Metallic", in_out="INPUT", socket_type="NodeSocketFloat")
-    met_s.default_value = 0.0
-    et_s = group.interface.new_socket(name="Environment Tint", in_out="INPUT", socket_type="NodeSocketColor")
-    et_s.default_value = (1.05, 0.96, 1.00, 1.0)
-    sl_s = group.interface.new_socket(name="Shadow Lift", in_out="INPUT", socket_type="NodeSocketFloat")
-    sl_s.default_value = 0.94
-    al_s = group.interface.new_socket(name="Alpha", in_out="INPUT", socket_type="NodeSocketFloat")
-    al_s.default_value = 1.0
-    en_s = group.interface.new_socket(name="Enable NPR Fill", in_out="INPUT", socket_type="NodeSocketFloat")
-    en_s.default_value = 1.0
-    group.interface.new_socket(name="Shader", in_out="OUTPUT", socket_type="NodeSocketShader")
-
-    nodes, links = group.nodes, group.links
-    inp = nodes.new("NodeGroupInput")
-    inp.location = (-1040, 0)
-    out = nodes.new("NodeGroupOutput")
-    out.location = (1180, 0)
-
-    geom = nodes.new("ShaderNodeNewGeometry")
-    geom.location = (-820, 260)
-    n_len = nodes.new("ShaderNodeVectorMath")
-    n_len.operation = "LENGTH"
-    n_len.location = (-820, 40)
-    links.new(inp.outputs["Normal"], n_len.inputs[0])
-    has_n = nodes.new("ShaderNodeMath")
-    has_n.operation = "GREATER_THAN"
-    has_n.inputs[1].default_value = 0.001
-    has_n.location = (-640, 40)
-    links.new(n_len.outputs["Value"], has_n.inputs[0])
-    n_sel = nodes.new("ShaderNodeMix")
-    n_sel.data_type = "VECTOR"
-    n_sel.location = (-460, 140)
-    links.new(has_n.outputs[0], n_sel.inputs["Factor"])
-    links.new(geom.outputs["Normal"], n_sel.inputs["A"])
-    links.new(inp.outputs["Normal"], n_sel.inputs["B"])
-    n_unit = nodes.new("ShaderNodeVectorMath")
-    n_unit.operation = "NORMALIZE"
-    n_unit.location = (-280, 140)
-    links.new(n_sel.outputs["Result"], n_unit.inputs[0])
-
-    # Camera-weighted upper-front NPR key matching EEVEE 5.3's Deadlock Hero NPR direction.
-    l_mix = nodes.new("ShaderNodeMix")
-    l_mix.data_type = "VECTOR"
-    l_mix.inputs["Factor"].default_value = 0.50
-    l_mix.inputs["A"].default_value = (0.20, -0.25, 0.94)
-    l_mix.location = (-460, -140)
-    links.new(geom.outputs["Incoming"], l_mix.inputs["B"])
-    l_norm = nodes.new("ShaderNodeVectorMath")
-    l_norm.operation = "NORMALIZE"
-    l_norm.location = (-280, -140)
-    links.new(l_mix.outputs["Result"], l_norm.inputs[0])
-
-    dot = nodes.new("ShaderNodeVectorMath")
-    dot.operation = "DOT_PRODUCT"
-    dot.location = (-100, 20)
-    links.new(n_unit.outputs["Vector"], dot.inputs[0])
-    links.new(l_norm.outputs["Vector"], dot.inputs[1])
-
-    mr = nodes.new("ShaderNodeMapRange")
-    mr.interpolation_type = "SMOOTHSTEP"
-    mr.clamp = True
-    mr.inputs["From Min"].default_value = -0.68
-    mr.inputs["From Max"].default_value = 0.72
-    mr.location = (80, 20)
-    links.new(dot.outputs["Value"], mr.inputs["Value"])
-
-    # Calibrated Cycles wrap key (0.52..1.18 * EnvTint) paired with live Principled BSDF for 1:1 EEVEE parity.
-    sh_c = nodes.new("ShaderNodeVectorMath")
-    sh_c.operation = "MULTIPLY"
-    sh_c.inputs[0].default_value = (0.44, 0.41, 0.42)
-    sh_c.location = (80, -240)
-    links.new(inp.outputs["Environment Tint"], sh_c.inputs[1])
-
-    lit_c = nodes.new("ShaderNodeVectorMath")
-    lit_c.operation = "MULTIPLY"
-    lit_c.inputs[0].default_value = (1.12, 1.06, 0.96)
-    lit_c.location = (80, -400)
-    links.new(inp.outputs["Environment Tint"], lit_c.inputs[1])
-
-    key_mix = nodes.new("ShaderNodeMix")
-    key_mix.data_type = "RGBA"
-    key_mix.location = (280, -220)
-    links.new(mr.outputs["Result"], key_mix.inputs[0])
-    links.new(sh_c.outputs["Vector"], key_mix.inputs[6])
-    links.new(lit_c.outputs["Vector"], key_mix.inputs[7])
-
-    alb_mix = nodes.new("ShaderNodeMix")
-    alb_mix.data_type = "RGBA"
-    alb_mix.location = (280, 40)
-    links.new(mr.outputs["Result"], alb_mix.inputs[0])
-    links.new(inp.outputs["AO Color"], alb_mix.inputs[6])
-    links.new(inp.outputs["Base Color"], alb_mix.inputs[7])
-
-    fill_rgb = nodes.new("ShaderNodeVectorMath")
-    fill_rgb.operation = "MULTIPLY"
-    fill_rgb.location = (480, -80)
-    links.new(alb_mix.outputs[2], fill_rgb.inputs[0])
-    links.new(key_mix.outputs[2], fill_rgb.inputs[1])
-
-    fill_gate = nodes.new("ShaderNodeMath")
-    fill_gate.operation = "MULTIPLY"
-    fill_gate.location = (480, -280)
-    links.new(inp.outputs["Shadow Lift"], fill_gate.inputs[0])
-    links.new(inp.outputs["Enable NPR Fill"], fill_gate.inputs[1])
-
-    # Attenuate diffuse NPR wrap on Metallic=1 conductors (0.38x) so metallic hero armor/weapons rely
-    # on Cycles' physical glossy reflections instead of washing out pale or turning too dark!
-    met_att = nodes.new("ShaderNodeMath")
-    met_att.operation = "MULTIPLY_ADD"
-    met_att.inputs[1].default_value = -0.62
-    met_att.inputs[2].default_value = 1.0
-    met_att.use_clamp = True
-    met_att.location = (480, -440)
-    links.new(inp.outputs["Metallic"], met_att.inputs[0])
-
-    fill_gate_m = nodes.new("ShaderNodeMath")
-    fill_gate_m.operation = "MULTIPLY"
-    fill_gate_m.location = (580, -340)
-    links.new(fill_gate.outputs[0], fill_gate_m.inputs[0])
-    links.new(met_att.outputs[0], fill_gate_m.inputs[1])
-
-    fill_scaled = nodes.new("ShaderNodeVectorMath")
-    fill_scaled.operation = "SCALE"
-    fill_scaled.location = (660, -120)
-    links.new(fill_rgb.outputs["Vector"], fill_scaled.inputs[0])
-    links.new(fill_gate_m.outputs[0], fill_scaled.inputs[3])
-
-    total_em = nodes.new("ShaderNodeVectorMath")
-    total_em.operation = "ADD"
-    total_em.location = (820, -120)
-    links.new(fill_scaled.outputs["Vector"], total_em.inputs[0])
-    links.new(inp.outputs["Rim Color"], total_em.inputs[1])
-
-    lp_c = nodes.new("ShaderNodeLightPath")
-    lp_c.location = (660, -340)
-    vis_cg = nodes.new("ShaderNodeMath")
-    vis_cg.operation = "MAXIMUM"
-    vis_cg.use_clamp = True
-    vis_cg.location = (820, -340)
-    links.new(lp_c.outputs["Is Camera Ray"], vis_cg.inputs[0])
-    links.new(lp_c.outputs["Is Glossy Ray"], vis_cg.inputs[1])
-
-    em_str = nodes.new("ShaderNodeMath")
-    em_str.operation = "MULTIPLY"
-    em_str.location = (880, -240)
-    links.new(inp.outputs["Alpha"], em_str.inputs[0])
-    links.new(vis_cg.outputs[0], em_str.inputs[1])
-
-    em_n = nodes.new("ShaderNodeEmission")
-    em_n.location = (960, -120)
-    links.new(total_em.outputs["Vector"], em_n.inputs["Color"])
-    links.new(em_str.outputs[0], em_n.inputs["Strength"])
-
-    add_sh = nodes.new("ShaderNodeAddShader")
-    add_sh.location = (1040, 40)
-    links.new(inp.outputs["Principled Shader"], add_sh.inputs[0])
-    links.new(em_n.outputs["Emission"], add_sh.inputs[1])
-    links.new(add_sh.outputs["Shader"], out.inputs["Shader"])
+    """Cycles hero NPR wrap fill & rim compositor group matching EEVEE 5.3 parity."""
+    group, exists = _new_node_group(
+        "Dolly | Deadlock Hero NPR (Cycles)",
+        inputs=(
+            ("Principled Shader", "NodeSocketShader"), ("Rim Color", "NodeSocketColor"),
+            ("Base Color", "NodeSocketColor"), ("AO Color", "NodeSocketColor"),
+            ("Normal", "NodeSocketVector"), ("Metallic", "NodeSocketFloat", 0.0),
+            ("Environment Tint", "NodeSocketColor", (1.05, 0.96, 1.00, 1.0)),
+            ("Shadow Lift", "NodeSocketFloat", 0.94), ("Alpha", "NodeSocketFloat", 1.0),
+            ("Enable NPR Fill", "NodeSocketFloat", 1.0),
+        ),
+        outputs=(("Shader", "NodeSocketShader"),),
+    )
+    if exists:
+        return group
+    b = _NB(group)
+    inp, out = b.node("NodeGroupInput", (-1040, 0)), b.node("NodeGroupOutput", (1180, 0))
+    geom = b.node("ShaderNodeNewGeometry", (-820, 260))
+    n_unit = _select_normal_or_geom(b, inp.outputs["Normal"], geom, x=-820, y=140, normalize=True)
+    l_norm = b.v("NORMALIZE", b.mix("VECTOR", 0.50, (0.20, -0.25, 0.94), geom.outputs["Incoming"], loc=(-460, -140)),
+                 loc=(-280, -140))
+    mr = b.map_range(b.v("DOT_PRODUCT", n_unit, l_norm, loc=(-100, 20)), -0.68, 0.72, 0.0, 1.0,
+                     loc=(80, 20), interp="SMOOTHSTEP")
+    sh_c = b.v("MULTIPLY", (0.44, 0.41, 0.42), inp.outputs["Environment Tint"], loc=(80, -240))
+    lit_c = b.v("MULTIPLY", (1.12, 1.06, 0.96), inp.outputs["Environment Tint"], loc=(80, -400))
+    fill_rgb = b.v("MULTIPLY", b.mix("RGBA", mr, inp.outputs["AO Color"], inp.outputs["Base Color"], loc=(280, 40)),
+                   b.mix("RGBA", mr, sh_c, lit_c, loc=(280, -220)), loc=(480, -80))
+    # Attenuate diffuse NPR wrap on Metallic=1 conductors (0.38x) for Cycles glossy parity.
+    fill_gate = b.m("MULTIPLY", b.m("MULTIPLY", inp.outputs["Shadow Lift"], inp.outputs["Enable NPR Fill"], loc=(480, -280)),
+                    b.m("MULTIPLY_ADD", inp.outputs["Metallic"], -0.62, 1.0, loc=(480, -440), clamp=True), loc=(580, -340))
+    total_em = b.v("ADD", b.v("SCALE", fill_rgb, fill_gate, loc=(660, -120)), inp.outputs["Rim Color"], loc=(820, -120))
+    lp = b.node("ShaderNodeLightPath", (660, -340))
+    em_str = b.m("MULTIPLY", inp.outputs["Alpha"],
+                 b.m("MAXIMUM", lp.outputs["Is Camera Ray"], lp.outputs["Is Glossy Ray"], loc=(820, -340), clamp=True),
+                 loc=(880, -240))
+    em = b.node("ShaderNodeEmission", (960, -120), inputs={"Color": total_em, "Strength": em_str})
+    add_sh = b.node("ShaderNodeAddShader", (1040, 40), inputs={0: inp.outputs["Principled Shader"], 1: em.outputs["Emission"]})
+    b.link(add_sh.outputs["Shader"], out.inputs["Shader"])
     return group
 
 
@@ -6433,16 +4085,15 @@ def _apply_hero_npr_shader(
             is_trans_smoke = any(k in mat.name.casefold() for k in ("smoke", "glow", "fx"))
             rim_mask = 0.0 if is_trans_smoke else 1.0
             rim_mat_tint = None
-            vmat_h = mat.get("vmat") if hasattr(mat, "get") else None
-            if isinstance(vmat_h, dict) or hasattr(vmat_h, "to_dict"):
-                vd_h = vmat_h.to_dict() if hasattr(vmat_h, "to_dict") else dict(vmat_h)
-                ip_h = vd_h.get("IntParams") if isinstance(vd_h.get("IntParams"), dict) else {}
+            vd_h = _read_vmat_dict(mat)
+            if vd_h:
+                ip_h = vd_h["IntParams"] if isinstance(vd_h.get("IntParams"), dict) else {}
                 if bool(ip_h.get("F_ADDITIVE_BLEND")) or bool(ip_h.get("F_UNLIT")):
                     mat_outline_info[mat.as_pointer()] = (True, outline_tint_srgb)
                     continue
-                fp_h = vd_h.get("FloatParams") if isinstance(vd_h.get("FloatParams"), dict) else {}
-                vp_h = vd_h.get("VectorParams") if isinstance(vd_h.get("VectorParams"), dict) else {}
-                tp_h = vd_h.get("TextureParams") if isinstance(vd_h.get("TextureParams"), dict) else {}
+                fp_h = vd_h["FloatParams"] if isinstance(vd_h.get("FloatParams"), dict) else {}
+                vp_h = vd_h["VectorParams"] if isinstance(vd_h.get("VectorParams"), dict) else {}
+                tp_h = vd_h["TextureParams"] if isinstance(vd_h.get("TextureParams"), dict) else {}
                 if fp_h.get("g_flTexelAOAmount1") is not None:
                     ao_amount = max(0.0, min(1.0, float(fp_h["g_flTexelAOAmount1"])))
                 is_trans_smoke = is_trans_smoke or bool(ip_h.get("F_TRANSLUCENT")) or bool(ip_h.get("F_ADDITIVE_BLEND"))
@@ -6453,41 +4104,18 @@ def _apply_hero_npr_shader(
                     rm_vec = vp_h.get("TextureRimLightMask1")
                     if isinstance(rm_vec, (list, tuple)) and len(rm_vec) >= 1:
                         rim_mask = max(0.0, min(1.0, float(rm_vec[0])))
-                    rt_vec = vp_h.get("g_vNPRRimLightTint1")
-                    if isinstance(rt_vec, (list, tuple)) and len(rt_vec) >= 3:
-                        rt_r, rt_g, rt_b = float(rt_vec[0]), float(rt_vec[1]), float(rt_vec[2])
-                        if max(rt_r, rt_g, rt_b) > 0.02 and min(rt_r, rt_g, rt_b) < 0.98:
-                            rim_mat_tint = (
-                                _srgb_to_linear(rt_r),
-                                _srgb_to_linear(rt_g),
-                                _srgb_to_linear(rt_b),
-                                1.0,
-                            )
+                    rim_mat_tint = _non_trivial_tint(vp_h.get("g_vNPRRimLightTint1"))
                 t_vec = vp_h.get("TextureNprTramsissiveColor1") or vp_h.get("g_vNprTransmissiveColor1")
                 if isinstance(t_vec, (list, tuple)) and len(t_vec) >= 3 and max(float(v) for v in t_vec[:3]) > 0.01:
                     has_trans_col = True
-                    trans_tint_lin = (
-                        _srgb_to_linear(float(t_vec[0])),
-                        _srgb_to_linear(float(t_vec[1])),
-                        _srgb_to_linear(float(t_vec[2])),
-                        1.0,
-                    )
+                    trans_tint_lin = tuple(_srgb_to_linear(float(t_vec[i])) for i in range(3)) + (1.0,)
                 t_tex = str(tp_h.get("g_tNprTransmissiveColor") or "").casefold()
                 if t_tex and "black" not in t_tex and "default_" not in t_tex:
                     has_trans_col = True
                 ht_vec = vp_h.get("g_vHighlightTint1")
-                ht_bri = (
-                    float(fp_h["g_flHighlightTintBrightness1"])
-                    if fp_h.get("g_flHighlightTintBrightness1") is not None
-                    else 1.0
-                )
+                ht_bri = float(fp_h["g_flHighlightTintBrightness1"]) if fp_h.get("g_flHighlightTintBrightness1") is not None else 1.0
                 if isinstance(ht_vec, (list, tuple)) and len(ht_vec) >= 3:
-                    hi_tint_lin = (
-                        _srgb_to_linear(float(ht_vec[0])) * ht_bri,
-                        _srgb_to_linear(float(ht_vec[1])) * ht_bri,
-                        _srgb_to_linear(float(ht_vec[2])) * ht_bri,
-                        1.0,
-                    )
+                    hi_tint_lin = tuple(_srgb_to_linear(float(ht_vec[i])) * ht_bri for i in range(3)) + (1.0,)
                 elif abs(ht_bri - 1.0) > 0.02:
                     hi_tint_lin = (ht_bri, ht_bri, ht_bri, 1.0)
                 ol_vec = vp_h.get("g_vSolidOutlineTint1")
@@ -6496,252 +4124,134 @@ def _apply_hero_npr_shader(
             ao_amount *= 0.68
             mat_outline_info[mat.as_pointer()] = (outline_disable, outline_tint_srgb)
 
-            bc = bsdf.inputs.get("Base Color")
+            b = _NB(nt)
+            bc, nrm_in, rough_in, met_in, alpha_in, em_col_in, em_str_in = (
+                bsdf.inputs.get(k) for k in ("Base Color", "Normal", "Roughness", "Metallic", "Alpha", "Emission Color", "Emission Strength")
+            )
             orig_bc_socket = bc.links[0].from_socket if (bc is not None and bc.is_linked) else None
             orig_bc_val = tuple(bc.default_value) if bc is not None else (0.8, 0.8, 0.8, 1.0)
-            nrm_in = bsdf.inputs.get("Normal")
             nrm_socket = nrm_in.links[0].from_socket if (nrm_in is not None and nrm_in.is_linked) else None
-            rough_in = bsdf.inputs.get("Roughness")
             rough_socket = rough_in.links[0].from_socket if (rough_in is not None and rough_in.is_linked) else None
-            met_in = bsdf.inputs.get("Metallic")
             met_socket = met_in.links[0].from_socket if (met_in is not None and met_in.is_linked) else None
-            alpha_in = bsdf.inputs.get("Alpha")
             alpha_socket = alpha_in.links[0].from_socket if (alpha_in is not None and alpha_in.is_linked) else None
-            em_col_in = bsdf.inputs.get("Emission Color")
-            em_str_in = bsdf.inputs.get("Emission Strength")
 
-            fr_tex = nt.nodes.new("NodeFrame")
-            fr_tex.label = "1. Source 2 Textures"
-            fr_tex.use_custom_color = True
-            fr_tex.color = (0.18, 0.20, 0.24)
+            fr_tex, fr_eevee, fr_cyc = (
+                b.node("NodeFrame", (0, 0), label=lbl, color=col)
+                for lbl, col in (
+                    ("1. Source 2 Textures", (0.18, 0.20, 0.24)),
+                    ("2. Deadlock Hero NPR (EEVEE 5.3)", (0.14, 0.28, 0.34)),
+                    ("3. Cycles Fallback", (0.20, 0.20, 0.22)),
+                )
+            )
 
-            fr_eevee = nt.nodes.new("NodeFrame")
-            fr_eevee.label = "2. Deadlock Hero NPR (EEVEE 5.3)"
-            fr_eevee.use_custom_color = True
-            fr_eevee.color = (0.14, 0.28, 0.34)
+            existing_tex_nodes = [n for n in list(nt.nodes) if n not in {bsdf, out_node, fr_tex, fr_eevee, fr_cyc} and n.type != "FRAME"]
+            for idx_i, n_img in enumerate(n for n in existing_tex_nodes if n.type == "TEX_IMAGE"):
+                n_img.location, n_img.parent = (-1080, 560 - idx_i * 290), fr_tex
+            for idx_u, n_ut in enumerate(n for n in existing_tex_nodes if n.type != "TEX_IMAGE"):
+                n_ut.location, n_ut.parent = (-740, 440 - idx_u * 210), fr_tex
 
-            fr_cyc = nt.nodes.new("NodeFrame")
-            fr_cyc.label = "3. Cycles Fallback"
-            fr_cyc.use_custom_color = True
-            fr_cyc.color = (0.20, 0.20, 0.22)
-
-            existing_tex_nodes = [
-                n for n in list(nt.nodes)
-                if n not in {bsdf, out_node, fr_tex, fr_eevee, fr_cyc} and n.type != "FRAME"
-            ]
-            img_nodes = [n for n in existing_tex_nodes if n.type == "TEX_IMAGE"]
-            util_nodes = [n for n in existing_tex_nodes if n.type != "TEX_IMAGE"]
-            for idx_i, n_img in enumerate(img_nodes):
-                n_img.location = (-1080, 560 - idx_i * 290)
-                n_img.parent = fr_tex
-            for idx_u, n_ut in enumerate(util_nodes):
-                n_ut.location = (-740, 440 - idx_u * 210)
-                n_ut.parent = fr_tex
-
-            rim_ctrl = nt.nodes.new("ShaderNodeGroup")
-            rim_ctrl.name = "Hero Rim Controls"
-            rim_ctrl.label = f"{rim_ctrl_group.name} (Tab to Edit Whole Hero)"
-            rim_ctrl.node_tree = rim_ctrl_group
-            rim_ctrl.use_custom_color = True
-            rim_ctrl.color = (0.48, 0.36, 0.14)
-            rim_ctrl.width = 250
-            rim_ctrl.location = (-260, 440)
-            rim_ctrl.parent = fr_eevee
-
+            rim_ctrl = b.group(
+                rim_ctrl_group, (-260, 440), name="Hero Rim Controls",
+                label=f"{rim_ctrl_group.name} (Tab to Edit Whole Hero)",
+                width=250, parent=fr_eevee, color=(0.48, 0.36, 0.14),
+            )
             rim_strength_socket = rim_ctrl.outputs["Rim Strength"]
             if rim_mask <= 0.001:
                 rim_strength_socket = None
             elif rim_mask < 0.99:
-                rm_mul = nt.nodes.new("ShaderNodeMath")
-                rm_mul.operation = "MULTIPLY"
-                rm_mul.inputs[1].default_value = rim_mask
-                rm_mul.location = (-40, 620)
-                rm_mul.parent = fr_eevee
-                nt.links.new(rim_ctrl.outputs["Rim Strength"], rm_mul.inputs[0])
-                rim_strength_socket = rm_mul.outputs[0]
+                rim_strength_socket = b.m("MULTIPLY", rim_ctrl.outputs["Rim Strength"], rim_mask, loc=(-40, 620), parent=fr_eevee)
 
-            rim_color_socket = rim_ctrl.outputs["Rim Color"]
-            if rim_mat_tint is not None:
-                rt_mul = nt.nodes.new("ShaderNodeMix")
-                rt_mul.data_type = "RGBA"
-                rt_mul.blend_type = "MULTIPLY"
-                rt_mul.inputs[0].default_value = 0.65
-                rt_mul.inputs[7].default_value = rim_mat_tint
-                rt_mul.location = (-40, 740)
-                rt_mul.parent = fr_eevee
-                nt.links.new(rim_ctrl.outputs["Rim Color"], rt_mul.inputs[6])
-                rim_color_socket = rt_mul.outputs[2]
+            rim_color_socket = (
+                b.mix("RGBA", 0.65, rim_ctrl.outputs["Rim Color"], rim_mat_tint, (-40, 740), blend="MULTIPLY", parent=fr_eevee)
+                if rim_mat_tint is not None else rim_ctrl.outputs["Rim Color"]
+            )
 
-            # 2. EEVEE target (front & center!): Clean-room Dolly | Deadlock Hero NPR shader group.
-            npr = nt.nodes.new("ShaderNodeGroup")
-            npr.name = "Dolly | Deadlock Hero NPR"
-            npr.label = "Dolly | Deadlock Hero NPR"
-            npr.node_tree = hero_npr_group
-            npr.width = 270
-            npr.location = (120, 480)
-            npr.parent = fr_eevee
+            npr = b.group(hero_npr_group, (120, 480), name="Dolly | Deadlock Hero NPR",
+                          label="Dolly | Deadlock Hero NPR", width=270, parent=fr_eevee)
+            out_eevee = b.node("ShaderNodeOutputMaterial", (490, 480), label="Material Output (EEVEE)",
+                               parent=fr_eevee, props={"target": "EEVEE"})
 
-            out_eevee = nt.nodes.new("ShaderNodeOutputMaterial")
-            out_eevee.target = "EEVEE"
-            out_eevee.label = "Material Output (EEVEE)"
-            out_eevee.location = (490, 480)
-            out_eevee.parent = fr_eevee
-
-            if orig_bc_socket is not None:
-                nt.links.new(orig_bc_socket, npr.inputs["Base Color"])
-            else:
+            _forward_socket(nt, bc, npr.inputs["Base Color"], is_color=True)
+            if bc is None:
                 npr.inputs["Base Color"].default_value = orig_bc_val
             if nrm_socket is not None:
-                nt.links.new(nrm_socket, npr.inputs["Normal"])
-            if rough_socket is not None:
-                nt.links.new(rough_socket, npr.inputs["Roughness"])
-            elif rough_in is not None:
-                npr.inputs["Roughness"].default_value = float(rough_in.default_value)
-            if met_socket is not None:
-                nt.links.new(met_socket, npr.inputs["Metallic"])
-            elif met_in is not None:
-                npr.inputs["Metallic"].default_value = float(met_in.default_value)
+                b.link(nrm_socket, npr.inputs["Normal"])
+            _forward_socket(nt, rough_in, npr.inputs["Roughness"])
+            _forward_socket(nt, met_in, npr.inputs["Metallic"])
             if ao_socket is not None:
-                nt.links.new(ao_socket, npr.inputs["Material AO"])
+                b.link(ao_socket, npr.inputs["Material AO"])
             npr.inputs["AO Amount"].default_value = ao_amount
-            if alpha_socket is not None:
-                nt.links.new(alpha_socket, npr.inputs["Alpha"])
-            elif alpha_in is not None:
-                npr.inputs["Alpha"].default_value = float(alpha_in.default_value)
+            _forward_socket(nt, alpha_in, npr.inputs["Alpha"])
             if em_col_in is not None and em_str_in is not None and float(em_str_in.default_value) > 0.01:
-                if em_col_in.is_linked:
-                    nt.links.new(em_col_in.links[0].from_socket, npr.inputs["Emission Color"])
-                else:
-                    npr.inputs["Emission Color"].default_value = tuple(em_col_in.default_value)
+                _forward_socket(nt, em_col_in, npr.inputs["Emission Color"], is_color=True)
                 npr.inputs["Emission Strength"].default_value = float(em_str_in.default_value) * 1.45
 
-            if "Transmissive Color" in npr.inputs:
-                npr.inputs["Transmissive Color"].default_value = trans_tint_lin
-            if "Highlight Tint" in npr.inputs:
-                npr.inputs["Highlight Tint"].default_value = hi_tint_lin
-            if "Transmissive Strength" in npr.inputs:
-                npr.inputs["Transmissive Strength"].default_value = 0.22 if has_trans_col else 0.0
-
-            for ctrl_sock in (
-                "Rim Falloff",
-                "Rim Wrap",
-                "Direct Rim Boost",
-                "NPR Sharpness",
-                "Shadow Softness",
-                "Shadow Lift",
-                "Environment Tint",
-            ):
+            for k, val in (("Transmissive Color", trans_tint_lin), ("Highlight Tint", hi_tint_lin), ("Transmissive Strength", 0.22 if has_trans_col else 0.0)):
+                if k in npr.inputs:
+                    npr.inputs[k].default_value = val
+            for ctrl_sock in ("Rim Falloff", "Rim Wrap", "Direct Rim Boost", "NPR Sharpness", "Shadow Softness", "Shadow Lift", "Environment Tint"):
                 if ctrl_sock in npr.inputs and ctrl_sock in rim_ctrl.outputs:
-                    nt.links.new(rim_ctrl.outputs[ctrl_sock], npr.inputs[ctrl_sock])
+                    b.link(rim_ctrl.outputs[ctrl_sock], npr.inputs[ctrl_sock])
             if "Rim Color" in npr.inputs:
-                nt.links.new(rim_color_socket, npr.inputs["Rim Color"])
+                b.link(rim_color_socket, npr.inputs["Rim Color"])
             if "Rim Strength" in npr.inputs:
-                if rim_strength_socket is not None:
-                    nt.links.new(rim_strength_socket, npr.inputs["Rim Strength"])
-                else:
-                    npr.inputs["Rim Strength"].default_value = 0.0
-
-            nt.links.new(npr.outputs["Shader"], out_eevee.inputs["Surface"])
+                b._wire(npr.inputs["Rim Strength"], rim_strength_socket if rim_strength_socket is not None else 0.0)
+            b.link(npr.outputs["Shader"], out_eevee.inputs["Surface"])
             wired_eevee += 1
 
-            bsdf.location = (120, -240)
-            bsdf.parent = fr_cyc
-
+            bsdf.location, bsdf.parent = (120, -240), fr_cyc
             cycles_bc_socket = orig_bc_socket
             if ao_socket is not None and bc is not None and ao_amount > 0.01:
-                cao_cyc = nt.nodes.new("ShaderNodeGroup")
-                cao_cyc.label = "Hero Colored AO"
-                cao_cyc.node_tree = colored_ao_group
-                cao_cyc.inputs["AO Amount"].default_value = ao_amount
-                cao_cyc.location = (-220, -180)
-                cao_cyc.parent = fr_cyc
-                if orig_bc_socket is not None:
-                    nt.links.new(orig_bc_socket, cao_cyc.inputs["Albedo"])
-                else:
-                    cao_cyc.inputs["Albedo"].default_value = orig_bc_val
-                nt.links.new(ao_socket, cao_cyc.inputs["Material AO"])
-                nt.links.new(cao_cyc.outputs["Color"], bc)
+                cao_cyc = b.group(colored_ao_group, (-220, -180), label="Hero Colored AO", parent=fr_cyc, inputs={
+                    "AO Amount": ao_amount, "Albedo": orig_bc_socket if orig_bc_socket is not None else orig_bc_val, "Material AO": ao_socket,
+                })
+                b.link(cao_cyc.outputs["Color"], bc)
                 cycles_bc_socket = cao_cyc.outputs["Color"]
 
             spec_ior_in = bsdf.inputs.get("Specular IOR Level")
             if spec_ior_in is not None and not spec_ior_in.is_linked:
                 if rough_socket is not None:
-                    sg_node = nt.nodes.new("ShaderNodeGroup")
-                    sg_node.label = "Specular Gate"
-                    sg_node.node_tree = spec_gate_group
-                    sg_node.location = (-220, -370)
-                    sg_node.parent = fr_cyc
-                    nt.links.new(rough_socket, sg_node.inputs["Roughness"])
-                    nt.links.new(sg_node.outputs["Specular IOR Level"], spec_ior_in)
+                    sg_node = b.group(spec_gate_group, (-220, -370), label="Specular Gate", parent=fr_cyc, inputs={"Roughness": rough_socket})
+                    b.link(sg_node.outputs["Specular IOR Level"], spec_ior_in)
                 elif rough_in is not None and float(rough_in.default_value) >= 0.996:
                     spec_ior_in.default_value = 0.0
 
-            # Soft Deadlock cloth/skin grazing sheen for Cycles.
-            sheen_w = bsdf.inputs.get("Sheen Weight")
-            if sheen_w is not None and not sheen_w.is_linked:
-                sheen_w.default_value = 0.18
-            sheen_r = bsdf.inputs.get("Sheen Roughness")
-            if sheen_r is not None and not sheen_r.is_linked:
-                sheen_r.default_value = 0.55
+            for k, val in (("Sheen Weight", 0.18), ("Sheen Roughness", 0.55)):
+                sk = bsdf.inputs.get(k)
+                if sk is not None and not sk.is_linked:
+                    sk.default_value = val
 
-            rim = nt.nodes.new("ShaderNodeGroup")
-            rim.label = "Hero NPR Rim (Cycles)"
-            rim.node_tree = rim_group
-            rim.inputs["Light Factor"].default_value = 0.92
-            rim.location = (120, -760)
-            rim.parent = fr_cyc
-            nt.links.new(rim_color_socket, rim.inputs["Rim Color"])
-            if rim_strength_socket is not None:
-                nt.links.new(rim_strength_socket, rim.inputs["Strength"])
-            else:
-                rim.inputs["Strength"].default_value = 0.0
-            nt.links.new(rim_ctrl.outputs["Rim Falloff"], rim.inputs["Falloff"])
-            nt.links.new(rim_ctrl.outputs["Rim Wrap"], rim.inputs["Wrap"])
-            if cycles_bc_socket is not None:
-                nt.links.new(cycles_bc_socket, rim.inputs["Base Color"])
-            else:
-                rim.inputs["Base Color"].default_value = orig_bc_val
+            rim_inputs = {
+                "Light Factor": 0.92, "Rim Color": rim_color_socket,
+                "Strength": rim_strength_socket if rim_strength_socket is not None else 0.0,
+                "Falloff": rim_ctrl.outputs["Rim Falloff"], "Wrap": rim_ctrl.outputs["Rim Wrap"],
+                "Base Color": cycles_bc_socket if cycles_bc_socket is not None else orig_bc_val,
+            }
             if nrm_socket is not None:
-                nt.links.new(nrm_socket, rim.inputs["Normal"])
+                rim_inputs["Normal"] = nrm_socket
             if ao_socket is not None:
-                nt.links.new(ao_socket, rim.inputs["Material AO"])
+                rim_inputs["Material AO"] = ao_socket
+            rim = b.group(rim_group, (120, -760), label="Hero NPR Rim (Cycles)", parent=fr_cyc, inputs=rim_inputs)
 
-            cyc_npr = nt.nodes.new("ShaderNodeGroup")
-            cyc_npr.name = "Dolly | Deadlock Hero NPR (Cycles)"
-            cyc_npr.label = "Dolly | Deadlock Hero NPR (Cycles)"
-            cyc_npr.node_tree = hero_npr_cycles_group
-            cyc_npr.width = 250
-            cyc_npr.location = (460, -440)
-            cyc_npr.parent = fr_cyc
-            nt.links.new(live_sh, cyc_npr.inputs["Principled Shader"])
-            nt.links.new(rim.outputs["Rim Color"], cyc_npr.inputs["Rim Color"])
-            if orig_bc_socket is not None:
-                nt.links.new(orig_bc_socket, cyc_npr.inputs["Base Color"])
-            else:
-                cyc_npr.inputs["Base Color"].default_value = orig_bc_val
-            if cycles_bc_socket is not None:
-                nt.links.new(cycles_bc_socket, cyc_npr.inputs["AO Color"])
-            else:
-                cyc_npr.inputs["AO Color"].default_value = orig_bc_val
+            cyc_inputs = {
+                "Principled Shader": live_sh, "Rim Color": rim.outputs["Rim Color"],
+                "Base Color": orig_bc_socket if orig_bc_socket is not None else orig_bc_val,
+                "AO Color": cycles_bc_socket if cycles_bc_socket is not None else orig_bc_val,
+                "Environment Tint": rim_ctrl.outputs["Environment Tint"],
+                "Shadow Lift": rim_ctrl.outputs["Shadow Lift"],
+                "Enable NPR Fill": 0.0 if is_trans_smoke else 1.0,
+            }
             if nrm_socket is not None:
-                nt.links.new(nrm_socket, cyc_npr.inputs["Normal"])
-            if met_socket is not None:
-                nt.links.new(met_socket, cyc_npr.inputs["Metallic"])
-            elif met_in is not None:
-                cyc_npr.inputs["Metallic"].default_value = float(met_in.default_value)
-            nt.links.new(rim_ctrl.outputs["Environment Tint"], cyc_npr.inputs["Environment Tint"])
-            nt.links.new(rim_ctrl.outputs["Shadow Lift"], cyc_npr.inputs["Shadow Lift"])
-            if alpha_socket is not None:
-                nt.links.new(alpha_socket, cyc_npr.inputs["Alpha"])
-            elif alpha_in is not None:
-                cyc_npr.inputs["Alpha"].default_value = float(alpha_in.default_value)
-            cyc_npr.inputs["Enable NPR Fill"].default_value = 0.0 if is_trans_smoke else 1.0
+                cyc_inputs["Normal"] = nrm_socket
+            cyc_npr = b.group(hero_npr_cycles_group, (460, -440), name="Dolly | Deadlock Hero NPR (Cycles)",
+                              label="Dolly | Deadlock Hero NPR (Cycles)", width=250, parent=fr_cyc, inputs=cyc_inputs)
+            _forward_socket(nt, met_in, cyc_npr.inputs["Metallic"])
+            _forward_socket(nt, alpha_in, cyc_npr.inputs["Alpha"])
 
-            nt.links.new(cyc_npr.outputs["Shader"], out_node.inputs["Surface"])
+            b.link(cyc_npr.outputs["Shader"], out_node.inputs["Surface"])
             out_node.target = "CYCLES"
             out_node.label = "Material Output (Cycles)"
-            out_node.location = (760, -440)
-            out_node.parent = fr_cyc
+            out_node.location, out_node.parent = (760, -440), fr_cyc
             wired_cycles += 1
 
         # 3. Non-destructive Deadlock inverted-hull Solidify ink outline on opaque visible hero meshes.
@@ -7020,175 +4530,46 @@ def _create_actor_shadow_subtractor_group(
     spot_deg: float,
     spot_blend: float,
 ):
-    import bpy
-
-    name = "Dolly | Actor Shadow Subtractor"
-    existing = bpy.data.node_groups.get(name)
-    if existing is not None:
-        bpy.data.node_groups.remove(existing)
-
-    group = bpy.data.node_groups.new(name, "ShaderNodeTree")
-    for sname, stype, dval in (
-        ("Base Color", "NodeSocketColor", (0.5, 0.5, 0.5, 1.0)),
-        ("Metallic", "NodeSocketFloat", 0.0),
-        ("Normal", "NodeSocketVector", (0.0, 0.0, 1.0)),
-        ("Baked Emission", "NodeSocketColor", (0.0, 0.0, 0.0, 1.0)),
-    ):
-        sk = group.interface.new_socket(name=sname, in_out="INPUT", socket_type=stype)
-        sk.default_value = dval
-    group.interface.new_socket(name="Emission Color", in_out="OUTPUT", socket_type="NodeSocketColor")
-
-    nt = group
-    inp = nt.nodes.new("NodeGroupInput")
-    inp.location = (-1180, 0)
-    out = nt.nodes.new("NodeGroupOutput")
-    out.location = (1180, 0)
-
-    geom = nt.nodes.new("ShaderNodeNewGeometry")
-    geom.location = (-1180, -320)
-
-    spos = nt.nodes.new("ShaderNodeCombineXYZ")
-    spos.label = "Actor Shadow Light Pos"
-    spos.location = (-940, -180)
-    spos.inputs["X"].default_value = float(spot_obj.location.x)
-    spos.inputs["Y"].default_value = float(spot_obj.location.y)
-    spos.inputs["Z"].default_value = float(spot_obj.location.z)
-    _drive_from_obj_transform(spos.inputs["X"], "default_value", spot_obj, "LOC_X")
-    _drive_from_obj_transform(spos.inputs["Y"], "default_value", spot_obj, "LOC_Y")
-    _drive_from_obj_transform(spos.inputs["Z"], "default_value", spot_obj, "LOC_Z")
-
-    spow = nt.nodes.new("ShaderNodeValue")
-    spow.label = "Actor Shadow Power (W)"
-    spow.location = (-940, -460)
-    spow.outputs[0].default_value = float(spot_data.energy)
+    group, _ = _new_node_group(
+        "Dolly | Actor Shadow Subtractor",
+        inputs=(
+            ("Base Color", "NodeSocketColor", (0.5, 0.5, 0.5, 1.0)), ("Metallic", "NodeSocketFloat", 0.0),
+            ("Normal", "NodeSocketVector", (0.0, 0.0, 1.0)), ("Baked Emission", "NodeSocketColor", (0.0, 0.0, 0.0, 1.0)),
+        ),
+        outputs=(("Emission Color", "NodeSocketColor"),),
+        replace=True,
+    )
+    b = _NB(group)
+    inp, out = b.node("NodeGroupInput", (-1180, 0)), b.node("NodeGroupOutput", (1180, 0))
+    geom = b.node("ShaderNodeNewGeometry", (-1180, -320))
+    spos = b.node("ShaderNodeCombineXYZ", (-940, -180), label="Actor Shadow Light Pos",
+                  inputs={"X": float(spot_obj.location.x), "Y": float(spot_obj.location.y), "Z": float(spot_obj.location.z)})
+    for axis, ttype in (("X", "LOC_X"), ("Y", "LOC_Y"), ("Z", "LOC_Z")):
+        _drive_from_obj_transform(spos.inputs[axis], "default_value", spot_obj, ttype)
+    spow = b.val(spot_data.energy, (-940, -460), label="Actor Shadow Power (W)")
     _drive_from_light_prop(spow.outputs[0], "default_value", spot_data, "energy")
+    scol = b.node("ShaderNodeCombineColor", (-940, 220), label="Actor Shadow Color",
+                  inputs={"Red": float(spot_data.color[0]), "Green": float(spot_data.color[1]), "Blue": float(spot_data.color[2])})
+    for ch, path in (("Red", "color[0]"), ("Green", "color[1]"), ("Blue", "color[2]")):
+        _drive_from_light_prop(scol.inputs[ch], "default_value", spot_data, path)
 
-    scol = nt.nodes.new("ShaderNodeCombineColor")
-    scol.label = "Actor Shadow Color"
-    scol.location = (-940, 220)
-    scol.inputs["Red"].default_value = float(spot_data.color[0])
-    scol.inputs["Green"].default_value = float(spot_data.color[1])
-    scol.inputs["Blue"].default_value = float(spot_data.color[2])
-    _drive_from_light_prop(scol.inputs["Red"], "default_value", spot_data, "color[0]")
-    _drive_from_light_prop(scol.inputs["Green"], "default_value", spot_data, "color[1]")
-    _drive_from_light_prop(scol.inputs["Blue"], "default_value", spot_data, "color[2]")
-
-    v_node = nt.nodes.new("ShaderNodeVectorMath")
-    v_node.operation = "SUBTRACT"
-    v_node.location = (-720, -240)
-    nt.links.new(spos.outputs["Vector"], v_node.inputs[0])
-    nt.links.new(geom.outputs["Position"], v_node.inputs[1])
-
-    d2_node = nt.nodes.new("ShaderNodeVectorMath")
-    d2_node.operation = "DOT_PRODUCT"
-    d2_node.location = (-520, -340)
-    nt.links.new(v_node.outputs["Vector"], d2_node.inputs[0])
-    nt.links.new(v_node.outputs["Vector"], d2_node.inputs[1])
-
-    d2_safe = nt.nodes.new("ShaderNodeMath")
-    d2_safe.operation = "MAXIMUM"
-    d2_safe.inputs[1].default_value = 1.0
-    d2_safe.location = (-340, -340)
-    nt.links.new(d2_node.outputs["Value"], d2_safe.inputs[0])
-
-    l_node = nt.nodes.new("ShaderNodeVectorMath")
-    l_node.operation = "NORMALIZE"
-    l_node.location = (-520, -140)
-    nt.links.new(v_node.outputs["Vector"], l_node.inputs[0])
-
+    v_vec = b.v("SUBTRACT", spos.outputs["Vector"], geom.outputs["Position"], loc=(-720, -240))
+    d2_safe = b.m("MAXIMUM", b.v("DOT_PRODUCT", v_vec, v_vec, loc=(-520, -340)), 1.0, loc=(-340, -340))
+    l_vec = b.v("NORMALIZE", v_vec, loc=(-520, -140))
     cos_outer = math.cos(math.radians(spot_deg) * 0.5)
     cos_inner = cos_outer + spot_blend * (1.0 - cos_outer)
-    cos_a = nt.nodes.new("ShaderNodeVectorMath")
-    cos_a.operation = "DOT_PRODUCT"
-    cos_a.location = (-340, -120)
-    nt.links.new(l_node.outputs["Vector"], cos_a.inputs[0])
-    cos_a.inputs[1].default_value = (
-        float(ldir_toward_light.x),
-        float(ldir_toward_light.y),
-        float(ldir_toward_light.z),
-    )
-
-    att = nt.nodes.new("ShaderNodeMapRange")
-    att.interpolation_type = "SMOOTHSTEP"
-    att.clamp = True
-    att.inputs["From Min"].default_value = cos_outer
-    att.inputs["From Max"].default_value = max(cos_outer + 1e-4, cos_inner)
-    att.location = (-140, -120)
-    nt.links.new(cos_a.outputs["Value"], att.inputs["Value"])
-
-    ndotl = nt.nodes.new("ShaderNodeVectorMath")
-    ndotl.operation = "DOT_PRODUCT"
-    ndotl.location = (-340, 60)
-    nt.links.new(inp.outputs["Normal"], ndotl.inputs[0])
-    nt.links.new(l_node.outputs["Vector"], ndotl.inputs[1])
-
-    ndotl_pos = nt.nodes.new("ShaderNodeMath")
-    ndotl_pos.operation = "MAXIMUM"
-    ndotl_pos.inputs[1].default_value = 0.0
-    ndotl_pos.location = (-140, 60)
-    nt.links.new(ndotl.outputs["Value"], ndotl_pos.inputs[0])
-
-    one_m = nt.nodes.new("ShaderNodeMath")
-    one_m.operation = "SUBTRACT"
-    one_m.inputs[0].default_value = 1.0
-    one_m.use_clamp = True
-    one_m.location = (-140, 220)
-    nt.links.new(inp.outputs["Metallic"], one_m.inputs[1])
-
-    coeff = nt.nodes.new("ShaderNodeMath")
-    coeff.operation = "MULTIPLY"
-    coeff.inputs[1].default_value = 0.96 / (4.0 * math.pi * math.pi)
-    coeff.location = (-340, -480)
-    nt.links.new(spow.outputs[0], coeff.inputs[0])
-
-    inv_d2 = nt.nodes.new("ShaderNodeMath")
-    inv_d2.operation = "DIVIDE"
-    inv_d2.location = (-140, -400)
-    nt.links.new(coeff.outputs[0], inv_d2.inputs[0])
-    nt.links.new(d2_safe.outputs[0], inv_d2.inputs[1])
-
-    m1 = nt.nodes.new("ShaderNodeMath")
-    m1.operation = "MULTIPLY"
-    m1.location = (80, -240)
-    nt.links.new(inv_d2.outputs[0], m1.inputs[0])
-    nt.links.new(att.outputs["Result"], m1.inputs[1])
-
-    m2 = nt.nodes.new("ShaderNodeMath")
-    m2.operation = "MULTIPLY"
-    m2.location = (260, -140)
-    nt.links.new(m1.outputs[0], m2.inputs[0])
-    nt.links.new(ndotl_pos.outputs[0], m2.inputs[1])
-
-    m3 = nt.nodes.new("ShaderNodeMath")
-    m3.operation = "MULTIPLY"
-    m3.location = (440, -40)
-    nt.links.new(m2.outputs[0], m3.inputs[0])
-    nt.links.new(one_m.outputs[0], m3.inputs[1])
-
-    col_mul = nt.nodes.new("ShaderNodeVectorMath")
-    col_mul.operation = "MULTIPLY"
-    col_mul.location = (440, 180)
-    nt.links.new(inp.outputs["Base Color"], col_mul.inputs[0])
-    nt.links.new(scol.outputs["Color"], col_mul.inputs[1])
-
-    delta_l = nt.nodes.new("ShaderNodeVectorMath")
-    delta_l.operation = "SCALE"
-    delta_l.location = (640, 80)
-    nt.links.new(col_mul.outputs["Vector"], delta_l.inputs[0])
-    nt.links.new(m3.outputs[0], delta_l.inputs[3])
-
-    sub_em = nt.nodes.new("ShaderNodeVectorMath")
-    sub_em.operation = "SUBTRACT"
-    sub_em.location = (820, 40)
-    nt.links.new(inp.outputs["Baked Emission"], sub_em.inputs[0])
-    nt.links.new(delta_l.outputs["Vector"], sub_em.inputs[1])
-
-    clamp_em = nt.nodes.new("ShaderNodeVectorMath")
-    clamp_em.operation = "MAXIMUM"
-    clamp_em.inputs[1].default_value = (0.0, 0.0, 0.0)
-    clamp_em.location = (1000, 40)
-    nt.links.new(sub_em.outputs["Vector"], clamp_em.inputs[0])
-    nt.links.new(clamp_em.outputs["Vector"], out.inputs["Emission Color"])
+    cos_a = b.v("DOT_PRODUCT", l_vec, (float(ldir_toward_light.x), float(ldir_toward_light.y), float(ldir_toward_light.z)),
+                loc=(-340, -120))
+    att = b.map_range(cos_a, cos_outer, max(cos_outer + 1e-4, cos_inner), 0.0, 1.0, loc=(-140, -120), interp="SMOOTHSTEP")
+    ndotl_pos = b.m("MAXIMUM", b.v("DOT_PRODUCT", inp.outputs["Normal"], l_vec, loc=(-340, 60)), 0.0, loc=(-140, 60))
+    one_m = b.m("SUBTRACT", 1.0, inp.outputs["Metallic"], loc=(-140, 220), clamp=True)
+    inv_d2 = b.m("DIVIDE", b.m("MULTIPLY", spow.outputs[0], 0.96 / (4.0 * math.pi * math.pi), loc=(-340, -480)),
+                 d2_safe, loc=(-140, -400))
+    m3 = b.m("MULTIPLY", b.m("MULTIPLY", b.m("MULTIPLY", inv_d2, att, loc=(80, -240)), ndotl_pos, loc=(260, -140)),
+             one_m, loc=(440, -40))
+    delta_l = b.v("SCALE", b.v("MULTIPLY", inp.outputs["Base Color"], scol.outputs["Color"], loc=(440, 180)), m3, loc=(640, 80))
+    b.link(b.v("MAXIMUM", b.v("SUBTRACT", inp.outputs["Baked Emission"], delta_l, loc=(820, 40)),
+               (0.0, 0.0, 0.0), loc=(1000, 40)), out.inputs["Emission Color"])
     return group
 
 
