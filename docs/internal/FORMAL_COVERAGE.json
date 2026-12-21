@@ -18217,7 +18217,7 @@
     },
     {
       "path": "tools/build_native.py",
-      "sha256": "5d914354c06fd9b1eee3606b0d78f7cb20e2ab97c19184c998ff21de0bb3a03a",
+      "sha256": "1c552d8b4b3106a576fb629a8c13d6fc47cbdc25e83852ce040e81263bfcc8b0",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L06",
       "disposition": "offline-tool scope",
@@ -18259,7 +18259,7 @@
     },
     {
       "path": "tools/build_replay_index.py",
-      "sha256": "10e97ba0c17dd1aea99c76313d9a94954e38bf43c6cec7be53608baa4d3db005",
+      "sha256": "a8fe24efa7673102dac889b19361b2c539e23e5c588e42a9c6438b9e9a9ef20a",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L06",
       "disposition": "offline-tool scope",
@@ -18284,7 +18284,7 @@
     },
     {
       "path": "tools/build_replay_server.py",
-      "sha256": "9daf63f4dc1f0cc3ec61d929ee6d0bae30d40eff0153a2e1174ac3910c7f415f",
+      "sha256": "42d1cadea8e723eb52b5031db006dd93c52a361c939c5389d37d5be13cb22dfb",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L06",
       "disposition": "offline-tool scope",
@@ -18312,7 +18312,7 @@
     },
     {
       "path": "tools/build_replay_tracks.py",
-      "sha256": "cee98c12e9a5a5f9efca1c7f102c0cd1939c32dd436fed1479322cf5cca4eacf",
+      "sha256": "17096be9d457b432cb5e81efe92d83384b82c2cbb85c9322861efe81095960a3",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L06",
       "disposition": "offline-tool scope",
@@ -18428,7 +18428,7 @@
     },
     {
       "path": "tools/build_windows.py",
-      "sha256": "c0fd2a7657a07be4cb2c850913668c01c16358261820445a4399c36d8fac30fb",
+      "sha256": "a52e18732f6ad640943b2cf23b563f3820202e528db07b3ed8a3b28185e8576e",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L06",
       "disposition": "offline-tool scope",
@@ -25306,31 +25306,6 @@
     {
       "path": "native/assets/ui/replay_bar_bg.png",
       "category": "asset/compiled helper input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "native/bin/win64/DollyNative.dll",
-      "category": "asset/compiled helper input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "native/bin/win64/DollyReplayIndex.exe",
-      "category": "asset/compiled helper input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "native/bin/win64/DollyReplayServer.exe",
-      "category": "asset/compiled helper input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "native/bin/win64/DollyReplayTracks.exe",
-      "category": "asset/compiled helper input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "native/build_info.json",
-      "category": "metadata/configuration/documentation input",
       "coverage": "explicit source role, not proof or execution coverage"
     },
     {

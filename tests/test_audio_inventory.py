@@ -28,9 +28,13 @@ class AudioInventoryTests(unittest.TestCase):
             with self.subTest(mode=mode):
                 directory = self.root / mode
                 directory.mkdir()
+                recorder = self.root / 'native/bin/win64/DollyGameAudio.exe'
+                recorder.parent.mkdir(parents=True, exist_ok=True)
+                recorder.write_bytes(b'inert fixture; subprocess is simulated')
                 controller = NS(movie_output_context=lambda: movie_audio.MovieOutputContext(
                     directory / 'movie', lambda owner: None))
-                with patch.object(clip_audio, '_ffmpeg', return_value=Path(sys.executable)):
+                with patch.object(clip_audio, '_ffmpeg', return_value=Path(sys.executable)), \
+                        patch.object(clip_audio, 'resource_root', return_value=self.root):
                     owner = clip_audio.ClipAudioCapture(directory / 'take.mp4', game_audio=True,
                         reconstructed=False, bridge=NS(), game=directory / 'game/bin/win64/deadlock.exe',
                         game_pid=1, controller=controller, fixed_step=mode == 'fixed')

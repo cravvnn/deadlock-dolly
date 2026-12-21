@@ -225,7 +225,7 @@ class CollabWireTests(unittest.TestCase):
         self.assertEqual(native_bridge.MAPPING_BYTES, object_wire.SCENE_CONSTRAINTS_MAPPING_BYTES)
 
     def test_bridge_publishes_a_seqlocked_block(self):
-        memory = mmap.mmap(-1, native_bridge.MAPPING_BYTES)
+        memory = bytearray(native_bridge.MAPPING_BYTES)
         bridge = native_bridge.NativeBridge.create(mapping_factory=lambda _n, _s: memory, start_heartbeat=False)
         try:
             block = cw.pack_collab_state(state=cw.STATE_CONNECTED, room_code="DOLLY-AB3XYZ",
@@ -242,7 +242,6 @@ class CollabWireTests(unittest.TestCase):
                 bridge.publish_collab_state(b"nope")
         finally:
             bridge.close()
-            memory.close()
 
     def test_action_218_is_collab_command(self):
         from dolly.editor_actions import ACTION_ORDER

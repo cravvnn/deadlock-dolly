@@ -24,7 +24,7 @@ from dolly import __version__
 from dolly.launcher import UNLOCKER_SHA256
 from release_files import release_set, sha256, source_files
 from check_release_notes import validate_publish_body
-from build_native import build_native, copy_native_runtime, reject_game_binaries, verify_native_dll
+from build_native import build_native, copy_native_runtime, ensure_replay_helpers, reject_game_binaries, verify_native_dll
 from fetch_ffmpeg import download as download_ffmpeg, stage as stage_ffmpeg
 
 # First-party binaries compiled from this repository's source for code signing.
@@ -389,7 +389,11 @@ def main(output_dir: Path | None = None, *, stage_unsigned: Path | None = None) 
     with (checks / "tla.jsonl").open("w", encoding="utf-8") as log:
         subprocess.run([sys.executable, str(ROOT / "tools" / "check_tla.py"), "--json"],
                        cwd=ROOT, stdout=log, stderr=subprocess.STDOUT, check=True)
+    ensure_replay_helpers(ROOT)
     native_info = build_native(ROOT)
+    for field in ("replay_index_sha256", "replay_tracks_sha256", "replay_server_sha256"):
+        if not native_info.get(field):
+            raise RuntimeError(f"Missing required first-party replay helper hash: {field}")
     print("Checking source regressions...", flush=True)
     run_regression_tests(ROOT, checks / "tests.log")
     write_version(build / "windows-version.txt")

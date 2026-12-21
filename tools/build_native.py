@@ -24,6 +24,11 @@ AUDIO_RELATIVE = Path("bin/win64/DollyGameAudio.exe")
 REPLAY_INDEX_RELATIVE = Path("bin/win64/DollyReplayIndex.exe")
 REPLAY_TRACKS_RELATIVE = Path("bin/win64/DollyReplayTracks.exe")
 REPLAY_SERVER_RELATIVE = Path("bin/win64/DollyReplayServer.exe")
+REPLAY_HELPER_BUILDERS = (
+    (REPLAY_INDEX_RELATIVE, "tools/build_replay_index.py"),
+    (REPLAY_TRACKS_RELATIVE, "tools/build_replay_tracks.py"),
+    (REPLAY_SERVER_RELATIVE, "tools/build_replay_server.py"),
+)
 REQUIRED_EXPORTS = {
     "CreateInterface", "DollyNativeProtocolVersion",
     "DollyAtomicExchange32", "DollyAtomicExchange64", "DollyAtomicCompareExchange32",
@@ -302,12 +307,32 @@ def build_native(root: Path = ROOT) -> dict:
     return info
 
 
+def ensure_replay_helpers(root: Path = ROOT, *, force: bool = False) -> list[str]:
+    """Build any first-party Go/.NET replay helpers missing from native/bin/win64."""
+    root = Path(root)
+    built = []
+    for relative, script in REPLAY_HELPER_BUILDERS:
+        target = root / "native" / relative
+        if force or not target.is_file():
+            print(f"Building {target.name} via {script}...", flush=True)
+            subprocess.run([sys.executable, str(root / script)], cwd=root, check=True)
+            built.append(target.name)
+    return built
+
+
 if __name__ == "__main__":
+    import argparse
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--all", action="store_true",
+                        help="Also rebuild all first-party Go/.NET replay helpers before the native bridge")
+    args = parser.parse_args()
     try:
         from build_desktop import isolate_build
         status = isolate_build()
         if status is not None:
             raise SystemExit(status)
+        if args.all:
+            ensure_replay_helpers(ROOT, force=True)
         build_native()
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
         print(f"Native build failed: {error}", file=sys.stderr)

@@ -11,9 +11,6 @@ venv/
 /MANIFEST.json
 /DOLLY_DEFINITIONS.json
 *.exe
-!native/bin/win64/DollyGameAudio.exe
-!native/bin/win64/DollyReplayTracks.exe
-!native/bin/win64/DollyReplayServer.exe
 *.zip
 *.dem
 *.mp4
@@ -25,6 +22,12 @@ venv/
 .DS_Store
 Thumbs.db
 Desktop.ini
+
+# Compiled first-party native binaries and build metadata (built from source).
+/native/bin/win64/
+/native/build_info.json
+/native/replay_index/bin/
+/native/replay_index/obj/
 
 # The one pinned official game plugin is intentionally versioned.
 # Do not add a blanket *.dll rule that would drop it from GitHub builds.

@@ -1,4 +1,5 @@
 """Bridge teardown/readback using owned memory and real Python owner methods."""
+from pathlib import Path
 import mmap
 import struct
 import sys
@@ -7,6 +8,15 @@ import unittest
 from unittest.mock import patch
 
 from dolly import native_bridge as native
+
+NATIVE_DLL = Path(__file__).resolve().parents[1] / 'native/bin/win64/DollyNative.dll'
+
+
+class _CloseableMemory(bytearray):
+    closed = False
+
+    def close(self):
+        self.closed = True
 
 
 def packet(sequence, ack, state, pid=123):
@@ -18,7 +28,8 @@ def packet(sequence, ack, state, pid=123):
 
 class BridgeLifetime(unittest.TestCase):
     def test_close_waits_for_a_heartbeat_already_past_its_open_check(self):
-        memory = mmap.mmap(-1, native.MAPPING_BYTES)
+        memory = (mmap.mmap(-1, native.MAPPING_BYTES) if NATIVE_DLL.is_file()
+                  else _CloseableMemory(native.MAPPING_BYTES))
         bridge = native.NativeBridge.create(mapping_factory=lambda n, s: memory, start_heartbeat=False)
         paused, resume, closed = threading.Event(), threading.Event(), threading.Event()
         errors = []

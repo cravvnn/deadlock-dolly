@@ -55,10 +55,12 @@ for developers.
 ## Build on your Windows PC
 
 Install **Visual Studio 2022 Build Tools** with **Desktop development with C++**
-(including the Windows SDK), **CMake 3.21 or newer**, and 64-bit Python 3.12 with
-Tcl/Tk.
+(including the Windows SDK), **CMake 3.21 or newer**, **Go 1.25 or newer**,
+**.NET 10 SDK**, and 64-bit Python 3.12 with Tcl/Tk.
 Source model checks also require **Node 20 or newer** and npm. These are build
 tools only; users of the portable application do not need them.
+Compiled first-party native binaries (`native/bin/win64/*` and `native/build_info.json`)
+are built from source and are not tracked in Git.
 Your Python 3.12 installation can create the build environment. In a terminal
 at the source folder, run:
 
@@ -68,6 +70,9 @@ py -3.12 -m venv .venv
 npm ci --prefix tools/tla --ignore-scripts
 .\.venv\Scripts\python.exe tools\build_windows.py
 ```
+
+To build only the native bridge and replay helpers for running from source, run
+`.\.venv\Scripts\python.exe tools\build_native.py --all`.
 
 No environment activation is required. Build dependencies are isolated from
 the app's source runtime. Run all commands from the repository root with that

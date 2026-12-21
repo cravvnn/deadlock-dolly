@@ -26,9 +26,11 @@ def record_hash(root: Path) -> str:
 
 def main():
     root = Path(__file__).resolve().parents[1]
+    out_dir = root / "native/bin/win64"
+    out_dir.mkdir(parents=True, exist_ok=True)
     env = dict(os.environ, CGO_ENABLED="0", GOFLAGS="-mod=readonly")
     subprocess.run(["go", "build", "-trimpath", "-ldflags", "-s -w", "-o",
-                    str(root / "native/bin/win64/DollyReplayServer.exe"), "./cmd/DollyReplayServer"],
+                    str(out_dir / "DollyReplayServer.exe"), "./cmd/DollyReplayServer"],
                    cwd=root / "native/replay_server", env=env, check=True)
     record_hash(root)
 

@@ -103,6 +103,27 @@ class NativeBuildResults(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'Unrecognised'):
             build_native.test_results(self.declared(), self.declared() | {'native_new'}, [])
 
+    def test_ensure_replay_helpers_builds_only_missing_unless_forced(self):
+        calls = []
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            existing = root / 'native' / build_native.REPLAY_INDEX_RELATIVE
+            existing.parent.mkdir(parents=True, exist_ok=True)
+            existing.write_bytes(b'built')
+
+            def run(command, **kwargs):
+                calls.append(Path(command[1]).name)
+                return subprocess.CompletedProcess(command, 0)
+
+            with patch.object(build_native.subprocess, 'run', side_effect=run):
+                built = build_native.ensure_replay_helpers(root)
+                self.assertEqual(built, ['DollyReplayTracks.exe', 'DollyReplayServer.exe'])
+                self.assertEqual(calls, ['build_replay_tracks.py', 'build_replay_server.py'])
+                calls.clear()
+                forced = build_native.ensure_replay_helpers(root, force=True)
+                self.assertEqual(forced, ['DollyReplayIndex.exe', 'DollyReplayTracks.exe', 'DollyReplayServer.exe'])
+                self.assertEqual(calls, ['build_replay_index.py', 'build_replay_tracks.py', 'build_replay_server.py'])
+
 
 class ReleaseSet(unittest.TestCase):
     def setUp(self):

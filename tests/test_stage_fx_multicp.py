@@ -177,7 +177,7 @@ class MultiCpModelAndEvalTests(unittest.TestCase):
         self.assertTrue(stage_fx.valid_action(1, 0, [7, 3, 2, 0, 0, 0, 0]))
 
     def test_native_bridge_publishes_dlyfx002_seqlocked(self):
-        memory = mmap.mmap(-1, native_bridge.MAPPING_BYTES)
+        memory = bytearray(native_bridge.MAPPING_BYTES)
         bridge = native_bridge.NativeBridge.create(
             mapping_factory=lambda _n, _s: memory, start_heartbeat=False,
         )
@@ -186,15 +186,14 @@ class MultiCpModelAndEvalTests(unittest.TestCase):
             cues = stage_fx.set_cp_key(cues, idx, 1, 0.0, (10, 20, 30))
             cues = stage_fx.set_cp_key(cues, idx, 1, 1.0, (50, 60, 70))
             bridge.configure_stage_fx(cues)
-            raw_v1 = memory[stage_fx.FX_OFFSET:stage_fx.FX_OFFSET + stage_fx.BLOCK_BYTES]
-            raw_v2 = memory[stage_fx.CP_OFFSET:stage_fx.CP_OFFSET + stage_fx.CP_BLOCK_BYTES]
+            raw_v1 = bytes(memory[stage_fx.FX_OFFSET:stage_fx.FX_OFFSET + stage_fx.BLOCK_BYTES])
+            raw_v2 = bytes(memory[stage_fx.CP_OFFSET:stage_fx.CP_OFFSET + stage_fx.CP_BLOCK_BYTES])
             self.assertEqual(len(stage_fx.unpack(raw_v1)["cues"]), 1)
             cp_parsed = stage_fx.unpack_cp(raw_v2)
             self.assertIsNotNone(cp_parsed)
             self.assertEqual(len(cp_parsed["tracks"][(1, 1)]["keys"]), 2)
         finally:
             bridge.close()
-            memory.close()
 
 
 if __name__ == "__main__":

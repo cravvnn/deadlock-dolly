@@ -352,6 +352,10 @@ class DownloadAndExtractTests(unittest.TestCase):
             finally:
                 _make_readonly_safe_rmtree(Path(tmp))
 
+    @unittest.skipUnless(
+        (Path(__file__).resolve().parents[1] / "native/bin/win64/DollyReplayServer.exe").is_file(),
+        "DollyReplayServer.exe not built (tools/build_replay_server.py)",
+    )
     def test_zstd_archive_supported_without_python_314(self):
         # Build a valid RFC 8878 zstd single-segment raw-block frame so this
         # test runs on Python 3.12 with Dolly's bundled DollyReplayServer.exe.

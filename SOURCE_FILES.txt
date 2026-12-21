@@ -936,11 +936,6 @@ native/CMakeLists.txt
 native/assets/confetti/pak01_dir.vpk
 native/assets/ui/pak02_dir.vpk
 native/assets/ui/replay_bar_bg.png
-native/bin/win64/DollyNative.dll
-native/bin/win64/DollyReplayIndex.exe
-native/bin/win64/DollyReplayServer.exe
-native/bin/win64/DollyReplayTracks.exe
-native/build_info.json
 native/include/WriterAdmission.cfg
 native/include/WriterAdmission.mutants.json
 native/include/WriterAdmission.tla

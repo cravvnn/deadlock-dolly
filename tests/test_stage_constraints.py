@@ -138,11 +138,11 @@ class LayoutAndWireTests(unittest.TestCase):
             ])
 
     def test_native_bridge_publishes_dlycon01_seqlocked(self):
-        mem = mmap.mmap(-1, native_bridge.MAPPING_BYTES)
+        mem = bytearray(native_bridge.MAPPING_BYTES)
+        bridge = native_bridge.NativeBridge(
+            mem, 1, 1, lambda: 0.0, lambda _s: None, False
+        )
         try:
-            bridge = native_bridge.NativeBridge(
-                mem, 1, 1, lambda: 0.0, lambda _s: None, False
-            )
             constraints = [
                 {
                     "id": 7,
@@ -157,7 +157,7 @@ class LayoutAndWireTests(unittest.TestCase):
                 }
             ]
             bridge.configure_stage_constraints(constraints)
-            raw = mem[stage_constraints.OFFSET:stage_constraints.OFFSET + stage_constraints.BLOCK_BYTES]
+            raw = bytes(mem[stage_constraints.OFFSET:stage_constraints.OFFSET + stage_constraints.BLOCK_BYTES])
             seq, unpacked = stage_constraints.unpack(raw)
             self.assertEqual(seq % 2, 0)
             self.assertGreater(seq, 0)
@@ -165,7 +165,7 @@ class LayoutAndWireTests(unittest.TestCase):
             self.assertEqual(unpacked[0]["id"], 7)
             self.assertEqual(unpacked[0]["target_anchor"], "hand_l")
         finally:
-            mem.close()
+            bridge.close()
 
 
 class TopologicalSortAndCycleGuardTests(unittest.TestCase):
