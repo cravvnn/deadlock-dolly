@@ -112,7 +112,7 @@
     },
     {
       "path": "dolly/__init__.py",
-      "sha256": "7babf165dde0a2ef3b0d1f433b205453a4c93dddcea0637b695752b64bd4c564",
+      "sha256": "9becdd553b1e7de981e33219878b60c522e2b79720fd93dcbabcfd273d7ae1ad",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "value",
       "disposition": "no independent lifecycle",
@@ -5679,7 +5679,7 @@
     },
     {
       "path": "dolly/release_notes.py",
-      "sha256": "eb4647c891a71277a99e52b9027e53522646cd17ba6b2c0e5e1bc23e65e2de1d",
+      "sha256": "1574d026048f789e9c2256e832e3103771c0415b852803ce3b4a2fb800554066",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "value",
       "disposition": "no independent lifecycle",
@@ -14033,7 +14033,7 @@
     },
     {
       "path": "native/src/dolly_anim_panel.cpp",
-      "sha256": "2db2db72394c1a76d924b69e471922bba0ce78319bc7b2b364de1060501a2bd3",
+      "sha256": "7bebaaf0f456545909e1e36fbb8b00edffe7863efc2821af4fb78cb7fe296fda",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -14687,7 +14687,7 @@
     },
     {
       "path": "native/src/dolly_curve_panel.cpp",
-      "sha256": "a7bb783ec7e297837158c9525b0e24a1d5b07d4daff4cca6d53fe1723f89890c",
+      "sha256": "eaf84f29641daa11d860924d2fb46e167d5cdd365d23ce63346fca02489787e3",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -15518,7 +15518,7 @@
     },
     {
       "path": "native/src/dolly_overlay_panel.hpp",
-      "sha256": "e3dffec64d479621dbb2d9322a3f8cafb7b40505e09a76a3b88c7c35fe972c24",
+      "sha256": "cff5e2cacf1106a4c5eed7cffac9e54ceada18a84ca82b9252621017b6007d3e",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -16267,7 +16267,7 @@
     },
     {
       "path": "native/src/dolly_rail_transport.cpp",
-      "sha256": "e0c8569774a080540e88c4736d72b1d8d3c2d046e746ba6955b21aee231f4285",
+      "sha256": "51f7b68f823005c00df310af0b67410f9733e15b864c4de94641920db21165f5",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -20552,7 +20552,8 @@
     {
       "path": "README.md",
       "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "230679b366054370ae0eb0589cbc975481409ae497abd70f1c85b12f061f160b"
     },
     {
       "path": "Recover_Game_Config.bat",
@@ -20568,7 +20569,8 @@
     {
       "path": "SOURCE_FILES.txt",
       "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "6a763daa03bee409514f3df409ea26740ec0bc7ce6237a71abb090be5d2edbf3"
     },
     {
       "path": "SPECS.md",
@@ -20963,7 +20965,8 @@
     {
       "path": "docs/CHANGELOG.md",
       "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "b0b97d074873f522722c87c3d9bd3994687b0e4b9c2930b17397fc8fab428150"
     },
     {
       "path": "docs/DEFINITIONS.md",
@@ -22074,6 +22077,12 @@
       "sha256": "d2bb5312a92578bfd2750c8926e31a0be078ac22f5c90645e2522969d46962e7"
     },
     {
+      "path": "docs/RELEASE_NOTES_0.9.9-beta.md",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "b55165fa953928f239ffa8f4518e19136e788675c2494b1d6fbe6582cceb93e5"
+    },
+    {
       "path": "docs/SCREENSHOTS.md",
       "category": "metadata/configuration/documentation input",
       "coverage": "explicit source role, not proof or execution coverage"
@@ -22229,7 +22238,8 @@
     {
       "path": "docs/internal/UPDATING.md",
       "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "e80e5b8e3f02debc10fd10e9b77c6512363a8802022ca348b3c2704147fbee85"
     },
     {
       "path": "docs/internal/VALIDATION.md",
@@ -23783,7 +23793,7 @@
       "path": "dolly/__init__.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "7babf165dde0a2ef3b0d1f433b205453a4c93dddcea0637b695752b64bd4c564"
+      "sha256": "9becdd553b1e7de981e33219878b60c522e2b79720fd93dcbabcfd273d7ae1ad"
     },
     {
       "path": "dolly/__main__.py",
@@ -24541,7 +24551,7 @@
       "path": "dolly/release_notes.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "eb4647c891a71277a99e52b9027e53522646cd17ba6b2c0e5e1bc23e65e2de1d"
+      "sha256": "1574d026048f789e9c2256e832e3103771c0415b852803ce3b4a2fb800554066"
     },
     {
       "path": "dolly/render_history.py",
@@ -26668,7 +26678,7 @@
       "path": "native/src/dolly_anim_panel.cpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "7ff2a813614ed9e23f8417f2272ee41c1a67627cea7815d555c227df65bb591d"
+      "sha256": "7bebaaf0f456545909e1e36fbb8b00edffe7863efc2821af4fb78cb7fe296fda"
     },
     {
       "path": "native/src/dolly_anim_timeline.cpp",
@@ -26805,7 +26815,7 @@
       "path": "native/src/dolly_curve_panel.cpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "ea4c6570ac7623b3533b9a1d3bc4e2a3a2aa26b70d369feaa36b792a826938b7"
+      "sha256": "eaf84f29641daa11d860924d2fb46e167d5cdd365d23ce63346fca02489787e3"
     },
     {
       "path": "native/src/dolly_cut_thumbs.cpp",
@@ -26965,7 +26975,7 @@
       "path": "native/src/dolly_overlay_panel.hpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "e3dffec64d479621dbb2d9322a3f8cafb7b40505e09a76a3b88c7c35fe972c24"
+      "sha256": "cff5e2cacf1106a4c5eed7cffac9e54ceada18a84ca82b9252621017b6007d3e"
     },
     {
       "path": "native/src/dolly_overlay_win.cpp",
@@ -27091,7 +27101,7 @@
       "path": "native/src/dolly_rail_transport.cpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "e46a36fe277bce63af3dbf01408684c1fdd899902a44e05c2cad6ce54601fd45"
+      "sha256": "51f7b68f823005c00df310af0b67410f9733e15b864c4de94641920db21165f5"
     },
     {
       "path": "native/src/dolly_remote_definitions.hpp",
@@ -27439,7 +27449,8 @@
     {
       "path": "native/tests/anim_dock_regressions.hpp",
       "category": "test/support input",
-      "coverage": "explicit source role, not proof or execution coverage"
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "8262889050765f05f9160deb5c07d011784b042fb35d12d5ea768f5689e6af04"
     },
     {
       "path": "native/tests/anim_timeline_tests.cpp",
@@ -28324,7 +28335,8 @@
     {
       "path": "tests/test_build_tooling.py",
       "category": "test/support input",
-      "coverage": "explicit source role, not proof or execution coverage"
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "82ab07869f3d935429f793d4173ec15cacbce613ac42e999229390b705da9a03"
     },
     {
       "path": "tests/test_camera_blends.py",
@@ -30161,7 +30173,7 @@
     "formal model / mutant suite": 3,
     "formal spec/interface": 169,
     "implementation/tool": 539,
-    "metadata/configuration/documentation input": 676,
+    "metadata/configuration/documentation input": 677,
     "runtime implementation": 2,
     "test suite": 1,
     "test/support input": 195,
