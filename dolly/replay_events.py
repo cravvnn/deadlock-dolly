@@ -82,13 +82,21 @@ class ReplayEventReader:
 
     def _read(self, path, identity):
         try:
+            from .process_job import HELPER_POOL, PARSER_MEMORY_LIMIT_BYTES, run_in_job
             from .runtime import resource_root
             helper = resource_root()/'native/bin/win64/DollyReplayIndex.exe'
             if not helper.is_file():
                 raise ValueError('Replay reader missing. Build DollyReplayIndex to show kills.')
             flags = subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0
-            process = subprocess.run([str(helper), str(path)], capture_output=True,
-                                     timeout=120, creationflags=flags)
+            process = run_in_job(
+                [str(helper), str(path)],
+                capture_output=True,
+                timeout=120,
+                creationflags=flags,
+                memory_limit_bytes=PARSER_MEMORY_LIMIT_BYTES,
+                helper_kind='dotnet',
+                pool=HELPER_POOL,
+            )
             if process.returncode:
                 detail = process.stderr.decode('utf-8', 'replace').strip()[:160]
                 raise ValueError(detail or 'This replay has no supported kill index.')

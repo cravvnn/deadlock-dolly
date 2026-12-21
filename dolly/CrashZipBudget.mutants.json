@@ -1,0 +1,32 @@
+[
+  {
+    "name": "skip budget check",
+    "replace": [
+      [
+        "EnforceBudget == TRUE",
+        "EnforceBudget == FALSE"
+      ]
+    ],
+    "expect": "WithinBudget"
+  },
+  {
+    "name": "drop core report",
+    "replace": [
+      [
+        "WriteCoreRequired == TRUE",
+        "WriteCoreRequired == FALSE"
+      ]
+    ],
+    "expect": "CoreAlwaysIncluded"
+  },
+  {
+    "name": "omit tracking skipped",
+    "replace": [
+      [
+        "TrackOmitted == TRUE",
+        "TrackOmitted == FALSE"
+      ]
+    ],
+    "expect": "OversizedTracked"
+  }
+]

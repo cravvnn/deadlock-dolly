@@ -314,6 +314,51 @@ class ReplayCatalogTests(unittest.TestCase):
             self.assertEqual(len(cat.list_demos(hero="Abrams")), 2)
             self.assertEqual(len(cat.list_demos(map_name="dl_midtown")), 1)
 
+    def test_failed_demo_tombstone_and_helper_pool_env(self):
+        """B13: failed native indexer runs record helper_sha256 tombstones and route through HelperPool."""
+        from dolly import process_job as pj
+
+        self.assertEqual(rc.SCHEMA_VERSION, 2)
+        self.assertEqual(pj.helper_env("go", {})["GOMEMLIMIT"], "1700MiB")
+        self.assertEqual(pj.helper_env("go", {})["GOGC"], "75")
+        self.assertEqual(pj.helper_env("dotnet", {})["DOTNET_GCHeapHardLimit"], "0x60000000")
+        self.assertTrue(pj.is_memory_limit_exit(0xC0000017))
+        self.assertTrue(pj.is_memory_limit_exit(1, peak_bytes=1950 * 1024 * 1024, limit_bytes=2000 * 1024 * 1024))
+        self.assertFalse(pj.is_memory_limit_exit(0, peak_bytes=2000 * 1024 * 1024, limit_bytes=2000 * 1024 * 1024))
+
+        demo = self._make_demo("77777.dem", b"PBDEMS2-poison-demo")
+        fake_exe = self.root / "DollyReplayIndex.exe"
+        fake_exe.write_bytes(b"indexer-v1")
+        calls = []
+
+        def failing_run(cmd, **kwargs):
+            calls.append((cmd, kwargs.get("env", {}).get("DOTNET_GCHeapHardLimit")))
+            return subprocess.CompletedProcess(args=cmd, returncode=1, stdout=b"", stderr=b"boom")
+
+        with rc.ReplayCatalog(self.db_path) as cat:
+            with patch.object(rc.subprocess, "run", side_effect=failing_run):
+                res1 = cat.index_demo(demo, use_indexer=True, indexer_path=fake_exe)
+                self.assertEqual(res1.event_source, "metadata")
+                self.assertEqual(len(calls), 1)
+                self.assertEqual(calls[0][1], "0x60000000")
+
+                # Re-running after removing demo row skips broken helper thanks to tombstone.
+                cat.remove_demo(res1.sha256)
+                res2 = cat.index_demo(demo, use_indexer=True, indexer_path=fake_exe)
+                self.assertEqual(res2.event_source, "metadata")
+                self.assertEqual(len(calls), 1)
+
+                # Clearing tombstones (Retry) or updating helper binary invalidates the tombstone.
+                self.assertEqual(cat.clear_failed_demos(demo), 1)
+                cat.remove_demo(res2.sha256)
+                cat.index_demo(demo, use_indexer=True, indexer_path=fake_exe)
+                self.assertEqual(len(calls), 2)
+
+                fake_exe.write_bytes(b"indexer-v2-fixed")
+                cat.remove_demo(res2.sha256)
+                cat.index_demo(demo, use_indexer=True, indexer_path=fake_exe)
+                self.assertEqual(len(calls), 3)
+
 
 if __name__ == "__main__":
     unittest.main()

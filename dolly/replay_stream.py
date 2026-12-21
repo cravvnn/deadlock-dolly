@@ -349,15 +349,18 @@ class ReplayStreamClient:
                    f'--hide={self.hide_mask}', f'--attach-sync={self.attach_sync}']
         if self.fx_names is not None and self.fx_names.is_file():
             command.append(f'--fx-names={self.fx_names}')
+        from .process_job import PARSER_MEMORY_LIMIT_BYTES, helper_env
         try:
             process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                        stderr=subprocess.PIPE,
+                                       env=helper_env('go'),
                                        creationflags=subprocess.CREATE_NO_WINDOW)
         except OSError as error:
             self.close()
             raise ReplayStreamError(f'DollyReplayServer.exe could not start: {error}') from error
         self._state['process'] = process
-        self._state['job'] = ProcessJob(process, required=False)
+        self._state['job'] = ProcessJob(process, required=False,
+                                        memory_limit_bytes=PARSER_MEMORY_LIMIT_BYTES)
         threading.Thread(target=self._drain_stderr, args=(process,), daemon=True).start()
         try:
             info = self._read_ready(process)

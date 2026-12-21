@@ -158,13 +158,50 @@ def _diagnostic_file_text(path, limit=2_000_000):
         return f"[Dolly could not read {path.name}: {exc}]\n"
 
 
-def _write_diagnostics_archive(destination, report, history, session_files, session, dumps):
+CRASH_ZIP_BUDGET_BYTES = int(9.5 * 1024 * 1024)  # 9.5 MiB Discord-ready default cap
+_CRASH_ZIP_RESERVE_BYTES = 64 * 1024
+_CRASH_ZIP_MAX_PROBE_RAW = 64 * 1024 * 1024
+
+
+def _compressed_size(data: bytes) -> int:
+    import zlib
+
+    comp = zlib.compressobj(9, zlib.DEFLATED, -zlib.MAX_WBITS)
+    return len(comp.compress(data) + comp.flush())
+
+
+def _file_compressed_size(path: Path, limit_bytes: int) -> int | None:
+    """Stream-deflate ``path`` at level 9; return compressed bytes if ``<= limit_bytes`` else ``None``."""
+    import zlib
+
+    if limit_bytes <= 0:
+        return None
+    comp = zlib.compressobj(9, zlib.DEFLATED, -zlib.MAX_WBITS)
+    total = 0
+    try:
+        with path.open("rb") as handle:
+            while True:
+                chunk = handle.read(256 * 1024)
+                if not chunk:
+                    break
+                total += len(comp.compress(chunk))
+                if total > limit_bytes:
+                    return None
+        total += len(comp.flush())
+    except OSError:
+        return None
+    return total if total <= limit_bytes else None
+
+
+def _write_diagnostics_archive(destination, report, history, session_files, session, dumps,
+                               *, max_bytes: int | None = CRASH_ZIP_BUDGET_BYTES):
     """Write the diagnostics ZIP, preferring a free name over a locked one."""
     destination = _diagnostics_destination(destination)
-    archive = zipfile.ZipFile(destination, "x", zipfile.ZIP_DEFLATED)
+    archive = zipfile.ZipFile(destination, "x", zipfile.ZIP_DEFLATED, compresslevel=9)
     try:
         with archive:
-            _fill_diagnostics_archive(archive, report, history, session_files, session, dumps)
+            _fill_diagnostics_archive(archive, report, history, session_files, session, dumps,
+                                      max_bytes=max_bytes)
     except BaseException:
         try:
             os.unlink(destination)
@@ -174,18 +211,27 @@ def _write_diagnostics_archive(destination, report, history, session_files, sess
     return destination
 
 
-def _fill_diagnostics_archive(archive, report, history, session_files, session, dumps):
-    archive.writestr("diagnostics.json", json.dumps(report, indent=2, ensure_ascii=False))
+def _to_archive_bytes(value) -> bytes:
+    if isinstance(value, (bytes, bytearray)):
+        return bytes(value)
+    return str(value).encode("utf-8", errors="replace")
+
+
+def _fill_diagnostics_archive(archive, report, history, session_files, session, dumps,
+                              *, max_bytes: int | None = CRASH_ZIP_BUDGET_BYTES):
+    core_entries: list[tuple[str, bytes]] = []
     if history is not None:
-        archive.writestr("logs/recent_console.txt", history)
+        core_entries.append(("logs/recent_console.txt", _to_archive_bytes(history)))
     for path in (ROOT / "logs").glob("*.log"):
         if path.is_file():
-            archive.writestr("logs/" + path.name, _diagnostic_file_text(path))
+            core_entries.append(("logs/" + path.name, _to_archive_bytes(_diagnostic_file_text(path))))
     if session:
         for name in session_files:
             file = session.session_dir / name
             if file.is_file():
-                archive.writestr("session/" + name, _diagnostic_file_text(file))
+                core_entries.append(("session/" + name, _to_archive_bytes(_diagnostic_file_text(file))))
+
+    prev_entries: list[tuple[str, bytes]] = []
     # A successful retry must not hide the previous crashed launch.
     from .game_logging import RETAINED_SESSIONS, newest_sessions
     for folder in newest_sessions(ROOT / "logs")[:RETAINED_SESSIONS]:
@@ -194,9 +240,61 @@ def _fill_diagnostics_archive(archive, report, history, session_files, session, 
         for name in session_files:
             file = folder / name
             if file.is_file():
-                archive.writestr("previous_sessions/" + folder.name + "/" + name,
-                                 _diagnostic_file_text(file, 512_000))
+                prev_entries.append((
+                    "previous_sessions/" + folder.name + "/" + name,
+                    _to_archive_bytes(_diagnostic_file_text(file, 512_000)),
+                ))
+
+    report_out = dict(report) if isinstance(report, dict) else report
+    budget_left: int | None = None
+    if max_bytes is not None:
+        base_json = json.dumps(report_out, indent=2, ensure_ascii=False).encode("utf-8")
+        used = _compressed_size(base_json) + _CRASH_ZIP_RESERVE_BYTES
+        kept_core: list[tuple[str, bytes]] = []
+        for arcname, payload in core_entries:
+            csize = _compressed_size(payload) + 128
+            if used + csize <= max_bytes:
+                kept_core.append((arcname, payload))
+                used += csize
+        core_entries = kept_core
+        kept_prev: list[tuple[str, bytes]] = []
+        for arcname, payload in prev_entries:
+            csize = _compressed_size(payload) + 128
+            if used + csize <= max_bytes:
+                kept_prev.append((arcname, payload))
+                used += csize
+        prev_entries = kept_prev
+        budget_left = max(0, max_bytes - used)
+
+    included_dumps: list[Path] = []
+    omitted_dumps: list[dict] = []
     for path in dumps:
+        try:
+            raw_size = path.stat().st_size
+        except OSError:
+            continue
+        if budget_left is None:
+            included_dumps.append(path)
+            continue
+        if raw_size > _CRASH_ZIP_MAX_PROBE_RAW:
+            omitted_dumps.append({"name": path.name, "bytes": raw_size, "reason": "zip_budget"})
+            continue
+        csize = _file_compressed_size(path, budget_left - 256)
+        if csize is None:
+            omitted_dumps.append({"name": path.name, "bytes": raw_size, "reason": "zip_budget"})
+            continue
+        included_dumps.append(path)
+        budget_left = max(0, budget_left - csize - 256)
+
+    if omitted_dumps and isinstance(report_out, dict):
+        report_out["crash_dumps_omitted"] = omitted_dumps
+
+    archive.writestr("diagnostics.json", json.dumps(report_out, indent=2, ensure_ascii=False))
+    for arcname, payload in core_entries:
+        archive.writestr(arcname, payload)
+    for arcname, payload in prev_entries:
+        archive.writestr(arcname, payload)
+    for path in included_dumps:
         try:
             archive.write(path, "crashes/" + path.name)
         except OSError:
@@ -6589,7 +6687,8 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
         newest = sorted(found.values(), key=lambda item: item[0], reverse=True)[:limit]
         return [path for _mtime, path in newest]
 
-    def export_diagnostics(self, destination, game_path=None):
+    def export_diagnostics(self, destination, game_path=None, *,
+                           max_bytes: int | None = CRASH_ZIP_BUDGET_BYTES):
         from .player_layer import DIAGNOSTIC_NAMES, preserve_diagnostics
         if self._session:
             deployment = self.deployment_directory()
@@ -6689,7 +6788,7 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
         except Exception as exc:  # noqa: BLE001 - diagnostics must never fail the export
             report["temporary_mount_error"] = str(exc)
         destination = _write_diagnostics_archive(destination, report, history, session_files,
-                                                 self._session, dumps)
+                                                 self._session, dumps, max_bytes=max_bytes)
         self._message("Diagnostics exported to " + str(destination))
         return destination
 

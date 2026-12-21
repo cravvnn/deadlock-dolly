@@ -319,6 +319,28 @@ class DiagnosticsExportTests(unittest.TestCase):
             report = json.loads(archive.read("diagnostics.json"))
         self.assertEqual(report["crash_dumps"], [{"name": dump.name, "bytes": 1}])
 
+    def test_oversized_crash_dump_is_omitted_to_stay_under_zip_budget(self):
+        """B14: huge incompressible .mdmp files are omitted from the ZIP while crash_analysis stays intact."""
+        import os
+
+        big_dump = self.root / "deadlock_huge.mdmp"
+        big_dump.write_bytes(os.urandom(300 * 1024))
+        small_dump = self.root / "deadlock_small.mdmp"
+        small_dump.write_bytes(b"MDMP_TINY")
+        c = C.Controller(lambda *a, **k: None)
+        c._crash_dumps = lambda game_path=None: [big_dump, small_dump]
+        with patch.object(C, "ROOT", self.root):
+            result = c.export_diagnostics(self.out / "capped.zip", max_bytes=128 * 1024)
+        self.assertLessEqual(result.stat().st_size, 128 * 1024)
+        with zipfile.ZipFile(result) as archive:
+            names = set(archive.namelist())
+            report = json.loads(archive.read("diagnostics.json"))
+        self.assertIn("diagnostics.json", names)
+        self.assertNotIn("crashes/" + big_dump.name, names)
+        self.assertIn("crashes/" + small_dump.name, names)
+        self.assertEqual([d["name"] for d in report["crash_dumps_omitted"]], [big_dump.name])
+        self.assertEqual(len(report["crash_analysis"]), 2)
+
 
 class PovRecorderTests(unittest.TestCase):
     def make(self, state):

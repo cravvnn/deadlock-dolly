@@ -26,6 +26,7 @@ import time
 from typing import Any
 
 from . import replay_events
+from .process_job import HELPER_POOL, MAX_TRANSIENT_HELPERS, PARSER_MEMORY_LIMIT_BYTES, run_in_job
 from .replays import STREAM_STUB_PREFIX
 from .runtime import resource_root
 from .settings import settings_path
@@ -33,7 +34,7 @@ from .settings import settings_path
 LOG = logging.getLogger("dolly.replay_catalog")
 
 CATALOG_FILENAME = "replay_catalog.db"
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 DEFAULT_TICK_RATE = 64.0
 MAX_EVENTS_JSON_BYTES = 8 * 1024 * 1024
 MAX_INDEXER_STDOUT_BYTES = 2 * 1024 * 1024
@@ -412,12 +413,7 @@ def _parse_events_document(raw_bytes: bytes, demo_path: Path, *, source: str) ->
     )
 
 
-def _run_native_indexer(
-    demo_path: Path,
-    indexer_path: Path | None,
-    *,
-    cancel_event: threading.Event | None = None,
-) -> _ParsedDemoPayload | None:
+def _resolve_indexer_path(indexer_path: Path | None) -> Path | None:
     helper = indexer_path
     if helper is None:
         try:
@@ -429,72 +425,69 @@ def _run_native_indexer(
             return None
     except OSError:
         return None
+    return helper
+
+
+def _helper_sha256(helper: Path | None) -> str:
+    if helper is None:
+        return ""
+    try:
+        return compute_sha256(helper)
+    except OSError:
+        return ""
+
+
+def _run_native_indexer(
+    demo_path: Path,
+    indexer_path: Path | None,
+    *,
+    cancel_event: threading.Event | None = None,
+    failure_out: list[str] | None = None,
+) -> _ParsedDemoPayload | None:
+    helper = _resolve_indexer_path(indexer_path)
+    if helper is None:
+        return None
 
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
-    if cancel_event is None:
-        try:
-            proc = subprocess.run(
-                [str(helper), str(demo_path)],
-                capture_output=True,
-                timeout=60,
-                creationflags=flags,
-            )
-            returncode, stdout = proc.returncode, proc.stdout
-        except (OSError, subprocess.SubprocessError) as exc:
-            LOG.debug("DollyReplayIndex failed on %s; falling back to metadata-only: %s", demo_path, exc)
-            return None
-    else:
-        if cancel_event.is_set():
-            return None
-        try:
-            popen = subprocess.Popen(
-                [str(helper), str(demo_path)],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                creationflags=flags,
-            )
-        except OSError as exc:
-            LOG.debug("DollyReplayIndex could not start on %s: %s", demo_path, exc)
-            return None
-        deadline = time.monotonic() + 60.0
-        stdout = b""
-        try:
-            while True:
-                if cancel_event.is_set():
-                    popen.kill()
-                    try:
-                        popen.communicate(timeout=2.0)
-                    except subprocess.SubprocessError:
-                        pass
-                    return None
-                remaining = deadline - time.monotonic()
-                if remaining <= 0.0:
-                    popen.kill()
-                    try:
-                        popen.communicate(timeout=2.0)
-                    except subprocess.SubprocessError:
-                        pass
-                    LOG.debug("DollyReplayIndex timed out on %s; falling back to metadata-only", demo_path)
-                    return None
-                try:
-                    stdout, _stderr = popen.communicate(timeout=min(0.25, remaining))
-                    break
-                except subprocess.TimeoutExpired:
-                    continue
-            returncode = popen.returncode
-        except (OSError, subprocess.SubprocessError) as exc:
-            try:
-                popen.kill()
-            except OSError:
-                pass
-            LOG.debug("DollyReplayIndex failed on %s; falling back to metadata-only: %s", demo_path, exc)
-            return None
+    try:
+        proc = run_in_job(
+            [str(helper), str(demo_path)],
+            capture_output=True,
+            timeout=60,
+            creationflags=flags,
+            memory_limit_bytes=PARSER_MEMORY_LIMIT_BYTES,
+            cancel_event=cancel_event,
+            helper_kind="dotnet",
+            pool=HELPER_POOL,
+        )
+        returncode, stdout = proc.returncode, proc.stdout
+    except InterruptedError:
+        return None
+    except subprocess.TimeoutExpired:
+        if failure_out is not None:
+            failure_out.append("timeout")
+        LOG.debug("DollyReplayIndex timed out on %s; falling back to metadata-only", demo_path)
+        return None
+    except (OSError, subprocess.SubprocessError) as exc:
+        if failure_out is not None:
+            failure_out.append(exc.__class__.__name__)
+        LOG.debug("DollyReplayIndex failed on %s; falling back to metadata-only: %s", demo_path, exc)
+        return None
 
+    if getattr(proc, "memory_limit_exceeded", False):
+        if failure_out is not None:
+            failure_out.append("memory_limit")
+        LOG.warning("DollyReplayIndex exceeded 2 GiB memory limit on %s", demo_path)
+        return None
     if returncode != 0 or not stdout or len(stdout) > MAX_INDEXER_STDOUT_BYTES:
+        if failure_out is not None:
+            failure_out.append(f"exit_{returncode}" if returncode != 0 else "invalid_output")
         return None
     try:
         return _parse_events_document(stdout, demo_path, source="indexer")
     except (ValueError, TypeError, KeyError, UnicodeDecodeError) as exc:
+        if failure_out is not None:
+            failure_out.append("parse_error")
         LOG.debug("DollyReplayIndex output invalid for %s; falling back to metadata-only: %s", demo_path, exc)
         return None
 
@@ -505,6 +498,7 @@ def _extract_demo_payload(
     use_indexer: bool = True,
     indexer_path: Path | None = None,
     cancel_event: threading.Event | None = None,
+    indexer_failures: list[str] | None = None,
 ) -> _ParsedDemoPayload:
     for candidate in _events_cache_candidates(demo_path):
         try:
@@ -514,7 +508,9 @@ def _extract_demo_payload(
             LOG.warning("Cached replay events %s could not be parsed: %s", candidate, exc)
 
     if use_indexer:
-        indexed = _run_native_indexer(demo_path, indexer_path, cancel_event=cancel_event)
+        indexed = _run_native_indexer(
+            demo_path, indexer_path, cancel_event=cancel_event, failure_out=indexer_failures
+        )
         if indexed is not None:
             return indexed
 
@@ -625,6 +621,17 @@ class ReplayCatalog:
                         score REAL NOT NULL DEFAULT 1.0
                     );
 
+                    CREATE TABLE IF NOT EXISTS failed_demos (
+                        demo_path TEXT NOT NULL,
+                        file_size INTEGER NOT NULL,
+                        mtime_ns INTEGER NOT NULL,
+                        helper_kind TEXT NOT NULL,
+                        helper_sha256 TEXT NOT NULL,
+                        reason TEXT NOT NULL DEFAULT '',
+                        failed_utc TEXT NOT NULL,
+                        PRIMARY KEY (demo_path, file_size, mtime_ns, helper_kind, helper_sha256)
+                    );
+
                     CREATE INDEX IF NOT EXISTS idx_demos_map_name ON demos(map_name COLLATE NOCASE);
                     CREATE INDEX IF NOT EXISTS idx_demos_match_id ON demos(match_id);
                     CREATE INDEX IF NOT EXISTS idx_demos_path ON demos(demo_path);
@@ -648,6 +655,60 @@ class ReplayCatalog:
                     (str(SCHEMA_VERSION),),
                 )
                 conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION};")
+
+    def is_failed_demo(
+        self,
+        demo_path: str | Path,
+        file_size: int,
+        mtime_ns: int,
+        *,
+        helper_kind: str = "replay_index",
+        helper_sha256: str = "",
+    ) -> bool:
+        with self._lock:
+            conn = self._require_conn()
+            row = conn.execute(
+                """
+                SELECT 1 FROM failed_demos
+                WHERE demo_path = ? AND file_size = ? AND mtime_ns = ?
+                  AND helper_kind = ? AND helper_sha256 = ?
+                """,
+                (str(demo_path), int(file_size), int(mtime_ns), str(helper_kind), str(helper_sha256)),
+            ).fetchone()
+            return row is not None
+
+    def record_failed_demo(
+        self,
+        demo_path: str | Path,
+        file_size: int,
+        mtime_ns: int,
+        *,
+        helper_kind: str = "replay_index",
+        helper_sha256: str = "",
+        reason: str = "",
+    ) -> None:
+        with self._lock:
+            conn = self._require_conn()
+            with conn:
+                conn.execute(
+                    """
+                    INSERT OR REPLACE INTO failed_demos (
+                        demo_path, file_size, mtime_ns, helper_kind, helper_sha256, reason, failed_utc
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (str(demo_path), int(file_size), int(mtime_ns), str(helper_kind),
+                     str(helper_sha256), str(reason)[:256], _now_utc()),
+                )
+
+    def clear_failed_demos(self, demo_path: str | Path | None = None) -> int:
+        with self._lock:
+            conn = self._require_conn()
+            with conn:
+                if demo_path is None:
+                    cur = conn.execute("DELETE FROM failed_demos")
+                else:
+                    cur = conn.execute("DELETE FROM failed_demos WHERE demo_path = ?", (str(demo_path),))
+                return int(cur.rowcount or 0)
 
     def index_demo(
         self,
@@ -732,11 +793,25 @@ class ReplayCatalog:
 
         # Parse cached events, native indexer output, or metadata fallback outside the DB lock.
         helper = Path(indexer_path).expanduser().resolve() if indexer_path is not None else None
+        resolved_helper = _resolve_indexer_path(helper) if use_indexer else None
+        helper_hash = _helper_sha256(resolved_helper) if resolved_helper is not None else ""
+        effective_use_indexer = bool(use_indexer)
+        if effective_use_indexer and not force and resolved_helper is not None:
+            if self.is_failed_demo(
+                resolved,
+                int(info.st_size),
+                int(info.st_mtime_ns),
+                helper_kind="replay_index",
+                helper_sha256=helper_hash,
+            ):
+                effective_use_indexer = False
+        indexer_failures: list[str] = []
         payload = _extract_demo_payload(
             resolved,
-            use_indexer=use_indexer,
+            use_indexer=effective_use_indexer,
             indexer_path=helper,
             cancel_event=cancel_event,
+            indexer_failures=indexer_failures,
         )
         if cancel_event is not None and cancel_event.is_set():
             return IndexResult(
@@ -746,6 +821,18 @@ class ReplayCatalog:
                 event_source="none",
                 error="cancelled",
             )
+        if resolved_helper is not None:
+            if indexer_failures:
+                self.record_failed_demo(
+                    resolved,
+                    int(info.st_size),
+                    int(info.st_mtime_ns),
+                    helper_kind="replay_index",
+                    helper_sha256=helper_hash,
+                    reason=indexer_failures[0],
+                )
+            elif payload.event_source == "indexer":
+                self.clear_failed_demos(resolved)
         indexed_utc = _now_utc()
 
         with self._lock:
@@ -879,7 +966,7 @@ class ReplayCatalog:
                 )
 
         if max_workers is None:
-            workers = max(1, min(6, (os.cpu_count() or 4) // 2))
+            workers = max(1, min(MAX_TRANSIENT_HELPERS, (os.cpu_count() or 4) // 2))
         else:
             workers = max(1, int(max_workers))
 
