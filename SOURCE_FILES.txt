@@ -323,6 +323,7 @@ docs/RELEASE_NOTES_0.9.4-beta.md
 docs/RELEASE_NOTES_0.9.5-beta.md
 docs/RELEASE_NOTES_0.9.6-beta.md
 docs/RELEASE_NOTES_0.9.7-beta.md
+docs/RELEASE_NOTES_0.9.8-beta.md
 docs/SCREENSHOTS.md
 docs/SUPPORTED_CAMERA_CVARS.json
 docs/SUPPORTED_CAMERA_CVARS.md
