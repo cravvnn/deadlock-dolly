@@ -1032,18 +1032,39 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
                 dl->AddRect(t0, t1, t::U32(t::border_chip), 6.f * s, 0, s);
                 static const char* const kTrIds[6]{
                     "##tr-prev", "##tr-back", "##tr-play", "##tr-fwd", "##tr-next", "##tr-loop"};
-                auto transport_tip = [](int bi, char* buf, std::size_t n) -> const char* {
+                auto transport_tip = [&](int bi, char* buf, std::size_t n) -> const char* {
                     char key[32]{};
                     switch (bi) {
                     case 0: return "Previous mark / kill / fight (right-click for Jump menu)";
                     case 1: action_key_label(EditorAction::SeekBack, key, sizeof(key)); return format_key_tip(buf, n, "Back 5 ticks", key);
-                    case 2: action_key_label(EditorAction::PlayPause, key, sizeof(key)); return format_key_tip(buf, n, "Play or pause", key);
+                    case 2: {
+                        if (!stage && state.playing) {
+                            action_key_label(EditorAction::Stop, key, sizeof(key));
+                            char combo[48]{};
+                            if (!key[0] || std::strcmp(key, "Space") == 0)
+                                std::snprintf(combo, sizeof(combo), "Space");
+                            else
+                                std::snprintf(combo, sizeof(combo), "Space / %s", key);
+                            return format_key_tip(buf, n, "Stop cinematic", combo);
+                        }
+                        action_key_label(EditorAction::PlayPause, key, sizeof(key));
+                        char combo[48]{};
+                        if (!key[0] || std::strcmp(key, "Space") == 0)
+                            std::snprintf(combo, sizeof(combo), "Space");
+                        else
+                            std::snprintf(combo, sizeof(combo), "Space / %s", key);
+                        return format_key_tip(buf, n, "Play or pause", combo);
+                    }
                     case 3: action_key_label(EditorAction::SeekForward, key, sizeof(key)); return format_key_tip(buf, n, "Forward 5 ticks", key);
                     case 4: return "Next mark / kill / fight (right-click for Jump menu)";
                     case 5: replay_key_label(ReplayKey::LoopToggle, key, sizeof(key)); return format_key_tip(buf, n, "Loop In to Out", key);
                     default: return "";
                     }
                 };
+                const bool can_stop_cine_tr = !stage && state.playing && !locked;
+                const bool can_toggle_replay_tr =
+                    !stage && state.ready && !state.busy && !state.playing &&
+                    !state.attach_preview && !locked;
                 for (int bi = 0; bi < 6; ++bi) {
                     const float bx = tx + 3.f + float(bi) * 30.f;
                     const ImVec2 b0 = screen(bx, kTopY + 3.f);
@@ -1067,7 +1088,7 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
                                             : loop_active ? t::text_primary
                                             : hov         ? t::text_primary
                                                           : t::text_muted);
-                    const int glyph = (bi == 2) ? (state.paused ? 2 : 3)
+                    const int glyph = (bi == 2) ? ((state.playing || !state.paused) ? 3 : 2)
                                     : (bi < 2)  ? bi
                                                 : bi + 1;
                     draw_transport_glyph(dl, c, s, glyph, ic);
@@ -1098,7 +1119,12 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
                         } else if (bi == 1) {
                             d.send(EditorAction::StepReplayTicks, -5.0);
                         } else if (bi == 2) {
-                            d.send(EditorAction::PlayPause);
+                            if (can_stop_cine_tr) {
+                                cinematic_preparing_ = false;
+                                d.send(EditorAction::Stop);
+                            } else {
+                                d.send(EditorAction::PlayPause);
+                            }
                         } else if (bi == 3) {
                             d.send(EditorAction::StepReplayTicks, 5.0);
                         } else if (bi == 4) {
@@ -1107,6 +1133,23 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
                                 d.send(EditorAction::SeekReplayTick, tgt);
                         } else if (bi == 5) {
                             d.send(EditorAction::ToggleLoopRegion, 2.0);
+                        }
+                    }
+                }
+                {
+                    const bool replay_space_ok =
+                        (can_stop_cine_tr || can_toggle_replay_tr) && !lite_tick_editing_ &&
+                        !lite_replay_dragging_ && !timeline_ruler_scrubbing_ &&
+                        !timeline_panning_ && timeline_bar_drag_ == 0 && loop_drag_ == 0 &&
+                        !d.bar_drag_active && !d.bar_side_dragging && !d.drag.active &&
+                        !d.customise_open && !d.shortcuts_open;
+                    if (poll_overlay_space(state, ImGui::GetID("##rail-replay-space"),
+                                           replay_space_ok)) {
+                        if (can_stop_cine_tr) {
+                            cinematic_preparing_ = false;
+                            d.send(EditorAction::Stop);
+                        } else {
+                            d.send(EditorAction::PlayPause);
                         }
                     }
                 }
@@ -3493,9 +3536,12 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
         scene_key_label(SceneKey::Rotate, kb_rot, sizeof(kb_rot));
         scene_key_label(SceneKey::Scale, kb_scl, sizeof(kb_scl));
         scene_key_label(SceneKey::Whisper, kb_whisp, sizeof(kb_whisp));
-        char row_play[32]{}, row_step[64]{}, row_cams[64]{}, row_io[64]{}, row_mark[32]{};
+        char row_play[48]{}, row_step[64]{}, row_cams[64]{}, row_io[64]{}, row_mark[32]{};
         char row_loop[32]{}, row_lclr[32]{}, row_search[32]{}, row_xform[96]{};
-        fmt_single(row_play, sizeof(row_play), kb_play);
+        if (!kb_play[0] || std::strcmp(kb_play, "Space") == 0)
+            std::snprintf(row_play, sizeof(row_play), "Space");
+        else
+            std::snprintf(row_play, sizeof(row_play), "Space / %s", kb_play);
         fmt_pair(row_step, sizeof(row_step), kb_sb, kb_sf);
         fmt_pair(row_cams, sizeof(row_cams), kb_pv, kb_nv);
         fmt_pair(row_io, sizeof(row_io), kb_in, kb_out);

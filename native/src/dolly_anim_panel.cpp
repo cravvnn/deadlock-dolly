@@ -531,6 +531,7 @@ void OverlayPanel::set_dock_mode(unsigned mode) noexcept {
                 rail_design_->send(EditorAction::PlayPause);
             sr::set_anim_playing(false);
             anim_.replay_sync_playing = anim_.replay_sync_saw_running = false;
+            anim_.replay_sync_busy_until = 0.0;
         }
         cancel_anim_interaction();
         stop_anim_audio_sync();
@@ -625,6 +626,7 @@ void OverlayPanel::stop_anim_audio_sync() noexcept {
 
 void OverlayPanel::stop_anim_transport() noexcept {
     anim_.replay_sync_playing = anim_.replay_sync_saw_running = false;
+    anim_.replay_sync_busy_until = 0.0;
     cancel_anim_interaction();
     sr::clear_anim_overrides();
     stop_anim_audio_sync();
@@ -793,10 +795,10 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
         (anim_.replay_sync_playing || ImGui::GetTime() < anim_.replay_scrub_settle_until);
     if (state.paused && anim_.drag != DragScrub && !replay_scrub_settling)
         anim_.last_replay_scrub_tick = -1;
+    const bool locked_anim = editor_recording_locks_cameras(editor_recording_status().state);
     const bool editable = state.ready && !state.busy && (state.paused || replay_scrub_settling) &&
                           !state.playing && !state.attach_preview && !state.blender_exporting &&
-                          !collab_tl_.mirroring &&
-                          !editor_recording_locks_cameras(editor_recording_status().state);
+                          !collab_tl_.mirroring && !locked_anim;
     const auto collab_role = editor_collab_snapshot();
     const bool blend_editable = editable && !(collab_role && collab_role->view_only());
     const bool camera_editable =
@@ -1351,17 +1353,25 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
         if (anim_.replay_sync_playing) {
             if (!state.paused)
                 anim_.replay_sync_saw_running = true;
-            const bool external_pause = anim_.replay_sync_saw_running && state.paused;
+            // PlayPause and loop-wrap SeekReplayTick briefly mark state.busy while
+            // Python runs the worker; do not abort synced playback during that handoff.
+            const bool sync_busy_grace =
+                !anim_.replay_sync_saw_running || ImGui::GetTime() < anim_.replay_sync_busy_until;
+            const bool external_pause = anim_.replay_sync_saw_running && state.paused && !state.busy;
+            const bool start_timed_out =
+                !anim_.replay_sync_saw_running && !state.busy &&
+                ImGui::GetTime() >= anim_.replay_sync_busy_until;
             const bool abort_sync =
                 stage_ui_ || !anim_.replay_sync || !have_replay_info || !state.ready ||
-                state.busy || state.playing || state.attach_preview || collab_tl_.mirroring ||
-                editor_recording_locks_cameras(editor_recording_status().state);
+                (state.busy && !sync_busy_grace) || state.playing || state.attach_preview ||
+                collab_tl_.mirroring || locked_anim;
             const bool hit_end =
                 !loop && anim_.replay_sync_saw_running && clock.time >= play_end - 1e-3 &&
                 anim_.replay_sync_prev_time < play_end - 1e-3;
-            if (external_pause || abort_sync || hit_end) {
+            if (external_pause || abort_sync || hit_end || start_timed_out) {
                 sr::set_anim_playing(false);
                 anim_.replay_sync_playing = anim_.replay_sync_saw_running = false;
+                anim_.replay_sync_busy_until = 0.0;
                 if (!external_pause && !state.paused && !stage_ui_ && state.ready && !state.busy &&
                     !state.playing)
                     d.send(EditorAction::PlayPause);
@@ -1369,15 +1379,22 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
             } else if (loop && anim_.replay_sync_saw_running &&
                        clock.time < anim_.replay_sync_prev_time - 0.05) {
                 sync_replay_at(eff_loop_in, false);
+                anim_.replay_sync_busy_until = ImGui::GetTime() + 2.5;
             }
             anim_.replay_sync_prev_time = clock.time;
         }
         const bool playing = clock.playing || anim_.replay_sync_playing;
+        const bool can_stop_cinematic = !stage_ui_ && state.playing && !locked_anim;
+        const bool can_pause_replay_alone =
+            !stage_ui_ && state.ready && !state.busy && !state.paused && !state.playing &&
+            !state.attach_preview && !state.blender_exporting && !collab_tl_.mirroring &&
+            !locked_anim && !playing;
         auto toggle_anim_play = [&] {
             if (playing) {
                 sr::set_anim_playing(false);
                 if (anim_.replay_sync_playing) {
                     anim_.replay_sync_playing = anim_.replay_sync_saw_running = false;
+                    anim_.replay_sync_busy_until = 0.0;
                     d.send(EditorAction::PlayPause);
                     send_playhead(clock.time, -1.0, false);
                 } else {
@@ -1402,8 +1419,21 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                 anim_.replay_sync_playing = true;
                 anim_.replay_sync_saw_running = !state.paused;
                 anim_.replay_sync_prev_time = start_t;
+                anim_.replay_sync_busy_until = ImGui::GetTime() + 2.5;
             }
             sr::set_anim_playing(true);
+        };
+        const bool play_btn_live =
+            (transport && editable) || can_pause_replay_alone || can_stop_cinematic;
+        auto trigger_anim_transport = [&] {
+            if (can_stop_cinematic) {
+                cinematic_preparing_ = false;
+                d.send(EditorAction::Stop);
+            } else if (can_pause_replay_alone) {
+                d.send(EditorAction::PlayPause);
+            } else if (transport && editable) {
+                toggle_anim_play();
+            }
         };
         auto jump_stop = [&](bool forward) { jump_stop_from(forward, now); };
 
@@ -1436,17 +1466,18 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                 anim_.rects[2] = ImVec4(b0.x, b0.y, b1.x, b1.y);
             const bool is_loop = bi == 5;
             const bool loop_on = is_loop && transport && loop;
-            if (loop_on && tr_live)
+            const bool btn_live = (bi == 2) ? play_btn_live : tr_live;
+            if (loop_on && btn_live)
                 dl->AddRectFilled(b0, b1, t::U32(t::button_default), 4.f * s);
-            else if (hov && tr_live)
+            else if (hov && btn_live)
                 dl->AddRectFilled(b0, b1, rail_theme::U32(28, 28, 31, 255), 4.f * s);
             const ImVec2 c((b0.x + b1.x) * 0.5f, (b0.y + b1.y) * 0.5f);
-            const ImU32 ic = t::U32(!tr_live  ? t::text_dim
+            const ImU32 ic = t::U32(!btn_live ? t::text_dim
                                     : bi == 2 ? t::text_primary
                                     : loop_on ? t::text_primary
                                     : hov     ? t::text_primary
                                               : t::text_muted);
-            const int glyph = (bi == 2) ? (playing ? 3 : 2)
+            const int glyph = (bi == 2) ? ((playing || can_pause_replay_alone || can_stop_cinematic) ? 3 : 2)
                             : (bi < 2)  ? bi
                                         : bi + 1;
             draw_anim_tr_glyph(dl, c, s, glyph, ic);
@@ -1467,13 +1498,13 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                     k::ShowTooltip(kTips[bi]);
                 }
             }
-            if (clicked && tr_live) {
+            if (clicked && btn_live) {
                 if (bi == 0)
                     jump_stop(false);
                 else if (bi == 1)
                     send_playhead(std::max(0.0, now - 0.05));
                 else if (bi == 2)
-                    toggle_anim_play();
+                    trigger_anim_transport();
                 else if (bi == 3)
                     send_playhead(std::min(double(duration), now + 0.05));
                 else if (bi == 4)
@@ -1484,19 +1515,11 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
             }
         }
         {
-            const ImGuiID space_owner = ImGui::GetID("##anim-space");
-            const bool space_ready =
-                editable && transport && !io.WantTextInput && !anim_.time_editing &&
-                !io.KeyCtrl && !io.KeyAlt && anim_.drag == DragNone && !anim_.bar_drag &&
-                !anim_.vbar_drag && !anim_.pan_active && !sandbox_interaction_active() &&
-                state.owner != EditorOwner::Flight &&
-                !ImGui::IsMouseDown(ImGuiMouseButton_Right) &&
-                !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId);
-            if (space_ready) {
-                if (ImGui::IsKeyPressed(ImGuiKey_Space, ImGuiInputFlags_None, space_owner))
-                    toggle_anim_play();
-                ImGui::SetKeyOwner(ImGuiKey_Space, space_owner);
-            }
+            const bool anim_space_ok =
+                play_btn_live && !anim_.time_editing && anim_.drag == DragNone && !anim_.bar_drag &&
+                !anim_.vbar_drag && !anim_.pan_active;
+            if (poll_overlay_space(state, ImGui::GetID("##anim-space"), anim_space_ok))
+                trigger_anim_transport();
         }
         if (audio) {
             if (!anim_.audio_remote_seen) {
@@ -3042,6 +3065,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
             if (anim_.replay_sync_playing) {
                 sr::set_anim_playing(false);
                 anim_.replay_sync_playing = anim_.replay_sync_saw_running = false;
+                anim_.replay_sync_busy_until = 0.0;
                 if (!state.paused)
                     d.send(EditorAction::PlayPause);
             }
@@ -7463,8 +7487,10 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
         ImGui::SetCursorScreenPos(s0);
         if (ImGui::InvisibleButton("##anim-replay-sync", ImVec2(s1.x - s0.x, s1.y - s0.y))) {
             anim_.replay_sync = !anim_.replay_sync;
-            if (!anim_.replay_sync)
-                anim_.replay_sync_playing = false;
+            if (!anim_.replay_sync) {
+                anim_.replay_sync_playing = anim_.replay_sync_saw_running = false;
+                anim_.replay_sync_busy_until = 0.0;
+            }
         }
         const bool shov = ImGui::IsItemHovered();
         const ImU32 sbg = t::U32(shov ? t::bg_field_soft : t::bg_field);
@@ -8377,10 +8403,10 @@ void OverlayPanel::draw_fx_browser(const EditorSnapshot& state) {
         (anim_.replay_sync_playing || ImGui::GetTime() < anim_.replay_scrub_settle_until);
     if (state.paused && anim_.drag != DragScrub && !replay_scrub_settling)
         anim_.last_replay_scrub_tick = -1;
+    const bool locked_anim = editor_recording_locks_cameras(editor_recording_status().state);
     const bool editable = state.ready && !state.busy && (state.paused || replay_scrub_settling) &&
                           !state.playing && !state.attach_preview && !state.blender_exporting &&
-                          !collab_tl_.mirroring &&
-                          !editor_recording_locks_cameras(editor_recording_status().state);
+                          !collab_tl_.mirroring && !locked_anim;
     if (!editable || rail_picker_mode_) {
         if (b.preview_active) {
             stage_fx_runtime::clear_preview();

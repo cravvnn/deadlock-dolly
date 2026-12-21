@@ -3454,6 +3454,66 @@ static void anim_dock_regressions(const char* output) {
                             !observed_actions.empty() &&
                             observed_actions[0].action == dolly::EditorAction::PlayPause,
                         "Anim dock: Space did not pause synced replay playback");
+
+                // 13d-bis. Realistic Python worker handoff: state.busy flips true while
+                //          PlayPause runs, then clears as replay unpauses. Anim must stay
+                //          synced so a second Space pauses it cleanly.
+                snapshot.paused = true;
+                snapshot.busy = false;
+                sr::anim_clock_stub.time = 1.2;
+                settle(2);
+                observed_actions.clear();
+                io.AddKeyEvent(ImGuiKey_Space, true);
+                frame();
+                io.AddKeyEvent(ImGuiKey_Space, false);
+                frame();
+                require(panel.anim_replay_sync_playing() && sr::anim_clock_stub.playing,
+                        "Anim dock: Space did not start synced play before worker busy");
+                snapshot.busy = true;
+                settle(3);
+                require(panel.anim_replay_sync_playing() && sr::anim_clock_stub.playing,
+                        "Anim dock: worker busy during PlayPause aborted synced Anim playback");
+                snapshot.busy = false;
+                snapshot.paused = false;
+                settle(2);
+                require(panel.anim_replay_sync_playing() && sr::anim_clock_stub.playing,
+                        "Anim dock: synced playback dropped after replay unpaused");
+                observed_actions.clear();
+                io.AddKeyEvent(ImGuiKey_Space, true);
+                frame();
+                io.AddKeyEvent(ImGuiKey_Space, false);
+                frame();
+                require(!panel.anim_replay_sync_playing() && !sr::anim_clock_stub.playing &&
+                            !observed_actions.empty() &&
+                            observed_actions[0].action == dolly::EditorAction::PlayPause,
+                        "Anim dock: second Space after busy handoff did not pause replay");
+
+                // Standalone running replay (e.g., entered Anim while replay was playing)
+                // still pauses on Space instead of disabling the transport.
+                snapshot.paused = false;
+                sr::anim_clock_stub.playing = false;
+                settle(2);
+                observed_actions.clear();
+                io.AddKeyEvent(ImGuiKey_Space, true);
+                frame();
+                io.AddKeyEvent(ImGuiKey_Space, false);
+                frame();
+                require(observed_actions.size() == 1 &&
+                            observed_actions[0].action == dolly::EditorAction::PlayPause,
+                        "Anim dock: Space did not pause an already-running replay");
+
+                // Active cinematic stops cleanly on Space from Anim.
+                snapshot.playing = true;
+                settle(2);
+                observed_actions.clear();
+                io.AddKeyEvent(ImGuiKey_Space, true);
+                frame();
+                io.AddKeyEvent(ImGuiKey_Space, false);
+                frame();
+                require(observed_actions.size() == 1 &&
+                            observed_actions[0].action == dolly::EditorAction::Stop,
+                        "Anim dock: Space did not stop an active cinematic");
+                snapshot.playing = false;
                 snapshot.paused = saved_paused;
                 snapshot.camera_count = saved_cams;
                 dolly::anim_camera_lock_stub = false;
@@ -3481,6 +3541,104 @@ static void anim_dock_regressions(const char* output) {
         // Back to Replay: the 188 px dock returns.
         activate("Replay");
         require(panel.timeline_mode() == 0, "Anim dock: Replay did not return");
+        // 14. Consistent Spacebar transport across Replay, Campaths drawer, and Curves Speed,
+        //     without stealing Space during Flight.
+        {
+            auto tap_space = [&] {
+                io.AddKeyEvent(ImGuiKey_Space, true);
+                frame();
+                io.AddKeyEvent(ImGuiKey_Space, false);
+                frame();
+            };
+            const bool saved_paused_14 = snapshot.paused;
+            const bool saved_playing_14 = snapshot.playing;
+            const std::uint32_t saved_cams_14 = snapshot.camera_count;
+            const auto saved_owner_14 = snapshot.owner;
+            const auto saved_cine_14 = dolly::cinematic_status_stub;
+
+            // Replay tab: Space toggles replay Play/Pause.
+            snapshot.paused = true;
+            snapshot.playing = false;
+            settle(2);
+            observed_actions.clear();
+            tap_space();
+            require(observed_actions.size() == 1 &&
+                        observed_actions[0].action == dolly::EditorAction::PlayPause,
+                    "Replay tab: Space did not toggle replay Play/Pause");
+
+            // Campaths side drawer open on Replay bar: Space still toggles replay Play/Pause.
+            panel.open_rail_tab(dolly::OverlayPanel::kRailTabCampaths, false);
+            settle(2);
+            observed_actions.clear();
+            tap_space();
+            require(observed_actions.size() == 1 &&
+                        observed_actions[0].action == dolly::EditorAction::PlayPause,
+                    "Campaths drawer: Space did not toggle replay Play/Pause");
+
+            // Active cinematic in Replay/Campaths: Space stops cinematic.
+            snapshot.playing = true;
+            settle(2);
+            observed_actions.clear();
+            tap_space();
+            require(observed_actions.size() == 1 &&
+                        observed_actions[0].action == dolly::EditorAction::Stop,
+                    "Replay/Campaths: Space did not stop active cinematic");
+            snapshot.playing = false;
+
+            // Flight mode: Space must belong to Move Up and never emit PlayPause.
+            snapshot.owner = dolly::EditorOwner::Flight;
+            settle(2);
+            observed_actions.clear();
+            tap_space();
+            require(observed_actions.empty(),
+                    "Replay/Campaths: Space fired while in Flight mode");
+            snapshot.owner = saved_owner_14;
+            panel.escape_rail_drawers();
+            settle(2);
+
+            // Curves -> Speed view: Space prepares & plays cinematic and stops it cleanly.
+            SyntheticViewer speed_viewer;
+            speed_viewer.publish(curve_packet(4, camera_revision_stub, 0x12345678abcdef02ULL,
+                                              0, false, 0, 0, false, false, 1.0, 0.0));
+            speed_viewer.tick();
+            snapshot.camera_count = 4;
+            snapshot.paused = true;
+            snapshot.playing = false;
+            panel.set_dock_mode(2);
+            settle(3);
+            activate("Speed");
+            settle(2);
+            observed_actions.clear();
+            tap_space();
+            require(observed_actions.size() == 1 &&
+                        observed_actions[0].action == dolly::EditorAction::PrepareCinematic,
+                    "Curves Speed: Space did not prepare cinematic");
+            dolly::cinematic_status_stub = {};
+            dolly::cinematic_status_stub.token = std::uint32_t(observed_actions[0].value);
+            dolly::cinematic_status_stub.revision = camera_revision_stub;
+            dolly::cinematic_status_stub.state = 2;
+            observed_actions.clear();
+            frame();
+            require(observed_actions.size() == 1 &&
+                        observed_actions[0].action == dolly::EditorAction::PlayPath,
+                    "Curves Speed: prepared cinematic did not start PlayPath");
+            snapshot.playing = true;
+            settle(2);
+            observed_actions.clear();
+            tap_space();
+            require(observed_actions.size() == 1 &&
+                        observed_actions[0].action == dolly::EditorAction::Stop,
+                    "Curves Speed: Space did not stop active cinematic");
+
+            snapshot.paused = saved_paused_14;
+            snapshot.playing = saved_playing_14;
+            snapshot.camera_count = saved_cams_14;
+            snapshot.owner = saved_owner_14;
+            dolly::cinematic_status_stub = saved_cine_14;
+            speed_viewer.close();
+            panel.set_dock_mode(0);
+            settle(3);
+        }
         // Scene viewport: Ctrl+C remembers the selected object, Ctrl+V pastes
         // a duplicate of it beside the original (one SceneSandboxDuplicate).
         {

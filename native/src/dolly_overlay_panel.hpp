@@ -857,6 +857,9 @@ private:
     void toggle_curve_playback(const EditorSnapshot& state, const EditorCameraList& list,
                                const anim::Timeline* stage_tl, bool can_stage_play,
                                bool can_replay_play, bool can_stop_replay, bool rewind_stage_end);
+    void poll_curve_cinematic_prepare(const EditorSnapshot& state, const EditorCameraList& list,
+                                      bool matching, bool locked);
+    bool poll_overlay_space(const EditorSnapshot& state, ImGuiID owner, bool ready) const;
     bool draw_dock_modes();
     void draw_anim_workspace(const EditorSnapshot& state);
     bool anim_view_ = false;
@@ -1064,6 +1067,7 @@ private:
         bool replay_sync_playing = false;
         bool replay_sync_saw_running = false;
         double replay_sync_prev_time = 0.0;
+        double replay_sync_busy_until = 0.0;
         std::int64_t last_replay_scrub_tick = -1;
         double last_replay_scrub_sent = 0.0;
         double replay_scrub_settle_until = 0.0;

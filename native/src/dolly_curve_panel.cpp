@@ -1494,6 +1494,37 @@ void OverlayPanel::toggle_curve_playback(const EditorSnapshot& state, const Edit
         }
     }
 }
+void OverlayPanel::poll_curve_cinematic_prepare(const EditorSnapshot& state,
+                                                const EditorCameraList& list, bool matching,
+                                                bool locked) {
+    if (state.stage || !cinematic_preparing_)
+        return;
+    EditorCinematicStatus preparation{};
+    const bool have_prep = editor_cinematic_status(preparation) &&
+                           preparation.token == cinematic_token_ &&
+                           preparation.revision == cinematic_revision_;
+    if (!matching || list.revision != cinematic_revision_ ||
+        ImGui::IsKeyPressed(ImGuiKey_Escape, false))
+        cinematic_preparing_ = false;
+    else if (have_prep && (preparation.state == 3 ||
+                           (preparation.state == 2 && state.ready && !state.busy && state.paused &&
+                            !state.playing && !state.attach_preview && !locked &&
+                            state.camera_count >= 2 && editor_enqueue(EditorAction::PlayPath, 0))))
+        cinematic_preparing_ = false;
+}
+bool OverlayPanel::poll_overlay_space(const EditorSnapshot& state, ImGuiID owner,
+                                      bool ready) const {
+    const auto& io = ImGui::GetIO();
+    const bool space_ready =
+        ready && !io.WantTextInput && !io.KeyCtrl && !io.KeyAlt && !io.KeyShift &&
+        !sandbox_interaction_active() && !studio_palette_open_ &&
+        state.owner != EditorOwner::Flight && !ImGui::IsMouseDown(ImGuiMouseButton_Right) &&
+        !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId);
+    if (!space_ready)
+        return false;
+    ImGui::SetKeyOwner(ImGuiKey_Space, owner);
+    return ImGui::IsKeyPressed(ImGuiKey_Space, ImGuiInputFlags_None, owner);
+}
 
 void OverlayPanel::draw_curve_workspace(const EditorSnapshot& state, const EditorCameraList& list) {
     using namespace ImGui;
@@ -1820,31 +1851,13 @@ void OverlayPanel::draw_curve_workspace(const EditorSnapshot& state, const Edito
                               pg.can_replay_play, pg.can_stop_replay, true);
     };
 
-    const ImGuiID space_owner = GetID("##curve-space");
-    const bool space_ready =
-        state.ready && !state.busy && !locked && !io.WantTextInput && !curve_editing() &&
-        !curve_anim_drag_.active && !curve_bezier_drag_.active && !curve_camera_ease_drag_.active &&
-        !curve_scrubbing_ && !curve_anim_scrubbing_ && !io.KeyCtrl && !io.KeyAlt && !io.KeyShift &&
-        !sandbox_interaction_active() && state.owner != EditorOwner::Flight &&
-        !IsMouseDown(ImGuiMouseButton_Right) && !IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId);
-    if (space_ready)
-        SetKeyOwner(ImGuiKey_Space, space_owner);
-    if (space_ready && IsKeyPressed(ImGuiKey_Space, ImGuiInputFlags_None, space_owner))
+    const bool curve_space_ok =
+        ((state.ready && !state.busy) || pg.can_stop_replay) && !locked && !curve_editing() &&
+        !curve_anim_drag_.active && !curve_bezier_drag_.active &&
+        !curve_camera_ease_drag_.active && !curve_scrubbing_ && !curve_anim_scrubbing_;
+    if (poll_overlay_space(state, GetID("##curve-space"), curve_space_ok))
         toggle_play();
-
-    if (!state.stage && cinematic_preparing_) {
-        EditorCinematicStatus preparation{};
-        const bool have_prep = editor_cinematic_status(preparation) &&
-                               preparation.token == cinematic_token_ &&
-                               preparation.revision == cinematic_revision_;
-        if (!matching || list.revision != cinematic_revision_ || IsKeyPressed(ImGuiKey_Escape, false))
-            cinematic_preparing_ = false;
-        else if (have_prep && (preparation.state == 3 ||
-                               (preparation.state == 2 && state.ready && !state.busy && state.paused &&
-                                !state.playing && !state.attach_preview && !locked &&
-                                state.camera_count >= 2 && editor_enqueue(EditorAction::PlayPath, 0))))
-            cinematic_preparing_ = false;
-    }
+    poll_curve_cinematic_prepare(state, list, matching, locked);
 
     char key_line2[48]{};
     if (shown_selected)
@@ -2912,6 +2925,11 @@ void OverlayPanel::draw_curve_anim_workspace(const EditorSnapshot& state,
             scene_sandbox_runtime::set_anim_playing(true);
         }
     };
+    const bool anim_curve_space_ok =
+        can_anim_play && !curve_anim_drag_.active && !curve_bezier_drag_.active &&
+        !curve_anim_scrubbing_;
+    if (poll_overlay_space(state, GetID("##curve-anim-space"), anim_curve_space_ok))
+        toggle_anim_play();
 
     const char* item_name = item && item->name[0] ? item->name : "Object";
     char line2[64];
@@ -3637,6 +3655,11 @@ void OverlayPanel::draw_curve_speed_workspace(const EditorSnapshot& state,
         toggle_curve_playback(state, list, pg.stage_tl.get(), pg.can_stage_play,
                               pg.can_replay_play, pg.can_stop_replay, false);
     };
+    const bool speed_space_ok =
+        ((state.ready && !state.busy) || pg.can_stop_replay) && !locked && !speed_drag_.active;
+    if (poll_overlay_space(state, GetID("##curve-speed-space"), speed_space_ok))
+        toggle_play();
+    poll_curve_cinematic_prepare(state, list, matching, locked);
 
     char line2[64];
     if (key_count == 0)
