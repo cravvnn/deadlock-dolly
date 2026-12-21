@@ -1083,12 +1083,17 @@ def _scene_rig_detail(app, event, publish):
         _scene_rig_root(app, index, values, publish)
         return
     group, low, high, merge, *rest = values
+    if group == SCENE_RIG_DETAIL_FACE_LR:
+        group_idx = rig_pose.DETAIL_GROUPS.index("face_lr")
+    elif group == int(group) and 0 <= int(group) < len(rig_pose.DETAIL_GROUPS) and int(group) != SCENE_RIG_DETAIL_LOOK_TARGET:
+        group_idx = int(group)
+    else:
+        raise ValueError("The hands, face, extras or expression settings are invalid")
     packed = (low, high)
-    if group != int(group) or not 0 <= group < len(rig_pose.DETAIL_GROUPS) \
-            or merge not in (0, 1, 2) or (merge == 2 and int(group) not in (1, 3)) or any(rest) \
+    if merge not in (0, 1, 2) or (merge == 2 and group_idx not in (1, 3, 4)) or any(rest) \
             or any(v != int(v) or not 0 <= v < 1 << 32 for v in packed):
         raise ValueError("The hands, face, extras or expression settings are invalid")
-    name = rig_pose.DETAIL_GROUPS[int(group)]
+    name = rig_pose.DETAIL_GROUPS[group_idx]
     values = [(int(word) >> (8 * at) & 0xFF) - rig_pose.DETAIL_BIAS
               for word in packed for at in range(4)]
     current = picks.objects(app.project)
@@ -1128,6 +1133,7 @@ def _scene_rig_detail(app, event, publish):
 SCENE_RIG_DETAIL_LOOK_TARGET = 4
 SCENE_RIG_DETAIL_ROOT = 5
 SCENE_RIG_DETAIL_ROOT_MERGE = 6
+SCENE_RIG_DETAIL_FACE_LR = 7
 
 
 def _scene_rig_root(app, index, values, publish):

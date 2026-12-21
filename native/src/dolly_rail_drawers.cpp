@@ -2155,7 +2155,7 @@ bool detail_send(RailDesignState& d, unsigned selected_index,
                  int merge) {
     const std::size_t first = std::size_t(group) * rig::kDetailGroupSize;
     CameraPose p{};
-    p[0] = double(int(group));
+    p[0] = double(rig::detail_group_wire_op(group));
     for (unsigned half = 0; half < 2; ++half) {
         std::uint32_t bits = 0;
         for (unsigned at = 0; at < 4; ++at) {

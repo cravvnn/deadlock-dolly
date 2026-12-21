@@ -61,10 +61,14 @@ inline constexpr std::uint32_t kStripLoop = 1, kStripInPlace = 2;
 inline constexpr std::uint32_t kStripMaskShift = 2;
 inline constexpr std::uint32_t kStripMaskBits = 0x7u << kStripMaskShift;
 inline constexpr std::uint32_t kStripAdditive = 1u << 5;
+enum class AdditiveRef : std::uint8_t { Bind = 0, ClipFirstFrame = 1, Identity = 2, Count };
+inline constexpr std::uint32_t kStripAdditiveRefShift = 6;
+inline constexpr std::uint32_t kStripAdditiveRefBits = 0x3u << kStripAdditiveRefShift;
 inline constexpr std::uint32_t kStripWeightShift = 8;
 inline constexpr std::uint32_t kStripWeightBits = 0xFFu << kStripWeightShift;
-inline constexpr std::uint32_t kStripFlags =
-    kStripLoop | kStripInPlace | kStripMaskBits | kStripAdditive | kStripWeightBits;
+inline constexpr std::uint32_t kStripFlags = kStripLoop | kStripInPlace | kStripMaskBits |
+                                             kStripAdditive | kStripAdditiveRefBits |
+                                             kStripWeightBits;
 
 inline constexpr bool strip_drives_legs(StripMask mask) noexcept {
     return mask == StripMask::Full || mask == StripMask::LowerBody;
@@ -74,6 +78,10 @@ inline StripMask strip_mask_from_flags(std::uint32_t flags) noexcept {
     const std::uint32_t raw = (flags & kStripMaskBits) >> kStripMaskShift;
     return raw < std::uint32_t(StripMask::Count) ? StripMask(raw) : StripMask::Full;
 }
+inline AdditiveRef strip_additive_ref_from_flags(std::uint32_t flags) noexcept {
+    const std::uint32_t raw = (flags & kStripAdditiveRefBits) >> kStripAdditiveRefShift;
+    return raw < std::uint32_t(AdditiveRef::Count) ? AdditiveRef(raw) : AdditiveRef::Bind;
+}
 inline float strip_weight_from_flags(std::uint32_t flags) noexcept {
     const std::uint32_t raw = (flags & kStripWeightBits) >> kStripWeightShift;
     if (raw == 0)
@@ -81,12 +89,15 @@ inline float strip_weight_from_flags(std::uint32_t flags) noexcept {
     return std::min(1.0f, float(raw - 1u) / 100.0f);
 }
 inline std::uint32_t pack_strip_flags(bool loop, bool in_place, StripMask mask = StripMask::Full,
-                                      bool additive = false, float weight = 1.0f) noexcept {
+                                      bool additive = false, float weight = 1.0f,
+                                      AdditiveRef additive_ref = AdditiveRef::Bind) noexcept {
     std::uint32_t f = (loop ? kStripLoop : 0u) | (in_place ? kStripInPlace : 0u);
     if (mask != StripMask::Full && mask < StripMask::Count)
         f |= (std::uint32_t(mask) << kStripMaskShift);
     if (additive)
         f |= kStripAdditive;
+    if (additive_ref != AdditiveRef::Bind && additive_ref < AdditiveRef::Count)
+        f |= (std::uint32_t(additive_ref) << kStripAdditiveRefShift);
     const float clamped = weight < 0.0f ? 0.0f : (weight > 1.0f ? 1.0f : weight);
     if (clamped < 0.995f) {
         const std::uint32_t enc = 1u + std::uint32_t(clamped * 100.0f + 0.5f);
@@ -206,6 +217,7 @@ struct Strip {
     bool in_place = true;
     StripMask mask = StripMask::Full;
     bool additive = false;
+    AdditiveRef additive_ref = AdditiveRef::Bind;
     float weight = 1.0f;
     float end() const noexcept { return start + length; }
 };
@@ -328,8 +340,13 @@ float crossfade_weight(const Strip& a, const Strip& b, double t) noexcept;
 // end, so a looping clip holds its last frame rather than wrapping to frame 0.
 inline constexpr double kHoldLead = 1e-4;
 double hold_clip_time(const Strip& strip) noexcept;
+inline constexpr std::size_t kMaxActiveClips = 6;
 std::size_t clip_layers(const Timeline& timeline, std::uint32_t uid, double t,
-                        ClipLayer out[2]) noexcept;
+                        ClipLayer* out, std::size_t cap) noexcept;
+inline std::size_t clip_layers(const Timeline& timeline, std::uint32_t uid, double t,
+                               ClipLayer out[2]) noexcept {
+    return clip_layers(timeline, uid, t, out, 2);
+}
 
 inline constexpr float kChainBlendDefault = 0.15f;
 inline constexpr float kChainBlendMax = 1.0f;

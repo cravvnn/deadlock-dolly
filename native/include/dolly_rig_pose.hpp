@@ -751,6 +751,25 @@ inline constexpr float kLookPointLimit = 1.0e6f;
 inline constexpr std::uint32_t kDetailLookTarget = 4;
 inline constexpr std::uint32_t kDetailRoot = 5;
 inline constexpr std::uint32_t kDetailRootMerge = 6;
+inline constexpr std::uint32_t kDetailFaceLR = 7;
+
+inline constexpr std::uint32_t detail_group_wire_op(DetailGroup group) noexcept {
+    return group == DetailGroup::FaceLR ? kDetailFaceLR : std::uint32_t(group);
+}
+inline bool wire_op_to_detail_group(double op, DetailGroup& out) noexcept {
+    if (!std::isfinite(op) || op != std::floor(op))
+        return false;
+    const auto code = static_cast<long long>(op);
+    if (code >= 0 && code < int(DetailGroup::FaceLR)) {
+        out = DetailGroup(code);
+        return true;
+    }
+    if (code == int(kDetailFaceLR)) {
+        out = DetailGroup::FaceLR;
+        return true;
+    }
+    return false;
+}
 static_assert(kAttachBonePoint == kAttachPointCount, "the any-bone point follows the sockets");
 constexpr bool is_attach_key(std::uint32_t key) noexcept {
     return (key & kBoneKeyBit) == 0 && (key & 0xFFFFu) == kAttachKey;

@@ -2395,13 +2395,16 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
             }
         } else if (action == EditorAction::SceneSandboxRigDetail) {
             const auto& p = *pose_override;
-            const bool pair_reset =
-                p[3] == 2 && (p[0] == double(int(rig::DetailGroup::Face)) ||
-                              p[0] == double(int(rig::DetailGroup::FaceExpr)));
-            if (p[0] < 0 || p[0] >= double(rig::kDetailGroups) || p[0] != std::floor(p[0]) ||
-                (p[3] != 0 && p[3] != 1 && !pair_reset) || p[4] != 0 || p[5] != 0 || p[6] != 0)
+            rig::DetailGroup group{};
+            if (!rig::wire_op_to_detail_group(p[0], group))
                 return false;
-            const std::size_t first = std::size_t(p[0]) * rig::kDetailGroupSize;
+            const bool pair_reset =
+                p[3] == 2 && (group == rig::DetailGroup::Face ||
+                              group == rig::DetailGroup::FaceExpr ||
+                              group == rig::DetailGroup::FaceLR);
+            if ((p[3] != 0 && p[3] != 1 && !pair_reset) || p[4] != 0 || p[5] != 0 || p[6] != 0)
+                return false;
+            const std::size_t first = std::size_t(group) * rig::kDetailGroupSize;
             for (unsigned half = 0; half < 2; ++half) {
                 const double packed = p[1 + half];
                 if (packed < 0 || packed > 4294967295.0 || packed != std::floor(packed))

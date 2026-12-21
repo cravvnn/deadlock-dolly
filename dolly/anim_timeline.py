@@ -104,8 +104,12 @@ LEG_STRIP_MASKS = ("full", "lower")
 STRIP_MASK_SHIFT = 2
 STRIP_MASK_BITS = 0x7 << STRIP_MASK_SHIFT
 STRIP_ADDITIVE = 1 << 5
+STRIP_ADDITIVE_REFS = ("bind", "clip_first_frame", "identity")
+STRIP_ADDITIVE_REF_SHIFT = 6
+STRIP_ADDITIVE_REF_BITS = 0x3 << STRIP_ADDITIVE_REF_SHIFT
 STRIP_WEIGHT_SHIFT = 8
 STRIP_WEIGHT_BITS = 0xFF << STRIP_WEIGHT_SHIFT
+MAX_ACTIVE_CLIPS = 6
 MOVE_LIGHT = 1
 MOVE_HIDDEN = 2
 
@@ -126,7 +130,7 @@ assert MOVE_KEY.size == 76 and POSE_ROW.size == 16
 assert BLOCK_BYTES == 56624 and BLOCK_BYTES <= PAGE_BYTES
 
 _CLIP_FIELDS = ("uid", "clip_id", "path", "start_s", "duration_s", "trim_in_s", "speed",
-                "loop", "in_place", "mask", "additive", "weight")
+                "loop", "in_place", "mask", "additive", "additive_ref", "weight")
 _POSE_FIELDS = ("uid", "time_s", "easing", "pose", "cloth", "bezier")
 _MOVE_FIELDS = ("uid", "time_s", "easing", "position", "angles", "scale", "visible", "intensity",
                 "color", "radius", "inner_cone", "outer_cone", "softness", "bezier")
@@ -279,6 +283,12 @@ def _clip(value, label):
             raise ValueError(f"{label} additive must be true or false")
         if additive:
             result["additive"] = True
+    additive_ref = value.get("additive_ref")
+    if additive_ref is not None:
+        if additive_ref not in STRIP_ADDITIVE_REFS:
+            raise ValueError(f"{label} additive_ref must be one of {', '.join(STRIP_ADDITIVE_REFS)}")
+        if additive_ref != "bind":
+            result["additive_ref"] = additive_ref
     weight = value.get("weight")
     if weight is not None:
         w = round(_ranged(weight, 0.0, 1.0, f"{label} weight"), 2) + 0.0
@@ -545,12 +555,16 @@ def decode_strip_flags(flags: int) -> dict:
     """Decode a DLYANM01 strip flags word into loop, in_place, mask, additive and weight."""
     if isinstance(flags, bool) or not isinstance(flags, int) or flags < 0:
         raise ValueError("The clip strip flags are invalid")
-    allowed = STRIP_LOOP | STRIP_IN_PLACE | STRIP_MASK_BITS | STRIP_ADDITIVE | STRIP_WEIGHT_BITS
+    allowed = (STRIP_LOOP | STRIP_IN_PLACE | STRIP_MASK_BITS | STRIP_ADDITIVE
+               | STRIP_ADDITIVE_REF_BITS | STRIP_WEIGHT_BITS)
     if flags & ~allowed:
         raise ValueError("The clip strip flags are invalid")
     mask_idx = (flags & STRIP_MASK_BITS) >> STRIP_MASK_SHIFT
     if mask_idx >= len(STRIP_MASKS):
         raise ValueError("The clip strip mask is invalid")
+    add_ref_idx = (flags & STRIP_ADDITIVE_REF_BITS) >> STRIP_ADDITIVE_REF_SHIFT
+    if add_ref_idx >= len(STRIP_ADDITIVE_REFS) or (add_ref_idx != 0 and not (flags & STRIP_ADDITIVE)):
+        raise ValueError("The clip strip additive_ref is invalid")
     w_raw = (flags & STRIP_WEIGHT_BITS) >> STRIP_WEIGHT_SHIFT
     if w_raw > 101:
         raise ValueError("The clip strip weight is invalid")
@@ -560,6 +574,7 @@ def decode_strip_flags(flags: int) -> dict:
         "in_place": bool(flags & STRIP_IN_PLACE),
         "mask": STRIP_MASKS[mask_idx],
         "additive": bool(flags & STRIP_ADDITIVE),
+        "additive_ref": STRIP_ADDITIVE_REFS[add_ref_idx],
         "weight": weight,
     }
 
@@ -1160,6 +1175,9 @@ def pack(sequence, timeline, objects=None, *, playhead=0.0, playhead_epoch=0,
             flags |= mask_idx << STRIP_MASK_SHIFT
         if clip.get("additive"):
             flags |= STRIP_ADDITIVE
+        add_ref_idx = STRIP_ADDITIVE_REFS.index(clip.get("additive_ref", "bind"))
+        if add_ref_idx:
+            flags |= add_ref_idx << STRIP_ADDITIVE_REF_SHIFT
         weight = clip.get("weight", 1.0)
         if weight < 0.995:
             enc = 1 + int(round(min(max(weight, 0.0), 1.0) * 100.0))
@@ -1246,6 +1264,9 @@ def unpack(data) -> dict | None:
             entry["mask"] = STRIP_MASKS[mask_idx]
         if sflags & STRIP_ADDITIVE:
             entry["additive"] = True
+        add_ref_idx = (sflags & STRIP_ADDITIVE_REF_BITS) >> STRIP_ADDITIVE_REF_SHIFT
+        if 0 < add_ref_idx < len(STRIP_ADDITIVE_REFS):
+            entry["additive_ref"] = STRIP_ADDITIVE_REFS[add_ref_idx]
         w_raw = (sflags & STRIP_WEIGHT_BITS) >> STRIP_WEIGHT_SHIFT
         if 1 <= w_raw <= 101:
             entry["weight"] = round((w_raw - 1) / 100.0, 2) + 0.0
@@ -1415,8 +1436,9 @@ def hold_clip_time(strip) -> float:
     return strip_clip_time(strip, strip_end(strip) - lead)
 
 
-def clip_layers(timeline, uid, t):
-    latest = previous = ended = None
+def clip_layers(timeline, uid, t, *, max_clips: int = MAX_ACTIVE_CLIPS):
+    ended = None
+    active = []
     for strip in (timeline or {}).get("clips", []):
         if strip["uid"] != uid or t < strip["start_s"]:
             continue
@@ -1426,17 +1448,29 @@ def clip_layers(timeline, uid, t):
                     and strip["start_s"] >= ended["start_s"]):
                 ended = strip
             continue
-        if latest is None or strip["start_s"] >= latest["start_s"]:
-            previous, latest = latest, strip
-        elif previous is None or strip["start_s"] >= previous["start_s"]:
-            previous = strip
-    if latest is None:
+        active.append(strip)
+    if not active:
         return [] if ended is None else [(ended, hold_clip_time(ended), 1.0)]
-    if previous is None:
-        return [(latest, strip_clip_time(latest, t), 1.0)]
-    weight = crossfade_weight(previous, latest, t)
-    return [(previous, strip_clip_time(previous, t), 1.0 - weight),
-            (latest, strip_clip_time(latest, t), weight)]
+    active.sort(key=lambda s: s["start_s"])
+    if len(active) > max_clips:
+        active = active[-max_clips:]
+    weights = [1.0] * len(active)
+    if len(active) == 2:
+        weight = crossfade_weight(active[0], active[1], t)
+        weights[0], weights[1] = 1.0 - weight, weight
+    elif len(active) > 2:
+        for i in range(1, len(active)):
+            cur = active[i]
+            if cur.get("mask", "full") != "full" or cur.get("additive", False):
+                continue
+            for j in range(i - 1, -1, -1):
+                prev = active[j]
+                if prev.get("mask", "full") == "full" and not prev.get("additive", False):
+                    w = crossfade_weight(prev, cur, t)
+                    weights[j] *= 1.0 - w
+                    weights[i] = w
+                    break
+    return [(s, strip_clip_time(s, t), weights[i]) for i, s in enumerate(active)]
 
 
 def chain_order(timeline, uid) -> list[int]:

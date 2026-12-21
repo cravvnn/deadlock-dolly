@@ -393,6 +393,23 @@ class EvaluatorTests(unittest.TestCase):
         self.assertAlmostEqual(held_time, 0.5 + 2.0 * 2.0, places=3)
         self.assertEqual(anim.clip_layers(value, 8, 3.0), [])
 
+    def test_wave0_six_active_clips_and_additive_ref_wire(self):
+        """B07/B08: up to 6 overlapping strips survive clip_layers and additive_ref round-trips on wire."""
+        clips = [
+            strip(clip_id=100, start=0.0, length=4.0),
+            strip(clip_id=200, start=0.2, length=3.0, mask="upper", additive=True, additive_ref="clip_first_frame", weight=0.75),
+            strip(clip_id=300, start=0.4, length=3.0, mask="head", additive=True, additive_ref="identity", weight=0.5),
+            strip(clip_id=400, start=0.6, length=3.0, mask="arms", weight=0.8),
+        ]
+        tl = anim.validate({"duration_s": 5.0, "clips": clips})
+        layers = anim.clip_layers(tl, 7, 1.5)
+        self.assertEqual([item[0]["clip_id"] for item in layers], [100, 200, 300, 400])
+        packed = anim.pack(2, tl)
+        unpacked = anim.unpack(packed)
+        self.assertEqual(unpacked["timeline"]["clips"][1]["additive_ref"], "clip_first_frame")
+        self.assertEqual(unpacked["timeline"]["clips"][2]["additive_ref"], "identity")
+        self.assertNotIn("additive_ref", unpacked["timeline"]["clips"][0])
+
     def test_plan_chain_blends_clamps_and_grows(self):
         empty = anim.validate({"duration_s": 4.0, "clips": [strip(uid=9, length=1.0)]})
         plan = anim.plan_chain(empty, 3, 1.2)

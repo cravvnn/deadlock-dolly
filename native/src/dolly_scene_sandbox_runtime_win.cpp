@@ -2208,14 +2208,90 @@ bool chain_motion(void* context, const anim::Strip& strip, double clip_time,
     return true;
 }
 
+bool evaluate_clip_stack(RigState& state, const anim::ClipLayer* layers,
+                         const std::shared_ptr<const clip_service::Prepared>* prepared,
+                         const bool* ready, std::size_t count, const rig::Skeleton& base,
+                         rig::BoneTransform* out_pose, bool& settled) {
+    const std::size_t bones = state.clip_pose.bind_local.size();
+    if (!out_pose || !bones || base.bind_local.size() != bones)
+        return false;
+    auto sample_layer = [&](std::size_t i, double clip_time, rig::BoneTransform* dst) {
+        const anim::Strip& strip = *layers[i].strip;
+        if (!vnmclip::sample_clip(*prepared[i]->clip, prepared[i]->binding, base, clip_time,
+                                  strip.loop, strip.in_place, dst, bones))
+            return false;
+        anim::Planar offset;
+        if (!anim::chain_offset(*gAnim, layers[i].index, &chain_motion, &state, offset))
+            settled = false;
+        if (offset.x != 0.0f || offset.y != 0.0f || offset.yaw != 0.0f) {
+            const rig::BoneTransform shift = anim::planar_transform(offset);
+            for (std::size_t bone = 0; bone < bones && bone < base.size(); ++bone)
+                if (bone >= base.parents.size() || base.parents[bone] < 0)
+                    dst[bone] = rig::concat(shift, dst[bone]);
+        }
+        return true;
+    };
+    const rig::BoneClass* cls = state.classes.size() == bones ? state.classes.data() : nullptr;
+    // B07: immutable bind skeleton reference (never conflated with state.idle).
+    const rig::BoneTransform* bind_rest =
+        state.skeleton.bind_local.size() == bones ? state.skeleton.bind_local.data() : nullptr;
+    std::copy_n(base.bind_local.data(), bones, out_pose);
+    state.fade_a.resize(bones);
+    state.fade_b.resize(bones);
+    std::vector<rig::BoneTransform> clip_first_rest;
+    bool has_applied = false;
+    for (std::size_t i = 0; i < count; ++i) {
+        if (!ready[i])
+            continue;
+        const anim::Strip& strip = *layers[i].strip;
+        if (!sample_layer(i, layers[i].clip_time, state.fade_b.data()))
+            return false;
+        const bool masked_or_add =
+            strip.mask != anim::StripMask::Full || strip.additive || strip.weight < 0.995f;
+        const float eff_w = has_applied ? (strip.weight * layers[i].weight) : strip.weight;
+        if (masked_or_add) {
+            const rig::BoneTransform* rest_ptr = bind_rest;
+            if (strip.additive) {
+                if (strip.additive_ref == anim::AdditiveRef::Identity) {
+                    rest_ptr = nullptr;
+                } else if (strip.additive_ref == anim::AdditiveRef::ClipFirstFrame) {
+                    clip_first_rest.resize(bones);
+                    if (!vnmclip::sample_clip(*prepared[i]->clip, prepared[i]->binding,
+                                              state.skeleton, double(strip.trim_in), strip.loop,
+                                              strip.in_place, clip_first_rest.data(), bones))
+                        return false;
+                    rest_ptr = clip_first_rest.data();
+                }
+            }
+            std::copy_n(out_pose, bones, state.fade_a.data());
+            if (!anim::blend_frames_masked(state.fade_a.data(), state.fade_b.data(), rest_ptr, cls,
+                                           bones, strip.mask, strip.additive, eff_w, out_pose))
+                return false;
+        } else if (!has_applied) {
+            std::copy_n(state.fade_b.data(), bones, out_pose);
+        } else {
+            std::copy_n(out_pose, bones, state.fade_a.data());
+            if (!anim::blend_frames(state.fade_a.data(), state.fade_b.data(), bones, eff_w,
+                                    out_pose))
+                return false;
+        }
+        has_applied = true;
+    }
+    return has_applied;
+}
+
 void timeline_clip(RigState& state, const Item& item, const rig::Pose* pose,
                    ClipFrame& frame) noexcept {
-    anim::ClipLayer layers[2];
-    const std::size_t count = anim::clip_layers(*gAnim, item.uid, gAnimTime, layers);
+    anim::ClipLayer layers[anim::kMaxActiveClips];
+    const std::size_t count =
+        anim::clip_layers(*gAnim, item.uid, gAnimTime, layers, anim::kMaxActiveClips);
     if (!count)
         return;
-    std::shared_ptr<const clip_service::Prepared> prepared[2];
-    bool ready[2]{};
+    std::shared_ptr<const clip_service::Prepared> prepared[anim::kMaxActiveClips];
+    bool ready[anim::kMaxActiveClips]{};
+    std::size_t ready_count = 0;
+    std::size_t dominant = 0;
+    float dominant_weight = -1.0f;
     for (std::size_t i = 0; i < count; ++i) {
         switch (clip_service::prepared(state.shape, layers[i].strip->clip_id, prepared[i])) {
         case clip_service::State::Loading:
@@ -2226,79 +2302,30 @@ void timeline_clip(RigState& state, const Item& item, const rig::Pose* pose,
             break;
         case clip_service::State::Ready:
             ready[i] = prepared[i] && prepared[i]->clip;
+            if (ready[i]) {
+                ++ready_count;
+                const float score = layers[i].weight * layers[i].strip->weight;
+                if (score >= dominant_weight) {
+                    dominant_weight = score;
+                    dominant = i;
+                }
+            }
             break;
         }
     }
-    if (!ready[0] && !ready[1])
+    if (!ready_count)
         return;
-    const bool blend = count == 2 && ready[0] && ready[1];
-    const std::size_t dominant =
-        blend ? (layers[1].weight >= 0.5f ? 1 : 0) : (ready[0] ? 0 : 1);
     const bool idle = pose && pose->preset == rig::Preset::Idle && state.has_idle();
     const rig::Skeleton& base = idle ? state.idle : state.skeleton;
-    const std::size_t bones = state.clip_pose.bind_local.size();
     frame.changed = !(state.animating && state.anim_shown == gAnimTime &&
                       state.anim_shown_revision == gAppliedAnimRevision &&
                       state.anim_shown_idle == idle && state.shown_id == 0);
     if (frame.changed) {
-        bool settled = (count == 1 || blend);
-        auto sample = [&](std::size_t i, rig::BoneTransform* out) {
-            const anim::Strip& strip = *layers[i].strip;
-            if (!vnmclip::sample_clip(*prepared[i]->clip, prepared[i]->binding, base,
-                                      layers[i].clip_time, strip.loop, strip.in_place, out,
-                                      bones))
-                return false;
-            anim::Planar offset;
-            if (!anim::chain_offset(*gAnim, layers[i].index, &chain_motion, &state, offset))
-                settled = false;
-            if (offset.x != 0.0f || offset.y != 0.0f || offset.yaw != 0.0f) {
-                const rig::BoneTransform shift = anim::planar_transform(offset);
-                for (std::size_t bone = 0; bone < bones && bone < base.size(); ++bone)
-                    if (bone >= base.parents.size() || base.parents[bone] < 0)
-                        out[bone] = rig::concat(shift, out[bone]);
-            }
-            return true;
-        };
+        bool settled = (ready_count == count);
         bool sampled = false;
         try {
-            if (blend) {
-                state.fade_a.resize(bones);
-                state.fade_b.resize(bones);
-                const anim::Strip& top_strip = *layers[1].strip;
-                const bool masked_or_add =
-                    top_strip.mask != anim::StripMask::Full || top_strip.additive ||
-                    top_strip.weight < 0.995f;
-                const rig::BoneClass* cls =
-                    state.classes.size() == bones ? state.classes.data() : nullptr;
-                const rig::BoneTransform* rest_ptr =
-                    base.bind_local.size() == bones ? base.bind_local.data() : nullptr;
-                sampled = sample(0, state.fade_a.data()) && sample(1, state.fade_b.data()) &&
-                          (masked_or_add
-                               ? anim::blend_frames_masked(
-                                     state.fade_a.data(), state.fade_b.data(), rest_ptr, cls, bones,
-                                     top_strip.mask, top_strip.additive,
-                                     top_strip.weight * layers[1].weight,
-                                     state.clip_pose.bind_local.data())
-                               : anim::blend_frames(state.fade_a.data(), state.fade_b.data(), bones,
-                                                    layers[1].weight,
-                                                    state.clip_pose.bind_local.data()));
-            } else {
-                const anim::Strip& only = *layers[dominant].strip;
-                const bool masked_or_add =
-                    only.mask != anim::StripMask::Full || only.additive || only.weight < 0.995f;
-                if (masked_or_add && base.bind_local.size() == bones) {
-                    state.fade_b.resize(bones);
-                    const rig::BoneClass* cls =
-                        state.classes.size() == bones ? state.classes.data() : nullptr;
-                    sampled = sample(dominant, state.fade_b.data()) &&
-                              anim::blend_frames_masked(base.bind_local.data(), state.fade_b.data(),
-                                                        base.bind_local.data(), cls, bones,
-                                                        only.mask, only.additive, only.weight,
-                                                        state.clip_pose.bind_local.data());
-                } else {
-                    sampled = sample(dominant, state.clip_pose.bind_local.data());
-                }
-            }
+            sampled = evaluate_clip_stack(state, layers, prepared, ready, count, base,
+                                          state.clip_pose.bind_local.data(), settled);
         } catch (...) {
             sampled = false;
         }
@@ -2324,22 +2351,26 @@ void timeline_clip(RigState& state, const Item& item, const rig::Pose* pose,
     frame.status.retargeted = shown.retargeted;
     frame.status.has_root_motion = shown.clip->has_root_motion;
     {
-        float travel[2][2]{};
+        float travel_acc[2]{};
+        float weight_sum = 0.0f;
         for (std::size_t i = 0; i < count; ++i) {
-            if (!ready[i] || (!blend && i != dominant))
+            if (!ready[i])
                 continue;
             const anim::Strip& layer = *layers[i].strip;
+            const float lw = layers[i].weight * layer.weight;
+            if (lw <= 0.0f)
+                continue;
             anim::Planar offset;
             anim::chain_offset(*gAnim, layers[i].index, &chain_motion, &state, offset);
             const anim::Planar moved = anim::compose(
                 offset, anim::planar_of(vnmclip::root_motion(*prepared[i]->clip, layers[i].clip_time,
                                                              layer.loop, layer.in_place)));
-            travel[i][0] = moved.x;
-            travel[i][1] = moved.y;
+            travel_acc[0] += moved.x * lw;
+            travel_acc[1] += moved.y * lw;
+            weight_sum += lw;
         }
-        const float w = blend ? layers[1].weight : (dominant == 1 ? 1.0f : 0.0f);
         for (int axis = 0; axis < 2; ++axis) {
-            const float v = travel[0][axis] + (travel[1][axis] - travel[0][axis]) * w;
+            const float v = weight_sum > 1e-6f ? (travel_acc[axis] / weight_sum) : 0.0f;
             frame.travel[axis] = std::isfinite(v) ? v : 0.0f;
         }
     }
@@ -2351,7 +2382,7 @@ void timeline_clip(RigState& state, const Item& item, const rig::Pose* pose,
     frame.id = strip.clip_id;
     frame.drives_legs = false;
     for (std::size_t i = 0; i < count; ++i)
-        if (ready[i] && (blend || i == dominant) && anim::strip_drives_legs(layers[i].strip->mask))
+        if (ready[i] && anim::strip_drives_legs(layers[i].strip->mask))
             frame.drives_legs = true;
     frame.time = layers[dominant].clip_time;
     frame.from_timeline = true;
@@ -3857,54 +3888,38 @@ bool ghost_clip_base(const RigState& state, const Item& item, bool idle, double 
     if (!gAnim || !gAnim->has_strips(item.uid) || !state.shape ||
         state.clip_pose.size() != state.skeleton.size())
         return false;
-    anim::ClipLayer layers[2];
-    const std::size_t count = anim::clip_layers(*gAnim, item.uid, time, layers);
+    anim::ClipLayer layers[anim::kMaxActiveClips];
+    const std::size_t count =
+        anim::clip_layers(*gAnim, item.uid, time, layers, anim::kMaxActiveClips);
     if (!count)
         return false;
-    std::shared_ptr<const clip_service::Prepared> prepared[2];
-    bool ready[2]{};
+    std::shared_ptr<const clip_service::Prepared> prepared[anim::kMaxActiveClips];
+    bool ready[anim::kMaxActiveClips]{};
+    std::size_t ready_count = 0;
+    std::size_t dominant = 0;
+    float dominant_weight = -1.0f;
     for (std::size_t i = 0; i < count; ++i) {
         const auto loaded =
             clip_service::prepared(state.shape, layers[i].strip->clip_id, prepared[i]);
         if (loaded == clip_service::State::Loading)
             settled = false;
         ready[i] = loaded == clip_service::State::Ready && prepared[i] && prepared[i]->clip;
-    }
-    if (!ready[0] && !ready[1])
-        return false;
-    const bool blend = count == 2 && ready[0] && ready[1];
-    const std::size_t dominant =
-        blend ? (layers[1].weight >= 0.5f ? 1 : 0) : (ready[0] ? 0 : 1);
-    const rig::Skeleton& base = idle ? state.idle : state.skeleton;
-    const std::size_t bones = state.clip_pose.bind_local.size();
-    auto sample = [&](std::size_t i, rig::BoneTransform* frame) {
-        const anim::Strip& strip = *layers[i].strip;
-        if (!vnmclip::sample_clip(*prepared[i]->clip, prepared[i]->binding, base,
-                                  layers[i].clip_time, strip.loop, strip.in_place, frame, bones))
-            return false;
-        anim::Planar offset;
-        if (!anim::chain_offset(*gAnim, layers[i].index, &chain_motion,
-                                const_cast<RigState*>(&state), offset))
-            settled = false;
-        if (offset.x != 0.0f || offset.y != 0.0f || offset.yaw != 0.0f) {
-            const rig::BoneTransform shift = anim::planar_transform(offset);
-            for (std::size_t bone = 0; bone < bones && bone < base.size(); ++bone)
-                if (bone >= base.parents.size() || base.parents[bone] < 0)
-                    frame[bone] = rig::concat(shift, frame[bone]);
+        if (ready[i]) {
+            ++ready_count;
+            const float score = layers[i].weight * layers[i].strip->weight;
+            if (score >= dominant_weight) {
+                dominant_weight = score;
+                dominant = i;
+            }
         }
-        return true;
-    };
-    out = state.clip_pose;
-    bool sampled = false;
-    if (blend) {
-        std::vector<rig::BoneTransform> a(bones), b(bones);
-        sampled = sample(0, a.data()) && sample(1, b.data()) &&
-                  anim::blend_frames(a.data(), b.data(), bones, layers[1].weight,
-                                     out.bind_local.data());
-    } else {
-        sampled = sample(dominant, out.bind_local.data());
     }
-    if (!sampled)
+    if (!ready_count)
+        return false;
+    const rig::Skeleton& base = idle ? state.idle : state.skeleton;
+    out = state.clip_pose;
+    RigState& scratch = const_cast<RigState&>(state);
+    if (!evaluate_clip_stack(scratch, layers, prepared, ready, count, base,
+                             out.bind_local.data(), settled))
         return false;
     attach = prepared[dominant]->attach;
     return true;

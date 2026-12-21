@@ -1933,6 +1933,30 @@ class LookTargetTests(unittest.TestCase):
                      '"From camera##rig-look-from"', "rig::kDetailLookTarget"):
             self.assertIn(text, drawers)
 
+    def test_face_lr_wire_op_7_and_pair_reset(self):
+        """B09: FaceLR uses wire op 7 (never colliding with LookTarget == 4) and clears on Face Reset."""
+        from dolly import editor_dispatch
+
+        self.assertEqual(editor_dispatch.SCENE_RIG_DETAIL_FACE_LR, 7)
+        app = self.make_app()
+        self.dispatch(app, "scene_sandbox_place_prop", 2, [10, 20, 30, 0, 0, 0, 1])
+
+        def _pack(vals):
+            words = [0, 0]
+            for i, v in enumerate(vals):
+                words[i // 4] |= ((v + rig_pose.DETAIL_BIAS) & 0xFF) << (8 * (i % 4))
+            return words
+
+        # Set FaceLR blink_delta = +40 via wire op 7
+        lo, hi = _pack([40, 0, 0, 0, 0, 0, 0, 0])
+        self.dispatch(app, "scene_sandbox_rig_detail", 0, [7, lo, hi, 0, 0, 0, 0])
+        self.assertEqual(rig_pose.details_of(app.project.objects[0].rig_pose, "face_lr"),
+                         {"blink_delta": 40})
+        # Pair-reset (merge == 2) on wire op 7 clears FaceLR cleanly
+        z_lo, z_hi = _pack([0] * 8)
+        self.dispatch(app, "scene_sandbox_rig_detail", 0, [7, z_lo, z_hi, 2, 0, 0, 0])
+        self.assertEqual(rig_pose.details_of(app.project.objects[0].rig_pose, "face_lr"), {})
+
 
 if __name__ == "__main__":
     unittest.main()

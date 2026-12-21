@@ -302,6 +302,16 @@ void test_face_lr() {
     require(std::string(detail_info(Detail::LowerLip).id) == "lower_lip" && kDetailCount == 40 &&
                 kDetailGroups == 5,
             "five groups of eight, ids stable");
+    // B09: FaceLR wire op (7) must never collide with kDetailLookTarget (4).
+    require(detail_group_wire_op(DetailGroup::FaceLR) == kDetailFaceLR &&
+                kDetailFaceLR != kDetailLookTarget && kDetailFaceLR == 7,
+            "FaceLR wire op is 7 and distinct from LookTarget (4)");
+    DetailGroup decoded_group{};
+    require(wire_op_to_detail_group(double(kDetailFaceLR), decoded_group) &&
+                decoded_group == DetailGroup::FaceLR,
+            "wire op 7 decodes back to DetailGroup::FaceLR");
+    require(!wire_op_to_detail_group(double(kDetailLookTarget), decoded_group),
+            "wire op 4 is reserved for LookTarget and rejected as a detail group");
 }
 
 // A head with two eyes and a jaw: the jaw bone opens with Jaw unless the

@@ -118,9 +118,13 @@ bool decode(const WireBlock& block, Timeline& out) {
     for (std::uint32_t i = 0; i < header.strip_count; ++i) {
         const WireStrip& row = block.strips[i];
         const std::uint32_t mask_raw = (row.flags & kStripMaskBits) >> kStripMaskShift;
+        const std::uint32_t add_ref_raw =
+            (row.flags & kStripAdditiveRefBits) >> kStripAdditiveRefShift;
         const std::uint32_t weight_raw = (row.flags & kStripWeightBits) >> kStripWeightShift;
         if (!row.uid || !row.clip_id || (row.flags & ~kStripFlags) ||
-            mask_raw >= std::uint32_t(StripMask::Count) || weight_raw > 101u ||
+            mask_raw >= std::uint32_t(StripMask::Count) ||
+            add_ref_raw >= std::uint32_t(AdditiveRef::Count) ||
+            (add_ref_raw != 0u && !(row.flags & kStripAdditive)) || weight_raw > 101u ||
             !time_ok(row.start, kDurationMax) || !finite(row.length) ||
             row.length < kStripMinLength || row.length > kDurationMax ||
             !time_ok(row.trim_in, kTrimMax) || !finite(row.speed) ||
@@ -139,6 +143,7 @@ bool decode(const WireBlock& block, Timeline& out) {
         strip.in_place = (row.flags & kStripInPlace) != 0;
         strip.mask = strip_mask_from_flags(row.flags);
         strip.additive = (row.flags & kStripAdditive) != 0;
+        strip.additive_ref = strip_additive_ref_from_flags(row.flags);
         strip.weight = strip_weight_from_flags(row.flags);
         result.strips.push_back(strip);
     }
@@ -438,12 +443,14 @@ bool blend_frames_masked(const rig::BoneTransform* base, const rig::BoneTransfor
             out[bone] = base[bone];
             continue;
         }
-        if (additive && rest) {
+        if (additive) {
             rig::BoneTransform res = base[bone];
+            const rig::BoneTransform identity{};
+            const rig::BoneTransform& ref = rest ? rest[bone] : identity;
             for (int axis = 0; axis < 3; ++axis)
-                res.position[axis] += (overlay[bone].position[axis] - rest[bone].position[axis]) * w;
-            res.scale = std::max(0.01f, res.scale + (overlay[bone].scale - rest[bone].scale) * w);
-            const rig::Quat r = rest[bone].rotation;
+                res.position[axis] += (overlay[bone].position[axis] - ref.position[axis]) * w;
+            res.scale = std::max(0.01f, res.scale + (overlay[bone].scale - ref.scale) * w);
+            const rig::Quat r = ref.rotation;
             const rig::Quat inv_r{-r.x, -r.y, -r.z, r.w};
             const rig::Quat ov = overlay[bone].rotation;
             const rig::Quat delta = normalized({
@@ -621,10 +628,12 @@ double hold_clip_time(const Strip& strip) noexcept {
 }
 
 std::size_t clip_layers(const Timeline& timeline, std::uint32_t uid, double t,
-                        ClipLayer out[2]) noexcept {
-    const Strip* latest = nullptr;
-    const Strip* previous = nullptr;
+                        ClipLayer* out, std::size_t cap) noexcept {
+    if (!out || !cap)
+        return 0;
     const Strip* ended = nullptr;
+    const Strip* active[kMaxStrips]{};
+    std::size_t active_count = 0;
     const Strip* const first = timeline.strips.data();
     for (const Strip& strip : timeline.strips) {
         if (strip.uid != uid || t < strip.start)
@@ -635,28 +644,54 @@ std::size_t clip_layers(const Timeline& timeline, std::uint32_t uid, double t,
                 ended = &strip;
             continue;
         }
-        if (!latest || strip.start >= latest->start) {
-            previous = latest;
-            latest = &strip;
-        } else if (!previous || strip.start >= previous->start) {
-            previous = &strip;
-        }
+        if (active_count < kMaxStrips)
+            active[active_count++] = &strip;
     }
-    if (!latest) {
+    if (!active_count) {
         if (!ended)
             return 0;
         out[0] = {ended, hold_clip_time(*ended), 1.0f, std::size_t(ended - first), true};
         return 1;
     }
-    if (!previous) {
-        out[0] = {latest, strip_clip_time(*latest, t), 1.0f, std::size_t(latest - first), false};
-        return 1;
+    // Stable sort active strips chronologically by start time (preserving wire order on ties).
+    for (std::size_t i = 1; i < active_count; ++i) {
+        const Strip* key = active[i];
+        std::size_t j = i;
+        while (j > 0 && active[j - 1]->start > key->start) {
+            active[j] = active[j - 1];
+            --j;
+        }
+        active[j] = key;
     }
-    const float weight = crossfade_weight(*previous, *latest, t);
-    out[0] = {previous, strip_clip_time(*previous, t), 1.0f - weight,
-              std::size_t(previous - first), false};
-    out[1] = {latest, strip_clip_time(*latest, t), weight, std::size_t(latest - first), false};
-    return 2;
+    const std::size_t keep = std::min(active_count, cap);
+    const std::size_t skip = active_count - keep;
+    for (std::size_t i = 0; i < keep; ++i) {
+        const Strip* s = active[skip + i];
+        out[i] = {s, strip_clip_time(*s, t), 1.0f, std::size_t(s - first), false};
+    }
+    if (keep == 2) {
+        const float weight = crossfade_weight(*out[0].strip, *out[1].strip, t);
+        out[0].weight = 1.0f - weight;
+        out[1].weight = weight;
+    } else if (keep > 2) {
+        // Crossfade consecutive overlapping full-body override strips while keeping
+        // masked/additive overlay strips at full weight.
+        for (std::size_t i = 1; i < keep; ++i) {
+            const Strip& cur = *out[i].strip;
+            if (cur.mask != StripMask::Full || cur.additive)
+                continue;
+            for (std::size_t j = i; j > 0; --j) {
+                const Strip& prev = *out[j - 1].strip;
+                if (prev.mask == StripMask::Full && !prev.additive) {
+                    const float w = crossfade_weight(prev, cur, t);
+                    out[j - 1].weight *= (1.0f - w);
+                    out[i].weight = w;
+                    break;
+                }
+            }
+        }
+    }
+    return keep;
 }
 
 float chain_blend(float blend, float previous_length, float length) noexcept {
@@ -1014,6 +1049,10 @@ bool valid_action(unsigned kind, double value, const double pose[7]) noexcept {
         if (bits & ~kStripFlags)
             return false;
         if (((bits & kStripMaskBits) >> kStripMaskShift) >= std::uint32_t(StripMask::Count))
+            return false;
+        const std::uint32_t add_ref_raw = (bits & kStripAdditiveRefBits) >> kStripAdditiveRefShift;
+        if (add_ref_raw >= std::uint32_t(AdditiveRef::Count) ||
+            (add_ref_raw != 0u && !(bits & kStripAdditive)))
             return false;
         if (((bits & kStripWeightBits) >> kStripWeightShift) > 101u)
             return false;

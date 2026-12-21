@@ -1498,6 +1498,45 @@ void test_strip_mask_and_light_channels() {
                 near(out[2].position[0], 15.0) && near(out[3].position[0], 15.0),
             "UpperBody additive delta applies only to upper-body bones");
 
+    // B07 & B08: 6-clip stacking + AdditiveRef wire bits + identity-rest additive blend.
+    {
+        auto b6 = empty_block();
+        for (int i = 0; i < 4; ++i) {
+            auto& s = b6->strips[b6->header.strip_count++];
+            s.uid = 5;
+            s.clip_id = std::uint32_t(1000 + i);
+            s.start = float(i) * 0.1f;
+            s.length = 2.0f;
+            s.trim_in = 0.0f;
+            s.speed = 1.0f;
+            s.flags = anim::pack_strip_flags(
+                true, true, i == 0 ? anim::StripMask::Full : anim::StripMask::UpperBody,
+                i >= 2, 0.8f,
+                i == 2 ? anim::AdditiveRef::ClipFirstFrame
+                       : (i == 3 ? anim::AdditiveRef::Identity : anim::AdditiveRef::Bind));
+        }
+        anim::Timeline tl6;
+        require(anim::decode(*b6, tl6) && tl6.strips.size() == 4, "4 overlapping strips decode");
+        require(tl6.strips[2].additive_ref == anim::AdditiveRef::ClipFirstFrame &&
+                    tl6.strips[3].additive_ref == anim::AdditiveRef::Identity,
+                "AdditiveRef wire bits round-trip");
+        anim::ClipLayer stack[anim::kMaxActiveClips];
+        const std::size_t n = anim::clip_layers(tl6, 5, 1.0, stack, anim::kMaxActiveClips);
+        require(n == 4 && stack[0].strip->clip_id == 1000 && stack[3].strip->clip_id == 1003,
+                "clip_layers returns all 4 overlapping strips up to kMaxActiveClips");
+        // Identity-rest additive blend (rest == nullptr) adds overlay delta directly.
+        rig::BoneTransform b_id[4]{}, o_id[4]{}, res_id[4]{};
+        for (int i = 0; i < 4; ++i) {
+            b_id[i].position[0] = 5.0f;
+            o_id[i].position[0] = 4.0f;
+        }
+        require(anim::blend_frames_masked(b_id, o_id, nullptr, classes, 4,
+                                          anim::StripMask::UpperBody, true, 0.5f, res_id),
+                "identity-rest additive blend succeeds");
+        require(near(res_id[0].position[0], 5.0) && near(res_id[2].position[0], 7.0),
+                "identity-rest additive applies +4*0.5 to UpperBody only");
+    }
+
     // Light curve channels 9..14 sample accurately.
     float v = 0.0f;
     require(anim::sample_curve(tl, false, 8, 9, 1.0, v) && near(v, 0.5, 1e-4), "Color R curve");
