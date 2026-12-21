@@ -46,7 +46,6 @@ def release_names(version: str) -> tuple[str, str]:
 
 
 def verify_artifact(folder: Path, version: str) -> list[Path]:
-    """Check a downloaded artifact folder; return the files to stage."""
     windows, source = (folder / name for name in release_names(version))
     sums = folder / "SHA256SUMS.txt"
     for path in (windows, source, sums):

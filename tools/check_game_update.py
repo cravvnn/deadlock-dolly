@@ -51,7 +51,6 @@ def read_steam_inf(game_dir: Path) -> dict[str, str]:
 
 
 def resolve_game_dir(selected: Path) -> tuple[Path, Path]:
-    """Return (install root, game dir) from an install root, exe, or game dir."""
     selected = Path(selected)
     try:
         paths = launcher.validate_game(selected)
@@ -74,7 +73,6 @@ def editing_server_pin() -> str | None:
 
 
 def published_definitions() -> tuple[definitions.Definitions | None, str]:
-    """The checked-in feed document, never the per-install cache."""
     try:
         return definitions.load(ROOT / definitions.DEFINITIONS_PATH), ""
     except definitions.DefinitionsError as error:
@@ -139,7 +137,6 @@ def _proof_matches_pe(data: bytes, secs: dict[str, tuple[int, int, int, int]], p
 
 
 def check_replay_stream(engine_path: Path, root: Path = ROOT) -> tuple[str, str]:
-    """Verify engine2.dll has a reviewed replay_stream profile, generated row, and matching PE proof."""
     if not engine_path.is_file():
         return "n/a", ""
     digest = compatibility.hash_file(engine_path)
@@ -190,7 +187,6 @@ def check_replay_stream(engine_path: Path, root: Path = ROOT) -> tuple[str, str]
 
 
 def check_clock_drift_pattern(engine_path: Path) -> tuple[str, str]:
-    """Verify engine2.dll still matches native_clock_drift_win.hpp's dynamic ApplyClockDrift locator."""
     if not engine_path.is_file():
         return "n/a", ""
     data = engine_path.read_bytes()
@@ -297,11 +293,6 @@ def check_clock_drift_pattern(engine_path: Path) -> tuple[str, str]:
 
 
 def check_native_pin_surfaces(game_dir: Path, root: Path = ROOT) -> list[tuple[str, str, str, str]]:
-    """Audit per-build native feature pins outside manifest.json.
-
-    Returns rows of ``(label, module_name, state, detail)`` where ``state`` is
-    ``ok``, ``n/a``, ``STALE``, or ``ERROR``.
-    """
     rows: list[tuple[str, str, str, str]] = []
     client_path = game_dir / CLIENT
     engine_path = game_dir / ENGINE
@@ -315,15 +306,12 @@ def check_native_pin_surfaces(game_dir: Path, root: Path = ROOT) -> list[tuple[s
     sound_hash = compatibility.hash_file(sound_path) if sound_path.is_file() else None
     mesh_hash = compatibility.hash_file(mesh_path) if mesh_path.is_file() else None
 
-    # 1. Replay stream profile + PE read_header_fn proof.
     rs_state, rs_detail = check_replay_stream(engine_path, root=root)
     rows.append(("Replay stream (engine.replay_stream)", "engine2.dll", rs_state, rs_detail))
 
-    # 2. Demo clock drift guard dynamic pattern.
     cd_state, cd_detail = check_clock_drift_pattern(engine_path)
     rows.append(("Clock drift guard (native_clock_drift_win.hpp)", "engine2.dll", cd_state, cd_detail))
 
-    # 3. Engine layout & movie audio pins in bridge_win.cpp.
     bridge_hashes = _cpp_hashes(root / "native" / "src" / "bridge_win.cpp")
     if engine_hash is None:
         rows.append(("Engine layout / movie audio (bridge_win.cpp)", "engine2.dll", "n/a", ""))
@@ -333,7 +321,6 @@ def check_native_pin_surfaces(game_dir: Path, root: Path = ROOT) -> list[tuple[s
         rows.append(("Engine layout / movie audio (bridge_win.cpp)", "engine2.dll", "STALE",
                      f"  <- {engine_hash[:16]} missing from bridge_win.cpp"))
 
-    # 4. Reconstructed audio sound profile (dolly_sound_compat_generated.hpp + bridge_win.cpp).
     sound_gen_hashes = _cpp_hashes(root / "native" / "src" / "dolly_sound_compat_generated.hpp")
     if sound_hash is None:
         rows.append(("Sound capture (dolly_sound_compat_generated.hpp)", "soundsystem.dll", "n/a", ""))
@@ -348,7 +335,6 @@ def check_native_pin_surfaces(game_dir: Path, root: Path = ROOT) -> list[tuple[s
         rows.append(("Sound capture (dolly_sound_compat_generated.hpp)", "soundsystem.dll", "STALE",
                      f"  <- {sound_hash[:16]} missing from {', '.join(missing_in)}"))
 
-    # 5. Native effects Tier0 CVar setter (native_effects_win.hpp / bridge_win.cpp).
     effects_hashes = _cpp_hashes(root / "native" / "src" / "native_effects_win.hpp") | bridge_hashes
     if tier0_hash is None:
         rows.append(("Native effects CVar setter (native_effects_win.hpp)", "tier0.dll", "n/a", ""))
@@ -358,7 +344,6 @@ def check_native_pin_surfaces(game_dir: Path, root: Path = ROOT) -> list[tuple[s
         rows.append(("Native effects CVar setter (native_effects_win.hpp)", "tier0.dll", "STALE",
                      f"  <- {tier0_hash[:16]} missing from native_effects_win.hpp"))
 
-    # 6. Gameplay effects client table (native_gameplay_effects_win.hpp).
     gp_hashes = _cpp_hashes(root / "native" / "src" / "native_gameplay_effects_win.hpp")
     if client_hash is None:
         rows.append(("Gameplay effects table (native_gameplay_effects_win.hpp)", "client.dll", "n/a", ""))
@@ -368,7 +353,6 @@ def check_native_pin_surfaces(game_dir: Path, root: Path = ROOT) -> list[tuple[s
         rows.append(("Gameplay effects table (native_gameplay_effects_win.hpp)", "client.dll", "STALE",
                      f"  <- {client_hash[:16]} missing from native_gameplay_effects_win.hpp"))
 
-    # 7. Scene Sandbox client normalizer & drop shadows (kClientNormalizers).
     sandbox_cpp = root / "native" / "src" / "dolly_scene_sandbox_runtime_win.cpp"
     norm_hashes = _cpp_hashes(sandbox_cpp, block_pattern=r"kClientNormalizers\[\]\s*=\s*\{.*?\};")
     if client_hash is None:
@@ -379,7 +363,6 @@ def check_native_pin_surfaces(game_dir: Path, root: Path = ROOT) -> list[tuple[s
         rows.append(("Scene Sandbox light/shadow pins (kClientNormalizers)", "client.dll", "STALE",
                      f"  <- {client_hash[:16]} missing from kClientNormalizers"))
 
-    # 8. Scene Sandbox face morphs (kMeshSystemSha256s on meshsystem.dll).
     mesh_hashes = _cpp_hashes(sandbox_cpp, block_pattern=r"kMeshSystemSha256s\[\]\s*=\s*\{.*?\};")
     if mesh_hash is None:
         rows.append(("Scene Sandbox face morphs (kMeshSystemSha256s)", "meshsystem.dll", "n/a", ""))
@@ -436,8 +419,6 @@ def main(argv: list[str] | None = None) -> int:
     server_state = ("MISSING" if server_hash is None else
                     "KNOWN" if server_hash == server_pin else "CHANGED")
 
-    # The confetti/particle table is a separate compatibility surface: it is not
-    # in the module manifest, so a stale table would silently disable particles.
     particle_state = "n/a"
     particle_detail = ""
     client_path = game_dir / CLIENT

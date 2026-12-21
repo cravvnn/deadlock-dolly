@@ -8,13 +8,11 @@ import (
 // MaxDepth bounds a field path. Deadlock nests at most five deep; Source 2 allows eight.
 const MaxDepth = 8
 
-// Path is a decoded field path. Components are field or element indices.
 type Path struct {
 	N uint8
 	P [MaxDepth]uint16
 }
 
-// Less orders paths lexicographically, a prefix before its extensions.
 func (p Path) Less(q Path) bool {
 	n := p.N
 	if q.N < n {
@@ -28,7 +26,6 @@ func (p Path) Less(q Path) bool {
 	return p.N < q.N
 }
 
-// Prefix reports whether q extends p.
 func (p Path) Prefix(q Path) bool {
 	if q.N <= p.N {
 		return false
@@ -41,7 +38,6 @@ func (p Path) Prefix(q Path) bool {
 	return true
 }
 
-// Append returns p extended by one component.
 func (p Path) Append(v int) Path {
 	p.P[p.N] = uint16(v)
 	p.N++
@@ -59,26 +55,20 @@ func (p Path) String() string {
 	return b.String()
 }
 
-// Role is what a path addresses inside its field.
 type Role uint8
 
 const (
-	// RoleValue is a simple value or an array element.
 	RoleValue Role = iota
-	// RolePresence is a fixed table's pointer-present bit.
 	RolePresence
-	// RoleLength is a variable array or table length.
 	RoleLength
 )
 
-// Leaf is the field and decoder a path resolves to.
 type Leaf struct {
 	Field *Field
 	Dec   *Decoder
 	Role  Role
 }
 
-// Resolve finds the decoder for a path, following s2replay's decoderByPath rules.
 func (s *Serializer) Resolve(p Path) (Leaf, bool) {
 	return s.resolve(p, 0)
 }
@@ -119,7 +109,6 @@ func (f *Field) resolve(p Path, pos int) (Leaf, bool) {
 	return Leaf{Field: f, Dec: f.Dec}, true
 }
 
-// Name returns the dotted field name of a path, with zero-padded element indices.
 func (s *Serializer) PathName(p Path) string {
 	return strings.Join(s.names(p, 0), ".")
 }
@@ -166,7 +155,6 @@ func (f *Field) names(p Path, pos int) []string {
 	return parts
 }
 
-// PathOf resolves a dotted name such as "CBodyComponent.m_cellX" to its path.
 func (c *Class) PathOf(name string) (Path, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -252,7 +240,6 @@ type Guard struct {
 	Elem   uint16
 }
 
-// Guards lists the structural values a path depends on, outermost first.
 func (s *Serializer) Guards(p Path) []Guard {
 	var out []Guard
 	cur := s

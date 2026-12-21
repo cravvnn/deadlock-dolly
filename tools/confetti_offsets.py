@@ -30,7 +30,6 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 
-# Relocation-free prologues (identical across reviewed builds).
 CREATE = bytes.fromhex("4057415641574881ec90000000458bf1")
 CONTROL = bytes.fromhex("48895c24084889742410574883ec3049")
 TRANSFORM = bytes.fromhex("48895c24084889742410574883ec5049")
@@ -44,7 +43,6 @@ RELEASE_MASK = bytes([1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 1, 1, 1, 1, 0,
                       1, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1])
 _MANAGER_BYTES_LEN = 8
 _RELEASE_BYTES_LEN = 16
-# The transform wrapper is always this many bytes after the control wrapper.
 CONTROL_STRIDE = 0x1A0
 
 
@@ -82,7 +80,6 @@ def _u32(data: bytes, offset: int) -> int:
 
 
 def image_info(data: bytes) -> tuple[int, int, int, int]:
-    """Return (image_base, text_rva, text_file_ptr, text_size)."""
     e_lfanew = _u32(data, 0x3C)
     assert data[e_lfanew:e_lfanew + 4] == b"PE\0\0", "not a PE image"
     coff = e_lfanew + 4
@@ -125,7 +122,6 @@ class _Text:
             start = index + 1
 
     def masked(self, signature: bytes, mask: bytes) -> list[int]:
-        # Anchor on the first contiguous run of fixed bytes, then verify.
         prefix = next(i for i in range(len(signature)) if mask[i])
         prefix_end = prefix
         while prefix_end < len(signature) and mask[prefix_end]:
@@ -144,11 +140,6 @@ class _Text:
             start = index + 1
 
     def calls_in(self, rva: int, window: int = 0x50) -> list[int]:
-        """All direct call targets in the first ``window`` bytes of a function.
-
-        Scanning every ``E8`` and computing its relative target avoids trusting
-        an immediate byte that merely looks like the ``E8`` opcode.
-        """
         start = rva - self.base_rva
         targets = []
         for i in range(start, min(start + window, len(self.bytes) - 4)):
@@ -163,7 +154,6 @@ class _Text:
 
 
 def scan(client_path: Path) -> Row:
-    """Derive the confetti row from an installed client.dll (offline)."""
     text = _Text(Path(client_path).read_bytes())
     create = text.exact(CREATE)
     if len(create) != 1:
@@ -184,8 +174,6 @@ def scan(client_path: Path) -> Row:
     transform = resolve(text.exact(TRANSFORM), "transform")
     destroy = resolve(text.exact(DESTROY), "destroy")
     release = resolve(text.masked(RELEASE_SIG, RELEASE_MASK), "release")
-    # The control wrapper shares its prologue with two siblings; it is always
-    # exactly one stride before the transform wrapper (transform - control).
     control = transform - CONTROL_STRIDE
     if control not in text.exact(CONTROL):
         raise ValueError("derived control wrapper lacks the reviewed prologue")
@@ -222,7 +210,6 @@ def newest_row_matches(rows: list[Row], row: Row) -> bool:
 
 
 def append_row(source: str, row: Row) -> str:
-    """Return source with ``row`` appended to kBuilds and the count incremented."""
     start = source.index("kBuilds{{") + len("kBuilds{{")
     end = source.index("}};", start)
     source = source[:start] + source[start:end].rstrip() + "\n" + row.cpp() + "\n" + \

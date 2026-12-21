@@ -220,7 +220,6 @@ def _build_contact_sheet(entries: list[dict], out_png: Path) -> None:
 
 
 def _benchmark_blender_open(blend_path: Path) -> dict:
-    """Open the saved .blend in a fresh Blender process and measure open time + peak RAM."""
     blender_exe, _ = blender_export.find_blender()
     probe = (
         "import bpy, ctypes, json, os\n"

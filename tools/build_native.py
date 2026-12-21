@@ -29,7 +29,6 @@ REQUIRED_EXPORTS = {
     "DollyAtomicExchange32", "DollyAtomicExchange64", "DollyAtomicCompareExchange32",
     "dolly_render_vmdl_thumbnail",
 }
-# build_info.json flag -> the ctest that must have run for it to be true.
 RESULT_TESTS = {
     "native_path_tests_passed": "native_path_tests",
     "native_effect_tests_passed": "native_effect_tests",
@@ -45,7 +44,6 @@ RESULT_TESTS = {
 
 
 def verify_native_dll(path: Path) -> dict:
-    """Inspect PE architecture/exports without loading a DLL into Python."""
     import pefile
     image = pefile.PE(str(path), fast_load=True)
     try:
@@ -61,8 +59,6 @@ def verify_native_dll(path: Path) -> dict:
         exports = {symbol.name.decode("ascii") for symbol in symbols if symbol.name}
         if not REQUIRED_EXPORTS.issubset(exports):
             raise ValueError("DollyNative.dll is missing required bridge exports")
-        # The portable DLL is built with /MT: no separate Visual C++ runtime
-        # installation or copying arbitrary compiler DLLs into the game folder.
         imports = sorted(entry.dll.decode("ascii")
                          for entry in getattr(image, "DIRECTORY_ENTRY_IMPORT", []))
         if any(name.lower().startswith(("vcruntime", "msvcp", "libstdc++", "libgcc"))
@@ -75,7 +71,6 @@ def verify_native_dll(path: Path) -> dict:
 
 
 def runtime_files(root: Path) -> tuple[list[tuple[Path, Path]], dict]:
-    """Return an explicit runtime allowlist, rejecting missing/stale metadata."""
     native = Path(root) / "native"
     dll = native / DLL_RELATIVE
     recorder = native / AUDIO_RELATIVE
@@ -98,8 +93,6 @@ def runtime_files(root: Path) -> tuple[list[tuple[Path, Path]], dict]:
              (metadata, Path("build_info.json")),
              (confetti_pack, Path("assets/confetti/pak01_dir.vpk")),
              (ui_override_pack, Path("assets/ui/pak02_dir.vpk"))]
-    # Optional append-only capability: older validated packages still work,
-    # and new packages that declare the reader must ship its exact binary.
     if info.get('replay_index_sha256'):
         reader = native / REPLAY_INDEX_RELATIVE
         if not reader.is_file() or reader.is_symlink() or sha256(reader) != info['replay_index_sha256']:
@@ -109,7 +102,6 @@ def runtime_files(root: Path) -> tuple[list[tuple[Path, Path]], dict]:
         if not notice.is_file():
             raise ValueError('Replay reader license notice is missing')
         files.append((notice, Path('replay_index/THIRD_PARTY_NOTICES.txt')))
-    # Hero tracks read from the replay (s2replay): optional and append-only like the reader.
     if info.get('replay_tracks_sha256'):
         tracks = native / REPLAY_TRACKS_RELATIVE
         if not tracks.is_file() or tracks.is_symlink() or sha256(tracks) != info['replay_tracks_sha256']:
@@ -119,7 +111,6 @@ def runtime_files(root: Path) -> tuple[list[tuple[Path, Path]], dict]:
         if not notice.is_file():
             raise ValueError('Replay track reader license notice is missing')
         files.append((notice, Path('replay_tracks/THIRD_PARTY_NOTICES.txt')))
-    # The Fast Replay Engine's live replay server: optional and append-only like the readers.
     if info.get('replay_server_sha256'):
         server = native / REPLAY_SERVER_RELATIVE
         if not server.is_file() or server.is_symlink() or sha256(server) != info['replay_server_sha256']:
@@ -139,7 +130,6 @@ def runtime_files(root: Path) -> tuple[list[tuple[Path, Path]], dict]:
 
 
 def copy_native_runtime(root: Path, destination: Path) -> dict:
-    """Copy Dolly's verified DLL, particle pack, metadata and profiles."""
     files, report = runtime_files(root)
     destination = Path(destination)
     for source, relative in files:
@@ -163,7 +153,6 @@ def reject_game_binaries(bundle: Path) -> None:
 
 
 def declared_tests(cmake_lists: str) -> set[str]:
-    """Every add_test name in native/CMakeLists.txt, expanding foreach items."""
     loops: list[tuple[str, list[str]]] = []
     names: set[str] = set()
     for line in cmake_lists.splitlines():
@@ -196,14 +185,11 @@ def registered_tests(build: Path, root: Path) -> set[str]:
 
 
 def test_results(declared: set[str], registered: set[str], skipped: list[str]) -> dict:
-    """Derive build_info result flags from the tests that actually ran."""
     unknown = registered - declared
     if unknown:
         raise RuntimeError("Unrecognised native tests: " + ", ".join(sorted(unknown)))
     if not set(RESULT_TESTS.values()) <= declared:
         raise RuntimeError("A native result test is no longer declared in CMakeLists.txt")
-    # A declared test CMake did not register (CI omits the video tests) did not
-    # run, so record it as skipped rather than passing.
     skipped = list(skipped) + sorted(declared - registered - set(skipped))
     ran = registered - set(skipped)
     flags = {flag: test in ran for flag, test in RESULT_TESTS.items()}
@@ -211,7 +197,6 @@ def test_results(declared: set[str], registered: set[str], skipped: list[str]) -
 
 
 def check_ui_generated(root: Path) -> None:
-    """Refuse UI token headers or desktop art that drifted from their generators."""
     import build_ui_art
     import generate_ui_tokens
     src = Path(root) / "native" / "src"
@@ -229,7 +214,6 @@ def build_native(root: Path = ROOT) -> dict:
             or platform.machine().lower() not in {"amd64", "x86_64"}):
         raise RuntimeError("Build DollyNative.dll on Windows x64 using Visual Studio 2022")
     root = Path(root)
-    # Refuse stale/unreviewed generated data before deleting the last good DLL.
     check_generated(root)
     check_ui_generated(root)
     native = root / "native"
@@ -238,8 +222,6 @@ def build_native(root: Path = ROOT) -> dict:
     build = root / "build" / ("native-ninja" if use_ninja else "native-msvc")
     checks = root / "build" / "checks"
     checks.mkdir(parents=True, exist_ok=True)
-    # Explicitly bound build workers. Bare --parallel can leave hundreds of
-    # reusable worker processes on machines reporting an inflated CPU count.
     jobs = int(os.environ.get("DOLLY_BUILD_JOBS", "2"))
     if not 1 <= jobs <= 32:
         raise ValueError("DOLLY_BUILD_JOBS must be between 1 and 32")
@@ -249,27 +231,16 @@ def build_native(root: Path = ROOT) -> dict:
     compiler_launcher = os.environ.get("DOLLY_COMPILER_LAUNCHER", "").strip()
     metadata = native / "build_info.json"
     metadata.unlink(missing_ok=True)
-    # Force a relink. A shared library left from an earlier build can carry a
-    # timestamp that makes MSBuild treat the target as up to date even after the
-    # generated compat header changed, shipping a DLL whose compiled hash table
-    # disagrees with the manifest. Removing it guarantees the link runs.
     (native / DLL_RELATIVE).unlink(missing_ok=True)
     ctest = ["ctest", "--test-dir", str(build), "-C", "Release", "--output-on-failure",
              "--no-tests=error"]
     if test_jobs > 1:
         ctest += ["--parallel", str(test_jobs)]
-    # The H.264 encoder smoke test needs a machine that can sustain 120 FPS
-    # Media Foundation encoding. CI skips it (see native/CMakeLists.txt); a local
-    # builder can opt out the same way for machines that cannot.
     skipped_tests = []
     if os.environ.get("DOLLY_SKIP_VIDEO_SMOKE") == "1":
         skipped_tests.append("native_video_encoder_smoke")
-    # Explicit local exception after a machine watchdog fault. Never report a
-    # skipped graphics check as passing; preserve the omission in the bundle.
     if os.environ.get("DOLLY_SKIP_DEPTH_SCENE_SMOKE") == "1":
         skipped_tests.append("native_depth_scene_smoke")
-    # These WARP checks request the optional D3D11 debug layer. A desktop
-    # without Windows Graphics Tools cannot create that debug device.
     if os.environ.get("DOLLY_SKIP_PLAYER_MATTE_SMOKE") == "1":
         skipped_tests.append("native_player_matte_pass_tests")
     if os.environ.get("DOLLY_SKIP_PLAYER_VERTEX_GUARD_SMOKE") == "1":
@@ -281,7 +252,6 @@ def build_native(root: Path = ROOT) -> dict:
             "cmake", "-S", str(native), "-B", str(build), "-G", "Ninja",
             "-DCMAKE_C_COMPILER=cl", "-DCMAKE_CXX_COMPILER=cl",
             "-DCMAKE_BUILD_TYPE=Release", "-DBUILD_TESTING=ON",
-            # The weather shader generator runs on this interpreter, not whatever is on PATH.
             f"-DPython3_EXECUTABLE={sys.executable}",
         ]
         build_cmd = ["cmake", "--build", str(build), "--parallel", str(jobs)]
@@ -289,7 +259,6 @@ def build_native(root: Path = ROOT) -> dict:
         configure_cmd = [
             "cmake", "-S", str(native), "-B", str(build), "-G", generator,
             "-A", "x64", "-DBUILD_TESTING=ON",
-            # The weather shader generator runs on this interpreter, not whatever is on PATH.
             f"-DPython3_EXECUTABLE={sys.executable}",
         ]
         build_cmd = ["cmake", "--build", str(build), "--config", "Release", "--parallel", str(jobs),

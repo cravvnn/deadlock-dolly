@@ -37,8 +37,6 @@ DEFAULT_SMOKE_CANDIDATES = (
     ROOT / "native" / "build" / "Release" / "overlay_smoke.exe",
 )
 
-# Curated high-signal screens spanning all 4 DPI tiers (720p..2160p),
-# Unified Studio panels, Anim timeline, Curves, menus, and help cards.
 TRACKED_SCREENS: tuple[str, ...] = (
     "studio_nothing_selected_720p.ppm",
     "studio_nothing_selected_1080p.ppm",
@@ -60,8 +58,6 @@ TRACKED_SCREENS: tuple[str, ...] = (
     "stage39_anim_help_card_720p_warp.ppm",
 )
 
-# Normalized (x0, y0, x1, y1) ROIs catching toolbar, timeline ruler/gutter,
-# Library/Outliner, and right-edge inspector regressions.
 ROIS: dict[str, tuple[float, float, float, float]] = {
     "studio_toolbar": (0.28, 0.72, 0.72, 0.79),
     "anim_header_ruler": (0.19, 0.77, 0.81, 0.89),
@@ -81,7 +77,6 @@ DEFAULT_MAX_MEAN_DELTA = 1.25
 
 
 def read_ppm_rgb(path: Path) -> tuple[int, int, bytes]:
-    """Read a binary P6 PPM file without requiring Pillow."""
     raw = path.read_bytes()
     if not raw.startswith(b"P6"):
         raise ValueError(f"Unsupported PPM header in {path}")
@@ -105,7 +100,6 @@ def read_ppm_rgb(path: Path) -> tuple[int, int, bytes]:
     width, height, maxval = int(tokens[0]), int(tokens[1]), int(tokens[2])
     if maxval != 255 or width <= 0 or height <= 0:
         raise ValueError(f"Unsupported PPM geometry {width}x{height} maxval={maxval} in {path}")
-    # Exactly one whitespace byte separates maxval from raw RGB pixels.
     if pos < n and raw[pos] in b" \t\r\n":
         pos += 1
     expected = width * height * 3
@@ -123,7 +117,6 @@ def _grid_signature(
     gw: int,
     gh: int,
 ) -> list[list[float]]:
-    """Compute mean RGB per cell inside normalized ``box`` via strided sampling."""
     x0 = max(0, min(width - 1, int(round(box[0] * width))))
     y0 = max(0, min(height - 1, int(round(box[1] * height))))
     x1 = max(x0 + 1, min(width, int(round(box[2] * width))))
@@ -156,7 +149,6 @@ def _grid_signature(
 
 
 def _non_bg_ratio(width: int, height: int, pixels: bytes) -> float:
-    """Fraction of sampled pixels that differ from the top-left corner background."""
     mv = memoryview(pixels)
     br, bg, bb = mv[0], mv[1], mv[2]
     step_x = max(1, width // 160)
@@ -192,7 +184,6 @@ def compute_screen_signature(path: Path) -> dict:
 
 
 def _grid_delta(a: list[list[float]], b: list[list[float]]) -> tuple[float, float]:
-    """Return ``(mean_channel_delta, max_cell_delta)`` in 0..255 RGB units."""
     if len(a) != len(b) or not a:
         return 255.0, 255.0
     total = 0.0
@@ -284,7 +275,6 @@ def find_smoke_exe(explicit: Path | None = None) -> Path:
 
 
 def capture_screens(smoke_exe: Path, out_dir: Path) -> None:
-    """Run ``overlay_smoke.exe --rail-studio`` and ``--rail-anim`` into ``out_dir``."""
     out_dir.mkdir(parents=True, exist_ok=True)
     for flag in ("--rail-studio", "--rail-anim"):
         proc = subprocess.run(

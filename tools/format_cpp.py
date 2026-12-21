@@ -21,8 +21,6 @@ CLANG_FORMAT_VERSION = "18.1.8"
 OWNED_DIRS = ("native/include", "native/src", "native/tests")
 CPP_SUFFIXES = {".h", ".hpp", ".c", ".cc", ".cpp", ".cxx"}
 
-# Longest preprocessing-token spelling first. Literal contents are compared
-# byte-for-byte, including spaces, escape sequences and raw-string delimiters.
 RAW = re.compile(r'(?:u8|u|U|L)?R"([^\s()\\]{0,16})\(')
 QUOTED = re.compile(r'''(?:u8|u|U|L)?(?:"(?:\\[\s\S]|[^"\\\n])*"|'(?:\\[\s\S]|[^'\\\n])*')''')
 IDENTIFIER = re.compile(r"[A-Za-z_]\w*")
@@ -38,7 +36,6 @@ def owned_files(root: Path = ROOT) -> list[Path]:
     files = sorted(path for directory in OWNED_DIRS
                    for path in (root / directory).rglob("*")
                    if path.is_file() and path.suffix in CPP_SUFFIXES
-                   # Generators own these bytes; check_generated rejects any drift.
                    and not path.name.endswith("_generated.hpp"))
     if not files:
         raise ValueError("No owned C++ files found")
@@ -49,7 +46,6 @@ def owned_files(root: Path = ROOT) -> list[Path]:
 
 
 def token_fingerprint(source: str) -> list[tuple[str, str]]:
-    """Keep token boundaries, literals, comments and preprocessing line boundaries."""
     tokens = []
     offset = 0
     line_start = True
@@ -60,7 +56,6 @@ def token_fingerprint(source: str) -> list[tuple[str, str]]:
         if directive_start is not None:
             directive = source[directive_start:end].strip()
             if re.match(r"#\s*define\b", directive):
-                # Even whitespace can affect function-like macros/stringification.
                 tokens.append(("macro_definition", directive))
             include = re.match(r"#\s*include\s*([<\"].*?[>\"])", directive)
             if include:
@@ -181,7 +176,6 @@ def main() -> int:
             raise ValueError(f"Formatting is not idempotent: {path.relative_to(ROOT)}")
         if before != after:
             changes.append((path, before, after))
-    # Check the entire batch before touching sources, and detect concurrent edits.
     if args.write:
         for path, before, _ in changes:
             if path.read_bytes() != before:

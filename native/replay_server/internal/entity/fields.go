@@ -6,15 +6,11 @@ import (
 	"dolly/replay_server/internal/s2"
 )
 
-// Fields is an entity's field state: a tree indexed by path component. A component can hold a
-// value (V) and also be the prefix of deeper paths (K), as array lengths and table presence
-// bits are.
 type Fields struct {
 	V []s2.Value
 	K []*Fields
 }
 
-// Get returns the value at p.
 func (f *Fields) Get(p s2.Path) (s2.Value, bool) {
 	n := f
 	for i := 0; i < int(p.N)-1; i++ {
@@ -31,7 +27,6 @@ func (f *Fields) Get(p s2.Path) (s2.Value, bool) {
 	return n.V[c], true
 }
 
-// node returns the node holding p's last component, creating it.
 func (f *Fields) node(p s2.Path) *Fields {
 	n := f
 	for i := 0; i < int(p.N)-1; i++ {
@@ -65,9 +60,6 @@ func growV(v []s2.Value, n int) []s2.Value {
 	return out
 }
 
-// Set stores v at p, applying what the client does when a structural value changes: a
-// variable array or table shrinks to its new length, and a fixed table whose pointer is
-// cleared loses its contents.
 func (f *Fields) Set(p s2.Path, v s2.Value, role s2.Role) {
 	n := f.node(p)
 	c := int(p.P[p.N-1])
@@ -109,7 +101,6 @@ func clearK(k []*Fields) {
 	}
 }
 
-// Clone returns a deep copy; raw value bit strings are immutable and shared.
 func (f *Fields) Clone() *Fields {
 	if f == nil {
 		return nil
@@ -128,7 +119,6 @@ func (f *Fields) Clone() *Fields {
 	return out
 }
 
-// Walk visits every set value in path order: a component's own value before its children.
 func (f *Fields) Walk(fn func(p s2.Path, v s2.Value)) {
 	var p s2.Path
 	f.walk(&p, fn)
@@ -157,14 +147,12 @@ func (f *Fields) walk(p *s2.Path, fn func(p s2.Path, v s2.Value)) {
 	p.P[depth] = 0
 }
 
-// Count returns the number of set values.
 func (f *Fields) Count() int {
 	n := 0
 	f.Walk(func(s2.Path, s2.Value) { n++ })
 	return n
 }
 
-// Hash returns a hash of every path and value.
 func (f *Fields) Hash() uint64 {
 	h := uint64(0x9e3779b97f4a7c15)
 	f.Walk(func(p s2.Path, v s2.Value) {

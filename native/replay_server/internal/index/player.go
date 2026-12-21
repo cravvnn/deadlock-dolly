@@ -11,17 +11,13 @@ import (
 	"dolly/replay_server/internal/tables"
 )
 
-// Entities is one decoded svc_PacketEntities.
 type Entities struct {
 	Msg *protocol.CSVCMsg_PacketEntities
 	Ops []entity.Op
-	// Full marks a non-delta frame.
 	Full bool
-	// InFullPacket marks the frame of a DEM_FullPacket record.
 	InFullPacket bool
 }
 
-// Player applies playback records to entity and string-table state.
 type Player struct {
 	Schema    *s2.Schema
 	Tables    *tables.Tables
@@ -29,28 +25,20 @@ type Player struct {
 	Baselines *Baselines
 	Dec       entity.Decoder
 	msgs      []demofile.Message
-	// Tick is the record tick of the last applied record.
 	Tick uint32
-	// ServerTick is the server_tick of the last applied PacketEntities.
 	ServerTick uint32
-	// OnEntities runs after a PacketEntities is decoded and before it is applied.
 	OnEntities func(rec *demofile.Record, e *Entities) error
-	// OnMessage runs for every packet message, before it is applied.
 	OnMessage func(rec *demofile.Record, m demofile.Message, full bool) error
-	// OnTables runs after a DEM_FullPacket string-table snapshot is applied.
 	OnTables func(rec *demofile.Record, msg *protocol.CDemoStringTables) error
-	// Touched receives each entity index a PacketEntities changes.
 	Touched func(int32)
 }
 
-// NewPlayer returns a player starting from the signon state.
 func NewPlayer(sg *Signon) *Player {
 	ts := tables.Restore(sg.Tables)
 	b := &Baselines{Schema: sg.Schema, Tables: ts}
 	return &Player{Schema: sg.Schema, Tables: ts, Baselines: b, State: entity.NewState(sg.Schema, b)}
 }
 
-// Apply applies one record.
 func (p *Player) Apply(rec *demofile.Record) error {
 	if rec.Tick != demofile.SignonTick {
 		p.Tick = rec.Tick
@@ -132,7 +120,6 @@ func (p *Player) entities(rec *demofile.Record, pe *protocol.CSVCMsg_PacketEntit
 	isFull := !pe.GetLegacyIsDelta()
 	st := p.State
 	if isFull {
-		// A full frame decodes against an empty entity list.
 		st = entity.NewState(p.Schema, p.Baselines)
 	}
 	ops, err := p.Dec.Parse(st, data, int(pe.GetUpdatedEntries()))
@@ -152,7 +139,6 @@ func (p *Player) entities(rec *demofile.Record, pe *protocol.CSVCMsg_PacketEntit
 	return p.State.Apply(ops, p.Touched)
 }
 
-// ApplyMessage applies one stored entity or string-table message to a restored state.
 func ApplyMessage(st *entity.State, ts *tables.Tables, dec *entity.Decoder, m demofile.Message, serverTick *uint32) error {
 	switch m.Kind {
 	case MsgCreateStringTable:

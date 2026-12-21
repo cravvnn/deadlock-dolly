@@ -8,14 +8,12 @@ import (
 	"github.com/paralin/s2replay/protocol"
 )
 
-// rule rebases one protobuf field: a varint tick, a float time, or a nested message.
 type rule struct {
 	field int
 	kind  Kind
 	sub   []rule
 }
 
-// Message kinds with absolute times or ticks, and the fields that carry them.
 var messageRules = map[int32][]rule{
 	int32(protocol.NET_Messages_net_Tick):                                {{field: 1, kind: Tick}},
 	int32(protocol.EBaseGameEvents_GE_Source1LegacyGameEvent):            {{field: 4, kind: SignedTick}},
@@ -33,10 +31,8 @@ var messageRules = map[int32][]rule{
 	},
 }
 
-// HasMessageRule reports whether a packet message kind carries absolute times.
 func HasMessageRule(kind int32) bool { _, ok := messageRules[kind]; return ok }
 
-// Message rebases a packet message's payload. Messages without times come back unchanged.
 func (s Shift) Message(kind int32, data []byte) ([]byte, error) {
 	rules, ok := messageRules[kind]
 	if !ok || s.Ticks == 0 {
@@ -45,8 +41,6 @@ func (s Shift) Message(kind int32, data []byte) ([]byte, error) {
 	return s.patch(data, rules)
 }
 
-// ModifierEntry rebases an ActiveModifiers entry (CModifierTableEntry): last_applied_time is a
-// game time; duration is a span and stays.
 func (s Shift) ModifierEntry(data []byte) ([]byte, error) {
 	if s.Ticks == 0 {
 		return data, nil

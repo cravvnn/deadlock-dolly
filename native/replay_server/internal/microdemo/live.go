@@ -17,38 +17,24 @@ import (
 	"dolly/replay_server/internal/tables"
 )
 
-// LiveOptions configure a live stream.
 type LiveOptions struct {
-	// Start is the replay tick the stub opens on.
 	Start uint32
-	// IdleTicks is the number of empty ticks after the stub's opening frame: the window in
-	// which the game is paused and the stream buffer swapped in.
 	IdleTicks uint32
-	// Hide is the initial set of hidden class masks.
 	Hide index.Mask
-	// StripMessages lists packet message kinds never sent.
 	StripMessages map[int32]bool
-	// DeltaAttach syncs the client after the swap with a delta from the stub frame it last
-	// read instead of a non-delta frame.
 	DeltaAttach bool
-	// NoFlush never emits flush records, leaving re-created entities to the client's
-	// deferred destroys. Tests use it to reproduce the failure the flush prevents.
 	NoFlush bool
 }
 
-// Record is one DEM_Packet of the live stream. Tick is the output tick; the session picks
-// the demo tick written in the framing.
 type Record struct {
 	Kind       int32
 	Tick       uint32
 	ServerTick uint32
 	ReplayTick uint32
 	Payload    []byte
-	// Flush marks a flush record: an idle record that only moves server time forward.
 	Flush bool
 }
 
-// StubMark locates one record of the stub's idle window.
 type StubMark struct {
 	// End is the file offset just past the record.
 	End        int64
@@ -56,14 +42,11 @@ type StubMark struct {
 	ServerTick uint32
 }
 
-// StubInfo describes a written stub demo.
 type StubInfo struct {
 	Path string
-	// Base is the server tick of output tick 0.
 	Base      uint32
 	IdleTicks uint32
 	Bytes     int64
-	// Marks lists the opening packet and every idle packet in file order.
 	Marks []StubMark
 }
 
@@ -81,8 +64,6 @@ func (s *StubInfo) HandedAt(offset uint64) (StubMark, bool) {
 	return out, ok
 }
 
-// Live re-encodes the replay as a monotonic stream: a stub demo for playdemo, then one
-// record per call. Records are deltas against what the client already holds.
 type Live struct {
 	w          *writer
 	cap        *capture
@@ -93,13 +74,9 @@ type Live struct {
 	needSync      bool
 	attachSync    bool
 	postFlushSync bool
-	// deltaSync is LiveOptions.DeltaAttach.
 	deltaSync bool
 	noFlush   bool
-	// lineage names the run of records since the last jump: two snapshots of one lineage
-	// hold the replay state of contiguous playback, so one can be advanced to the other.
 	lineage, lineages uint64
-	// syncPrep is the prepared target of a sync that a flush record preceded.
 	syncPrep *PreparedSeek
 	// pendingRecs holds source records peeked for pendingRecsTick when a safety-net flush
 	// ran before consuming them, so the next Next() replays that exact tick instead of
@@ -109,8 +86,6 @@ type Live struct {
 	flushes         uint64
 }
 
-// LiveSnapshot is the client-side state after one record, used to rewind the stream when
-// unread records are discarded.
 type LiveSnapshot struct {
 	T, Replay  uint32
 	lastServer uint32
@@ -140,7 +115,6 @@ func (c *capture) Write(kind int32, tick uint32, payload []byte) (int64, error) 
 	return 0, nil
 }
 
-// markingWriter writes the stub file and records where each packet ends.
 type markingWriter struct {
 	f     *demofile.Writer
 	base  uint32
@@ -155,14 +129,11 @@ func (m *markingWriter) Write(kind int32, tick uint32, payload []byte) (int64, e
 	return off, err
 }
 
-// LiveBase returns the server tick the stream starts at: far enough past the replay's own
-// server ticks that every seek moves time forward.
 func LiveBase(ix *index.Index) uint32 {
 	offset := ix.Keyframes[0].ServerTick - ix.Keyframes[0].Tick
 	return max(ix.LastTick+offset+6400, 64000)
 }
 
-// NewLive prepares a stream. WriteStub must run before any record is produced.
 func NewLive(ix *index.Index, opt LiveOptions) (*Live, error) {
 	if opt.Start < ix.FirstTick {
 		opt.Start = ix.FirstTick
@@ -179,16 +150,11 @@ func NewLive(ix *index.Index, opt LiveOptions) (*Live, error) {
 	w.serverBase = uint32(base)
 	w.setHide(opt.Hide)
 	w.clientHide = opt.Hide
-	// Declare a multi-day length in the stub's CDemoFileInfo so CDemoPlayer never hits
-	// m_nPlaybackTicks and triggers an internal Demo Skipping rewind once the session
-	// runs past IdleTicks.
 	const liveDeclaredTicks = 100_000_000
 	w.opt = Options{Start: opt.Start, Ticks: opt.IdleTicks, DeclaredTicks: liveDeclaredTicks}
 	return &Live{w: w, cap: &capture{}, replay: opt.Start, deltaSync: opt.DeltaAttach, noFlush: opt.NoFlush}, nil
 }
 
-// WriteStub writes the stub demo: signon, the opening frame at the start tick and the idle
-// window, then DEM_Stop and DEM_FileInfo.
 func (l *Live) WriteStub(path string) (*StubInfo, error) {
 	w := l.w
 	f, err := demofile.Create(path)
@@ -251,9 +217,6 @@ func (l *Live) writeStub() (demofile.Header, error) {
 	return w.finish(w.opt.Ticks)
 }
 
-// idle writes output tick t with no entity changes (or, when resync is true after a
-// post-seek flush, an in-place resync of ActiveModifiers and entity rebased times/pose
-// ticks without tearing down live particles or sounds).
 func (w *writer) idle(t, r uint32, resync bool) error {
 	sh := w.shift(t, r)
 	w.pk.Reset()
@@ -283,23 +246,16 @@ func (w *writer) idle(t, r uint32, resync bool) error {
 	return w.packet(t)
 }
 
-// Stub returns the written stub.
 func (l *Live) Stub() *StubInfo { return l.stub }
 
-// Base returns the server tick of output tick 0.
 func (l *Live) Base() uint32 { return l.w.serverBase }
 
-// Replay returns the replay tick of the last record produced.
 func (l *Live) Replay() uint32 { return l.replay }
 
-// ServerTick returns the server tick of the last record produced.
 func (l *Live) ServerTick() uint32 { return l.w.emitted(l.t) }
 
-// AtEnd reports whether the stream has produced the replay's last tick.
 func (l *Live) AtEnd() bool { return l.replay >= l.w.ix.LastTick }
 
-// Attach starts the stream after the stub record with server tick handed, the last one the
-// game read before the swap.
 func (l *Live) Attach(handed uint32) error {
 	if l.stub == nil {
 		return errors.New("live: no stub written")
@@ -310,10 +266,6 @@ func (l *Live) Attach(handed uint32) error {
 	}
 	l.t = handed - base
 	l.w.lastServer = handed
-	// Idle ticks shifted the client's server_tick ahead of the opening frame's w.held
-	// (or attaching at tick 0 skipped idle tick 1's initial particle flush). Sync on the
-	// first Next unless a Seek supersedes it. The sync is a non-delta frame: it does not
-	// depend on which stub frame the client last applied before the buffer swap.
 	l.needSync = true
 	l.attachSync = true
 	l.pendingRecs = nil
@@ -340,7 +292,6 @@ func (l *Live) take() (Record, error) {
 	return r, nil
 }
 
-// Next produces the next replay tick. It returns false at the end of the replay.
 func (l *Live) Next() (Record, bool, error) {
 	if l.AtEnd() {
 		return Record{}, false, nil
@@ -382,7 +333,6 @@ func (l *Live) Next() (Record, bool, error) {
 		}
 	}
 	if !l.noFlush && w.watching(next) && w.recreatesIn(recs) {
-		// Preserve recs so the next call resyncs and applies this exact tick in place.
 		l.pendingRecs = recs
 		l.pendingRecsTick = l.replay + 1
 		r, err := l.flush()
@@ -399,9 +349,6 @@ func (l *Live) Next() (Record, bool, error) {
 	return r, err == nil, err
 }
 
-// flush produces an idle record whose server tick is past every pending deferred destroy:
-// the client drains its queue while the deleted slots are still empty. Entity times keep
-// their old shift, so the next record re-syncs.
 func (l *Live) flush() (Record, error) {
 	w := l.w
 	jump := w.flushTicks()
@@ -434,11 +381,6 @@ func (l *Live) SeekFlush(p *PreparedSeek) (Record, bool, error) {
 	return r, err == nil, err
 }
 
-// PostSeekFlush returns an idle flush record right after a backward seek that deleted
-// entities (l.replay < prevReplay && len(w.gone) > 0). Draining their deferred destroys
-// at the seek boundary (while also flushing w.pending particles at the post-flush curtime)
-// ensures forward playback from l.replay never fires a mid-playback +5 s curtime flush
-// jump that would expire client ragdolls and freeze/teardown player-tied FX.
 func (l *Live) PostSeekFlush(prevReplay uint32) (Record, bool, error) {
 	if l.noFlush || l.replay >= prevReplay || len(l.w.gone) == 0 {
 		return Record{}, false, nil
@@ -450,14 +392,8 @@ func (l *Live) PostSeekFlush(prevReplay uint32) (Record, bool, error) {
 	return r, err == nil, err
 }
 
-// Flushes returns the number of flush records produced.
 func (l *Live) Flushes() uint64 { return l.flushes }
 
-// Idle produces one keepalive tick at the current replay tick: net_Tick and an empty
-// entity delta (plus any pending post-seek particles), matching the stub's idle window so
-// CDemoPlayer's lookahead stays fed while entities hold still. Right after PostSeekFlush,
-// the first Idle resyncs entity timestamps and ActiveModifiers in place so the paused
-// frame matches the post-flush curtime without tearing down live particles.
 func (l *Live) Idle() (Record, error) {
 	l.t++
 	resync := l.postFlushSync
@@ -469,9 +405,6 @@ func (l *Live) Idle() (Record, error) {
 	return l.take()
 }
 
-// Seek produces a record that moves the client to replay tick to. snap bumps the
-// interpolation frame of moved entities so they do not slide. full sends a non-delta
-// frame, which the client applies whatever frame it holds.
 func (l *Live) Seek(to uint32, snap, full bool) (Record, error) {
 	p, err := l.PrepareSeek(to)
 	if err != nil {
@@ -480,25 +413,18 @@ func (l *Live) Seek(to uint32, snap, full bool) (Record, error) {
 	return l.SeekPrepared(p, snap, full)
 }
 
-// PreparedSeek is the replay state a seek moves to, built ahead of the seek record. It
-// depends only on the replay, not on what the client holds, so a session builds it while
-// the client still reads queued records and only then discards them.
 type PreparedSeek struct {
 	to   uint32
 	tg   *index.Target
 	tmpl *protocol.CSVCMsg_PacketEntities
 }
 
-// To returns the replay tick the seek moves to.
 func (p *PreparedSeek) To() uint32 { return p.to }
 
-// PrepareSeek builds the target of a seek to replay tick to. It does not change the stream
-// and may run on another goroutine while nothing else uses the Live.
 func (l *Live) PrepareSeek(to uint32) (*PreparedSeek, error) {
 	return l.w.prepare(to)
 }
 
-// SeekPrepared is Seek to a prepared target. A prepared target is used at most once.
 func (l *Live) SeekPrepared(p *PreparedSeek, snap, full bool) (Record, error) {
 	if p == nil || p.tg == nil {
 		return Record{}, errors.New("live: seek target missing or already used")
@@ -528,24 +454,17 @@ func (l *Live) SeekPrepared(p *PreparedSeek, snap, full bool) (Record, error) {
 	return l.take()
 }
 
-// SetHide changes the hidden class masks; the next Seek applies the difference.
 func (l *Live) SetHide(m index.Mask) { l.w.setHide(m) }
 
-// Hide returns the hidden class masks.
 func (l *Live) Hide() index.Mask { return l.w.hide }
 
-// SetFxFilter changes the particle systems withheld from the client. Later creates follow
-// it at once; the next Seek destroys what it now hides (released particles included) and
-// re-creates what it now shows.
 func (l *Live) SetFxFilter(f particles.Filter) {
 	l.w.fx = f
 	l.w.fxPurge = true
 }
 
-// FxFilter returns the particle filter.
 func (l *Live) FxFilter() particles.Filter { return l.w.fx }
 
-// Snapshot captures the client-side state after the last record.
 func (l *Live) Snapshot() *LiveSnapshot {
 	w := l.w
 	return &LiveSnapshot{T: l.t, Replay: l.replay, lastServer: w.lastServer, held: w.held,
@@ -557,20 +476,13 @@ func (l *Live) Snapshot() *LiveSnapshot {
 		postFlushSync: l.postFlushSync, lineage: l.lineage}
 }
 
-// RewindBase is the replay state of a snapshot built ahead of a rewind.
 type RewindBase struct {
 	lineage uint64
 	tg      *index.Target
 }
 
-// maxAdvance bounds the replay ticks a RewindBase is played forward to reach the snapshot a
-// rewind lands on; further than this, rebuilding from a keyframe is as cheap.
 const maxAdvance = 256
 
-// PrepareRewind builds the replay state of snapshot s. A session builds it for the record
-// the client last claimed, before discarding the rest; the client may claim a few more
-// meanwhile, and RewindFrom plays the base forward to whichever record it lands on. It does
-// not change the stream and may run on another goroutine while nothing else uses the Live.
 func (l *Live) PrepareRewind(s *LiveSnapshot) (*RewindBase, error) {
 	if s == nil {
 		return nil, errors.New("live: no snapshot")
@@ -582,13 +494,8 @@ func (l *Live) PrepareRewind(s *LiveSnapshot) (*RewindBase, error) {
 	return &RewindBase{lineage: s.lineage, tg: tg}, nil
 }
 
-// Rewind returns the stream to a snapshot: the records produced after it were discarded
-// before the client read them.
 func (l *Live) Rewind(s *LiveSnapshot) error { return l.RewindFrom(s, nil) }
 
-// RewindFrom is Rewind starting from a prepared base when the base belongs to the same run
-// of playback as s and is not past it; otherwise the state is rebuilt. A base is used at
-// most once.
 func (l *Live) RewindFrom(s *LiveSnapshot, base *RewindBase) error {
 	w, ix := l.w, l.w.ix
 	var tg *index.Target
@@ -630,8 +537,6 @@ func (l *Live) RewindFrom(s *LiveSnapshot, base *RewindBase) error {
 	return nil
 }
 
-// advanceTarget applies the replay's entity and string table messages of the ticks after
-// tg.Tick up to and including to.
 func advanceTarget(ix *index.Index, tg *index.Target, to uint32) error {
 	if to <= tg.Tick {
 		return nil
@@ -667,5 +572,4 @@ func advanceTarget(ix *index.Index, tg *index.Target, to uint32) error {
 	return nil
 }
 
-// Close releases the replay reader.
 func (l *Live) Close() { l.src.close() }

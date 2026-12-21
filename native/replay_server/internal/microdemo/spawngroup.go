@@ -9,8 +9,6 @@ import (
 	"dolly/replay_server/internal/index"
 )
 
-// clampSpawnGroupPayload rewrites Tickcount on a spawn-group message when it would sit in
-// the future of emitted server tick w.emitted(t), preserving all other bytes verbatim.
 func (w *writer) spawnGroupPayload(t uint32, kind int32, data []byte) []byte {
 	now := int32(w.emitted(t))
 	switch kind {
@@ -42,10 +40,6 @@ func (w *writer) spawnGroupPayload(t uint32, kind int32, data []byte) []byte {
 	return data
 }
 
-// emitOpeningSpawnGroups delivers every post-signon spawn-group message at or before start
-// tick r, and preloads dynamic non-level-transition resource spawn groups (worldname == "")
-// plus manifest/creation-sequence updates for already-loaded handles so seeking across the
-// timeline never hits a creation-sequence mismatch or missing manifest resource.
 func (w *writer) emitOpeningSpawnGroups(r uint32) {
 	msgs := w.ix.SpawnGroupMsgs
 	w.sgSent = make([]bool, len(msgs))
@@ -97,9 +91,6 @@ func (w *writer) emitOpeningSpawnGroups(r uint32) {
 				continue
 			}
 			h := ld.GetSpawngrouphandle()
-			// Pure dynamic resource manifests (heroes, items, abilities) carry no world
-			// name and no level transition; preload them at tick 0 when their handle is
-			// unique so their manifests stay resident across arbitrary seeks.
 			if !ld.GetLeveltransition() && ld.GetWorldname() == "" && postLoadCount[h] == 1 {
 				payload := w.spawnGroupPayload(0, sg.Kind, sg.Data)
 				w.add(sg.Kind, payload)
@@ -128,9 +119,6 @@ func (w *writer) emitOpeningSpawnGroups(r uint32) {
 	}
 }
 
-// emitSpawnGroupsThrough delivers every not-yet-sent post-signon spawn-group message with
-// Tick <= to ahead of a seek's PacketEntities so the client's creation sequence and
-// manifests always cover the destination tick.
 func (w *writer) emitSpawnGroupsThrough(t, to uint32) {
 	for i, sg := range w.ix.SpawnGroupMsgs {
 		if sg.Tick > to {
@@ -146,8 +134,6 @@ func (w *writer) emitSpawnGroupsThrough(t, to uint32) {
 	}
 }
 
-// handleLiveSpawnGroup deduplicates a spawn-group message encountered during normal
-// playback against w.sgSent so preloaded or seek-delivered spawn groups are never re-sent.
 func (w *writer) handleLiveSpawnGroup(t, r uint32, m demofile.Message) {
 	msgs := w.ix.SpawnGroupMsgs
 	matchedAny := false
@@ -173,8 +159,6 @@ func (w *writer) handleLiveSpawnGroup(t, r uint32, m demofile.Message) {
 	}
 }
 
-// handleLiveSpawnGroupUnload suppresses unloads of protected dynamic spawn groups so
-// seeking backward later still finds their resource manifests resident.
 func (w *writer) handleLiveSpawnGroupUnload(t uint32, m demofile.Message) {
 	if len(w.sgProtected) > 0 {
 		ul := &protocol.CNETMsg_SpawnGroup_Unload{}
@@ -185,9 +169,6 @@ func (w *writer) handleLiveSpawnGroupUnload(t uint32, m demofile.Message) {
 	w.add(m.Kind, w.spawnGroupPayload(t, m.Kind, m.Data))
 }
 
-// augmentDemoSpawnGroups appends preloaded post-opening dynamic CNETMsg_SpawnGroup_Load
-// messages to CDemoSpawnGroups so CDemoPlayer loads their manifests synchronously under
-// SetIgnorePacketsForResourceLoading(true) before tick 0 renders.
 func (w *writer) augmentDemoSpawnGroups(payload []byte) ([]byte, error) {
 	if len(w.sgPreloadedLoads) == 0 {
 		return payload, nil

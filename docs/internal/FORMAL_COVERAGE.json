@@ -12494,7 +12494,7 @@
     },
     {
       "path": "native/replay_server/cmd/DollyReplayServer/serve.go",
-      "sha256": "298bb44bbef5791bef6c6ce071bc50af396d88e540385153b9d4a171a18a16c2",
+      "sha256": "6be19e8f9c752d52976510029edbaac87b0261f396cc003ad60fffbb2e44db3e",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L05",
       "disposition": "child-job contract open",
@@ -12532,7 +12532,7 @@
     },
     {
       "path": "native/replay_server/internal/bitio/reader.go",
-      "sha256": "7c4b130c6ff8e28f496a068e12d7266744b527c1cc310e229a96a511802fdba5",
+      "sha256": "e77d5f631f6e6bc7f53a0932fd3a8368d3a19c8263caa845cec8e9d7b78c282f",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L05",
       "disposition": "child-job contract open",
@@ -12553,7 +12553,7 @@
     },
     {
       "path": "native/replay_server/internal/bitio/writer.go",
-      "sha256": "00652faa9472bc38df9a6663b6d6ad7d4a8341e02eb56f20a66148887679ad67",
+      "sha256": "13aed321f4a5090ec108387c11b7a4eeae81cc1bc12d11f92ac4160095a08612",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L05",
       "disposition": "child-job contract open",
@@ -12574,7 +12574,7 @@
     },
     {
       "path": "native/replay_server/internal/demofile/demofile.go",
-      "sha256": "cb1cdae88fcd761c08444b36942dadbba7bf9beb1cf7c9995cd7083e2fdb50ce",
+      "sha256": "56f553fe4199ac234bbe6e3a2617e54422cd4024f7639a94d4e1d376f7a67da3",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L05",
       "disposition": "child-job contract open",
@@ -12611,7 +12611,7 @@
     },
     {
       "path": "native/replay_server/internal/entity/encode.go",
-      "sha256": "1e554608c5d70fa3829d402b5f36a6f2e5e783c405690d7532d65ab34e37e10c",
+      "sha256": "9d7cc7ab0c36cabefc4885c56296b3db75080ddc0b89c702b14350430b865e24",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L05",
       "disposition": "child-job contract open",
@@ -12648,7 +12648,7 @@
     },
     {
       "path": "native/replay_server/internal/entity/fields.go",
-      "sha256": "87ee177ace3dbca94bd68b890d573f682b8498185ce43091c4bb3557e2c4c614",
+      "sha256": "e6ea6600d25ef17591fc6cbe6f1ed804e4ea8f08f1df89e049f485dc7888a1f1",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L05",
       "disposition": "child-job contract open",
@@ -12669,7 +12669,7 @@
     },
     {
       "path": "native/replay_server/internal/entity/flat.go",
-      "sha256": "85c05542114bf90f68ad67612924e217b2999c435bc5cf4925b85763c6a2f2db",
+      "sha256": "f98df07670e9149650240580c3c83a1e0689cf2fa5b2f8bf20d599d72c1fcbcc",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L05",
       "disposition": "child-job contract open",
@@ -12690,7 +12690,7 @@
     },
     {
       "path": "native/replay_server/internal/entity/pose.go",
-      "sha256": "f57545902a35099090ee10c7b2bca4fd9f682d786e7adf193265c3a38753c739",
+      "sha256": "bd22c5a980417a4503e6e27e29a70d46f303c4160caee484b89ca366b737cb63",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L05",
       "disposition": "child-job contract open",
@@ -12724,7 +12724,7 @@
     },
     {
       "path": "native/replay_server/internal/entity/state.go",
-      "sha256": "db407e6b88897ee496a78e26f4cb2c55c36216c0805ab456a633d4d5f60c13f6",
+      "sha256": "07d4191a9399efa30d5a92ca92d00abb6e2f40b046847839fc27e65b9d566463",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L05",
       "disposition": "child-job contract open",
@@ -12745,7 +12745,7 @@
     },
     {
       "path": "native/replay_server/internal/index/filter.go",
-      "sha256": "d8dc6bce3a93da8be915eb781d81a800f5a4785581ca7c7330aeeefd494e376d",
+      "sha256": "1c1bd1d5fa022f742e4917258508227a020ababd74b018771dd85bb7a07ab398",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L05",
       "disposition": "child-job contract open",
@@ -12766,7 +12766,7 @@
     },
     {
       "path": "native/replay_server/internal/index/index.go",
-      "sha256": "91a9744508fec7d6541b3606a82d650042ff0e35fb315ddd26dab08ac6e2dd58",
+      "sha256": "ec10737f55d140d7869563f9c2769c60faddb6ddb7dbaec2cb4f103d32b3fd46",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L05",
       "disposition": "child-job contract open",
@@ -12803,7 +12803,7 @@
     },
     {
       "path": "native/replay_server/internal/index/player.go",
-      "sha256": "897f79be1c573f72a2d4230273a649ea9ef0af47eee108004098f1a45ff7c06c",
+      "sha256": "e4d54001eca37bcf26bf8af5f700dac9451520b2c0bae940b9822d40c3a9c999",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L05",
       "disposition": "child-job contract open",
@@ -12824,7 +12824,7 @@
     },
     {
       "path": "native/replay_server/internal/index/replay.go",
-      "sha256": "1c81562391b7cc62fa2f6d35377ce71e3727ab329def5c9711b62faa94652c11",
+      "sha256": "388107c9c1c1b9f8223f3e50d8820162218bae1012c10859a3bf8092a776d402",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L05",
       "disposition": "child-job contract open",
@@ -12845,7 +12845,7 @@
     },
     {
       "path": "native/replay_server/internal/index/seek.go",
-      "sha256": "a43dea1e2b8b6c1070ddc10d4e53bac6f55094556d7901d0a57df31df287352c",
+      "sha256": "1288c9c683d83b5f97286858813e540d0c176f0ce946af99e8e94286d12ebdd6",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L05",
       "disposition": "child-job contract open",
@@ -12887,7 +12887,7 @@
     },
     {
       "path": "native/replay_server/internal/ipc/mapping_windows.go",
-      "sha256": "d8c1c98e8e8dcbd629056f7116bdfbfc0c3be0fb47c66747086110e385960a91",
+      "sha256": "6226f9587a468ad78b289a1fce236bc6429e90e9c216b63922de0c3dc847c5b3",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L05",
       "disposition": "child-job contract open",
@@ -12924,7 +12924,7 @@
     },
     {
       "path": "native/replay_server/internal/ipc/protocol.go",
-      "sha256": "70648457092a46112d01d779156195a177ff814eedd7387f6e4cfbe2e686760c",
+      "sha256": "5b31fd34c2f70bebe284bb5de06f7d24345d1062a10a3cb7a9aecc2294d1cc86",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L05",
       "disposition": "child-job contract open",
@@ -12946,7 +12946,7 @@
     },
     {
       "path": "native/replay_server/internal/ipc/ring.go",
-      "sha256": "459722239e8644e17e16c2f043e5dc9e4b37f50a6cd9df37fcc02bf922c7f0e2",
+      "sha256": "04561dbb96f02350b9db1ba1df74ffe97e256f81a04fba4a79cfd8724761cff7",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L05",
       "disposition": "child-job contract open",
@@ -12983,7 +12983,7 @@
     },
     {
       "path": "native/replay_server/internal/microdemo/deferred.go",
-      "sha256": "328ba515e923818ff3ef254dfdd1e3061b3c3fa291f8cd118b3724e4e5914d05",
+      "sha256": "3f47de1a4fa2eeefd0c269d5bb0004c81a8e56851248a18e644eeee63b9b061a",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L05",
       "disposition": "child-job contract open",
@@ -13020,7 +13020,7 @@
     },
     {
       "path": "native/replay_server/internal/microdemo/dormant.go",
-      "sha256": "3d9c7a4f1f2207b160a33d4bcdfd5f72725952e8d138572dc194be788569a75b",
+      "sha256": "7779a083739e96c1bf7ccf6dfe821b8daa6c4193447b629dae63fa874812ecf7",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L05",
       "disposition": "child-job contract open",
@@ -13057,7 +13057,7 @@
     },
     {
       "path": "native/replay_server/internal/microdemo/live.go",
-      "sha256": "132d5f080596205eabe4a67dc1dbc96e680e65b340de2e5bb3980c242f50c7fd",
+      "sha256": "26d7f4c9fa6365e230169128af7146c00b50aad2b764f4c51369b82ff06dbb1f",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L05",
       "disposition": "child-job contract open",
@@ -13079,7 +13079,7 @@
     },
     {
       "path": "native/replay_server/internal/microdemo/microdemo.go",
-      "sha256": "123b4aa0d51c12a61ea3a192780645d69c3dec247a67c98aef92602b73d922ad",
+      "sha256": "ff6e6320444eb3d09805bfc124120364b7720ee0c458202345868c45152281ad",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L05",
       "disposition": "child-job contract open",
@@ -13117,7 +13117,7 @@
     },
     {
       "path": "native/replay_server/internal/microdemo/spawngroup.go",
-      "sha256": "89a7bfd02f760daa37ed78a23266d3fb395d1e459d7a9414208f7740e2eaf7d5",
+      "sha256": "7ec3095af5d9466d9e064356225fbec3278a2bda1abc9181506f1a977789e003",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L05",
       "disposition": "child-job contract open",
@@ -13154,7 +13154,7 @@
     },
     {
       "path": "native/replay_server/internal/microdemo/verify.go",
-      "sha256": "2da6b3ff2ec9845181d08d5aebb01c4fefc202dccfba0e3014fdd8ffe7fb57b7",
+      "sha256": "1bd0c0bc2eea032576fbe26c674d2e99671968eb56b98e3d6631d5b1306e704e",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L05",
       "disposition": "child-job contract open",
@@ -13175,7 +13175,7 @@
     },
     {
       "path": "native/replay_server/internal/particles/client.go",
-      "sha256": "583776edf511e25995250b3c9ce2119175de74124707be7b76339ccc10826769",
+      "sha256": "d772c277a383ab2cf4808362ce4f44382d815ff381bf284701b3a170a3e798ce",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L05",
       "disposition": "child-job contract open",
@@ -13197,7 +13197,7 @@
     },
     {
       "path": "native/replay_server/internal/particles/filter.go",
-      "sha256": "429d6abc567ed9ae01a014dc010b626ec48dcf6a876ebc4d3041bea39dc598ee",
+      "sha256": "fb349bdd53462f0da97fe3020f0849d45f69c8c23fd450a3fe17b699a382d120",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L05",
       "disposition": "child-job contract open",
@@ -13237,7 +13237,7 @@
     },
     {
       "path": "native/replay_server/internal/particles/names.go",
-      "sha256": "0abaa09f8d37d26bfe18fb659e44656a07f11b7d831abae78a2d3a78ed021285",
+      "sha256": "c2133ea7cb7f581648ee0396640676b30ce9ae3f801fb5988e56458c0ceefede",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L05",
       "disposition": "child-job contract open",
@@ -13259,7 +13259,7 @@
     },
     {
       "path": "native/replay_server/internal/particles/particles.go",
-      "sha256": "6966963697945ba64543f170168a7b5a2f516328a6226d008d11703810694a07",
+      "sha256": "15ef5199cb32d1926dad2142efc563bd4342adfb1a718b228eec1756a41343fd",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L05",
       "disposition": "child-job contract open",
@@ -13296,7 +13296,7 @@
     },
     {
       "path": "native/replay_server/internal/rebase/messages.go",
-      "sha256": "27f8b7e4ee175f1a507335cc2335ec90293a94f08a3e7ff4d7aa42234c9b63fd",
+      "sha256": "dbcaa7e0acf70e824041cb6a877dd63dafb50761f4fcfeab705ce64c1abf7430",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L05",
       "disposition": "child-job contract open",
@@ -13317,7 +13317,7 @@
     },
     {
       "path": "native/replay_server/internal/rebase/rebase.go",
-      "sha256": "5ad77f9c04b480eec6dfdcdff4764396016eb3a127962824fefd2db20747d42a",
+      "sha256": "3f1bfab93ecd1d1b9931bd90483a2429699246b4452d2d5cfdbc32eeddc2444d",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L05",
       "disposition": "child-job contract open",
@@ -13354,7 +13354,7 @@
     },
     {
       "path": "native/replay_server/internal/s2/decoder.go",
-      "sha256": "19e6fdc511dcb755b751a683b0c764d9e0bad8d714e5a40de89268d2189085ac",
+      "sha256": "f43e4f58a32b1cf04168bbf367dddee2bb8027f609e227c0f13833fed4f94b0f",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L05",
       "disposition": "child-job contract open",
@@ -13375,7 +13375,7 @@
     },
     {
       "path": "native/replay_server/internal/s2/fieldpath.go",
-      "sha256": "4fea99381ad0c81e0d6f849e255c46fad2d889bd0500a7945b4241ee5b607dd8",
+      "sha256": "c9ce32a82691586294fb355404d1d94914da5841f222ea1778383a02ecc89d84",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L05",
       "disposition": "child-job contract open",
@@ -13396,7 +13396,7 @@
     },
     {
       "path": "native/replay_server/internal/s2/fpencode.go",
-      "sha256": "87288f95bbd2af9ca43ded20a0c28ecea306e801ef7ffc5e3c3f109d633f1329",
+      "sha256": "8af7678bdcd69ab06f9cf51e06c84fc0bd7f6a304aa487c3c8ea228fa16c5cbf",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L05",
       "disposition": "child-job contract open",
@@ -13417,7 +13417,7 @@
     },
     {
       "path": "native/replay_server/internal/s2/path.go",
-      "sha256": "d5a88ed66a01ae81677fa22cfac00b758ba9f10561182a956ba19c4561cbb9eb",
+      "sha256": "e676c536d5e90780535f59b49576ff31b2ff546b8bb20bb51d7e0346a5615f94",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L05",
       "disposition": "child-job contract open",
@@ -13475,7 +13475,7 @@
     },
     {
       "path": "native/replay_server/internal/s2/schema.go",
-      "sha256": "bc8e37d27eb3e4744a86e3c1c4bd7f05666ca48e520addeba8c2acaafc832da5",
+      "sha256": "6ac3d52b8d33d9a77321ce55382cfc30509dbcae9e50f01d958a6973c2602bd7",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L05",
       "disposition": "child-job contract open",
@@ -13496,7 +13496,7 @@
     },
     {
       "path": "native/replay_server/internal/sounds/sounds.go",
-      "sha256": "e1c2e12870e03885f3928a389e33f855d09f42db0d2ff14e7a4507373a9a5271",
+      "sha256": "0f03d9ce191fa937d6adfc64cbc26fdf430ca4144ef0684ffff1a7036cb48100",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L05",
       "disposition": "child-job contract open",
@@ -13582,7 +13582,7 @@
     },
     {
       "path": "native/replay_server/internal/stream/session.go",
-      "sha256": "2cbd974a59d707a5cb36657905780b0fd33b7704187ade74eb3fa6132c6bfe54",
+      "sha256": "f2c0e91c9640cb47be97725ad53b01a02f9eddf6d6bc6c6628c0c772ae10e9dc",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L05",
       "disposition": "child-job contract open",
@@ -13622,7 +13622,7 @@
     },
     {
       "path": "native/replay_server/internal/tables/tables.go",
-      "sha256": "62ba85e245a691d1f42aebbb93bb337b8decaa238e2087ad13f3413962deecf0",
+      "sha256": "ee31d179aa1cc1b0f018e3b49ed64507c2e452e9d1fdcccc3b5d685b092b3f49",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L05",
       "disposition": "child-job contract open",
@@ -13659,7 +13659,7 @@
     },
     {
       "path": "native/replay_server/internal/testdemo/testdemo.go",
-      "sha256": "bb7935591695893a777c8faca665822f3c1db9a32616decc2673b43f2d07ad51",
+      "sha256": "54621f10f086f514dddb96f77826d88ef6e96befae04282f902a215e18b26426",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L05",
       "disposition": "child-job contract open",
@@ -13675,7 +13675,7 @@
     },
     {
       "path": "native/replay_tracks/main.go",
-      "sha256": "1ad195f8b6637130e7befa4b89d52ccf2f37607b080265992ba2b20c222e7e45",
+      "sha256": "c65507dce296fabfcf486cbf48b351fe3099ece7569ecd8debd8a1601ddd9e75",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L05",
       "disposition": "child-job contract open",
@@ -13711,7 +13711,7 @@
     },
     {
       "path": "native/shaders/dolly_atmosphere.hlsl",
-      "sha256": "e25eef49f860fb4d40147a507a627bb95e2c8a5991ef30999dde8531385b57cb",
+      "sha256": "15acfebd9f864f2a83c940b95c95c8d382a55dfe57ae6b9cb0cf45f64098a5c4",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "value",
       "disposition": "no independent lifecycle",
@@ -13734,7 +13734,7 @@
     },
     {
       "path": "native/shaders/dolly_env_render.hlsl",
-      "sha256": "0d160a6f4498840844a9f6aafba61a8300afbd9b03b989c8334329d2b40f3a74",
+      "sha256": "8d2041297de101185836018d153918259317669e9dd7b3a8494132571882af58",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "value",
       "disposition": "no independent lifecycle",
@@ -13763,7 +13763,7 @@
     },
     {
       "path": "native/shaders/dolly_lens_rain.hlsl",
-      "sha256": "9475bce39d25e95bf99a1e99face66fd5e9ea89591064663a1b24de7857cc263",
+      "sha256": "136d8bdc4d2bdc53518931c13318e9b010ac6396a3eaa7195aa4e895ff2d4f69",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "value",
       "disposition": "no independent lifecycle",
@@ -13787,7 +13787,7 @@
     },
     {
       "path": "native/shaders/dolly_precip.hlsl",
-      "sha256": "fae7998c9f91e37977de89330389445d695ba0d090dd5beb07a6ff5195fa20f3",
+      "sha256": "326860cfe2cef7bfaa4f319ba50aa88be80037036a21b6fd8af447ae6f667099",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "value",
       "disposition": "no independent lifecycle",
@@ -13809,7 +13809,7 @@
     },
     {
       "path": "native/shaders/dolly_weather_view.hlsl",
-      "sha256": "8f700814bf29dc486d5440ed1adcd2ec5b9fdcc8a5621cbaf31edd29a8e13274",
+      "sha256": "f32adc9aa98af9c2711755d6b861c50a7b5fc5f866beec3172780b654cae4731",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "value",
       "disposition": "no independent lifecycle",
@@ -13830,7 +13830,7 @@
     },
     {
       "path": "native/shaders/dolly_wind_fluid.hlsl",
-      "sha256": "376c5cbcc176015c048050d2a8e4fcaf4d2f99f079fa3caefaa5a9e2dedd0a07",
+      "sha256": "bf8f06d05b1eddac55c0319d3e89b6ae63f41e31e014884858593c88d0fda4f4",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "value",
       "disposition": "no independent lifecycle",
@@ -18127,7 +18127,7 @@
     },
     {
       "path": "tools/blender_parity_check.py",
-      "sha256": "a9890f5a28461bc2622ff543d3c94a7a516291b2b584aff80c218478c4ab92b6",
+      "sha256": "fbd13bb356b659b21cb9c05afc769ce15eac38f200a37a14e5fddef1b4404fbd",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L05",
       "disposition": "developer tool",
@@ -18145,7 +18145,7 @@
     },
     {
       "path": "tools/build_desktop.py",
-      "sha256": "6315669c00004c0c3aa4a5063427aa80dafd3b0beeff494c230471b7a0ed8393",
+      "sha256": "1804fcfe925399008c67ee2ab88cab050af88e71ac3e2cb3a9b98c35ea03e21e",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L06",
       "disposition": "offline-tool scope",
@@ -18174,7 +18174,7 @@
     },
     {
       "path": "tools/build_native.py",
-      "sha256": "db42d3e3307a86db2b6ce62bc0d2ee2423911a955fb0237762956257e0f96cb5",
+      "sha256": "5d914354c06fd9b1eee3606b0d78f7cb20e2ab97c19184c998ff21de0bb3a03a",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L06",
       "disposition": "offline-tool scope",
@@ -18287,7 +18287,7 @@
     },
     {
       "path": "tools/build_ui_art.py",
-      "sha256": "a1995ccf5e376e85e86b0d2bd949915ca0f1fef7cfa805836445837173a00c24",
+      "sha256": "9eb8052230eb13da844ff318cb394c37966e2ef22592ab1715f57aad4d779846",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L06",
       "disposition": "offline-tool scope",
@@ -18354,7 +18354,7 @@
     },
     {
       "path": "tools/build_ui_override.py",
-      "sha256": "17415e1e6522c3aaa48bcc3d2bf5bee117e48e461688d34ad47f9345bfd54289",
+      "sha256": "ba9f22b7377d1c0dd6d16a55b5efa61dabce09467cad3eadc723990697e71c4d",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L06",
       "disposition": "offline-tool scope",
@@ -18385,7 +18385,7 @@
     },
     {
       "path": "tools/build_windows.py",
-      "sha256": "ff0c3fcd3582cf7ff95db502f47a8d23343d993bc7193ffd7da5242eb279c21e",
+      "sha256": "c0fd2a7657a07be4cb2c850913668c01c16358261820445a4399c36d8fac30fb",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L06",
       "disposition": "offline-tool scope",
@@ -18437,7 +18437,7 @@
     },
     {
       "path": "tools/capture_game_parity_refs.py",
-      "sha256": "4cd1ef31f78dfc12b331ba0e3c7602c1f59c39fe4da4d5cf8e88c67ca7454900",
+      "sha256": "fa3a06415e626b40bf7aa6a01f7a3956c6c169adfce87eb5d2b00baf2fcfe79b",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L05",
       "disposition": "developer tool",
@@ -18455,7 +18455,7 @@
     },
     {
       "path": "tools/check_game_update.py",
-      "sha256": "e1321aa1df8d1e2aa3b0499b7eff148ae019f68e589e19d0a17a6ebee565535f",
+      "sha256": "6526be67ced9e742eb17fba3d9f18ac85bde3d0be95326f04ca32f085e6e7b77",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L06",
       "disposition": "offline-tool scope",
@@ -18486,7 +18486,7 @@
     },
     {
       "path": "tools/check_release_notes.py",
-      "sha256": "c8bc19e43e98da73fa2d6504a78b7f807d3283e813b23db7231b1a6311324533",
+      "sha256": "075a60ec8301a45061215ee18dc3bb668cce70f702a9343a393b7dba3c317054",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L06",
       "disposition": "offline-tool scope",
@@ -18513,7 +18513,7 @@
     },
     {
       "path": "tools/check_tla.py",
-      "sha256": "aa1e962bd4999558f90a8bc7e386ceceb46ec3a42f84d17b746c0bbe93c0ae4a",
+      "sha256": "588c78022dab0a9005f12f93fea5c0fe4b84c54ad1232d044d8cd7bbb9b8a6ed",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L06",
       "disposition": "offline-tool scope",
@@ -18555,7 +18555,7 @@
     },
     {
       "path": "tools/check_visual_regressions.py",
-      "sha256": "9d3573e10b4d87f2c238c552dc9bbac759c93234135378727a9db0633dc910ec",
+      "sha256": "1cf6a936864c9d24de2271cdf30072ce7e57a24a3734bbe357d41f94db18ec2c",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "value",
       "disposition": "no independent lifecycle",
@@ -18569,7 +18569,7 @@
     },
     {
       "path": "tools/compile_weather_shaders.py",
-      "sha256": "48993e08e3c7364007d5771ac5259706db32c4631f257d19b1008f2df7911217",
+      "sha256": "f2a977077a5e46272f35b83c057141528e05db87b073dec638743c940961493c",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L06",
       "disposition": "offline-tool scope",
@@ -18625,7 +18625,7 @@
     },
     {
       "path": "tools/confetti_offsets.py",
-      "sha256": "0e40ab14d24e859561fb9ea5901ab88900f331bc8599e9b704858a9dc60d355d",
+      "sha256": "6422665f202d8900950020b7b6fbef5fb6a53aea9507c2c875e3a847960b1e7d",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L06",
       "disposition": "offline-tool scope",
@@ -18665,7 +18665,7 @@
     },
     {
       "path": "tools/derive_attach_fields.py",
-      "sha256": "4d949bd7f03853ab5353d6974340c3966cde187ce2ad94cbbeebbede63beffd6",
+      "sha256": "6f81624906dfca514707f2e6b2a2a1f2ffe602c12cfb54c98e8c4fedf97492be",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L06",
       "disposition": "offline-tool scope",
@@ -18692,7 +18692,7 @@
     },
     {
       "path": "tools/export_captured_audio.py",
-      "sha256": "469addd166c5e4d149647d3726f398b1d4c8de6bc296a94986a9ad529c3b2474",
+      "sha256": "853f027ec1d01ea27eb80e04ebe5555959478ef294794c931fa47e8265c6f482",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L06",
       "disposition": "offline-tool scope",
@@ -18742,7 +18742,7 @@
     },
     {
       "path": "tools/fetch_ffmpeg.py",
-      "sha256": "eefa90b89af852eb20b054b97c4c9e5ee41173b5aab449222e2f6dc4efba8845",
+      "sha256": "22e6be422a376aa918c663db245d5e8df2203a8baa2a1435afdbce42a3003fc3",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L06",
       "disposition": "offline-tool scope",
@@ -18775,7 +18775,7 @@
     },
     {
       "path": "tools/filter_captured_audio_window.py",
-      "sha256": "d1ef5c32112f7f71fbbab122172981cfc977526469c5a3381269f19c50aea926",
+      "sha256": "a03689b8718e6725b39586f7007a6e0ac0207ba26424679facc3b4a63d4793bb",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L06",
       "disposition": "offline-tool scope",
@@ -18820,7 +18820,7 @@
     },
     {
       "path": "tools/fit_reference_voices.py",
-      "sha256": "63199ca8cfabb2b55e7deb23ac84d2d31111963a8c939f21c1be3912dc4a7785",
+      "sha256": "39e768df16aeae69880482688dd952e2cc03b9a960d1dcf4e08c15de9849a2c3",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L06",
       "disposition": "offline-tool scope",
@@ -18849,7 +18849,7 @@
     },
     {
       "path": "tools/format_cpp.py",
-      "sha256": "3679ae4946c1a66e5dbaa78096750f41cbf78384b3b471b726760157a4984433",
+      "sha256": "22e138157a1915a5a9690deef6f1caf924bd9e24b59746b0f4e725631db61e60",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L06",
       "disposition": "offline-tool scope",
@@ -18880,7 +18880,7 @@
     },
     {
       "path": "tools/generate_compatibility.py",
-      "sha256": "d7bbf3a44dba07bf203c77b7f76e864cae20881409a905a40bc8e4ec2beeee32",
+      "sha256": "0067be9c3c08d55f3656ae88097c54947a9875e7d9bac1adc47860a3f75ce9fd",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L06",
       "disposition": "offline-tool scope",
@@ -18932,7 +18932,7 @@
     },
     {
       "path": "tools/generate_profile.py",
-      "sha256": "a84fd71bb693ef1bc0a74836409e2d3b49aa6c9f0fbe5d018ce3326820ee2e2e",
+      "sha256": "9e34c8900e872ad8950238cc72cb8949cbe5ede19aa24dbdcab2eae14a695d1d",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L06",
       "disposition": "offline-tool scope",
@@ -18981,7 +18981,7 @@
     },
     {
       "path": "tools/generate_sound_profile.py",
-      "sha256": "4ca64f5d07ee465cff3a14f15c0181bbfc66e62ad13c0b72c5f7345e00e4a4ad",
+      "sha256": "6b3358da141299cc4dd8755d8da39944d2df4a211cc6410b18e701dd4ad64355",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L06",
       "disposition": "offline-tool scope",
@@ -19012,7 +19012,7 @@
     },
     {
       "path": "tools/generate_ui_tokens.py",
-      "sha256": "6d26723487a6b02820d11d03f86db1adf374f83c3686fc72b16b864df741a097",
+      "sha256": "fb2ccea6e6b9ac91bd754977978219937d4008f33a32c0097b51d1f817f2815c",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L06",
       "disposition": "offline-tool scope",
@@ -19039,7 +19039,7 @@
     },
     {
       "path": "tools/publish_definitions.py",
-      "sha256": "ceee5ce27b2ecf3fc81d83fc065981a88c7a4cfac5ccc1ceddc67201de960bf7",
+      "sha256": "e44c3ecbcac20014804c5ce7667f7dd2f11f8ae6f07d1456b6c4dfdb68e2b340",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L06",
       "disposition": "offline-tool scope",
@@ -19085,7 +19085,7 @@
     },
     {
       "path": "tools/release_files.py",
-      "sha256": "24f52f4f7d232313e7c4f50e7d2728c0e227ccd9624a38bfe6e81280a2a7b313",
+      "sha256": "b6683c0dcc2dcba068dbfaf5b9301c435479e0e6932f764b91c3e8e8c7b35272",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L06",
       "disposition": "offline-tool scope",
@@ -19128,7 +19128,7 @@
     },
     {
       "path": "tools/release_status.py",
-      "sha256": "e03fe2041fff639a3105327605a8f7011ee5d85a582ee06066f0af2b98e63e8b",
+      "sha256": "d2472f15b9e48b34be35187b2d34faccf7f3d91f7b321b892bf3af2f203b74ea",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L06",
       "disposition": "offline-tool scope",
@@ -19161,7 +19161,7 @@
     },
     {
       "path": "tools/rig_presets.py",
-      "sha256": "dc7aae11ee5579e08e4c87c4d26f13d6dece1108e6e2882ae62781eefb81692c",
+      "sha256": "dac81ea029c2d2fde87fe80bac89699e402f4e7dd68ac59610dd041fca751c9d",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L06",
       "disposition": "offline-tool scope",
@@ -19217,7 +19217,7 @@
     },
     {
       "path": "tools/score_blender_parity.py",
-      "sha256": "14475888e0fb30d4e983afc5809ead6004eae52fc290e562815a6a68b5ae60e1",
+      "sha256": "6fd7a76f3c81c44da6e03c2466c34f9deb8e940cb8f738effc8bdf7d384bbb8d",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L05",
       "disposition": "developer tool",
@@ -19235,7 +19235,7 @@
     },
     {
       "path": "tools/stage_ci_release.py",
-      "sha256": "09b3235e1f1267858c5d5ed4e127113878361bed50e6c82d558c8cba89a75847",
+      "sha256": "7cef9116ffbf34d5b29011e63cd896a3db1e06bb45970254dea0eb266a066a53",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L06",
       "disposition": "offline-tool scope",
@@ -19302,7 +19302,7 @@
     },
     {
       "path": "tools/update_game.py",
-      "sha256": "6128cfc6c9f07629890515459a1bb3839c8012ae20c2f9fc8075e0dae1d7228f",
+      "sha256": "8bc121513dafff9f896907ea36c68774615c53b8bcb6d56949555deb86539e0e",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L06",
       "disposition": "offline-tool scope",
@@ -20333,7 +20333,7 @@
       "instances": [
         "AssetEnvironmentApi"
       ],
-      "owner_utf8_lf_sha256": "469addd166c5e4d149647d3726f398b1d4c8de6bc296a94986a9ad529c3b2474"
+      "owner_utf8_lf_sha256": "853f027ec1d01ea27eb80e04ebe5555959478ef294794c931fa47e8265c6f482"
     },
     "tools/AssetFailure.tla": {
       "path": "tools/export_captured_audio.py",
@@ -20344,7 +20344,7 @@
       "instances": [
         "AssetFailureApi"
       ],
-      "owner_utf8_lf_sha256": "469addd166c5e4d149647d3726f398b1d4c8de6bc296a94986a9ad529c3b2474"
+      "owner_utf8_lf_sha256": "853f027ec1d01ea27eb80e04ebe5555959478ef294794c931fa47e8265c6f482"
     },
     "tools/ReleasePublishOrder.tla": {
       "path": "tools/release_files.py",
@@ -20355,7 +20355,7 @@
       "instances": [
         "ReleasePublishOrderApi"
       ],
-      "owner_utf8_lf_sha256": "24f52f4f7d232313e7c4f50e7d2728c0e227ccd9624a38bfe6e81280a2a7b313"
+      "owner_utf8_lf_sha256": "b6683c0dcc2dcba068dbfaf5b9301c435479e0e6932f764b91c3e8e8c7b35272"
     },
     "tools/VoiceWindowReuse.tla": {
       "path": "tools/filter_captured_audio_window.py",
@@ -20366,7 +20366,7 @@
       "instances": [
         "VoiceWindowReuseApi"
       ],
-      "owner_utf8_lf_sha256": "d1ef5c32112f7f71fbbab122172981cfc977526469c5a3381269f19c50aea926"
+      "owner_utf8_lf_sha256": "a03689b8718e6725b39586f7007a6e0ac0207ba26424679facc3b4a63d4793bb"
     },
     "tools/WindowCreate.tla": {
       "path": "tools/filter_captured_audio_window.py",
@@ -20377,7 +20377,7 @@
       "instances": [
         "WindowCreateApi"
       ],
-      "owner_utf8_lf_sha256": "d1ef5c32112f7f71fbbab122172981cfc977526469c5a3381269f19c50aea926"
+      "owner_utf8_lf_sha256": "a03689b8718e6725b39586f7007a6e0ac0207ba26424679facc3b4a63d4793bb"
     },
     "dolly/ReplayToStageTransition.tla": {
       "path": "dolly/controller.py",

@@ -7,7 +7,6 @@ import (
 	"io"
 )
 
-// Control ops. Requests and replies are newline-delimited JSON objects on the pipe.
 const (
 	OpOpen      = "open"
 	OpSeek      = "seek"
@@ -19,8 +18,6 @@ const (
 	OpSetExport = "set_export"
 	OpStatus    = "status"
 	OpClose     = "close"
-	// OpSetFxFilter withholds particle systems (hide_all, hidden, solo); OpFxList lists the
-	// systems showing around the handed tick.
 	OpSetFxFilter = "set_fx_filter"
 	OpFxList      = "fx_list"
 )
@@ -35,7 +32,6 @@ type Request struct {
 	ReplaySHA256 string  `json:"replay_sha256,omitempty"`
 	ReplayTick   *uint32 `json:"replay_tick,omitempty"`
 	Snap         *bool   `json:"snap,omitempty"`
-	// Full makes a seek send a non-delta entity frame.
 	Full     bool    `json:"full,omitempty"`
 	Rate     float64 `json:"rate,omitempty"`
 	Count    uint32  `json:"count,omitempty"`
@@ -43,22 +39,17 @@ type Request struct {
 	OutTick  uint32  `json:"out_tick,omitempty"`
 	Enabled  *bool   `json:"enabled,omitempty"`
 	HideMask *uint32 `json:"hide_mask,omitempty"`
-	// FX filter: HideAll withholds every particle, Hidden the listed systems (resource
-	// ids), Solo (not zero) every system but one.
 	HideAll *bool    `json:"hide_all,omitempty"`
 	Hidden  []uint64 `json:"hidden,omitempty"`
 	Solo    uint64   `json:"solo,omitempty"`
 }
 
-// Reply answers one request. Fields beyond OK/Error depend on the op.
 type Reply struct {
 	OK    bool   `json:"ok"`
 	Op    string `json:"op"`
 	Seq   uint32 `json:"seq,omitempty"`
 	Error string `json:"error,omitempty"`
-	// Stale marks a request ignored because a newer seq or epoch was already applied.
 	Stale bool `json:"stale,omitempty"`
-	// Pending marks a seek stored until the game attaches the stream.
 	Pending bool   `json:"pending,omitempty"`
 	Status  any    `json:"status,omitempty"`
 	Info    any    `json:"info,omitempty"`
@@ -67,10 +58,8 @@ type Reply struct {
 	Fx      any    `json:"fx,omitempty"`
 }
 
-// MaxRequestBytes bounds one request line.
 const MaxRequestBytes = 64 << 10
 
-// Conn reads requests and writes replies.
 type Conn struct {
 	r *bufio.Reader
 	w io.Writer
@@ -81,7 +70,6 @@ func NewConn(rw io.ReadWriter) *Conn {
 	return &Conn{r: bufio.NewReaderSize(rw, 4096), w: rw}
 }
 
-// ReadRequest returns the next request, or io.EOF when the client closed the pipe.
 func (c *Conn) ReadRequest() (*Request, error) {
 	var line []byte
 	for {
@@ -104,7 +92,6 @@ func (c *Conn) ReadRequest() (*Request, error) {
 	return req, nil
 }
 
-// WriteReply writes one reply line.
 func (c *Conn) WriteReply(r *Reply) error {
 	b, err := json.Marshal(r)
 	if err != nil {

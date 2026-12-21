@@ -26,7 +26,6 @@ from dolly import attach_camera  # noqa: E402  (path setup precedes the import)
 
 
 def collect_layouts(pairs: list[tuple[str, Path]], directory: Path | None) -> dict[str, str]:
-    """Read named layouts and every ``<Class>.txt`` in a folder."""
     layouts: dict[str, str] = {}
     for name, path in pairs:
         layouts[name] = Path(path).read_text(encoding="utf-8", errors="replace")

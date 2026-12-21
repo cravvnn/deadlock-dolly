@@ -1,14 +1,11 @@
-// Sky swap and fog layer passes (atmosphere::RendererDX11).
-// Compiled at build time by tools/compile_weather_shaders.py.
-
 cbuffer Constants : register(b0) {
     row_major float4x4 invViewProj;
-    float4 cameraPos;  // xyz world position, w 1 = reversed-Z
-    float4 screenInfo; // x width, y height, z 1/width, w 1/height
-    float4 mode;       // x 1 = gpuView, y sky source (1 panorama, 2 cube), z 1 = tone-map, w 1 = encode
-    float4 extraA;     // sky: x yaw (radians), y exposure. fog: rgb colour, a opacity
-    float4 extraB;     // fog: x start, y end, z height falloff (per unit), w 1 = clear indoors
-    float4 extraC;     // sky: rgb tint. fog: xy grid origin, zw grid inv span
+    float4 cameraPos;
+    float4 screenInfo;
+    float4 mode;
+    float4 extraA;
+    float4 extraB;
+    float4 extraC;
 };
 Texture2D<float> sceneDepth : register(t0);
 Texture2D<float4> panorama : register(t1);
@@ -87,18 +84,13 @@ float4 SkyPS(VSOut i) : SV_Target {
     if (!IsSky(ReadDepthPx(px)))
         discard;
     float3 d = RayDir(px);
-    // Turn the sky about world up by the yaw.
     float s, c;
     sincos(extraA.x, s, c);
     float3 r = float3(c * d.x + s * d.y, -s * d.x + c * d.y, d.z);
     float3 color;
     if (mode.y > 1.5) {
-        // Source 2 sky cubes are authored Z-up and looked up with the world direction as
-        // is (checked against the stock skies: horizon level, zenith up).
         color = cube.SampleLevel(wrapSampler, r, 0).rgb;
     } else {
-        // The usual panorama layout: world +X (forward at yaw 0) in the middle column,
-        // turning right (toward -Y) to the right.
         float az = (abs(r.x) + abs(r.y) > 1e-6) ? atan2(r.y, r.x) : 0.0;
         float u = frac(0.5 - az / (2.0 * kPi) + 1.0);
         float v = acos(clamp(r.z, -1.0, 1.0)) / kPi;

@@ -1,5 +1,3 @@
-// Package bitio reads and writes the little-endian, low-bit-first bit streams Source 2 uses
-// inside packet payloads: entity data, string-table data and packet message framing.
 package bitio
 
 import (
@@ -14,27 +12,20 @@ var (
 	ErrStringTooLong = errors.New("bitio: string longer than limit")
 )
 
-// Reader reads bits from buf starting at bit position pos. Position is absolute, so a caller
-// can record where a value starts and ends and copy that span verbatim.
 type Reader struct {
 	buf []byte
 	pos int
 	end int
 }
 
-// NewReader returns a reader over every bit of buf.
 func NewReader(buf []byte) *Reader { return &Reader{buf: buf, end: len(buf) * 8} }
 
-// Reset points r at buf from bit 0.
 func (r *Reader) Reset(buf []byte) { r.buf, r.pos, r.end = buf, 0, len(buf)*8 }
 
-// Buf returns the underlying buffer.
 func (r *Reader) Buf() []byte { return r.buf }
 
-// Pos returns the absolute bit position of the next read.
 func (r *Reader) Pos() int { return r.pos }
 
-// Remaining returns the number of unread bits.
 func (r *Reader) Remaining() int { return r.end - r.pos }
 
 // Seek moves the read position to an absolute bit offset.
@@ -46,7 +37,6 @@ func (r *Reader) Seek(pos int) error {
 	return nil
 }
 
-// Skip advances n bits.
 func (r *Reader) Skip(n int) error {
 	if n < 0 || n > r.end-r.pos {
 		return ErrOverflow
@@ -74,7 +64,6 @@ func peek64(buf []byte, pos int) uint64 {
 	return v
 }
 
-// Bits64 returns n (0..64) bits of buf starting at absolute bit pos.
 func Bits64(buf []byte, pos, n int) uint64 {
 	if n == 0 {
 		return 0
@@ -86,7 +75,6 @@ func Bits64(buf []byte, pos, n int) uint64 {
 	return v
 }
 
-// ReadBits64 reads n (0..64) bits.
 func (r *Reader) ReadBits64(n int) (uint64, error) {
 	if n < 0 || n > 64 || n > r.end-r.pos {
 		return 0, ErrOverflow
@@ -96,7 +84,6 @@ func (r *Reader) ReadBits64(n int) (uint64, error) {
 	return v, nil
 }
 
-// ReadBits reads n (0..32) bits.
 func (r *Reader) ReadBits(n int) (uint32, error) {
 	if n > 32 {
 		return 0, ErrOverflow
@@ -105,7 +92,6 @@ func (r *Reader) ReadBits(n int) (uint32, error) {
 	return uint32(v), err
 }
 
-// ReadBool reads one bit.
 func (r *Reader) ReadBool() (bool, error) {
 	if r.pos >= r.end {
 		return false, ErrOverflow
@@ -115,7 +101,6 @@ func (r *Reader) ReadBool() (bool, error) {
 	return v, nil
 }
 
-// ReadByte reads eight bits.
 func (r *Reader) ReadByte() (byte, error) {
 	v, err := r.ReadBits64(8)
 	return byte(v), err
@@ -139,8 +124,6 @@ func (r *Reader) ReadBytes(n int) ([]byte, error) {
 	return b, nil
 }
 
-// ReadBitsAsBytes reads n bits into a fresh slice, low bit first; unused high bits of the
-// last byte are zero.
 func (r *Reader) ReadBitsAsBytes(n int) ([]byte, error) {
 	if n < 0 || n > r.end-r.pos {
 		return nil, ErrOverflow
@@ -166,22 +149,18 @@ func CopyBits(dst []byte, src []byte, pos, n int) []byte {
 	return dst
 }
 
-// ReadLEUint32 reads a little-endian uint32.
 func (r *Reader) ReadLEUint32() (uint32, error) {
 	v, err := r.ReadBits64(32)
 	return uint32(v), err
 }
 
-// ReadLEUint64 reads a little-endian uint64.
 func (r *Reader) ReadLEUint64() (uint64, error) { return r.ReadBits64(64) }
 
-// ReadFloat32 reads an IEEE 754 binary32.
 func (r *Reader) ReadFloat32() (float32, error) {
 	v, err := r.ReadLEUint32()
 	return math.Float32frombits(v), err
 }
 
-// ReadUvarint32 reads a base-128 varint of at most five bytes.
 func (r *Reader) ReadUvarint32() (uint32, error) {
 	var x uint32
 	var s uint
@@ -202,7 +181,6 @@ func (r *Reader) ReadUvarint32() (uint32, error) {
 	return 0, ErrInvalidVarint
 }
 
-// ReadUvarint64 reads a base-128 varint of at most ten bytes.
 func (r *Reader) ReadUvarint64() (uint64, error) {
 	var x uint64
 	var s uint
@@ -223,25 +201,20 @@ func (r *Reader) ReadUvarint64() (uint64, error) {
 	return 0, ErrInvalidVarint
 }
 
-// ReadVarint32 reads a zigzag-encoded signed varint.
 func (r *Reader) ReadVarint32() (int32, error) {
 	v, err := r.ReadUvarint32()
 	return UnZigZag32(v), err
 }
 
-// ReadVarint64 reads a zigzag-encoded signed 64-bit varint.
 func (r *Reader) ReadVarint64() (int64, error) {
 	v, err := r.ReadUvarint64()
 	return int64(v>>1) ^ -int64(v&1), err
 }
 
-// UnZigZag32 decodes a zigzag value.
 func UnZigZag32(v uint32) int32 { return int32(v>>1) ^ -int32(v&1) }
 
-// ZigZag32 encodes a signed value with zigzag.
 func ZigZag32(v int32) uint32 { return uint32(v<<1) ^ uint32(v>>31) }
 
-// ReadUBitVar reads Valve's ubitvar: six bits whose top two select 0, 4, 8 or 28 more bits.
 func (r *Reader) ReadUBitVar() (uint32, error) {
 	v, err := r.ReadBits(6)
 	if err != nil {
@@ -278,10 +251,8 @@ func (r *Reader) ReadUBitVarFP() (int, error) {
 	return int(v), err
 }
 
-// ReadString reads a NUL-terminated string.
 func (r *Reader) ReadString() (string, error) { return r.ReadStringMax(1 << 20) }
 
-// ReadStringMax reads a NUL-terminated string of at most max bytes.
 func (r *Reader) ReadStringMax(max int) (string, error) {
 	b := make([]byte, 0, 32)
 	for {
@@ -306,7 +277,6 @@ type Coord struct {
 	Int, Frac            uint32
 }
 
-// ReadCoordRaw reads a coordinate without converting it to a float.
 func (r *Reader) ReadCoordRaw() (Coord, error) {
 	var c Coord
 	var err error
@@ -333,7 +303,6 @@ func (r *Reader) ReadCoordRaw() (Coord, error) {
 	return c, err
 }
 
-// Float returns the coordinate's value.
 func (c Coord) Float() float32 {
 	var v float32
 	if c.HasInt {
@@ -348,7 +317,6 @@ func (c Coord) Float() float32 {
 	return v
 }
 
-// ReadCoord reads a coordinate as a float.
 func (r *Reader) ReadCoord() (float32, error) {
 	c, err := r.ReadCoordRaw()
 	return c.Float(), err
@@ -360,7 +328,6 @@ type Normal struct {
 	V   uint32
 }
 
-// ReadNormalRaw reads a sign bit and an 11-bit magnitude.
 func (r *Reader) ReadNormalRaw() (Normal, error) {
 	var n Normal
 	var err error
@@ -371,7 +338,6 @@ func (r *Reader) ReadNormalRaw() (Normal, error) {
 	return n, err
 }
 
-// Float returns the component's value.
 func (n Normal) Float() float32 {
 	v := float32(n.V) * float32(1.0/(float32(1<<11)-1.0))
 	if n.Neg {
@@ -380,19 +346,15 @@ func (n Normal) Float() float32 {
 	return v
 }
 
-// ReadAngle reads an n-bit angle as a raw integer.
 func (r *Reader) ReadAngle(n int) (uint32, error) { return r.ReadBits(n) }
 
-// AngleFloat converts an n-bit raw angle to degrees.
 func AngleFloat(v uint32, n int) float32 { return float32(v) * 360.0 / float32(uint64(1)<<uint(n)) }
 
-// QAnglePrecise is the raw form of a qangle_precise value: per-axis presence and 20-bit angles.
 type QAnglePrecise struct {
 	Has [3]bool
 	V   [3]uint32
 }
 
-// ReadQAnglePrecise reads three presence bits and the present 20-bit angles.
 func (r *Reader) ReadQAnglePrecise() (QAnglePrecise, error) {
 	var q QAnglePrecise
 	for i := range q.Has {

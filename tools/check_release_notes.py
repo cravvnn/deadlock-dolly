@@ -18,16 +18,11 @@ def validate_publish_body(body: str, version: str) -> list[dict[str, str]]:
     heading, marker = f"### Deadlock Dolly v{version}", f"**{version}**"
     if not lines or lines[0] != heading:
         raise ValueError(f"Start the publish body with {heading}")
-    # .51-.54 clients cannot read a plain version heading. Keep their marker
-    # before any bullets or prose, even though newer parsers accept the heading.
     if len(lines) < 2 or lines[1] != marker:
         raise ValueError(f"Keep {marker} directly below the heading so older Dolly clients show highlights")
     entries = parse_release_notes(body, version)
     if not 2 <= len(entries) <= 4:
         raise ValueError("The publish body must contain two to four supported Before/After highlights")
-    # In the older reader every plain heading ends the preview, including one
-    # naming this version. Neutralize those headings before using the shared
-    # bounded bullet grammar; exact bold headings retain their original meaning.
     legacy_body = "\n".join(
         "# Release section" if re.match(r"\s*#{1,6}(?:\s|$)", line)
         and not re.fullmatch(r"\s*#{1,6}\s+\*\*[^*]+\*\*\s*", line) else line

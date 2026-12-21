@@ -9,7 +9,6 @@ import (
 	"dolly/replay_server/internal/s2"
 )
 
-// Entity commands, as the two command bits read low bit first.
 const (
 	CmdUpdate = 0
 	CmdLeave  = 1
@@ -17,33 +16,24 @@ const (
 	CmdDelete = 3
 )
 
-// SerialBits is the width of an entity serial in a create record.
 const SerialBits = 17
 
-// MaxEntities bounds entity indices (14-bit handles).
 const MaxEntities = 1 << 14
 
-// Packed is an immutable canonical field encoding (EncodeFields) held outside the entity,
-// such as a keyframe blob. Keyframes share them; equal pointers mean equal fields.
 type Packed interface {
 	Bytes() []byte
 }
 
-// Entity is one networked entity.
 type Entity struct {
 	Index  int32
 	Class  *s2.Class
 	Serial uint32
-	// Extra is the uvarint that follows the serial in a create record, kept verbatim.
 	Extra  uint32
 	Active bool
-	// Fields is the decoded field tree, or nil while the fields are still packed in Ref.
 	Fields *Fields
-	// Ref holds the packed fields of an entity restored from a keyframe and not yet decoded.
 	Ref Packed
 }
 
-// Load decodes Ref into Fields.
 func (e *Entity) Load() error {
 	if e.Fields != nil {
 		return nil
@@ -60,14 +50,12 @@ func (e *Entity) Load() error {
 	return nil
 }
 
-// Clone returns a deep copy. Packed entities stay packed and share their blob.
 func (e *Entity) Clone() *Entity {
 	c := *e
 	c.Fields = e.Fields.Clone()
 	return &c
 }
 
-// Hash returns a hash of the entity's identity and fields.
 func (e *Entity) Hash() uint64 {
 	e.Load()
 	h := mix(uint64(e.Index), uint64(e.Class.ID))
@@ -78,7 +66,6 @@ func (e *Entity) Hash() uint64 {
 	return mix(h, e.Fields.Hash())
 }
 
-// Change is one field write.
 type Change struct {
 	Path  s2.Path
 	Value s2.Value
@@ -86,7 +73,6 @@ type Change struct {
 	Leaf  *s2.Field
 }
 
-// Op is one entity record of a PacketEntities message.
 type Op struct {
 	Index   int32
 	Cmd     uint8
@@ -96,24 +82,20 @@ type Op struct {
 	Changes []Change
 }
 
-// Baselines supplies the decoded instance baseline of a class.
 type Baselines interface {
 	Baseline(classID int32) (*Fields, error)
 }
 
-// State is the full set of live entities.
 type State struct {
 	Schema    *s2.Schema
 	Baselines Baselines
 	Ents      []*Entity
 }
 
-// NewState returns an empty state.
 func NewState(schema *s2.Schema, b Baselines) *State {
 	return &State{Schema: schema, Baselines: b, Ents: make([]*Entity, MaxEntities)}
 }
 
-// Clone deep-copies the state.
 func (s *State) Clone() *State {
 	out := &State{Schema: s.Schema, Baselines: s.Baselines, Ents: make([]*Entity, len(s.Ents))}
 	for i, e := range s.Ents {
@@ -124,10 +106,8 @@ func (s *State) Clone() *State {
 	return out
 }
 
-// Reset removes every entity.
 func (s *State) Reset() { clear(s.Ents) }
 
-// Count returns the number of entities.
 func (s *State) Count() int {
 	n := 0
 	for _, e := range s.Ents {
@@ -138,7 +118,6 @@ func (s *State) Count() int {
 	return n
 }
 
-// Hash returns a hash of every entity.
 func (s *State) Hash() uint64 {
 	var h uint64
 	for _, e := range s.Ents {
@@ -155,7 +134,6 @@ var (
 	ErrBadIndex      = errors.New("entity: entity index out of range")
 )
 
-// DecodeError places a decode failure.
 type DecodeError struct {
 	Index int32
 	Class string
@@ -169,20 +147,15 @@ func (e *DecodeError) Error() string {
 
 func (e *DecodeError) Unwrap() error { return e.Err }
 
-// Decoder holds scratch buffers for decoding PacketEntities data.
 type Decoder struct {
 	paths   []s2.Path
 	changes []Change
 	ops     []Op
 	r       bitio.Reader
-	// OpLog collects every field-path op read when non-nil.
 	OpLog *[]uint8
-	// Sizes holds the bit length of each field list of the last Parse, in record order.
-	// PacketEntities carries the same list in serialized_entities.
 	Sizes []uint32
 }
 
-// ReadFields decodes one field list (paths, then values) for class c.
 func (d *Decoder) ReadFields(r *bitio.Reader, c *s2.Class, index int32, dst []Change) ([]Change, error) {
 	paths, err := s2.ReadPaths(r, d.paths, d.OpLog)
 	if err != nil {
@@ -206,8 +179,6 @@ func (d *Decoder) ReadFields(r *bitio.Reader, c *s2.Class, index int32, dst []Ch
 	return dst, nil
 }
 
-// Parse decodes entity data with n records against s, which supplies the classes of updated
-// entities. The returned ops alias decoder scratch storage until the next Parse.
 func (d *Decoder) Parse(s *State, data []byte, n int) ([]Op, error) {
 	d.r.Reset(data)
 	r := &d.r
@@ -274,7 +245,6 @@ func (d *Decoder) Parse(s *State, data []byte, n int) ([]Op, error) {
 	return d.ops, nil
 }
 
-// Apply applies ops to s and calls touched (if non-nil) with every index it changes.
 func (s *State) Apply(ops []Op, touched func(int32)) error {
 	for i := range ops {
 		op := &ops[i]
@@ -323,8 +293,6 @@ func applyChanges(f *Fields, changes []Change) {
 	}
 }
 
-// ApplyFullFrame replaces s with a non-delta frame: every entity the frame does not create
-// is removed.
 func (s *State) ApplyFullFrame(ops []Op, touched func(int32)) error {
 	keep := make([]bool, len(s.Ents))
 	for i := range ops {
@@ -343,7 +311,6 @@ func (s *State) ApplyFullFrame(ops []Op, touched func(int32)) error {
 	return s.Apply(ops, touched)
 }
 
-// DecodeFields decodes a standalone field list, such as an instance baseline, into a tree.
 func DecodeFields(schema *s2.Schema, c *s2.Class, data []byte) (*Fields, error) {
 	var d Decoder
 	r := bitio.NewReader(data)

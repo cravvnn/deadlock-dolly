@@ -56,7 +56,6 @@ def main(argv=None) -> int:
     args = parser.parse_args(argv)
     try:
         slug = _slug()
-        # Drafts are not published; never report one as the latest release.
         releases = _gh_json(["release", "list", "--limit", "1", "--exclude-drafts",
                              "--json", "tagName,name,createdAt,isDraft,isPrerelease"])
         if not releases:

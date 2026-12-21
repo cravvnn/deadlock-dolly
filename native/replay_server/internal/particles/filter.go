@@ -5,19 +5,14 @@ import (
 	"sort"
 )
 
-// Filter selects the particle systems a client is not sent: every system (HideAll), the
-// systems in Hidden, or every system but Solo. The zero Filter hides nothing.
 type Filter struct {
 	HideAll bool
 	Hidden  map[uint64]bool
-	// Solo, when not zero, is the one system shown.
 	Solo uint64
 }
 
-// MaxHidden bounds the hidden set a control request may carry.
 const MaxHidden = 1024
 
-// NewFilter builds a filter from a control request's fields.
 func NewFilter(hideAll bool, hidden []uint64, solo uint64) Filter {
 	f := Filter{HideAll: hideAll, Solo: solo}
 	if len(hidden) > 0 {
@@ -29,10 +24,8 @@ func NewFilter(hideAll bool, hidden []uint64, solo uint64) Filter {
 	return f
 }
 
-// Active reports whether the filter hides anything.
 func (f Filter) Active() bool { return f.HideAll || f.Solo != 0 || len(f.Hidden) > 0 }
 
-// Suppressed reports whether a system is withheld from the client.
 func (f Filter) Suppressed(hash uint64) bool {
 	if f.HideAll {
 		return true
@@ -43,7 +36,6 @@ func (f Filter) Suppressed(hash uint64) bool {
 	return f.Hidden[hash]
 }
 
-// Equal reports whether two filters withhold the same systems in every case.
 func (f Filter) Equal(o Filter) bool {
 	if f.HideAll != o.HideAll || f.Solo != o.Solo || len(f.Hidden) != len(o.Hidden) {
 		return false
@@ -56,7 +48,6 @@ func (f Filter) Equal(o Filter) bool {
 	return true
 }
 
-// HiddenList returns the hidden systems in ascending order.
 func (f Filter) HiddenList() []uint64 {
 	out := make([]uint64, 0, len(f.Hidden))
 	for h := range f.Hidden {
@@ -70,10 +61,8 @@ func (f Filter) HiddenList() []uint64 {
 // ticks (4 s at 64 Hz), so the list does not flicker during a fight.
 const Linger = 256
 
-// MaxCatalog bounds the systems one catalog lists.
 const MaxCatalog = 128
 
-// CatalogItem is one particle system around a replay tick.
 type CatalogItem struct {
 	Hash      uint64 `json:"hash"`
 	Path      string `json:"path"`
@@ -88,9 +77,6 @@ type CatalogItem struct {
 	Solo      bool   `json:"solo"`
 }
 
-// Catalog lists the systems showing at tick t or ended within linger ticks before it,
-// emitting first, then most recently seen, then by path. Instances counts those showing at
-// t. Hidden systems are listed whether or not they are live, so a mute can be undone.
 func (ix *Index) Catalog(t, linger uint32, names Names, f Filter) []CatalogItem {
 	lo := uint32(0)
 	if t > linger {
@@ -166,7 +152,6 @@ func (ix *Index) Catalog(t, linger uint32, names Names, f Filter) []CatalogItem 
 		return a.Path < b.Path
 	}
 	if len(out) > MaxCatalog {
-		// A muted or soloed system is never the one cut, so its mute can always be undone.
 		sort.Slice(out, func(i, j int) bool {
 			if pa, pb := out[i].Hidden || out[i].Solo, out[j].Hidden || out[j].Solo; pa != pb {
 				return pa

@@ -20,18 +20,12 @@ import (
 	"dolly/replay_server/internal/tables"
 )
 
-// Check is the result of Verify.
 type Check struct {
 	Records, Packets, Checked int
-	// Fields counts rebased values found shifted by exactly the expected amount.
 	Rebased int
-	// Snapped counts interpolation frames and no-interpolation serials bumped by the jump.
 	Snapped int
-	// PoseTicks counts pose recipe tick bytes found holding the expected shifted tick.
 	PoseTicks int
-	// Pending counts string-table entries one side holds beyond the other's last entry.
 	Pending int
-	// Mismatches describes the first differences found; MismatchCount counts all of them.
 	Mismatches    []string
 	MismatchCount int
 }
@@ -43,11 +37,6 @@ func (c *Check) fail(format string, a ...any) {
 	}
 }
 
-// Verify decodes a micro-demo written with opt and compares it with the replay: every
-// PacketEntities must carry the expected server_tick, delta_from and serialized_entities,
-// and every every-th output tick the decoded entities and string tables must equal those of
-// a client playing the replay from the start (or jump) tick, up to the expected rebase of
-// time values and, after a jump, interpolation frames.
 func Verify(ix *index.Index, opt Options, every uint32) (*Check, error) {
 	f, err := os.Open(opt.Out)
 	if err != nil {
@@ -63,8 +52,6 @@ func Verify(ix *index.Index, opt Options, every uint32) (*Check, error) {
 		return nil, err
 	}
 	c := &Check{Records: len(sg.Records)}
-	// The signon is copied verbatim apart from the file header; with identical records the
-	// replay's schema applies, and Diff compares classes by identity.
 	if len(sg.Records) != len(ix.Signon.Records) {
 		c.fail("signon has %d records, want %d", len(sg.Records), len(ix.Signon.Records))
 	}
@@ -93,7 +80,6 @@ func Verify(ix *index.Index, opt Options, every uint32) (*Check, error) {
 	}
 	rt := rebase.Bind(ix.Signon.Schema)
 	timeResend := rt.Resend()
-	// Pose recipe tick bytes are surfaced too: a byte the shift leaves equal still shows.
 	resend := func(c *s2.Class, ch *entity.Change) bool {
 		if timeResend(c, ch) {
 			return true
@@ -145,7 +131,6 @@ func Verify(ix *index.Index, opt Options, every uint32) (*Check, error) {
 		c.Checked++
 		sh := rebase.Shift{Ticks: int32(base+t) - int32(rt0+offset), Interval: float64(ix.Signon.Schema.TickInterval)}
 		tf := rt.Transform(sh)
-		// Resend surfaces every time value, so values the client holds in a stale base show.
 		ops, err := entity.Diff(pl.State, tg.State, entity.DiffOptions{Keep: keep, Resend: resend})
 		if err != nil {
 			return err
@@ -222,7 +207,7 @@ func Verify(ix *index.Index, opt Options, every uint32) (*Check, error) {
 		}
 		t := rec.Tick
 		if rec.Kind == demofile.Packet && opt.KeyframeEvery > 0 && t%opt.KeyframeEvery == 0 {
-			continue // compared after the DEM_FullPacket that follows
+			continue
 		}
 		if rec.Kind == demofile.Packet && t == 0 {
 			continue
@@ -244,16 +229,13 @@ func compareTables(c *Check, t uint32, got, want *tables.Snapshot, sh rebase.Shi
 			c.fail("tick %d: table %s missing", t, wt.Name)
 			continue
 		}
-		// DEM_FullPacket snapshots hold the server's whole table, ahead of the entries a
-		// client has been sent; a restored replay state, and so a micro-demo's opening or
-		// jump, can lead the sequential stream. Entries both sides hold must agree.
 		n := min(len(gt.Entries), len(wt.Entries))
 		c.Pending += max(len(gt.Entries), len(wt.Entries)) - n
 		for i, we := range wt.Entries[:n] {
 			ge := gt.Entries[i]
 			if we == nil {
 				if ge != nil {
-					c.Pending++ // sent earlier on another path; updates cannot remove entries
+					c.Pending++
 				}
 				continue
 			}
@@ -281,8 +263,6 @@ func compareTables(c *Check, t uint32, got, want *tables.Snapshot, sh rebase.Shi
 	}
 }
 
-// reference is the state a client holds when it plays the replay from a restored tick:
-// the restored state advanced by the replay's own records, DEM_FullPacket aside.
 type reference struct {
 	ix   *index.Index
 	tg   *index.Target
@@ -327,8 +307,6 @@ func (r *reference) advance(t uint32) error {
 	return nil
 }
 
-// StockParse walks a demo with stock s2replay, which applies every entity and string-table
-// message, and returns the number of messages it decoded.
 func StockParse(path string) (int, error) {
 	f, err := os.Open(path)
 	if err != nil {

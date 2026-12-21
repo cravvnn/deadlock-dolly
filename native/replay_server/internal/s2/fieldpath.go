@@ -6,7 +6,6 @@ import (
 	"dolly/replay_server/internal/bitio"
 )
 
-// Field-path ops, in Huffman leaf order.
 const (
 	OpPlusOne = iota
 	OpPlusTwo
@@ -51,13 +50,11 @@ const (
 	NumOps
 )
 
-// OpWeights are the field-path Huffman weights.
 var OpWeights = [NumOps]int{
 	36271, 10334, 1375, 646, 4128, 35, 3, 521, 2942, 560, 471, 10530, 251, 0, 0, 0, 0, 0, 0, 0,
 	0, 0, 0, 0, 0, 0, 310, 2, 0, 1837, 149, 300, 634, 0, 0, 1, 76, 271, 99, 25474,
 }
 
-// OpNames are the field-path op names.
 var OpNames = [NumOps]string{
 	"PlusOne", "PlusTwo", "PlusThree", "PlusFour", "PlusN",
 	"PushOneLeftDeltaZeroRightZero", "PushOneLeftDeltaZeroRightNonZero",
@@ -74,14 +71,12 @@ var OpNames = [NumOps]string{
 	"NonTopoPenultimatePlusOne", "NonTopoComplexPack4Bits", "FieldPathEncodeFinish",
 }
 
-// huffman node: leaf when op >= 0.
 type hnode struct {
 	w, order    int
 	op          int
 	left, right *hnode
 }
 
-// Code is one op's Huffman code: Len bits, emitted low bit first from the root.
 type Code struct {
 	Bits uint32
 	Len  int
@@ -116,8 +111,6 @@ func init() {
 	}
 }
 
-// buildHuffman builds the tree with the engine's tie-break: among equal weights the most
-// recently created node (highest order) is taken first, and zero weights count as one.
 func buildHuffman(weights []int) *hnode {
 	nodes := make([]*hnode, 0, len(weights))
 	for i, w := range weights {
@@ -147,13 +140,10 @@ func buildHuffman(weights []int) *hnode {
 	return nodes[0]
 }
 
-// OpCode returns an op's Huffman code.
 func OpCode(op int) Code { return fpCodes[op] }
 
-// ErrBadFieldPath reports a field-path stream that does not decode to valid paths.
 var ErrBadFieldPath = errors.New("s2: malformed field path")
 
-// fpState is a field path under construction; components may go negative transiently.
 type fpState struct {
 	p    [MaxDepth]int32
 	last int
@@ -190,7 +180,6 @@ func (s *fpState) path() (Path, error) {
 	return p, nil
 }
 
-// ReadOp reads one Huffman-coded op.
 func ReadOp(r *bitio.Reader) (int, error) {
 	if r.Remaining() >= 8 {
 		e := fpTable[bitio.Bits64(r.Buf(), r.Pos(), 8)]
@@ -214,8 +203,6 @@ func ReadOp(r *bitio.Reader) (int, error) {
 	return n.op, nil
 }
 
-// ReadPaths decodes one entity's field paths into dst[:0]. If ops is non-nil every decoded
-// op is appended to it.
 func ReadPaths(r *bitio.Reader, dst []Path, ops *[]uint8) ([]Path, error) {
 	dst = dst[:0]
 	s := fpState{p: [MaxDepth]int32{-1}}

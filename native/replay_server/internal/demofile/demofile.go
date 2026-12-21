@@ -1,6 +1,3 @@
-// Package demofile reads and writes the PBDEMS2 container: a 16-byte header (magic and the
-// file offsets of DEM_FileInfo and DEM_SpawnGroups), then records of varint command, varint
-// tick, varint size and payload, optionally snappy-compressed.
 package demofile
 
 import (
@@ -20,16 +17,12 @@ import (
 // Magic is the PBDEMS2 signature.
 const Magic = "PBDEMS2\x00"
 
-// HeaderSize is the fixed prefix before the first record.
 const HeaderSize = 16
 
-// Compressed is the command bit marking a snappy payload.
 const Compressed = int32(protocol.EDemoCommands_DEM_IsCompressed)
 
-// SignonTick is the tick stamped on records before playback starts.
 const SignonTick = ^uint32(0)
 
-// Demo command kinds.
 const (
 	Stop         = int32(protocol.EDemoCommands_DEM_Stop)
 	FileHeader   = int32(protocol.EDemoCommands_DEM_FileHeader)
@@ -54,36 +47,29 @@ var (
 	ErrTruncated = errors.New("demofile: truncated record")
 )
 
-// Header is the fixed file prefix.
 type Header struct {
 	FileInfoOffset    uint32
 	SpawnGroupsOffset uint32
 }
 
-// Record is one container record.
 type Record struct {
 	Kind       int32
 	Compressed bool
 	Tick       uint32
 	// Offset is the file offset of the record's command varint.
 	Offset int64
-	// Size is the payload size as stored.
 	Size int
-	// Payload is the decompressed payload; nil when the reader skips payloads.
 	Payload []byte
 }
 
-// Reader walks records sequentially.
 type Reader struct {
 	r      *bufio.Reader
 	f      *os.File
 	off    int64
 	Header Header
-	// Raw keeps payloads as stored, without decompressing.
 	Raw bool
 }
 
-// Open opens a demo file and reads its header.
 func Open(path string) (*Reader, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -98,7 +84,6 @@ func Open(path string) (*Reader, error) {
 	return r, nil
 }
 
-// NewReader reads the header from src.
 func NewReader(src io.Reader) (*Reader, error) {
 	br := bufio.NewReaderSize(src, 1<<20)
 	var h [HeaderSize]byte
@@ -120,7 +105,6 @@ func NewSectionReader(src io.Reader, base int64) *Reader {
 	return &Reader{r: bufio.NewReaderSize(src, 1<<20), off: base}
 }
 
-// Close closes the file opened by Open.
 func (r *Reader) Close() error {
 	if r.f != nil {
 		return r.f.Close()
@@ -149,12 +133,10 @@ func (r *Reader) uvarint() (uint64, error) {
 	return 0, ErrTruncated
 }
 
-// Next reads the next record; it returns io.EOF at the end of the stream.
 func (r *Reader) Next() (Record, error) {
 	return r.next(true)
 }
 
-// NextHeader reads the next record's framing and skips its payload.
 func (r *Reader) NextHeader() (Record, error) {
 	return r.next(false)
 }
@@ -198,16 +180,13 @@ func (r *Reader) next(payload bool) (Record, error) {
 	return rec, nil
 }
 
-// Writer writes a demo file.
 type Writer struct {
 	f   *os.File
 	w   *bufio.Writer
 	off int64
-	// Compress snappy-compresses payloads of at least this many bytes; 0 disables it.
 	Compress int
 }
 
-// Create creates path and writes a header with zero offsets.
 func Create(path string) (*Writer, error) {
 	f, err := os.Create(path)
 	if err != nil {
@@ -249,7 +228,6 @@ func (w *Writer) Write(kind int32, tick uint32, payload []byte) (int64, error) {
 	return off, nil
 }
 
-// Close writes the header offsets and closes the file.
 func (w *Writer) Close(h Header) error {
 	if err := w.w.Flush(); err != nil {
 		w.f.Close()
@@ -265,14 +243,11 @@ func (w *Writer) Close(h Header) error {
 	return w.f.Close()
 }
 
-// Message is one message inside a packet payload.
 type Message struct {
 	Kind int32
 	Data []byte
 }
 
-// Messages splits a CDemoPacket data payload into its messages: ubitvar kind, varint size,
-// bytes, bit-packed back to back.
 func Messages(data []byte, dst []Message) ([]Message, error) {
 	r := bitio.NewReader(data)
 	dst = dst[:0]
@@ -294,25 +269,20 @@ func Messages(data []byte, dst []Message) ([]Message, error) {
 	return dst, nil
 }
 
-// PacketWriter builds a CDemoPacket data payload.
 type PacketWriter struct {
 	w bitio.Writer
 }
 
-// Reset clears the packet.
 func (p *PacketWriter) Reset() { p.w.Reset() }
 
-// Add appends a message.
 func (p *PacketWriter) Add(kind int32, data []byte) {
 	p.w.WriteUBitVar(uint32(kind))
 	p.w.WriteUvarint32(uint32(len(data)))
 	p.w.WriteBytes(data)
 }
 
-// Len returns the number of messages-worth of bits written.
 func (p *PacketWriter) Len() int { return p.w.Len() }
 
-// Bytes returns a copy of the packet data.
 func (p *PacketWriter) Bytes() []byte { return append([]byte(nil), p.w.Bytes()...) }
 
 // Offset returns the file offset of the next record.

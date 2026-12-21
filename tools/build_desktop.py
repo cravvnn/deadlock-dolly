@@ -31,11 +31,6 @@ def desktop_name():
 
 
 def kill_on_close_job(kernel):
-    """A job object whose processes all end when its last handle closes.
-
-    The worker and everything it starts go in it, so a parent that exits or is
-    killed never leaves an orphaned build rewriting native/bin behind it.
-    """
     class Basic(ctypes.Structure):
         _fields_ = [('PerProcessUserTimeLimit', ctypes.c_int64), ('PerJobUserTimeLimit', ctypes.c_int64),
                     ('LimitFlags', w.DWORD), ('MinimumWorkingSetSize', ctypes.c_size_t),
@@ -57,7 +52,7 @@ def kill_on_close_job(kernel):
     if not job:
         raise ctypes.WinError(ctypes.get_last_error())
     limits = Extended()
-    limits.BasicLimitInformation.LimitFlags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+    limits.BasicLimitInformation.LimitFlags = 0x2000
     if not kernel.SetInformationJobObject(job, 9, ctypes.byref(limits), ctypes.sizeof(limits)):
         error = ctypes.WinError(ctypes.get_last_error())
         kernel.CloseHandle(job)
@@ -66,11 +61,6 @@ def kill_on_close_job(kernel):
 
 
 def isolate_build():
-    """Return child exit code in the parent, None in the verified worker.
-
-    Call only at a build CLI's entry point, after parsing its arguments. An
-    unavailable private desktop fails the build rather than flashing test UI.
-    """
     if sys.platform != 'win32':
         return None
     actual = desktop_name()
@@ -154,7 +144,6 @@ def isolate_build():
                 environment = dict(os.environ, **{_MARKER: name})
                 block = ctypes.create_unicode_buffer('\0'.join(f'{k}={v}' for k,v in sorted(environment.items(),key=lambda item:item[0].upper())) + '\0')
                 command = ctypes.create_unicode_buffer(subprocess.list2cmdline([sys.executable, *sys.argv]))
-                # CREATE_SUSPENDED: nothing runs until the worker is inside the job.
                 flags = subprocess.CREATE_NO_WINDOW | subprocess.BELOW_NORMAL_PRIORITY_CLASS | 0x400 | 0x80000 | 0x4
                 if not kernel.CreateProcessW(sys.executable, command, None, None, True, flags, block, os.getcwd(), ctypes.byref(startup), ctypes.byref(process)):
                     raise ctypes.WinError(ctypes.get_last_error())

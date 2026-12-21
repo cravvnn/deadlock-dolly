@@ -37,15 +37,12 @@ def filter_window(voice_log: Path, reference_wav: Path, output: Path) -> dict:
         if row["kind"] not in ("start", "stop"):
             raise ValueError(f"Unknown native voice kind: {row['kind']}")
         events.append((line, row))
-    # Pair each lifetime in clock order; an older stop cannot close a reused
-    # identity's newer start. Keep all rows for selected identities so export's
-    # existing pairing and partial-capture diagnostics remain authoritative.
     for _line, row in sorted(events, key=lambda event: int(event[1]["qpc_ticks"])):
         key = (row["voice_slot"], row["voice_id"])
         if row["kind"] == "start":
             previous = starts.get(key)
             if previous is not None and int(previous["qpc_ticks"]) < qpc_end:
-                selected.add(key)  # No observed stop: conservatively retain.
+                selected.add(key)
             starts[key] = row
         else:
             previous = starts.pop(key, None)

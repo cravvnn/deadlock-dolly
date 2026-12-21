@@ -1,5 +1,3 @@
-// Package tables tracks every network string table, takes cheap copy-on-write snapshots and
-// encodes the svc_UpdateStringTable records that move a client from one snapshot to another.
 package tables
 
 import (
@@ -26,16 +24,12 @@ var (
 	ErrBadData      = errors.New("tables: malformed string table data")
 )
 
-// Entry is one immutable table entry.
 type Entry struct {
 	Key   string
 	Value []byte
-	// HasValue distinguishes an empty value from no value.
 	HasValue bool
 }
 
-// Table is one string table. A table taken into a snapshot is shared and is copied before
-// its next change.
 type Table struct {
 	ID              int32
 	Name            string
@@ -56,18 +50,14 @@ func (t *Table) clone() *Table {
 	return &c
 }
 
-// Tables is the set of tables, by id (creation order) and name.
 type Tables struct {
 	List   []*Table
 	byName map[string]int
-	// Version increments on every change to a table, by table id.
 	Version []uint64
 }
 
-// New returns an empty set.
 func New() *Tables { return &Tables{byName: map[string]int{}} }
 
-// ByName returns a table.
 func (ts *Tables) ByName(name string) *Table {
 	if i, ok := ts.byName[name]; ok {
 		return ts.List[i]
@@ -75,7 +65,6 @@ func (ts *Tables) ByName(name string) *Table {
 	return nil
 }
 
-// mutable returns table i, copying it first if a snapshot shares it.
 func (ts *Tables) mutable(i int) *Table {
 	t := ts.List[i]
 	if t.shared {
@@ -97,12 +86,10 @@ func (ts *Tables) getOrCreate(name string) int {
 	return i
 }
 
-// Snapshot is an immutable view of every table.
 type Snapshot struct {
 	Tables []*Table
 }
 
-// Snapshot shares the current tables; later changes copy.
 func (ts *Tables) Snapshot() *Snapshot {
 	s := &Snapshot{Tables: make([]*Table, len(ts.List))}
 	for i, t := range ts.List {
@@ -112,7 +99,6 @@ func (ts *Tables) Snapshot() *Snapshot {
 	return s
 }
 
-// Restore makes a set from a snapshot.
 func Restore(s *Snapshot) *Tables {
 	ts := &Tables{byName: map[string]int{}}
 	for i, t := range s.Tables {
@@ -123,7 +109,6 @@ func Restore(s *Snapshot) *Tables {
 	return ts
 }
 
-// ByName returns a snapshot table.
 func (s *Snapshot) ByName(name string) *Table {
 	for _, t := range s.Tables {
 		if t.Name == name {
@@ -133,7 +118,6 @@ func (s *Snapshot) ByName(name string) *Table {
 	return nil
 }
 
-// ApplyCreate applies svc_CreateStringTable.
 func (ts *Tables) ApplyCreate(msg *protocol.CSVCMsg_CreateStringTable) (int, error) {
 	i := ts.getOrCreate(msg.GetName())
 	t := ts.mutable(i)
@@ -159,7 +143,6 @@ func (ts *Tables) ApplyCreate(msg *protocol.CSVCMsg_CreateStringTable) (int, err
 	return i, nil
 }
 
-// ApplyUpdate applies svc_UpdateStringTable and returns the changed items.
 func (ts *Tables) ApplyUpdate(msg *protocol.CSVCMsg_UpdateStringTable) (int, []Item, error) {
 	i := int(msg.GetTableId())
 	if i < 0 || i >= len(ts.List) {
@@ -173,7 +156,6 @@ func (ts *Tables) ApplyUpdate(msg *protocol.CSVCMsg_UpdateStringTable) (int, []I
 	return i, items, nil
 }
 
-// ApplyDemo applies a CDemoStringTables snapshot, as signon and DEM_FullPacket carry.
 func (ts *Tables) ApplyDemo(msg *protocol.CDemoStringTables) {
 	for _, in := range msg.GetTables() {
 		i := ts.getOrCreate(in.GetTableName())
@@ -186,7 +168,7 @@ func (ts *Tables) ApplyDemo(msg *protocol.CDemoStringTables) {
 				t.Entries = append(t.Entries, nil)
 			}
 			if it.Str == nil && it.Data == nil {
-				t.Entries[j] = nil // a gap: see Demo
+				t.Entries[j] = nil
 				continue
 			}
 			t.Entries[j] = &Entry{Key: it.GetStr(), Value: it.GetData(), HasValue: it.Data != nil}
@@ -198,8 +180,6 @@ func (ts *Tables) ApplyDemo(msg *protocol.CDemoStringTables) {
 	}
 }
 
-// Demo returns the snapshot as a CDemoStringTables message. A client sent entries out of
-// order holds gaps; they become items without key or data, which ApplyDemo restores as gaps.
 func (s *Snapshot) Demo() *protocol.CDemoStringTables {
 	out := &protocol.CDemoStringTables{}
 	for _, t := range s.Tables {
@@ -232,7 +212,6 @@ func demoItem(e *Entry) *protocol.CDemoStringTablesItemsT {
 
 func ptr[T any](v T) *T { return &v }
 
-// Item is one decoded table record.
 type Item struct {
 	Index    int32
 	Key      string
@@ -261,7 +240,6 @@ func (t *Table) merge(items []Item) {
 	}
 }
 
-// Parse decodes n string-table records with t's settings.
 func (t *Table) Parse(buf []byte, n int) ([]Item, error) {
 	if n < 0 || n > maxIndex+1 || n > len(buf)*8 {
 		return nil, ErrBadData
@@ -415,13 +393,11 @@ func (t *Table) Encode(items []Item) []byte {
 	return append([]byte(nil), w.Bytes()...)
 }
 
-// Update is one svc_UpdateStringTable to send.
 type Update struct {
 	TableID int32
 	Items   []Item
 }
 
-// Message returns the update as a protobuf message for table t.
 func (u Update) Message(t *Table) *protocol.CSVCMsg_UpdateStringTable {
 	return &protocol.CSVCMsg_UpdateStringTable{
 		TableId:           ptr(u.TableID),
@@ -430,9 +406,6 @@ func (u Update) Message(t *Table) *protocol.CSVCMsg_UpdateStringTable {
 	}
 }
 
-// Diff lists the updates that turn a client holding from into to. Tables from does not know
-// are skipped: they need a create, which only signon carries. Every entry of a table resend
-// selects is written, changed or not.
 func Diff(from, to *Snapshot, resend func(*Table) bool) []Update {
 	var out []Update
 	for i, t := range to.Tables {

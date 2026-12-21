@@ -36,7 +36,7 @@ const (
 	maxCells        = 2 * 1024 * 1024 // the store's own limit
 	maxReplayTicks  = 64 * 60 * 60 * 3
 	maxEntityIndex  = 8192 // Deadlock entities sit well below this bound
-	pieceScanStride = 8    // discover newly spawned chess pieces every 8 ticks (1/8 s)
+	pieceScanStride = 8
 )
 
 type sample struct {
@@ -96,15 +96,13 @@ func pieceSlot(entity, serial int32) uint32 {
 func appendSample(bySlot map[uint32][]sample, slot uint32, next sample) {
 	list := bySlot[slot]
 	if n := len(list); n > 0 && list[n-1].tick == next.tick {
-		list[n-1] = next // the last update of a tick is that tick's position
+		list[n-1] = next
 	} else {
 		list = append(list, next)
 	}
 	bySlot[slot] = list
 }
 
-// read returns every hero pawn's samples by entity index, every Solomon chess piece's
-// samples by packed entity handle, and the replay's last tick.
 func read(path string) (map[uint32][]sample, map[uint32][]sample, uint32, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -189,8 +187,6 @@ func read(path string) (map[uint32][]sample, map[uint32][]sample, uint32, error)
 	return heroes, pieces, last, nil
 }
 
-// cellsOf puts each living entity on the 1/15 s grid of drawn replay time: a cell at grid g
-// lies on the line between the two recorded ticks around it (time (tick + delay) / 64).
 func cellsOf(entities map[uint32][]sample) []cell {
 	slots := make([]uint32, 0, len(entities))
 	for slot := range entities {
@@ -203,7 +199,6 @@ func cellsOf(entities map[uint32][]sample) []cell {
 		sort.SliceStable(list, func(i, j int) bool { return list[i].tick < list[j].tick })
 		for i := 1; i < len(list); i++ {
 			a, b := list[i-1], list[i]
-			// A new entity in the slot, or one not alive at both ends, leaves no cells.
 			if a.serial != b.serial || !a.alive || !b.alive || b.tick <= a.tick {
 				continue
 			}

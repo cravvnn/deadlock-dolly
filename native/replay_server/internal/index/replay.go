@@ -1,6 +1,3 @@
-// Package index builds the seekable model of a replay: a shared signon prefix, then one
-// worker per DEM_FullPacket segment producing keyframes, deltas, string-table snapshots and
-// the particle interval table.
 package index
 
 import (
@@ -16,7 +13,6 @@ import (
 	"dolly/replay_server/internal/tables"
 )
 
-// Packet message kinds the replay server reads.
 const (
 	MsgTick                     = int32(protocol.NET_Messages_net_Tick)
 	MsgSpawnGroupLoad           = int32(protocol.NET_Messages_net_SpawnGroup_Load)
@@ -32,12 +28,9 @@ const (
 	MsgParticleManager          = int32(protocol.EBaseUserMessages_UM_ParticleManager)
 )
 
-// Baselines decodes instance baselines from the instancebaseline table, caching each class's
-// tree by the entry it came from.
 type Baselines struct {
 	Schema *s2.Schema
 	Tables *tables.Tables
-	// Shared, when set, caches decoded baselines across states.
 	Shared *SharedBaselines
 	mu     sync.Mutex
 	cache  map[int32]baseline
@@ -50,7 +43,6 @@ type baseline struct {
 	fields *entity.Fields
 }
 
-// Baseline implements entity.Baselines.
 func (b *Baselines) Baseline(classID int32) (*entity.Fields, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -103,21 +95,16 @@ func (b *Baselines) Baseline(classID int32) (*entity.Fields, error) {
 	return f, nil
 }
 
-// Signon is the replay's parsed prefix: everything before the first playback record.
 type Signon struct {
 	Schema *s2.Schema
-	// Tables holds the string tables as signon leaves them.
 	Tables *tables.Snapshot
-	// Records are the raw signon records, verbatim, including the file header.
 	Records []demofile.Record
 	Header  *protocol.CDemoFileHeader
 	// End is the file offset of the first playback record.
 	End int64
-	// ServerInfo is the signon svc_ServerInfo.
 	ServerInfo *protocol.CSVCMsg_ServerInfo
 }
 
-// ReadSignon reads records up to and including DEM_SyncTick.
 func ReadSignon(r *demofile.Reader) (*Signon, error) {
 	sg := &Signon{Schema: s2.NewSchema()}
 	ts := tables.New()

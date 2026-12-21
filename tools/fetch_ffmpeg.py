@@ -30,7 +30,6 @@ ARCHIVE_NAME = "ffmpeg-n8.1.4-24-ge1b5b997de-win64-lgpl-shared-8.1.zip"
 
 
 def download(cache: Path) -> Path:
-    """Return the verified archive, downloading it to ``cache`` if needed."""
     cache = Path(cache)
     cache.mkdir(parents=True, exist_ok=True)
     archive = cache / ARCHIVE_NAME
@@ -61,7 +60,6 @@ def _extract(package: zipfile.ZipFile, name: str, target: Path) -> None:
 
 
 def stage(archive: Path, destination: Path) -> Path:
-    """Extract ffmpeg.exe, its DLLs and notices into ``destination``."""
     destination = Path(destination)
     binary_dir = destination / "bin"
     notice_dir = destination / "notices"

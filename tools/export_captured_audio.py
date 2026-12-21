@@ -15,15 +15,10 @@ import subprocess
 import tempfile
 import wave
 
-# Keep direct CLI execution able to import the shared Dolly runtime boundary.
 if not __package__:
     import sys
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-# Dolly runs from a GUI process. Without this flag, every Source2Viewer and
-# FFmpeg invocation opens a console window. Reconstructed audio can extract
-# dozens of assets, which makes the export look like it is spawning cmd.exe
-# forever. CREATE_NO_WINDOW keeps those child processes invisible.
 _CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
@@ -159,7 +154,7 @@ def export(log: Path, output: Path, *, vpk: Path, viewer: Path, ffmpeg: Path) ->
                 try:
                     wav.unlink(missing_ok=True)
                 except OSError:
-                    pass  # Retain a private leftover and report the original asset failure.
+                    pass
                 failed[asset] = str(exc)
     for row in usages:
         row["source_wav"] = extracted.get(row["source_vsnd"], {}).get("path", "")

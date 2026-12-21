@@ -12,7 +12,6 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 REQUIRED = {'BridgeClose.cfg','MediaAdmission.cfg','AttachObservation.cfg','StillCleanup.cfg','ScratchCompletion.cfg','ScrollCommand.cfg',"SceneOpacity.cfg", "PlayersRestoreRetry.cfg", "PlayersRecovery.cfg", "CleanupResult-guarded.cfg", "BackupPublish.cfg", "BackupPublish-link.cfg", "AtomicMode.cfg", "AtomicMode-noFaults.cfg", "AtomicCopy.cfg", "UpdateRollback.cfg", "WorkspaceCleanup.cfg", "LauncherHandoff.cfg", "FollowSelection.cfg", "CleanupMarker.cfg", "FollowLens.cfg", "PlaybackIdentity.cfg"}
-# check.mjs never walks these; vendored and generated trees hold no owned models.
 SKIP_DIRS = {"node_modules", "vendor", "dist", "build", "testdata"}
 MODEL_DIRS = ("dolly", "native", "tools")
 
@@ -25,7 +24,6 @@ def _model_dirs(directory: Path):
 
 
 def discovered_models(root=ROOT):
-    """Every config check.mjs would pair with a spec, and each spec's mutant count."""
     configs, mutants = set(), {}
     for top in MODEL_DIRS:
         for directory in _model_dirs(Path(root) / top):
@@ -40,8 +38,6 @@ def discovered_models(root=ROOT):
 
 
 def unchecked(rows, root=ROOT):
-    """Models or mutants on disk that the run did not report, e.g. a config
-    missing from the hand-listed native/tools paths."""
     configs, mutants = discovered_models(root)
     checked = {Path(row["name"]).as_posix() for row in rows if row.get("kind") == "model"}
     ran = {}
@@ -141,7 +137,6 @@ def check(root=ROOT):
     return rows
 
 
-# Additional independent source contracts.
 REQUIRED.update({'PngStage-collision.cfg', 'PresetPublish-link.cfg', 'CleanupWorker.cfg', 'PresetPublish.cfg', 'PngStage.cfg', 'PresetPublish-collision.cfg', 'PngStage-noFaults.cfg'})
 REQUIRED.update({'PublishReplay-link.cfg', 'ScratchStatus.cfg', 'PublishReplay.cfg', 'ScratchStatus-collision.cfg', 'HelperWorkspace.cfg', 'ScratchStatus-concurrent.cfg', 'ScratchStatus-noFaults.cfg', 'ScratchStatus-concurrent-noFaults.cfg', 'HelperWorkspace-noFaults.cfg'})
 REQUIRED.update({"SaveResult.cfg", "ManifestScan.cfg"})

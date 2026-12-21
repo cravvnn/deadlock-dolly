@@ -1,6 +1,3 @@
-// Builds this frame's camera from the game's per-view constants (GpuViewBuilderDX11).
-// Compiled at build time by tools/compile_weather_shaders.py.
-
 struct ViewData {
     row_major float4x4 viewProj;
     row_major float4x4 invViewProj;
@@ -70,18 +67,15 @@ bool ValidView(uint b) {
     if (!Near(At(b, 320), 0.0, 1e-4) || !Near(At(b, 324), 0.0, 1e-4) ||
         abs(At(b, 328) - float(width)) > 0.5 || abs(At(b, 332) - float(height)) > 0.5)
         return false;
-    // Affine row-vector view: last column (0, 0, 0, 1).
     if (!Near(At(b, 140), 0.0, 1e-4) || !Near(At(b, 156), 0.0, 1e-4) ||
         !Near(At(b, 172), 0.0, 1e-4) || !Near(At(b, 188), 1.0, 1e-4))
         return false;
-    // Projection structural zeros (jitter at [0][2] and [1][2] is allowed).
     static const uint zeros[8] = {1, 3, 4, 7, 8, 9, 12, 13};
     [unroll] for (uint z = 0; z < 8; ++z)
         if (!Near(At(b, 192 + zeros[z] * 4), 0.0, 1e-4))
             return false;
     if (!(abs(At(b, 248)) > 1e-6) || !(abs(At(b, 192)) > 1e-6) || !(abs(At(b, 212)) > 1e-6))
         return false;
-    // Orthonormal view axes.
     [unroll] for (uint i = 0; i < 3; ++i)
         [unroll] for (uint j = 0; j < 3; ++j) {
             float d = 0.0;
@@ -102,7 +96,7 @@ void BuildViewCS() {
             continue;
         float4x4 V = LoadMatrix(b + 128);
         float4x4 P = LoadMatrix(b + 192);
-        float4x4 Vt = transpose(V); // row-vector view -> column-vector
+        float4x4 Vt = transpose(V);
         float4x4 steady = P;
         steady[0][2] = 0.0;
         steady[1][2] = 0.0;

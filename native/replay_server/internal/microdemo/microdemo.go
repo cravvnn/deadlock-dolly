@@ -22,37 +22,24 @@ import (
 	"dolly/replay_server/internal/tables"
 )
 
-// Jump moves playback to replay tick To once the output reaches At ticks.
 type Jump struct {
 	At uint32
 	To uint32
-	// Full sends the jump as a non-delta entity frame.
 	Full bool
 }
 
-// Options describe one micro-demo.
 type Options struct {
 	Out   string
 	Start uint32
-	// Ticks is the output length.
 	Ticks uint32
-	// Strip drops the default strip classes and messages.
 	Strip bool
-	// Rebase offsets every emitted server tick.
 	Rebase int32
 	Jump   *Jump
-	// KeyframeEvery writes a DEM_FullPacket every so many output ticks; 0 writes only the
-	// opening one.
 	KeyframeEvery uint32
-	// OmitNonTransmitted drops non_transmitted_entities instead of copying or regenerating it.
 	OmitNonTransmitted bool
-	// DeclaredTicks, when greater than Ticks, overrides CDemoFileInfo's playback_ticks /
-	// playback_frames / playback_time. Live stubs set a large ceiling so CDemoPlayer never
-	// mistakes a long streamed session for EOF and triggers an internal rewind skip.
 	DeclaredTicks uint32
 }
 
-// Report summarizes a written micro-demo.
 type Report struct {
 	Ticks, Packets, FullPackets int
 	Bytes                       int64
@@ -61,8 +48,6 @@ type Report struct {
 	JumpOps                     int
 	JumpParticles               int
 	ParticlesDropped            int
-	// JumpSounds is the number of sound events the last jump stopped; SoundsDropped counts
-	// stops and parameter updates dropped for sound events the client never started.
 	JumpSounds    int
 	SoundsDropped int
 }
@@ -74,24 +59,14 @@ type writer struct {
 	rt  *rebase.Table
 	enc entity.Encoder
 	dec entity.Decoder
-	// state and tables follow the replay.
 	state  *entity.State
 	tables *tables.Tables
-	// client holds the string tables as the client has them, built from every table message
-	// written. After a jump it keeps entries the replay has not sent yet at the target, since
-	// no message removes an entry, so creates are encoded against its baselines.
 	client     *tables.Tables
 	clientBase *index.Baselines
 	parts      *particles.Client
-	// sounds mirrors the sound events the client plays.
 	sounds *sounds.Client
-	// snapHeld tracks snap counters the client holds past the replay's values after a snapped
-	// jump, so a following snap counts from them.
 	snapHeld *entity.SnapHeld
-	// dormant mirrors the client's non-transmitted set and the entities it keeps there.
 	dormant dormantSet
-	// gone holds the handles the client deleted recently, whose deferred destroys may still
-	// be pending; seekServer is the server tick of the last jump (sought once there is one).
 	gone       goneSet
 	seekServer uint32
 	sought     bool
@@ -100,8 +75,6 @@ type writer struct {
 	// hide is the mask of classes the client must not see; clientHide is the mask the
 	// client's current entities were sent under, which differs after a filter change.
 	hide, clientHide index.Mask
-	// fx withholds particle systems from the client (the FX filter); fxPurge marks a
-	// filter change whose next jump must also destroy released particles it now hides.
 	fx               particles.Filter
 	fxPurge          bool
 	stripMsgs        map[int32]bool
@@ -111,7 +84,6 @@ type writer struct {
 	rep              Report
 	pending          [][]byte
 	pk               demofile.PacketWriter
-	// tmpl carries the header fields of the last source PacketEntities.
 	tmpl *protocol.CSVCMsg_PacketEntities
 	// sgSent mirrors which index.SpawnGroupMsgs entries the client has already received;
 	// sgProtected names dynamic spawn-group handles whose manifests must stay loaded across
@@ -119,17 +91,14 @@ type writer struct {
 	sgSent           []bool
 	sgProtected      map[uint32]bool
 	sgPreloadedLoads [][]byte
-	// held is the shift of the time values the client holds.
 	held int32
 	err  error
 }
 
-// recordWriter receives demo records: a file for micro-demos, memory for the live stream.
 type recordWriter interface {
 	Write(kind int32, tick uint32, payload []byte) (int64, error)
 }
 
-// setHide selects the classes later frames leave out.
 func (w *writer) setHide(m index.Mask) {
 	w.hide = m
 	w.keep = nil
@@ -139,7 +108,6 @@ func (w *writer) setHide(m index.Mask) {
 	}
 }
 
-// filtered returns st without the entities hidden under mask m. Entities are shared.
 func (w *writer) filtered(st *entity.State, m index.Mask) *entity.State {
 	if m == 0 {
 		return st
@@ -153,7 +121,6 @@ func (w *writer) filtered(st *entity.State, m index.Mask) *entity.State {
 	return out
 }
 
-// clientKeep selects the entities the client holds under clientHide.
 func (w *writer) clientKeep() func(*entity.Entity) bool {
 	if w.clientHide == 0 {
 		return nil
@@ -162,13 +129,10 @@ func (w *writer) clientKeep() func(*entity.Entity) bool {
 	return func(e *entity.Entity) bool { return !ix.Masks.Hidden(e.Class.ID, m) }
 }
 
-// view returns st with the client's baselines, for encoding creates.
 func (w *writer) view(st *entity.State) *entity.State {
 	return &entity.State{Schema: st.Schema, Baselines: w.clientBase, Ents: st.Ents}
 }
 
-// baselineTimes selects, under a non-zero shift, the time values a create must write even
-// when they equal the class baseline: the client holds baselines unshifted.
 func (w *writer) baselineTimes(sh rebase.Shift) entity.Resend {
 	if sh.Ticks == 0 {
 		return nil
@@ -176,7 +140,6 @@ func (w *writer) baselineTimes(sh rebase.Shift) entity.Resend {
 	return w.rt.Resend()
 }
 
-// poseShift rebases pose recipe ticks under a non-zero shift.
 func (w *writer) poseShift(sh rebase.Shift) entity.TickShift {
 	if sh.Ticks == 0 {
 		return nil
@@ -193,7 +156,6 @@ func (w *writer) modifiersOnMove(sh rebase.Shift) func(*tables.Table) bool {
 	return func(t *tables.Table) bool { return t.Name == "ActiveModifiers" }
 }
 
-// Write generates a micro-demo.
 func Write(ix *index.Index, opt Options) (*Report, error) {
 	if opt.Start < ix.FirstTick {
 		opt.Start = ix.FirstTick
@@ -233,17 +195,14 @@ func Write(ix *index.Index, opt Options) (*Report, error) {
 	return &w.rep, nil
 }
 
-// emitted is the server tick of output tick t.
 func (w *writer) emitted(t uint32) uint32 { return w.serverBase + t }
 
-// shift is the rebase that moves replay tick r to output tick t.
 func (w *writer) shift(t, r uint32) rebase.Shift {
 	return rebase.Shift{Ticks: int32(w.emitted(t)) - int32(r+w.offset), Interval: float64(w.ix.Signon.Schema.TickInterval)}
 }
 
 func (w *writer) run() (demofile.Header, error) {
 	ix, opt := w.ix, w.opt
-	// Signon, verbatim apart from the header's start tick.
 	for _, rec := range ix.Signon.Records {
 		payload := rec.Payload
 		if rec.Kind == demofile.FileHeader {
@@ -266,7 +225,6 @@ func (w *writer) run() (demofile.Header, error) {
 		return demofile.Header{}, err
 	}
 
-	// Output tick 0: the full state at the start tick.
 	if err := w.opening(opt.Start); err != nil {
 		return demofile.Header{}, err
 	}
@@ -307,7 +265,6 @@ func (w *writer) run() (demofile.Header, error) {
 	return w.finish(opt.Ticks)
 }
 
-// initClient resets the client mirrors for a client that holds only the signon.
 func (w *writer) initClient() {
 	ix := w.ix
 	w.parts = particles.NewClient(0)
@@ -326,8 +283,6 @@ func (w *writer) initClient() {
 	w.clientBase = &index.Baselines{Schema: ix.Signon.Schema, Tables: w.client}
 }
 
-// opening writes output tick 0: string tables brought from signon to the start, and a full
-// entity frame, as a DEM_Packet followed by the same state as a DEM_FullPacket.
 func (w *writer) opening(r uint32) error {
 	sh := w.shift(0, r)
 	w.pk.Reset()
@@ -353,7 +308,6 @@ func (w *writer) opening(r uint32) error {
 	return w.fullPacket(0, r)
 }
 
-// frametimeMicros is the host frame time a real net_Tick carries: one tick interval.
 func (w *writer) frametimeMicros() uint32 {
 	return uint32(math.Round(float64(w.ix.Signon.Schema.TickInterval) * 1e6))
 }
@@ -364,8 +318,6 @@ func (w *writer) addTick(t uint32) {
 	w.add(index.MsgTick, b)
 }
 
-// add appends a message to the packet being built and applies table messages to the
-// client's tables. packet reports the first error.
 func (w *writer) add(kind int32, data []byte) {
 	w.pk.Add(kind, data)
 	if w.err != nil {
@@ -399,7 +351,6 @@ func (w *writer) packet(t uint32) error {
 	return nil
 }
 
-// loadTemplate takes the PacketEntities header fields from replay tick r.
 func (w *writer) loadTemplate(r uint32) error {
 	tmpl, err := templateAt(w.ix, r)
 	if err != nil {
@@ -409,7 +360,6 @@ func (w *writer) loadTemplate(r uint32) error {
 	return nil
 }
 
-// useTemplate installs a template from templateAt; without one the header is synthesized.
 func (w *writer) useTemplate(tmpl *protocol.CSVCMsg_PacketEntities) {
 	if tmpl != nil {
 		w.tmpl = tmpl
@@ -421,8 +371,6 @@ func (w *writer) useTemplate(tmpl *protocol.CSVCMsg_PacketEntities) {
 	}
 }
 
-// templateAt returns the PacketEntities header fields of replay tick r, or nil when the tick
-// carries no PacketEntities.
 func templateAt(ix *index.Index, r uint32) (*protocol.CSVCMsg_PacketEntities, error) {
 	src, err := openSource(ix, r)
 	if err != nil {
@@ -457,7 +405,6 @@ func templateAt(ix *index.Index, r uint32) (*protocol.CSVCMsg_PacketEntities, er
 
 func (w *writer) setTemplate(pe *protocol.CSVCMsg_PacketEntities) { w.tmpl = templateOf(pe) }
 
-// templateOf keeps the header fields of a source PacketEntities.
 func templateOf(pe *protocol.CSVCMsg_PacketEntities) *protocol.CSVCMsg_PacketEntities {
 	return &protocol.CSVCMsg_PacketEntities{
 		MaxEntries:                    pe.MaxEntries,
@@ -469,7 +416,6 @@ func templateOf(pe *protocol.CSVCMsg_PacketEntities) *protocol.CSVCMsg_PacketEnt
 	}
 }
 
-// synthesized returns a PacketEntities with the template header and encoded ops.
 func (w *writer) synthesized(t uint32, ops []entity.Op, sh rebase.Shift, delta bool, nt []NonTransmitted) *protocol.CSVCMsg_PacketEntities {
 	w.enc.Transform = w.rt.Transform(sh)
 	data := w.enc.Encode(ops, w.ix.Signon.Schema.ClassIDBits)
@@ -492,14 +438,11 @@ func (w *writer) synthesized(t uint32, ops []entity.Op, sh rebase.Shift, delta b
 	return pe
 }
 
-// fullFrame encodes the current state as a non-delta PacketEntities. Like the server's, its
-// non_transmitted_entities lists the dormant entities.
 func (w *writer) fullFrame(t uint32, sh rebase.Shift) ([]byte, error) {
 	ops, err := w.view(w.state).FullFrame(w.keep, w.baselineTimes(sh), w.poseShift(sh))
 	if err != nil {
 		return nil, err
 	}
-	// A full frame leaves every snap counter on the replay's value.
 	w.snapHeld.Reset()
 	var nt []NonTransmitted
 	for _, e := range w.state.Ents {
@@ -513,7 +456,6 @@ func (w *writer) fullFrame(t uint32, sh rebase.Shift) ([]byte, error) {
 	return w.synthesized(t, ops, sh, false, nt).MarshalVT()
 }
 
-// fullPacket writes a DEM_FullPacket with every string table and a full entity frame.
 func (w *writer) fullPacket(t, r uint32) error {
 	sh := w.shift(t, r)
 	snap := w.tables.Snapshot()
@@ -561,7 +503,6 @@ func rebaseDemoTables(st *protocol.CDemoStringTables, sh rebase.Shift) error {
 	return nil
 }
 
-// addTableUpdates adds svc_UpdateStringTable messages, rebasing modifier entries.
 func (w *writer) addTableUpdates(ups []tables.Update, snap *tables.Snapshot, sh rebase.Shift) error {
 	for _, u := range ups {
 		t := snap.Tables[u.TableID]
@@ -583,7 +524,6 @@ func (w *writer) addTableUpdates(ups []tables.Update, snap *tables.Snapshot, sh 
 	return nil
 }
 
-// source reads replay records from tick r on.
 type source struct {
 	r    *demofile.Reader
 	f    io.Closer
@@ -611,7 +551,6 @@ func openSource(ix *index.Index, r uint32) (*source, error) {
 	return &source{r: rd, f: f}, nil
 }
 
-// records returns the DEM_Packet records of replay tick r.
 func (s *source) records(r uint32) ([]demofile.Record, error) {
 	var out []demofile.Record
 	for {
@@ -639,7 +578,6 @@ func (s *source) records(r uint32) ([]demofile.Record, error) {
 	}
 }
 
-// tick re-encodes the source records of replay tick r as output tick t.
 func (w *writer) tick(t, r uint32, src *source) error {
 	recs, err := src.records(r)
 	if err != nil {
@@ -648,10 +586,6 @@ func (w *writer) tick(t, r uint32, src *source) error {
 	return w.tickRecords(t, r, recs)
 }
 
-// tickRecords re-encodes recs, the source records of replay tick r, as output tick t.
-// When the time shift moved since the last entity frame (after Idle keepalives or a
-// flush), ActiveModifiers and all active entities' rebased times/pose ticks are resynced
-// in place without tearing down live particles or sounds.
 func (w *writer) tickRecords(t, r uint32, recs []demofile.Record) error {
 	sh := w.shift(t, r)
 	resync := sh.Ticks != w.held
@@ -785,7 +719,6 @@ func (w *writer) message(t, r uint32, sh rebase.Shift, m demofile.Message) error
 	return nil
 }
 
-// entities re-encodes one source PacketEntities, dropping stripped entities.
 func (w *writer) entities(t uint32, sh rebase.Shift, data []byte) error {
 	pe := &protocol.CSVCMsg_PacketEntities{}
 	if err := pe.UnmarshalVT(data); err != nil {
@@ -799,7 +732,6 @@ func (w *writer) entities(t uint32, sh rebase.Shift, data []byte) error {
 	if err != nil {
 		return err
 	}
-	// The replay's own creates and counter writes put the client back on its values.
 	w.snapHeld.Observe(ops, false)
 	w.setTemplate(pe)
 	out := ops
@@ -816,7 +748,6 @@ func (w *writer) entities(t uint32, sh rebase.Shift, data []byte) error {
 				continue
 			}
 			w.rep.Stripped++
-			// A hidden entity replacing a visible one: the client must drop the old one.
 			if op.Cmd == entity.CmdCreate && cur != nil && cur.Active && !w.ix.Masks.Hidden(cur.Class.ID, w.hide) {
 				out = append(out, entity.Op{Index: op.Index, Cmd: entity.CmdDelete})
 			}
@@ -846,11 +777,6 @@ func (w *writer) entities(t uint32, sh rebase.Shift, data []byte) error {
 			return err
 		}
 	}
-	// Rebuild creates from the created entity against the client's baselines, writing
-	// baseline times shifted. An update that touches a pose recipe tick writes all four
-	// bytes shifted, read back from the updated entity. When the time shift moved since
-	// w.held (after Idle keepalives), mergeTimeResync updates every active entity's rebased
-	// times and pose recipe ticks in place without tearing down particles or sounds.
 	resync := sh.Ticks != w.held
 	view, resend, pose := w.view(w.state), w.baselineTimes(sh), w.poseShift(sh)
 	for i := range out {
@@ -891,8 +817,6 @@ func (w *writer) entities(t uint32, sh rebase.Shift, data []byte) error {
 	return nil
 }
 
-// mergeTimeResync merges rebased timestamp and pose-recipe updates for every active visible
-// entity in w.state into out (which is in ascending entity-index order).
 func (w *writer) mergeTimeResync(out []entity.Op, sh rebase.Shift) ([]entity.Op, error) {
 	pose := w.poseShift(sh)
 	if pose == nil {
@@ -933,8 +857,6 @@ func (w *writer) mergeTimeResync(out []entity.Op, sh rebase.Shift) ([]entity.Op,
 	return merged, nil
 }
 
-// mergeChanges unions two path-sorted change lists, preferring b on matching paths so forced
-// pose-recipe tick rewrites win over unshifted tick changes.
 func mergeChanges(a, b []entity.Change) []entity.Change {
 	out := make([]entity.Change, 0, len(a)+len(b))
 	i, j := 0, 0
@@ -955,15 +877,11 @@ func mergeChanges(a, b []entity.Change) []entity.Change {
 	return out
 }
 
-// NonTransmitted is one non_transmitted_entities entry: an entity index and its flag bit,
-// set on leaving the PVS and clear on re-entering.
 type NonTransmitted struct {
 	Index int32
 	Left  bool
 }
 
-// ReadNonTransmitted decodes non_transmitted_entities: header_count entries of ubitvar index
-// delta (index += delta + 1) and one flag bit.
 func ReadNonTransmitted(nt *protocol.CSVCMsg_PacketEntitiesNonTransmittedEntitiesT) ([]NonTransmitted, error) {
 	r := bitio.NewReader(nt.GetData())
 	idx := int32(-1)
@@ -983,7 +901,6 @@ func ReadNonTransmitted(nt *protocol.CSVCMsg_PacketEntitiesNonTransmittedEntitie
 	return out, nil
 }
 
-// EncodeNonTransmitted encodes entries in increasing index order.
 func EncodeNonTransmitted(list []NonTransmitted) *protocol.CSVCMsg_PacketEntitiesNonTransmittedEntitiesT {
 	var bw bitio.Writer
 	prev := int32(-1)
@@ -998,8 +915,6 @@ func EncodeNonTransmitted(list []NonTransmitted) *protocol.CSVCMsg_PacketEntitie
 	}
 }
 
-// filterNonTransmitted drops the entries of hidden entities. It runs before the frame is
-// applied, while every listed entity is still in the state.
 func (w *writer) filterNonTransmitted(nt *protocol.CSVCMsg_PacketEntitiesNonTransmittedEntitiesT) (*protocol.CSVCMsg_PacketEntitiesNonTransmittedEntitiesT, error) {
 	list, err := ReadNonTransmitted(nt)
 	if err != nil {
@@ -1015,10 +930,6 @@ func (w *writer) filterNonTransmitted(nt *protocol.CSVCMsg_PacketEntitiesNonTran
 	return EncodeNonTransmitted(out), nil
 }
 
-// jump moves the client from the current state to replay tick to, as a seek would: string
-// tables, an entity delta with snapping, particle teardown now and re-emission next tick.
-// full sends the entities as a non-delta frame instead, which the client applies without
-// holding any earlier frame.
 func (w *writer) jump(t, to uint32, snapJump, full bool) error {
 	p, err := w.prepare(to)
 	if err != nil {
@@ -1027,8 +938,6 @@ func (w *writer) jump(t, to uint32, snapJump, full bool) error {
 	return w.jumpTo(t, p, snapJump, full)
 }
 
-// prepare builds the replay side of a jump to replay tick to: the target state and the
-// PacketEntities template. It reads the index and the replay file only.
 func (w *writer) prepare(to uint32) (*PreparedSeek, error) {
 	ix := w.ix
 	if to < ix.FirstTick {
@@ -1048,7 +957,6 @@ func (w *writer) prepare(to uint32) (*PreparedSeek, error) {
 	return &PreparedSeek{to: to, tg: tg, tmpl: tmpl}, nil
 }
 
-// jumpTo is jump to a prepared target.
 func (w *writer) jumpTo(t uint32, p *PreparedSeek, snapJump, full bool) error {
 	ix, to, tg := w.ix, p.to, p.tg
 	before := w.clientHandles(w.state, w.clientKeep())
@@ -1070,7 +978,6 @@ func (w *writer) jumpTo(t uint32, p *PreparedSeek, snapJump, full bool) error {
 	for _, m := range plan.Teardown {
 		w.add(particles.Kind, m)
 	}
-	// Every sound the client plays belongs to the time it leaves; none carries over.
 	stops := w.sounds.Teardown()
 	for _, m := range stops {
 		w.add(sounds.KindStop, m)
@@ -1085,8 +992,6 @@ func (w *writer) jumpTo(t uint32, p *PreparedSeek, snapJump, full bool) error {
 	var ops []entity.Op
 	var nt []NonTransmitted
 	if full {
-		// Every value is written in the new shift; creates rebuild from the client's
-		// baselines. Entities left out are deleted by the client.
 		ops, err = w.view(tg.State).FullFrameFrom(w.state, w.clientKeep(), w.keep, w.baselineTimes(sh), w.poseShift(sh), snapJump, w.snapHeld)
 		if err != nil {
 			return err
@@ -1100,11 +1005,6 @@ func (w *writer) jumpTo(t uint32, p *PreparedSeek, snapJump, full bool) error {
 			w.dormant = w.dormant.fullFrame(nt)
 		}
 	} else {
-		// Unchanged values still hold the old shift, and creates must shift baseline times.
-		// Each side is filtered by its own mask, so a filter change deletes newly hidden
-		// entities and creates newly shown ones.
-		// Pose recipe ticks are rewritten whenever they change and, when the shift moved,
-		// for every entity that has one, even back to an unshifted base.
 		dopt := entity.DiffOptions{Snap: snapJump, Pose: w.poseShift(sh), PoseForce: sh.Ticks != w.held, Held: w.snapHeld}
 		if sh.Ticks != w.held || sh.Ticks != 0 {
 			dopt.Resend = w.rt.Resend()
@@ -1118,16 +1018,11 @@ func (w *writer) jumpTo(t uint32, p *PreparedSeek, snapJump, full bool) error {
 			return err
 		}
 		w.snapHeld.Observe(ops, snapJump)
-		// Leaves set their bits; re-created and stale dormant entities clear theirs, so the
-		// client's transmitted and non-transmitted sets stay disjoint and it keeps no
-		// dormant entity the target does not hold.
 		nt = w.dormant.seek(ops, from, to)
 	}
 	w.held = sh.Ticks
 	w.clientHide = w.hide
 	w.rep.JumpOps = len(ops)
-	// Every entity the client held and the target does not (deleted, replaced, or a dormant
-	// one dropped) may have a deferred destroy queued from here.
 	after := w.clientHandles(tg.State, w.keep)
 	at := w.emitted(t)
 	for i, serial := range before {
@@ -1149,7 +1044,6 @@ func (w *writer) jumpTo(t uint32, p *PreparedSeek, snapJump, full bool) error {
 	return nil
 }
 
-// finish writes DEM_Stop, DEM_SpawnGroups and DEM_FileInfo.
 func (w *writer) finish(last uint32) (demofile.Header, error) {
 	var h demofile.Header
 	declared := last

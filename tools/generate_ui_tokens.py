@@ -36,7 +36,7 @@ def render() -> str:
     ]
     for name in sorted(ui_theme.NATIVE_TOKENS):
         value = ui_theme.NATIVE_TOKENS[name]
-        ui_theme.rgb(value)  # validate before emitting
+        ui_theme.rgb(value)
         lines.append(f"constexpr unsigned {name.upper()} = 0x{value.lstrip('#')};")
     lines += ["", "}  // namespace dolly::ui", ""]
     return "\n".join(lines)

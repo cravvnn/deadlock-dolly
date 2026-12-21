@@ -2,24 +2,18 @@ package bitio
 
 import "math"
 
-// Writer appends bits low-bit first, mirroring Reader.
 type Writer struct {
 	buf []byte
 	acc uint64
 	n   uint
 }
 
-// NewWriter returns a writer whose output reuses buf's storage.
 func NewWriter(buf []byte) *Writer { return &Writer{buf: buf[:0]} }
 
-// Reset clears the writer, keeping its storage.
 func (w *Writer) Reset() { w.buf, w.acc, w.n = w.buf[:0], 0, 0 }
 
-// Len returns the number of bits written.
 func (w *Writer) Len() int { return len(w.buf)*8 + int(w.n) }
 
-// Bytes flushes the partial byte, zero-padded, and returns the output. Writing after Bytes
-// continues from the next byte boundary.
 func (w *Writer) Bytes() []byte {
 	for w.n > 0 {
 		w.buf = append(w.buf, byte(w.acc))
@@ -34,7 +28,6 @@ func (w *Writer) Bytes() []byte {
 	return w.buf
 }
 
-// WriteBits64 writes the low n (0..64) bits of v.
 func (w *Writer) WriteBits64(v uint64, n int) {
 	if n == 0 {
 		return
@@ -67,10 +60,8 @@ func (w *Writer) WriteBits64(v uint64, n int) {
 	}
 }
 
-// WriteBits writes the low n (0..32) bits of v.
 func (w *Writer) WriteBits(v uint32, n int) { w.WriteBits64(uint64(v), n) }
 
-// WriteBool writes one bit.
 func (w *Writer) WriteBool(b bool) {
 	if b {
 		w.WriteBits64(1, 1)
@@ -79,13 +70,11 @@ func (w *Writer) WriteBool(b bool) {
 	}
 }
 
-// WriteByte writes eight bits.
 func (w *Writer) WriteByte(b byte) error {
 	w.WriteBits64(uint64(b), 8)
 	return nil
 }
 
-// WriteBytes writes whole bytes.
 func (w *Writer) WriteBytes(b []byte) {
 	if w.n == 0 {
 		w.buf = append(w.buf, b...)
@@ -113,7 +102,6 @@ func (w *Writer) WriteBitString(b []byte, n int) {
 	}
 }
 
-// CopyFrom writes n bits of src starting at absolute bit pos.
 func (w *Writer) CopyFrom(src []byte, pos, n int) {
 	for n >= 64 {
 		w.WriteBits64(Bits64(src, pos, 64), 64)
@@ -125,19 +113,14 @@ func (w *Writer) CopyFrom(src []byte, pos, n int) {
 	}
 }
 
-// WriteLEUint32 writes a little-endian uint32.
 func (w *Writer) WriteLEUint32(v uint32) { w.WriteBits64(uint64(v), 32) }
 
-// WriteLEUint64 writes a little-endian uint64.
 func (w *Writer) WriteLEUint64(v uint64) { w.WriteBits64(v, 64) }
 
-// WriteFloat32 writes an IEEE 754 binary32.
 func (w *Writer) WriteFloat32(f float32) { w.WriteLEUint32(math.Float32bits(f)) }
 
-// WriteUvarint32 writes a base-128 varint.
 func (w *Writer) WriteUvarint32(v uint32) { w.WriteUvarint64(uint64(v)) }
 
-// WriteUvarint64 writes a base-128 varint.
 func (w *Writer) WriteUvarint64(v uint64) {
 	for v >= 0x80 {
 		w.WriteBits64(v&0x7f|0x80, 8)
@@ -146,13 +129,10 @@ func (w *Writer) WriteUvarint64(v uint64) {
 	w.WriteBits64(v, 8)
 }
 
-// WriteVarint32 writes a zigzag-encoded signed varint.
 func (w *Writer) WriteVarint32(v int32) { w.WriteUvarint32(ZigZag32(v)) }
 
-// WriteVarint64 writes a zigzag-encoded signed 64-bit varint.
 func (w *Writer) WriteVarint64(v int64) { w.WriteUvarint64(uint64(v<<1) ^ uint64(v>>63)) }
 
-// UBitVarBits returns the encoded size of v as a ubitvar.
 func UBitVarBits(v uint32) int {
 	switch {
 	case v < 1<<4:
@@ -165,7 +145,6 @@ func UBitVarBits(v uint32) int {
 	return 34
 }
 
-// WriteUBitVar writes Valve's ubitvar in its shortest form.
 func (w *Writer) WriteUBitVar(v uint32) {
 	switch {
 	case v < 1<<4:
@@ -182,7 +161,6 @@ func (w *Writer) WriteUBitVar(v uint32) {
 	}
 }
 
-// UBitVarFPBits returns the encoded size of v as a field-path varint.
 func UBitVarFPBits(v int) int {
 	switch {
 	case v < 1<<2:
@@ -197,7 +175,6 @@ func UBitVarFPBits(v int) int {
 	return 35
 }
 
-// WriteUBitVarFP writes the field-path varint in its shortest form.
 func (w *Writer) WriteUBitVarFP(v int) {
 	switch {
 	case v < 1<<2:
@@ -218,7 +195,6 @@ func (w *Writer) WriteUBitVarFP(v int) {
 	}
 }
 
-// UvarintBits returns the encoded size of v as a base-128 varint.
 func UvarintBits(v uint64) int {
 	n := 8
 	for v >= 0x80 {
@@ -228,7 +204,6 @@ func UvarintBits(v uint64) int {
 	return n
 }
 
-// WriteString writes a NUL-terminated string.
 func (w *Writer) WriteString(s string) {
 	if w.n == 0 {
 		w.buf = append(w.buf, s...)
@@ -257,16 +232,13 @@ func (w *Writer) WriteCoordRaw(c Coord) {
 	}
 }
 
-// WriteNormalRaw writes a sign bit and an 11-bit magnitude.
 func (w *Writer) WriteNormalRaw(n Normal) {
 	w.WriteBool(n.Neg)
 	w.WriteBits(n.V, 11)
 }
 
-// WriteAngle writes an n-bit raw angle.
 func (w *Writer) WriteAngle(v uint32, n int) { w.WriteBits(v, n) }
 
-// WriteQAnglePrecise writes presence bits and the present 20-bit angles.
 func (w *Writer) WriteQAnglePrecise(q QAnglePrecise) {
 	for _, h := range q.Has {
 		w.WriteBool(h)

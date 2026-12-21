@@ -47,12 +47,6 @@ def _excluded_bundle_path(relative: PurePosixPath) -> bool:
 
 
 def bundle_files(bundle: Path) -> list[Path]:
-    """Files that may enter the Windows package, never runtime or private data.
-
-    Dolly keeps its journals, recordings and staged updates beside the
-    executable, so a folder that was ever run in place would otherwise leak
-    session data into the release ZIP. The source export enforces the same rule.
-    """
     bundle = Path(bundle).resolve()
     result = []
     for file in bundle.rglob("*"):
@@ -72,7 +66,6 @@ def _partial(output: Path) -> Path:
 
 
 def _check_update_manifest(archive: zipfile.ZipFile) -> None:
-    """Every file the updater manifest names must ship in the ZIP, unchanged."""
     manifest = "DeadlockDolly/UPDATE_MANIFEST.json"
     names = set(archive.namelist())
     if manifest not in names:
@@ -101,7 +94,6 @@ def bundle_zip(bundle: Path, output: Path) -> Path:
     bundle = Path(bundle).resolve()
     files = bundle_files(bundle)
     output.parent.mkdir(parents=True, exist_ok=True)
-    # Build beside the final name so a failure never leaves a partial release ZIP.
     partial = _partial(output)
     try:
         with zipfile.ZipFile(partial, "w", zipfile.ZIP_DEFLATED, compresslevel=_zip_compress_level()) as archive:
@@ -140,17 +132,11 @@ def source_zip(root: Path, output: Path) -> Path:
 
 
 def release_set(bundle: Path, root: Path, dist: Path, version: str) -> tuple[Path, Path]:
-    """Write both release ZIPs, then SHA256SUMS.txt last and atomically.
-
-    The old checksum file goes first, so an interrupted build never leaves a
-    SHA256SUMS.txt that names ZIPs it does not match.
-    """
     source_files(root)
     dist = Path(dist)
     dist.mkdir(parents=True, exist_ok=True)
     sums = dist / "SHA256SUMS.txt"
     sums.unlink(missing_ok=True)
-    # zlib releases the GIL, so both archives compress concurrently across cores.
     with ThreadPoolExecutor(max_workers=2) as pool:
         win_future = pool.submit(bundle_zip, bundle, dist / f"Deadlock_Dolly_{version}_Windows_x64.zip")
         src_future = pool.submit(source_zip, root, dist / f"Deadlock_Dolly_{version}_Source.zip")

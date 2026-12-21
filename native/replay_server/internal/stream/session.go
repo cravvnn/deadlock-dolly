@@ -1,13 +1,3 @@
-// Package stream runs a live replay session: it produces framed demo records into the
-// shared memory ring a game-side DollyStreamBuffer reads, keeps a short history of what
-// the client may still hold, and applies control commands (seek, play, pause, step, loop,
-// filter, export).
-//
-// Ownership of server ticks: every record carries the next server tick after the last one
-// produced, and delta_from is the server tick the client holds. On a seek the session
-// discards every record the client has not claimed, rewinds to the state after the last
-// claimed record (handed_server_tick) and emits the seek diff at handed_server_tick + 1
-// with delta_from = handed_server_tick. The client never invents server ticks.
 package stream
 
 import (
@@ -23,23 +13,15 @@ import (
 	"dolly/replay_server/internal/particles"
 )
 
-// Options configure a session.
 type Options struct {
-	// Lead is the number of unread records kept in the ring while playing.
 	Lead int
-	// IdleLead is the unread record cap kept while paused (or at end); 0 uses Lead.
 	IdleLead int
 	// History bounds the records kept for rewinding; Lead must not exceed it.
 	History int
 }
 
-// DefaultOptions keep a 32-record playing lead (absorbing high demo_timescale bursts during
-// startup pre-show and 4x fast-forward without stalling), an 8-record paused idle lead
-// (covering a flush + seek + 3 settle ticks + CDemoPlayer's 4-tick lookahead peek without
-// piling up a long idle tail before Play), and 64 records of history for seek rewinds.
 var DefaultOptions = Options{Lead: 32, IdleLead: 8, History: 64}
 
-// StripMessages are the packet messages a live stream never carries: raw player input.
 var StripMessages = map[int32]bool{index.MsgUserCmds: true}
 
 type histEntry struct {
@@ -51,7 +33,6 @@ type histEntry struct {
 	snap     *microdemo.LiveSnapshot
 }
 
-// Session is one live stream.
 type Session struct {
 	mu   sync.Mutex
 	ix   *index.Index
@@ -60,7 +41,6 @@ type Session struct {
 	opt  Options
 
 	attached bool
-	// handed is the state after the last record the client claimed.
 	handed histEntry
 	hist   []histEntry
 
@@ -71,16 +51,10 @@ type Session struct {
 	loop      struct {
 		in, out uint32
 		enabled bool
-		// armed is false while the playhead was put at or past out by a seek (or when the
-		// loop was enabled there): playback then runs on without looping until a seek to
-		// before out re-arms it.
 		armed bool
 	}
 	pendingSeek *seekReq
-	// names resolves particle systems for fx_list.
 	names particles.Names
-	// seeking marks FlagSeeking set by a discard; the command that set it clears it once the
-	// ring holds the records that follow.
 	seeking    bool
 	seq, epoch uint32
 	seekSeq    uint32
@@ -99,7 +73,6 @@ type seekReq struct {
 	seq  uint32
 }
 
-// New starts a session on a ring. The stub must already be written.
 func New(ix *index.Index, live *microdemo.Live, ring *ipc.Ring, opt Options) (*Session, error) {
 	if opt.Lead <= 0 || opt.History < opt.Lead+1 {
 		return nil, errors.New("stream: history must exceed the lead")
@@ -114,7 +87,6 @@ func timeBits(ix *index.Index, tick uint32) uint32 {
 	return math.Float32bits(float32(float64(tick) * float64(ix.Signon.Schema.TickInterval)))
 }
 
-// write frames one record and appends it to the ring.
 func (s *Session) write(r microdemo.Record, flags uint32) error {
 	demoTick := s.nextDemo
 	frame := ipc.Frame(nil, r.Kind, demoTick, r.Payload)
@@ -131,8 +103,6 @@ func (s *Session) write(r microdemo.Record, flags uint32) error {
 	return nil
 }
 
-// roomFor reports whether the ring can take another record without blocking. Records are
-// small except seek diffs, which are bounded well under the ring size.
 func (s *Session) roomFor() bool {
 	return s.ring.Capacity()-s.ring.Unread() > s.ring.Capacity()/4 && len(s.hist) < s.opt.History
 }
@@ -158,7 +128,6 @@ func (s *Session) hasLoopQueued() bool {
 	return false
 }
 
-// collect moves records the client has claimed out of the history.
 func (s *Session) collect() {
 	rp := s.ring.ReadPos()
 	n := 0
@@ -169,16 +138,11 @@ func (s *Session) collect() {
 		s.handed = s.hist[n-1]
 		s.hist = append(s.hist[:0], s.hist[n:]...)
 	}
-	// A stall record the client synthesized moved the demo clock forward; keep record
-	// ticks ahead of it so the player's tick gate paces them.
 	if d := s.ring.HandedDemoTick(); d != ipc.NoTick && d+1 > s.nextDemo && len(s.hist) == 0 {
 		s.nextDemo = d + 1
 	}
 }
 
-// prepareRewind builds, while the client still reads queued records, the replay state of
-// the last record it claimed, so the rewind after the discard only plays it forward over
-// the records claimed meanwhile. It returns nil when nothing is queued.
 func (s *Session) prepareRewind() *microdemo.RewindBase {
 	s.collect()
 	if len(s.hist) == 0 || s.handed.snap == nil {
@@ -191,8 +155,6 @@ func (s *Session) prepareRewind() *microdemo.RewindBase {
 	return base
 }
 
-// beginSeeking sets FlagSeeking: the client waits on the empty ring rather than handing the
-// engine a stall record. endSeeking clears it.
 func (s *Session) beginSeeking() {
 	s.seeking = true
 	s.ring.SetFlags(ipc.FlagSeeking)
@@ -205,13 +167,10 @@ func (s *Session) endSeeking() {
 	}
 }
 
-// rewind discards every unread record and returns the stream to the last claimed one.
 func (s *Session) rewind(seq uint32) error {
 	return s.rewindFrom(seq, s.prepareRewind())
 }
 
-// rewindFrom is rewind with a base from prepareRewind (nil rebuilds the state). The ring is
-// empty from the discard until the caller writes again, so FlagSeeking is set first.
 func (s *Session) rewindFrom(seq uint32, base *microdemo.RewindBase) error {
 	if s.attached {
 		s.beginSeeking()
@@ -237,7 +196,6 @@ func (s *Session) rewindFrom(seq uint32, base *microdemo.RewindBase) error {
 	return s.live.RewindFrom(s.handed.snap, base)
 }
 
-// tryAttach completes the swap handshake once the game publishes it.
 func (s *Session) tryAttach() error {
 	if s.attached || s.ring.Flags()&ipc.FlagStreamAttached == 0 {
 		return nil
@@ -272,8 +230,6 @@ func (s *Session) tryAttach() error {
 	return nil
 }
 
-// Pump advances the session: attach, collect claimed records and keep the lead full. It
-// returns the number of records written.
 func (s *Session) Pump() (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -309,8 +265,6 @@ func (s *Session) fillLeadLocked() (int, error) {
 			break
 		}
 		if paused {
-			// Wait for the first play/seek/step after attach (while CDemoPlayer is still
-			// paused on the stub) so the opening record is always the attach sync.
 			if s.stats.records == 0 {
 				break
 			}
@@ -342,7 +296,6 @@ func (s *Session) fillLeadLocked() (int, error) {
 	return n, nil
 }
 
-// advance writes the next tick, looping or stopping at the end.
 func (s *Session) advance(step bool) (bool, error) {
 	flags := uint32(0)
 	if step {
@@ -357,8 +310,6 @@ func (s *Session) advance(step bool) (bool, error) {
 	}
 	r, ok, err := s.live.Next()
 	if err == nil && ok && r.Flush {
-		// A flush record clears the client's deferred destroys before the tick that would
-		// re-create a deleted entity; the tick follows as the next record.
 		if err := s.write(r, ipc.RecordIdle); err != nil {
 			return false, err
 		}
@@ -376,32 +327,19 @@ func (s *Session) advance(step bool) (bool, error) {
 	return true, s.write(r, flags)
 }
 
-// SeekResult reports an applied seek.
 type SeekResult struct {
 	Seq        uint32 `json:"seq"`
 	ReplayTick uint32 `json:"replay_tick"`
 	ServerTick uint32 `json:"server_tick"`
 	DeltaFrom  uint32 `json:"delta_from"`
-	// DemoTick is the demo tick the seek record is framed at.
 	DemoTick uint32 `json:"demo_tick"`
-	// Full marks a non-delta entity frame; DeltaFrom is then the tick the client held.
 	Full bool `json:"full,omitempty"`
-	// Flushed marks a seek preceded by a flush record (see microdemo.Live.SeekFlush).
 	Flushed bool `json:"flushed,omitempty"`
-	// PostFlushed marks a backward seek followed by a post-seek flush record that drains
-	// deferred destroys at the seek boundary before playback resumes.
 	PostFlushed bool    `json:"post_flushed,omitempty"`
 	PlanMs      float64 `json:"plan_ms"`
 	Bytes       int     `json:"bytes"`
 }
 
-// seekLocked emits a seek record. A seek from a command first discards unread records; a
-// loop jump is produced in order and keeps them. full sends a non-delta entity frame.
-//
-// The replay states a seek needs (the target, and the state of the record the client last
-// claimed) are built before the discard, while the client still reads the queued records,
-// so the ring stays empty only for the encode of the seek record. FlagSeeking covers that
-// gap and stays set until the caller has refilled the lead.
 func (s *Session) seekLocked(tick uint32, snap, full bool, seq uint32, flags uint32) (*SeekResult, error) {
 	t0 := time.Now()
 	var prep *microdemo.PreparedSeek
@@ -426,8 +364,6 @@ func (s *Session) seekLocked(tick uint32, snap, full bool, seq uint32, flags uin
 		return nil, err
 	}
 	prevReplay := s.live.Replay()
-	// A seek that re-creates an entity the client deleted moments ago is preceded by a
-	// flush record, which lets the client's deferred destroys expire first.
 	fr, flushed, err := s.live.SeekFlush(prep)
 	if err != nil {
 		return nil, err
@@ -447,9 +383,6 @@ func (s *Session) seekLocked(tick uint32, snap, full bool, seq uint32, flags uin
 		return nil, err
 	}
 	demoTick := s.hist[len(s.hist)-1].demoTick
-	// Drain deferred destroys produced by a backward seek right at the seek boundary
-	// (flushing target particles at the post-flush curtime) so forward playback never hits
-	// a mid-playback +5 s curtime flush jump that expires ragdolls and hitches players/FX.
 	postFlushed := false
 	if pf, ok, err := s.live.PostSeekFlush(prevReplay); err != nil {
 		return nil, err
@@ -460,7 +393,6 @@ func (s *Session) seekLocked(tick uint32, snap, full bool, seq uint32, flags uin
 		postFlushed = true
 	}
 	if flags&ipc.RecordLoop == 0 {
-		// A command seek arms the loop by position; a loop jump stays armed.
 		s.loop.armed = r.ReplayTick < s.loop.out
 	}
 	s.stats.seeks++
@@ -487,7 +419,6 @@ func (s *Session) fresh(req *ipc.Request) bool {
 	return true
 }
 
-// Handle applies one control request.
 func (s *Session) Handle(req *ipc.Request, info any) *ipc.Reply {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -513,9 +444,6 @@ func (s *Session) Handle(req *ipc.Request, info any) *ipc.Reply {
 	if s.attached {
 		s.collect()
 	}
-	// refill marks commands after which the lead is written before replying: the seek,
-	// step or filter record followed by ticks (playing) or idle keepalives (paused), so
-	// CDemoPlayer's lookahead reads them at once when the player resumes.
 	refill := false
 	switch req.Op {
 	case ipc.OpOpen:
@@ -558,7 +486,6 @@ func (s *Session) Handle(req *ipc.Request, info any) *ipc.Reply {
 		s.stepQueue = 0
 		s.ring.SetFlags(ipc.FlagPaused)
 		if s.attached {
-			// Paused means nothing speculative is queued.
 			if err := s.rewind(req.Seq); err != nil {
 				return fail(err)
 			}
@@ -589,15 +516,12 @@ func (s *Session) Handle(req *ipc.Request, info any) *ipc.Reply {
 		}
 		s.loop.enabled = enabled
 		if !enabled {
-			// Disabling keeps the region; nothing is written.
 			break
 		}
 		s.loop.in, s.loop.out = req.InTick, req.OutTick
 		handed := s.handedReplay()
 		s.loop.armed = handed < req.OutTick
 		if s.attached && (s.hasLoopQueued() || (s.playing && handed < req.OutTick && req.OutTick <= s.live.Replay())) {
-			// The produced lead already runs past out or holds a stale loop jump: discard it
-			// so playback honours the updated region cleanly.
 			if err := s.rewind(req.Seq); err != nil {
 				return fail(err)
 			}
@@ -613,7 +537,6 @@ func (s *Session) Handle(req *ipc.Request, info any) *ipc.Reply {
 		}
 		s.live.SetHide(mask)
 		if s.attached {
-			// Re-send the current tick under the new filter, without snapping.
 			res, err := s.seekLocked(s.handedReplay(), false, false, req.Seq, ipc.RecordSeek|ipc.RecordFilter)
 			if err != nil {
 				return fail(err)
@@ -631,8 +554,6 @@ func (s *Session) Handle(req *ipc.Request, info any) *ipc.Reply {
 		}
 		s.live.SetFxFilter(f)
 		if s.attached {
-			// Re-send the current tick: the seek tears down what the filter now hides and
-			// re-creates what it now shows, without snapping entities.
 			res, err := s.seekLocked(s.handedReplay(), false, false, req.Seq, ipc.RecordSeek|ipc.RecordFilter)
 			if err != nil {
 				return fail(err)
@@ -671,7 +592,6 @@ func (s *Session) Handle(req *ipc.Request, info any) *ipc.Reply {
 	return rep
 }
 
-// FxList is the reply of fx_list.
 type FxList struct {
 	Tick    uint32                  `json:"tick"`
 	HideAll bool                    `json:"hide_all"`
@@ -686,7 +606,6 @@ func (s *Session) fxListLocked(tick uint32) *FxList {
 		Items: s.ix.Particles.Catalog(tick, particles.Linger, s.names, f)}
 }
 
-// SetNames sets the effect paths fx_list resolves resource ids with.
 func (s *Session) SetNames(n particles.Names) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -700,7 +619,6 @@ func (s *Session) handedReplay() uint32 {
 	return s.live.Replay()
 }
 
-// Status is the session state reported to the client.
 type Status struct {
 	Attached         bool    `json:"attached"`
 	Playing          bool    `json:"playing"`
@@ -761,7 +679,6 @@ func (s *Session) statusLocked() *Status {
 	return st
 }
 
-// Status returns the session state.
 func (s *Session) Status() *Status {
 	s.mu.Lock()
 	defer s.mu.Unlock()

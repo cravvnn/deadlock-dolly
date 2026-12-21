@@ -19,8 +19,6 @@ PREVIOUS_PROFILE = ROOT / "native/profiles/soundsystem-2026-10-20-6801.json"
 HEADER = ROOT / "native/src/dolly_sound_compat_generated.hpp"
 REVIEWED_HASH = "ee98438bc7bd0b4a0e0a8789b4a21c565211240e0dde9e851da6d668303d399a"
 REVIEWED_VOICE_TABLE = 0x658f80
-# Reviewed prefixes span complete instructions. Stop has split unwind records;
-# its first .pdata entry covers only the prologue, not the function body.
 ANCHORS = (('voice_start', 614784, 283, 14), ('voice_stop', 623472, 285, 13), ('voice_map_remove', 506944, 286, 20), ('vmix_start', 1724832, 288, 14), ('event_name', 1823968, 91, 6))
 
 

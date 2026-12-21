@@ -51,7 +51,6 @@ def latest_run() -> Path:
     runs = [p for p in ANALYSIS.glob("update-*") if p.is_dir() and re.fullmatch(r"update-\d{8}-\d+", p.name)]
     if not runs:
         raise SystemExit("No previous analysis/update-* run found; pass --prev")
-    # Newest by the (date, build) in the name; mtimes change on copy or edit.
     return max(runs, key=lambda p: tuple(int(part) for part in p.name.split("-")[1:]))
 
 
@@ -204,13 +203,6 @@ def run_script(script: Path) -> None:
 
 
 def refresh_confetti_table(game_dir: Path) -> bool:
-    """Derive and append the confetti/particle kBuilds row for the new client.
-
-    This table is not part of the module manifest, so the compatibility pipeline
-    used to leave it stale (particles silently disabled). Append the derived row
-    when the newest committed row no longer matches the installed client.
-    Returns False when the table could not be checked.
-    """
     import confetti_offsets  # noqa: E402
     client = game_dir / "citadel" / "bin" / "win64" / "client.dll"
     if not client.is_file():

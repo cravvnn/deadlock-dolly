@@ -74,7 +74,6 @@ def read_json(path):
 
 
 def unlocker_contract(root):
-    """One reviewed artifact identity for the launcher and native front factory."""
     root = Path(root).absolute()
 
     def read_plain(relative, limit):
@@ -136,7 +135,6 @@ def profile_at(root, name, manifest):
 
 
 def byte_reference(entry, entries, image_size):
-    """Bind a runtime byte guard to its named address, including relocations."""
     name = entry.get('at')
     require(entry.get('kind') == 'bytes' and isinstance(name, str) and name in entries,
             'Reviewed bytes require a named address')
@@ -444,14 +442,11 @@ def render_player_scenes(rows):
     return '\n'.join(lines)
 
 
-# DollyStreamBuffer implements every IDemoBuffer slot in this order; a profile that names
-# a different slot layout needs a reviewed native change, not just new numbers.
 REPLAY_STREAM_SLOTS = {'is_initialized': 2, 'is_valid': 3, 'seek_get': 5, 'tell_get': 7,
                        'tell_max': 8, 'get': 10, 'get_varint32': 12, 'count': 15}
 
 
 def replay_stream_profiles(root, manifest):
-    """Engine profiles with a reviewed engine.replay_stream block, in manifest order."""
     rows = []
     for name in manifest['profiles']:
         profile = profile_at(root, name, manifest)
@@ -526,8 +521,6 @@ def generated_outputs(root=ROOT):
     root = Path(root)
     unlocker = unlocker_contract(root)
     data, modules, values = load_contract(root)
-    # Check the consumer API before emitting anything. Removing/renaming a
-    # reviewed symbol cannot silently produce a broken startup monitor.
     for module, group in (('preload','Preload'), ('replay_camera','ReplayCamera'),
                           ('follow_capabilities','FollowCapabilities'), ('follow_target','FollowTarget')):
         tree = ast.parse((root / 'dolly' / (module + '.py')).read_text(encoding='utf-8'))
@@ -632,7 +625,6 @@ def verify_game(root, game_dir):
 
 
 def verify_follow_anchor(image, anchor):
-    """Check the matching correction profile against installed bytes, read-only."""
     require(image.sha256 == anchor['_sha256'] and
             image.image_size == integer(anchor['values']['image_size']),
             'Follow anchor module differs from the reviewed profile')
@@ -644,7 +636,6 @@ def verify_follow_anchor(image, anchor):
 
 
 def verify_named_field(image, name, field):
-    """Prove the named record and independent getter consumers agree, read-only."""
     record = image.read(integer(field['record_rva']), 20)
     require(len(record) == 20, 'Truncated named schema record')
     address = struct.unpack_from('<Q', record)[0]
@@ -666,7 +657,6 @@ def main(argv=None):
     parser.add_argument('--verify-game-dir', type=Path)
     args = parser.parse_args(argv)
     try:
-        # Validate/render everything before touching any generated output.
         if args.write:
             outputs = generated_outputs()
             for name, text in outputs.items():

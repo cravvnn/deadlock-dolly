@@ -2,11 +2,9 @@ package s2
 
 import "dolly/replay_server/internal/bitio"
 
-// opChoice is one way to move from one path to the next.
 type opChoice struct {
 	op   int
 	cost int
-	// a and b are the op's integer operands; their meaning depends on op.
 	a, b int32
 }
 
@@ -19,7 +17,6 @@ func writeOp(w *bitio.Writer, op int) {
 
 func varint32Bits(v int32) int { return bitio.UvarintBits(uint64(bitio.ZigZag32(v))) }
 
-// WritePaths encodes paths, in order, as field-path ops followed by FieldPathEncodeFinish.
 func WritePaths(w *bitio.Writer, paths []Path) {
 	prev := fpState{p: [MaxDepth]int32{-1}}
 	for _, p := range paths {
@@ -37,7 +34,6 @@ func WritePaths(w *bitio.Writer, paths []Path) {
 	writeOp(w, OpFieldPathEncodeFinish)
 }
 
-// PathsBits returns the encoded size of paths.
 func PathsBits(paths []Path) int {
 	var w bitio.Writer
 	WritePaths(&w, paths)
@@ -50,13 +46,11 @@ func better(best *opChoice, c opChoice) {
 	}
 }
 
-// chooseOp picks the cheapest op that turns prev into q.
 func chooseOp(prev *fpState, q Path) opChoice {
 	a := prev.last + 1
 	b := int(q.N)
 	best := opChoice{cost: 1 << 30}
 
-	// prefixEq reports whether prev and q agree on components [0, n).
 	prefixEq := func(n int) bool {
 		for i := 0; i < n; i++ {
 			if prev.p[i] != int32(q.P[i]) {
@@ -82,7 +76,6 @@ func chooseOp(prev *fpState, q Path) opChoice {
 		if a >= 2 && prefixEq(a-2) && qv(a-2) == prev.p[a-2]+1 && qv(a-1) == prev.p[a-1] {
 			better(&best, opChoice{op: OpNonTopoPenultimatePlusOne, cost: codeLen(OpNonTopoPenultimatePlusOne)})
 		}
-		// NonTopoComplex and its packed form handle any same-depth move.
 		cost, pack := codeLen(OpNonTopoComplex), codeLen(OpNonTopoComplexPack4Bits)
 		packOK := true
 		for i := 0; i < a; i++ {
@@ -187,7 +180,7 @@ func chooseOp(prev *fpState, q Path) opChoice {
 		}
 		better(&best, opChoice{op: OpPushNAndNonTopological, cost: cost})
 
-	default: // b < a: pop a-b components.
+	default:
 		k := int32(a - b)
 		last := b - 1
 		if prefixEq(last) {
@@ -227,7 +220,6 @@ func chooseOp(prev *fpState, q Path) opChoice {
 	return best
 }
 
-// emitOp writes op c, which must move prev to q.
 func emitOp(w *bitio.Writer, prev *fpState, q Path, c opChoice) {
 	a := prev.last + 1
 	b := int(q.N)

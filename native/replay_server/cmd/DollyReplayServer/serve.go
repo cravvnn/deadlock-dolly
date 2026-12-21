@@ -21,7 +21,6 @@ import (
 	"dolly/replay_server/internal/stream"
 )
 
-// ServeABI is the version of the ready line and control protocol.
 const ServeABI = 1
 
 type serveArgs struct {
@@ -31,10 +30,7 @@ type serveArgs struct {
 	idleSeconds         float64
 	start               uint32
 	hide                uint32
-	// deltaAttach makes the first record after the swap a delta from the stub frame the
-	// game holds instead of a non-delta frame.
 	deltaAttach bool
-	// fxNames is a file of effect paths that names particle systems; empty for none.
 	fxNames string
 }
 
@@ -135,7 +131,6 @@ func ready(v map[string]any) {
 	os.Stdout.Write(append(b, '\n'))
 }
 
-// runServe reports startup failures on the ready line so the client never waits blind.
 func runServe(args []string) error {
 	a, err := parseServe(args)
 	if err != nil {
@@ -214,7 +209,6 @@ func serve(a *serveArgs) error {
 	}
 	fxNames := 0
 	if a.fxNames != "" {
-		// Unnamed systems still list (as fx_<id>.vpcf), so a bad names file is not fatal.
 		if names, err := loadNames(a.fxNames); err == nil {
 			sess.SetNames(names)
 			fxNames = len(names)

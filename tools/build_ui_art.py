@@ -46,7 +46,7 @@ OUT = ROOT / "assets" / "ui"
 GENERATOR = "tools/build_ui_art.py"
 VERSION = 1
 
-SCREEN = (1010, 810)                  # Screen / Replay, design px
+SCREEN = (1010, 810)
 SIDEBAR = (190, 810)
 # Figma linear gradients (gradientTransform first row, stops) of the BG frame (1040x949 box),
 # of the sidebar (190x810) and of the sidebar's 1 px right edge stroke. Figma design data, not
@@ -56,14 +56,11 @@ BG_GRADIENT = ((0.0, 0.42, 0.58), ((0.0, "#2C477D"), (0.78, "#070809")))
 SIDEBAR_GRADIENT = ((0.0, 0.42, 0.58), ((0.0, "#2C477D"), (0.81, "#070809")))
 SIDEBAR_EDGE = ((-0.1509, 1.1056, 0.3389), ((0.0, "#373737"), (1.0, "#060709")))
 
-# The still picture, cut into equal horizontal bands (Dolly stacks them again).
 BANDS = 5
 BAND_SIZE = (SCREEN[0], SCREEN[1] // BANDS)
 SIGIL_AT = (369, 216)
-RIM_AT = (311, 83)                    # Vector 6 (halftone rim), baked into the picture
-SHARD_AT = (381, 101)                 # Vector 7 (dark shard), drawn by Dolly
-# Vector 7's node polygon (node-local design px). Vector 6 is the same outline stretched to
-# 1310 x 908 (Figma, 2026-10-24); its render comes from Figma, so only the shard is listed.
+RIM_AT = (311, 83)
+SHARD_AT = (381, 101)
 SHAPE = ((0.0, 783.0), (319.0, 671.0), (319.0, 589.5), (642.5, 640.5), (794.0, 0.0), (975.0, 907.5))
 POSES = 8
 POSE_SEED = 4242
@@ -71,9 +68,6 @@ POSE_SEED = 4242
 SIDEBAR_ART_RECT = (0, 260, 190, 550)
 BUCKETS = ("1", "1.5", "2")
 NAV_ORDER = ("home", "camera", "look", "export", "controls", "settings", "scene")
-# Icons drawn here until Kara's export has them (same 16 px frame and stroke as the exports).
-# Home: clean 16 px outline house matching the stroke weight of the other nav icons.
-# Scene: the in-game rail's cloud with three wind-blown streaks, scaled to the 16 px frame.
 BUILTIN_NAV_ICONS = {
     "home": ('<path d="M 2.3 7.3 L 8 2.4 L 13.7 7.3 '
              'M 3.8 6.1 L 3.8 13.4 L 12.2 13.4 L 12.2 6.1 '
@@ -89,37 +83,18 @@ NAV_STROKE = 1.4
 NAV_SUPERSAMPLE = 4
 CURVE_STEPS = 16
 
-# The Shot Playback card (component [design reference]; the Look instance [design reference] is the same). Its
-# fills, bottom to top (Figma design data): SOLID rgb(15, 16, 18) (the panel token); IMAGE
-# f7bc20e8c7 (820 x 820, black halftone dots) TILE at scalingFactor .5 from the card's top
-# left, opacity .10; IMAGE d60530ded9 (1024 x 512, a magic-circle drawing) FILL (cover,
-# centred), opacity .05, blend COLOR_DODGE, filters contrast -1, highlights -.42, shadows -.88;
-# the same drawing again FILL, opacity .015, blend HARD_LIGHT, filters exposure -.43, contrast -.5,
-# saturation -1, highlights .11, shadows -.76 (added 2026-10-27; it lifts the drawing's lines).
-# Sources: <source>/playback-art (raw_1 = the tile, raw_3 = the drawing, export2x = Figma's
-# 2x render of the whole card with its children).
-PLAYBACK_CARD = (930, 178)            # the design card, Playback options closed
-PLAYBACK_MARGIN = 60                  # shipped rows above and below it: a taller card (options open) crops more
+PLAYBACK_CARD = (930, 178)
+PLAYBACK_MARGIN = 60
 PLAYBACK_SIZE = (PLAYBACK_CARD[0], PLAYBACK_CARD[1] + 2 * PLAYBACK_MARGIN)
-PLAYBACK_TILE = ("raw_1.png", 410, .10)          # file, tile size in design px (820 x .5), opacity
-PLAYBACK_DRAWING = ("raw_3.png", .05)            # file, opacity (colour dodge)
-# Figma's contrast/highlights/shadows on the drawing, as one tone curve from the drawing's grey
-# to the colour-dodge source (monotone, piecewise linear), fitted to export2x.png outside the
-# card's children: the shadows are crushed to 0, the contrast cut flattens the mid tones. Both
-# drawing fills read the same grey, so the curve also carries the faint hard-light copy.
+PLAYBACK_TILE = ("raw_1.png", 410, .10)
+PLAYBACK_DRAWING = ("raw_3.png", .05)
 PLAYBACK_CURVE = ((0.0, 0.0), (0.25, 0.0), (0.32, 0.003), (0.40, 0.383), (0.48, 0.549), (0.60, 0.558),
                   (0.75, 0.558), (0.88, 0.649), (1.0, 0.857))
-# The card's children in export2x (design px): the title (18 px, its descenders below the line)
-# and the rows frame; the check runs outside them.
 PLAYBACK_CHILDREN = ((21, 21, 113, 24), (21, 54, 888, 103))
-PLAYBACK_LIMITS = (1.0, 4)            # mean and max abs difference allowed against export2x (2x, 0..255)
+PLAYBACK_LIMITS = (1.0, 4)
 
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 CHANNELS = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}
-
-
-# --------------------------------------------------------------------------
-# PNG (stdlib).
 
 
 def _chunk(tag: bytes, body: bytes) -> bytes:
@@ -127,7 +102,6 @@ def _chunk(tag: bytes, body: bytes) -> bytes:
 
 
 def png_bytes(width: int, height: int, channels: int, pixels: bytes) -> bytes:
-    """8-bit PNG, one IDAT, every row filter 0, zlib level 9."""
     color_type = {3: 2, 4: 6}[channels]
     stride = width * channels
     if len(pixels) != stride * height:
@@ -160,7 +134,6 @@ def png_chunks(data: bytes) -> list[tuple[bytes, bytes]]:
 
 
 def png_header(data: bytes) -> tuple[int, int, int, int, int]:
-    """(width, height, bit depth, colour type, interlace) from the IHDR chunk."""
     chunks = png_chunks(data)
     if not chunks or chunks[0][0] != b"IHDR":
         raise ValueError("IHDR is not the first chunk")
@@ -202,7 +175,6 @@ def _unfilter(raw: bytes, width: int, height: int, channels: int) -> bytes:
 
 
 def read_png(path: Path) -> tuple[int, int, int, bytes]:
-    """(width, height, channels, pixels) of an 8-bit non-interlaced, non-palette PNG."""
     data = Path(path).read_bytes()
     width, height, depth, color_type, interlace = png_header(data)
     if depth != 8 or interlace != 0 or color_type not in (0, 2, 4, 6):
@@ -218,28 +190,15 @@ def _sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-# --------------------------------------------------------------------------
-# Shapes (pure Python: the poses are part of the contract and verified without numpy).
-
-
 def _half(value: float) -> float:
     return round(value * 2.0) / 2.0
 
 
 def design_pose() -> dict:
-    """Pose 0: the Figma shard itself, in screen design px."""
     return {"shard": [[x + SHARD_AT[0], y + SHARD_AT[1]] for x, y in SHAPE]}
 
 
 def shape_poses() -> list[dict]:
-    """Eight hand-cut poses: the design, then seven redrawn by a seeded hand.
-
-    Only what can be seen moves: the lower-left edge, the notch and the diagonal to the right
-    edge of the screen (the spike and the bottom edge lie beyond it at every window size). The
-    notch (vertices 1 and 2) slides sideways together, the corners move up to 4 px, the
-    diagonal's far end (vertex 3) moves up or down, and each long visible edge gets one kink,
-    so the cut looks redrawn by hand rather than shifted.
-    """
     rng = random.Random(POSE_SEED)
     poses = [design_pose()]
     for _ in range(POSES - 1):
@@ -254,7 +213,7 @@ def shape_poses() -> list[dict]:
         shard = []
         for index, (x, y) in enumerate(points):
             shard.append([_half(x), _half(y)])
-            if index in (0, 2):     # the kink on the lower-left edge, then the one on the diagonal
+            if index in (0, 2):
                 (nx, ny) = points[index + 1]
                 t = rng.uniform(.3, .7)
                 length = ((nx - x) ** 2 + (ny - y) ** 2) ** .5
@@ -262,10 +221,6 @@ def shape_poses() -> list[dict]:
                 shard.append([_half(x + (nx - x) * t - (ny - y) * bend), _half(y + (ny - y) * t + (nx - x) * bend)])
         poses.append({"shard": shard})
     return poses
-
-
-# --------------------------------------------------------------------------
-# Compositing (numpy, imported lazily: --verify must run without it).
 
 
 def _np():
@@ -292,7 +247,6 @@ def _hex_rgb(color: str):
 
 
 def linear_gradient(width: int, height: int, row, stops):
-    """Figma GRADIENT_LINEAR over a width x height box: t = row . (x/w, y/h, 1), opaque stops."""
     np = _np()
     yy, xx = np.mgrid[0:height, 0:width].astype(np.float64)
     t = row[0] * (xx + 0.5) / width + row[1] * (yy + 0.5) / height + row[2]
@@ -305,7 +259,6 @@ def linear_gradient(width: int, height: int, row, stops):
 
 
 def over(dst, src, x: int, y: int, blend: str = "NORMAL", opacity: float = 1.0) -> None:
-    """Composite a straight-alpha uint8 RGBA layer onto an opaque float RGB canvas in place."""
     np = _np()
     sh, sw = src.shape[:2]
     x0, y0 = max(x, 0), max(y, 0)
@@ -335,7 +288,6 @@ def _box_down(image, factor: int = 2):
 
 
 def polygon_mask(points, width: int, height: int):
-    """Even-odd inside test at pixel centres."""
     np = _np()
     yy, xx = np.mgrid[0:height, 0:width].astype(np.float64) + 0.5
     inside = np.zeros((height, width), bool)
@@ -363,7 +315,7 @@ def build_picture(source: Path) -> list[bytes]:
     layers = source / "assets" / "layers"
     width, height = SCREEN
     image = linear_gradient(BG_BOX[0], BG_BOX[1], BG_GRADIENT[0], BG_GRADIENT[1])[:height, :width].copy()
-    over(image, _array(layers / "bg_mvp@1x.png"), 0, 0, "NORMAL")      # the photo's 0.75 is baked into its alpha
+    over(image, _array(layers / "bg_mvp@1x.png"), 0, 0, "NORMAL")
     over(image, _array(layers / "bg_inkwash@1x.png"), 0, 0, "OVERLAY")
     over(image, _array(layers / "bg_sigil@1x.png"), SIGIL_AT[0], SIGIL_AT[1], "NORMAL")
     over(image, _array(layers / "bg_vector6_halftone@1x.png"), RIM_AT[0], RIM_AT[1], "NORMAL")
@@ -389,7 +341,6 @@ def build_picture(source: Path) -> list[bytes]:
 
 
 def _upsample(rgba, scale: float):
-    """Bilinear (premultiplied) enlargement of an RGBA uint8 image."""
     np = _np()
     height, width = rgba.shape[:2]
     th, tw = int(round(height * scale)), int(round(width * scale))
@@ -412,7 +363,6 @@ def _upsample(rgba, scale: float):
 
 
 def _sidebar_with_art(art, scale: int):
-    """The sidebar at ``scale`` as Figma draws it: gradient, the art, then the edge stroke on top."""
     width, height = SIDEBAR[0] * scale, SIDEBAR[1] * scale
     image = linear_gradient(width, height, SIDEBAR_GRADIENT[0], SIDEBAR_GRADIENT[1])
     over(image, art, SIDEBAR_ART_RECT[0] * scale, SIDEBAR_ART_RECT[1] * scale, "NORMAL")
@@ -422,7 +372,6 @@ def _sidebar_with_art(art, scale: int):
 
 
 def _sidebar_art_highres(source: Path, art):
-    """Restore source detail while retaining the approved alpha mask and placement."""
     np = _np()
     raw = _array(source / "assets" / "raw" / "frame25_statue_art_ac534adb.png")
     if raw.shape[:2] != (2726, 885):
@@ -466,16 +415,12 @@ def build_sidebar_art(source: Path) -> dict[str, tuple[int, int, bytes]]:
     return out
 
 
-# --------------------------------------------------------------------------
-# Nav icons: the Figma SVG strokes rasterised with round caps and joins.
-
 _PATH = re.compile(r"<path\b([^>]*)/?>")
 _ATTRIBUTE = re.compile(r'([a-zA-Z_:-]+)="([^"]*)"')
 _TOKEN = re.compile(r"[MLCZmlcz]|-?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?")
 
 
 def svg_polylines(text: str) -> list[list[tuple[float, float]]]:
-    """Polylines of an icon SVG (subset: absolute M, L, C, Z; ``translate(x y)``)."""
     lines = []
     for match in _PATH.finditer(text):
         attributes = dict(_ATTRIBUTE.findall(match.group(1)))
@@ -510,7 +455,7 @@ def svg_polylines(text: str) -> list[list[tuple[float, float]]]:
                 start = (number() + tx, number() + ty)
                 current = [start]
                 lines.append(current)
-                command = "L"                     # implicit lineto after a moveto
+                command = "L"
             elif command == "L":
                 current.append((number() + tx, number() + ty))
             elif command == "C":
@@ -528,7 +473,6 @@ def svg_polylines(text: str) -> list[list[tuple[float, float]]]:
 
 
 def stroke_coverage(lines, scale: float, size: int, pad: int = 0):
-    """Coverage (0..1) of the stroked polylines on a (size + 2*pad)^2 pixel grid."""
     np = _np()
     segments = [(a, b) for line in lines for a, b in zip(line, line[1:])]
     segments += [(line[0], line[0]) for line in lines if len(line) == 1]
@@ -585,12 +529,7 @@ def build_nav_icons(source: Path) -> dict[str, tuple[int, int, bytes]]:
     return out
 
 
-# --------------------------------------------------------------------------
-# Shot Playback card background.
-
-
 def _area_resize(plane, width: int, height: int):
-    """Area-average resampling of a 2-D float array to ``width`` x ``height`` (identity at the same size)."""
     np = _np()
 
     def weights(source, target):
@@ -608,7 +547,6 @@ def _area_resize(plane, width: int, height: int):
 
 
 def _bilinear(image, fx, fy):
-    """``image`` (h x w x c) sampled at columns ``fx`` and rows ``fy`` (source px, edges clamped)."""
     np = _np()
     height, width = image.shape[:2]
     fx, fy = np.clip(fx, 0, width - 1), np.clip(fy, 0, height - 1)
@@ -621,12 +559,6 @@ def _bilinear(image, fx, fy):
 
 
 def playback_layers(source: Path, scale: float):
-    """(base, drawing) of the shipped Shot Playback background at ``scale``, floats 0..1.
-
-    ``base`` is the card colour under the tiled dots (RGB), ``drawing`` the drawing's grey
-    (RGB) cover-scaled to the design card and centred on it, both ``PLAYBACK_SIZE`` x scale.
-    The design card is the middle ``PLAYBACK_CARD[1]`` rows: the tile starts at its top left.
-    """
     np = _np()
     folder = source / "playback-art"
     width, height = (int(round(v * scale)) for v in PLAYBACK_SIZE)
@@ -648,7 +580,6 @@ def playback_layers(source: Path, scale: float):
 
 
 def playback_composite(base, drawing):
-    """Figma's stack: the drawing through the fitted tone curve, colour-dodged at its opacity over ``base``."""
     np = _np()
     knots = np.array(PLAYBACK_CURVE)
     source = np.interp(drawing, knots[:, 0], knots[:, 1])
@@ -658,10 +589,9 @@ def playback_composite(base, drawing):
 
 
 def _playback_mask(width: int, height: int, scale: int, children: bool):
-    """Pixels of the card inside its 1 px edge and rounded corners (and, with ``children``, outside them)."""
     np = _np()
     mask = np.zeros((height, width), bool)
-    line, corner = scale, 7 * scale        # the inside stroke, and a margin around the radius-6 corners
+    line, corner = scale, 7 * scale
     mask[line:height - line, line:width - line] = True
     for y in (0, height - corner):
         for x in (0, width - corner):
@@ -703,19 +633,13 @@ def _playback_section() -> dict:
             "files": {bucket: f"playback_art@{bucket}x.png" for bucket in BUCKETS}}
 
 
-# --------------------------------------------------------------------------
-
-
 def _levels_section() -> dict:
-    """The picture: ``files`` are its bands, top to bottom (``stacked``), each ``size`` at
-    ``scale`` picture px per design px. ``cycle`` lists the one picture shown: it holds still."""
     return {"files": [f"backdrop_l{i}.png" for i in range(BANDS)], "size": list(BAND_SIZE), "scale": 1.0,
             "stacked": True, "cycle": [0]}
 
 
 def _manifest_text(manifest: dict) -> str:
     text = json.dumps(manifest, indent=1)
-    # Lists of plain values (points, sizes, file names) on one line keep the poses readable.
     return re.sub(r"\[\s+([^\[\]{}]*?)\s+\]",
                   lambda match: "[" + ", ".join(re.split(r",\s+", match.group(1))) + "]", text) + "\n"
 
@@ -761,12 +685,7 @@ def build(source: Path, out: Path = OUT) -> int:
     return 1 if problems else 0
 
 
-# --------------------------------------------------------------------------
-# Verification (stdlib only).
-
-
 def _check_png(data: bytes, channels: int) -> tuple[int, int, bytes]:
-    """(width, height, pixels) of one of our outputs; raises ValueError if it breaks the format."""
     chunks = png_chunks(data)
     width, height, depth, color_type, interlace = png_header(data)
     if depth != 8 or interlace != 0 or color_type != {3: 2, 4: 6}[channels]:
@@ -819,7 +738,6 @@ def _check_icons(problems: list[str], name: str, width: int, height: int, pixels
 
 
 def verify(out: Path = OUT) -> list[str]:
-    """Problems with ``assets/ui`` (an empty list means it is complete and current)."""
     out = Path(out)
     problems: list[str] = []
     try:

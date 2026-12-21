@@ -12,21 +12,17 @@ import (
 // No string table carries the paths, so names come from the stock VPK's file list, which
 // the desktop writes beside the stream cache (one path per line).
 
-// resourceSeed is the seed of a resource id hash.
 const resourceSeed = 0xEDABCDEF
 
-// ResourceHash is the resource id of a source path.
 func ResourceHash(path string) uint64 {
 	return murmur64B([]byte(NormalizePath(path)), resourceSeed)
 }
 
-// NormalizePath lower-cases a path, uses forward slashes and drops a compiled "_c" suffix.
 func NormalizePath(path string) string {
 	p := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(path), "\\", "/"))
 	return strings.TrimSuffix(p, "_c")
 }
 
-// murmur64B is MurmurHash64B (the 32-bit variant of MurmurHash2 64).
 func murmur64B(data []byte, seed uint64) uint64 {
 	const m = 0x5bd1e995
 	const r = 24
@@ -73,14 +69,10 @@ func murmur64B(data []byte, seed uint64) uint64 {
 	return uint64(h1)<<32 | uint64(h2)
 }
 
-// Names maps resource ids to effect paths.
 type Names map[uint64]string
 
-// maxNames bounds a names file (the stock VPK holds about 18,000 effects).
 const maxNames = 400_000
 
-// ReadNames reads one effect path per line; blank lines and lines not ending in .vpcf are
-// skipped.
 func ReadNames(r io.Reader) (Names, error) {
 	out := Names{}
 	sc := bufio.NewScanner(r)
@@ -98,10 +90,8 @@ func ReadNames(r io.Reader) (Names, error) {
 	return out, sc.Err()
 }
 
-// FallbackPath names an effect whose resource id is in no names list.
 func FallbackPath(hash uint64) string { return fmt.Sprintf("fx_%016x.vpcf", hash) }
 
-// Path returns the effect path of a resource id, or FallbackPath.
 func (n Names) Path(hash uint64) string {
 	if p, ok := n[hash]; ok {
 		return p
@@ -109,14 +99,12 @@ func (n Names) Path(hash uint64) string {
 	return FallbackPath(hash)
 }
 
-// Effect categories in the order the FX filter's tabs show them.
 const (
 	CategoryAbilities = 0
 	CategoryCombat    = 1
 	CategoryWorld     = 2
 )
 
-// CategoryNames are the FX filter's category labels.
 var CategoryNames = [...]string{"Abilities", "Combat", "World"}
 
 var abilityPrefixes = []string{"particles/abilities/", "particles/heroes/", "particles/items/",
@@ -127,11 +115,9 @@ var combatPrefixes = []string{"particles/weapon_fx/", "particles/impact_fx/", "p
 var combatTokens = []string{"muzzle", "tracer", "impact", "bullet", "headshot", "lifesteal",
 	"damage", "_dmg", "_hit", "crit", "melee", "ricochet"}
 
-// ownerFolders are the folders whose next folder names the owner (a hero or NPC).
 var ownerFolders = []string{"particles/abilities/", "particles/weapon_fx/", "particles/heroes/",
 	"particles/upgrades/", "particles/items/"}
 
-// Info is how the FX filter lists an effect.
 type Info struct {
 	Name     string
 	Owner    string
@@ -146,7 +132,6 @@ var friendlyEffects = map[string]Info{
 	"particles/generic/holding_gold_idol.vpcf":          {Name: "Soul Urn Glow", Owner: "Player", Category: CategoryWorld},
 }
 
-// fallbackHex returns the 16 lower-case hex digits of a fallback path ("fx_<16 hex>.vpcf").
 func fallbackHex(p string) (string, bool) {
 	if len(p) != 3+16+5 || !strings.HasPrefix(p, "fx_") || !strings.HasSuffix(p, ".vpcf") {
 		return "", false
@@ -161,8 +146,6 @@ func fallbackHex(p string) (string, bool) {
 	return hex, true
 }
 
-// Classify derives an effect's friendly name, owner and category from its path. It mirrors
-// dolly/fx_filter.py classify(); both are tested against the same vectors.
 func Classify(path string) Info {
 	p := NormalizePath(path)
 	if info, ok := friendlyEffects[p]; ok {
@@ -234,7 +217,6 @@ func containsAny(s string, tokens []string) bool {
 var upperWords = map[string]bool{"fx": true, "vfx": true, "ui": true, "hud": true, "aoe": true,
 	"npc": true, "cp": true, "lod": true}
 
-// words title-cases a snake_case name the way dolly/stage_fx.py display_name does.
 func words(s string) string {
 	parts := strings.FieldsFunc(s, func(r rune) bool { return r == '_' || r == '-' || r == ' ' })
 	for i, w := range parts {

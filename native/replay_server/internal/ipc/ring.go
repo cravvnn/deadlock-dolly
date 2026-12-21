@@ -54,7 +54,6 @@ import (
 	"unsafe"
 )
 
-// Layout constants.
 const (
 	Magic           = "DLYRSM01"
 	Version         = 1
@@ -63,13 +62,10 @@ const (
 	DefaultCapacity = 8 << 20
 	StubNameOffset  = 256
 	StubNameBytes   = 512
-	// The served replay's file name, so the game reports the real replay while the
-	// stream is attached (its demo player only knows the stub).
 	ReplayNameOffset = 768
 	ReplayNameBytes  = 512
 )
 
-// Header field offsets.
 const (
 	offMagic            = 0
 	offVersion          = 8
@@ -102,7 +98,6 @@ const (
 	offExecutedServer   = 144
 )
 
-// State flags.
 const (
 	FlagServerReady    uint32 = 1 << 0
 	FlagStreamAttached uint32 = 1 << 1
@@ -112,12 +107,9 @@ const (
 	FlagClientDetached uint32 = 1 << 5
 	FlagAtEnd          uint32 = 1 << 6
 	FlagArmed          uint32 = 1 << 7
-	// FlagSeeking is set while the server discards queued records and writes a seek; the
-	// client waits briefly on an empty ring instead of handing out a stall record.
 	FlagSeeking uint32 = 1 << 8
 )
 
-// Record flags.
 const (
 	RecordSeek   uint32 = 1 << 0
 	RecordLoop   uint32 = 1 << 1
@@ -126,10 +118,8 @@ const (
 	RecordIdle   uint32 = 1 << 4
 )
 
-// NoTick marks an unset tick field.
 const NoTick = ^uint32(0)
 
-// Envelope precedes each framed record in the ring.
 type Envelope struct {
 	TotalBytes     uint32
 	ServerTick     uint32
@@ -139,7 +129,6 @@ type Envelope struct {
 	Flags          uint32
 }
 
-// Meta is the constant part of the header.
 type Meta struct {
 	TickIntervalBits uint32
 	TotalTicks       uint32
@@ -149,16 +138,13 @@ type Meta struct {
 	ReplayName       string
 }
 
-// ErrFull reports a ring without room for a record.
 var ErrFull = errors.New("ipc: ring full")
 
-// Ring is a view of the shared memory block.
 type Ring struct {
 	mem []byte
 	cap uint64
 }
 
-// Size returns the mapping size for a ring of the given capacity.
 func Size(capacity uint64) uint64 { return HeaderBytes + capacity }
 
 // Init formats mem (Size(capacity) bytes, 8-byte aligned) as an empty ring.
@@ -194,12 +180,10 @@ func Init(mem []byte, capacity uint64, meta Meta) (*Ring, error) {
 	copy(mem[StubNameOffset:], meta.StubName)
 	copy(mem[ReplayNameOffset:], meta.ReplayName)
 	r := &Ring{mem: mem, cap: capacity}
-	// The magic goes last so a reader never sees a half-formatted header.
 	copy(mem[offMagic:offMagic+8], Magic)
 	return r, nil
 }
 
-// Open validates an existing ring.
 func Open(mem []byte) (*Ring, error) {
 	if len(mem) < HeaderBytes || string(mem[:8]) != Magic {
 		return nil, errors.New("ipc: not a replay ring")
@@ -219,7 +203,6 @@ func Open(mem []byte) (*Ring, error) {
 func (r *Ring) u64(off int) *uint64 { return (*uint64)(unsafe.Pointer(&r.mem[off])) }
 func (r *Ring) u32(off int) *uint32 { return (*uint32)(unsafe.Pointer(&r.mem[off])) }
 
-// Capacity returns the ring size in bytes.
 func (r *Ring) Capacity() uint64 { return r.cap }
 
 // WritePos returns the producer offset.
@@ -228,53 +211,36 @@ func (r *Ring) WritePos() uint64 { return atomic.LoadUint64(r.u64(offWritePos)) 
 // ReadPos returns the consumer offset.
 func (r *Ring) ReadPos() uint64 { return atomic.LoadUint64(r.u64(offReadPos)) }
 
-// Generation returns the discard counter.
 func (r *Ring) Generation() uint64 { return atomic.LoadUint64(r.u64(offRingGeneration)) }
 
-// Flags returns the state flags.
 func (r *Ring) Flags() uint32 { return atomic.LoadUint32(r.u32(offStateFlags)) }
 
-// SetFlags sets bits.
 func (r *Ring) SetFlags(bits uint32) { atomic.OrUint32(r.u32(offStateFlags), bits) }
 
-// ClearFlags clears bits.
 func (r *Ring) ClearFlags(bits uint32) { atomic.AndUint32(r.u32(offStateFlags), ^bits) }
 
-// HandedServerTick returns the server tick of the record the client started last.
 func (r *Ring) HandedServerTick() uint32 { return atomic.LoadUint32(r.u32(offHandedServerTick)) }
 
-// HandedDemoTick returns the demo tick of the last record (or stall record) the client read.
 func (r *Ring) HandedDemoTick() uint32 { return atomic.LoadUint32(r.u32(offHandedDemoTick)) }
 
-// ActiveReplayTick returns the replay tick of the record the client started last.
 func (r *Ring) ActiveReplayTick() uint32 { return atomic.LoadUint32(r.u32(offActiveReplayTick)) }
 
-// ActiveSeekSeq returns the seek seq of the record the client started last.
 func (r *Ring) ActiveSeekSeq() uint32 { return atomic.LoadUint32(r.u32(offActiveSeekSeq)) }
 
-// StallCount returns how many stall records the client synthesized on an empty ring.
 func (r *Ring) StallCount() uint32 { return atomic.LoadUint32(r.u32(offStallCount)) }
 
-// ShortReads returns how many reads ran past the end of a record.
 func (r *Ring) ShortReads() uint32 { return atomic.LoadUint32(r.u32(offShortReads)) }
 
-// RefusedSeeks returns how many buffer seeks the stream could not honour.
 func (r *Ring) RefusedSeeks() uint32 { return atomic.LoadUint32(r.u32(offRefusedSeeks)) }
 
-// UnexpectedCalls returns how many calls reached buffer slots the engine should not use.
 func (r *Ring) UnexpectedCalls() uint32 { return atomic.LoadUint32(r.u32(offUnexpectedCalls)) }
 
-// ExecutedDemoTick returns the demo tick the game client last executed, or NoTick. The
-// demo player peeks records ahead, so this trails HandedDemoTick.
 func (r *Ring) ExecutedDemoTick() uint32 { return atomic.LoadUint32(r.u32(offExecutedDemo)) }
 
-// ExecutedServerTick returns the server tick the game client last executed, or NoTick.
 func (r *Ring) ExecutedServerTick() uint32 { return atomic.LoadUint32(r.u32(offExecutedServer)) }
 
-// RecordsHanded returns how many ring records the client consumed.
 func (r *Ring) RecordsHanded() uint32 { return atomic.LoadUint32(r.u32(offRecordsHanded)) }
 
-// ClientStatus returns the client's swap gate result.
 func (r *Ring) ClientStatus() uint32 { return atomic.LoadUint32(r.u32(offClientStatus)) }
 
 // Attach returns the stub position the client swapped at: the original buffer's read offset
@@ -283,12 +249,10 @@ func (r *Ring) Attach() (offset uint64, demoTick uint32) {
 	return atomic.LoadUint64(r.u64(offAttachStubOffset)), atomic.LoadUint32(r.u32(offAttachDemoTick))
 }
 
-// Unread returns the bytes written but not yet claimed.
 func (r *Ring) Unread() uint64 { return r.WritePos() - r.ReadPos() }
 
 func align8(n uint64) uint64 { return (n + 7) &^ 7 }
 
-// Footprint is the ring space a record with a frame of n bytes takes.
 func Footprint(n int) uint64 { return align8(EnvelopeBytes + uint64(n)) }
 
 func (r *Ring) put(pos uint64, b []byte) {
@@ -350,8 +314,6 @@ func (r *Ring) Discard(seq uint32) uint64 {
 	}
 }
 
-// Claim is the consumer side: it copies the record at read_pos and commits it with a CAS.
-// DollyStreamBuffer implements the same protocol in C++; Claim serves tests and tools.
 func (r *Ring) Claim() (Envelope, []byte, bool) {
 	for {
 		rp := r.ReadPos()
@@ -366,9 +328,9 @@ func (r *Ring) Claim() (Envelope, []byte, bool) {
 			le.Uint32(hdr[12:]), le.Uint32(hdr[16:]), le.Uint32(hdr[20:])}
 		if env.TotalBytes < EnvelopeBytes || uint64(env.TotalBytes) > w-rp {
 			if r.ReadPos() == rp {
-				return Envelope{}, nil, false // corrupt, not torn
+				return Envelope{}, nil, false
 			}
-			continue // torn by a concurrent discard; re-read
+			continue
 		}
 		frame := make([]byte, env.TotalBytes-EnvelopeBytes)
 		r.get(rp+EnvelopeBytes, frame)
@@ -387,14 +349,12 @@ func (r *Ring) Claim() (Envelope, []byte, bool) {
 	}
 }
 
-// SimulateAttach writes the fields the game-side swap publishes, for tests.
 func (r *Ring) SimulateAttach(stubOffset uint64, demoTick uint32) {
 	atomic.StoreUint64(r.u64(offAttachStubOffset), stubOffset)
 	atomic.StoreUint32(r.u32(offAttachDemoTick), demoTick)
 	r.SetFlags(FlagStreamAttached)
 }
 
-// Frame encodes one PBDEMS2 record.
 func Frame(dst []byte, cmd int32, tick uint32, payload []byte) []byte {
 	dst = binary.AppendUvarint(dst, uint64(uint32(cmd)))
 	dst = binary.AppendUvarint(dst, uint64(tick))

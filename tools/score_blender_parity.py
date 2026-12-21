@@ -48,18 +48,12 @@ from dolly.path import Keyframe, Project
 DEFAULT_MANIFEST = Path(__file__).resolve().with_name("midtown_parity_cameras.json")
 
 
-# ---------------------------------------------------------------------------
-# Pure-NumPy perceptual metrics: sRGB -> CIELAB -> Delta-E 2000 & MS-SSIM
-# ---------------------------------------------------------------------------
-
 def _srgb_to_linear_np(rgb: np.ndarray) -> np.ndarray:
     return np.where(rgb <= 0.04045, rgb / 12.92, np.power(np.clip((rgb + 0.055) / 1.055, 0.0, 1.0), 2.4))
 
 
 def _srgb_to_lab(rgb: np.ndarray) -> np.ndarray:
-    """Convert float32 sRGB [0..1] (H,W,3) to CIE L*a*b* (D65)."""
     lin = _srgb_to_linear_np(np.clip(rgb, 0.0, 1.0))
-    # Linear sRGB -> XYZ (D65)
     x = lin[..., 0] * 0.4124564 + lin[..., 1] * 0.3575761 + lin[..., 2] * 0.1804375
     y = lin[..., 0] * 0.2126729 + lin[..., 1] * 0.7151522 + lin[..., 2] * 0.0721750
     z = lin[..., 0] * 0.0193339 + lin[..., 1] * 0.1191920 + lin[..., 2] * 0.9503041
@@ -81,7 +75,6 @@ def _srgb_to_lab(rgb: np.ndarray) -> np.ndarray:
 
 
 def delta_e_2000(lab1: np.ndarray, lab2: np.ndarray) -> np.ndarray:
-    """Exact vectorized CIEDE2000 (Sharma et al. 2005) color difference map (H,W)."""
     L1, a1, b1 = lab1[..., 0].astype(np.float64), lab1[..., 1].astype(np.float64), lab1[..., 2].astype(np.float64)
     L2, a2, b2 = lab2[..., 0].astype(np.float64), lab2[..., 1].astype(np.float64), lab2[..., 2].astype(np.float64)
 
@@ -148,7 +141,6 @@ def delta_e_2000(lab1: np.ndarray, lab2: np.ndarray) -> np.ndarray:
 
 
 def _box_blur_2d(img: np.ndarray, r: int = 4) -> np.ndarray:
-    """Fast O(HW) separable box blur using cumulative sums (zero SciPy dependency)."""
     pad = np.pad(img, ((r, r), (r, r)), mode="edge")
     cs = np.cumsum(pad, axis=0, dtype=np.float64)
     v = (cs[2 * r :, :] - np.vstack([np.zeros((1, cs.shape[1])), cs[: -2 * r - 1, :]])) / (2 * r + 1)
@@ -158,7 +150,6 @@ def _box_blur_2d(img: np.ndarray, r: int = 4) -> np.ndarray:
 
 
 def ssim_luma(img1: np.ndarray, img2: np.ndarray) -> float:
-    """Two-scale structural similarity on sRGB luma [0..1]."""
     y1 = 0.2126 * img1[..., 0] + 0.7152 * img1[..., 1] + 0.0722 * img1[..., 2]
     y2 = 0.2126 * img2[..., 0] + 0.7152 * img2[..., 1] + 0.0722 * img2[..., 2]
     scores = []
@@ -184,7 +175,6 @@ def score_image_pair(
     mat_id_png: Path | None = None,
     mat_table: dict[str, dict] | None = None,
 ) -> tuple[dict, np.ndarray]:
-    """Compare ``cand_png`` against ``ref_png`` and return (metrics, dE2000_map)."""
     ref_im = Image.open(ref_png).convert("RGB")
     cand_im = Image.open(cand_png).convert("RGB")
     if cand_im.size != ref_im.size:
@@ -253,10 +243,6 @@ def score_image_pair(
     }
     return metrics, de
 
-
-# ---------------------------------------------------------------------------
-# Blender render + Material-Index AOV pass (works in both EEVEE 5.3 & Cycles)
-# ---------------------------------------------------------------------------
 
 _BATCH_AOV_RENDER_SCRIPT = r"""
 import bpy, json, math, sys
@@ -476,7 +462,6 @@ def _render_batch_with_aov(
 
 
 def _group_cameras_into_batches(cams: list[dict], batch_broadway: bool = True) -> list[tuple[str, list[dict]]]:
-    """Group spatially co-located Broadway views into one shared .blend while keeping isolated views separate."""
     if not batch_broadway:
         return [(c["id"], [c]) for c in cams]
     broadway_ids = {
@@ -617,7 +602,6 @@ def _render_blend_with_aov(
 
 
 def _de_to_heatmap(de: np.ndarray) -> Image.Image:
-    """Colorize Delta-E 2000 [0..20] into a readable heatmap (blue=0, green=4, yellow=10, red=20+)."""
     t = np.clip(de / 20.0, 0.0, 1.0)
     r = np.clip((t - 0.35) / 0.35, 0.0, 1.0)
     g = np.where(t < 0.5, np.clip(t / 0.35, 0.0, 1.0), np.clip(1.0 - (t - 0.55) / 0.45, 0.0, 1.0))
@@ -671,7 +655,6 @@ def _git_head_short() -> str:
 
 
 def _prune_old_wave_renders(out_dir: Path, keep_tag: str, engine: str, camera_ids: set[str]) -> int:
-    """Remove per-camera PNGs from previous waves while keeping all diff contact sheets & JSON logs."""
     removed = 0
     keep_suffix = f"_{keep_tag}_{engine}.png"
     for p in out_dir.glob(f"*_{engine}.png"):
@@ -694,7 +677,6 @@ def _prune_old_wave_renders(out_dir: Path, keep_tag: str, engine: str, camera_id
 
 
 def _check_free_space(out_dir: Path, min_out_gb: float, min_c_gb: float = 10.0) -> None:
-    """Abort cleanly before filling either the cache drive or C: during overnight runs."""
     out_free_gb = shutil.disk_usage(out_dir).free / (1024 ** 3)
     if out_free_gb < min_out_gb:
         raise RuntimeError(

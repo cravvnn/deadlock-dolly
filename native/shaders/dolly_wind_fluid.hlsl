@@ -1,33 +1,30 @@
-// Wind fluid solver compute passes (WindFluidSolverDX11).
-// Compiled at build time by tools/compile_weather_shaders.py.
-
 #define BODIES 12
 #define EMITTERS 16
 
 struct EmitterGPU {
-    float4 posRadius;        // xyz world position, w core radius (u)
-    float4 dirSpeed;         // xyz normalized aim direction, w jet speed (u/s)
-    float4 colorDensity;     // rgb tint, w density injection rate
-    float4 coneHeightActive; // x coneCos, y heightMin, z heightMax, w activeWeight
+    float4 posRadius;
+    float4 dirSpeed;
+    float4 colorDensity;
+    float4 coneHeightActive;
 };
 
 cbuffer WindStep : register(b0) {
-    float4 stepInfo;       // x dt (s), y sim cell size (u), z sim time (s), w swirl strength
-    float4 windInfo;       // x steady windX (u/s), y steady windY (u/s), z front speed (u/s), w relax share
-    float4 gridInfo;       // xy sim grid min corner (world), zw sim grid cells (w, h)
-    float4 bodyInfo;       // x body count, y 1 = obstacle map bound, z carry decay, w emitter count
-    float4 styleInfo;      // x gust strength, y intensity, z map origin X, w map origin Y
-    float4 mapScaleInfo;   // x 1/mapSpanX, y 1/mapSpanY, z Blend fraction, w reserved
-    float4 bodies[BODIES];       // xy world pos, z radius, w active
-    float4 bodyVelocity[BODIES]; // xy velocity (u/s), zw unused
+    float4 stepInfo;
+    float4 windInfo;
+    float4 gridInfo;
+    float4 bodyInfo;
+    float4 styleInfo;
+    float4 mapScaleInfo;
+    float4 bodies[BODIES];
+    float4 bodyVelocity[BODIES];
     EmitterGPU emitters[EMITTERS];
 };
 
 Texture2D<float4> stateIn : register(t0);
 Texture2D<float> scalarIn : register(t1);
 Texture2D<float> pressureIn : register(t2);
-Texture2D<float> obstacleIn : register(t3); // R8_UNORM: >0.5 solid, 0..0.498 openness
-Texture2D<float4> stateNext : register(t4); // Blend only: the next tick's state
+Texture2D<float> obstacleIn : register(t3);
+Texture2D<float4> stateNext : register(t4);
 RWTexture2D<float4> stateOut : register(u0);
 RWTexture2D<float> scalarOut : register(u1);
 SamplerState linearClamp : register(s0);
@@ -82,7 +79,6 @@ float2 CurlNoise(float2 p) {
 
 float2 Hash2(float2 p) { return float2(Hash(p), Hash(p + 19.19)); }
 
-// Voronoi cell-edge FoamLace (F2 - F1 over two scales) for torn lifted sand/snow threads.
 float Lace(float2 p) {
     float2 a = floor(p), f = p - a;
     float f1 = 9.0, f2 = 9.0;
@@ -104,7 +100,6 @@ float Lifted(float2 world) {
     float t = stepInfo.z;
     float a = FoamLace(world / 100.0);
     float b = FoamLace(world / 50.0 + t * float2(0.05, 0.10));
-    // The coarse lace torn by the drifting fine lace into threads.
     float d = max(a - 0.5 * b, 0.0);
     return d * d;
 }
@@ -190,7 +185,6 @@ void Force(uint3 id : SV_DispatchThreadID) {
     float2 target = Target(world) * Sheltered(q);
     float2 v = s.xy + (target - s.xy) * windInfo.w;
 
-    // Vorticity confinement
     float2 slope = float2(abs(Scalar(q + int2(1, 0))) - abs(Scalar(q - int2(1, 0))),
                           abs(Scalar(q + int2(0, 1))) - abs(Scalar(q - int2(0, 1))));
     float steep = length(slope);
@@ -198,20 +192,17 @@ void Force(uint3 id : SV_DispatchThreadID) {
         v += float2(slope.y, -slope.x) / steep * Scalar(q) * h * stepInfo.w * dt;
     }
 
-    // Multi-scale divergence-free turbulence scaled by air speed
     float spd = length(v);
     v += (CurlNoise(world * 0.0045 + stepInfo.z * float2(0.11, -0.08)) * 1.6 +
           CurlNoise(world * 0.013 + 4.7 - stepInfo.z * float2(0.19, 0.15)) +
           CurlNoise(world * 0.04 + 9.1 + stepInfo.z * float2(0.4, 0.3)) * 0.7) * spd * 0.9 * dt;
     v += CurlNoise((world - Along() * stepInfo.z * windInfo.z * 0.25) / 490.0) * spd * 1.4 * dt;
 
-    // Ambient Voronoi FoamLace lifted sand/dust
     float front = 0.3 + 0.7 * Front(world);
     float lift = (0.35 + 0.65 * Banks(world)) * (0.55 + 0.45 * saturate(Lifted(world) * 3.0)) *
                  front * Sheltered(q) * styleInfo.y;
     float carried = s.z * bodyInfo.z + lift * 1.4 * dt;
 
-    // 12 Hero Wakes (BODIES)
     int bCount = min(int(bodyInfo.x), BODIES);
     [loop] for (int i = 0; i < bCount; ++i) {
         if (bodies[i].w <= 0.001) continue;
@@ -223,14 +214,12 @@ void Force(uint3 id : SV_DispatchThreadID) {
         float2 bv = bodyVelocity[i].xy;
         float bspd = length(bv);
         v = lerp(v, bv, share * share * 0.85);
-        // Bow-wave push + dust kickup proportional to hero running speed
         if (d > 1.0) {
             v += (away / d) * bspd * share * 0.35 * min(dt * 12.0, 1.0);
         }
         carried += share * saturate(bspd / 280.0) * 1.8 * dt;
     }
 
-    // 16 World-Placed Directional Emitters (EMITTERS)
     int eCount = min(int(bodyInfo.w), EMITTERS);
     [loop] for (int ei = 0; ei < eCount; ++ei) {
         float2 jetDir;
@@ -241,7 +230,6 @@ void Force(uint3 id : SV_DispatchThreadID) {
         carried += emitters[ei].colorDensity.w * w * 3.2 * dt;
     }
 
-    // Open inflow boundary at map perimeter
     if (any(q < 2) || any(q >= Cells() - 2)) {
         v = target;
     }
@@ -260,7 +248,6 @@ void Advect(uint3 id : SV_DispatchThreadID) {
     float2 from = float2(q) + 0.5 - State(q).xy * stepInfo.x / stepInfo.y;
     float4 s = stateIn.SampleLevel(linearClamp, from / gridInfo.zw, 0);
 
-    // Clamped 4x4 Catmull-Rom advection for carried density to preserve sharp wisps & threads
     float2 f = from - 0.5;
     int2 b = int2(floor(f));
     float2 t = f - float2(b);
@@ -339,7 +326,6 @@ void Project(uint3 id : SV_DispatchThreadID) {
     float now = length(v);
     if (now > most) v *= most / now;
 
-    // Zero-flux wall boundary condition
     if (Solid(q + int2(1, 0))) v.x = min(v.x, 0.0);
     if (Solid(q - int2(1, 0))) v.x = max(v.x, 0.0);
     if (Solid(q + int2(0, 1))) v.y = min(v.y, 0.0);
@@ -348,16 +334,11 @@ void Project(uint3 id : SV_DispatchThreadID) {
     stateOut[q] = float4(clamp(v, -2000.0, 2000.0), s.z, 0.0);
 }
 
-// The state rendered between two fixed ticks: an exact blend by the fraction of the
-// tick elapsed (mapScaleInfo.z), so any frame rate sees smooth, reproducible motion.
 [numthreads(8, 8, 1)]
 void Blend(uint3 id : SV_DispatchThreadID) {
     int2 q = int2(id.xy);
     if (Outside(q)) return;
     float4 st = lerp(stateIn.Load(int3(q, 0)), stateNext.Load(int3(q, 0)), mapScaleInfo.z);
-    // Hero wakes, a pure function of this frame's hero positions: air steers around each
-    // hero, goes calm behind them and stirs a little dust at their feet. Applied here
-    // rather than in the ticks, so the same replay time always gives the same state.
     int bCount = min(int(bodyInfo.x), BODIES);
     if (bCount > 0) {
         float2 world = CellWorld(q);
@@ -370,15 +351,12 @@ void Blend(uint3 id : SV_DispatchThreadID) {
             if (d >= r * 3.0 || bodies[i].w <= 0.001) continue;
             float2 n = d > 1e-3 ? away / d : float2(1.0, 0.0);
             float near = saturate(1.0 - (d - r) / (2.0 * r)) * bodies[i].w;
-            // No flow into the hero: drop the inward part and send it round the sides.
             float inward = min(dot(v, n), 0.0);
             float2 side = float2(-n.y, n.x) * (dot(v, float2(-n.y, n.x)) >= 0.0 ? 1.0 : -1.0);
             v += (-n * inward + side * -inward * 0.6) * near;
-            // Calm lee downwind.
             float sp = length(v);
             float lee = sp > 1e-3 ? saturate(dot(n, v / sp)) : 0.0;
             v *= 1.0 - 0.55 * lee * saturate(1.0 - d / (3.0 * r)) * bodies[i].w;
-            // Still air at the hero, with dust kicked up by the wind hitting them.
             float core = saturate(1.0 - d / r) * bodies[i].w;
             v *= 1.0 - 0.8 * core;
             st.z += core * saturate(ambient / 300.0) * 0.25;

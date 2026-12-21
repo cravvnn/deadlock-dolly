@@ -37,9 +37,6 @@ SIGNATURE = 0x55AA1234
 VERSION = 2
 INLINE_ARCHIVE = 0x7FFF
 ENTRY_TERMINATOR = 0xFFFF
-# The capture-clean rules, the card, and the redesigned card's own parts (the
-# Familiar icon's boil keyframes and the chalk doodle), so a pack compiled from
-# the older card sources is refused.
 EXPECTED_RULES = ("ClientServerDebugStats", "GameLogoIcon", "DollyLoadingProbeV2",
                   "DollyFamiliarBoil", "DollyChalk")
 EXPECTED_SOURCES = {

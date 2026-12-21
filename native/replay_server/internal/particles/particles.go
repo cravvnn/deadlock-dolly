@@ -1,5 +1,3 @@
-// Package particles indexes UM_ParticleManager (user message 145) by particle lifetime and
-// plans the teardown and re-emission that keep particles continuous across a seek.
 package particles
 
 import (
@@ -11,10 +9,8 @@ import (
 	"github.com/paralin/s2replay/protocol"
 )
 
-// Kind is the packet message kind of UM_ParticleManager.
 const Kind = int32(protocol.EBaseUserMessages_UM_ParticleManager)
 
-// Particle message types.
 const (
 	Create          = int32(protocol.PARTICLE_MESSAGE_GAME_PARTICLE_MANAGER_EVENT_CREATE)
 	Destroy         = int32(protocol.PARTICLE_MESSAGE_GAME_PARTICLE_MANAGER_EVENT_DESTROY)
@@ -25,13 +21,11 @@ const (
 	FreezeInvolving = int32(protocol.PARTICLE_MESSAGE_GAME_PARTICLE_MANAGER_EVENT_FREEZE_INVOLVING)
 )
 
-// Never marks an event that does not happen.
 const Never = math.MaxUint32
 
 // DefaultLifetime is how long a released particle is assumed to live, in ticks (2 s at 64 Hz).
 const DefaultLifetime = 128
 
-// cumulative types replay every event in order; all other state types keep their latest.
 var cumulative = map[int32]bool{
 	int32(protocol.PARTICLE_MESSAGE_GAME_PARTICLE_MANAGER_EVENT_ADD_MODELLIST_OVERRIDE_ELEMENT): true,
 	int32(protocol.PARTICLE_MESSAGE_GAME_PARTICLE_MANAGER_EVENT_CLEAR_MODELLIST_OVERRIDE):       true,
@@ -42,16 +36,13 @@ var cumulative = map[int32]bool{
 	int32(protocol.PARTICLE_MESSAGE_GAME_PARTICLE_MANAGER_EVENT_DESTROY_PHYSICS_SIM):            true,
 }
 
-// Event is one particle message at a tick.
 type Event struct {
 	Tick uint32
 	Type int32
-	// Key orders state replay: messages with the same key supersede each other.
 	Key uint64
 	Msg []byte
 }
 
-// Rec is one particle's lifetime in the replay.
 type Rec struct {
 	Index     uint32
 	Create    uint32
@@ -60,13 +51,11 @@ type Rec struct {
 	Immediate bool
 	NameHash  uint64
 	Entity    uint32
-	// Signon marks a particle created by the signon records, which a client always holds.
 	Signon    bool
 	CreateMsg []byte
 	Events    []Event
 }
 
-// End returns the first tick the particle no longer shows.
 func (r *Rec) End(lifetime func(uint64) uint32) uint32 {
 	if r.Destroy != Never {
 		return r.Destroy
@@ -84,24 +73,17 @@ func (r *Rec) End(lifetime func(uint64) uint32) uint32 {
 	return Never
 }
 
-// Controlled reports whether the server still controls the particle at tick t.
 func (r *Rec) Controlled(t uint32) bool { return r.Create <= t && r.Release > t && r.Destroy > t }
 
-// bucketTicks is the width of an index bucket.
 const bucketTicks = 1024
 
-// Index is the replay's particle interval table.
 type Index struct {
 	Recs []*Rec
-	// buckets[i] lists the recs alive at any tick of bucket i.
 	buckets [][]int32
-	// Lifetime returns a released particle's lifetime by system; nil uses DefaultLifetime.
 	Lifetime func(nameHash uint64) uint32
-	// Orphans counts events for indices with no create.
 	Orphans int
 }
 
-// Builder collects particle messages in replay order.
 type Builder struct {
 	live  map[uint32]*Rec
 	recs  []*Rec
@@ -109,12 +91,10 @@ type Builder struct {
 	ix    *Index
 }
 
-// NewBuilder returns an empty builder.
 func NewBuilder() *Builder {
 	return &Builder{live: map[uint32]*Rec{}, byEnt: map[uint32][]*Rec{}, ix: &Index{}}
 }
 
-// Add records one UM_ParticleManager payload at tick; signon marks signon records.
 func (b *Builder) Add(tick uint32, data []byte, signon bool) error {
 	m := &protocol.CUserMsg_ParticleManager{}
 	if err := m.UnmarshalVT(data); err != nil {
@@ -183,13 +163,11 @@ func (b *Builder) Add(tick uint32, data []byte, signon bool) error {
 	return nil
 }
 
-// eventKey is the message type and, for per-control-point messages, the control point.
 func eventKey(typ int32, data []byte) uint64 {
 	key := uint64(typ) << 32
 	if cumulative[typ] {
 		return key
 	}
-	// Every per-control-point submessage carries the control point as its field 1.
 	sub := subMessage(data)
 	if sub != nil {
 		if v, ok := varintField(sub, 1); ok {
@@ -199,7 +177,6 @@ func eventKey(typ int32, data []byte) uint64 {
 	return key
 }
 
-// Build finishes the index.
 func (b *Builder) Build() *Index {
 	ix := b.ix
 	ix.Recs = b.recs
@@ -225,7 +202,6 @@ func (b *Builder) Build() *Index {
 	return ix
 }
 
-// Active returns the particles showing at tick t, oldest first.
 func (ix *Index) Active(t uint32) []*Rec {
 	var out []*Rec
 	if k := int(t / bucketTicks); k < len(ix.buckets) {
@@ -244,10 +220,8 @@ func (ix *Index) Active(t uint32) []*Rec {
 	return out
 }
 
-// ErrWire reports a malformed particle message.
 var ErrWire = errors.New("particles: malformed message")
 
-// subMessage returns the first length-delimited field after type and index: the event body.
 func subMessage(b []byte) []byte {
 	for len(b) > 0 {
 		tag, n := binary.Uvarint(b)
@@ -328,7 +302,6 @@ func varintField(b []byte, field uint64) (uint64, bool) {
 	return 0, false
 }
 
-// WithIndex returns msg with its particle index (field 2) set to idx, other fields verbatim.
 func WithIndex(msg []byte, idx uint32) ([]byte, error) {
 	out := make([]byte, 0, len(msg)+5)
 	done := false
@@ -380,7 +353,6 @@ func WithIndex(msg []byte, idx uint32) ([]byte, error) {
 	return out, nil
 }
 
-// TypeIndex reads a message's type and particle index.
 func TypeIndex(msg []byte) (int32, uint32) {
 	t, _ := varintField(msg, 1)
 	i, _ := varintField(msg, 2)
@@ -392,21 +364,18 @@ func marshal(m *protocol.CUserMsg_ParticleManager) []byte {
 	return b
 }
 
-// DestroyMsg is DESTROY{destroy_immediately}.
 func DestroyMsg(idx uint32, immediate bool) []byte {
 	t := protocol.PARTICLE_MESSAGE_GAME_PARTICLE_MANAGER_EVENT_DESTROY
 	return marshal(&protocol.CUserMsg_ParticleManager{Type: &t, Index: &idx,
 		DestroyParticle: &protocol.CUserMsg_ParticleManager_DestroyParticle{DestroyImmediately: &immediate}})
 }
 
-// ReleaseMsg is RELEASE.
 func ReleaseMsg(idx uint32) []byte {
 	t := protocol.PARTICLE_MESSAGE_GAME_PARTICLE_MANAGER_EVENT_RELEASE
 	return marshal(&protocol.CUserMsg_ParticleManager{Type: &t, Index: &idx,
 		ReleaseParticleIndex: &protocol.CUserMsg_ParticleManager_ReleaseParticleIndex{}})
 }
 
-// SkipMsg is SKIP_TO_TIME{seconds}.
 func SkipMsg(idx uint32, seconds float32) []byte {
 	t := protocol.PARTICLE_MESSAGE_GAME_PARTICLE_MANAGER_EVENT_SKIP_TO_TIME
 	return marshal(&protocol.CUserMsg_ParticleManager{Type: &t, Index: &idx,

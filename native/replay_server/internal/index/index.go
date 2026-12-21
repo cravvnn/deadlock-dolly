@@ -26,20 +26,13 @@ import (
 // DefaultStride is the keyframe spacing in ticks (1 s at 64 Hz).
 const DefaultStride = 64
 
-// Options tune Build.
 type Options struct {
 	Stride  uint32
 	Workers int
-	// DeltasInMemory keeps every tick's entity and string-table messages in RAM. Otherwise
-	// seeks read the ticks after a keyframe straight from the replay file.
 	DeltasInMemory bool
-	// ChunkCache is the byte budget of decompressed keyframe chunks.
 	ChunkCache int
 }
 
-// Blob is one entity of a keyframe: identity plus where its canonical packed fields live.
-// Blob data is stored snappy-compressed in per-keyframe chunks; keyframes share unchanged
-// blobs. Blobs hold no pointers, so the collector never scans the keyframe store.
 type Blob struct {
 	Index  int32
 	Class  int32
@@ -50,23 +43,19 @@ type Blob struct {
 	Active bool
 }
 
-// blobRef is a keyframe blob seen as entity.Packed; equal refs are the same blob.
 type blobRef struct {
 	ix *Index
 	id uint32
 }
 
-// Bytes implements entity.Packed.
 func (r blobRef) Bytes() []byte { return r.ix.BlobBytes(r.id) }
 
-// BlobBytes returns a blob's packed fields.
 func (ix *Index) BlobBytes(id uint32) []byte {
 	b := &ix.Blobs[id]
 	raw := ix.chunks.get(ix, b.Chunk)
 	return raw[b.Off : b.Off+b.N : b.Off+b.N]
 }
 
-// chunkCache keeps recently used chunks decompressed, up to a byte budget.
 type chunkCache struct {
 	mu     sync.Mutex
 	budget int
@@ -107,23 +96,18 @@ func (cc *chunkCache) get(ix *Index, c uint32) []byte {
 	return raw
 }
 
-// Keyframe is the full replay state after every record of Tick.
 type Keyframe struct {
 	Tick       uint32
 	ServerTick uint32
-	// Ents are blob ids in entity index order.
 	Ents   []uint32
 	Tables *tables.Snapshot
 }
 
-// Segment is a run of records one worker indexes: the first starts after signon, the rest at
-// a DEM_FullPacket.
 type Segment struct {
 	Start, End int64
 	Tick       uint32
 }
 
-// Stats describes a build.
 type Stats struct {
 	Records     int
 	Messages    int
@@ -133,39 +117,31 @@ type Stats struct {
 	ChunkBytes  int64
 	DeltaBytes  int64
 	ParticleMsg int
-	// SpawnGroupLoads counts net_SpawnGroup_Load messages after signon.
 	SpawnGroupLoads int
 	Elapsed         time.Duration
 }
 
-// SpawnGroupMsg is a post-signon spawn-group message (e.g. net_SpawnGroup_Load delivered
-// on tick 1 instead of DEM_SpawnGroups in signon) needed to load the world in stub demos.
 type SpawnGroupMsg struct {
 	Tick uint32
 	Kind int32
 	Data []byte
 }
 
-// Index is the seekable model of one replay.
 type Index struct {
 	Path      string
 	Signon    *Signon
 	Stride    uint32
 	Keyframes []*Keyframe
-	// Blocks[k] holds the PacketEntities and string-table messages of ticks (k*Stride, (k+1)*Stride].
 	Blocks    [][]byte
 	Segments  []Segment
 	FirstTick uint32
 	LastTick  uint32
 	Particles *particles.Index
-	// SpawnGroupMsgs holds post-signon spawn-group messages in tick order.
 	SpawnGroupMsgs []SpawnGroupMsg
 	// TickOffsets[t] is the file offset of the first record with tick >= t.
 	TickOffsets []int64
-	// Tail holds the records after DEM_Stop's tick: DEM_Stop, DEM_SpawnGroups, DEM_FileInfo.
 	Tail  []demofile.Record
 	Masks *Masks
-	// Blobs is every keyframe blob; Chunks holds their compressed data.
 	Blobs    []Blob
 	Chunks   [][]byte
 	Stats    Stats
@@ -175,7 +151,6 @@ type Index struct {
 	inMemory bool
 }
 
-// Close releases the replay file.
 func (ix *Index) Close() error {
 	if ix.file != nil {
 		return ix.file.Close()
@@ -183,13 +158,11 @@ func (ix *Index) Close() error {
 	return nil
 }
 
-// SharedBaselines caches decoded baselines by their immutable table entry, across seeks.
 type SharedBaselines struct {
 	mu    sync.Mutex
 	cache map[*tables.Entry]*entity.Fields
 }
 
-// Build indexes the replay at path.
 func Build(path string, opt Options) (*Index, error) {
 	start := time.Now()
 	if opt.Stride == 0 {
@@ -214,7 +187,6 @@ func Build(path string, opt Options) (*Index, error) {
 		baseline: &SharedBaselines{cache: map[*tables.Entry]*entity.Fields{}},
 		chunks:   newChunkCache(opt.ChunkCache), inMemory: opt.DeltasInMemory}
 
-	// Frame the records without reading payloads.
 	segs := []Segment{{Start: sg.End}}
 	var offsets []int64
 	var end int64
@@ -281,7 +253,6 @@ func Build(path string, opt Options) (*Index, error) {
 	errs := make([]error, len(segs))
 	var wg sync.WaitGroup
 	sem := make(chan struct{}, opt.Workers)
-	// Longest segments first keeps the tail of the schedule short.
 	order := make([]int, len(segs))
 	for i := range order {
 		order[i] = i
@@ -399,9 +370,7 @@ type segResult struct {
 	chunks    [][]byte
 	blocks    map[int][]byte
 	particles []particleMsg
-	// spawnGroups holds post-signon spawn-group messages in record order.
 	spawnGroups []SpawnGroupMsg
-	// spawnGroupLoads counts net_SpawnGroup_Load after signon.
 	spawnGroupLoads int
 	messages        int
 	uniqueBlobs     int
@@ -409,7 +378,6 @@ type segResult struct {
 	chunkBytes      int64
 }
 
-// OpenSegment returns a reader over a segment's records.
 func OpenSegment(path string, seg Segment) (*demofile.Reader, *os.File, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -418,7 +386,6 @@ func OpenSegment(path string, seg Segment) (*demofile.Reader, *os.File, error) {
 	return demofile.NewSectionReader(io.NewSectionReader(f, seg.Start, seg.End-seg.Start), seg.Start), f, nil
 }
 
-// blockWriter collects one block's tick records.
 type blockWriter struct {
 	buf  []byte
 	tick uint32
@@ -442,13 +409,11 @@ func (b *blockWriter) add(kind int32, data []byte) {
 	binary.LittleEndian.PutUint16(b.buf[b.head+4:], uint16(b.n))
 }
 
-// BlockTick is one tick of a delta block.
 type BlockTick struct {
 	Tick uint32
 	Msgs []demofile.Message
 }
 
-// ReadBlock decodes a block.
 func ReadBlock(data []byte) ([]BlockTick, error) {
 	raw, err := s2c.Decode(nil, data)
 	if err != nil {
@@ -476,9 +441,6 @@ func ReadBlock(data []byte) ([]BlockTick, error) {
 	return out, nil
 }
 
-// segmentTables returns the string tables each segment starts from. A DEM_FullPacket
-// snapshot holds only some tables, so a segment starts from signon with every earlier
-// snapshot applied in order. Only the snapshots are read.
 func (ix *Index) segmentTables(segs []Segment) ([]*tables.Snapshot, error) {
 	snaps := make([]*protocol.CDemoStringTables, len(segs))
 	errs := make([]error, len(segs))
@@ -671,7 +633,6 @@ func (ix *Index) indexSegment(seg Segment, next uint32, seed *tables.Snapshot) (
 	return res, nil
 }
 
-// Restore builds a live state from a keyframe. Entities stay packed until touched.
 func (ix *Index) Restore(kf *Keyframe) (*entity.State, *tables.Tables) {
 	ts := tables.Restore(kf.Tables)
 	b := &Baselines{Schema: ix.Signon.Schema, Tables: ts, Shared: ix.baseline}
@@ -684,7 +645,6 @@ func (ix *Index) Restore(kf *Keyframe) (*entity.State, *tables.Tables) {
 	return st, ts
 }
 
-// Target is the replay state at one tick.
 type Target struct {
 	Tick       uint32
 	ServerTick uint32
@@ -692,8 +652,6 @@ type Target struct {
 	Tables     *tables.Tables
 }
 
-// StateAt rebuilds the replay state after every record of tick t: the keyframe at or before
-// t, then at most Stride-1 ticks of deltas.
 func (ix *Index) StateAt(t uint32) (*Target, error) {
 	if t < ix.FirstTick {
 		t = ix.FirstTick
@@ -735,8 +693,6 @@ func (ix *Index) StateAt(t uint32) (*Target, error) {
 	return tg, nil
 }
 
-// replayFile applies the entity and string-table messages of ticks [from, to] read from the
-// replay file.
 func (ix *Index) replayFile(tg *Target, dec *entity.Decoder, from, to uint32) error {
 	if int64(from) >= int64(len(ix.TickOffsets)) {
 		return nil
@@ -774,5 +730,4 @@ func (ix *Index) replayFile(tg *Target, dec *entity.Decoder, from, to uint32) er
 	}
 }
 
-// SchemaOf returns the replay schema.
 func (ix *Index) SchemaOf() *s2.Schema { return ix.Signon.Schema }

@@ -7,28 +7,20 @@ import (
 	"dolly/replay_server/internal/s2"
 )
 
-// PoseRecipeName is the AnimGraph2 dynamic pose recipe. Its first four bytes hold the
-// little-endian server tick the recipe was built on; the client rejects a recipe whose tick
-// does not match its own clock, so the tick moves with every rebase.
 const PoseRecipeName = "CBodyComponent.m_animationController.m_SerializePoseRecipeAG2Dynamic"
 
-// NoInterpSerialNames are the model-state counters that, like the interpolation frame, make
-// the client drop interpolation and pose history when they change.
 var NoInterpSerialNames = []string{
 	"CBodyComponent.m_skeletonInstance.m_modelState.m_nAnimStateNoInterpSerialNumber",
 	"CBodyComponent.m_skeletonInstance.m_modelState.m_nRootBoneOffsetResetSerialNumber",
 }
 
-// PoseTickBytes is the size of the tick at the head of the pose recipe.
 const PoseTickBytes = 4
 
-// PosePaths locates the pose recipe of a class: its length and its first four elements.
 type PosePaths struct {
 	Length s2.Path
 	Elem   [PoseTickBytes]s2.Path
 }
 
-// Has reports whether p is the recipe length or one of the tick bytes.
 func (pp *PosePaths) Has(p s2.Path) bool {
 	if p == pp.Length {
 		return true
@@ -36,7 +28,6 @@ func (pp *PosePaths) Has(p s2.Path) bool {
 	return pp.Byte(p) >= 0
 }
 
-// Byte returns which tick byte p is, or -1.
 func (pp *PosePaths) Byte(p s2.Path) int {
 	for i := range pp.Elem {
 		if pp.Elem[i] == p {
@@ -48,8 +39,6 @@ func (pp *PosePaths) Byte(p s2.Path) int {
 
 var poseCache, serialCache sync.Map
 
-// PoseRecipePaths returns the class's pose recipe paths, or nil when it has none of the
-// expected shape: a variable array of fixed 8-bit elements.
 func PoseRecipePaths(c *s2.Class) *PosePaths {
 	if v, ok := poseCache.Load(c); ok {
 		return v.(*PosePaths)
@@ -80,7 +69,6 @@ func posePaths(c *s2.Class) *PosePaths {
 	return pp
 }
 
-// NoInterpSerialPaths returns the class's 8-bit no-interpolation serial counters.
 func NoInterpSerialPaths(c *s2.Class) []s2.Path {
 	if v, ok := serialCache.Load(c); ok {
 		return v.([]s2.Path)
@@ -101,13 +89,10 @@ func NoInterpSerialPaths(c *s2.Class) []s2.Path {
 	return out
 }
 
-// Getter reads one value of an entity.
 type Getter func(p s2.Path) (s2.Value, bool)
 
-// TickShift maps a source server tick to the tick the client runs on.
 type TickShift func(uint64) uint64
 
-// PoseTick reads the recipe tick, or false when the recipe is shorter than four bytes.
 func PoseTick(pp *PosePaths, get Getter) (uint32, bool) {
 	if pp == nil {
 		return 0, false
@@ -131,8 +116,6 @@ func PoseTick(pp *PosePaths, get Getter) (uint32, bool) {
 	return u, true
 }
 
-// ShiftPoseTick applies shift to a recipe tick. Zero and ticks with the top bit set are
-// sentinels and keep their value.
 func ShiftPoseTick(u uint32, shift TickShift) uint32 {
 	if shift == nil || u == 0 || u >= 1<<31 {
 		return u
@@ -140,12 +123,6 @@ func ShiftPoseTick(u uint32, shift TickShift) uint32 {
 	return uint32(shift(uint64(u)))
 }
 
-// RebasePose rewrites the recipe tick in changes, which hold the writes of one entity in
-// path order. When force is set, or changes touch the recipe length or a tick byte, all
-// four bytes are written with the shifted tick of the entity's current values (get), so a
-// carry across bytes never leaves the client with a mix of shifted and unshifted bytes.
-// Other recipe bytes and recipes shorter than four bytes are left as they are. changes is
-// not modified; a new slice is returned when anything is written.
 func RebasePose(c *s2.Class, get Getter, changes []Change, shift TickShift, force bool) []Change {
 	pp := PoseRecipePaths(c)
 	if pp == nil || shift == nil {
@@ -176,7 +153,6 @@ func RebasePose(c *s2.Class, get Getter, changes []Change, shift TickShift, forc
 	return out
 }
 
-// upsert writes v at p into path-ordered changes.
 func upsert(c *s2.Class, changes []Change, p s2.Path, v s2.Value) []Change {
 	j := sort.Search(len(changes), func(j int) bool { return !changes[j].Path.Less(p) })
 	ch := change(c, p, v)
@@ -190,7 +166,6 @@ func upsert(c *s2.Class, changes []Change, p s2.Path, v s2.Value) []Change {
 	return changes
 }
 
-// FieldsGetter reads from a field tree.
 func FieldsGetter(f *Fields) Getter {
 	return func(p s2.Path) (s2.Value, bool) {
 		if f == nil {

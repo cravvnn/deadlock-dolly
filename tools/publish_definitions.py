@@ -34,8 +34,6 @@ DEFAULT_DOCUMENT = ROOT / definitions.DEFINITIONS_PATH
 EDITING_PROFILE = ROOT / "assets/editing/profile.json"
 STOCK_PROVENANCE = ROOT / "assets/editing/stock-provenance.json"
 
-# Reviewed profile fields that make up one named native replay layout. These are
-# pure RVAs, so deriving a layout from a reviewed profile is mechanical.
 ENGINE_LAYOUT_FROM_PROFILE = {
     "demo_global": ("addresses", "demo_player_pointer"),
     "demo_table": ("addresses", "demo_player_vtable"),
@@ -107,11 +105,7 @@ def derived_tier0_layout(profile: dict) -> dict[str, int]:
               for field, path in TIER0_LAYOUT_FROM_PROFILE.items()}
     if layout["data_slot"] not in (41, 43):
         raise PublishError("The profile uses an unreviewed ConVar data slot")
-    # Slot 41 is the September-and-later extended layout. A legacy slot-43
-    # build keeps vector ConVar support off; the bridge verifies slots anyway.
     layout["extended"] = layout["data_slot"] == 41
-    # Only a profile that explicitly reviews the build's cvar value typing adds
-    # the optional token; older profiles keep the eight-token published shape.
     if "season2_types" in block:
         season2_types = block["season2_types"]
         if type(season2_types) is not bool:
@@ -141,8 +135,6 @@ def _layout_row(values: dict) -> dict:
 def _same_layout(stored: dict, values: dict) -> bool:
     if not isinstance(stored, dict):
         return False
-    # An explicit value-typing flag changes what the bridge does, so a layout
-    # that omits it is not interchangeable with one that carries it.
     if ("season2_types" in stored) != ("season2_types" in values):
         return False
     for key, value in values.items():
@@ -162,7 +154,6 @@ def _same_layout(stored: dict, values: dict) -> bool:
 
 
 def ensure_layout(document: dict, section: str, values: dict, label: str) -> tuple[str, bool]:
-    """Reuse an identical published layout or add one named after the build."""
     layouts = document.setdefault(section, {}).setdefault("layouts", {})
     for name, candidate in layouts.items():
         if _same_layout(candidate, values):
@@ -177,7 +168,6 @@ def ensure_layout(document: dict, section: str, values: dict, label: str) -> tup
 
 
 def client_entry(profile: dict) -> dict:
-    """One published camera record, in the same shape generate_profile emits."""
     from generate_profile import reviewed_camera_layout, reviewed_render_fraction
     client = profile.get("client")
     if not isinstance(client, dict):
@@ -287,9 +277,6 @@ def append_editing(document: dict) -> list[str]:
         else:
             modules[relative] = [digest]
         changes.append(f"editing {relative}")
-    # The cvar unlocker is a patched copy of the game's exact server.dll, so its
-    # server pin is deliberately not publishable here. A server.dll change needs
-    # a rebuilt unlocker and therefore a Dolly release.
     return changes
 
 
@@ -322,13 +309,11 @@ def append_stock(document: dict) -> list[str]:
 
 def write_document(path: Path, document: dict) -> None:
     document["updated"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    # Validate exactly what installed copies will validate before writing.
     definitions.parse(document)
     path.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
 
 
 def profile_probe(profile: dict) -> dict:
-    """A throwaway definitions document that exercises one profile exactly."""
     client = client_entry(profile)
     engine = _object(profile.get("engine"), "engine block")
     tier0 = _object(profile.get("tier0"), "tier0 block")

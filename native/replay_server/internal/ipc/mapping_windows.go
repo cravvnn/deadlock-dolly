@@ -10,7 +10,6 @@ import (
 	"unsafe"
 )
 
-// Mapping is a named shared memory block.
 type Mapping struct {
 	h    syscall.Handle
 	addr uintptr
@@ -31,12 +30,8 @@ const (
 	errorPipeBusy      = syscall.Errno(231)
 )
 
-// ErrMappingExists reports that a named shared memory block is still held open.
 var ErrMappingExists = errors.New("ipc: shared memory already exists")
 
-// CreateMapping creates a new named mapping of size bytes. It fails if the name exists.
-// Calls CreateFileMappingW directly because Go's syscall.CreateFileMapping wrapper
-// discards GetLastError() (ERROR_ALREADY_EXISTS) whenever the returned handle is non-zero.
 func CreateMapping(name string, size uint64) (*Mapping, error) {
 	n, err := syscall.UTF16PtrFromString(name)
 	if err != nil {
@@ -61,8 +56,6 @@ func CreateMapping(name string, size uint64) (*Mapping, error) {
 	return mapView(h, size)
 }
 
-// CreateMappingWait retries CreateMapping while a previous game handle to the same
-// named ring is still closing (for example during a rapid F9 / Fast Stream switch).
 func CreateMappingWait(name string, size uint64, timeout time.Duration) (*Mapping, error) {
 	deadline := time.Now().Add(timeout)
 	for {
@@ -74,7 +67,6 @@ func CreateMappingWait(name string, size uint64, timeout time.Duration) (*Mappin
 	}
 }
 
-// OpenMapping opens an existing named mapping.
 func OpenMapping(name string, size uint64) (*Mapping, error) {
 	n, err := syscall.UTF16PtrFromString(name)
 	if err != nil {
@@ -97,7 +89,6 @@ func mapView(h syscall.Handle, size uint64) (*Mapping, error) {
 	return &Mapping{h: h, addr: addr, Mem: unsafe.Slice((*byte)(*(*unsafe.Pointer)(unsafe.Pointer(&addr))), size)}, nil
 }
 
-// Close unmaps the view and closes the handle.
 func (m *Mapping) Close() error {
 	if m.addr != 0 {
 		syscall.UnmapViewOfFile(m.addr)
@@ -110,13 +101,10 @@ func (m *Mapping) Close() error {
 	return nil
 }
 
-// Pipe is a single-instance, local-only, byte-mode named pipe server.
 type Pipe struct {
 	h syscall.Handle
 }
 
-// ListenPipe creates the pipe. Only the first instance may exist, so a second server for
-// the same name fails instead of sharing clients.
 func ListenPipe(name string) (*Pipe, error) {
 	n, err := syscall.UTF16PtrFromString(name)
 	if err != nil {
@@ -138,8 +126,6 @@ func ListenPipe(name string) (*Pipe, error) {
 	return &Pipe{h: syscall.Handle(r)}, nil
 }
 
-// ListenPipeWait retries ListenPipe briefly if a previous server's first-instance
-// pipe handle is still closing in the kernel.
 func ListenPipeWait(name string, timeout time.Duration) (*Pipe, error) {
 	deadline := time.Now().Add(timeout)
 	for {
@@ -153,16 +139,14 @@ func ListenPipeWait(name string, timeout time.Duration) (*Pipe, error) {
 	}
 }
 
-// Accept waits for a client.
 func (p *Pipe) Accept() error {
 	r, _, e := procConnectNamedPipe.Call(uintptr(p.h), 0)
-	if r == 0 && e != syscall.Errno(535) { // ERROR_PIPE_CONNECTED
+	if r == 0 && e != syscall.Errno(535) {
 		return e
 	}
 	return nil
 }
 
-// Read reads from the connected client.
 func (p *Pipe) Read(b []byte) (int, error) {
 	var n uint32
 	err := syscall.ReadFile(p.h, b, &n, nil)
@@ -178,14 +162,12 @@ func (p *Pipe) Read(b []byte) (int, error) {
 	return int(n), nil
 }
 
-// Write writes to the connected client.
 func (p *Pipe) Write(b []byte) (int, error) {
 	var n uint32
 	err := syscall.WriteFile(p.h, b, &n, nil)
 	return int(n), err
 }
 
-// Close disconnects and closes the pipe.
 func (p *Pipe) Close() error {
 	if p.h != 0 {
 		procDisconnectPipe.Call(uintptr(p.h))
@@ -195,8 +177,6 @@ func (p *Pipe) Close() error {
 	return nil
 }
 
-// WaitProcess blocks until process pid exits. It returns an error if the process cannot be
-// opened.
 func WaitProcess(pid uint32) error {
 	const synchronize = 0x00100000
 	h, err := syscall.OpenProcess(synchronize, false, pid)

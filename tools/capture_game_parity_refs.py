@@ -186,7 +186,6 @@ def capture_refs(
             s_dep = dp / "screenshots"
             if s_dep not in shot_dirs:
                 shot_dirs.append(s_dep)
-        # Hide all HUD, viewmodels, and healthbars for clean plates.
         ctrl._request(
             "cl_drawhud 0; citadel_hud_visible 0; r_drawviewmodel 0; "
             "citadel_hide_healthbars 1; jpeg_quality 100",
@@ -218,7 +217,6 @@ def capture_refs(
             time.sleep(max(0.25, settle_s))
 
             before = _snapshot_dirs(shot_dirs)
-            # Request lossless TGA/PNG screenshot from Source 2 engine.
             ctrl._request("screenshot", timeout=5.0, allow_error=True)
             src_img = None
             deadline = time.monotonic() + 8.0

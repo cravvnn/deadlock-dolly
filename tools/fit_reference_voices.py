@@ -17,7 +17,6 @@ from scipy.signal import correlate, resample_poly
 
 
 def fit(args):
-    """Fit a scene from an argparse-compatible options object."""
     args.output.mkdir(parents=True, exist_ok=True)
     (args.output / "sounds").mkdir(exist_ok=True)
 
@@ -86,8 +85,6 @@ def fit(args):
             continue
         source_offset = max(0, -raw) * rate
         if engine_start is not None:
-            # One-shot voices can stop on the same engine tick they start. Use
-            # the full source length and let the engine window clip it.
             n = min(len(reference) - hi,
                     int((len(source) - source_offset) / rate), round(8 * sr))
         else:

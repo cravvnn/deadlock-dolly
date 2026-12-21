@@ -9,21 +9,15 @@ import (
 	"dolly/replay_server/internal/s2"
 )
 
-// Transform rewrites a value as it is encoded; time rebasing plugs in here.
 type Transform func(c *s2.Class, ch *Change) s2.Value
 
-// Encoder writes PacketEntities entity data.
 type Encoder struct {
 	w     bitio.Writer
 	paths []s2.Path
-	// Transform, when set, rewrites each value on the way out.
 	Transform Transform
-	// Sizes holds the bit length of each field list of the last Encode, in record order.
 	Sizes []uint32
 }
 
-// SerializedSizes encodes field-list bit lengths as PacketEntities.serialized_entities: one
-// uvarint per create or update record.
 func SerializedSizes(sizes []uint32) []byte {
 	out := make([]byte, 0, len(sizes)*2)
 	for _, n := range sizes {
@@ -57,7 +51,6 @@ func (e *Encoder) Encode(ops []Op, classIDBits int) []byte {
 	return append([]byte(nil), out...)
 }
 
-// WriteFields writes one field list (paths, then values).
 func (e *Encoder) writeFields(c *s2.Class, changes []Change) {
 	start := e.w.Len()
 	defer func() { e.Sizes = append(e.Sizes, uint32(e.w.Len()-start)) }()
@@ -76,21 +69,17 @@ func (e *Encoder) writeFields(c *s2.Class, changes []Change) {
 	}
 }
 
-// EncodeFields encodes a standalone field list, the form of an instance baseline and of a
-// keyframe blob: every value of f in path order.
 func EncodeFields(c *s2.Class, f *Fields) []byte {
 	var p Packer
 	return p.Pack(nil, f)
 }
 
-// Packer encodes field trees with reusable scratch storage.
 type Packer struct {
 	w     bitio.Writer
 	paths []s2.Path
 	vals  []s2.Value
 }
 
-// Pack appends f's canonical encoding to dst.
 func (p *Packer) Pack(dst []byte, f *Fields) []byte {
 	p.paths, p.vals = p.paths[:0], p.vals[:0]
 	f.Walk(func(path s2.Path, v s2.Value) {
@@ -105,7 +94,6 @@ func (p *Packer) Pack(dst []byte, f *Fields) []byte {
 	return append(dst, p.w.Bytes()...)
 }
 
-// FieldChanges lists every value of f as changes in path order.
 func FieldChanges(c *s2.Class, f *Fields) []Change {
 	var out []Change
 	f.Walk(func(p s2.Path, v s2.Value) {
@@ -124,8 +112,6 @@ func change(c *s2.Class, p s2.Path, v s2.Value) Change {
 	return ch
 }
 
-// createChanges lists the values a create record needs on top of the class baseline: every
-// value the baseline does not already hold.
 func createChanges(c *s2.Class, f, base *Fields) []Change {
 	var out []Change
 	f.Walk(func(p s2.Path, v s2.Value) {
@@ -166,7 +152,6 @@ func (s *State) createOp(e *Entity, d *Decoder, flat Flat, resend Resend, pose T
 		Changes: changes}, nil
 }
 
-// FullFrame returns the records of a non-delta frame: a create for every entity; see CreateOp.
 func (s *State) FullFrame(keep func(*Entity) bool, resend Resend, pose TickShift) ([]Op, error) {
 	var ops []Op
 	for _, e := range s.Ents {
@@ -182,42 +167,23 @@ func (s *State) FullFrame(keep func(*Entity) bool, resend Resend, pose TickShift
 	return ops, nil
 }
 
-// DiffOptions tune Diff.
 type DiffOptions struct {
-	// Keep filters entities on both sides; filtered entities are treated as absent.
 	Keep func(*Entity) bool
-	// Snap marks a discontinuous jump: entities whose transform changes get their
-	// interpolation frame and no-interpolation serials bumped so the client snaps instead
-	// of sliding.
 	Snap bool
-	// Resend selects values to write even when both sides hold them: after the time base
-	// moves, every value the client holds in the old base.
 	Resend Resend
-	// Pose (if non-nil) rebases pose recipe ticks: written whenever the recipe changes, and
-	// for every entity that has one when PoseForce is set (the client holds them in another
-	// time base).
 	Pose      TickShift
 	PoseForce bool
-	// Held, when set, holds the snap counters the client has beyond the replay's values;
-	// snaps count from them. Diff only reads it.
 	Held *SnapHeld
 }
 
 // Resend reports whether a value must be written although it is unchanged.
 type Resend func(c *s2.Class, ch *Change) bool
 
-// Diff returns the delta records that turn from into to. A dormant entity (one that left
-// the PVS) is absent on the client, which drops it on leave; the server always re-creates it,
-// and so does Diff. An entity whose class or serial changed is recreated with a create record
-// over the old one, as the server itself does.
 func Diff(from, to *State, opt DiffOptions) ([]Op, error) {
 	ops, _, err := diff(from, to, opt, false)
 	return ops, err
 }
 
-// DiffMirror is Diff that also returns the state the client holds after the ops: the target
-// with filtered and dormant entities removed and interpolation frames bumped. It shares the
-// target's packed entities.
 func DiffMirror(from, to *State, opt DiffOptions) ([]Op, *State, error) {
 	return diff(from, to, opt, true)
 }
@@ -331,10 +297,8 @@ func diffRange(from, to, next *State, opt DiffOptions, lo, hi int) ([]Op, error)
 	return ops, nil
 }
 
-// InterpFrameName is the networked teleport counter.
 const InterpFrameName = "m_ubInterpolationFrame"
 
-// InterpFramePath finds the class's interpolation frame field.
 func InterpFramePath(c *s2.Class) (s2.Path, bool) { return c.PathOf(InterpFrameName) }
 
 var transformNodes = []string{"CBodyComponent.m_skeletonInstance.", "CBodyComponent.m_sceneNode.", "CBodyComponent."}
@@ -346,7 +310,6 @@ var transformLeaves = []string{
 
 var transformCache sync.Map
 
-// TransformPaths returns the paths of a class's networked origin and rotation.
 func TransformPaths(c *s2.Class) []s2.Path {
 	if v, ok := transformCache.Load(c); ok {
 		return v.([]s2.Path)
@@ -371,11 +334,6 @@ func transformPaths(c *s2.Class) []s2.Path {
 	return nil
 }
 
-// FullFrameFrom is FullFrame for a client that holds from (filtered by keepFrom). With snap,
-// an entity that keeps its class and serial but moves gets an interpolation frame and
-// no-interpolation serials one past the values the client holds (held where it tracks them,
-// else from's), so the client snaps instead of sliding. A non-nil held is then rebuilt to
-// track exactly the bumped counters: a full frame leaves every other value on the replay's.
 func (s *State) FullFrameFrom(from *State, keepFrom, keep func(*Entity) bool, resend Resend, pose TickShift, snap bool, held *SnapHeld) ([]Op, error) {
 	ops, err := s.FullFrame(keep, resend, pose)
 	if err != nil || !snap || from == nil {

@@ -55,11 +55,9 @@ func (k DecKind) String() string {
 // how many bits a value spans, and the typed helpers below interpret the bits on demand.
 type Decoder struct {
 	Kind DecKind
-	// Bits is the angle width for the qangle kinds.
 	Bits int
 	// Q is the quantizer for DQuantized.
 	Q *Quantized
-	// N and Elem describe DVector.
 	N    int
 	Elem *Decoder
 }
@@ -86,12 +84,10 @@ var (
 	decBinaryBlock = &Decoder{Kind: DBinaryBlock}
 )
 
-// ErrBadValue reports a value that does not fit its declared encoding.
 var ErrBadValue = errors.New("s2: malformed field value")
 
 const maxStringBytes = 1 << 16
 
-// Skip consumes one value.
 func (d *Decoder) Skip(r *bitio.Reader) error {
 	switch d.Kind {
 	case DBool, DComponent:
@@ -197,10 +193,8 @@ type Value struct {
 	N uint32
 }
 
-// IsSet reports whether v holds a value.
 func (v Value) IsSet() bool { return v.N != 0 }
 
-// Equal reports whether two raw values are bit-identical.
 func (v Value) Equal(o Value) bool {
 	if v.N != o.N || v.W != o.W {
 		return false
@@ -211,7 +205,6 @@ func (v Value) Equal(o Value) bool {
 	return string(v.X) == string(o.X)
 }
 
-// ReadValue decodes one value with d and returns its raw bits.
 func ReadValue(r *bitio.Reader, d *Decoder) (Value, error) {
 	start := r.Pos()
 	if err := d.Skip(r); err != nil {
@@ -220,7 +213,6 @@ func ReadValue(r *bitio.Reader, d *Decoder) (Value, error) {
 	return Span(r.Buf(), start, r.Pos()-start), nil
 }
 
-// Span captures n bits of buf starting at pos as a Value.
 func Span(buf []byte, pos, n int) Value {
 	if n <= 64 {
 		return Value{W: bitio.Bits64(buf, pos, n), N: uint32(n)}
@@ -228,7 +220,6 @@ func Span(buf []byte, pos, n int) Value {
 	return Value{X: bitio.CopyBits(nil, buf, pos, n), N: uint32(n)}
 }
 
-// Write appends v's bits.
 func (v Value) Write(w *bitio.Writer) {
 	if v.N <= 64 {
 		w.WriteBits64(v.W, int(v.N))
@@ -237,7 +228,6 @@ func (v Value) Write(w *bitio.Writer) {
 	w.WriteBitString(v.X, int(v.N))
 }
 
-// Reader returns a bit reader over v.
 func (v Value) Reader() *bitio.Reader {
 	if v.N <= 64 {
 		var b [8]byte
@@ -250,7 +240,6 @@ func (v Value) Reader() *bitio.Reader {
 	return bitio.NewReader(v.X)
 }
 
-// Encode returns the Value a writer callback produces.
 func Encode(fn func(w *bitio.Writer)) Value {
 	var w bitio.Writer
 	fn(&w)
@@ -258,19 +247,15 @@ func Encode(fn func(w *bitio.Writer)) Value {
 	return Span(w.Bytes(), 0, n)
 }
 
-// Float32 interprets a noscale float value.
 func (v Value) Float32() float32 { return math.Float32frombits(uint32(v.W)) }
 
-// FloatValue returns a noscale float Value.
 func FloatValue(f float32) Value { return Value{W: uint64(math.Float32bits(f)), N: 32} }
 
-// Uvarint interprets a varint value.
 func (v Value) Uvarint() (uint64, bool) {
 	x, err := v.Reader().ReadUvarint64()
 	return x, err == nil
 }
 
-// UvarintValue returns a varint Value.
 func UvarintValue(x uint64) Value {
 	return Encode(func(w *bitio.Writer) { w.WriteUvarint64(x) })
 }
@@ -278,8 +263,6 @@ func UvarintValue(x uint64) Value {
 // Bits interprets a value of up to 64 bits as an unsigned integer.
 func (v Value) Bits() uint64 { return v.W }
 
-// Zero returns the encoding of the type's zero value under d: false, 0, 0.0, an empty string
-// or block, a zero vector. Used when a field must go back to its default.
 func (d *Decoder) Zero() Value {
 	return Encode(func(w *bitio.Writer) { d.writeZero(w) })
 }

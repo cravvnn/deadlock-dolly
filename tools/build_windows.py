@@ -49,7 +49,6 @@ NATIVE_HASH_FIELDS = {
 
 
 def has_authenticode_signature(path: Path) -> bool:
-    """True when a PE binary carries a non-empty Authenticode security directory."""
     import pefile
     image = pefile.PE(str(path), fast_load=True)
     try:
@@ -63,7 +62,6 @@ def has_authenticode_signature(path: Path) -> bool:
 
 
 def stage_signable_files(bundle: Path, stage_dir: Path, meta: dict) -> Path:
-    """Copy first-party PE files into stage_dir/sign-input and write stage-meta.json."""
     sign_input = stage_dir / "sign-input"
     if sign_input.exists():
         shutil.rmtree(sign_input)
@@ -84,7 +82,6 @@ def stage_signable_files(bundle: Path, stage_dir: Path, meta: dict) -> Path:
 
 
 def apply_signed_files(bundle: Path, signed_dir: Path, meta: dict, *, require_signed: bool = False) -> dict:
-    """Replace staged first-party binaries with signed outputs and refresh native metadata."""
     signed_hashes = {}
     for rel in meta.get("signable_files", SIGNABLE_FILES):
         signed = signed_dir / rel
@@ -140,7 +137,7 @@ def check_executable(executable: Path, icon: Path) -> dict:
         group_found = False
         for kind in image.DIRECTORY_ENTRY_RESOURCE.entries:
             group_found |= kind.id == 14
-            if kind.id == 3:  # RT_ICON data, preserving the source DIB bytes.
+            if kind.id == 3:
                 for item in kind.directory.entries:
                     for language in item.directory.entries:
                         data = language.data.struct
@@ -179,7 +176,6 @@ def copy_runtime_licenses(destination: Path) -> None:
 
 
 def stage_user_guides(root: Path, bundle: Path) -> None:
-    """Keep portable guide links valid when their repository neighbors are absent."""
     for source, name in (
         ("docs/VIDEO_AND_RESHADE.md", "Video_and_ReShade.md"),
         ("docs/LAYER_EXPORT.md", "LAYER_EXPORT.md"),
@@ -195,8 +191,6 @@ def stage_user_guides(root: Path, bundle: Path) -> None:
             return match[1] + urljoin(base, target) + (match[3] or "") + ")"
 
         text = (root / source).read_text(encoding="utf-8")
-        # Repository guides use inline Markdown links. Preserve same-page
-        # anchors and external URLs; resolve sibling and parent paths online.
         text = re.sub(r"""(\]\()([^\s()]+)([ \t]+(?:"[^"]*"|'[^']*'))?\)""",
                       link, text)
         (bundle / name).write_text(text, encoding="utf-8")
@@ -205,7 +199,6 @@ def stage_user_guides(root: Path, bundle: Path) -> None:
 
 
 def _test_modules(tests_dir: Path) -> list[str]:
-    """Return dotted unittest module names for every test_*.py under tests_dir."""
     modules = []
     for path in sorted(tests_dir.rglob("test_*.py")):
         if "__pycache__" in path.parts:
@@ -216,7 +209,6 @@ def _test_modules(tests_dir: Path) -> list[str]:
 
 
 def run_regression_tests(root: Path, log_path: Path) -> None:
-    """Keep the complete test log and expose failures in the Actions job output."""
     environment = os.environ.copy()
     environment["PYTHONIOENCODING"] = "utf-8"
     jobs = int(os.environ.get("DOLLY_TEST_JOBS", "1"))
@@ -229,7 +221,6 @@ def run_regression_tests(root: Path, log_path: Path) -> None:
                                cwd=root, stdout=log, stderr=subprocess.STDOUT, check=True,
                                env=environment)
         except subprocess.CalledProcessError:
-            # Read after closing the writer, including when the child exits early.
             with log_path.open(encoding="utf-8", errors="replace") as log:
                 tail = "".join(deque(log, maxlen=150))
             print("Source regression tests failed. Last 150 log lines:\n" + tail,
@@ -240,8 +231,6 @@ def run_regression_tests(root: Path, log_path: Path) -> None:
             raise
         return
 
-    # Match `unittest discover -s tests`, which puts tests/ on sys.path so test
-    # modules can import sibling fixtures directly.
     tests_dir = root / "tests"
     existing_pypath = environment.get("PYTHONPATH", "")
     path_parts = [str(root), str(tests_dir)]
@@ -249,7 +238,6 @@ def run_regression_tests(root: Path, log_path: Path) -> None:
         path_parts.append(existing_pypath)
     environment["PYTHONPATH"] = os.pathsep.join(path_parts)
 
-    # Schedule largest test modules first so slow suites do not become a tail.
     modules = _test_modules(tests_dir)
     modules.sort(key=lambda m: (root / (m.replace(".", "/") + ".py")).stat().st_size, reverse=True)
 
@@ -292,7 +280,6 @@ def run_regression_tests(root: Path, log_path: Path) -> None:
 
 
 def distribution_dir(output_dir: Path | None, version: str) -> Path:
-    """Allow a separate candidate folder without overwriting its artifacts."""
     if output_dir is None:
         return ROOT / "dist"
     destination = Path(output_dir)
@@ -304,15 +291,12 @@ def distribution_dir(output_dir: Path | None, version: str) -> Path:
 
 
 def run_bundle_smoke(bundle: Path, checks: Path) -> None:
-    """Verify the updater self-test and relocated portable GUI launch on bundle."""
     (checks / "updater-smoke.json").unlink(missing_ok=True)
     subprocess.run([str(bundle / "Dolly.exe"), "--updater-self-test", str(checks / "updater-smoke.json")],
                    check=True, timeout=60)
     if not json.loads((checks / "updater-smoke.json").read_text()).get("passed"):
         raise RuntimeError("Embedded updater smoke test failed")
     print("Checking the actual EXE, icon and editor launch...", flush=True)
-    # Relocate the COMPLETE bundle to a path with spaces and run from another
-    # working directory. This checks the same layout users extract and launch.
     with tempfile.TemporaryDirectory(prefix="Dolly portable smoke ") as temporary:
         temporary = Path(temporary)
         relocated = temporary / "App folder with spaces"
@@ -397,7 +381,7 @@ def main(output_dir: Path | None = None, *, stage_unsigned: Path | None = None) 
     notes = ROOT / "docs" / f"RELEASE_NOTES_{__version__}.md"
     validate_publish_body(notes.read_text(encoding="utf-8-sig"), __version__)
     dist = distribution_dir(output_dir, __version__)
-    source_files(ROOT)  # Refuse a bad source list before the long build.
+    source_files(ROOT)
     build = ROOT / "build"
     checks = build / "checks"
     checks.mkdir(parents=True, exist_ok=True)
@@ -414,7 +398,6 @@ def main(output_dir: Path | None = None, *, stage_unsigned: Path | None = None) 
                     "--distpath", str(build / "frozen"), "--workpath", str(build / "pyinstaller"),
                     str(ROOT / "packaging" / "dolly.spec")], cwd=ROOT, check=True)
     bundle = build / "frozen" / "DeadlockDolly"
-    # Collect a flat editor runtime beneath the public self-contained launcher.
     if bundle.exists():
         if not bundle.resolve().is_relative_to(ROOT.resolve()) or bundle.is_symlink() or bundle.is_junction():
             raise RuntimeError("Unexpected bundle cleanup path")

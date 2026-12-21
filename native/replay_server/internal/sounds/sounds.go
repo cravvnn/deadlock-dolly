@@ -1,17 +1,3 @@
-// Package sounds mirrors the Source 2 sound events (SOS) a client is playing, so a re-encoded
-// stream can cut them off on a seek or loop and drop stops and parameter updates for events
-// the client never started.
-//
-// Sound events are addressed by soundevent_guid. GE_SosStartSoundEvent and
-// k_EUserMsg_ParticipantStartSoundEvent start one; GE_SosStopSoundEvent and
-// k_EUserMsg_ParticipantStopSoundEvent stop it; GE_SosSetSoundEventParams and
-// k_EUserMsg_ParticipantSetSoundEventParams update it. Hash stops (GE_SosStopSoundEventHash,
-// k_EUserMsg_ParticipantStopSoundEventHash) name no guid and pass through.
-//
-// The server hands out guids in increasing order, so the guids started since the client
-// last had every sound stopped form one range. A stop or update inside it reaches an event
-// the client started, even one the bounded active set has since forgotten; outside it, the
-// event started before a seek and the client never heard of it.
 package sounds
 
 import (
@@ -20,7 +6,6 @@ import (
 	"github.com/paralin/s2replay/protocol"
 )
 
-// Packet message kinds.
 const (
 	KindStart             = int32(protocol.EBaseGameEvents_GE_SosStartSoundEvent)
 	KindStop              = int32(protocol.EBaseGameEvents_GE_SosStopSoundEvent)
@@ -31,12 +16,8 @@ const (
 	KindParticipantParams = int32(protocol.CitadelUserMessageIds_k_EUserMsg_ParticipantSetSoundEventParams)
 )
 
-// DefaultCapacity bounds the events a teardown stops. Most sound events end on their own
-// without a stop message; once the set is full the event touched least recently is
-// forgotten (a start or a parameter update touches an event).
 const DefaultCapacity = 512
 
-// Handles reports whether Translate inspects messages of this kind.
 func Handles(kind int32) bool {
 	switch kind {
 	case KindStart, KindStop, KindSetParams, KindParticipantStart, KindParticipantStop, KindParticipantParams:
@@ -45,21 +26,15 @@ func Handles(kind int32) bool {
 	return false
 }
 
-// Client is the set of sound event guids live on the client, least recently touched first,
-// and the range of guids started since the last teardown.
 type Client struct {
 	capacity int
 	order    []int32
 	live     map[int32]struct{}
-	// lo..hi spans the guids started since the last teardown, when started is set.
 	lo, hi  int32
 	started bool
-	// Dropped counts stops and parameter updates dropped for unknown guids.
 	Dropped int
 }
 
-// NewClient returns an empty mirror holding at most capacity guids (DefaultCapacity if
-// capacity is not positive).
 func NewClient(capacity int) *Client {
 	if capacity <= 0 {
 		capacity = DefaultCapacity
@@ -67,7 +42,6 @@ func NewClient(capacity int) *Client {
 	return &Client{capacity: capacity, live: map[int32]struct{}{}}
 }
 
-// Clone returns a deep copy.
 func (c *Client) Clone() *Client {
 	if c == nil {
 		return nil
@@ -80,19 +54,15 @@ func (c *Client) Clone() *Client {
 	return out
 }
 
-// Len returns the number of tracked guids.
 func (c *Client) Len() int { return len(c.order) }
 
-// Active returns the tracked guids, oldest first.
 func (c *Client) Active() []int32 { return slices.Clone(c.order) }
 
-// Has reports whether guid is tracked.
 func (c *Client) Has(guid int32) bool {
 	_, ok := c.live[guid]
 	return ok
 }
 
-// Known reports whether the client started guid since the last teardown.
 func (c *Client) Known(guid int32) bool {
 	return c.Has(guid) || c.started && guid >= c.lo && guid <= c.hi
 }
@@ -109,7 +79,6 @@ func (c *Client) start(guid int32) {
 	c.touch(guid)
 }
 
-// touch moves guid to the newest end of the active set, adding it if needed.
 func (c *Client) touch(guid int32) {
 	if c.Has(guid) {
 		c.remove(guid)
@@ -132,10 +101,6 @@ func (c *Client) remove(guid int32) {
 	}
 }
 
-// Translate follows one packet message on its way to the client. data must already be
-// rebased. Starts are recorded; stops and parameter updates for guids the client never
-// started (they started before a seek) come back with keep false. Other kinds pass
-// through unchanged. Guid 0 names no event and always passes.
 func (c *Client) Translate(kind int32, data []byte) (out []byte, keep bool, err error) {
 	switch kind {
 	case KindStart:
@@ -195,14 +160,10 @@ func (c *Client) update(guid int32, data []byte) ([]byte, bool, error) {
 		c.Dropped++
 		return nil, false, nil
 	}
-	// Still updated, so still playing: keep it for the next teardown.
 	c.touch(guid)
 	return data, true, nil
 }
 
-// Teardown returns one GE_SosStopSoundEvent (KindStop) per tracked guid, least recently
-// touched first, and clears the set and the started range: the client stops every sound the
-// stream started before a seek or loop.
 func (c *Client) Teardown() [][]byte {
 	c.started = false
 	if len(c.order) == 0 {

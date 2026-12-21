@@ -8,20 +8,16 @@ import (
 	"dolly/replay_server/internal/tables"
 )
 
-// Mirror is what the client holds: entities, string tables and particles.
 type Mirror struct {
 	State     *entity.State
 	Tables    *tables.Snapshot
 	Particles *particles.Client
 }
 
-// NewMirror returns a mirror of a client that has just applied a full frame of target.
 func NewMirror(tg *Target, firstParticle uint32) *Mirror {
 	return &Mirror{State: tg.State.Clone(), Tables: tg.Tables.Snapshot(), Particles: particles.NewClient(firstParticle)}
 }
 
-// SeekPlan is everything a seek sends: string-table updates, the entity delta and the
-// particle teardown and re-emission.
 type SeekPlan struct {
 	Tick      uint32
 	Target    *Target
@@ -31,21 +27,14 @@ type SeekPlan struct {
 	Timing    struct{ State, Diff, Tables, Particles, Total time.Duration }
 }
 
-// SeekOptions tune PlanSeek.
 type SeekOptions struct {
-	// Hide lists the masks whose classes the client never sees.
 	Hide Mask
-	// Snap bumps the interpolation frame of moved entities.
 	Snap bool
-	// TickRate converts particle ages to seconds.
 	TickRate float32
-	// Resend selects unchanged entity values to re-send (e.g. time fields after a shift change).
 	Resend entity.Resend
-	// ResendTable selects string tables whose entries must all be re-sent on a shift change.
 	ResendTable func(*tables.Table) bool
 }
 
-// PlanSeek plans the jump of mirror m to replay tick t and advances m to the result.
 func (ix *Index) PlanSeek(m *Mirror, t uint32, opt SeekOptions) (*SeekPlan, error) {
 	t0 := time.Now()
 	p := &SeekPlan{Tick: t}

@@ -11,7 +11,6 @@ import (
 	"github.com/paralin/s2replay/protocol"
 )
 
-// Model is how a field nests in a field path.
 type Model uint8
 
 const (
@@ -22,7 +21,6 @@ const (
 	ModelVariableTable
 )
 
-// TimeKind marks fields whose values are absolute match times or ticks.
 type TimeKind uint8
 
 const (
@@ -31,7 +29,6 @@ const (
 	TimeGameTick
 )
 
-// Field is one flattened serializer field.
 type Field struct {
 	Name           string
 	Type           string
@@ -53,21 +50,16 @@ type Field struct {
 
 	Model      Model
 	Serializer *Serializer
-	// Dec reads simple and fixed-array values; Base reads table presence and array or table
-	// lengths; Child reads variable-array elements.
 	Dec, Base, Child *Decoder
-	// Time is the schema time type of the field's values (elements, for arrays).
 	Time TimeKind
 }
 
-// Serializer is a flattened serializer: an ordered field list.
 type Serializer struct {
 	Name    string
 	Version int32
 	Fields  []*Field
 }
 
-// Class is a network class bound to its serializer.
 type Class struct {
 	ID         int32
 	Name       string
@@ -81,7 +73,6 @@ type pathResult struct {
 	ok   bool
 }
 
-// Schema is everything needed to decode entities: serializers, classes and the class-id width.
 type Schema struct {
 	Serializers  map[string]*Serializer
 	Classes      map[int32]*Class
@@ -93,7 +84,6 @@ type Schema struct {
 	Symbols      []string
 }
 
-// NewSchema returns an empty schema.
 func NewSchema() *Schema {
 	return &Schema{
 		Serializers:  map[string]*Serializer{},
@@ -115,7 +105,6 @@ var implicitPointerTypes = map[string]bool{
 	"CPlayerLocalData":  true,
 }
 
-// parseType splits a var type into base type, generic argument, element count and pointer.
 func parseType(name string) (base, generic string, count int, pointer bool) {
 	name = strings.TrimSpace(name)
 	end := len(name)
@@ -154,7 +143,6 @@ func parseType(name string) (base, generic string, count int, pointer bool) {
 	return
 }
 
-// ApplySendTables parses DEM_SendTables data: a uvarint length and a CSVCMsg_FlattenedSerializer.
 func (s *Schema) ApplySendTables(data []byte) error {
 	buf := data
 	if n, k := uvarint(data); k > 0 && int(n) <= len(data)-k {
@@ -380,7 +368,6 @@ func (f *Field) qangleDecoder() *Decoder {
 	return decQCoord
 }
 
-// ApplyServerInfo records the tick interval and the class-id width from max_classes.
 func (s *Schema) ApplyServerInfo(msg *protocol.CSVCMsg_ServerInfo) {
 	if v := msg.GetTickInterval(); v > 0 {
 		s.TickInterval = v
@@ -391,7 +378,6 @@ func (s *Schema) ApplyServerInfo(msg *protocol.CSVCMsg_ServerInfo) {
 	}
 }
 
-// ApplyClassInfo binds DEM_ClassInfo classes to serializers.
 func (s *Schema) ApplyClassInfo(msg *protocol.CDemoClassInfo) {
 	var maxID int32
 	for _, raw := range msg.GetClasses() {
