@@ -6,7 +6,6 @@ from .weather import WEATHER_IDS, WEATHER_QUALITY_IDS, preset_label as weather_l
 from .particles import (PARTICLE_IDS, PARTICLE_INTENSITY_MAX, PARTICLE_INTENSITY_MIN,
                         PARTICLE_LABELS)
 
-# Scene drawer actions and the WeatherSettings field each one sets.
 WEATHER_FIELDS = {
     "set_weather_preset": "preset", "set_weather_intensity": "intensity",
     "set_weather_build_up": "build_up", "set_wind_direction": "wind_direction",
@@ -61,20 +60,15 @@ def _select(app, index, *, view=True):
     app._select_key()
     if not view:
         return
-    # The selected camera changes at the current paused replay moment.
-    # Reuse the paused-view controller instead of seeking to its shot time.
     key = app.project.keyframes[index]
     project = app._snapshot()
     app._submit("Viewing saved camera", lambda: app.controller.select_paused_camera(project, key.time))
 
 
 def _object_picker_open(app, bridge, publish):
-    """Enter the Object Picker mode; the native window draws the placed list."""
     from .editor_actions import OBJECT_PICKER_ENABLED
     if not OBJECT_PICKER_ENABLED:
-        # WIP integration: refuse to open even if an event somehow arrives.
         raise ValueError("The Object Picker is not available in this build.")
-    # Opening requires a live paused native view; the native side re-validates.
     app.object_picker_open = True
     app.object_picker_selected = -1
     app._native_object_cache = None
@@ -91,7 +85,6 @@ def _object_picker_cancel(app, publish):
 
 
 def _object_place(app, event, publish):
-    """Append one placed object at the event's world point."""
     from . import object_picker as picks
     pose = event.get("pose") or ()
     if len(pose) < 3 or any(not math.isfinite(pose[i]) for i in range(3)):
@@ -155,7 +148,6 @@ def _object_transform(app, event, publish):
 
 
 def _scene_catalog(app):
-    """The stock model catalog, loaded once per editor session."""
     loader = getattr(app, "_ensure_vpk_catalog", None)
     if callable(loader):
         return loader()
@@ -187,9 +179,6 @@ def _scene_point(event, default=(0.0, 0.0, 0.0)):
 
 
 def _scene_drop_angles(event):
-    """The yaw a Scene drawer tile drag carries in ``pose[4]`` (R / Shift+R),
-    as placement angles; None for a plain three-coordinate drop (or a zero,
-    missing or non-finite yaw), which keeps the default orientation."""
     pose = event.get("pose") or ()
     if len(pose) < 5:
         return None
@@ -201,7 +190,6 @@ def _scene_drop_angles(event):
 
 
 def _scene_position(app):
-    """A sensible spawn point: in front of the last saved camera, else the origin."""
     keyframes = getattr(app.project, "keyframes", None) or ()
     if not keyframes:
         return [0.0, 0.0, 0.0], 1.0
@@ -215,15 +203,12 @@ def _scene_position(app):
 ATMOSPHERE_ACTIONS = ("set_fog_color", "set_fog_opacity", "set_fog_start", "set_fog_end",
                       "set_sky", "set_sky_yaw", "set_sky_exposure", "reset_atmosphere",
                       "set_fog_clear_indoors", "set_sky_tint")
-# Slider actions and the WeatherSettings field each sets (opacity arrives in percent).
 _ATMOSPHERE_SLIDERS = {"set_fog_opacity": "fog_alpha", "set_fog_start": "fog_start",
                        "set_fog_end": "fog_end", "set_sky_yaw": "sky_yaw",
                        "set_sky_exposure": "sky_exposure"}
 
 
 def prepare_sky(app, settings=None):
-    """Builds the shot's stock sky cache in the background (read-only VPK access); the
-    game keeps the map's sky until the file appears. Nothing for other skies."""
     from . import skybox
     settings = settings if settings is not None else app.project.weather
     if not settings.sky_on or not skybox.is_stock(settings.sky):
@@ -234,8 +219,6 @@ def prepare_sky(app, settings=None):
 
 
 def _atmosphere_action(app, action, event, publish):
-    """Sky and fog: one Undo step per change; a continuous slider or picker drag merges
-    into one step (ShotHistory merges a stream with the same key)."""
     from . import skybox
     value = event.get("value")
     if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
@@ -281,7 +264,6 @@ def _atmosphere_action(app, action, event, publish):
         field = _ATMOSPHERE_SLIDERS[action]
         number = float(value) / 100.0 if field == "fog_alpha" else float(value)
         changes = {field: number}
-        # A start dragged past the end (or an end before the start) moves the other.
         if field == "fog_start" and number >= current.fog_end:
             changes["fog_end"] = min(40000.0, max(number + 100.0, 100.0))
         elif field == "fog_end" and number <= current.fog_start:
@@ -295,10 +277,6 @@ def _atmosphere_action(app, action, event, publish):
             raise ValueError("Choose a sky from the list.")
         sky = skybox.SKY_IDS[index]
         if sky == skybox.SKY_CUSTOM and (not current.sky_path or current.sky == skybox.SKY_CUSTOM):
-            # Custom image with no image yet (or Kara's Browse... on a custom
-            # sky): the desktop opens its file picker right away. The sky only
-            # changes once an image is chosen, so a cancel keeps the previous
-            # sky and the drawer never snaps to an empty Custom image.
             browse = getattr(app, "_browse_custom_sky", None)
             root = getattr(app, "root", None)
             after = getattr(root, "after", None)
@@ -313,7 +291,7 @@ def _atmosphere_action(app, action, event, publish):
             return
         settings = replace(current, sky=sky)
         message = f"Sky: {skybox.sky_label(sky)}."
-    else:  # reset_atmosphere
+    else:
         if value not in (0, 1):
             raise ValueError("Choose the fog or the sky to reset.")
         settings = current.with_sky_reset() if value else current.with_fog_reset()
@@ -327,7 +305,7 @@ def _atmosphere_action(app, action, event, publish):
     app._history_edit_group = merge_key
     try:
         if hasattr(app, "_refresh_weather"):
-            app._refresh_weather()  # the desktop Scene page follows the drawer
+            app._refresh_weather()
         app._mark_dirty()
     finally:
         app._history_edit_group = previous
@@ -339,12 +317,6 @@ def _atmosphere_action(app, action, event, publish):
 
 
 def _scene_changed(app, publish, message=None, merge_key=None):
-    """Record one sandbox edit in ShotHistory, refresh and republish.
-
-    ``merge_key`` coalesces a continuous native slider drag into one undo step
-    (the desktop records on slider release instead). The key names the placed
-    object's stable ``uid``, so two different lights never merge.
-    """
     _anim_prune(app)
     batch_merge = getattr(app, "_anim_batch_merge_key", None)
     if isinstance(batch_merge, dict):
@@ -368,7 +340,6 @@ def _scene_changed(app, publish, message=None, merge_key=None):
 
 
 def _scene_uid(app, index):
-    """The uid of placed object ``index`` (0 for none, a deselect ``-1`` included)."""
     try:
         if index < 0:
             return 0
@@ -378,7 +349,6 @@ def _scene_uid(app, index):
 
 
 def _scene_merge_key(app, index, kind):
-    """``sandbox:<kind>:<uid>``: one undo step per object and control gesture."""
     return f"sandbox:{kind}:{_scene_uid(app, index)}"
 
 
@@ -407,9 +377,6 @@ def _scene_place_prop(app, event, publish):
     _scene_changed(app, publish, f"Placed {row.name}.")
 
 
-# scene_sandbox_place_light value 5 places a volumetric plume
-# (scene_sandbox.hpp kPlacePlume); value 6 places a localized fog volume
-# (kPlaceFogVolume); 0..4 are the light types.
 SCENE_SANDBOX_PLACE_PLUME = 5
 SCENE_SANDBOX_PLACE_FOG_VOLUME = 6
 
@@ -435,8 +402,6 @@ def _scene_place_light(app, event, publish):
 
 
 def _scene_place_plume(app, event, publish):
-    """A volumetric plume at the drop point (else ahead of the camera),
-    selected, in one Undo step."""
     from . import object_picker as picks
     position = _scene_point(event, _scene_position(app)[0])
     drop = _scene_drop_angles(event)
@@ -448,8 +413,6 @@ def _scene_place_plume(app, event, publish):
 
 
 def _scene_place_fog_volume(app, event, publish):
-    """A localized SDF fog volume at the drop point (else ahead of the camera),
-    selected, in one Undo step."""
     from . import object_picker as picks
     position = _scene_point(event, _scene_position(app)[0])
     drop = _scene_drop_angles(event)
@@ -478,11 +441,6 @@ def _scene_delete(app, event, publish):
 
 
 def _shown_move_project(app, project, index):
-    """``project`` with object ``index`` holding the move values the timeline
-    shows at the playhead (position, angles, scale, visible, and light look).
-    Editing one property while scrubbed between move keys then preserves all
-    other evaluated move properties instead of overwriting them with stale
-    stored base fields."""
     from . import anim_timeline
     timeline = getattr(project, "anim_timeline", None) or {}
     if not timeline:
@@ -576,12 +534,6 @@ def _scene_set_radius(app, event, publish):
 
 
 def _scene_set_softness(app, event, publish):
-    """pose[0] softness (Soft X), pose[1] 0 or the Soft reflection intensity,
-    pose[2] the vertical barn softness (-1 linked to pose[0], else 0..1) and
-    pose[3] the luminaire scale (0 keeps both pose[2] and pose[3] as they
-    are, else 0.1..10). A plume reads pose[0] as its jet speed / 2000, and
-    pose[4] 1..4 applies its Smoke / Steam / Mist / Ember preset (colour,
-    density, jet speed and cone) as one Undo step instead."""
     from .object_model import LUMINAIRE_SCALE_MAX, LUMINAIRE_SCALE_MIN
     pose = event.get("pose")
     count = len(pose) if isinstance(pose, (list, tuple)) else 0
@@ -616,8 +568,6 @@ def _scene_set_softness(app, event, publish):
     elif luminaire:
         changes["soft_y"] = None if soft_y == -1.0 else round(soft_y, 4) + 0.0
         changes["luminaire_scale"] = round(luminaire, 4) + 0.0
-    # pose[1] > 0 is the Soft reflection preset: the subtler intensity lands
-    # in the same Undo step as the broad softness, under its own merge key.
     if intensity:
         from .object_model import INTENSITY_MAX, INTENSITY_MIN
         if not INTENSITY_MIN <= intensity <= INTENSITY_MAX:
@@ -630,8 +580,6 @@ SCENE_PLUME_PRESET_COUNT = 4
 
 
 def _scene_plume_preset(app, event, publish, value):
-    """One plume preset pill (SceneSandboxSetSoftness pose[4] = 1..4, in
-    object_picker.PLUME_PRESET_IDS order)."""
     from . import object_picker as picks
     if value != int(value) or not 1 <= int(value) <= len(picks.PLUME_PRESET_IDS):
         raise ValueError("Choose a plume preset")
@@ -645,8 +593,6 @@ def _scene_plume_preset(app, event, publish, value):
 
 
 def _scene_fog_preset(app, event, publish, value):
-    """One fog volume preset pill (SceneSandboxSetSoftness pose[4] = 1..4, in
-    fog_volumes.FOG_VOLUME_PRESET_IDS order)."""
     from . import fog_volumes, object_picker as picks
     if value != int(value) or not 1 <= int(value) <= len(fog_volumes.FOG_VOLUME_PRESET_IDS):
         raise ValueError("Choose a fog volume preset")
@@ -665,7 +611,6 @@ def _scene_set_cone(app, event, publish):
 
 
 def _live_camera_pose(app):
-    """Return ``(pos[3], angles[3])`` of the active native camera, or None."""
     def _extract(src):
         if not isinstance(src, dict):
             return None
@@ -682,7 +627,6 @@ def _live_camera_pose(app):
                 vals.append(float(v))
             if not ok:
                 continue
-            # Ignore uninitialized all-zero applied_pose when original_pose is available.
             if key == "applied_pose" and all(v == 0.0 for v in vals) and src.get("original_pose"):
                 continue
             return vals[:3], vals[3:6]
@@ -712,10 +656,6 @@ def _scene_set_flags(app, event, publish):
                               SCENE_SANDBOX_ROW_FLAG_VISIBLE,
                               SCENE_SANDBOX_ROW_FLAG_VOLUMETRIC_FOG)
     raw = _scene_pose_values(event, 1)[0]
-    # The Outliner echoes a row's published flags back with the bit it toggled:
-    # the derived rig bit (4, every hero / character), the retired light-mode
-    # bits (5..6) and the derived plume bit (7) are tolerated and ignored;
-    # bits 8..10 are light-only flags.
     allowed = (0b1111 | SCENE_SANDBOX_ROW_FLAG_RIG | SCENE_SANDBOX_ROW_FLAG_RETIRED_LIGHT_MODE
                | SCENE_SANDBOX_ROW_FLAG_PLUME
                | SCENE_SANDBOX_ROW_FLAG_VOLUMETRIC_FOG | SCENE_SANDBOX_ROW_FLAG_ATTACH_CAMERA
@@ -880,7 +820,6 @@ def _scene_focus_camera(app, event, publish):
         raise ValueError("Pause the replay and finish recording before focusing the camera.")
     target = objects[index]
     by_uid = {obj.uid: obj for obj in objects if obj.uid}
-    # A parented child's transform is local to its parent: walk to the root ancestor.
     steps = 0
     while target.attach_uid and steps < len(objects):
         parent = by_uid.get(target.attach_uid)
@@ -888,8 +827,6 @@ def _scene_focus_camera(app, event, publish):
             break
         target = parent
         steps += 1
-    # If the Anim timeline has Move keys for this object, frame where it sits at
-    # the live playhead rather than its static rest transform.
     anim = _anim_of(app)
     if target.uid and anim.get("moves"):
         from . import anim_timeline
@@ -948,9 +885,6 @@ def _scene_rig_key(value, *, allow_zero=False):
 
 
 def _preserve_bind_mode(previous, pose):
-    """Keep explicit ``preset: "bind"`` when an edit adds content onto a bare
-    Bind character (whose stored dict is ``{}``), so save/reload never
-    upgrades it as a legacy omitted-preset Posed shot."""
     from . import rig_pose
     validated = rig_pose.validate(pose)
     if (validated and rig_pose.preset_of(previous) == "bind"
@@ -1005,8 +939,6 @@ def _scene_rig_reset(app, event, publish):
         pose = _preserve_bind_mode(shown, rig_pose.without_bone(shown, key))
         message = f"Reset one bone of {label}."
     else:
-        # The quick controls and overrides go; the chosen base (idle) and
-        # the cloth settings stay.
         pose = _preserve_bind_mode(shown, rig_pose.reset_pose(shown))
         message = f"Reset the pose of {label}."
     _commit_edit(app, picks.set_rig_pose(app.project, index, pose), index, pose=True)
@@ -1024,8 +956,6 @@ def _scene_rig_preset(app, event, publish):
     current = picks.objects(app.project)
     if not 0 <= index < len(current):
         raise ValueError("Choose a placed object first")
-    # Posed | Bind only switches what the viewport shows: Bind previews the
-    # rest rig and every clip, pose edit, Root, IK and expression is kept.
     pose = rig_pose.with_preset(current[index].rig_pose, preset)
     app.project = picks.set_rig_pose(app.project, index, pose)
     label = current[index].name or "the character"
@@ -1042,7 +972,6 @@ def _scene_clip_name(path):
 
 
 def _scene_clip_path(app, identity):
-    """The stock path of clip ``identity`` (``None`` when the VPK cannot say)."""
     from . import vpk_models
     try:
         catalog = _scene_catalog(app)
@@ -1055,11 +984,6 @@ def _scene_clip_path(app, identity):
 
 
 def _scene_rig_clip(app, event, publish):
-    """Set, scrub or stop one character's animation clip.
-
-    A new clip (or Clear) is its own undo step; ``pose[4] == 1`` marks a scrub
-    or speed gesture that merges with the previous step of the same character.
-    """
     from . import object_picker as picks
     from . import rig_pose
     index = _scene_index(event)
@@ -1094,9 +1018,6 @@ def _scene_rig_clip(app, event, publish):
         clip["path"] = path
     else:
         clip["clip_id"] = identity
-    # Applying or playing a clip turns Pin feet off (same Undo step), so the
-    # checkbox matches what shows and a walk or run is never pinned in place
-    # later. A paused clip (a held frame to pose on) keeps pinned feet.
     base_pose = pose
     if not clip["paused"]:
         pose = rig_pose.without_leg_pins(pose)
@@ -1110,9 +1031,6 @@ def _scene_rig_clip(app, event, publish):
 
 
 def _scene_rig_freeze(app, event, publish):
-    """Freeze to pose, streamed one bone per event (``editor_wire``). The last
-    slot bakes every received bone into the character's overrides, stops its
-    clip and clears its quick controls in one undo step."""
     from . import object_picker as picks
     from . import rig_pose
     index = _scene_index(event)
@@ -1152,9 +1070,6 @@ def _scene_rig_freeze(app, event, publish):
 
 
 def _scene_rig_cloth(app, event, publish):
-    """Secondary-motion settings of one character. A toggle or Reset is its
-    own undo step; ``pose[5] == 1`` merges a slider drag with the previous
-    step of the same character."""
     from . import object_picker as picks
     from . import rig_pose
     index = _scene_index(event)
@@ -1195,11 +1110,6 @@ def _scene_rig_cloth(app, event, publish):
 
 
 def _scene_rig_detail(app, event, publish):
-    """One whole hands / face / extras / face expression group of a
-    character. A preset, a toggle or a section Reset is its own undo step;
-    ``pose[3] == 1`` merges a slider drag with the previous step of the same
-    character and group, and ``pose[3] == 2`` pairs a Face + FaceExpr section
-    reset into one undo step."""
     from . import object_picker as picks
     from . import rig_pose
     index = _scene_index(event)
@@ -1253,21 +1163,12 @@ def _scene_rig_detail(app, event, publish):
     _scene_changed(app, publish, message, merge_key=merge_key)
 
 
-# scene_sandbox_rig_detail group 4 (rig_pose.hpp kDetailLookTarget): pose[1]
-# mode (0 camera, 1 a placed object, 2 a world point), pose[2] the object uid
-# or x, pose[3] y, pose[4] z, pose[5] 1 merges a drag, pose[6] 0.
 SCENE_RIG_DETAIL_LOOK_TARGET = 4
-# scene_sandbox_rig_detail groups 5 / 6 (rig_pose.hpp kDetailRoot /
-# kDetailRootMerge): the animator's Root, pose[1..3] x, y, z and pose[4..6]
-# pitch, yaw, roll. Group 6 merges a drag with the previous Root step of the
-# same character (one Undo step per drag).
 SCENE_RIG_DETAIL_ROOT = 5
 SCENE_RIG_DETAIL_ROOT_MERGE = 6
 
 
 def _scene_rig_root(app, index, values, publish):
-    """The animator's Root of one character (Quick pose -> Root). Keyed on the
-    Anim timeline like every pose layer; game clips never touch it."""
     from . import object_picker as picks
     from . import rig_pose
     kind, x, y, z, pitch, yaw, roll = values
@@ -1294,7 +1195,6 @@ def _scene_rig_root(app, index, values, publish):
 
 
 def _scene_rig_look_target(app, index, values, publish):
-    """Where a character's eyes and head aim while Look at is on."""
     from . import object_picker as picks
     from . import rig_pose
     mode, first, y, z, merge, rest = values
@@ -1395,9 +1295,6 @@ def _scene_rig_ik(app, event, publish):
 
 
 def _scene_rig_mesh_groups(app, event, publish):
-    """One character's bodygroups (``editor_wire.SANDBOX_APPEARANCE_ACTIONS``):
-    ``pose[0]`` 0 sets the mask from ``pose[1]`` (bits 0..31) and ``pose[2]``
-    (bits 32..63), 1 goes back to the model default. One undo step each."""
     from . import object_picker as picks
     from . import rig_pose
     index = _scene_index(event)
@@ -1439,7 +1336,6 @@ def _scene_rig_prop(app, event, publish):
     character = current[index]
     project, added = picks.toggle_hero_prop(app.project, index, identity)
     app.project = project
-    # The hero stays selected so the drawer keeps its Appearance section.
     updated = picks.objects(project)
     wanted_uid = character.uid or (index + 1)
     app._scene_selected = next((i for i, obj in enumerate(updated)
@@ -1476,8 +1372,6 @@ def _scene_attach(app, event, publish):
         holder = current[parent].name or "the character"
         where = text.replace("_", " ") if text in rig_pose.ATTACH_POINTS else "a bone"
         message = f"Attached {label} to {holder} ({where})."
-    # No auto-key: the move keys would mix world and bone-local offsets. A
-    # change of frame clears the prop's keys (object_picker.attach / detach).
     uid = current[index].uid
     before = sum(1 for key in _anim_of(app).get("moves", []) if uid and key["uid"] == uid)
     after = sum(1 for key in (getattr(project, "anim_timeline", None) or {}).get("moves", [])
@@ -1491,11 +1385,7 @@ def _scene_attach(app, event, publish):
     _scene_changed(app, publish, message)
 
 
-# -- Filmmaker pack (editor_wire.SANDBOX_FILMMAKER_ACTIONS) --------------------
-
 def _scene_add_three_point_rig(app, event, publish):
-    """Key, Fill and Rim lights aimed at the character at ``value`` in mood
-    ``pose[0]``: one undo step, the character stays selected."""
     from . import object_picker as picks
     index = _scene_index(event)
     preset, *rest = _scene_pose_values(event, 7)
@@ -1523,7 +1413,6 @@ def _scene_rig_target(app, event):
 
 
 def _scene_rig_mirror(app, event, publish):
-    """Mirror the shown pose of one character left to right (one undo step)."""
     from . import object_picker as picks
     from . import rig_pose
     if any(_scene_pose_values(event, 7)):
@@ -1539,10 +1428,6 @@ def _scene_rig_mirror(app, event, publish):
 
 
 def _scene_rig_pose_lib(app, event, publish):
-    """Pose Library: ``pose[0]`` 0 applies library pose ``pose[1]`` (one undo
-    step), 1 saves the character's current pose, 2 removes a saved pose. The
-    library itself lives outside the shot, so a save or a removal is no undo
-    step."""
     from . import object_picker as picks
     from . import pose_library
     op, identity, *rest = _scene_pose_values(event, 7)
@@ -1569,12 +1454,9 @@ def _scene_rig_pose_lib(app, event, publish):
     else:
         entry = pose_library.delete_pose(identity)
         message = f"Removed '{entry['name']}' from Pose Library."
-    # The Rig drawer notices the rewritten poses.idx by its mtime.
     app.status_text.set(message)
     publish()
 
-
-# -- Cinematography pack (editor_wire.CINEMA_ACTIONS) -------------------------
 
 def _cinema_uid(event, label):
     value = event.get("value")
@@ -1584,7 +1466,6 @@ def _cinema_uid(event, label):
 
 
 def _cinema_target(app, event, label):
-    """``value`` as a placed object's uid or a live Replay hero uid (0 turns off)."""
     from . import cinema
     from . import object_picker as picks
     uid = _cinema_uid(event, label)
@@ -1614,7 +1495,6 @@ def _cinema_commit(app, publish, updated, message, gesture):
 
 
 def _set_framing_guide(app, event, publish):
-    """Viewport guides: session state, never a shot edit or an Undo step."""
     from . import cinema
     aspect, opacity, guides, social_safe, *rest = _scene_pose_values(event, 7)
     raw_value = event.get("value")
@@ -1719,7 +1599,6 @@ def _set_camera_shake_key(app, op, event, publish):
                 raise ValueError(f"At most {cinema.MAX_SHAKE_KEYS} camera shake keyframes are supported")
             keys.append(new_key)
         keys.sort(key=lambda k: k.time)
-        # Ensure strictly increasing timestamps after snapping.
         deduped = []
         for k in keys:
             if deduped and abs(k.time - deduped[-1].time) < 1e-4:
@@ -1781,18 +1660,11 @@ def _scene_rename(app, event, publish):
     _scene_changed(app, publish, f"Renamed to {name}.")
 
 
-# -- Animation timeline (editor_wire.SANDBOX_ANIM_ACTIONS) ---------------------
-
 def _anim_of(app):
-    """The shot's timeline; an empty one carries the dock's session duration
-    and loop (``app._anim_idle``), so an empty timeline still scrubs, plays
-    and loops over its own length, and its first track adopts them."""
     return getattr(app.project, "anim_timeline", None) or anim_idle(app)
 
 
 def anim_idle(app) -> dict:
-    """The session ``{"duration_s", "loop"}`` of an empty timeline ({} for the
-    defaults)."""
     idle = getattr(app, "_anim_idle", None)
     return dict(idle) if isinstance(idle, dict) else {}
 
@@ -1812,7 +1684,6 @@ def _anim_set(app, timeline):
 
 
 def _anim_prune(app):
-    """Drop the tracks of objects a scene edit removed (one Undo step with it)."""
     from . import anim_timeline
     timeline = getattr(getattr(app, "project", None), "anim_timeline", None)
     if not timeline:
@@ -1823,15 +1694,10 @@ def _anim_prune(app):
 
 
 def _anim_autokey_on(app) -> bool:
-    """The Anim dock's Auto-Key toggle (session state, off by default)."""
     return bool(getattr(app, "_anim_autokey_enabled", False))
 
 
 def _shown_rig_pose(app, obj, time_s=None):
-    """The rig pose the viewport shows for ``obj`` at the Anim playhead: its
-    stored pose with the timeline's interpolated pose layers (and keyed cloth)
-    in place when it has pose keys. Rig edits start from it, so an edit while
-    scrubbed changes what is on screen instead of snapping to the stored base."""
     from . import anim_timeline, rig_pose
     stored = getattr(obj, "rig_pose", None) or {}
     timeline = _anim_of(app)
@@ -1853,11 +1719,6 @@ def _shown_rig_pose(app, obj, time_s=None):
 
 
 def _autokeyed(app, project, index, *, move=False, pose=False, cloth=False):
-    """``project`` with the auto-key of object ``index`` applied: an edit of an
-    object that already has keys of that kind re-keys it at the playhead, so
-    the timeline shows the edit; with Auto-Key on, an edit keys the object even
-    without a track yet (a cloth edit starts the cloth track). Raises
-    ValueError (a full timeline) without touching anything."""
     from . import anim_timeline
     timeline = getattr(project, "anim_timeline", None) or {}
     enabled = _anim_autokey_on(app)
@@ -1889,14 +1750,7 @@ def _autokeyed(app, project, index, *, move=False, pose=False, cloth=False):
 
 
 def _commit_edit(app, project, index, *, move=False, pose=False, cloth=False):
-    """Commit an object edit together with its auto-key (same Undo step), or
-    neither: a full timeline refuses the edit and leaves the project as it was."""
     app.project = _autokeyed(app, project, index, move=move, pose=pose, cloth=cloth)
-
-
-def _anim_autokey(app, index, *, move=False, pose=False):
-    """Auto-key object ``index`` of the current project (see :func:`_autokeyed`)."""
-    app.project = _autokeyed(app, app.project, index, move=move, pose=pose)
 
 
 def _anim_index(event, limit):
@@ -1915,7 +1769,6 @@ def _anim_label(app, uid):
 
 
 def _selected_hero_actor(app, actor_uid=None):
-    """Resolve ``(uid, hero_id, label)`` for live Play-Hero take recording."""
     objects = list(getattr(app.project, "objects", None) or ())
     if actor_uid is not None:
         uid = int(actor_uid)
@@ -1936,12 +1789,10 @@ def _selected_hero_actor(app, actor_uid=None):
 
 def start_hero_take(app, actor_uid=None, *, publish=None, sample_hz=30.0,
                     hero_id="", sampler=None):
-    """Start a live Stage Play-Hero take targeting ``actor_uid`` at the Anim playhead."""
     uid, model_hint, label = _selected_hero_actor(app, actor_uid)
     start_s = _anim_playhead(app)
     resolved_hero = str(hero_id or "")
     if not resolved_hero and model_hint:
-        # Extract hero folder slug from models/heroes_staging/<hero>/... if present.
         parts = model_hint.replace("\\", "/").split("/")
         for idx, part in enumerate(parts):
             if part in ("heroes_staging", "heroes_wip", "heroes") and idx + 1 < len(parts):
@@ -1962,7 +1813,6 @@ def start_hero_take(app, actor_uid=None, *, publish=None, sample_hz=30.0,
 
 def stop_and_bake_hero_take(app, *, publish=None, cancel=False, available_clips=None,
                             **bake_kwargs):
-    """Stop the live Play-Hero take and bake Move + Clip tracks onto the Anim timeline."""
     from . import hero_take_recorder as htr
     recorder = app.controller.stage_hero_take_recorder()
     uid = recorder.actor_uid
@@ -2081,7 +1931,6 @@ def settle_actor_ragdoll(
 
 
 def _stage_base_transforms(app, time_s=None) -> dict:
-    """World ``(position, angles)`` of every placed Stage object at ``time_s``."""
     from . import anim_timeline
     timeline = _anim_of(app)
     t = _anim_playhead(app) if time_s is None else float(time_s)
@@ -2117,7 +1966,6 @@ def add_stage_constraint(
     anchor_resolver=None,
     publish=None,
 ):
-    """Add a keyframable Stage constraint as a single Undo-safe step."""
     from . import anim_timeline, stage_constraints
     timeline = _anim_of(app)
     existing = timeline.get("constraints", [])
@@ -2153,7 +2001,6 @@ def handoff_stage_prop(
     anchor_resolver=None,
     publish=None,
 ):
-    """1-Click Prop Hand-Off at ``time_s`` (or playhead) as a single Undo-safe step."""
     from . import anim_timeline, stage_constraints
     timeline = _anim_of(app)
     t = _anim_playhead(app) if time_s is None else float(time_s)
@@ -2188,8 +2035,6 @@ def bake_stage_constraints(
     anchor_resolver=None,
     publish=None,
 ):
-    """Bake constrained transforms of ``slave_uid`` to standard Move keyframes
-    as a single Undo-safe step."""
     from . import anim_timeline, stage_constraints
     timeline = _anim_of(app)
     duration, _ = anim_timeline.settings(timeline)
@@ -2221,9 +2066,6 @@ def bake_stage_constraints(
 
 
 def _scene_anim_timeline(app, event, publish):
-    """Duration, playhead, loop and Auto-Key of the timeline. The playhead and
-    Auto-Key are session state: published but never recorded in the shot
-    history."""
     from . import anim_timeline
     op, value, *rest = _scene_pose_values(event, 7)
     if op not in (0, 1, 2, 3) or any(rest) or event.get("value") not in (0, 0.0):
@@ -2241,7 +2083,6 @@ def _scene_anim_timeline(app, event, publish):
         return
     if op == 1:
         duration, _loop = anim_timeline.settings(timeline)
-        # Allow float32 rounding at the end of the timeline (e.g. 1.1f).
         if not -1e-4 <= value <= duration + 1e-4:
             raise ValueError("The playhead must stay inside the timeline")
         clamped = min(duration, max(0.0, value))
@@ -2260,8 +2101,6 @@ def _scene_anim_timeline(app, event, publish):
         updated = anim_timeline.set_loop(timeline, bool(value))
         message = "The timeline loops." if value else "The timeline plays once."
     if not updated:
-        # An empty timeline keeps its length and loop for the session: the
-        # playhead scrubs and plays over it, and its first track adopts them.
         idle = anim_idle(app)
         duration, loop = anim_timeline.settings(timeline)
         if op == 0:
@@ -2282,11 +2121,6 @@ def _scene_anim_timeline(app, event, publish):
 
 
 def _anim_chain(app, event, publish, values):
-    """+ Chain (op 3): place clip ``a`` at the Anim playhead, as one Undo step.
-    On a strip it follows that chain run with a short crossfade; in a gap it
-    starts right at the playhead. A character with no strip yet first turns
-    its playing clip into a strip at the playhead (and stops it), so the chain
-    starts from what is on screen; chaining that same clip only promotes it."""
     from . import anim_timeline, rig_pose
     from . import object_picker as picks
     _op, a, length, blend, speed, flags, promote = values
@@ -2332,8 +2166,6 @@ def _anim_chain(app, event, publish, values):
 
 
 def _anim_duplicate_after(app, event, publish, values):
-    """Duplicate after (op 4): chain a copy of strip ``value`` after its
-    character's last strip with the default blend ``a``."""
     from . import anim_timeline
     _op, blend, *rest = values
     if any(rest) or not 0.0 <= blend <= anim_timeline.CHAIN_BLEND_MAX:
@@ -2351,8 +2183,6 @@ def _anim_duplicate_after(app, event, publish, values):
 
 
 def _anim_bake_strip_root_motion(app, publish, index):
-    """Op 5: bake an out-of-place clip strip's root motion into editable Move
-    keyframes and flip the strip to In place (one Undo step)."""
     from . import anim_timeline, vpk_clip_events
     timeline = _anim_of(app)
     strips = timeline.get("clips", [])
@@ -2387,9 +2217,6 @@ def _anim_bake_strip_root_motion(app, publish, index):
 
 
 def _scene_anim_clip(app, event, publish):
-    """Clip strips: add on a character, move / trim / retime (a drag merges
-    into one Undo step), delete, chain a clip (op 3), duplicate after (op 4),
-    and bake root motion into Move keys (op 5)."""
     from . import anim_timeline, rig_pose
     from . import object_picker as picks
     values = _scene_pose_values(event, 7)
@@ -2415,11 +2242,6 @@ def _scene_anim_clip(app, event, publish):
             timeline, obj.uid, identity, b, max(anim_timeline.STRIP_MIN, c), path=path,
             speed=d, loop=sflags["loop"], in_place=sflags["in_place"],
             mask=sflags["mask"], additive=sflags["additive"], weight=sflags["weight"])
-        # The timeline now drives the character: a single looping clip it
-        # was playing stops in the same Undo step (as + Chain does), so the
-        # strip is what shows. Pin feet turns off with it only when the strip
-        # moves the legs (full body or lower body); an upper body, arms or
-        # head strip keeps the feet pinned.
         stored = (rig_pose.without_leg_pins(obj.rig_pose)
                   if anim_timeline.strip_drives_legs(sflags["mask"])
                   else rig_pose.validate(obj.rig_pose))
@@ -2462,17 +2284,10 @@ def _scene_anim_clip(app, event, publish):
 
 
 def _scene_anim_key(app, event, publish, name):
-    """Pose keys (``name`` "poses") or move keys ("moves"): capture, retime,
-    easing and delete. A capture on an existing key replaces it."""
     from . import anim_timeline
     op, a, *rest = _scene_pose_values(event, 7)
     merge = rest[-1]
-    # A pose capture's pose[2] == 1 also keys the cloth settings; on op 3
-    # (delete) pose[2] == 1 strips only cloth from that pose key.
     with_cloth = name == "poses" and op in (0, 3) and rest[0] == 1
-    # Op 4 (the Curves dock): set graph channel pose[1] of key `value` to
-    # pose[2]; pose[3] = 1 also retimes it to pose[4] (one Undo step for a
-    # graph drag); pose[6] = 1 merges a drag.
     if op == 4:
         retime, new_time = rest[1], rest[2]
         if retime not in (0, 1) or (not retime and new_time) or rest[3] or merge not in (0, 1) \
@@ -2491,8 +2306,6 @@ def _scene_anim_key(app, event, publish, name):
         _scene_changed(app, publish, f"Edited a {noun} key of {_anim_label(app, uid)}.",
                        merge_key=f"anim:{noun}:value:{index}:{uid}" if merge else None)
         return
-    # Op 5 (the Curves dock's Bezier handles, on release): pose[1..4] = x1,
-    # y1, x2, y2 of key `value`'s segment to its next key; one Undo step.
     if op == 5:
         handles = (a, rest[0], rest[1], rest[2])
         if rest[3] or merge \
@@ -2512,8 +2325,6 @@ def _scene_anim_key(app, event, publish, name):
         _scene_changed(app, publish,
                        f"Shaped the ease of a {noun} key of {_anim_label(app, uid)}.")
         return
-    # Move keys (op 0) may carry an optional explicit easing override in pose[3]:
-    # 0 = default (Linear), 1 = linear, 2 = smooth, 3 = step.
     easing_override = None
     if name == "moves" and op == 0 and len(rest) >= 2 and rest[1] in (1, 2, 3) and rest[1] == int(rest[1]):
         easing_override = anim_timeline.EASINGS[int(rest[1]) - 1]
@@ -2527,9 +2338,6 @@ def _scene_anim_key(app, event, publish, name):
     if op == 0:
         index = _anim_index(event, len(app.project.objects))
         obj = app.project.objects[index]
-        # A key added between keys holds the frame the timeline shows there
-        # (the interpolated pose or move), not the object's stored base; the
-        # first key of a track captures the object itself.
         if name == "poses":
             if not obj.is_character:
                 raise ValueError("Pose keys go on a character")
@@ -2580,11 +2388,7 @@ def _scene_anim_key(app, event, publish, name):
             _scene_changed(app, publish, f"Removed a {noun} key of {_anim_label(app, uid)}.")
 
 
-# -- Multi-camera cut switcher (editor_wire.CAMERA_CUT_ACTIONS) ----------------
-
 def _camera_commit(app, publish, candidate, message, *, merge_key=None):
-    """One Undo step for a camera / cut edit; a new edited camera refreshes
-    the camera list, guides and Camera lane."""
     switched = candidate.active_camera_id != app.project.active_camera_id
     app.project = candidate
     if switched:
@@ -2614,7 +2418,6 @@ def _capture_key_label(app) -> str:
 
 
 def _scene_anim_camera(app, event, publish):
-    """Edit / add / delete a camera of the shot (scene_anim_camera, 195)."""
     from . import camera_cuts
     values = _scene_pose_values(event, 7)
     raw = event.get("value")
@@ -2651,8 +2454,6 @@ def _scene_anim_camera(app, event, publish):
         _camera_commit(app, publish, candidate, f"Deleted {name} and its cut strips.")
 
 
-# In-PiP aim / FOV edits (pip_camera_edit, 245): payload bounds shared with
-# dolly_camera_pip.hpp valid_pip_camera_edit.
 PIP_KEY_SNAP_S = 0.05
 PIP_KEY_TIME_TOLERANCE_S = 1e-2
 PIP_MAX_TIME_S = 86400.0
@@ -2660,7 +2461,6 @@ PIP_MAX_TOKEN = 1 << 31
 
 
 def _pip_payload(event):
-    """The validated ``(cam_id, op, target, dpitch, dyaw, zoom, token, key_time)``."""
     from .editor_wire import PIP_OP_EDIT_KEY, PIP_OP_INSERT_AND_EDIT
     from .path import MAX_CAMERAS
     pose, raw = event.get("pose"), event.get("value")
@@ -2687,7 +2487,6 @@ def _pip_payload(event):
 
 
 def _pip_snap_tick(app, time_s):
-    """A Replay key lands on a whole replay tick (a Stage keeps its time)."""
     controller = getattr(app, "controller", None)
     if getattr(controller, "_stage_map", None):
         return time_s
@@ -2698,15 +2497,6 @@ def _pip_snap_tick(app, time_s):
 
 
 def _pip_camera_edit(app, event, publish):
-    """Nudge one camera's aim / framing from the camera-preview PiP (245).
-
-    Op 0 edits an existing key of any camera (Cam A..H) without changing the
-    edited camera; op 1 first inserts a key at the playhead, sampled from that
-    camera's own path, and nudges it, all in one Undo step. A positive merge
-    token coalesces a wheel burst into one step. Attach keys are refused (their
-    offsets live in the Camera drawer), as is a stale key that moved after an
-    Undo / Delete.
-    """
     from .editor_wire import PIP_OP_EDIT_KEY
     from .path import Keyframe
     cam_id, op, target, dpitch, dyaw, zoom, token, key_time = _pip_payload(event)
@@ -2732,8 +2522,6 @@ def _pip_camera_edit(app, event, publish):
         time_s = _pip_snap_tick(app, float(target))
         near = min(range(len(keys)), key=lambda i: abs(keys[i].time - time_s))
         if len(keys) == 1 or abs(keys[near].time - time_s) <= PIP_KEY_SNAP_S:
-            # A static camera stays static, and a key the same gesture already
-            # inserted (or one right at the playhead) is edited in place.
             index = 0 if len(keys) == 1 else near
         else:
             owner = max((i for i, key in enumerate(keys) if key.time <= time_s), default=0)
@@ -2753,7 +2541,6 @@ def _pip_camera_edit(app, event, publish):
     key = keys[index]
     if key.source != "free":
         raise ValueError("Attach camera: edit its offsets in the Camera drawer.")
-    # A rotation-curve override drives the angle, so the nudge moves it.
     if dpitch:
         field = "pitch" if key.curve_pitch is None else "curve_pitch"
         setattr(key, field, min(89.0, max(-89.0, getattr(key, field) + dpitch)))
@@ -2774,21 +2561,18 @@ def _pip_camera_edit(app, event, publish):
     merge_key = (f"pip_insert:{cam_id}:{token}" if inserted else f"pip_fov:{cam_id}:{token}") \
         if token else None
     if token and getattr(app, "_pip_merge_token", None) == (cam_id, token):
-        # The burst's later ticks edit the key its first tick inserted.
         merge_key = getattr(app, "_pip_merge_key", merge_key)
     app._pip_merge_token, app._pip_merge_key = ((cam_id, token), merge_key) if token else (None, None)
     message = (f"{name}: new key {index + 1} at {key.time:.2f} s from the preview." if inserted
                else f"{name} key {index + 1} reframed from the preview.")
     _camera_commit(app, publish, candidate, message, merge_key=merge_key)
     if cam_id == candidate.active_camera_id:
-        # The edited camera's list shows the new / reframed key.
         refresh = getattr(app, "_refresh_keys", None)
         if callable(refresh):
             refresh(key.time)
 
 
 def _scene_anim_cut(app, event, publish):
-    """Add / move / trim / switch / split / delete a cut strip (scene_anim_cut, 196)."""
     from . import camera_cuts
     values = _scene_pose_values(event, 7)
     raw = event.get("value")
@@ -2839,8 +2623,6 @@ def _scene_anim_cut(app, event, publish):
         _camera_commit(app, publish, candidate, "Deleted the cut strip.")
 
 
-# -- Speed curve (editor_wire.SPEED_ACTIONS) ----------------------------------------
-
 def _speed_message(project, prefix: str) -> str:
     from . import speed_curve
     output = speed_curve.format_seconds(speed_curve.out_duration(project))
@@ -2848,7 +2630,6 @@ def _speed_message(project, prefix: str) -> str:
 
 
 def _scene_anim_speed(app, event, publish):
-    """Add / move / ease / delete / reset a speed curve key (scene_anim_speed, 242)."""
     from . import speed_curve
     from .path import SPEED_EASES
     values = _scene_pose_values(event, 7)
@@ -2884,7 +2665,6 @@ def _scene_anim_speed(app, event, publish):
     _camera_commit(app, publish, candidate, message, merge_key=merge_key)
 
 
-# -- Anim clipboard (editor_wire.ANIM_CLIPBOARD_ACTIONS) --------------------------
 (CLIP_BEGIN, CLIP_STAGE, CLIP_COPY, CLIP_PASTE, CLIP_DUPLICATE,
  CLIP_BATCH_EASING, CLIP_REVERSE, CLIP_SPACE_EVEN, CLIP_SCALE,
  CLIP_PASTE_TO_TARGET) = range(10)
@@ -2894,8 +2674,6 @@ CLIP_CHUNK = 5 * CLIP_MASK_BITS
 
 
 def _clipboard_item(app, name, index):
-    """A copy of timeline item ``index`` of list ``name`` (``"cuts"``: the
-    shot's cut strips)."""
     if name == "cuts":
         cuts = app.project.camera_cuts
         if not 0 <= index < len(cuts):
@@ -2917,9 +2695,6 @@ def _clipboard_span(name, item):
 
 
 def _clipboard_paste(app, publish, items, target, *, duplicate=False, stack_fx=False):
-    """Paste ``items`` (``(name, item)``) as one Undo step, the group's start
-    at ``target`` seconds. ``stack_fx`` (Ctrl+D) keeps FX cues at their own
-    times on new FX tracks instead; ``target`` then places the rest."""
     from . import anim_timeline, camera_cuts, stage_fx
     if not items:
         raise ValueError("Copy a clip, key, effect or cut first")
@@ -2964,9 +2739,6 @@ def _clipboard_paste(app, publish, items, target, *, duplicate=False, stack_fx=F
             pasted_fx = stacked_fx
         else:
             pasted_fx = stage_fx.paste_cues(updated.get("fx", []), cues, offset)
-        # set_fx grows the duration to the next whole second past the latest
-        # cue end (clamped to DURATION_MAX), so a duplicate pushed past the
-        # end still plays whole.
         updated = anim_timeline.set_fx(updated, pasted_fx)
     project = app.project
     if cuts:
@@ -3114,8 +2886,6 @@ def _scene_anim_clipboard(app, event, publish):
     app._anim_clip_staged_indices = []
     if not staged:
         raise ValueError("Select a clip, key, effect or cut to duplicate")
-    # FX cues stack on new FX tracks at their own times (a duplicated layer);
-    # when a target has no free track they fall back to following the strips.
     from . import stage_fx
     timeline = _anim_of(app)
     cues = [item for name, item in staged if name == "fx"]
@@ -3127,8 +2897,6 @@ def _scene_anim_clipboard(app, event, publish):
     spans = [_clipboard_span(name, item) for name, item in placed]
     first = min(start for start, _end in spans)
     if any(name in ("clips", "fx", "cuts") for name, _item in placed):
-        # Strips land right after the selection's end; animation clips overlap
-        # by the toolbar Blend so Ctrl+D chains with an automatic X crossfade.
         end_max = max(end for _start, end in spans)
         clip_spans = [_clipboard_span(name, item) for name, item in placed if name == "clips"]
         if clip_spans and clip_blend > 0.0 and not any(name == "cuts" for name, _item in placed):
@@ -3144,12 +2912,7 @@ def _scene_anim_clipboard(app, event, publish):
     _clipboard_paste(app, publish, staged, target, duplicate=True, stack_fx=fx_stacks)
 
 
-# -- Stage FX (editor_wire.STAGE_FX_ACTIONS) ------------------------------------
-
 def _stage_fx_catalog(app):
-    """The effect catalog the Browse FX popup lists: ``vpk_particles.idx`` as
-    it is on disk (row ids are its line order), rebuilt from the stock VPK
-    when it is missing."""
     from . import vpk_particles
     catalog = vpk_particles.read_index()
     if catalog is not None:
@@ -3160,8 +2923,6 @@ def _stage_fx_catalog(app):
 
 
 def _scene_anim_fx_favorite(app, event, publish):
-    """Browse FX star: toggle one effect's favorite (a user setting, never an
-    Undo step). The rewritten index carries the star back to the popup."""
     from . import vpk_particles
     raw = event.get("value")
     if isinstance(raw, bool) or not isinstance(raw, (int, float)) or not math.isfinite(raw) \
@@ -3176,8 +2937,6 @@ def _scene_anim_fx_favorite(app, event, publish):
                         else f"{row.name} is no longer a favorite.")
     publish()
 
-
-# -- Anim timeline audio (editor_wire.ANIM_AUDIO_ACTIONS) ----------------------
 
 ANIM_AUDIO_IMPORT, ANIM_AUDIO_ADD_MARKER, ANIM_AUDIO_REMOVE_MARKER = 0, 1, 2
 ANIM_AUDIO_TOGGLE_SNAP, ANIM_AUDIO_DETECT_BEATS, ANIM_AUDIO_SET_GAIN = 3, 4, 5
@@ -3204,7 +2963,6 @@ def _decode_marker_label(values) -> str:
 
 
 def anim_audio_ffmpeg(app):
-    """The desktop's configured FFmpeg (None lets audio_lipsync find one)."""
     var = getattr(app, "ffmpeg_path", None)
     try:
         value = var.get() if hasattr(var, "get") else var
@@ -3215,7 +2973,6 @@ def anim_audio_ffmpeg(app):
 
 
 def anim_audio_player(app, *, create=True):
-    """The app's live Anim audio player, created on first use."""
     player = getattr(app, "_anim_audio_player", None)
     if player is None and create:
         from . import anim_audio
@@ -3225,7 +2982,6 @@ def anim_audio_player(app, *, create=True):
 
 def anim_audio_load_pcm(app, path: str, pcm, sample_rate: int, *, channels: int = 2,
                         wave_peaks=None, wave_rms=None) -> bool:
-    """Populate the app's audio player from already-decoded 16-bit PCM (mono or stereo)."""
     if not path:
         return False
     player = anim_audio_player(app)
@@ -3241,7 +2997,6 @@ def anim_audio_load_pcm(app, path: str, pcm, sample_rate: int, *, channels: int 
 
 
 def anim_audio_load_samples(app, path: str, samples, sample_rate: int) -> bool:
-    """Populate the app's audio player from already-decoded mono samples."""
     if not path:
         return False
     player = anim_audio_player(app)
@@ -3255,11 +3010,6 @@ def anim_audio_load_samples(app, path: str, samples, sample_rate: int) -> bool:
 
 
 def anim_audio_load_player(app, track=None) -> bool:
-    """Load the shot's audio file into the player when it is not loaded yet.
-
-    Returns whether the player holds the track's file. A missing or
-    unreadable file is reported once in the status line, never raised.
-    """
     from . import anim_audio
     if track is None:
         track = anim_audio.validate(getattr(app.project, "anim_audio", None))
@@ -3289,7 +3039,6 @@ def anim_audio_stop(app):
 
 
 def _anim_audio_commit(app, publish, track, message, *, merge_key=None):
-    """One Undo step: the shot's audio track becomes ``track``."""
     from . import anim_audio
     track = anim_audio.validate(track)
     if track == anim_audio.validate(getattr(app.project, "anim_audio", None)):
@@ -3313,7 +3062,6 @@ def _anim_audio_commit(app, publish, track, message, *, merge_key=None):
 
 
 def _anim_audio_playback(app, values):
-    """Op 9: play / seek / stop the player with the dock's transport."""
     import threading
     from . import anim_audio
     playing, playhead, loop_start, loop_end = values[1] >= 0.5, values[2], values[3], values[4]
@@ -3457,7 +3205,6 @@ def _anim_audio_playback(app, values):
 
 
 def _anim_audio_detect_beats(app, publish, track):
-    """Op 4: re-analyze the loaded file's beats (off the Tk thread when possible)."""
     from . import anim_audio
     path = track.get("path", "") if track else ""
     if not path:
@@ -3488,8 +3235,6 @@ def _anim_audio_detect_beats(app, publish, track):
 
 
 def _scene_anim_audio(app, event, publish):
-    """The Anim dock's audio track: import, markers, snap, gain, mute, export,
-    clear and live playback sync (scene_anim_audio, 213)."""
     from . import anim_audio
     raw = event.get("value", 0)
     if isinstance(raw, bool) or not isinstance(raw, (int, float)) or raw != 0:
@@ -3658,7 +3403,7 @@ def _scene_anim_audio(app, event, publish):
         updated = anim_audio.update_clip(track, clip_id, start_s=round(new_start, 4))
         _anim_audio_commit(app, publish, updated, f"Moved audio clip to {new_start:.2f} s.",
                            merge_key=f"anim_audio:move_clip:{clip_id}")
-    else:  # ANIM_AUDIO_CLEAR
+    else:
         if not track:
             publish()
             return
@@ -3681,7 +3426,6 @@ def _anim_audio_post_ui(app, fn):
 
 
 def _resolve_sound_vpk(app):
-    """Resolve the user's configured stock pak01_dir.vpk before falling back to auto-discovery."""
     from . import vpk_models
     game = getattr(app, "game_path", None)
     raw = game.get().strip() if hasattr(game, "get") else (str(game).strip() if game else "")
@@ -3693,7 +3437,6 @@ def _resolve_sound_vpk(app):
 
 
 def _anim_audio_scan_sounds(app, publish):
-    """Op 16: ensure stock VPK sound index (vpk_sounds.idx) is written to disk."""
     import threading
     if getattr(app, "_vpk_sounds_scanning", False):
         return
@@ -3714,7 +3457,6 @@ def _anim_audio_scan_sounds(app, publish):
 
 
 def _anim_audio_drop_sound(app, publish, sound_id: int, start_s: float, bus_code: int):
-    """Op 17: extract and drop one VPK sound row onto the Voice or SFX bus."""
     import threading
     from . import anim_audio
     if sound_id < 0 or not 0.0 <= start_s <= anim_audio.TIME_LIMIT:
@@ -3754,7 +3496,6 @@ def _anim_audio_drop_sound(app, publish, sound_id: int, start_s: float, bus_code
 
 
 def _anim_audio_drop_convo(app, publish, convo_idx: int, start_s: float, gap_s: float):
-    """Op 18: extract and drop a full multi-hero conversation sequentially on Voice."""
     import threading
     from . import anim_audio
     if convo_idx < 0 or not 0.0 <= start_s <= anim_audio.TIME_LIMIT:
@@ -3803,7 +3544,6 @@ def _anim_audio_drop_convo(app, publish, convo_idx: int, start_s: float, gap_s: 
 
 
 def _anim_audio_audition(app, publish, sound_id: int, convo_idx: int):
-    """Op 19: audition one VPK sound or full conversation via desktop waveOut player."""
     import threading
     import time
     from . import anim_audio
@@ -3871,8 +3611,6 @@ def _anim_audio_audition(app, publish, sound_id: int, convo_idx: int):
 
 
 def _scene_open_face_capture(app, event, publish):
-    """The Rig drawer's Face Cap button: open or lift the desktop Face
-    Capture window (scene_open_face_capture, 214)."""
     raw = event.get("value", 0)
     if isinstance(raw, bool) or not isinstance(raw, (int, float)) or raw != 0 \
             or any(event.get("pose") or ()):
@@ -3889,7 +3627,6 @@ def _scene_open_face_capture(app, event, publish):
 
 
 def _stage_fx_target(app, uid):
-    """The placed object ``uid`` names (None for 0, the world)."""
     if not uid:
         return None
     for obj in getattr(app.project, "objects", ()):
@@ -3899,7 +3636,6 @@ def _stage_fx_target(app, uid):
 
 
 def _stage_fx_anchor(obj, anchor):
-    """Body anchors belong to characters; anything else rides its origin."""
     from . import stage_fx
     if obj is None or not getattr(obj, "is_character", False):
         return "origin"
@@ -3931,8 +3667,6 @@ def _stage_fx_muzzle_anchor(obj, path, anchor):
 
 
 def _scene_anim_fx_add(app, event, publish):
-    """Browse FX: append one stock effect cue (one Undo step). A shooting or
-    muzzle-flash effect added on a character rides its muzzle."""
     from . import anim_timeline, stage_fx
     values = _scene_pose_values(event, 7)
     raw = event.get("value")
@@ -3957,7 +3691,6 @@ def _scene_anim_fx_add(app, event, publish):
 
 
 def _stage_archive(app):
-    """The stock VPK of the session's catalog (None when it cannot be read)."""
     from . import source2_assets
     try:
         vpk = getattr(_scene_catalog(app), "vpk", None)
@@ -3967,7 +3700,6 @@ def _stage_archive(app):
 
 
 def _stage_fx_add_many(app, publish, timeline, rows, message):
-    """Append ``rows`` (``stage_fx.add_cue`` keyword sets) as one Undo step."""
     from . import anim_timeline, stage_fx
     cues = timeline.get("fx", [])
     room = stage_fx.MAX_FX_CUES - len(cues)
@@ -3985,7 +3717,6 @@ def _stage_fx_add_many(app, publish, timeline, rows, message):
 
 
 def _scene_anim_clip_fx(app, publish, strip_index):
-    """Add clip FX: one cue per stock particle event the strip plays."""
     from . import stage_fx, vpk_clip_events
     timeline = _anim_of(app)
     strips = timeline.get("clips", [])
@@ -4016,7 +3747,6 @@ def _scene_anim_clip_fx(app, publish, strip_index):
 
 
 def _scene_anim_muzzle(app, publish, values):
-    """+ Muzzle flash: the character's stock flash on its muzzle at ``start``."""
     from . import stage_fx, vpk_clip_events
     _op, uid, start, anchor, length, *_rest = values
     obj = _stage_fx_target(app, int(uid))
@@ -4033,8 +3763,6 @@ def _scene_anim_muzzle(app, publish, values):
 
 
 def _scene_anim_fx_edit(app, event, publish):
-    """An FX strip: move / trim (op 0), delete (op 1), retarget / tune (op 2),
-    place (op 3); add a clip strip's FX (op 4) or a muzzle flash (op 5)."""
     from . import anim_timeline, stage_fx
     values = _scene_pose_values(event, 7)
     raw = event.get("value")
@@ -4142,7 +3870,6 @@ def _native_operation(app, label, function, bridge, *, complete=None):
         try:
             return function()
         except Exception:
-            # Preserve F7/ordinary game input recovery after a failed transition.
             try:
                 state = bridge.editor_status()
                 # F9 suspends input optimistically before the worker runs.
@@ -4163,7 +3890,6 @@ def _native_operation(app, label, function, bridge, *, complete=None):
 
 
 def _pose_matches_key(app, index, pose):
-    """True when the live camera is parked on the indexed saved camera."""
     try:
         key = app.project.keyframes[index]
     except (IndexError, TypeError):
@@ -4180,13 +3906,10 @@ def _pose_matches_key(app, index, pose):
     return True
 
 
-# Seeking a saved camera lands on the nearest recorded packet, a few ticks from
-# the key's exact tick. A held shot (same pose, later replay time) is farther.
 PARKED_TICK_TOLERANCE = 4
 
 
 def _replay_tick(app, bridge):
-    """The live replay tick, or None when it cannot be read."""
     try:
         status = bridge.status() if bridge is not None else app.controller.status()
         tick = status.get("tick")
@@ -4198,12 +3921,6 @@ def _replay_tick(app, bridge):
 
 
 def _tick_matches_key(app, index, tick):
-    """True when the replay sits at the indexed saved camera's moment.
-
-    The pose alone cannot tell a camera parked on a saved key from a held shot:
-    keeping the camera still while the replay moves on reproduces the key's
-    exact pose at a later time, and that zoom belongs to the next capture.
-    """
     if tick is None:
         return False
     try:
@@ -4215,23 +3932,13 @@ def _tick_matches_key(app, index, tick):
     return abs(tick - key_tick) <= PARKED_TICK_TOLERANCE
 
 
-# -- Stage Collab (editor_wire.COLLAB_ACTIONS, action 218) ------------------------
-
-# Stage actions that change the shared Stage: refused for a room Viewer and
-# synced to the room after they run. Selection, thumbnails, favorites, camera
-# focus and Anim audio stay local and are never blocked.
 _COLLAB_LOCAL_ACTIONS = frozenset({
     "scene_sandbox_active", "scene_sandbox_select", "scene_sandbox_request_thumbnail",
     "scene_sandbox_prewarm", "scene_sandbox_toggle_favorite", "scene_sandbox_focus_camera",
     "scene_anim_fx_favorite", "scene_anim_audio", "scene_open_face_capture",
     "object_picker_open", "object_picker_cancel", "object_select",
-}) | frozenset(DEMO_WORKSPACE_ACTIONS)  # the replay loop and bookmarks are local
-# Ops of a mixed action that only change this user's view: the timeline's
-# playhead (1) and Auto-Key (3); selecting a camera (0). Its duration (0) and
-# loop (2), and adding / renaming / deleting a camera, change the shared shot.
+}) | frozenset(DEMO_WORKSPACE_ACTIONS)
 _COLLAB_LOCAL_OPS = {"scene_anim_timeline": frozenset({1, 3}), "scene_anim_camera": frozenset({0})}
-# Shot-camera edits (the ``cam:*`` keys) and Undo / Redo outside the Stage
-# namespaces: a Viewer may not run them either.
 _COLLAB_CAMERA_ACTIONS = frozenset({
     "capture", "replace", "delete_camera", "clear_camera_path", "reset_camera_path", "set_camera_time",
     "set_camera_roll", "set_camera_position", "set_camera_curve_value", "set_camera_position_tangents",
@@ -4243,8 +3950,6 @@ _COLLAB_CAMERA_ACTIONS = frozenset({
     "pip_camera_edit", "apply_camera_rig",
     "set_wave2_camera", "move_spline_node", "set_cut_attach",
 })
-# Upward-drawer controls (Export, Look, Camera guides/targets) refused for a
-# read-only Viewer so a guest cannot start an export or mutate look settings.
 _COLLAB_VIEWER_ONLY_BLOCKED = frozenset({
     "start_video", "take_screenshot", "export_blender",
     "set_video_fps", "set_video_bitrate", "set_video_encoder", "set_video_fixed_step",
@@ -4294,7 +3999,6 @@ def _event_op(event):
 
 
 def collab_stage_edit(action, event=None) -> bool:
-    """Whether ``action`` (with its ``event``) edits the Stage a collab room shares."""
     if action in _COLLAB_LOCAL_ACTIONS:
         return False
     if action in _COLLAB_LOCAL_OPS:
@@ -4314,7 +4018,6 @@ def _collab_session(app):
 
 
 def _collab_lock_targets(app, action, event):
-    """The uids of the placed objects ``action`` changes (empty when none apply)."""
     if action == "scene_sandbox_attach":
         from . import rig_pose
         try:
@@ -4333,7 +4036,6 @@ def _collab_lock_targets(app, action, event):
 
 
 def _collab_guard(app, action, event):
-    """Refuse a Viewer's Stage edit, and an edit of an object another peer holds."""
     session = _collab_session(app)
     if session is None:
         return
@@ -4363,7 +4065,6 @@ def _collab_guard(app, action, event):
 
 
 def _collab_after(app, action, event):
-    """Tell the room about a Stage edit that ran, plus this user's selection and activity."""
     session = _collab_session(app)
     if session is None:
         return
@@ -4411,7 +4112,6 @@ def _collab_int(value, label, low=0, high=0xFFFFFFFF):
 
 
 def _collab_command(app, event, publish):
-    """``collab_command`` (218): pose[0] is the op, ``value`` / pose[1..3] its arguments."""
     from . import collab_protocol as cp, collab_wire
     from .editor_wire import COLLAB_OPS
     pose = list(event.get("pose") or ())
@@ -4452,7 +4152,6 @@ def _collab_command(app, event, publish):
         if not code:
             raise ValueError("Enter a room code to join.")
         if lan and ":" in code and not cp.is_room_code(code):
-            # A LAN "host:port" from the panel: remember the host; the code comes next.
             session.lan_host = code
             app.status_text.set(f"LAN host set to {code}. Now enter the room code.")
             publish()
@@ -4518,7 +4217,7 @@ def _collab_command(app, event, publish):
                                    loop=_collab_int(pose[2] if len(pose) > 2 else 0, "loop flag", 0, 1) == 1,
                                    duration_s=_collab_seconds(pose[3] if len(pose) > 3 else 0, "duration"),
                                    clean_view=_collab_int(pose[4] if len(pose) > 4 else 0, "clean view flag", 0, 1) == 1)
-        return   # live clock sync, many times a second: nothing to republish
+        return
     publish()
 
 
@@ -4530,7 +4229,6 @@ def _collab_seconds(value, label):
 
 
 def _collab_set_display_name(app, session, use_steam, pose):
-    """Op 14: a custom name (pose[1..4]) or back to the Steam name; saved and shown live."""
     from . import collab_wire, settings
     if use_steam:
         name = settings.default_collab_display_name()
@@ -4581,8 +4279,6 @@ def _post_fx_commit(app, settings, publish, message):
 
 
 def _post_fx_action(app, event, publish):
-    """The Look drawer's Post-FX controls (EditorAction 223..228): each edit is
-    one Undo step on the shot's ``post_fx``."""
     from . import post_fx
     action = event["action"]
     if getattr(app, "playing", False) or _post_fx_recording(app):
@@ -4613,7 +4309,6 @@ def _post_fx_action(app, event, publish):
     elif action == "set_post_fx_lut_preset":
         index = _post_fx_index(event.get("value"), "LUT preset")
         if index == post_fx.CUSTOM_PRESET and not current.lut_file:
-            # No .cube imported yet: pick one first; the choice applies once it loads.
             _post_fx_browse(app, publish)
             return
         settings = current.with_preset(index)
@@ -4649,8 +4344,6 @@ def _post_fx_action(app, event, publish):
 
 
 def _post_fx_browse(app, publish):
-    """Load .cube: the file dialog runs on Tk's main loop (never inside the
-    native event), then the file is validated and copied into the LUT folder."""
     root = getattr(app, "root", None)
     after = getattr(root, "after", None)
     if not callable(after):
@@ -4699,8 +4392,6 @@ def _post_fx_choose_file(app):
 
 
 def post_fx_import(app, path, publish):
-    """Import ``path`` into the LUT folder and select it as the shot's custom LUT
-    (one Undo step). A rejected file leaves the shot unchanged."""
     from . import post_fx
     try:
         name = post_fx.import_cube_file(path)
@@ -4715,8 +4406,6 @@ def post_fx_import(app, path, publish):
 
 
 def _fx_filter_row(app, event, hash_value):
-    """The published row the panel acted on: verified by its resource id, so a
-    list that reordered between frames never mutes the wrong effect."""
     rows = getattr(app, "_fx_filter_rows", None) or ()
     value = event.get("value")
     if isinstance(value, (int, float)) and not isinstance(value, bool) and value == int(value) \
@@ -4729,7 +4418,6 @@ def _fx_filter_row(app, event, hash_value):
 
 
 def fx_filter_effective(app):
-    """The shot's saved FX filter with this session's solo."""
     from . import fx_filter
     saved = getattr(getattr(app, "project", None), "fx_filter", fx_filter.FX_FILTER_DEFAULT)
     if not isinstance(saved, fx_filter.FxFilter):
@@ -4742,16 +4430,12 @@ def fx_filter_effective(app):
 
 
 def _fx_filter_commit(app, saved, solo, publish, message):
-    """One Undo step on the shot's FX filter (a solo alone changes no shot data),
-    then apply it to the game and republish the list."""
     from . import fx_filter
     saved = replace(saved, solo="").validate()
     if saved != getattr(app.project, "fx_filter", fx_filter.FX_FILTER_DEFAULT):
         app.project = replace(app.project, fx_filter=saved)
         app._mark_dirty()
     app._fx_solo = solo
-    # The replay workspace remembers the saved filter (never a solo) so the next
-    # untitled shot on this replay adopts it.
     remember = getattr(getattr(app, "controller", None), "remember_demo_fx_filter", None)
     if callable(remember):
         try:
@@ -4766,7 +4450,6 @@ def _fx_filter_commit(app, saved, solo, publish, message):
 
 
 def _fx_filter_action(app, event, publish):
-    """The FX filter controls (EditorAction 229..232)."""
     from . import fx_filter
     action = event["action"]
     if getattr(app, "playing", False) or _post_fx_recording(app):
@@ -4820,13 +4503,11 @@ def _whole(value, low, high, what):
     return int(value)
 
 
-# The loop actions that talk to the replay engine (run on the operation worker).
 _DEMO_ENGINE_ACTIONS = frozenset({"set_loop_in", "set_loop_out", "toggle_loop_region",
                                   "clear_loop_region", "set_loop_range"})
 
 
 def _demo_workspace_action(app, event, bridge, publish):
-    """The replay loop region and bookmarks (EditorAction 233..241)."""
     from .demo_loop import STAGE_REFUSAL
     from .demo_workspace_wire import unpack_label_pose
     from .editor_publication import publish_demo_workspace
@@ -4881,13 +4562,11 @@ def _demo_workspace_action(app, event, bridge, publish):
     elif action == "set_export_loop_range":
         enabled = bool(_whole(value, 0, 1, "range export toggle"))
         call = lambda: controller.set_export_loop_range(enabled)  # noqa: E731
-    else:  # dismiss_demo_resume
+    else:
         _whole(value, 0, 0, "resume command")
         call = controller.dismiss_demo_resume
 
     def guarded():
-        # A refused edit (too short a loop, 33rd bookmark...) is a status line,
-        # never an error dialog.
         try:
             call()
         except (ValueError, RuntimeError) as exc:
@@ -4935,7 +4614,6 @@ def dispatch(app, event, bridge, *, publish):
     if action == "replay_lift_to_stage":
         from . import replay_lift
         raw_val = _whole(event.get("value", 0), 0, 11, "replay lift op")
-        # 11 = Dismiss / Stay in Replay modal.
         if raw_val == 11:
             app.controller._replay_lift_state = 0
             app._replay_lift_pending_path = None
@@ -4951,7 +4629,7 @@ def dispatch(app, event, bridge, *, publish):
                 app.status_text.set("No lifted Stage shot is waiting to open.")
                 publish()
                 return True
-            app.controller._replay_lift_state = 3  # OpeningStage
+            app.controller._replay_lift_state = 3
             app.status_text.set("Loading Midtown & spawning lifted heroes...")
             publish()
 
@@ -4986,7 +4664,7 @@ def dispatch(app, event, bridge, *, publish):
                     app.status_text.set("Stage ready with lifted replay shot.")
                 else:
                     err = outcome[1] if isinstance(outcome, tuple) and len(outcome) > 1 else "Failed to open Stage."
-                    app.controller._replay_lift_state = 4  # Error
+                    app.controller._replay_lift_state = 4
                     app.status_text.set(f"Open in Stage failed: {err}")
                 publish()
 
@@ -5008,7 +4686,6 @@ def dispatch(app, event, bridge, *, publish):
         e_tick = int(pose[1]) if len(pose) > 1 and pose[1] > 0 else None
         sel_handle = int(pose[2]) if len(pose) > 2 and pose[2] > 0 else 0
         cam_src_id = int(pose[3]) if len(pose) > 3 and pose[3] >= 0 else 0
-        # pose[4] == 1 explicitly disables nearby Guardians/Troopers/props; 0 (default) includes them.
         include_scene_entities = not (len(pose) > 4 and int(pose[4]) == 1)
         filter_mode = replay_lift.normalize_filter_mode(mode_id)
         camera_source = replay_lift.normalize_camera_source(cam_src_id)
@@ -5023,7 +4700,7 @@ def dispatch(app, event, bridge, *, publish):
             if camera_source == "campath"
             else None
         )
-        app.controller._replay_lift_state = 1  # Sampling
+        app.controller._replay_lift_state = 1
         app.status_text.set("Sampling replay span & camera motion...")
         publish()
 
@@ -5056,7 +4733,7 @@ def dispatch(app, event, bridge, *, publish):
             if isinstance(outcome, tuple) and len(outcome) >= 4 and outcome[0] == "ok":
                 app._replay_lift_pending_project = outcome[1]
                 app._replay_lift_pending_path = outcome[2]
-                app.controller._replay_lift_state = 2  # Ready
+                app.controller._replay_lift_state = 2
                 app.status_text.set(outcome[3])
             else:
                 err_msg = (
@@ -5064,7 +4741,7 @@ def dispatch(app, event, bridge, *, publish):
                     if isinstance(outcome, tuple) and len(outcome) >= 4
                     else "Lift to Stage failed."
                 )
-                app.controller._replay_lift_state = 4  # Error
+                app.controller._replay_lift_state = 4
                 app.status_text.set(err_msg)
             publish()
 
@@ -5078,8 +4755,6 @@ def dispatch(app, event, bridge, *, publish):
         return True
 
     if action == "set_camera_roll":
-        # A bank drag names its camera. The first step also selects that
-        # camera, so the selection cannot identify the gesture.
         app._history_edit_group = (action, event.get("value"))
     else:
         app._history_edit_group = ((action, app._selection_index(app.camera_tree),
@@ -5088,7 +4763,6 @@ def dispatch(app, event, bridge, *, publish):
                                        "set_camera_curve_value", "set_camera_position_tangents",
                                        "set_camera_ease", "set_debug_view") else None)
     if action == "set_post_fx_scalar":
-        # One Undo step per slider drag, never merged across controls.
         app._history_edit_group = (action, event.get("value"))
     elif action in POST_FX_ACTIONS or action in FX_FILTER_ACTIONS or action in DEMO_WORKSPACE_ACTIONS:
         app._history_edit_group = None
@@ -5105,7 +4779,6 @@ def dispatch(app, event, bridge, *, publish):
 
 
 def _dispatch(app, event, bridge, *, publish):
-    """Dispatch one event on Tk's thread. False means leave it queued."""
     action = event["action"]
     if action == "save_shot":
         app.save()
@@ -5119,24 +4792,15 @@ def _dispatch(app, event, bridge, *, publish):
         return True
     if (action == "scene_anim_audio" and len(event.get("pose") or ()) > 0
             and event["pose"][0] == ANIM_AUDIO_PLAYBACK):
-        # Live playback sync follows the dock even while desktop work runs;
-        # it never touches the shot.
         _scene_anim_audio(app, event, publish)
         return True
     if action == "collab_command":
-        # Non-mutating room controls (Stop following, Leave, Settings, playback
-        # sync, ...) never touch the shot, so desktop work must never starve
-        # them. Copy timeline (12) mutates the shot and Jump (5) teleports via
-        # desktop work, so those wait while ``app.busy`` is set.
         if app.busy and _event_op(event) in (5, 12):
             return False
         _collab_command(app, event, publish)
         return True
     if app.busy:
         return False
-    # A paired SelectCamera from the Anim dock (pose[2] == 1) precedes Replace.
-    # If that SelectCamera failed (stale shot/time), drop the immediately
-    # following Replace so it never overwrites a different selected camera.
     if action == "replace" and getattr(app, "_skip_next_replace", False):
         app._skip_next_replace = False
         return True
@@ -5146,10 +4810,6 @@ def _dispatch(app, event, bridge, *, publish):
         from .bone_picker import dispatch as picker_dispatch
         return picker_dispatch(app, event, bridge, publish=publish)
     if getattr(app, "_bone_picker_context", None):
-        # Every ownership shortcut (F7 console, F8 panel, F9 game UI, F10 flight)
-        # and Stop ends the picker. Native refuses Flight while its picker is
-        # open, so a Flight/Panel event reaching here means the picker already
-        # closed in game; refusing them left F8/F10 dead until Stop.
         if action in ("game_ui", "console", "stop", "flight", "panel"):
             from .bone_picker import close_picker
             close_picker(app, resume=False, publish=publish)
@@ -5157,9 +4817,6 @@ def _dispatch(app, event, bridge, *, publish):
             raise ValueError("Finish or cancel Bone Picker before using other camera controls.")
     if (action in ("flight", "panel") and getattr(app, "preview_attach", False)
             and bridge.status().get("state") in ("fault", "stopped", "probe")):
-        # Re-enter a free camera after release. Reusing a failed live attach
-        # preview would immediately fault the recovery command again. The
-        # authored target/bone/offsets remain intact for an explicit retry.
         app.preview_attach = False
         app._native_attach_cache = None
         publish()
@@ -5169,8 +4826,6 @@ def _dispatch(app, event, bridge, *, publish):
             publish()
             return True
         if not app._shot_edit_ready():
-            # A queued confirmation can arrive after recording starts. Keep
-            # its cameras and report the actual blocker without a modal.
             publish()
             return True
         history = getattr(app, "shot_history", None)
@@ -5193,7 +4848,6 @@ def _dispatch(app, event, bridge, *, publish):
     elif action == "reset_camera_path":
         if app.playing:
             raise ValueError("Stop path playback before resetting the camera path.")
-        # The native panel confirms replacement before sending this snapshot.
         app._capture_view("start", native_snapshot=event, replacement_confirmed=True)
     elif action in ("set_camera_curve_value", "select_curve_camera"):
         if action == "set_camera_curve_value":
@@ -5281,15 +4935,9 @@ def _dispatch(app, event, bridge, *, publish):
                 or not math.isfinite(native_index) or native_index != int(native_index)
                 or native_index < -1):
             raise ValueError("Invalid in-game framing edit")
-        # The native event can lag a selection change. The camera list is the
-        # authority; fall back to the reported index only when none is selected.
         index = app._selection_index(app.camera_tree)
         if index is None:
             index = int(native_index)
-        # Scroll edits the shot being framed. A saved camera is only edited
-        # while the live camera is actually parked on it (the in-game previous/
-        # next view or the camera list). Once the user flies away, the edit is
-        # live-only and the next capture stores it.
         parked = (isinstance(index, int) and 0 <= index < len(app.project.keyframes)
                   and _pose_matches_key(app, index, event["pose"])
                   and _tick_matches_key(app, index, _replay_tick(app, bridge)))
@@ -5421,7 +5069,7 @@ def _dispatch(app, event, bridge, *, publish):
         settings.validate()
         app.project = replace(app.project, weather=settings)
         if hasattr(app, "_refresh_weather"):
-            app._refresh_weather()   # the desktop Scene page follows the drawer
+            app._refresh_weather()
         app._mark_dirty()
         app.controller.set_native_weather(settings, app.project.start_tick)
         app.status_text.set(f"Weather: {weather_label(settings.preset)}.")
@@ -5437,130 +5085,16 @@ def _dispatch(app, event, bridge, *, publish):
         _object_picker_open(app, bridge, publish)
     elif action == "object_picker_cancel":
         _object_picker_cancel(app, publish)
-    elif action == "object_place":
-        _object_place(app, event, publish)
-    elif action == "object_select":
-        _object_select(app, event, publish)
-    elif action == "object_delete":
-        _object_delete(app, event, publish)
-    elif action == "object_transform":
-        _object_transform(app, event, publish)
-    elif action == "scene_sandbox_active":
-        _scene_sandbox_active(app, event, publish)
-    elif action == "scene_sandbox_place_prop":
-        _scene_place_prop(app, event, publish)
-    elif action == "scene_sandbox_place_light":
-        _scene_place_light(app, event, publish)
-    elif action == "scene_sandbox_select":
-        _scene_select(app, event, publish)
-    elif action == "scene_sandbox_delete":
-        _scene_delete(app, event, publish)
-    elif action == "scene_sandbox_transform":
-        _scene_transform(app, event, publish)
-    elif action == "scene_sandbox_set_light_type":
-        _scene_set_light_type(app, event, publish)
-    elif action == "scene_sandbox_set_color":
-        _scene_set_color(app, event, publish)
-    elif action == "scene_sandbox_set_intensity":
-        _scene_set_intensity(app, event, publish)
-    elif action == "scene_sandbox_set_radius":
-        _scene_set_radius(app, event, publish)
-    elif action == "scene_sandbox_set_softness":
-        _scene_set_softness(app, event, publish)
-    elif action == "scene_sandbox_add_three_point_rig":
-        _scene_add_three_point_rig(app, event, publish)
-    elif action == "scene_sandbox_rig_mirror":
-        _scene_rig_mirror(app, event, publish)
-    elif action == "scene_sandbox_rig_pose_lib":
-        _scene_rig_pose_lib(app, event, publish)
-    elif action == "set_framing_guide":
-        _set_framing_guide(app, event, publish)
-    elif action == "set_camera_look_at":
-        _set_camera_look_at(app, event, publish)
-    elif action == "set_camera_focus_target":
-        _set_camera_focus_target(app, event, publish)
-    elif action == "set_camera_shake":
-        _set_camera_shake(app, event, publish)
-    elif action == "scene_sandbox_set_cone":
-        _scene_set_cone(app, event, publish)
-    elif action == "scene_sandbox_set_flags":
-        _scene_set_flags(app, event, publish)
-    elif action == "scene_sandbox_set_model":
-        _scene_set_model(app, event, publish)
-    elif action == "scene_sandbox_request_thumbnail":
-        _scene_request_thumbnail(app, event, publish)
-    elif action == "scene_sandbox_prewarm":
-        _scene_prewarm(app, event, publish)
-    elif action == "scene_sandbox_duplicate":
-        _scene_duplicate(app, event, publish)
-    elif action == "scene_sandbox_clear_all":
-        _scene_clear_all(app, event, publish)
-    elif action == "scene_sandbox_toggle_favorite":
-        _scene_toggle_favorite(app, event, publish)
-    elif action == "scene_sandbox_focus_camera":
-        _scene_focus_camera(app, event, publish)
-    elif action == "scene_sandbox_aim_from_camera":
-        _scene_aim_from_camera(app, event, publish)
-    elif action == "scene_sandbox_rig_control":
-        _scene_rig_control(app, event, publish)
-    elif action == "scene_sandbox_rig_bone":
-        _scene_rig_bone(app, event, publish)
-    elif action == "scene_sandbox_rig_reset":
-        _scene_rig_reset(app, event, publish)
-    elif action == "scene_sandbox_rig_preset":
-        _scene_rig_preset(app, event, publish)
-    elif action == "scene_sandbox_rig_clip":
-        _scene_rig_clip(app, event, publish)
-    elif action == "scene_sandbox_rig_freeze":
-        _scene_rig_freeze(app, event, publish)
-    elif action == "scene_sandbox_rig_cloth":
-        _scene_rig_cloth(app, event, publish)
-    elif action == "scene_sandbox_rig_detail":
-        _scene_rig_detail(app, event, publish)
-    elif action == "scene_sandbox_rig_ik":
-        _scene_rig_ik(app, event, publish)
-    elif action == "scene_sandbox_rig_mesh_groups":
-        _scene_rig_mesh_groups(app, event, publish)
-    elif action == "scene_sandbox_rig_prop":
-        _scene_rig_prop(app, event, publish)
-    elif action == "scene_anim_timeline":
-        _scene_anim_timeline(app, event, publish)
-    elif action == "scene_anim_clip":
-        _scene_anim_clip(app, event, publish)
+    elif action in _SIMPLE_EVENT_HANDLERS:
+        _SIMPLE_EVENT_HANDLERS[action](app, event, publish)
     elif action in ("scene_anim_pose_key", "scene_anim_move_key"):
         _scene_anim_key(app, event, publish,
                         "poses" if action == "scene_anim_pose_key" else "moves")
-    elif action == "scene_anim_fx_add":
-        _scene_anim_fx_add(app, event, publish)
-    elif action == "scene_anim_fx_edit":
-        _scene_anim_fx_edit(app, event, publish)
-    elif action == "scene_anim_fx_favorite":
-        _scene_anim_fx_favorite(app, event, publish)
-    elif action == "scene_sandbox_attach":
-        _scene_attach(app, event, publish)
-    elif action == "scene_sandbox_rename":
-        _scene_rename(app, event, publish)
-    elif action == "scene_anim_camera":
-        _scene_anim_camera(app, event, publish)
-    elif action == "pip_camera_edit":
-        _pip_camera_edit(app, event, publish)
-    elif action == "scene_anim_cut":
-        _scene_anim_cut(app, event, publish)
-    elif action == "scene_anim_speed":
-        _scene_anim_speed(app, event, publish)
-    elif action == "scene_anim_clipboard":
-        _scene_anim_clipboard(app, event, publish)
-    elif action == "scene_anim_audio":
-        _scene_anim_audio(app, event, publish)
-    elif action == "scene_open_face_capture":
-        _scene_open_face_capture(app, event, publish)
     elif action == "framing_grid":
         enabled = not app.app_settings.framing_grid_enabled
         from .cinema import FramingGuide
         guide = getattr(app, "framing_guide", None)
         if enabled and isinstance(guide, FramingGuide) and not guide.active:
-            # Every guide was switched off in the drawer: the key brings back
-            # the standard thirds and cross, keeping the chosen matte opacity.
             app.framing_guide = FramingGuide(opacity=guide.opacity)
         app.status_text.set("Framing guide " + ("on." if enabled else "off."))
         app._submit("Saving framing guide",
@@ -5597,8 +5131,6 @@ def _dispatch(app, event, bridge, *, publish):
         status_fn = getattr(getattr(app, "controller", None), "status", None)
         stage_active = bool(status_fn().get("stage_map")) if callable(status_fn) else False
         if stage_active:
-            # Stage has no replay to seek before playback; mark ready right away
-            # so PlayPath starts directly without a stop-snap-restart hiccup.
             bridge.configure_editor_cinematic(token, revision, 2)
             app._set_time(0)
             return True
@@ -5638,9 +5170,6 @@ def _dispatch(app, event, bridge, *, publish):
                 and app.controller._participant_follow_current() is not None)
         )
         if callable(active) and active() and not following_player:
-            # Fast Replay Engine free-cam scrub: keep the newest tick without blocking.
-            # When following a player, fall through to seek_replay_tick so _fast_seek_replay
-            # settles the post-seek frame and re-attaches Follow onto the selected hero.
             app.controller.scrub_replay_tick(int(value))
             return True
         _native_operation(app, "Seeking replay tick", lambda: app.controller.seek_replay_tick(int(value)), bridge)
@@ -5793,16 +5322,8 @@ def _dispatch(app, event, bridge, *, publish):
         publish()
         _native_operation(app, "Entering free camera", app.controller.enter_native_flight, bridge)
     elif action == "panel":
-        # Normal F8 is handled locally. From the game's own UI, first return
-        # camera ownership before displaying the editor panel. Value 2 is a
-        # viewport-orbit handoff while the panel is already open on a held
-        # camera (saved view, Shot scrub or completed path): arm manual mode
-        # in-place without flashing Game UI.
         if event["value"] == 1:
             def return_to_editor():
-                # Both controller handoffs close the console themselves. Let
-                # them validate readiness first so a rejected F8 keeps the
-                # console and ordinary game input available for recovery.
                 if (_value(app, "video_source", "Camera path") == "Player POV"
                         or getattr(app.controller, "_follow_active", False) is True):
                     app.controller.open_pov_panel()
@@ -5869,17 +5390,12 @@ def _dispatch(app, event, bridge, *, publish):
         value = event["value"]
         if not math.isfinite(value) or not .1 <= value <= 120:
             raise ValueError("POV duration must be between 0.1 and 120 seconds")
-        # "30", never "30.0": the desktop dropdown lists whole seconds
-        # (export_page.POV_SECONDS). Publish now so the in-game Replay
-        # duration dropdown shows the new length on the next frame instead of
-        # snapping back to the previous value until the next editor poll.
         app.video_pov_duration.set(f"{value:g}")
         publish()
     elif action == "set_speed":
         value = event["value"]
         if not math.isfinite(value) or not 1 <= value <= 10000:
             raise ValueError("Movement speed must be between 1 and 10,000")
-        # Save on the worker, not on either UI/render thread.
         def saved(_settings):
             if hasattr(app, "editor_move_speed"):
                 app.editor_move_speed.set(f"{value:g}")
@@ -5897,12 +5413,8 @@ def _dispatch(app, event, bridge, *, publish):
                 publish()
                 return True
             app.speed.set(f"{value:g}")
-            # Apply immediately: the controller updates demo_timescale for the
-            # running or paused replay as well as the next Play shot.
             app._submit("Applying playback speed", lambda: app.controller.set_playback_speed(value))
         else:
-            # The update rate paces Dolly's monitoring thread and is fixed when
-            # a shot starts; changing it mid-shot is still unsafe.
             if app.controller.status().get("playing") or getattr(app, "playing", False):
                 app.status_text.set("Stop path playback before changing the update rate.")
                 return True
@@ -5934,22 +5446,13 @@ def _dispatch(app, event, bridge, *, publish):
                 raise ValueError("Unknown video encoder.")
             app.video_codec.set(_codec_label(value))
         publish()
-    elif action == "set_video_ae_camera":
+    elif action in _VIDEO_BOOL_ACTIONS:
+        attr, err, stage_only = _VIDEO_BOOL_ACTIONS[action]
         if event["value"] not in (0, 1):
-            raise ValueError("After Effects camera export must be on or off.")
-        app.video_ae_camera.set(bool(event["value"]))
-        publish()
-    elif action == "set_video_usd_camera":
-        if event["value"] not in (0, 1):
-            raise ValueError("USD camera export must be on or off.")
-        app.video_usd_camera.set(bool(event["value"]))
-        publish()
-    elif action == "set_video_sfx_ref":
-        if event["value"] not in (0, 1):
-            raise ValueError("Reference SFX export must be on or off.")
-        if not getattr(app.controller, "_stage_map", None):
+            raise ValueError(err)
+        if stage_only and not getattr(app.controller, "_stage_map", None):
             raise ValueError("Reference SFX export belongs to Stage takes.")
-        app.video_sfx_ref.set(bool(event["value"]))
+        getattr(app, attr).set(bool(event["value"]))
         publish()
     elif action == "set_video_fixed_step":
         app.video_fixed_step.set(bool(event["value"]))
@@ -5958,7 +5461,6 @@ def _dispatch(app, event, bridge, *, publish):
         from . import shutter
         if event["value"] not in shutter.SAMPLES:
             raise ValueError("Motion blur samples must be Off, 4, 8, 16 or 32.")
-        # Fixed-step stays as it is: the row is inert without it.
         app.video_shutter_samples.set(shutter.sample_label(int(event["value"])))
         publish()
     elif action == "set_video_shutter_angle":
@@ -5971,8 +5473,6 @@ def _dispatch(app, event, bridge, *, publish):
         if event["value"] not in (0, 1):
             raise ValueError("Depth master must be on or off.")
         app.video_depth.set(bool(event["value"]))
-        # A depth master is a paired, render-paced export. Default to the same
-        # fixed-step pairing as the desktop Export tab.
         if app.video_depth.get():
             app.video_fixed_step.set(True)
         else:
@@ -6155,7 +5655,7 @@ def _dispatch(app, event, bridge, *, publish):
             raise ValueError("Attach preview must be on or off.")
         if getattr(app, "_attach_snap_pending", False):
             if event["value"] == 1:
-                return True  # Attach here is already on its way.
+                return True
             from .editor_session import cancel_snap
             cancel_snap(app, None)
         if event["value"] == 1 and getattr(app.controller, "_follow_active", False) is True:
@@ -6170,8 +5670,6 @@ def _dispatch(app, event, bridge, *, publish):
                         lambda: app.controller.enter_native_flight(owner="panel"), attached_after_follow)
             return True
         if event["value"] == 1 and not getattr(app, "preview_attach", False):
-            # Attach here keeps the view: store offsets for the current free
-            # camera first, then attach once they arrive.
             _request_snap(app, bridge, publish)
             return True
         app.preview_attach = bool(event["value"])
@@ -6179,8 +5677,6 @@ def _dispatch(app, event, bridge, *, publish):
                             if app.preview_attach else "Attach preview off.")
         publish()
         if not app.preview_attach:
-            # Clearing preview alone cannot clear the native command's latched
-            # fault. Re-arm a free view, keeping the editor panel available.
             _native_operation(app, "Detaching camera",
                               lambda: app.controller.enter_native_flight(owner="panel"), bridge)
     else:
@@ -6189,7 +5685,6 @@ def _dispatch(app, event, bridge, *, publish):
 
 
 def _request_snap(app, bridge, publish):
-    """Ask native for offsets that reproduce the free camera, then attach with them."""
     from .bone_picker import _selected_camera_index
     index = _selected_camera_index(app, select_default=True)
     if index is None or not 0 <= index < len(app.project.keyframes):
@@ -6220,8 +5715,6 @@ def _panel_gate(app, bridge, noun):
 
 def _selected_matches(app, index, noun):
     selected = app._selection_index(app.camera_tree)
-    # Publication presents camera zero when a newly opened tree has no row
-    # selected. Match that contract while still refusing a different valid row.
     selected = selected if selected is not None and 0 <= selected < len(app.project.keyframes) else 0
     if selected != index:
         app.status_text.set(f"{noun} edit cancelled because the selected camera changed.")
@@ -6230,7 +5723,6 @@ def _selected_matches(app, index, noun):
 
 
 def _edit_camera_position_tangents(app, event, bridge):
-    """Apply one identity-bound XYZ slope gesture through normal shot history."""
     from .native_path import MAX_CAMERA_KEYS
     from .path import POSITION_CHANNELS, TANGENT_MODES
 
@@ -6280,9 +5772,6 @@ CAMERA_EASE_LABELS = {"linear": "Linear", "smooth": "Easy Ease", "step": "Step"}
 
 
 def _edit_camera_ease(app, event, bridge):
-    """Author one camera key's outgoing segment ease (set_camera_ease, 207):
-    a preset from the Ease bar / F9 or custom Bezier handles from a gold
-    handle drag. Bound to the shot revision, session and the key's time."""
     from .path import camera_ease_from_word
     pose, index = event.get("pose"), event.get("value")
     if (not isinstance(pose, (tuple, list)) or len(pose) != 7
@@ -6368,8 +5857,6 @@ def _edit_camera_curve(app, event, bridge, *, select=False):
     if value == channel_value(key, name):
         return False
     keys = copy.deepcopy(app.project.keyframes)
-    # Rotation editing authors a curve override. Captured angles, calibrated
-    # lens scale and every other camera property remain intact.
     field = "curve_" + name if 3 <= channel <= 5 else name
     setattr(keys[index], field, float(value))
     app._commit_camera(keys, key.time)
@@ -6378,9 +5865,6 @@ def _edit_camera_curve(app, event, bridge, *, select=False):
     return True
 
 
-# The Anim dock's Camera lane targets any camera of the shot, not only the
-# 32-row camera-list page: pose[4] == 1 marks such a request and pose[3] holds
-# the camera's own time, so a stale index never edits the wrong camera.
 FULL_SHOT_CAMERA_TARGET = 1
 
 
@@ -6396,7 +5880,6 @@ def _check_full_shot_target(app, action, value, pose):
 
 
 def _edit_camera_value(app, action, index, value, *, snap_to_tick=False):
-    """Apply an in-game inline Arrive/Bank edit to one camera key."""
     if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
         raise ValueError("Invalid in-game camera edit")
     keys = copy.deepcopy(app.project.keyframes)
@@ -6419,8 +5902,6 @@ def _edit_camera_value(app, action, index, value, *, snap_to_tick=False):
             tick = min(maximum, max(start, round(start + edit * rate)))
             occupied = {round(start + other.time * rate) for i, other in enumerate(keys) if i != index}
             if tick in occupied:
-                # Preserve Dolly's forward collision policy, moving by complete
-                # replay ticks. At the end of a replay, use a free tick behind it.
                 forward = tick
                 while forward in occupied and forward <= maximum:
                     forward += 1
@@ -6435,8 +5916,6 @@ def _edit_camera_value(app, action, index, value, *, snap_to_tick=False):
             app._commit_camera(keys, key.time)
             app.status_text.set(f"Camera {index + 1:02d} arrives at tick {tick} ({key.time:.3f} s).")
             return
-        # Path times stay strictly increasing. A drag that lands exactly on
-        # another camera is nudged forward instead of rejected.
         for _ in range(16):
             if not any(i != index and abs(other.time - edit) < 1e-6
                        for i, other in enumerate(keys)):
@@ -6448,16 +5927,12 @@ def _edit_camera_value(app, action, index, value, *, snap_to_tick=False):
         app._commit_camera(keys, key.time)
         app.status_text.set(f"Camera {index + 1:02d} arrives at {key.time:.2f} s.")
     else:
-        # A roll curve override drives the bank, so the edit replaces it.
         setattr(key, "roll" if key.curve_roll is None else "curve_roll", float(value))
         app._commit_camera(keys, key.time)
         app.status_text.set(f"Camera {index + 1:02d} bank set to {float(value):.1f}°.")
 
 
 def _attach_edit(app, mutate):
-    """Apply an in-game attach edit to the selected camera key (falling back to
-    camera 0 when the shot has cameras but no desktop row is highlighted,
-    matching editor_publication.configure)."""
     count = len(app.project.keyframes)
     if not count:
         app.status_text.set("Select a camera view before editing the attach camera.")
@@ -6473,7 +5948,6 @@ def _attach_edit(app, mutate):
 
 def apply_camera_rig(app, rig, *, publish=None, replace_existing=True,
                      save_rig=True, sync_cinema=False):
-    """Compile a parametric physical camera rig onto ``app.project`` in one Undo step."""
     from . import camera_rigs
     candidate = camera_rigs.apply_rig_to_project(
         app.project, rig, replace_existing=replace_existing,
@@ -6490,15 +5964,12 @@ def apply_camera_rig(app, rig, *, publish=None, replace_existing=True,
 
 
 def _dispatch_apply_camera_rig(app, event, publish):
-    """Compile a physical camera rig or Stage bone-camera segment (action 247)."""
     from . import camera_rigs
     vals = _scene_pose_values(event, 7)
     type_idx = int(vals[0])
-    # Op 10: Stage Bone Camera 6-DoF offsets paired with op 11.
     if vals[0] == 10.0:
         app._stage_bone_cam_offsets = tuple(float(vals[i]) for i in range(1, 7))
         return
-    # Op 11: Append sampled bone-following keyframes for [start_s, start_s + duration_s].
     if vals[0] == 11.0:
         hero_uid = int(event.get("value", 0) or 0)
         start_s = max(0.0, float(vals[1]))
@@ -6548,8 +6019,6 @@ def _dispatch_apply_camera_rig(app, event, publish):
     duration, span, sweep, lift = vals[2], vals[3], vals[4], vals[5]
     samples = int(vals[6]) if vals[6] >= 2 else 0
 
-    # Anchor on the active Cinematography Look-At target if set, else current
-    # live camera pose, else the selected/last keyframe.
     anchor = None
     yaw = 0.0
     live = _live_camera_pose(app)
@@ -6597,7 +6066,6 @@ def _dispatch_apply_camera_rig(app, event, publish):
 
 
 def _dispatch_stage_constraint(app, event, publish):
-    """Handle in-game Stage Constraints & Prop Hand-Off actions (action 248)."""
     from . import anim_timeline, stage_constraints
     vals = _scene_pose_values(event, 6)
     op = int(vals[0])
@@ -6687,7 +6155,6 @@ def _dispatch_stage_constraint(app, event, publish):
 
 
 def _dispatch_hero_take(app, event, publish):
-    """Handle in-game Live Play-Hero Take Recorder actions (action 249)."""
     vals = _scene_pose_values(event, 1)
     op = int(vals[0])
     if op == HERO_TAKE_OP_START:
@@ -6715,64 +6182,46 @@ def _dispatch_wave2_action(app, action, event, bridge, publish):
     pose += [0.0] * max(0, 7 - len(pose))
     val = float(event.get("value", 0.0) or 0.0)
 
-    if action == "set_wave2_post_fx":
-        cfg = dict(getattr(app, "_wave2_post_fx", None) or wave2_wire.default_post_fx_ext())
+    if action in ("set_wave2_post_fx", "set_wave2_camera"):
         op = int(round(pose[0]))
-        if op == 0:
-            cfg["god_rays"] = bool(pose[1] >= 0.5)
-        elif op == 1:
-            cfg["god_rays_intensity"] = float(pose[1])
-            cfg["god_rays_decay"] = float(pose[2])
-            cfg["god_rays_tint"] = float(pose[3])
-        elif op == 2:
-            cfg["focus_peaking"] = bool(pose[1] >= 0.5)
-        elif op == 3:
-            cfg["zebras"] = bool(pose[1] >= 0.5)
-        elif op == 4:
-            cfg["peaking_color"] = max(0, min(3, int(round(pose[1]))))
-        elif op == 5:
-            cfg["focus_distance"] = float(pose[1])
-            cfg["focus_band"] = float(pose[2])
-            cfg["peaking_strength"] = float(pose[3])
-        elif op == 6:
-            cfg["zebra_threshold"] = float(pose[1])
-        app._wave2_post_fx = cfg
-        if bridge is not None and hasattr(bridge, "configure_wave2_post_fx"):
-            bridge.configure_wave2_post_fx(cfg)
-        publish()
-        return
-
-    if action == "set_wave2_camera":
-        cfg = dict(getattr(app, "_wave2_camera", None) or wave2_wire.default_camera_ext())
-        op = int(round(pose[0]))
-        if op == 0:
-            cfg["collision_guard"] = bool(pose[1] >= 0.5)
-        elif op == 1:
-            cfg["collision_cushion"] = float(pose[1])
-            cfg["floor_clearance"] = float(pose[2])
-        elif op == 2:
-            cfg["clip_override"] = bool(pose[1] >= 0.5)
-        elif op == 3:
-            cfg["near_clip"] = max(1.0, min(128.0, float(pose[1])))
-            cfg["far_clip"] = max(512.0, min(65536.0, float(pose[2])))
-        elif op == 5:
-            cfg["spline_drag"] = bool(pose[1] >= 0.5)
-        elif op == 6:
-            kind_id = int(round(pose[1]))
-            kind_name = wave2_wire.MOD_KIND_NAMES.get(kind_id, "none")
-            if kind_name != "none":
-                mods = [dict(m) for m in (cfg.get("modifiers") or ())]
-                found = next((m for m in mods if m.get("kind") == kind_name), None)
-                if found is None:
-                    found = {"kind": kind_name, "enabled": False, "weight": 1.0,
-                             "p0": 0.0, "p1": 0.0, "p2": 0.0, "p3": 0.0, "seed": 1}
-                    mods.append(found)
-                found["enabled"] = bool(pose[2] >= 0.5)
-                found["weight"] = max(0.0, min(1.0, float(pose[3])))
-                cfg["modifiers"] = mods[:wave2_wire.MAX_CAMERA_MODS]
-        app._wave2_camera = cfg
-        if bridge is not None and hasattr(bridge, "configure_wave2_camera"):
-            bridge.configure_wave2_camera(cfg)
+        if action == "set_wave2_post_fx":
+            attr, bridge_fn, default_fn = "_wave2_post_fx", "configure_wave2_post_fx", wave2_wire.default_post_fx_ext
+            cfg = dict(getattr(app, attr, None) or default_fn())
+            if op in (0, 2, 3):
+                cfg[{0: "god_rays", 2: "focus_peaking", 3: "zebras"}[op]] = bool(pose[1] >= 0.5)
+            elif op == 1:
+                cfg.update(god_rays_intensity=float(pose[1]), god_rays_decay=float(pose[2]), god_rays_tint=float(pose[3]))
+            elif op == 4:
+                cfg["peaking_color"] = max(0, min(3, int(round(pose[1]))))
+            elif op == 5:
+                cfg.update(focus_distance=float(pose[1]), focus_band=float(pose[2]), peaking_strength=float(pose[3]))
+            elif op == 6:
+                cfg["zebra_threshold"] = float(pose[1])
+        else:
+            attr, bridge_fn, default_fn = "_wave2_camera", "configure_wave2_camera", wave2_wire.default_camera_ext
+            cfg = dict(getattr(app, attr, None) or default_fn())
+            if op in (0, 2, 5):
+                cfg[{0: "collision_guard", 2: "clip_override", 5: "spline_drag"}[op]] = bool(pose[1] >= 0.5)
+            elif op == 1:
+                cfg.update(collision_cushion=float(pose[1]), floor_clearance=float(pose[2]))
+            elif op == 3:
+                cfg.update(near_clip=max(1.0, min(128.0, float(pose[1]))),
+                           far_clip=max(512.0, min(65536.0, float(pose[2]))))
+            elif op == 6:
+                kind_name = wave2_wire.MOD_KIND_NAMES.get(int(round(pose[1])), "none")
+                if kind_name != "none":
+                    mods = [dict(m) for m in (cfg.get("modifiers") or ())]
+                    found = next((m for m in mods if m.get("kind") == kind_name), None)
+                    if found is None:
+                        found = {"kind": kind_name, "enabled": False, "weight": 1.0,
+                                 "p0": 0.0, "p1": 0.0, "p2": 0.0, "p3": 0.0, "seed": 1}
+                        mods.append(found)
+                    found["enabled"] = bool(pose[2] >= 0.5)
+                    found["weight"] = max(0.0, min(1.0, float(pose[3])))
+                    cfg["modifiers"] = mods[:wave2_wire.MAX_CAMERA_MODS]
+        setattr(app, attr, cfg)
+        if bridge is not None and hasattr(bridge, bridge_fn):
+            getattr(bridge, bridge_fn)(cfg)
         publish()
         return
 
@@ -6826,7 +6275,6 @@ def _dispatch_wave2_action(app, action, event, bridge, publish):
             if 0 <= ci < len(curves):
                 curves.pop(ci)
         elif op == 3:
-            # Delete a single keyframe near pose[1] without unpinning the uniform.
             ci = int(round(val))
             if 0 <= ci < len(curves):
                 kt = round(max(0.0, float(pose[1])), 3)
@@ -6849,7 +6297,6 @@ def _dispatch_wave2_action(app, action, event, bridge, publish):
             if uname and not any(c.get("uniform_name") == uname for c in curves) and len(curves) < wave2_wire.MAX_SHADER_CURVES:
                 curves.append({"uniform_name": uname, "component_mask": 1, "base_value": float(val), "keys": []})
         elif op == 5:
-            # Update a pinned uniform's constant base_value without adding a keyframe.
             ci = int(round(val))
             if 0 <= ci < len(curves):
                 curves[ci]["base_value"] = float(pose[1])
@@ -6920,7 +6367,6 @@ def _dispatch_wave2_action(app, action, event, bridge, publish):
 
 
 def _dispatch_ragdoll_settle(app, event, publish):
-    """Handle in-game Deterministic Ragdoll Pose Settle actions (action 250)."""
     from . import ragdoll_settle
     vals = _scene_pose_values(event, 2)
     preset_idx = max(0, min(len(RAGDOLL_PRESETS) - 1, int(vals[0])))
@@ -6952,7 +6398,6 @@ def _dispatch_ragdoll_settle(app, event, publish):
 
 
 def remove_camera_rig(app, rig_id, *, publish=None):
-    """Remove a saved parametric camera rig from ``app.project`` in one Undo step."""
     from . import camera_rigs
     candidate = camera_rigs.remove_rig(app.project, rig_id)
     app._commit_project(candidate)
@@ -6961,5 +6406,71 @@ def remove_camera_rig(app, rig_id, *, publish=None):
         publish()
     return candidate
 
+
+_VIDEO_BOOL_ACTIONS = {
+    "set_video_ae_camera": ("video_ae_camera", "After Effects camera export must be on or off.", False),
+    "set_video_usd_camera": ("video_usd_camera", "USD camera export must be on or off.", False),
+    "set_video_sfx_ref": ("video_sfx_ref", "Reference SFX export must be on or off.", True),
+}
+
+_SIMPLE_EVENT_HANDLERS = {
+    "object_place": _object_place,
+    "object_select": _object_select,
+    "object_delete": _object_delete,
+    "object_transform": _object_transform,
+    "scene_sandbox_active": _scene_sandbox_active,
+    "scene_sandbox_place_prop": _scene_place_prop,
+    "scene_sandbox_place_light": _scene_place_light,
+    "scene_sandbox_select": _scene_select,
+    "scene_sandbox_delete": _scene_delete,
+    "scene_sandbox_transform": _scene_transform,
+    "scene_sandbox_set_light_type": _scene_set_light_type,
+    "scene_sandbox_set_color": _scene_set_color,
+    "scene_sandbox_set_intensity": _scene_set_intensity,
+    "scene_sandbox_set_radius": _scene_set_radius,
+    "scene_sandbox_set_softness": _scene_set_softness,
+    "scene_sandbox_add_three_point_rig": _scene_add_three_point_rig,
+    "scene_sandbox_rig_mirror": _scene_rig_mirror,
+    "scene_sandbox_rig_pose_lib": _scene_rig_pose_lib,
+    "set_framing_guide": _set_framing_guide,
+    "set_camera_look_at": _set_camera_look_at,
+    "set_camera_focus_target": _set_camera_focus_target,
+    "set_camera_shake": _set_camera_shake,
+    "scene_sandbox_set_cone": _scene_set_cone,
+    "scene_sandbox_set_flags": _scene_set_flags,
+    "scene_sandbox_set_model": _scene_set_model,
+    "scene_sandbox_request_thumbnail": _scene_request_thumbnail,
+    "scene_sandbox_prewarm": _scene_prewarm,
+    "scene_sandbox_duplicate": _scene_duplicate,
+    "scene_sandbox_clear_all": _scene_clear_all,
+    "scene_sandbox_toggle_favorite": _scene_toggle_favorite,
+    "scene_sandbox_focus_camera": _scene_focus_camera,
+    "scene_sandbox_aim_from_camera": _scene_aim_from_camera,
+    "scene_sandbox_rig_control": _scene_rig_control,
+    "scene_sandbox_rig_bone": _scene_rig_bone,
+    "scene_sandbox_rig_reset": _scene_rig_reset,
+    "scene_sandbox_rig_preset": _scene_rig_preset,
+    "scene_sandbox_rig_clip": _scene_rig_clip,
+    "scene_sandbox_rig_freeze": _scene_rig_freeze,
+    "scene_sandbox_rig_cloth": _scene_rig_cloth,
+    "scene_sandbox_rig_detail": _scene_rig_detail,
+    "scene_sandbox_rig_ik": _scene_rig_ik,
+    "scene_sandbox_rig_mesh_groups": _scene_rig_mesh_groups,
+    "scene_sandbox_rig_prop": _scene_rig_prop,
+    "scene_anim_timeline": _scene_anim_timeline,
+    "scene_anim_clip": _scene_anim_clip,
+    "scene_anim_fx_add": _scene_anim_fx_add,
+    "scene_anim_fx_edit": _scene_anim_fx_edit,
+    "scene_anim_fx_favorite": _scene_anim_fx_favorite,
+    "scene_sandbox_attach": _scene_attach,
+    "scene_sandbox_rename": _scene_rename,
+    "scene_anim_camera": _scene_anim_camera,
+    "pip_camera_edit": _pip_camera_edit,
+    "scene_anim_cut": _scene_anim_cut,
+    "scene_anim_speed": _scene_anim_speed,
+    "scene_anim_clipboard": _scene_anim_clipboard,
+    "scene_anim_audio": _scene_anim_audio,
+    "scene_open_face_capture": _scene_open_face_capture,
+}
 
 

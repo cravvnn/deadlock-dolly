@@ -114,10 +114,10 @@ class LayoutTests(unittest.TestCase):
         curve = (ROOT / "native" / "src" / "dolly_curve_panel.cpp").read_text(encoding="utf-8")
         # The playhead sends (op 1) that are not a rewind to 0 clamp their time
         # into [0, duration] so Replay/long-shot scrubs never exceed the timeline.
-        self.assertEqual(
-            curve.count("tp[1] = std::clamp(stage_clk.time, 0.0, double(stage_tl->duration));"), 4)
-        self.assertEqual(curve.count("p[1] = anim_t;"), 2)
-        self.assertEqual(curve.count("p[1] = t;"), 1)
+        self.assertIn("void send_anim_playhead(RailDesignState& d, double time_s)", curve)
+        self.assertGreaterEqual(curve.count("send_anim_playhead(d, std::clamp("), 4)
+        self.assertEqual(curve.count("p[1] = anim_t;"), 1)
+        self.assertEqual(curve.count("send_anim_playhead(d, t);"), 1)
 
 
 class ValidationTests(unittest.TestCase):

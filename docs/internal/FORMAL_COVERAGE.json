@@ -2391,7 +2391,7 @@
     },
     {
       "path": "dolly/editor_dispatch.py",
-      "sha256": "b0ae073ef208eaf662b82e4b29b162977bcdd0ae2b32d8c97a542e9449ead148",
+      "sha256": "374885e10a8800f527b843fe26e18b22808fb750bd85ee7627e2b59f2fabdea3",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "stateful partial/open",
@@ -2604,7 +2604,7 @@
     },
     {
       "path": "dolly/editor_publication.py",
-      "sha256": "160e4a9ca2f971af98a92357378c5aa8230d0cc297ca08fce9e394d42c17fb30",
+      "sha256": "3f9109dba927878d87dc0dd8dcaa7ed09418b81983496d2621d65ee7ef472992",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "stateful partial/open",
@@ -2757,7 +2757,7 @@
     },
     {
       "path": "dolly/editor_wire.py",
-      "sha256": "413ecf0849cf0fb86bd69ae389131b90cc0608c4da0fb71533a89abc6671b9d3",
+      "sha256": "6fde8dcb987b732f69c4edaee34e78c35aa6f972da4f887d4928cca63ef0e9ad",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "value",
       "disposition": "no independent lifecycle",

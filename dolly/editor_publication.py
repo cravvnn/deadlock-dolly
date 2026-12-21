@@ -26,7 +26,6 @@ def _control(app, name):
     try:
         return _value(app, name, editor_view.MISSING)
     except Exception as exc:
-        # Preserve the normalizer's original per-field exception policy.
         return editor_view.ReadError(exc)
 
 
@@ -54,7 +53,6 @@ def _video_values(app):
 def _pov_duration(app):
     plan = demo_range_plan(app)
     if plan.get("on") and plan.get("ok") and plan.get("source") in ("pov", "bone"):
-        # "Use In/Out range": the POV / bone take lasts exactly the range.
         return float(plan["seconds"])
     controls = editor_view.EditorControls(
         video_pov_duration=_control(app, "video_pov_duration"),
@@ -63,7 +61,6 @@ def _pov_duration(app):
 
 
 def export_source(app) -> str:
-    """The camera source a recording would use: ``pov``, ``bone`` or ``path``."""
     if _value(app, "video_source", "Camera path") == "Player POV":
         return "pov"
     keys = getattr(getattr(app, "project", None), "keyframes", None) or ()
@@ -73,8 +70,6 @@ def export_source(app) -> str:
 
 
 def demo_range_plan(app) -> dict:
-    """What "Use In/Out range" would record for the current export source
-    (``ok`` / ``reason``, plus ``on`` when the toggle is set)."""
     from .demo_loop import range_export_window
     controller = getattr(app, "controller", None)
     status_fn = getattr(controller, "demo_workspace_status", None)
@@ -176,13 +171,10 @@ def _attach_state(app, selected, count):
 
 
 def visualization_session(app):
-    """Stable opened-shot identity, renewed by ShotHistory.reset."""
     history = getattr(app, "shot_history", None)
     session_id = getattr(history, "session_id", None)
     if isinstance(session_id, int) and not isinstance(session_id, bool) and 0 < session_id <= 0xFFFFFFFFFFFFFFFF:
         return session_id
-    # A missing journal means there can be no editable native curve. Keep
-    # read-only publications identified without retaining a mutable project.
     if not getattr(app, "_native_curve_readonly_session", None):
         app._native_curve_readonly_session = secrets.randbits(64) or 1
     return app._native_curve_readonly_session
@@ -244,9 +236,6 @@ def _configure_visualization(app, bridge, active, selected):
 
 
 def _face_bar_uid(app, timeline):
-    """The character whose facial keys the Anim dock's Face bar shows: the
-    selected placed character when it has face keys, else the first one that
-    does (0 when none)."""
     from .anim_audio import _FACE_GROUPS
     poses = timeline.get("poses", []) if isinstance(timeline, dict) else []
     keyed = [p.get("uid") for p in poses if isinstance(p, dict) and isinstance(p.get("pose"), dict)
@@ -263,7 +252,6 @@ def _face_bar_uid(app, timeline):
 
 
 def _face_capture_state(app):
-    """(active, recording) of the desktop Face Capture window."""
     window = getattr(app, "_face_capture_window", None)
     if window is None or getattr(window, "_closed", False):
         return False, False
@@ -330,7 +318,6 @@ def anim_audio_values(app):
 
 
 def _read_wav_mini_peaks(path: str, *, bars: int = 16) -> list[float]:
-    """Fast pure-Python peak envelope for short WAV clips (for in-game Voice/SFX pills)."""
     import struct as _struct
     import wave as _wave
     from pathlib import Path as _Path
@@ -414,15 +401,10 @@ def publish_post_fx(app, bridge=None, *, force=False):
     return True
 
 
-# How often the replay stream's live effect list is re-read while the
-# editor runs (the FX drawer's rows follow the tick at this rate).
 FX_LIST_INTERVAL = 0.25
 
 
 def apply_fx_filter(app, *, force=False):
-    """Send the shot's effective FX filter (saved filter plus session solo) to
-    the game when it, or the game session, changed. Runs on the operation
-    worker; while another operation runs it retries on the next publish."""
     from .editor_dispatch import fx_filter_effective
     from .export_timing import console_connected
     controller = getattr(app, "controller", None)
@@ -443,7 +425,6 @@ def apply_fx_filter(app, *, force=False):
         return False
     if not fx.active and getattr(controller, "_fx_filter", None) is None \
             and not getattr(controller, "_particles_hidden_restore", None):
-        # Nothing was ever filtered: nothing to send or restore.
         app._fx_filter_applied = signature
         app._fx_filter_failed_sig = None
         return False
@@ -476,7 +457,6 @@ def apply_fx_filter(app, *, force=False):
 
 
 def _fx_filter_key(app) -> int:
-    """The FX filter chord as vk | modifiers << 16 (0 when cleared)."""
     settings = getattr(app, "app_settings", None)
     bindings = getattr(settings, "action_bindings", None) or {}
     binding = bindings.get("scene_fx_filter")
@@ -489,9 +469,6 @@ def _fx_filter_key(app) -> int:
 
 
 def fx_filter_items(app, *, force=False):
-    """The effects the FX filter lists: the Stage's placed FX cues, or the
-    replay stream's systems around the handed tick (re-read at most every
-    ``FX_LIST_INTERVAL``). Returns ``(items, available, stage, tick)``."""
     from . import fx_filter
     controller = getattr(app, "controller", None)
     if getattr(controller, "_stage_map", None):
@@ -555,33 +532,33 @@ def publish_fx_filter(app, bridge=None, *, force=False):
     return True
 
 
+def _publish_cached(app, bridge, prefix, sig, fn, *args, **kwargs):
+    b_attr, c_attr = f"{prefix}_bridge", f"{prefix}_cache"
+    if getattr(app, b_attr, None) is bridge and getattr(app, c_attr, None) == sig:
+        return False
+    fn(*args, **kwargs)
+    setattr(app, b_attr, bridge)
+    setattr(app, c_attr, sig)
+    return True
+
+
 def configure(app):
-    # After close() the controller still reports the editor active until its
-    # disconnect finishes; never re-enable it while that close runs.
     if getattr(app, "_refreshing_shot_history", False) or getattr(app, "_editor_closed", False):
         return
     bridge = _bridge(app)
     if bridge is None or getattr(app, "closed", False):
         return
-    # The shot's grade shows whether or not the in-game editor is open.
     publish_post_fx(app, bridge)
-    # So does its FX filter: the game withholds what it hides, and the Stage
-    # FX spawner reads the published block.
     apply_fx_filter(app)
     publish_fx_filter(app, bridge)
-    # The replay loop region and bookmarks (flags 0 in a Stage / without a replay).
     publish_demo_workspace(app, bridge)
     status = app.controller.status()
     was_active = bool(getattr(app, "native_editor_active", False))
     active = bool(was_active or status.get("native_editor_active"))
     active = active and bool(status.get("connected"))
     if not active and getattr(app, "_bone_picker_context", None):
-        # A lost editor never sends the picker's finish/cancel event, and an
-        # open picker blocks every desktop operation, including Connect.
         from .bone_picker import discard
         discard(app)
-    # start_flight enables native input before its acknowledgement reaches the
-    # controller. Do not turn it off while the startup worker is still arming.
     if not active and not was_active:
         return
     if not active:
@@ -613,13 +590,9 @@ def configure(app):
         video_clean_world_plate=bool(_value(app, "video_clean_world_plate", False)),
         blender_exporting=bool(getattr(app, "_blender_cancel", None) is not None and app.busy),
     )
-    # Motion blur (B-18): the Export drawer mirrors the desktop row's choice;
-    # native shows it inert without Fixed-step or with the Players layer.
     from . import shutter
     values["video_shutter_samples"] = shutter.parse_samples(_value(app, "video_shutter_samples", "Off"))
     values["video_shutter_angle"] = shutter.parse_angle(_value(app, "video_shutter_angle", "180°"))
-    # A Stage session (no replay) hides the native Replay-only controls and
-    # keeps the stage fixed-step rate in sync with controller export timing.
     values["stage"] = stage_active
     # One snapshot of the export timing, read and published under its lock so
     # the worker's suspend / resume can never be overwritten by a stale read.
@@ -648,45 +621,32 @@ def configure(app):
         app._native_camera_selected = selected
         app._native_camera_page = first
         camera_values = (history.revision, first, history.can_undo, history.can_redo)
-        if (getattr(app, "_native_cameras_bridge", None) is not bridge
-                or getattr(app, "_native_cameras_cache", None) != camera_values):
-            publish_cameras(app.project, history.revision, first,
-                            can_undo=history.can_undo, can_redo=history.can_redo)
-            app._native_cameras_bridge, app._native_cameras_cache = bridge, camera_values
-    # The in-game Scene drawer shows the shot's weather from the published block.
+        _publish_cached(app, bridge, "_native_cameras", camera_values,
+                        publish_cameras, app.project, history.revision, first,
+                        can_undo=history.can_undo, can_redo=history.can_redo)
     publish_weather = getattr(bridge, "set_weather", None)
     if callable(publish_weather):
         weather_start = (0 if getattr(getattr(app, "controller", None), "_stage_map", None)
                          else app.project.start_tick)
-        signature = (app.project.weather, weather_start)
-        if (getattr(app, "_native_weather_cache", None) != signature
-                or getattr(app, "_native_weather_bridge", None) is not bridge):
-            publish_weather(app.project.weather, weather_start)
-            app._native_weather_cache, app._native_weather_bridge = signature, bridge
-    # Hero tracks: the open replay's track store (the game fills it whenever the replay
-    # plays, whatever the weather) and the shot's time window it draws tracks for.
+        _publish_cached(app, bridge, "_native_weather", (app.project.weather, weather_start),
+                        publish_weather, app.project.weather, weather_start)
     publish_trails = getattr(bridge, "set_hero_trails", None)
     window_of = getattr(app, "_hero_tracks_window", None)
     if callable(publish_trails) and callable(window_of):
         signature = window_of()
-        if (getattr(app, "_native_trails_cache", None) != signature
-                or getattr(app, "_native_trails_bridge", None) is not bridge):
-            store, _start, _end, replay = signature
-            # Tracks anywhere in the replay: the game uploads what can show around the moment.
-            publish_trails(store_path=store, window_start=0.0, window_end=1e7, replay=replay)
-            app._native_trails_cache, app._native_trails_bridge = signature, bridge
-        if signature[3]:
-            # The replay's own hero positions, read once in the background (the game adopts
-            # them into the store when they are ready).
+        store, _start, _end, replay = signature
+        _publish_cached(app, bridge, "_native_trails", signature,
+                        publish_trails, store_path=store, window_start=0.0, window_end=1e7, replay=replay)
+        if replay:
             from .replay_tracks import READER
-            READER.request(signature[3])
+            READER.request(replay)
     publish_lite = getattr(bridge, "configure_lite_replay", None)
     if callable(publish_lite) and history is not None:
         signature = (history.revision, app._native_camera_page, app.project.start_tick,
                      app.project.tick_rate, status.get("total_ticks"))
-        if getattr(app, "_lite_replay_cache", None) != signature or getattr(app, "_lite_replay_bridge", None) is not bridge:
-            publish_lite(app.project, history.revision, app._native_camera_page, status.get("total_ticks"))
-            app._lite_replay_cache, app._lite_replay_bridge = signature, bridge
+        _publish_cached(app, bridge, "_lite_replay", signature,
+                        publish_lite, app.project, history.revision, app._native_camera_page,
+                        status.get("total_ticks"))
     publish_grid = getattr(bridge, "configure_framing_grid", None)
     publish_events = getattr(bridge, 'configure_replay_events', None)
     if callable(publish_events) and active:
@@ -695,10 +655,7 @@ def configure(app):
         if reader is None:
             reader = app._replay_event_reader = ReplayEventReader()
         index = reader.snapshot(getattr(app.controller, '_demo', None))
-        if (getattr(app, '_replay_events_cache', None) != index
-                or getattr(app, '_replay_events_bridge', None) is not bridge):
-            publish_events(index)
-            app._replay_events_cache, app._replay_events_bridge = index, bridge
+        _publish_cached(app, bridge, "_replay_events", index, publish_events, index)
     if callable(publish_grid):
         grid_binding = settings.action_bindings.get("framing_grid")
         from .cinema import FramingGuide
@@ -706,50 +663,37 @@ def configure(app):
         if not isinstance(guide, FramingGuide):
             guide = FramingGuide()
         grid = (active, bool(settings.framing_grid_enabled), grid_binding, guide)
-        if (getattr(app, "_native_grid_bridge", None) is not bridge
-                or getattr(app, "_native_grid_cache", None) != grid):
-            if guide == FramingGuide():
-                publish_grid(enabled=active and grid[1], binding=grid_binding)
-            else:
-                publish_grid(enabled=active and grid[1], binding=grid_binding, guide=guide)
-            app._native_grid_bridge, app._native_grid_cache = bridge, grid
+        grid_kw = {"enabled": active and grid[1], "binding": grid_binding}
+        if guide != FramingGuide():
+            grid_kw["guide"] = guide
+        _publish_cached(app, bridge, "_native_grid", grid, publish_grid, **grid_kw)
     publish_cinema = getattr(bridge, "configure_cinema", None)
     if callable(publish_cinema):
         from .cinema import CINEMA_DEFAULT, CinemaSettings
         cinema_settings = getattr(app.project, "cinema", CINEMA_DEFAULT)
         if not isinstance(cinema_settings, CinemaSettings):
             cinema_settings = CINEMA_DEFAULT
-        if (getattr(app, "_native_cinema_bridge", None) is not bridge
-                or getattr(app, "_native_cinema_cache", None) != cinema_settings):
-            publish_cinema(cinema_settings)
-            app._native_cinema_bridge, app._native_cinema_cache = bridge, cinema_settings
+        _publish_cached(app, bridge, "_native_cinema", cinema_settings, publish_cinema, cinema_settings)
     publish_level = getattr(bridge, "configure_level_view", None)
     if callable(publish_level):
         level = (active, settings.action_bindings.get("level_view"),
                  round(float(getattr(app.project, "standard_aspect", 0.0) or 0.0), 6))
-        if (getattr(app, "_native_level_bridge", None) is not bridge
-                or getattr(app, "_native_level_cache", None) != level):
-            publish_level(binding=level[1] if active else None,
-                          standard_aspect=level[2] if active else None)
-            app._native_level_bridge, app._native_level_cache = bridge, level
+        _publish_cached(app, bridge, "_native_level", level, publish_level,
+                        binding=level[1] if active else None,
+                        standard_aspect=level[2] if active else None)
     publish_extra_keys = getattr(bridge, "configure_extra_keys", None)
     if callable(publish_extra_keys):
         extra = (active, settings.action_bindings.get("record_video"),
                  settings.action_bindings.get("clear_camera_path"))
-        if (getattr(app, "_native_extra_keys_bridge", None) is not bridge
-                or getattr(app, "_native_extra_keys_cache", None) != extra):
-            publish_extra_keys(record_binding=extra[1] if active else None,
-                               clear_binding=extra[2] if active else None)
-            app._native_extra_keys_bridge, app._native_extra_keys_cache = bridge, extra
+        _publish_cached(app, bridge, "_native_extra_keys", extra, publish_extra_keys,
+                        record_binding=extra[1] if active else None,
+                        clear_binding=extra[2] if active else None)
     publish_scene_keys = getattr(bridge, "configure_scene_keys", None)
     if callable(publish_scene_keys):
         from .editor_actions import SCENE_BUILDER_ACTIONS
         scene_keys = {name: settings.action_bindings.get(name) for name in SCENE_BUILDER_ACTIONS}
         cached = tuple(scene_keys[name] for name in SCENE_BUILDER_ACTIONS)
-        if (getattr(app, "_native_scene_keys_bridge", None) is not bridge
-                or getattr(app, "_native_scene_keys_cache", None) != cached):
-            publish_scene_keys(scene_keys)
-            app._native_scene_keys_bridge, app._native_scene_keys_cache = bridge, cached
+        _publish_cached(app, bridge, "_native_scene_keys", cached, publish_scene_keys, scene_keys)
     publish_debug_view = getattr(bridge, "configure_editor_debug_view", None)
     if callable(publish_debug_view):
         from .debug_view import DEBUG_VIEW_DEFAULT, DEBUG_VIEW_IDS
@@ -771,44 +715,34 @@ def configure(app):
         )
         exposure_pin = float(status.get("exposure_pin", 0.0) or 0.0)
         debug_state = (view_index, bool(debug_available), round(exposure_pin, 2))
-        if (getattr(app, "_native_debug_view_bridge", None) is not bridge
-                or getattr(app, "_native_debug_view_cache", None) != debug_state):
+        def _send_debug():
             try:
                 publish_debug_view(view_index, available=bool(debug_available), exposure_pin=exposure_pin)
             except TypeError:
                 publish_debug_view(view_index, available=bool(debug_available))
-            app._native_debug_view_bridge, app._native_debug_view_cache = bridge, debug_state
+        _publish_cached(app, bridge, "_native_debug_view", debug_state, _send_debug)
     publish_dof = getattr(bridge, "configure_editor_dof", None)
     if callable(publish_dof):
         from .editor_dof import published_values_at
         dof = (active, published_values_at(app.project, max(0.0, playhead)))
-        if (getattr(app, "_native_dof_bridge", None) is not bridge
-                or getattr(app, "_native_dof_cache", None) != dof):
-            publish_dof(dof[1], enabled=active)
-            app._native_dof_bridge, app._native_dof_cache = bridge, dof
+        _publish_cached(app, bridge, "_native_dof", dof, publish_dof, dof[1], enabled=active)
     publish_citadel = getattr(bridge, "configure_editor_citadel_dof", None)
     if callable(publish_citadel):
         from .editor_dof import published_citadel_values_at
         enabled, sensor, focus = published_citadel_values_at(app.project, max(0.0, playhead))
         citadel = (active, enabled, round(sensor, 6), round(focus, 6))
-        if (getattr(app, "_native_citadel_dof_bridge", None) is not bridge
-                or getattr(app, "_native_citadel_dof_cache", None) != citadel):
-            publish_citadel(sensor, focus, available=active, enabled=active and enabled)
-            app._native_citadel_dof_bridge, app._native_citadel_dof_cache = bridge, citadel
+        _publish_cached(app, bridge, "_native_citadel_dof", citadel, publish_citadel,
+                        sensor, focus, available=active, enabled=active and enabled)
     publish_objects = getattr(bridge, "configure_object_picker", None)
     if callable(publish_objects) and active:
         from .editor_actions import OBJECT_PICKER_ENABLED
         objects = list(getattr(app.project, "objects", None) or [])
-        # WIP integration: never let the mode open or a binding reach native
-        # while disabled, so its key cannot fire in a published build.
         open_ = OBJECT_PICKER_ENABLED and bool(getattr(app, "object_picker_open", False))
         payload = (tuple((o.library_id, o.model, tuple(o.position), tuple(o.angles), o.scale)
                          for o in objects), open_, int(getattr(app, "object_picker_selected", -1)))
-        if (getattr(app, "_native_object_bridge", None) is not bridge
-                or getattr(app, "_native_object_cache", None) != payload):
-            binding = settings.action_bindings.get("object_picker") if OBJECT_PICKER_ENABLED else None
-            publish_objects(objects, active=open_, selected=payload[2], binding=binding)
-            app._native_object_bridge, app._native_object_cache = bridge, payload
+        binding = settings.action_bindings.get("object_picker") if OBJECT_PICKER_ENABLED else None
+        _publish_cached(app, bridge, "_native_object", payload, publish_objects,
+                        objects, active=open_, selected=payload[2], binding=binding)
     publish_sandbox = getattr(bridge, "configure_scene_sandbox", None)
     if callable(publish_sandbox) and active:
         from . import rig_pose, vpk_models
@@ -816,12 +750,8 @@ def configure(app):
         mode = getattr(app, "scene_mode", None)
         sandbox_active = bool(mode is not None and str(mode.get()) == "objects")
         sandbox_selected = int(getattr(app, "_scene_selected", -1))
-        # A stale selection (a project opened or replaced under it) never
-        # reaches the wire.
         sandbox_selected = sandbox_selected if -1 <= sandbox_selected < len(objects) else -1
         cache = str(vpk_models.default_cache_dir())
-        # The animation timeline and the dock's committed playhead (session
-        # state, never in the shot history).
         from .editor_dispatch import anim_idle
         anim = getattr(app.project, "anim_timeline", None) or anim_idle(app)
         anim_playhead = float(getattr(app, "_anim_playhead", 0.0) or 0.0)
@@ -840,23 +770,17 @@ def configure(app):
                      bool(getattr(app, "_vpk_thumbs_warmed", False)),
                      repr(anim), anim_playhead, anim_playhead_epoch, anim_autokey,
                      _camera_signature(app.project))
-        if (getattr(app, "_native_sandbox_bridge", None) is not bridge
-                or getattr(app, "_native_sandbox_cache", None) != signature):
-            publish_sandbox(objects, active=sandbox_active, selected=sandbox_selected,
-                            cache_dir=cache,
-                            prewarmed=bool(getattr(app, "_vpk_thumbs_warmed", False)),
-                            anim=anim, anim_playhead=anim_playhead,
-                            anim_playhead_epoch=anim_playhead_epoch,
-                            anim_autokey=anim_autokey, cameras=app.project)
-            app._native_sandbox_bridge, app._native_sandbox_cache = bridge, signature
+        _publish_cached(app, bridge, "_native_sandbox", signature, publish_sandbox,
+                        objects, active=sandbox_active, selected=sandbox_selected,
+                        cache_dir=cache, prewarmed=bool(getattr(app, "_vpk_thumbs_warmed", False)),
+                        anim=anim, anim_playhead=anim_playhead,
+                        anim_playhead_epoch=anim_playhead_epoch,
+                        anim_autokey=anim_autokey, cameras=app.project)
     publish_audio = getattr(bridge, "configure_anim_audio", None)
     if callable(publish_audio) and active:
         audio_values = anim_audio_values(app)
-        signature = _anim_audio_signature(audio_values)
-        if (getattr(app, "_native_anim_audio_bridge", None) is not bridge
-                or getattr(app, "_native_anim_audio_cache", None) != signature):
-            publish_audio(audio_values)
-            app._native_anim_audio_bridge, app._native_anim_audio_cache = bridge, signature
+        _publish_cached(app, bridge, "_native_anim_audio", _anim_audio_signature(audio_values),
+                        publish_audio, audio_values)
     publish_follow = getattr(bridge, "configure_editor_follow", None)
     if callable(publish_follow):
         from .follow_camera import FollowSettings
@@ -876,10 +800,9 @@ def configure(app):
         following = getattr(app.controller, '_follow_active', False) is True
         show_hud = getattr(app.controller, '_show_replay_hud', False) is True
         follow = (settings, bool(follow_available), following, pending, show_hud)
-        if (getattr(app, '_native_follow_bridge', None) is not bridge
-                or getattr(app, '_native_follow_cache', None) != follow):
-            publish_follow(settings, available=bool(follow_available), active=following, pending=pending, show_hud=show_hud)
-            app._native_follow_bridge, app._native_follow_cache = bridge, follow
+        _publish_cached(app, bridge, "_native_follow", follow, publish_follow,
+                        settings, available=bool(follow_available), active=following,
+                        pending=pending, show_hud=show_hud)
     publish_attach = getattr(bridge, "configure_editor_attach", None)
     fields = getattr(app, "attach_fields", None)
     if callable(publish_attach) and fields and active:
@@ -906,7 +829,6 @@ def configure(app):
             if picker_context:
                 kwargs["picker"] = True
             sequence = publish_attach(dict(fields), attach[1], **kwargs)
-            # Native latches the first picker=True sequence as the session.
             if picker_context and picker_context.get("request") is None:
                 picker_context["request"] = sequence
             snap_context = getattr(app, "_attach_snap_context", None)

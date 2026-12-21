@@ -61,29 +61,25 @@ EXTRA_ACTIONS += ("set_camera_curve_value", "select_curve_camera")
 EXTRA_ACTIONS += ("set_camera_position_tangents",)
 EXTRA_ACTIONS += ("preview_camera_curve_value", "preview_camera_position_tangents",
                   "clear_camera_curve_preview")
-# Appended actions preserve all earlier IDs and existing shared-memory layouts.
 EXTRA_ACTIONS += ("level_view",)
-# Selected authored camera: value = camera index; pose[0] = list revision (119).
 EXTRA_ACTIONS += ("seek_camera",)
 EXTRA_ACTIONS += ("set_video_ae_camera",)
 EXTRA_ACTIONS += ("set_video_usd_camera",)
 EXTRA_ACTIONS += ("set_attach_vertical_aim_lock",)
-EXTRA_ACTIONS += ("export_blender", "cancel_blender")  # IDs 123, 124
-# Scene drawer weather controls, IDs 125-136 (dolly_editor.hpp SetWeatherPreset..).
+EXTRA_ACTIONS += ("export_blender", "cancel_blender")
 WEATHER_ACTIONS = ("set_weather_preset", "set_weather_intensity", "set_weather_build_up",
                    "set_wind_direction", "set_wind_speed", "set_wind_gusts",
                    "set_weather_hero_wakes", "set_flake_size", "set_precipitation_density",
                    "set_weather_coating", "set_weather_height_ceiling",
                    "set_weather_include_effects")
 EXTRA_ACTIONS += WEATHER_ACTIONS
-EXTRA_ACTIONS += ("set_particle_preset", "set_particle_intensity")  # IDs 137, 138
-# Scene drawer lens rain controls, IDs 139-145 (dolly_editor.hpp SetLensRain..).
+EXTRA_ACTIONS += ("set_particle_preset", "set_particle_intensity")
 LENS_ACTIONS = ("set_lens_rain", "set_lens_amount", "set_lens_size", "set_lens_slide",
                 "set_lens_trails", "set_lens_refraction", "set_lens_softness")
 EXTRA_ACTIONS += LENS_ACTIONS
-EXTRA_ACTIONS += ("set_weather_hero_tracks",)  # ID 146 (dolly_editor.hpp SetWeatherHeroTracks)
-EXTRA_ACTIONS += ("set_debug_view",)  # ID 147 (dolly_editor.hpp SetDebugView)
-EXTRA_ACTIONS += ("set_weather_quality",)  # ID 148 (dolly_editor.hpp SetWeatherQuality)
+EXTRA_ACTIONS += ("set_weather_hero_tracks",)
+EXTRA_ACTIONS += ("set_debug_view",)
+EXTRA_ACTIONS += ("set_weather_quality",)
 # Scene sandbox (custom lights + stock VPK props), IDs 149-163. Appended after
 # every existing action, so all earlier action IDs stay stable. The native
 # drawer emits these; the editor publishes the placed list in the seqlocked
@@ -125,47 +121,10 @@ SANDBOX_ACTIONS = ("scene_sandbox_active", "scene_sandbox_place_prop",
 SANDBOX_WORKFLOW_ACTIONS = ("scene_sandbox_duplicate", "scene_sandbox_clear_all",
                             "scene_sandbox_toggle_favorite", "scene_sandbox_focus_camera",
                             "scene_sandbox_aim_from_camera")
-# Riggable characters, appended strictly after 168:
-#   rig_control: value = placed index, pose[0] = control id (rig_pose.CONTROL_IDS
-#                order), pose[1] = degrees (clamped to the control's range)
-#   rig_bone: value = placed index, pose[0] = bone key (bit 31 set),
-#             pose[1..3] = pitch, yaw, roll degrees (all zero removes it)
-#   rig_reset: value = placed index, pose[0] = 0 resets every quick control
-#              and bone override (the base preset stays), otherwise a bone key
-#              whose override is removed
-#   rig_preset: value = placed index, pose[0] = base preset (0 bind, 1 idle)
-# Exact ids: 169 rig_control, 170 rig_bone, 171 rig_reset, 172 rig_preset.
 SANDBOX_RIG_ACTIONS = ("scene_sandbox_rig_control", "scene_sandbox_rig_bone",
                        "scene_sandbox_rig_reset", "scene_sandbox_rig_preset")
-# Animation clips, appended strictly after 172:
-#   rig_clip: value = placed index, pose[0] = clip id (vnmclip FNV-1a of the
-#             lowercase path; 0 stops the clip), pose[1] = time (s),
-#             pose[2] = speed (0.25..2), pose[3] = flags (1 loop, 2 in place,
-#             4 paused), pose[4] = 1 merges a scrub / speed gesture into the
-#             previous step of the same character
-#   rig_freeze: value = placed index, pose[0] = token, pose[1] = slot,
-#               pose[2] = total bones (0..64), pose[3] = bone key,
-#               pose[4..6] = pitch, yaw, roll. One event per frozen bone; the
-#               last slot commits the whole freeze as one undo step.
-# Exact ids: 173 rig_clip, 174 rig_freeze.
 SANDBOX_CLIP_ACTIONS = ("scene_sandbox_rig_clip", "scene_sandbox_rig_freeze")
-# Secondary motion (Rig drawer Cloth page), appended strictly after 174:
-#   rig_cloth: value = placed index, pose[0] = flags (1 enabled, 2 freeze),
-#              pose[1..4] = stiffness, damping (0..1), gravity, wind (0..2),
-#              pose[5] = 1 merges a slider drag into the previous step of the
-#              same character
-# Exact id: 175 rig_cloth.
 SANDBOX_CLOTH_ACTIONS = ("scene_sandbox_rig_cloth",)
-# Hands, face and extras (Rig drawer Pose page), appended strictly after 175:
-#   rig_detail: value = placed index, pose[0] = group (0 hands, 1 face,
-#               2 extras), pose[1] / pose[2] = controls 0..3 / 4..7 of the
-#               group as bytes biased by 128, low byte first (exact
-#               integers), pose[3] = 1 merges a slider drag into the previous
-#               step of the same character and group, pose[4..6] = 0;
-#               pose[0] = 5 (6 merges a drag) is the animator's Root instead:
-#               pose[1..3] = x, y, z model units, pose[4..6] = pitch, yaw,
-#               roll degrees
-# Exact id: 176 rig_detail.
 SANDBOX_DETAIL_ACTIONS = ("scene_sandbox_rig_detail",)
 # Limb IK (Rig drawer Pose page and the viewport IK handles), appended strictly
 # after 176:
@@ -182,57 +141,10 @@ SANDBOX_DETAIL_ACTIONS = ("scene_sandbox_rig_detail",)
 #     op 7     legs Limit (pose[1] = 0) or Stretch (1), pose[2..5] = 0
 # Exact id: 177 rig_ik.
 SANDBOX_IK_ACTIONS = ("scene_sandbox_rig_ik",)
-# Appearance (Rig drawer Pose page), appended strictly after 177:
-#   rig_mesh_groups: value = placed index, pose[0] = op (0 set, 1 back to the
-#                    model default), pose[1] = mask bits 0..31, pose[2] = bits
-#                    32..63 (both 0 for a reset), pose[3..6] = 0
-#   rig_prop: value = placed character index, pose[0] = hero prop id
-#             (hero_props.HERO_PROPS index), pose[1..6] = 0; spawns the prop
-#             onto the character's bone, or removes it when already held
-# Exact ids: 178 rig_mesh_groups, 179 rig_prop.
 SANDBOX_APPEARANCE_ACTIONS = ("scene_sandbox_rig_mesh_groups", "scene_sandbox_rig_prop")
-# Animation timeline (the bottom dock's Anim mode), appended strictly after
-# 179. `value` is the target: a placed index for an add / capture, else the
-# strip or key index (0..255). pose[0] is the op:
-#   anim_timeline: op 0 duration pose[1] (1..300 s); op 1 playhead pose[1]
-#                  (0..duration, session only, no Undo step); op 2 loop
-#                  pose[1] (0 / 1); pose[2..6] = 0
-#   anim_clip: op 0 add a strip on the character at `value`: pose[1] clip id
-#              (exact integer), pose[2] start, pose[3] length (>= 0.05 s),
-#              pose[4] speed (0.25..2), pose[5] flags (1 loop, 2 in place),
-#              pose[6] = 0; op 1 edit strip `value`: pose[1] start,
-#              pose[2] length, pose[3] trim in, pose[4] speed, pose[5] flags,
-#              pose[6] = 1 merges a drag into the previous step; op 2 delete
-#              strip `value`, pose[1..6] = 0
-#   anim_pose_key / anim_move_key: op 0 key the object at `value` at
-#              pose[1] seconds (a character's pose layers / any object's
-#              transform and a light's look); op 1 retime key `value` to
-#              pose[1], pose[6] = 1 merges a drag; op 2 set key `value`'s
-#              easing to pose[1] (0 linear, 1 smooth, 2 step); op 3 delete
-#              key `value`; op 4 (the Curves dock) set graph channel pose[1]
-#              of key `value` to pose[2] (anim_timeline.MOVE_CHANNELS, or a
-#              face detail index), pose[6] = 1 merges a drag. Unused values
-#              are 0.
-# Exact ids: 180 anim_timeline, 181 anim_clip, 182 anim_pose_key,
-# 183 anim_move_key.
 SANDBOX_ANIM_ACTIONS = ("scene_anim_timeline", "scene_anim_clip", "scene_anim_pose_key",
                         "scene_anim_move_key")
-# Light softness (Scene drawer Light inspector), appended strictly after 183:
-#   set_softness: value = placed index, pose[0] = softness 0..1 (Blender's
-#                 light radius / spot blend); keyed like radius and cones.
-# Exact id: 184 set_softness.
 SANDBOX_LIGHT_ACTIONS = ("scene_sandbox_set_softness",)
-# Filmmaker pack (Scene drawer character inspector and Rig drawer Pose page),
-# appended strictly after 184:
-#   add_three_point_rig: value = placed character index, pose[0] = mood
-#                        (0 studio neutral, 1 warm noir, 2 cool rim),
-#                        pose[1..6] = 0; adds Key, Fill and Rim in one step
-#   rig_mirror: value = placed character index, pose[0..6] = 0; mirrors the
-#               pose left to right in one step
-#   rig_pose_lib: value = placed character index, pose[0] = op (0 apply,
-#                 1 save the current pose, 2 delete a saved pose), pose[1] =
-#                 library pose id (0..65535; 0 for a save), pose[2..6] = 0
-# Exact ids: 185 add_three_point_rig, 186 rig_mirror, 187 rig_pose_lib.
 SANDBOX_FILMMAKER_ACTIONS = ("scene_sandbox_add_three_point_rig", "scene_sandbox_rig_mirror",
                              "scene_sandbox_rig_pose_lib")
 # Cinematography pack (Camera drawer and the Effects drawer's Citadel DOF),
@@ -268,43 +180,8 @@ CINEMA_ACTIONS = ("set_framing_guide", "set_camera_look_at", "set_camera_focus_t
 #                       0.1..10, pose[4] CP1 radius 0..2000); unused values 0
 # Exact ids: 192 scene_anim_fx_add, 193 scene_anim_fx_edit.
 STAGE_FX_ACTIONS = ("scene_anim_fx_add", "scene_anim_fx_edit")
-# Prop attachment (the Scene drawer's Attachment section on a placed prop),
-# appended strictly after 193:
-#   scene_sandbox_attach: value = rig_pose.encode_attach_request(index, op,
-#                         parent, target): the prop's placed index, op 0
-#                         detach / 1 attach, the character's placed index and
-#                         the socket (0..4, rig_pose.ATTACH_POINTS) or bone key
-#                         (bit 31 set); pose[0..5] = position and angles,
-#                         pose[6] = scale: bone-local on attach (Snap to bone
-#                         zeroes them, Keep world pose keeps the prop in
-#                         place), world on detach (baked so nothing jumps).
-#                         One Undo step either way.
-# Exact id: 194 scene_sandbox_attach.
 SANDBOX_ATTACH_ACTIONS = ("scene_sandbox_attach",)
-# Multi-camera cut switcher (the Anim dock's Camera lane, dolly.camera_cuts),
-# appended strictly after 194:
-#   scene_anim_camera: value = camera id 0..7, pose[0] = op: 0 edit that
-#                      camera (its keys become the edited path), 1 add the
-#                      next camera and edit it (value 0), 2 delete that camera
-#                      (never Cam A) with its cut strips; pose[1..6] = 0
-#   scene_anim_cut: pose[0] = op: 0 add a cut of camera `value` at pose[1] s
-#                   for pose[2] s; 1 move / trim cut `value` (0..31) to
-#                   pose[1] start, pose[2] length, pose[6] = 1 merges a drag;
-#                   2 switch cut `value` to camera pose[1]; 3 split cut
-#                   `value` at pose[1] s; 4 delete cut `value`; 5 blend cut
-#                   `value` in over pose[1] s (0..5, 0 = a hard cut) with ease
-#                   pose[2] (0 linear, 1 smooth, 2 ease in, 3 ease out),
-#                   pose[6] = 1 merges a drag. Unused 0.
-# Every edit is one Undo step (a merged drag included).
-# Exact ids: 195 scene_anim_camera, 196 scene_anim_cut.
 CAMERA_CUT_ACTIONS = ("scene_anim_camera", "scene_anim_cut")
-# Stage settings (the Scene drawer, Stage sessions only), appended strictly
-# after 196:
-#   set_stage_map_events: value 1 pauses the live map's events (the default:
-#                         passive soul payouts and soul crates stay off), 0
-#                         resumes them; no pose. Published back as bit 3 of
-#                         scene_appearance_flags.
-# Exact id: 197 set_stage_map_events.
 STAGE_SETTING_ACTIONS = ("set_stage_map_events",)
 EXTRA_ACTIONS += (SANDBOX_ACTIONS + SANDBOX_WORKFLOW_ACTIONS + SANDBOX_RIG_ACTIONS
                   + SANDBOX_CLIP_ACTIONS + SANDBOX_CLOTH_ACTIONS + SANDBOX_DETAIL_ACTIONS
@@ -312,26 +189,8 @@ EXTRA_ACTIONS += (SANDBOX_ACTIONS + SANDBOX_WORKFLOW_ACTIONS + SANDBOX_RIG_ACTIO
                   + SANDBOX_LIGHT_ACTIONS + SANDBOX_FILMMAKER_ACTIONS
                   + CINEMA_ACTIONS + STAGE_FX_ACTIONS + SANDBOX_ATTACH_ACTIONS
                   + CAMERA_CUT_ACTIONS + STAGE_SETTING_ACTIONS)
-# Stage Export drawer:
-#   set_video_sfx_ref: value 1 writes the reference SFX track
-#                      (<stem>_sfx_ref.wav + <stem>_sfx_cues.json, stage_sfx)
-#                      after a Stage take, 0 skips it; no pose. Stage only.
-#                      Published back as bit 2 of camera_export_flags.
-# Exact id: 198 set_video_sfx_ref.
 STAGE_EXPORT_ACTIONS = ("set_video_sfx_ref",)
 EXTRA_ACTIONS += STAGE_EXPORT_ACTIONS
-# Scene drawer Sky and fog (weather.WeatherSettings fog_* and sky_* fields), appended
-# strictly after 198 (dolly_editor.hpp SetFogColor..ResetAtmosphere):
-#   set_fog_color: value 0, pose[0..2] the colour (0..1), pose[3] 1 merges a
-#                  picker drag into one Undo step
-#   set_fog_opacity: value 0..100 (percent)
-#   set_fog_start / set_fog_end: value in world units
-#   set_sky: value the sky choice (skybox.SKY_IDS order)
-#   set_sky_yaw: value 0..360 degrees; set_sky_exposure: value 0.1..4
-#   reset_atmosphere: value 0 resets the fog layer, 1 the sky
-# Exact ids: 199 set_fog_color, 200 set_fog_opacity, 201 set_fog_start,
-# 202 set_fog_end, 203 set_sky, 204 set_sky_yaw, 205 set_sky_exposure,
-# 206 reset_atmosphere.
 ATMOSPHERE_ACTIONS = ("set_fog_color", "set_fog_opacity", "set_fog_start", "set_fog_end",
                       "set_sky", "set_sky_yaw", "set_sky_exposure", "reset_atmosphere")
 EXTRA_ACTIONS += ATMOSPHERE_ACTIONS
@@ -347,26 +206,6 @@ EXTRA_ACTIONS += ATMOSPHERE_ACTIONS
 # Exact id: 207 set_camera_ease.
 CAMERA_EASE_ACTIONS = ("set_camera_ease",)
 EXTRA_ACTIONS += CAMERA_EASE_ACTIONS
-# Anim timeline clipboard (the Anim dock's Ctrl+C / Ctrl+V / Ctrl+D),
-# appended strictly after 207 (dolly_editor.hpp SceneAnimClipboard):
-#   scene_anim_clipboard: value = op: 0 begin (clears the staged selection),
-#                         1 stage items: pose[0] = kind (1 clip strip, 2 pose
-#                         key, 3 move key, 5 FX cue, 8 cut strip), pose[1] =
-#                         the first index (a multiple of 240), pose[2..6] =
-#                         48-bit index masks (bit b of pose[2 + j] stages index
-#                         pose[1] + 48 j + b); 2 copy the staged items into
-#                         the editor clipboard; 3 paste the clipboard at
-#                         pose[0] seconds; 4 duplicate the staged items
-#                         (FX cues at their own times on new FX tracks, strips
-#                         right after the selection end, keys at the playhead
-#                         pose[0] or 0.25 s later); 5 batch-set easing pose[0]
-#                         (0..2) on staged keys; 6 reverse staged key times;
-#                         7 space 3+ staged keys evenly per track; 8 scale
-#                         staged key times by pose[0] (0.25..4.0, != 1.0);
-#                         9 paste single-object clipboard onto target uid
-#                         pose[1] at pose[0] seconds. Unused values 0.
-#                         Each mutating op is one Undo step.
-# Exact id: 208 scene_anim_clipboard.
 ANIM_CLIPBOARD_ACTIONS = ("scene_anim_clipboard",)
 EXTRA_ACTIONS += ANIM_CLIPBOARD_ACTIONS
 # Weather surface extras (the Scene drawer's Lens and Weather sections), appended
@@ -379,14 +218,6 @@ EXTRA_ACTIONS += ANIM_CLIPBOARD_ACTIONS
 # Exact ids: 209 set_lens_motion_reaction, 210 set_wet_ground.
 SURFACE_ACTIONS = ("set_lens_motion_reaction", "set_wet_ground")
 EXTRA_ACTIONS += SURFACE_ACTIONS
-# Browse FX favorites, appended strictly after 210 (dolly_editor.hpp
-# SceneAnimFxFavorite):
-#   scene_anim_fx_favorite: value = row id in vpk_particles.idx; no pose.
-#                           Toggles the effect's star (vpk_particles.
-#                           toggle_favorite rewrites user_fx_favorites.json and
-#                           the index, which the popup reloads). Not an Undo
-#                           step: favorites are user settings, not the shot.
-# Exact id: 211 scene_anim_fx_favorite.
 STAGE_FX_FAVORITE_ACTIONS = ("scene_anim_fx_favorite",)
 EXTRA_ACTIONS += STAGE_FX_FAVORITE_ACTIONS
 # Placed object rename, appended strictly after 211 (dolly_editor.hpp
@@ -397,22 +228,6 @@ EXTRA_ACTIONS += STAGE_FX_FAVORITE_ACTIONS
 # Exact id: 212 scene_sandbox_rename.
 SANDBOX_RENAME_ACTIONS = ("scene_sandbox_rename",)
 EXTRA_ACTIONS += SANDBOX_RENAME_ACTIONS
-# Anim timeline audio and Face Capture (the Anim dock's M menu and the Rig
-# drawer's Face Cap button), appended strictly after 212 (dolly_editor.hpp
-# SceneAnimAudio, SceneOpenFaceCapture):
-#   scene_anim_audio: value 0, pose[0] = op (ANIM_AUDIO_OPS):
-#                     0 import audio (the desktop file picker), 1 add a marker
-#                     at pose[1] s, 2 remove marker int(pose[1]), 3 toggle Snap
-#                     to beats, 4 auto-detect beats, 5 set gain pose[1] dB
-#                     (-36..12, a drag merges into one Undo step), 6 toggle
-#                     Mute, 7 toggle Include in MP4 export, 8 clear the audio,
-#                     9 live playback sync: pose[1] playing 0 / 1, pose[2] the
-#                     playhead s, pose[3..4] the loop start / end (end <= start:
-#                     no loop). Ops 1..8 are each one Undo step; 0 commits when
-#                     a file is chosen; 9 never touches the shot.
-#   scene_open_face_capture: value 0, no pose. Opens (or lifts) the desktop
-#                            Face Capture window.
-# Exact ids: 213 scene_anim_audio, 214 scene_open_face_capture.
 ANIM_AUDIO_ACTIONS = ("scene_anim_audio", "scene_open_face_capture")
 ANIM_AUDIO_OPS = ("import", "add_marker", "remove_marker", "toggle_snap", "detect_beats",
                   "set_gain", "toggle_mute", "toggle_export", "clear", "playback",
@@ -421,47 +236,10 @@ ANIM_AUDIO_OPS = ("import", "add_marker", "remove_marker", "toggle_snap", "detec
                   "scan_sounds", "drop_sound", "drop_convo", "audition_sound",
                   "remove_clip", "move_clip")
 EXTRA_ACTIONS += ANIM_AUDIO_ACTIONS
-# Scene appearance extras, appended strictly after 214 (dolly_editor.hpp
-# ToggleNoPopIn):
-#   toggle_no_pop_in: value 0, no pose. Toggles journaled draw-distance pop-in
-#                     suppression; published back as bit 4 of scene_appearance_flags.
-# Exact id: 215 toggle_no_pop_in.
 SCENE_APPEARANCE_EXTRA_ACTIONS = ("toggle_no_pop_in",)
 EXTRA_ACTIONS += SCENE_APPEARANCE_EXTRA_ACTIONS
-# Atmosphere extras (B-09), appended strictly after 215:
-#   set_fog_clear_indoors: value 0|1, no pose.
-#   set_sky_tint: value 0, pose[0..2] RGB 0..1, pose[3] merge flag 0|1.
-# Exact ids: 216 set_fog_clear_indoors, 217 set_sky_tint.
 ATMOSPHERE_EXTRA_ACTIONS = ("set_fog_clear_indoors", "set_sky_tint")
 EXTRA_ACTIONS += ATMOSPHERE_EXTRA_ACTIONS
-# Stage Collab (dolly_editor.hpp CollabCommand), appended strictly after 217:
-#   collab_command: pose[0] is the op (COLLAB_OPS), ``value`` and pose[1..4] its
-#   arguments:
-#     0 open_desktop_dialog
-#     1 host_room      value 0 Relay | 1 LAN, pose[1] default role 0 Viewer | 1 Editor
-#     2 join_room      value 0 Relay | 1 LAN, pose[1..4] the room code: up to 24
-#                      ASCII bytes as four little-endian 48-bit integers
-#                      (collab_wire.encode_room_code_chunks); pose[5..6] are 0
-#     3 leave_room     4 copy_code
-#     5 jump_to_peer   value peer id
-#     6 follow_peer    value peer id (0 stops following)
-#     7 set_role       value peer id, pose[1] 0 Viewer | 1 Editor
-#     8 workshop_mode  value default role 0 | 1, pose[1] apply to existing 0 | 1
-#     9 kick_peer      value peer id
-#     10 summon_all
-#     11 drag_lock     value uid, pose[1] 1 acquire | 0 release
-#     12 copy_peer_timeline   value peer id: copy tl:<peer>:* into this user's
-#                             own timeline (one Undo step)
-#     13 push_timeline_all    value 0, host only: every peer copies the host's
-#                             timeline (stage:timeline_push)
-#     14 set_display_name     value 0: pose[1..4] the name (24 ASCII bytes, the
-#                             room-code chunks); value 1: back to the Steam name
-#     15 set_passcode         value 0, pose[1..4] the passcode (24 ASCII bytes;
-#                             empty clears it) for the next host / join
-#     16 set_timeline_mirror  value 1 on | 0 off (mirror the followed peer's timeline)
-#     17 set_local_playback   value playing 0|1, pose[1] playhead_s, pose[2] loop
-#                             0|1, pose[3] duration_s (broadcast in presence)
-# Exact id: 218 collab_command.
 COLLAB_ACTIONS = ("collab_command",)
 COLLAB_OPS = ("open_desktop_dialog", "host_room", "join_room", "leave_room", "copy_code",
               "jump_to_peer", "follow_peer", "set_role", "workshop_mode", "kick_peer",
@@ -469,11 +247,6 @@ COLLAB_OPS = ("open_desktop_dialog", "host_room", "join_room", "leave_room", "co
               "set_passcode", "set_timeline_mirror", "set_local_playback")
 EXTRA_ACTIONS += COLLAB_ACTIONS
 COLLAB_COMMAND_ACTION_ID = 218
-# Wave 1 closeout actions, appended strictly after 218:
-#   219 toggle_auto_exposure_lock: value 0, no pose (scene_appearance_flags bit 5).
-#   220 set_exposure_pin: value 0 (auto/restore) or 0.1..4.0 (scene_appearance_flags bit 6).
-#   221 set_video_clean_world_plate: value 0|1 (camera_export_flags bit 3).
-#   222 set_video_layer_sky: value 0|1 (camera_export_flags bit 4).
 EXPOSURE_AND_PLATE_ACTIONS = (
     "toggle_auto_exposure_lock",
     "set_exposure_pin",
@@ -481,13 +254,6 @@ EXPOSURE_AND_PLATE_ACTIONS = (
     "set_video_layer_sky",
 )
 EXTRA_ACTIONS += EXPOSURE_AND_PLATE_ACTIONS
-# B-14 Post-FX drawer (dolly.post_fx), appended strictly after 222:
-#   223 set_post_fx_toggle:     value effect (post_fx.TOGGLES index), pose[0] 0|1.
-#   224 set_post_fx_scalar:     value control (post_fx.PARAMS index), pose[0] the new value.
-#   225 set_post_fx_warp_mode:  value 0 off | 1 fisheye | 2 panini.
-#   226 set_post_fx_lut_preset: value preset (post_fx.PRESETS index; 5 custom).
-#   227 browse_post_fx_lut:     value 0: pick a .cube on the desktop and import it.
-#   228 reset_post_fx:          value 0: every effect back to the defaults (off).
 POST_FX_ACTIONS = (
     "set_post_fx_toggle",
     "set_post_fx_scalar",
@@ -497,12 +263,6 @@ POST_FX_ACTIONS = (
     "reset_post_fx",
 )
 EXTRA_ACTIONS += POST_FX_ACTIONS
-# B-11 live FX filter (dolly.fx_filter), appended strictly after 228. A system
-# travels as its 64-bit resource id in two exact 32-bit halves (fx_filter.split_hash):
-#   229 set_fx_hidden:    value the row index, pose[0] 0|1, pose[1] hash_lo, pose[2] hash_hi.
-#   230 set_fx_solo:      value 0 clear | 1 set, pose[0] hash_lo, pose[1] hash_hi.
-#   231 set_fx_hide_all:  value 0|1 (also journals r_drawparticles).
-#   232 reset_fx_filter:  value 0: every hide, the solo and Hide all off.
 FX_FILTER_ACTIONS = (
     "set_fx_hidden",
     "set_fx_solo",
@@ -510,19 +270,6 @@ FX_FILTER_ACTIONS = (
     "reset_fx_filter",
 )
 EXTRA_ACTIONS += FX_FILTER_ACTIONS
-# B-12 replay loop region and bookmarks (dolly.demo_loop), appended strictly
-# after 232. None touches the shot or Undo:
-#   233 set_loop_in:           value the tick, or -1 to clear In.
-#   234 set_loop_out:          value the tick, or -1 to clear Out.
-#   235 toggle_loop_region:    value 0 off | 1 on | 2 toggle.
-#   236 clear_loop_region:     value 0.
-#   237 set_loop_range:        value 0, pose[0] In, pose[1] Out (one bracket drag).
-#   238 set_demo_marker:       value the tick, pose[0] colour 0..7, pose[1..6] the
-#                              label (demo_workspace_wire.pack_label_pose; all
-#                              zero = an automatic "Mark N").
-#   239 remove_demo_marker:    value the tick.
-#   240 set_export_loop_range: value 0 | 1 ("Use In/Out range", session only).
-#   241 dismiss_demo_resume:   value 0.
 DEMO_WORKSPACE_ACTIONS = (
     "set_loop_in",
     "set_loop_out",
@@ -535,51 +282,18 @@ DEMO_WORKSPACE_ACTIONS = (
     "dismiss_demo_resume",
 )
 EXTRA_ACTIONS += DEMO_WORKSPACE_ACTIONS
-# Speed curve (the Curves dock's Speed group, dolly.speed_curve), appended
-# strictly after 241:
-#   242 scene_anim_speed: pose[0] = op: 0 add a key at pose[1] s (pose[2] =
-#                         speed 0.05..4, or 0 for the curve's value there;
-#                         pose[3] = ease 0 linear / 1 smooth / 2 step); 1 move
-#                         key `value` to pose[1] s, pose[2] x (pose[6] = 1
-#                         merges a drag); 2 set key `value`'s ease to pose[1];
-#                         3 delete key `value`; 4 reset to a constant 1.0x.
-#                         Unused 0; each one Undo step.
 SPEED_ACTIONS = ("scene_anim_speed",)
 EXTRA_ACTIONS += SPEED_ACTIONS
-# Sub-frame motion blur (the Export drawer's Motion blur row, dolly.shutter),
-# appended strictly after 242:
-#   243 set_video_shutter_samples: value = 1 (Off) / 4 / 8 / 16 / 32
-#   244 set_video_shutter_angle:   value = 90 / 180 / 360
-# Neither one changes Fixed-step; the row is inert without it.
 SHUTTER_ACTIONS = ("set_video_shutter_samples", "set_video_shutter_angle")
 EXTRA_ACTIONS += SHUTTER_ACTIONS
-# The camera-preview PiP's in-PiP aim / FOV edit (B-16), appended strictly
-# after 244:
-#   245 pip_camera_edit: value = camera id 0..7; pose[0] op
-#       0 edit key pose[1] (pose[6] its expected time), 1 insert a key at
-#       pose[1] s (pose[6] 0) then nudge it; pose[2] dpitch, pose[3] dyaw
-#       (degrees), pose[4] framing factor (0 unchanged, else 0.25..4),
-#       pose[5] merge token (0 one Undo step; a wheel burst shares a token).
 PIP_ACTIONS = ("pip_camera_edit",)
 EXTRA_ACTIONS += PIP_ACTIONS
 PIP_OP_EDIT_KEY = 0
 PIP_OP_INSERT_AND_EDIT = 1
-# Replay-to-Stage animated span lift (L2-02 + L4-08), appended strictly after 245:
-#   246 replay_lift_to_stage: value = filter_mode (0 Near camera, 1 Selected, 2 All);
-#       pose[0] start_tick (0 = auto from Replay In/Out or 3.0s window),
-#       pose[1] end_tick (0 = auto), pose[2] selected_handle (0 = auto).
 REPLAY_LIFT_ACTIONS = ("replay_lift_to_stage",)
 EXTRA_ACTIONS += REPLAY_LIFT_ACTIONS
-# Parametric physical camera rigs (L3-19), appended strictly after 246:
-#   247 apply_camera_rig: value 0; pose[0] rig type (1 Rail, 2 Crane, 3 Orbit,
-#       4 Tripod), pose[1] ease (0 Linear, 1 Ease in-out, 2 Ease in, 3 Ease out),
-#       pose[2] duration, pose[3] radius/length/boom, pose[4] sweep, pose[5] lift Z,
-#       pose[6] samples (0 = auto).
 CAMERA_RIG_ACTIONS = ("apply_camera_rig",)
 EXTRA_ACTIONS += CAMERA_RIG_ACTIONS
-# Keyframable Stage constraints & 1-click prop hand-off (L2-07), strictly after 247:
-#   248 scene_stage_constraint: value = slave index (0..63) or constraint id;
-#       pose[0] op (0 add, 1 handoff, 2 set influence, 3 toggle mute, 4 remove, 5 bake).
 STAGE_CONSTRAINT_ACTIONS = ("scene_stage_constraint",)
 EXTRA_ACTIONS += STAGE_CONSTRAINT_ACTIONS
 CONSTRAINT_OP_ADD = 0
@@ -589,16 +303,12 @@ CONSTRAINT_OP_TOGGLE_MUTE = 3
 CONSTRAINT_OP_REMOVE = 4
 CONSTRAINT_OP_BAKE = 5
 STAGE_CONSTRAINT_OPS = ("add", "handoff", "set_influence", "toggle_mute", "remove", "bake")
-# Live Play-Hero take recorder (L2-13), strictly after 248 (Stage only):
-#   249 scene_hero_take: value = actor index (0..63), pose[0] op (0 start, 1 stop & bake, 2 cancel).
 HERO_TAKE_ACTIONS = ("scene_hero_take",)
 EXTRA_ACTIONS += HERO_TAKE_ACTIONS
 HERO_TAKE_OP_START = 0
 HERO_TAKE_OP_STOP_BAKE = 1
 HERO_TAKE_OP_CANCEL = 2
 HERO_TAKE_OPS = ("start", "stop_bake", "cancel")
-# Deterministic ragdoll pose settle (L2-14), strictly after 249 (Stage only):
-#   250 scene_ragdoll_settle: value = actor index (0..63), pose[0] preset (0..4), pose[1] strength.
 RAGDOLL_SETTLE_ACTIONS = ("scene_ragdoll_settle",)
 EXTRA_ACTIONS += RAGDOLL_SETTLE_ACTIONS
 RAGDOLL_PRESETS = ("drop", "forward", "back", "left", "right")
@@ -618,30 +328,18 @@ WAVE2_ACTIONS = (
     "scene_pose_library_v2",
 )
 EXTRA_ACTIONS += WAVE2_ACTIONS
-# The last native action id (dolly_editor.hpp kEditorActionLast);
-# tests check ``(editor_actions.ACTION_ORDER + EXTRA_ACTIONS)[LAST_ACTION]``.
 LAST_ACTION = 256
-# EditorConfig.flags: bit 0 invert Y, bits 8..10 the motion-blur samples code,
-# bits 11..12 the shutter angle code (dolly.shutter; dolly_editor.hpp
-# kEditorConfigShutterSamplesShift / kEditorConfigShutterAngleShift).
 CONFIG_SHUTTER_SAMPLES_SHIFT = 8
 CONFIG_SHUTTER_ANGLE_SHIFT = 11
 
-# Optional completion signal in the unused mapping tail; existing offsets stay fixed.
 CINEMATIC_OFFSET = 2 * 1024 * 1024 + 60000
 CINEMATIC_STATUS = struct.Struct("<8s5I")
 
-# Optional session-only debug view block in the unused mapping tail after
-# cinematic status; existing offsets and layouts stay fixed.
 DEBUG_VIEW_OFFSET = 2 * 1024 * 1024 + 60032
 DEBUG_VIEW_ABI = 1
 DEBUG_VIEW_MAGIC = b"DLYDBGV1"
 DEBUG_VIEW_CONFIG = struct.Struct("<8s4I")
 
-# Optional Scene Builder viewport & studio keys after the debug view block:
-# the 6 Move / Rotate / Scale / X / Y / Z chords + 6 Scene Studio chords
-# (Outliner / Whisper / Search / Drop / Layout / Settings) as (vk, modifiers) pairs.
-# Unpublished, native falls back to G / R / S / X / Y / Z / O / T / K / Shift+D / U / Ctrl+Comma.
 SCENE_KEYS_OFFSET = 2 * 1024 * 1024 + 60064
 SCENE_KEYS_ABI = 1
 SCENE_KEYS_MAGIC = b"DLYSCNK1"
@@ -945,15 +643,11 @@ CAMERA_LIST_HEADER = struct.Struct("<8s8I")
 CAMERA_LIST_ROW = struct.Struct("<3d2I")
 CAMERA_LIST_BYTES = CAMERA_LIST_HEADER.size + CAMERA_LIST_COUNT * CAMERA_LIST_ROW.size
 
-# Optional framing-guide block after the camera list; enabled state only.
 FRAMING_GRID_OFFSET = 2 * 1024 * 1024 + 24424
 FRAMING_GRID_ABI = 1
 FRAMING_GRID_MAGIC = b"DLYGRID1"
 FRAMING_GRID = struct.Struct("<8s4I")
 
-# Optional live level-view block after the framing guide. Carries the binding
-# plus the project's normal framing, so the native side can level the live
-# paused camera without a round trip through Python.
 LEVEL_VIEW_OFFSET = 2 * 1024 * 1024 + 24448
 LEVEL_VIEW_ABI = 1
 LEVEL_VIEW_MAGIC = b"DLYLEVL1"
@@ -969,8 +663,8 @@ EXTRA_KEYS = struct.Struct("<8s6I")
 assert EXTRA_KEYS_OFFSET + EXTRA_KEYS.size <= 2 * 1024 * 1024 + 61440
 
 # Reserved SHM byte range after object status (ABI-stable gap matching dolly_editor.hpp).
-OBJECT_CONFIG_BYTES = 32 + 8 + 64 * 40          # EditorObjectConfig
-OBJECT_STATUS_BYTES = 32                          # EditorObjectStatus
+OBJECT_CONFIG_BYTES = 32 + 8 + 64 * 40
+OBJECT_STATUS_BYTES = 32
 
 
 def pack_debug_view(sequence, view_index, *, available=False, exposure_pin=0.0):
@@ -1337,8 +1031,6 @@ def _uint(value, name):
 # echoes it while the game is connected.
 STAGE_CONFIG_SHIFT = 28
 STAGE_STATUS_FLAG = 128
-# Bits 29..31 carry the Stage fixed-step FPS for an export that runs without the
-# native video recorder (a standalone Players pass): 0 off, 1..5 these rates.
 STAGE_STEP_SHIFT = 29
 STAGE_STEP_FPS = (0, 30, 60, 120, 300, 600)
 
@@ -1419,7 +1111,6 @@ def pack_config(sequence, owner_sequence, ack_event, values):
         raise ValueError("USD camera export must be a boolean")
     if type(values.get("video_sfx_ref", False)) is not bool:
         raise ValueError("Reference SFX export must be a boolean")
-    # The video flags byte is full; further camera formats use their own byte.
     if type(values.get("blender_exporting", False)) is not bool:
         raise ValueError("Blender export state must be a boolean")
     if type(values.get("video_clean_world_plate", False)) is not bool:
@@ -1464,9 +1155,6 @@ def pack_config(sequence, owner_sequence, ack_event, values):
     if type(stage) is not bool:
         raise ValueError("The Stage switch must be a boolean")
     step = stage_step_bits(values.get("stage_fixed_step_fps", 0))
-    # Bits 0..15 spawn height, 16 enabled, 17 despawn, 18..21 preset, 22..27
-    # intensity x 20, 28 Stage session (no replay; Replay-only controls hidden),
-    # 29..31 Stage fixed-step FPS code (only meaningful with bit 28).
     confetti = (confetti_height | int(confetti_enabled) << 16 |
                 int(confetti_despawn) << 17 | preset << 18 | min(intensity, 63) << 22
                 | int(stage) << STAGE_CONFIG_SHIFT | (step if stage else 0))
