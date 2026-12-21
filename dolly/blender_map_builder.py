@@ -26,6 +26,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import asdict, dataclass, replace
 import hashlib
 import json
+import logging
 import math
 import os
 from pathlib import Path
@@ -41,6 +42,7 @@ import numpy as np
 from . import seasonal_map, source2viewer
 
 SOURCE_METRES = 0.0254
+LOG = logging.getLogger(__name__)
 ENV_CACHE_VERSION = 6
 MAP_VARIANTS = ("current", "classic_no_snow")
 DEFAULT_VISIBLE_MARGIN_U = 600.0
@@ -232,12 +234,12 @@ def _prepare_clean_gameinfo(game_path: Path, map_name: str, variant: str, stagin
                 _link_or_copy(f, dst_core / f.name)
         _link_or_copy(source_vpk, dst_maps / f"{map_name}.vpk")
         try:
-            seasonal_map.write_skybox_vpk(
+            seasonal_map.build_skybox_override_vpk(
                 src_citadel / "pak01_dir.vpk",
                 dst_citadel / seasonal_map.SKYBOX_VPK_NAME,
             )
-        except Exception:
-            pass
+        except Exception as exc:
+            LOG.warning("Could not build classic skybox override VPK for %s: %s", map_name, exc)
         search_paths = [dst_citadel, dst_core]
         target_vpk = dst_maps / f"{map_name}.vpk"
     else:
@@ -1218,8 +1220,8 @@ def _source_pyr_to_basis(pitch_deg: float, yaw_deg: float, roll_deg: float):
     cy, sy = math.cos(yr), math.sin(yr)
     cr, sr = math.cos(rr), math.sin(rr)
     fwd = (cp * cy, cp * sy, -sp)
-    right = (sr * sp * cy + cr * sy, sr * sp * sy - cr * cy, sr * cp)
-    up = (cr * sp * cy - sr * sy, cr * sp * sy + sr * cy, cr * cp)
+    right = (-sr * sp * cy + cr * sy, -sr * sp * sy - cr * cy, -sr * cp)
+    up = (cr * sp * cy + sr * sy, cr * sp * sy - sr * cy, cr * cp)
     return fwd, right, up
 
 

@@ -13,6 +13,7 @@ Combines:
 """
 from __future__ import annotations
 
+from copy import deepcopy
 from dataclasses import asdict, dataclass
 import json
 import math
@@ -191,14 +192,28 @@ def _euler_pyr_to_quat_wxyz(pitch_deg: float, yaw_deg: float, roll_deg: float) -
     ]
 
 
-def _build_camera_samples(project: Project, fps: float) -> list[dict[str, Any]]:
+def _build_camera_track(project: Project, fps: float) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     has_cam = bool(project.keyframes) or bool(project.camera_cuts)
     samples: list[dict[str, Any]] = []
+    cuts: list[dict[str, Any]] = []
     if has_cam:
         take = camera_export.load_take(project, fps, None, 1.0, None, False)
-        for frame in take.frames:
-            dof_raw = getattr(frame, "dof", None)
-            dof = dof_raw if isinstance(dof_raw, dict) else {}
+        lenses, _dof_notes = camera_export.depth_of_field(project, take.frames)
+        cuts = [{"frame": int(f), "camera": str(name)} for f, name in take.cuts]
+        for idx, frame in enumerate(take.frames):
+            dof_enabled = False
+            focus_distance_u = 256.0
+            fstop = 4.0
+            if lenses is not None and idx < len(lenses) and lenses[idx] is not None:
+                focus_u, aperture_cm = lenses[idx]
+                focus_distance_u = max(1.0, float(focus_u))
+                if float(aperture_cm) > 0.0:
+                    dof_enabled = True
+                    hfov = max(5.0, min(170.0, float(frame.fov)))
+                    focal_mm = 36.0 / (2.0 * math.tan(math.radians(hfov) * 0.5))
+                    fstop = max(0.5, min(64.0, (focal_mm / 10.0) / float(aperture_cm)))
+                else:
+                    fstop = 64.0
             samples.append({
                 "frame": int(frame.frame),
                 "position": [float(v) for v in frame.position[:3]],
@@ -206,9 +221,9 @@ def _build_camera_samples(project: Project, fps: float) -> list[dict[str, Any]]:
                 "yaw": float(frame.angles[1]),
                 "roll": float(frame.angles[2]),
                 "fov": float(frame.fov),
-                "dof_enabled": bool(dof.get("enabled", False)),
-                "focus_distance_u": float(dof.get("focus_distance", 256.0)),
-                "fstop": float(dof.get("fstop", 4.0)),
+                "dof_enabled": dof_enabled,
+                "focus_distance_u": focus_distance_u,
+                "fstop": fstop,
             })
     else:
         pos = [0.0, -240.0, 96.0]
@@ -226,7 +241,21 @@ def _build_camera_samples(project: Project, fps: float) -> list[dict[str, Any]]:
             "focus_distance_u": 256.0,
             "fstop": 4.0,
         })
+    return samples, cuts
+
+
+def _build_camera_samples(project: Project, fps: float) -> list[dict[str, Any]]:
+    samples, _cuts = _build_camera_track(project, fps)
     return samples
+
+
+def _uid_matches(item_uid: Any, obj_uid: Any) -> bool:
+    if item_uid == obj_uid:
+        return True
+    try:
+        return int(item_uid) == int(obj_uid)
+    except (TypeError, ValueError):
+        return False
 
 
 def _extract_bone_keyframes(
@@ -234,56 +263,100 @@ def _extract_bone_keyframes(
     timeline: dict[str, Any],
     fps: float,
 ) -> tuple[list[dict[str, Any]], dict[str, list[dict[str, Any]]]]:
-    root_keys: list[dict[str, Any]] = []
-    bone_keys: dict[str, list[dict[str, Any]]] = {}
+    root_by_frame: dict[int, dict[str, Any]] = {}
+    bone_by_frame: dict[str, dict[int, dict[str, Any]]] = {}
 
-    tracks = (timeline or {}).get("objects") or {}
-    obj_uid = getattr(obj, "uid", "") or getattr(obj, "id", "")
-    obj_track = tracks.get(obj_uid) or tracks.get(str(getattr(obj, "slot", ""))) or {}
+    tl = timeline if isinstance(timeline, dict) else {}
+    obj_uid = getattr(obj, "uid", 0)
+    if obj_uid in (None, ""):
+        obj_uid = getattr(obj, "id", "")
 
-    for mk in obj_track.get("move_keys") or []:
-        t = float(mk.get("time", 0.0))
+    def _record_move(mk: dict[str, Any]) -> None:
+        t = float(mk.get("time_s", mk.get("time", 0.0)))
         frame = int(round(t * fps))
         pos = mk.get("position") or list(obj.position)
         ang = mk.get("angles") or list(obj.angles)
-        scl = mk.get("scale") or [getattr(obj, "scale", 1.0)] * 3
-        if isinstance(scl, (int, float)):
+        scl = mk.get("scale")
+        if scl is None:
+            scl = [float(getattr(obj, "scale", 1.0) or 1.0)] * 3
+        elif isinstance(scl, (int, float)):
             scl = [float(scl)] * 3
-        root_keys.append({
+        root_by_frame[frame] = {
             "frame": frame,
             "position": [float(v) for v in pos[:3]],
             "angles": [float(v) for v in ang[:3]],
             "scale": [float(v) for v in scl[:3]],
-        })
+        }
 
     def _append_bone_pose(bones: dict[str, Any], frame: int) -> None:
         for bone_name, bval in bones.items():
-            if not isinstance(bval, dict):
-                continue
             entry: dict[str, Any] = {"frame": frame}
-            if "quat" in bval and len(bval["quat"]) == 4:
-                q = bval["quat"]
-                entry["quat_wxyz"] = [float(q[0]), float(q[1]), float(q[2]), float(q[3])]
-            elif "angles" in bval and len(bval["angles"]) >= 3:
-                a = bval["angles"]
-                entry["quat_wxyz"] = _euler_pyr_to_quat_wxyz(a[0], a[1], a[2])
-            if "pos" in bval and len(bval["pos"]) >= 3:
-                p = bval["pos"]
-                entry["pos_u"] = [float(p[0]), float(p[1]), float(p[2])]
+            if isinstance(bval, (list, tuple)) and len(bval) >= 3:
+                entry["quat_wxyz"] = _euler_pyr_to_quat_wxyz(float(bval[0]), float(bval[1]), float(bval[2]))
+            elif isinstance(bval, dict):
+                if "quat" in bval and len(bval["quat"]) == 4:
+                    q = bval["quat"]
+                    entry["quat_wxyz"] = [float(q[0]), float(q[1]), float(q[2]), float(q[3])]
+                elif "angles" in bval and len(bval["angles"]) >= 3:
+                    a = bval["angles"]
+                    entry["quat_wxyz"] = _euler_pyr_to_quat_wxyz(float(a[0]), float(a[1]), float(a[2]))
+                if "pos" in bval and len(bval["pos"]) >= 3:
+                    p = bval["pos"]
+                    entry["pos_u"] = [float(p[0]), float(p[1]), float(p[2])]
+            else:
+                continue
             if "quat_wxyz" in entry or "pos_u" in entry:
-                bone_keys.setdefault(str(bone_name), []).append(entry)
+                bone_by_frame.setdefault(str(bone_name), {})[frame] = entry
 
-    for pk in obj_track.get("pose_keys") or []:
-        t = float(pk.get("time", 0.0))
+    # Canonical flat anim_timeline schema: moves[] and poses[] filtered by uid.
+    for mk in tl.get("moves") or ():
+        if isinstance(mk, dict) and _uid_matches(mk.get("uid"), obj_uid):
+            _record_move(mk)
+
+    pose_frames: list[int] = []
+    for pk in tl.get("poses") or ():
+        if not isinstance(pk, dict) or not _uid_matches(pk.get("uid"), obj_uid):
+            continue
+        t = float(pk.get("time_s", pk.get("time", 0.0)))
+        frame = int(round(t * fps))
+        pose_frames.append(frame)
         pose = pk.get("pose") or {}
-        _append_bone_pose(pose.get("bones") or {}, int(round(t * fps)))
+        if isinstance(pose, dict):
+            bones = pose.get("bones")
+            if isinstance(bones, dict):
+                _append_bone_pose(bones, frame)
+    # Zeroed bone overrides are stripped by anim_timeline.validate; emit identity
+    # quaternions at omitted pose-key frames so bones animate cleanly back to rest.
+    for by_frame in bone_by_frame.values():
+        for pf in pose_frames:
+            if pf not in by_frame:
+                by_frame[pf] = {"frame": pf, "quat_wxyz": [1.0, 0.0, 0.0, 0.0]}
 
-    if not bone_keys:
+    # Legacy fallback for synthetic nested timeline["objects"] fixtures.
+    if not root_by_frame and not bone_by_frame and isinstance(tl.get("objects"), dict):
+        tracks = tl["objects"]
+        obj_track = tracks.get(obj_uid) or tracks.get(str(obj_uid)) or tracks.get(str(getattr(obj, "slot", ""))) or {}
+        for mk in obj_track.get("move_keys") or ():
+            if isinstance(mk, dict):
+                _record_move(mk)
+        for pk in obj_track.get("pose_keys") or ():
+            if isinstance(pk, dict):
+                t = float(pk.get("time_s", pk.get("time", 0.0)))
+                pose = pk.get("pose") or {}
+                if isinstance(pose, dict) and isinstance(pose.get("bones"), dict):
+                    _append_bone_pose(pose["bones"], int(round(t * fps)))
+
+    if not bone_by_frame:
         static_pose = getattr(obj, "rig_pose", None) or {}
         bones = static_pose.get("bones") if isinstance(static_pose, dict) else None
         if isinstance(bones, dict):
             _append_bone_pose(bones, 0)
 
+    root_keys = [root_by_frame[f] for f in sorted(root_by_frame)]
+    bone_keys = {
+        name: [by_frame[f] for f in sorted(by_frame)]
+        for name, by_frame in bone_by_frame.items()
+    }
     return root_keys, bone_keys
 
 
@@ -316,7 +389,7 @@ def export_project_to_blender(
     project.validate()
     if progress:
         progress("Evaluating camera path & Stage actors...")
-    cam_samples = _build_camera_samples(project, opts.fps)
+    cam_samples, cam_cuts = _build_camera_track(project, opts.fps)
 
     timeline = project.anim_timeline or {}
     heroes_spec: list[dict[str, Any]] = []
@@ -350,6 +423,8 @@ def export_project_to_blender(
                 "spot_angle_deg": float(getattr(obj, "outer_cone", 42.0) or 42.0) * 2.0,
             })
             continue
+        if getattr(obj, "is_plume", False) or getattr(obj, "is_fog_volume", False):
+            continue
         actor_positions.append(pos)
         model = str(getattr(obj, "model", "") or "").strip()
         if model:
@@ -367,7 +442,7 @@ def export_project_to_blender(
                 "root_keyframes": root_keys,
                 "bone_keyframes": bone_keys,
             })
-        else:
+        elif model:
             props_spec.append({
                 "name": getattr(obj, "name", "") or Path(model).stem or getattr(obj, "uid", "prop"),
                 "model": model,
@@ -480,6 +555,11 @@ def export_project_to_blender(
                 "width": int(opts.width),
                 "height": int(opts.height),
                 "samples": cam_samples,
+                "cuts": cam_cuts,
+                "initial_camera": (
+                    next((c.name for c in project.cameras if c.id == project.camera_cuts[0].cam_id), "")
+                    if project.camera_cuts and project.cameras else ""
+                ),
             },
             "heroes": heroes_spec,
             "props": props_spec,
@@ -561,9 +641,26 @@ def export_replay_to_blender(
     )
     lifted_project = lifted_out[0] if isinstance(lifted_out, tuple) else lifted_out
     if project.keyframes:
-        lifted_project.keyframes = list(project.keyframes)
+        lifted_project.keyframes = deepcopy(list(project.keyframes))
+    if project.cameras:
+        lifted_project.cameras = deepcopy(list(project.cameras))
+        lifted_project.active_camera_id = int(getattr(project, "active_camera_id", 0) or 0)
     if project.camera_cuts:
-        lifted_project.camera_cuts = list(project.camera_cuts)
+        lifted_project.camera_cuts = deepcopy(list(project.camera_cuts))
+    if project.tracks:
+        lifted_project.tracks = deepcopy(list(project.tracks))
+    if project.speed_keys:
+        lifted_project.speed_keys = deepcopy(list(project.speed_keys))
+    if getattr(project, "cinema", None) is not None:
+        lifted_project.cinema = deepcopy(project.cinema)
+    if getattr(project, "anim_audio", None) is not None and not getattr(lifted_project, "anim_audio", None):
+        lifted_project.anim_audio = deepcopy(project.anim_audio)
+    if hasattr(project, "wave2_camera") and getattr(project, "wave2_camera", None) is not None:
+        lifted_project.wave2_camera = deepcopy(getattr(project, "wave2_camera"))
+    lifted_project.standard_aspect = getattr(project, "standard_aspect", lifted_project.standard_aspect)
+    lifted_project.interpolation = getattr(project, "interpolation", lifted_project.interpolation)
+    lifted_project.rotation_mode = getattr(project, "rotation_mode", lifted_project.rotation_mode)
+    lifted_project.lens_interpolation = getattr(project, "lens_interpolation", lifted_project.lens_interpolation)
     return export_project_to_blender(
         lifted_project,
         destination,

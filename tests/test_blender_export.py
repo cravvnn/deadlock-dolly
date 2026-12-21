@@ -1343,6 +1343,157 @@ print("OK_HERO_RIG")
         self.assertEqual(len(lifted.keyframes), 2)
         mock_exp.assert_called_once()
 
+    def test_wave0_b15_b19_blender_export_fixes(self):
+        """Regression tests for B15 (flat anim_timeline + FNV-1a bones), B16 (DOF), B17 (roll sign),
+        B18 (skybox override VPK), and B19 (plumes/fog volumes, multi-cam replay copy, GUI context,
+        Blender 5.3 F-curve batching + Timeline Markers)."""
+        from unittest.mock import patch
+        from types import SimpleNamespace as NS
+        import subprocess
+        from dolly import anim_timeline, blender_scene_script, camera_export, rig_pose, seasonal_map
+        from dolly.gui import DollyApp
+        from dolly.path import CameraCut, CvarTrack, ShotCamera, SpeedKey, TrackKey
+
+        # B17: _source_pyr_to_basis in BOTH blender_scene_script and blender_map_builder matches camera_export.angle_vectors.
+        for pyr in ((12.0, 45.0, 25.0), (-20.0, -130.0, -35.0), (0.0, 90.0, 90.0)):
+            ref_f, ref_r, ref_u = camera_export.angle_vectors(*pyr)
+            for mod in (blender_scene_script, blender_map_builder):
+                got_f, got_r, got_u = mod._source_pyr_to_basis(*pyr)
+                for a, b in zip(ref_f + ref_r + ref_u, got_f + got_r + got_u):
+                    self.assertAlmostEqual(a, b, places=9, msg=f"{mod.__name__} roll parity failed for {pyr}")
+
+        # B15: flat anim_timeline moves + poses with FNV-1a bone key [pitch, yaw, roll] lists.
+        head_hex = rig_pose.key_text(rig_pose.bone_key("head"))
+        hero = PlacedObject(
+            library_id="haze", kind="prop", name="Haze",
+            model="models/heroes_staging/haze/haze.vmdl_c",
+            position=(10.0, 20.0, 30.0), angles=(0.0, 90.0, 0.0), scale=1.0, uid=7,
+            rig_pose={"preset": "idle", "bones": {head_hex: [5.0, 10.0, 0.0]}},
+        )
+        tl = anim_timeline.validate({
+            "duration_s": 2.0,
+            "loop": False,
+            "moves": [
+                {"uid": 7, "time_s": 0.0, "position": [10.0, 20.0, 30.0], "angles": [0.0, 90.0, 0.0], "scale": 1.0},
+                {"uid": 7, "time_s": 1.0, "position": [90.0, 20.0, 30.0], "angles": [0.0, 135.0, 0.0], "scale": 1.2},
+            ],
+            "poses": [
+                {"uid": 7, "time_s": 0.0, "pose": {"bones": {head_hex: [0.0, 0.0, 0.0]}}},
+                {"uid": 7, "time_s": 1.0, "pose": {"bones": {head_hex: [15.0, -25.0, 5.0]}}},
+            ],
+        })
+        root_keys, bone_keys = blender_export._extract_bone_keyframes(hero, tl, 60.0)
+        self.assertEqual([rk["frame"] for rk in root_keys], [0, 60])
+        self.assertEqual(root_keys[1]["position"], [90.0, 20.0, 30.0])
+        self.assertIn(head_hex, bone_keys)
+        self.assertEqual([bk["frame"] for bk in bone_keys[head_hex]], [0, 60])
+        self.assertEqual(len(bone_keys[head_hex][1]["quat_wxyz"]), 4)
+        self.assertEqual(blender_scene_script._fnv1a_bone_key_hex("head"), head_hex)
+
+        # B16: camera DOF wired through camera_export.depth_of_field().
+        dof_proj = Project(
+            name="DofShot",
+            keyframes=[
+                Keyframe(time=0.0, x=0.0, y=0.0, z=100.0, pitch=0.0, yaw=0.0, roll=15.0, fov=60.0),
+                Keyframe(time=1.0, x=100.0, y=0.0, z=100.0, pitch=0.0, yaw=0.0, roll=15.0, fov=60.0),
+            ],
+            tracks=[
+                CvarTrack("r_depth_of_field", [TrackKey(0.0, 1)]),
+                CvarTrack("r_citadel_depthoffield_enable", [TrackKey(0.0, 1)]),
+                CvarTrack("r_citadel_depthoffield_focus_distance", [TrackKey(0.0, 300.0)]),
+                CvarTrack("r_citadel_depthoffield_aperture_diameter", [TrackKey(0.0, 2.0)]),
+            ],
+        )
+        cam_samples, _cuts = blender_export._build_camera_track(dof_proj, 30.0)
+        self.assertTrue(all(s["dof_enabled"] for s in cam_samples))
+        self.assertAlmostEqual(cam_samples[0]["focus_distance_u"], 300.0, places=3)
+        self.assertLess(cam_samples[0]["fstop"], 3.0)
+
+        # B18: classic_no_snow staging calls build_skybox_override_vpk (not nonexistent write_skybox_vpk).
+        self.assertTrue(callable(getattr(seasonal_map, "build_skybox_override_vpk", None)))
+        self.assertNotIn("write_skybox_vpk", Path(blender_map_builder.__file__).read_text(encoding="utf-8"))
+
+        # B19: GUI scene context resolves Hideout map_name + comp aspect; export_replay_to_blender preserves multi-cam/tracks/speed.
+        fake_app = NS(controller=NS(_stage_map="dl_hideout", standard_aspect=9.0 / 16.0), project=Project())
+        map_name, comp_w, comp_h = DollyApp._blender_scene_context(fake_app)
+        self.assertEqual(map_name, "dl_hideout")
+        self.assertGreater(comp_h, comp_w)
+
+        cam1_kfs = [
+            Keyframe(time=0.0, x=0.0, y=0.0, z=80.0, pitch=0.0, yaw=0.0, roll=0.0, fov=75.0),
+            Keyframe(time=1.0, x=40.0, y=0.0, z=80.0, pitch=0.0, yaw=0.0, roll=0.0, fov=75.0),
+        ]
+        cam1 = ShotCamera(id=0, name="Wide", keyframes=[])
+        cam2 = ShotCamera(id=1, name="Close", keyframes=[
+            Keyframe(time=0.0, x=200.0, y=50.0, z=120.0, pitch=-10.0, yaw=90.0, roll=20.0, fov=45.0),
+            Keyframe(time=1.0, x=220.0, y=50.0, z=120.0, pitch=-10.0, yaw=90.0, roll=20.0, fov=45.0),
+        ])
+        mc_proj = Project(
+            name="MultiCam",
+            keyframes=list(cam1_kfs),
+            cameras=[cam1, cam2],
+            camera_cuts=[
+                CameraCut(cam_id=0, start_s=0.0, duration_s=0.5),
+                CameraCut(cam_id=1, start_s=0.5, duration_s=0.5),
+            ],
+            tracks=list(dof_proj.tracks),
+            speed_keys=[SpeedKey(time_s=0.0, speed=1.0), SpeedKey(time_s=1.0, speed=0.5)],
+            objects=[
+                PlacedObject(library_id="plume", kind="plume", name="Smoke", model="",
+                             position=(0.0, 0.0, 50.0), angles=(0.0, 0.0, 0.0), uid=9),
+                PlacedObject(library_id="fog_volume", kind="fog_volume", name="Fog", model="",
+                             position=(0.0, 0.0, 50.0), angles=(0.0, 0.0, 0.0),
+                             inner_cone=1.0, outer_cone=1.0, uid=10),
+            ],
+        )
+        lifted = Project(name="Lifted", keyframes=[])
+        class _FakeCtrl:
+            def lift_replay_span_to_stage(self, **_kw):
+                return lifted, None
+        with patch.object(blender_export, "export_project_to_blender", return_value=None):
+            blender_export.export_replay_to_blender(_FakeCtrl(), mc_proj, Path("mc.blend"), game_path=Path("C:/Deadlock"))
+        lifted.validate()
+        self.assertEqual(len(lifted.cameras), 2)
+        self.assertEqual(len(lifted.camera_cuts), 2)
+        self.assertEqual(len(lifted.tracks), 4)
+        self.assertEqual(len(lifted.speed_keys), 2)
+
+        # Headless Blender 5.3 integration: verify _build_camera batched F-curves, DOF, CONSTANT cut hold, and Timeline Markers.
+        try:
+            blender_exe, _ver = blender_export.find_blender()
+        except FileNotFoundError:
+            return
+        with tempfile.TemporaryDirectory(prefix="dolly-w05-blend-") as td:
+            out_blend = Path(td) / "mc.blend"
+            res = blender_export.export_project_to_blender(
+                mc_proj,
+                out_blend,
+                game_path=Path(td),
+                options=blender_export.BlenderExportOptions(map_mode="none", fps=30.0),
+            )
+            self.assertEqual(res.props, 0)  # B19: plume & fog_volume not misclassified as props
+            probe = (
+                "import bpy, json\n"
+                "s = bpy.context.scene\n"
+                "cam = s.camera\n"
+                "markers = [(m.name, m.frame, m.camera.name if m.camera else None) for m in s.timeline_markers]\n"
+                "from bpy_extras import anim_utils\n"
+                "cb = anim_utils.action_get_channelbag_for_slot(cam.animation_data.action, cam.animation_data.action_slot)\n"
+                "loc_fc = next(f for f in cb.fcurves if f.data_path == 'location' and f.array_index == 0)\n"
+                "consts = [int(kp.co[0]) for kp in loc_fc.keyframe_points if kp.interpolation == 'CONSTANT']\n"
+                "print('W05_CHECK:' + json.dumps({'dof': cam.data.dof.use_dof, 'markers': markers, 'consts': consts}))\n"
+            )
+            proc = subprocess.run(
+                [str(blender_exe), "--background", str(out_blend), "--python-expr", probe],
+                capture_output=True, text=True, timeout=60,
+            )
+            self.assertEqual(proc.returncode, 0, msg=proc.stdout + "\n" + proc.stderr)
+            line = next(l for l in proc.stdout.splitlines() if l.startswith("W05_CHECK:"))
+            info = json.loads(line.split("W05_CHECK:", 1)[1])
+            self.assertTrue(info["dof"])
+            self.assertTrue(len(info["markers"]) >= 2, msg=info)
+            self.assertTrue(len(info["consts"]) >= 1, msg=info)
+
 
 if __name__ == "__main__":
     unittest.main()

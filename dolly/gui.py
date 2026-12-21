@@ -1582,6 +1582,7 @@ class DollyApp:
         btns.pack(fill="x")
 
         def _confirm():
+            map_name, comp_w, comp_h = self._blender_scene_context()
             result_holder["options"] = blender_export.BlenderExportOptions(
                 render_engine=engine_var.get(),
                 map_variant=variant_var.get(),
@@ -1589,6 +1590,9 @@ class DollyApp:
                 map_texture_max_size=int(tex_var.get()),
                 visible_margin_u=float(margin_var.get()),
                 fps=max(1.0, float(self.video_fps.get() or 60)),
+                width=comp_w,
+                height=comp_h,
+                map_name=map_name,
                 blender_path=blender_var.get().strip(),
             )
             dlg.destroy()
@@ -1605,6 +1609,18 @@ class DollyApp:
         dlg.update_idletasks()
         dlg.wait_window()
         return result_holder.get("options")
+
+    def _blender_scene_context(self) -> tuple[str, int, int]:
+        from . import camera_export
+
+        ctrl = getattr(self, "controller", None)
+        map_name = str(getattr(ctrl, "_stage_map", "") or "").strip()
+        aspect = float(getattr(getattr(self, "project", None), "standard_aspect", 16.0 / 9.0) or (16.0 / 9.0))
+        ctrl_aspect = getattr(ctrl, "standard_aspect", None) if ctrl is not None else None
+        if isinstance(ctrl_aspect, (int, float)) and ctrl_aspect > 0.1:
+            aspect = float(ctrl_aspect)
+        comp_w, comp_h = camera_export.comp_size(aspect)
+        return map_name, int(comp_w), int(comp_h)
 
     def _export_blender(self, destination=None):
         from . import blender_export
@@ -1644,7 +1660,10 @@ class DollyApp:
             if not destination:
                 return
         else:
-            opts = blender_export.BlenderExportOptions(fps=fps)
+            map_name, comp_w, comp_h = self._blender_scene_context()
+            opts = blender_export.BlenderExportOptions(
+                fps=fps, width=comp_w, height=comp_h, map_name=map_name,
+            )
 
         token = self._blender_cancel = threading.Event()
         self._blender_status("Preparing Blender (.blend) export\u2026")

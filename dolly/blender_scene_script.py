@@ -52,9 +52,53 @@ def _source_pyr_to_basis(pitch_deg: float, yaw_deg: float, roll_deg: float):
     cy, sy = math.cos(yr), math.sin(yr)
     cr, sr = math.cos(rr), math.sin(rr)
     fwd = (cp * cy, cp * sy, -sp)
-    right = (sr * sp * cy + cr * sy, sr * sp * sy - cr * cy, sr * cp)
-    up = (cr * sp * cy - sr * sy, cr * sp * sy + sr * cy, cr * cp)
+    right = (-sr * sp * cy + cr * sy, -sr * sp * sy - cr * cy, -sr * cp)
+    up = (cr * sp * cy + sr * sy, cr * sp * sy - sr * cy, cr * cp)
     return fwd, right, up
+
+
+def _fnv1a_bone_key_hex(name: str) -> str:
+    value = 2166136261
+    for byte in name.encode("ascii", errors="ignore").lower():
+        value ^= byte
+        value = (value * 16777619) & 0xFFFFFFFF
+    return f"{(value | 0x80000000):08x}"
+
+
+def _ensure_fcurves(id_block, id_type: str, action_name: str):
+    import bpy
+
+    ad = id_block.animation_data or id_block.animation_data_create()
+    action = ad.action
+    if action is None:
+        action = bpy.data.actions.new(action_name)
+        ad.action = action
+    if hasattr(action, "slots"):
+        from bpy_extras import anim_utils
+
+        slot = getattr(ad, "action_slot", None)
+        if slot is None:
+            slot = action.slots.new(id_type=id_type, name=id_block.name)
+            ad.action_slot = slot
+        return anim_utils.action_ensure_channelbag_for_slot(action, slot).fcurves
+    return action.fcurves
+
+
+def _write_fcurve(fcurves, data_path: str, index: int, frames: list[int], values: list[float],
+                  *, hold_frames: set[int] | frozenset[int] = ()) -> None:
+    if not frames:
+        return
+    fc = fcurves.new(data_path=data_path, index=index)
+    count = len(frames)
+    fc.keyframe_points.add(count)
+    flat = [0.0] * (count * 2)
+    for i in range(count):
+        flat[i * 2] = float(frames[i])
+        flat[i * 2 + 1] = float(values[i])
+    fc.keyframe_points.foreach_set("co", flat)
+    for i, kp in enumerate(fc.keyframe_points):
+        kp.interpolation = "CONSTANT" if frames[i] in hold_frames else "LINEAR"
+    fc.update()
 
 
 def _camera_matrix_native(pos_u, pitch_deg: float, yaw_deg: float, roll_deg: float):
@@ -2195,9 +2239,32 @@ def _build_camera(scene, cam_spec: dict, cam_col):
     if dof_any:
         cam_data.dof.use_dof = True
 
+    cuts = [c for c in (cam_spec.get("cuts") or ()) if isinstance(c, dict) and "frame" in c]
+    cut_frames = {int(c["frame"]) for c in cuts if int(c["frame"]) > first_frame}
+    sample_frames = [int(s.get("frame", 0)) for s in samples]
+    hold_frames = {
+        sample_frames[i - 1]
+        for i in range(1, len(sample_frames))
+        if sample_frames[i] in cut_frames
+    }
+
     cam_obj.rotation_mode = "QUATERNION"
+    loc_x: list[float] = []
+    loc_y: list[float] = []
+    loc_z: list[float] = []
+    rot_w: list[float] = []
+    rot_x: list[float] = []
+    rot_y: list[float] = []
+    rot_z: list[float] = []
+    lens_vals: list[float] = []
+    focus_vals: list[float] = []
+    fstop_vals: list[float] = []
+
+    prev_rot = None
     for sample in samples:
         frame = int(sample.get("frame", 0))
+        if frame in cut_frames:
+            prev_rot = None
         mat = _camera_matrix_native(
             sample["position"],
             float(sample.get("pitch", 0.0)),
@@ -2205,22 +2272,58 @@ def _build_camera(scene, cam_spec: dict, cam_col):
             float(sample.get("roll", 0.0)),
         )
         loc, rot, _ = mat.decompose()
-        cam_obj.location = loc
-        cam_obj.rotation_quaternion = rot
-        cam_obj.keyframe_insert(data_path="location", frame=frame)
-        cam_obj.keyframe_insert(data_path="rotation_quaternion", frame=frame)
+        if prev_rot is not None:
+            rot.make_compatible(prev_rot)
+        prev_rot = rot.copy()
+        loc_x.append(float(loc.x))
+        loc_y.append(float(loc.y))
+        loc_z.append(float(loc.z))
+        rot_w.append(float(rot.w))
+        rot_x.append(float(rot.x))
+        rot_y.append(float(rot.y))
+        rot_z.append(float(rot.z))
 
         hfov = max(5.0, min(170.0, float(sample.get("fov", 75.0))))
-        cam_data.lens = cam_data.sensor_width / (2.0 * math.tan(math.radians(hfov) * 0.5))
-        cam_data.keyframe_insert(data_path="lens", frame=frame)
+        lens_vals.append(cam_data.sensor_width / (2.0 * math.tan(math.radians(hfov) * 0.5)))
 
         if dof_any:
-            focus_m = max(0.05, float(sample.get("focus_distance_u", 256.0)) * SOURCE_METRES)
-            fstop = max(0.5, min(64.0, float(sample.get("fstop", 4.0))))
-            cam_data.dof.focus_distance = focus_m
-            cam_data.dof.aperture_fstop = fstop
-            cam_data.dof.keyframe_insert(data_path="focus_distance", frame=frame)
-            cam_data.dof.keyframe_insert(data_path="aperture_fstop", frame=frame)
+            focus_vals.append(max(0.05, float(sample.get("focus_distance_u", 256.0)) * SOURCE_METRES))
+            fstop_vals.append(max(0.5, min(64.0, float(sample.get("fstop", 4.0)))))
+
+    cam_obj.location = (loc_x[0], loc_y[0], loc_z[0])
+    cam_obj.rotation_quaternion = (rot_w[0], rot_x[0], rot_y[0], rot_z[0])
+    cam_data.lens = lens_vals[0]
+    if dof_any:
+        cam_data.dof.focus_distance = focus_vals[0]
+        cam_data.dof.aperture_fstop = fstop_vals[0]
+
+    obj_fcurves = _ensure_fcurves(cam_obj, "OBJECT", "DollyCameraAction")
+    for idx, vals in enumerate((loc_x, loc_y, loc_z)):
+        _write_fcurve(obj_fcurves, "location", idx, sample_frames, vals, hold_frames=hold_frames)
+    for idx, vals in enumerate((rot_w, rot_x, rot_y, rot_z)):
+        _write_fcurve(obj_fcurves, "rotation_quaternion", idx, sample_frames, vals, hold_frames=hold_frames)
+
+    cam_fcurves = _ensure_fcurves(cam_data, "CAMERA", "DollyCameraDataAction")
+    _write_fcurve(cam_fcurves, "lens", 0, sample_frames, lens_vals, hold_frames=hold_frames)
+    if dof_any:
+        _write_fcurve(cam_fcurves, "dof.focus_distance", 0, sample_frames, focus_vals, hold_frames=hold_frames)
+        _write_fcurve(cam_fcurves, "dof.aperture_fstop", 0, sample_frames, fstop_vals, hold_frames=hold_frames)
+
+    if cuts:
+        seen_marker_frames = set()
+        if all(int(c["frame"]) != first_frame for c in cuts):
+            start_label = str(cam_spec.get("initial_camera") or "Cut_0")
+            m0 = scene.timeline_markers.new(name=start_label, frame=first_frame)
+            m0.camera = cam_obj
+            seen_marker_frames.add(first_frame)
+        for cut in cuts:
+            cut_frame = int(cut["frame"])
+            if cut_frame in seen_marker_frames:
+                continue
+            seen_marker_frames.add(cut_frame)
+            cut_label = str(cut.get("camera") or f"Cut_{cut_frame}")
+            marker = scene.timeline_markers.new(name=cut_label, frame=cut_frame)
+            marker.camera = cam_obj
 
     return cam_obj
 
@@ -4353,6 +4456,18 @@ def _build_heroes(scene, heroes: list[dict], heroes_col, *, map_col=None, lightm
         root_keys = hero.get("root_keyframes") or []
         if root_keys:
             first_mat = None
+            rk_frames: list[int] = []
+            rk_lx: list[float] = []
+            rk_ly: list[float] = []
+            rk_lz: list[float] = []
+            rk_rw: list[float] = []
+            rk_rx: list[float] = []
+            rk_ry: list[float] = []
+            rk_rz: list[float] = []
+            rk_sx: list[float] = []
+            rk_sy: list[float] = []
+            rk_sz: list[float] = []
+            prev_rot = None
             for idx_rk, rk in enumerate(root_keys):
                 frame = int(rk.get("frame", 0))
                 mat = _source_object_matrix_native(
@@ -4363,12 +4478,30 @@ def _build_heroes(scene, heroes: list[dict], heroes_col, *, map_col=None, lightm
                 if idx_rk == 0:
                     first_mat = mat
                 loc, rot, scl = mat.decompose()
-                root.location = loc
-                root.rotation_quaternion = rot
-                root.scale = scl
-                root.keyframe_insert(data_path="location", frame=frame)
-                root.keyframe_insert(data_path="rotation_quaternion", frame=frame)
-                root.keyframe_insert(data_path="scale", frame=frame)
+                if prev_rot is not None:
+                    rot.make_compatible(prev_rot)
+                prev_rot = rot.copy()
+                rk_frames.append(frame)
+                rk_lx.append(float(loc.x))
+                rk_ly.append(float(loc.y))
+                rk_lz.append(float(loc.z))
+                rk_rw.append(float(rot.w))
+                rk_rx.append(float(rot.x))
+                rk_ry.append(float(rot.y))
+                rk_rz.append(float(rot.z))
+                rk_sx.append(float(scl.x))
+                rk_sy.append(float(scl.y))
+                rk_sz.append(float(scl.z))
+            root.location = (rk_lx[0], rk_ly[0], rk_lz[0])
+            root.rotation_quaternion = (rk_rw[0], rk_rx[0], rk_ry[0], rk_rz[0])
+            root.scale = (rk_sx[0], rk_sy[0], rk_sz[0])
+            root_fcurves = _ensure_fcurves(root, "OBJECT", f"DollyRoot_{name}")
+            for idx_c, vals in enumerate((rk_lx, rk_ly, rk_lz)):
+                _write_fcurve(root_fcurves, "location", idx_c, rk_frames, vals)
+            for idx_c, vals in enumerate((rk_rw, rk_rx, rk_ry, rk_rz)):
+                _write_fcurve(root_fcurves, "rotation_quaternion", idx_c, rk_frames, vals)
+            for idx_c, vals in enumerate((rk_sx, rk_sy, rk_sz)):
+                _write_fcurve(root_fcurves, "scale", idx_c, rk_frames, vals)
             hero_pos_native = first_mat.to_translation() if first_mat is not None else root.location
         else:
             mat = _source_object_matrix_native(
@@ -4419,12 +4552,26 @@ def _build_heroes(scene, heroes: list[dict], heroes_col, *, map_col=None, lightm
 
         bone_tracks = hero.get("bone_keyframes") or {}
         if armature_obj is not None and bone_tracks:
-            lookup = {pb.name.casefold(): pb for pb in armature_obj.pose.bones}
+            lookup = {}
+            for pb in armature_obj.pose.bones:
+                lookup[pb.name.casefold()] = pb
+                lookup[_fnv1a_bone_key_hex(pb.name)] = pb
+            arm_fcurves = None
             for bone_name, keys in bone_tracks.items():
                 pb = lookup.get(str(bone_name).casefold())
                 if pb is None:
                     continue
                 pb.rotation_mode = "QUATERNION"
+                q_frames: list[int] = []
+                qw: list[float] = []
+                qx: list[float] = []
+                qy: list[float] = []
+                qz: list[float] = []
+                p_frames: list[int] = []
+                px: list[float] = []
+                py: list[float] = []
+                pz: list[float] = []
+                prev_q = None
                 for bk in keys:
                     frame = int(bk.get("frame", 0))
                     quat = bk.get("quat_wxyz")
@@ -4432,16 +4579,34 @@ def _build_heroes(scene, heroes: list[dict], heroes_col, *, map_col=None, lightm
                         q = Quaternion((float(quat[0]), float(quat[1]), float(quat[2]), float(quat[3])))
                         if q.length > 1e-6:
                             q.normalize()
-                            pb.rotation_quaternion = q
-                            pb.keyframe_insert(data_path="rotation_quaternion", frame=frame)
+                            if prev_q is not None:
+                                q.make_compatible(prev_q)
+                            prev_q = q.copy()
+                            q_frames.append(frame)
+                            qw.append(float(q.w))
+                            qx.append(float(q.x))
+                            qy.append(float(q.y))
+                            qz.append(float(q.z))
                     pos = bk.get("pos_u")
                     if pos and len(pos) == 3:
-                        pb.location = Vector((
-                            float(pos[0]) * SOURCE_METRES,
-                            float(pos[1]) * SOURCE_METRES,
-                            float(pos[2]) * SOURCE_METRES,
-                        ))
-                        pb.keyframe_insert(data_path="location", frame=frame)
+                        p_frames.append(frame)
+                        px.append(float(pos[0]) * SOURCE_METRES)
+                        py.append(float(pos[1]) * SOURCE_METRES)
+                        pz.append(float(pos[2]) * SOURCE_METRES)
+                if q_frames or p_frames:
+                    if arm_fcurves is None:
+                        arm_fcurves = _ensure_fcurves(armature_obj, "OBJECT", f"DollyRig_{name}")
+                    escaped = pb.name.replace("\\", "\\\\").replace('"', '\\"')
+                    if q_frames:
+                        pb.rotation_quaternion = (qw[0], qx[0], qy[0], qz[0])
+                        rpath = f'pose.bones["{escaped}"].rotation_quaternion'
+                        for idx_c, vals in enumerate((qw, qx, qy, qz)):
+                            _write_fcurve(arm_fcurves, rpath, idx_c, q_frames, vals)
+                    if p_frames:
+                        pb.location = Vector((px[0], py[0], pz[0]))
+                        lpath = f'pose.bones["{escaped}"].location'
+                        for idx_c, vals in enumerate((px, py, pz)):
+                            _write_fcurve(arm_fcurves, lpath, idx_c, p_frames, vals)
 
         if armature_obj is not None:
             try:
