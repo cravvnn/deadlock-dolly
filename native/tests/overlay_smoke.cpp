@@ -2070,10 +2070,10 @@ int main(int argc, char** argv) {
             stage_dock_regressions();
             stage_ui_captures(nullptr);
             shift_scroll_dolly_zoom_checks();
-            studio_ui_regressions(nullptr, ImVec2(1280, 720), 1.0f, "720p");
-            studio_ui_regressions(nullptr, ImVec2(1920, 1080), 1.0f, "1080p");
-            studio_ui_regressions(nullptr, ImVec2(2560, 1440), 1.0f, "1440p");
-            studio_ui_regressions(nullptr, ImVec2(3840, 2160), 1.5f, "2160p");
+            kara_modal_regressions(ImVec2(1280, 720), 1.0f, "720p");
+            kara_modal_regressions(ImVec2(1920, 1080), 1.0f, "1080p");
+            kara_modal_regressions(ImVec2(2560, 1440), 1.0f, "1440p");
+            kara_modal_regressions(ImVec2(3840, 2160), 1.5f, "2160p");
             replay_fx_rail_regressions();
             replay_loop_rail_regressions();
             kara_overlay_spec_regressions(nullptr);
@@ -2089,13 +2089,6 @@ int main(int argc, char** argv) {
         }
         if (argc == 3 && std::strcmp(argv[1], "--rail-stage") == 0) {
             stage_ui_captures(argv[2]);
-            return 0;
-        }
-        if (argc == 3 && std::strcmp(argv[1], "--rail-studio") == 0) {
-            studio_ui_regressions(argv[2], ImVec2(1280, 720), 1.0f, "720p");
-            studio_ui_regressions(argv[2], ImVec2(1920, 1080), 1.0f, "1080p");
-            studio_ui_regressions(argv[2], ImVec2(2560, 1440), 1.0f, "1440p");
-            studio_ui_regressions(argv[2], ImVec2(3840, 2160), 1.5f, "2160p");
             return 0;
         }
         if (argc == 2 && std::strcmp(argv[1], "--collab-check") == 0) {

@@ -693,11 +693,8 @@ struct SandboxUiState {
         std::uint32_t preview_uid = 0, preview_id = 0;
         float preview_time = -1;
         int preview_in_place = -1;
-        // The ImGui frame the popup last drew; one not drawn closes it (Classic).
+        // The ImGui frame the popup last drew; one not drawn closes it.
         int frame = -1;
-        // True while embedded inside Unified Studio's Right Rig card so transient
-        // flight/playback/Alt-Tab cancels only pause live preview instead of closing.
-        bool embedded = false;
         // When the popup's own Escape closed it: the editor's Escape that
         // follows must not also close the drawers.
         double escape_at = -1;
@@ -927,8 +924,6 @@ struct RailDesignState {
     };
     std::map<ImGuiID, Number> numbers;
     bool rotation = false, visibility = false, overrides = false, encoder = false;
-    // Stage Export: the take's camera and reference audio files (collapsed by default).
-    bool export_files = false;
     // Camera drawer disclosures (collapsed by default, so the drawer keeps its
     // height until one is opened) and the opacity Viewport guides remembers
     // while the guide is hidden.
@@ -947,9 +942,6 @@ struct RailDesignState {
     bool cam_more_open = false, look_more_open = false;
     bool shader_curves_open = false;
     int pose_lib_mask = 0;       // 0 Full, 1 Upper, 2 Face, 3 Hands (L2-09)
-    int shader_curve_preset = 0; // 0 Exposure, 1 BloomIntensity, 2 DOF_Blur (XG-L3-03)
-    int shader_curve_cat = 0;    // 0 All, 1 Color, 2 Bloom, 3 DOF
-    char shader_curve_search[48]{};
     int cut_attach_role = 0;     // 0 Off, 1 Selected, 2 Victim, 3 Killer, 4 Hero slot (L1-08)
     int cut_attach_point = 0;    // 0 Eyes, 1 Weapon, 2 Bone
     // Default easing for newly captured Move keys from the Anim timeline and
@@ -1205,8 +1197,6 @@ struct RailDesignState {
     int pending_open_tab = -1;
     // Debounce single-frame transient state.busy so clicking controls never blinks 45% alpha.
     double busy_since = 0.0;
-    // Studio card heights (A3): critically-damped springs per card slot (0..2).
-    Spring studio_card_spring[3];
     // Fast-in / slow-out icon ink fade channel for rail buttons (A4).
     float icon_hover[kTabs]{};
     // Replay <-> Stage layout switch state machine:
@@ -1364,9 +1354,6 @@ void clip_browser_frame(RailDesignState& d, bool cancel = false) noexcept;
 // Close the Browse clips popup and end its live preview. Never calls ImGui, so
 // it is safe from a cancel with no ImGui context (dolly_clip_popup.cpp).
 void clip_popup_close(RailDesignState& d) noexcept;
-// Pause the Browse clips live 3D preview & scrub without closing an embedded
-// Studio Clip Browser across transient Alt-Tab, flight, or playback transitions.
-void clip_popup_pause_preview(RailDesignState& d) noexcept;
 // Persist In-Game Settings (Viewport gizmos & Shape Rig toggle) in the scene cache dir.
 void viewport_settings_load(SandboxUiState& sandbox, const std::string& dir);
 void viewport_settings_save(const SandboxUiState& sandbox);

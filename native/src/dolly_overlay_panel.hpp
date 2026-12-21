@@ -109,8 +109,8 @@ public:
     bool rail_enabled() const noexcept { return true; }
     bool rail_drawers_open() const noexcept {
         return rail_selected_ >= 0 || rail_paths_open_ || clip_popup_open() ||
-               studio_drawer_tab_ >= 0 || studio_palette_open_ || studio_settings_open_ ||
-               studio_collab_open_ || studio_fx_filter_open_ || studio_swap_open();
+               studio_palette_open_ || studio_settings_open_ ||
+               studio_collab_open_ || studio_swap_open();
     }
     bool studio_swap_open() const noexcept;
     bool curve_gesture_active() const noexcept {
@@ -130,10 +130,8 @@ public:
     void close_rail_drawers() noexcept {
         rail_selected_ = -1;
         rail_paths_open_ = false;
-        studio_drawer_tab_ = -1;
         studio_palette_open_ = false;
         studio_collab_open_ = false;
-        studio_fx_filter_open_ = false;
     }
     // The editor's Escape: the Browse clips popup closes first (and an Escape
     // its own key handling just used is not spent twice), then the drawers.
@@ -221,35 +219,12 @@ public:
     float rail_body_height(unsigned tab) const noexcept {
         return tab < kRailTabs ? rail_body_height_[tab] : 0.f;
     }
-    // True while a top-rail drawer (or Campaths / Studio modal) owns the screen.
+    // True while a top-rail drawer (or Campaths / overlay modal) owns the screen.
     bool rail_other_drawer_open() const noexcept {
         return (rail_mode_ == 0 && ((rail_selected_ >= 0 && rail_selected_ < 6) ||
                                     rail_selected_ == int(kRailTabSettings))) ||
-               rail_paths_open_ ||
-               studio_drawer_tab_ >= 0 || studio_palette_open_ || studio_collab_open_ ||
-               studio_fx_filter_open_;
+               rail_paths_open_ || studio_palette_open_ || studio_collab_open_;
     }
-    // Kara's Replay/Stage UI is the sole active in-game overlay; legacy Unified
-    // Studio layout only activates when explicitly forced by a legacy test harness.
-    bool studio_layout_active(const EditorSnapshot&) const noexcept {
-        return studio_layout_override_ > 0;
-    }
-    void set_studio_layout(bool enabled) noexcept {
-        studio_layout_override_ = enabled ? 1 : 0;
-        if (enabled) {
-            rail_selected_ = -1;
-            rail_paths_open_ = false;
-        } else {
-            studio_drawer_tab_ = -1;
-            studio_palette_open_ = false;
-            studio_collab_open_ = false;
-            studio_fx_filter_open_ = false;
-        }
-    }
-    bool studio_outliner_open() const noexcept { return studio_outliner_open_; }
-    void set_studio_outliner_open(bool open) noexcept { studio_outliner_open_ = open; }
-    bool studio_library_open() const noexcept { return studio_library_open_; }
-    void set_studio_library_open(bool open) noexcept { studio_library_open_ = open; }
     bool studio_whisper() const noexcept { return anim_whisper_; }
     void set_studio_whisper(bool whisper) noexcept { anim_whisper_ = whisper; }
     bool stage_floor_grid() const noexcept;
@@ -259,28 +234,14 @@ public:
     void set_studio_palette_open(bool open) noexcept { studio_palette_open_ = open; }
     bool studio_settings_open() const noexcept { return studio_settings_open_; }
     void set_studio_settings_open(bool open) noexcept { studio_settings_open_ = open; }
-    // Stage Collab modal (dolly_collab_ui.cpp): Quick Search's glass card with
-    // the room strip, the live peer list and the searchable room actions.
-    // Live FX filter card (Stage, Unified Studio): the Replay FX drawer's
-    // filter widget in a calm pop-out, toggled by SceneKey::FxFilter or Quick
-    // Search. Opening it closes Quick Search, Settings and Collab.
-    bool studio_fx_filter_open() const noexcept { return studio_fx_filter_open_; }
-    // The filter's list well as last drawn (screen px; empty before): 0 the
-    // Replay FX drawer, 1 the Stage card. Rendered-UI regressions click rows.
-    ImVec4 fx_filter_well_rect(bool card) const noexcept {
-        return fx_filter_well_rect_[card ? 1 : 0];
-    }
-    void set_studio_fx_filter_open(bool open) noexcept {
-        studio_fx_filter_open_ = open;
-        if (open)
-            studio_palette_open_ = studio_settings_open_ = studio_collab_open_ = false;
-    }
+    // Live FX filter list well as last drawn (screen px; empty before).
+    ImVec4 fx_filter_well_rect() const noexcept { return fx_filter_well_rect_; }
     bool studio_collab_open() const noexcept { return studio_collab_open_; }
     void set_studio_collab_open(bool open) noexcept {
         studio_collab_open_ = open;
         studio_collab_view_ = 0;
         if (open) {
-            studio_palette_open_ = studio_settings_open_ = studio_fx_filter_open_ = false;
+            studio_palette_open_ = studio_settings_open_ = false;
             studio_collab_focus_ = true;
             studio_collab_cursor_ = 0;
             studio_collab_query_[0] = '\0';
@@ -313,37 +274,18 @@ public:
     // What the Collab surfaces drew this frame (tests and capture probes).
     struct CollabDrawn {
         int frame = -1;
-        unsigned frustums = 0, tags = 0, lock_badges = 0, outliner_badges = 0;
+        unsigned frustums = 0, tags = 0, lock_badges = 0;
         unsigned modal_rows = 0, peer_rows = 0;
-        bool strip_pill = false, view_only_badge = false;
         bool settings_view = false, timeline_banner = false, followers_banner = false;
         unsigned copy_timeline_buttons = 0;
     };
     const CollabDrawn& collab_drawn() const noexcept { return collab_drawn_; }
     std::uint32_t collab_drag_lock_uid() const noexcept { return collab_drag_uid_; }
-    bool studio_rig_mode() const noexcept { return studio_right_tab_ == 1; }
-    int studio_drawer_tab() const noexcept { return studio_drawer_tab_; }
-    void set_studio_drawer_tab(int tab) noexcept { studio_drawer_tab_ = tab; }
-    int studio_deck_page(int tab) const noexcept {
-        return tab >= 0 && tab < 7 ? studio_deck_page_[tab] : 0;
-    }
-    void set_studio_deck_page(int tab, int page) noexcept {
-        if (tab >= 0 && tab < 7)
-            studio_deck_page_[tab] = page;
-    }
-    void set_studio_right_tab(int tab) noexcept { studio_right_tab_ = tab; }
-    // Stage Export's "Camera & audio files" disclosure (tests and preview captures).
-    bool export_files_open() const noexcept;
-    void set_export_files_open(bool open);
     // The Replay Look "Post-processing" disclosure and the Post-FX "Threshold &
     // tint" / "Threshold, tint & dirt" disclosures (tests and preview captures).
     void set_post_fx_open(bool open, bool more = false);
-    // A Studio window as drawn this frame (screen px; empty when hidden):
-    // 0 + Library, 1 Scene Outliner, 2 inspector, 3 tool strip, 4 upward
-    // drawer, 5 Quick Search card.
-    ImVec4 studio_rect(unsigned slot) const noexcept {
-        return slot < 6 ? studio_rects_[slot] : ImVec4();
-    }
+    // Active centered modal card rect as drawn this frame (Quick Search, Settings, or Collab).
+    ImVec4 modal_rect() const noexcept { return modal_rect_; }
     // Smoothed chrome opacity during a tile/gizmo gesture (test + capture probe).
     float rail_chrome_alpha() const noexcept { return rail_chrome_alpha_; }
     bool sandbox_pointer_consumed() const noexcept { return sandbox_pointer_consumed_; }
@@ -986,9 +928,6 @@ private:
     void draw_rig_drawer(const EditorSnapshot& state, bool measuring, bool header = false);
     // The Browse clips popup, drawn after the drawers so it floats on top.
     void draw_clip_popup(const EditorSnapshot& state);
-    // Unified Studio in-place clip browser, embedded inside the Right Rig card.
-    void draw_studio_clip_browser(const EditorSnapshot& state, ImVec2 origin, float width,
-                                  float height);
     // Browse FX, drawn right after the Browse clips popup.
     void draw_fx_browser(const EditorSnapshot& state);
     // Real 3D Stage FX browser embedded as Column 0 of the FX drawer (tab 8).
@@ -1010,7 +949,6 @@ private:
     // still tracks the engine's selection.
     void sync_sandbox_selection(const SceneSandboxConfig& scene, unsigned scene_count,
                                 bool published, double now);
-    void draw_kara_footer(const EditorSnapshot& state, bool record_action = true);
     void draw_kara_transport(const EditorSnapshot& state);
     // B-12 replay loop region and bookmarks (dolly_rail_loop.cpp).
     // Before ##rail-ruler: the bracket handles' InvisibleButtons, drag and
@@ -1565,13 +1503,7 @@ private:
     bool timeline_ruler_scrubbing_ = false;
     float timeline_ruler_scrub_origin_ = 0;
     float curve_scrub_origin_ = 0;
-    // Unified Studio overlay state (dolly_studio_panel.cpp).
-    int studio_layout_override_ = 0;  // 0 Kara Replay/Stage (sole active UI), 1 legacy test-only Studio
-    bool studio_outliner_open_ = true;
-    bool studio_library_open_ = false;
-    int studio_right_tab_ = 0;         // 0 Object, 1 Rig
-    std::uint32_t studio_right_uid_ = 0;
-    int studio_drawer_tab_ = -1;       // -1 closed, else 0..6 (6 = Weather)
+    // Overlay modal, Whisper Bar, and Quick Search state (dolly_studio_panel.cpp).
     bool studio_palette_open_ = false;
     bool studio_palette_focus_ = false;
     bool studio_settings_open_ = false;
@@ -1579,38 +1511,9 @@ private:
     int escape_handled_frame_ = -1;
     char studio_palette_query_[96]{};
     int studio_palette_cursor_ = 0;
-    char studio_outliner_filter_[64]{};
-    int studio_drag_row_ = -1;
-    std::uint32_t studio_menu_uid_ = 0;
-    bool studio_menu_request_ = false;
-    std::uint32_t studio_rename_uid_ = 0;
-    bool studio_rename_request_ = false;
-    bool studio_rename_focus_ = false;
-    char studio_rename_[camera_cuts::kNameBytes]{};
     bool anim_focus_selected_ = false;
     bool anim_whisper_ = false;
-    // Embedding switches for Kara's Scene drawer inside a Studio card: no
-    // Weather | Library | Scene pages row, only the object inspector, no
-    // section title the card header already carries, and no Stop / restore
-    // footer (that belongs to a drawer, never to the shelf or the inspector).
-    bool studio_hide_scene_tabs_ = false;
-    bool studio_inspector_only_ = false;
-    bool studio_hide_titles_ = false;
-    bool studio_hide_footer_ = false;
-    bool studio_upward_drawer_ = false;
-    int studio_deck_sub_ = -1;       // active handle-bar sub-tab while drawing (-1 = none)
-    int studio_deck_page_[7]{};      // remembered sub-tab per upward drawer 0..6
-    // Measured Kara bodies (design px) and the animated card heights (screen
-    // px; 0 = not shown yet): [0] + Library, [1] Scene Outliner, [2] inspector.
-    float studio_lib_body_ = 446, studio_insp_body_ = 300, studio_weather_body_ = 420;
-    float studio_deck_body_[7][4]{}; // measured body height per (drawer, sub-tab)
-    float studio_card_h_[3]{};
-    // The tool strip is docked on the dock's top edge: the dock keeps this
-    // many screen px above it free while it is dragged.
-    float studio_strip_reserve_ = 0;
-    // Studio windows as drawn (screen px; empty when hidden): 0 + Library,
-    // 1 Scene Outliner, 2 inspector, 3 tool strip, 4 upward drawer, 5 palette.
-    ImVec4 studio_rects_[6]{};
+    ImVec4 modal_rect_{};
     // Camera-preview PiP session state (never saved: no project format change).
     struct PipUiState {
         bool open = false, guides = true;
@@ -1659,25 +1562,15 @@ private:
         PipFrameRequest request{};
     } pip_;
     bool studio_palette_scroll_ = false;
-    float studio_card_height(int slot, float target);
-    template <class Draw>
-    float studio_embed_body(const char* id, ImVec2 at, float width, float view_height,
-                            bool scroll, Draw&& draw);
-    void draw_studio_overlay(const EditorSnapshot& state);
     void draw_studio_whisper(const EditorSnapshot& state);
     void draw_studio_palette(const EditorSnapshot& state);
     void draw_studio_settings(const EditorSnapshot& state);
-    // Live FX filter (B-11): the searchable effect list with Hide all, the
-    // category tabs, per-row Solo and mute. One widget for the Replay FX
-    // drawer's left column and the Stage pop-out card (`card` drops the
-    // section title the card header already carries).
-    void draw_live_fx_filter(const EditorSnapshot& state, bool locked, bool card);
-    void draw_studio_fx_filter(const EditorSnapshot& state);
-    bool studio_fx_filter_open_ = false;
+    // Live FX filter (B-11): searchable effect list with Hide all, category tabs,
+    // per-row Solo and mute inside the FX drawer.
+    void draw_live_fx_filter(const EditorSnapshot& state, bool locked);
     char fx_filter_query_[64]{};
     int fx_filter_category_ = 0;    // 0 All, 1 Abilities, 2 Combat, 3 World, 4 Hidden
-    float studio_fx_filter_body_ = 360;  // measured card body (design px)
-    ImVec4 fx_filter_well_rect_[2]{};
+    ImVec4 fx_filter_well_rect_{};
     void handle_studio_hotkeys(const EditorSnapshot& state);
     // Stage Collab (dolly_collab_ui.cpp): the searchable modal, the peers'
     // camera frustums, name tags and soft-lock badges in the viewport, and

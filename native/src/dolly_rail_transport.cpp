@@ -1072,8 +1072,8 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
     }
     const float min_off_y =
         d.bar_collapsed
-            ? -std::max(0.f, io.DisplaySize.y - tab_h - 16.f * s - studio_strip_reserve_)
-            : -std::max(0.f, io.DisplaySize.y - height - 16.f * s - tab_h - studio_strip_reserve_);
+            ? -std::max(0.f, io.DisplaySize.y - tab_h - 16.f * s)
+            : -std::max(0.f, io.DisplaySize.y - height - 16.f * s - tab_h);
     const float max_off_y = 0.f;
     const float center_off_x =
         std::clamp((io.DisplaySize.x - vis_w) * 0.5f - left, min_off_x, max_off_x);

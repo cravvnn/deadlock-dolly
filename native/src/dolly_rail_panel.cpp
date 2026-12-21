@@ -451,57 +451,6 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
     handle_studio_hotkeys(state);
     ImGui::PushStyleVar(ImGuiStyleVar_Alpha, previous.Alpha * d.ui_fade_alpha);
     bool hovered_ui = false;
-    const bool studio_mode = studio_layout_active(state) && !rail_picker_mode_;
-
-    // Legacy bottom-left status pill only draws in test-only Unified Studio mode;
-    // Kara's Replay/Stage bar carries time, tick, and playback state directly in #top.
-    if (studio_mode) {
-        const char* status = !state.ready    ? (state.stage ? "Waiting for stage" : "Waiting for replay")
-                             : state.busy    ? "Working"
-                             : state.playing ? "Playing shot"
-                             : state.stage   ? "Live stage"
-                             : state.paused  ? "Paused"
-                                             : "Playing";
-        char tick[48]{};
-        if (!state.stage)
-            std::snprintf(tick, sizeof(tick), "Replay tick %d", state.tick);
-        const float pill_width = 29 + std::ceil(k::TextWidth(status, k::Role::BodyMedium));
-        const float status_width =
-            36 + pill_width + (tick[0] ? 12 + std::ceil(k::TextWidth(tick)) : 0.f);
-        ImGui::SetNextWindowPos(ImVec2(rail_left, io.DisplaySize.y - 42 * s));
-        ImGui::SetNextWindowSize(ImVec2(status_width * s, 42 * s));
-        ImGui::Begin("##rail-status", nullptr, flags | ImGuiWindowFlags_NoBringToFrontOnFocus);
-        ImGui::SetWindowFontScale(font_scale);
-        auto* status_draw = ImGui::GetWindowDrawList();
-        const auto a = ImGui::GetWindowPos(), b = ImVec2(a.x + status_width * s, io.DisplaySize.y);
-        status_draw->AddRectFilled(a, b, t::U32(t::border_soft), 10 * s, ImDrawFlags_RoundCornersTop);
-        status_draw->AddRectFilled(ImVec2(a.x + s, a.y + s), ImVec2(b.x - s, b.y),
-                                   t::U32(t::bg_surface), 9 * s, ImDrawFlags_RoundCornersTop);
-        auto pill = t::button_default, dot = t::text_muted;
-        if (state.ready && (state.busy || state.playing || !state.paused)) {
-            pill = t::accent_default;
-            pill.w = .22f;
-            dot = t::accent_hover;
-        }
-        const ImVec2 pa(a.x + 18 * s, a.y + 11 * s), pb(pa.x + pill_width * s, pa.y + 21 * s);
-        status_draw->AddRectFilled(pa, pb, t::U32(pill), 10.5f * s);
-        status_draw->AddCircleFilled(ImVec2(pa.x + 11 * s, pa.y + 10.5f * s), 3 * s, t::U32(dot), 24);
-        k::PaintText(status_draw, k::Role::BodyMedium, status, ImVec2(pa.x + 20 * s, pa.y + 3 * s), 15,
-                     t::U32(t::text_primary));
-        if (tick[0])
-            k::PaintText(status_draw, k::Role::Body, tick,
-                         ImVec2(pa.x + (pill_width + 12) * s, a.y + 13.5f * s), 16,
-                         t::U32(t::text_muted));
-        if (ImGui::IsWindowHovered()) {
-            hovered_ui = true;
-            char tip[256];
-            std::snprintf(tip, sizeof(tip),
-                          "%s\n%s\nF7 Console | F8 Editor | Escape closes drawers, flies, then opens Deadlock's menu",
-                          state.shot_name[0] ? state.shot_name : "Untitled shot", state.message);
-            k::ShowTooltip(tip);
-        }
-        ImGui::End();
-    }
 
     // Z-order layer 1: bottom transport bar draws BEFORE open drawers so tall drawers
     // can sit cleanly on top of the bar while the bar fades to 40 % underneath.
@@ -511,13 +460,8 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
     if (state.stage && !state.playing && !studio_collab_open_)
         draw_collab_followers_banner(state);
 
-    if (studio_mode) {
-        draw_studio_overlay(state);
-    } else {
-        studio_strip_reserve_ = 0;
-        for (auto& rect : studio_rects_)
-            rect = ImVec4();
-    }
+    modal_rect_ = ImVec4();
+    (void)collab_frame_drawn();
 
     // Initialize rail mode on first frame (Stage session starts in Stage layout
     // when using the Kara rail; Replay starts in Replay layout).
@@ -532,26 +476,24 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
         d.mode_switch.slide.snap(0.f);
 
     // Clear all tab/drawer rects before populating active mode's geometry.
-    if (!studio_mode) {
-        for (unsigned i = 0; i < kRailTabs; ++i) {
-            rail_tab_rects_[i] = ImVec4();
-            rail_drawer_rects_[i] = ImVec4();
-            d.bar_part_rects[kPartDrawerBase + i] = ImVec4();
-            if (!rail_part_visible(d.bar_hidden_mask, kPartDrawerBase + i)) {
-                if (rail_selected_ == int(i))
-                    rail_selected_ = -1;
-                if (i == kRailTabCampaths)
-                    rail_paths_open_ = false;
-            }
+    for (unsigned i = 0; i < kRailTabs; ++i) {
+        rail_tab_rects_[i] = ImVec4();
+        rail_drawer_rects_[i] = ImVec4();
+        d.bar_part_rects[kPartDrawerBase + i] = ImVec4();
+        if (!rail_part_visible(d.bar_hidden_mask, kPartDrawerBase + i)) {
+            if (rail_selected_ == int(i))
+                rail_selected_ = -1;
+            if (i == kRailTabCampaths)
+                rail_paths_open_ = false;
         }
-        rail_rig_header_rect_ = ImVec4();
-        rail_rig_hairline_ = false;
     }
+    rail_rig_header_rect_ = ImVec4();
+    rail_rig_hairline_ = false;
 
     // Advance Replay <-> Stage mode switch state machine (exact mode.js:
     // drawers close to <= 0.10 -> pills slide OUT=90 px aimed at OUT+32 ->
     // instant swap + immediate step of arriving slide-in on the same frame).
-    if (!studio_mode && d.mode_switch.phase != 0) {
+    if (d.mode_switch.phase != 0) {
         if (d.mode_switch.phase == 1) {
             bool any_open = false;
             for (unsigned i = 0; i < kRailTabs; ++i) {
@@ -615,7 +557,7 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
     const bool mode_switching = d.mode_switch.phase != 0;
 
     // Cancel drag on Escape immediately inside frame (also hooked in escape_rail_drawers).
-    if (!studio_mode && d.drag.active && ImGui::IsKeyPressed(ImGuiKey_Escape)) {
+    if (d.drag.active && ImGui::IsKeyPressed(ImGuiKey_Escape)) {
         cancel_rail_drag();
         escape_handled_frame_ = ImGui::GetFrameCount();
     }
@@ -695,7 +637,7 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
     // REPLAY LAYOUT (Top-left: Camera, Follow, Bone, Look, Campaths;
     //                Top-right: Stage, Settings, Export)
     // =========================================================================
-    if (!studio_mode && rail_mode_ == 0) {
+    if (rail_mode_ == 0) {
         bool drag_just_released = false;
         if (d.drag.pending && d.drag.mode == 0) {
             const float min_x = rail_left;
@@ -1126,7 +1068,7 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
     //               Right edge: Camera, Camera viewport, Export;
     //               buttons draggable along AND between edges)
     // =========================================================================
-    if (!studio_mode && rail_mode_ == 1) {
+    if (rail_mode_ == 1) {
         constexpr float pad = 20.f, handle_width = 64.f;
         constexpr float narrow_content_width = 360.f;
         constexpr float scroll_gap = 8.f, handle_gap = 12.f;
@@ -1769,15 +1711,14 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
     // Stage floating view tools (#vtools, #vnav, #ball) run right AFTER Stage
     // drawers populate rail_drawer_rects_ (same-frame zero-lag edge sticking +
     // Kara remapped popup style).
-    if (!studio_mode)
-        draw_stage_view_tools(state);
+    draw_stage_view_tools(state);
 
     // Check if any open drawer overlaps the bottom transport bar so the bar
     // smoothly dims to 40 % underneath (Kara 12-18).
     {
         const ImVec4 bar = scene_transport_guard(state, io.DisplaySize, s);
         bool under = false;
-        if (!studio_mode && bar.z > bar.x && bar.w > bar.y) {
+        if (bar.z > bar.x && bar.w > bar.y) {
             for (unsigned tab = 0; tab < kRailTabs; ++tab) {
                 if (rail_is_action(tab) || d.open_spring[tab].value < 0.05f)
                     continue;
@@ -1793,11 +1734,11 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
         d.bar_under_drawer = under;
     }
 
-    if (!studio_mode && studio_palette_open_)
+    if (studio_palette_open_)
         draw_studio_palette(state);
-    if (!studio_mode && studio_collab_open_)
+    if (studio_collab_open_)
         draw_studio_collab(state);
-    if (!studio_mode && studio_settings_open_)
+    if (studio_settings_open_)
         draw_studio_settings(state);
     // The floating Browse clips popup (Rig drawer) sits above every drawer.
     if (!rail_picker_mode_)
@@ -1847,7 +1788,6 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
                 rail_selected_ = -1;
             studio_palette_open_ = false;
             studio_collab_open_ = false;
-            studio_fx_filter_open_ = false;
         } else {
             close_rail_drawers();
         }

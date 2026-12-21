@@ -28,7 +28,6 @@ static void kara_overlay_spec_regressions(const char* output) {
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
 
     dolly::OverlayPanel panel;
-    panel.set_studio_layout(false);
     panel.style_panel();
     panel.initialize_layout();
     panel.load_panel_fonts(1.0f);
@@ -338,7 +337,6 @@ static void kara_overlay_spec_regressions(const char* output) {
         ImGui::SetCurrentContext(ctx2);
         ImGui::GetIO().IniFilename = nullptr;
         dolly::OverlayPanel reloaded;
-        reloaded.set_studio_layout(false);
         reloaded.style_panel();
         reloaded.initialize_layout();
         ImGui::LoadIniSettingsFromMemory(saved_ini.data(), saved_ini.size());

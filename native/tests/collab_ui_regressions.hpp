@@ -87,9 +87,7 @@ static void collab_ui_regressions(const char* output) {
     io.DeltaTime = 1.f / 60;
     io.IniFilename = nullptr;
     dolly::OverlayPanel panel;
-    panel.set_studio_layout(true);
-    panel.set_studio_outliner_open(true);
-    panel.set_studio_library_open(false);
+    panel.set_rail_mode(1, false);
     panel.style_panel();
     panel.load_panel_fonts(1.0f);
     io.Fonts->Build();
@@ -262,7 +260,7 @@ static void collab_ui_regressions(const char* output) {
         std::printf("Collab capture: %s\n", path.u8string().c_str());
     };
     auto modal_on_screen = [&](const char* what) {
-        const ImVec4 card = panel.studio_rect(5);
+        const ImVec4 card = panel.modal_rect();
         if (!find("##studio-collab") || card.z <= card.x || card.w <= card.y ||
             card.x < 0 || card.y < 0 || card.z > size.x || card.w > size.y) {
             std::fprintf(stderr, "%s: collab card %.1f %.1f %.1f %.1f\n", what, card.x, card.y,
@@ -271,53 +269,9 @@ static void collab_ui_regressions(const char* output) {
         }
     };
 
-    // 0. The inspector's X closes it at once and it stays closed while the
-    //    editor's deselect is still in flight (the stub keeps publishing the
-    //    crate, same sequence), then once the editor publishes no selection.
+    // 1. Disconnected: presence stays off and the modal lists four searchable actions.
     dolly::editor_set_collab_snapshot_for_test(collab_fixture(dolly::kCollabDisconnected, 0));
     settle(20);
-    {
-        const ImVec4 insp = panel.studio_rect(2);
-        require(find("##studio-inspector") != nullptr && insp.z > insp.x,
-                "Inspector close: the crate's inspector did not open");
-        const float s = 1.0f;
-        const ImVec2 close(insp.z - 25.0f * s, insp.y + 24.0f * s);
-        io.AddMousePosEvent(close.x, close.y);
-        settle(2);
-        observed_actions.clear();
-        io.AddMouseButtonEvent(0, true);
-        frame();
-        io.AddMouseButtonEvent(0, false);
-        frame();
-        bool deselect_sent = false;
-        for (const auto& a : observed_actions)
-            deselect_sent |= a.action == dolly::EditorAction::SceneSandboxSelect && a.value == -1;
-        require(deselect_sent, "Inspector close: X sent no SceneSandboxSelect -1");
-        io.AddMousePosEvent(-100, -100);
-        for (int i = 0; i < 20; ++i) {
-            frame();
-            const ImVec4 r = panel.studio_rect(2);
-            require(find("##studio-inspector") == nullptr && r.z <= r.x,
-                    "Inspector close: a lagging publication snapped the inspector back open");
-        }
-        // The editor publishes the deselect: it stays closed past the guard.
-        sb.selected = ss::kAllSelected;
-        ++sb.sequence;
-        for (int i = 0; i < 90; ++i) {
-            frame();
-            require(find("##studio-inspector") == nullptr,
-                    "Inspector close: the inspector reopened after the deselect published");
-        }
-        sb.selected = 0;
-        ++sb.sequence;
-        settle(10);
-        require(find("##studio-inspector") != nullptr,
-                "Inspector close: a new selection did not reopen the inspector");
-    }
-
-    // 1. Disconnected: the strip's Host / Join and four searchable actions.
-    settle(20);
-    require(panel.collab_drawn().strip_pill, "Collab: the Stage tool strip has no Collab pill");
     require(panel.collab_drawn().frustums == 0 && panel.collab_drawn().tags == 0,
             "Collab: presence drew while disconnected");
     panel.set_studio_collab_open(true);
@@ -418,7 +372,7 @@ static void collab_ui_regressions(const char* output) {
         // Design layout at 1080p (scale 1): the name row at card + 84, the
         // passcode row at + 150, the presence switches at + 216 / 246 / 276
         // and the mirror switch at + 376.
-        const ImVec4 card = panel.studio_rect(5);
+        const ImVec4 card = panel.modal_rect();
         const float x0 = card.x + 16.0f, x1 = card.z - 16.0f;
         auto click = [&](float x, float y) {
             io.AddMousePosEvent(x, y);
@@ -538,8 +492,7 @@ static void collab_ui_regressions(const char* output) {
     panel.set_collab_presence_prefs(false, false, false);
     settle(4);
     require(panel.collab_drawn().frustums == 0 && panel.collab_drawn().tags == 0 &&
-                panel.collab_drawn().lock_badges == 0 &&
-                panel.collab_drawn().outliner_badges == 0,
+                panel.collab_drawn().lock_badges == 0,
             "Collab: presence drew with its switches off");
     panel.set_collab_presence_prefs(true, true, true);
     settle(10);
@@ -548,11 +501,11 @@ static void collab_ui_regressions(const char* output) {
         // Alex (101) renders his camera frustum & tag; Sam (102) is following
         // this camera so Sam's frustum is hidden and shown in the followers pill.
         if (drawn.frustums != 1 || drawn.tags != 1 || drawn.lock_badges != 1 ||
-            drawn.outliner_badges != 1 || !drawn.strip_pill || !drawn.followers_banner) {
+            !drawn.followers_banner) {
             std::fprintf(stderr,
-                         "presence: %u frustums, %u tags, %u locks, %u outliner, %d pill, %d followers\n",
-                         drawn.frustums, drawn.tags, drawn.lock_badges, drawn.outliner_badges,
-                         int(drawn.strip_pill), int(drawn.followers_banner));
+                         "presence: %u frustums, %u tags, %u locks, %d followers\n",
+                         drawn.frustums, drawn.tags, drawn.lock_badges,
+                         int(drawn.followers_banner));
             require(false, "Collab: viewport presence is incomplete");
         }
     }
@@ -856,11 +809,10 @@ static void collab_ui_regressions(const char* output) {
     io.AddMousePosEvent(-100, -100);
     settle(2);
 
-    // 5. A Viewer: the inspector says View only and a gizmo never starts.
+    // 5. A Viewer: a gizmo never starts and no drag lock is requested.
     dolly::editor_set_collab_snapshot_for_test(
         collab_fixture(dolly::kCollabConnected, dolly::kCollabRoleViewer));
     settle(6);
-    require(panel.collab_drawn().view_only_badge, "Collab: a Viewer's inspector lacks View only");
     grab(marker);
     require(!panel.sandbox_gizmo_active(), "Collab: a Viewer's gizmo started for a frame");
     io.AddMousePosEvent(marker.x + 40, marker.y + 20);

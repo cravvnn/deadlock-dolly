@@ -2305,7 +2305,6 @@ static int kara_overlay_preview_window() {
     ImGui_ImplDX11_Init(g_dev, g_ctx);
 
     dolly::OverlayPanel panel;
-    panel.set_studio_layout(false);
     panel.style_panel();
     panel.initialize_layout();
     const float preview_dpi = std::clamp(ImGui_ImplWin32_GetDpiScaleForHwnd(hwnd), 1.0f, 2.5f);

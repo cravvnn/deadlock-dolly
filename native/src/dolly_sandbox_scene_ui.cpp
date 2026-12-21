@@ -1884,23 +1884,21 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
     // The Scene drawer is the left-edge slide-out now, so the viewport stays
     // pickable whenever objects exist even while every drawer is closed: flying
     // in Native Camera then pressing F8 always lets you click a placed prop.
-    const bool studio_mode = studio_layout_active(state) && !rail_picker_mode_;
     const bool scene_drawer_open = rail_scene_drawer_open();
     // Rig drawer: posing mode. The object gizmo steps aside for the bone
     // rings and dots, and every opening of the drawer shows the bones.
-    const bool rig_mode =
-        studio_mode ? studio_rig_mode() : rail_rig_drawer_open();
+    const bool rig_mode = rail_rig_drawer_open();
     if (rig_mode && !sandbox.rig_drawer_seen)
         sandbox.rig_show_bone = true;
     sandbox.rig_drawer_seen = rig_mode;
     clip_browser_frame(d);
-    const bool scene_page = studio_mode || sandbox.page == 1 || sandbox.page == 2;
+    const bool scene_page = sandbox.page == 1 || sandbox.page == 2;
     auto& io = ImGui::GetIO();
     // The scene window covers the stage and is created before the rail, so the
     // rail, its drawers and the transport stay on top for input and pixels.
     // Drops and gizmos are refused geometrically over any of that chrome.
     const float scale = rail_layout_scale(io.DisplaySize, rail_display_dpi_);
-    const float top = (studio_mode || rail_stage_layout()) ? 0.0f : 74 * scale;
+    const float top = rail_stage_layout() ? 0.0f : 74 * scale;
     const float display_w = io.DisplaySize.x, display_h = io.DisplaySize.y;
     bool over_drawer = false;
     // Closed left-edge pills included: rail_drawer_rect(6) / (7) is the pill
@@ -2042,8 +2040,7 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
     const bool allowed =
         state.ready && !state.playing && state.horizontal_fov > 1 && !rail_picker_mode_ &&
         !studio_modal_open &&
-        (studio_mode ||
-         (scene_drawer_open && scene_page) ||
+        ((scene_drawer_open && scene_page) ||
          (scene_count > 0 && !rail_other_drawer_open() &&
           (!scene_drawer_open || scene_page)));
     auto cancel_drop = [&] {
@@ -4754,11 +4751,7 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
                 d.send(EditorAction::SceneSandboxSelect, index);
             } else if (ImGui::IsMouseDoubleClicked(0)) {
                 // Kara 12-18: double-clicking a 3D object opens the Scene Inspector drawer.
-                if (studio_layout_active(state)) {
-                    studio_outliner_open_ = true;
-                } else {
-                    open_rail_tab(kRailTabScene, true);
-                }
+                open_rail_tab(kRailTabScene, true);
             } else if (object_gizmo && may_move(index)) {
                 const auto& item = scene.items[index];
                 auto& gizmo = sandbox.gizmo;
@@ -5721,8 +5714,7 @@ void OverlayPanel::draw_stage_view_tools(const EditorSnapshot& state) {
     auto& io = ImGui::GetIO();
     const float s = rail_layout_scale(io.DisplaySize, rail_display_dpi_);
     const bool want_stage_tools =
-        rail_mode_ == 1 && !studio_layout_active(state) && !state.playing &&
-        !rail_picker_mode_ && !anim_whisper_;
+        rail_mode_ == 1 && !state.playing && !rail_picker_mode_ && !anim_whisper_;
     const float slide_vis =
         rail_mode_ == 1 ? std::clamp(1.f - d.mode_switch.slide.value, 0.f, 1.f) : 0.f;
     const float target_a = want_stage_tools ? slide_vis : 0.f;

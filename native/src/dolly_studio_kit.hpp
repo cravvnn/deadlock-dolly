@@ -53,20 +53,6 @@ bool icontains(const char* haystack, const char* needle) noexcept {
     return false;
 }
 
-// The SceneSandboxSetFlags word with only visibility flipped. The derived
-// Rig bit (a character row) is never a wire flag: the editor refuses a word
-// carrying it, so a Hero's eye toggle would silently fail (as
-// dolly_rail_drawers.cpp's scene_flag_word, which never sets it).
-double flag_word_for_visibility(const ss::Item& item, bool visible) noexcept {
-    std::uint32_t f = item.flags & ss::kRowFlagMask;
-    f &= ~ss::kRowRig;
-    if (visible)
-        f |= ss::kRowVisible;
-    else
-        f &= ~ss::kRowVisible;
-    return double(f);
-}
-
 const char* item_kind_label(const ss::Item& item) noexcept {
     if (item.is_light)
         return "Light";
@@ -144,29 +130,15 @@ void hairline(ImDrawList* dl, float x0, float x1, float y, float s) {
                       t::U32(t::border_soft));
 }
 
-void dashed_rect(ImDrawList* dl, ImVec2 a, ImVec2 b, ImU32 col, float s) {
-    const float dash = 5.0f * s, gap = 4.0f * s, th = std::max(1.0f, s);
-    for (float x = a.x; x < b.x; x += dash + gap) {
-        const float e = std::min(b.x, x + dash);
-        dl->AddRectFilled(ImVec2(x, a.y), ImVec2(e, a.y + th), col);
-        dl->AddRectFilled(ImVec2(x, b.y - th), ImVec2(e, b.y), col);
-    }
-    for (float y = a.y; y < b.y; y += dash + gap) {
-        const float e = std::min(b.y, y + dash);
-        dl->AddRectFilled(ImVec2(a.x, y), ImVec2(a.x + th, e), col);
-        dl->AddRectFilled(ImVec2(b.x - th, y), ImVec2(b.x, e), col);
-    }
-}
-
 // ---- icons -----------------------------------------------------------------------------------
 // Stroke icons in Kara's rail-icon style (round caps and joins) on a 16 px
 // box; the six rail glyphs themselves come from dolly_rail_icons.
 enum class Ico {
     Camera, Follow, Bone, Look, Export, Campaths, Weather, Rig,
-    Close, Plus, ChevronUp, ChevronDown, Search, Eye, EyeOff,
-    Prop, Light, Hero, Plume, Outliner, Play, Pause, Drop, Classic,
+    Close, Plus, ChevronUp, Search, Eye, EyeOff,
+    Prop, Light, Hero, Plume, Outliner, Play, Pause, Drop,
     Dock, Focus, Save, Library, Deselect, Settings, People, Copy, Jump, Leave,
-    Monitor, Refresh, Grid, Swap,
+    Monitor, Refresh,
 };
 
 void icon(ImDrawList* dl, Ico id, ImVec2 c, float s, ImU32 col, float box = 16.0f) {
@@ -201,7 +173,6 @@ void icon(ImDrawList* dl, Ico id, ImVec2 c, float s, ImU32 col, float box = 16.0
     case Ico::Close: svg("M 4.25 4.25 L 11.75 11.75 M 11.75 4.25 L 4.25 11.75"); break;
     case Ico::Plus: svg("M 8 3.5 L 8 12.5 M 3.5 8 L 12.5 8"); break;
     case Ico::ChevronUp: svg("M 4.25 9.9 L 8 6.15 L 11.75 9.9"); break;
-    case Ico::ChevronDown: svg("M 4.25 6.15 L 8 9.9 L 11.75 6.15"); break;
     case Ico::Search:
         dl->AddCircle(at(7.1f, 7.1f), 4.2f * u, col, 28, th);
         svg("M 10.3 10.3 L 13.4 13.4");
@@ -245,10 +216,6 @@ void icon(ImDrawList* dl, Ico id, ImVec2 c, float s, ImU32 col, float box = 16.0
         break;
     case Ico::Drop:
         svg("M 8 2.2 L 8 10 M 4.7 6.8 L 8 10.1 L 11.3 6.8 M 2.8 13.4 L 13.2 13.4");
-        break;
-    case Ico::Classic:
-        svg("M 2.6 3.4 L 13.4 3.4 L 13.4 12.6 L 2.6 12.6 Z M 2.6 6.6 L 13.4 6.6 "
-            "M 6.2 3.4 L 6.2 6.6 M 9.8 3.4 L 9.8 6.6");
         break;
     case Ico::Dock:
         svg("M 2.6 3.2 L 13.4 3.2 L 13.4 12.8 L 2.6 12.8 Z M 2.6 9.4 L 13.4 9.4");
@@ -297,14 +264,6 @@ void icon(ImDrawList* dl, Ico id, ImVec2 c, float s, ImU32 col, float box = 16.0
     case Ico::Refresh:
         svg("M 12.9 6.2 C 12.2 4 10.3 2.7 8 2.7 C 5.1 2.7 2.7 5.1 2.7 8 C 2.7 10.9 5.1 13.3 8 13.3 "
             "C 10.3 13.3 12.2 11.9 12.9 9.8 M 13.3 2.9 L 13.1 6.4 L 9.7 6.1");
-        break;
-    case Ico::Grid:
-        svg("M 2.4 2.4 L 13.6 2.4 L 13.6 13.6 L 2.4 13.6 Z M 6.13 2.4 L 6.13 13.6 "
-            "M 9.87 2.4 L 9.87 13.6 M 2.4 6.13 L 13.6 6.13 M 2.4 9.87 L 13.6 9.87");
-        break;
-    case Ico::Swap:
-        svg("M 2.6 5.4 L 13 5.4 M 10.4 2.8 L 13 5.4 L 10.4 8 M 13.4 10.6 L 3 10.6 "
-            "M 5.6 8 L 3 10.6 L 5.6 13.2");
         break;
     case Ico::Settings: {
         dl->AddCircle(at(8, 8), 2.1f * u, col, 20, th);
@@ -540,22 +499,6 @@ constexpr ImVec4 kCollabAmber = t::Rgb(0xE8A33D);
 inline ImU32 peer_ink(std::uint32_t rgba, float alpha = 1.0f) {
     const CollabRgba c = collab_color(rgba);
     return IM_COL32(c.r, c.g, c.b, int(std::clamp(float(c.a) * alpha, 0.0f, 255.0f)));
-}
-// A compact "<dot> text" pill in the Chip role, tinted with the peer's colour
-// (the Outliner's "Editing: Alex" and the inspector's soft-lock line).
-inline float peer_chip_width(const char* text) {
-    return std::ceil(k::TextWidth(text, k::Role::Chip) + 26.0f);
-}
-inline void peer_chip(ImDrawList* dl, const char* text, std::uint32_t rgba, ImVec2 a, float s,
-                      float height = 18.0f) {
-    const float w = peer_chip_width(text) * s;
-    const ImVec2 b(a.x + w, a.y + height * s);
-    dl->AddRectFilled(a, b, peer_ink(rgba, .2f), height * .5f * s);
-    dl->AddRect(ImVec2(a.x + .5f * s, a.y + .5f * s), ImVec2(b.x - .5f * s, b.y - .5f * s),
-                peer_ink(rgba, .7f), height * .5f * s, 0, s);
-    dl->AddCircleFilled(ImVec2(a.x + 10.0f * s, (a.y + b.y) * .5f), 3.5f * s, peer_ink(rgba), 16);
-    k::PaintText(dl, k::Role::Chip, text, ImVec2(a.x + 18.0f * s, a.y + (height - 14.0f) * .5f * s),
-                 14, t::U32(t::text_primary));
 }
 
 } // namespace

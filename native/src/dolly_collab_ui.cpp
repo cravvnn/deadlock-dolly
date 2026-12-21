@@ -799,12 +799,7 @@ void OverlayPanel::draw_collab_timeline_banner(const ImVec4& dock) {
     const float tail_w = std::ceil(k::TextWidth(tail.c_str(), k::Role::Body));
     const float h = 40.0f * s;
     const float w = (14.0f + 18.0f + lead_w + tail_w + 16.0f + copy_w + 6.0f + stop_w + 7.0f) * s;
-    // Above the dock, and above the Studio tool strip when it sits on it.
     float top = dock.y;
-    const ImVec4 strip = studio_rects_[3];
-    if (strip.z > strip.x && strip.w > strip.y && strip.x < dock.z && strip.z > dock.x &&
-        strip.w >= dock.y - 24.0f * s)
-        top = std::min(top, strip.y);
     ImVec2 a(std::round((dock.x + dock.z) * .5f - w * .5f), std::round(top - 10.0f * s - h));
     a.x = std::clamp(a.x, 6.0f * s, std::max(6.0f * s, screen.x - w - 6.0f * s));
     a.y = std::max(6.0f * s, a.y);
@@ -905,30 +900,17 @@ void OverlayPanel::draw_collab_followers_banner(const EditorSnapshot&) {
     const float h = 36.0f * s;
     const float w = (14.0f + dots_w + 8.0f + lead_w + tail_w + 14.0f) * s;
 
-    // Anchor centered above the Studio strip / Anim dock (or above the
-    // timeline banner when both are up). Move to top-center while an upward
-    // Studio drawer occupies the bottom center.
-    ImVec2 a{};
-    if (studio_drawer_tab_ >= 0) {
-        a = ImVec2(std::round(screen.x * .5f - w * .5f), std::round(14.0f * s));
-    } else {
-        float cx = screen.x * .5f;
-        float top = screen.y - 54.0f * s;
-        const ImVec4 dock = anim_.rects[0];
-        const ImVec4 strip = studio_rects_[3];
-        if (dock.z > dock.x && dock.w > dock.y) {
-            cx = (dock.x + dock.z) * .5f;
-            top = dock.y;
-        }
-        if (strip.z > strip.x && strip.w > strip.y) {
-            if (!(dock.z > dock.x && dock.w > dock.y))
-                cx = (strip.x + strip.z) * .5f;
-            top = std::min(top, strip.y);
-        }
-        if (collab_frame_drawn().timeline_banner)
-            top -= 48.0f * s;
-        a = ImVec2(std::round(cx - w * .5f), std::round(top - 10.0f * s - h));
+    // Anchor centered above the Anim dock (or above the timeline banner when both are up).
+    float cx = screen.x * .5f;
+    float top = screen.y - 54.0f * s;
+    const ImVec4 dock = anim_.rects[0];
+    if (dock.z > dock.x && dock.w > dock.y) {
+        cx = (dock.x + dock.z) * .5f;
+        top = dock.y;
     }
+    if (collab_frame_drawn().timeline_banner)
+        top -= 48.0f * s;
+    ImVec2 a(std::round(cx - w * .5f), std::round(top - 10.0f * s - h));
     a.x = std::clamp(a.x, 6.0f * s, std::max(6.0f * s, screen.x - w - 6.0f * s));
     a.y = std::max(6.0f * s, a.y);
     const ImVec2 b(a.x + w, a.y + h);
@@ -1206,7 +1188,7 @@ void OverlayPanel::draw_studio_collab(const EditorSnapshot& state) {
     dl->AddRectFilled(ImVec2(0, 0), ImVec2(dw, dh), tint(t::bg_window, .6f));
     k::DropShadow(dl, ImRect(ca, cb), 10.0f, ImVec4(0, 0, 0, .55f), 44.0f, 16.0f);
     glass(dl, rail_background_, ca, cb, s, 10.0f);
-    studio_rects_[5] = ImVec4(ca.x, ca.y, cb.x, cb.y);
+    modal_rect_ = ImVec4(ca.x, ca.y, cb.x, cb.y);
     rail_drawer_rects_[2] = ImVec4(0, 0, dw, dh);
     if (ImGui::IsMouseClicked(0) && !ImRect(ca, cb).Contains(io.MousePos) && !opening) {
         studio_collab_open_ = false;
@@ -1672,7 +1654,7 @@ void OverlayPanel::draw_studio_collab_settings(const EditorSnapshot&) {
     dl->AddRectFilled(ImVec2(0, 0), ImVec2(dw, dh), tint(t::bg_window, .6f));
     k::DropShadow(dl, ImRect(ca, cb), 10.0f, ImVec4(0, 0, 0, .55f), 44.0f, 16.0f);
     glass(dl, rail_background_, ca, cb, s, 10.0f);
-    studio_rects_[5] = ImVec4(ca.x, ca.y, cb.x, cb.y);
+    modal_rect_ = ImVec4(ca.x, ca.y, cb.x, cb.y);
     rail_drawer_rects_[2] = ImVec4(0, 0, dw, dh);
     if (ImGui::IsMouseClicked(0) && !ImRect(ca, cb).Contains(io.MousePos) && !opening) {
         studio_collab_open_ = false;

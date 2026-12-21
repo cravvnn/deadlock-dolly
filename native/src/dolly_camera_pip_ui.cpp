@@ -386,14 +386,8 @@ void OverlayPanel::draw_camera_pip(const EditorSnapshot& state) {
     const float view_aspect = state.view_width && state.view_height
                                   ? float(state.view_width) / float(state.view_height)
                                   : display.x / display.y;
-    const bool studio = studio_layout_active(state);
     if (!pip_.placed) {
-        pip::Rect avoid{};
-        if (studio) {
-            const ImVec4 inspector = studio_rect(2);
-            avoid = {inspector.x, inspector.y, inspector.z, inspector.w};
-        }
-        const auto placed = pip::default_window(display.x, display.y, s, view_aspect, studio, avoid);
+        const auto placed = pip::default_window(display.x, display.y, s, view_aspect, false, {});
         pip_.x = placed.x0;
         pip_.y = placed.y0;
         pip_.width = placed.width();

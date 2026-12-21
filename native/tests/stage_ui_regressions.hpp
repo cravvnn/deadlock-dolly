@@ -35,7 +35,6 @@ static void stage_ui_captures(const char* output) {
     io.DeltaTime = 1.f / 60;
     io.IniFilename = nullptr;
     dolly::OverlayPanel panel;
-    panel.set_studio_layout(false);
     panel.style_panel();
     panel.load_panel_fonts(1.0f);
     io.Fonts->Build();
@@ -317,7 +316,6 @@ static void stage_ui_captures(const char* output) {
     // 4. Export: one calm card. Camera path only, Blender scene (.blend) export
     //    available, the camera / audio files behind their disclosure, and EXR /
     //    Clean World plate only under their own pass.
-    panel.set_export_files_open(false);
     open_tab(4);
     require(sent(activate(4, "Export .blend"), dolly::EditorAction::ExportBlenderScene),
             "Stage UI: Export .blend stopped dispatching ExportBlenderScene on a stage");
@@ -363,7 +361,6 @@ static void stage_ui_captures(const char* output) {
     snapshot.busy = snapshot.blender_exporting = false;
     settle(4);
     capture("stage_export");
-    panel.set_export_files_open(false);
 
     // 5. Rig: Reset keeps the Anim clips, ends the pose edits at once.
     open_tab(7);

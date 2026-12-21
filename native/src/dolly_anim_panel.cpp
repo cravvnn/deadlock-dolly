@@ -5387,9 +5387,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
             if (kara_menu_item("Browse voice & sound...")) {
                 d.sandbox.page = 1;
                 d.sandbox.source = 3;
-                studio_library_open_ = true;
-                if (!studio_layout_active(state))
-                    open_rail_tab(kRailTabLibrary, true);
+                open_rail_tab(kRailTabLibrary, true);
             }
             ImGui::Separator();
             {
