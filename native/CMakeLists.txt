@@ -15,7 +15,7 @@ endif()
 
 add_library(dolly_path STATIC src/dolly_path.cpp src/dolly_effects.cpp src/dolly_attach.cpp
     src/dolly_visualization.cpp src/dolly_bone_picker.cpp src/dolly_hero_portrait.cpp
-    src/dolly_object_picker.cpp src/dolly_object_runtime.cpp src/dolly_cinema.cpp)
+    src/dolly_object_picker.cpp src/dolly_cinema.cpp)
 target_include_directories(dolly_path PUBLIC include)
 if(WIN32)
     target_link_libraries(dolly_path PUBLIC windowscodecs ole32)
@@ -102,9 +102,6 @@ if(BUILD_TESTING)
     add_executable(scrub_math_tests tests/scrub_math_tests.cpp)
     target_link_libraries(scrub_math_tests PRIVATE dolly_path)
     add_test(NAME native_scrub_math_tests COMMAND scrub_math_tests)
-    add_executable(object_runtime_tests tests/object_runtime_tests.cpp)
-    target_link_libraries(object_runtime_tests PRIVATE dolly_path)
-    add_test(NAME native_object_runtime_tests COMMAND object_runtime_tests)
     add_executable(hero_portrait_tests tests/hero_portrait_tests.cpp)
     target_link_libraries(hero_portrait_tests PRIVATE dolly_path)
     add_test(NAME native_hero_portrait_tests COMMAND hero_portrait_tests)
@@ -250,7 +247,6 @@ if(WIN32)
         src/dolly_rail_loop.cpp
         src/dolly_overlay_panel.cpp src/dolly_lite_panel.cpp src/dolly_curve_panel.cpp src/dolly_ui_layout.cpp src/dolly_ui_storage.cpp
         src/dolly_bone_picker_ui.cpp
-        src/dolly_object_picker_ui.cpp
         src/dolly_sandbox_scene_ui.cpp
         src/dolly_clip_popup.cpp
         src/dolly_collab_ui.cpp
@@ -277,7 +273,7 @@ if(WIN32)
         dolly_env_dx11 dolly_weather dolly_atmosphere_dx11 dolly_lens_rain_dx11 dolly_post_fx_dx11 dolly_shutter_dx11 dolly_camera_pip_dx11 dolly_sandbox_catalog dolly_sandbox_catalog_dx11 dolly_scene_sandbox)
 
     add_library(DollyNative SHARED src/bridge_win.cpp src/dolly_editor_win.cpp
-        src/dolly_confetti.cpp src/dolly_prop_runtime.cpp
+        src/dolly_confetti.cpp
         src/dolly_scene_sandbox_runtime_win.cpp src/dolly_stage_fx_runtime_win.cpp
         src/dolly_replay_stream.cpp src/dolly_replay_stream_win.cpp
         src/dolly_replay_lift.cpp)
@@ -315,7 +311,7 @@ if(WIN32)
         add_test(NAME native_module_residency_tests COMMAND module_residency_tests "$<TARGET_FILE:module_residency_fixture>")
         set_tests_properties(native_module_residency_tests PROPERTIES TIMEOUT 10)
         add_executable(bridge_smoke tests/bridge_smoke.cpp src/dolly_confetti.cpp
-            src/dolly_prop_runtime.cpp src/dolly_scene_sandbox_runtime_win.cpp
+            src/dolly_scene_sandbox_runtime_win.cpp
             src/dolly_stage_fx_runtime_win.cpp src/dolly_replay_stream.cpp
             src/dolly_replay_stream_win.cpp src/dolly_replay_lift.cpp)
         target_compile_definitions(bridge_smoke PRIVATE NOMINMAX)

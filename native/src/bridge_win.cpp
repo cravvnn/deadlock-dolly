@@ -45,7 +45,6 @@
 #include "dolly_video.hpp"
 #include "dolly_confetti.hpp"
 #include "dolly_stage_fx.hpp"
-#include "dolly_prop_runtime.hpp"
 #include "dolly_scene_sandbox_runtime.hpp"
 #include "dolly_remote_definitions.hpp"
 #include "dolly_seqlock_win.hpp"
@@ -1861,10 +1860,6 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
     struct Admission {
         ~Admission() { gMainViewBusy.store(false, std::memory_order_release); }
     } admission;
-    // Experimental prop-persistence probe: consume a one-shot request on the
-    // admitted main view (the confetti frame's thread), regardless of camera
-    // mode. Idempotent and inert when no request is queued.
-    prop_runtime::tick();
     // Scene sandbox: reconcile the editor's placed lights and stock props on
     // the same admitted game/render thread. It never blocks: model loads run on
     // the sandbox worker and only ready handles reach the engine here. It runs
@@ -3432,12 +3427,6 @@ static DWORD WINAPI worker(void*) {
         // first call may run before meshsystem.dll is resident; the worker
         // retries while a module is merely missing.
         scene_sandbox_runtime::initialize(gClient);
-        // Experimental native prop creation is reviewed only for build 6774.
-        // Common prologue bytes alone cannot admit its private create ABI.
-        if (module_matches(client,
-                           "e2bafed8ebdfd239d506b4f59b24a09719f945c6a63f69766171349b886603d4",
-                           0x4226000))
-            prop_runtime::initialize(gClient);
         if (!init_cvar_interface()) {
             startup_status(
                 State::Unsupported, 26,

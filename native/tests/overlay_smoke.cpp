@@ -1687,105 +1687,6 @@ bool editor_window_message(HWND, UINT, WPARAM, LPARAM, LRESULT&) noexcept {
     return false;
 }
 }
-// A gizmo drag belongs to one Object Picker session and one object. Closing the
-// picker mid-drag, or the object list changing under the drag, must not commit
-// the live transform on a later mouse-up to whatever object holds the index.
-static void object_picker_session_regressions() {
-    auto* previous_context = ImGui::GetCurrentContext();
-    const auto previous_snapshot = snapshot;
-    auto* test_context = ImGui::CreateContext();
-    ImGui::SetCurrentContext(test_context);
-    auto& io = ImGui::GetIO();
-    io.DisplaySize = ImVec2(1920, 1080);
-    io.DeltaTime = 1.f / 60;
-    io.IniFilename = nullptr;
-    dolly::OverlayPanel panel;
-    panel.style_panel();
-    panel.load_panel_fonts(1);
-    io.Fonts->Build();
-    snapshot = dolly::EditorSnapshot{};
-    snapshot.object_picker = snapshot.ready = true;
-    snapshot.pose = {0, 0, 0, 0, 0, 0, 16.0 / 9.0};
-    snapshot.horizontal_fov = 90;
-    snapshot.view_width = 1920;
-    snapshot.view_height = 1080;
-    snapshot.object_distance = 600.0;
-    snapshot.object_count = 1;
-    snapshot.object_selected = 0;
-    snapshot.object_items[0] = {};
-    snapshot.object_items[0].scale = 40.0f;
-    dolly::VisualizationView view{snapshot.pose, 90, 1920, 1080, 1};
-    std::array<double, 3> centre{};
-    require(dolly::object_place_view(view, 960, 540, dolly::PlaceMode::Distance, 600.0, 0,
-                                     centre),
-            "Object session placement failed");
-    for (int axis = 0; axis < 3; ++axis)
-        snapshot.object_items[0].position[axis] = float(centre[axis]);
-    bool picker = true;
-    auto frame = [&] {
-        ImGui::NewFrame();
-        if (picker)
-            panel.draw_object_picker(snapshot);
-        ImGui::Render();
-    };
-    auto transforms = [&] {
-        return std::count_if(observed_actions.begin(), observed_actions.end(), [](const auto& a) {
-            return a.action == dolly::EditorAction::ObjectTransform;
-        });
-    };
-    const std::array<double, 3> origin{centre[0], centre[1], centre[2]};
-    dolly::VisualizationPoint grab{};
-    require(dolly::project_visualization_point(view, origin, grab),
-            "Object session fixture is off screen");
-    auto grab_and_drag = [&] {
-        io.AddMousePosEvent(float(grab.x), float(grab.y));
-        frame(); frame();
-        io.AddMouseButtonEvent(0, true);
-        frame();
-        io.AddMousePosEvent(float(grab.x) + 40, float(grab.y));
-        frame(); frame();
-    };
-    frame(); frame();
-    observed_actions.clear();
-    grab_and_drag();
-    io.AddMouseButtonEvent(0, false);
-    frame();
-    require(transforms() == 1 && observed_actions.back().value == 0,
-            "Object gizmo release no longer commits one transform");
-    // Close the picker mid-drag, release elsewhere, then reopen it.
-    observed_actions.clear();
-    grab_and_drag();
-    picker = false;
-    frame();
-    io.AddMouseButtonEvent(0, false);
-    frame(); frame();
-    picker = true;
-    frame(); frame();
-    require(transforms() == 0, "A closed Object Picker committed a stale gizmo drag");
-    // The object at the index changes under a live drag (undo/delete/load).
-    observed_actions.clear();
-    grab_and_drag();
-    snapshot.object_items[0].shape = 3;
-    frame();
-    io.AddMouseButtonEvent(0, false);
-    frame(); frame();
-    require(transforms() == 0, "A gizmo drag committed to a replaced object");
-    snapshot.object_items[0].shape = 0;
-    observed_actions.clear();
-    grab_and_drag();
-    snapshot.object_count = 0;
-    snapshot.object_selected = -1;
-    frame();
-    io.AddMouseButtonEvent(0, false);
-    frame(); frame();
-    require(transforms() == 0, "A gizmo drag committed to a removed object index");
-    ImGui::DestroyContext(test_context);
-    ImGui::SetCurrentContext(previous_context);
-    snapshot = previous_snapshot;
-    observed_actions.clear();
-    std::puts("Object Picker gizmo session and target guards passed.");
-}
-
 // The live overlay draws the camera-preview PiP after draw_rail has returned,
 // so no Kara kit scope is active then. Opening the PiP must not need one: its
 // k::TextWidth / k::PaintText calls read the kit's fonts and scale, and a
@@ -2494,7 +2395,6 @@ int main(int argc, char** argv) {
         retry_backoff_regressions();
         shader_notice_regressions(1.f);
         shader_notice_regressions(1.5f);
-        object_picker_session_regressions();
         camera_pip_kit_scope_regressions();
         preview_runtime_regressions(viewer);
         check_guide_visibility(chain, device, context, target, backbuffer);
@@ -2793,62 +2693,6 @@ int main(int argc, char** argv) {
             dolly::picker_camera(44, 10, false, true, pose, 90, {}, nullptr, nullptr);
             snapshot.bone_picker = false;
             require(SUCCEEDED(chain->Present(0, 0)), "Picker cleanup Present failed");
-        }
-        // The Object Picker is its own right-side mode. Render it with one placed
-        // proxy object and require its window plus projected wireframe line(s).
-        {
-            snapshot.object_picker = true;
-            snapshot.ready = true;
-            snapshot.horizontal_fov = 90;
-            snapshot.view_width = 2560;
-            snapshot.view_height = 1440;
-            snapshot.object_count = 1;
-            snapshot.object_selected = 0;
-            snapshot.object_distance = 600.0;
-            snapshot.object_items[0] = {};
-            snapshot.object_items[0].shape = 0;      // marker (box)
-            // Place the box straight ahead of the camera using the same math the
-            // picker uses, so it is guaranteed on-screen for this frame.
-            dolly::VisualizationView place_view{snapshot.pose, 90,
-                                                double(snapshot.view_width),
-                                                double(snapshot.view_height), 1};
-            std::array<double, 3> centre{};
-            require(dolly::object_place_view(place_view, snapshot.view_width * 0.5,
-                                             snapshot.view_height * 0.5,
-                                             dolly::PlaceMode::Distance, 600.0, 0, centre),
-                    "Object placement failed in smoke test");
-            snapshot.object_items[0].position[0] = float(centre[0]);
-            snapshot.object_items[0].position[1] = float(centre[1]);
-            snapshot.object_items[0].position[2] = float(centre[2]);
-            snapshot.object_items[0].scale = 40.0f;
-            auto render_objects = [&] {
-                require(SUCCEEDED(chain->Present(0, 0)), "Object Picker Present failed");
-            };
-            render_objects();
-            render_objects();
-            auto* window = ImGui::FindWindowByName("##object-picker");
-            require(window != nullptr, "Object Picker window missing");
-            auto* canvas = ImGui::FindWindowByName("##object-canvas");
-            require(canvas != nullptr, "Object Picker scene canvas missing");
-            // Proxy wireframes draw on the background draw list; count line
-            // elements across the whole frame's draw data (post-Render).
-            std::size_t lines = 0;
-            const auto* data = ImGui::GetDrawData();
-            for (int list = 0; list < data->CmdListsCount; ++list)
-                for (const auto& command : data->CmdLists[list]->CmdBuffer)
-                    lines += command.ElemCount;
-            require(lines >= 2, "Object Picker drew no proxy wireframe lines");
-            std::puts("Object Picker: right-side window and proxy wireframe render passed.");
-            // Move gizmo math is exercised in object_picker_tests; here confirm
-            // the panel still renders with a selection ring and the tool row.
-            snapshot.object_selected = 0;
-            render_objects();
-            require(ImGui::FindWindowByName("##object-picker") != nullptr,
-                    "Object Picker window missing with selection");
-            snapshot.object_picker = false;
-            snapshot.object_count = 0;
-            snapshot.object_selected = -1;
-            require(SUCCEEDED(chain->Present(0, 0)), "Object Picker cleanup Present failed");
         }
         // Renderer pressure suspends media and skips the editor frame; the
         // overlay resumes on the same device once pressure clears.

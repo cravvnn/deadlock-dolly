@@ -7604,24 +7604,6 @@ static void rail_regressions(const char* output, bool motion = false) {
         dolly::picker_camera(catalog->sequence, 10, false, true, picker_pose, 90, {}, nullptr,
                              nullptr);
         snapshot.bone_picker = false;
-        snapshot.object_picker = true;
-        auto object_frame = [&] {
-            ImGui::NewFrame();
-            panel.draw_object_picker(snapshot);
-            ImGui::Render();
-        };
-        object_frame();
-        object_frame();
-        picker = find("##object-picker");
-        require(picker && std::abs(picker->Pos.x - 59 * size.y / 1080) < 1,
-                "Object Picker retained the old right-side window");
-        ctx->NavNextActivateId = picker->GetID("Close");
-        object_frame();
-        require(observed_actions.size() == 1 &&
-                    observed_actions.back().action == dolly::EditorAction::ObjectPickerCancel,
-                "Redesigned Object Picker lost Close");
-        observed_actions.clear();
-        snapshot.object_picker = false;
         panel.close_rail_drawers();
         settle();
         require(!panel.rail_drawers_open() && panel.rail_tab_rect(0).w < 100 * size.y / 1080,
@@ -7975,7 +7957,7 @@ static void rail_regressions(const char* output, bool motion = false) {
                     snapshot.bone_picker = true;
                 else if (tab == 9) {
                     snapshot.bone_picker = false;
-                    snapshot.object_picker = true;
+                    continue;
                 }
                 if (tab == 11) {
                     snapshot.bone_picker = snapshot.object_picker = false;
@@ -8008,8 +7990,6 @@ static void rail_regressions(const char* output, bool motion = false) {
                 ImGui::NewFrame();
                 if (tab == 8)
                     panel.draw_bone_picker(snapshot, portrait);
-                else if (tab == 9)
-                    panel.draw_object_picker(snapshot);
                 else if (tab == 10)
                     panel.draw_shader_notice();
                 else {

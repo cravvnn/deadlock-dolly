@@ -712,7 +712,6 @@ dolly/demo_sidecar.py
 dolly/demo_workspace.py
 dolly/demo_workspace_wire.py
 dolly/depth_exr.py
-dolly/depth_normals.py
 dolly/desktop.py
 dolly/dialogs.py
 dolly/discord_ipc.py
@@ -985,7 +984,6 @@ native/include/dolly_media.hpp
 native/include/dolly_minimap_guard.hpp
 native/include/dolly_module_residency.hpp
 native/include/dolly_object_picker.hpp
-native/include/dolly_object_runtime.hpp
 native/include/dolly_optional_hooks.hpp
 native/include/dolly_overlay.hpp
 native/include/dolly_path.hpp
@@ -1004,7 +1002,6 @@ native/include/dolly_player_vertex_guard.hpp
 native/include/dolly_post_fx_runtime.hpp
 native/include/dolly_post_fx_wire.hpp
 native/include/dolly_precip_dx11.hpp
-native/include/dolly_prop_runtime.hpp
 native/include/dolly_protocol.hpp
 native/include/dolly_render_class.hpp
 native/include/dolly_renderer_diagnostics.hpp
@@ -1276,9 +1273,6 @@ native/src/MediaDetachApi.tla
 native/src/NativeSnapshotClose.cfg
 native/src/NativeSnapshotClose.mutants.json
 native/src/NativeSnapshotClose.tla
-native/src/PickerGizmoSession.cfg
-native/src/PickerGizmoSession.mutants.json
-native/src/PickerGizmoSession.tla
 native/src/PlayerCaptureRingCadence.cfg
 native/src/PlayerCaptureRingCadence.mutants.json
 native/src/PlayerCaptureRingCadence.tla
@@ -1333,8 +1327,6 @@ native/src/dolly_lite_panel.cpp
 native/src/dolly_map_grid.cpp
 native/src/dolly_media_win.cpp
 native/src/dolly_object_picker.cpp
-native/src/dolly_object_picker_ui.cpp
-native/src/dolly_object_runtime.cpp
 native/src/dolly_overlay_assets.cpp
 native/src/dolly_overlay_assets.hpp
 native/src/dolly_overlay_assets.rc.in
@@ -1347,7 +1339,6 @@ native/src/dolly_post_fx_dx11.cpp
 native/src/dolly_post_fx_dx11.hpp
 native/src/dolly_post_fx_runtime_win.cpp
 native/src/dolly_precip_dx11.cpp
-native/src/dolly_prop_runtime.cpp
 native/src/dolly_rail_design.hpp
 native/src/dolly_rail_drawers.cpp
 native/src/dolly_rail_fields.cpp
@@ -1463,7 +1454,6 @@ native/tests/module_residency_fixture.cpp
 native/tests/module_residency_tests.cpp
 native/tests/motion_blur_tests.cpp
 native/tests/object_picker_tests.cpp
-native/tests/object_runtime_tests.cpp
 native/tests/overlay_smoke.cpp
 native/tests/path_tests.cpp
 native/tests/pattern_tests.cpp

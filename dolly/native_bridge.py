@@ -308,7 +308,6 @@ class NativeBridge(MediaTransport):
         self._fx_filter_sequence = 0
         self._demo_workspace_sequence = 0
         self._editor_attach_sequence = 0
-        self._editor_prop_probe_sequence = 0
         self._shader_loading = False
         self._pov = False
         self._capabilities_seen = False
@@ -1434,30 +1433,6 @@ class NativeBridge(MediaTransport):
             return wire.unpack_roster(self._read_block(wire.ROSTER_OFFSET, wire.ROSTER_BYTES,
                                                        "The native attach roster is busy; retry in a moment.",
                                                        NativeStatusBusy))
-
-    def set_prop_probe(self, request):
-        """Experimental: queue one native prop-persistence probe request.
-
-        ``request`` is 'create' or 'recount'. This is a probe, not a feature; it
-        is only used by the bounded persistence test harness.
-        """
-        from . import editor_wire as wire
-        code = {"create": wire.PROP_PROBE_CREATE, "recount": wire.PROP_PROBE_RECOUNT}.get(request)
-        if code is None:
-            raise ValueError("Prop probe request must be 'create' or 'recount'")
-        with self._lock:
-            self._check_open()
-            self._publish_block(wire.PROP_PROBE_OFFSET, "_editor_prop_probe_sequence",
-                                lambda odd: wire.pack_prop_probe(odd, code))
-
-    def editor_prop_probe_status(self):
-        """Read the native prop-probe result (counts, handle, error)."""
-        from . import editor_wire as wire
-        with self._lock:
-            self._check_open()
-            offset = wire.PROP_PROBE_OFFSET + wire.PROP_PROBE_CONFIG.size
-            return wire.unpack_prop_probe_status(self._read_block(offset, wire.PROP_PROBE_STATUS.size,
-                                                                  "The prop probe is updating; retry in a moment."))
 
     def editor_bones(self):
         """Bounded bone names for the natively resolved selected player."""

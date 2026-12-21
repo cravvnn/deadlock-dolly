@@ -1557,9 +1557,7 @@ void render_overlay(IDXGISwapChain* chain) {
         diagnostic_grid.fetch_add(1, std::memory_order_relaxed);
     }
     if (panel) {
-        if (state.object_picker)
-            panel_ui.draw_object_picker(state);
-        else if (state.bone_picker)
+        if (state.bone_picker)
             panel_ui.draw_bone_picker(state, picker_portrait);
         else {
             if (rail_escape_requested.exchange(false)) panel_ui.escape_rail_drawers();

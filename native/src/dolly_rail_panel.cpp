@@ -300,9 +300,6 @@ void OverlayPanel::draw_rail_picker(const EditorSnapshot& state, float bar_offse
 void OverlayPanel::draw_bone_picker(const EditorSnapshot& state, const PickerPortrait& portrait) {
     draw_rail_picker(state, 160, [&] { draw_bone_picker_controls(state, portrait); });
 }
-void OverlayPanel::draw_object_picker(const EditorSnapshot& state) {
-    draw_rail_picker(state, 40, [&] { draw_object_picker_controls(state); });
-}
 void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background) {
     namespace k = rail_kit;
     namespace t = rail_theme;

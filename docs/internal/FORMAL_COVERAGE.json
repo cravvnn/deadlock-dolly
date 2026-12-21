@@ -1,28 +1,30 @@
 {
   "base": "24cfc52688f356110d26e25549a609522afa5746",
-  "accounted_units": 589,
+  "accounted_units": 585,
   "scope": "First-party implementation/tool source export; eight additional entrypoint/helper/tool files extend historical 301 Python/C++ units to 309; full export census includes every other file.",
   "classification": "0.8.35-beta release; complete inventory accounting, bounded partial models, no whole-program or captured-scene proof",
   "counts": {
     "entrypoint delegated contract open": 6,
-    "no independent lifecycle": 83,
-    "stateful partial/open": 142,
+    "no independent lifecycle": 82,
+    "stateful partial/open": 138,
     "generated data/schema": 12,
+    "export pipeline": 4,
     "unit_tested": 17,
     "pure/stateless atomic sidecar persistence": 3,
-    "child-job contract open": 65,
-    "native owner/delegated contract open": 224,
-    "offline-tool scope": 32
+    "child-job contract open": 69,
+    "native owner/delegated contract open": 219,
+    "offline-tool scope": 32,
+    "developer tool": 3
   },
   "families": {
-    "L05": 88,
-    "L03": 34,
-    "value": 81,
+    "L05": 95,
+    "L03": 32,
+    "value": 80,
     "generated": 12,
-    "L01": 172,
+    "L04": 90,
+    "L01": 170,
     "dolly": 10,
-    "L02": 61,
-    "L04": 87,
+    "L02": 57,
     "ui": 1,
     "native": 6,
     "L06": 32
@@ -2047,40 +2049,6 @@
       "reconciliation_20261216_overnight": "2026-12-16: overnight audit hardening, performance optimization, and formal modeling; bounded scopes retained, no whole-file formal signoff."
     },
     {
-      "path": "dolly/depth_normals.py",
-      "sha256": "a24d04adf202110b83e8e82f62dddb1ead9073857200b67aa222029447a663f1",
-      "digest_kind": "utf8-bom-stripped-lf",
-      "family": "value",
-      "disposition": "no independent lifecycle",
-      "reason": "Schema/value/compiler/parser/read-only or synchronous caller-owned transform; no independent pending worker/session/retry state. Validation and numerical/file-input behavior stay with owner tests.",
-      "bounded_models": [],
-      "test_reference_leads": [
-        "tests/test_numeric_boundaries.py"
-      ],
-      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
-      "source_structure": {
-        "module_purpose": "View-space and world-space normals reconstructed from a depth frame.",
-        "classes": [
-          "NormalFrame"
-        ],
-        "functions": [
-          "_array",
-          "view_points",
-          "_shift",
-          "_gradient",
-          "_smooth",
-          "world_normals",
-          "reconstruct_normals"
-        ],
-        "imports": [
-          "__future__",
-          "dataclasses"
-        ],
-        "persistent_state_signals": []
-      },
-      "full_formal_signoff": false
-    },
-    {
       "path": "dolly/desktop.py",
       "sha256": "77880d05986d5daf1c2a30eb6021462f251d3acd8829047a79b0975278f44e73",
       "digest_kind": "utf8-bom-stripped-lf",
@@ -2789,7 +2757,7 @@
     },
     {
       "path": "dolly/editor_wire.py",
-      "sha256": "62859e30984385cdb3c02e46447363c61d5e24b20a77064777db49e4a4c47847",
+      "sha256": "413ecf0849cf0fb86bd69ae389131b90cc0608c4da0fb71533a89abc6671b9d3",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "value",
       "disposition": "no independent lifecycle",
@@ -4575,7 +4543,7 @@
     },
     {
       "path": "dolly/native_bridge.py",
-      "sha256": "cc588aeee5bb6da800657f0be01b713e8a27e55a248f38edfd1d91794cccb58a",
+      "sha256": "7dc70036fdbe3866b9d16c791d4460afebe56cb372182ce23ae5fac553b88c42",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "stateful partial/open",
@@ -10894,29 +10862,6 @@
       "reconciliation_20261202stage38": "2026-12-02 Stage 38 softness, Focus and Blender-style controls: generate_omni2_descs widens a luminaire spot to at least a hemisphere (client 0x22DEA2D..0x22DEA3B, port_omni2.py:35) and kSoftSpotBlend is 1.0 (softness 0 stays bit-identical); Focus lands in the panel-owned native manual camera (prepare, then start_flight owner panel) so orbit / pan / dolly / Flight keep working and the project keyframes are untouched; modal G / R / S viewport transforms with X / Y / Z axis locks reuse the gizmo live override and commit one SceneSandboxTransform (left click / Enter) or restore (right click / Escape), with an axis guide and a HUD pill; six rebindable Scene Builder actions (viewport duplicate scope, ACTION_ORDER untouched) published in the DLYSCNK1 block at 2 MiB + 60064 (ABI 1, six vk / modifier pairs, G / R / S / X / Y / Z when unpublished); the key dispatcher leaves those chords to the Scene viewport while overlay_scene_transform_keys_active; Controls page Replay | Scene Builder tabs; File menu shot / scene labels; Scene drawer Save and in-game Ctrl+S emit SaveShot. Covered by native/tests/scene_sandbox_tests.cpp, object_picker_tests.cpp, bridge_smoke.cpp, overlay_smoke --rail-check, tests/test_focus_manual.py, tests/test_scene_builder_keys.py, tests/test_controls_scene_builder.py and tests/test_bridge_close.py; no new TLA model."
     },
     {
-      "path": "native/include/dolly_object_runtime.hpp",
-      "sha256": "5f3aecb9414b261ed4d93211eff50b1e0209031a8714cde1ebde3dce43242d21",
-      "digest_kind": "utf8-bom-stripped-lf",
-      "family": "L01",
-      "disposition": "native owner/delegated contract open",
-      "reason": "Native header/implementation participates in Camera/session/native command ownership. Declarations/value layouts delegate to implementation owners; inline atomics, callbacks and resource owners are not assumed stateless. Exact platform/native tests remain separate from TLA coverage.",
-      "bounded_models": [],
-      "test_reference_leads": [
-        "native/tests/object_runtime_tests.cpp"
-      ],
-      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
-      "source_structure": {
-        "includes": [
-          "dolly_editor.hpp",
-          "array",
-          "cstddef",
-          "cstdint"
-        ],
-        "persistent_state_signals": []
-      },
-      "full_formal_signoff": false
-    },
-    {
       "path": "native/include/dolly_optional_hooks.hpp",
       "sha256": "92b36d55c5fdb4784cb7f1e6b287a249f6e31d08b6c991b41d017d158f3a2f60",
       "digest_kind": "utf8-bom-stripped-lf",
@@ -11369,24 +11314,6 @@
       "full_formal_signoff": false,
       "reconciliation_20261123weather": "2026-11-23 weather branch: added. Wind-driven DX11 precipitation; stateless per frame.",
       "reconciliation_20261210weathershaders": "2026-12-10 E-03 weather shader precompilation and colour-guided anti-halo: the weather HLSL moved out of the C++ raw strings into native/shaders/*.hlsl (LF, hashed into the cache key), compiled at build time by tools/compile_weather_shaders.py (fxc, D3DCompile fallback) into 37 stripped DXBC blobs embedded LZ4-packed in DollyNative.dll and served through dolly_shader_cache (SHA-256 canonical request keys, a %LOCALAPPDATA%\\DeadlockDolly\\cache\\shaders DXBC disk cache with atomic writes, header and payload validation and corrupt-entry recompiles, parallel precompile batches); EnvCompositePS (9), EnvHalfPS (4) and BakeSunCS (2) permutations selected per frame by select_env_shaders; colour-guided half-resolution rebuild on depth silhouettes and upscaled-depth rim correction, off on the Effects plates; weather_runtime::RenderOptions (freeze_simulation, source_color); map grid prep started with the editor block, gust noise cached and generated in parallel, atomic grid cache saves and row-parallel nav refine / drift bake. Native/Python tests only, no new TLA model."
-    },
-    {
-      "path": "native/include/dolly_prop_runtime.hpp",
-      "sha256": "81a246d77f7b96e007f9d2ccca1c4984af308cccd2b1dc1f46e3cd093ed3489e",
-      "digest_kind": "utf8-bom-stripped-lf",
-      "family": "L02",
-      "disposition": "native owner/delegated contract open",
-      "reason": "Native header/implementation participates in Capture/media/native completion. Declarations/value layouts delegate to implementation owners; inline atomics, callbacks and resource owners are not assumed stateless. Exact platform/native tests remain separate from TLA coverage.",
-      "bounded_models": [],
-      "test_reference_leads": [],
-      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
-      "source_structure": {
-        "includes": [
-          "cstdint"
-        ],
-        "persistent_state_signals": []
-      },
-      "full_formal_signoff": false
     },
     {
       "path": "native/include/dolly_protocol.hpp",
@@ -13930,7 +13857,7 @@
     },
     {
       "path": "native/src/bridge_win.cpp",
-      "sha256": "7cda8a353c67960a23d81111a927ee724b118650b9149858f909bb9c0c47b53d",
+      "sha256": "bec7db3d4e81e7722c0522ef2343091f27e1c46d7cdf4ccd3665c08565e9e291",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -14967,7 +14894,7 @@
     },
     {
       "path": "native/src/dolly_editor_win.cpp",
-      "sha256": "fce7efca8cb303fa7d05592390cd93bc1275211c6a320925f716ea3f69e2d142",
+      "sha256": "3d50cba2673e5431281304db462019bf3a7a695d7d397a35b6fc7f66c5d74eeb",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -15455,66 +15382,6 @@
       "reconciliation_20261202stage38": "2026-12-02 Stage 38 softness, Focus and Blender-style controls: generate_omni2_descs widens a luminaire spot to at least a hemisphere (client 0x22DEA2D..0x22DEA3B, port_omni2.py:35) and kSoftSpotBlend is 1.0 (softness 0 stays bit-identical); Focus lands in the panel-owned native manual camera (prepare, then start_flight owner panel) so orbit / pan / dolly / Flight keep working and the project keyframes are untouched; modal G / R / S viewport transforms with X / Y / Z axis locks reuse the gizmo live override and commit one SceneSandboxTransform (left click / Enter) or restore (right click / Escape), with an axis guide and a HUD pill; six rebindable Scene Builder actions (viewport duplicate scope, ACTION_ORDER untouched) published in the DLYSCNK1 block at 2 MiB + 60064 (ABI 1, six vk / modifier pairs, G / R / S / X / Y / Z when unpublished); the key dispatcher leaves those chords to the Scene viewport while overlay_scene_transform_keys_active; Controls page Replay | Scene Builder tabs; File menu shot / scene labels; Scene drawer Save and in-game Ctrl+S emit SaveShot. Covered by native/tests/scene_sandbox_tests.cpp, object_picker_tests.cpp, bridge_smoke.cpp, overlay_smoke --rail-check, tests/test_focus_manual.py, tests/test_scene_builder_keys.py, tests/test_controls_scene_builder.py and tests/test_bridge_close.py; no new TLA model."
     },
     {
-      "path": "native/src/dolly_object_picker_ui.cpp",
-      "sha256": "83b6443ccbf10435f375d57e9435fece09cbde5738d0359eec9b2efa5315bc02",
-      "digest_kind": "utf8-bom-stripped-lf",
-      "family": "L04",
-      "disposition": "native owner/delegated contract open",
-      "reason": "Native header/implementation participates in Desktop input/UI lifetimes and publication. Declarations/value layouts delegate to implementation owners; inline atomics, callbacks and resource owners are not assumed stateless. Exact platform/native tests remain separate from TLA coverage.",
-      "bounded_models": [
-        {
-          "spec": "native/src/PickerGizmoSession.tla",
-          "scope": "gizmo drag reset per picker session",
-          "configs": [
-            "native/src/PickerGizmoSession.cfg"
-          ]
-        }
-      ],
-      "test_reference_leads": [],
-      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
-      "source_structure": {
-        "includes": [
-          "dolly_overlay_panel.hpp",
-          "dolly_rail_design.hpp",
-          "dolly_object_picker.hpp",
-          "dolly_object_runtime.hpp",
-          "algorithm",
-          "cmath",
-          "cstring",
-          "cstdio"
-        ],
-        "persistent_state_signals": [
-          "native retained state"
-        ]
-      },
-      "full_formal_signoff": false,
-      "reconciliation_20261123": "2026-11-23: native hardening/simplification (2026-11-23 sweep); see commit log; Escape handled by the key dispatcher only",
-      "reconciliation_20261130scrub": "2026-11-30 unified scrub keys: Ctrl fine, Shift fast, Alt snap on rail sliders, drag fields, drag cells, Scene gizmos and the wheel; click a value to type; zero-jump re-anchoring. Pure math in dolly_scrub_math.hpp, covered by native/tests/scrub_math_tests.cpp."
-    },
-    {
-      "path": "native/src/dolly_object_runtime.cpp",
-      "sha256": "68670ddc62f6f8b51b79c2d1e504aca3bc7caf09217454f5e3eb5bf87318ac93",
-      "digest_kind": "utf8-bom-stripped-lf",
-      "family": "L01",
-      "disposition": "native owner/delegated contract open",
-      "reason": "Native header/implementation participates in Camera/session/native command ownership. Declarations/value layouts delegate to implementation owners; inline atomics, callbacks and resource owners are not assumed stateless. Exact platform/native tests remain separate from TLA coverage.",
-      "bounded_models": [],
-      "test_reference_leads": [
-        "native/tests/object_runtime_tests.cpp"
-      ],
-      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
-      "source_structure": {
-        "includes": [
-          "dolly_object_runtime.hpp",
-          "dolly_source_axes.hpp",
-          "cmath"
-        ],
-        "persistent_state_signals": []
-      },
-      "full_formal_signoff": false,
-      "reconciliation_20261123": "2026-11-23: native hardening/simplification (2026-11-23 sweep); see commit log"
-    },
-    {
       "path": "native/src/dolly_overlay_assets.cpp",
       "sha256": "f5ff597d58f92b70f9aa05884fddaac562bd10ba5b58e99f464abfa3381e9d2d",
       "digest_kind": "utf8-bom-stripped-lf",
@@ -15608,7 +15475,7 @@
     },
     {
       "path": "native/src/dolly_overlay_panel.hpp",
-      "sha256": "1c366eddd379f1d688e18be079e3ad4c0377e6f37393e890fe7b54248ae45b76",
+      "sha256": "3de4544e44a85abdeafec1c0186ce9d10aefa0b1ecfc1a3c91e155dfeb5e1bd7",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -15662,7 +15529,7 @@
     },
     {
       "path": "native/src/dolly_overlay_win.cpp",
-      "sha256": "e88d8aa4ebe989b61c2d7381b79512e4e7016c8dca7f064e2e1e13e2641cbbf0",
+      "sha256": "f41d28828769a9e7b5e71896937a6d1d45ffd2559d2ba26945f8ac110bc6e7e4",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -15954,31 +15821,6 @@
       "full_formal_signoff": false,
       "reconciliation_20261123weather": "2026-11-23 weather branch: added. Wind-driven DX11 precipitation; stateless per frame.",
       "reconciliation_20261210weathershaders": "2026-12-10 E-03 weather shader precompilation and colour-guided anti-halo: the weather HLSL moved out of the C++ raw strings into native/shaders/*.hlsl (LF, hashed into the cache key), compiled at build time by tools/compile_weather_shaders.py (fxc, D3DCompile fallback) into 37 stripped DXBC blobs embedded LZ4-packed in DollyNative.dll and served through dolly_shader_cache (SHA-256 canonical request keys, a %LOCALAPPDATA%\\DeadlockDolly\\cache\\shaders DXBC disk cache with atomic writes, header and payload validation and corrupt-entry recompiles, parallel precompile batches); EnvCompositePS (9), EnvHalfPS (4) and BakeSunCS (2) permutations selected per frame by select_env_shaders; colour-guided half-resolution rebuild on depth silhouettes and upscaled-depth rim correction, off on the Effects plates; weather_runtime::RenderOptions (freeze_simulation, source_color); map grid prep started with the editor block, gust noise cached and generated in parallel, atomic grid cache saves and row-parallel nav refine / drift bake. Native/Python tests only, no new TLA model."
-    },
-    {
-      "path": "native/src/dolly_prop_runtime.cpp",
-      "sha256": "4a3f03d3f615f2f1ba9558a34e427142c5d60d3f1316a125190cb670ca247e2c",
-      "digest_kind": "utf8-bom-stripped-lf",
-      "family": "L02",
-      "disposition": "native owner/delegated contract open",
-      "reason": "Native header/implementation participates in Capture/media/native completion. Declarations/value layouts delegate to implementation owners; inline atomics, callbacks and resource owners are not assumed stateless. Exact platform/native tests remain separate from TLA coverage.",
-      "bounded_models": [],
-      "test_reference_leads": [],
-      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
-      "source_structure": {
-        "includes": [
-          "dolly_prop_runtime.hpp",
-          "Windows.h",
-          "array",
-          "atomic",
-          "cstring",
-          "mutex"
-        ],
-        "persistent_state_signals": [
-          "thread/lock"
-        ]
-      },
-      "full_formal_signoff": false
     },
     {
       "path": "native/src/dolly_rail_design.hpp",
@@ -16309,7 +16151,7 @@
     },
     {
       "path": "native/src/dolly_rail_panel.cpp",
-      "sha256": "3d0b70f17cde9b161e6ca023a12fce7c966ff8f27dd08c5960a77f8b6fcbc1f4",
+      "sha256": "e2111abc1232461d5a2476807755feed0917e9b338fdd6b5fa141164580f96cd",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -18671,7 +18513,7 @@
     },
     {
       "path": "tools/check_tla.py",
-      "sha256": "07edaa6aa96816624c3430a92474cd694b58f1b42f184d5e0572a601e97aa4d6",
+      "sha256": "aa1e962bd4999558f90a8bc7e386ceceb46ec3a42f84d17b746c0bbe93c0ae4a",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L06",
       "disposition": "offline-tool scope",
@@ -19593,7 +19435,7 @@
       "instances": [
         "BridgeCloseApi"
       ],
-      "owner_utf8_lf_sha256": "cc588aeee5bb6da800657f0be01b713e8a27e55a248f38edfd1d91794cccb58a"
+      "owner_utf8_lf_sha256": "7dc70036fdbe3866b9d16c791d4460afebe56cb372182ce23ae5fac553b88c42"
     },
     "dolly/CameraSessionJoin.tla": {
       "path": "dolly/controller.py",
@@ -19806,7 +19648,7 @@
         "dolly/GameExitClose.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "cc588aeee5bb6da800657f0be01b713e8a27e55a248f38edfd1d91794cccb58a"
+      "owner_utf8_lf_sha256": "7dc70036fdbe3866b9d16c791d4460afebe56cb372182ce23ae5fac553b88c42"
     },
     "dolly/GameFileCache.tla": {
       "path": "dolly/preload.py",
@@ -19846,7 +19688,7 @@
       "configs": [
         "dolly/HeartbeatUnmap.cfg"
       ],
-      "owner_utf8_lf_sha256": "cc588aeee5bb6da800657f0be01b713e8a27e55a248f38edfd1d91794cccb58a"
+      "owner_utf8_lf_sha256": "7dc70036fdbe3866b9d16c791d4460afebe56cb372182ce23ae5fac553b88c42"
     },
     "dolly/HelperWorkspace.tla": {
       "path": "dolly/source2viewer.py",
@@ -20121,7 +19963,7 @@
       "configs": [
         "dolly/ReleaseJoin.cfg"
       ],
-      "owner_utf8_lf_sha256": "cc588aeee5bb6da800657f0be01b713e8a27e55a248f38edfd1d91794cccb58a",
+      "owner_utf8_lf_sha256": "7dc70036fdbe3866b9d16c791d4460afebe56cb372182ce23ae5fac553b88c42",
       "instances": [
         "CameraLeaseApi"
       ]
@@ -20244,7 +20086,7 @@
       "configs": [
         "dolly/StatusSnapshot.cfg"
       ],
-      "owner_utf8_lf_sha256": "cc588aeee5bb6da800657f0be01b713e8a27e55a248f38edfd1d91794cccb58a"
+      "owner_utf8_lf_sha256": "7dc70036fdbe3866b9d16c791d4460afebe56cb372182ce23ae5fac553b88c42"
     },
     "dolly/StillCleanup.tla": {
       "path": "dolly/screenshot.py",
@@ -20421,7 +20263,7 @@
         "native/src/BridgeCommandAdmission.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "7cda8a353c67960a23d81111a927ee724b118650b9149858f909bb9c0c47b53d"
+      "owner_utf8_lf_sha256": "bec7db3d4e81e7722c0522ef2343091f27e1c46d7cdf4ccd3665c08565e9e291"
     },
     "native/src/CameraOnlyCapture.tla": {
       "path": "native/src/dolly_video_win.cpp",
@@ -20469,16 +20311,7 @@
       "configs": [
         "native/src/NativeSnapshotClose.cfg"
       ],
-      "owner_utf8_lf_sha256": "7cda8a353c67960a23d81111a927ee724b118650b9149858f909bb9c0c47b53d"
-    },
-    "native/src/PickerGizmoSession.tla": {
-      "path": "native/src/dolly_object_picker_ui.cpp",
-      "scope": "Object Picker gizmo drag commit targets the grabbed object within one picker session; picker close and object-list edits drop the drag; 2 slots, 3 clicks, 1 edit, 1 close; ImGui input and Python not modeled",
-      "configs": [
-        "native/src/PickerGizmoSession.cfg"
-      ],
-      "instances": [],
-      "owner_utf8_lf_sha256": "83b6443ccbf10435f375d57e9435fece09cbde5738d0359eec9b2efa5315bc02"
+      "owner_utf8_lf_sha256": "bec7db3d4e81e7722c0522ef2343091f27e1c46d7cdf4ccd3665c08565e9e291"
     },
     "native/src/VideoCompleteness.tla": {
       "path": "native/src/dolly_video_win.cpp",
@@ -24129,12 +23962,6 @@
       "sha256": "752417ccaf04d3684c838634f06bb2e4f32d4601f6e6f3dbdaf95265671f5228"
     },
     {
-      "path": "dolly/depth_normals.py",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "a24d04adf202110b83e8e82f62dddb1ead9073857200b67aa222029447a663f1"
-    },
-    {
       "path": "dolly/desktop.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
@@ -25701,12 +25528,6 @@
       "sha256": "f35903cfb790cc36d6faf0a502db3aad3acec3a5f6b845ca93697ddf24cc8cfd"
     },
     {
-      "path": "native/include/dolly_object_runtime.hpp",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "5f3aecb9414b261ed4d93211eff50b1e0209031a8714cde1ebde3dce43242d21"
-    },
-    {
       "path": "native/include/dolly_optional_hooks.hpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
@@ -25813,12 +25634,6 @@
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
       "sha256": "d8fcee83d13bcd5ec2aa5fb0a6ef416f834374eaabeb3ac1df92099f3e5181be"
-    },
-    {
-      "path": "native/include/dolly_prop_runtime.hpp",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "81a246d77f7b96e007f9d2ccca1c4984af308cccd2b1dc1f46e3cd093ed3489e"
     },
     {
       "path": "native/include/dolly_protocol.hpp",
@@ -27278,21 +27093,6 @@
       "category": "formal spec/interface"
     },
     {
-      "path": "native/src/PickerGizmoSession.cfg",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "native/src/PickerGizmoSession.mutants.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "native/src/PickerGizmoSession.tla",
-      "category": "formal spec/interface",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
       "path": "native/src/PlayerCaptureRingCadence.cfg",
       "category": "metadata/configuration/documentation input",
       "coverage": "explicit source role, not proof or execution coverage"
@@ -27609,18 +27409,6 @@
       "sha256": "4f95586ac56575aa4e0c206f84bf37cd91eb1ef4318e37f798a14e9c445f569d"
     },
     {
-      "path": "native/src/dolly_object_picker_ui.cpp",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "83b6443ccbf10435f375d57e9435fece09cbde5738d0359eec9b2efa5315bc02"
-    },
-    {
-      "path": "native/src/dolly_object_runtime.cpp",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "68670ddc62f6f8b51b79c2d1e504aca3bc7caf09217454f5e3eb5bf87318ac93"
-    },
-    {
       "path": "native/src/dolly_overlay_assets.cpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
@@ -27690,12 +27478,6 @@
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
       "sha256": "c92613cceacd87c8478b9b1013d6ce9b00f55a2b2a005148e710be1393ff8445"
-    },
-    {
-      "path": "native/src/dolly_prop_runtime.cpp",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "4a3f03d3f615f2f1ba9558a34e427142c5d60d3f1316a125190cb670ca247e2c"
     },
     {
       "path": "native/src/dolly_rail_design.hpp",
@@ -28336,11 +28118,6 @@
     },
     {
       "path": "native/tests/object_picker_tests.cpp",
-      "category": "test/support input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "native/tests/object_runtime_tests.cpp",
       "category": "test/support input",
       "coverage": "explicit source role, not proof or execution coverage"
     },

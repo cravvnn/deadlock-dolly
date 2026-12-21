@@ -255,8 +255,6 @@ class BlockPublishTests(unittest.TestCase):
              + stage_constraints.pack(4, [])),
             ("attach", lambda b: b.configure_editor_attach(offsets), editor_wire.ATTACH_OFFSET,
              lambda odd: editor_wire.pack_attach(odd, offsets)),
-            ("prop_probe", lambda b: b.set_prop_probe("create"), editor_wire.PROP_PROBE_OFFSET,
-             lambda odd: editor_wire.pack_prop_probe(odd, editor_wire.PROP_PROBE_CREATE)),
         ]
 
     def test_each_block_is_published_with_an_even_sequence_and_nothing_else_changes(self):
@@ -285,8 +283,6 @@ class EditorBlockReadTests(unittest.TestCase):
              "The Object Picker is updating; retry in a moment."),
             ("editor_roster", editor_wire.ROSTER_OFFSET, nb.NativeStatusBusy,
              "The native attach roster is busy; retry in a moment."),
-            ("editor_prop_probe_status", editor_wire.PROP_PROBE_OFFSET + editor_wire.PROP_PROBE_CONFIG.size,
-             nb.NativeBridgeError, "The prop probe is updating; retry in a moment."),
             ("editor_bones", editor_wire.BONES_OFFSET, nb.NativeStatusBusy,
              "The native bone picker is busy; retry in a moment."),
             ("editor_attach_result", editor_wire.ATTACH_RESULT_OFFSET, nb.NativeBridgeError,

@@ -97,7 +97,6 @@ def check(root=ROOT):
         root / "native" / "src" / "NativeSnapshotClose.cfg",
         root / "native" / "src" / "CameraOnlyCapture.cfg",
         root / "native" / "src" / "BridgeCommandAdmission.cfg",
-        root / "native" / "src" / "PickerGizmoSession.cfg",
         root / "native" / "src" / "PlayerCaptureRingCadence.cfg",
     ]
     jobs = int(os.environ.get("DOLLY_TLA_JOBS", os.environ.get("DOLLY_TEST_JOBS", "1")))
@@ -149,7 +148,6 @@ REQUIRED.update({"SaveResult.cfg", "ManifestScan.cfg"})
 REQUIRED.update({"MemoryWatch.cfg", "RestoreHandles.cfg"})
 REQUIRED.update({"SocketSetup.cfg", "Admission.cfg", "ExportCleanup.cfg", "ExportCleanup-link.cfg"})
 REQUIRED.add("CameraOnlyCapture.cfg")
-REQUIRED.add("PickerGizmoSession.cfg")
 REQUIRED.add("CollabRoom.cfg")
 REQUIRED.update({"DollyRoot.cfg", "DollyRoot-success.cfg"})
 REQUIRED.add("GameExitClose.cfg")

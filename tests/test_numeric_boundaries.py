@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import patch
 
 import numpy as np
-from dolly import camera_bundle, depth_exr, depth_normals, native_effects, runtime, screenshot, video_export
+from dolly import camera_bundle, depth_exr, native_effects, runtime, screenshot, video_export
 from dolly.path import AttachKey, CvarTrack, Keyframe, Project, TrackKey
 from test_output_ownership import png_rows
 
@@ -99,20 +99,6 @@ class NumericBoundaryTests(unittest.TestCase):
             stride = {1: 96, 2: 104, 3: 112, 4: 112}[version]
             intervals = [struct.unpack_from('<2dI', blob, 20 + i * stride) for i in range(3)]
             self.assertEqual(intervals, [(0, .25, 0), (.25, .5, 9 if version == 4 else 1), (.5, 1, 0)])
-
-    def test_normals_options_are_finite_and_smoothing_is_integer(self):
-        record = SimpleNamespace(projection=(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, -1, 0))
-        depth = np.ones((3, 3))
-        for name in ('step_relative', 'step_absolute'):
-            for value in (-1, float('nan'), float('inf'), True):
-                with self.subTest(option=name, value=value), self.assertRaises(ValueError):
-                    depth_normals.reconstruct_normals(record, depth, **{name: value})
-        for value in (-1, .5, True):
-            with self.subTest(smoothing=value), self.assertRaises(ValueError):
-                depth_normals.reconstruct_normals(record, depth, smoothing=value)
-        result = depth_normals.reconstruct_normals(record, depth, smoothing=1)
-        self.assertTrue(result.valid.all())
-        np.testing.assert_allclose(result.normals[:, :, 2], 1)
 
     def test_exr_scanline_cannot_alias_header_metadata(self):
         with tempfile.TemporaryDirectory() as folder:

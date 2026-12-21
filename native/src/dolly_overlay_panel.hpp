@@ -348,9 +348,6 @@ public:
     float rail_chrome_alpha() const noexcept { return rail_chrome_alpha_; }
     bool sandbox_pointer_consumed() const noexcept { return sandbox_pointer_consumed_; }
     void draw_bone_picker(const EditorSnapshot& state, const PickerPortrait& portrait);
-    // The Object Picker is its own mode and its own right-side window, entered
-    // only by its bindable key. It needs no GPU resource (proxy wireframes).
-    void draw_object_picker(const EditorSnapshot& state);
     // Scene sandbox viewport overlay: placed lights/props, the drag reticle and
     // the 3D gizmo. Created before the rail so the rail and its drawers stay on
     // top; it owns the full-stage hit surface and never blocks rail input.
@@ -1044,7 +1041,6 @@ private:
     unsigned loop_items_ = 0;
     float timeline_view_request_[2]{};
     void draw_bone_picker_controls(const EditorSnapshot& state, const PickerPortrait& portrait);
-    void draw_object_picker_controls(const EditorSnapshot& state);
     template <class Controls>
     void draw_rail_picker(const EditorSnapshot& state, float bar_offset, Controls&& controls);
     void remap_panel_colors(ImGuiStyle& style) const;

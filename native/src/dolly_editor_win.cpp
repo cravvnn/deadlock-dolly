@@ -33,7 +33,6 @@
 #include "dolly_overlay.hpp"
 #include "dolly_reshade.hpp"
 #include "dolly_visualization_runtime.hpp"
-#include "dolly_prop_runtime.hpp"
 #include "dolly_seqlock_win.hpp"
 #include "dolly_boundless_look.hpp"
 #include "dolly_camera_pip.hpp"
@@ -85,7 +84,6 @@ bool gPipJumpHas = false;
 // Boundless RMB mouse-look; its OS work runs only on the game window thread.
 boundless_look::Controller gBoundlessLook;
 std::shared_ptr<const EditorObjectConfig> gObjectConfig;
-std::uint32_t gPropProbeSequence = 0;  // last consumed prop-probe request sequence
 std::shared_ptr<const EditorCameraList> gCameraList;
 // Scene sandbox v2: the raw wire block keeps the seqlock discipline and the
 // decoded snapshot is what the UI and the runtime read.
@@ -3564,47 +3562,6 @@ void editor_worker_tick(unsigned char* memory, bool connected) noexcept {
             status.selected = std::uint32_t(objects.selected);
             status.error = 0;
             publish_seqlocked(memory + kEditorObjectStatusOffset, status);
-        }
-        // Experimental prop-persistence probe request. The editor advances the
-        // sequence; the render thread (prop_runtime::tick) consumes it. Status
-        // is republished every pass so the editor can read the counts.
-        {
-            auto* probe_source = memory + kEditorPropProbeOffset;
-            auto* probe_sequence = reinterpret_cast<volatile LONG*>(probe_source + 8);
-            const auto probe_first = InterlockedCompareExchange(probe_sequence, 0, 0);
-            if (!(probe_first & 1) && probe_first &&
-                probe_first != gPropProbeSequence) {
-                EditorPropProbeConfig probe{};
-                std::memcpy(&probe, probe_source, sizeof(probe));
-                MemoryBarrier();
-                if (probe_first == InterlockedCompareExchange(probe_sequence, 0, 0) &&
-                    std::memcmp(probe.magic, "DLYPRP01", 8) == 0 &&
-                    probe.abi == kEditorPropProbeAbi && probe.reserved == 0 &&
-                    (probe.request == 1 || probe.request == 2)) {
-                    gPropProbeSequence = probe_first;
-                    prop_runtime::request(probe.request == 2);
-                }
-            }
-            const auto counts = prop_runtime::diagnostics();
-            EditorPropProbeStatus status{};
-            std::memcpy(status.magic, "DLYPRS01", 8);
-            status.sequence = gPropProbeSequence;
-            status.abi = kEditorPropProbeAbi;
-            status.state = counts.state;
-            status.resolved = counts.resolved;
-            status.before_count = counts.before_count;
-            status.after_count = counts.after_count;
-            status.entity_handle = counts.entity_handle;
-            status.calls = counts.calls;
-            status.error = counts.error;
-            status.alive_after_create = counts.alive_after_create;
-            status.alive_after_seek = counts.alive_after_seek;
-            status.entity_ptr = counts.entity_ptr;
-            status.identity_ptr = counts.identity_ptr;
-            status.entity_index = counts.entity_index;
-            std::memcpy(status.entity_class, counts.entity_class, sizeof(status.entity_class));
-            publish_seqlocked(memory + kEditorPropProbeOffset + sizeof(EditorPropProbeConfig),
-                              status);
         }
         // Scene sandbox v2: header + up to 64 rows in its own 32 KiB page. The
         // seqlock lives in the header, so this block has its own reader instead
