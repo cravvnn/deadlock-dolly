@@ -2385,22 +2385,22 @@ class DollyApp:
                 copy.deepcopy(self.project) if save_proj else None,
             )
             take_passes = ["color"]
-            if options.depth_exr:
+            if getattr(options, "depth_exr", False):
                 take_passes.append("depth_exr")
-            elif options.depth:
+            elif getattr(options, "depth", False):
                 take_passes.append("depth")
-            take_passes.extend(options.layers)
-            if options.bundle_audio:
+            take_passes.extend(getattr(options, "layers", ()) or ())
+            if getattr(options, "bundle_audio", False):
                 take_passes.append("audio")
-            if options.camera_track:
+            if getattr(options, "camera_track", False):
                 take_passes.append("camera_track")
             self._pending_render_take_spec = {
-                "codec": str(options.codec or DEFAULT_CODEC_KEY),
+                "codec": str(getattr(options, "codec", None) or DEFAULT_CODEC_KEY),
                 "passes": tuple(take_passes),
-                "fps": int(options.fps),
-                "shutter_samples": int(options.shutter_samples),
-                "shutter_angle": int(options.shutter_angle),
-                "output_path": str(options.path),
+                "fps": int(getattr(options, "fps", 60) or 60),
+                "shutter_samples": int(getattr(options, "shutter_samples", 1) or 1),
+                "shutter_angle": int(getattr(options, "shutter_angle", 180) or 180),
+                "output_path": str(getattr(options, "path", "")),
                 "shot_name": str(getattr(self.project, "name", "") or ""),
             }
             if "players" in options.layers:

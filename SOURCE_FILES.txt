@@ -431,6 +431,9 @@ dolly/ConsoleStart.cfg
 dolly/ConsoleStart.mutants.json
 dolly/ConsoleStart.tla
 dolly/ConsoleStartApi.tla
+dolly/CrashZipBudget.cfg
+dolly/CrashZipBudget.mutants.json
+dolly/CrashZipBudget.tla
 dolly/DefinitionsFirstRead.cfg
 dolly/DefinitionsFirstRead.mutants.json
 dolly/DefinitionsFirstRead.tla
@@ -965,6 +968,7 @@ native/include/dolly_depth_live.hpp
 native/include/dolly_depth_readback.hpp
 native/include/dolly_depth_scene.hpp
 native/include/dolly_depth_sequence.hpp
+native/include/dolly_depth_viewport.hpp
 native/include/dolly_editor.hpp
 native/include/dolly_effects.hpp
 native/include/dolly_encoder_error.hpp
@@ -1280,6 +1284,9 @@ native/src/PlayerCaptureRingCadence.tla
 native/src/VideoCompleteness.cfg
 native/src/VideoCompleteness.mutants.json
 native/src/VideoCompleteness.tla
+native/src/ViewportSubrectContract.cfg
+native/src/ViewportSubrectContract.mutants.json
+native/src/ViewportSubrectContract.tla
 native/src/bridge_win.cpp
 native/src/dolly_anim_keys.hpp
 native/src/dolly_anim_panel.cpp
