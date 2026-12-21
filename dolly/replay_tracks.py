@@ -19,18 +19,16 @@ from pathlib import Path
 from .weather import hero_track_store
 
 HELPER = Path("native/bin/win64/DollyReplayTracks.exe")
-# A full match reads in about half a minute; a very long one gets several.
 TIMEOUT_SECONDS = 600
 
 
 @dataclass(frozen=True)
 class ReplayTracksState:
-    state: str = "idle"  # idle, reading, ready, failed
+    state: str = "idle"
     message: str = ""
 
 
 def replay_cells_file(replay) -> Path:
-    """Where the reader's cells for ``replay`` are kept (beside its track store)."""
     store = hero_track_store(str(replay))
     return store.with_name(store.name + ".replay")
 
@@ -43,8 +41,6 @@ def _identity(replay: Path, helper: Path) -> dict:
 
 
 class ReplayTracksReader:
-    """Starts the reader once per replay (and again only when the replay or the reader
-    changes); one replay is read at a time."""
 
     def __init__(self, helper_path=None, run=subprocess.run):
         self._lock = threading.Lock()
@@ -64,7 +60,6 @@ class ReplayTracksReader:
             return self._states.get(str(replay), ReplayTracksState())
 
     def request(self, replay) -> ReplayTracksState:
-        """Read ``replay`` in the background unless its cells are already current."""
         key = str(replay or "")
         if not key:
             return ReplayTracksState()
@@ -73,7 +68,7 @@ class ReplayTracksReader:
             if known is not None and known.state in ("reading", "ready", "failed"):
                 return known
             if self._running is not None:
-                return ReplayTracksState()  # one at a time; asked again on the next publish
+                return ReplayTracksState()
             try:
                 helper = self._helper()
                 identity = _identity(Path(key), helper)

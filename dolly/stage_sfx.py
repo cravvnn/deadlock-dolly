@@ -50,10 +50,10 @@ LOG = logging.getLogger("dolly")
 
 SAMPLE_RATE = 48000
 CHANNELS = 2
-PEAK = 10 ** (-1.0 / 20.0)          # normalize to -1 dBFS
-MAX_SECONDS = 600.0                  # the longest reference track written
+PEAK = 10 ** (-1.0 / 20.0)
+MAX_SECONDS = 600.0
 MAX_CUES = 2048
-MAX_SOUND_SECONDS = 30.0             # one cue's decoded length cap
+MAX_SOUND_SECONDS = 30.0
 FORMAT = "deadlock-dolly-stage-sfx"
 WAV_SUFFIX = "_sfx_ref.wav"
 CUES_SUFFIX = "_sfx_cues.json"
@@ -64,9 +64,8 @@ _TAGGED_VDATA = re.compile(r"scripts/tagged_sounds/[A-Za-z0-9_/]+\.vdata")
 
 @dataclass
 class SoundCue:
-    """One sound on the shot clock (``time_s``) before it is resolved."""
     time_s: float
-    source: str              # "clip" or "fx"
+    source: str
     label: str
     owner_uid: int = 0
     clip: str = ""
@@ -111,10 +110,6 @@ def _vsnd_path(value) -> str:
 
 
 class StockSounds:
-    """The stock lookups one export needs (cached): clip events, tagged
-    sounds, sound events and FX sound matches. ``archive`` is a
-    :class:`source2_assets.StockArchive` (or a test double with ``read``,
-    ``exists`` and ``names``); ``decoder`` decodes KV3 blocks."""
 
     def __init__(self, archive, decoder=None):
         self.archive = archive
@@ -139,7 +134,6 @@ class StockSounds:
         return self._clips[clip_path]
 
     def tagged_sounds(self, model) -> dict:
-        """``{tag: (event, tags)}`` of a character model."""
         source = vpk_clip_events.model_source(model)
         if source in self._tags:
             return self._tags[source]
@@ -148,7 +142,6 @@ class StockSounds:
         settings = root.get("TaggedSoundSettings_t") if isinstance(root, dict) else None
         files = settings.get("m_taggedSounds") if isinstance(settings, dict) else None
         if (not isinstance(files, list) or not files) and root is not None:
-            # Stock models keep the settings in an embedded KV3 text string.
             files = list(dict.fromkeys(_TAGGED_VDATA.findall(json.dumps(root))))
         if not isinstance(files, list) or not files:
             files = [f"scripts/tagged_sounds/{name}_anim_sounds.vdata"
@@ -173,7 +166,6 @@ class StockSounds:
         return self._event_files[path] or {}
 
     def sound_event(self, name, model=None) -> dict | None:
-        """``{"files": [...], "gain": g}`` of a sound event (``Haze.Footstep``)."""
         if not isinstance(name, str) or not name:
             return None
         key = name.casefold()
@@ -211,7 +203,6 @@ class StockSounds:
         return self._folders[key]
 
     def fx_sound(self, fx_path, model=None) -> str:
-        """The stock ``.vsnd_c`` an FX cue plays (``""`` without a match)."""
         path = PurePosixPath(str(fx_path or "").casefold())
         parts = path.parts
         if len(parts) < 3 or parts[0] != "particles":
@@ -271,15 +262,11 @@ def _model_of(obj) -> str:
 
 
 def has_sources(timeline) -> bool:
-    """Whether a Stage timeline holds anything the reference track could play."""
     timeline = timeline or {}
     return bool(timeline.get("clips") or timeline.get("fx"))
 
 
 def collect_cues(timeline, objects, sounds: StockSounds, *, clip_paths=None) -> list[SoundCue]:
-    """Every sound cue of ``timeline`` (clip tags and FX cues) on the shot
-    clock, resolved to a ``.vsnd_c`` where the archive has one. ``clip_paths``
-    maps a strip's ``clip_id`` to its path when the strip stores none."""
     timeline = timeline or {}
     owners = _objects_by_uid(objects)
     cues: list[SoundCue] = []
@@ -327,10 +314,7 @@ def collect_cues(timeline, objects, sounds: StockSounds, *, clip_paths=None) -> 
     return cues[:MAX_CUES]
 
 
-# -- decoding -------------------------------------------------------------------
-
 def _ffmpeg():
-    """FFmpeg as the exports find it, or None."""
     try:
         from .clip_audio import _ffmpeg as find
         return find()
@@ -427,8 +411,6 @@ def decode_vsnd(payload, *, ffmpeg=None, decoder=None) -> array:
     return _pcm_with_ffmpeg(audio, ffmpeg)
 
 
-# -- mixing ---------------------------------------------------------------------
-
 def mix(placed, duration_s: float) -> tuple[array, float]:
     """``placed`` ``[(video_time_s, samples, gain), ...]`` summed into one
     float buffer of ``duration_s`` (48 kHz stereo), peak-normalized to
@@ -500,11 +482,6 @@ class Result:
 def export_reference(timeline, objects, video_path, *, duration_s, speed=1.0, vpk_path=None,
                      archive=None, decoder=None, ffmpeg="auto", clip_paths=None,
                      cancel=None, speed_map=None) -> Result:
-    """Write ``<stem>_sfx_ref.wav`` and ``<stem>_sfx_cues.json`` beside
-    ``video_path``. Never raises: a missing VPK or an empty timeline skips
-    cleanly and a sound that cannot be found or decoded is skipped and
-    counted (``Result``). A speed-curve take passes its ``speed_map``
-    (``dolly.speed_curve``, gain included): cues land at ``out_time(cue)``."""
     result = Result()
     try:
         if cancel is not None and cancel.is_set():

@@ -26,8 +26,6 @@ from .file_ops import publish_new, replace_retrying, retry_locked
 from .replays import DEFAULT_REPLAY_SORT_ID, REPLAY_SORT_IDS, parse_launch_options
 
 SETTINGS_VERSION = 11
-# 0.7.58 briefly saved the replay sort inside settings.json as version 12,
-# which older Dolly copies refuse. It is still read, and rewritten as 11.
 LEGACY_REPLAY_SORT_VERSION = 12
 DEFAULT_RESHADE_BINDING = EditorBinding("F11")
 MAX_SETTINGS_BYTES = 64 * 1024
@@ -48,26 +46,16 @@ class AppSettings:
     full_editor: bool = False
     ffmpeg_path: str = ""
     export_folder: str = ""
-    # Legacy saved-field name: enables automatic release metadata checks only.
-    # Downloading and installing still require an explicit Update now action.
     auto_updates: bool = True
     framing_grid_enabled: bool = False
     pause_after_capture: bool = False
     allow_mod_overrides: bool = False
-    # Launch with stock assets only. Persisted in library.json, not settings.json,
-    # so older Dolly copies can still read the shared settings file.
     skip_game_mods: bool = False
-    # Temporary seasonal winter snow bypass + optional pre-winter map mount.
-    # Persisted in library.json beside skip_game_mods for easy removal later.
     classic_map_no_snow: bool = False
-    # Desktop interface scale preference ("auto" or "0.85".."2.0").
-    # Persisted in library.json beside skip_game_mods for settings.json compatibility.
     ui_scale: str = "auto"
     nvidia_dlss: bool = False
     discord_presence: bool = True
     migration_warnings: tuple[str, ...] = field(default=(), compare=False, repr=False)
-    # Set only when the file was 0.7.58's version 12: the caller moves this to
-    # library.json and saves settings.json back as version 11.
     legacy_replay_sort: str | None = field(default=None, compare=False, repr=False)
 
     def __post_init__(self) -> None:
@@ -96,7 +84,6 @@ class AppSettings:
             raise ValueError("replay_sort must be a known replay library sort.")
         if not isinstance(self.capture_binding, CaptureBinding):
             raise ValueError("capture_binding must be a CaptureBinding.")
-        # Validate here as well as at the JSON boundary before saving anything.
         CaptureBinding.from_dict(self.capture_binding.to_dict())
         for name in ("game_path", "replay_folder", "demo_path", "reshade_runtime_path", "ffmpeg_path", "export_folder"):
             value = getattr(self, name)
@@ -134,7 +121,6 @@ class AppSettings:
         return replace(self, capture_binding=binding, action_bindings=bindings, migration_warnings=())
 
     def with_action_bindings(self, bindings: dict[str, EditorBinding | None]) -> AppSettings:
-        """Replace bindings and keep the external capture compatibility alias in sync."""
         normalized = validate_action_bindings(bindings)
         capture = normalized["capture"]
         legacy = CaptureBinding.from_dict(capture.to_dict()) if capture is not None else self.capture_binding
@@ -145,7 +131,6 @@ class AppSettings:
 
 
 def validate_reshade_binding(binding, bindings):
-    """Keep the optional menu shortcut separate from existing action IDs."""
     if binding is None:
         return None
     if not isinstance(binding, EditorBinding):
@@ -154,8 +139,6 @@ def validate_reshade_binding(binding, bindings):
     if binding.key in ("Ctrl", "Alt", "Shift"):
         raise ValueError("ReShade menu needs a keyboard key or mouse button, not a modifier alone.")
     for name, other in bindings.items():
-        # Viewport-only object transforms (G/R/S/X/Y/Z) are checked among themselves;
-        # Replay and Scene Studio shortcuts also check against ReShade.
         if name in SCENE_TRANSFORM_ACTIONS:
             continue
         if other is not None and (binding.vk, binding.modifiers) == (other.vk, other.modifiers):
@@ -179,24 +162,20 @@ def library_state_path() -> Path:
 # beside the replay sort: settings.json must stay readable by older Dolly copies.
 SESSION_MODES = ("replay", "stage")
 DEFAULT_SESSION_MODE = "replay"
-# The live maps Stage mode opens (dolly.stage_mode.STAGE_MAPS).
 STAGE_MAP_IDS = ("dl_hideout", "dl_midtown")
 DEFAULT_STAGE_MAP = "dl_hideout"
 MAX_LIBRARY_STATE_BYTES = 4096
 
 
 def normalize_session_mode(value) -> str:
-    """``value`` when it is a known session mode, else Replay."""
     return value if isinstance(value, str) and value in SESSION_MODES else DEFAULT_SESSION_MODE
 
 
 def normalize_stage_map(value) -> str:
-    """``value`` when it is a supported Stage map, else the Hideout."""
     return value if isinstance(value, str) and value in STAGE_MAP_IDS else DEFAULT_STAGE_MAP
 
 
 def _read_library_state(target: Path) -> dict:
-    """library.json as a mapping; empty when missing, unreadable or not an object."""
     try:
         with target.open("rb") as handle:
             raw = json.loads(handle.read(MAX_LIBRARY_STATE_BYTES + 1).decode("utf-8"))
@@ -206,7 +185,6 @@ def _read_library_state(target: Path) -> dict:
 
 
 def _library_values(raw: dict) -> dict:
-    """The valid preferences in ``raw``; anything invalid or unknown is dropped."""
     values = {}
     if raw.get("replay_sort") in REPLAY_SORT_IDS:
         values["replay_sort"] = raw["replay_sort"]
@@ -234,7 +212,6 @@ COLLAB_NAME_MAX = 32
 COLLAB_URL_MAX = 512
 
 
-# Steam's account ids: a SteamID64 is this base plus the SteamID3 account id.
 STEAM_ID64_BASE = 76561197960265728
 _VDF_USER = re.compile(r'"(\d{17})"\s*\{((?:[^"\\}]|"(?:[^"\\]|\\.)*"|\\.)*)\}')
 _VDF_PAIR = re.compile(r'"((?:[^"\\]|\\.)*)"\s*"((?:[^"\\]|\\.)*)"')
@@ -249,7 +226,6 @@ def _vdf_unescape(text: str) -> str:
 
 
 def parse_steam_login_users(text: str) -> list[dict]:
-    """``loginusers.vdf`` -> one dict per account (lower-case keys, plus ``steamid``)."""
     users = []
     for match in _VDF_USER.finditer(str(text or "")):
         fields = {_vdf_unescape(key).lower(): _vdf_unescape(value)
@@ -260,12 +236,6 @@ def parse_steam_login_users(text: str) -> list[dict]:
 
 
 def pick_steam_persona_name(users, active_uid3: int = 0, auto_login: str = "") -> str:
-    """The signed-in account's PersonaName, clamped to ``COLLAB_NAME_MAX`` ("" when none).
-
-    The account Steam reports as running (``ActiveUser``, a SteamID3) wins,
-    then the auto-login account name, then the ``MostRecent`` account, then
-    the newest ``Timestamp``.
-    """
     users = [u for u in users if isinstance(u, dict) and _clean_collab_name(u.get("personaname"))]
     if not users:
         return ""
@@ -285,7 +255,6 @@ def pick_steam_persona_name(users, active_uid3: int = 0, auto_login: str = "") -
 
 
 def _steam_registry_user() -> tuple[int, str]:
-    """(``ActiveProcess\\ActiveUser`` SteamID3, ``AutoLoginUser``) from HKCU; (0, "") off Windows."""
     if sys.platform != "win32":
         return 0, ""
     import winreg
@@ -305,7 +274,6 @@ def _steam_registry_user() -> tuple[int, str]:
 
 def detect_steam_persona_name(roots=None, *, active_uid3: int | None = None,
                               auto_login: str | None = None) -> str:
-    """This machine's signed-in Steam PersonaName from ``config/loginusers.vdf``; "" when unknown."""
     try:
         if roots is None:
             from .launcher import _steam_roots
@@ -336,7 +304,6 @@ def _os_user_name() -> str:
 
 
 def default_collab_display_name() -> str:
-    """The Steam PersonaName, else the OS user name (clamped), else "Player"."""
     return detect_steam_persona_name() or _os_user_name() or "Player"
 
 
@@ -369,12 +336,6 @@ class CollabPrefs:
 
 
 def load_collab_prefs(path: str | os.PathLike[str] | None = None) -> CollabPrefs:
-    """Saved Stage Collab display name, relay URL and LAN port; defaults when missing.
-
-    No saved name means the Steam PersonaName. A saved name equal to the OS
-    user name (what builds before Steam detection saved) gives way to the
-    Steam name too; any other saved name is the user's own and is kept.
-    """
     target = Path(path) if path is not None else library_state_path()
     values = {name: value for name, value in _library_values(_read_library_state(target)).items()
               if name in COLLAB_PREF_FIELDS}
@@ -387,11 +348,6 @@ def load_collab_prefs(path: str | os.PathLike[str] | None = None) -> CollabPrefs
 
 
 def save_collab_prefs(prefs: CollabPrefs, path: str | os.PathLike[str] | None = None) -> None:
-    """Atomically save the Stage Collab preferences beside the settings file.
-
-    The display name is saved only when it is a custom one: the Steam name is
-    detected afresh on every start, so a Steam rename carries over.
-    """
     if not isinstance(prefs, CollabPrefs):
         raise ValueError("prefs must be CollabPrefs.")
     values = {name: getattr(prefs, name) for name in COLLAB_PREF_FIELDS}
@@ -404,35 +360,30 @@ def save_collab_prefs(prefs: CollabPrefs, path: str | os.PathLike[str] | None = 
 
 
 def load_skip_game_mods(path: str | os.PathLike[str] | None = None) -> bool:
-    """Saved "Skip game mods (vanilla assets)" choice; off when missing or invalid."""
     target = Path(path) if path is not None else library_state_path()
     value = _read_library_state(target).get("skip_game_mods")
     return value if type(value) is bool else False
 
 
 def save_skip_game_mods(enabled: bool, path: str | os.PathLike[str] | None = None) -> None:
-    """Atomically save the vanilla-assets launch choice beside the settings file."""
     if type(enabled) is not bool:
         raise ValueError("skip_game_mods must be a boolean.")
     _save_library_state({"skip_game_mods": enabled}, path)
 
 
 def load_classic_map_no_snow(path: str | os.PathLike[str] | None = None) -> bool:
-    """Saved "Classic map (no snow)" choice; off when missing or invalid."""
     target = Path(path) if path is not None else library_state_path()
     value = _read_library_state(target).get("classic_map_no_snow")
     return value if type(value) is bool else False
 
 
 def save_classic_map_no_snow(enabled: bool, path: str | os.PathLike[str] | None = None) -> None:
-    """Atomically save the seasonal classic-map choice beside the settings file."""
     if type(enabled) is not bool:
         raise ValueError("classic_map_no_snow must be a boolean.")
     _save_library_state({"classic_map_no_snow": enabled}, path)
 
 
 def load_ui_scale(path: str | os.PathLike[str] | None = None) -> str:
-    """Saved desktop interface scale choice; ``"auto"`` when missing or invalid."""
     from .ui.scale import UI_SCALE_IDS
     target = Path(path) if path is not None else library_state_path()
     value = _read_library_state(target).get("ui_scale")
@@ -440,7 +391,6 @@ def load_ui_scale(path: str | os.PathLike[str] | None = None) -> str:
 
 
 def save_ui_scale(scale_id: str, path: str | os.PathLike[str] | None = None) -> None:
-    """Atomically save the desktop interface scale choice beside the settings file."""
     from .ui.scale import UI_SCALE_IDS
     if scale_id not in UI_SCALE_IDS:
         raise ValueError("ui_scale must be 'auto' or a supported display scale factor.")
@@ -448,32 +398,24 @@ def save_ui_scale(scale_id: str, path: str | os.PathLike[str] | None = None) -> 
 
 
 def load_replay_sort(path: str | os.PathLike[str] | None = None) -> str:
-    """Saved replay library sort; newest first when missing or unreadable.
-
-    Kept out of settings.json on purpose: older Dolly versions refuse a
-    settings file with fields they do not know.
-    """
     target = Path(path) if path is not None else library_state_path()
     value = _read_library_state(target).get("replay_sort")
     return value if value in REPLAY_SORT_IDS else DEFAULT_REPLAY_SORT_ID
 
 
 def load_session_mode(path: str | os.PathLike[str] | None = None) -> tuple[str, str]:
-    """Saved (session mode, Stage map); Replay and the Hideout when missing or invalid."""
     target = Path(path) if path is not None else library_state_path()
     raw = _read_library_state(target)
     return normalize_session_mode(raw.get("session_mode")), normalize_stage_map(raw.get("stage_map"))
 
 
 def save_replay_sort(sort_id: str, path: str | os.PathLike[str] | None = None) -> None:
-    """Atomically save the replay library sort beside the settings file."""
     if sort_id not in REPLAY_SORT_IDS:
         raise ValueError("replay_sort must be a known replay library sort.")
     _save_library_state({"replay_sort": sort_id}, path)
 
 
 def save_session_mode(mode: str, stage_map: str, path: str | os.PathLike[str] | None = None) -> None:
-    """Atomically save the home page session mode and Stage map beside the settings file."""
     if mode not in SESSION_MODES:
         raise ValueError("session_mode must be replay or stage.")
     if stage_map not in STAGE_MAP_IDS:
@@ -482,8 +424,6 @@ def save_session_mode(mode: str, stage_map: str, path: str | os.PathLike[str] | 
 
 
 def _save_library_state(updates: dict, path: str | os.PathLike[str] | None, *, remove=()) -> None:
-    """Merge ``updates`` into library.json's valid preferences (dropping ``remove``) and
-    replace it atomically."""
     target = Path(path) if path is not None else library_state_path()
     target.parent.mkdir(parents=True, exist_ok=True)
     values = {**_library_values(_read_library_state(target)), **updates}
@@ -513,7 +453,6 @@ def reshade_config_path() -> Path:
 
 
 def settings_path() -> Path:
-    """Return the per-user settings path, shared by extracted Dolly versions."""
     appdata = os.environ.get("APPDATA")
     base = Path(appdata) if appdata and appdata.strip() else Path.home() / ".config"
     return base / "DeadlockDolly" / "settings.json"
@@ -545,8 +484,6 @@ def _decode_settings(data: bytes) -> AppSettings:
         capture = CaptureBinding.from_dict(raw["capture_binding"])
         bindings = default_action_bindings(capture)
         warnings = []
-        # Preserve a user's old binding, explicitly clearing a newly introduced
-        # conflicting default instead of silently assigning the key two actions.
         for name, binding in bindings.items():
             if (name != "capture" and name not in SCENE_TRANSFORM_ACTIONS
                     and binding == bindings["capture"]):
@@ -562,7 +499,6 @@ def _decode_settings(data: bytes) -> AppSettings:
     if raw["version"] >= 4:
         fields.add("full_editor")
     if raw["version"] >= 5:
-        # Keep either saved value; False remains an automatic-check opt-out.
         fields |= {"ffmpeg_path", "auto_updates"}
     if raw["version"] >= 6:
         fields.add("framing_grid_enabled")
@@ -619,9 +555,6 @@ def _decode_settings(data: bytes) -> AppSettings:
                     default_b = defaults[name]
                     if default_b is not None and (default_b.vk, default_b.modifiers) in saved_chords:
                         patched[name] = None
-            # Newly added replay loop and camera/export shortcuts: a saved chord
-            # that already uses one of their defaults keeps its action; the new
-            # shortcut loads unbound with a migration notice.
             for name in REPLAY_LOOP_ACTIONS + CAMERA_EXTRA_ACTIONS:
                 if name not in patched:
                     default_b = defaults[name]
@@ -650,11 +583,6 @@ def _decode_settings(data: bytes) -> AppSettings:
 
 
 def load_settings(path: str | os.PathLike[str] | None = None) -> AppSettings:
-    """Load preferences; missing files use defaults, invalid files raise.
-
-    This function never writes or renames anything. The UI should catch
-    ``ValueError`` and ``OSError``, explain the problem, and use ``AppSettings()``.
-    """
     target = Path(path) if path is not None else settings_path()
 
     def read() -> bytes:
@@ -662,7 +590,7 @@ def load_settings(path: str | os.PathLike[str] | None = None) -> AppSettings:
             return handle.read(MAX_SETTINGS_BYTES + 1)
 
     try:
-        data = retry_locked(read)  # A scanner may hold the file just after a save.
+        data = retry_locked(read)
     except FileNotFoundError:
         return _with_library_prefs(AppSettings(), target)
     except OSError:
@@ -674,7 +602,6 @@ def load_settings(path: str | os.PathLike[str] | None = None) -> AppSettings:
 
 
 def _with_library_prefs(settings: AppSettings, target: Path) -> AppSettings:
-    """Overlay the preferences kept in library.json beside ``target``."""
     library = target.parent / "library.json"
     skip = load_skip_game_mods(library)
     classic = load_classic_map_no_snow(library)
@@ -686,17 +613,10 @@ def _with_library_prefs(settings: AppSettings, target: Path) -> AppSettings:
                    classic_map_no_snow=classic, ui_scale=scale_pref)
 
 
-# Settings files whose last load failed with an I/O error in this process.
 _UNREAD: set[str] = set()
 
 
 def _backup_invalid_settings(target: Path) -> None:
-    """Preserve content an explicit save would otherwise lose.
-
-    That is malformed content, and any content of a file this process failed
-    to read earlier (the save would be built from defaults, not from it). If
-    it still cannot be read, the save fails rather than replacing it unseen.
-    """
     unread = os.path.normcase(os.path.abspath(target)) in _UNREAD
     try:
         with target.open("rb") as handle:
@@ -732,11 +652,6 @@ def _backup_invalid_settings(target: Path) -> None:
 def save_settings(
     settings: AppSettings, path: str | os.PathLike[str] | None = None,
 ) -> None:
-    """Atomically save preferences, retaining a backup of invalid old content.
-
-    Saving failures raise and leave the original file in place. Backups are
-    named ``settings.json.<unique>.invalid`` in the same folder.
-    """
     if not isinstance(settings, AppSettings):
         raise ValueError("settings must be an AppSettings instance.")
     payload = {
@@ -790,4 +705,4 @@ def save_settings(
             try:
                 temporary.unlink(missing_ok=True)
             except OSError:
-                pass  # Best-effort cleanup must preserve the save result.
+                pass

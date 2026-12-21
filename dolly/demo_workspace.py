@@ -58,11 +58,8 @@ MAX_NAME_CHARS = 260
 MAX_TICK = 0x7FFFFFFF
 KEY_SAMPLE = 65536
 MAX_BACKUPS = 4
-# The shortest loop the seek path can run without thrashing.
 MIN_LOOP_TICKS = 16
-# controller.MIN_SAFE_SEEK_TICK: tick 0 is never a seek target.
 MIN_LOOP_TICK = 1
-# A resume offer is only kept this far from either end of the replay.
 RESUME_GUARD_SECONDS = 5.0
 
 _KEY_RE = re.compile(r"[0-9a-f]{24}(?:-[0-9a-f]{8})?")
@@ -83,14 +80,10 @@ class _Keep:
 KEEP: Any = _Keep()
 
 _LOCK = threading.RLock()
-# Workspace files whose last load failed (malformed, oversized or unreadable):
-# the next save backs them up first.
 _UNREAD: set[str] = set()
 _KEY_CACHE: dict[tuple[str, int, int], str] = {}
 _INDEX_CACHE: dict[str, Any] = {}
 
-
-# Validation helpers ------------------------------------------------------------------
 
 def _is_int(value: Any) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
@@ -131,14 +124,11 @@ def _now() -> str:
 
 
 def format_time(seconds: float) -> str:
-    """``12:34`` (or ``1:02:03`` past an hour)."""
     total = max(0, int(seconds))
     hours, rest = divmod(total, 3600)
     minutes, secs = divmod(rest, 60)
     return f"{hours}:{minutes:02d}:{secs:02d}" if hours else f"{minutes}:{secs:02d}"
 
-
-# Model -------------------------------------------------------------------------------
 
 @dataclass(frozen=True)
 class Marker:
@@ -171,7 +161,6 @@ class DemoWorkspace:
     hero_renames: tuple[tuple[str, str], ...] = ()
     render_history: tuple[RenderTakeEntry, ...] = ()
 
-    # Derived ---------------------------------------------------------------------
 
     @property
     def loop_complete(self) -> bool:
@@ -180,11 +169,9 @@ class DemoWorkspace:
 
     @property
     def linked_shots(self) -> tuple[str, ...]:
-        """The pre-B-12 name of ``recent_shots``."""
         return self.recent_shots
 
     def is_empty(self) -> bool:
-        """Nothing worth a file (the demo identity alone is not)."""
         return (self.loop_in is None and self.loop_out is None and not self.loop_enabled
                 and not self.markers and self.last_tick is None and self.hide_mask == 0
                 and self.fx_filter == FX_FILTER_DEFAULT and not self.recent_shots
@@ -192,12 +179,10 @@ class DemoWorkspace:
                 and not self.render_history)
 
     def content(self) -> dict:
-        """``to_dict`` without the ``updated`` stamp (what decides a save)."""
         data = self.to_dict()
         data.pop("updated", None)
         return data
 
-    # Serialization ---------------------------------------------------------------
 
     def to_dict(self) -> dict:
         return {
@@ -221,7 +206,6 @@ class DemoWorkspace:
 
     @classmethod
     def from_dict(cls, data: Any, *, key: str | None = None) -> "DemoWorkspace":
-        """Strict v1 parse: any violation raises ``ValueError`` (no salvage)."""
         if not isinstance(data, dict):
             raise ValueError("A replay workspace must be a JSON object.")
         keys = set(data)
@@ -276,7 +260,6 @@ class DemoWorkspace:
         return workspace
 
     def validate(self, *, key: str | None = None) -> "DemoWorkspace":
-        # demo
         if not isinstance(self.key, str) or not _KEY_RE.fullmatch(self.key):
             raise ValueError("The replay workspace key is invalid.")
         if key is not None and self.key != key:
@@ -295,7 +278,6 @@ class DemoWorkspace:
             raise ValueError("The replay workspace tick rate is invalid.")
         if not isinstance(self.updated, str) or (self.updated and not _UPDATED_RE.fullmatch(self.updated)):
             raise ValueError("The replay workspace timestamp is invalid.")
-        # loop
         for value in (self.loop_in, self.loop_out):
             if value is not None and not _tick_ok(value):
                 raise ValueError("A loop point is not a valid replay tick.")
@@ -306,7 +288,6 @@ class DemoWorkspace:
             raise ValueError("The loop toggle must be on or off.")
         if self.loop_enabled and not self.loop_complete:
             raise ValueError("Set In ([) and Out (]) first.")
-        # markers
         if not isinstance(self.markers, tuple) or len(self.markers) > MAX_MARKERS:
             raise ValueError(f"A replay keeps at most {MAX_MARKERS} bookmarks.")
         previous = -1
@@ -354,10 +335,8 @@ class DemoWorkspace:
 class Loaded(NamedTuple):
     workspace: DemoWorkspace
     key: str
-    state: str  # "ok" | "missing" | "invalid" | "newer"
+    state: str
 
-
-# Location and key --------------------------------------------------------------------
 
 def workspace_dir() -> Path:
     return settings_path().parent / "demo_workspaces"
@@ -370,7 +349,6 @@ def workspace_path(key: str) -> Path:
 
 
 def demo_key(path) -> str:
-    """Size plus the first and last 64 KiB: stable across a rename or move."""
     demo = Path(path)
     if demo.is_symlink():
         raise ValueError("Replay workspaces are not kept for linked replay files.")
@@ -399,8 +377,6 @@ def _norm(path: Path) -> str:
     return os.path.normcase(os.path.abspath(path))
 
 
-# Load --------------------------------------------------------------------------------
-
 def _read_bounded(path: Path, limit: int) -> bytes:
     def read() -> bytes:
         with path.open("rb") as handle:
@@ -409,7 +385,6 @@ def _read_bounded(path: Path, limit: int) -> bytes:
 
 
 def _decode(data: bytes, key: str) -> tuple[DemoWorkspace | None, str]:
-    """``(workspace, state)``: ``ok`` / ``newer`` / ``invalid``."""
     if len(data) > MAX_WORKSPACE_BYTES:
         return None, "invalid"
     try:
@@ -432,12 +407,6 @@ def _identity(workspace: DemoWorkspace, key: str, demo: Path, size: int, sha256:
 
 
 def load(demo_path, *, sha256: str = "") -> Loaded:
-    """The workspace for ``demo_path`` (an empty one when there is none yet).
-
-    ``state`` is ``ok``, ``missing``, ``invalid`` (malformed file: an empty
-    workspace, and the next save backs the file up first) or ``newer`` (a
-    later Dolly wrote it: read-only, never written).
-    """
     demo = Path(demo_path)
     key = demo_key(demo)
     size = int(demo.stat().st_size)
@@ -445,7 +414,6 @@ def load(demo_path, *, sha256: str = "") -> Loaded:
     loaded = _load_key(key, demo, size, sha256)
     stored = loaded.workspace.sha256
     if loaded.state == "ok" and sha256 and stored and stored != sha256:
-        # Same fingerprint, different file: never share that workspace.
         loaded = _load_key(f"{key}-{sha256[:8]}", demo, size, sha256)
     if loaded.state == "missing" and not loaded.key.count("-"):
         imported = _import_legacy(demo, loaded.key, size, sha256)
@@ -479,15 +447,7 @@ def _load_key(key: str, demo: Path, size: int, sha256: str) -> Loaded:
     return Loaded(_identity(workspace, key, demo, size, sha256), key, "ok")
 
 
-# Save --------------------------------------------------------------------------------
-
 def _backup_invalid(target: Path) -> bool:
-    """Copy unreadable or invalid content aside before it is replaced.
-
-    Returns False when the existing file already holds the same content (the
-    save can be skipped is decided by the caller). Raises when a backup that
-    is needed cannot be made, or when the file belongs to a newer Dolly.
-    """
     unread = _norm(target) in _UNREAD
     try:
         data = _read_bounded(target, MAX_WORKSPACE_BYTES)
@@ -540,11 +500,6 @@ def _existing_content(target: Path) -> dict | None:
 
 
 def save(key: str, workspace: DemoWorkspace) -> DemoWorkspace:
-    """Atomically write ``workspace`` (deleting the file when it is empty).
-
-    Returns the workspace as stored (with its ``updated`` stamp). Raises
-    ``OSError`` / ``ValueError``; the previous file is then left in place.
-    """
     target = workspace_path(key)
     if workspace.key != key:
         workspace = replace(workspace, key=key)
@@ -586,8 +541,6 @@ def save(key: str, workspace: DemoWorkspace) -> DemoWorkspace:
         return stored
 
 
-# Transforms --------------------------------------------------------------------------
-
 def _clamp_tick(tick: int, total_ticks: int | None) -> int:
     if isinstance(tick, bool) or not isinstance(tick, (int, float)) or not math.isfinite(tick) \
             or tick != int(tick):
@@ -598,11 +551,6 @@ def _clamp_tick(tick: int, total_ticks: int | None) -> int:
 
 def with_loop(ws: DemoWorkspace, *, in_tick: Any = KEEP, out_tick: Any = KEEP, enabled: Any = KEEP,
               total_ticks: int | None = None) -> DemoWorkspace:
-    """Set or clear the loop points and toggle (the one place the rules live).
-
-    Setting In at or after Out clears Out (and Out at or before In clears In);
-    completing a region auto-enables it once; clearing a point disables it.
-    """
     was_complete = ws.loop_complete
     new_in, new_out = ws.loop_in, ws.loop_out
     both = in_tick is not KEEP and out_tick is not KEEP
@@ -665,7 +613,6 @@ def without_marker(ws: DemoWorkspace, tick: int) -> DemoWorkspace:
 
 
 def resume_tick_for(tick: Any, *, total_ticks: int | None, tick_rate: float | None) -> int | None:
-    """``tick`` when it is at least 5 s from both ends of the replay, else None."""
     if not _tick_ok(tick) or not tick_rate or tick_rate <= 0:
         return None
     seconds = tick / float(tick_rate)
@@ -689,7 +636,6 @@ def with_fx_filter(ws: DemoWorkspace, fx: FxFilter) -> DemoWorkspace:
 
 
 def with_recent_shot(ws: DemoWorkspace, path: Any) -> DemoWorkspace:
-    """Push a saved shot to the front (an invalid path leaves ``ws`` as is)."""
     clean = str(path or "").strip()
     if not _valid_shot(clean):
         return ws
@@ -715,19 +661,16 @@ def with_hide_mask(ws: DemoWorkspace, mask: int) -> DemoWorkspace:
 
 
 def with_render_take(ws: DemoWorkspace, entry: RenderTakeEntry | dict[str, Any]) -> DemoWorkspace:
-    """Append a completed render take with FIFO cap 20 (L1-06)."""
     updated = _add_render_history_entry(ws.render_history, entry, max_entries=MAX_RENDER_HISTORY)
     return replace(ws, render_history=updated).validate()
 
 
 def without_render_history(ws: DemoWorkspace) -> DemoWorkspace:
-    """Clear all saved render takes for this replay workspace."""
     return replace(ws, render_history=()).validate()
 
 
 def with_demo(ws: DemoWorkspace, *, total_ticks: Any = None, tick_rate: Any = None,
               sha256: str = "") -> DemoWorkspace:
-    """Record the replay length / rate / SHA-256 once they are known."""
     changes: dict[str, Any] = {}
     if _is_int(total_ticks) and 1 <= total_ticks <= MAX_TICK:
         changes["total_ticks"] = int(total_ticks)
@@ -738,8 +681,6 @@ def with_demo(ws: DemoWorkspace, *, total_ticks: Any = None, tick_rate: Any = No
         changes["sha256"] = sha256
     return replace(ws, **changes) if changes else ws
 
-
-# Summary and library index -----------------------------------------------------------
 
 def _badge(loop: bool, markers: int, shots: int, resume_seconds: float | None) -> str:
     parts = []
@@ -762,7 +703,6 @@ def _resume_seconds(ws: DemoWorkspace) -> float | None:
 
 
 def summary(ws: DemoWorkspace) -> str:
-    """``Loop · 3 markers · 2 shots`` ("" when there is nothing to show)."""
     return _badge(ws.loop_complete, len(ws.markers), len(ws.recent_shots), _resume_seconds(ws))
 
 
@@ -771,7 +711,6 @@ def index_path() -> Path:
 
 
 def read_index() -> dict[str, dict]:
-    """The library index (an unreadable index is treated as empty)."""
     with _LOCK:
         path = index_path()
         try:
@@ -857,13 +796,10 @@ def _update_index(key: str, ws: DemoWorkspace | None) -> None:
                 raise
             _INDEX_CACHE.clear()
         except (OSError, ValueError):
-            # The index is a cache: a failed write never fails the save.
             LOG.debug("Replay workspace index could not be updated", exc_info=True)
 
 
 def lookup_badge(name: str, size: int) -> str | None:
-    """The Replay Library badge for a ``.dem`` by name and size, without
-    opening it (None when the index has no entry)."""
     folded = str(name).casefold()
     for entry in read_index().values():
         if entry["size"] == int(size) and entry["name"].casefold() == folded:
@@ -872,8 +808,6 @@ def lookup_badge(name: str, size: int) -> str | None:
 
 
 def repair_index(demo_path) -> Loaded | None:
-    """Compute the real key for a selected replay and correct its index entry.
-    Runs on a worker (it reads the ``.dem`` fingerprint)."""
     try:
         loaded = load(demo_path)
     except (OSError, ValueError):
@@ -884,8 +818,6 @@ def repair_index(demo_path) -> Loaded | None:
         _update_index(loaded.key, None)
     return loaded
 
-
-# Legacy import -----------------------------------------------------------------------
 
 def _import_legacy(demo: Path, key: str, size: int, sha256: str) -> Loaded | None:
     from . import demo_sidecar
@@ -917,8 +849,6 @@ def _import_legacy(demo: Path, key: str, size: int, sha256: str) -> Loaded | Non
 
 
 def from_legacy(legacy) -> tuple[DemoWorkspace, str]:
-    """Map a ``demo_sidecar.LegacyWorkspace``; returns ``(workspace, reason)``
-    where ``reason`` names what had to be dropped ("" when nothing was)."""
     dropped = []
     loop_in = legacy.loop_in or None
     loop_out = legacy.loop_out or None

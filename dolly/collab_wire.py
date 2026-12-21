@@ -46,8 +46,8 @@ ROLE_NAMES = ("viewer", "editor", "host")
 FLAG_FOLLOW_ACTIVE = 1 << 0
 FLAG_HAS_PASSCODE = 1 << 1
 FLAG_HAS_WARNING = 1 << 2
-FLAG_MIRROR_TIMELINE = 1 << 3   # actively mirroring the followed peer's timeline right now
-FLAG_MIRROR_PREF = 1 << 4       # user's "Mirror followed peer's timeline" setting preference
+FLAG_MIRROR_TIMELINE = 1 << 3
+FLAG_MIRROR_PREF = 1 << 4
 HEADER_FLAGS = (FLAG_HAS_WARNING | FLAG_FOLLOW_ACTIVE | FLAG_HAS_PASSCODE
                 | FLAG_MIRROR_TIMELINE | FLAG_MIRROR_PREF)
 
@@ -67,11 +67,9 @@ ROOM_CODE_BYTES = 16
 NOTICE_BYTES = 96
 NAME_BYTES = 32
 ACTIVITY_BYTES = 48
-# collab_command join_room: four 48-bit little-endian chunks of ASCII in
-# pose[1..4] (pose[5..6] stay 0), so a LAN "192.168.100.200:47830" fits.
 COLLAB_CODE_CHUNKS = 4
 COLLAB_CODE_CHUNK_BYTES = 6
-COLLAB_CODE_MAX_BYTES = COLLAB_CODE_CHUNKS * COLLAB_CODE_CHUNK_BYTES   # 24
+COLLAB_CODE_MAX_BYTES = COLLAB_CODE_CHUNKS * COLLAB_CODE_CHUNK_BYTES
 ROOM_CODE_CHUNKS = COLLAB_CODE_CHUNKS
 ROOM_CODE_CHUNK_BYTES = COLLAB_CODE_CHUNK_BYTES
 ROOM_CODE_MAX_CHARS = COLLAB_CODE_MAX_BYTES
@@ -100,7 +98,7 @@ def _text(value: Any, size: int) -> bytes:
         data = data[:limit]
         while data and (data[-1] & 0xC0) == 0x80:
             data = data[:-1]
-        if data and data[-1] & 0x80:   # a dangling lead byte
+        if data and data[-1] & 0x80:
             data = data[:-1]
     return data
 
@@ -250,15 +248,7 @@ def unpack_collab_state(buf: bytes) -> dict:
             "room_code": _string(room_code), "notice": _string(notice), "peers": peers}
 
 
-# collab_command join_room code chunks ----------------------------------------------
-
 def encode_room_code_chunks(code: str) -> tuple[float, float, float, float]:
-    """Up to 24 ASCII bytes -> four little-endian 48-bit integers as doubles.
-
-    The same chunk encoding the SceneAnimAudio marker rename uses: byte ``i``
-    of a chunk is bits ``8*i .. 8*i+7``; unused bytes are zero (NUL padding).
-    The four chunks travel in ``pose[1..4]``.
-    """
     if not isinstance(code, str) or not code.isascii():
         raise ValueError("A room code must be ASCII text")
     raw = code.encode("ascii")
@@ -271,10 +261,6 @@ def encode_room_code_chunks(code: str) -> tuple[float, float, float, float]:
 
 
 def decode_room_code_chunks(*chunks: Any) -> str:
-    """Three or four 48-bit chunks -> the ASCII room code (stops at the first NUL).
-
-    Takes the chunks as arguments or as one sequence (``decode(pose[1:5])``).
-    """
     if len(chunks) == 1 and isinstance(chunks[0], (list, tuple)):
         chunks = tuple(chunks[0])
     if not 1 <= len(chunks) <= COLLAB_CODE_CHUNKS:

@@ -16,20 +16,13 @@ from __future__ import annotations
 import math
 import time
 
-# A rate needs this much of a take before it is trusted.
 MIN_RATE_SECONDS = 5.0
 MIN_RATE_FRAMES = 30
-# Below this the remaining time reads "almost done" instead of "about 5 s left".
 ALMOST_DONE_SECONDS = 5.0
 
 
 def take_frames(duration: float, fps: float, speed: float, fixed_step: bool,
                 out_duration: float | None = None) -> int | None:
-    """Frames one take renders, or None when the shot length is unknown.
-
-    ``out_duration`` (a speed-curve shot's output seconds, ``speed_curve``)
-    replaces ``duration / speed`` when given.
-    """
     if out_duration is not None:
         try:
             out_duration, fps = float(out_duration), float(fps)
@@ -60,8 +53,6 @@ def video_seconds(duration: float, speed: float, fixed_step: bool,
 
 
 def format_duration(seconds: float) -> str:
-    """'40 s', '3 min', '1 h 5 min'; rounded the way a person would say it."""
-    # Half-up rounding, the same as the native copy (Python's round() is half-even).
     seconds = max(0.0, float(seconds))
     if seconds < 55:
         return f"{max(5, math.floor(seconds / 5.0 + .5) * 5)} s"
@@ -73,11 +64,6 @@ def format_duration(seconds: float) -> str:
 
 
 def estimate_line(frames: int, video: float, rate: float | None, per_pass: bool = False) -> str:
-    """Before recording: '15,720 frames · 26.2 s of video · about 24 min to record'.
-
-    A layered export records several passes of different cost, so it gives the
-    per-pass size without a time.
-    """
     if per_pass:
         return f"{int(frames):,} frames per pass · {float(video):.1f} s of video"
     text = f"{int(frames):,} frames · {float(video):.1f} s of video"
@@ -87,7 +73,6 @@ def estimate_line(frames: int, video: float, rate: float | None, per_pass: bool 
 
 
 def progress_line(written: int, total: int | None, seconds_left: float | None) -> str:
-    """While recording: '1,810 / 15,720 frames · about 21 min left'."""
     written = max(0, int(written))
     if total is None:
         return f"{written:,} frames"
@@ -100,7 +85,6 @@ def progress_line(written: int, total: int | None, seconds_left: float | None) -
 
 
 def capture_rate(frames: int, elapsed: float) -> float | None:
-    """Frames per wall-clock second once enough of the take has run."""
     if frames < MIN_RATE_FRAMES or not elapsed or elapsed < MIN_RATE_SECONDS:
         return None
     return frames / elapsed
@@ -113,21 +97,12 @@ def seconds_left(written: int, total: int, rate: float | None) -> float | None:
 
 
 def scaled_rate(engine_rate: float | None, sub_steps: int = 1) -> float | None:
-    """Output frames per second from a learned engine-frame rate (B-18): a
-    motion-blur take renders ``sub_steps`` engine frames per output frame.
-    Mirrors ``estimate::scaled_rate``."""
     if not engine_rate or not math.isfinite(engine_rate) or engine_rate <= 0:
         return None
     return engine_rate / max(1, int(sub_steps or 1))
 
 
 class RateMemory:
-    """Capture rate of the last finished fixed-step take of each kind, this session.
-
-    Stored in engine frames per second (B-18), so one number serves every
-    motion-blur setting: ``remember`` multiplies by the take's ``sub_steps``
-    and ``rate`` divides by the next take's.
-    """
 
     def __init__(self):
         self._rates: dict[tuple[bool, bool], float] = {}
@@ -146,7 +121,6 @@ class RateMemory:
 
 
 class TakeProgress:
-    """Progress of the current take; teaches ``memory`` its rate when it ends well."""
 
     def __init__(self, memory: RateMemory):
         self.memory = memory
@@ -159,18 +133,15 @@ class TakeProgress:
 
     def begin(self, total: int | None, *, depth: bool, depth_exr: bool, fixed_step: bool,
               sub_steps: int = 1) -> None:
-        """A new export's main color take; only it teaches the rate."""
         self.total, self.depth, self.depth_exr = total, bool(depth), bool(depth_exr)
         self.fixed_step, self.rate, self._recording = bool(fixed_step), None, False
         self.sub_steps = max(1, int(sub_steps or 1))
         self.learn = True
 
     def layer_pass(self) -> None:
-        """A later layer pass: same frame count, a different cost per frame."""
         self.rate, self._recording, self.learn = None, False, False
 
     def update(self, status: dict, now: float | None = None) -> str | None:
-        """The progress line while recording, otherwise None."""
         state = status.get("state")
         if state != "recording":
             if (self._recording and state in ("finalizing", "completed")
@@ -190,8 +161,6 @@ class TakeProgress:
 
 
 def elapsed_since(first_qpc: int, frequency: int, now: float | None = None) -> float | None:
-    """Seconds since the recorder's first frame. ``time.perf_counter`` reads the
-    same QueryPerformanceCounter on Windows, so both sides share one clock."""
     if not first_qpc or not frequency:
         return None
     now = time.perf_counter() if now is None else now

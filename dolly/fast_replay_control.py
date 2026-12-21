@@ -29,27 +29,18 @@ EXPORT_MARGIN_TICKS = 128
 
 
 class FastReplayMixin:
-    """Mixed into ``Controller``; every method runs with the controller's own state."""
 
     _fast = None
 
-    # Session ---------------------------------------------------------------------------
 
     def _fast_active(self) -> bool:
         fast = self._fast
         return fast is not None and fast.attached
 
     def _fast_keeps_game_view(self) -> bool:
-        """Shot seeks and plays on the stream keep Dolly's camera and game UI journal."""
         return self._fast_active() and not self._stage_map and self._supports_native_flight()
 
     def _fast_freecam_for_positioning(self):
-        """Put the replay camera in freecam (citadel_spectator_mode 1) for spec_goto.
-
-        A kept game UI journal can leave the stock spectator mode on a hero, where the
-        console position commands only move a fraction of the way. The original mode stays
-        journaled for Stop / restore.
-        """
         name = "citadel_spectator_mode"
         current = read_cvar_value(name, self._request(name))
         if current not in (0, 1, 2, 3):
@@ -62,7 +53,6 @@ class FastReplayMixin:
         self._verify_game_ui_values({name: 1})
 
     def _same_replay(self, name) -> bool:
-        """The opened replay, or (while the stream session runs) its stub demo."""
         if self._demo is not None and same_replay_name(self._demo, name):
             return True
         fast = self._fast
@@ -76,11 +66,6 @@ class FastReplayMixin:
         evidence.update(values)
 
     def _start_fast_replay(self, path):
-        """Start the stream for ``path`` and return its stub demo for ``playdemo``.
-
-        Fails closed when the native bridge is missing, the game build is unreviewed
-        for Fast Replay, or ``DollyReplayServer`` cannot start.
-        """
         self._close_fast_replay()
         if self._stage_map:
             return None
@@ -97,7 +82,6 @@ class FastReplayMixin:
         index = packet_index(path)
         names = None
         try:
-            # The stock VPK's effect list names particle systems in the FX filter.
             from . import fx_filter
             names = fx_filter.ensure_names_file(citadel_dir(game_path) / "pak01_dir.vpk",
                                                 stream_cache_dir(game_path))
@@ -130,7 +114,6 @@ class FastReplayMixin:
             LOG.warning("Fast Replay Engine teardown failed", exc_info=True)
 
     def clean_fast_replay_cache(self, game_path=None):
-        """Remove stub demos left by games that have exited."""
         game_path = game_path or self._game_path()
         if not game_path:
             return []
@@ -140,7 +123,6 @@ class FastReplayMixin:
             return []
 
     def _attach_fast_replay(self, cancel_event=None) -> bool:
-        """Swap the live stream in under the loaded stub; fails closed on error."""
         fast = self._fast
         if fast is None:
             raise RuntimeError("Fast Replay was not started for this replay.")
@@ -161,7 +143,6 @@ class FastReplayMixin:
         self._load_demo_workspace(fast)
         return True
 
-    # Console and status ----------------------------------------------------------------
 
     def _fast_routes(self, command) -> bool:
         fast = self._fast
@@ -169,7 +150,6 @@ class FastReplayMixin:
                 and fast.attached)
 
     def _fast_request(self, command, **options):
-        """Run a console line whose demo commands go to the stream, in order."""
         fast = self._fast
         outputs, pending = [], []
 
@@ -195,7 +175,6 @@ class FastReplayMixin:
         return output
 
     def _fast_demo(self, require_tick=True):
-        """``_require_demo`` from the stream: the real replay's name, tick and length."""
         try:
             result = self._fast.current()
         except FastReplayError as exc:
@@ -206,7 +185,6 @@ class FastReplayMixin:
         return result
 
     def fast_replay_status(self) -> dict:
-        """What the replay controls show: whether the stream runs and its live settings."""
         fast = self._fast
         if fast is None:
             evidence = (self._startup_evidence or {}).get("fast_replay") or {}
@@ -228,8 +206,6 @@ class FastReplayMixin:
         return status
 
     def _workspace_panel_status(self) -> dict:
-        """The loop, bookmarks, notes and shots of the open replay workspace;
-        an unset loop point is None."""
         ws = getattr(self, "_ws", None)
         if ws is None or self._stage_map:
             return {"workspace": False, "loop_enabled": False, "loop_in": None, "loop_out": None,
@@ -247,15 +223,8 @@ class FastReplayMixin:
             raise RuntimeError("Live replay controls are not active for this replay.")
         return fast
 
-    # Replay controls -------------------------------------------------------------------
 
     def scrub_replay_tick(self, tick):
-        """Live scrub: send the newest tick to the stream without waiting for it.
-
-        When a replay participant is actively followed, route through ``seek_replay_tick``
-        so the post-seek camera re-resolves and follows that player instead of stranding
-        the spectator view on a stale pre-seek pawn.
-        """
         self._drop_resume_offer()
         if isinstance(tick, bool) or not isinstance(tick, (int, float)) or not math.isfinite(tick):
             raise ValueError("Choose a valid replay tick.")
@@ -269,12 +238,6 @@ class FastReplayMixin:
         return {"tick": int(tick), "queued": True}
 
     def _fast_camera_before_move(self, *, owner="panel"):
-        """The camera a replay control keeps across a stream seek or step.
-
-        Returns the followed participant, whether a stock Game Follow rig or F9
-        Heroes UI is active, the native bridge (None without native flight) and
-        the displayed pose.
-        """
         if owner == "game_ui" and self._game_ui_visible and not self._native_active:
             return None, True, None, None
         intent = self._participant_follow_current()
@@ -288,8 +251,6 @@ class FastReplayMixin:
         elif bridge is None:
             intent = None
         if intent is not None:
-            # As a classic seek does: the old rig stops before the replay moves, and the
-            # participant is found again at the new tick.
             self._halt(native_action="release", _preserve_participant=True)
             self._invalidate_paused_camera()
             self._stop_event.clear()
@@ -299,27 +260,17 @@ class FastReplayMixin:
         return int(bridge.status().get("frame_count", 0)) if bridge is not None else 0
 
     def _fast_camera_after_move(self, camera, tick, before_frame, *, owner="panel"):
-        """Re-apply the camera kept by ``_fast_camera_before_move`` at ``tick``.
-
-        True: following a player; False: the participant is unavailable here (the
-        camera holds its pose and Follow waits); None: the free camera holds its pose.
-        """
         intent, game_follow, bridge, pose = camera
         if bridge is None:
             return True if game_follow else None
         if intent is not None:
-            # The seek is executed in client.dll by now; wait for a rendered paused view of
-            # it so the participant lookup reads post-seek entity positions.
             self._wait_paused_native_view(bridge, before_frame, expected_tick=tick)
             return self._resume_participant_follow(intent, pose)
         if game_follow:
-            # The stock rig stays on the selected hero; no pose writer takes it back.
             return True
         if not self._native_active:
             self.enter_native_flight(pose=pose, owner=owner)
             return None
-        # The stream never reloads the replay, so the held native view keeps its pose;
-        # only the paused camera's tick moves.
         if self._fast.paused:
             view = self._wait_paused_native_view(bridge, before_frame, expected_tick=tick)
             if self._paused_pose is not None or self._native_manual:
@@ -332,13 +283,10 @@ class FastReplayMixin:
     @staticmethod
     def _fast_camera_note(following):
         if following is False:
-            return ""  # the Follow hold reported why
+            return ""
         return " Following the selected player." if following else " Camera held fixed."
 
     def _fast_seek_replay(self, target, *, owner="panel"):
-        """Seek the stream from the replay controls, keeping the camera as a classic seek
-        does: a followed participant is found again, a stock Game Follow rig stays on its
-        hero and a free camera keeps its pose."""
         fast = self._fast
         camera = self._fast_camera_before_move(owner=owner)
         intent = camera[0]
@@ -347,7 +295,7 @@ class FastReplayMixin:
             started = time.perf_counter()
             try:
                 if intent is not None:
-                    fast.pause()  # a followed seek settles paused, like the classic one
+                    fast.pause()
                 actual = fast.seek(int(target))
             except FastReplayError as exc:
                 raise RuntimeError(str(exc)) from exc
@@ -389,7 +337,6 @@ class FastReplayMixin:
         return {"tick": tick, "requested_tick": before + int(ticks), "moved_ticks": moved}
 
     def _fast_seek_tick(self, target):
-        """``_seek_tick`` on the stream: pause, seek and report it verified."""
         fast = self._fast
         self._recording_replay = None
         self._recording_warmup = None
@@ -406,7 +353,6 @@ class FastReplayMixin:
         return dict(self._fast_demo(), tick=actual)
 
     def set_replay_filter(self, mask):
-        """Hide trooper, neutral and soul orb entities live (a mask of fast_replay.FILTERS)."""
         if isinstance(mask, bool) or not isinstance(mask, int) or mask & ~FILTER_MASK:
             raise ValueError("Unknown entity filter.")
         fast = self._require_fast()
@@ -418,7 +364,6 @@ class FastReplayMixin:
         return self.fast_replay_status()
 
     def set_replay_fx_filter(self, fx):
-        """Send the live FX filter to the stream (a no-op without one)."""
         fast = self._fast
         if fast is None or not fast.attached:
             return None
@@ -431,7 +376,6 @@ class FastReplayMixin:
             raise RuntimeError(str(exc)) from exc
 
     def replay_fx_list(self):
-        """The stream's particle systems around the handed tick (None without a stream)."""
         fast = self._fast
         if fast is None or not fast.attached:
             return None
@@ -463,7 +407,6 @@ class FastReplayMixin:
             except FastReplayError:
                 LOG.warning("Fast Replay Engine export mode could not be turned off", exc_info=True)
         finally:
-            # The take is over: the loop held by play() comes back.
             release = getattr(self, "_release_play_loop_hold", None)
             if callable(release):
                 release()

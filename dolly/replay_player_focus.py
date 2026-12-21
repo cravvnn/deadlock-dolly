@@ -20,7 +20,6 @@ class ReplayPlayerDeferred(RuntimeError):
 
 
 class ReplayPlayerPoseChanged(RuntimeError):
-    """Only reviewed mutable pose bytes changed; identities remained coherent."""
 
     def __init__(self, changes, identity):
         super().__init__('The selected player view moved during camera sampling.')
@@ -32,13 +31,6 @@ POSE_SAMPLE_ATTEMPTS = 3
 
 
 def resolve_participant(monitor, identifier, roster, *, evidence=None):
-    """Resolve the current hero, with a verified backlink fallback.
-
-    A spectator controller can point at its observer pawn. Fresh roster entries
-    are only candidate handles: every accepted hero must independently resolve
-    by serial/backpointer/type and point back to this exact controller handle.
-    No model name, roster position or old pawn handle identifies a participant.
-    """
     evidence = evidence if evidence is not None else {}
     try:
         return resolve_player(monitor, identifier, evidence=evidence)
@@ -90,7 +82,7 @@ def resolve_participant(monitor, identifier, roster, *, evidence=None):
         pawn = pointer(pawn_identity)
         serial = uint(pawn_identity + profile.IDENTITY_HANDLE)
         if not pawn or serial != handle:
-            continue  # A stale roster candidate is never permission to use it.
+            continue
         if (pointer(pawn + profile.ENTITY_IDENTITY) != pawn_identity
                 or pointer(pawn) not in (monitor.base + profile.PLAYER_PAWN_VTABLE,
                                         monitor.base + profile.FAMILIAR_CLONE_PAWN_VTABLE)):
@@ -111,11 +103,6 @@ def resolve_participant(monitor, identifier, roster, *, evidence=None):
 
 
 def resolve_player(monitor, identifier, players=None, *, evidence=None):
-    # DemoFile PlayerIndex is the controller entity index, not the pawn's
-    # roster position. Reuse the exact-build identity fields already reviewed
-    # by FollowTargetMonitor; never guess a roster index from the kill list.
-    # The optional legacy picker snapshot is deliberately unused: it can be
-    # two seconds old and is capped at 16 entities, including extra player pawns.
     evidence = evidence if evidence is not None else {}
     evidence.update(stage='controller_identity', player_id=identifier)
     if type(identifier) is not int or not 0 < identifier < 0x7fff:
@@ -201,7 +188,6 @@ def _verify_pose_structure(monitor, snapshot, evidence):
 
 def player_freecam_pose(monitor, player, fields, current_pose, *, evidence=None, identity_baseline=None,
                         structural_snapshot=None):
-    """Read a fresh pawn's eye position; compose a nearby independent view."""
     evidence = evidence if evidence is not None else {}
     evidence['stage'] = 'camera_fields'
     required = ('scene_node', 'owner', 'player_origin', 'player_angles', 'eye_offset', 'eye_angles')
@@ -264,12 +250,11 @@ def player_freecam_pose(monitor, player, fields, current_pose, *, evidence=None,
         address = (node if name.startswith('player_') else pawn)+fields[name]
         raw = monitor.memory.read(address,36 if name == 'eye_offset' else 12)
         mutable[name] = (address,raw,decoded(name,raw))
-    # Structural changes always win, even when a mutable field changed too.
     verify_structure()
     changes = {}
     for name,(address,raw,values) in mutable.items():
         current = monitor.memory.read(address,len(raw))
-        current_values = decoded(name,current)  # Invalid/read failures are never retryable.
+        current_values = decoded(name,current)
         if current != raw:
             changes[name] = dict(before=list(values),after=list(current_values),
                                  before_hex=raw.hex(),after_hex=current.hex())
@@ -279,7 +264,6 @@ def player_freecam_pose(monitor, player, fields, current_pose, *, evidence=None,
         raise ReplayPlayerPoseChanged(changes,structural)
     origin,angles,aim,local = (mutable[name][2] for name in
                               ('player_origin','player_angles','eye_angles','eye_offset'))
-    # Source's same forward/right/up basis used by the native attach sampler.
     pitch,yaw,roll = map(math.radians,angles)
     sp,cp,sy,cy,sr,cr = math.sin(pitch),math.cos(pitch),math.sin(yaw),math.cos(yaw),math.sin(roll),math.cos(roll)
     forward=(cp*cy,cp*sy,-sp)

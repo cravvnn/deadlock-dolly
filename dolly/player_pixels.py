@@ -7,11 +7,6 @@ _F16_SRGB_LUT = None
 
 
 def _opaque_lut(np):
-    """Build the 64 KiB float16-bit-pattern -> sRGB uint8 LUT once per process.
-
-    Exact bit-for-bit parity with ``player_layer._preview_channel(float(x))``
-    for every finite IEEE-754 binary16 value when ``alpha == 1.0``.
-    """
     global _F16_SRGB_LUT
     if _F16_SRGB_LUT is not None:
         return _F16_SRGB_LUT
@@ -43,7 +38,7 @@ def convert_rgba(pixels, *, cancelled=lambda: False):
     try:
         import numpy as np
     except ImportError:
-        np = None  # Source-only installs retain the dependency-free path.
+        np = None
     output = bytearray(len(pixels) // 2)
     out_arr = np.frombuffer(output, dtype=np.uint8).reshape(-1, 4) if np is not None else None
     lut = _opaque_lut(np) if np is not None else None
@@ -94,8 +89,6 @@ def convert_rgba(pixels, *, cancelled=lambda: False):
                 mapped[~low] = 1.055 * np.power(mapped[~low], 1 / 2.4) - .055
                 mapped = np.clip(mapped, 0.0, 1.0) * 255.0
                 rounded = np.rint(mapped).astype(np.uint8)
-                # SIMD pow and scalar pow can differ by a few ulps. Resolve rounding
-                # boundaries with the original scalar expression, including ties-to-even.
                 near = np.abs(mapped - (np.floor(mapped) + .5)) < 1e-10
                 for row, channel in zip(*np.nonzero(near)):
                     rounded[row, channel] = _preview_channel(float(original[row, channel]))

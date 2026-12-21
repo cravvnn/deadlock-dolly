@@ -34,10 +34,7 @@ DISTANCE_MIN = 10.0
 DISTANCE_MAX = 20000.0
 DISTANCE_DEFAULT = 600.0
 
-# "Duplicate" nudges the clone so it is visibly distinct from its source.
 DUPLICATE_OFFSET = 24.0
-# "Focus camera" frames the selected object from a 3/4 view at a distance that
-# suits a person-sized prop; the height keeps the object around frame centre.
 FOCUS_DISTANCE = 210.0
 FOCUS_DISTANCE_MIN = 180.0
 FOCUS_DISTANCE_MAX = 240.0
@@ -47,7 +44,6 @@ FOCUS_LOOK_HEIGHT = 32.0
 
 
 def objects(project) -> list:
-    """The project's placed list, or an empty list when it has none."""
     return list(getattr(project, "objects", None) or [])
 
 
@@ -58,7 +54,6 @@ def _rig_rows(obj) -> int:
 
 
 def plume_count(project) -> int:
-    """How many volumetric plumes the shot holds (at most MAX_PLUMES)."""
     return sum(1 for obj in objects(project) if obj.is_plume)
 
 
@@ -69,7 +64,6 @@ def _check_plume_room(items, adding: int = 1) -> None:
 
 
 def fog_volume_count(project) -> int:
-    """How many localized fog volumes the shot holds (at most MAX_FOG_VOLUMES)."""
     return sum(1 for obj in objects(project) if obj.is_fog_volume)
 
 
@@ -79,14 +73,10 @@ def _check_fog_volume_room(items, adding: int = 1) -> None:
                          "delete one before adding another")
 
 
-# Stage Collab: while a room is joined each peer allocates new uids in its own
-# lane (``uid % modulus == lane``) so two peers placing at the same moment
-# never mint the same uid (the room keys objects by uid). None: plain +1.
 _UID_LANE: tuple[int, int] | None = None
 
 
 def set_uid_lane(lane: int | None, modulus: int = 64) -> None:
-    """Allocate new uids in ``lane`` of ``modulus`` (None restores +1)."""
     global _UID_LANE
     if lane is None:
         _UID_LANE = None
@@ -97,7 +87,6 @@ def set_uid_lane(lane: int | None, modulus: int = 64) -> None:
 
 
 def _next_uid(items) -> int:
-    """A stable non-zero identity for a new row (legacy rows may still carry 0)."""
     highest = max((getattr(item, "uid", 0) for item in items), default=0)
     uid = max(1, highest + 1)
     if _UID_LANE is not None:
@@ -108,7 +97,6 @@ def _next_uid(items) -> int:
 
 def place(project, library_id, position, *, angles=None, scale=1.0, model="", name="",
           light_type=None):
-    """Return a new project with one object appended. Rejects unknown ids."""
     if library_id not in OBJECT_IDS:
         raise ValueError("Choose an object from the library")
     current = objects(project)
@@ -173,8 +161,6 @@ def place_stock_prop(project, model, position, *, name="", angles=None, scale=1.
                       model=model, name=name or _model_label(model))
     item = candidate.objects[-1]
     if item.is_character:
-        # A placed character is a performer: it joins the Players matte by
-        # default (native draws it under the reserved sandbox owner).
         item.include_in_players = True
         pose = rig_pose.default_pose(model)
         others = sum(_rig_rows(obj) for obj in candidate.objects[:-1])
@@ -187,7 +173,6 @@ def place_stock_prop(project, model, position, *, name="", angles=None, scale=1.
 def place_light(project, light_type, position, *, name="", angles=None, scale=1.0,
                 color=None, intensity=None, radius=None, inner_cone=None, outer_cone=None,
                 softness=None):
-    """Place one of the five sandbox light types at a world point."""
     if light_type not in LIGHT_TYPE_IDS:
         raise ValueError("Choose a light type from the library")
     candidate = place(project, light_library_id(light_type), position, angles=angles,
@@ -210,8 +195,6 @@ def place_light(project, light_type, position, *, name="", angles=None, scale=1.
     return candidate
 
 
-# Plume presets (the Scene drawer's pills): color, density, jet speed (u/s)
-# and cone half-angle. PLUME_PRESET_IDS is the order the native drawer sends.
 PLUME_PRESETS = {
     "smoke": {"color": [0.42, 0.42, 0.44], "intensity": 1.6, "jet": 420.0, "cone": 45.0},
     "steam": {"color": [0.92, 0.94, 0.97], "intensity": 1.0, "jet": 900.0, "cone": 28.0},
@@ -222,8 +205,6 @@ PLUME_PRESET_IDS = tuple(PLUME_PRESETS)
 
 
 def place_plume(project, position, *, name="", angles=None):
-    """Place one volumetric plume at a world point with the plume defaults:
-    a soft blue-grey jet pointing up unless ``angles`` say otherwise."""
     taken = {obj.name for obj in objects(project) if obj.name}
     label = name or _unique_light_name(OBJECT_LABELS[PLUME_ID], taken)
     return place(project, PLUME_ID, position,
@@ -235,7 +216,6 @@ def place_fog_volume(project, position, *, shape=FOG_DEFAULT_SHAPE,
                      color=FOG_DEFAULT_COLOR, edge_falloff=FOG_DEFAULT_EDGE_FALLOFF,
                      height_falloff=FOG_DEFAULT_HEIGHT_FALLOFF, name="", angles=None,
                      scale=1.0):
-    """Place one localized fog volume (box or sphere) in Stage space."""
     if shape not in FOG_SHAPES:
         raise ValueError("Fog volume shape must be box or sphere")
     taken = {obj.name for obj in objects(project) if obj.name}
@@ -256,7 +236,6 @@ def place_fog_volume(project, position, *, shape=FOG_DEFAULT_SHAPE,
 
 
 def plume_preset_changes(preset: str) -> dict:
-    """The set_properties changes of one plume preset pill."""
     from .object_model import PLUME_JET_MAX
     if preset not in PLUME_PRESETS:
         raise ValueError("Choose a plume preset")
@@ -267,7 +246,6 @@ def plume_preset_changes(preset: str) -> dict:
 
 
 def fog_preset_changes(preset: str) -> dict:
-    """The set_properties changes of one fog volume preset pill."""
     from .fog_volumes import FOG_SHAPE_LIGHT_TYPES, FOG_VOLUME_PRESETS
     if preset not in FOG_VOLUME_PRESETS:
         raise ValueError("Choose a fog volume preset")
@@ -291,8 +269,6 @@ def _model_label(model: str) -> str:
 
 
 def _prune_cinema(project):
-    """Clear a camera Look-At or rack-focus target whose object is gone, in the
-    same edit (and so the same Undo step) as the removal."""
     from . import cinema
     current = getattr(project, "cinema", None)
     if isinstance(current, cinema.CinemaSettings):
@@ -300,8 +276,6 @@ def _prune_cinema(project):
 
 
 def _prune_look_targets(project):
-    """Characters looking at a removed object look at the camera again, in
-    the same edit (and Undo step) as the removal."""
     from . import rig_pose
     current = list(getattr(project, "objects", None) or [])
     uids = {obj.uid for obj in current if obj.uid}
@@ -312,8 +286,6 @@ def _prune_look_targets(project):
 
 
 def _prune_anim_timeline(project):
-    """Prune timeline tracks and FX cues referencing removed objects (or
-    character tracks/body anchors on an object that stopped being a character)."""
     from . import anim_timeline
     current = getattr(project, "anim_timeline", None)
     if isinstance(current, dict) and current:
@@ -321,7 +293,6 @@ def _prune_anim_timeline(project):
 
 
 def _clear_stale_moves(project, uid):
-    """Drop the move keys of ``uid`` after its transform space changed."""
     from . import anim_timeline
     current = getattr(project, "anim_timeline", None)
     if uid and isinstance(current, dict) and current:
@@ -329,15 +300,12 @@ def _clear_stale_moves(project, uid):
 
 
 def remove(project, index):
-    """Return a new project without the object at ``index``; a character
-    takes the hero props riding on it along."""
     current = objects(project)
     if not 0 <= index < len(current):
         raise ValueError("Choose a placed object first")
     gone = current[index].uid
     gone_uids = {gone} if gone else set()
     if gone_uids:
-        # Cascade removal through multi-level attached descendants so no orphan remains.
         changed = True
         while changed:
             changed = False
@@ -356,7 +324,6 @@ def remove(project, index):
 
 
 def attached_props(project, index) -> list[int]:
-    """Indices of the props riding on the character at ``index``."""
     current = objects(project)
     if not 0 <= index < len(current) or not current[index].uid:
         return []
@@ -365,8 +332,6 @@ def attached_props(project, index) -> list[int]:
 
 
 def hero_prop_index(project, index, identity) -> int:
-    """The index of hero prop ``identity`` riding on the character at
-    ``index``, or -1 when it holds none."""
     from . import hero_props
     current = objects(project)
     for i in attached_props(project, index):
@@ -388,8 +353,6 @@ def toggle_hero_prop(project, index, identity):
     character = current[index]
     if not character.is_character:
         raise ValueError("Only a placed character can hold a hero prop")
-    # Cross-hero equipping: any curated entry, except a copy of the
-    # character's own model.
     if not hero_props.can_hold(character.model, identity):
         raise ValueError("Choose one of the hero props")
     held = hero_prop_index(project, index, identity)
@@ -417,7 +380,6 @@ def toggle_hero_prop(project, index, identity):
 
 
 def clear_objects(project):
-    """Return a new project with no placed objects (one undoable edit)."""
     if not objects(project):
         return deepcopy(project)
     candidate = deepcopy(project)
@@ -429,7 +391,6 @@ def clear_objects(project):
 
 
 def _next_name(name: str) -> str:
-    """``Key Spot`` -> ``Key Spot 2``; ``Citi Crate 01`` -> ``Citi Crate 02``."""
     if not isinstance(name, str) or not name:
         return ""
     match = re.search(r"(\d+)$", name)
@@ -508,12 +469,6 @@ def aim_from_camera(project, index, position, angles):
 
 
 def focus_pose(obj, distance=FOCUS_DISTANCE):
-    """A paused-camera pose that frames ``obj`` from a 3/4 front view.
-
-    Returns the six camera channels only; the caller keeps the shot's lens.
-    Source pitch is positive looking down, so the small downward angle from the
-    slightly raised camera is positive.
-    """
     if isinstance(distance, bool) or not isinstance(distance, (int, float)) \
             or not math.isfinite(distance) \
             or not FOCUS_DISTANCE_MIN <= distance <= FOCUS_DISTANCE_MAX:
@@ -535,7 +490,6 @@ def focus_pose(obj, distance=FOCUS_DISTANCE):
 
 
 def select(project, index):
-    """Clamp a selection to the placed list; -1 means nothing selected."""
     count = len(objects(project))
     if index < 0 or index >= count:
         return -1
@@ -543,7 +497,6 @@ def select(project, index):
 
 
 def set_transform(project, index, *, position=None, angles=None, scale=None):
-    """Return a new project with one object's transform edited."""
     current = objects(project)
     if not 0 <= index < len(current):
         raise ValueError("Choose a placed object first")
@@ -591,7 +544,6 @@ def attach(project, index, parent_index, target, *, position, angles, scale):
         raise ValueError("Choose a valid placed object to attach")
     if not rig_pose.valid_attach_target(target):
         raise ValueError("Choose a socket or a bone to attach to")
-    # Cycle protection: walk ancestors of parent to ensure prop.uid is not an ancestor.
     if prop.uid:
         by_uid = {obj.uid: obj for obj in current if obj.uid}
         cursor = parent.uid
@@ -625,10 +577,6 @@ def attach(project, index, parent_index, target, *, position, angles, scale):
 
 
 def detach(project, index, *, position, angles, scale):
-    """Let the held prop at ``index`` stand on its own at the world pose the
-    native drawer baked from its bone (so it never jumps). Its move keys held
-    bone-local offsets, so they are cleared rather than read as world
-    positions."""
     current = objects(project)
     if not 0 <= index < len(current):
         raise ValueError("Choose a placed prop first")
@@ -654,11 +602,6 @@ _LIGHT_FIELDS = frozenset(("light_type", "color", "intensity", "radius", "inner_
 
 
 def set_properties(project, index, **changes):
-    """Return a new project with validated light/prop properties edited.
-
-    ``light_type`` also updates the library id to the matching preset, so the
-    native library index and the light type never disagree.
-    """
     current = objects(project)
     if not 0 <= index < len(current):
         raise ValueError("Choose a placed object first")
@@ -733,7 +676,6 @@ def set_properties(project, index, **changes):
 
 
 def rename(project, index, name):
-    """Rename the placed object at ``index`` (persisted across save/load)."""
     current = objects(project)
     if not 0 <= index < len(current):
         raise ValueError("Choose a placed object first")
@@ -749,7 +691,6 @@ def rename(project, index, name):
 
 
 def set_model(project, index, model, *, name=None):
-    """Change a placed prop's stock model path (and optionally its label)."""
     current = objects(project)
     if not 0 <= index < len(current):
         raise ValueError("Choose a placed object first")
@@ -760,8 +701,6 @@ def set_model(project, index, model, *, name=None):
     candidate = deepcopy(project)
     item = candidate.objects[index]
     if item.model != model:
-        # A pose belongs to one skeleton; a different model starts over in its
-        # spawn pose (Idle when it has one), with the model's own bodygroups.
         from . import rig_pose
         from .object_model import is_character_model
         posable = is_character_model(model) and not item.attach_uid
@@ -770,7 +709,6 @@ def set_model(project, index, model, *, name=None):
         item.rig_pose = pose if others + rig_pose.row_count(pose) <= rig_pose.MAX_WIRE_ROWS else {}
         item.model = model
         if item.uid:
-            # A different model starts over without the previous model's held props.
             candidate.objects = [obj for obj in candidate.objects
                                  if obj.attach_uid != item.uid]
             _prune_look_targets(candidate)
@@ -784,7 +722,6 @@ def set_model(project, index, model, *, name=None):
 
 
 def set_rig_pose(project, index, pose):
-    """Return a new project with one character's validated rig pose replaced."""
     from . import rig_pose
     current = objects(project)
     if not 0 <= index < len(current):
@@ -810,8 +747,6 @@ THREE_POINT_PRESETS = (
     ("Cool rim", (4600.0, 4.2), (6800.0, 1.6), (8800.0, 6.5)),
 )
 THREE_POINT_SCALE_RANGE = (0.25, 4.0)
-# (suffix, light type, softness, casts shadows, forward, left, up, aim height,
-#  radius, inner cone, outer cone), all distances at character scale 1.
 _THREE_POINT_LIGHTS = (
     ("Key", "barn", 0.35, True, 90.0, -85.0, 110.0, 56.0, 640.0, 18.0, 38.0),
     ("Fill", "spot", 0.75, False, 105.0, 100.0, 78.0, 46.0, 720.0, 26.0, 56.0),
@@ -820,8 +755,6 @@ _THREE_POINT_LIGHTS = (
 
 
 def _aim_angles(source, target):
-    """Source ``(pitch, yaw, 0)`` that points from ``source`` at ``target``
-    (pitch is positive looking down)."""
     dx, dy, dz = (target[i] - source[i] for i in range(3))
     yaw = math.degrees(math.atan2(dy, dx))
     pitch = math.degrees(math.atan2(-dz, math.hypot(dx, dy)))
@@ -829,10 +762,6 @@ def _aim_angles(source, target):
 
 
 def three_point_layout(obj, preset=0):
-    """The Key, Fill and Rim light records (keyword dicts for
-    :func:`place_light`) around ``obj`` for mood ``preset``. Pure geometry:
-    the lights face the character from its yaw, offsets scale with the
-    character (clamped to 0.25..4)."""
     from .object_model import kelvin_to_rgb
     if isinstance(preset, bool) or not isinstance(preset, int)             or not 0 <= preset < len(THREE_POINT_PRESETS):
         raise ValueError("Choose a 3-point rig mood")
@@ -875,9 +804,6 @@ def _unique_light_name(name: str, taken: set[str]) -> str:
 
 
 def add_three_point_rig(project, index, preset=0):
-    """Return a new project with a Key, Fill and Rim light aimed at the
-    character at ``index`` (one undoable edit). Rejects a light, a static or
-    held prop, and a scene without room for three more objects."""
     current = objects(project)
     if not 0 <= index < len(current):
         raise ValueError("Choose a placed character first")
@@ -902,7 +828,6 @@ def add_three_point_rig(project, index, preset=0):
 
 
 def light_defaults(light_type):
-    """The inspector's starting values for a type (also used by the desktop UI)."""
     if light_type not in LIGHT_TYPE_IDS:
         raise ValueError("Choose a light type from the library")
     return {"color": list(DEFAULT_COLOR), "intensity": DEFAULT_INTENSITY,
@@ -912,7 +837,6 @@ def light_defaults(light_type):
 
 
 def _source_axes(angles):
-    """Source 2 (forward, right, up) orthonormal basis for (pitch, yaw, roll) deg."""
     pitch, yaw, roll = (math.radians(float(v)) for v in angles)
     sp, cp = math.sin(pitch), math.cos(pitch)
     sy, cy = math.sin(yaw), math.cos(yaw)
@@ -924,7 +848,6 @@ def _source_axes(angles):
 
 
 def _basis_to_angles(fwd, left, up):
-    """Extract Source 2 (pitch, yaw, roll) deg from [forward, left, up] columns."""
     planar = math.hypot(fwd[0], fwd[1])
     pitch = math.atan2(-fwd[2], planar)
     if planar > 1e-6:
@@ -941,7 +864,6 @@ def _basis_to_angles(fwd, left, up):
 
 
 def _mat3_mul(a_cols, b_cols):
-    """Multiply two 3x3 column-major matrices."""
     out = []
     for col in b_cols:
         out.append((
@@ -961,7 +883,6 @@ def _mat3_transpose(cols):
 
 
 def world_to_camera_local(position, angles, cam_pos, cam_angles):
-    """Convert a light's world (position, angles) into camera-local (fwd, right, up) & angles."""
     fwd, right, up = _source_axes(cam_angles)
     left = (-right[0], -right[1], -right[2])
     dx = float(position[0]) - float(cam_pos[0])
@@ -979,7 +900,6 @@ def world_to_camera_local(position, angles, cam_pos, cam_angles):
 
 
 def camera_local_to_world(position, angles, cam_pos, cam_angles):
-    """Convert a camera-mounted light's local (fwd, right, up) & angles back to world space."""
     fwd, right, up = _source_axes(cam_angles)
     left = (-right[0], -right[1], -right[2])
     off_f, off_r, off_u = float(position[0]), float(position[1]), float(position[2])
@@ -994,7 +914,6 @@ def camera_local_to_world(position, angles, cam_pos, cam_angles):
 
 
 def clamp_distance(value) -> float:
-    """Bound the fixed aim distance used when no ground plane is available."""
     try:
         value = float(value)
     except (TypeError, ValueError) as exc:

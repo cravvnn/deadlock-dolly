@@ -11,7 +11,6 @@ from .launch_errors import LaunchError
 
 @dataclass(frozen=True)
 class GameProcess:
-    """One live process that could conflict with a Dolly launch."""
 
     pid: int
     name: str
@@ -25,7 +24,6 @@ def _game_is_running(processes: set[str]) -> bool:
 
 
 def _snapshot() -> list[tuple[int, str]]:
-    """Enumerate process IDs and image names without localized tasklist parsing."""
     if os.name != "nt":
         raise LaunchError("Deadlock Dolly's game launcher requires 64-bit Windows Python.")
     from ctypes import wintypes
@@ -59,7 +57,7 @@ def _snapshot() -> list[tuple[int, str]]:
         while True:
             entries.append((int(entry.th32ProcessID), entry.szExeFile.casefold()))
             if not kernel.Process32NextW(snapshot, ctypes.byref(entry)):
-                if ctypes.get_last_error() not in (0, 18):  # ERROR_NO_MORE_FILES
+                if ctypes.get_last_error() not in (0, 18):
                     raise LaunchError("Process enumeration was incomplete; launch was refused.")
                 break
         return entries
@@ -68,7 +66,6 @@ def _snapshot() -> list[tuple[int, str]]:
 
 
 def _process_path(pid: int) -> str | None:
-    """Full image path when Windows permits a limited query, otherwise None."""
     from ctypes import wintypes
     kernel = ctypes.WinDLL("kernel32", use_last_error=True)
     kernel.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
@@ -78,7 +75,7 @@ def _process_path(pid: int) -> str | None:
     kernel.QueryFullProcessImageNameW.restype = wintypes.BOOL
     kernel.CloseHandle.argtypes = [wintypes.HANDLE]
     kernel.CloseHandle.restype = wintypes.BOOL
-    handle = kernel.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+    handle = kernel.OpenProcess(0x1000, False, pid)
     if not handle:
         return None
     try:
@@ -92,7 +89,6 @@ def _process_path(pid: int) -> str | None:
 
 
 def _session_id(pid: int) -> int | None:
-    """Windows session that owns the process, when it can be read."""
     from ctypes import wintypes
     kernel = ctypes.WinDLL("kernel32", use_last_error=True)
     kernel.ProcessIdToSessionId.argtypes = [wintypes.DWORD, ctypes.POINTER(wintypes.DWORD)]
@@ -104,7 +100,6 @@ def _session_id(pid: int) -> int | None:
 
 
 def _window_titles() -> dict[int, str]:
-    """Visible top-level window titles keyed by process ID; best-effort."""
     from ctypes import wintypes
     try:
         user32 = ctypes.WinDLL("user32", use_last_error=True)
@@ -150,17 +145,10 @@ def _window_titles() -> dict[int, str]:
 
 
 def running_processes() -> set[str]:
-    """Enumerate process image names without localized tasklist parsing."""
     return {name for _pid, name in _snapshot()}
 
 
 def running_game_processes() -> list[GameProcess]:
-    """Describe matching game processes, including path, session and window.
-
-    Best-effort: this is diagnostic context for a refusal, never a second
-    reason to block a launch. If the extra queries fail, the caller still gets
-    the name-only refusal.
-    """
     try:
         entries = [(pid, name) for pid, name in _snapshot()
                    if name.casefold() in GAME_EXECUTABLE_NAMES]
@@ -175,6 +163,4 @@ def running_game_processes() -> list[GameProcess]:
             for pid, name in entries
         ]
     except (OSError, AttributeError, ValueError):
-        # The extra context is diagnostic only; never replace the refusal with
-        # a ctypes failure on an older or restricted Windows host.
         return []

@@ -9,12 +9,9 @@ NUMBER = r"[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?"
 
 
 def read_cvar_value(name, output):
-    """Parse the current value, never a value from the default/range description."""
     escaped = re.escape(name)
     for line in output.splitlines():
         if name in CVAR_COMPONENTS:
-            # Read all components from the current-value field. Never accept a
-            # short vector, a fifth component, or numbers in a default caption.
             prefix = re.search(r'(?<![\w])"?' + escaped + r'"?\s*(?:=|:)\s*', line, re.I)
             if not prefix:
                 continue

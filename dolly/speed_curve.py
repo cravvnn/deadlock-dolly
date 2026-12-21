@@ -35,8 +35,6 @@ SPEED_OPS = 5
 
 @dataclass(frozen=True)
 class Piece:
-    """A linear piece of the effective speed from ``e0`` at ``begin`` to ``e1``
-    at ``end`` (shot seconds); ``out0`` is the output time at ``begin``."""
     begin: float
     end: float
     e0: float
@@ -45,7 +43,6 @@ class Piece:
 
 
 def _points(keys, duration: float) -> list[tuple[float, float]]:
-    """Breakpoints (t, s) of the authored curve on [0, duration]."""
     if not keys:
         return [(0.0, 1.0), (duration, 1.0)]
     pts = []
@@ -68,19 +65,16 @@ def _points(keys, duration: float) -> list[tuple[float, float]]:
 
 
 def curve_points(keys, duration: float) -> list[tuple[float, float]]:
-    """The authored polyline (gain 1, unclamped) the docks draw."""
     return _points(keys, duration)
 
 
 def _span_out(dt: float, e0: float, e1: float) -> float:
-    """Output seconds of a linear piece of length dt from speed e0 to e1."""
     r = (e1 - e0) / e0
     return dt / e0 * (math.log1p(r) / r if abs(r) > 1e-9 else 1 - r / 2)
 
 
 @dataclass(frozen=True)
 class SpeedMap:
-    """The compiled curve of one shot at one gain (see the module docstring)."""
     pieces: tuple[Piece, ...]
     shot_duration: float
     out_duration: float
@@ -97,7 +91,6 @@ class SpeedMap:
         return [p.begin for p in self.pieces]
 
     def speed_at(self, t: float) -> float:
-        """The effective speed at shot time ``t`` (right-continuous at a step)."""
         n = len(self.pieces)
         i = min(max(bisect_right(self._begins(), t) - 1, 0), n - 1)
         p = self.pieces[i]
@@ -105,7 +98,6 @@ class SpeedMap:
         return p.e0 + (p.e1 - p.e0) * u
 
     def out_time(self, t: float) -> float:
-        """Output seconds at shot time ``t``."""
         if t <= 0:
             return t / self.pieces[0].e0
         if t >= self.shot_duration:
@@ -115,7 +107,6 @@ class SpeedMap:
         return p.out0 + _span_out(t - p.begin, p.e0, e)
 
     def shot_time(self, tau: float) -> float:
-        """Shot seconds at output time ``tau`` (the inverse of :meth:`out_time`)."""
         if tau <= 0:
             return tau * self.pieces[0].e0
         if tau >= self.out_duration:
@@ -127,16 +118,13 @@ class SpeedMap:
                                                  else 1 + z / 2))
 
     def advance(self, t: float, d_out: float) -> float:
-        """The shot time ``d_out`` output seconds after shot time ``t``."""
         return self.shot_time(self.out_time(t) + d_out)
 
     def frames(self, fps: float) -> int:
-        """Frames of a fixed-step take at ``fps``."""
         return max(1, math.ceil(self.out_duration * fps - 1e-6))
 
 
 def compile_map(keys, duration: float, gain: float = 1.0) -> SpeedMap:
-    """The :class:`SpeedMap` of ``keys`` over ``[0, duration]`` at ``gain``."""
     duration = float(duration)
     if not math.isfinite(duration) or duration <= 0:
         duration = max(SPEED_KEY_GAP, keys[-1].time_s if keys else 0.0) or SPEED_KEY_GAP
@@ -148,12 +136,12 @@ def compile_map(keys, duration: float, gain: float = 1.0) -> SpeedMap:
     for (a, sa), (b, sb) in zip(pts, pts[1:]):
         if b <= a or a >= duration:
             continue
-        if b > duration:                       # a key past the shot end
+        if b > duration:
             sb = sa + (sb - sa) * (duration - a) / (b - a)
             b = duration
         sa, sb = sa * gain, sb * gain
         cuts = [a]
-        for bound in (SPEED_MIN, SPEED_MAX):   # split where the clamp starts or ends
+        for bound in (SPEED_MIN, SPEED_MAX):
             if (sa - bound) * (sb - bound) < 0:
                 cuts.append(a + (b - a) * (bound - sa) / (sb - sa))
         cuts = sorted(cuts) + [b]
@@ -177,22 +165,17 @@ def _shot_length(project: Project) -> float:
 
 
 def project_map(project: Project, gain: float = 1.0) -> SpeedMap | None:
-    """The shot's map at ``gain``, or None when it has no speed keys."""
     if not project.speed_keys:
         return None
     return compile_map(project.speed_keys, _shot_length(project), gain)
 
 
 def out_duration(project: Project, gain: float = 1.0) -> float:
-    """Output seconds of the whole shot at ``gain`` (``duration / gain``
-    without speed keys)."""
     speed_map = project_map(project, gain)
     return _shot_length(project) / gain if speed_map is None else speed_map.out_duration
 
 
 def window_seconds(project: Project, t0: float, t1: float, gain: float = 1.0) -> float:
-    """Output seconds of the shot window ``[t0, t1]`` at ``gain``
-    (``(t1 - t0) / gain`` without speed keys)."""
     speed_map = project_map(project, gain)
     if speed_map is None:
         return (float(t1) - float(t0)) / gain
@@ -200,14 +183,11 @@ def window_seconds(project: Project, t0: float, t1: float, gain: float = 1.0) ->
 
 
 def format_seconds(seconds: float) -> str:
-    """``12.4 s`` under 100 s, else ``m:ss`` (the docks' Output readout)."""
     if seconds < 100:
         return f"{seconds:.1f} s"
     whole = int(round(seconds))
     return f"{whole // 60}:{whole % 60:02d}"
 
-
-# -- edit helpers ---------------------------------------------------------------------
 
 def _time(value) -> float:
     return round(min(CUT_TIME_LIMIT, max(0.0, _number(value, "Speed key time"))), 4) + 0.0
@@ -237,7 +217,6 @@ def _with(project: Project, keys: list[SpeedKey]) -> Project:
 
 
 def value_at(project: Project, time_s: float) -> float:
-    """The authored curve's value at ``time_s`` (1.0 with no keys)."""
     if not project.speed_keys:
         return 1.0
     keys = project.speed_keys
@@ -247,8 +226,6 @@ def value_at(project: Project, time_s: float) -> float:
 
 def add_key(project: Project, time_s: float, speed: float | None = None,
             ease: str = "smooth") -> tuple[Project, int]:
-    """Add a key at ``time_s``; ``speed`` None keeps the curve's value there.
-    A key within ``SPEED_KEY_GAP`` of an existing key replaces its speed."""
     if ease not in SPEED_EASES:
         raise ValueError("Choose a speed ease: " + ", ".join(SPEED_EASES))
     time = _time(time_s)
@@ -268,8 +245,6 @@ def add_key(project: Project, time_s: float, speed: float | None = None,
 
 
 def edit_key(project: Project, index: int, time_s: float, speed: float) -> Project:
-    """Move key ``index`` to ``time_s`` (kept ``SPEED_KEY_GAP`` from its
-    neighbours) and set its speed."""
     key = _index(project, index)
     keys = list(project.speed_keys)
     low = keys[index - 1].time_s + SPEED_KEY_GAP if index > 0 else 0.0
@@ -299,20 +274,16 @@ def delete_key(project: Project, index: int) -> Project:
 
 
 def reset(project: Project) -> Project:
-    """A constant 1.0x (no keys)."""
     if not project.speed_keys:
         return project
     return _with(project, [])
 
-
-# -- editor action 242 scene_anim_speed ---------------------------------------------
 
 def _whole(value: float, low: float, high: float) -> bool:
     return value == math.floor(value) and low <= value <= high
 
 
 def valid_action(value, pose) -> bool:
-    """Mirror of ``speed_curve::valid_action`` (native)."""
     if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
         return False
     if not isinstance(pose, (list, tuple)) or len(pose) != 7 or any(

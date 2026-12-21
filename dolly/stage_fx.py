@@ -58,7 +58,6 @@ CP1_RANGE = (0.0, 2000.0)
 OFFSET_LIMIT = 1000.0
 POSITION_LIMIT = 1_000_000.0
 ANGLE_LIMIT = 3600.0
-# A rewind of more than this restarts every live effect (scrub, seek, loop).
 REWIND_TOLERANCE = 0.05
 
 # The muzzle anchors were appended after "hand_l": a block written before them
@@ -68,10 +67,8 @@ ANCHORS = ("origin", "pelvis", "chest", "head", "hand_r", "hand_l", "muzzle", "m
 ANCHOR_LABELS = ("Origin", "Pelvis", "Chest", "Head", "Hand R", "Hand L", "Muzzle", "Muzzle L",
                  "Muzzle R")
 MUZZLE_ANCHORS = ("muzzle", "muzzle_l", "muzzle_r")
-# The short burst "+ Muzzle flash" spawns.
 MUZZLE_BURST = 0.25
 
-# Editor actions (editor_wire.STAGE_FX_ACTIONS): 192 add, 193 edit.
 ADD_SENTINEL = 0xFFFFFFFF
 EDIT_MOVE, EDIT_DELETE, EDIT_RETARGET = 0, 1, 2
 # 3 places a cue (its offset, its angles, or a reset of both), 4 adds a clip
@@ -81,7 +78,6 @@ EDIT_PLACE, EDIT_CLIP_FX, EDIT_MUZZLE = 3, 4, 5
 EDIT_CP_KEY, EDIT_CP_TRACK = 6, 7
 CP_TRACK_SET, CP_TRACK_DELETE_KEY, CP_TRACK_CLEAR = 0, 1, 2
 PLACE_OFFSET, PLACE_ANGLES, PLACE_RESET = 0, 1, 2
-# anim_timeline.MAX_STRIPS (the strip index an Add clip FX request names).
 CLIP_STRIP_MAX = 64
 TRACK_MAX = 7
 CUE_TRACK_SHIFT = 8
@@ -119,8 +115,6 @@ assert HEADER.size == 24 and CUE.size == 240
 assert BLOCK_BYTES == 7704 and BLOCK_BYTES <= PAGE_TAIL
 
 
-# object_wire.SCENE_ANIM_OFFSET (2 MiB + 106,496) + PAGE_OFFSET; the tests
-# check the two stay in step (object_wire imports this module's users).
 FX_OFFSET = 2203648 + PAGE_OFFSET
 
 _FIELDS = ("id", "path", "name", "start_s", "duration_s", "uid", "anchor", "position",
@@ -130,8 +124,6 @@ _CP_KEY_FIELDS = ("t", "value")
 _PATH_CHARS = re.compile(r"[A-Za-z0-9_./-]+")
 _UPPER_WORDS = frozenset(("fx", "vfx", "ui", "hud", "aoe", "npc", "cp", "lod"))
 
-
-# -- validation -----------------------------------------------------------------
 
 def _finite(value, label):
     if isinstance(value, bool) or not isinstance(value, (int, float)) \
@@ -160,7 +152,6 @@ def _vector(value, limit, label):
 
 
 def valid_path(path) -> bool:
-    """A stock effect path the native spawner accepts (``particles/...x.vpcf``)."""
     if not isinstance(path, str) or not path or len(path) > MAX_PATH_BYTES:
         return False
     if not path.isascii() or not _PATH_CHARS.fullmatch(path):
@@ -173,7 +164,6 @@ def valid_path(path) -> bool:
 
 
 def effect_path(path) -> str:
-    """``path`` checked (a compiled ``.vpcf_c`` loses its ``_c``)."""
     if isinstance(path, str) and path.endswith(".vpcf_c"):
         path = path[:-2]
     if not valid_path(path):
@@ -182,8 +172,6 @@ def effect_path(path) -> str:
 
 
 def display_name(path) -> str:
-    """A clean label from an effect path (``dynamo_singularity.vpcf`` ->
-    ``Dynamo Singularity``)."""
     stem = str(path).rsplit("/", 1)[-1]
     for suffix in (".vpcf_c", ".vpcf"):
         if stem.endswith(suffix):
@@ -217,7 +205,6 @@ def anchor_index(anchor) -> int:
 
 
 def validate_cp_key(value, label: str = "CP key") -> dict:
-    """Normalize one control-point keyframe from ``{"t", "value"}`` or ``(t, x, y, z)``."""
     if isinstance(value, (list, tuple)) and len(value) == 4:
         t = _ranged(value[0], *CP_TIME_RANGE, f"{label} time")
         vec = _vector(value[1:4], CP_VALUE_LIMIT, f"{label} value")
@@ -230,7 +217,6 @@ def validate_cp_key(value, label: str = "CP key") -> dict:
 
 
 def validate_cp_track(value, label: str = "CP track") -> dict:
-    """Normalize one CP0-CP3 animation track."""
     if not isinstance(value, dict) or set(value) - set(_CP_TRACK_FIELDS):
         raise ValueError(f"{label} must hold only {', '.join(_CP_TRACK_FIELDS)}")
     interp = value.get("interp", "linear")
@@ -262,7 +248,6 @@ def validate_cp_track(value, label: str = "CP track") -> dict:
 
 
 def validate_cp_tracks(value, label: str = "CP tracks") -> dict:
-    """Normalize a cue's optional ``cp_tracks`` mapping (keys ``"0"``..``"3"``)."""
     if value is None or value == {}:
         return {}
     if not isinstance(value, dict):
@@ -286,7 +271,6 @@ def validate_cp_tracks(value, label: str = "CP tracks") -> dict:
 
 
 def validate_cue(value, label: str = "FX cue") -> dict:
-    """A normalized copy of one cue (defaults filled in)."""
     if not isinstance(value, dict) or set(value) - set(_FIELDS):
         raise ValueError(f"{label} must hold only {', '.join(_FIELDS)}")
     path = effect_path(value.get("path"))
@@ -322,7 +306,6 @@ def validate_cue(value, label: str = "FX cue") -> dict:
 
 
 def validate(cues, label: str = "Stage FX") -> list:
-    """A normalized copy of a cue list; ``[]`` for ``None``."""
     if cues is None:
         return []
     if not isinstance(cues, (list, tuple)):
@@ -347,11 +330,6 @@ def validate(cues, label: str = "Stage FX") -> list:
 
 
 def evaluate_cp_track(track: dict, local_t: float) -> list[float] | None:
-    """Evaluate a validated CP track at cue-relative time ``local_t`` (seconds).
-
-    Mirrors ``stage_fx::evaluate_cp_track`` in ``dolly_stage_fx.cpp``.
-    Returns ``None`` when ``local_t`` is non-finite or the track has no keys.
-    """
     if isinstance(local_t, bool) or not isinstance(local_t, (int, float)) or not math.isfinite(local_t):
         return None
     keys = track.get("keys") or ()
@@ -394,30 +372,21 @@ def cue_end(cue) -> float:
 
 
 def content_end(cues) -> float:
-    """The latest cue end (0 without cues). Mirrors ``stage_fx::content_end``."""
     return max((cue_end(cue) for cue in cues or ()), default=0.0)
 
 
 def live(cue, t) -> bool:
-    """Whether ``cue`` plays at timeline time ``t`` (start inclusive, end exclusive)."""
     return math.isfinite(t) and cue["start_s"] <= t < cue_end(cue)
 
 
 def active(cues, t) -> list[int]:
-    """The indices of the cues that play at ``t``. Mirrors ``stage_fx::active_mask``."""
     return [index for index, cue in enumerate(cues or ()) if live(cue, t)]
 
 
-# -- editing --------------------------------------------------------------------
-
-# Stage Collab: while in a room, each peer allocates new cue ids in its own
-# lane (``id % modulus == lane``), so two people adding an effect at the same
-# moment never write the same ``anim_fx:<id>`` key. None: plain max + 1.
 _ID_LANE: tuple[int, int] | None = None
 
 
 def set_id_lane(lane: int | None, modulus: int = 64) -> None:
-    """Allocate new cue ids in ``lane`` of ``modulus`` (None restores max + 1)."""
     global _ID_LANE
     if lane is None:
         _ID_LANE = None
@@ -446,7 +415,6 @@ def next_id(cues) -> int:
 def add_cue(cues, path, *, start_s=0.0, duration_s=DURATION_DEFAULT, uid=0, anchor="origin",
             position=(0.0, 0.0, 0.0), angles=(0.0, 0.0, 0.0), scale=1.0, cp1_radius=0.0,
             name=None) -> tuple[list, int]:
-    """Append a cue; returns the list and the new cue's index."""
     result = copy.deepcopy(validate(cues))
     if len(result) >= MAX_FX_CUES:
         raise ValueError(f"The timeline holds at most {MAX_FX_CUES} effects")
@@ -475,11 +443,6 @@ def paste_cues(cues, items, offset) -> list:
 
 
 def stack_cues(cues, items) -> list | None:
-    """``cues`` with copies of ``items`` at their own start times, each on a
-    new FX track of its target above every track in use (the Anim dock's
-    Ctrl+D: duplicated effects stack on a fresh lane, as a duplicated layer
-    does). Copies of one target keep their relative track order. ``None``
-    when a target has no free track left (:data:`TRACK_MAX`)."""
     result = copy.deepcopy(validate(cues))
     copies = [copy.deepcopy(validate_cue(item)) for item in items]
     used: dict[int, int] = {}
@@ -518,7 +481,6 @@ def _at(result, index):
 
 
 def update_cue(cues, index, **changes) -> list:
-    """Replace fields of cue ``index`` (validated as a whole)."""
     result = copy.deepcopy(validate(cues))
     cue = _at(result, index)
     unknown = set(changes) - set(_FIELDS) - {"id"}
@@ -555,7 +517,6 @@ def delete_cue(cues, index) -> list:
 
 def set_cp_key(cues, index, cp_index, t, value, *, interp=None, target_uid=None,
                target_anchor=None, tolerance=1e-3) -> list:
-    """Upsert a CP0-CP3 keyframe on cue ``index`` at cue-relative time ``t``."""
     result = copy.deepcopy(validate(cues))
     cue = _at(result, index)
     cp = _integer(cp_index, 0, CP_COUNT - 1, "CP index")
@@ -580,7 +541,6 @@ def set_cp_key(cues, index, cp_index, t, value, *, interp=None, target_uid=None,
 
 
 def delete_cp_key(cues, index, cp_index, t, *, tolerance=1e-3) -> list:
-    """Delete a CP0-CP3 keyframe near cue-relative time ``t`` on cue ``index``."""
     result = copy.deepcopy(validate(cues))
     cue = _at(result, index)
     cp = _integer(cp_index, 0, CP_COUNT - 1, "CP index")
@@ -603,7 +563,6 @@ def delete_cp_key(cues, index, cp_index, t, *, tolerance=1e-3) -> list:
 
 def set_cp_track(cues, index, cp_index, *, interp=None, target_uid=None,
                  target_anchor=None, keys=None) -> list:
-    """Update a CP0-CP3 track's interpolation, target binding, or keys."""
     result = copy.deepcopy(validate(cues))
     cue = _at(result, index)
     cp = _integer(cp_index, 0, CP_COUNT - 1, "CP index")
@@ -626,7 +585,6 @@ def set_cp_track(cues, index, cp_index, *, interp=None, target_uid=None,
 
 
 def clear_cp_track(cues, index, cp_index) -> list:
-    """Remove a CP0-CP3 track from cue ``index``."""
     result = copy.deepcopy(validate(cues))
     cue = _at(result, index)
     cp = _integer(cp_index, 0, CP_COUNT - 1, "CP index")
@@ -640,10 +598,6 @@ def clear_cp_track(cues, index, cp_index) -> list:
 
 
 def prune(cues, uids, *, characters=None) -> list:
-    """Drop the cues attached to objects that are gone (world cues stay).
-    When ``characters`` is given, cues on non-character objects reset any
-    body anchor back to ``"origin"``. CP track target bindings to removed
-    objects are cleared cleanly."""
     uids = set(uids or ())
     char_uids = None if characters is None else set(characters)
     kept = []
@@ -676,8 +630,6 @@ def prune(cues, uids, *, characters=None) -> list:
 
 
 def retime(cues, factor) -> list:
-    """Every cue's start, length, and CP key timestamps scaled by ``factor`` (a
-    corrected replay tick rate). Raises ValueError (nothing changes) out of range."""
     factor = _finite(factor, "Retime factor")
     if factor <= 0:
         raise ValueError("Retime factor must be positive")
@@ -699,14 +651,11 @@ def retime(cues, factor) -> list:
     return validate(result)
 
 
-# -- editor actions (192 SceneAnimFxAdd, 193 SceneAnimFxEdit) -------------------
-
 def _whole(value, low, high):
     return math.isfinite(value) and value == int(value) and low <= value <= high
 
 
 def valid_action(kind, value, pose) -> bool:
-    """Mirrors ``stage_fx::valid_action``: ``kind`` 0 add, 1 edit."""
     if isinstance(value, bool) or not isinstance(value, (int, float)) \
             or not isinstance(pose, (list, tuple)) or len(pose) < 7:
         return False

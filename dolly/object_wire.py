@@ -134,14 +134,11 @@ DISTANCE_DEFAULT = 600.0
 
 # magic, sequence, abi, flags, count, selected, reserved (bindable action)
 OBJECT_CONFIG_HEADER = struct.Struct("<8s4IiI")
-# aim distance in world units
 OBJECT_CONFIG_DISTANCE = struct.Struct("<d")
-# library index, model token, position[3], angles[3], scale
 OBJECT_ROW = struct.Struct("<IQ3f3ff")
 OBJECT_CONFIG = struct.Struct(
     "<8s4IiI" + "d" + "IQ3f3ff" * MAX_OBJECTS)
 
-# flags bits: 1 open/active, 2 preview
 OBJECT_CONFIG_FLAGS = 0b11
 OBJECT_STATUS_FLAGS = 0b111
 
@@ -154,7 +151,7 @@ _OBJECT_INDEX = {name: index for index, name in enumerate(OBJECT_IDS)}
 
 # -- Scene sandbox v2 -------------------------------------------------------
 # After the replay-event page: OBJECT_MAPPING_BYTES + 32 KiB.
-SCENE_SANDBOX_OFFSET = OBJECT_MAPPING_BYTES + 32768    # 2 MiB + 61440
+SCENE_SANDBOX_OFFSET = OBJECT_MAPPING_BYTES + 32768
 SCENE_SANDBOX_PAGE_BYTES = 32768
 SCENE_SANDBOX_MAPPING_BYTES = SCENE_SANDBOX_OFFSET + SCENE_SANDBOX_PAGE_BYTES
 SCENE_SANDBOX_MAGIC = b"DLYSCN01"
@@ -179,15 +176,12 @@ SCENE_SANDBOX_ROW_FLAG_FOG_VOLUME = 2048
 SCENE_SANDBOX_ROW_FOG_HEIGHT_SHIFT = 16
 SCENE_SANDBOX_ROW_FOG_HEIGHT_MASK = 0x00FF0000
 SCENE_SANDBOX_ROW_FLAGS = 0b111110011111
-# Retired light-mode bits (scene_sandbox.hpp kRowRetiredLightMode).
 SCENE_SANDBOX_ROW_FLAG_RETIRED_LIGHT_MODE = 0b1100000
 
 SCENE_SANDBOX_HEADER = struct.Struct("<8s7I260s")
 SCENE_SANDBOX_ROW = struct.Struct("<4I14f256s64sf")
 SCENE_SANDBOX = struct.Struct(
     "<8s7I260s" + "4I14f256s64sf" * MAX_OBJECTS)
-# Native -> editor Scene sandbox runtime status in the unused tail of the
-# 32 KiB sandbox page (matches dolly_editor.hpp EditorSceneSandboxStatus).
 SCENE_SANDBOX_STATUS_OFFSET = SCENE_SANDBOX_OFFSET + 28672
 SCENE_SANDBOX_STATUS_MAGIC = b"DLYSNS01"
 SCENE_SANDBOX_STATUS_ABI = 1
@@ -196,7 +190,7 @@ SCENE_SANDBOX_STATUS = struct.Struct("<8s16IQ192s")
 # ABI 2 lives in its own 12 KiB rig page after the sandbox page (512 rows);
 # the ABI 1 slot at sandbox page + 25,600 is unused (DLYSCN01 ABI 2 rows now
 # run over it; nothing reads it).
-SCENE_RIG_OFFSET = SCENE_SANDBOX_MAPPING_BYTES                # 2 MiB + 94208
+SCENE_RIG_OFFSET = SCENE_SANDBOX_MAPPING_BYTES
 SCENE_RIG_PAGE_BYTES = 12288
 SCENE_RIG_MAPPING_BYTES = SCENE_RIG_OFFSET + SCENE_RIG_PAGE_BYTES
 SCENE_RIG_MAGIC = b"DLYRIG01"
@@ -220,46 +214,44 @@ assert SCENE_LIGHT_EXT.size == 1040
 assert SCENE_LIGHT_EXT_OFFSET >= SCENE_SANDBOX_OFFSET + SCENE_SANDBOX.size
 assert SCENE_LIGHT_EXT_OFFSET + SCENE_LIGHT_EXT.size <= SCENE_SANDBOX_STATUS_OFFSET
 assert SCENE_RIG.size <= SCENE_RIG_PAGE_BYTES
-# Editor -> native animation timeline (dolly_anim_timeline.hpp anim::WireBlock):
-# its own 64 KiB Anim page right after the rig page (``anim_timeline.pack``).
-SCENE_ANIM_OFFSET = SCENE_RIG_MAPPING_BYTES                   # 2 MiB + 106496
+SCENE_ANIM_OFFSET = SCENE_RIG_MAPPING_BYTES
 SCENE_ANIM_PAGE_BYTES = 65536
 # Appended 8 KiB Anim high-resolution waveform page (DLYWAV01: 2048 peaks + 2048 RMS).
-SCENE_ANIM_WAVE_OFFSET = SCENE_ANIM_OFFSET + SCENE_ANIM_PAGE_BYTES  # 2269184
+SCENE_ANIM_WAVE_OFFSET = SCENE_ANIM_OFFSET + SCENE_ANIM_PAGE_BYTES
 SCENE_ANIM_WAVE_PAGE_BYTES = 8192
 SCENE_ANIM_MAPPING_BYTES = SCENE_ANIM_WAVE_OFFSET + SCENE_ANIM_WAVE_PAGE_BYTES
 assert SCENE_ANIM_OFFSET == 2203648 and SCENE_ANIM_WAVE_OFFSET == 2269184 and SCENE_ANIM_MAPPING_BYTES == 2277376
 # Appended 4 KiB Stage Collab page (DLYPER01: room state plus up to eight peers'
 # presence, ``collab_wire.pack_collab_state``) right after the wave page.
-SCENE_COLLAB_OFFSET = SCENE_ANIM_MAPPING_BYTES                # 2277376
+SCENE_COLLAB_OFFSET = SCENE_ANIM_MAPPING_BYTES
 SCENE_COLLAB_PAGE_BYTES = 4096
 SCENE_COLLAB_MAPPING_BYTES = SCENE_COLLAB_OFFSET + SCENE_COLLAB_PAGE_BYTES
 assert SCENE_COLLAB_OFFSET == 2277376 and SCENE_COLLAB_MAPPING_BYTES == 2281472
 # Appended 16 KiB live FX filter page (DLYFXF01, ``fx_filter.pack``) after the
 # Collab page. It ends the mapping:
 # ``native_bridge.MAPPING_BYTES`` == ``SCENE_FX_FILTER_MAPPING_BYTES``.
-SCENE_FX_FILTER_OFFSET = SCENE_COLLAB_MAPPING_BYTES           # 2281472
+SCENE_FX_FILTER_OFFSET = SCENE_COLLAB_MAPPING_BYTES
 SCENE_FX_FILTER_PAGE_BYTES = 16384
 SCENE_FX_FILTER_MAPPING_BYTES = SCENE_FX_FILTER_OFFSET + SCENE_FX_FILTER_PAGE_BYTES
 assert SCENE_FX_FILTER_OFFSET == 2281472 and SCENE_FX_FILTER_MAPPING_BYTES == 2297856
 # The B-12 replay loop / bookmark block (DLYDWS01, 1,360 bytes,
 # ``demo_workspace_wire.pack``) lives in the unused tail of the FX filter page
 # (DLYFXF01 uses 13,104 of its 16,384 bytes), so the mapping does not grow.
-SCENE_DEMO_WORKSPACE_OFFSET = SCENE_FX_FILTER_OFFSET + 13312  # 2294784
+SCENE_DEMO_WORKSPACE_OFFSET = SCENE_FX_FILTER_OFFSET + 13312
 SCENE_DEMO_WORKSPACE_BYTES = 1360
 assert SCENE_DEMO_WORKSPACE_OFFSET == 2294784
 assert SCENE_DEMO_WORKSPACE_OFFSET + SCENE_DEMO_WORKSPACE_BYTES <= SCENE_FX_FILTER_MAPPING_BYTES
 # Appended 16 KiB Stage FX multi-CP animation page (DLYFX002, ``stage_fx.pack_cp``)
 # strictly after ``SCENE_FX_FILTER_MAPPING_BYTES`` (2,297,856) so no existing
 # block offset shifts.
-SCENE_FX_CP_OFFSET = SCENE_FX_FILTER_MAPPING_BYTES            # 2297856
+SCENE_FX_CP_OFFSET = SCENE_FX_FILTER_MAPPING_BYTES
 SCENE_FX_CP_PAGE_BYTES = 16384
 SCENE_FX_CP_MAPPING_BYTES = SCENE_FX_CP_OFFSET + SCENE_FX_CP_PAGE_BYTES
 assert SCENE_FX_CP_OFFSET == 2297856 and SCENE_FX_CP_MAPPING_BYTES == 2314240
 # Appended 16 KiB Stage Constraints page (DLYCON01, ``stage_constraints.pack``)
 # strictly after ``SCENE_FX_CP_MAPPING_BYTES`` (2,314,240) so no existing
 # block offset shifts.
-SCENE_CONSTRAINTS_OFFSET = SCENE_FX_CP_MAPPING_BYTES          # 2314240
+SCENE_CONSTRAINTS_OFFSET = SCENE_FX_CP_MAPPING_BYTES
 SCENE_CONSTRAINTS_PAGE_BYTES = 16384
 SCENE_CONSTRAINTS_MAPPING_BYTES = SCENE_CONSTRAINTS_OFFSET + SCENE_CONSTRAINTS_PAGE_BYTES
 assert SCENE_CONSTRAINTS_OFFSET == 2314240 and SCENE_CONSTRAINTS_MAPPING_BYTES == 2330624
@@ -274,7 +266,6 @@ def scene_sandbox_payload_bytes() -> int:
 
 
 def scene_row_flags(obj) -> int:
-    """The row flags for a ``PlacedObject`` (or an equivalent dict)."""
     flags = 0
     if _truth(obj, "visible", True):
         flags |= SCENE_SANDBOX_ROW_FLAG_VISIBLE
@@ -573,7 +564,6 @@ def pack_sandbox(sequence, objects, *, active=False, selected=-1, cache_dir="",
 
 
 def unpack_sandbox(data):
-    """Parse a Scene sandbox block back (used by tests and diagnostics)."""
     if len(data) != SCENE_SANDBOX.size:
         raise ValueError("Scene sandbox block returned the wrong size")
     if not any(data):
@@ -627,7 +617,6 @@ def unpack_sandbox(data):
 
 
 def unpack_sandbox_status(data):
-    """Parse the native Scene sandbox runtime status block (or None if unpublished)."""
     if len(data) != SCENE_SANDBOX_STATUS.size:
         raise ValueError("Scene sandbox status block returned the wrong size")
     if not any(data):
@@ -659,12 +648,6 @@ def unpack_sandbox_status(data):
 
 def pack_config(sequence, objects, *, active=False, preview=False, selected=-1,
                 distance=DISTANCE_DEFAULT):
-    """Pack the Object Picker config block.
-
-    ``objects`` may be ``PlacedObject`` instances or equivalent dicts; bounds are
-    re-checked here so a corrupt caller cannot publish a malformed block even if
-    ``object_model.validate`` was skipped.
-    """
     sequence = _uint(sequence, "sequence")
     if not isinstance(objects, (list, tuple)) or len(objects) > MAX_OBJECTS:
         raise ValueError(f"At most {MAX_OBJECTS} objects can be placed")
@@ -699,7 +682,6 @@ def pack_config(sequence, objects, *, active=False, preview=False, selected=-1,
 
 
 def unpack_status(data):
-    """Parse the native object status row. A zeroed block means not published."""
     if len(data) != OBJECT_STATUS.size:
         raise ValueError("Native object status returned the wrong size")
     if not any(data):
@@ -760,7 +742,6 @@ def _truth(obj, name, default):
 
 
 def _model(value):
-    """One stock compiled model path, exactly fitting the 256-byte row field."""
     if not isinstance(value, str) or not value.casefold().endswith(".vmdl_c") \
             or not value.casefold().startswith("models/") \
             or "\\" in value or "\0" in value or value.startswith("/") \

@@ -20,10 +20,6 @@ class PreloadError(RuntimeError):
     """Verification unavailable; never permission to dispatch a replay."""
 
 
-# Several monitors inspect large reviewed game files during startup and shot
-# preparation. Cache bytes/digest under path metadata including file identity;
-# consumers still compare the digest with their reviewed pin. Refuse a changing
-# read and return oversized bytes for validation without retaining them.
 _FILE_CACHE = {}
 _FILE_CACHE_BUDGET = 128 * 1024 * 1024
 
@@ -82,13 +78,10 @@ RESOURCE_QUERY = _profile.RESOURCE_QUERY
 INTRO_GLOBAL = _profile.INTRO_GLOBAL
 INTRO_VTABLE = _profile.INTRO_VTABLE
 
-# Build 6745: status observes two lifecycle flags and consumes the finished
-# job handle itself. Check the producer/callback as well as the UI predicate.
 CLIENT_CODE_SPANS = _profile.CLIENT_CODE_SPANS
 
 
 def _post_intro_escape(session):
-    """Queue one Escape pair to the owned game window, never global input."""
     api = ctypes.WinDLL('user32', use_last_error=True)
     callback_type = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
     api.EnumWindows.argtypes = [callback_type, wintypes.LPARAM]
@@ -121,7 +114,6 @@ def _post_intro_escape(session):
     hwnd = candidates[0]
     if not owned(hwnd):
         raise PreloadError('Deadlock intro window ownership changed.')
-    # WM_KEYDOWN/UP, VK_ESCAPE, scan code 1. No focus change or SendInput.
     down = api.PostMessageW(hwnd, 0x100, 0x1b, 0x00010001)
     up = api.PostMessageW(hwnd, 0x101, 0x1b, 0xc0010001) if owned(hwnd) else False
     if not down or not up:
@@ -157,8 +149,6 @@ class _Module(ctypes.Structure):
 
 
 def _module_snapshot(api, pid):
-    # Windows documents ERROR_BAD_LENGTH when the module list changes during
-    # enumeration. Retry only that transient result, with a bounded wait.
     for attempt in range(8):
         snapshot = api.CreateToolhelp32Snapshot(0x8 | 0x10, pid)
         if snapshot != wintypes.HANDLE(-1).value:
@@ -291,11 +281,6 @@ class PreloadMonitor:
         except _ReviewedBuildMismatch:
             raise
         except PreloadError:
-            # The preload object lives in the game's writable data and can be
-            # briefly unreadable while the hideout is still loading. That is
-            # "not ready yet", not an incompatible build, so keep polling
-            # rather than abort automatic startup. A read that succeeds but
-            # contradicts the reviewed build still fails closed above.
             return {'coherent': False}
 
     def _sample(self):
@@ -350,14 +335,10 @@ class PreloadMonitor:
                 'intro_phase': intro_phase,
                 'scheduled': bool(scheduled), 'job_complete': bool(job_complete),
                 'resource_complete': bool(resource_done), 'job_active': job != 0,
-                # Unlike the game's UI, never call an unscheduled preload ready.
-                # Its status function waits/releases the completed job and clears
-                # the handle; observe that final state without calling it ourselves.
                 'ready': bool(resource) and scheduled == 1 and job_complete == 1
                          and job == 0 and resource_done == 1 and completed >= total}
 
     def advance_intro(self):
-        """Only once, only at the reviewed interactive intro, with fresh state."""
         if self.intro_sent:
             return False
         sample = self.sample()

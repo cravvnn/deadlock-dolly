@@ -26,7 +26,6 @@ import zipfile
 
 from . import __version__
 from . import dof_preflight as dof_support
-# Compatibility exports shared with graphics runtime diagnostics.
 from .convar_response import NUMBER, read_cvar_value
 from .debug_view import (
     DEBUG_VIEW_DEFAULT,
@@ -37,7 +36,6 @@ from .debug_view import (
 from .file_ops import _plain_path
 from .path import (Project, Keyframe, validate_cvar_name, STANDARD_ASPECT, ASPECT_MIN, ASPECT_MAX,
                    validate_cvar_value, format_cvar_value)
-# Camera command/parse layer, re-exported for existing callers and tests.
 from .camera_commands import (ASPECT_CVAR, DISCRETE, DOF_RANGES, LEGACY_FOV_CONTROLS, frame_commands,
                               motion_clock_info, numeric, parse_camera, parse_camera_readback,
                               _tail_file, tick_rate_advice, tick_rates_match)
@@ -66,11 +64,6 @@ from .stage_mode import StageModeMixin
 
 ROOT = application_root(Path(__file__).resolve().parents[1])
 LOG = logging.getLogger("dolly")
-# The engine's Native DOF material (materials/dev/dof1_general.vmat) is built
-# with DynamicShaderCompile 1. A session that disables dynamic shader
-# compilation makes the engine substitute its error material for the
-# full-screen DOF pass (the reported magenta/black checkerboard), so Dolly
-# enables it for the session and forces one reload of the DOF shaders.
 DOF_SHADER_SETTINGS = ("mat_disable_dynamic_shader_compile",)
 DOF_SHADER_RELOAD = "mat_forcereloadshaders dof"
 # Game-bin DLLs the engine needs to *recompile* the Native DOF material at
@@ -80,12 +73,6 @@ DOF_SHADER_RELOAD = "mat_forcereloadshaders dof"
 # reload and keep the engine's shipped precompiled ``dof`` shader instead of
 # swapping a working pass for the error material (the magenta/black checkerboard).
 DOF_COMPILER_FILES = ("vfx_dx11.dll", "slang.dll")
-# Engine text observed when the game install cannot compile the Native DOF
-# material because its vfx shader compiler files are missing: the DOF pass
-# falls back to the engine error material, the magenta/black checkerboard. The
-# markers are matched against a separator-normalized copy of the reload output,
-# so the exact punctuation ("vfx_dx", "InitDynamicShaderCompileDLL") is
-# irrelevant.
 DOF_SHADER_COMPILE_ERRORS = ("dynamic shader compile unavailable", "can't load vfx",
                              "initdynamicshadercompiledll")
 # Raised when Native DOF cannot be rendered safely. Without the vfx compiler the
@@ -98,8 +85,6 @@ NATIVE_DOF_UNAVAILABLE = (
     "and can crash Deadlock. Dolly left Native DOF off. Retail Deadlock normally "
     "renders the pass from its shipped precompiled shader; use Citadel Depth of "
     "Field instead, or reconnect and retry.")
-# Require indexed precompiled support before enabling the override. This check
-# cannot identify the cause of a checkerboard or certify the rendered result.
 NATIVE_DOF_VERIFY_FILES = (
     "Dolly could not verify this install's shipped precompiled DOF shader and "
     "material entries, so it left Native Depth of Field off. Check File > Check "
@@ -110,7 +95,6 @@ NATIVE_DOF_VERIFY_FILES = (
 
 
 def _dof_shader_compile_failed(text):
-    """True when the engine's shader compiler could not load, ignoring punctuation."""
     compact = re.sub(r"[^a-z0-9]+", "", str(text or "").casefold())
     return any(re.sub(r"[^a-z0-9]+", "", marker) in compact
                for marker in DOF_SHADER_COMPILE_ERRORS)
@@ -150,7 +134,6 @@ def _diagnostics_destination(destination):
 
 
 def _writable(path):
-    """True when a new archive can be created at ``path`` (probe then remove)."""
     try:
         with open(path, "xb"):
             pass
@@ -166,7 +149,6 @@ def _writable(path):
 
 
 def _diagnostic_file_text(path, limit=2_000_000):
-    """One log for the support ZIP; an unreadable one becomes a note, not a failed export."""
     try:
         if path.name in ("engine_console.log", "console_transcript.log"):
             from .game_logging import diagnostic_log
@@ -179,8 +161,6 @@ def _diagnostic_file_text(path, limit=2_000_000):
 def _write_diagnostics_archive(destination, report, history, session_files, session, dumps):
     """Write the diagnostics ZIP, preferring a free name over a locked one."""
     destination = _diagnostics_destination(destination)
-    # Opening with "x" fails before creating anything, so a file found here is
-    # never ours to remove; only a half-written archive of our own is.
     archive = zipfile.ZipFile(destination, "x", zipfile.ZIP_DEFLATED)
     try:
         with archive:
@@ -224,13 +204,6 @@ def _fill_diagnostics_archive(archive, report, history, session_files, session, 
 
 
 def _mount_listing(overlay, limit: int = 60) -> dict:
-    """Names-only listing of Dolly's temporary mount for support reports.
-
-    A blocked or deferred cleanup is explained by what is actually sitting in
-    the mount, and asking the user to screenshot an elevated Program Files
-    folder is a poor trade. Only relative names are recorded, nothing is read,
-    and a link is never followed.
-    """
     try:
         path = Path(overlay)
     except TypeError:
@@ -282,9 +255,6 @@ CAMERA_CORRECTION_LIMIT = 12
 SEEK_SETTLE_INTERVAL = .01
 SEEK_SETTLE_SAMPLES = 3
 SEEK_FORWARD_OVERSHOOT_TICKS = 4
-# The engine reported an adjacent forward seek to tick 97, but paused at 103.
-# Expand only the existing exact-target correction when the fresh seek response
-# identifies a consistent forward movement in both replay and game ticks.
 SEEK_REPORTED_FORWARD_OVERSHOOT_TICKS = 6
 CAMERA_DRIFT_LIMIT = 64.0
 CAMERA_DRIFT_SAMPLES = 3
@@ -304,43 +274,17 @@ PRELOAD_INTRO_STALL_SECONDS = 45.0
 # stops after this much silence, and never runs past the absolute ceiling.
 PRELOAD_STALL_SECONDS = 120.0
 PRELOAD_MAX_SECONDS = 900.0
-# Replay tick and relative seeks have no meaning on a live stage.
 STAGE_NO_REPLAY_SEEK = "A stage has no replay to seek. Play the shot or move the camera instead."
-# A replay's recorded match intro (client game state MatchIntro -> GameInProgress)
-# plays before the stock gameplay camera takes over, at normal 1x. That segment
-# is part of the demo timeline, so ordinary packet-ordered playback at a higher
-# demo_timescale shortens it without a seek, a faked game state or any guard
-# bypass. Dolly restores 1x before pausing for the editor. 1.0 disables it.
 REPLAY_PRESHOW_TIMESCALE = 10.0
-# A shot reload re-opens the whole replay in the same game process. That load is
-# the same work as the initial "waiting for the selected replay" stage, and it is
-# dominated by the game parsing the demo: 45 s was reached on ordinary machines
-# and longer replays on slower disks exceed it, so a shot failed while the replay
-# was still loading normally.
 SHOT_REPLAY_RESET_SECONDS = 120.0
-# A paused replay normally disconnects at once. A slow machine can still take a
-# while to release the previous demo, so allow more than the old instant-fail
-# window without waiting for the full reload budget.
 SHOT_REPLAY_INACTIVE_SECONDS = 30.0
-# Live-verified switches for the in-game health-bar toggle. Disabling
-# citadel_unit_status_enabled or citadel_hud_objective_health_enabled while a
-# replay renders hangs the game with a DX11 device error, so those master
-# switches are never written. Prior values are snapshotted before hiding and
-# restored exactly on re-enable; bar glow stays owned by toggle_citadel_glow.
 HEALTHBAR_SWITCH_CVARS = ("citadel_healthbars_enabled", "citadel_unit_status_use_new")
 HEALTHBAR_SWITCH_ON = {"citadel_healthbars_enabled": 1.0, "citadel_unit_status_use_new": 1.0}
 HEALTHBAR_SCALE_CVARS = ("citadel_unit_status_min_distance_scale", "citadel_unit_status_max_distance_scale")
-# A paused replay does not age or retire client-side effects. Seeking away from
-# a tick can leave its ragdolls, decals, screen post-processing and Violet's ink
-# constructs visible over the new frame. These are the game's own cleanup
-# commands; they change no cvars, camera pose or playback speed.
 REPLAY_CLEANUP_COMMANDS = (
     "cl_destroy_ragdolls",
     "citadel_clear_all_post_process_effects",
     "r_cleardecals",
-    # Client entity classes are named differently from their network names in
-    # some builds. Both spellings are harmless when the other one matches
-    # nothing, so try both rather than guessing which table this build uses.
     "cl_ent_remove_all citadel_artist_visionblocker",
     "cl_ent_remove_all C_Citadel_Artist_VisionBlocker",
     "cl_ent_remove_all citadel_artist_strokeblocker",
@@ -349,7 +293,6 @@ REPLAY_CLEANUP_COMMANDS = (
     "cl_ent_remove_all C_Citadel_Artist_SolidBlocker",
     "particle_stop_all",
 )
-# Journaled No Pop-In CVAR overrides (restored to exact prior values on off/stop).
 NO_POP_IN_CVARS = {
     "sc_fade_distance_scale_override": 100.0,
     "r_size_cull_threshold": 0.0,
@@ -360,13 +303,11 @@ EXPOSURE_LOCK_CVARS = {
     "mat_tonemap_force_rate": 0.0,
 }
 EXPOSURE_PIN_CVAR = "mat_tonemap_force_scale"
-# B-11 Hide all particles: r_drawparticles 0 while on, journaled and restored.
 DRAW_PARTICLES_CVAR = "r_drawparticles"
 EXPOSURE_PIN_MIN, EXPOSURE_PIN_MAX = 0.1, 4.0
 
 
 def _reported_forward_seek(output, target):
-    """Recognize one consistent engine report for the commanded forward seek."""
     reports = re.findall(
         r"Demo Skipping:\s*skipping forward to demo tick (\d+)\s+"
         r"\(game tick (\d+)\)\s+from current (\d+)\s+\((\d+)\)",
@@ -435,16 +376,11 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
         self._native_pause_intent = None
         self._external_pause_mismatch = None
         self._console = None
-        # Reused across the startup and per-shot replay-camera handoff checks.
-        # The reviewed monitor opens a read-only process handle and re-verifies
-        # the installed client on construction; reusing it for the same live
-        # session removes that repeated work without changing any gate.
         self._replay_camera_monitor = None
         self._replay_camera_session = None
         self._protocol = "netcon"
         self._port = 29090
         self._demo = None
-        # Stage mode: the live map this session stages on (None in Replay mode).
         self._stage_map = None
         self._stage_restore = {}
         self.lens_cvar = ASPECT_CVAR
@@ -452,11 +388,7 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
         self._aspect_capture = {}
         self._restore = {}
         self._demo_speed_changed = False
-        # The replay speed the user last chose. Internal stops, seeks and take
-        # cleanup return to it; only final session cleanup returns to 1x.
         self._chosen_speed = 1.0
-        # True while a Dolly-applied non-1x speed is in effect. Not a pending
-        # restoration: only final session cleanup returns it to 1x.
         self._speed_owned = False
         self._playback_restore = {}
         self._dof_shader_restore = {}
@@ -520,7 +452,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
 
     def _message(self, message, **changes):
         if changes.get("playing"):
-            # A new playback: the previous shot's finish no longer applies.
             changes.setdefault("shot_finished", False)
         with self._state_lock:
             self._state.update(message=message, **changes)
@@ -529,9 +460,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             publish = getattr(bridge, "configure_shader_loading", None)
             if callable(publish):
                 try:
-                    # Panorama owns the loading card. Clear only the duplicate
-                    # native presentation bit through its normal publisher;
-                    # controller readiness and preload stages remain intact.
                     publish(False)
                 except (RuntimeError, ValueError, OSError):
                     LOG.debug("Startup notice unavailable", exc_info=True)
@@ -592,22 +520,15 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
         return bool(self._session and self._session.process.poll() is None)
 
     def game_pid(self):
-        """The only process eligible for an optional capture hotkey."""
         return self._session.pid if self._alive() else None
 
     def deployment_directory(self):
-        """Directory that receives native capture marker files, or None.
-
-        The player layer writes its capture marker beside the deployed native
-        DLL; the launcher owns that folder and removes it with the session.
-        """
         overlay = getattr(self._session, "overlay_dir", None) if self._session else None
         if overlay is None:
             return None
         return Path(overlay) / "cvar_unlocker" / "bin" / "win64"
 
     def movie_output_context(self):
-        """Bind engine movie output to this launch's verified primary MOD root."""
         import hashlib
         from .file_ops import _plain_ancestors
         from .movie_audio import MovieOutputContext
@@ -650,9 +571,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                     or not isinstance(entry.get('path'), str) for entry in mounts)):
                 raise RuntimeError("The movie audio launch mounts could not be verified.")
             if mounts:
-                # Recreate the launcher's exact input, including carried content
-                # mounts and AddonConfig. The live gameinfo has already been
-                # restored and may have changed since this session was launched.
                 backup = directory / record['backup_name']
                 try:
                     if not _plain_ancestors(backup) or not 0 < backup.stat().st_size <= 1024 * 1024:
@@ -753,8 +671,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                     "Administrator), and launch Deadlock once from Steam if needed before retrying."
                     + self._crash_suffix())
         if fatal and "Source2ServerConfig001" in fatal:
-            # Dolly's own DLL stands in for the game's server module. This
-            # engine message means it could not hand over the cvar unlocker.
             from .game_logging import unlocker_failure_advice, unlocker_load_failure
             overlay = getattr(self._session, "overlay_dir", None)
             failure = unlocker_load_failure(
@@ -763,7 +679,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             return (f"{reason} while {context}. {unlocker_failure_advice(failure)} "
                     "Your shot remains available." + self._crash_suffix())
         if fatal:
-            # The game named its own reason; say that instead of guessing.
             repair = ("In Steam, right-click Deadlock > Properties > Installed Files > Verify integrity "
                       "of game files, then launch the replay again."
                       if "corrupt" in fatal.lower() or "verify integrity" in fatal.lower()
@@ -796,7 +711,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
         return message + self._crash_suffix()
 
     def _session_start_epoch(self):
-        """UTC launch-directory timestamp, or None when it cannot be verified."""
         try:
             session = self._session
             name = Path(session.session_dir).name if session is not None else ""
@@ -808,7 +722,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             return None
 
     def _crash_suffix(self):
-        """Name a recent dump without attributing an old one to this launch."""
         try:
             session = self._session
             started = self._session_start_epoch()
@@ -848,13 +761,11 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
         return self._game_death_message(f"Dolly was running '{cleaned}'") + f" Console reported: {detail}"
 
     def _recorded_replay_build(self):
-        """Client build named by the loaded replay header, or None."""
         header = self._replay_header if isinstance(self._replay_header, dict) else {}
         match = re.search(r"citadel_v(\d+)", str(header.get("game_directory") or ""), re.IGNORECASE)
         return int(match.group(1)) if match else None
 
     def _wait_for_crash_after_console_drop(self, context, *, cancel_event=None, session=None):
-        """Give a dying game time to report its exit after the console socket drops."""
         session = self._session if session is None else session
         if session is None or self._session is not session:
             return None
@@ -877,7 +788,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
     def _request(self, command, timeout=3.0, allow_error=False, completion_patterns=None,
                  allow_truncated=False):
         if self._fast is not None and self._fast_routes(command):
-            # The stream owns the replay clock: its demo commands go to the server.
             self._require_connection()
             return self._fast_request(command, timeout=timeout, allow_error=allow_error,
                                       completion_patterns=completion_patterns,
@@ -954,9 +864,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             return
         path = os.path.join(tempfile.gettempdir(), "dolly-ui-voice-trace.csv")
         try:
-            # The capture creates a .state.csv sidecar with CREATE_NEW, so a
-            # leftover from an earlier trace would make the next one fail and
-            # leave only an empty CSV behind.
             for name in (path, path + ".state.csv"):
                 if os.path.exists(name):
                     os.remove(name)
@@ -979,13 +886,10 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             return self._require_stage(require_tick, timeout=timeout)
         if self._fast is not None and self._fast.attached:
             return self._fast_demo(require_tick)
-        # No arguments: demo_goto reports current playback position; it does
-        # not seek. demo_info in the user's game prints file metadata instead.
         output = self._request("demo_goto", allow_error=True, timeout=timeout)
         return self._resolve_demo(output, require_tick)
 
     def _resolve_demo(self, output, require_tick=True):
-        """Validate fresh status, including status returned after a camera batch."""
         try:
             current = parse_demo_tick(output)
         except ValueError:
@@ -997,8 +901,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
         else:
             result = parse_demo_info(self._request("demo_info", allow_error=True))
             if current and result.get("playing"):
-                # A legacy live-tick line without File needs a fresh identity
-                # query. Total playback_ticks in metadata is never used here.
                 result.update(tick=current["tick"], total_ticks=current.get("total_ticks"))
         if not result.get("playing"):
             raise RuntimeError("A local demo must be playing. Load the selected replay, then reconnect/probe.")
@@ -1012,15 +914,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
         return result
 
     def replay_tick_rate(self):
-        """Ticks per second of the loaded replay, or None when unknown.
-
-        The replay file's own CDemoFileInfo (playback_ticks / playback_time)
-        is authoritative: matchmaking replays are recorded at 32 ticks/second
-        as well as 64, so the project's ticks/second must adopt this value or
-        every replay-timed camera arrives at the wrong replay moment. Engine
-        status metadata is a fallback when the file index is unavailable; an
-        unknown rate is never guessed.
-        """
         if self._demo:
             index = packet_index(self._demo)
             if index is not None and index.tick_rate:
@@ -1038,7 +931,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
         return None
 
     def _replay_tick_rate_warning(self, project):
-        """Text for a project/replay tick-rate mismatch, or None to stay quiet."""
         detected = self.replay_tick_rate()
         if detected is None or tick_rates_match(detected, project.tick_rate):
             return None
@@ -1112,8 +1004,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             return result
 
     def _refuse_second_launch(self):
-        # Refused before anything is recorded: the running session keeps its
-        # startup stage, launch record and readiness.
         if self._alive():
             raise RuntimeError("Close the existing Dolly game session before launching again.")
 
@@ -1122,7 +1012,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             if protocol not in ("vconsole", "netcon"):
                 raise ValueError("Unknown console protocol.")
             if stage is not None:
-                # A Stage session never opens a replay: no .dem is selected.
                 from .stage_mode import validate_stage_map
                 stage = validate_stage_map(stage)
                 if demo_path:
@@ -1220,9 +1109,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                 # through the new connection, outside the operation lock.
                 if self._thread is not None and self._thread.is_alive():
                     raise
-                # A restore that needs the console (Game Follow's rig) cannot
-                # run while it is lost. It stays pending for Stop / restore
-                # after this connection; refusing here made Connect impossible.
                 LOG.warning("Stop/restore before reconnecting remains pending: %s", exc)
             self._reset_camera_position()
             if self._console:
@@ -1233,8 +1119,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             console_options = {}
             session_dir = getattr(self._session, "session_dir", None)
             if session_dir is not None:
-                # Keep received console text in every mode: it is the only
-                # record of what the game printed just before it exited.
                 from .game_logging import CONSOLE_LOG
                 console_options["transcript_path"] = Path(session_dir) / CONSOLE_LOG
             console = ConsoleClient(protocol=self._protocol, **console_options)
@@ -1251,9 +1135,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             bridge = self._native_bridge()
             if bridge is not None:
                 try:
-                    # F8/F9 must work before the first camera exists so the
-                    # replay can be scrubbed and a hero selected from the
-                    # start. "disabled" keeps ordinary controls with the game.
                     bridge.configure_editor(enabled=True, owner="disabled")
                 except (RuntimeError, ValueError, OSError):
                     LOG.warning("Could not enable in-game editor input before camera setup")
@@ -1268,7 +1149,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             raise RuntimeError("Editing startup cancelled. The launched game remains open; close it before starting again.")
 
     def _startup_wait(self, check, label, cancel_event, timeout=120, *, poll=.05):
-        """Poll observed state, with a deadline; elapsed time is not readiness."""
         deadline = time.perf_counter() + timeout
         waiter = cancel_event if cancel_event is not None else threading.Event()
         while True:
@@ -1303,36 +1183,16 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             waiter.wait(poll)
 
     def _console_command_available(self, name, timeout=2.0):
-        """Tri-state availability of a console name: True, False, or None.
-
-        None means the console could not confirm the name (a -dev data dump
-        delays the echo, or the log overflowed). That is not evidence the name
-        is missing, so startup-critical callers must treat None as usable and
-        let the command's own completion/ack decide, instead of aborting.
-        """
         try:
             return self._console.supports(name, timeout)
         except TypeError:
-            # A legacy/stub console without the timeout parameter; treat an
-            # explicit rejection as False and any other result as confirmed.
             return self._console.supports(name)
 
     def _automatic_hideout_check(self, initial_frame):
-        """Require a rendered pre-replay scene and loaded command registration.
-
-        Native view callbacks can start while hideout prerequisites are still
-        loading. Require settled engine status as well as rendered frames;
-        neither an open socket nor an early view callback proves readiness.
-        """
         self._capture_game_build()
         try:
             output = self._request("demo_info", allow_error=True, allow_truncated=True)
         except ConsoleError:
-            # A hideout still loading its map/shaders (a large mod VPK, for
-            # example), or a game that has just exited, can miss the console
-            # deadline. Treat it as "not ready yet" and let the startup wait
-            # retry, so a game that died is reported by its exit instead of a
-            # raw console socket error.
             return None
         try:
             demo = parse_demo_info(output)
@@ -1358,8 +1218,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
         try:
             status = self._request("status", allow_error=True, allow_truncated=True)
         except ConsoleError:
-            # Same as demo_info above: a late or flooded reply is "not ready
-            # yet". A dead game raises a plain RuntimeError and still surfaces.
             return None
         self._startup_evidence["console_status"] = str(status or "")[:4000]
         settled = self._console_hideout_evidence(status, demo)
@@ -1372,25 +1230,13 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
         available = self._console_command_available("cvar_unhide")
         if available is False:
             return None
-        # None means the flood hid the confirmation; the unlocker step still
-        # verifies completion patterns before the replay is allowed to load.
         evidence["unlocker_command_registered"] = available is True
         return evidence
 
     @staticmethod
     def _console_hideout_evidence(status, demo):
-        """Prove the console-only pre-replay scene before loading the replay.
-
-        A named hideout map is the strongest signal. Many builds do not expose
-        the map name through ``status``; any non-empty status that is not mid
-        level-load is the same settled pre-replay state the rendered-view path
-        waits for. A replay already playing is rejected earlier, so this stays
-        bounded to the pre-replay scene.
-        """
         text = str(status or "")
         folded = text.casefold()
-        # Still loading a level: the engine queues the map and reports startup
-        # prerequisites. Any of these means the hideout is not ready yet.
         loading = ("levelload", "prerequisite", "waiting for isserverrunning",
                    "waiting for startup resource", "waiting for first spawn")
         if any(marker in folded for marker in loading):
@@ -1419,14 +1265,10 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
         """
         monitor = PreloadMonitor(self._session)
         restore_hud = None
-        # Startup copy names what opens next: the stage or the selected replay.
         subject = "stage" if self._stage_map else "replay"
         try:
             self._startup_evidence["preload_identity"] = monitor.identity
             self.toggle_console(False)
-            # The intro phase is cached by a HUD panel. With the HUD hidden its
-            # update never advances, even while the hideout continues rendering.
-            # Show it only for startup; restore the user's value before loading.
             hud = read_cvar_value("citadel_hud_visible", self._request("citadel_hud_visible"))
             self._startup_evidence["preload_hud"] = {
                 "original": hud, "temporarily_enabled": hud == 0, "restored": hud != 0}
@@ -1503,7 +1345,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                 consecutive = consecutive + 1 if sample["ready"] else 0
                 if consecutive < 3:
                     return None
-                # A completed background job does not replace hideout/demo guards.
                 settled = self._automatic_hideout_check(initial_frame)
                 if not settled:
                     consecutive = 0
@@ -1520,7 +1361,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                 return trace["changes"][-1]["sample"] if trace["changes"] else {}
 
             def progress_token():
-                """Everything that means the reviewed preload moved on."""
                 sample = last_sample()
                 if not sample:
                     return None
@@ -1542,9 +1382,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                 return bool(sample.get("job_active") or sample.get("scheduled"))
 
             label = "waiting for verified map and shader preload completion"
-            # No sample exists before the first window, so a first-window
-            # comparison is never counted as movement; only a live reviewed job
-            # can extend it.
             ceiling = time.monotonic() + PRELOAD_MAX_SECONDS
             extensions = 0
             while True:
@@ -1590,7 +1427,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
 
     @staticmethod
     def _elapsed_text(seconds):
-        """Short human duration for startup messages."""
         if seconds < 120:
             return f"{seconds:.0f}s"
         return f"{seconds / 60:.0f} min"
@@ -1625,13 +1461,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
         return PreloadUnavailableError(message)
 
     def _replay_camera(self):
-        """Reused replay-camera monitor for the current owned session.
-
-        The monitor is read-only and bound to one session process; reusing it
-        avoids reopening a process handle and re-verifying the installed client
-        on every shot preparation. A new session (or a closed monitor) builds a
-        fresh one, so a stale handle can never be used.
-        """
         session = self._session
         monitor = self._replay_camera_monitor
         if (monitor is not None and self._replay_camera_session is session
@@ -1657,14 +1486,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                 LOG.warning("Could not close the replay-camera monitor", exc_info=True)
 
     def _wait_replay_camera(self, bridge, cancel_event):
-        """Wait for the stock camera and HUD after the first full replay packet.
-
-        While the recorded match intro is still playing, Dolly raises the demo
-        timescale so the ordinary packet-ordered playback reaches gameplay
-        sooner. This is not a seek or a faked state; the same frames play in the
-        same order. The speed is always restored to 1x before returning, so the
-        caller pauses for the editor at the normal rate.
-        """
         monitor = self._replay_camera()
         previous_ready = None
         accelerated = False
@@ -1711,7 +1532,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                 try:
                     self._request("demo_timescale 1")
                 except Exception:  # noqa: BLE001 - a stopped replay has nothing to reset
-                    # Leave the reset to the normal speed cleanup.
                     self._demo_speed_changed = True
                     LOG.info("Could not restore the replay timescale after the pre-show", exc_info=True)
 
@@ -1719,12 +1539,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                       launch_options="", cancel_event=None, graphics_profile="",
                       allow_mod_overrides=False, nvidia_dlss=False, skip_game_mods=False,
                       classic_map_no_snow=False):
-        """Launch, initialize once before the demo, and enter paused editing.
-
-        Every transition uses process, console or rendered-view evidence.
-        This runs on the caller's worker; cancellation does not kill the game.
-        The existing manual launch/initialize/load/probe actions remain usable.
-        """
         with self._op_lock:
             self._refuse_second_launch()
             try:
@@ -1750,9 +1564,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                         return None
 
                 self._startup_wait(connected, "waiting for the game console", cancel_event)
-                # Honour the requested camera driver. The native bridge only
-                # drives startup when Native was selected; otherwise the console
-                # path must run even if a native build is present.
                 bridge = self._native_bridge() if native else None
                 initial_frame = int(bridge.status().get("frame_count", 0)) if bridge is not None else 0
                 self._message("Connected. Waiting for the rendered hideout and unlocker command…", startup_stage="waiting_hideout")
@@ -1760,7 +1571,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                                                "waiting for hideout readiness", cancel_event)
                 self._message("Hideout ready. Initializing the camera CVAR unlocker…", startup_stage="initializing_unlocker")
                 self._check_startup_cancelled(cancel_event)
-                # Exactly one invocation; missing completion never starts a demo.
                 self.initialize_unlocker()
                 self._startup_evidence["automatic_readiness"] = readiness
                 self._check_startup_cancelled(cancel_event)
@@ -1774,12 +1584,9 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                 raise
 
     def _startup_failed(self, exc, cancel_event):
-        """Record a failed startup and return the error to report."""
         cancelled = cancel_event is not None and cancel_event.is_set()
         session = self._session
         if cancelled and session is not None and session.process.poll() is not None:
-            # The window cancels a running startup when it sees the game exit.
-            # That is the game ending, not a cancellation the user asked for.
             cancelled = False
             if not str(exc).startswith("Deadlock "):
                 exc = RuntimeError(self._game_death_message("starting the replay editor"))
@@ -1792,14 +1599,7 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
         return exc
 
     def resume_startup(self, demo_path, cancel_event=None):
-        """Explicitly recheck the same owned hideout after a user dismisses its UI.
-
-        Never relaunch, reinitialize the unlocker, dismiss a screen, or dispatch a
-        replay before the existing preload/hideout/full-packet/camera checks pass.
-        """
         with self._op_lock:
-            # Rejected input must leave the same waiting session available so
-            # the user can restore its replay selection and try explicitly.
             self._check_startup_cancelled(cancel_event)
             self._require_unlocker()
             with self._state_lock:
@@ -1852,10 +1652,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
 
         def loaded():
             self._startup_wait(selected_replay, "waiting for the selected replay", cancel_event)
-            # Both backends can render views at tick 0 while the first full
-            # entity update is still being reconstructed. A native view is
-            # camera readiness, not replay simulation readiness. Let that
-            # initial update advance before handing users a paused editor.
             self._message("Replay detected. Waiting for it to begin playing before pausing…",
                           startup_stage="loading_replay")
             self._startup_wait(self._replay_begun, "waiting for the replay to begin playing",
@@ -1872,9 +1668,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             self._apply_seasonal_snow_disabled(best_effort=True)
         self._apply_default_scene_appearance()
         self._message("Opening the paused camera editor…", startup_stage="entering_editor")
-        # -console preserves access but can leave the console
-        # visible at startup. Close it explicitly before enabling
-        # native flight, so its text box cannot share movement keys.
         self.toggle_console(False)
         self.enter_native_flight(cancelled=cancel_event.is_set if cancel_event is not None else None)
         self._message("Replay ready. Move the camera and capture your first view. F7 opens the console.",
@@ -1883,14 +1676,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
         return self.status()
 
     def _record_native_renderer(self):
-        """One read-only confirmation that a native session really runs DX11.
-
-        The launcher requests ``-dx11`` explicitly, and the native panel and
-        recorder depend on DX11 Present. Record what the engine reports and warn
-        once when an explicit different renderer won. Unknown or rejected
-        answers are recorded but never treated as a renderer failure, and this
-        diagnostic must never be able to fail the startup itself.
-        """
         try:
             used = str(self._request("engine_rendersystem_used", allow_error=True) or "").strip()
             initialized = str(self._request("engine_rendersystem_init", allow_error=True) or "").strip()
@@ -1912,13 +1697,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
         return warning
 
     def initialize_unlocker(self):
-        """Explicit hideout step; no replay is dispatched by this method.
-
-        The user invokes this from the loaded hideout. No map-name guess is used
-        as a readiness signal. A recognized active demo is rejected; unavailable
-        demo_info output is recorded, not treated as proof of a missing plugin.
-        Camera control still requires a recognized selected demo and Probe.
-        """
         with self._op_lock:
             self._halt()
             self._require_connection()
@@ -1978,7 +1756,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             raise RuntimeError("Initialize the unlocker in the hideout before loading a replay or checking camera support.")
 
     def _remember_replay_header(self, path):
-        """Record the selected replay's recorded map/build for support context."""
         header = replay_header(path)
         if header:
             self._replay_header = header
@@ -1987,12 +1764,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
         return header
 
     def _capture_game_build(self):
-        """Record the installed build the engine announced on its console.
-
-        The engine prints ``Build: <n> (revision <n>)`` when the client joins its
-        local server, and a replay header stores that same number. Captured
-        once, read-only, from the console history; never changes game state.
-        """
         if self._game_build is not None or not self._console:
             return
         try:
@@ -2013,15 +1784,11 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             self._recording_replay = None
             self._recording_warmup = None
             self.stop()
-            # Pause an active Fast Replay Stream before closing DollyReplayServer.exe
-            # so the native bridge can swap out the stream buffer and close
-            # Local\DollyReplayRing_<pid> immediately before any new stream starts.
             if self._fast_active():
                 try:
                     self._fast.pause()
                 except Exception:  # noqa: BLE001 - teardown still closes the helper
                     LOG.debug("Could not pause Fast Replay Stream before close", exc_info=True)
-            # A replay switch ends the previous stream before the next one names the same ring.
             self._close_fast_replay()
             path = launcher._validate_demo(self._demo)
             if path is None:
@@ -2029,9 +1796,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             self.open_demo_workspace(path)
             self._capture_game_build()
             self._remember_replay_header(path)
-            # Explicitly undo any active debug view before playdemo: only vis_debug_show
-            # was verified to drop across disconnect + playdemo, whereas non-toggle convars
-            # can survive plain playdemo.
             if (self._debug_view.current != DEBUG_VIEW_DEFAULT
                     or self._debug_view.vis_grid_active
                     or self._debug_view.cheats_owned
@@ -2044,21 +1808,13 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                     )
                 except Exception:  # noqa: BLE001 - best-effort undo before playdemo
                     LOG.warning("Could not undo debug view before loading replay", exc_info=True)
-            # Fast Replay Engine: every replay plays through its stream stub (in
-            # dolly_stream_cache, never in replays/); the real replay stays the
-            # session's identity.
             stub = self._start_fast_replay(path)
-            # Source commands use forward slashes; _validate_demo and FastReplay.start
-            # reject quotes, separators and line breaks before this trusted quoted argument.
             command = 'playdemo "' + stub.as_posix() + '"'
             self._invalidate_probe()
             self._replay_requested = True
             self._startup_evidence["replay_requested"] = str(path)
             try:
-                # Map loading may outlast a console request deadline. Queue the
-                # command once; Probe later verifies the actual selected demo.
                 self._console.send(command)
-                # The replay is reloading; reset local debug-view tracking to Normal.
                 self._debug_view.drop_view()
                 self._last_output["playdemo"] = "Sent: " + command + "\nWaiting for Check camera support to verify the loaded replay."
                 LOG.info("Replay requested after confirmed unlocker initialization: %s", path)
@@ -2070,7 +1826,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                 raise
 
     def cancel_replay_recovery(self):
-        """Signal the existing worker; never launch, reconnect or queue a retry."""
         if not (self._replay_recovery_active or self._replay_warmup_active):
             return False
         self._stop_event.set()
@@ -2091,7 +1846,7 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                     request=request, heartbeat=None, seen_at=0.0, next_read=0.0, report={},
                     progress=None, progress_seen_at=0.0)
             except (OSError, ValueError, RuntimeError, TypeError):
-                pass  # Missing identity never relaxes the normal watchdogs.
+                pass
         if pending and not was_pending:
             # This capture owns only failures from its own playback. A prior
             # failed shot must not abort a new take before its Play request.
@@ -2105,7 +1860,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                 self._resume_debug_view()
 
     def _player_capture_pacing_active(self, now):
-        """Trust only fresh progress from this owned capture; never send writes."""
         pin = getattr(self, '_player_pacing', None)
         if (not getattr(self, '_player_capture_pending', False) or not pin
                 or pin['session'] is not self._session or pin['demo'] != self._demo
@@ -2132,7 +1886,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                     and report['heartbeat'] - report['progress_ms'] < 30000)
 
     def pending_export_restoration(self):
-        """Labels for retained export state; no game access or cleanup writes."""
         pending = (
             ("capture reservation", self._recording_pending),
             ("native camera", self._native_active),
@@ -2150,12 +1903,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
         return [label for label, retained in pending if retained]
 
     def _fixed_step_writer_backpressure(self):
-        """True while a fixed-step take's own native recorder is recording.
-
-        Frame-accurate export holds the game until the writer frees a slot, so
-        console replies can miss their deadline without any hang. Unreadable
-        recorder state counts as no backpressure.
-        """
         if getattr(self, "_export_timing", None) is None:
             return False
         read = getattr(self._native_bridge(), "video_status", None)
@@ -2195,7 +1942,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
         if path is None:
             raise RuntimeError("No replay was selected for this launch.")
         if self._fast_active():
-            # The stream rebuilds any tick exactly; there is nothing to reload.
             self._request("demo_pause")
             return self._require_demo()
         self._remember_replay_header(path)
@@ -2227,13 +1973,10 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                 try:
                     info = parse_demo_info(self._request("demo_info", allow_error=True, allow_truncated=True))
                 except (ConsoleError, ValueError):
-                    # A late, flooded or partial reply is "not yet"; a dead
-                    # game raises a plain RuntimeError and still surfaces.
                     return None
                 return info if not info["playing"] else None
             stopped = self._startup_wait(inactive, "waiting for the previous replay to stop",
                                          self._stop_event, timeout=SHOT_REPLAY_INACTIVE_SECONDS)
-            # Only once the previous replay is confirmed stopped has the game dropped the view.
             reloaded = True
             self._debug_view.after_reload()
             self._replay_recovery.update(stage="loading", inactive=stopped)
@@ -2241,7 +1984,7 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             if self._session is not session or not self._alive():
                 raise RuntimeError("The game session ended during replay preparation.")
             command = 'playdemo "' + path.as_posix() + '"'
-            self._console.send(command)  # Queue once; never resend on timeout.
+            self._console.send(command)
             self._message("Reloading the replay for this shot. A large replay can take a minute or two to load.",
                           startup_stage="recovering_replay")
             self._replay_requested = True
@@ -2263,9 +2006,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             ready = self._startup_wait(begun, "waiting for the fresh replay's initial update",
                                        self._stop_event, timeout=SHOT_REPLAY_RESET_SECONDS)
             self._check_position_cancelled()
-            # A fresh playdemo restarts the scripted opening even inside an
-            # existing process. Apply the same camera handoff guard as initial
-            # startup before pausing or seeking to the authored shot.
             self._wait_replay_camera(self._native_bridge(), self._stop_event)
             self._replay_recovery["camera_handoff"] = deepcopy(
                 self._startup_evidence.get("replay_camera", {}))
@@ -2294,8 +2034,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             if self._healthbars_hidden:
                 self._write_look_values({name: 0 for name in self._healthbar_restore})
             if self._glow_disabled:
-                # Reloading the replay restores the game's default glow. A take
-                # must keep the user's choice, so re-assert it before playback.
                 self._apply_citadel_glow()
             self._reapply_debug_view(include_heavy=False)
             reasserted = True
@@ -2306,8 +2044,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                 self._reset_debug_view_after_recovery_failure(reloaded=reloaded)
             self._invalidate_probe(str(exc))
             if self._stop_event.is_set():
-                # The game stays open and Dolly does not retry; say what is
-                # left in the game rather than the startup "close it" advice.
                 if self._replay_recovery.get("stage") == "disconnecting":
                     message = ("Replay preparation cancelled; the replay is unloaded. "
                                "Load replay, then Check camera support.")
@@ -2325,7 +2061,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             self._replay_recovery_active = False
 
     def open_pov_panel(self):
-        """Show Dolly controls without replacing the selected spectator view."""
         with self._op_lock:
             self._require_demo(require_tick=False)
             if self._console_open:
@@ -2333,7 +2068,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             self._native_bridge().configure_editor(owner="panel")
 
     def _follow_context(self):
-        """Keep restoration tied to the original replay, independent of camera type."""
         if self._session is not self._follow_session:
             raise RuntimeError("Game Follow restoration belongs to a different replay session.")
         restoring = self._follow_transaction is not None and self._follow_transaction.restoring
@@ -2358,7 +2092,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
         self._check_position_cancelled()
 
     def follow_replay_player(self, identifier, *, _intent=None):
-        """Follow a replay participant, resolving the current pawn each time."""
         from .follow_camera import FollowSettings
         from .follow_target import FollowTargetMonitor
         from .replay_player_focus import resolve_participant, ReplayPlayerUnavailable
@@ -2371,7 +2104,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             if callable(require_capability):
                 require_capability('follow')
             if self._fast_active():
-                # A recent live scrub may still be settling and re-pausing the stream.
                 self._fast.settle_scrub(paused=True)
             before = bridge.status()
             self._require_native_demo(before, allow_idle=True)
@@ -2434,9 +2166,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                             raise
                         self._stop_event.wait(.04)
                 self._check_participant_follow(intent)
-                # Resolve again at the write boundary, including the fallback's
-                # full serial/controller backlink checks. A changed pawn is a
-                # new request, not permission to retarget an old one.
                 if resolve_participant(monitor, identifier, bridge.editor_roster(), evidence=evidence) != selected:
                     raise RuntimeError('The selected player changed before Follow handoff.')
                 self._check_participant_follow(intent)
@@ -2462,7 +2191,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                         if _intent is None:
                             self._hold_participant_view(intent, held_pose, str(exc))
                             return self.status()['message']
-                        # A seek may wait for this participant at a later tick.
                     else:
                         self._participant_follow = (previous if not handed_off and self._follow_active
                                                     and previous is not None else None)
@@ -2499,17 +2227,11 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             self.follow_replay_player(intent['identifier'], _intent=intent)
             return True
         except ReplayPlayerUnavailable as exc:
-            # Keep the requested participant for a later seek, but never write
-            # an absent/stale pawn or keep chasing the previous player's rig.
             self._hold_participant_view(intent, pose, str(exc))
             return False
 
     def _seek_replay_camera(self, target, pose, *, owner='panel', **seek_options):
         intent = self._participant_follow_current()
-        # A stock Game Follow handoff (F9 hero selection) is not a participant
-        # intent, but it must survive a timeline seek just like one. Releasing
-        # the rig here and re-entering native flight with the pre-seek pose is
-        # what makes the camera snap back to its old position after a scrub.
         game_follow = intent is None and bool(self._follow_active)
         try:
             if intent is not None:
@@ -2525,9 +2247,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             self._check_position_cancelled()
             if intent is None:
                 if game_follow:
-                    # Keep the stock rig on the selected hero. The seek already
-                    # paused and settled the replay; no native pose writer is
-                    # allowed to take the camera back.
                     return settled, True, None
                 frame = self.enter_native_flight(pose=pose, owner=owner)
                 return settled, None, frame
@@ -2538,7 +2257,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             raise
 
     def start_selected_game_follow(self, settings, player, *, _participant=None, _from_panel=False):
-        """Select a fresh roster pawn through the stock command, then verify it."""
         from .preload import PreloadError
         from .follow_target import FollowTargetMonitor, valid_pawn_identity
         from .replay_camera import ReplayCameraMonitor
@@ -2585,9 +2303,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             expected_tick = bridge.status().get('tick')
             if type(expected_tick) is not int or expected_tick < 0:
                 raise RuntimeError('The paused Follow replay tick is unavailable.')
-            # Reject a stale roster-backed player before constructing the
-            # follow monitor or issuing any command. The resolver-backed path
-            # needs the monitor for its fresh identity check.
             if player.get('model_path') or _participant is None:
                 current_player_roster()
             monitor = FollowTargetMonitor(self._session)
@@ -2599,9 +2314,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                 if _participant is not None or _from_panel:
                     if _participant is not None:
                         self._check_participant_follow(_participant)
-                    # Bottom-rail player selection, Follow-drawer Apply follow, and
-                    # post-seek Follow resume stay inside Dolly's panel owner: never
-                    # hand input to game_ui or flash the match HUD while switching.
                     self._remember_game_ui_settings()
                     if self._console_open:
                         self.toggle_console(enabled=False)
@@ -2611,7 +2323,7 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                     if restoration_error:
                         raise RuntimeError(restoration_error)
                     self._restore_spectator_view()
-                    self._stop_event.clear()  # The owned handoff stopped its old writer.
+                    self._stop_event.clear()
                     if _participant is not None:
                         self._check_participant_follow(_participant)
                     else:
@@ -2621,8 +2333,8 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                     if callable(configure):
                         configure(owner="panel")
                 else:
-                    self.toggle_game_ui(True)  # Restores any old rig before releasing the pose writer.
-                    self._stop_event.clear()  # The owned handoff stopped its old writer.
+                    self.toggle_game_ui(True)
+                    self._stop_event.clear()
                     self._check_paused_cancelled()
                     handed_to_game_ui = True
                 # Programmatic hero selection must not flash the replay UI:
@@ -2640,10 +2352,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                 target_mode = settings.mode
                 self._request('citadel_spectator_mode ' + numeric(target_mode))
                 self._verify_game_ui_values({'citadel_spectator_mode': target_mode})
-                # Stock camera blends use replay time. Waiting at a paused
-                # tick cannot finish a blend started by spec_target/mode2.
-                # Let only that measured transition run, then restore the
-                # chosen paused tick before strict target/rig confirmation.
                 self._check_position_cancelled()
                 camera = ReplayCameraMonitor.sample(monitor)
                 if camera.get('coherent') and camera.get('blending'):
@@ -2663,10 +2371,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                         else:
                             current_player_roster()
                     check_transition_owner()
-                    # Build 6849's intro transition lasts 7.5 replay seconds.
-                    # Keep the user's speed unchanged: the supported minimum
-                    # 0.05x needs 150 wall seconds, plus a ten-second margin.
-                    # Cancellation and ownership are checked every poll.
                     transition_deadline = time.monotonic() + 160
                     self._message('Settling the game camera before following the selected player...')
                     try:
@@ -2682,14 +2386,9 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                                 raise RuntimeError('The selected Follow camera transition did not settle.')
                             self._stop_event.wait(.05)
                     finally:
-                        # Pause is restoration of our own temporary playback;
-                        # cancellation never authorizes writes into a new replay.
                         if self._session is selection_owner[0] and self._demo == selection_owner[1]:
                             self._require_demo(require_tick=False)
                             self._request('demo_pause')
-                # Valve's target/mode handoff can advance a paused replay.
-                # Re-establish the chosen tick after that owned transition,
-                # before confirming its fresh pawn and enabling the rig.
                 self._check_position_cancelled()
                 if (self._session is not selection_owner[0] or self._demo != selection_owner[1]
                         or self._recorder_active()):
@@ -2698,9 +2397,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                     self._check_participant_follow(_participant)
                 current = bridge.status()
                 self._require_native_demo(current, allow_idle=True)
-                # A redundant seek reconstructs the observer/camera even when
-                # selection left us at the chosen tick. Preserve that handoff;
-                # only repair a tick that actually moved (or became unpaused).
                 if not current.get('paused') or current.get('tick') != expected_tick:
                     self._seek_tick(expected_tick)
                 if self._session is not selection_owner[0] or self._demo != selection_owner[1]:
@@ -2725,9 +2421,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                     try:
                         selected = monitor.sample_target(require_chase=False)
                     except PreloadError as exc:
-                        # Mode 4 is the stock free-camera state during a
-                        # target handoff. Retry only this known transition;
-                        # structural/identity/read failures still fail closed.
                         if getattr(exc, 'observer_mode', None) != 4:
                             raise
                         selected = {'handle': None, 'mode': 4}
@@ -2735,10 +2428,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                     camera = ReplayCameraMonitor.sample(monitor)
                     self._follow_selection_evidence = dict(selected=selected, console_mode=mode,
                                                           camera=camera, expected_handle=player['handle'])
-                    # citadel_spectator_mode (2=Hero Chase, 3=PlayerView) is a
-                    # separate enum from CPlayer_ObserverServices::m_iObserverMode:
-                    # spec_target sets m_iObserverMode to 2 (OBS_MODE_IN_EYE) even
-                    # when PlayerView (3) is active on a paused replay.
                     if (selected['handle'] == player['handle'] and mode == target_mode
                             and selected['mode'] in (2, 3) and camera.get('ready')):
                         self._game_hero_restore = ((self._session, self._demo, player['model_path'])
@@ -2769,7 +2458,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                 monitor.close()
 
     def _return_replay_ui_after_failed_follow(self):
-        """Best-effort: show the hero HUD that the selection hid, or say it is hidden."""
         try:
             values = {"citadel_hud_visible": 1, "citadel_hide_replay_hud": 1, "hud_free_cursor": 1}
             values, _ = self._safe_health_hud_values(values, keep_hud=True)
@@ -2781,7 +2469,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             self._game_ui_visible = False
 
     def start_game_follow(self, settings, *, _from_selection=False):
-        """Preview the stock rig after F9 selects a hero; no native pose writer."""
         from .follow_camera import FollowSettings, FollowTransaction
         from .follow_capabilities import FollowCapabilityMonitor
         from .replay_camera import ReplayCameraMonitor
@@ -2828,9 +2515,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                 raise RuntimeError("Wait for the selected hero's normal camera before updating Game Follow.")
             try:
                 self._follow_transaction.apply(settings)
-                # The stock rig now owns the camera. Hide the replay HUD/cursor
-                # before the editor panel opens so the F8 panel never overlaps
-                # the game's replay menu, and F9 toggles from a known state.
                 self._hide_game_ui()
                 self._game_ui_visible = False
                 self.open_pov_panel()
@@ -2844,7 +2528,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                 raise
 
     def update_game_follow(self, settings):
-        """Update Follow mode (PlayerView / Hero Chase) or rig offsets live, even while playing."""
         from .follow_camera import FollowSettings
         with self._op_lock:
             if not isinstance(settings, FollowSettings):
@@ -2868,14 +2551,13 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             self._message(f"Game Follow ({mode_label} · {rig_label}).")
 
     def stop_game_follow(self, *, _preserve_participant=False):
-        """Restore the complete rig before another camera can take ownership."""
         with self._op_lock:
             if not _preserve_participant:
                 self._participant_follow = None
             self._follow_active = False
             transaction = self._follow_transaction
             if transaction is not None:
-                transaction.restore()  # Failure retains the monitor and originals for retry.
+                transaction.restore()
             if self._follow_mode_original is not None:
                 if self._session is not self._follow_mode_session:
                     raise RuntimeError('Game Follow mode restoration belongs to a different session.')
@@ -2896,7 +2578,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             self._follow_session = self._follow_demo = None
 
     def prepare_pov_recording(self, project):
-        """Prepare a segment clock; never calibrate or write a spectator pose."""
         with self._op_lock:
             if self._stage_map:
                 raise RuntimeError("Player POV recording requires a replay session.")
@@ -2916,9 +2597,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             following = bool(self._follow_active)
             if not self._game_ui_visible and not following:
                 raise RuntimeError("Choose Player POV, then select a hero with Follow, or press F9 to select a hero.")
-            # A roster-selected Game Follow already hands the camera to the
-            # game with the HUD hidden; stopping here would tear that rig down
-            # and reveal the replay UI before the POV segment records.
             if not following:
                 self.stop()
             self._stop_event.clear()
@@ -2948,9 +2626,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             self._native_pause_intent = None
             self._hold_loop_for_play()
             try:
-                # Confirm capture first: with the recorder live the prepared
-                # take is used as is, and a POV segment never falls into the
-                # editor's replay reload.
                 self._wait_for_recorder_ready()
                 self._prepare_native_shot_replay()
                 self._native_active = True
@@ -3000,8 +2675,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             self._pov_ui_pending = True
         bridge = self._native_bridge()
         error = self._restore_game_ui_settings()
-        # A failed restore keeps POV active so the export retry restores the
-        # HUD again. A pending health panel alone belongs to Stop / restore.
         failed = error and any(name != OWN_HEALTH_HUD for name in self._game_ui_restore)
         if not failed:
             self._pov_active = self._pov_ui_pending = False
@@ -3012,7 +2685,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             raise RuntimeError(error)
 
     def prepare_native_recording(self, project=None, *, frozen=False, start_time=0.0):
-        """Recover before opening a video file; reserve one paused shot start."""
         with self._op_lock:
             if self._stage_map:
                 return self._stage_prepare_recording(project, frozen=frozen)
@@ -3026,7 +2698,7 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             if bridge is None:
                 raise RuntimeError("Recording preparation requires the native camera.")
             if frozen:
-                return  # Record the current frozen scene without seeking or reloading it.
+                return
             pose = self._native_pose(bridge.status(), "applied_pose" if self._native_active else "original_pose")
             self.stop()
             self._stop_event.clear()
@@ -3056,12 +2728,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                 if self._debug_view.suspended:
                     self._resume_debug_view()
                 raise
-            # For a manual recording (project is None) no play() call follows, so
-            # resume any heavy debug view now before manual frames are captured.
-            # For an authored shot (project is not None), keep heavy views paused
-            # through recorder startup and play()'s console setup so slow views
-            # cannot trip the recorder's pre-play timeout; play() resumes them
-            # immediately before native.play() / demo_resume.
             if project is None:
                 self._resume_debug_view()
             self._recording_replay = (self._session, str(self._demo), info["tick"])
@@ -3069,14 +2735,7 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             self._message("Replay prepared for recording. Play the shot once, then finish recording.")
 
     def _wait_for_recorder_ready(self, timeout=10.0):
-        """Bounded wait so the prepared take is not played before capture is live.
-
-        The native recorder can still be ``starting`` when the user presses Play.
-        Starting the shot first would lose its opening frames, so wait for the
-        confirmed recording state instead of consuming the prepared take early.
-        """
         if getattr(self, "_player_capture_pending", False):
-            # The capture marker was acknowledged before reserving this take.
             return {"state": "recording"}
         bridge = self._native_bridge()
         read = getattr(bridge, "video_status", None)
@@ -3125,8 +2784,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             try:
                 result = self._probe()
             except Exception as exc:
-                # A partial command list or an earlier successful check cannot
-                # grant camera access after any part of this check fails.
                 self._invalidate_probe(str(exc))
                 self._message(str(exc), startup_stage="failed")
                 raise
@@ -3228,8 +2885,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
     def _capture_aspect_ratio(self):
         raw = read_cvar_value(ASPECT_CVAR, self._request(ASPECT_CVAR))
         if raw == 0:
-            # Zero is the engine's automatic mode, never a curve endpoint.
-            # Resolve it to the launched game's client dimensions when possible.
             native = client_aspect_ratio(self.game_pid())
             aspect = native if native is not None else float(self.standard_aspect)
             source = "game_client_area" if native is not None else "shot_standard"
@@ -3254,9 +2909,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             info = self._require_demo(require_tick=False)
             capture_tick = info.get("tick")
             if paused_tick is not None and capture_tick != paused_tick:
-                # Capture is a fresh measurement, not a continuation of the
-                # previous manual writer. An external seek retires that
-                # preparation without making the first new capture fail.
                 self._invalidate_paused_camera()
                 self._reset_camera_position()
                 paused_tick = None
@@ -3274,9 +2926,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                 raise RuntimeError("The replay moved during Capture. Pause it and capture again.")
             if paused_tick is not None:
                 self._check_paused_tick()
-                # Capture measures the actual view, including manual movement
-                # outside Dolly. Keep cvars and calibration, but rebase flight
-                # on this measurement so resuming cannot jump to its old pose.
                 refreshed = dict(self._paused_pose)
                 refreshed.update(asdict(frame))
                 self._set_paused_pose(refreshed, paused_tick)
@@ -3284,7 +2933,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             return frame
 
     def _wait_paused_native_view(self, bridge, after_frame, *, timeout=None, expected_tick=None, tick_tolerance=0):
-        """Wait for fresh, settled render telemetry after a pause command."""
         deadline = time.perf_counter() + (NATIVE_PAUSE_TIMEOUT if timeout is None else timeout)
         previous_tick = None
         previous_frame = int(after_frame)
@@ -3313,7 +2961,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             time.sleep(min(.01, remaining))
 
     def _sample_paused_native_view(self):
-        """Desktop capture takes its pose and timestamp from one rendered frame."""
         if not self._native_manual:
             self._halt(native_action="native_hold", preserve_follow=(
                 self._follow_active and self._participant_follow_current() is not None))
@@ -3333,7 +2980,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                 "horizontal_fov": current.get("applied_fov" if self._native_active else "original_fov")}
 
     def capture_native_snapshot(self, snapshot, time=0.0, *, pause=False):
-        """Keep the input event's pose/tick even if its worker runs a little later."""
         if type(pause) is not bool:
             raise ValueError("Pause after capture must be a boolean.")
         return self._record_native_capture(snapshot, time, pause=pause)
@@ -3389,10 +3035,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                 frame.lens_scale = math.tan(math.radians(horizontal_fov / 2)) / frame.aspect_ratio
             if self._native_manual and (current.get("paused") or stage_active):
                 if not self.status().get("paused_flight"):
-                    # A hold/Stop path released manual movement; a capture
-                    # pauses the replay too, so re-arm native movement without
-                    # changing its visible seed or taking focus from the open
-                    # editor panel.
                     owner = "panel"
                     if callable(getattr(bridge, "editor_status", None)):
                         editor = bridge.editor_status()
@@ -3412,9 +3054,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                     with self._state_lock:
                         self._state["paused_flight"] = True
                 else:
-                    # A capture from playback free-cam pauses the replay at a
-                    # later tick; keep the held tick/pose current for the next
-                    # movement or capture without touching the captured key.
                     paused_pose = self._native_pose(current)
                     paused_pose.update(time=float(current.get("phase", 0)), cvars={})
                     self._set_paused_pose(paused_pose, int(current["tick"]))
@@ -3432,7 +3071,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             return int(self._require_demo()["tick"])
 
     def capture_at_replay(self, start_tick, tick_rate):
-        """Pause and capture a pose with a timestamp from one acknowledged tick."""
         with self._op_lock:
             tick_rate = float(tick_rate)
             if not math.isfinite(tick_rate) or tick_rate <= 0:
@@ -3443,8 +3081,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                     raise ValueError("Shot start tick must be a nonnegative integer.")
             detected = self.replay_tick_rate()
             if detected is not None and not tick_rates_match(detected, tick_rate):
-                # Refuse to write a camera time against a clock this replay
-                # does not use; the UI retimes the shot instead.
                 raise RuntimeError(tick_rate_advice(detected, tick_rate))
             if self._supports_native_flight():
                 snapshot = self._sample_paused_native_view()
@@ -3466,8 +3102,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             frame = self.capture(shot_time)
             if int(self._require_demo()["tick"]) != tick:
                 raise RuntimeError("The replay moved while capturing. Pause it and capture again.")
-            # The replay remains paused during capture; expose the sampled tick
-            # to the UI so its first key and start_tick describe the same instant.
             with self._state_lock:
                 self._state["tick"] = tick
             return frame
@@ -3506,15 +3140,11 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
 
     def _prepare_playback_settings(self, hide_hud):
         if hide_hud:
-            # The requested automatic mode explicitly turns HUD back on when
-            # the shot ends, even if it was manually hidden before the shot.
             read_cvar_value("citadel_hud_visible", self._request("citadel_hud_visible"))
             self._playback_restore["citadel_hud_visible"] = 1.0
             self._request("citadel_hud_visible 0")
             self._temporary_playback_value("citadel_hide_replay_hud", 1.0)
             self._suppress_own_health_hud()
-        # Prevent background-window throttling while operating the companion.
-        # This optional optimization is skipped if the build cannot expose it.
         self._temporary_playback_value("engine_no_focus_sleep", 0.0)
 
     def _temporary_playback_value(self, name, target):
@@ -3528,13 +3158,10 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             self._request(name + " " + numeric(target))
 
     def _restore_playback_settings(self):
-        """Undo playback-only settings in our process, even after a demo ends."""
         if not self._playback_restore:
             return None
         try:
             self._require_connection()
-            # Preserve originals from an interrupted older playback transaction.
-            # Never expose this container during automatic shot completion.
             if OWN_HEALTH_HUD in self._playback_restore:
                 self._game_ui_restore.setdefault(OWN_HEALTH_HUD, self._playback_restore.pop(OWN_HEALTH_HUD))
             if not self._playback_restore:
@@ -3549,8 +3176,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             values, deferred = self._require_own_health_hud(values)
             pending = pending or deferred
             if pending:
-                # Main HUD visibility also schedules the collapsed ability
-                # children. Keep its reveal in the outer camera transaction.
                 for name, value in requested.items():
                     if values.get(name) != value:
                         self._game_ui_restore.setdefault(name, value)
@@ -3569,8 +3194,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
         self._camera_calibration = {}
 
     def _position_commands(self, frame):
-        # Keys describe the view reported by spec_pos. Only the outgoing
-        # spec_goto origin is adjusted; captures and saved projects stay intact.
         command_frame = dict(frame)
         for axis in CAMERA_AXES:
             command_frame[axis] -= self._camera_offset[axis]
@@ -3582,8 +3205,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             raise RuntimeError("Camera position check cancelled.")
 
     def _settled_camera(self, frame):
-        # A console acknowledgment can precede the camera's next update.
-        # Require a short settling window and several consistent readbacks.
         samples = self._camera_calibration["attempts"][-1]["samples"]
         if self._stop_event.wait(2 * CAMERA_SETTLE_INTERVAL):
             self._check_position_cancelled()
@@ -3620,16 +3241,11 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
         return all(abs(value) <= CAMERA_POSITION_TOLERANCE for value in residual.values())
 
     def _converge_position(self, frame, stage):
-        # The paused game can move only partway toward a command, even when
-        # subsequent readbacks are identical. The user's 40-degree preview
-        # had shrinking residuals after all three old correction attempts.
         previous_error = None
         stalled = 0
         for _ in range(CAMERA_CORRECTION_LIMIT):
             residual = self._measure_position(frame, stage)
             if self._position_matches(residual):
-                # Do not accept a transient crossing of the target. The same
-                # outgoing origin must reproduce the view on a second write.
                 residual = self._measure_position(frame, stage + "_hold")
                 if self._position_matches(residual):
                     return residual
@@ -3646,12 +3262,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
         raise CameraPositionError("Camera position was still outside tolerance after the correction limit. Export diagnostics so the remaining response can be checked.")
 
     def _position_frame(self, frame, *, direct=False):
-        """Converge to the requested view; verify before any resume.
-
-        A matching initial position alone can hide an ignored/clamped height.
-        A small, distinct-height witness checks that Z responds, followed by a
-        verified return to the requested view. Never run this in the frame loop.
-        """
         previous_offset = dict(self._camera_offset)
         self._camera_calibration = {"verified": False, "height_response_verified": False,
                                     "offset": dict(self._camera_offset), "attempts": [],
@@ -3661,8 +3271,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
         self._message("Checking camera position and height while paused. Release movement keys.")
         try:
             self._check_position_cancelled()
-            # Resolve and check the authored aspect before camera positioning.
-            # Degree FOV values in older shots are inert migration metadata.
             self._request(frame_commands(frame, self.lens_cvar).split("; ", 1)[1])
             aspect = read_cvar_value(ASPECT_CVAR, self._request(ASPECT_CVAR))
             self._camera_calibration["lens"] = {"control": ASPECT_CVAR,
@@ -3677,9 +3285,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             try:
                 probe_residual = self._measure_position(probe, "translation_probe" if direct else "height_probe")
             except Exception:
-                # A failed readback may follow a successful probe write. Try
-                # to leave the requested view in place, unless Stop cancelled
-                # the check or the selected demo is no longer active.
                 if not self._stop_event.is_set():
                     try:
                         self._require_demo(require_tick=False)
@@ -3687,9 +3292,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                     except Exception as exc:
                         self._camera_calibration["return_error"] = str(exc)
                 raise
-            # Private convergence can inspect a partial paused response, but
-            # public movement needs approximately unit gain on every axis.
-            # Never convert weak response into a guessed native camera scale.
             response = {a: probe[a] + probe_residual[a] - frame[a] - target_residual[a]
                         for a in CAMERA_AXES}
             self._camera_calibration["height_response"] = {
@@ -3736,8 +3338,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
         """
         refresh_details = None
         failed_calibration = None
-        # A seek invalidates the previous local correction, including any
-        # correction measured while the game had a weak paused response.
         self._reset_camera_position()
         try:
             if refresh:
@@ -3749,9 +3349,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             except CameraPositionError:
                 if refresh or tick is None:
                     raise
-                # A Play/Seek targeting its already-current tick may also
-                # leave a weak camera. Retry once, only for measured position
-                # failures; cancellation, identity and lens errors propagate.
                 failed_calibration = deepcopy(self._camera_calibration)
                 self._check_position_cancelled()
                 refresh_details = self._refresh_camera_tick(tick)
@@ -3773,7 +3370,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             self._camera_calibration["prepared_tick"] = tick
 
     def _refresh_camera_tick(self, tick):
-        """Actually leave and return to a paused tick before touching the camera."""
         tick = int(tick)
         self._check_position_cancelled()
         info = self._require_demo()
@@ -3785,8 +3381,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             raise RuntimeError("A neighbouring replay tick is unavailable for camera refresh. Seek slightly into the replay and retry.")
         details = {"method": "adjacent_tick_round_trip", "target_tick": tick,
                    "neighbour_tick": neighbour, "verified": False, "seeks": []}
-        # Keep an incomplete sequence available if a seek is cancelled or
-        # the demo changes. Never issue another seek after such a failure.
         self._camera_calibration["refresh"] = details
         self._message("Refreshing the paused camera, then returning to this replay tick. Release movement keys.")
         try:
@@ -3874,7 +3468,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             self._paused_details.update(tick=int(tick), pose=deepcopy(frame))
 
     def _check_paused_tick(self, output=None):
-        """Read fresh identity and tick before/after each manual camera write."""
         if self._paused_pose is None or self._paused_tick is None:
             raise RuntimeError("Start Paused camera controls before moving the camera.")
         try:
@@ -3887,8 +3480,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
         return info
 
     def _prepare_paused_camera(self):
-        # Stop the single writer and clean up playback-only HUD settings, but
-        # retain original camera cvar snapshots until the main Stop / restore.
         self._halt()
         self._check_paused_cancelled()
         self._invalidate_paused_camera()
@@ -3907,12 +3498,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
 
     @contextmanager
     def _paused_preparation(self, cancelled):
-        """Scope a dialog's cancellation token to this operation only.
-
-        A closed panel must cancel calibration even if its operation started
-        just after closing. Clearing the playback stop event cannot clear this
-        independent token. Other previews/playback never inherit the callback.
-        """
         if cancelled is not None and not callable(cancelled):
             raise ValueError("Paused camera cancellation must be callable.")
         previous = self._paused_cancelled
@@ -3931,9 +3516,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             self._check_position_cancelled()
             if int(self._require_demo()["tick"]) != tick:
                 raise RuntimeError("The replay moved before the camera check. Pause it and start Paused camera again.")
-            # A responsive paused camera needs no replay reconstruction. Some
-            # builds cannot land the adjacent-tick round trip reliably. Keep
-            # that bounded recovery for measured camera failures only.
             self._position_direct_frame(frame, tick)
             if int(self._require_demo()["tick"]) != tick:
                 raise RuntimeError("The replay moved during the camera check. Pause it and start Paused camera again.")
@@ -3948,7 +3530,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
         return deepcopy(frame)
 
     def begin_paused_camera(self, *, cancelled=None):
-        """Prepare the current freecam view for movement at a fixed demo tick."""
         if self._supports_native_flight():
             return self.enter_native_flight(cancelled=cancelled)
         with self._op_lock, self._paused_preparation(cancelled):
@@ -3958,15 +3539,12 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             roll = self._applied_pose["roll"] if self._applied_pose else 0.0
             key = parse_camera(self._request("spec_pos"), roll=roll, aspect_ratio=aspect)
             frame = asdict(key)
-            # Leave the game's current DOF/other variables in place. Replaying
-            # _applied_pose's old values could undo a prior Stop / restore.
             frame["cvars"] = {}
             result = self._verify_paused_camera(frame, tick, "current_freecam")
             self._message("Paused camera ready. Move or switch saved views without advancing the replay.")
             return result
 
     def select_paused_camera(self, project, shot_time, *, cancelled=None):
-        """Switch the authored camera and lens, keeping the current demo tick."""
         if self._supports_native_flight():
             with self._op_lock, self._paused_preparation(cancelled):
                 self._validate_project(project)
@@ -4007,15 +3585,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             return result
 
     def focus_paused_camera(self, project, shot_time, pose, *, cancelled=None):
-        """Teleport the paused camera to one pose without changing the shot.
-
-        Builds a throwaway single-key view. With the native editor it lands
-        in the panel-owned manual camera (:meth:`_focus_native_manual`) so
-        orbit / pan / dolly keep working; otherwise it reuses
-        :meth:`select_paused_camera`. The live project, its camera list and
-        Undo are untouched; only the paused camera moves so a placed prop or
-        light can be inspected.
-        """
         if not isinstance(pose, dict):
             raise ValueError("Camera focus needs a pose")
         values = []
@@ -4051,14 +3620,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
         return self.select_paused_camera(view, shot_time, cancelled=cancelled)
 
     def _focus_native_manual(self, view, shot_time, values, *, cancelled=None):
-        """Land a Focus pose in the panel-owned native manual camera.
-
-        The throwaway one-key ``view`` is prepared first so the lens, aspect
-        and effects match the shot, then the camera enters manual mode seeded
-        at the focus pose with the panel keeping input. Orbit, pan, dolly and
-        Flight therefore keep working right after Focus; a held (Hold) camera
-        would ignore them. The live project and its keyframes are never touched.
-        """
         with self._op_lock, self._paused_preparation(cancelled):
             self._halt(native_action="native_hold")
             self._require_probe()
@@ -4109,7 +3670,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                    for track in getattr(project, "tracks", ()))
 
     def _dof_compiler_bin_dir(self):
-        """The game's ``bin/win64`` folder from the last launch, or None."""
         raw = str((self._launch_attempt or {}).get("game_path") or "").strip()
         if not raw:
             return None
@@ -4123,12 +3683,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
         return base / "game" / "bin" / "win64"
 
     def _missing_dof_compiler_files(self):
-        """Game-bin compiler DLLs absent for the launched install.
-
-        Returns the missing names, or an empty list when the install looks
-        complete or the game path is unknown, which keeps the reload-based
-        detection in :meth:`ensure_native_dof_shader_support`.
-        """
         bin_dir = self._dof_compiler_bin_dir()
         if bin_dir is None:
             return []
@@ -4138,12 +3692,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             return []
 
     def dof_preflight(self, game_path=None):
-        """Report whether this install still has the shipped Native DOF shader.
-
-        Reads directory indexes from the user's own game install only. Safe
-        before or after a launch. An explicitly selected path takes precedence
-        over the last launch; without either, returns ``unknown_install``.
-        """
         selected = ((self._launch_attempt or {}).get("game_path")
                     if game_path is None else game_path)
         raw = str(selected or "").strip()
@@ -4160,16 +3708,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
         return report
 
     def ensure_native_dof_shader_support(self, project):
-        """Keep the engine able to compile its Native DOF pass in this session.
-
-        The engine's ``r_dof_override`` pass uses a developer DOF material built
-        with ``DynamicShaderCompile 1``. A session that disables dynamic shader
-        compilation (a common performance tweak) makes the engine substitute its
-        error material for the full-screen pass: the magenta/black checkerboard
-        users report. Enable compilation for this session, ask the engine to
-        reload the DOF shaders once, and remember the original value for
-        :meth:`disconnect`. Never blocks editing when a setting is unreadable.
-        """
         if self._dof_shader_checked or not self._project_uses_native_dof(project):
             return False
         if not console_connected(self._console) or not self._alive():
@@ -4186,7 +3724,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             evidence["settings"][name] = current
             if current == 0:
                 continue
-            # Journal before writing: a failed readback must still restore it.
             self._dof_shader_restore.setdefault(name, current)
             try:
                 self._request(name + " 0")
@@ -4235,9 +3772,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                      "forced reload.",
                      ", ".join(missing))
             return changed
-        # Always refresh the DOF shaders once so a stale compile cannot keep
-        # the engine's error material on screen, even when the setting above is
-        # not readable through this build's console.
         try:
             evidence["reload"] = str(self._request(
                 DOF_SHADER_RELOAD, timeout=15, allow_error=True, allow_truncated=True) or "")[:4000]
@@ -4245,9 +3779,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             evidence["reload"] = "reload unavailable: " + str(exc)[:200]
         if _dof_shader_compile_failed(evidence["reload"]):
             evidence["checkerboard_risk"] = True
-            # Remember the failure for the whole session and refuse the pass at
-            # every apply point; re-running the check would just warn again and
-            # still let the engine render the checkerboard (and crash).
             self._native_dof_unavailable = NATIVE_DOF_UNAVAILABLE
             LOG.error("Native DOF shader compilation is unavailable; refusing the pass: %s",
                       evidence["reload"])
@@ -4297,7 +3828,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
         return error
 
     def preview_native_effects(self, project, shot_time):
-        """Apply edited effects at the held camera without seeking the replay."""
         with self._op_lock:
             self._validate_project(project)
             bridge = self._native_bridge()
@@ -4312,8 +3842,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             if (not stage_active and not current.get("paused")) or not editor.get("ready") or editor.get("input_mode") != "panel":
                 raise RuntimeError("Open the in-game Editor on a paused replay before editing DOF.")
             if current.get("state") in ("stopped", "probe") and not self._game_ui_visible:
-                # Stop and failed preparation release the camera while the
-                # panel stays usable. An explicit edit must reacquire it.
                 self._require_native_demo(current, allow_idle=True)
                 self.enter_native_flight(owner="panel")
                 current = bridge.status()
@@ -4321,8 +3849,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             shot_time = self._shot_time(project, shot_time)
             pose = self._native_pose(current)
             preview = deepcopy(project)
-            # A private constant camera replaces only the runtime preview. The
-            # user's saved camera positions/times remain in their project.
             preview.keyframes = [Keyframe(time=shot_time, **pose)]
             preview.cameras, preview.camera_cuts, preview.active_camera_id = [], [], 0
             if current.get("applied_fov") is not None:
@@ -4342,8 +3868,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                                       if getattr(track, "keys", None)})
                 except (AttributeError, TypeError):
                     names = []
-                # Record exactly which compiled effect tracks the game was asked
-                # to apply, so a failed report does not depend on console output.
                 LOG.error("Native DOF preview failed (%s: %s); submitted effect tracks: %s",
                           type(exc).__name__, exc, ", ".join(names) or "none")
                 self._release_native_camera()
@@ -4356,7 +3880,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             return deepcopy(frame)
 
     def set_native_particles(self, enabled, spawn_height, despawn_on_ground, preset, intensity):
-        """Update the active particle preset without moving the camera."""
         bridge = self._native_bridge()
         setter = getattr(bridge, "set_particles", None)
         if callable(setter):
@@ -4365,9 +3888,7 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
         return False
 
     def set_native_weather(self, settings, start_tick=None):
-        """Update the shot's weather without moving the camera."""
         if getattr(self, "_stage_map", None):
-            # A Stage has no replay: its weather clock starts at the session.
             start_tick = 0
         setter = getattr(self._native_bridge(), "set_weather", None)
         if callable(setter):
@@ -4378,8 +3899,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
     def set_native_scene_sandbox(self, objects, *, active=False, selected=-1, cache_dir="",
                                  prewarmed=False, anim=None, anim_playhead=0.0,
                                  anim_playhead_epoch=0, anim_autokey=False):
-        """Update the Scene sandbox placed list (and its animation timeline)
-        without moving the camera."""
         setter = getattr(self._native_bridge(), "configure_scene_sandbox", None)
         if callable(setter):
             setter(objects, active=active, selected=selected, cache_dir=cache_dir,
@@ -4389,7 +3908,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
         return False
 
     def set_native_confetti(self, enabled, spawn_height, despawn_on_ground):
-        """Backward-compatible path used by the in-game particle card."""
         bridge = self._native_bridge()
         setter = getattr(bridge, "set_confetti", None)
         if callable(setter):
@@ -4402,12 +3920,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
         return bridge is not None and callable(getattr(bridge, "start_flight", None))
 
     def enter_native_flight(self, pose=None, *, cancelled=None, owner="flight", _participant=None):
-        """Let the in-game view callback own input and manual camera movement.
-
-        The replay keeps its current pause state: a paused replay gives the
-        existing paused camera, and a playing replay arms the same manual
-        override without pausing it (playback free-cam).
-        """
         with self._op_lock, self._paused_preparation(cancelled):
             if not self._supports_native_flight():
                 raise RuntimeError("Native free camera requires the matching native editor build.")
@@ -4424,10 +3936,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             restoration_error = self._restore_playback_settings()
             if restoration_error:
                 raise RuntimeError(restoration_error)
-            # Automatic startup has not passed through F9. The replay can
-            # still own an automatic/free cursor even though our UI flag is
-            # false. Establish the same explicit handoff on every flight
-            # entry, preserving the pre-edit HUD/cursor for Stop / restore.
             self._remember_game_ui_settings()
             if self._console_open:
                 self.toggle_console(enabled=False)
@@ -4435,9 +3943,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             self._hide_game_ui()
             self._game_ui_visible = False
             bridge = self._native_bridge()
-            # With no supplied pose, the callback seeds from the currently
-            # rendered view, including a held path endpoint. No spec_goto or
-            # paused player-eye calibration can move that seed vertically.
             if isinstance(pose, dict):
                 pose = tuple(pose[name] for name in ("x", "y", "z", "pitch", "yaw", "roll", "aspect_ratio"))
             options = {"owner": owner} if owner != "flight" else {}
@@ -4454,8 +3959,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                 current = bridge.status()
                 self._require_native_demo(current)
                 if not playback:
-                    # The acknowledgement is sampled by the renderer after it pauses.
-                    # Console telemetry may still describe the frame before that pause.
                     if not armed.get("paused") or not current.get("paused") or int(current["tick"]) != int(armed["tick"]):
                         raise RuntimeError("The replay moved while opening the paused camera. Pause it and try again.")
                 frame = self._native_pose(current)
@@ -4464,15 +3967,8 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                     # A failed spectator switch must not leave the successfully
                     # armed native camera hidden behind the recovered game UI.
                     self._release_native_camera()
-                # start_flight releases its command on failure. Do not leave
-                # stale ownership that would make the next retry hold a path
-                # the bridge no longer has (notably after attach faults).
                 self._native_active = self._native_manual = False
                 self._invalidate_paused_camera()
-                # The HUD was already hidden, but the failed arm released the
-                # native camera. Restore the actual replay controls as well as
-                # ownership so engine spectator movement is not disguised as
-                # a frozen Dolly view. Keep the original setup error visible.
                 try:
                     self.toggle_game_ui(enabled=True, _allow_during_recording=True)
                 except (RuntimeError, ValueError, OSError):
@@ -4491,7 +3987,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             return deepcopy(frame)
 
     def toggle_console(self, enabled=None):
-        """Native input is suspended before its console-toggle event arrives."""
         with self._op_lock:
             self._require_connection()
             if enabled is not None and not isinstance(enabled, bool):
@@ -4500,22 +3995,13 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                 enabled = not self._console_open if self._console_open is not None else True
             bridge = self._native_bridge()
             editor_configure = getattr(bridge, "configure_editor", None)
-            # Startup closes the console before preload/replay readiness. Keep
-            # the editor's recovery keys enabled without opening its panel over
-            # the hideout. Only a verified replay may return to the panel.
             return_owner = ("game_ui" if self._game_ui_visible else
                             "panel" if self._probe_result else "disabled")
             if callable(editor_configure):
-                # A seek already in progress may have overwritten the optimistic
-                # F7 owner before this queued event runs. Suspend input again
-                # for the actual command, including a delayed close operation.
                 editor_configure(owner="console")
             command = "showconsole" if enabled else "hideconsole"
             available = self._console_command_available(command)
             if available is False:
-                # The game explicitly rejected this name. Fall back only when a
-                # blind toggle can still reach the requested state; otherwise
-                # refuse rather than leave console visibility unknown.
                 if self._console_open == enabled:
                     if not enabled and callable(editor_configure):
                         editor_configure(owner=return_owner)
@@ -4562,10 +4048,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             sent = []
             failed = []
             for command in REPLAY_CLEANUP_COMMANDS:
-                # Attempt every stock command. A missing name only prints an
-                # error line, which allow_error tolerates; gating on `help`
-                # would skip the important one when a -dev flood hides its
-                # response. The other commands still run either way.
                 try:
                     output = self._request(command, allow_error=True)
                     rejection = error_text(output)
@@ -4586,7 +4068,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                           "and Violet ink leftovers are removed.")
 
     def _console_cvar(self, name):
-        """Current value of a console cvar, or None when it cannot be read."""
         try:
             return read_cvar_value(name, self._request(name, allow_error=True))
         except (RuntimeError, ValueError, OSError):
@@ -4599,7 +4080,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
         self._require_demo()
 
     def _write_look_values(self, values):
-        """Require readable controls and verify the entire visual setting group."""
         original = {name: self._console_cvar(name) for name in values}
         if any(value is None for value in original.values()):
             raise RuntimeError("This Deadlock build does not expose all required Look controls. "
@@ -4621,7 +4101,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             raise
 
     def _restore_look_values(self):
-        """Retry an incomplete Look rollback without camera-track validation."""
         for name, value in list(self._look_restore.items()):
             try:
                 self._request(f"{name} {numeric(value)}", allow_error=True)
@@ -4634,7 +4113,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
         return None
 
     def _apply_citadel_glow(self, disabled=None):
-        """Write the remembered glow choice; used by the toggle and recovery."""
         state = int(self._glow_disabled if disabled is None else disabled)
         values = {name: state for name in ("citadel_boss_glow_disabled", "citadel_player_glow_disabled",
                                            "citadel_trooper_glow_disabled")}
@@ -4644,7 +4122,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
         self._write_look_values(values)
 
     def toggle_citadel_glow(self):
-        """Flip the Citadel glow set and keep the choice across replay resets."""
         with self._op_lock:
             self._require_quiet_session("toggling glow")
             disabled = not self._glow_disabled
@@ -4654,7 +4131,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                           else "Citadel glow enabled.")
 
     def _restore_cvar_journal(self, journal, error):
-        """Retain original values until every restore readback succeeds."""
         values = dict(journal)
         for name, value in values.items():
             self._request(f"{name} {numeric(value)}", allow_error=True)
@@ -4670,12 +4146,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
         self._healthbars_hidden = False
 
     def toggle_healthbars(self):
-        """Hide or restore the health bars.
-
-        Only the live-verified switches are written, one command at a time.
-        The exact prior values are snapshotted and restored on the next press.
-        Bar glow stays owned by :meth:`toggle_citadel_glow`.
-        """
         with self._op_lock:
             self._require_quiet_session("toggling health bars")
             if self._healthbar_restore:
@@ -4684,9 +4154,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                 return
             scales = {name: self._console_cvar(name) for name in HEALTHBAR_SCALE_CVARS}
             if all(value is not None and value >= 0 for value in scales.values()):
-                # Build6723's live-tested panel scale controls hide existing
-                # bars without destroying their renderer. Keep exact originals.
-                # A rejected write rolls itself back; journal only a hide.
                 self._write_look_values({name: 0 for name in scales})
                 self._healthbar_restore = scales
                 self._healthbars_hidden = True
@@ -4711,7 +4178,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             self._message("Health bars hidden.")
 
     def near_player_opacity_fix(self):
-        """Toggle full near-player opacity, restoring the exact pre-fix values."""
         with self._op_lock:
             self._require_quiet_session("toggling near-player opacity")
             if self._near_opacity_restore:
@@ -4735,61 +4201,43 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
         self._restore_cvar_journal(
             self._near_opacity_restore, "Near-player opacity restoration remains pending; retry the toggle.")
 
-    def toggle_no_pop_in(self):
-        """Toggle draw-distance pop-in suppression, restoring exact original CVARs."""
+    def _toggle_cvar_map(self, op_desc, attr, restore_fn, cvar_map, missing_err, off_msg, on_msg):
         with self._op_lock:
-            self._require_quiet_session("toggling no pop-in")
-            if self._no_pop_in_restore:
-                self._restore_no_pop_in()
-                self._message("Draw-distance culling restored.")
+            self._require_quiet_session(op_desc)
+            if getattr(self, attr):
+                restore_fn()
+                self._message(off_msg)
                 return
-            originals = {}
-            for name in NO_POP_IN_CVARS:
-                val = self._console_cvar(name)
-                if val is not None:
-                    originals[name] = val
+            originals = {name: val for name in cvar_map if (val := self._console_cvar(name)) is not None}
             if not originals:
-                raise RuntimeError("This Deadlock build does not expose draw-distance fade controls. "
-                                   "No settings were changed.")
-            self._write_look_values({name: NO_POP_IN_CVARS[name] for name in originals})
-            self._no_pop_in_restore = originals
-            self._message("No pop-in draw distance enabled.")
+                raise RuntimeError(missing_err)
+            self._write_look_values({name: cvar_map[name] for name in originals})
+            setattr(self, attr, originals)
+            self._message(on_msg)
+
+    def toggle_no_pop_in(self):
+        self._toggle_cvar_map(
+            "toggling no pop-in", "_no_pop_in_restore", self._restore_no_pop_in, NO_POP_IN_CVARS,
+            "This Deadlock build does not expose draw-distance fade controls. No settings were changed.",
+            "Draw-distance culling restored.", "No pop-in draw distance enabled.",
+        )
 
     def _restore_no_pop_in(self):
         self._restore_cvar_journal(
             self._no_pop_in_restore, "Draw-distance restoration remains pending; retry the toggle.")
 
     def toggle_auto_exposure_lock(self):
-        """Toggle auto-exposure lock (mat_tonemap_force_rate 0), restoring exact original CVAR."""
-        with self._op_lock:
-            self._require_quiet_session("toggling auto-exposure lock")
-            if self._ae_lock_restore:
-                self._restore_ae_lock()
-                self._message("Auto-exposure unlocked.")
-                return
-            originals = {}
-            for name in EXPOSURE_LOCK_CVARS:
-                val = self._console_cvar(name)
-                if val is not None:
-                    originals[name] = val
-            if not originals:
-                raise RuntimeError("This Deadlock build does not expose auto-exposure rate controls. "
-                                   "No settings were changed.")
-            self._write_look_values({name: EXPOSURE_LOCK_CVARS[name] for name in originals})
-            self._ae_lock_restore = originals
-            self._message("Auto-exposure locked.")
+        self._toggle_cvar_map(
+            "toggling auto-exposure lock", "_ae_lock_restore", self._restore_ae_lock, EXPOSURE_LOCK_CVARS,
+            "This Deadlock build does not expose auto-exposure rate controls. No settings were changed.",
+            "Auto-exposure unlocked.", "Auto-exposure locked.",
+        )
 
     def _restore_ae_lock(self):
         self._restore_cvar_journal(
             self._ae_lock_restore, "Auto-exposure restoration remains pending; retry the toggle.")
 
     def _apply_default_scene_appearance(self):
-        """Enable the default Scene appearance polish on fresh session entry.
-
-        Best-effort so an unreviewed build missing one optional ConVar never
-        aborts startup; each helper snapshots and verifies its exact originals
-        so unchecking a box or disconnecting still restores them cleanly.
-        """
         for active, toggle in (
             (lambda: self._glow_disabled, self.toggle_citadel_glow),
             (lambda: self._healthbars_hidden, self.toggle_healthbars),
@@ -4802,7 +4250,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                     LOG.info("Default scene appearance toggle %s skipped", toggle.__name__, exc_info=True)
 
     def _reassert_session_look_cvars(self, *, include_heavy=False, best_effort=True):
-        """Re-apply active session look and visual ConVars after a playdemo or map reload."""
         def _run(action):
             if not best_effort:
                 return action()
@@ -4861,7 +4308,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             self._seasonal_snow_restore, "Seasonal snow restoration remains pending.")
 
     def set_seasonal_snow_disabled(self, disabled: bool):
-        """Toggle seasonal snow ConVars live in an initialized session."""
         with self._op_lock:
             if not (console_connected(self._console) and self._alive() and self._unlocker_pid == self._session.pid):
                 self._classic_map_no_snow = bool(disabled)
@@ -4874,7 +4320,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             return True
 
     def set_exposure_pin(self, value):
-        """Pin manual exposure scale (0.1..4.0) via mat_tonemap_force_scale, or 0 to restore auto."""
         if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
             raise ValueError("Exposure pin must be a finite number.")
         scale = float(value)
@@ -4908,10 +4353,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
         self._exposure_pin_value = 0.0
 
     def set_particles_hidden(self, hidden):
-        """Hide all particles (``r_drawparticles 0``) or restore the exact original.
-
-        The original is journaled once the write lands and is restored on the
-        next release, on disconnect and on replay recovery's reload."""
         if type(hidden) is not bool:
             raise ValueError("Hide all particles must be on or off.")
         with self._op_lock:
@@ -4935,10 +4376,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             "The game did not restore {name}. Particles stay hidden until a retry restores it.")
 
     def apply_fx_filter(self, fx):
-        """Apply the shot's live FX filter (``dolly.fx_filter.FxFilter``): the
-        replay stream withholds the hidden (or every unsoloed) system, and Hide
-        all also journals ``r_drawparticles 0``. Without a game the filter is
-        kept and applied once one connects."""
         from .fx_filter import FxFilter
         if not isinstance(fx, FxFilter):
             raise ValueError("FX filter is invalid.")
@@ -4952,7 +4389,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
         return fx
 
     def set_debug_view(self, option):
-        """Apply a live rendering debug view for this session (never persisted)."""
         with self._op_lock:
             self._require_quiet_session("changing the debug view")
             try:
@@ -4969,7 +4405,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             return applied
 
     def _undo_debug_view_after_reconnect(self):
-        """Return this process to Normal if a debug view was left on when the console dropped."""
         state = self._debug_view
         if (state.current == DEBUG_VIEW_DEFAULT and not state.vis_grid_active
                 and not state.cheats_owned and not state.suspended):
@@ -4981,7 +4416,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             LOG.warning("Could not undo the debug view after reconnecting", exc_info=True)
 
     def _fallback_debug_view_to_normal(self, send, exc, *, context):
-        """Undo as far as possible and report fallback to Normal (never raises)."""
         uncertain = self._debug_view.vis_grid_uncertain
         self._debug_view.suspended = False
         if console_connected(self._console) and self._alive():
@@ -4999,13 +4433,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             self._message(f"Debug view could not be {context} ({exc}); continuing in Normal.")
 
     def _reapply_debug_view(self, *, include_heavy=True):
-        """Re-assert the active session debug view after a replay reload.
-
-        When ``include_heavy`` is False, views flagged ``suspend_while_positioning``
-        stay deferred until :meth:`_resume_debug_view` runs after positioning/warm-up.
-        A failure here never stops the shot: the view is undone as far as possible and
-        the shot continues in Normal, which the dropdown then shows.
-        """
         if self._debug_view.current == DEBUG_VIEW_DEFAULT:
             return
         if not include_heavy and self._debug_view.is_heavy():
@@ -5019,7 +4446,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             self._fallback_debug_view_to_normal(send, exc, context="re-applied")
 
     def _resume_debug_view(self):
-        """Resume a suspended or deferred heavy debug view; never raises."""
         if not self._debug_view.suspended:
             return
         send = lambda command, *, allow_error=False: self._request(command, allow_error=allow_error)
@@ -5033,7 +4459,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             self._fallback_debug_view_to_normal(send, exc, context="resumed")
 
     def _reset_debug_view_after_recovery_failure(self, *, reloaded: bool) -> None:
-        """Best-effort debug view reset when replay recovery fails before re-applying."""
         state = self._debug_view
         has_state = (state.current != DEBUG_VIEW_DEFAULT or state.vis_grid_active
                      or state.cheats_owned or state.suspended)
@@ -5052,12 +4477,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
 
     @contextmanager
     def _debug_view_suspended(self):
-        """Temporarily undo heavy debug views around seeking/warm-up; never raises.
-
-        Safe to nest: only the outermost call that actually suspends the view resumes it
-        on exit, and a heavy view deferred across a replay reload stays deferred until
-        its caller explicitly calls :meth:`_resume_debug_view`.
-        """
         send = lambda command, *, allow_error=False: self._request(command, allow_error=allow_error)
         did_suspend = False
         if not self._debug_view.suspended and self._debug_view.is_heavy():
@@ -5078,13 +4497,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                 self._resume_debug_view()
 
     def set_playback_speed(self, speed):
-        """Apply a replay speed immediately through the demo timescale.
-
-        While paused the value applies on the next resume; while playing the
-        replay slows or speeds up immediately. The native camera path follows
-        replay time, so an authored shot scales with it. Editing Stop preserves
-        the chosen speed; final session cleanup returns a Dolly-owned speed to 1x.
-        """
         with self._op_lock:
             if isinstance(speed, bool) or not isinstance(speed, (int, float)):
                 raise ValueError("Playback speed must be a number between 0.05 and 4.")
@@ -5100,10 +4512,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                     "Live speed changes require the native camera. Stop the shot and choose a speed before playing.")
             self._chosen_speed = speed
             if self._demo is None and getattr(self, "_stage_map", None):
-                # Stage timescale: the native editor scales Stage Play shot, the
-                # Anim timeline, clips, cloth and weather by the published
-                # playback speed live. A fixed-step export slows the whole
-                # world through Export speed instead; no timescale cvar is used.
                 message = f"Stage timescale set to {numeric(speed)}x."
                 if playing and details is not None and details.get("stage"):
                     message += " The playing shot keeps its speed until it plays again."
@@ -5126,8 +4534,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
         if self._session is not self._replay_hud_session:
             process = getattr(self._replay_hud_session, "process", None)
             if process is None or process.poll() is not None:
-                # The owning process is gone; a new launch starts from the saved
-                # configuration, so drop the stale replay-HUD journal.
                 self._replay_hud_restore = {}
                 self._replay_hud_session = None
                 return
@@ -5173,7 +4579,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             raise
 
     def set_replay_hud(self, enabled):
-        """Session playback preference, shared by Follow and ordinary replay views."""
         if type(enabled) is not bool:
             raise ValueError('Replay HUD visibility must be a boolean.')
         with self._op_lock:
@@ -5268,12 +4673,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             raise
 
     def _follow_replay_hud(self, hud, resumed):
-        """Apply or restore the replay HUD after the replay clock toggled.
-
-        The clock toggles first so Play/Pause responds without waiting on the HUD cvar
-        round trips. If the HUD cannot follow a resume, the replay is paused again, as it
-        stayed paused when the HUD was prepared first.
-        """
         if hud is None:
             return
         try:
@@ -5298,12 +4697,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
         self._require_connection()
 
     def _confirm_native_pause(self, bridge, intent):
-        """Settle an owned pause on fresh views and the selected console clock.
-
-        Runs on the operation worker. The first post-command tick can still be
-        a transient value; discard it, then require equal ticks across two more
-        fresh paused views. Render ticks never supply this transaction's bound.
-        """
         last_frame = intent["frame_count"]
         last_phase = intent["phase"]
         previous_tick = None
@@ -5392,12 +4785,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             self._stop_event.wait(min(.01, remaining))
 
     def toggle_replay(self):
-        """Pause/resume replay time without restarting an authored native path.
-
-        While the native free camera is armed, movement stays live in both
-        states; only the replay clock toggles. Movement keeps integrating on
-        each rendered view even though the replay is not paused.
-        """
         with self._op_lock:
             if self._stage_map:
                 raise RuntimeError("A live stage has no replay clock to pause or resume.")
@@ -5420,13 +4807,8 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             if paused:
                 with self._state_lock:
                     self._native_pause_intent = None
-            # A playing shot's restore journal owns the HUD until the shot
-            # ends. Journaling now would save its hidden values as originals.
             shot_owns_hud = (self._thread is not None and self._thread.is_alive()
                              and any(name in self._playback_restore for name in REPLAY_HUD_NAMES))
-            # The HUD follows the clock: its cvar round trips run after the pause or
-            # resume itself, so the keybind responds at once. In F9 Heroes UI the
-            # game HUD stays visible and interactive, so never hide it on toggle.
             hud = None
             if not shot_owns_hud and not self._game_ui_visible:
                 hud = self._apply_replay_hud if paused else self._restore_replay_hud
@@ -5439,8 +4821,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                 else:
                     self._toggle_replay_time(False)
                     self._follow_replay_hud(hud, False)
-                    # A paused free camera must track the tick it paused on so
-                    # desktop movement and captures stay valid after playback.
                     current = self._wait_paused_native_view(bridge, current["frame_count"])
                     frame = self._native_pose(current)
                     frame.update(time=float(current.get("phase", 0)), cvars={})
@@ -5454,8 +4834,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                 details = self._playback_details or {}
                 project = details.get("project") or {}
                 began = time.perf_counter()
-                # Take the lower bound immediately before the owned command
-                # rather than from rendered telemetry.
                 replay = self._require_demo()
                 intent = dict(session=self._session, demo=self._demo, playback=self._playback_details,
                               thread=self._thread, before_tick=int(replay["tick"]),
@@ -5500,7 +4878,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             return self.status()
 
     def step_replay_ticks(self, ticks):
-        """Step replay time while retaining the visible camera and open panel."""
         self._drop_resume_offer()
         if isinstance(ticks, bool) or not isinstance(ticks, (int, float)) or ticks not in (-25, -10, -5, -2, -1, 1, 2, 5, 10, 25):
             raise ValueError("Choose a tick step of 1, 2, 5, 10 or 25 in either direction.")
@@ -5554,7 +4931,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             return {"tick": target, "requested_tick": requested, "moved_ticks": moved}
 
     def _recorded_replay_target(self, target, info):
-        """Use a verified packet in the requested direction for replay controls."""
         self._check_position_cancelled()
         if target < MIN_SAFE_SEEK_TICK:
             target = MIN_SAFE_SEEK_TICK
@@ -5568,17 +4944,13 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             return target
         recorded = index.following(target) if target > current else index.preceding(target)
         self._check_position_cancelled()
-        # Unknown formats and the signon/first-packet boundary retain their
-        # existing exact verification. Never invent a tick from a time estimate.
         return target if recorded is None else recorded
 
     def _refuse_replay_seek(self):
-        """A live stage has no replay timeline to seek."""
         if self._stage_map:
             raise RuntimeError(STAGE_NO_REPLAY_SEEK)
 
     def seek_replay_tick(self, target):
-        """Seek an absolute replay tick, retaining the live camera and panel."""
         self._refuse_replay_seek()
         self._drop_resume_offer()
         if isinstance(target, bool) or not isinstance(target, (int, float)) or not math.isfinite(target) or target != int(target) or not 0 <= target <= 2147483647:
@@ -5612,7 +4984,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             return settled
 
     def seek_relative(self, seconds, tick_rate=None):
-        """Seek from the observed demo tick, then retain the displayed camera."""
         self._refuse_replay_seek()
         self._drop_resume_offer()
         with self._op_lock:
@@ -5624,7 +4995,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             self._stop_event.clear()
             info = self._require_demo()
             if self._fast_active():
-                # The stream rebuilds any tick directly: no demo_gototick, no camera release.
                 rate = tick_rate if tick_rate is not None else info.get("tick_rate")
                 if isinstance(rate, bool) or not isinstance(rate, (int, float)) or not math.isfinite(rate) or rate <= 0:
                     raise RuntimeError("Replay tick rate is unavailable. Set the shot's ticks/second before using relative seek.")
@@ -5652,8 +5022,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                 target = min(target, max(MIN_SAFE_SEEK_TICK, int(info["total_ticks"]) - 1))
             requested = target
             target = self._recorded_replay_target(target, info)
-            # A held native view must release before a seek, including replay
-            # rewind. Preserve its visual pose explicitly for the return trip.
             _settled, _following, frame = self._seek_replay_camera(target, pose, owner='flight')
             if target != requested:
                 self._last_seek_details.update(requested_tick=requested, commanded_tick=target)
@@ -5689,11 +5057,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
 
     def _seek(self, project, shot_time, *, paused=False):
         target = int(round(project.start_tick + shot_time * project.tick_rate))
-        # SourceTV recordings may store one packet per several simulation
-        # ticks. Normal pausing can expose a tick between those records, but
-        # rebuilding that tick stops at a later packet. Only native shot seeks
-        # opt into a boundary backed by the selected, completed replay file.
-        # Legacy position refresh and relative controls retain exact semantics.
         if target > 0 and self._native_bridge() is not None:
             index = packet_index(self._demo, check_cancelled=self._check_position_cancelled)
             actual = index.following(target) if index is not None else None
@@ -5701,8 +5064,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                 self._check_position_cancelled()
                 live = self._require_demo()
                 if live.get("total_ticks") not in (None, index.total_ticks):
-                    # A same-named file may have been replaced since playback
-                    # loaded it. Its new index cannot adjust this live replay.
                     return self._seek_tick(target, allow_start_boundary=True)
                 if not paused and (actual - project.start_tick) / project.tick_rate > project.duration:
                     raise RuntimeError(f"The next recorded replay packet is tick {actual}, after this shot ends. "
@@ -5717,24 +5078,17 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
         return self._seek_tick(target, allow_start_boundary=True)
 
     def _seek_shot_time(self, project, shot_time, info, *, paused=False):
-        """Sample the original shot timeline at an explicit reconstruction tick."""
         if not info.get("seek_boundary"):
             return shot_time
         actual_time = (info["tick"] - project.start_tick) / project.tick_rate
         boundary = info["seek_boundary"]
         if paused and actual_time > project.duration:
-            # A paused endpoint preview needs no remaining playback interval.
-            # Reconstruct the verified packet and hold the authored final pose
-            # and effects. Play/export must still reject an empty interval.
             return project.duration
         if boundary.get("reason") == "recorded_packet":
             if actual_time > project.duration:
                 raise RuntimeError(f"The next recorded replay packet is tick {info['tick']}, after this shot ends. "
                                    "Extend the shot or preview its camera without seeking.")
             if actual_time < 0:
-                # The engine cannot reconstruct the requested packet-start tick
-                # and settled one tick earlier. Hold the first camera over that
-                # instant instead of failing the whole shot.
                 self._message(f"The replay does not include a reconstructible packet at tick "
                               f"{boundary['requested_tick']}; starting one frame earlier at tick "
                               f"{info['tick']} with the first camera held for that instant.")
@@ -5752,16 +5106,7 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
         return actual_time
 
     def _seek_tick(self, target, *, allow_start_boundary=False):
-        """Pin fast-goto on for the seek, then verify a paused tick.
-
-        A paused ``demo_gototick`` to a far tick needs ``demo_usefastgoto``
-        enabled to fast-skip; with it off the seek stalls and can even unload the
-        demo (verified by an A/B test). Dolly normally benefits from the default,
-        but pin it explicitly so a user setting or a future default cannot break
-        seeking, and restore the exact prior value afterward.
-        """
         if self._fast_active():
-            # The stream rebuilds the tick itself; demo_gototick never runs.
             return self._fast_seek_tick(target)
         recorded = self._recorded_replay_build()
         if (recorded is not None and recorded < MIN_SAFE_SEEK_REPLAY_BUILD
@@ -5800,15 +5145,12 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                         pass
 
     def _seek_tick_run(self, target, *, allow_start_boundary=False):
-        """Verify a paused tick; optionally recognize the replay's packet-1 floor."""
         self._recording_replay = None
         self._recording_warmup = None
         requested = int(target)
         target = max(MIN_SAFE_SEEK_TICK, requested)
         clamped_start = requested < MIN_SAFE_SEEK_TICK
         self._check_position_cancelled()
-        # Current engine help: demo_goto <tick> [relative] [pause].
-        # demo_gototick follows the same command in the reference command list.
         self._request("demo_pause")
         self._check_position_cancelled()
         seek_output = self._request(f"demo_gototick {target} 0 1", timeout=6)
@@ -5816,16 +5158,10 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
         correction_limit = (SEEK_REPORTED_FORWARD_OVERSHOOT_TICKS
                             if forward_skip_reported
                             else SEEK_FORWARD_OVERSHOOT_TICKS)
-        # Some replays initially expose tick 0, but their first reconstructible
-        # full packet is tick 1. Recognize only that explicitly reported floor;
-        # a nearby tick alone is never sufficient evidence to change a target.
         boundary_pattern = (r"Demo Skipping:\s*skipping to demo tick 0\s+"
                             r"\(game tick \d+\)\s+from full packet 1\s+\(")
         boundary_reported = bool(allow_start_boundary and target == 0 and
                                  re.search(boundary_pattern, seek_output, re.IGNORECASE))
-        # The engine reports the packet it reconstructs from when a paused skip
-        # crosses full-packet boundaries. Only that explicit report allows the
-        # one-tick floor policy below; a stuck tick after an overshoot never is.
         packet_floor_reported = bool(re.search(r"Demo Skipping:[^\n]*from full packet\s+\d+",
                                                seek_output, re.IGNORECASE))
         boundary_samples = 0
@@ -5860,12 +5196,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
         while time.perf_counter() < end:
             self._check_position_cancelled()
             if wait_for_view:
-                # Commands sent during replay reconstruction can lose their
-                # console echo delimiters, even after the renderer later settles.
-                # Observe fresh native paused frames before querying the console.
-                # The wait only proves the renderer is alive and paused: a target
-                # the engine cannot reconstruct can settle one tick below it, so
-                # the exact tick is enforced by the console settle policy below.
                 with self._paused_preparation(self._stop_event.is_set):
                     try:
                         self._wait_paused_native_view(
@@ -5877,11 +5207,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                         renderer_error = str(exc)
                 wait_for_view = False
                 self._check_position_cancelled()
-            # Backward reconstruction can block console replies for more
-            # than the ordinary 3-second request timeout. Spend only the
-            # remaining existing seek budget, then still require settled ticks.
-            # A transport failure is retried inside that budget; an identity or
-            # policy error still propagates immediately.
             try:
                 info = self._require_demo(timeout=max(.001, end - time.perf_counter()))
             except ConsoleError:
@@ -5901,8 +5226,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                         self._last_seek_details.update(verified=True,
                             actual_tick=1, boundary="first_full_packet",
                             boundary_delta_ticks=1)
-                        # Return the real tick. Playback must evaluate the path
-                        # at that tick rather than silently move every keyframe.
                         return _finish_seek(dict(info, seek_boundary={"requested_tick": 0,
                             "actual_tick": 1, "reason": "first_full_packet"}), actual_tick=1)
                     self._request("demo_pause")
@@ -5952,8 +5275,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                 if not undershoot_nudged and time.perf_counter() < end:
                     undershoot_nudged = True
                     undershoot_samples = 0
-                    # The same bounded nudge covers a reported packet floor
-                    # and a verified forward seek that stopped one tick short.
                     self._last_seek_details.setdefault("undershoot_nudges", []).append(
                         {"from_tick": undershoot_tick, "target_tick": target,
                          "packet_floor_reported": packet_floor_reported,
@@ -5969,9 +5290,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                     wait_for_view = False
                     continue
                 if packet_floor_reported:
-                    # Start at the recorded tick just before the target instead of
-                    # failing the shot. A forward-skip undershoot is never accepted
-                    # here - it keeps trying for the exact tick.
                     self._last_seek_details.update(verified=True, actual_tick=undershoot_tick,
                                                    boundary="recorded_packet",
                                                    boundary_delta_ticks=undershoot_tick - target)
@@ -5980,11 +5298,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                                                "actual_tick": undershoot_tick,
                                                "reason": "recorded_packet"}), actual_tick=undershoot_tick)
             if overshoot_samples >= SEEK_SETTLE_SAMPLES and not corrections:
-                # A small forward seek can stop late. Reissuing the SAME target
-                # from there takes the backward-seek route. The wider six-tick
-                # case requires the engine's matching forward/clock report;
-                # neither case accepts an incorrect tick as the target. Do not
-                # react to a transient ahead sample or chase an unrelated seek.
                 self._check_position_cancelled()
                 self._request("demo_pause")
                 self._check_position_cancelled()
@@ -5993,8 +5306,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                 if confirmed != observed:
                     if confirmed != target:
                         raise RuntimeError("The replay moved during seek correction. Pause it and retry.")
-                    # It may have settled on its own while pause was processed.
-                    # Restart observation without issuing a corrective seek.
                     stable = 0
                     overshoot_tick = None
                     overshoot_samples = 0
@@ -6031,8 +5342,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
     def seek(self, project, shot_time):
         with self._op_lock:
             if self._fast_keeps_game_view():
-                # The stream seeks without reloading: keep the native view and the game
-                # UI journal instead of a stock hero handoff the seek would undo at once.
                 self.stop(_native_action="native_hold", _keep_game_ui=True)
             else:
                 self.stop()
@@ -6063,9 +5372,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             if bridge is None:
                 self._position_direct_frame(project.evaluate(shot_time), positioned_demo["tick"])
             else:
-                # Seeking can leave the spectator console angle override stale.
-                # Wait for the reconstructed scene, then hold the complete authored
-                # native pose, including rotation curves, lens and source blending.
                 self._wait_paused_native_view(bridge, before_frame,
                                               expected_tick=positioned_demo["tick"])
                 self._check_position_cancelled()
@@ -6095,7 +5401,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                 self._message(f"Replay paused at tick {positioned_demo['tick']}{timing_note}.", time=shot_time)
 
     def retry_last_seek(self, project):
-        """Re-issue the most recent seek target using the current shot project."""
         target = self._last_seek_details.get("target_tick")
         if target is None:
             raise RuntimeError("No previous replay seek to retry.")
@@ -6103,10 +5408,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
         return self.seek(project, shot_time)
 
     def _stop_before_new_shot(self, *, preserve_layers=False, keep_game_ui=False):
-        # Play's internal Stop may consume the verified prior-hero intent while
-        # returning to stock view. Preserve that intent for the NEW camera owner:
-        # Directed can subsequently change actual observer mode before detach,
-        # so rediscovering it then is not reliable. No old handles are retained.
         intent = self._game_hero_restore
         self.stop(preserve_layers=preserve_layers, _keep_game_ui=keep_game_ui)
         if (intent is not None and self._game_hero_restore is None
@@ -6115,8 +5416,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
 
     def play(self, project, time=0, speed=1, rate=60, frozen=False, hide_hud=True, smoothing="off",
              end=None):
-        """Play (or record) the shot from ``time``. ``end`` (shot seconds) stops the
-        take early exactly like reaching the shot's end ("Use In/Out range")."""
         if end is not None:
             end = float(end)
             if not math.isfinite(end) or end <= 0:
@@ -6124,18 +5423,12 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
         if self._stage_map:
             smoothing_window(smoothing)
             return self._stage_play(project, time, speed, rate, frozen, hide_hud)
-        # The main UI starts at zero; explicit API callers may choose a start.
-        # Reject invalid experimental modes before stopping a working camera.
         window = smoothing_window(smoothing)
         if self._native_bridge() is not None:
-            compile_effects(project)  # Reject unsupported tracks before stopping a working shot.
+            compile_effects(project)
         with self._op_lock:
             resume_free_camera = self._native_manual
-            # Captured before Play stops the old camera, and carried as a
-            # parameter (never left on the controller between shots).
             return_to_panel = self._note_playback_origin()
-            # A streamed replay keeps Dolly's camera between shots: no stock hero handoff
-            # that the shot would take straight back.
             keep_game_ui = self._fast_keeps_game_view()
             if self._recorder_active():
                 self._stop_before_new_shot(preserve_layers=True, keep_game_ui=keep_game_ui)
@@ -6173,14 +5466,9 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             speed, rate = float(speed), float(rate)
             if not math.isfinite(speed) or not .05 <= speed <= 4:
                 raise ValueError("Playback speed must be between 0.05 and 4.")
-            # A fixed-step export fixes the playback speed for the whole export so
-            # the recorded video's slow-motion is exactly the selected value,
-            # independent of the free-play speed control.
             export = getattr(self, "_export_timing", None)
             if export and export.get("speed"):
                 speed = float(export["speed"])
-            # Calibrate the paused camera under normal engine pacing; the
-            # fixed-step timing is re-applied just before the path dispatches.
             self.suspend_export_timing()
             if rate not in (30, 60, 120):
                 raise ValueError("Choose a command rate of 30, 60, or 120.")
@@ -6213,8 +5501,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                 self._playback_details["tick_rate_warning"] = tick_rate_warning
             if end is not None:
                 self._playback_details["end_time"] = min(float(end), float(project.duration))
-            # A speed curve (gain = the Play / Export speed): the native camera
-            # follows it and _run_native drives demo_timescale along it.
             speed_map = None
             if project.speed_keys:
                 speed_map = speed_curve.compile_map(project.speed_keys, project.duration, speed)
@@ -6250,10 +5536,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                     actual_start = self._seek_shot_time(project, start, positioned_demo)
                     if (native is not None and positioned_demo.get("tick") is not None
                             and direct_warmed is None):
-                        # A long demo skip keeps reconstructing after the tick
-                        # reports settled. Wait for a rendered paused view at the
-                        # target tick before writing and checking the camera, so
-                        # the check cannot trigger another full seek.
                         self._wait_paused_native_view(native, view_before,
                                                       expected_tick=positioned_demo["tick"])
                     if positioned_demo.get("seek_boundary"):
@@ -6262,11 +5544,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                             seek_boundary=deepcopy(positioned_demo["seek_boundary"]))
                         start = actual_start
                 elif native is not None:
-                    # A frozen native preview needs the current rendered scene,
-                    # including a paused tick between SourceTV packet records.
-                    # Seeking it or calibrating the console player eye can move
-                    # that scene. Confirm two fresh paused views, then prepare
-                    # the native camera directly without a replay rebuild.
                     before = native.status()
                     self._require_native_demo(before, allow_idle=True)
                     self._request("demo_pause")
@@ -6280,7 +5557,7 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                         positioned_demo = self._seek_tick(positioned_demo["tick"])
                 frame = project.evaluate(start)
                 if native is not None:
-                    frame["cvars"] = {}  # Native preparation snapshots originals before the first effect write.
+                    frame["cvars"] = {}
                 if native is not None and warmed is not None:
                     self._playback_details["startup_calibration"] = deepcopy(
                         positioned_demo["replay_warmup"]["calibration"])
@@ -6294,10 +5571,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                         "console_calibration_required": False}
                     self._playback_details["startup_seek"] = None
                 elif native is not None and keep_game_ui:
-                    # On the live stream, DollyNative.dll overrides the rendered view directly
-                    # (just like seek() and frozen play). Console spec_goto calibration is
-                    # unnecessary and fails under paused freecam smoothing (~79% gain) after
-                    # fast stream seeks.
                     self._reset_camera_position()
                     self._playback_details["startup_calibration"] = {
                         "method": "native_fast_stream",
@@ -6307,7 +5580,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                         if positioned_demo.get("tick") is not None else None)
                 else:
                     if keep_game_ui:
-                        # spec_goto only moves the replay freecam.
                         self._fast_freecam_for_positioning()
                     try:
                         self._position_direct_frame(frame, positioned_demo.get("tick"))
@@ -6327,8 +5599,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                     checked_demo.get("tick") != positioned_demo["tick"]):
                     raise RuntimeError("The replay moved during the camera position check. Keep it paused until Dolly starts the shot, then retry.")
                 self._check_position_cancelled()
-                # The paused view is verified; pace the engine for the export
-                # before the authored path takes over.
                 if speed_map is not None:
                     self.resume_export_timing(rate_speed=round(speed_map.speed_at(start), 4))
                 else:
@@ -6352,8 +5622,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                                    int(self._native_last_status["tick"]) != positioned_demo["tick"]):
                         raise RuntimeError("The replay moved while preparing frozen native preview. Pause it and retry.")
                     self._check_position_cancelled()
-                    # Re-apply any heavy debug view deferred across recovery/prepare
-                    # right before frames begin capturing or playback resumes.
                     self._resume_debug_view()
                     if not frozen and self._fast_active() and self._recorder_active():
                         self._begin_fast_export(project, start, end)
@@ -6379,8 +5647,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                         raise
                     return
                 if not frozen:
-                    # Apply the initial camera/lens/cvars before resuming in
-                    # one ordered command batch, while the replay is paused.
                     self._demo_speed_changed = True
                     command += "; demo_timescale " + numeric(speed) + "; demo_resume"
                 self._resume_debug_view()
@@ -6416,8 +5682,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
 
     def _native_bridge(self):
         bridge = getattr(self._session, "native", None) if self._session is not None else None
-        # The helper bakes the replay's map (a Stage session's own map) for
-        # weather; keep it told which map that is.
         header = self._replay_header if isinstance(self._replay_header, dict) else {}
         stage_map = getattr(self, "_stage_map", None)
         map_name = stage_map if isinstance(stage_map, str) and stage_map else header.get("map_name")
@@ -6425,12 +5689,11 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
         if callable(setter) and isinstance(map_name, str):
             try:
                 setter(map_name)
-            except Exception:  # a closed bridge reports itself on the caller's own use
+            except Exception:
                 LOG.debug("Weather map update skipped", exc_info=True)
         return bridge
 
     def set_seek_relief(self, enabled):
-        """Enable or disable the native render relief applied while seeking."""
         self._seek_relief = bool(enabled)
         setter = getattr(self._native_bridge(), "set_seek_relief", None)
         if setter is not None:
@@ -6456,14 +5719,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
         return dict(zip(("x", "y", "z", "pitch", "yaw", "roll", "aspect_ratio"), values))
 
     def _handoff_native_camera(self, *, allow_hold=False):
-        """Keep the native view held until the underlying spectator catches up.
-
-        spec_pos can report the overridden camera. Only the unmodified view
-        supplied to the native callback can verify this handoff. If the game
-        cannot settle while paused, leave the view held and block competing
-        camera writers. Explicit Stop releases ownership without requiring a
-        position match; Play uses that release before its normal seek.
-        """
         if self._stage_map:
             return self._stage_handoff()
         bridge = self._native_bridge()
@@ -6478,7 +5733,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             self._require_native_demo(status)
             self._require_demo(require_tick=False)
         except Exception:
-            # Never reposition another replay or keep overriding an invalid one.
             bridge.release()
             self._native_active = False
             return
@@ -6486,8 +5740,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             bridge.hold()
             status = bridge.status()
         if status.get("effect_count", 0):
-            # Keep the shot's final DOF and camera together until explicit Stop.
-            # Releasing would restore native effect snapshots for one frame.
             self._native_handoff_details = {"verified": False, "pending": True,
                 "reason": "Final native camera and DOF held until Play or Stop"}
             if allow_hold:
@@ -6503,8 +5755,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
         stable = 0
         tick = None
         paused_tick = None
-        # A fresh event is deliberate: Stop has already set _stop_event, but a
-        # bounded held-camera handoff must still complete before another writer.
         waiter = threading.Event()
         while time.perf_counter() < deadline:
             waiter.wait(.04)
@@ -6522,9 +5772,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             previous_frame = frame_count
             current_tick = int(current["tick"])
             if tick is None:
-                # Console delivery can precede the render callback's pause
-                # acknowledgement. Do not use its older running tick as the
-                # handoff baseline or reposition before a settled paused view.
                 if current["paused"] and current_tick >= 0:
                     if paused_tick == current_tick:
                         tick = current_tick
@@ -6561,7 +5808,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
         raise RuntimeError("Native camera is holding the final view because the underlying free camera did not settle. Use Play shot to restart, or Stop / restore to return control to the game before using paused movement.")
 
     def _release_native_camera(self):
-        """Abandon a held view on explicit Stop, before any new seek or writer."""
         bridge = self._native_bridge()
         if not self._native_active:
             self._native_manual = False
@@ -6581,7 +5827,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
 
 
     def _editor_owner_now(self):
-        """The Dolly editor's current input owner ("panel", "flight", ...), or None."""
         bridge = self._native_bridge()
         read = getattr(bridge, "editor_status", None)
         if not callable(read):
@@ -6596,7 +5841,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
         return owner if isinstance(owner, str) else None
 
     def _exporting_take(self):
-        """True while a recording / Video Export / multipass layer owns the take."""
         if getattr(self, "_recording_pending", False) \
                 or getattr(self, "_export_timing", None) is not None:
             return True
@@ -6608,17 +5852,10 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             return True
 
     def _playback_return_to_panel(self, details):
-        """Should a finished Play shot hand input back to the Dolly UI?
-
-        Only a normal Play shot started from the Dolly UI does. Recorded and
-        exported takes (and every multipass layer between them) never show the
-        UI, and a shot started from F10 free flight returns to flight.
-        """
         details = details or {}
         return bool(details.get("return_to_panel")) and not self._exporting_take()
 
     def _note_playback_origin(self):
-        """Capture, before Play stops the old camera, whether it started in the Dolly UI."""
         if self._exporting_take():
             return False
         return self._editor_owner_now() == "panel"
@@ -6632,12 +5869,8 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                     endpoint = bridge.status()
                     self._require_native_demo(endpoint)
                 except (RuntimeError, ValueError, OSError):
-                    endpoint = {}  # Existing failure cleanup retains its guards.
+                    endpoint = {}
                 if endpoint.get("state") == "completed":
-                    # Players still owns its final GPU readbacks and disk queue.
-                    # Its completed path clamps the camera; console pause/HUD
-                    # restoration and spectator handoff must wait for capture
-                    # acknowledgement on the export worker, not this monitor.
                     self._native_handoff_details = {
                         "verified": False, "pending": True,
                         "reason": "Waiting for Players capture to finish"}
@@ -6645,8 +5878,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                         self._state["playing"] = False
                     return None
         if getattr(self, "_pov_active", False):
-            # Keep the segment clock clamped until capture has drained. Do not
-            # perform a spec_goto handoff or expose HUD in the recorded frames.
             try:
                 self._request("demo_pause")
             except Exception as exc:
@@ -6693,7 +5924,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             else:
                 self._handoff_native_camera(allow_hold=True)
                 if return_to_panel and bridge is not None:
-                    # A Play shot started from the Dolly UI comes back to it.
                     bridge.configure_editor(owner="panel")
         except Exception as exc:
             errors.append(str(exc))
@@ -6706,7 +5936,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
         return " ".join(errors) or None
 
     def _run_native(self, project, start, speed, rate, frozen):
-        """Monitor native camera and DOF samples; no animated console writes."""
         bridge = self._native_bridge()
         began = time.perf_counter()
         last_fresh = began
@@ -6752,7 +5981,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                 tick = int(status["tick"])
                 frame_count = int(status["frame_count"])
                 if end_time is not None and phase >= end_time - 1e-5 and status.get("state") == "playing":
-                    # A range export ends here as if the shot ended.
                     try:
                         self._request("demo_pause")
                     except Exception:  # noqa: BLE001 - the finish path restores the replay
@@ -6767,14 +5995,8 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                         first_frame = frame_count
                 paced = self._player_capture_pacing_active(now)
                 if paced:
-                    # Normal capture can also delay console service without
-                    # saturating a GPU slot or storage queue. Fresh heartbeat
-                    # and bounded progress for this request cover both cases.
                     last_fresh = now
                 if now - last_fresh > (15 if getattr(self, "_export_timing", None) is not None else 3):
-                    # Fixed-step Players/encoder work can hold the render
-                    # thread for several seconds without losing a shot frame.
-                    # Keep a bounded hang guard, but allow that work to finish.
                     raise RuntimeError("The native camera stopped receiving rendered views. Restore the game window and export diagnostics.")
                 if now >= next_identity and not paced:
                     try:
@@ -6841,8 +6063,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                                 post_pause_frames=list(owned_pause["post_pause_frames"]), accepted=True))
                             del checks[:-8]
                 if previous_tick is not None:
-                    # A live speed change updates the demo timescale; keep the
-                    # jump bound scaled to the speed actually playing.
                     live_speed = speed
                     details = self._playback_details
                     if details:
@@ -6857,13 +6077,8 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                     if status.get("paused") is not True:
                         paused_clock = None
                     elif owned_pause is not None:
-                        # The owned console transaction supplies both bounds.
-                        # A prior render tick can be ahead of its settled pause.
                         pass
                     elif not frozen and previous_paused is False:
-                        # Confirm the pause clock even when its first rendered
-                        # tick looks ordinary. A later paused view can report
-                        # the anomalous tick, after the transition is past.
                         replay_tick = int(self._require_demo()["tick"])
                         continuous_pause = previous_tick <= replay_tick <= previous_tick + allowed
                         check = dict(previous_tick=previous_tick, native_tick=tick,
@@ -6879,9 +6094,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                         paused_clock = (tick, replay_tick)
                         tick = replay_tick
                     elif paused_clock is not None:
-                        # Never learn an anomalous rendered tick as the replay
-                        # clock. Cache the independently confirmed paused tick;
-                        # a changed render sample must reconfirm that same tick.
                         if tick != paused_clock[0]:
                             replay_tick = int(self._require_demo()["tick"])
                             if replay_tick != paused_clock[1]:
@@ -6925,15 +6137,11 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
         finally:
             waiter.close()
             if curve_sent is not None:
-                # Leave the replay at the user's chosen speed, not the curve's last.
                 try:
                     self._request("demo_timescale " + numeric(self._chosen_replay_speed()))
                 except Exception:  # noqa: BLE001 - the finish path still restores
                     LOG.debug("Speed curve timescale restore failed", exc_info=True)
             details = self._playback_details or {}
-            # A shot from the Dolly UI comes back to it when it finishes and
-            # also when it fails mid-playback, so the error banner shows
-            # (never during a recorded or exported take).
             return_to_panel = ((finished or failure is not None)
                                and self._playback_return_to_panel(details))
             return_to_flight = (finished and bool(details.get("resume_free_camera"))
@@ -6960,10 +6168,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                               playing=False, shot_finished=True)
 
     def _drive_curve_timescale(self, curve, phase, sent):
-        """Send ``demo_timescale`` following the speed curve at ``phase`` when it
-        moved more than 1 % from the last value sent (at most once per monitor
-        pass). A fixed-step export is paced natively, so nothing is sent then.
-        Returns the value in effect."""
         timing = getattr(self, "_export_timing", None)
         if timing is not None and not timing.get("suspended"):
             return sent
@@ -6975,19 +6179,12 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
         return sent
 
     def _finish_playback(self):
-        # Camera/cvar framing remains available for inspection until Stop.
-        # Background throttling is restored on exit; unsafe HUD reveals stay
-        # suppressed until the outer stock-camera handoff.
         try:
-            if not self._stage_map:  # A live stage has no replay to pause.
+            if not self._stage_map:
                 self._require_demo(require_tick=False)
-                # Preserve the active speed, including console hotkey changes.
-                # Final session cleanup resets speed; editing Stop preserves it.
                 self._request("demo_pause")
         except Exception as exc:
             LOG.info("Could not pause replay during playback cleanup: %s", exc)
-        # Like Stop: the replay HUD returns first, then the playback restore
-        # applies the user's original over any value it would leave behind.
         hud_error = None
         try:
             self._restore_replay_hud()
@@ -7016,7 +6213,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
         endpoint_started_at = None
         endpoint_settle_limit = 2.0
         waiter = FrameWait()
-        # A range export ("Use In/Out range") ends the take at its own end time.
         limit = float(project.duration)
         end_time = (self._playback_details or {}).get("end_time")
         if end_time is not None:
@@ -7029,8 +6225,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                     "mode": smoothing, "window_seconds": window,
                     "nominal_delay_seconds": window / 2,
                     "kind": "shared_phase_finite_window"}
-            # One identity check before the first frame. Each subsequent frame
-            # returns its own fresh demo status, avoiding a second round trip.
             info = self._require_demo(require_tick=not frozen)
             tick = int(info["tick"]) if info.get("tick") is not None else None
             frozen_tick = tick
@@ -7045,8 +6239,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                     raise RuntimeError("The replay jumped forward before camera playback started. Use Play shot to restart.")
             clock = ReplayClock(project.tick_rate, speed) if not frozen else None
             if clock:
-                # Allow two replay-tick periods with a .25–2 second real-time
-                # budget. Compute only after ReplayClock validates its rate.
                 endpoint_settle_limit = max(.25, 2 / max(1.0, project.tick_rate * speed)) + window
                 clock.observe(tick, time.perf_counter())
             elif phase:
@@ -7064,15 +6256,10 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                     if acknowledged_time < 0:
                         raise RuntimeError("Replay moved before this path's start tick. Use Play shot to restart.")
                     raw_time = (clock.position(now) - project.start_tick) / project.tick_rate
-                    # The camera may lead by at most one demo tick, but the HUD
-                    # is kept hidden until the actual replay reaches the end.
                     source_at_end = acknowledged_time >= limit
                     if now - idle_since > 1.0:
                         if self.status().get("message") != "Replay is paused or waiting; the path is holding its camera.":
                             self._message("Replay is paused or waiting; the path is holding its camera.", playing=True)
-                # Average one shared phase, then evaluate the original path.
-                # Do not independently lag the axes, cut corners, blend across
-                # discrete cvar values, or extrapolate past the existing clock.
                 bounded_time = min(limit, max(0.0, raw_time))
                 shot_time = phase.update(now, bounded_time) if phase else raw_time
                 reached_end = source_at_end and shot_time >= limit
@@ -7107,8 +6294,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                 command += "; demo_goto"
                 output = self._request(command)
                 received_at = time.perf_counter()
-                # Never queue an unbounded set of camera commands. There is
-                # one outstanding batch, acknowledged before the next frame.
                 next_info = self._resolve_demo(output, require_tick=not frozen)
                 next_tick = int(next_info["tick"]) if next_info.get("tick") is not None else None
                 if not frozen:
@@ -7194,8 +6379,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             if worker.is_alive():
                 raise RuntimeError("Playback is still waiting for the game console. Wait a moment before retrying.")
         self._thread = None
-        # The worker is stopped first so a HUD failure cannot keep it running.
-        # The journal stays for the next Stop / restore.
         hud_error = None
         try:
             self._restore_replay_hud()
@@ -7211,9 +6394,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             if self._alive():
                 status = bridge.status()
                 if status.get("state") in ("stopped", "probe", "fault"):
-                    # Native preparation can release independently of these
-                    # cached flags. Acknowledge release before allowing retry;
-                    # holding an absent path cannot recover the camera.
                     bridge.release()
                     self._native_active = self._native_manual = False
                     self._invalidate_paused_camera()
@@ -7253,13 +6433,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
 
     def stop(self, *, preserve_layers=False, preserve_speed=False, reset_speed=False,
              _native_action="release", _keep_game_ui=False):
-        """Stop playback and restore its settings.
-
-        ``_keep_game_ui`` leaves the camera-ownership journal (replay HUD/cursor, spectator
-        mode and saved hero) pending: a Fast Replay seek or shot keeps Dolly's camera, so
-        handing the view back to a stock hero only to take it again would wait on a HUD
-        context that cannot settle. ``_native_action`` "native_hold" keeps the native view.
-        """
         self._end_fast_export()
         hud_error = self._halt(native_action=_native_action)
         if not preserve_layers:
@@ -7269,16 +6442,11 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             try:
                 editor = bridge.editor_status()
                 if editor.get("enabled"):
-                    # A verified editor needs controls after release. Startup
-                    # also calls Stop before loading/probing: keep its panel
-                    # closed while retaining console and recovery-key access.
-                    # A Stage hero being played keeps the game's input.
                     owner = ("console" if editor.get("console_open") else
                              "game_ui" if self._stage_map and self._game_ui_visible else
                              "panel" if self._probe_result else "disabled")
                     bridge.configure_editor(owner=owner)
             except (RuntimeError, ValueError, OSError):
-                # UI recovery must never prevent the remaining cvar cleanup.
                 LOG.exception("Could not open the editor panel after Stop")
         self._invalidate_paused_camera()
         restoration_error = self._restore_playback_settings()
@@ -7296,11 +6464,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                     validate_cvar_name(name)
                     commands.append(name + " " + format_cvar_value(validate_cvar_value(name, value)))
                 if restore_speed:
-                    # The editing Stop action keeps the current speed. Other
-                    # stops (seeks, camera changes, take preparation) return to
-                    # the user's chosen speed; only final session cleanup
-                    # returns to 1x. demo_timescale has no readable previous
-                    # value, so _speed_owned remembers a non-1x speed for it.
                     commands.append("demo_timescale " + numeric(speed_target))
                 self._request("; ".join(commands))
                 self._restore.clear()
@@ -7308,7 +6471,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                     self._demo_speed_changed = False
                     self._speed_owned = speed_target != 1.0
             except Exception as exc:
-                # Keep the journal for retry; matte and layer cleanup still run.
                 restoration_error = " ".join(part for part in (
                     restoration_error, "Could not restore all cvars: " + str(exc)) if part)
         with self._state_lock:
@@ -7402,8 +6564,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                 LOG.warning("Could not reset debug view during disconnect", exc_info=True)
         elif not self._alive():
             self._debug_view.reset_local()
-        # Console lost with the game still running: the view stays tracked so the next
-        # Connect to this same process undoes it (see connect()).
         try:
             self.stop(reset_speed=True)
         except Exception as exc:  # noqa: BLE001 - a closed game must not block disconnect
@@ -7430,7 +6590,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                       connected=False, playing=False)
 
     def recover_dead_session(self):
-        """Discard only a dead process's runtime state; retain shot/user data."""
         with self._op_lock:
             session = self._session
             if (session is None or session.process.poll() is None
@@ -7489,7 +6648,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             try:
                 session.close()
             except Exception:
-                # Session.close retains the file recovery record on a conflict.
                 LOG.warning('Dead-session file cleanup remains pending',exc_info=True)
             self._recovered_session = session
             self._message('Deadlock closed. Your shot is still open; launch another replay to continue.',
@@ -7517,8 +6675,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             try:
                 paths = launcher.validate_game(base)
             except (launcher.LaunchError, OSError):
-                # Retain collection from an installation-root selection even
-                # if installation files disappeared after the crash.
                 roots.append(base if base.name.lower() == "game" else base / "game")
                 if base.suffix.casefold() == ".exe":
                     roots.append(base.parent)
@@ -7536,8 +6692,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
         for root in roots:
             try:
                 for path in root.glob("deadlock_*.mdmp"):
-                    # One stat per dump: a dump removed later is skipped
-                    # alone instead of emptying the whole list during sort.
                     try:
                         info = path.stat()
                     except OSError:
@@ -7613,8 +6767,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             report["dof_preflight_error"] = str(exc)
         bridge = self._native_bridge()
         if bridge is not None and callable(getattr(bridge, "diagnostics", None)):
-            # Include current input owner, event queue and overlay availability,
-            # even when the last authored-path sample predates manual editing.
             report["native_editor_runtime"] = bridge.diagnostics()
         history = None
         if self._console and hasattr(self._console, "recent_output"):
@@ -7622,9 +6774,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                 history = self._console.recent_output()
             except Exception as exc:
                 report["console_history_error"] = str(exc)
-        # Game crashes leave breakpad minidumps in the game's working folder.
-        # Include the newest ones so a support ZIP does not need a second trip
-        # to the game install. Oversized full-memory dumps are skipped.
         dumps = []
         sizes = []
         for path in self._crash_dumps(game_path=game_path):
@@ -7655,8 +6804,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                 crash_reports.append({"name": path.name, **age, "error": str(exc)})
         report["crash_analysis"] = crash_reports
         try:
-            # A blocked/deferred temporary-file cleanup is only explainable by
-            # what is actually in the mount; record names, never contents.
             report["temporary_mount"] = (_mount_listing(self._session.overlay_dir)
                                          if self._session else None)
         except Exception as exc:  # noqa: BLE001 - diagnostics must never fail the export
@@ -7679,12 +6826,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
         status=None,
         roster=None,
     ):
-        """Snapshot the active replay moment into an editable Stage Project (L2-01).
-
-        Reads only existing native bridge status and player roster state (zero
-        new engine hooks, zero ``.dem`` mutation) and returns
-        ``(project, saved_path)``.
-        """
         from . import replay_to_stage
 
         if status is None:
@@ -7714,15 +6855,7 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             include_dead=include_dead,
             hold_duration_s=hold_duration_s,
         )
-        saved_path = None
-        if destination is not None:
-            saved_path = Path(destination)
-            project.save(saved_path)
-        elif save:
-            saved_path = replay_to_stage.save_stage_moment_project(
-                project, base_root=base_root
-            )
-        return project, saved_path
+        return project, _save_stage_project(project, destination, save, base_root)
 
     def lift_replay_span_to_stage(
         self,
@@ -7744,13 +6877,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
         max_scene_entities=None,
         scene_radius=None,
     ):
-        """Capture an animated multi-second replay span into an editable Stage Project (L2-02).
-
-        Uses the active Replay In/Out loop region when set (else a 3.0 s window
-        around the current tick), triggers bounded native raw-bone readback via
-        ``replay_lift.write_lift_request``, and builds an editable Stage
-        :class:`dolly.path.Project` with Move + Pose ``anim_timeline`` strips.
-        """
         from . import replay_lift, replay_to_stage
 
         bridge = self._native_bridge()
@@ -7794,7 +6920,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             )
         span_ticks = max(1, e_tick - s_tick)
 
-        # Ensure attach runtime schema offsets are published so native can walk hero skeletons.
         fields = None
         try:
             from . import attach_camera
@@ -7804,9 +6929,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
         except Exception:  # noqa: BLE001 - may already be configured by the desktop editor
             pass
 
-        # Seek BEFORE writing request.txt so Fast Replay's synthetic engine demo.tick is
-        # measured at the actual post-seek start frame (engine demo.tick != logical match tick
-        # under DollyReplayServer, and FastReplay uses .play(rate=1.0), not .resume()).
         seek_target = max(0, s_tick - 8)
         native_start_tick = s_tick
         native_end_tick = e_tick
@@ -7839,7 +6961,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             scene_radius=scene_radius,
         )
 
-        # Unpause playback so native's per-view sampler advances through the requested span.
         if used_fast:
             self._fast.play(rate=1.0)
         else:
@@ -7894,15 +7015,7 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             max_scene_entities=max_scene_entities,
             scene_radius=scene_radius,
         )
-        saved_path = None
-        if destination is not None:
-            saved_path = Path(destination)
-            project.save(saved_path)
-        elif save:
-            saved_path = replay_to_stage.save_stage_moment_project(
-                project, base_root=base_root
-            )
-        return project, saved_path
+        return project, _save_stage_project(project, destination, save, base_root)
 
     def transition_replay_to_stage_in_place(self, stage_map="dl_midtown", cancel_event=None):
         """Switch the already-running Deadlock Replay session into Stage mode in-place.
@@ -7919,9 +7032,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             if bridge is None or not self._alive():
                 raise RuntimeError("Open in Stage requires an active Deadlock session.")
             resolved_map = stage_mode.validate_stage_map(stage_map)
-            # Release any armed Replay camera command BEFORE stopping the demo so
-            # DollyNative.dll transitions cleanly to "stopped" instead of faulting
-            # with "Replay changed, stopped or is seeking" during _enter_stage_map.
             release_fn = getattr(bridge, "release", None)
             if callable(release_fn):
                 try:
@@ -7940,8 +7050,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                     self._close_fast_replay()
                 except Exception:  # noqa: BLE001 - continue cleanly into stage map load
                     pass
-            # Flush replay-only UI/session journals before _stage_map switches
-            # _restore_game_ui_settings() into Stage mode's no-op override.
             if getattr(self, "_game_ui_restore", None) or getattr(self, "_game_hero_restore", None) is not None:
                 restore_ui = getattr(self, "_restore_game_ui_settings", None)
                 if callable(restore_ui):
@@ -8009,6 +7117,16 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                 try:
                     self._session.restore_gameinfo()
                 finally:
-                    # A daemon thread cannot clean up after the editor exits.
-                    # The helper only waits for this launched process to end.
                     self._session.handoff_cleanup()
+
+
+def _save_stage_project(project, destination, save, base_root):
+    if destination is not None:
+        saved_path = Path(destination)
+        project.save(saved_path)
+        return saved_path
+    if save:
+        from . import replay_to_stage
+        return replay_to_stage.save_stage_moment_project(project, base_root=base_root)
+    return None
+

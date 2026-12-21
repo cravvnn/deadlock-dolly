@@ -17,7 +17,7 @@ LOG = logging.getLogger("dolly")
 
 
 class UpdateUI:
-    error = False           # the notice's detail is an error (Figma [design reference]: the updater could not start)
+    error = False
 
     def __init__(self, app, *, skip_startup=False):
         self.app = app
@@ -43,16 +43,9 @@ class UpdateUI:
         if self.enabled and app.app_settings.auto_updates and not skip_startup:
             app.root.after(2000, self.check)
         if app.app_settings.auto_updates and not skip_startup:
-            # Build definitions are small and useful to source builds too, so
-            # this runs even when the packaged updater is unavailable.
             app.root.after(2400, self.refresh_definitions)
 
     def refresh_definitions(self):
-        """Adopt published build definitions for this and later launches.
-
-        Failure is silent by design: the bundled reviewed table stays active
-        and the user is never blocked or interrupted by a network problem.
-        """
         if self.app.closed:
             return
 
@@ -62,7 +55,7 @@ class UpdateUI:
                 LOG.info("Published build definitions: %s", document.describe())
             except definitions.DefinitionsError as exc:
                 LOG.info("Published build definitions were not used: %s", exc)
-            except Exception:  # never let background network work surface a dialog
+            except Exception:
                 LOG.info("Published build definitions were not used.")
         threading.Thread(target=run, name="Dolly build definitions", daemon=True).start()
 
@@ -71,13 +64,6 @@ class UpdateUI:
         return tuple(release[name] for name in ("version", "url", "sha256", "size"))
 
     def _notes_height_limit(self):
-        """Room for the open release highlights: the page area below the banner.
-
-        Kara's pane (Figma [design reference]) shows every note in full and scrolls only when it is
-        taller than the page, so the highlights may push the whole page down (the page then
-        scrolls, its fallback). Their own height is added back while they show, so the budget
-        stays the same as they displace the page.
-        """
         workspace = getattr(self.app, "notebook", None)
         if workspace is None:
             return self.notice.MAX_NOTES_HEIGHT * self.notice.scale
@@ -105,7 +91,6 @@ class UpdateUI:
         self._render()
 
     def later(self):
-        # Revoking consent also covers a download that completes after dismissal.
         self.approved = None
         self.dismissed = True
         self._render()
@@ -166,7 +151,6 @@ class UpdateUI:
                 check_processes(application_root().resolve(), exclude_pid=os.getpid())
                 return True
         except (RuntimeError, OSError) as error:
-            # For example another Dolly window on this installation: say so.
             message = f"Update not started: {error}. Click Update now once that is resolved. Dolly will stay open."
         self.approved = None
         self._status(message)
@@ -209,18 +193,14 @@ class UpdateUI:
         key = self.release_key(self.available)
         if self.approved != key or self.ready_release != key:
             return
-        # Every attempt consumes consent. Unsafe or failed handoffs require a new click.
         self.approved = None
         if not self._can_update():
             return
         work, version = self.ready
         if not (Path(work) / "verified.json").is_file():
-            # Another Dolly window may have cleaned the download up meanwhile.
             self.ready = self.ready_release = None
             self._status("The downloaded update is no longer there. Click Update now to download it again.")
             return
-        # Settle unsaved work before the updater starts waiting for Dolly to
-        # close; a cancelled save prompt leaves Dolly open and the update ready.
         if self.app.busy or not self.app._allow_discard():
             self._status("Update not started. Save or discard your shot, then click Update now.")
             return
@@ -286,7 +266,6 @@ class UpdateUI:
 
 
 def recover_pending():
-    """Finish interrupted rollback before opening a partially replaced runtime."""
     if not is_frozen():
         return False
     target = application_root().resolve()

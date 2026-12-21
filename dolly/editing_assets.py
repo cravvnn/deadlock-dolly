@@ -57,7 +57,6 @@ def _payloads(files: dict[str, bytes]) -> None:
 
 
 def load(editing_root: Path | None = None) -> dict[str, bytes]:
-    """Verify every asset before the caller creates or changes a deployment."""
     try:
         root = EDITING_ROOT if editing_root is None else Path(editing_root)
         profile = _json(_read(root / "profile.json"))
@@ -93,11 +92,6 @@ def load(editing_root: Path | None = None) -> dict[str, bytes]:
 
 
 def deploy(overlay: Path, files: dict[str, bytes]) -> None:
-    """Copy a result from load() into a fresh cfg directory in an owned mount.
-
-    Partial private writes remain available to normal owned-overlay cleanup.
-    No installed or Steam-profile cfg directory is changed.
-    """
     from .session_cleanup import _marker
     try:
         _payloads(files)

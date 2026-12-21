@@ -21,8 +21,6 @@ CAMERA_READBACK_INTERVAL = .25
 class PausedFlightMixin:
     @staticmethod
     def _flight_options(move_speed, turn_speed, rate):
-        # Reuse the movement model's bounds before launching a worker or
-        # issuing any camera command. The frame is inert at zero elapsed time.
         move_camera({"x": 0, "y": 0, "z": 0, "pitch": 0, "yaw": 0},
                     CameraMotion(), 0, move_speed=move_speed, turn_speed=turn_speed)
         if isinstance(rate, bool) or rate not in (30, 60, 120):
@@ -96,8 +94,6 @@ class PausedFlightMixin:
                 if motion.stop:
                     escape = True
                     break
-                # Delta includes command latency. move_camera caps long stalls
-                # so a delayed response cannot create a large camera jump.
                 frame = move_camera(self._paused_pose, motion, max(0.0, now - previous),
                                     move_speed=move_speed, turn_speed=turn_speed)
                 previous = now
@@ -106,7 +102,6 @@ class PausedFlightMixin:
                         break
                     updates += 1
                 else:
-                    # Check external resume/seek even when no input is held.
                     self._check_paused_tick()
                 elapsed = max(0.0, time.perf_counter() - began)
                 with self._state_lock:
@@ -135,7 +130,6 @@ class PausedFlightMixin:
                 self._message("Paused camera movement stopped. Replay and current view remain paused.")
 
     def stop_paused_flight(self):
-        """End manual movement without restoring the current lens or seeking."""
         with self._op_lock:
             if self.status().get("paused_flight"):
                 self._halt()

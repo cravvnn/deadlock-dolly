@@ -36,7 +36,6 @@ from .runtime import application_root
 LOG = logging.getLogger("dolly")
 
 REPOSITORY = "cravvnn/deadlock-dolly"
-# The published document lives on the default branch, next to README.md.
 BRANCH = "main"
 DEFINITIONS_PATH = "definitions.json"
 URL = f"https://raw.githubusercontent.com/{REPOSITORY}/{BRANCH}/{DEFINITIONS_PATH}"
@@ -82,8 +81,6 @@ OTHER_MODULE_RELATIVES = (
     "bin/win64/rendersystemdx11.dll",
 )
 MODULE_RELATIVES = CAMERA_MODULE_RELATIVES + OTHER_MODULE_RELATIVES
-# Editing-configuration consumers are a different gate from the native camera
-# manifest, so they keep their own allowlist.
 EDITING_MODULE_RELATIVES = (
     "bin/win64/engine2.dll",
     "bin/win64/tier0.dll",
@@ -107,7 +104,6 @@ class DefinitionsError(RuntimeError):
 
 @dataclass(frozen=True)
 class ClientProfile:
-    """One reviewed client camera layout, as the native bridge consumes it."""
 
     sha256: str
     image_size: int
@@ -140,7 +136,6 @@ class Tier0Profile:
 
 @dataclass(frozen=True)
 class FogVolumeProfile:
-    """Build-pinned native env_volumetric_fog_volume schema and verification gate."""
 
     build: int
     client_sha256: str
@@ -179,7 +174,6 @@ BUNDLED_FOG_VOLUME_PROFILES: tuple[FogVolumeProfile, ...] = (
 
 @dataclass(frozen=True)
 class Definitions:
-    """A validated definitions document. Empty sections mean "bundled only"."""
 
     updated: str
     notes: str
@@ -381,7 +375,6 @@ def _fog_volume_profile(value, field: str) -> FogVolumeProfile:
 
 
 def parse(document, *, native_abi: int = 4) -> Definitions:
-    """Validate one decoded definitions document. Never repairs bad input."""
     data = _object(document, "document")
     if set(data) - {"format", "native_abi", "updated", "notes", "modules", "engine",
                     "tier0", "client", "editing", "fog_volume"}:
@@ -513,7 +506,6 @@ def fog_volume_profile_for(
     scenesystem_sha256: str | None = None,
     document: Definitions | None = None,
 ) -> FogVolumeProfile | None:
-    """Return the build-pinned env_volumetric_fog_volume profile for the active DLLs."""
     if not isinstance(client_sha256, str) or not client_sha256:
         return None
     client_key = client_sha256.casefold()
@@ -561,7 +553,6 @@ _ACTIVE_LOCK = threading.Lock()
 
 
 def current() -> Definitions:
-    """Load the bounded cache once; never expose a provisional empty document."""
     global _ACTIVE
     with _ACTIVE_LOCK:
         if _ACTIVE is None:
@@ -573,14 +564,12 @@ def current() -> Definitions:
 
 
 def adopt(document: Definitions | None) -> None:
-    """Replace session definitions after any in-progress first cache read."""
     global _ACTIVE
     with _ACTIVE_LOCK:
         _ACTIVE = document or EMPTY
 
 
 def reset() -> None:
-    """Forget session state; the next current call reloads the cache."""
     global _ACTIVE
     with _ACTIVE_LOCK:
         _ACTIVE = None
@@ -599,7 +588,6 @@ class _RawRedirect(urllib.request.HTTPRedirectHandler):
 
 
 def fetch(url: str = URL, *, timeout: float = 8.0) -> bytes:
-    """Download a bounded definitions document. HTTPS only, no other host."""
     if not _redirect_allowed(url):
         raise DefinitionsError("The definitions URL is not the pinned raw endpoint")
     request = urllib.request.Request(url, headers={
@@ -631,15 +619,6 @@ def _atomic_write(path: Path, raw: bytes) -> None:
 
 def refresh(url: str = URL, *, cache: Path | None = None, timeout: float = 8.0,
             native_abi: int = 4) -> Definitions:
-    """Fetch, validate and cache; adopt the result for this process.
-
-    Raises :class:`DefinitionsError` when the download is unusable. A cache
-    write failure is logged and ignored: the validated document still applies
-    to this session, and the next session simply refetches.
-
-    A valid document always replaces the cache, including an empty one. That is
-    how a maintainer withdraws published support.
-    """
     raw = fetch(url, timeout=timeout)
     document = decode(raw, native_abi=native_abi)
     adopt(document)
@@ -657,7 +636,6 @@ def module_pins() -> dict[str, tuple[str, ...]]:
 
 
 def native_document(document: Definitions | None = None) -> str:
-    """Render the compact line document the injected bridge parses."""
     data = current() if document is None else document
     lines = ["DOLLY_DEFINITIONS 1", "abi 4"]
     for name in sorted(data.engine_layouts):
@@ -672,8 +650,6 @@ def native_document(document: Definitions | None = None) -> str:
         line = "+cvar %s %s %d %d" % (
             name, " ".join(hex(layout[field]) for field in TIER0_LAYOUT_FIELDS),
             layout["data_slot"], int(layout["extended"]))
-        # Omitted for documents that do not opt in, so the compact format stays
-        # byte-compatible with existing published feeds and shipped parsers.
         if "season2_types" in layout:
             line += " %d" % layout["season2_types"]
         lines.append(line)
@@ -695,7 +671,6 @@ def native_document(document: Definitions | None = None) -> str:
 
 
 def write_native(path: Path, document: Definitions | None = None) -> Path:
-    """Write the bridge document beside the deployed DLL."""
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
     _atomic_write(target, native_document(document).encode("ascii"))

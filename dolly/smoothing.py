@@ -20,7 +20,6 @@ MAX_HISTORY_SAMPLES = 4096
 
 
 def smoothing_window(mode: str) -> float:
-    """Resolve a named mode, rejecting invalid saved/UI settings explicitly."""
     if not isinstance(mode, str) or mode not in SMOOTHING_WINDOWS:
         raise ValueError("Motion smoothing must be off, light, balanced, or strong")
     return SMOOTHING_WINDOWS[mode]
@@ -67,7 +66,6 @@ class PhaseSmoother:
 
     @property
     def lag(self) -> float:
-        """Input minus output, measured in the input phase's units."""
         return self._last_raw - self._last_filtered
 
     @property
@@ -79,7 +77,6 @@ class PhaseSmoother:
         return self._resets
 
     def reset(self, now: float, value: float) -> None:
-        """Start a new shot/seek without retaining phase from the old one."""
         self._initialize(now, value)
         self._resets += 1
 
@@ -95,9 +92,6 @@ class PhaseSmoother:
             self._initialize(now, value)
             return value
 
-        # Retain one point on/before the left boundary for interpolation.
-        # Subtract timestamps from 'now' instead of constructing now-window:
-        # doing so keeps short windows accurate at a large QPC epoch.
         while len(self._samples) > 1 and now - self._samples[1][0] >= self._window:
             self._samples.popleft()
         if now == self._last_time and value == self._last_raw:
@@ -112,9 +106,6 @@ class PhaseSmoother:
                 raise ValueError("Motion smoothing received too many samples in one window")
             self._samples.append((now, value))
 
-        # Integrate deviations from the latest phase. Small differences remain
-        # accurate when the replay tick/time itself is large. Nonnegative,
-        # monotonic phase also keeps these differences finite at extreme input.
         terms = []
         oldest_time, oldest_value = self._samples[0]
         padding = max(0.0, self._window - (now - oldest_time))
@@ -139,7 +130,6 @@ class PhaseSmoother:
             deviation = (left - value) * 0.5 + (right - value) * 0.5
             terms.append(deviation * ((older - newer) / self._window))
         filtered = value + math.fsum(terms)
-        # Rounding cannot move a monotone shot backwards or invent future time.
         filtered = min(value, max(self._last_filtered, filtered))
         self._last_time, self._last_raw, self._last_filtered = now, value, filtered
         return filtered

@@ -19,7 +19,7 @@ def _message(text: str, *, error: bool = False) -> None:
     if sys.platform == "win32":
         try:
             from .ui.scale import enable_dpi_awareness
-            enable_dpi_awareness()  # a sharp message box on scaled displays
+            enable_dpi_awareness()
             api = ctypes.WinDLL("user32", use_last_error=True)
             function = api.MessageBoxW
             function.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_wchar_p, ctypes.c_uint]
@@ -33,11 +33,6 @@ def _message(text: str, *, error: bool = False) -> None:
 
 
 def bundle_self_test(report_path: Path, *, hidden: bool = False) -> int:
-    """Exercise the actual frozen GUI/runtime without starting or editing a game.
-
-    ``hidden`` keeps the smoke-test window off the screen (withdrawn) so the
-    updater's post-install check never flashes a window over the update progress.
-    """
     report = {"version": __version__, "frozen": is_frozen(), "platform": sys.platform,
               "pointer_bits": struct.calcsize("P") * 8, "checks": {}, "game_launched": False}
     root = None
@@ -56,9 +51,6 @@ def bundle_self_test(report_path: Path, *, hidden: bool = False) -> int:
             assert struct.calcsize("P") == 8, "The Windows bundle must be x64"
         dll = launcher._verified_unlocker()
         report["checks"]["unlocker_sha256"] = hashlib.sha256(dll.read_bytes()).hexdigest()
-        # Use the real application, not just a mock Tk root. This imports the
-        # camera editor, creates its widgets, exercises its icon and closes it.
-        # DPI aware like the editor, so the minimum-size checks see its real layout.
         branding.set_taskbar_identity()
         from .ui.scale import enable_dpi_awareness
         enable_dpi_awareness()
@@ -70,8 +62,6 @@ def bundle_self_test(report_path: Path, *, hidden: bool = False) -> int:
         app_ui.update_manager = UpdateUI(app_ui, skip_startup=True)
         root.update_idletasks()
         root.update()
-        # Exercise the sidebar tab-switch path (_select_page) as well as minimum-size
-        # export controls on the actual frozen Windows GUI without a game.
         root.geometry(app_ui._main_size(1000, 700))
         app_ui._select_page(app_ui.export_tab)
         root.update()
@@ -81,8 +71,6 @@ def bundle_self_test(report_path: Path, *, hidden: bool = False) -> int:
             widget = getattr(app_ui, name)
             root.update_idletasks()
             if hidden:
-                # Geometry is still laid out while withdrawn; the mapped flag is
-                # not meaningful off-screen, so only the size checks apply.
                 if widget.winfo_width() <= 1 or widget.winfo_height() <= 1:
                     raise RuntimeError(f"Layout collapses {name} at the minimum window size")
                 return
@@ -92,7 +80,6 @@ def bundle_self_test(report_path: Path, *, hidden: bool = False) -> int:
                     or x + widget.winfo_width() > root.winfo_width()
                     or y + widget.winfo_height() > root.winfo_height()):
                 raise RuntimeError(f"Layout clips {name} at the minimum window size")
-        # Recording is the page's last card: each action scrolls into view and fits there.
         names = ["video_path_entry", "video_start_button", "video_stop_button", "video_cancel_button"]
         if getattr(app_ui, "blender_card", None) is not None:
             names[1:1] = ["blender_export_button", "blender_cancel_button"]
@@ -108,7 +95,6 @@ def bundle_self_test(report_path: Path, *, hidden: bool = False) -> int:
         app_ui.full_editor.set(False)
         app_ui._apply_editor_mode()
         root.update()
-        # Replay Library and its match fetcher remain reachable beside always-available pages.
         app_ui.library_page.reveal(app_ui.replay_tree)
         visible("replay_tree")
         visible("fetch_match_button")
@@ -120,7 +106,6 @@ def bundle_self_test(report_path: Path, *, hidden: bool = False) -> int:
         if not hidden and (str(root.wm_state()) != "normal" or not root.winfo_ismapped()):
             raise RuntimeError("Switching to Camera hid or unmapped the main window")
         visible("slider")
-        # Citadel DOF lives on Look; widgets on a page stay mapped while scrolled away.
         app_ui._select_page(app_ui.cvar_tab)
         root.update()
         if not hidden and (str(root.wm_state()) != "normal" or not root.winfo_ismapped()):
@@ -142,7 +127,7 @@ def bundle_self_test(report_path: Path, *, hidden: bool = False) -> int:
         report["checks"]["discord_presence"] = "configured; settings available; no activity published"
         report["checks"]["export_layout"] = "minimum_window_controls_visible"
         if sys.platform == "win32":
-            root.iconbitmap(str(branding.ASSETS / "dolly.ico"))  # No silent PNG fallback in this gate.
+            root.iconbitmap(str(branding.ASSETS / "dolly.ico"))
         else:
             branding.apply_window_icon(root)
         report["checks"]["tk"] = str(root.tk.call("info", "patchlevel"))
@@ -157,8 +142,6 @@ def bundle_self_test(report_path: Path, *, hidden: bool = False) -> int:
             try:
                 root.destroy()
             except Exception:
-                # The window can already be gone when a user closes the smoke
-                # window early; the report above still records the outcome.
                 pass
     report_path = Path(report_path)
     report_path.parent.mkdir(parents=True, exist_ok=True)
@@ -210,8 +193,6 @@ def main(argv: list[str] | None = None) -> int:
     try:
         log.parent.mkdir(parents=True, exist_ok=True)
         with log.open("a", encoding="utf-8", buffering=1) as output:
-            # PyInstaller --windowed sets stdout/stderr to None. Own the log
-            # inside this process instead of relaunching the EXE as Python.
             with redirect_stdout(output), redirect_stderr(output):
                 print(f"Deadlock Dolly {__version__}; frozen={is_frozen()}")
                 try:

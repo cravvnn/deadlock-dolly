@@ -25,7 +25,6 @@ _VK_RWIN = 0x5C
 
 
 class _WindowsHotkeyAPI:
-    """Small native boundary, replaceable in tests without a Windows desktop."""
 
     def __init__(self) -> None:
         if os.name != "nt":
@@ -47,7 +46,6 @@ class _WindowsHotkeyAPI:
         self._user.GetWindowThreadProcessId.restype = wintypes.DWORD
 
     def key_down(self, vk: int) -> bool:
-        # Never use the unreliable low "pressed since last query" bit.
         return bool(self._user.GetAsyncKeyState(vk) & 0x8000)
 
     def foreground_pid(self) -> int | None:
@@ -61,15 +59,6 @@ class _WindowsHotkeyAPI:
 
 
 class CaptureHotkey:
-    """Observe one binding while enabled; capture only from ``game_pid()``.
-
-    Each fresh main-key down can produce at most one capture, with all required
-    Ctrl/Alt/Shift modifiers and no Windows key. Other movement modifiers remain
-    usable: a bare Mouse4 binding also works while Ctrl or Shift is held.
-    Holding a button while
-    enabling or returning from another app does not capture. ``stop`` wakes the
-    polling wait immediately. The object can be started again after stopping.
-    """
 
     def __init__(self, on_capture: Callable[[], None],
                  game_pid: Callable[[], int | None],
@@ -97,14 +86,12 @@ class CaptureHotkey:
         return str(self._error) if self._error is not None else None
 
     def is_game_focused(self) -> bool:
-        """Recheck a queued capture on the UI thread without waiting for input."""
         api = self._api
         if not self.running or api is None:
             return False
         return self._focused_game_pid(api) is not None and not self._stop.is_set()
 
     def _focused_game_pid(self, api: _WindowsHotkeyAPI) -> int | None:
-        """The eligible foreground PID also identifies focus transitions."""
         try:
             pid = self._game_pid()
             if (isinstance(pid, int) and not isinstance(pid, bool) and pid > 0
@@ -162,16 +149,12 @@ class CaptureHotkey:
         try:
             api = _WindowsHotkeyAPI()
             self._api = api
-            # Establish baseline before start returns: held-on-enable is ignored.
             previous_focus = self._focused_game_pid(api)
             was_down, _ = self._sample(api)
             self._ready.set()
             while not self._stop.wait(_POLL_SECONDS):
                 focused_pid = self._focused_game_pid(api)
                 down, modifiers_match = self._sample(api)
-                # Windows may report zero input while another app or desktop has
-                # focus. Reset the baseline on focus changes so returning with a
-                # held button cannot turn that artificial up state into a press.
                 pressed = (focused_pid is not None and focused_pid == previous_focus
                            and down and not was_down)
                 previous_focus = focused_pid
@@ -182,7 +165,6 @@ class CaptureHotkey:
                     if self._focused_game_pid(api) == focused_pid and not self._stop.is_set():
                         self._on_capture()
                 except Exception:
-                    # A failed enqueue cannot kill subsequent input handling.
                     log.exception("Capture shortcut callback failed")
         except Exception as exc:
             self._error = exc

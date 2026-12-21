@@ -94,10 +94,8 @@ _STAGE_MAP_ALIASES: dict[str, str] = {
 
 
 def _build_hero_path_tables() -> tuple[dict[str, str], dict[str, str]]:
-    """Build codename -> stock .vmdl_c and display-name-key -> codename tables."""
     codename_to_path: dict[str, str] = {}
 
-    # Current stock hero paths win over legacy paths.
     for view in sorted(vpk_models._CURRENT_HERO_PATHS):
         stem = view.rsplit("/", 1)[-1].casefold()
         full_path = f"{view}.vmdl_c"
@@ -117,7 +115,6 @@ def _build_hero_path_tables() -> tuple[dict[str, str], dict[str, str]]:
             for alias in aliases:
                 codename_to_path.setdefault(alias.casefold(), target)
 
-    # Map display names (normalized) -> canonical codename.
     display_to_codename: dict[str, str] = {}
     for codename, display in vpk_models.HERO_DISPLAY_NAMES.items():
         if codename in codename_to_path:
@@ -128,7 +125,6 @@ def _build_hero_path_tables() -> tuple[dict[str, str], dict[str, str]]:
             if compact and compact not in display_to_codename:
                 display_to_codename[compact] = codename
 
-    # Extra common shorthand aliases.
     extra_aliases = {
         "mo_and_krill": "digger",
         "mokrill": "digger",
@@ -211,7 +207,6 @@ def _clamp_fov(value: Any, default: float = DEFAULT_CAMERA_FOV) -> float:
 
 
 def _validate_stock_character_vmdl(path: str) -> str | None:
-    """Return canonical stock ``.vmdl_c`` hero path if valid, else ``None``."""
     if not isinstance(path, str):
         return None
     text = path.strip().replace("\\", "/")
@@ -236,11 +231,6 @@ def _validate_stock_character_vmdl(path: str) -> str | None:
 
 
 def normalize_stage_map(map_name: str | None) -> str:
-    """Normalize a replay or Stage map name to a supported Stage map.
-
-    Always returns ``dl_hideout`` or ``dl_midtown`` (validated against
-    :func:`dolly.stage_mode.validate_stage_map`).
-    """
     token = _normalize_token(map_name)
     mapped = _STAGE_MAP_ALIASES.get(token, stage_mode.MIDTOWN_MAP)
     return stage_mode.validate_stage_map(mapped)
@@ -253,17 +243,6 @@ def resolve_hero_model_path(
     model_path: str = "",
     catalog_models: Iterable[str] | None = None,
 ) -> str | None:
-    """Resolve a replay hero identity to a valid stock VPK ``.vmdl_c`` path.
-
-    Checks in order:
-    1. Explicit ``model_path`` if already a valid stock character ``.vmdl_c``.
-    2. Numeric ``hero_id`` via :data:`HERO_ID_TO_CODENAME`.
-    3. String ``hero_id`` or ``hero_name`` (handling ``hero_<codename>`` prefixes,
-       internal codenames, legacy aliases, and official display names).
-    4. Optional ``catalog_models`` scan when provided.
-
-    Returns ``None`` if no valid stock hero model can be resolved.
-    """
     direct = _validate_stock_character_vmdl(model_path)
     if direct is not None:
         return direct
@@ -284,8 +263,6 @@ def resolve_hero_model_path(
     if isinstance(hero_name, str) and hero_name.strip():
         candidates.append(hero_name.strip())
 
-    # If model_path looked like a plain codename/stem (no unsafe prefixes or
-    # traversal, and not a non-character stock path), consider its stem.
     if isinstance(model_path, str) and model_path.strip():
         norm_raw = model_path.strip().replace("\\", "/")
         low_raw = norm_raw.casefold()
@@ -347,7 +324,6 @@ def resolve_hero_display_name(
     hero_id: str | int | None = None,
     model_path: str = "",
 ) -> str:
-    """Return a clean human-readable display name for a replay hero."""
     if model_path:
         label = vpk_models.hero_display_name(model_path)
         if label:
@@ -409,7 +385,6 @@ def resolve_scene_entity_model_path(
     kind: str | None = None,
     catalog_models: Iterable[str] | None = None,
 ) -> str | None:
-    """Normalize a lifted non-hero map entity's model path to a valid stock ``.vmdl_c``."""
     catalog_set: set[str] | None = None
     if catalog_models is not None:
         catalog_set = {str(p).strip().replace("\\", "/").casefold() for p in catalog_models if p}
@@ -461,7 +436,6 @@ def resolve_scene_entity_display_name(
     model_path: str = "",
     display_name: str = "",
 ) -> str:
-    """Return a crisp Outliner/Scene label for a lifted Guardian, Walker, Trooper, or prop."""
     if display_name.strip():
         return display_name.strip()[:NAME_MAX]
     mp = str(model_path or "").replace("\\", "/").casefold()
@@ -508,11 +482,8 @@ def resolve_scene_entity_display_name(
     return "Scene Prop"
 
 
-# -- Snapshot data model -------------------------------------------------------
-
 @dataclass(frozen=True)
 class FrozenSceneEntitySnapshot:
-    """One non-hero replay entity (Guardian, Walker, Trooper, breakable, prop)."""
 
     entity_slot: int
     kind: str = "prop"
@@ -561,7 +532,6 @@ class FrozenSceneEntitySnapshot:
 
 @dataclass(frozen=True)
 class FrozenHeroSnapshot:
-    """One hero captured at a single frozen replay tick."""
 
     slot: int
     hero_id: str | int
@@ -618,7 +588,6 @@ class FrozenHeroSnapshot:
 
 @dataclass(frozen=True)
 class ReplayMomentSnapshot:
-    """Complete frozen replay moment ready to materialize into a Stage Project."""
 
     map_name: str
     demo_path: str
@@ -670,13 +639,9 @@ class ReplayMomentSnapshot:
         )
 
 
-# -- Live bridge status -> ReplayMomentSnapshot --------------------------------
-
 def _extract_camera_from_status(
     status: Mapping[str, Any],
 ) -> tuple[tuple[float, float, float], tuple[float, float, float], float]:
-    """Read camera position, angles, and FOV from Dolly's existing bridge status."""
-    # Prefer explicit camera_position / camera_angles if supplied.
     if "camera_position" in status or "camera_angles" in status:
         pos = _finite_vec3(status.get("camera_position"))
         ang = _finite_vec3(status.get("camera_angles"))
@@ -685,7 +650,6 @@ def _extract_camera_from_status(
         )
         return pos, ang, fov
 
-    # NativeBridge.status() exposes applied_pose and original_pose (7 floats: x,y,z,p,y,r,fov).
     applied = status.get("applied_pose")
     original = status.get("original_pose")
     chosen = None
@@ -914,10 +878,7 @@ def snapshot_from_bridge_status(
     )
 
 
-# -- ReplayMomentSnapshot -> Stage Project -------------------------------------
-
 def validate_replay_moment_metadata(value: Any, label: str = "Replay moment") -> dict[str, Any] | None:
-    """Validate optional ``Project.replay_moment`` provenance metadata."""
     if value is None or value == {}:
         return None
     if not isinstance(value, dict):
@@ -1179,7 +1140,6 @@ def build_stage_project_from_moment(
             "team": int(hero.team),
         })
 
-    # Place nearby Guardians, Walkers, Patrons, Shrines, Troopers, Neutrals, breakables, and props.
     scene_entity_records: list[dict[str, Any]] = []
     for ent in snapshot.scene_entities:
         if len(objects) >= MAX_OBJECTS:
@@ -1305,7 +1265,6 @@ def save_stage_moment_project(
     base_root: str | Path | None = None,
     filename: str | None = None,
 ) -> Path:
-    """Save a frozen-moment Stage project under ``DeadlockDolly/Shots/Stage``."""
     stage_dir = file_ops.categorized_save_dir("stage", base_root=base_root, create=True)
     name = file_ops.suggest_shot_filename(filename or project.name, pack=False)
     destination = stage_dir / name
@@ -1313,11 +1272,8 @@ def save_stage_moment_project(
     return destination
 
 
-# -- Extension seam for L2-02 + L4-08 (Animated Bone Strip Lift) ---------------
-
 @dataclass(frozen=True)
 class BoneStripSample:
-    """One sampled pose/root transform from the L4-08 skeletal replay readback."""
 
     time_s: float
     pose_patch: dict[str, Any] = field(default_factory=dict)
@@ -1328,7 +1284,6 @@ class BoneStripSample:
 
 @dataclass(frozen=True)
 class HeroBoneStrip:
-    """A multi-tick skeletal/transform capture span targeting one Stage actor or scene entity."""
 
     uid: int = 0
     slot: int | None = None
@@ -1412,11 +1367,6 @@ def attach_bone_strips_to_stage_project(
     source_start_tick: int | None = None,
     source_end_tick: int | None = None,
 ) -> Project:
-    """Attach L2-02 / L4-08 sampled bone strips onto a Stage :class:`Project`.
-
-    Returns a new validated ``Project`` with pose and root-motion keys baked
-    into ``project.anim_timeline`` and ``replay_moment`` provenance updated.
-    """
     result = copy.deepcopy(project)
     timeline = copy.deepcopy(result.anim_timeline) if result.anim_timeline else {}
     obj_by_uid = {obj.uid: obj for obj in result.objects if obj.uid}

@@ -23,13 +23,6 @@ def seek_game_tick_offset(output, target):
 
 class ReplayWarmupMixin:
     def _seek_and_warm_forward(self, project, start):
-        """Seek directly to the warmup lead tick when moving forward from <= lead.
-
-        Avoids Native F9's double-seek pattern (seek forward to target, then
-        immediately seek backward to lead which triggers a second full-packet
-        jump and heavy Source 2 memory churn). Returns the settled positioned
-        dict when performed, or None to fall back cleanly to the standard path.
-        """
         warmup_seconds = float(getattr(project, "warmup_seconds", WARMUP_SECONDS))
         if not math.isfinite(warmup_seconds) or warmup_seconds <= 0.0:
             return None
@@ -86,12 +79,6 @@ class ReplayWarmupMixin:
 
     def _warm_replay_for_shot(self, project, start, positioned, *, calibrate=False,
                               pre_positioned_lead=None):
-        """Seek earlier, simulate normally, and let the engine pause exactly.
-
-        A paused render-frame wait cannot age game particles. The native HOLD
-        keeps the opening camera visible while the replay runs; no warm-up frames
-        are recorded. Once the target is reached, never issue a correcting seek.
-        """
         warmup_seconds = float(getattr(project, "warmup_seconds", WARMUP_SECONDS))
         if not math.isfinite(warmup_seconds) or warmup_seconds < 0.0:
             warmup_seconds = WARMUP_SECONDS
@@ -132,8 +119,6 @@ class ReplayWarmupMixin:
                 frame = project.evaluate(start)
                 frame["cvars"] = {}
                 if calibrate:
-                    # Keep the existing camera displacement/return guard, and snapshot
-                    # its lens before it writes. Calibration recovery precedes settling.
                     self._snapshot(project)
                     self._position_direct_frame(frame, target)
                 if pre_positioned_lead is None:
@@ -188,7 +173,6 @@ class ReplayWarmupMixin:
                     check_context()
                     self._demo_speed_changed = True
                     goal_owned = True
-                    # resume CLEARS a previous goal. Arm the stock one-shot command last.
                     self._request(f"demo_timescale 1; demo_resume; demo_pauseatservertick {server_target}")
                     deadline = time.perf_counter() + max(8.0, warmup_seconds + 8.0)
                     last_frame = int(before["frame_count"])
@@ -211,9 +195,6 @@ class ReplayWarmupMixin:
                             observation["ahead_samples"] += 1
                         if time.perf_counter() >= deadline:
                             raise RuntimeError("The replay did not pause at the shot start during effect settling.")
-                        # The running render tick can briefly lead the stock pause
-                        # endpoint. Wait inside the same budget, then require two
-                        # fresh exact paused views; a future tick is never accepted.
                         if current["paused"] and current["tick"] == target:
                             if sample["frame"] > last_frame:
                                 stable_frames += 1
@@ -244,7 +225,7 @@ class ReplayWarmupMixin:
                     if self._recorder_active():
                         raise RuntimeError("Replay effect settling must finish before recording starts.")
                     check_context()
-                    goal_owned = False  # The one-shot goal reached its paused endpoint.
+                    goal_owned = False
                     details.update(performed=True, verified=True, lead_tick=beginning["tick"],
                                    simulated_seconds=(target - beginning["tick"]) / project.tick_rate,
                                    paused_tick=target, server_pause_tick=server_target,
@@ -280,8 +261,6 @@ class ReplayWarmupMixin:
         pose = native.get("applied_pose")
         if not isinstance(pose, (tuple, list)) or len(pose) != 7:
             raise RuntimeError("The settled shot camera has no valid native readback.")
-        # Attached paths resolve their world pose in the native target callback.
-        # Their normal typed attachment gates remain responsible for that pose.
         if not attached:
             if any(not isinstance(value, (int, float)) or isinstance(value, bool)
                    or not math.isfinite(value) for value in pose):
@@ -292,10 +271,6 @@ class ReplayWarmupMixin:
                 xyz = (frame["x"], frame["y"], frame["z"])
                 angles = (frame["pitch"], frame["yaw"], frame["roll"])
                 if settings.look_at_enabled:
-                    # Look-At aims pitch/yaw toward a live scene target (which
-                    # may be a posed rig bone) while keeping roll and origin;
-                    # procedural shake shifts origin by at most its vector norm
-                    # and roll by its droll component.
                     shake_radius = 0.0
                     droll = 0.0
                     if settings.shake_enabled:

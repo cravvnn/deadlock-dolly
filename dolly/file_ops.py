@@ -15,9 +15,6 @@ from typing import Callable, Mapping, TypeVar
 
 _T = TypeVar("_T")
 
-# OneDrive and antivirus scanners can hold a just-written file for a moment;
-# Windows then refuses access with a sharing or access error (WinError 32 or
-# 5). Retry that case for about a second; every other error fails at once.
 LOCK_RETRY_DELAYS = (0.1, 0.2, 0.3, 0.4)
 
 
@@ -39,7 +36,6 @@ def retry_locked(action: Callable[[], _T], delays: tuple[float, ...] = LOCK_RETR
 
 def replace_retrying(source: str | os.PathLike[str], destination: str | os.PathLike[str],
                      delays: tuple[float, ...] = LOCK_RETRY_DELAYS) -> None:
-    """os.replace that tolerates a briefly held destination, within a bound."""
     retry_locked(lambda: os.replace(source, destination), delays)
 
 
@@ -50,13 +46,12 @@ def publish_new(temporary: str | os.PathLike[str], destination: str | os.PathLik
     temporary keeps its own link, so the caller still removes it afterwards.
     """
     if os.name == "nt":
-        os.rename(temporary, destination)  # Windows refuses an existing name.
+        os.rename(temporary, destination)
     else:
-        os.link(temporary, destination)  # Same-filesystem no-overwrite publication.
+        os.link(temporary, destination)
 
 
 def _read_only_mode(path: Path) -> int | None:
-    """The mode of an existing read-only Windows file, else None."""
     if os.name != "nt" or not path.exists():
         return None
     mode = stat.S_IMODE(path.stat().st_mode)
@@ -64,13 +59,6 @@ def _read_only_mode(path: Path) -> int | None:
 
 
 def _atomic_write(path: Path, data: bytes, mode: int | None = None) -> None:
-    """Replace one file atomically after flushing its new contents to disk.
-
-    Steam validation and modding guides can leave gameinfo.gi read-only, and
-    Windows refuses to replace a read-only destination. Clear exactly that
-    attribute for the swap. Prepare the recorded mode on the completed temporary
-    first, so replacement publishes the new bytes and mode together.
-    """
     descriptor, name = tempfile.mkstemp(prefix=".dolly-write-", suffix=".tmp", dir=path.parent)
     temp = Path(name)
     writable = stat.S_IWRITE | stat.S_IREAD
@@ -98,7 +86,7 @@ def _atomic_write(path: Path, data: bytes, mode: int | None = None) -> None:
                 try:
                     os.chmod(path, original_mode)
                 except OSError:
-                    pass  # Preserve the replacement error if restoration is denied too.
+                    pass
                 raise
     finally:
         try:
@@ -110,12 +98,6 @@ def _atomic_write(path: Path, data: bytes, mode: int | None = None) -> None:
 
 
 def _plain_path(path: Path) -> bool:
-    """Do not traverse symbolic links, Windows junctions or other reparse points.
-
-    A reparse point that resolves to itself redirects nothing and stays plain.
-    Wine reports every Unix mount point that way, including the root behind
-    the Z: drive, so Proton paths would otherwise all look linked.
-    """
     info = path.lstat()
     if stat.S_ISLNK(info.st_mode):
         return False
@@ -127,8 +109,6 @@ def _plain_path(path: Path) -> bool:
 def _plain_ancestors(path: Path) -> bool:
     return all(_plain_path(parent) for parent in (path, *path.parents))
 
-
-# --------------------------------------------------------------------------- Tokenized output paths & categorized saves
 
 SHOT_EXTENSION = ".dolly.json"
 LEGACY_SHOT_EXTENSION = ".json"
@@ -167,10 +147,8 @@ SAVE_CATEGORY_SUBDIRS: dict[str, tuple[str, ...]] = {
 
 
 def sanitize_path_segment(value: object, fallback: str = "item", *, max_len: int = 80) -> str:
-    """Turn arbitrary text into a single Windows-safe path segment (no traversal or device names)."""
     raw = "" if value is None else str(value)
     cleaned = _BAD_SEGMENT_CHARS.sub("_", raw)
-    # Collapse traversal dots while keeping ordinary dots in names.
     while ".." in cleaned:
         cleaned = cleaned.replace("..", "_")
     cleaned = cleaned.strip(" .")
@@ -185,13 +163,6 @@ def sanitize_path_segment(value: object, fallback: str = "item", *, max_len: int
 
 
 def validate_output_template(template: str) -> str:
-    """Validate an allowlisted output path template and return its normalized form.
-
-    Allowed tokens: ``{demo}``, ``{match}``, ``{shot}``, ``{hero}``, ``{tick}``,
-    ``{pass}``, ``{res}``, ``{fps}``, ``{date}``, ``{take}``.
-    Rejects path traversal, absolute/drive paths, control characters, unknown
-    tokens, format specifiers, and Windows reserved segment names.
-    """
     if not isinstance(template, str):
         raise ValueError("Output path template must be text.")
     text = template.strip().replace("\\", "/")
@@ -231,7 +202,6 @@ def validate_output_template(template: str) -> str:
                     allowed = ", ".join(sorted(OUTPUT_TEMPLATE_TOKENS))
                     raise ValueError(f"Unknown output template token {{{field_name}}}; allowed: {allowed}.")
         if len(parsed) == 1 and parsed[0][1] is None:
-            # Pure literal segment: verify it is not a Windows reserved device name.
             if seg.split(".", 1)[0].rstrip(" ").upper() in _WINDOWS_RESERVED_NAMES:
                 raise ValueError(f"Reserved Windows name is not allowed in output template: {seg!r}")
         norm_segments.append(seg)
@@ -247,11 +217,6 @@ def resolve_output_template(
     auto_take: bool = True,
     max_takes: int = 999,
 ) -> Path:
-    """Expand ``template`` safely inside ``base_dir`` and return an unused output path.
-
-    Does not create directories or files on disk. Guarantees the returned path
-    cannot escape ``base_dir`` and contains no Windows reserved names.
-    """
     normalized = validate_output_template(template)
     root = Path(base_dir).expanduser().resolve()
     clean_suffix = str(suffix or ".mp4").strip()
@@ -321,7 +286,6 @@ def resolve_output_template(
 
 
 def categorized_save_root(base_root: str | Path | None = None) -> Path:
-    """Root folder for categorized user saves (``Documents/DeadlockDolly`` by default)."""
     if base_root is not None:
         return Path(base_root).expanduser()
     docs = Path.home() / "Documents"
@@ -331,7 +295,6 @@ def categorized_save_root(base_root: str | Path | None = None) -> Path:
 
 def categorized_save_dir(category: str, *, base_root: str | Path | None = None,
                          create: bool = True) -> Path:
-    """Return the categorized folder for ``replay``, ``stage``, ``pack``, or ``exports``."""
     key = str(category or "").strip().casefold()
     if key not in SAVE_CATEGORY_SUBDIRS:
         raise ValueError(f"Unknown save category {category!r}; expected {', '.join(sorted(SAVE_CATEGORY_SUBDIRS))}.")
@@ -342,9 +305,7 @@ def categorized_save_dir(category: str, *, base_root: str | Path | None = None,
 
 
 def suggest_shot_filename(name: str, *, pack: bool = False) -> str:
-    """Return a clear, Windows-safe filename for a reloadable shot or shot pack."""
     stem = sanitize_path_segment(name, fallback="shot", max_len=80)
-    # Avoid doubling extensions when someone names their shot "intro.dolly.json".
     for ext in (SHOT_EXTENSION, LEGACY_SHOT_EXTENSION, ".dlypack"):
         if stem.casefold().endswith(ext):
             stem = stem[:-len(ext)].rstrip(" .") or "shot"

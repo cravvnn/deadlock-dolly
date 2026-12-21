@@ -12,12 +12,9 @@ TIER0_SHA256 = _profile.TIER0_SHA256
 CLIENT_SPANS = _profile.CLIENT_SPANS
 TIER0_SPANS = _profile.TIER0_SPANS
 REFS = _profile.REFS
-# Same blocked bits as the existing reviewed native effect binding.
 BLOCKED_FLAGS = sum(1 << bit for bit in (2, 9, 10, 13, 15, 18, 22))
 OWN_HEALTH_HUD = 'citadel_hud_hide_own_health'
 OWN_HEALTH_SPANS = _profile.OWN_HEALTH_SPANS
-# Current settings-checkbox binding marks its own ConVar with bit30. This
-# allowance belongs only to this reviewed panel, never the shared rig policy.
 OWN_HEALTH_ALLOWED_FLAGS = 0x40080088
 
 
@@ -69,7 +66,6 @@ class FollowCapabilityMonitor(ReplayCameraMonitor):
         return result
 
     def sample_own_health(self):
-        """Separate stock HUD panel; never disables health renderers."""
         self._owned()
         if self.memory is None:
             raise PreloadError('Game Follow capability monitor is closed.')
@@ -112,6 +108,6 @@ class FollowCapabilityMonitor(ReplayCameraMonitor):
         if (flags & BLOCKED_FLAGS or flags & required_flags != required_flags
                 or (allowed_flags is not None and flags & ~allowed_flags)):
             error = PreloadError('Game Follow setting has unsupported runtime flags: ' + name + f' ({flags:#x})')
-            error.capability = capability  # Read-only refusal evidence; never authorizes a setter.
+            error.capability = capability
             raise error
         return capability

@@ -98,9 +98,6 @@ def props_for(model) -> tuple[int, ...]:
 
 
 def can_hold(model, identity) -> bool:
-    """Whether a character ``model`` may be given entry ``identity``: any
-    valid entry except a copy of the model itself (a prop placed alone that
-    happens to be in a hero folder never holds itself)."""
     if isinstance(identity, bool) or not isinstance(identity, int) \
             or not 0 <= identity < len(HERO_PROPS):
         return False
@@ -108,7 +105,6 @@ def can_hold(model, identity) -> bool:
 
 
 def is_prop_model(identity: int, model) -> bool:
-    """Whether ``model`` is the stock model of entry ``identity``."""
     return 0 <= identity < len(HERO_PROPS) \
         and model_key(model) == model_key(HERO_PROPS[identity].model)
 

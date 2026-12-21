@@ -25,7 +25,6 @@ from .path import BLEND_EASES, MAX_CAMERA_CUTS, MAX_SPEED_KEYS, SPEED_EASES, Pro
 MAGIC = b"DLYTME01"
 ABI = 1
 PAGE_OFFSET = 4608
-# object_wire.ANIM_WAVE_OFFSET (2 MiB + 172,032) + PAGE_OFFSET.
 WIRE_OFFSET = 2 * 1024 * 1024 + 172032 + PAGE_OFFSET
 HEADER = struct.Struct("<8s6I2d")
 BLEND = struct.Struct("<2fI")
@@ -70,7 +69,6 @@ def pack(sequence: int, project: Project | None) -> bytes:
 
 
 def unpack(data: bytes) -> dict | None:
-    """Decode a block for tests and diagnostics (None for an invalid block)."""
     if len(data) != BLOCK_BYTES:
         return None
     magic, sequence, abi, cut_count, key_count, flags, reserved, shot, out = \

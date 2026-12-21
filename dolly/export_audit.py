@@ -58,8 +58,6 @@ def _number(value) -> float | None:
 
 
 def _audit_step_rate(data: dict, frames: int | None, speed: float | None) -> str | None:
-    """A motion-blur take whose engine did not hold fps x S / speed covers the
-    wrong shot time per frame (a minimum frame-time clamp would speed it up)."""
     if (speed is None or frames is None or frames < STEP_RATE_MIN_FRAMES
             or not isinstance(data.get("shutter"), dict) or data.get("fixed_step") is not True):
         return None
@@ -109,7 +107,6 @@ def _audit_sidecar(label: str, sidecar: Path, video_dir: Path, result: dict,
 
 
 def _audit_camera(layer: str, folder: Path, manifest, result: dict) -> None:
-    """Check camera.json when present; takes from before the bundle simply have none."""
     camera = folder / "camera.json"
     if not camera.is_file():
         return
@@ -198,7 +195,6 @@ def _audit_decoded(root: Path, result: dict) -> None:
 
 
 def _audit_frame_counts(result):
-    """Paired color/depth evidence describes the same encoded frame sequence."""
     counts = []
     for name in ("color", "depth"):
         take = result["takes"].get(name, {})
@@ -215,11 +211,6 @@ def _audit_frame_counts(result):
 
 
 def audit_take(folder, *, speed: float | None = None) -> dict:
-    """Return ``{folder, takes, findings, ok}`` for a take folder; file errors become findings.
-
-    ``speed``: the constant export speed of a fixed-step take, which lets a
-    motion-blur take's step rate be checked; None (or a speed curve) skips it.
-    """
     folder = Path(folder)
     result: dict = {"folder": str(folder), "takes": {}, "findings": [], "ok": False}
     try:

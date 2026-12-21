@@ -30,7 +30,6 @@ PARTICLE_INTENSITY_MAX = 3.0
 
 
 def preset_index(name: str) -> int:
-    """Protocol index for a preset id; the native engine validates the range."""
     if name not in PARTICLE_IDS:
         raise ValueError("Choose a particle preset from the library")
     return PARTICLE_IDS.index(name)

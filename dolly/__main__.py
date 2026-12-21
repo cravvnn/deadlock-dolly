@@ -30,8 +30,6 @@ def main(argv=None, *, initial_shot=None):
         traceback.print_exc()
         print("Startup failed. Log:", logs / "Dolly.log", file=sys.stderr)
         if os.name == "nt":
-            # Normal startup has no console window. Keep failures visible even
-            # when creating the Tk root itself failed.
             try:
                 import ctypes
                 user32 = ctypes.WinDLL("user32", use_last_error=True)

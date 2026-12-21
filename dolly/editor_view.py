@@ -15,7 +15,6 @@ MISSING = object()
 
 @dataclass(frozen=True)
 class ReadError:
-    """A captured field-read failure, replayed at the original validation point."""
     error: Exception
 
 
@@ -40,9 +39,6 @@ class EditorControls:
 
 
 def playback_values(controls: EditorControls, previous=None):
-    # The editable desktop speed can briefly be empty, '-' or out of range
-    # while typing. Keep publishing the last valid setting until it is valid;
-    # an unfinished edit must never block input-owner/camera-count refreshes.
     previous = previous or {}
     speed = previous.get("playback_speed", 1.0)
     rate = previous.get("playback_rate", 120)
@@ -62,8 +58,6 @@ def playback_values(controls: EditorControls, previous=None):
 
 
 def video_values(controls: EditorControls, previous=None):
-    # The in-game Export page mirrors the desktop Export tab. Keep the last
-    # valid values while the desktop fields are mid-edit, exactly like playback.
     previous = previous or {}
     fps = previous.get("video_fps", 60)
     bitrate = previous.get("video_bitrate_mbps", 20)
@@ -121,7 +115,6 @@ def codec_label(codec_id):
 
 
 def attach_state(project, roster, selected, count):
-    """Selected key's attach data for the in-game card, or None for free keys."""
     if not count or selected is None or not 0 <= selected < count:
         return None
     key = project.keyframes[selected]

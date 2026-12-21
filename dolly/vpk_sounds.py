@@ -83,7 +83,6 @@ _EXTRA_HERO_LABELS: dict[str, str] = {
 
 
 def hero_label(hero_key: str) -> str:
-    """Friendly display name for a VPK hero/announcer sound folder key."""
     key = str(hero_key or "").strip().casefold()
     if not key:
         return "General"
@@ -99,37 +98,33 @@ def _clean_line_label(stem: str, hero_key: str) -> str:
     prefix = f"{hero_key}_"
     if text.casefold().startswith(prefix.casefold()) and len(text) > len(prefix):
         text = text[len(prefix):]
-    # Remove redundant "match_start_" prefix when already inside a convo display.
     words = [w for w in text.split("_") if w]
     return " ".join(w.upper() if w in ("vo", "sfx", "ult", "alt", "hp") else w.capitalize()
                     for w in words) or stem
 
 
 def parse_conversation_info(hero_key: str, stem: str) -> tuple[str, int]:
-    """Return ``(chain_id, turn_number)`` if ``stem`` belongs to a multi-line convo, else ``("", 0)``."""
     m = _CONVO_RE.match(stem.casefold())
     if not m:
         return "", 0
     context = m.group("context")
     num = int(m.group("num"))
     turn = int(m.group("turn"))
-    # Normalize context so both speakers share the exact same chain_id.
     chain_id = f"{context}_convo{num:02d}"
     return chain_id, turn
 
 
 @dataclass(frozen=True)
 class SoundRow:
-    """One indexed stock VPK sound entry."""
     id: int
-    category: str       # "Voicelines", "Abilities", "Weapons"
-    hero_key: str       # folder key, e.g. "atlas", "haze", "announcer"
-    hero_name: str      # display label, e.g. "Abrams", "Haze", "Announcer"
-    convo_id: str       # shared multi-hero chain id or ""
-    convo_turn: int     # 1-based turn order inside convo_id or 0
-    name: str           # human-readable line/sound label
-    path: str           # compiled VPK path ("sounds/.../*.vsnd_c")
-    transcript: str = ""  # official offline VO script line from citadel_generated_vo_english.txt
+    category: str
+    hero_key: str
+    hero_name: str
+    convo_id: str
+    convo_turn: int
+    name: str
+    path: str
+    transcript: str = ""
 
     @property
     def default_bus(self) -> str:
@@ -138,7 +133,6 @@ class SoundRow:
 
 @dataclass(frozen=True)
 class ConversationChain:
-    """Ordered multi-turn hero conversation stitched across speaker folders."""
     chain_id: str
     title: str
     heroes: tuple[str, ...]
@@ -152,7 +146,7 @@ class SoundCatalog:
     size: int
     mtime_ns: int
     rows: tuple[SoundRow, ...]
-    heroes: tuple[tuple[str, str], ...] = ()          # sorted (hero_key, hero_name)
+    heroes: tuple[tuple[str, str], ...] = ()
     conversations: tuple[ConversationChain, ...] = ()
 
     @property
@@ -186,7 +180,6 @@ def _is_valid_sound_entry(entry: str) -> bool:
 
 
 def _classify_entry(entry: str) -> tuple[str, str, str, str, int] | None:
-    """Return ``(category, hero_key, convo_id, display_name, turn)`` for one VPK sound."""
     if not _is_valid_sound_entry(entry):
         return None
     parts = PurePosixPath(entry).parts
@@ -194,13 +187,12 @@ def _classify_entry(entry: str) -> tuple[str, str, str, str, int] | None:
         return None
     bucket = parts[1]
     hero_key = parts[2].casefold()
-    stem = PurePosixPath(entry).stem  # drops .vsnd_c
+    stem = PurePosixPath(entry).stem
     if stem.endswith(".vsnd"):
         stem = stem[:-5]
     if bucket == "vo":
         category = "Voicelines"
         convo_id, turn = parse_conversation_info(hero_key, stem)
-        # Announcer subfolders like sounds/vo/announcer/female_patron/...
         if hero_key == "announcer" and len(parts) >= 5:
             hero_key = parts[3].casefold()
     elif bucket == "abilities":
@@ -215,7 +207,6 @@ def _classify_entry(entry: str) -> tuple[str, str, str, str, int] | None:
 
 
 def _convo_sort_key(chain: ConversationChain) -> tuple[str, str]:
-    """Deterministic ASCII sort key shared 1-to-1 with native/src/dolly_sound_catalog.hpp."""
     speakers = " & ".join(chain.heroes) if len(chain.heroes) > 1 else (
         chain.heroes[0] if chain.heroes else "Voiceline"
     )
@@ -231,7 +222,6 @@ def _build_chains(rows: tuple[SoundRow, ...]) -> tuple[ConversationChain, ...]:
             grouped.setdefault(row.convo_id, []).append(row)
     chains: list[ConversationChain] = []
     for chain_id, members in sorted(grouped.items()):
-        # Sort identically to native/src/dolly_sound_catalog.hpp so chain indices match 1-to-1.
         ordered = tuple(sorted(members, key=lambda r: (r.convo_turn, r.hero_key, r.id)))
         seen_keys: list[str] = []
         seen_names: list[str] = []
@@ -256,11 +246,9 @@ def _build_chains(rows: tuple[SoundRow, ...]) -> tuple[ConversationChain, ...]:
 
 def _finalize_catalog(vpk: str, size: int, mtime_ns: int, rows: list[SoundRow]) -> SoundCatalog:
     row_tuple = tuple(rows)
-    # Deduplicate hero aliases that map to the same display name (e.g. atlas + abrams -> Abrams).
     by_display: dict[str, str] = {}
     for r in row_tuple:
         key_d = r.hero_name.casefold()
-        # Prefer the VO hero key when present so conversation lookups stay natural.
         if key_d not in by_display or r.category == "Voicelines":
             by_display[key_d] = r.hero_name
     heroes = tuple(sorted(((name.casefold(), name) for name in by_display.values()),
@@ -271,7 +259,6 @@ def _finalize_catalog(vpk: str, size: int, mtime_ns: int, rows: list[SoundRow]) 
 
 
 def load_vo_transcripts(vpk_path) -> dict[str, str]:
-    """Load official offline VO transcripts beside ``pak01_dir.vpk`` (zero network)."""
     vpk = Path(vpk_path)
     loc_file = vpk.parent.joinpath(*_VO_LOC_REL)
     if not loc_file.is_file():
@@ -321,7 +308,6 @@ def _lookup_transcript(transcripts: dict[str, str], stem: str) -> str:
         if hit:
             return hit
         cur = base
-    # Strip trailing variant/alt suffixes (e.g. _alt_01, _02) only when the base stem exists.
     for _ in range(6):
         cut = cur.rfind("_")
         if cut <= 0:
@@ -334,7 +320,6 @@ def _lookup_transcript(transcripts: dict[str, str], stem: str) -> str:
 
 
 def scan(vpk_path) -> SoundCatalog:
-    """Walk the stock VPK directory tree and build the sound catalog (no payload reads)."""
     vpk = Path(vpk_path)
     if vpk.name.casefold() != vpk_models.STOCK_VPK_NAME:
         raise ValueError("The sound catalog reads only the stock pak01_dir.vpk")
@@ -399,7 +384,6 @@ def write_index(catalog: SoundCatalog, cache_dir=None) -> Path:
 
 
 def read_index(cache_dir=None) -> SoundCatalog | None:
-    """Parse ``vpk_sounds.idx``; return ``None`` when missing or malformed."""
     root = Path(cache_dir) if cache_dir is not None else default_cache_dir()
     idx = root / INDEX_NAME
     try:
@@ -450,7 +434,6 @@ _MEM_CACHE: dict[tuple[str, int, int], SoundCatalog] = {}
 
 
 def load_or_scan(vpk_path=None, *, cache_dir=None) -> SoundCatalog:
-    """Return the cached stock sound catalog, rebuilding automatically when the VPK changes."""
     if vpk_path is None:
         from . import launcher
         game = launcher.discover_game()
@@ -498,7 +481,6 @@ def search(
     hero_key: str = "",
     limit: int | None = 500,
 ) -> list[SoundRow]:
-    """Filter indexed sounds by category, hero (key or display name), and search query."""
     if category not in CATEGORY_FILTERS:
         raise ValueError(f"Unknown sound category: {category!r}")
     hkey = str(hero_key or "").strip().casefold()
@@ -528,7 +510,6 @@ def search_conversations(
     hero_key: str = "",
     limit: int | None = 300,
 ) -> list[ConversationChain]:
-    """Filter multi-turn hero conversation chains by participating hero and query."""
     hkey = str(hero_key or "").strip().casefold()
     tokens = str(query or "").casefold().split()
     out: list[ConversationChain] = []
@@ -619,7 +600,6 @@ def drop_sound_to_track(
     bus: str | None = None,
     gain_db: float = 0.0,
 ) -> dict | None:
-    """Add one extracted VPK sound to ``project.anim_audio`` on its bus (Voice / SFX)."""
     chosen_bus = bus if bus in anim_audio.AUDIO_BUSES else row.default_bus
     label = f"{row.hero_name}: {row.name}"[:128]
     return anim_audio.add_clip(
@@ -642,7 +622,6 @@ def drop_conversation_to_track(
     turn_gap_s: float = 0.25,
     gain_db: float = 0.0,
 ) -> dict | None:
-    """Stagger every turn of a hero conversation sequentially onto the ``voice`` bus."""
     cursor = max(0.0, float(start_s))
     gap = max(0.0, min(5.0, float(turn_gap_s)))
     current = track

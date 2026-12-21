@@ -13,7 +13,6 @@ import sys
 import time
 
 from .launch_errors import LaunchError
-# Compatibility exports for existing cleanup callers.
 from .file_ops import _plain_path, _plain_ancestors
 from .keyvalues import _parse, _named
 
@@ -21,8 +20,6 @@ from .keyvalues import _parse, _named
 OWNER = "Deadlock Dolly"
 PREFIX = "citadel_dolly_"
 _CAPTURE_BIN = "cvar_unlocker/bin/win64/"
-# The player layer capture writes bounded diagnostic artifacts beside the
-# deployed DLL; they are ours and are removed with the rest of the session.
 GENERATED_FILES = frozenset({
     ".dolly-session.json", "cvar_unlocker/bin/win64/server.dll",
     "cvar_unlocker/bin/win64/dolly_cvar_unlocker.dll",
@@ -52,18 +49,12 @@ GENERATED_DIRS = frozenset({
     "cvar_unlocker", "cvar_unlocker/bin", "cvar_unlocker/bin/win64",
     "cvar_unlocker/maps", "session-files",
 })
-# The game writes its own assertion/crash reports into the addon root it was
-# given as a search path. Their names are engine-chosen, so the whole directory
-# is treated as session output rather than enumerated file by file.
 GENERATED_TREES = frozenset({"cvar_unlocker/rpt"})
 _STEAM_CACHE = re.compile(r"session-files/cache_[0-9]{1,20}\.soc")
-# file_ops._atomic_write's own temporary, left by a crash while Dolly wrote
-# its marker or deployed its editing cfg files.
 _ATOMIC_TEMP = re.compile(r"(cvar_unlocker/cfg/)?\.dolly-write-[A-Za-z0-9_]{1,32}\.tmp")
 
 
 def _holds_user_files(session_files: Path) -> bool:
-    """Whether the session write folder holds anything besides the Steam cache."""
     return any(not (entry.is_file() and _STEAM_CACHE.fullmatch("session-files/" + entry.name))
                for entry in session_files.iterdir())
 
@@ -88,7 +79,6 @@ def _marker(overlay: Path, paths, session_dir: Path | None = None) -> dict:
         if (not recorded_session.is_absolute() or recorded_session.parent.name != "logs"
                 or recorded_session.name != overlay.name[len(PREFIX):]):
             raise ValueError("unexpected session directory")
-        # The same logs/<id> session, also after the Dolly folder was moved.
         if session_dir is not None and (recorded_session.name != session_dir.name
                                         or session_dir.resolve().parent.name != "logs"):
             raise ValueError("session directory mismatch")
@@ -102,7 +92,6 @@ def _marker(overlay: Path, paths, session_dir: Path | None = None) -> dict:
 
 
 def _mount_is_referenced(paths, overlay: Path) -> bool:
-    """Read actual SearchPaths, including conditions and wildcard mounts."""
     if not _plain_path(paths.gameinfo):
         raise LaunchError("Linked gameinfo.gi was left untouched during temporary-file cleanup.")
     try:
@@ -128,12 +117,6 @@ def _mount_is_referenced(paths, overlay: Path) -> bool:
 
 
 def _interrupted_removal(overlay: Path, paths) -> bool:
-    """Report an empty, unmounted plugin directory whose marker is already gone.
-
-    The marker is deleted just before the directory itself, so a removal that
-    raced another cleanup or found the directory still held open stops here.
-    An empty directory holds nothing to protect.
-    """
     try:
         return (_owned_location(overlay, paths) and overlay.is_dir() and not any(overlay.iterdir())
                 and not _mount_is_referenced(paths, overlay))
@@ -142,14 +125,13 @@ def _interrupted_removal(overlay: Path, paths) -> bool:
 
 
 def remove_overlay(overlay: Path, paths, session_dir: Path | None = None) -> bool:
-    """Caller must first establish game exit. Unknown contents are never deleted."""
     if not overlay.exists() and not overlay.is_symlink():
         return False
     try:
         marker_record = _marker(overlay, paths, session_dir)
     except LaunchError:
         if not overlay.exists():
-            return False  # The editor's exit thread may have finished first.
+            return False
         if not _interrupted_removal(overlay, paths):
             raise
         try:
@@ -160,8 +142,6 @@ def remove_overlay(overlay: Path, paths, session_dir: Path | None = None) -> boo
     if _mount_is_referenced(paths, overlay):
         raise LaunchError(f"The game still references {overlay.name}; its temporary files were left intact. "
                           "Recover the game configuration before starting Deadlock normally.")
-    # Inspect every entry before deleting anything. In particular, rmtree must
-    # not follow a replaced cvar_unlocker directory or remove extra user files.
     files: list[Path] = []
     directories: list[Path] = []
     generated_files = set(GENERATED_FILES)
@@ -191,9 +171,6 @@ def remove_overlay(overlay: Path, paths, session_dir: Path | None = None) -> boo
             if not plain:
                 raise LaunchError(f"Temporary plugin directory contains a link; left untouched: {child}")
             if any(relative == root or relative.startswith(root + "/") for root in generated_trees):
-                # Plain entries below a known report directory are game output
-                # from this session; they were never user files. Traversal
-                # still happens through the same plain-path check above.
                 if child.is_dir():
                     directories.append(child)
                     pending.append(child)
@@ -201,17 +178,12 @@ def remove_overlay(overlay: Path, paths, session_dir: Path | None = None) -> boo
                     files.append(child)
                     removed_reports.append(relative)
             elif child.is_file() and _STEAM_CACHE.fullmatch(relative):
-                # The game's own Steam item cache for this session, rewritten on
-                # every start. It is session output, not user data.
                 files.append(child)
             elif child.is_dir() and relative == "cvar_unlocker/save" and not any(child.iterdir()):
-                directories.append(child)  # Created empty by the game.
+                directories.append(child)
             elif ((child.is_dir() and relative == "cvar_unlocker/replays") or
                     (child.is_file() and relative == "cvar_unlocker/panorama_debugger.cfg") or
                     (child.is_dir() and relative == "session-files" and _holds_user_files(child))):
-                # Sessions can leave replay/settings data in the temporary mount.
-                # It is not ours to delete or traverse. Ownership and actual
-                # SearchPaths were verified above. Inspect other entries too.
                 preserved_artifact = child
             elif child.is_dir() and relative in generated_dirs:
                 directories.append(child)
@@ -221,11 +193,6 @@ def remove_overlay(overlay: Path, paths, session_dir: Path | None = None) -> boo
             elif not child.exists():
                 continue
             else:
-                # Never delete it, but never hold the next launch hostage
-                # either: the mount is unmounted and belongs to a finished
-                # session, so Dolly removes its own files, keeps this one, and
-                # says so. The ownership marker stays so a later cleanup can
-                # still recognise the mount.
                 preserved_unknown.append(relative)
     if preserved_artifact is not None:
         logging.getLogger(__name__).warning(
@@ -244,8 +211,6 @@ def remove_overlay(overlay: Path, paths, session_dir: Path | None = None) -> boo
         except FileNotFoundError:
             pass
         except OSError:
-            # A generated parent can still hold a preserved unrecognised entry;
-            # that is expected only on the preserve-and-continue path.
             if not preserved_unknown:
                 raise
     if preserved_unknown:
@@ -264,8 +229,6 @@ def remove_overlay(overlay: Path, paths, session_dir: Path | None = None) -> boo
     except FileNotFoundError:
         pass
     except OSError:
-        # A late file or held-open directory can defeat the final rmdir.
-        # Retain ownership evidence so a later preflight can preserve new files.
         if overlay.is_dir() and _plain_ancestors(overlay) and not marker.exists():
             from .file_ops import _atomic_write
             _atomic_write(marker, (json.dumps(marker_record, indent=2) + "\n").encode("utf-8"))
@@ -278,7 +241,6 @@ def remove_overlay(overlay: Path, paths, session_dir: Path | None = None) -> boo
 
 
 def recover_orphans(paths, game_is_running=None) -> list[str]:
-    """Find mounts made by an older/moved copy of Dolly in this installation."""
     from .gameinfo_transaction import load_record as _load_record
     from .session_recovery import restore_session_configs as _restore_session_configs
     from .session_recovery import game_config_lock
@@ -295,7 +257,7 @@ def recover_orphans(paths, game_is_running=None) -> list[str]:
             try:
                 marker = _marker(overlay, paths)
             except LaunchError:
-                continue  # A name alone is not proof of ownership.
+                continue
             session = Path(marker["session_dir"])
             journal = session / "session.json"
             if journal.is_file():
@@ -306,8 +268,6 @@ def recover_orphans(paths, game_is_running=None) -> list[str]:
                         or record["original_sha256"] != marker["original_sha256"]):
                     continue
                 _restore_session_configs(session)
-            # Even if its old portable folder was deleted, a marked mount can be
-            # removed once the current gameinfo demonstrably does not reference it.
             if remove_overlay(overlay, paths, session):
                 recovered.append(str(session))
     return recovered
@@ -316,7 +276,6 @@ def recover_orphans(paths, game_is_running=None) -> list[str]:
 def _append_log(session_dir: Path, message: str) -> None:
     log = session_dir / "launch.log"
     try:
-        # Best effort, and never through a link like the rest of cleanup.
         if not _plain_ancestors(session_dir) or (os.path.lexists(log) and not _plain_path(log)):
             return
         with log.open("a", encoding="utf-8") as stream:
@@ -326,12 +285,6 @@ def _append_log(session_dir: Path, message: str) -> None:
 
 
 def start_waiter(session) -> None:
-    """Hand exact, wait-only process handles to a child that survives Dolly.
-
-    The child receives the launched game's handle and Dolly's own. It cleans
-    up only once the game has exited and Dolly is gone (closed, crashed or
-    killed); while Dolly is open, Dolly's own exit watcher does the cleanup.
-    """
     from .runtime import is_frozen
     if sys.platform != "win32":
         raise OSError("Detached game cleanup is available on Windows only.")
@@ -346,8 +299,6 @@ def start_waiter(session) -> None:
     duplicate = ctypes.c_void_p()
     owner = ctypes.c_void_p()
     own_process = api.GetCurrentProcess()
-    # Popen owns this actual process object; a PID lookup could instead select
-    # an unrelated process after Windows reused an exited game's PID.
     if not api.DuplicateHandle(own_process, int(session.process._handle), own_process,
                                ctypes.byref(duplicate), 0x00100000, True, 0):
         raise ctypes.WinError(ctypes.get_last_error())
@@ -378,22 +329,15 @@ def start_waiter(session) -> None:
 
 
 def _already_clean(session_dir: Path) -> bool:
-    """Whether the Dolly that launched this session finished its own cleanup."""
     from .gameinfo_transaction import load_record as _load_record
     try:
         record = _load_record(session_dir)
         return record.get("config_state") == "restored" and not Path(record["overlay_dir"]).exists()
     except (OSError, ValueError, KeyError, LaunchError):
-        return False  # Mid-write or unreadable: keep waiting for Dolly.
+        return False
 
 
 def wait_and_cleanup(session_dir: Path, handle: int, owner: int = 0) -> int:
-    """Internal helper entry; no injection, console connection, or GUI startup.
-
-    Waits for the game. With ``owner`` (Dolly's own process handle) it then
-    leaves the cleanup to that Dolly while it is alive, and takes over only
-    when it is gone.
-    """
     from .gameinfo_transaction import load_record as _load_record
     from .session_recovery import restore_session_configs as _restore_session_configs
     from .game_installation import validate_game
@@ -401,7 +345,7 @@ def wait_and_cleanup(session_dir: Path, handle: int, owner: int = 0) -> int:
     try:
         if sys.platform != "win32" or handle <= 0:
             raise LaunchError("Invalid detached cleanup process handle.")
-        _load_record(session_dir)  # Validate before opening a log or waiting.
+        _load_record(session_dir)
         api = ctypes.WinDLL("kernel32", use_last_error=True)
         api.WaitForSingleObject.argtypes = [ctypes.c_void_p, ctypes.c_uint]
         api.WaitForSingleObject.restype = ctypes.c_uint
@@ -410,8 +354,6 @@ def wait_and_cleanup(session_dir: Path, handle: int, owner: int = 0) -> int:
         try:
             result = api.WaitForSingleObject(handle, 0xFFFFFFFF)
             if result == 0 and owner > 0:
-                # Two cleaners at once could lose Dolly's saved exit result and
-                # its diagnostics, so only one runs: Dolly while it is alive.
                 while (waited := api.WaitForSingleObject(owner, 1000)) == 0x102:
                     if _already_clean(session_dir):
                         return 0
@@ -436,7 +378,6 @@ def wait_and_cleanup(session_dir: Path, handle: int, owner: int = 0) -> int:
             record = _load_record(session_dir)
             paths = validate_game(Path(record["original_gameinfo"]).parent)
             overlay = Path(record["overlay_dir"])
-            # Windows may release loaded DLL files just after the process signal.
             for attempt in range(6):
                 try:
                     if remove_overlay(overlay, paths, session_dir):

@@ -48,13 +48,7 @@ BUNDLE_NAME = "dolly_owner_color_frame.bin"
 META_NAME = "dolly_owner_frame_meta.bin"
 BUNDLE_MAGIC = 0x314641524c4f4344
 MIN_FRAMES, MAX_FRAMES = 2, 2_000_000
-# The native capture supports 600 FPS output. Fixed-step divides that output
-# clock by Export speed, so 120 FPS at 0.1x asks the engine for 1200 frames/s
-# and cannot keep its shot-frame cadence. Keep the hard preflight at the
-# capture's supported ceiling; the status message still explains slower cases.
 MAX_ENGINE_FPS = 600.0
-# Keep small capture reports through deployment cleanup. Never include image
-# bundles, raw process/GPU events, or arbitrary files from the game directory.
 DIAGNOSTIC_NAMES = (STATUS_NAME, MARKER_NAME, PACING_NAME, "dolly_owner_stall.txt",
                     "dolly_owner_draws.txt", "dolly_owner_captures.txt",
                     "dolly_owner_producers.txt", "dolly_owner_frame_stats.txt",
@@ -63,7 +57,6 @@ DIAGNOSTIC_LIMIT = 64 * 1024
 
 
 def preserve_diagnostics(deployment: Path, session: Path) -> None:
-    """Best-effort bounded reports; failure must never block game cleanup."""
     for name in DIAGNOSTIC_NAMES:
         try:
             with (Path(deployment) / name).open("rb") as source:
@@ -123,7 +116,6 @@ def parse_scene_node_offset(layout_text: str) -> int:
 def marker_text(owner_offset: int, frames: int, back_offset: int = SCENE_NODE_FIELD_OFFSET,
                 *, fps: int = 60, request_id: str = "", speed: float = 1.0,
                 parent_offset: int | None = None) -> str:
-    """Marker for a players-only capture: no fixed handles, class-discovered."""
     offsets = (owner_offset, back_offset) if parent_offset is None else (owner_offset, back_offset, parent_offset)
     for value in offsets:
         if not _MIN_OFFSET <= value <= _MAX_OFFSET:
@@ -146,14 +138,11 @@ def marker_text(owner_offset: int, frames: int, back_offset: int = SCENE_NODE_FI
 
 
 def reference_frame_count(color_path: Path, fps: int) -> int:
-    """Require the completed color take's measured length before arming Players."""
     color_path = Path(color_path)
     sidecar = color_path.parent / "shot.json"
     try:
         if not color_path.is_file() or not 0 < sidecar.stat().st_size <= 40 * 1024 * 1024:
             raise ValueError("missing color take or invalid metadata size")
-        # Match the movie-audio reader's metadata budget, including frame rows.
-        # Bound the actual read too: a file can grow after stat().
         with sidecar.open("rb") as source:
             payload = source.read(40 * 1024 * 1024 + 1)
         if len(payload) > 40 * 1024 * 1024:
@@ -175,11 +164,6 @@ def reference_frame_count(color_path: Path, fps: int) -> int:
 
 
 def validate_engine_rate(fps: int, speed: float) -> float:
-    """Refuse a Players fixed-step clock the native capture cannot sustain.
-
-    A speed-curve shot passes its slowest effective speed
-    (``speed_curve.SpeedMap.min_speed``), the fastest engine clock it asks for.
-    """
     if type(fps) is not int or fps not in (30, 60, 120, 300, 600):
         raise RuntimeError("The Players layer needs a supported video FPS.")
     if not math.isfinite(speed) or not .05 <= speed <= 4:
@@ -195,13 +179,11 @@ def validate_engine_rate(fps: int, speed: float) -> float:
 
 
 def check_capture_space(deployment: Path, width: int, height: int, frames: int) -> int:
-    """Preflight the known raw bundle size on the game deployment's volume."""
     if (type(width) is not int or type(height) is not int or
             not 1 <= width <= 8192 or not 1 <= height <= 8192 or
             type(frames) is not int or not MIN_FRAMES <= frames <= MAX_FRAMES):
         raise RuntimeError("The Players layer needs the completed color take's capture dimensions.")
     required = frames * (64 + width * height * 8)
-    # Keep room for diagnostics and the filesystem; output MOV may be elsewhere.
     reserve = 1024 ** 3
     free = shutil.disk_usage(deployment).free
     if free < required + reserve:
@@ -219,7 +201,6 @@ def check_capture_space(deployment: Path, width: int, height: int, frames: int) 
 def begin_capture(deployment: Path, owner_offset: int, frames: int,
                   back_offset: int = SCENE_NODE_FIELD_OFFSET, *, fps: int = 60, speed: float = 1.0,
                   scratch_root=None, output=None, parent_offset: int | None = None) -> Path:
-    """Write the capture marker beside the deployed native DLL."""
     marker = Path(deployment) / MARKER_NAME
     temporary = marker.with_name(marker.name + ".tmp")
     request_id = uuid.uuid4().hex
@@ -242,7 +223,6 @@ def begin_capture(deployment: Path, owner_offset: int, frames: int,
             pass
         os.replace(temporary, marker)
     except Exception:
-        # The marker was never published, so native never saw this folder.
         try:
             temporary.unlink(missing_ok=True)
         except OSError:
@@ -254,13 +234,6 @@ def begin_capture(deployment: Path, owner_offset: int, frames: int,
 
 
 def request_stop(deployment: Path) -> Path:
-    """Ask a running capture to finish now, at the frames it already sealed.
-
-    The take can end before the frame cap (a replay returning to the hideout,
-    a stopped recording), so the recorder drops this file and the capture
-    drains its captured frames instead of waiting out its budget. Incomplete
-    shot captures are reported as failed rather than encoded at a shorter duration.
-    """
     stop = Path(deployment) / STOP_NAME
     temporary = stop.with_name(stop.name + ".tmp")
     temporary.write_text("stop\n", encoding="ascii")
@@ -269,7 +242,6 @@ def request_stop(deployment: Path) -> Path:
 
 
 def capture_request_id(deployment: Path) -> str:
-    """Pin the capture identity before asking its native owner to stop."""
     text = (Path(deployment) / MARKER_NAME).read_text(encoding="ascii")
     match = re.search(r"\brequest ([0-9a-f]{32})(?=\s|$)", text)
     if not match:
@@ -278,7 +250,6 @@ def capture_request_id(deployment: Path) -> str:
 
 
 def capture_pacing(deployment: Path, request_id: str | None) -> dict:
-    """Read bounded progress for exactly the armed request, never another take."""
     if not isinstance(request_id, str) or not re.fullmatch(r'[0-9a-f]{32}', request_id):
         return {}
     try:
@@ -312,13 +283,13 @@ def capture_status(deployment: Path, *, request_id: str | None = None) -> str:
     text = path.read_text(encoding="ascii", errors="replace").strip()
     lines = text.splitlines()
     if request_id is not None and "request " + request_id not in lines:
-        return ""  # A removed/replaced marker cannot authorize another take's status.
+        return ""
     marker = Path(deployment) / MARKER_NAME
     if marker.is_file():
         marker_text_raw = marker.read_text(encoding="ascii")
         match = re.search(r" request ([0-9a-f]{32})", marker_text_raw)
         if match and "request " + match[1] not in lines:
-            return ""  # Never accept another take's status/bundle.
+            return ""
         if marker_text_raw.startswith('color-sequence-v4 '):
             requested = re.search(r' scratch ([0-9a-f]+)', marker_text_raw)
             if text.startswith(('armed', 'complete')) and (not requested or 'scratch ' + requested[1] not in lines):
@@ -328,7 +299,6 @@ def capture_status(deployment: Path, *, request_id: str | None = None) -> str:
 
 def wait_for_capture(deployment: Path, *, timeout: float = 240.0,
                      request_id: str | None = None) -> str:
-    """Bounded wait for the native capture to finish; never blocks forever."""
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         status = capture_status(deployment, request_id=request_id)
@@ -339,7 +309,6 @@ def wait_for_capture(deployment: Path, *, timeout: float = 240.0,
 
 
 def iter_frames(bundle: Path):
-    """Yield (width, height, premultiplied RGBA half-float bytes) per frame."""
     with Path(bundle).open("rb") as source:
         while True:
             header = source.read(64)
@@ -412,9 +381,6 @@ def encode_bundle(ffmpeg: Path, bundle: Path, output: Path, *, fps: int = 60,
     monitor = None
     try:
         with tempfile.TemporaryFile() as errors:
-            # FFmpeg is a separate runtime, including when shipped beside Dolly.
-            # Do not inherit the frozen editor's DLL search path or open a console
-            # window whose Close button can terminate the encoder mid-stream.
             with external_program_environment() as environment:
                 process = subprocess.Popen(
                     command, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
@@ -446,9 +412,6 @@ def encode_bundle(ffmpeg: Path, bundle: Path, output: Path, *, fps: int = 60,
                 process.stdin.close()
                 code = process.wait(timeout=120)
             except (OSError, subprocess.TimeoutExpired) as exc:
-                # A Windows pipe write can raise EINVAL when the reader exits.
-                # Give the exited reader time to publish its real exit status;
-                # killing it first can replace that evidence with our kill code.
                 try:
                     code = process.wait(timeout=1)
                     stopped = False
@@ -495,7 +458,6 @@ def _encode_failure(errors, code: int, cause=None, *, stopped: bool = False) -> 
 
 
 def cleanup_capture(deployment: Path, layer_dir: Path) -> list[str]:
-    """Delete only known completed-take intermediates, never folders recursively."""
     from . import player_scratch
     data_dir = player_scratch.from_marker(deployment)
     failures = []
@@ -523,7 +485,6 @@ def cleanup_capture(deployment: Path, layer_dir: Path) -> list[str]:
     if data_dir != Path(deployment) and not failures:
         try:
             player_scratch.update(data_dir, 'completed')
-            # Leave ownership intact if there are unexpected files; never recurse.
             if {p.name for p in data_dir.iterdir()} == {player_scratch.OWNER, player_scratch.MANIFEST}:
                 (data_dir/player_scratch.MANIFEST).unlink()
                 (data_dir/player_scratch.OWNER).unlink()

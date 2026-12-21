@@ -54,7 +54,6 @@ class CatalogSchemaError(ValueError):
 
 @dataclass(frozen=True)
 class RosterEntry:
-    """One player/hero participant stored for an indexed demo."""
 
     player_id: int = 0
     player_name: str = ""
@@ -64,7 +63,6 @@ class RosterEntry:
 
 @dataclass(frozen=True)
 class MomentEvent:
-    """One searchable highlight moment inside a demo."""
 
     kind: str
     tick: int
@@ -77,7 +75,6 @@ class MomentEvent:
 
 @dataclass(frozen=True)
 class DemoRecord:
-    """Stored metadata and roster summary for one indexed demo."""
 
     sha256: str
     demo_path: str
@@ -97,7 +94,6 @@ class DemoRecord:
 
 @dataclass(frozen=True)
 class MomentMatch:
-    """One search result joining a moment with its parent demo metadata."""
 
     moment_id: int
     demo_sha256: str
@@ -117,12 +113,11 @@ class MomentMatch:
 
 @dataclass(frozen=True)
 class IndexResult:
-    """Outcome of indexing a single replay file."""
 
     demo_path: str
     sha256: str
-    status: str  # "indexed" | "skipped" | "failed"
-    event_source: str  # "cache" | "indexer" | "metadata" | "none"
+    status: str
+    event_source: str
     moment_count: int = 0
     roster_count: int = 0
     error: str = ""
@@ -130,7 +125,6 @@ class IndexResult:
 
 @dataclass(frozen=True)
 class BatchIndexSummary:
-    """Aggregate result of indexing a folder of replay files."""
 
     indexed: int
     skipped: int
@@ -141,7 +135,6 @@ class BatchIndexSummary:
 
 @dataclass(frozen=True)
 class CatalogStats:
-    """Summary counters and SQLite configuration for the catalog."""
 
     schema_version: int
     demo_count: int
@@ -166,7 +159,6 @@ class _ParsedDemoPayload:
 
 
 def default_catalog_path() -> Path:
-    """Return the default ``replay_catalog.db`` location under Dolly app data."""
     return settings_path().parent / CATALOG_FILENAME
 
 
@@ -175,7 +167,6 @@ def _now_utc() -> str:
 
 
 def compute_sha256(path: str | Path) -> str:
-    """Stream-compute the lowercase hex SHA-256 digest of a replay file."""
     with Path(path).open("rb") as handle:
         if hasattr(hashlib, "file_digest"):
             return hashlib.file_digest(handle, "sha256").hexdigest()
@@ -231,11 +222,9 @@ def _synthesize_moments_from_kills(
     players: Mapping[int, str],
     tick_rate: float,
 ) -> tuple[MomentEvent, ...]:
-    """Derive ``kill_streak`` and ``teamfight`` moments from raw kill events."""
     rate = tick_rate if tick_rate > 0 else DEFAULT_TICK_RATE
     moments: list[MomentEvent] = []
 
-    # Group credited player kills by killer to detect multi-kill streaks.
     by_killer: dict[int, list[int]] = defaultdict(list)
     for tick, killer, victim in kills:
         if killer != 0 and killer != victim:
@@ -273,7 +262,6 @@ def _synthesize_moments_from_kills(
                 score=float(len(chain)),
             ))
 
-    # Cluster nearby kills across all players to detect teamfights.
     gap_ticks = _TEAMFIGHT_GAP_S * rate
     sorted_kills = sorted(kills, key=lambda item: item[0])
     cluster: list[tuple[int, int, int]] = []
@@ -346,7 +334,6 @@ def _parse_events_document(raw_bytes: bytes, demo_path: Path, *, source: str) ->
             event_source=source,
         )
 
-    # Parse rich catalog JSON format.
     tick_rate = _safe_float(doc.get("tick_rate"), DEFAULT_TICK_RATE, minimum=1.0)
     total_ticks = _safe_int(doc.get("total_ticks"), 0)
     duration_s = _safe_float(doc.get("duration_s"), 0.0)
@@ -400,7 +387,6 @@ def _parse_events_document(raw_bytes: bytes, demo_path: Path, *, source: str) ->
                 score=score,
             ))
 
-    # Synthesize from raw kills if a rich document provided kills without moments.
     if not parsed_moments and isinstance(doc.get("kills"), list):
         players_map = {entry.player_id: (entry.hero or entry.player_name) for entry in roster_entries}
         raw_kills: list[tuple[int, int, int]] = []
@@ -432,7 +418,6 @@ def _run_native_indexer(
     *,
     cancel_event: threading.Event | None = None,
 ) -> _ParsedDemoPayload | None:
-    """Run ``DollyReplayIndex.exe`` when available; return None on fallback or cancel."""
     helper = indexer_path
     if helper is None:
         try:
@@ -521,8 +506,6 @@ def _extract_demo_payload(
     indexer_path: Path | None = None,
     cancel_event: threading.Event | None = None,
 ) -> _ParsedDemoPayload:
-    """Extract replay metadata and events: cached JSON -> native indexer -> metadata fallback."""
-    # Tier 1: cached .dolly-events.json sidecar beside the demo.
     for candidate in _events_cache_candidates(demo_path):
         try:
             if candidate.is_file():
@@ -530,13 +513,11 @@ def _extract_demo_payload(
         except (OSError, ValueError, TypeError, KeyError, UnicodeDecodeError) as exc:
             LOG.warning("Cached replay events %s could not be parsed: %s", candidate, exc)
 
-    # Tier 2: native DollyReplayIndex.exe if present and enabled.
     if use_indexer:
         indexed = _run_native_indexer(demo_path, indexer_path, cancel_event=cancel_event)
         if indexed is not None:
             return indexed
 
-    # Tier 3: graceful metadata-only fallback (offline synthetic/mock demos).
     return _ParsedDemoPayload(
         match_id=_infer_match_id(demo_path),
         map_name="",
@@ -550,7 +531,6 @@ def _extract_demo_payload(
 
 
 class ReplayCatalog:
-    """Offline WAL-mode SQLite index of replays, rosters, and highlight moments."""
 
     def __init__(self, db_path: str | Path | None = None) -> None:
         self._lock = threading.RLock()
@@ -574,7 +554,6 @@ class ReplayCatalog:
         self.close()
 
     def close(self) -> None:
-        """Close the underlying SQLite connection and release file handles."""
         with self._lock:
             if self._conn is not None:
                 self._conn.close()
@@ -679,7 +658,6 @@ class ReplayCatalog:
         indexer_path: str | Path | None = None,
         cancel_event: threading.Event | None = None,
     ) -> IndexResult:
-        """Index one ``.dem`` file, skipping already-indexed SHA-256 hashes unless ``force=True``."""
         resolved = Path(demo_path).expanduser().resolve()
         if not resolved.is_file():
             raise FileNotFoundError(f"Demo file not found: {resolved}")
@@ -688,7 +666,6 @@ class ReplayCatalog:
         size_bytes = int(info.st_size)
         mtime_ns = int(info.st_mtime_ns)
 
-        # Fast-path unchanged file check avoids hashing 150-300 MB demos on re-index.
         if not force:
             with self._lock:
                 conn = self._require_conn()
@@ -725,7 +702,6 @@ class ReplayCatalog:
 
         sha256 = compute_sha256(resolved)
 
-        # Deduplicate by SHA-256 before parsing events or launching the indexer.
         with self._lock:
             conn = self._require_conn()
             existing = conn.execute(
@@ -733,7 +709,6 @@ class ReplayCatalog:
                 (sha256,),
             ).fetchone()
             if existing is not None and not force:
-                # Keep path fresh if the original file moved, without re-indexing.
                 if existing["demo_path"] != str(resolved) and not Path(existing["demo_path"]).exists():
                     with conn:
                         conn.execute(
@@ -773,7 +748,6 @@ class ReplayCatalog:
             )
         indexed_utc = _now_utc()
 
-        # Upsert demo, roster, and moments atomically in one transaction.
         with self._lock:
             conn = self._require_conn()
             with conn:
@@ -859,7 +833,6 @@ class ReplayCatalog:
         cancel_event: threading.Event | None = None,
         max_workers: int | None = None,
     ) -> BatchIndexSummary:
-        """Batch-index every ``.dem`` replay in ``folder`` (skipping stream stubs)."""
         root = Path(folder).expanduser().resolve()
         if not root.is_dir():
             raise FileNotFoundError(f"Replay folder not found: {root}")
@@ -972,7 +945,6 @@ class ReplayCatalog:
         demo_sha256: str | None = None,
         limit: int = 50,
     ) -> list[MomentMatch]:
-        """Search indexed moments by text query, hero, kind, map, match, or demo hash."""
         bounded_limit = max(1, min(1000, int(limit)))
         clauses: list[str] = []
         params: list[Any] = []
@@ -1047,7 +1019,6 @@ class ReplayCatalog:
         ]
 
     def get_demo(self, sha256: str) -> DemoRecord | None:
-        """Fetch one indexed demo record including its roster and moment count."""
         key = str(sha256).strip().lower()
         with self._lock:
             conn = self._require_conn()
@@ -1093,7 +1064,6 @@ class ReplayCatalog:
         hero: str | None = None,
         limit: int = 100,
     ) -> list[DemoRecord]:
-        """List indexed demos, optionally filtered by map or roster hero."""
         bounded_limit = max(1, min(1000, int(limit)))
         clauses: list[str] = []
         params: list[Any] = []
@@ -1124,7 +1094,6 @@ class ReplayCatalog:
         return records
 
     def remove_demo(self, sha256: str) -> bool:
-        """Delete a demo and cascade-remove its roster and moments; return True if removed."""
         key = str(sha256).strip().lower()
         with self._lock:
             conn = self._require_conn()
@@ -1133,7 +1102,6 @@ class ReplayCatalog:
                 return cursor.rowcount > 0
 
     def stats(self) -> CatalogStats:
-        """Return aggregate counts, per-kind breakdown, per-map counts, and journal mode."""
         with self._lock:
             conn = self._require_conn()
             demo_count = int(conn.execute("SELECT COUNT(*) FROM demos").fetchone()[0])

@@ -36,7 +36,6 @@ OP_CONT, OP_TEXT, OP_BINARY, OP_CLOSE, OP_PING, OP_PONG = 0x0, 0x1, 0x2, 0x8, 0x
 DATA_OPCODES = frozenset({OP_CONT, OP_TEXT, OP_BINARY})
 CONTROL_OPCODES = frozenset({OP_CLOSE, OP_PING, OP_PONG})
 MAX_HEADER_BYTES = 16 * 1024
-# Frames in one fragmented message; zero-byte continuations still cost a list slot.
 MAX_FRAGMENTS = 1024
 USER_AGENT = "DeadlockDolly-Collab/1"
 CLOSE_ABNORMAL = 1006
@@ -65,7 +64,6 @@ class _FrameError(WebSocketError):
 
 
 class CollabError(Exception):
-    """The room refused us: ``code`` is a collab_protocol E_* value."""
 
     def __init__(self, code: str, message: str, close_code: int | None = None):
         super().__init__(f"{code}: {message}")
@@ -73,8 +71,6 @@ class CollabError(Exception):
         self.message = message
         self.close_code = close_code
 
-
-# Frames ----------------------------------------------------------------------------
 
 def accept_key(key: str) -> str:
     return base64.b64encode(hashlib.sha1((key + WS_GUID).encode("ascii")).digest()).decode("ascii")
@@ -110,7 +106,6 @@ def encode_frame(opcode: int, payload: bytes, *, fin: bool = True, mask: bool = 
 
 async def read_frame(reader: asyncio.StreamReader, *, max_size: int,
                      expect_masked: bool) -> tuple[bool, int, bytes]:
-    """Read one frame: (fin, opcode, unmasked payload). Raises _FrameError."""
     b0, b1 = await reader.readexactly(2)
     fin, rsv, opcode = bool(b0 & 0x80), b0 & 0x70, b0 & 0x0F
     masked, length = bool(b1 & 0x80), b1 & 0x7F
@@ -137,7 +132,6 @@ async def read_frame(reader: asyncio.StreamReader, *, max_size: int,
 
 
 def _close_payload(code: int, reason: str) -> bytes:
-    # 125-byte control payload minus the code; never cut a character in half.
     data = reason.encode("utf-8")[:123].decode("utf-8", "ignore").encode("utf-8")
     return struct.pack("!H", code) + data
 
@@ -150,12 +144,6 @@ def _parse_close(payload: bytes) -> tuple[int, str]:
 
 
 class WebSocket:
-    """One RFC 6455 connection after the handshake.
-
-    ``recv`` returns whole messages (str for text, bytes for binary), reassembling
-    fragments, answering pings and completing the close handshake. Only one task
-    should call ``recv`` at a time; sends may come from any task.
-    """
 
     def __init__(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter, *,
                  client: bool, max_size: int = cp.MAX_FRAME_BYTES):
@@ -189,7 +177,6 @@ class WebSocket:
         return encode_frame(opcode, payload, fin=fin, mask=self.client)
 
     async def send_frame(self, opcode: int, payload: bytes, *, fin: bool = True) -> None:
-        """Send one raw frame (for tests and for callers doing their own fragmenting)."""
         async with self._write_lock:
             if self._close_sent:
                 raise ConnectionClosed(self.close_code or CLOSE_ABNORMAL, self.close_reason)
@@ -279,12 +266,10 @@ class WebSocket:
                 await self._fail(cp.CLOSE_INVALID_DATA, "text message is not UTF-8")
 
     async def _fail(self, code: int, reason: str):
-        # After a framing error the stream cannot be trusted: no close reply wait.
         await self.close(code, reason, timeout=0)
         raise ConnectionClosed(code, reason)
 
     async def close(self, code: int = cp.CLOSE_NORMAL, reason: str = "", *, timeout: float = 2.0) -> None:
-        """Start (or finish) the close handshake, then drop the TCP connection."""
         if not self._close_sent and not self._closed.is_set():
             self._close_sent = True
             if self.close_code is None:
@@ -300,7 +285,6 @@ class WebSocket:
         self._finish(self.close_code or code, self.close_reason or reason)
 
     async def _read_until_close(self) -> None:
-        """With no reader running, read (and drop) frames until the close reply."""
         while True:
             _, opcode, _ = await read_frame(self.reader, max_size=self.max_size, expect_masked=not self.client)
             if opcode == OP_CLOSE:
@@ -318,8 +302,6 @@ class WebSocket:
         with contextlib.suppress(Exception):
             await self.writer.wait_closed()
 
-
-# Handshake -------------------------------------------------------------------------
 
 def _parse_headers(lines: list[str]) -> dict[str, str]:
     headers: dict[str, str] = {}
@@ -379,7 +361,6 @@ def _http_response(status: str, body: str = "", extra: Iterable[str] = ()) -> by
 
 async def server_handshake(reader: asyncio.StreamReader, writer: asyncio.StreamWriter
                            ) -> tuple[str, dict[str, str]] | None:
-    """Answer an upgrade request. Returns (path, headers), or None after an HTTP error."""
     try:
         head = await _read_head(reader)
         method, path, version = head[0].split(" ") if head and head[0].count(" ") == 2 else ("", "", "")
@@ -413,7 +394,6 @@ def _upgrade_response(key: str) -> bytes:
 
 
 def room_url(base: str, code: str) -> str:
-    """``wss://relay`` + ``dolly-ab3xyz`` -> ``wss://relay/room/AB3XYZ``."""
     return base.rstrip("/") + "/room/" + cp.normalize_room_code(code)
 
 
@@ -423,7 +403,6 @@ from .tls import ISRG_ROOT_X2_PEM as _ISRG_ROOT_X2_PEM, default_ssl_context as _
 async def connect_websocket(url: str, *, ssl_context: ssl.SSLContext | None = None,
                             max_size: int = cp.MAX_FRAME_BYTES, timeout: float = 10.0,
                             headers: dict[str, str] | None = None) -> WebSocket:
-    """Open a client WebSocket to a ws:// or wss:// URL."""
     parts = urlsplit(url)
     if parts.scheme not in ("ws", "wss") or not parts.hostname:
         raise ValueError(f"not a ws:// or wss:// URL: {url!r}")
@@ -431,7 +410,7 @@ async def connect_websocket(url: str, *, ssl_context: ssl.SSLContext | None = No
     port = parts.port or (443 if secure else 80)
     context = (ssl_context or _default_ssl_context()) if secure else None
     path = (parts.path or "/") + (f"?{parts.query}" if parts.query else "")
-    host_name = f"[{parts.hostname}]" if ":" in parts.hostname else parts.hostname  # IPv6 literal
+    host_name = f"[{parts.hostname}]" if ":" in parts.hostname else parts.hostname
     host_header = host_name if parts.port is None else f"{host_name}:{parts.port}"
 
     async def _open() -> WebSocket:
@@ -448,8 +427,6 @@ async def connect_websocket(url: str, *, ssl_context: ssl.SSLContext | None = No
     return await asyncio.wait_for(_open(), timeout)
 
 
-# Client ------------------------------------------------------------------------------
-
 FATAL_JOIN_CODES = frozenset({cp.E_BAD_PASSCODE, cp.E_ROOM_FULL, cp.E_BAD_VERSION, cp.E_NO_ROOM,
                               cp.E_ROOM_EXISTS, cp.E_BAD_REQUEST})
 HISTORY_LIMIT = 4096
@@ -459,12 +436,6 @@ _BARRIER_PREFIX = "b"
 
 @dataclass
 class _Request:
-    """One request awaiting its barrier pong; errors before that pong are its own.
-
-    ``replace`` marks the first piece of a replacing snapshot push; ``after``
-    collects room ops that arrive while it is in flight, to merge back over
-    the replaced confirmed state.
-    """
     barrier: str
     kind: str
     ops: list[CrdtOp] = field(default_factory=list)
@@ -472,7 +443,7 @@ class _Request:
     errors: list[dict] = field(default_factory=list)
     replace: bool = False
     after: list[CrdtOp] = field(default_factory=list)
-    dropped: bool = False          # the room refused the whole message
+    dropped: bool = False
 
     @property
     def accepted(self) -> list[CrdtOp]:
@@ -484,17 +455,6 @@ class _Request:
 
 
 class CollabWsClient:
-    """One peer in a collab room, over the relay or a LAN host.
-
-    The client keeps two replicas: ``document`` (what the user sees, including
-    optimistic local edits) and ``confirmed`` (only what the room is known to
-    hold). Each request is followed by a barrier ping; when its pong arrives
-    the request's surviving ops move into ``confirmed``, and keys the room
-    refused in between are restored from ``confirmed``.
-
-    Every room message is appended to ``history`` and queued for ``recv``;
-    ``wait_for`` scans history from a ``mark``.
-    """
 
     def __init__(self, url: str, room_code: str | None = None, *, name: str = "Player",
                  passcode: str | None = None, create: bool = False, map_name: str = "",
@@ -540,7 +500,6 @@ class CollabWsClient:
         self._request_lock = asyncio.Lock()
         self._tasks: list[asyncio.Task] = []
 
-    # Connection ------------------------------------------------------------------
     @property
     def connected(self) -> bool:
         return self.ws is not None and not self.ws.closed
@@ -562,7 +521,6 @@ class CollabWsClient:
         return [op for req in self._pending for op in req.ops if op.key not in req.rejected]
 
     async def connect(self, *, create: bool | None = None) -> dict:
-        """Open the socket, say hello and hydrate from the welcome. Returns it."""
         self.kicked = None
         self.closed = None
         ws = await connect_websocket(self.url, ssl_context=self.ssl_context, max_size=self.max_size,
@@ -640,12 +598,6 @@ class CollabWsClient:
             self.closed = (code, reason)
 
     async def reconnect(self, *, attempts: int = 5, base_delay: float = 0.25, max_delay: float = 5.0) -> dict:
-        """Join the room again with backoff.
-
-        The room gives a new peer id, so ops it never confirmed are restamped
-        and sent again. Refusals retrying cannot fix (wrong passcode, full or
-        missing room, kicked) raise CollabError at once.
-        """
         if self.kicked is not None:
             raise CollabError("kicked", self.kicked.get("reason") or "kicked by the host", cp.CLOSE_KICKED)
         if self.ws is not None:
@@ -670,14 +622,8 @@ class CollabWsClient:
         else:
             raise ConnectionError(f"could not reconnect to {self.url}: {last_error}")
         self._pending.clear()
-        # Start from the room's state, not from what we showed before the drop:
-        # the host may have replaced the stage, or demoted us, while we were
-        # away. Nothing has run since connect() hydrated (no await in between),
-        # so later welcome chunks still merge on top of this.
         self.document.replace_state(welcome.get("state") or {})
         if unconfirmed and self.can_edit:
-            # This peer's own timeline moves with its new id (``tl:<old>:*`` ->
-            # ``tl:<new>:*``): the room only lets a peer write its own lane.
             ops = [CrdtOp(_rekey_timeline(op.key, old_peer_id, self.peer_id or 0), self.document.clock.now(),
                           op.value, op.deleted) for op in unconfirmed]
             self.document.apply_ops(ops)
@@ -723,7 +669,6 @@ class CollabWsClient:
         self._queue.put_nowait(message)
         self._history_changed.set()
 
-    # Incoming ---------------------------------------------------------------------
     def _handle(self, message: dict) -> None:
         t = message["t"]
         try:
@@ -777,12 +722,6 @@ class CollabWsClient:
             return
         done, self._pending = self._pending[:index + 1], self._pending[index + 1:]
         reached, skipped = done[-1], done[:-1]
-        # The room answers every JSON ping in order, so a pong that overtakes
-        # earlier barriers means those pings never arrived (a rate limiter
-        # dropped them, say), and maybe their requests too. Nothing proves the
-        # room kept them: roll them back. Errors that came in meanwhile were
-        # pinned on the oldest request and may belong to this one, so then
-        # this one is rolled back as well.
         if skipped and any(req.errors for req in skipped):
             rollback, commit = done, []
         else:
@@ -793,7 +732,6 @@ class CollabWsClient:
         for req in commit:
             accepted = req.accepted
             if req.replace and not req.refused_whole:
-                # The room now holds exactly this piece plus what it merged since.
                 self.confirmed.replace_state({op.key: op.to_entry() for op in accepted})
                 self.confirmed.apply_ops(req.after)
             else:
@@ -808,14 +746,12 @@ class CollabWsClient:
         self._restore_keys(keys, None)
 
     def _restore_all(self) -> None:
-        """Show the room's state again, plus the edits still in flight."""
         self.document.replace_state(self.confirmed.export_state())
         self.document.apply_ops(self.pending_ops)
 
     def _restore_keys(self, keys: Iterable[str], req: _Request | None) -> None:
         for key in keys:
             self.document.restore_entry(key, self.confirmed.entry(key))
-            # Later edits of the key still in flight stay visible.
             for other in self._pending:
                 if other is not req:
                     self.document.apply_ops(op for op in other.ops if op.key == key and key not in other.rejected)
@@ -829,9 +765,8 @@ class CollabWsClient:
             uids = {cp.parse_uid(u) for u in err["uids"]}
             refused = {op.key for op in req.ops if cp.lock_uid_for_key(op.key) in uids}
         elif code == cp.E_STATE_FULL and not req.replace:
-            # An older room names no keys: only keys it did not hold were refused.
             refused = {op.key for op in req.ops if self.confirmed.entry(op.key) is None}
-        else:  # read_only, rate_limited, too_large, not_host: the whole message was dropped
+        else:
             refused = own
             req.dropped = True
         refused -= req.rejected
@@ -841,7 +776,6 @@ class CollabWsClient:
         elif refused:
             self._restore_keys(refused, req)
 
-    # Waiting ----------------------------------------------------------------------
     def mark(self) -> int:
         return self._history_base + len(self.history)
 
@@ -850,8 +784,6 @@ class CollabWsClient:
 
     async def wait_for(self, predicate: Callable[[dict], bool] | str, *, since: int = 0,
                        timeout: float = 5.0) -> dict:
-        """First message in history at or after ``since`` matching ``predicate``
-        (a callable, or a message type)."""
         if isinstance(predicate, str):
             kind = predicate
             predicate = lambda m: m.get("t") == kind  # noqa: E731
@@ -871,7 +803,6 @@ class CollabWsClient:
                 await asyncio.wait_for(self._history_changed.wait(), remaining)
 
     async def settled(self, timeout: float = 5.0) -> None:
-        """Wait until the room has answered every request sent so far."""
         loop = asyncio.get_running_loop()
         deadline = loop.time() + timeout
         while self._pending:
@@ -881,9 +812,7 @@ class CollabWsClient:
             with contextlib.suppress(asyncio.TimeoutError):
                 await asyncio.wait_for(self._history_changed.wait(), max(deadline - loop.time(), 0.001))
 
-    # Outgoing ---------------------------------------------------------------------
     async def send(self, message: dict) -> None:
-        """Send one message as is (no barrier)."""
         if self.ws is None:
             raise ConnectionClosed(CLOSE_ABNORMAL, "not connected")
         await self.ws.send_text(cp.encode_message(message, limit=self.max_size))
@@ -906,7 +835,6 @@ class CollabWsClient:
         return req
 
     async def send_ops(self, ops: Iterable[CrdtOp]) -> list[_Request]:
-        """Send ops as one or more op messages, each tracked until confirmed."""
         ops = list(ops)
         requests = []
         for chunk in cp.chunk_wire_ops([op.to_wire() for op in ops]):
@@ -931,7 +859,6 @@ class CollabWsClient:
         return op
 
     async def update_stage(self, new_state: dict) -> list[CrdtOp]:
-        """Diff our replica against ``new_state`` (flat or grouped) and send the ops."""
         self._require_edit()
         ops = self.document.local_update(new_state)
         if ops:
@@ -939,10 +866,8 @@ class CollabWsClient:
         return ops
 
     async def push_snapshot(self, *, replace: bool = False) -> int:
-        """Send the whole replica (host, or into an empty room). Returns message count."""
         pieces = cp.chunk_state(self.document.export_state())
         for i, piece in enumerate(pieces):
-            # Only a host's push replaces; the room merges anyone else's.
             first_replace = replace and i == 0 and self.is_host
             await self.request({"t": cp.T_SNAPSHOT_PUSH, "state": piece,
                                 **({"replace": True} if replace and i == 0 else {})},
@@ -1012,8 +937,6 @@ class CollabWsClient:
         await self.close()
 
 
-# LAN host ------------------------------------------------------------------------------
-
 _CLOSE = object()
 
 
@@ -1035,8 +958,8 @@ class _Peer:
     presence_sent: float = 0.0
     presence_pending: dict | None = None
     presence_timer: asyncio.TimerHandle | None = None
-    opened: float = 0.0            # loop time the socket was accepted
-    seq: int = 0                   # accept order (loop time is coarse on Windows)
+    opened: float = 0.0
+    seq: int = 0
     tokens: float = 0.0            # rate-limit bucket
     tokens_at: float = 0.0
     dropped: int = 0               # messages dropped in a row by the rate limit
@@ -1048,14 +971,12 @@ class _Peer:
 
 
 def _rekey_timeline(key: str, old_peer_id: int, new_peer_id: int) -> str:
-    """``tl:<old>:rest`` -> ``tl:<new>:rest``; every other key as it is."""
     if old_peer_id and new_peer_id and old_peer_id != new_peer_id and cp.timeline_owner(key) == old_peer_id:
         return f"{cp.TIMELINE_NAMESPACE}:{new_peer_id}:{key.split(':', 2)[2]}"
     return key
 
 
 def _op_bytes(op: CrdtOp) -> int:
-    """What one key costs against the room's state budget."""
     return len(op.key.encode("utf-8")) + cp.encoded_size(op.to_entry())
 
 
@@ -1072,12 +993,11 @@ class _Room:
         self.salt = ""
         self.passcode_hash = ""
         self.next_peer_id = 1
-        self.exists = False            # created by a host and not yet cleaned up
+        self.exists = False
         self.cleanup: asyncio.TimerHandle | None = None
         self.locks_sent: list = []
 
     def peers(self) -> list[_Peer]:
-        """Joined, live peers by peer id."""
         return sorted((p for p in self.sockets if p.joined and not p.gone), key=lambda p: p.peer_id)
 
     def find(self, peer_id: int) -> _Peer | None:
@@ -1098,14 +1018,12 @@ class _Room:
         return {"t": cp.T_LOCKS, "locks": locks}
 
     def fits(self, op: CrdtOp) -> bool:
-        """Whether the state stays within the key and byte limits with ``op`` in it."""
         held = self.sizes.get(op.key)
         if held is None and len(self.sizes) >= cp.MAX_STATE_KEYS:
             return False
         return self.state_bytes - (held or 0) + _op_bytes(op) <= cp.MAX_STATE_BYTES
 
     def apply(self, op: CrdtOp) -> bool:
-        """Merge one op, keeping the size accounting. True iff it won."""
         if not self.doc.apply_op(op):
             return False
         size = _op_bytes(op)
@@ -1114,7 +1032,6 @@ class _Room:
         return True
 
     def reset(self, ops: Iterable[CrdtOp] = ()) -> None:
-        """Make the state exactly ``ops`` (a new room or a replacing snapshot)."""
         self.doc.replace_state({})
         self.sizes = {}
         self.state_bytes = 0
@@ -1123,14 +1040,6 @@ class _Room:
 
 
 class CollabLanServer:
-    """LAN / direct host for collab rooms at ``ws://<host>:<port>/room/<code>``.
-
-    Room rules follow the relay: a ``hello`` with ``create`` opens the room
-    (or reclaims an empty one with the same passcode) and makes its sender
-    host; others join with the room's default role. When the host leaves, the
-    first editor (else the first peer) becomes host. An empty room keeps its
-    state for ``idle_cleanup_s``.
-    """
 
     def __init__(self, host: str = "0.0.0.0", port: int = cp.DEFAULT_LAN_PORT, *,
                  ssl_context: ssl.SSLContext | None = None, max_peers: int = cp.MAX_PEERS,
@@ -1171,7 +1080,7 @@ class CollabLanServer:
         if host == "::":
             host = "::1"
         if ":" in host:
-            host = f"[{host}]"  # IPv6 literal
+            host = f"[{host}]"
         return f"{scheme}://{host}:{self.port}"
 
     def room_url(self, code: str) -> str:
@@ -1211,7 +1120,6 @@ class CollabLanServer:
     async def __aexit__(self, *exc) -> None:
         await self.stop()
 
-    # Connections -------------------------------------------------------------------
     async def _accept(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         task = asyncio.current_task()
         self._connections.add(task)
@@ -1226,7 +1134,7 @@ class CollabLanServer:
 
     async def _serve(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         loop = asyncio.get_running_loop()
-        opened, seq = loop.time(), next(self._accepted)  # the hello deadline runs from the TCP accept
+        opened, seq = loop.time(), next(self._accepted)
         try:
             request = await asyncio.wait_for(server_handshake(reader, writer), self.handshake_timeout)
         except asyncio.TimeoutError:
@@ -1257,7 +1165,6 @@ class CollabLanServer:
                      tokens_at=time.monotonic())
         peer.writer_task = asyncio.create_task(self._writer(peer), name="collab-host-writer")
         room.sockets.add(peer)
-        # One absolute deadline for the hello: pings and junk do not extend it.
         hello_deadline = peer.opened + self.hello_timeout
         try:
             while True:
@@ -1283,8 +1190,6 @@ class CollabLanServer:
             await self._drain_writer(peer)
 
     def _evict_unjoined(self, room: _Room) -> bool:
-        """Close the oldest socket still saying hello, so squatters cannot fill
-        the room's sockets. False when every socket has joined."""
         waiting = [p for p in room.sockets if not p.joined and not p.gone]
         if not waiting:
             return False
@@ -1295,7 +1200,6 @@ class CollabLanServer:
         return True
 
     def _take_token(self, room: _Room, peer: _Peer) -> bool:
-        """Per-socket token bucket, as the relay's. False drops the message."""
         now = time.monotonic()
         peer.tokens = min(self.rate_capacity, peer.tokens + (now - peer.tokens_at) * self.rate_refill)
         peer.tokens_at = now
@@ -1310,7 +1214,6 @@ class CollabLanServer:
             self._force_close(room, peer, cp.CLOSE_RATE_LIMITED, "rate_limited")
         return False
 
-    # Outbound ------------------------------------------------------------------------
     async def _writer(self, peer: _Peer) -> None:
         try:
             while True:
@@ -1365,7 +1268,6 @@ class CollabLanServer:
 
     def _send_state(self, room: _Room, kind: str, state: dict, *, to: _Peer | None = None,
                     exclude: _Peer | None = None, replace: bool = False) -> None:
-        """A state too large for one message goes out as several merges."""
         for i, piece in enumerate(cp.chunk_state(state)):
             message = {"t": kind, "state": piece, **({"replace": True} if replace and i == 0 else {})}
             if to is not None:
@@ -1397,7 +1299,6 @@ class CollabLanServer:
         room.locks = SoftLockTable(self.lock_ttl_ms, self.now_ms)
         self._forget_if_unused(room)
 
-    # Messages ------------------------------------------------------------------------
     def _dispatch(self, room: _Room, peer: _Peer, raw: str) -> None:
         if peer.gone or not self._take_token(room, peer):
             return
@@ -1440,7 +1341,7 @@ class CollabLanServer:
 
     def _on_hello(self, room: _Room, peer: _Peer, msg: dict) -> None:
         version = msg.get("v", cp.PROTOCOL_VERSION)
-        if type(version) is not int or version != cp.PROTOCOL_VERSION:  # True == 1, but is no version
+        if type(version) is not int or version != cp.PROTOCOL_VERSION:
             self._reject(peer, cp.E_BAD_VERSION,
                          f"Unsupported protocol version (room speaks v{cp.PROTOCOL_VERSION})", cp.CLOSE_BAD_REQUEST)
             return
@@ -1456,7 +1357,6 @@ class CollabLanServer:
                              cp.CLOSE_ROOM_EXISTS)
                 return
             if room.exists and cp.verify_passcode(passcode, room.salt, room.passcode_hash):
-                # The previous host coming back to an idle room: keep its state.
                 if map_name:
                     room.map = map_name
                 if default_role:
@@ -1483,7 +1383,7 @@ class CollabLanServer:
             self._reject(peer, cp.E_ROOM_FULL, f"Room is full ({self.max_peers} peers)", cp.CLOSE_ROOM_FULL)
             return
         if not live:
-            role = cp.ROLE_HOST  # nobody left to own the room
+            role = cp.ROLE_HOST
         elif msg.get("want_role") == cp.ROLE_VIEWER:
             role = cp.ROLE_VIEWER
         else:
@@ -1513,7 +1413,6 @@ class CollabLanServer:
         self._broadcast(room, room.peers_message(), exclude=peer)
 
     def _force_close(self, room: _Room, peer: _Peer, code: int, reason: str) -> None:
-        """Room-initiated close: departure bookkeeping now, then the close frame."""
         self._depart(room, peer)
         self._enqueue_close(peer, code, reason)
 
@@ -1551,7 +1450,6 @@ class CollabLanServer:
             f"{cp.MAX_STATE_BYTES // (1024 * 1024)} MiB", **extra))
 
     def _locked_uid(self, room: _Room, peer: _Peer, op: CrdtOp) -> int:
-        """The uid when ``op`` targets an object another peer holds (the host edits through)."""
         uid = cp.lock_uid_for_key(op.key)
         if uid and peer.role != cp.ROLE_HOST and room.locks.is_locked_by_other(uid, peer.peer_id):
             return uid
@@ -1582,9 +1480,9 @@ class CollabLanServer:
             try:
                 op = CrdtOp.from_wire(raw)
             except (ProtocolError, ValueError, TypeError):
-                continue  # the relay drops malformed ops silently
+                continue
             if not cp.may_write_key(op.key, peer.peer_id, peer.role):
-                bad.append(op.key)   # another peer's timeline (the relay's guard)
+                bad.append(op.key)
                 continue
             uid = self._locked_uid(room, peer, op)
             if uid:
@@ -1594,7 +1492,7 @@ class CollabLanServer:
                 bad.append(op.key)
                 continue
             if not op.beats(room.doc.entry(op.key)):
-                continue  # stale: the room already holds something newer
+                continue
             if not room.fits(op):
                 full_keys.append(op.key)
                 continue
@@ -1662,8 +1560,6 @@ class CollabLanServer:
                                               keys=forbidden))
         if future:
             self._send(peer, cp.error_message(cp.E_BAD_REQUEST, "Ops must carry a current clock", keys=future))
-        # Only what this piece changed goes out; a multi-piece push never
-        # resends the whole room per piece.
         if merged or replace:
             self._send_state(room, cp.T_SNAPSHOT, {op.key: op.to_entry() for op in merged},
                              exclude=peer, replace=replace)
@@ -1688,7 +1584,6 @@ class CollabLanServer:
             if lock is not None:
                 before = lock.expires_ms
                 room.locks.renew(peer.dragging_uid, peer.peer_id)
-                # Only re-announce when the lease moved meaningfully, to keep traffic low.
                 renewed = lock.expires_ms - before >= self.lock_ttl_ms // 3
         peer.presence_pending = {
             "t": cp.T_PRESENCE, "from": peer.peer_id, "pose": msg.get("pose"),
@@ -1748,9 +1643,8 @@ class CollabLanServer:
                     cp.E_STATE_FULL, f"A peer can hold at most {cp.MAX_LOCKS_PER_PEER} locks", uid=uid))
                 return
             before = next((l.expires_ms for l in room.locks.entries() if l.uid == uid), 0) if mine else 0
-            room.locks.acquire(uid, peer.peer_id, host_override=True)  # host override, or free / ours
+            room.locks.acquire(uid, peer.peer_id, host_override=True)
             after = next(l.expires_ms for l in room.locks.entries() if l.uid == uid)
-            # A renewal is only announced when the lease moved meaningfully.
             if not mine or after - before >= self.lock_ttl_ms // 3:
                 self._broadcast(room, room.locks_message())
         elif room.locks.release(uid, peer.peer_id, host_override=True):

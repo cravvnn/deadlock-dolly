@@ -33,16 +33,10 @@ def init(app) -> None:
 
 
 def build(app, *, card) -> None:
-    """Fill the Export page's Screenshot card.
-
-    ``card`` is the page's kit card (``export_page.screenshot_card``): the page draws
-    its title and info bubble (``SCREENSHOT_INFO``), this adds the rows.
-    """
     _fill_card(app, card)
 
 
 def _fill_card(app, card) -> None:
-    """The kit rows (Figma [design reference]): render size, its status line, depth and the primary button."""
     row = card.row()
     row.label("Render size (next launch)")
     row.gap(10)
@@ -56,12 +50,10 @@ def _fill_card(app, card) -> None:
                                                             variable=app.screenshot_depth, style="Kit.TCheckbutton"))
     row.push()
     app.screenshot_button = row.button("Take screenshot", lambda: start(app), kind="primary")
-    # The page set its Tab stops before these rows existed (watching again only adds the new ones).
     card.page.watch_focus()
 
 
 def render_size_changed(app) -> None:
-    """Store the chosen render size in the launch options for the next session."""
     def operation():
         size = dict(screenshot.RENDER_SIZES)[app.screenshot_render_size.get()]
         text = screenshot.apply_render_size(app.launch_options.get().strip(), size)
@@ -74,12 +66,10 @@ def render_size_changed(app) -> None:
 
 
 def refresh(app, ready: bool) -> None:
-    """Called from the video refresh: button state and current render size."""
     button = getattr(app, "screenshot_button", None)
     if button is None:
         return
     idle = getattr(app, "_still_run", None) is None and not app._layer_queue
-    # The render size only edits launch options, so it stays usable before launch.
     for widget, state in ((button, "normal" if ready and idle else "disabled"),
                           (app.screenshot_depth_check, "normal" if idle else "disabled"),
                           (app.screenshot_size_combo, "readonly" if idle else "disabled")):
@@ -106,7 +96,6 @@ def _output_directory(app) -> Path:
 
 
 def start(app) -> None:
-    """UI thread: capture the paused view and run the still's layered take."""
     if getattr(app, "_bone_picker_context", None):
         app.status_text.set("Finish or cancel Bone Picker before taking a screenshot.")
         return
@@ -166,7 +155,6 @@ def abandon(app) -> None:
 
 
 def snapshot(app):
-    """Project override for playback and layer takes while a still runs."""
     run = getattr(app, "_still_run", None)
     if run is None or run.project is None:
         return None
@@ -174,7 +162,6 @@ def snapshot(app):
 
 
 def finish_player_capture(app, layer):
-    """Worker: write the hero stills from the settled bundle frame."""
     run = getattr(app, "_still_run", None)
     if run is None or app._base_capture is None:
         return {"state": "cancelled", "layer": layer, "reason": "run_torn_down"}
@@ -212,13 +199,11 @@ def finish_player_capture(app, layer):
 
 
 def audit(app, base) -> None:
-    # A still deliberately has no players.mov; the take audit would flag it.
     if getattr(app, "_still_run", None) is None:
         app._audit_finished_layers(base)
 
 
 def restore(app):
-    """Worker: restore the scene, then assemble the still and drop intermediates."""
     app._restore_scene_state()
     run = getattr(app, "_still_run", None)
     if run is None:

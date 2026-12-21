@@ -98,8 +98,6 @@ class MediaTransport:
                     if status.get("command_error"):
                         raise NativeBridgeError(status.get("command_message") or "Native media command was rejected")
                     return status
-                # A dead game never acknowledges; end the wait instead of
-                # holding _operations for the full timeout.
                 self._check_game()
                 self._sleep(.02)
             if not required:
@@ -111,8 +109,6 @@ class MediaTransport:
                     depth_exr=False, shot_only=False, white_clear=False, max_frames=0, camera_track=False,
                     camera_only=False, plate="unspecified", clean_world_plate=False,
                     shutter_samples=1, shutter_angle_deg=180.0):
-        # Motion blur keys are forwarded only when on, so a no-blur command is
-        # packed exactly as before (and older test fakes keep working).
         blur = ({"shutter_samples": shutter_samples, "shutter_angle_deg": shutter_angle_deg}
                 if shutter_samples != 1 else {})
         return self._media_command("start_video", path=str(path), fps=fps, bitrate=bitrate,
@@ -149,21 +145,12 @@ class MediaTransport:
         return status
 
     def silence_ui(self, timeout=0.25):
-        """Arm Dolly's interface-voice window and confirm it before the pause.
-
-        This runs immediately before a replay pause/resume, so it must resolve
-        quickly: the window has to be open before the game processes the pause,
-        and a slow media worker must never delay the pause itself. The window is
-        self-expiring, and a build without the sound hooks simply keeps the game's
-        own cue. Returns True when the native side acknowledged the arm.
-        """
         try:
             return self._media_command("silence_ui", timeout=timeout, required=False) is not None
         except Exception:
             return False
 
     def _close_media(self):
-        """Request finalization while the game worker still has our heartbeat."""
         with self._operations:
             self._finish_media_and_unmap()
 
@@ -177,8 +164,6 @@ class MediaTransport:
             return
         try:
             if self._media_game_exited():
-                # Nothing can acknowledge a finalize request any more; the
-                # mapping is still released below.
                 logging.getLogger(__name__).warning("Deadlock exited; skipped native media finalization.")
                 return
             state = self.media_status()

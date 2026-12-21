@@ -26,7 +26,6 @@ def create(root, *, fps, frames, output=None):
     root = checked_directory(root)
     request = uuid.uuid4().hex
     folder = root / ('dolly-players-' + request)
-    # Marker stays bounded for the native reader, including Unicode encoded as hex.
     if len(str(folder).encode('utf-8')) > 768:
         raise ValueError('Players scratch path is too long; choose a shorter folder.')
     folder.mkdir()
@@ -42,10 +41,6 @@ def create(root, *, fps, frames, output=None):
 
 
 def discard_new(folder):
-    """Remove a just-created folder before any raw capture was admitted.
-
-    Only our own known files are removed; a foreign file keeps the folder.
-    """
     for cleanup in ((folder/OWNER).unlink, (folder/MANIFEST).unlink, folder.rmdir):
         try:
             cleanup()

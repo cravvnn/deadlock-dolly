@@ -26,7 +26,6 @@ def _windows_error(operation: str) -> OSError:
 
 
 class _WindowsTimer:
-    """One thread's unnamed, non-inherited, one-shot Windows timer."""
 
     def __init__(self) -> None:
         self._handle = None
@@ -44,7 +43,6 @@ class _WindowsTimer:
         self._api.WaitForSingleObject.restype = wintypes.DWORD
         self._api.CloseHandle.argtypes = [wintypes.HANDLE]
         self._api.CloseHandle.restype = wintypes.BOOL
-        # CREATE_WAITABLE_TIMER_HIGH_RESOLUTION; TIMER_MODIFY_STATE | SYNCHRONIZE.
         self._handle = self._api.CreateWaitableTimerExW(None, None, 0x2, 0x100002)
         if not self._handle:
             raise _windows_error("CreateWaitableTimerExW")
@@ -59,8 +57,6 @@ class _WindowsTimer:
             self._handle, ctypes.byref(due), 0, None, None, False,
         ):
             raise _windows_error("SetWaitableTimer")
-        # A hard upper bound keeps cancellation responsive even if a timer
-        # signal arrives late. The caller checks the monotonic deadline again.
         result = self._api.WaitForSingleObject(self._handle, 20)
         if result not in (_WAIT_OBJECT_0, _WAIT_TIMEOUT):
             raise _windows_error("WaitForSingleObject")
@@ -72,15 +68,6 @@ class _WindowsTimer:
 
 
 class FrameWait:
-    """Reusable wait owned by a single playback worker.
-
-    ``wait(seconds, stop_event)`` returns whether cancellation was requested.
-    Call ``close()`` in the worker's finally block. ``backend`` and ``error``
-    describe the active mechanism and any nonfatal native-timer failure.
-
-    Custom Event implementations keep their own wait behavior, which may use
-    a virtual clock or other cancellation semantics.
-    """
 
     def __init__(self) -> None:
         self.backend = "event_wait"
@@ -118,7 +105,6 @@ class FrameWait:
         if self._timer is not None and not isinstance(stop_event, threading.Event):
             self._disable_timer()
         if self._timer is None:
-            # Keep exactly one call, including zero, for alternate Event clocks.
             return bool(stop_event.wait(seconds))
 
         deadline = time.perf_counter() + seconds

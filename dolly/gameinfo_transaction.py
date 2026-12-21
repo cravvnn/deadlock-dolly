@@ -18,11 +18,6 @@ from .game_installation import validate_game as _validate_game
 
 
 class GameinfoConflict(LaunchError):
-    """gameinfo.gi changed outside Dolly while Dolly's version was mounted.
-
-    Dolly never overwrites those bytes on its own; resolve_conflict applies
-    the user's explicit choice.
-    """
 
     def __init__(self, message: str, *, session_dir: Path, target: Path, backup: Path):
         super().__init__(message)
@@ -32,7 +27,6 @@ class GameinfoConflict(LaunchError):
 
 
 class GameinfoPaths(Protocol):
-    """Only the validated installation fields consumed by a journal."""
 
     @property
     def game_dir(self) -> Path: ...
@@ -50,9 +44,6 @@ def save_record(session_dir: Path, record: dict[str, Any], *, atomic_write: Atom
 
 
 def _same_session(recorded: str, session_dir: Path) -> bool:
-    """The journal's own folder, or that same logs/<id> folder after the whole
-    Dolly folder was moved or renamed. The stored path is never rewritten; the
-    backup's hash and the game-side checks still decide what may be restored."""
     recorded = Path(recorded)
     if recorded.resolve() == session_dir.resolve():
         return True

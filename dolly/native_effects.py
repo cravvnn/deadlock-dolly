@@ -14,7 +14,6 @@ import struct
 from .native_path import compile_master, CHANNEL_RECORD, SEGMENT_TIMES
 from .path import Project, TrackKey, _monotone_tangents, CVAR_COMPONENTS, validate_cvar_value
 
-# ID order is stable across bridge versions. Native binding also checks the game's type.
 FLOAT32_MAX = 3.4028234663852886e38
 EFFECTS = {
     "r_citadel_depthoffield_enable": (0, 0, 1, True),
@@ -50,8 +49,6 @@ EFFECT_HEADER = struct.Struct("<8s2I")
 TRACK_HEADER = struct.Struct("<4I5d")
 ATTACH_HEADER = struct.Struct("<8s3I")
 ATTACH_SEGMENT = struct.Struct("<2d4IQ6dd")
-# Version 2 appends the bone-name hash; version 3 appends eased-arrival seconds.
-# Version 4 uses the same stride and adds the rigid-orientation flag.
 ATTACH_SEGMENT2 = struct.Struct("<2d4IQ6ddQ")
 ATTACH_SEGMENT3 = struct.Struct("<2d4IQ6ddQd")
 MAX_EFFECT_KEYS = 4096
@@ -64,7 +61,6 @@ _MASK64 = 0xFFFFFFFFFFFFFFFF
 
 
 def model_token(model: str) -> int:
-    """FNV-1a 64 identity token for a model path, shared with the native provider."""
     value = _FNV_OFFSET
     for byte in model.encode("utf-8"):
         value ^= byte
@@ -73,16 +69,6 @@ def model_token(model: str) -> int:
 
 
 def compile_attach(project):
-    """Compile one attach segment per keyframe interval, or ``b""`` when free.
-
-    Coverage starts at zero and is contiguous: the key governing each interval
-    decides whether the interval attaches and whether the target body hides.
-    Blended shots also carry a terminal source when the last camera ends the
-    shot, so an arrival into that final camera is retained. Versions 1/2 keep
-    their existing bytes when no blend is requested.
-    A zero-length shot (a single key at zero) has no renderable interval and
-    compiles to an empty block.
-    """
     if not isinstance(project, Project):
         raise ValueError("Native attach compilation requires a Project")
     project.validate()
@@ -91,8 +77,6 @@ def compile_attach(project):
     if not keys or not any(key.source == "attach" for key in keys):
         return b""
     blended = any(key.source_blend for key in keys)
-    # Cut strips: each span follows its own camera's attach keys, at the
-    # shot times the span plays them (a cut replays its camera from its start).
     spans = ([(begin, end, project.camera_keys(cam), offset)
               for begin, end, cam, offset in master] if master
              else [(0.0, float(project.duration), keys, 0.0)])
@@ -167,8 +151,6 @@ def compile_effects(project):
                          + ". Remove these shot variables or select Console camera mode before launch.")
     all_tracks = {track.name: track for track in project.tracks}
     tracks = {name:track for name,track in all_tracks.items() if track.keys}
-    # Scalar-only envelopes remain byte-identical. Vector envelopes explicitly
-    # version the track header's fourth word as the component index.
     vector_format = any(CVAR_COMPONENTS.get(name, 1) > 1 for name in names)
     count = sum(CVAR_COMPONENTS.get(name, 1) for name in names)
     result = bytearray(EFFECT_HEADER.pack(b"DLYEFX02" if vector_format else b"DLYEFX01", count, 0))
@@ -236,10 +218,6 @@ def compile_speed(project, gain=1.0):
 
 
 def compile_shot(project, gain=1.0, curve=True):
-    """One native shot. ``gain`` is baked into a speed curve's block;
-    ``curve=False`` (a POV take) leaves the curve out."""
-    # Cut strips play the cut-assembled camera (compile_master); a shot
-    # without them compiles exactly as before.
     camera, effects, attach = (compile_master(project), compile_effects(project),
                                compile_attach(project))
     cinema_block = compile_cinema(project)
@@ -263,7 +241,6 @@ def compile_shot(project, gain=1.0, curve=True):
 
 
 def supported_effects_catalog():
-    """Portable list of authored controls supported by the native effect binder."""
     defaults = {"r_dof_override": 0, "r_dof_override_ranges": [0, 0, 0, 0],
                 "r_dof_override_near_blurry": -100, "r_dof_override_near_crisp": 0,
                 "r_dof_override_far_crisp": 180, "r_dof_override_far_blurry": 2000,

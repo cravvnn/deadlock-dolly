@@ -10,17 +10,10 @@ from . import ui_theme
 
 
 def initialize(root):
-    """Initialize Dolly's current desktop theme in its established order.
-
-    Named display fonts come first so styles can use them; base ttk styles
-    precede selection handling, rounded assets and wheel guards.
-    Call once per Tk root, before constructing the desktop views.
-    """
     from .ui import fonts
     from .ui.scale import px, ui_scale
     scale = ui_scale(root)
     fonts.install(root, scale)
-    # Paddings and sizes below are design px; fonts are points, which Tk scales itself.
     dp = lambda value: px(scale, value)  # noqa: E731
     _F = ui_theme.FONT_SIZES
     FAMILY = ui_theme.FONT_FAMILY
@@ -56,7 +49,6 @@ def initialize(root):
     style.configure("Section.TLabel", font=(FAMILY, _F["section"], "bold"), foreground=MUTED)
     style.configure("CardTitle.TLabel", background=PANEL, foreground=TEXT,
                     font=fonts.NAMES["card_title"])
-    # Accent blue is a fill colour; as text on the dark surfaces it is too dim.
     style.configure("Accent.TLabel", foreground=TEXT)
     style.configure("Placeholder.TLabel", background=FIELD, foreground=DIM, font=(FAMILY, _F["body"]))
     style.configure("Pill.TLabel", background=SELECTED, foreground=TEXT,
@@ -83,7 +75,6 @@ def initialize(root):
     style.configure("TNotebook.Tab", background=BG, foreground=MUTED, padding=dp((17, 9)), borderwidth=0, bordercolor=BG, lightcolor=BG, darkcolor=BG)
     style.map("TNotebook.Tab", background=[("selected", PANEL)], foreground=[("selected", ACCENT)])
     style.layout("TNotebook.Tab", [("Notebook.padding", {"sticky": "nswe", "children": [("Notebook.label", {"sticky": "nswe"})]})])
-    # The sidebar is the visible navigation: the page notebook adds no frame.
     style.configure("Navigation.TNotebook", background=BG, tabmargins=(0, 0, 0, 0), padding=0, borderwidth=0)
     style.configure("Treeview", background=PANEL, fieldbackground=PANEL, foreground=MUTED,
                     rowheight=dp(31), borderwidth=0, lightcolor=PANEL, darkcolor=PANEL)
@@ -115,12 +106,6 @@ def initialize(root):
 
 
 def apply_display_fonts(root):
-    """Re-measure the room display faces need below their reported descent.
-
-    The VALVE faces report a shallow descent, so a label would crop "p" and
-    "y". Runs at initialization and again whenever :mod:`dolly.ui.fonts`
-    reconfigures the named fonts (for example after a late private load).
-    """
     from .ui import fonts
     style = ttk.Style(root)
     style.configure("CardTitle.TLabel", font=str(fonts.font(root, "card_title")),
@@ -128,17 +113,12 @@ def apply_display_fonts(root):
 
 
 def _clear_committed_combobox_selection(event):
-    """Remove Tk's automatic text highlight after choosing a dropdown item.
-
-    Leave focus, the insertion cursor, and ordinary typing/drag selection
-    alone. Waiting for idle lets the platform's combobox binding finish.
-    """
     widget = event.widget
     def clear():
         try:
             widget.selection_clear()
         except tk.TclError:
-            pass  # The option's callback may have closed its dialog.
+            pass
     widget.after_idle(clear)
 
 
@@ -147,7 +127,6 @@ def _rgb(color):
 
 
 def _photo(root, width, height, pixel, *, surface=None):
-    """Small RGBA assets with smooth edges, generated without a runtime library."""
     raw = bytearray()
     backdrop = _rgb(surface) if surface is not None else None
     for y in range(height):
@@ -167,21 +146,11 @@ def _photo(root, width, height, pixel, *, surface=None):
 
 
 def _stretched(root, image, length, vertical, border):
-    """``image`` made ``length`` px long along one axis by repeating its centre.
-
-    The first and last ``border`` px (the ttk element's border) are kept as they
-    are and the rows (or columns) between them are tiled, so an image element
-    draws the same pixels with far fewer tiles. Returns ``image`` when it is
-    already long enough.
-    """
     width, height = image.width(), image.height()
     extent = height if vertical else width
     if extent >= length:
         return image
     out = tk.PhotoImage(master=root, width=width if vertical else length, height=length if vertical else height)
-    # (source span, target span) along the axis: the head stays, the centre is
-    # tiled over the new middle (Tk repeats a source smaller than its target),
-    # the tail moves to the new end.
     spans = (((0, border), (0, border)),
              ((border, extent - border), (border, length - border)),
              ((extent - border, extent), (length - border, length)))
@@ -233,7 +202,6 @@ def apply(root):
     t = ui_theme.TOKENS
     bg, panel, text, muted, accent = t["bg"], t["panel"], t["text"], t["muted"], t["accent"]
     edge, field = t["edge"], t["field"]
-    # Kit radii: controls 4, cards 6 (Figma "Dolly Blue" component kit).
     control_radius, card_radius = round(4 * scale), round(6 * scale)
     surfaces = {}
     minimum_images = {}
@@ -241,8 +209,6 @@ def apply(root):
         min_width, min_height = dp(min_width), dp(16)
         paints = [(None, fill, outline), *((state, *colors) for state, colors in states.items())]
         if scale > 2:
-            # Clam's field has two border pixels. Preserve the original precise
-            # stroke above 200% until an equivalent native primitive is proven.
             variants = [rounded_image(root, color, edge, radius, line=scale, surface=surface)
                         for _, color, edge in paints]
             images.extend(variants)
@@ -250,8 +216,6 @@ def apply(root):
                                  *((state, image) for (state, _, _), image in zip(paints[1:], variants[1:])),
                                  border=radius, padding=0, width=min_width, height=min_height, sticky="nsew")
             return
-        # A native fill paints the large center once. Image elements only stamp
-        # the four small antialiased corners; no nine-slice center is tiled.
         style.element_create(name, "from", "clam", "background")
         style.element_create(name + ".fill", "from", "clam", "field")
         minimum = minimum_images.get((min_width, min_height))
@@ -282,10 +246,6 @@ def apply(root):
     style.configure("Rounded.Card.TFrame", background=bg)
     style.layout("UpdateNotice.Notes.TFrame", [("Dolly.card.notice", {"sticky": "nsew"})])
     style.configure("UpdateNotice.Notes.TFrame", background=t["selected"])
-    # Large image elements repaint often. Precompose their antialiased edges
-    # onto the exact parent surface so Tk can use its opaque image path.
-    # Card variants are separate: page-coloured corners would leave halos.
-    # Kit buttons have no stroke; only keyboard focus draws an outline.
     for suffix, surface in (("", bg), (".card", panel), (".notice", t["selected"])):
         rounded("Dolly.button" + suffix, t["button"], t["button"], surface=surface,
                 disabled=(t["disabled_bg"], t["disabled_bg"]), pressed=(t["button_active"], t["button_active"]),
@@ -305,8 +265,6 @@ def apply(root):
     style.layout("UpdateNotice.Primary.TButton", button_layout("Dolly.primary.notice"))
     style.configure("TButton", padding=dp((10, 5)))
     style.configure("Quiet.TButton", padding=dp((10, 5)))
-    # Curve axes are local selectors: keep inactive channels quiet and give the
-    # active channel the same filled, outlined state as the in-game editor.
     rounded("Dolly.curve.axis", panel, panel, surface=panel,
             disabled=(panel, panel), focus=(panel, accent), active=(t["button"], t["edge"]))
     rounded("Dolly.curve.axis.selected", t["selected"], t["selected_edge"], surface=panel,
@@ -328,8 +286,6 @@ def apply(root):
     rounded("Dolly.nav.current", bg, bg, focus=(panel, panel), active=(panel, panel))
     style.layout("Nav.TButton", button_layout("Dolly.nav"))
     style.layout("Selected.Nav.TButton", button_layout("Dolly.nav.selected"))
-    # The sidebar draws the selection outline. Focus on that selected button
-    # adds a quiet fill, rather than a second outline inside the first.
     style.layout("Current.Nav.TButton", button_layout("Dolly.nav.current"))
     style.configure("Nav.TButton", anchor="w", padding=dp((12, 8)), background=bg)
     style.configure("Selected.Nav.TButton", foreground=accent)
@@ -341,7 +297,6 @@ def apply(root):
         style.configure(label, background=surface, foreground=text, padding=dp((0, 5)), borderwidth=0)
         style.map(label, background=[("active", surface)], foreground=[("active", accent)])
 
-    # Kit fields have no stroke at rest; hover shows the quiet edge, focus the accent.
     for suffix, surface in (("", bg), (".card", panel)):
         rounded("Dolly.field" + suffix, field, field, surface=surface,
                 disabled=(t["disabled_bg"], t["disabled_bg"]), focus=(field, accent), active=(field, edge))
@@ -351,7 +306,6 @@ def apply(root):
     style.layout("TEntry", entry_layout("Dolly.field"))
     style.layout("Card.TEntry", entry_layout("Dolly.field.card"))
     style.layout("Numeric.TEntry", entry_layout("Dolly.field.card"))
-    # A 14 px chevron (stroke 1.4) centred in a 20 px element, drawn at the display scale.
     def arrow_pixel(x, y):
         ink = _coverage(min(_segment_distance(x, y, (3 * scale, 5 * scale), (7 * scale, 9 * scale)),
                             _segment_distance(x, y, (7 * scale, 9 * scale), (11 * scale, 5 * scale))) - .7 * scale)
@@ -375,16 +329,12 @@ def apply(root):
                 disabled=(t["disabled_bg"], t["disabled_bg"]), focus=(t["button"], accent),
                 pressed=(t["button_active"], t["button_active"]), active=(t["button_hover"], t["button_hover"]))
         style.layout(prefix + "TMenubutton", menu_layout("Dolly.menu" + suffix))
-    # Image corners are transparent. The widget rectangle behind them must
-    # stay on its parent surface even when clam marks a dropdown active or
-    # readonly; its inherited pale background otherwise creates square boxes.
     for prefix, surface in (("", bg), ("Card.", panel)):
         for control in ("TEntry", "TCombobox", "TMenubutton"):
             style.configure(prefix + control, background=surface)
             style.map(prefix + control, background=[("disabled", surface), ("!disabled", surface)])
     style.configure("TMenubutton", borderwidth=0, relief="flat")
     style.map("TMenubutton", foreground=[("disabled", t["disabled_fg"])])
-    # Kit field values are muted; the typing cursor stays bright.
     for name in ("TEntry", "TCombobox"):
         style.configure(name, fieldbackground=field, background=bg, foreground=muted, insertcolor=text,
                         borderwidth=0, padding=dp((10, 5)))
@@ -395,7 +345,6 @@ def apply(root):
     style.configure("Numeric.TEntry", padding=dp((4, 1)), background=panel)
     style.map("Numeric.TEntry", background=[("disabled", panel), ("!disabled", panel)])
 
-    # Kit checkbox: a 12 px box, radius 4, 5 px before the label.
     size, box_radius = round(12 * scale), round(4 * scale)
     indicator = rounded_image(root, field, edge, box_radius, size=size, line=scale)
     checked = rounded_image(root, accent, accent, box_radius, size=size, line=scale, checked=text)
@@ -423,8 +372,6 @@ def apply(root):
 
     def match_surface(event):
         widget = event.widget
-        # Tk creates combobox popdown scrollbars in Tcl rather than through
-        # tkinter; those Map events carry a path, not a Python widget.
         if not isinstance(widget, ttk.Widget):
             return
         name = str(widget.cget("style")) or widget.winfo_class()
@@ -446,9 +393,6 @@ def apply(root):
     for cls in ("TEntry", "TCombobox", "TMenubutton", "TButton", "TCheckbutton", "TScrollbar", "TScale"):
         root.bind_class(cls, "<Map>", match_surface, add="+")
 
-    # Keep the native *thumb/*trough names: ttk uses them to distinguish
-    # dragging from page clicks. Matching the trough to its parent avoids an
-    # inset square rail, while opaque assets avoid repeated alpha blending.
     thickness, minimum = round(10 * scale), round(16 * scale)
     radius = max(1, round(4 * scale))
     for direction in ("Vertical", "Horizontal"):
@@ -486,9 +430,6 @@ def apply(root):
                             width=thickness)
             style.map(name, background=[("disabled", surface), ("!disabled", surface)])
 
-    # A scale remains a native ttk Scale: its own *slider/*trough targets keep
-    # click increments, dragging, keyboard navigation and value callbacks.
-    # Center a thin rail in the handle's hit area instead of painting a box.
     track_width, handle_width, handle_height = round(4 * scale), round(12 * scale), round(18 * scale)
     for direction in ("Horizontal", "Vertical"):
         horizontal = direction == "Horizontal"
@@ -518,9 +459,6 @@ def apply(root):
             style.map(name, background=[("disabled", surface), ("!disabled", surface)])
     style.configure("Treeview", borderwidth=0, relief="flat", bordercolor=panel, lightcolor=panel, darkcolor=panel)
 
-    # Replay library table: no row fill, the current replay in primary text,
-    # and a quiet divider along the top of every row. The table has no field
-    # border, so its first column starts at the widget's edge.
     style.element_create("Dolly.tree.field", "from", "clam", "background")
     style.layout("Library.Treeview", [("Dolly.tree.field", {"sticky": "nsew", "children": [
         ("Treeview.padding", {"sticky": "nsew", "children": [("Treeview.treearea", {"sticky": "nsew"})]})]})])
@@ -536,12 +474,9 @@ def apply(root):
     style.element_create("Dolly.tree.row", "image", row, ("selected", row),
                          border=(0, line, 0, 0), sticky="nsew")
     style.layout("Library.Treeview.Row", [("Dolly.tree.row", {"sticky": "nsew"})])
-    # Cells are values: Inter Medium in Figma (ui_theme.FONT_VALUE), headings the text face.
     style.configure("Library.Treeview", rowheight=row_height, font=(ui_theme.FONT_VALUE, ui_theme.FONT_SIZES["body"]),
                     foreground=muted, background=panel, fieldbackground=panel)
     style.map("Library.Treeview", background=[("selected", panel)], foreground=[("selected", text)])
-    # Headings: the text on the 16 px line at the table's top, 10 px above the
-    # first divider, and indented like Tk 8.6's cells (a fixed 4 px).
     body_line = int(root.tk.call("font", "metrics", (ui_theme.FONT_FAMILY, ui_theme.FONT_SIZES["body"]), "-linespace"))
     style.configure("Library.Treeview.Heading", background=panel, foreground=t["dim"],
                     padding=(TREE_CELL_INSET, 0, 0, max(0, px(scale, 26) - body_line)),
@@ -550,16 +485,9 @@ def apply(root):
     style.map("Library.Treeview.Heading", background=[("active", panel)])
 
     def kit_padding(side, height=30):
-        """Padding that makes a body-text control ``height`` design px tall, its text ``side`` px in."""
         room = max(0, px(scale, height) - body_line)
         return (px(scale, side), room // 2, px(scale, side), room - room // 2)
 
-    # Every control keeps its 100 % height in design px at any display scale. A
-    # font's line does not grow exactly with the scale (Segoe UI 9 pt is 15 px
-    # tall at 96 DPI, 25 px at 144), so a fixed text padding would make each row
-    # of a page ~3 px taller at 150 % and push long pages down; the room above
-    # and below the text absorbs the difference instead. At 100 % these are the
-    # established paddings ((10, 5) for buttons and fields).
     def fit(side, height, line=body_line):
         room = max(0, dp(height) - line)
         top, bottom = room // 2, room - room // 2
@@ -569,16 +497,12 @@ def apply(root):
                                ("Curve.Axis.TButton", 10, 21), ("Curve.Selected.Axis.TButton", 10, 21),
                                ("Disclosure.TButton", 0, 25), ("Disclosure.Card.TButton", 0, 25)):
         style.configure(name, padding=fit(side, height))
-    # clam makes buttons and menu buttons at least 11 characters wide (66 px at
-    # 100 % in Segoe UI); keep that minimum in design px at any scale and in any
-    # face (Inter's "0" is 8 px, so 11 of them would be 88).
     zero = int(root.tk.call("font", "measure", (ui_theme.FONT_FAMILY, ui_theme.FONT_SIZES["body"]), "0"))
     minimum = -max(1, int(dp(66) / zero + .5)) if zero > 0 else -chars(root, 11)
     for name in ("TButton", "TMenubutton"):
         style.configure(name, width=minimum)
     small_line =int(root.tk.call("font", "metrics", (ui_theme.FONT_FAMILY, ui_theme.FONT_SIZES["small"]), "-linespace"))
     style.configure("Treeview.Heading", padding=fit(8, 29, small_line))
-    # A read-only value in a field-coloured chip (the selected replay file).
     style.layout("Chip.Card.TLabel", [("Dolly.field.card", {"sticky": "nsew", "children": [
         ("Label.padding", {"sticky": "nsew", "children": [("Label.label", {"sticky": "nsew"})]})]})])
     style.configure("Chip.Card.TLabel", padding=kit_padding(13), foreground=muted, background=panel,
@@ -591,8 +515,6 @@ def apply(root):
             options = dict(options)
             children = surface_layout(options.pop("children", []))
             if element in surfaces:
-                # Sibling decoration does not borrow the field's 2px client
-                # inset. All original content padding/hit areas stay intact.
                 decorations = [(element + ".fill", {"sticky": "nsew"}),
                                *((element + "." + key, {"sticky": key}) for key in ("nw", "ne", "sw", "se")),
                                (element + ".minimum", {"sticky": ""})]
@@ -624,38 +546,23 @@ def apply(root):
                   lightcolor=[(state, inner_edge(color, edge)) for state, color, edge in paints[1:]],
                   darkcolor=[(state, inner_edge(color, edge)) for state, color, edge in paints[1:]])
         style.layout(name, surface_layout(layout))
-    # The library search field: a card entry with room for the magnifier.
     style.layout("Search.Card.TEntry", style.layout("Card.TEntry"))
     style.configure("Search.Card.TEntry", padding=dp((26, 5, 10, 5)))
-    # Stage cards (the Replay page) follow the Figma kit exactly: 30 px fields
-    # and buttons with values 13 px in, and titles and row labels without
-    # clam's two 1 px label borders, so their text starts on the card's
-    # content edge like the fields and table beneath them.
     for name, source in (("Stage.Card.TEntry", "Card.TEntry"), ("Stage.Card.TCombobox", "Card.TCombobox"),
                          ("Stage.Card.TButton", "Card.TButton")):
         style.layout(name, style.layout(source))
     style.configure("Stage.Card.TEntry", padding=kit_padding(13))
-    # The 8 px chevron ends 13 px from the right edge: its 20 px element
-    # centres a 14 px image whose stroke stops 3 px short of the image's edge.
     left, top, _right, bottom = kit_padding(13)
     style.configure("Stage.Card.TCombobox", padding=(left, top, max(0, dp(13) - dp(6)), bottom))
-    # Buttons are 8 characters wide (Browse, Refresh: 70 px, label centred).
     style.configure("Stage.Card.TButton", padding=kit_padding(11))
     bare_label = [("Label.padding", {"sticky": "nsew", "children": [("Label.label", {"sticky": "nsew"})]})]
-    # A field's value drawn over the field (elided with "…" while it is not being edited), in
-    # the entry's own value face (TkTextFont, set by dolly.ui.fonts).
     style.configure("FieldValue.TLabel", background=field, foreground=muted,
                     font=(ui_theme.FONT_VALUE, ui_theme.FONT_SIZES["body"]))
     for name in ("Stage.CardTitle.TLabel", "Stage.CardMuted.TLabel", "Placeholder.TLabel", "FieldValue.TLabel"):
         style.layout(name, bare_label)
     root._dolly_theme_images = images
-    # The five ported pages' Kit.* styles come last: Kit.Treeview aliases the
-    # library table made above (PLAN-5 2.3).
     from .ui import kit_styles
     kit_styles.install(root)
-    # One look on all six pages: Replay's fields and dropdowns draw the kit's
-    # field, which has no focus or hover face (N4). Their paddings, the value
-    # colour and the dropdown chevron stay Replay's.
     def kit_field(layout):
         return [(element.replace("Dolly.field.card", "Kit.field"),
                  {**options, **({"children": kit_field(options["children"])} if "children" in options else {})})
@@ -663,8 +570,6 @@ def apply(root):
     plain = [("!disabled", field)]
     for name in ("Stage.Card.TEntry", "Stage.Card.TCombobox"):
         style.layout(name, kit_field(style.layout(name)))
-        # A state map of its own for every state, so Card.*'s focus and hover
-        # entries are never reached through the style's parents.
         style.map(name, fieldbackground=[("disabled", t["field_disabled"]), *plain],
                   bordercolor=[("disabled", t["field_disabled"]), *plain],
                   lightcolor=[("disabled", t["field_disabled"]), *plain],
@@ -673,11 +578,8 @@ def apply(root):
 
 
 def install_wheel_guard(root):
-    """Intercept before the ttk class binding can change a closed value."""
     def wheel(event):
         widget = event.widget
-        # This handler is attached to value widgets only. Scroll their enclosing
-        # page when possible; never synthesize a change to the selected value.
         parent = widget
         while parent is not None:
             if hasattr(parent, "scroll_page_wheel"):
@@ -685,8 +587,6 @@ def install_wheel_guard(root):
                 break
             parent = getattr(parent, "master", None)
         return "break"
-    # Replacing only the wheel class actions keeps dropdown opening, listbox
-    # scrolling, keyboard arrows, and explicit selections unchanged.
     for cls in ("TCombobox", "TSpinbox", "Spinbox", "TScale", "Scale"):
         for event in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
             root.bind_class(cls, event, wheel)

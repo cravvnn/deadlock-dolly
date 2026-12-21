@@ -30,12 +30,6 @@ def _plain(value, limit):
 
 
 def parse_release_notes(body, version):
-    """Read only matching-version authored bullets; unavailable previews are [].
-
-    This consumes optional metadata already returned by GitHub. It neither
-    fetches a page nor interprets HTML, Markdown links, or executable content.
-    Oversized bodies and unsupported formats have no prose fallback.
-    """
     if not isinstance(body, str) or not isinstance(version, str) or not _VERSION.fullmatch(version):
         return []
     if len(body) > MAX_BODY_BYTES:
@@ -59,8 +53,6 @@ def parse_release_notes(body, version):
         if entry is None or len(entries) >= MAX_ENTRIES:
             return
         fields = entry.groupdict()
-        # Multiple or reversed markers are malformed, rather than extra prose
-        # to guess at or silently assign to a different Before/After field.
         if any("*Before:*" in value or "*After:*" in value for value in fields.values()):
             return
         result = {name: _plain(value, MAX_TITLE if name == "title" else MAX_DETAIL)

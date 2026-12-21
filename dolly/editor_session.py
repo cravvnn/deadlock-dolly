@@ -28,11 +28,6 @@ def snap_is_current(app, bridge):
 
 
 def snap_result_current(app, bridge, config_sequence):
-    """Whether a snap result answers this request or a later republish of it.
-
-    Roster refreshes may republish the attach block while native is still
-    answering, so the latest sequence alone would reject a valid result.
-    """
     latest = getattr(bridge, "_editor_attach_sequence", None)
     if latest is None or config_sequence is None:
         return False
@@ -71,10 +66,6 @@ def poll(app):
     try:
         if getattr(app, "_attach_snap_pending", False) and not snap_is_current(app, bridge):
             cancel_snap(app, "Attach cancelled because the selected camera changed.")
-        # Flight can fail before the controller marks the editor active even
-        # though DX11/input finish initializing afterwards. Keep that live
-        # panel's console/stop/retry actions connected to the launcher. Do not
-        # interfere with the startup worker while it is still arming flight.
         if (not getattr(app, "native_editor_active", False) and not app.busy
                 and app.controller.status().get("connected")):
             recovery = bridge.editor_status()
@@ -86,8 +77,6 @@ def poll(app):
         if not getattr(app, "native_editor_active", False):
             app._native_editor_error = None
             return
-        # The attach target picker refreshes from the native roster at a low
-        # rate; a stale or unavailable block must never break camera control.
         roster_now = time.monotonic()
         if roster_now - getattr(app, "_attach_roster_at", 0.0) >= 2.0:
             app._attach_roster_at = roster_now
@@ -98,7 +87,7 @@ def poll(app):
                 try:
                     roster = reader()
                 except NativeStatusBusy:
-                    busy = True  # Keep the current picker list until the next refresh.
+                    busy = True
                 except (NativeBridgeError, ValueError, OSError):
                     roster = None
             if not busy:
@@ -113,7 +102,7 @@ def poll(app):
                 try:
                     bones = reader()
                 except NativeStatusBusy:
-                    busy = True  # Keep the current bone list until the next refresh.
+                    busy = True
                 except (NativeBridgeError, ValueError, OSError):
                     pass
             if not busy:
@@ -121,7 +110,6 @@ def poll(app):
                 handler = getattr(app, "_attach_bones_changed", None)
                 if callable(handler):
                     handler(bones)
-        # Native snap / attached-fly offsets feed the selected attach key.
         result_reader = getattr(bridge, "editor_attach_result", None)
         if callable(result_reader):
             attach_result = None
@@ -150,8 +138,6 @@ def poll(app):
             cancel_snap(app, "Attach here did not finish. Pause, check the player, and try again.")
         status = bridge.editor_status()
         app._native_editor_status = status
-        # The native counter only grows within one game process. A new bridge
-        # reporting fewer drops means the game restarted with its own count.
         dropped = status.get("dropped_events", 0)
         seen_bridge, seen = getattr(app, "_native_editor_dropped", (None, 0))
         app._native_editor_dropped = (bridge, dropped)
@@ -181,7 +167,6 @@ def poll(app):
         try:
             for event in events:
                 if app.busy and event.get("action") not in ("save_shot", "collab_command"):
-                    # Stage Collab room controls never wait for desktop work.
                     break
                 action = event.get("action")
                 if action in _anim_batch_actions and anim_batch_key is not None:
@@ -193,16 +178,11 @@ def poll(app):
                 try:
                     accepted = dispatch(app, event, bridge)
                 except NativeStatusBusy:
-                    # A torn native read happens before the handler changes
-                    # anything. Keep the event queued and retry on the next tick.
                     break
                 except (RuntimeError, ValueError, OSError) as exc:
                     LOG.exception("Native editor action failed: %s", event["action"])
-                    # DollyApp._error shows no modal dialog while the in-game
-                    # editor is up (it would sit behind the fullscreen game and
-                    # freeze Tk); the message goes to the status line instead.
                     app._error("In-game editor", exc)
-                    accepted = True  # Do not replay a failed action on every tick.
+                    accepted = True
                 if accepted is False:
                     break
                 bridge.acknowledge_editor_event(event["sequence"])
@@ -224,7 +204,7 @@ def poll(app):
 
 
 def close(app):
-    app._editor_closed = True  # The window closes after this; see configure.
+    app._editor_closed = True
     app._bone_picker_context = None
     from . import curve_preview
     curve_preview.clear(app)

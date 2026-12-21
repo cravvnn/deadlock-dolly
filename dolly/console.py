@@ -149,7 +149,6 @@ _ERROR_RE = re.compile(
 
 
 def error_text(output: str) -> str | None:
-    """Return a recognizable console rejection, or None (not proof of success)."""
     for line in _ANSI.sub("", output).splitlines():
         if _ERROR_RE.search(line):
             return line.strip()
@@ -255,14 +254,6 @@ _GAME_BUILD = re.compile(r"^\s*Build:\s*(\d+)\s*\(revision\s+\d+\)\s*$", re.MULT
 
 
 def parse_game_build(output: str) -> int | None:
-    """Read the installed game's internal build from its console banner.
-
-    The engine prints ``Build: <n> (revision <n>)`` once the client joins its
-    local server (the hideout or a replay). A replay header records that same
-    number in ``build_num``, so this distinguishes a replay recorded on a
-    different build from one this build simply cannot reconstruct. Returns the
-    last observed build, or None when the banner is absent.
-    """
     if not isinstance(output, str):
         return None
     builds = _GAME_BUILD.findall(_ANSI.sub("", output))
@@ -270,7 +261,6 @@ def parse_game_build(output: str) -> int | None:
 
 
 def encode_command(command: str, version: int = VCONSOLE_VERSION) -> bytes:
-    """Encode a single trusted console command or semicolon command batch."""
     if not isinstance(command, str) or not command.strip():
         raise ValueError("Command must be a nonempty string.")
     if any(char in command for char in ("\x00", "\r", "\n")):
@@ -283,7 +273,6 @@ def encode_command(command: str, version: int = VCONSOLE_VERSION) -> bytes:
 
 
 class VConsoleDecoder:
-    """Bounded streaming decoder; accepts split and coalesced TCP packets."""
 
     def __init__(self) -> None:
         self._buffer = bytearray()
@@ -306,23 +295,10 @@ class VConsoleDecoder:
                     raise ConsoleError("Truncated VConsole PRNT metadata.")
                 # channel int32 + 20 unknown bytes + RGBA uint32 = 28 bytes.
                 result.append(_decode_console_text(payload[28:].rstrip(b"\x00")))
-            # AINF, CHAN, ADON, CVAR, CFGV, etc. are framed and ignored.
         return result
 
 
 class ConsoleClient:
-    """Thread-safe console connection restricted to numeric loopback addresses.
-
-    A background reader drains game logs even between requests. Request output
-    is delimited by random begin/end echoes; TCP fragmentation and echoed command
-    text do not end a request early. Requests execute serially. An echo marks
-    console processing, not completion of asynchronous work or proof that a
-    renderer visibly applied a setting. Empty output is not proof of failure or
-    success. ``recent_output`` retains received text outside request boundaries
-    for diagnostics, including logs that arrive after an end marker. A caller
-    that knows a command's completion messages may supply ``completion_patterns``
-    to keep collecting that request until those messages actually arrive.
-    """
 
     def __init__(self, protocol: Literal["vconsole", "netcon"] = "vconsole", *,
                  max_response_bytes: int = 1024 * 1024, version: int = VCONSOLE_VERSION,
@@ -352,18 +328,10 @@ class ConsoleClient:
             return self._socket is not None and self._failure is None
 
     def recent_output(self, limit_bytes: int = 262144) -> str:
-        """Return a bounded tail of this connection's received console text.
-
-        This is diagnostic evidence only, not an acknowledgement for a new
-        request: the tail may contain old responses or unrelated engine logs.
-        Reading it neither consumes events nor changes a pending request.
-        """
         if isinstance(limit_bytes, bool) or not isinstance(limit_bytes, int) or limit_bytes <= 0:
             raise ValueError("Console history limit must be a positive integer.")
         with self._condition:
             chunks = [chunk for _, chunk in self._events]
-        # The event queue is already bounded by max_response_bytes * 2. If a
-        # slice starts inside a multibyte character, discard that partial prefix.
         return "".join(chunks).encode("utf-8")[-limit_bytes:].decode("utf-8", errors="ignore")
 
     def connect(self, host: str = "127.0.0.1", port: int = 29090, timeout: float = 3.0) -> None:
@@ -405,7 +373,6 @@ class ConsoleClient:
                 raise
 
     def close(self) -> None:
-        # May be called during a pending request to cancel it immediately.
         with self._condition:
             sock = self._socket
             self._socket = None
@@ -427,8 +394,6 @@ class ConsoleClient:
             sock.close()
 
     def _fail(self, sock: socket.socket, failure: str) -> None:
-        # Retire a failed socket so the reader stops polling it. A concurrent
-        # close or reconnect already owns the state and keeps its own reason.
         with self._condition:
             if self._socket is not sock:
                 return
@@ -475,9 +440,6 @@ class ConsoleClient:
         except (OSError, ConsoleError) as exc:
             self._fail(sock, str(exc))
         except Exception as exc:  # noqa: BLE001 - a decoder failure must fail requests, not silently kill the reader
-            # Any unexpected error used to kill this thread while is_connected
-            # stayed true, so every later request burned its full timeout and
-            # reported a misleading timeout. Record a real failure instead.
             self._fail(sock, f"Console reader failed: {exc}")
 
     def _send_commands_locked(self, commands: tuple[str, ...]) -> None:
@@ -500,7 +462,6 @@ class ConsoleClient:
             raise ConsoleError(failure or "Console is not connected.") from exc
 
     def send(self, command: str) -> None:
-        """Send a trusted batch without waiting. Caller owns replay guards."""
         with self._lock:
             self._send_commands_locked((command,))
 
@@ -531,15 +492,11 @@ class ConsoleClient:
         with self._lock:
             begin = "DOLLY_BEGIN_" + secrets.token_hex(12)
             end = "DOLLY_END_" + secrets.token_hex(12)
-            # Match a printed marker, never `echo MARKER` in a command echo.
             begin_re = _marker_re(begin)
             end_re = _marker_re(end)
             with self._condition:
                 cursor = self._sequence
             deadline = time.monotonic() + timeout
-            # Panorama can print warnings without a terminating newline.
-            # Put each printed marker on its own line instead of accepting
-            # arbitrary prefixes (which would also accept command echoes).
             self._send_commands_locked(('echo ""', "echo " + begin, command,
                                         'echo ""', "echo " + end))
             output = ""
@@ -580,11 +537,7 @@ class ConsoleClient:
                     if found:
                         response = output[:found[0]]
                         if patterns:
-                            # A worker may print its completion after the echo.
-                            # Keep that fresh suffix while discarding delimiters.
                             response += output[found[1]:]
-                        # A line console can print the entered `echo END` before
-                        # it prints END itself. Keep delimiters out of results.
                         output = "".join(line for line in response.splitlines(keepends=True)
                                          if not (end in line and "echo" in line))
                         output_bytes = len(output.encode("utf-8"))
@@ -596,18 +549,12 @@ class ConsoleClient:
                             f"({self.max_response_bytes} bytes) for {command.split()[0]!r}; "
                             "the game console is flooding. Repair or verify the game files, "
                             "or restart the session.")
-                    # A flooded console may still end with the real response. Keep
-                    # only a bounded rolling tail while waiting for the end echo or
-                    # deadline, so a normal response printed after the flood is
-                    # preserved without unbounded growth.
                     if len(output) > 2 * self.max_response_bytes:
                         output = output[-self.max_response_bytes:]
                         output_bytes = len(output.encode("utf-8"))
                 if ended and (not patterns or error_text(output)
                               or all(pattern.search(output) for pattern in patterns)):
                     if allow_truncated:
-                        # Prefer the tail after the last known response marker so a
-                        # normal response printed after the flood still parses.
                         marker = max(output.rfind("Demo contents for"),
                                      output.rfind("Playing back demo:"))
                         if marker > 0:
@@ -644,16 +591,12 @@ class ConsoleClient:
         try:
             output = self.request("help " + name, timeout, allow_truncated=True)
         except ConsoleError:
-            # A flooded console (developer data-validation dump) is not proof the
-            # name is unusable; report availability as unknown, not rejected.
             return None
         if error_text(output):
             return False
         lines = [line for line in output.splitlines() if not re.search(r"\bhelp\s+" + re.escape(name) + r"\b", line)]
         if re.search(r"(?<![A-Za-z0-9_])" + re.escape(name) + r"(?![A-Za-z0-9_])", "\n".join(lines)):
             return True
-        # Neither a printed help line nor an explicit rejection: a -dev flood
-        # can swallow the response, so this is unknown, never a rejection.
         return None
 
 

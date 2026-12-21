@@ -81,7 +81,6 @@ class CliUsageError(ValueError):
 
 
 class ValidationError(ValueError):
-    """Raised when a shot, queue manifest, or item setting fails validation (exit code 3)."""
 
     def __init__(
         self,
@@ -99,7 +98,6 @@ class ValidationError(ValueError):
 
 @dataclass(frozen=True)
 class QueueItem:
-    """One validated render queue item ready for dry-run or execution."""
 
     item_id: str
     shot_path: Path
@@ -115,7 +113,6 @@ class QueueItem:
     enabled: bool = True
 
     def to_summary_dict(self) -> dict[str, Any]:
-        """Serialize queue item metadata for JSON-lines progress events."""
         return {
             "item_id": self.item_id,
             "shot": str(self.shot_path),
@@ -134,7 +131,6 @@ class QueueItem:
 
 @dataclass(frozen=True)
 class RenderQueue:
-    """A validated batch of render items loaded from a manifest or CLI flags."""
 
     source: str
     items: tuple[QueueItem, ...]
@@ -146,12 +142,11 @@ class RenderQueue:
 
 @dataclass(frozen=True)
 class ItemResult:
-    """Outcome of running one queue item."""
 
     item_id: str
     ok: bool
     output_path: str
-    status: str  # "completed" | "validated" | "dry_run" | "skipped" | "failed"
+    status: str
     message: str = ""
     duration_s: float = 0.0
     details: dict[str, Any] = field(default_factory=dict)
@@ -162,14 +157,12 @@ RunnerCallback = Callable[[QueueItem, ProgressEmitter], ItemResult | None]
 
 
 class _StrictArgumentParser(argparse.ArgumentParser):
-    """ArgumentParser that raises ``CliUsageError`` instead of exiting directly."""
 
     def error(self, message: str) -> None:
         raise CliUsageError(message)
 
 
 def is_headless_argv(argv: Sequence[str]) -> bool:
-    """Return True when CLI arguments invoke headless render mode."""
     if not argv:
         return False
     return argv[0] == SUBCOMMAND or "--no-ui" in argv
@@ -184,7 +177,6 @@ def _is_int(value: Any) -> bool:
 
 
 def validate_output_path(raw: Any, *, base_dir: Path | None = None, item_id: str = "") -> Path:
-    """Validate an output path string without creating files or directories."""
     if not isinstance(raw, str) or not raw.strip() or _has_control(raw):
         raise ValidationError(
             "Output path must be a non-empty path without control characters.",
@@ -215,7 +207,6 @@ def validate_output_path(raw: Any, *, base_dir: Path | None = None, item_id: str
 
 
 def validate_shot_file(path: str | Path, *, item_id: str = "") -> tuple[Path, Project]:
-    """Load and validate a ``.dolly.json`` shot file using ``dolly.path.Project``."""
     raw = str(path)
     if not raw.strip() or _has_control(raw):
         raise ValidationError(
@@ -263,7 +254,6 @@ def _validate_render_fields(
     shot_name: str,
     item_id: str,
 ) -> render_history.RenderTakeEntry:
-    """Reuse ``render_history`` bounds checks to validate queue render settings."""
     try:
         return render_history.sanitize_entry({
             "codec": codec,
@@ -285,7 +275,6 @@ def _validate_render_fields(
 
 
 def _resolve_alias(mapping: Mapping[str, Any], primary: str, alias: str, *, item_id: str) -> Any:
-    """Return one of two field aliases, rejecting simultaneous presence."""
     has_primary = primary in mapping
     has_alias = alias in mapping
     if has_primary and has_alias:
@@ -298,7 +287,6 @@ def _resolve_alias(mapping: Mapping[str, Any], primary: str, alias: str, *, item
 
 
 def load_queue_manifest(path: str | Path) -> RenderQueue:
-    """Load and strictly validate a ``queue.json`` manifest and every referenced shot."""
     raw_path = str(path)
     if not raw_path.strip() or _has_control(raw_path):
         raise ValidationError("Queue path is invalid.", path=raw_path, code="invalid_queue_path")
@@ -340,7 +328,6 @@ def load_queue_manifest(path: str | Path) -> RenderQueue:
             code="invalid_queue_json",
         ) from exc
 
-    # Validate top-level manifest envelope and defaults.
     if not isinstance(payload, dict):
         raise ValidationError("Queue manifest must be a JSON object.", path=str(manifest_path), code="invalid_queue")
     unknown_top = set(payload) - _QUEUE_TOP_KEYS
@@ -391,7 +378,6 @@ def load_queue_manifest(path: str | Path) -> RenderQueue:
             code="queue_too_many_items",
         )
 
-    # Validate each queue item and every referenced shot file.
     base_dir = manifest_path.parent
     seen_ids: set[str] = set()
     parsed_items: list[QueueItem] = []
@@ -514,7 +500,6 @@ def load_queue_manifest(path: str | Path) -> RenderQueue:
 
 
 def _looks_like_queue_path(path: Path) -> bool:
-    """Detect whether a positional JSON file is a queue manifest or a shot file."""
     if path.name.casefold().endswith("queue.json"):
         return True
     try:
@@ -547,7 +532,6 @@ def offline_default_runner(item: QueueItem, emit: ProgressEmitter) -> ItemResult
 
 
 def _emit_jsonl(stream: TextIO, payload: dict[str, Any]) -> None:
-    """Write one structured JSON-lines event object to stream."""
     event_obj = dict(payload)
     event_obj.setdefault("timestamp_utc", render_history.now_utc())
     stream.write(json.dumps(event_obj, ensure_ascii=False) + "\n")
@@ -555,7 +539,6 @@ def _emit_jsonl(stream: TextIO, payload: dict[str, Any]) -> None:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    """Construct the CLI parser for ``dolly-render`` / ``--no-ui``."""
     parser = _StrictArgumentParser(
         prog="dolly-render",
         description=(
@@ -589,7 +572,6 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def _normalize_argv(argv: Sequence[str]) -> list[str]:
-    """Strip leading ``dolly-render`` subcommand tokens for uniform parsing."""
     tokens = list(argv)
     if tokens and tokens[0] == SUBCOMMAND:
         tokens = tokens[1:]
@@ -599,7 +581,6 @@ def _normalize_argv(argv: Sequence[str]) -> list[str]:
 
 
 def _build_queue_from_namespace(args: argparse.Namespace) -> RenderQueue:
-    """Resolve CLI arguments into a validated ``RenderQueue``."""
     queue_paths: list[Path] = []
     shot_paths: list[Path] = []
 
@@ -626,7 +607,6 @@ def _build_queue_from_namespace(args: argparse.Namespace) -> RenderQueue:
     if queue_paths:
         return load_queue_manifest(queue_paths[0])
 
-    # Build queue items from standalone shot paths.
     passes = [part.strip() for part in str(args.passes).split(",") if part.strip()]
     items: list[QueueItem] = []
     for index, raw_shot in enumerate(shot_paths, start=1):
@@ -766,7 +746,6 @@ def execute_queue(
                 })
                 continue
 
-            # Execute via pluggable runner callback while forwarding structured progress.
             item_start = time.monotonic()
 
             def emit_item_event(payload: dict[str, Any], *, _index: int = index, _item: QueueItem = item) -> None:
@@ -876,7 +855,6 @@ def run_cli(
     runner: RunnerCallback | None = None,
     stream: TextIO | None = None,
 ) -> int:
-    """Parse CLI arguments, validate shots/queues, execute, and return a stable exit code."""
     out = sys.stdout if stream is None else stream
     tokens = _normalize_argv(sys.argv[1:] if argv is None else argv)
     parser = build_parser()
@@ -944,7 +922,6 @@ def run_cli(
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """Console entry point for ``python -m dolly.cli_render``."""
     return run_cli(argv)
 
 

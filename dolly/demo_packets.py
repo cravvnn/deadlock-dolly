@@ -25,7 +25,7 @@ _HEADER_FIELDS = {
     6: "game_directory", 7: "fullpackets_version", 11: "demo_version_name",
     12: "demo_version_guid", 13: "build_num", 14: "game_build_num",
 }
-_MAX_BYTES = (1 << 32) - 1  # This header stores 32-bit file offsets.
+_MAX_BYTES = (1 << 32) - 1
 _MAX_RECORDS = 2_000_000
 _MAX_PAYLOAD = 128 * 1024 * 1024
 _MAX_HEADER = 64 * 1024
@@ -41,34 +41,23 @@ class _InvalidIndex(ValueError):
 
 @dataclass(frozen=True)
 class PacketIndex:
-    """Sorted packet ticks, with file identity checked by the public reader."""
     ticks: array
     total_ticks: int
     playback_time: float | None = None
 
     @property
     def tick_rate(self) -> float | None:
-        """Replay ticks per second from ``CDemoFileInfo``, or None.
-
-        Replay files are recorded at different rates (32 and 64 are both live
-        today), so this is the only trustworthy conversion between a replay
-        tick and an authored shot second. A missing or malformed duration
-        leaves the rate unknown instead of guessing one.
-        """
         if not self.playback_time or self.playback_time <= 0 or self.total_ticks <= 0:
             return None
         return self.total_ticks / self.playback_time
 
     def following(self, tick: int) -> int | None:
-        # Tick zero / signon and the first snapshot floor have a separate,
-        # explicitly reported engine policy in Controller._seek_tick.
         if not self.ticks or tick <= 0 or tick < self.ticks[0]:
             return None
         position = bisect_left(self.ticks, tick)
         return int(self.ticks[position]) if position < len(self.ticks) else None
 
     def preceding(self, tick: int) -> int | None:
-        """Recorded packet at or before tick, without reversing seek direction."""
         if not self.ticks or tick <= 0:
             return None
         position = bisect_right(self.ticks, tick) - 1
@@ -80,11 +69,6 @@ def _identity(info):
 
 
 def _core(info):
-    # Replacement, append and truncation all change the inode or the size. The
-    # nanosecond timestamps are deliberately excluded: Windows updates a
-    # freshly written file's times asynchronously, so a new stat() can report a
-    # later value than an already-open handle and would otherwise invalidate a
-    # perfectly valid scan under load (the long-standing CI flakiness).
     return (info.st_dev, info.st_ino, info.st_size)
 
 
@@ -104,7 +88,6 @@ def _varint(stream):
 
 
 def _fields(data):
-    """Parse bounded metadata fields without a protobuf/runtime dependency."""
     from io import BytesIO
     stream = BytesIO(data)
     values = {}
@@ -213,8 +196,6 @@ def _scan_buffer(data, size, check_cancelled):
                 shift += 7
                 if shift > 28:
                     raise _InvalidIndex("Unterminated uint32 varint")
-        # Known Source 2 demo commands plus the compression bit. Future command
-        # formats deliberately fall back to exact seeking instead of guessing.
         kind = command & ~64
         if not 0 <= kind <= 18:
             raise _InvalidIndex("Unsupported replay command")
@@ -313,8 +294,6 @@ def replay_header(path) -> dict | None:
             if not 16 <= info_offset < size or not 16 <= spawn_offset < size:
                 return None
             command, tick, payload_size = _varint(stream), _varint(stream), _varint(stream)
-            # SourceTV stamps this record with the signon tick; a player's own
-            # ``record`` demo stamps it with tick 0. Both carry the same header.
             if command != 1 or tick not in (0, 0xffffffff) or not 0 < payload_size <= _MAX_HEADER:
                 return None
             fields = _fields(stream.read(payload_size))
@@ -338,15 +317,6 @@ def replay_header(path) -> dict | None:
 
 
 def recorded_by_player(path) -> str | None:
-    """Name of the player whose ``record`` command wrote this demo, or None.
-
-    SourceTV demos (match replays and ``tv_record``) name "SourceTV Demo" as
-    their client and carry full packets. A demo written by the ``record``
-    command names the recording player instead and has none, so the game can
-    neither seek in it nor, on current builds, apply its snapshots: every one
-    is refused as a delta from a tick the client does not have, and the scene
-    stays frozen. Anything unreadable or unnamed is left to the game.
-    """
     header = replay_header(path)
     if not header:
         return None
@@ -357,12 +327,6 @@ def recorded_by_player(path) -> str | None:
 
 
 def packet_index(path, *, check_cancelled: Callable[[], None] | None = None) -> PacketIndex | None:
-    """Return a bounded index or None; a changing file never supplies boundaries.
-
-    Only two stat-keyed entries are retained. Cache hits still compare the open
-    file and path identity; replacement, append, truncation and normal timestamp
-    changes invalidate cached results. Cancellation propagates to the caller.
-    """
     try:
         selected = Path(path).resolve(strict=True)
         if not stat.S_ISREG(selected.stat().st_mode):

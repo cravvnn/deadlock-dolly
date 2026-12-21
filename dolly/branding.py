@@ -14,7 +14,6 @@ APP_ID = "DeadlockDolly.Desktop"
 
 
 def set_taskbar_identity() -> bool:
-    """Give Dolly its own Windows taskbar group before creating any UI."""
     if os.name != "nt":
         return False
     try:
@@ -33,13 +32,9 @@ def set_taskbar_identity() -> bool:
 
 
 def apply_window_icon(root: tk.Tk) -> None:
-    """Set the main window and future dialogs' default icon."""
     if os.name == "nt":
         icon = str(ASSETS / "dolly.ico")
         try:
-            # Use bitmap-backed ICO frames: older Tk 8.6 Windows readers treat
-            # PNG frame headers as BITMAPINFOHEADER, corrupting their sizes.
-            # Set this window explicitly as well as the future-window default.
             root.iconbitmap(icon)
         except (OSError, tk.TclError):
             LOG.warning("Could not load the Dolly Windows icon; trying PNG", exc_info=True)
@@ -49,13 +44,13 @@ def apply_window_icon(root: tk.Tk) -> None:
             except (OSError, tk.TclError):
                 LOG.warning("Could not set the default dialog icon", exc_info=True)
             LOG.info("Applied Dolly Windows icon: %s", icon)
-            return  # iconphoto would replace the successfully loaded ICO.
+            return
     try:
         photo = tk.PhotoImage(master=root, file=str(ASSETS / "dolly.png"))
         photos = (photo.subsample(16), photo.subsample(8), photo.subsample(4), photo)
         root.iconphoto(True, *photos)
         root._dolly_icon_photo = photo
-        root._dolly_icon_photos = photos  # Keep every Tk image alive.
+        root._dolly_icon_photos = photos
         LOG.info("Applied Dolly PNG icon fallback")
     except (OSError, tk.TclError):
         LOG.warning("Could not load the Dolly PNG icon", exc_info=True)

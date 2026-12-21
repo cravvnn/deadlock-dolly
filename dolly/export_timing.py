@@ -18,11 +18,6 @@ LOG = logging.getLogger("dolly")
 
 
 def console_connected(console) -> bool:
-    """Whether a console is connected, for a value read once.
-
-    The operations worker may clear ``_console`` while the Tk poll reads it,
-    so callers pass ``self._console`` instead of reading it twice.
-    """
     return console is not None and bool(getattr(console, "is_connected", False))
 
 
@@ -52,8 +47,6 @@ def timing_lock(controller):
 
 
 def stage_fixed_step_rate(controller) -> int:
-    """The fixed-step rate the native Stage clock should run at (0 = real
-    time), read as one snapshot of the export timing state."""
     with timing_lock(controller):
         state = getattr(controller, "_export_timing", None)
         if (not isinstance(state, dict) or state.get("suspended")
@@ -66,25 +59,17 @@ def stage_fixed_step_rate(controller) -> int:
 
 
 def _stage_session(controller) -> bool:
-    """A Stage session has no replay: no demo_timescale, keep audio unmuted."""
     return bool(getattr(controller, "_stage_map", None))
 
 
 class ExportTimingMixin:
     def _publish_stage_fixed_step(self, fps, *, required=True):
-        """Tell the native stage clock the active fixed-step rate (0 = real time).
-
-        A standalone Players pass records without the native video recorder,
-        so the bridge cannot read the rate from it; without this the stage shot
-        runs on wall-clock time and a throttled game seals only part of it.
-        Replay sessions keep their replay clock and publish nothing.
-        """
         if not _stage_session(self):
             return
         getter = getattr(self, "_native_bridge", None)
         bridge = getter() if callable(getter) else None
         if bridge is None:
-            return  # No native stage camera exists to drive.
+            return
         try:
             bridge.configure_editor(stage_fixed_step_fps=int(fps))
         except Exception as exc:  # noqa: BLE001 - clearing must not block restoration
@@ -126,17 +111,6 @@ class ExportTimingMixin:
         self._export_resolution = None
 
     def set_export_timing(self, fps, speed=1.0, sub_steps=1, *, shutter_plan=None, rate_speed=None):
-        """Enter deterministic fixed-step engine timing for an export.
-
-        ``host_framerate`` makes each rendered frame advance a fixed slice of
-        engine time (independent of wall-clock), ``r_wait_on_present`` keeps the
-        renderer from coalescing frames. The engine ignores ``demo_timescale``
-        for this fixed step, so use fps / speed to advance speed / fps replay
-        seconds per output frame. :meth:`play` preserves the selected speed.
-        Motion blur (B-18) renders ``sub_steps`` engine frames per output frame,
-        so the engine runs at fps x sub_steps / speed (``shutter.engine_fps``).
-        Previous values are restored by :meth:`clear_export_timing`.
-        """
         fps = int(fps)
         if fps not in (30, 60, 120, 300, 600):
             raise ValueError("Fixed-step export requires 30, 60, 120, 300 or 600 FPS.")
@@ -176,9 +150,6 @@ class ExportTimingMixin:
             self._export_timing = {"fps": fps, "speed": speed, "rate_speed": effective_speed,
                                    "sub_steps": sub_steps, "restore": snapshot, "pending": True}
         try:
-            # A live stage advances the whole world by speed / fps per frame;
-            # there is no replay timescale, and its audio must keep playing
-            # while the recorder or another window has focus.
             self._request(
                 f"host_framerate {numeric(engine_fps)}; r_wait_on_present 1; "
                 + ("snd_mute_losefocus 0" if stage else f"demo_timescale {numeric(speed)}"))
@@ -216,7 +187,6 @@ class ExportTimingMixin:
         restore = state.get("restore") or {}
         host = restore.get("host_framerate")
         wait = restore.get("r_wait_on_present")
-        # Return to the replay speed the user chose, not a hardcoded 1x.
         chosen = self._chosen_replay_speed() if callable(getattr(self, "_chosen_replay_speed", None)) else 1.0
         commands = ["host_framerate " + (numeric(host) if host else "0"),
                     "r_wait_on_present " + (numeric(wait) if wait is not None else "0")]
@@ -225,7 +195,6 @@ class ExportTimingMixin:
         if not _stage_session(self):
             commands.append("demo_timescale " + numeric(chosen))
         self._request("; ".join(commands))
-        # Final session cleanup still owns returning a non-1x speed to 1x.
         self._speed_owned = (not _stage_session(self)) and chosen != 1.0
         for name, expected in restore.items():
             actual = read_cvar_value(name, self._request(name))
@@ -235,14 +204,6 @@ class ExportTimingMixin:
             self._export_timing = None
 
     def suspend_export_timing(self):
-        """Restore normal engine pacing for a paused-camera calibration.
-
-        Fixed-step export timing (``host_framerate`` + ``r_wait_on_present``)
-        can make a paused camera apply only part of a position command, which
-        the position check must reject. Keep the configured export timing and
-        re-apply it with :meth:`resume_export_timing` before the shot
-        dispatches.
-        """
         state = getattr(self, "_export_timing", None)
         if state is None or state.get("suspended"):
             return
@@ -250,8 +211,6 @@ class ExportTimingMixin:
             raise RuntimeError("Restore the previous export timing before continuing playback.")
         if not console_connected(self._console) or not self._alive():
             return
-        # Suspended first, then the real-time rate: a UI publication between
-        # the two can only agree with it.
         with timing_lock(self):
             state["suspended"] = True
             self._publish_stage_fixed_step(0, required=False)
@@ -266,13 +225,11 @@ class ExportTimingMixin:
             self._request("; ".join(commands))
             for name, expected in restore.items():
                 if name == "snd_mute_losefocus":
-                    continue  # Stays unmuted for the whole stage take.
+                    continue
                 actual = read_cvar_value(name, self._request(name))
                 if not math.isclose(actual, expected, rel_tol=1e-6):
                     raise RuntimeError("The game did not suspend export timing. Finish the recording to restore it.")
         except Exception:
-            # Not suspended after all: the fixed-step rate stays published so
-            # a retry (or the restore) starts from the export's own state.
             with timing_lock(self):
                 state["suspended"] = False
                 self._publish_stage_fixed_step(state["fps"], required=False)

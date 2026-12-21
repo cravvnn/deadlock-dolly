@@ -21,14 +21,10 @@ class ShotHistory:
         self.reset(project)
 
     def _state(self, project, selected_time=None):
-        # History also preserves unfinished authoring states; validation belongs
-        # to the editor/save operation, not the undo journal.
         size = len(repr(project).encode('utf-8'))
         return ShotState(deepcopy(project), selected_time, size)
 
     def reset(self, project):
-        # An opened/replaced shot needs a distinct identity even if its revision
-        # and key timestamps match a previously opened project.
         self.session_id = secrets.randbits(64) or 1
         self._states = [self._state(project)]
         self._index = 0
@@ -58,9 +54,6 @@ class ShotHistory:
         now = monotonic()
         if (merge_key is not None and merge_key == self._merge_key and self._index > 0
                 and self._index == len(self._states) - 1 and now - self._merge_time <= .35):
-            # A stream of updates from one native slider is one authored edit.
-            # Its preceding state remains intact; each update still invalidates
-            # queued actions carrying an older camera-list revision.
             self._states[self._index] = state
         else:
             self._states[self._index + 1:] = [state]

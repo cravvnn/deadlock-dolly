@@ -29,7 +29,6 @@ from typing import Iterable, Mapping
 
 WIRE_MAGIC = b"DLYDWS01"
 WIRE_ABI = 1
-# kEditorFxFilterOffset (2,281,472) + 13,312: the tail of the FX filter page.
 WIRE_OFFSET = 2294784
 HEADER = struct.Struct("<8s8I8I2I")
 ROW = struct.Struct("<IBBH32s")
@@ -51,7 +50,6 @@ FLAG_RANGE_OK = 1 << 8
 FLAG_READ_ONLY = 1 << 9
 FLAG_MASK = 0x3FF
 
-# The chords keys[0..4] carry (editor_actions.REPLAY_LOOP_ACTIONS order).
 KEY_ACTIONS = ("set_loop_in", "set_loop_out", "toggle_loop_region",
                "clear_loop_region", "add_demo_marker")
 MARKER_COLORS = 8
@@ -70,7 +68,6 @@ def label_bytes(label: str) -> bytes:
 
 
 def keys_from_bindings(bindings: Mapping | None) -> tuple[int, ...]:
-    """``keys[8]``: each loop chord as ``vk | modifiers << 16`` (0 when unbound)."""
     values = []
     for name in KEY_ACTIONS:
         binding = (bindings or {}).get(name)
@@ -192,7 +189,6 @@ def unpack_label_pose(values: Iterable) -> str:
 
 
 def golden() -> bytes:
-    """The fixed block both test suites compare byte for byte."""
     return pack(2, flags=FLAG_AVAILABLE | FLAG_LOOP_ON | FLAG_SEAMLESS | FLAG_RANGE_OK,
                 revision=7, in_tick=51200, out_tick=53120,
                 markers=[(51840, 2, "Teamfight ult"),

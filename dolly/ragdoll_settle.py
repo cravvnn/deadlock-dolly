@@ -22,24 +22,22 @@ from . import anim_timeline, rig_pose
 Vec3 = tuple[float, float, float]
 
 # Physics safety and default tuning constants (Source units / seconds).
-DEFAULT_GRAVITY = 600.0            # u / s^2 downward (-Z)
-DEFAULT_DT = 1.0 / 60.0            # seconds per simulation step
-DEFAULT_SUBSTEPS = 2               # integration substeps per step
+DEFAULT_GRAVITY = 600.0
+DEFAULT_DT = 1.0 / 60.0
+DEFAULT_SUBSTEPS = 2
 DEFAULT_CONSTRAINT_ITERS = 12      # XPBD distance + joint-limit passes per substep
-DEFAULT_DAMPING = 2.2              # 1 / s linear velocity damping
-DEFAULT_FRICTION = 0.72            # tangential ground friction (0..1)
-DEFAULT_RESTITUTION = 0.08         # low bounce for natural body settle
+DEFAULT_DAMPING = 2.2
+DEFAULT_FRICTION = 0.72
+DEFAULT_RESTITUTION = 0.08
 DEFAULT_MAX_STEPS = 360            # 6 seconds of sim time at 60 Hz
 DEFAULT_SETTLE_ENERGY = 45.0       # total kinetic energy threshold (~1 u/s RMS across 82.3 mass)
-DEFAULT_SETTLE_SPEED = 2.5         # max joint speed threshold (u / s)
-DEFAULT_SETTLE_HOLD_STEPS = 6      # consecutive calm steps before termination
-MAX_SPEED = 2400.0                 # hard clamp on any joint speed (u / s)
-MAX_IMPULSE = 2400.0               # hard clamp on initial linear impulse (u / s)
-MAX_ANGULAR_SPEED_DEG = 720.0      # hard clamp on initial spin (deg / s)
-MAP_GRID_NO_FLOOR_Z = -1.0e5       # sentinel below which a MapGrid floor layer is empty
+DEFAULT_SETTLE_SPEED = 2.5
+DEFAULT_SETTLE_HOLD_STEPS = 6
+MAX_SPEED = 2400.0
+MAX_IMPULSE = 2400.0
+MAX_ANGULAR_SPEED_DEG = 720.0
+MAP_GRID_NO_FLOOR_Z = -1.0e5
 
-
-# -- small pure-stdlib 3D vector helpers ----------------------------------------
 
 def _v_add(a: Vec3, b: Vec3) -> Vec3:
     return (a[0] + b[0], a[1] + b[1], a[2] + b[2])
@@ -127,11 +125,8 @@ def _rotate_z(v: Vec3, yaw_deg: float) -> Vec3:
     return (v[0] * c - v[1] * s, v[0] * s + v[1] * c, v[2])
 
 
-# -- articulated humanoid skeleton definition -----------------------------------
-
 @dataclass(frozen=True)
 class JointSpec:
-    """One articulated humanoid joint in bind/rest space (model units, +X fwd, +Y left, +Z up)."""
 
     name: str
     parent: str | None
@@ -141,15 +136,9 @@ class JointSpec:
     bone_name: str
     cone_limit_deg: float = 65.0
     hinge_max_deg: float | None = None
-    hinge_sign: float = 0.0  # +1 bends toward +fwd (elbow), -1 bends toward -fwd (knee)
+    hinge_sign: float = 0.0
 
 
-# 17-joint humanoid ragdoll chain:
-#   pelvis -> spine -> chest -> neck -> head
-#   chest  -> upper_arm_l -> forearm_l -> hand_l
-#   chest  -> upper_arm_r -> forearm_r -> hand_r
-#   pelvis -> thigh_l -> calf_l -> foot_l
-#   pelvis -> thigh_r -> calf_r -> foot_r
 HUMANOID_JOINTS: tuple[JointSpec, ...] = (
     JointSpec("pelvis", None, (0.0, 0.0, 38.0), 6.5, 14.0, "pelvis", cone_limit_deg=180.0),
     JointSpec("spine", "pelvis", (0.0, 0.0, 46.5), 6.0, 10.0, "spine_1", cone_limit_deg=35.0),
@@ -177,7 +166,6 @@ HUMANOID_JOINTS: tuple[JointSpec, ...] = (
 JOINT_INDEX: dict[str, int] = {spec.name: idx for idx, spec in enumerate(HUMANOID_JOINTS)}
 REST_PELVIS_Z: float = HUMANOID_JOINTS[JOINT_INDEX["pelvis"]].rest_pos[2]
 
-# Rigid structural cross-braces keeping shoulder girdle and pelvis frame intact.
 _STRUCTURAL_BRACES: tuple[tuple[str, str], ...] = (
     ("upper_arm_l", "upper_arm_r"),
     ("upper_arm_l", "spine"),
@@ -189,11 +177,8 @@ _STRUCTURAL_BRACES: tuple[tuple[str, str], ...] = (
 )
 
 
-# -- pluggable floor / ledge / stair / wall surface samplers --------------------
-
 @dataclass(frozen=True)
 class ContactResolution:
-    """Result of resolving a sphere against a collision surface."""
 
     position: Vec3
     collided: bool
@@ -201,15 +186,12 @@ class ContactResolution:
 
 
 class SurfaceSampler(Protocol):
-    """Pluggable collision surface queried by the capsule-chain ragdoll solver."""
 
     def resolve_sphere(self, x: float, y: float, z: float, radius: float) -> ContactResolution:
-        """Push a sphere at ``(x, y, z)`` with ``radius`` out of solid geometry."""
         ...
 
 
 class FlatFloorSurface:
-    """Infinite horizontal floor plane at ``z``."""
 
     def __init__(self, z: float = 0.0) -> None:
         self.z = _finite_float(z, 0.0)
@@ -222,12 +204,10 @@ class FlatFloorSurface:
 
 
 class SlopedRampSurface:
-    """Infinite sloped plane passing through ``origin`` with outward ``normal``."""
 
     def __init__(self, origin: Vec3 = (0.0, 0.0, 0.0), normal: Vec3 = (0.0, 0.0, 1.0)) -> None:
         self.origin = _finite_vec3(origin)
         n = _v_norm(_finite_vec3(normal, (0.0, 0.0, 1.0)), (0.0, 0.0, 1.0))
-        # Ensure normal points upward when nearly horizontal.
         if n[2] < 0.0:
             n = _v_scale(n, -1.0)
         self.normal = n
@@ -235,7 +215,6 @@ class SlopedRampSurface:
     @classmethod
     def from_grade(cls, base_z: float = 0.0, slope_x: float = 0.0,
                    slope_y: float = 0.0, origin_xy: tuple[float, float] = (0.0, 0.0)) -> "SlopedRampSurface":
-        """Build a ramp whose height is ``base_z + slope_x*(x - x0) + slope_y*(y - y0)``."""
         sx = _finite_float(slope_x, 0.0)
         sy = _finite_float(slope_y, 0.0)
         normal = _v_norm((-sx, -sy, 1.0), (0.0, 0.0, 1.0))
@@ -275,7 +254,6 @@ class StepBox:
 
 
 class StairSurface:
-    """Staircase or ledge composed of solid step blocks over a base floor."""
 
     def __init__(self, steps: Sequence[StepBox], base_floor_z: float = 0.0) -> None:
         self.steps = tuple(steps)
@@ -284,7 +262,6 @@ class StairSurface:
     @classmethod
     def ledge(cls, edge_x: float = 0.0, upper_z: float = 24.0, lower_z: float = 0.0,
               upper_side: str = "neg_x") -> "StairSurface":
-        """Create a single drop-off ledge at ``x = edge_x``."""
         ex = _finite_float(edge_x, 0.0)
         uz = _finite_float(upper_z, 24.0)
         lz = _finite_float(lower_z, 0.0)
@@ -297,7 +274,6 @@ class StairSurface:
     @classmethod
     def staircase(cls, start_x: float = 0.0, step_run: float = 16.0, step_rise: float = 10.0,
                   step_count: int = 4, base_z: float = 0.0, descending: bool = True) -> "StairSurface":
-        """Create a multi-step staircase along ``+X``."""
         sx = _finite_float(start_x, 0.0)
         run = max(1.0, _finite_float(step_run, 16.0))
         rise = max(0.5, _finite_float(step_rise, 10.0))
@@ -305,7 +281,6 @@ class StairSurface:
         bz = _finite_float(base_z, 0.0)
         boxes: list[StepBox] = []
         if descending:
-            # Upper landing for x < start_x, then descending steps along +X.
             top_z = bz + count * rise
             boxes.append(StepBox(-1e5, sx, -1e5, 1e5, top_z, bz - 1000.0))
             for i in range(count):
@@ -348,7 +323,6 @@ class StairSurface:
                 pz += nz * push
                 normal = (nx, ny, nz)
             else:
-                # Sphere center is inside the step box; push out along shallowest face.
                 pen_top = (box.top_z - pz) + radius
                 pen_min_x = (px - box.min_x) + radius
                 pen_max_x = (box.max_x - px) + radius
@@ -381,7 +355,6 @@ class StairSurface:
 
 
 class WallPlaneSurface:
-    """Vertical or angled solid half-space wall (solid where ``dot(p - origin, normal) < 0``)."""
 
     def __init__(self, origin: Vec3, normal: Vec3) -> None:
         self.origin = _finite_vec3(origin)
@@ -401,7 +374,6 @@ class WallPlaneSurface:
 
 
 class CompositeSurface:
-    """Combines multiple surfaces (e.g., floor + walls + stairs)."""
 
     def __init__(self, surfaces: Sequence[SurfaceSampler]) -> None:
         self.surfaces = tuple(surfaces)
@@ -439,12 +411,6 @@ class CallableHeightSurface:
 
 
 class MapGridSurface:
-    """Height & wall collision adapter for ``dolly::map_grid::MapGrid`` data.
-
-    Accepts a dict or object exposing the ``dolly_map_grid.hpp`` ``MapGrid``
-    fields (``width``, ``height``, ``origin_x``, ``origin_y``, ``cell_units``,
-    ``floor_z``, optional ``street_z`` and ``air_map``).
-    """
 
     def __init__(
         self,
@@ -478,7 +444,6 @@ class MapGridSurface:
 
     @classmethod
     def from_map_grid(cls, grid: Mapping[str, Any] | Any, **kwargs: Any) -> "MapGridSurface":
-        """Build from a dict or object carrying ``dolly::map_grid::MapGrid`` fields."""
         get = grid.get if isinstance(grid, Mapping) else (lambda k, d=None: getattr(grid, k, d))
         return cls(
             width=int(get("width", 0)),
@@ -507,13 +472,11 @@ class MapGridSurface:
         return int(self.air_map[gy * self.width + gx]) > 127
 
     def floor_height_at(self, x: float, y: float, z: float) -> float:
-        """Query the best walkable floor height at ``(x, y)`` for an actor near ``z``."""
         gx, gy = self._cell_coords(x, y)
         idx = gy * self.width + gx
         layers = self.floor_z[idx]
         valid = [float(h) for h in layers if math.isfinite(h) and h > MAP_GRID_NO_FLOOR_Z]
         if valid:
-            # Prefer highest floor at or below z + step_up_margin.
             below = [h for h in valid if h <= z + self.step_up_margin]
             if below:
                 return max(below)
@@ -531,7 +494,6 @@ class MapGridSurface:
 
         gx, gy = self._cell_coords(px, py)
         if self._is_wall(gx, gy):
-            # Push horizontally toward the nearest open 4-neighbor cell boundary.
             best_dist = float("inf")
             best_pos = (px, py)
             best_n = (1.0, 0.0, 0.0)
@@ -570,11 +532,8 @@ class MapGridSurface:
         return ContactResolution((px, py, pz), collided, normal)
 
 
-# -- simulation configuration and result types ----------------------------------
-
 @dataclass(frozen=True)
 class RagdollConfig:
-    """Deterministic simulation parameters for capsule-chain ragdoll settling."""
 
     gravity: float = DEFAULT_GRAVITY
     dt: float = DEFAULT_DT
@@ -592,7 +551,6 @@ class RagdollConfig:
 
 @dataclass(frozen=True)
 class RagdollSettleResult:
-    """Output of a ragdoll settle run, ready for timeline baking or inspection."""
 
     joint_positions: dict[str, Vec3]
     bone_lengths: dict[str, float]
@@ -607,8 +565,6 @@ class RagdollSettleResult:
     final_max_speed: float
     sim_time_s: float = 0.0
 
-
-# -- internal constraint solver helpers -----------------------------------------
 
 def _solve_distance(
     positions: list[Vec3],
@@ -625,7 +581,6 @@ def _solve_distance(
     delta = _v_sub(positions[j], positions[i])
     dist = _v_len(delta)
     if dist < 1e-8:
-        # Degenerate coincidence: nudge deterministically along +Z.
         positions[j] = (positions[i][0], positions[i][1], positions[i][2] + rest_len)
         return
     diff = (dist - rest_len) / (dist * w_sum)
@@ -636,7 +591,6 @@ def _solve_distance(
 
 
 def _orthonormal_frame(left_vec: Vec3, up_vec: Vec3) -> tuple[Vec3, Vec3, Vec3]:
-    """Build a right-handed ``(fwd, left, up)`` frame from approximate left & up vectors."""
     up = _v_norm(up_vec, (0.0, 0.0, 1.0))
     fwd = _v_norm(_v_cross(left_vec, up), (1.0, 0.0, 0.0))
     left = _v_norm(_v_cross(up, fwd), (0.0, 1.0, 0.0))
@@ -686,10 +640,8 @@ def _apply_cone_limit(
     cos_max = math.cos(max_rad)
     if cos_a >= cos_max:
         return
-    # Project cur_dir onto the cone boundary around ref.
     perp = _v_sub(cur_dir, _v_scale(ref, cos_a))
     if _v_len_sq(perp) < 1e-10:
-        # Antipodal fallback: pick deterministic orthogonal axis.
         ortho = (1.0, 0.0, 0.0) if abs(ref[0]) < 0.9 else (0.0, 1.0, 0.0)
         perp = _v_cross(ref, ortho)
     perp_u = _v_norm(perp)
@@ -712,7 +664,6 @@ def _apply_hinge_limit(
     max_bend_deg: float,
     lateral_slack_deg: float = 12.0,
 ) -> None:
-    """Enforce anatomical one-way hinge flexion (knees bend back, elbows bend forward)."""
     wp = inv_masses[parent_idx]
     wc = inv_masses[child_idx]
     w_sum = wp + wc
@@ -733,7 +684,6 @@ def _apply_hinge_limit(
     bend_dir = _v_norm(bend_proj)
     hinge_axis = _v_norm(_v_cross(parent_dir, bend_dir))
 
-    # Decompose child_dir into (along parent, along bend, lateral out-of-plane).
     c_straight = _v_dot(child_dir, parent_dir)
     c_bend = _v_dot(child_dir, bend_dir)
     c_lat = _v_dot(child_dir, hinge_axis)
@@ -761,8 +711,6 @@ def _apply_hinge_limit(
     positions[child_idx] = _v_add(positions[child_idx], _v_scale(err, wc / w_sum))
 
 
-# -- settled pose -> rig_pose conversion ----------------------------------------
-
 def _dir_to_local_euler(
     world_dir: Vec3,
     rest_local_dir: Vec3,
@@ -770,16 +718,13 @@ def _dir_to_local_euler(
     frame_left: Vec3,
     frame_up: Vec3,
 ) -> tuple[float, float, float]:
-    """Compute local ``(pitch, yaw, roll)`` degrees rotating ``rest_local_dir`` to ``world_dir``."""
     u = _v_norm(world_dir, frame_up)
-    # Express u in the parent frame (x=fwd, y=left, z=up).
     lx = _v_dot(u, frame_fwd)
     ly = _v_dot(u, frame_left)
     lz = _v_dot(u, frame_up)
     cur = _v_norm((lx, ly, lz), rest_local_dir)
     rest = _v_norm(rest_local_dir, (0.0, 0.0, 1.0))
 
-    # Shortest-arc axis-angle rotation from rest to cur, converted to small Euler degrees.
     dot = _clamp(_v_dot(rest, cur), -1.0, 1.0)
     angle = math.acos(dot)
     if angle < 1e-5:
@@ -790,12 +735,10 @@ def _dir_to_local_euler(
     else:
         axis = _v_norm(axis)
 
-    # Axis-angle -> quaternion -> ZYX Euler (yaw about +Z, pitch about +Y, roll about +X).
     half = 0.5 * angle
     sh = math.sin(half)
     qx, qy, qz, qw = axis[0] * sh, axis[1] * sh, axis[2] * sh, math.cos(half)
 
-    # Pitch (about +Y, positive leans forward), Yaw (about +Z), Roll (about +X).
     sinp = _clamp(2.0 * (qw * qy - qz * qx), -1.0, 1.0)
     pitch = math.degrees(math.asin(sinp))
     yaw = math.degrees(math.atan2(2.0 * (qw * qz + qx * qy), 1.0 - 2.0 * (qy * qy + qz * qz)))
@@ -812,12 +755,10 @@ def _extract_rig_pose_and_root(
     radii: list[float],
     scale: float,
 ) -> tuple[Vec3, float, dict[str, Any]]:
-    """Convert settled world joint positions into ``(root_pos, root_yaw, validated_rig_pose)``."""
     p_fwd, p_left, p_up = _pelvis_frame(positions)
     c_fwd, c_left, c_up = _chest_frame(positions)
 
     pelvis_pos = positions[JOINT_INDEX["pelvis"]]
-    # Ground anchor under the ragdoll's lowest contact point.
     lowest_z = min(positions[i][2] - radii[i] for i in range(len(positions)))
     root_position: Vec3 = (
         round(pelvis_pos[0], 4) + 0.0,
@@ -825,7 +766,6 @@ def _extract_rig_pose_and_root(
         round(lowest_z, 4) + 0.0,
     )
 
-    # Horizontal facing yaw from pelvis forward (fallback to pelvis up when lying flat).
     horiz_fwd = (p_fwd[0], p_fwd[1], 0.0)
     if _v_len_sq(horiz_fwd) < 1e-4:
         horiz_fwd = (p_up[0], p_up[1], 0.0)
@@ -838,8 +778,6 @@ def _extract_rig_pose_and_root(
     world_left = _rotate_z((0.0, 1.0, 0.0), root_yaw)
     world_up = (0.0, 0.0, 1.0)
 
-    # Store pelvis pitch/roll as a canonical pelvis bone override so the pose
-    # round-trips cleanly through both rig_pose.validate and anim_timeline.pack/unpack.
     pelvis_pitch = math.degrees(math.atan2(_v_dot(p_up, world_fwd), _v_dot(p_up, world_up)))
     pelvis_roll = math.degrees(math.atan2(-_v_dot(p_up, world_left), _v_dot(p_up, world_up)))
     pelvis_euler = [
@@ -868,7 +806,6 @@ def _extract_rig_pose_and_root(
             bkey = rig_pose.key_text(rig_pose.bone_key(spec.bone_name))
             bones[bkey] = list(euler)
 
-    # Derive Easy-tier controls for immediate viewport / Rig drawer clarity.
     def _angle_deg(a: Vec3, b: Vec3) -> float:
         return math.degrees(math.acos(_clamp(_v_dot(_v_norm(a), _v_norm(b)), -1.0, 1.0)))
 
@@ -919,8 +856,6 @@ def _extract_rig_pose_and_root(
     return root_position, root_yaw, validated_pose
 
 
-# -- main ragdoll simulation entry point ----------------------------------------
-
 def settle_ragdoll(
     origin: Vec3 = (0.0, 0.0, 0.0),
     *,
@@ -930,16 +865,6 @@ def settle_ragdoll(
     angular_velocity: Vec3 = (0.0, 0.0, 0.0),
     config: RagdollConfig | None = None,
 ) -> RagdollSettleResult:
-    """Run a deterministic capsule-chain ragdoll drop and settle onto ``surface``.
-
-    Parameters:
-        origin: World ``(x, y, z)`` of the character's ground/feet anchor at t=0.
-        yaw: Initial character heading in degrees (+X forward, +Y left).
-        surface: Pluggable collision surface (defaults to ``FlatFloorSurface(0.0)``).
-        impulse: Initial linear velocity ``(vx, vy, vz)`` in units/s (knockback).
-        angular_velocity: Initial spin ``(wx, wy, wz)`` in deg/s about pelvis.
-        config: Optional :class:`RagdollConfig` overriding physics constants.
-    """
     cfg = config or RagdollConfig()
     surf: SurfaceSampler = surface if surface is not None else FlatFloorSurface(0.0)
 
@@ -971,14 +896,12 @@ def settle_ragdoll(
     inv_masses = [1.0 / m for m in masses]
     radii = [max(0.5, spec.radius * scale) for spec in HUMANOID_JOINTS]
 
-    # Place joints in world space from origin + yaw + scale.
     positions: list[Vec3] = []
     for spec in HUMANOID_JOINTS:
         local = _v_scale(spec.rest_pos, scale)
         rotated = _rotate_z(local, safe_yaw)
         positions.append(_v_add(safe_origin, rotated))
 
-    # Precompute exact bone constraints and structural braces.
     bone_constraints: list[tuple[int, int, float]] = []
     for idx, spec in enumerate(HUMANOID_JOINTS):
         if spec.parent is not None:
@@ -992,18 +915,14 @@ def settle_ragdoll(
         rest_len = _v_len(_v_sub(HUMANOID_JOINTS[ib].rest_pos, HUMANOID_JOINTS[ia].rest_pos)) * scale
         brace_constraints.append((ia, ib, rest_len))
 
-    # Initialize Verlet previous positions from initial linear impulse + angular spin.
     pelvis_start = positions[JOINT_INDEX["pelvis"]]
     prev_positions: list[Vec3] = []
-    # Add a tiny deterministic forward-right lean seed when impulse/spin are zero
-    # so a perfectly vertical standing ragdoll collapses naturally instead of balancing on its heels.
     is_static_drop = _v_len_sq(safe_impulse) < 1e-6 and _v_len_sq(safe_spin_rad) < 1e-6
     for idx, pos in enumerate(positions):
         rel = _v_sub(pos, pelvis_start)
         v_spin = _v_cross(safe_spin_rad, rel)
         v0 = _v_add(safe_impulse, v_spin)
         if is_static_drop and idx > 0:
-            # Gentle deterministic topple perturbation proportional to height above pelvis.
             height_bias = max(0.0, rel[2]) * 0.45
             lean = _rotate_z((height_bias, -height_bias * 0.25, 0.0), safe_yaw)
             v0 = _v_add(v0, lean)
@@ -1024,7 +943,6 @@ def settle_ragdoll(
     for step in range(1, max_steps + 1):
         steps_run = step
         for _ in range(substeps):
-            # 1. Verlet integration with damping and speed clamp.
             for i in range(n):
                 vel = _v_scale(_v_sub(positions[i], prev_positions[i]), damp_factor / dt)
                 spd = _v_len(vel)
@@ -1033,7 +951,6 @@ def settle_ragdoll(
                 prev_positions[i] = positions[i]
                 positions[i] = _v_add(_v_add(positions[i], _v_scale(vel, dt)), grav_disp)
 
-            # 2. Iterative XPBD distance, anatomical cone/hinge limits, and surface collision.
             grounded = [False] * n
             normals: list[Vec3] = [(0.0, 0.0, 1.0)] * n
 
@@ -1043,12 +960,10 @@ def settle_ragdoll(
                 for ia, ib, r_len in brace_constraints:
                     _solve_distance(positions, inv_masses, ia, ib, r_len)
 
-                # Apply anatomical cone & hinge limits on the second half of iterations.
                 if it >= iters // 2:
                     p_fwd, p_left, p_up = _pelvis_frame(positions)
                     c_fwd, c_left, c_up = _chest_frame(positions)
 
-                    # Spine / neck / head cone limits along torso axis.
                     _apply_cone_limit(positions, inv_masses, JOINT_INDEX["pelvis"], JOINT_INDEX["spine"],
                                       bone_constraints[0][2], p_up, HUMANOID_JOINTS[JOINT_INDEX["spine"]].cone_limit_deg)
                     _apply_cone_limit(positions, inv_masses, JOINT_INDEX["spine"], JOINT_INDEX["chest"],
@@ -1058,7 +973,6 @@ def settle_ragdoll(
                     _apply_cone_limit(positions, inv_masses, JOINT_INDEX["neck"], JOINT_INDEX["head"],
                                       bone_constraints[3][2], c_up, HUMANOID_JOINTS[JOINT_INDEX["head"]].cone_limit_deg)
 
-                    # Upper limbs cone limits relative to chest downward-outward rest.
                     for side, s_sign in (("l", 1.0), ("r", -1.0)):
                         u_idx = JOINT_INDEX[f"upper_arm_{side}"]
                         f_idx = JOINT_INDEX[f"forearm_{side}"]
@@ -1073,7 +987,6 @@ def settle_ragdoll(
                         _apply_hinge_limit(positions, inv_masses, u_idx, f_idx, h_idx, hand_len,
                                            c_fwd, 1.0, HUMANOID_JOINTS[h_idx].hinge_max_deg or 140.0)
 
-                    # Lower limbs cone limits + backward-only knee hinge.
                     for side in ("l", "r"):
                         t_idx = JOINT_INDEX[f"thigh_{side}"]
                         k_idx = JOINT_INDEX[f"calf_{side}"]
@@ -1087,7 +1000,6 @@ def settle_ragdoll(
                         _apply_hinge_limit(positions, inv_masses, t_idx, k_idx, ft_idx, calf_len,
                                            p_fwd, -1.0, HUMANOID_JOINTS[ft_idx].hinge_max_deg or 140.0)
 
-                # Surface collision for every joint sphere.
                 for i in range(n):
                     px, py, pz = positions[i]
                     res = surf.resolve_sphere(px, py, pz, radii[i])
@@ -1096,7 +1008,6 @@ def settle_ragdoll(
                         grounded[i] = True
                         normals[i] = res.normal
 
-                # Capsule midpoint collision so long bones drape over sharp stair/ledge edges.
                 for p_idx, c_idx, _ in bone_constraints:
                     mid = _v_scale(_v_add(positions[p_idx], positions[c_idx]), 0.5)
                     mid_r = 0.5 * (radii[p_idx] + radii[c_idx])
@@ -1108,7 +1019,6 @@ def settle_ragdoll(
                         grounded[p_idx] = True
                         grounded[c_idx] = True
 
-            # 3. Final distance-preservation polish so bone lengths stay tight.
             for _ in range(3):
                 for p_idx, c_idx, r_len in bone_constraints:
                     _solve_distance(positions, inv_masses, p_idx, c_idx, r_len)
@@ -1120,7 +1030,6 @@ def settle_ragdoll(
                         grounded[i] = True
                         normals[i] = res.normal
 
-            # 4. Tangential ground friction & low-speed static-friction sleep on colliding joints.
             if friction > 0.0:
                 static_thresh = 10.0 * dt
                 for i in range(n):
@@ -1144,7 +1053,6 @@ def settle_ragdoll(
                     new_disp = _v_add(kept_vt, _v_scale(nrm, kept_vn))
                     prev_positions[i] = _v_sub(positions[i], new_disp)
 
-        # Check kinetic energy & max speed at end of step.
         ke = 0.0
         step_max_speed = 0.0
         for i in range(n):
@@ -1169,7 +1077,6 @@ def settle_ragdoll(
         else:
             calm_steps = 0
 
-    # Measure final bone lengths and max relative error.
     bone_lengths: dict[str, float] = {}
     max_rel_err = 0.0
     for p_idx, c_idx, r_len in bone_constraints:
@@ -1209,8 +1116,6 @@ def settle_ragdoll(
         sim_time_s=round(steps_run * dt_step, 4) + 0.0,
     )
 
-
-# -- Undo-safe Anim timeline baking ---------------------------------------------
 
 def settle_ragdoll_to_timeline(
     timeline: dict[str, Any] | None,
@@ -1260,14 +1165,12 @@ def settle_ragdoll_to_timeline(
         config=cfg,
     )
 
-    # Merge onto optional base_pose (preserving non-pose metadata like cloth/mesh/look).
     merged_pose = dict(rig_pose.validate(base_pose or {}))
     for key in ("controls", "bones", "root_pos", "root_rot"):
         if key in result.rig_pose_patch:
             merged_pose[key] = result.rig_pose_patch[key]
         else:
             merged_pose.pop(key, None)
-    # Clear limb IK pins so settled bone overrides are not fought by old IK targets.
     merged_pose.pop("ik", None)
     merged_pose["preset"] = rig_pose.POSED
     validated_pose = rig_pose.validate(merged_pose)

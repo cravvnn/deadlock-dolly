@@ -49,9 +49,9 @@ MANIFEST_VERSION = 1
 DETERMINISTIC_ZIP_TIME = (2020, 1, 1, 0, 0, 0)
 
 MAX_MEMBERS = 128
-MAX_MEMBER_BYTES = 64 * 1024 * 1024        # 64 MiB per member
-MAX_TOTAL_BYTES = 128 * 1024 * 1024        # 128 MiB uncompressed total
-MAX_ARCHIVE_BYTES = 128 * 1024 * 1024      # 128 MiB compressed archive file
+MAX_MEMBER_BYTES = 64 * 1024 * 1024
+MAX_TOTAL_BYTES = 128 * 1024 * 1024
+MAX_ARCHIVE_BYTES = 128 * 1024 * 1024
 MAX_MANIFEST_BYTES = 2 * 1024 * 1024
 MAX_SHA256SUMS_BYTES = 256 * 1024
 MAX_PREFAB_BYTES = 4 * 1024 * 1024
@@ -66,7 +66,6 @@ ALLOWED_ASSET_SUFFIXES: dict[str, tuple[str, ...]] = {
     "sky": skybox.CUSTOM_SUFFIXES,
 }
 
-# Valve / Source 2 / executable formats that must NEVER enter a portable pack.
 FORBIDDEN_SUFFIXES = frozenset({
     ".vpk", ".vmdl", ".vmdl_c", ".vtex", ".vtex_c", ".vpcf", ".vpcf_c",
     ".vsnd", ".vsnd_c", ".vmat", ".vmat_c", ".vnmclip", ".vnmclip_c",
@@ -122,9 +121,6 @@ class UnpackResult:
     warnings: tuple[str, ...] = ()
 
 
-# --------------------------------------------------------------------------- guards
-
-
 def _reject_json_constant(value: str) -> None:
     raise ShotBundleError(f"Non-finite JSON number is not permitted: {value}")
 
@@ -155,7 +151,6 @@ def _dumps_canonical(obj: Any) -> bytes:
 
 
 def _safe_filename(raw_name: str, fallback_stem: str, suffix: str) -> str:
-    """Sanitize a filename into a flat, portable, Windows-safe asset name."""
     name = Path(str(raw_name)).name
     low_suffix = suffix.casefold()
     stem = name[:-len(low_suffix)] if name.casefold().endswith(low_suffix) else Path(name).stem
@@ -203,7 +198,6 @@ def _is_game_asset_path(path: Path) -> bool:
 
 
 def validate_member_name(name: str) -> PurePosixPath:
-    """Validate one archive member path against strict zip-slip & allowlist rules."""
     if not isinstance(name, str) or not name:
         raise ShotBundleError("Archive contains an empty member name")
     if "\x00" in name or "\\" in name or name.startswith("/") or name.endswith("/"):
@@ -259,7 +253,6 @@ def _read_plain_file(path: Path, max_bytes: int, label: str) -> bytes:
 
 def _read_zip_member_bounded(zf: zipfile.ZipFile, info: zipfile.ZipInfo,
                              max_bytes: int, remaining_total: int) -> bytes:
-    """Stream-read a ZIP entry enforcing exact per-member and total byte caps."""
     if info.flag_bits & 0x1:
         raise ShotBundleError(f"Encrypted archive member is not supported: {info.filename!r}")
     if info.is_dir():
@@ -344,7 +337,6 @@ def _parse_sha256sums(raw: bytes) -> dict[str, str]:
 
 
 def _write_deterministic_zip(destination: Path, members: Mapping[str, bytes]) -> str:
-    """Write a deterministic ZIP archive atomically and return its SHA-256."""
     destination.parent.mkdir(parents=True, exist_ok=True)
     fd, temp_name = tempfile.mkstemp(prefix=f".{destination.name}.", suffix=".tmp",
                                      dir=destination.parent)
@@ -356,7 +348,7 @@ def _write_deterministic_zip(destination: Path, members: Mapping[str, bytes]) ->
             for name in sorted(members):
                 info = zipfile.ZipInfo(filename=name, date_time=DETERMINISTIC_ZIP_TIME)
                 info.compress_type = zipfile.ZIP_DEFLATED
-                info.create_system = 3  # Unix for reproducible external_attr
+                info.create_system = 3
                 info.external_attr = 0o100644 << 16
                 zf.writestr(info, members[name])
         with temp_path.open("rb") as handle:
@@ -375,9 +367,6 @@ def _write_deterministic_zip(destination: Path, members: Mapping[str, bytes]) ->
                 temp_path.unlink()
         except OSError:
             pass
-
-
-# --------------------------------------------------------------------------- pack
 
 
 def pack_shot(
@@ -417,7 +406,7 @@ def pack_shot(
     def add_member(member: str, data: bytes) -> None:
         nonlocal total_bytes
         validate_member_name(member)
-        if len(members) + 3 > MAX_MEMBERS:  # reserve manifest, shot, SHA256SUMS
+        if len(members) + 3 > MAX_MEMBERS:
             raise ShotBundleError(f"Shot pack exceeds maximum of {MAX_MEMBERS} members")
         if len(data) > MAX_MEMBER_BYTES:
             raise ShotBundleError(f"Asset exceeds {MAX_MEMBER_BYTES // (1024 * 1024)} MiB limit: {member}")
@@ -426,7 +415,6 @@ def pack_shot(
         members[member] = data
         total_bytes += len(data)
 
-    # 1. Custom Post-FX .cube LUT
     lut_file = project_copy.post_fx.lut_file if project_copy.post_fx else ""
     if lut_file:
         lut_root = Path(lut_dir) if lut_dir is not None else post_fx.lut_directory()
@@ -447,7 +435,6 @@ def pack_shot(
         else:
             warnings.append(f"Custom LUT {lut_file!r} was not found in the local LUT folder and was omitted.")
 
-    # 2. Anim Audio file & optional multi-bus clips
     if isinstance(shot_dict.get("anim_audio"), dict):
         if shot_dict["anim_audio"].get("path"):
             raw_audio = str(shot_dict["anim_audio"]["path"])
@@ -468,7 +455,6 @@ def pack_shot(
             elif strict_assets:
                 raise ShotBundleError(f"Referenced audio file not found: {audio_source.name}")
             else:
-                # Never leak local user path when an audio file is missing on disk.
                 shot_dict["anim_audio"]["path"] = ""
                 warnings.append(f"Anim audio {audio_source.name!r} was not found on disk and was omitted.")
 
@@ -510,7 +496,6 @@ def pack_shot(
             else:
                 shot_dict["anim_audio"].pop("clips", None)
 
-    # 3. Custom Skybox image
     if (isinstance(shot_dict.get("weather"), dict)
             and shot_dict["weather"].get("sky") == skybox.SKY_CUSTOM
             and shot_dict["weather"].get("sky_path")):
@@ -536,7 +521,6 @@ def pack_shot(
             shot_dict["weather"]["sky_path"] = ""
             warnings.append(f"Custom skybox {sky_source.name!r} was not found on disk and was omitted.")
 
-    # 4. Optional User Pose Library snapshot
     if include_user_poses:
         user_poses = [entry for entry in pose_library.list_poses(pose_store_dir) if not entry.get("builtin")]
         if user_poses:
@@ -551,7 +535,6 @@ def pack_shot(
             asset_map["poses"] = {"member": member, "count": len(user_poses),
                                   "sha256": _sha256_hex(data)}
 
-    # 5. Optional Scene Prefabs
     if prefabs:
         prefab_entries: list[dict[str, Any]] = []
         for index, item in enumerate(prefabs):
@@ -579,13 +562,11 @@ def pack_shot(
         if prefab_entries:
             asset_map["prefabs"] = prefab_entries
 
-    # 6. Serialize shot.json
     shot_bytes = _dumps_canonical(shot_dict)
     if len(shot_bytes) > MAX_PROJECT_BYTES:
         raise ShotBundleError("Shot JSON exceeds the 8 MiB project limit")
     add_member("shot.json", shot_bytes)
 
-    # 7. Build canonical manifest.json
     clean_replay = Path(replay_name).name if replay_name else None
     resolved_match = (str(match_id).strip() if match_id is not None and str(match_id).strip()
                       else infer_match_id(clean_replay))
@@ -608,7 +589,6 @@ def pack_shot(
         raise ShotBundleError("Manifest exceeds size limit")
     add_member("manifest.json", manifest_bytes)
 
-    # 8. Compute SHA256SUMS over all non-checksum members
     sums_bytes = _format_sha256sums(members)
     members["SHA256SUMS"] = sums_bytes
     total_bytes += len(sums_bytes)
@@ -622,9 +602,6 @@ def pack_shot(
         sha256=archive_sha256,
         warnings=tuple(warnings),
     )
-
-
-# --------------------------------------------------------------------------- inspect / unpack
 
 
 def _read_and_verify_archive(pack_path: Path) -> tuple[dict[str, bytes], dict[str, Any], dict[str, str]]:
@@ -737,7 +714,7 @@ def _merge_imported_poses(raw_poses: bytes, store_dir: str | Path | None) -> int
             existing_signatures.add(sig)
             imported += 1
         except ValueError:
-            break  # Pose library full; remaining poses stay in extracted assets/poses/poses.json
+            break
     return imported
 
 
@@ -767,7 +744,6 @@ def unpack_shot(
     imported_lut = ""
     imported_poses = 0
 
-    # Stage asset extraction in a temp directory beside destination so failures never leave partial state.
     staging = Path(tempfile.mkdtemp(prefix=".dlypack-unpack-", dir=dest_root))
     try:
         for member, data in sorted(contents.items()):
@@ -778,7 +754,6 @@ def unpack_shot(
             target.parent.mkdir(parents=True, exist_ok=True)
             _atomic_write(target, data)
 
-        # Validate any bundled LUTs before moving anything into place.
         lut_members = [m for m in sorted(contents) if m.startswith("assets/luts/")]
         for member in lut_members:
             try:
@@ -786,7 +761,6 @@ def unpack_shot(
             except ValueError as exc:
                 raise ShotBundleError(f"Bundled LUT {member!r} failed validation: {exc}") from exc
 
-        # Move extracted assets into final destination directory.
         for member in sorted(contents):
             if not member.startswith("assets/"):
                 continue
@@ -799,7 +773,6 @@ def unpack_shot(
             if member.startswith("assets/prefabs/"):
                 prefab_paths.append(final_file.resolve())
 
-        # Import custom LUT into Dolly's LUT directory so the native loader can find it.
         lut_meta = manifest.get("assets", {}).get("lut") if isinstance(manifest.get("assets"), dict) else None
         lut_member = (lut_meta.get("member") if isinstance(lut_meta, dict) else None) or (
             lut_members[0] if lut_members else None
@@ -809,7 +782,6 @@ def unpack_shot(
             if isinstance(shot_dict.get("post_fx"), dict) and isinstance(shot_dict["post_fx"].get("lut"), dict):
                 shot_dict["post_fx"]["lut"]["file"] = imported_lut
 
-        # Rebind Anim Audio & multi-bus clip paths to extracted local audio files.
         if isinstance(shot_dict.get("anim_audio"), dict):
             audio_ref = shot_dict["anim_audio"].get("path", "")
             if isinstance(audio_ref, str) and audio_ref in extracted_assets:
@@ -822,17 +794,14 @@ def unpack_shot(
                         if isinstance(clip_ref, str) and clip_ref in extracted_assets:
                             clip["path"] = str(extracted_assets[clip_ref])
 
-        # Rebind custom Skybox path to the extracted local image.
         if isinstance(shot_dict.get("weather"), dict):
             sky_ref = shot_dict["weather"].get("sky_path", "")
             if isinstance(sky_ref, str) and sky_ref in extracted_assets:
                 shot_dict["weather"]["sky_path"] = str(extracted_assets[sky_ref])
 
-        # Merge optional bundled user poses into the local Pose Library.
         if import_poses and "assets/poses/poses.json" in contents:
             imported_poses = _merge_imported_poses(contents["assets/poses/poses.json"], pose_store_dir)
 
-        # Validate the rebound Project before publishing shot.json.
         project = Project.from_dict(shot_dict)
         project.validate()
 

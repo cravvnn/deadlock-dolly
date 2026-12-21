@@ -6,7 +6,6 @@ import math
 from .path import CvarTrack, Keyframe, TrackKey, validate_cvar_value
 from .native_effects import EFFECTS, FLOAT32_MAX
 
-# Appended action IDs 41..51; vector components remain one authored track.
 CONTROLS = (
     ("r_depth_of_field", None, 1),
     ("r_dof_override", None, 0),
@@ -33,7 +32,6 @@ def _put_value(project, name, time, value):
 
 
 def _enable_ranges(project, time, enabled):
-    # An animated switch overrides setup_values, so edit its key too when present.
     cvars = _cvars_at(project, time)
     if enabled and "r_citadel_depthoffield_enable" in cvars:
         _put_value(project, "r_citadel_depthoffield_enable", time, 0.0)
@@ -41,11 +39,10 @@ def _enable_ranges(project, time, enabled):
     _put_value(project, "r_depth_of_field", time,
                float(enabled or bool(cvars.get("r_citadel_depthoffield_enable", 0))))
     if not enabled:
-        return  # Turning off never destroys an authored focus pull.
+        return
     values = _cvars_at(project, time).get(RANGE_NAME, (0, 0, 0, 0))
     track = next((track for track in project.tracks if track.name == RANGE_NAME), None)
     if not track or not track.keys:
-        # Match the desktop preset, retaining prior fixed edits or restore metadata.
         ranges = tuple(values) if any(values) else DEFAULT_RANGES
         end = max(project.duration, time)
         end = end if end > 0 else 5.0
@@ -54,8 +51,6 @@ def _enable_ranges(project, time, enabled):
             project.tracks.append(track)
         track.keys = [TrackKey(0.0, ranges), TrackKey(end, ranges)]
     elif not any(values):
-        # Four zeros explicitly disables range override. Seed this playhead only;
-        # preserve the rest of an existing animated track and its restore value.
         _put_value(project, RANGE_NAME, time, DEFAULT_RANGES)
 
 
@@ -67,12 +62,6 @@ def values_at(project, time):
 
 
 def published_values_at(project, time):
-    """values_at, kept within what the in-game controls can show.
-
-    A shot may hold values these controls cannot represent, such as a switch
-    that fades between off and on. Publishing must still succeed: a refused
-    block would stop the editor poll and with it every in-game action.
-    """
     values = values_at(project, time)
     return tuple(float(bool(value)) if index < 2
                  else min(FLOAT32_MAX, max(-FLOAT32_MAX, value))
@@ -112,8 +101,6 @@ def edited_project(project, time, control, value):
     return candidate
 
 
-# Citadel DOF: the game's own depth of field, authored alongside the native
-# engine controls. Enabling it sets both switches the engine needs.
 CITADEL_ENABLE = ("r_citadel_depthoffield_enable", "r_depth_of_field")
 CITADEL_SENSOR = "r_citadel_depthoffield_sensor_size"
 CITADEL_FOCUS = "r_citadel_depthoffield_focus_distance"
@@ -126,7 +113,6 @@ CITADEL_APERTURE_DEFAULT = .5
 
 
 def citadel_values_at(project, time):
-    """Current Citadel DOF switch, sensor size and focus distance."""
     cvars = _cvars_at(project, time)
     enabled = all(cvars.get(name, 0) for name in CITADEL_ENABLE)
     sensor = float(cvars.get(CITADEL_SENSOR, CITADEL_SENSOR_DEFAULT))
@@ -135,7 +121,6 @@ def citadel_values_at(project, time):
 
 
 def published_citadel_values_at(project, time):
-    """citadel_values_at, kept within the in-game sliders' ranges."""
     enabled, sensor, focus = citadel_values_at(project, time)
     _id, sensor_low, sensor_high, _discrete = EFFECTS[CITADEL_SENSOR]
     _id, focus_low, focus_high, _discrete = EFFECTS[CITADEL_FOCUS]
@@ -162,8 +147,6 @@ def edited_citadel_project(project, time, control, value):
                    float(state or bool(cvars.get("r_dof_override", 0))))
         if state:
             _put_value(candidate, "r_dof_override", time, 0.0)
-            # The game's zero aperture default cannot produce lens blur.
-            # Keep explicitly authored aperture curves, including deliberate zeros.
             if CITADEL_APERTURE not in cvars:
                 _put_value(candidate, CITADEL_APERTURE, time, CITADEL_APERTURE_DEFAULT)
             if RANGE_NAME not in cvars:

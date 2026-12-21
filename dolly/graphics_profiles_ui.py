@@ -9,12 +9,9 @@ from . import graphics_profiles as profiles
 from .ui import text_dialog as simpledialog
 from .ui import question_dialog as messagebox
 
-# The help text; the Settings card shows it as the title's info bubble.
 PROFILES_INFO = ("Profiles apply when Dolly starts a replay. Dolly uses separate replay settings; your normal game settings stay untouched. "
                  "A profile holds quality, upscaler/DLSS, resolution and window settings. Change graphics in a Dolly session "
                  "and Dolly offers to save them when the game closes. Display launch options still win for one launch.")
-# The Settings card's form (Figma [design reference], design px): the label column, and the
-# indent of the button rows (label + 10) so they start under the dropdown.
 LABEL_WIDTH = 125
 BUTTON_INDENT = 135
 BUTTON_ROWS = ((("Save current graphics...", "capture"), ("Import video.txt...", "import_file")),
@@ -41,8 +38,6 @@ class GraphicsProfiles:
         try:
             self.refresh()
         except (OSError, ValueError, profiles.LaunchError) as exc:
-            # Settings is built before the main log widget. Show the error
-            # after construction so a damaged library cannot prevent startup.
             self.status.set(str(exc))
             self.root.after_idle(lambda error=exc: self.on_error("Graphics profiles", error))
 
@@ -58,7 +53,6 @@ class GraphicsProfiles:
             for index, (text, name) in enumerate(specs):
                 if index:
                     row.gap(10)
-                # Looked up when pressed.
                 row.button(text, lambda name=name: self.run(getattr(self, name)))
         self.status_text = card.text(textvariable=self.status, top=15)
 
@@ -77,8 +71,6 @@ class GraphicsProfiles:
         self.status.set(f"{len(self.library['profiles'])} local profile(s). Selection applies to the next launch.")
 
     def selected_id(self):
-        # Re-read disk so a removed/damaged library cannot silently become a
-        # different launch choice. The launcher snapshots its values separately.
         library = profiles.load_library()
         name = self.selection.get()
         if name == profiles.CURRENT:
@@ -152,7 +144,6 @@ class GraphicsProfiles:
         dialog.configure(bg=tokens["bg"])
         from .ui.scale import scaler
         dp = scaler(dialog)
-        # Keep the window on the monitor even at 200% scale. The card bodies scroll.
         left, top, right, bottom = work_area(self.root)
         frame_width, frame_height = frame_size(menu=False)
         if save is None:
@@ -201,8 +192,6 @@ class GraphicsProfiles:
                    command=lambda: self.run(commit)).pack(side="right")
         ttk.Button(buttons, text="Cancel", command=dialog.destroy).pack(side="right", padx=dp((0, 10)))
 
-        # The save flow already provides these three sections; retain all values
-        # and excluded fields, rather than hard-coding the design's sample data.
         first = "\n\nQuality values to save:\n"
         second = "\n\nExcluded fields (kept from the destination):\n"
         if text.startswith("Source: ") and first in text and second in text:

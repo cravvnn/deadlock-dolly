@@ -17,7 +17,6 @@ from pathlib import Path
 
 FORMAT = "deadlock-dolly-camera"
 VERSION = 1
-# A generous ceiling: 65,536 records of roughly 1 KiB each is about 64 MiB.
 _MAX_FILE_BYTES = 128 * 1024 * 1024
 _STRUCTURE_TOLERANCE = 1e-3
 _VIEW_TOLERANCE = 1e-3
@@ -31,12 +30,11 @@ class CameraBundleError(ValueError):
 
 @dataclass(frozen=True)
 class View:
-    """World -> view transform and camera vectors (see the format doc)."""
 
-    matrix: tuple[float, ...]  # 16, row-major
-    position: tuple[float, ...]  # 3, world units
-    up: tuple[float, ...]  # 3
-    forward: tuple[float, ...]  # 3
+    matrix: tuple[float, ...]
+    position: tuple[float, ...]
+    up: tuple[float, ...]
+    forward: tuple[float, ...]
 
 
 @dataclass(frozen=True)
@@ -45,19 +43,18 @@ class CameraRecord:
     sample: int
     replay_time: float
     capture_pts_100ns: int
-    state: str  # "complete" | "projection-only"
+    state: str
     view: View | None
-    projection: tuple[float, ...]  # 16, row-major, column-vector application
+    projection: tuple[float, ...]
     inverse_z: tuple[float, float, float, float]
     viewport_min: float
     viewport_max: float
     near: float
-    far: float | None  # None means the far plane is at infinity
+    far: float | None
 
 
 @dataclass(frozen=True)
 class ProjectedPoint:
-    """A world point projected through one record."""
 
     x: float
     y: float
@@ -77,7 +74,6 @@ class CameraBundle:
     partial_reason: str | None = None
 
     def project_point(self, record: CameraRecord, point) -> ProjectedPoint | None:
-        """Project a world-space point through one record (None if not projectable)."""
         return project_point(self, record, point)
 
 
@@ -165,7 +161,6 @@ def _record(data, index: int) -> CameraRecord:
 
 
 def parse_bundle(data) -> CameraBundle:
-    """Build a bundle from already-decoded JSON; raises CameraBundleError."""
     if not isinstance(data, dict):
         raise CameraBundleError("top level is not an object")
     if data.get("format") != FORMAT:
@@ -202,7 +197,6 @@ def parse_bundle(data) -> CameraBundle:
 
 
 def load_bundle(path) -> CameraBundle:
-    """Read and parse a camera bundle file; raises CameraBundleError."""
     path = Path(path)
     try:
         if not path.is_file():
@@ -221,12 +215,6 @@ def load_bundle(path) -> CameraBundle:
 
 def linearize(inverse_z, viewport_min: float, viewport_max: float,
               device_z: float) -> float | None:
-    """Device depth -> positive camera-axis distance; None when invalid.
-
-    Mirrors the native depth conversion: a zero denominator is the far endpoint
-    of an infinite projection (positive infinity), and out-of-range or
-    non-positive results are invalid.
-    """
     if not math.isfinite(device_z):
         return None
     if device_z < viewport_min or device_z > viewport_max:
@@ -257,9 +245,6 @@ def _check_projection(record: CameraRecord, what: str, issues: list[str], *,
         if not _close(p[index], 0.0, _STRUCTURE_TOLERANCE):
             issues.append(f"{what}: projection is oblique or malformed")
             return
-    # Temporal AA shifts clip X/Y by a bounded fraction of the depth viewport.
-    # Keep the sampled values and normalize by clip W's homogeneous scale,
-    # matching native admission including binary32 rounding at one pixel.
     limit = 2 * abs(p[14]) * (1 + 4 * _FLOAT32_EPSILON)
     if not (abs(p[2]) * width <= limit and abs(p[6]) * height <= limit):
         issues.append(f"{what}: projection jitter exceeds one depth pixel")
@@ -306,7 +291,6 @@ def _check_view(record: CameraRecord, what: str, issues: list[str]) -> None:
 
 
 def validate_bundle(bundle: CameraBundle, *, require_complete: bool = False) -> list[str]:
-    """Return semantic problems; an empty list means the bundle is consistent."""
     issues: list[str] = []
     count = len(bundle.records)
     if bundle.complete:
@@ -343,7 +327,6 @@ def validate_bundle(bundle: CameraBundle, *, require_complete: bool = False) -> 
 
 
 def validate_against_manifest(bundle: CameraBundle, manifest) -> list[str]:
-    """Cross-check a bundle against the depth manifest of the same take."""
     if not isinstance(manifest, dict):
         return ["manifest is not an object"]
     issues = []
@@ -362,12 +345,6 @@ def validate_against_manifest(bundle: CameraBundle, manifest) -> list[str]:
 
 
 def project_point(bundle: CameraBundle, record: CameraRecord, point) -> ProjectedPoint | None:
-    """Project a world-space point through one record.
-
-    Returns None when the record cannot project the point (no view, behind the
-    camera or an invalid calibration result). The pixel mapping is documented
-    in ``docs/CAMERA_BUNDLE.md``; the depth master's own size is used.
-    """
     view = record.view
     if view is None:
         return None

@@ -47,7 +47,6 @@ _BLOCK = struct.Struct("<4sII")
 
 
 class StockArchive:
-    """Every entry of one stock ``pak01_dir.vpk``, keyed by lowercase path."""
 
     def __init__(self, vpk_path, entries, header_size, tree_size, fingerprint):
         self.vpk = Path(vpk_path)
@@ -82,13 +81,11 @@ class StockArchive:
         return isinstance(path, str) and path.replace("\\", "/").casefold() in self.entries
 
     def names(self, prefix="", suffix="") -> list[str]:
-        """Sorted entry paths (lowercase) under ``prefix`` ending in ``suffix``."""
         prefix, suffix = prefix.casefold(), suffix.casefold()
         return sorted(name for name in self.entries
                       if name.startswith(prefix) and name.endswith(suffix))
 
     def read(self, path, max_bytes=MAX_RESOURCE_BYTES) -> bytes:
-        """One entry's payload (CRC checked); ``ValueError`` when it is missing."""
         if not isinstance(path, str) or not path:
             raise ValueError("Choose a stock resource to read")
         normal = path.replace("\\", "/")
@@ -122,7 +119,6 @@ _GUARD = threading.Lock()
 
 
 def open_archive(vpk_path) -> StockArchive | None:
-    """The stock archive at ``vpk_path``, or ``None`` when it cannot be read."""
     if not vpk_path:
         return None
     try:
@@ -131,8 +127,6 @@ def open_archive(vpk_path) -> StockArchive | None:
         LOG.debug("The stock VPK could not be read", exc_info=True)
         return None
 
-
-# -- compiled resources ---------------------------------------------------------
 
 def resource_blocks(payload) -> list[tuple[str, int, int]]:
     """``[(fourcc, offset, size), ...]`` of a compiled resource (header 12)."""
@@ -157,14 +151,11 @@ def resource_blocks(payload) -> list[tuple[str, int, int]]:
 
 
 def trailing_payload(payload) -> bytes:
-    """The bytes after a resource's last block (a ``.vsnd_c`` audio stream)."""
     data = bytes(payload)
     blocks = resource_blocks(data)
     end = max((offset + size for _tag, offset, size in blocks), default=len(data))
     return data[end:]
 
-
-# -- KV3 via the native helper --------------------------------------------------
 
 _NATIVE = None
 _NATIVE_LOADED = False
@@ -172,7 +163,6 @@ _NATIVE_GUARD = threading.Lock()
 
 
 def _native_decoder():
-    """``dolly_resource_kv3_json`` from the shipped DollyNative.dll, or None."""
     global _NATIVE, _NATIVE_LOADED
     with _NATIVE_GUARD:
         if _NATIVE_LOADED:
@@ -200,8 +190,6 @@ def _native_decoder():
 
 
 def native_kv3(payload, block="DATA", index=0):
-    """One KV3 block decoded by DollyNative.dll (``None`` when unavailable or
-    undecodable)."""
     native = _native_decoder()
     if native is None:
         return None
@@ -225,8 +213,6 @@ def native_kv3(payload, block="DATA", index=0):
 
 
 def kv3_block(payload, block="DATA", index=0, decoder=None):
-    """One KV3 block as Python values: ``decoder(payload, block, index)`` (the
-    native helper by default). ``None`` when it cannot be decoded."""
     if not isinstance(block, str) or len(block) != 4 or not block.isascii():
         raise ValueError("A resource block is four ASCII letters")
     try:
@@ -235,8 +221,6 @@ def kv3_block(payload, block="DATA", index=0, decoder=None):
         LOG.debug("A KV3 block could not be decoded", exc_info=True)
         return None
 
-
-# -- model attachments (muzzle sockets) -----------------------------------------
 
 MUZZLE_MAIN = ("muzzle_flash", "muzzle_fx", "muzzle_flash_r", "muzzle_flash_right",
                "muzzle_flash_top", "muzzle_flash_1", "muzzle_fx1", "muzzle_flash_large")
@@ -257,7 +241,6 @@ def _numbers(value, count):
 
 
 def _attachment_list(value) -> list[dict]:
-    """``m_attachments`` entries: ``{key, value}`` pairs or the objects."""
     if not isinstance(value, list):
         return []
     return [entry.get("value", entry) if isinstance(entry, dict) else None for entry in value]
@@ -304,8 +287,6 @@ def model_attachments(root) -> list[dict]:
 
 
 def muzzle_sockets(attachments) -> dict:
-    """``{"muzzle": a, "muzzle_l": a, "muzzle_r": a}`` for the sockets a model
-    authors (by name, case-insensitive); mirrors ``rig::pick_muzzles``."""
     by_name = {}
     for item in attachments or ():
         by_name.setdefault(str(item.get("name", "")).casefold(), item)
@@ -322,9 +303,6 @@ def muzzle_sockets(attachments) -> dict:
 
 
 def read_model_attachments(archive: StockArchive, model, decoder=None) -> list[dict]:
-    """The attachments of stock model ``model`` (``.vmdl`` or ``.vmdl_c``):
-    its DATA block's, else the first MDAT block that has any. ``[]`` when the
-    model or a decoder is missing."""
     path = str(model or "")
     if path.endswith(".vmdl"):
         path += "_c"

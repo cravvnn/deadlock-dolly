@@ -17,14 +17,12 @@ import math
 import struct
 from typing import Any, Mapping, Sequence
 
-# ---- Offsets (FX filter page starts at 2,281,472; ends at 2,297,856) --------
 FX_FILTER_OFFSET = 2281472
-POST_FX_EXT_OFFSET = FX_FILTER_OFFSET + 14720   # 2,296,192 (64 B)
-CAMERA_EXT_OFFSET = FX_FILTER_OFFSET + 14784    # 2,296,256 (256 B)
-SHADER_CURVES_OFFSET = FX_FILTER_OFFSET + 15040 # 2,296,512 (768 B)
-CUT_ATTACH_OFFSET = FX_FILTER_OFFSET + 15808    # 2,297,280 (464 B)
+POST_FX_EXT_OFFSET = FX_FILTER_OFFSET + 14720
+CAMERA_EXT_OFFSET = FX_FILTER_OFFSET + 14784
+SHADER_CURVES_OFFSET = FX_FILTER_OFFSET + 15040
+CUT_ATTACH_OFFSET = FX_FILTER_OFFSET + 15808
 
-# ---- 1. DLYPFX02 (L3-16 God Rays + L3-04 Focus Peaking & Zebras) ------------
 POST_FX_EXT_MAGIC = b"DLYPFX02"
 POST_FX_EXT_ABI = 1
 POST_FX_EXT_STRUCT = struct.Struct("<8s4I10f")
@@ -126,12 +124,10 @@ def unpack_post_fx_ext(raw: bytes) -> dict[str, Any]:
     }
 
 
-# ---- 2. DLYCAM02 (XG-L3-04 + XG-L3-01) -------------------------------------
 CAMERA_EXT_MAGIC = b"DLYCAM02"
 CAMERA_EXT_ABI = 1
 CAM2_COLLISION_GUARD = 1 << 0
 CAM2_CLIP_OVERRIDE = 1 << 1
-# Bit 2 reserved.
 CAM2_SPLINE_DRAG = 1 << 3
 CAM2_FLAG_MASK = CAM2_COLLISION_GUARD | CAM2_CLIP_OVERRIDE | CAM2_SPLINE_DRAG
 MAX_CAMERA_MODS = 5
@@ -251,7 +247,6 @@ def unpack_camera_ext(raw: bytes) -> dict[str, Any]:
     }
 
 
-# Safe AST-sandboxed math expression evaluator (zero eval/exec) for XG-L3-01.
 _SAFE_FUNCS = {
     "sin": math.sin,
     "cos": math.cos,
@@ -265,7 +260,6 @@ _SAFE_CONSTS = {"pi": math.pi, "tau": math.tau}
 
 
 def eval_safe_math_expression(expr: str, t: float, *, duration: float = 10.0) -> float:
-    """Evaluate a bounded pure-math camera modifier expression without ``eval``."""
     text = (expr or "").strip()
     if not text or len(text) > 120:
         raise ValueError("Expression must be 1..120 characters.")
@@ -318,7 +312,6 @@ def apply_camera_modifiers_py(
     *,
     duration: float = 10.0,
 ) -> tuple[list[float], list[float]]:
-    """Mirror ``wave2::apply_camera_modifiers`` in Python (+ optional safe math expr)."""
     p = [float(pos[0]), float(pos[1]), float(pos[2])]
     a = [float(angles[0]), float(angles[1]), float(angles[2])]
     for m in (settings.get("modifiers") or ())[:MAX_CAMERA_MODS]:
@@ -414,7 +407,6 @@ def apply_camera_model_collision_guard_py(
     *,
     cushion: float = 18.0,
 ) -> tuple[list[float], bool]:
-    """Keep camera cushioned outside live Replay heroes and placed Stage models (XG-L3-04)."""
     p = [float(pos[0]), float(pos[1]), float(pos[2])]
     adjusted = False
     c = _clamp(cushion, 4.0, 96.0, 18.0)
@@ -443,7 +435,6 @@ def apply_camera_model_collision_guard_py(
     return p, adjusted
 
 
-# ---- 3. DLYSHC01 (XG-L3-03 ReShade Shader Uniform Curves) -------------------
 SHADER_CURVES_MAGIC = b"DLYSHC01"
 SHADER_CURVES_ABI = 1
 MAX_SHADER_CURVES = 8
@@ -531,7 +522,6 @@ def evaluate_shader_curve_py(curve: Mapping[str, Any], t: float) -> float:
     return keys[-1][1]
 
 
-# ---- 4. DLYCUT02 (L1-08 Attach-Camera Metadata per ShotCamera) --------------
 CUT_ATTACH_MAGIC = b"DLYCUT02"
 CUT_ATTACH_ABI = 1
 MAX_CUT_ATTACH_SLOTS = 8
@@ -604,7 +594,6 @@ def evaluate_cut_attach_world_pose(
     *,
     bone_z_offset: float = 64.0,
 ) -> dict[str, float]:
-    """Evaluate a role-bound attach camera into world space prior to CameraCut blending (L1-08)."""
     offs = list(attach_cfg.get("offsets") or (-95.0, 0.0, 12.0, 0.0, 0.0, 0.0))[:6]
     offs += [0.0] * (6 - len(offs))
     fwd_off, right_off, up_off, dpitch, dyaw, droll = (float(v) for v in offs)

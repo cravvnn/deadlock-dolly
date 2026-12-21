@@ -95,7 +95,6 @@ class AddonStatus:
 
 
 def addon_status(addon_dir: Path | None = None) -> AddonStatus:
-    """Inspect whether OpenCV, MediaPipe, and ``face_landmarker.task`` are available."""
     root = Path(addon_dir) if addon_dir is not None else default_addon_dir()
     _ensure_addon_sys_path(root)
     has_cv2 = _can_import("cv2")
@@ -120,7 +119,6 @@ def _can_import(module_name: str) -> bool:
 
 
 def _find_installer_python() -> list[str] | None:
-    """Find a Python 3.10-3.12 interpreter capable of running ``pip install``."""
     if not getattr(sys, "frozen", False) and (3, 10) <= sys.version_info[:2] <= (3, 12):
         return [sys.executable]
     py_launcher = shutil.which("py")
@@ -168,7 +166,6 @@ def install_webcam_addon(
     *,
     on_progress: Callable[[str], None] | None = None,
 ) -> AddonStatus:
-    """Install optional MediaPipe + OpenCV packages and model into ``addon_dir``."""
     root = Path(addon_dir) if addon_dir is not None else default_addon_dir()
     root.mkdir(parents=True, exist_ok=True)
     site = root / "site-packages"
@@ -219,19 +216,12 @@ PREVIEW_HEIGHT = 120
 
 
 def rgb_to_ppm(width: int, height: int, rgb_bytes: bytes) -> bytes:
-    """Encode packed 8-bit RGB bytes as a PPM (P6) image for native ``tk.PhotoImage``."""
     if width <= 0 or height <= 0 or len(rgb_bytes) != width * height * 3:
         raise ValueError("Invalid RGB preview buffer dimensions")
     return f"P6\n{width} {height}\n255\n".encode("ascii") + rgb_bytes
 
 
 def matrix_to_head_pose(matrix_4x4) -> dict[str, float]:
-    """Extract 6-DoF head rotation (degrees) and translation (cm) from a 4x4 facial transform.
-
-    MediaPipe's facial transformation matrix stores rotation in ``[0..2][0..2]`` and
-    camera-space translation in column 3 (``+X`` right, ``+Y`` up, ``-Z`` away from camera,
-    in centimeters).
-    """
     try:
         r00 = float(matrix_4x4[0][0])
         r10 = float(matrix_4x4[1][0])
@@ -270,7 +260,6 @@ def matrix_to_head_pose(matrix_4x4) -> dict[str, float]:
 
 
 def matrix_to_head_degrees(matrix_4x4) -> dict[str, float]:
-    """Extract ``(headPitch, headYaw, headRoll)`` in degrees from a 4x4 facial transform."""
     pose = matrix_to_head_pose(matrix_4x4)
     if not pose:
         return {}
@@ -278,7 +267,6 @@ def matrix_to_head_degrees(matrix_4x4) -> dict[str, float]:
 
 
 def _open_video_capture(cv2, camera_index: int):
-    """Open webcam trying DSHOW -> MSMF -> default backends with low-latency settings."""
     backends: list[int] = []
     if os.name == "nt":
         for attr in ("CAP_DSHOW", "CAP_MSMF", "CAP_ANY"):
@@ -312,7 +300,6 @@ def _open_video_capture(cv2, camera_index: int):
 
 
 def extract_mediapipe_blendshapes(categories) -> dict[str, float]:
-    """Convert MediaPipe FaceLandmarker blendshape categories to ARKit 52 dict."""
     out: dict[str, float] = {}
     lookup = {name.casefold(): name for name in fc.ARKIT_52}
     for cat in categories or ():
@@ -325,7 +312,6 @@ def extract_mediapipe_blendshapes(categories) -> dict[str, float]:
 
 
 class WebcamFaceTracker:
-    """Threaded webcam tracker producing the same live interface as LiveLinkFaceReceiver."""
 
     def __init__(
         self,
@@ -411,7 +397,6 @@ class WebcamFaceTracker:
             return samples
 
     def head_xyz_cm(self) -> tuple[float, float, float]:
-        """Calibrated, smoothed 3D head delta (x, y, z) in centimeters."""
         with self._lock:
             return (
                 float(self._smoothed_he.get("headX", 0.0)),
@@ -420,7 +405,6 @@ class WebcamFaceTracker:
             )
 
     def latest_preview_ppm(self) -> tuple[bytes | None, bool]:
-        """Return ``(ppm_bytes, face_detected)`` for the live webcam preview thumbnail."""
         with self._lock:
             return self._latest_preview_ppm, self._face_detected
 
@@ -448,7 +432,6 @@ class WebcamFaceTracker:
             smoothed_he: dict[str, float] = {}
             for name, val in raw_he.items():
                 if name in fc.ARKIT_HEAD_TRANSLATION and name not in self._neutral_he:
-                    # Auto-anchor 3D head XYZ resting origin on the first detected face frame.
                     self._neutral_he[name] = val
                 zeroed = val - self._neutral_he.get(name, 0.0)
                 flt = self._filters.get(name)

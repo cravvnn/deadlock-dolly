@@ -18,13 +18,6 @@ def is_frozen() -> bool:
 
 
 def wine_version() -> str:
-    """The running Wine/Proton version, or "" on real Windows.
-
-    Wine answers most Windows APIs Dolly uses, but not all of them with the
-    same results. The preload verification needs another process's module list
-    and memory, which Wine does not expose, so callers use this to offer the
-    documented manual path instead of failing.
-    """
     if os.name != "nt":
         return ""
     try:
@@ -39,7 +32,6 @@ def wine_version() -> str:
 
 
 def application_root(source_root: Path | None = None) -> Path:
-    """Persistent portable data stays beside Dolly.exe, never inside _internal."""
     if is_frozen():
         executable = Path(sys.executable).resolve()
         folder = executable.parent
@@ -57,8 +49,6 @@ def resource_root(source_root: Path | None = None) -> Path:
 
 def _clean_external_environment() -> dict[str, str]:
     env = dict(os.environ)
-    # Some PyInstaller hooks add bundled native libraries to PATH. Those must
-    # not take precedence when launching the separately installed game.
     bundle = resource_root().resolve()
     entries = []
     for entry in env.get("PATH", "").split(";"):
@@ -75,11 +65,6 @@ def _clean_external_environment() -> dict[str, str]:
 
 @contextmanager
 def external_program_environment():
-    """Keep PyInstaller's DLL search directory out of the launched game.
-
-    Restore the original application setting even if process creation fails.
-    Source launches keep their existing Popen arguments and environment.
-    """
     if not is_frozen() or sys.platform != "win32":
         yield None
         return

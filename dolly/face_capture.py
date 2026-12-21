@@ -60,7 +60,6 @@ atexit.register(shutdown_all_receivers)
 
 
 def local_lan_ipv4_addresses() -> list[str]:
-    """Return local non-loopback IPv4 addresses, preferring the active default route."""
     found: list[str] = []
     try:
         sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -82,7 +81,6 @@ def local_lan_ipv4_addresses() -> list[str]:
         pass
     return found or ["127.0.0.1"]
 
-# Canonical Apple ARKit 52 blendshape names (exact Live Link Face order).
 ARKIT_52: tuple[str, ...] = (
     "eyeBlinkLeft",
     "eyeLookDownLeft",
@@ -150,7 +148,6 @@ ARKIT_HEAD_AND_EYES: tuple[str, ...] = (
     "rightEyeRoll",
 )
 
-# 3D head translation in camera space (centimeters): +X right, +Y up, +Z toward camera.
 ARKIT_HEAD_TRANSLATION: tuple[str, ...] = (
     "headX",
     "headY",
@@ -218,10 +215,6 @@ def _read_osc_string(data: bytes, offset: int) -> tuple[str, int]:
 
 
 def decode_osc_packet(data: bytes, *, _depth: int = 0) -> list[tuple[str, list[object]]]:
-    """Decode an OSC 1.0 message or ``#bundle`` into ``[(address, args), ...]``.
-
-    Raises ``ValueError`` on malformed or truncated payloads.
-    """
     if _depth > _MAX_BUNDLE_DEPTH:
         raise ValueError("OSC bundle nesting limit exceeded")
     if not data or len(data) > MAX_DATAGRAM_BYTES:
@@ -294,7 +287,6 @@ def decode_osc_packet(data: bytes, *, _depth: int = 0) -> list[tuple[str, list[o
 
 
 def encode_osc_message(address: str, *args: object) -> bytes:
-    """Encode an OSC 1.0 message (useful for self-tests and loopback verification)."""
     if not address.startswith("/"):
         raise ValueError("OSC address must start with '/'")
     def _osc_str(text: str) -> bytes:
@@ -356,7 +348,6 @@ def encode_livelink_binary_packet(
         buf.extend(uuid_bytes)
     buf.extend(struct.pack(">i", len(subj_bytes)))
     buf.extend(subj_bytes)
-    # Timecode: frame_number (int32), sub_frame (float32), fps_num (int32), fps_den (int32)
     buf.extend(struct.pack(">ifii", 0, 0.0, 60, 1))
     all_floats = bs_vals + he_vals
     buf.append(len(all_floats) & 0xFF)
@@ -373,7 +364,7 @@ def _try_decode_livelink_from_subject(data: bytes, pos: int) -> tuple[dict[str, 
         return None
     subject = data[pos:pos + name_len].decode("utf-8", errors="replace")
     pos += name_len
-    pos += 16  # timecode (frame, subframe, fps_num, fps_den)
+    pos += 16
     count = data[pos]
     pos += 1
     if count < len(ARKIT_52) or count > 80:
@@ -415,14 +406,12 @@ def decode_livelink_binary_packet(data: bytes) -> tuple[dict[str, float], dict[s
     if version not in (2, 3, 4, 5, 6):
         raise ValueError(f"Unsupported Live Link Face binary version: {version}")
 
-    # Variant 1: 4-byte big-endian length-prefixed device_id (official iOS Live Link Face)
     (dev_len,) = struct.unpack_from(">i", data, 1)
     if 0 <= dev_len <= 256:
         parsed = _try_decode_livelink_from_subject(data, 1 + 4 + dev_len)
         if parsed is not None:
             return parsed
 
-    # Variant 2: fixed 37-byte ($UUID) or 36-byte UUID (PyLiveLinkFace / third-party)
     uuid_lengths = (37, 36) if data[1:2] == b"$" else (36, 37)
     for uuid_len in uuid_lengths:
         parsed = _try_decode_livelink_from_subject(data, 1 + uuid_len)
@@ -433,10 +422,6 @@ def decode_livelink_binary_packet(data: bytes) -> tuple[dict[str, float], dict[s
 
 
 def decode_face_datagram(data: bytes) -> tuple[dict[str, float], dict[str, float], str]:
-    """Auto-detect and decode either Unreal Live Link Face binary or OSC 1.0 UDP packet.
-
-    Returns ``(blendshapes, head_eyes_degrees, protocol_tag)``.
-    """
     if not data or len(data) > MAX_DATAGRAM_BYTES:
         raise ValueError("Datagram size out of bounds")
     if data.startswith(b"/") or data.startswith(b"#bundle\x00"):
@@ -451,16 +436,6 @@ def decode_face_datagram(data: bytes) -> tuple[dict[str, float], dict[str, float
 def parse_livelink_osc_messages(
     messages: list[tuple[str, list[object]]],
 ) -> tuple[dict[str, float], dict[str, float]]:
-    """Extract ``(blendshapes, head_and_eyes)`` from decoded Live Link Face OSC messages.
-
-    Supports:
-      * Per-channel OSC paths such as ``/jawOpen``, ``/blendshape/jawOpen``,
-        ``/ARKit/eyeBlinkLeft``, ``/headYaw``, ``/headPitch``, ``/headRoll``.
-      * FaceCap indexed blendshape messages ``/W <index:int> <weight:float>``.
-      * Head rotation vectors ``/HRT <pitch> <yaw> <roll>`` or ``/headRotate``.
-      * Packed 52-float or 61-float payloads on ``/LiveLink``, ``/ARKit``,
-        ``/blendshapes``, or ``/face`` (leading subject-name string optional).
-    """
     blendshapes: dict[str, float] = {}
     head_eyes: dict[str, float] = {}
 
@@ -470,7 +445,6 @@ def parse_livelink_osc_messages(
         leaf = address.rsplit("/", 1)[-1]
         leaf_low = leaf.casefold()
 
-        # FaceCap indexed blendshape: /W <idx> <value>
         if (leaf == "W" and len(args) >= 2
                 and isinstance(args[0], int) and not isinstance(args[0], bool)
                 and isinstance(args[1], (int, float)) and not isinstance(args[1], bool)):
@@ -480,7 +454,6 @@ def parse_livelink_osc_messages(
                 blendshapes[ARKIT_52[idx]] = _clamp01(val)
             continue
 
-        # Head rotation triplet: /HRT or /headRotate (pitch, yaw, roll in degrees)
         if leaf_low in ("hrt", "headrotate", "headrotation") and len(args) >= 3:
             nums = [float(a) for a in args[:3]
                     if isinstance(a, (int, float)) and not isinstance(a, bool)]
@@ -490,7 +463,6 @@ def parse_livelink_osc_messages(
                 head_eyes["headRoll"] = nums[2]
                 continue
 
-        # Head translation triplet: /HT or /headTranslate (x, y, z in centimeters)
         if leaf_low in ("ht", "headtranslate", "headtranslation", "headpos", "headposition") and len(args) >= 3:
             nums = [float(a) for a in args[:3]
                     if isinstance(a, (int, float)) and not isinstance(a, bool)]
@@ -500,8 +472,6 @@ def parse_livelink_osc_messages(
                 head_eyes["headZ"] = _clamp(nums[2], -300.0, 300.0)
                 continue
 
-        # Packed 52 or 61 float vector: /LiveLink, /ARKit, /blendshapes, /face
-        # Unreal Live Link Face tail angles are radians; convert explicitly to degrees.
         if leaf_low in ("livelink", "arkit", "blendshapes", "face"):
             floats = [float(a) for a in args if isinstance(a, (int, float)) and not isinstance(a, bool)]
             if len(floats) >= len(ARKIT_52):
@@ -514,7 +484,6 @@ def parse_livelink_osc_messages(
                             head_eyes[name] = math.degrees(val)
                 continue
 
-        # Single named channel (e.g. /jawOpen, /blendshape/eyeBlinkLeft, /headYaw in radians, /headX in cm)
         canonical = _ARKIT_LOOKUP.get(leaf_low)
         if canonical is not None:
             numeric = next((float(a) for a in args if isinstance(a, (int, float)) and not isinstance(a, bool)), None)
@@ -530,11 +499,6 @@ def parse_livelink_osc_messages(
 
 
 class OneEuroFilter:
-    """Adaptive low-pass filter (Casiez et al., 2012) for jitter-free live mocap.
-
-    Low ``min_cutoff`` removes micro-jitter at rest while ``beta`` increases the
-    cutoff frequency during fast blinks and speech so responsiveness stays crisp.
-    """
 
     def __init__(self, min_cutoff: float = 1.6, beta: float = 0.08, d_cutoff: float = 1.0):
         self.min_cutoff = max(0.05, float(min_cutoff))
@@ -587,7 +551,6 @@ def arkit_to_facs24(blendshapes: dict[str, float]) -> dict[str, tuple[float, flo
     jaw_fwd = b("jawForward")
     mouth_close = b("mouthClose")
     return {
-        # Native dolly_rig_morphs.cpp: +1 = lid raiser (wide), -1 = closed.
         "eyeClosedAndLidRaiser": (
             _clamp(lid_raise_l - eye_closed_l, -1.0, 1.0),
             _clamp(lid_raise_r - eye_closed_r, -1.0, 1.0),
@@ -689,7 +652,6 @@ def arkit_to_rig_pose(
         dx_cm = float(he.get("headX", 0.0))
         dy_cm = float(he.get("headY", 0.0))
         dz_cm = float(he.get("headZ", 0.0))
-        # Apply a small positional deadzone (~0.4 cm) so resting noise stays still.
         def _xyz_dz(val: float) -> float:
             if not math.isfinite(val) or abs(val) < 0.4:
                 return 0.0
@@ -701,7 +663,6 @@ def arkit_to_rig_pose(
 
         if xyz_mode in ("lean", "both"):
             lean_scale = 0.65 if xyz_mode == "both" else 1.0
-            # +dz_cm (leaning toward camera) -> forward spine_bend (+Y); +dx_cm -> spine_lean (+X).
             bend = (dz_cm * 1.4 - dy_cm * 0.35) * xyz_g * lean_scale
             lean = dx_cm * 1.3 * xyz_g * lean_scale
             lo_b, hi_b = rig_pose.CONTROL_RANGES["spine_bend"]
@@ -711,7 +672,6 @@ def arkit_to_rig_pose(
 
         if xyz_mode in ("root", "both"):
             root_scale = 0.6 if xyz_mode == "both" else 1.0
-            # 1 cm ~= 0.3937 Source units; Source model axes: +X forward, +Y left, +Z up.
             cm_to_u = 0.3937 * xyz_g * root_scale
             rx = round(_clamp(dz_cm * cm_to_u, -48.0, 48.0), 3)
             ry = round(_clamp(-dx_cm * cm_to_u, -48.0, 48.0), 3)
@@ -719,7 +679,6 @@ def arkit_to_rig_pose(
             root_pos = [rx, ry, rz]
 
     if drive_eyes:
-        # Combine eye look blendshapes (left/right average) or explicit eye angles (degrees).
         look_right = 0.5 * (_b("eyeLookInLeft") + _b("eyeLookOutRight"))
         look_left = 0.5 * (_b("eyeLookOutLeft") + _b("eyeLookInRight"))
         look_up = 0.5 * (_b("eyeLookUpLeft") + _b("eyeLookUpRight"))
@@ -768,8 +727,6 @@ def arkit_to_rig_pose(
         face_expr["jaw_side"] = _det("jaw_side", jaw_side)
         face_expr["tongue"] = _det("tongue", tongue)
 
-        # Asymmetry: the midpoint rides the symmetric sliders above, the half
-        # difference rides face_lr (+ left, - right).
         def _half_delta(left: float, right: float) -> float:
             return 0.5 * (left - right) * 100.0 * g
 
@@ -796,8 +753,6 @@ def arkit_to_rig_pose(
 
 
 def face_asymmetry(patch: dict | None) -> dict[str, tuple[int, int]]:
-    """Per-side ``(left, right)`` percentages of the sided face channels that
-    a ``face_lr`` block splits (only the ones that differ)."""
     patch = patch or {}
     face = patch.get("face") or {}
     expr = patch.get("face_expr") or {}
@@ -890,8 +845,6 @@ def decimate_face_frames(
     keep_indices.append(len(ordered) - 1)
     keep_indices.sort()
 
-    # Enforce minimum spacing so keys stay draggable on the Anim timeline and
-    # never collapse onto an existing key within anim_timeline.SAME_TIME.
     filtered: list[tuple[float, dict[str, dict[str, float | int]]]] = []
     for idx in keep_indices:
         t_s, patch = ordered[idx]
@@ -905,15 +858,12 @@ def decimate_face_frames(
     return filtered
 
 
-# The layers a facial take owns: head rotation, optional upper-body lean, and face detail groups.
 FACE_TAKE_GROUPS = ("face", "face_expr", "face_lr")
 FACE_ONLY_CONTROLS = ("head_yaw", "head_pitch", "head_roll")
 FACE_TAKE_CONTROLS = ("head_yaw", "head_pitch", "head_roll", "spine_bend", "spine_lean")
 
 
 def _is_face_only_key(key: dict) -> bool:
-    """Whether a Pose key holds nothing but facial-take layers (head turn and
-    face groups): no body controls, bones, hands, extras, IK or cloth."""
     if key.get("cloth") is not None:
         return False
     for layer, value in (key.get("pose") or {}).items():
@@ -964,14 +914,12 @@ def _sample_face_patch(take: list[tuple[float, dict]], t: float) -> dict:
 
 
 def _merge_face_patch(pose: dict, patch: dict) -> dict:
-    """``pose`` with only the take's head/lean controls, optional root_pos, and face groups replaced."""
     merged = dict(pose or {})
     for group in ("controls", *FACE_TAKE_GROUPS):
         if not patch.get(group):
             continue
         existing = dict(merged.get(group) or {})
         if group == "face_expr":
-            # Avoid stacking a static preset on top of live captured morphs.
             existing.pop("preset", None)
             existing.pop("strength", None)
         if group == "controls":
@@ -996,17 +944,6 @@ def record_face_take_to_timeline(
     easing: str = anim_timeline.DEFAULT_EASING,
     replace_range: bool = True,
 ) -> tuple[dict, int]:
-    """Decimate a recorded facial take and capture Pose keyframes onto ``timeline``.
-
-    With ``replace_range`` the take owns its span: ``uid``'s earlier
-    face-only keys inside it are dropped, keys that also pose the body keep
-    every body layer and only take the recorded head turn and face (sampled
-    at their time), and each new key starts from the body pose the timeline
-    evaluates there (else ``base_pose``) so the body never snaps back. One
-    returned timeline, so the whole take is a single Undo step.
-
-    Returns ``(updated_timeline, keys_written)``.
-    """
     decimated = decimate_face_frames(samples, epsilon=epsilon, min_dt=min_dt)
     if not decimated:
         return anim_timeline.validate(timeline or {}), 0
@@ -1029,14 +966,13 @@ def record_face_take_to_timeline(
 
     if replace_range:
         t_start, t_end = take[0][0], take[-1][0]
-        # The dense take (not the decimated keys) for sampling under body keys.
         dense = sorted(((_key_time(t), p) for t, p in samples), key=lambda pair: pair[0])
         lo, hi = t_start - anim_timeline.SAME_TIME, t_end + anim_timeline.SAME_TIME
         kept = []
         for key in updated.get("poses", []):
             if key["uid"] == uid and lo <= key["time_s"] <= hi:
                 if _is_face_only_key(key):
-                    continue  # a stale facial take over this span
+                    continue
                 key = dict(key)
                 key["pose"] = rig_pose.validate(
                     _merge_face_patch(key["pose"], _sample_face_patch(dense, key["time_s"])))
@@ -1051,7 +987,7 @@ def record_face_take_to_timeline(
             body = dict(evaluated) if evaluated is not None else dict(base_pose or {})
             at = anim_timeline.key_at(updated, "poses", uid, key_t)
             if at is not None and updated["poses"][at].get("cloth") is not None:
-                body["cloth"] = updated["poses"][at]["cloth"]  # keep the body key's cloth
+                body["cloth"] = updated["poses"][at]["cloth"]
             elif has_cloth:
                 cloth_eval = anim_timeline.evaluate_cloth(body_timeline, uid, key_t)
                 if cloth_eval is not None:
@@ -1099,7 +1035,6 @@ class FaceCaptureStats:
 
 
 class LiveLinkFaceReceiver:
-    """Threaded pure-UDP OSC receiver for Apple Live Link Face (iPhone TrueDepth)."""
 
     def __init__(
         self,
@@ -1135,7 +1070,6 @@ class LiveLinkFaceReceiver:
         return int(sock.getsockname()[1])
 
     def start(self) -> int:
-        """Bind the UDP socket and start the background receiver thread. Returns bound port."""
         if self._thread is not None and self._thread.is_alive():
             return self.bound_port
         self._stop.clear()
@@ -1168,7 +1102,6 @@ class LiveLinkFaceReceiver:
             thread.join(timeout=1.0)
 
     def calibrate_neutral(self) -> None:
-        """Capture the current resting expression & head tilt as the zero baseline."""
         with self._lock:
             self._neutral_blendshapes = dict(self._raw_blendshapes)
             self._neutral_head_eyes = dict(self._raw_head_eyes)
@@ -1199,7 +1132,6 @@ class LiveLinkFaceReceiver:
             return samples
 
     def head_xyz_cm(self) -> tuple[float, float, float]:
-        """Calibrated, smoothed 3D head delta (x, y, z) in centimeters."""
         with self._lock:
             return (
                 float(self._smoothed_head_eyes.get("headX", 0.0)),
@@ -1216,7 +1148,6 @@ class LiveLinkFaceReceiver:
             )
 
     def process_datagram(self, data: bytes, sender: str = "", now: float | None = None) -> bool:
-        """Decode and process one UDP datagram (Unreal Live Link binary or OSC 1.0)."""
         ts = time.monotonic() if now is None else float(now)
         try:
             raw_bs, raw_he, proto = decode_face_datagram(data)
@@ -1233,8 +1164,6 @@ class LiveLinkFaceReceiver:
         with self._lock:
             self._raw_blendshapes.update(raw_bs)
             self._raw_head_eyes.update(raw_he)
-            # Filter only channels updated in this datagram so unbundled per-channel
-            # streams do not distort One-Euro derivatives on untouched channels.
             for name, val in raw_bs.items():
                 zeroed = _clamp01(val - self._neutral_blendshapes.get(name, 0.0))
                 flt = self._filters.get(name)
@@ -1244,7 +1173,6 @@ class LiveLinkFaceReceiver:
                 self._smoothed_blendshapes[name] = _clamp01(flt.filter(zeroed, ts))
             for name, val in raw_he.items():
                 if name in ARKIT_HEAD_TRANSLATION and name not in self._neutral_head_eyes:
-                    # Auto-anchor 3D head XYZ origin on the first sample so resting position starts at 0.
                     self._neutral_head_eyes[name] = val
                 zeroed = val - self._neutral_head_eyes.get(name, 0.0)
                 flt = self._filters.get(name)

@@ -27,9 +27,6 @@ MOVIE_START = re.compile(
 
 
 def _movie_sample_windows(video: Path, status: dict, name: str) -> tuple[int, list[tuple[int, int]]]:
-    """Require a complete PCM map for this exact video and movie take."""
-    # VideoExporter moves the native sidecar into the bundled take folder
-    # before ClipAudioCapture finishes. Read the finalized owner's location.
     sidecar = video.parent / 'shot.json'
     error = 'Movie audio sample alignment is unavailable; the silent video and source WAV were kept.'
     try:
@@ -54,8 +51,6 @@ def _movie_sample_windows(video: Path, status: dict, name: str) -> tuple[int, li
                 mapping.get('version') != 1 or mapping.get('complete') is not True or
                 not isinstance(rows, list) or len(rows) != frames):
             raise ValueError('incomplete or foreign sample map')
-        # Motion blur (B-18): the movie runs at fps x S and each video frame
-        # spans S movie frames; both keys are written only for such a take.
         movie_fps = mapping.get('movie_fps', fps)
         span = mapping.get('frames_per_video_frame', 1)
         blur = 'movie_fps' in mapping or 'frames_per_video_frame' in mapping
@@ -78,13 +73,7 @@ def _movie_sample_windows(video: Path, status: dict, name: str) -> tuple[int, li
                     end != ((movie_frame + span) * sample_rate + movie_fps // 2) // movie_fps):
                 raise ValueError('changed movie or missing PCM interval')
             if blur and previous_frame >= 0 and movie_frame != previous_frame + span:
-                # Every engine frame of a motion-blur take is one sub-frame:
-                # consecutive video frames cover contiguous movie frames.
                 raise ValueError('a gap between motion-blur audio windows')
-            # Resample the continuous source first. 48k divides every supported
-            # export FPS, so skipped odd/even 44.1k frames cannot accumulate a
-            # half-sample rounding error into drift or a false coverage refusal.
-            # Motion-blur windows share their endpoints, so rounding never drifts.
             windows.append(((movie_frame * rate + movie_fps // 2) // movie_fps,
                             ((movie_frame + span) * rate + movie_fps // 2) // movie_fps))
             previous, previous_frame = end, movie_frame
@@ -97,7 +86,6 @@ def _movie_sample_windows(video: Path, status: dict, name: str) -> tuple[int, li
 
 def _align_movie_samples(source: Path, target: Path, rate: int,
                          windows: list[tuple[int, int]]) -> None:
-    """Stream exact captured intervals; preparation and skipped frames stay out."""
     import soundfile as sf
     with sf.SoundFile(source) as wav:
         if wav.samplerate != rate or wav.channels != 2 or windows[-1][1] > wav.frames:
@@ -124,7 +112,6 @@ class MovieOutputContext:
 
 
 class MovieWave:
-    """A single ``startmovie <name> wav framerate <fps>`` take."""
 
     def __init__(self, video: Path, game_executable: Path, *, output_context: MovieOutputContext | None = None):
         self.video = Path(video)
@@ -196,7 +183,6 @@ class MovieWave:
                 raise RuntimeError(
                     "This Dolly native build does not support fixed-step audio. "
                     "Update Dolly or turn off Fixed-step export for audio.")
-        # startmovie only records while the in-game console window is closed.
         try:
             controller._request("hideconsole", timeout=4, allow_error=True)
         except Exception:
@@ -317,23 +303,18 @@ class MovieWave:
             return
         self._verify_output()
         try:
-            # This timestamp directory may contain a second recording or an
-            # unknown file. Only this take's exact WAV belongs to us.
             source = self.folder / (self.name + ".wav")
             if source.is_file():
                 source.unlink()
-            self.folder.rmdir()  # Remove only an empty directory; keep siblings.
+            self.folder.rmdir()
         except OSError:
             pass
         if self._output_context is not None:
             try:
-                self.movie_root.rmdir()  # Only our empty per-session MOD root.
+                self.movie_root.rmdir()
             except OSError:
                 pass
         self.folder = None
-
-
-# --------------------------------------------------------------------------- Multi-Bus Audio Stems & Auto-Ducking
 
 
 STEM_SAMPLE_RATE = 48000
@@ -353,9 +334,7 @@ class StemExportResult:
 
 
 def sidechain_duck_params(duck_amount_db: float = -12.0) -> dict[str, float]:
-    """Map user-facing duck depth (``-24..-3 dB``) to FFmpeg ``sidechaincompress`` parameters."""
     depth = max(3.0, min(24.0, abs(float(duck_amount_db))))
-    # Deeper ducking -> lower threshold & steeper compression ratio so music drops cleanly under speech.
     ratio = round(min(20.0, max(2.0, 1.5 + depth * 0.55)), 2)
     threshold = round(max(0.005, min(0.08, 0.055 - (depth - 3.0) * 0.0022)), 4)
     return {

@@ -49,11 +49,8 @@ SCENE_BUILDER_DEFAULTS = {
     "scene_drop": ("D", False, False, True),
     "scene_studio_layout": ("U", False, False, False),
     "scene_settings": ("Comma", True, False, False),
-    # Plain V (VFX): free in the Stage scope and in the Replay / Flight table
-    # (the Anim dock uses only Ctrl+V and Ctrl+Shift+V).
     "scene_fx_filter": ("V", False, False, False),
 }
-# Confirm / cancel own these keys during a viewport transform.
 SCENE_BUILDER_RESERVED = frozenset(("Enter", "Escape", "MiddleMouse"))
 # B-12 replay loop region and bookmarks. Replay-scoped shortcuts checked
 # against every Replay / Flight chord; they are not in ACTION_ORDER (the
@@ -63,8 +60,8 @@ REPLAY_LOOP_ACTIONS = ("set_loop_in", "set_loop_out", "toggle_loop_region",
 REPLAY_LOOP_DEFAULTS = {
     "set_loop_in": ("LeftBracket", False, False, False),
     "set_loop_out": ("RightBracket", False, False, False),
-    "toggle_loop_region": ("L", False, False, True),    # Shift+L
-    "clear_loop_region": ("L", False, True, False),     # Alt+L
+    "toggle_loop_region": ("L", False, False, True),
+    "clear_loop_region": ("L", False, True, False),
     "add_demo_marker": ("M", False, False, False),
 }
 # Extra camera/export actions outside the 26-entry ABI table; their chords ride
@@ -72,7 +69,7 @@ REPLAY_LOOP_DEFAULTS = {
 CAMERA_EXTRA_ACTIONS = ("record_video", "clear_camera_path")
 CAMERA_EXTRA_DEFAULTS = {
     "record_video": ("F4", False, False, False),
-    "clear_camera_path": ("Backspace", True, True, False),  # Ctrl+Alt+Backspace
+    "clear_camera_path": ("Backspace", True, True, False),
 }
 BINDABLE_EXTRA = (("framing_grid", "object_picker", "level_view") + SCENE_BUILDER_ACTIONS
                   + REPLAY_LOOP_ACTIONS + CAMERA_EXTRA_ACTIONS)
@@ -175,16 +172,7 @@ def default_action_bindings(capture_binding: CaptureBinding = DEFAULT_BINDING) -
     result["capture"] = EditorBinding.from_dict(capture_binding.to_dict())
     result["replace"] = EditorBinding("R", ctrl=True, alt=True)
     result["framing_grid"] = EditorBinding("G", alt=True)
-    # Plain R levels the live paused camera (roll back to 0) and returns its
-    # framing to the shot's normal aspect. It is a view-only action: saved
-    # cameras, the project and Undo never change. R was unbound before this;
-    # Replace keeps its Ctrl+Alt+R chord and the disabled Object Picker no
-    # longer reserves plain R.
     result["level_view"] = EditorBinding("R")
-    # The Object Picker is its own mode. It is a WIP integration: while disabled
-    # it gets no default so its key cannot fire, and Level view now owns plain R.
-    # Re-enable it only with a free key, or the duplicate-chord check below
-    # rejects the whole binding set.
     result["object_picker"] = EditorBinding("B") if OBJECT_PICKER_ENABLED else None
     for name, (key, ctrl, alt, shift) in SCENE_BUILDER_DEFAULTS.items():
         result[name] = EditorBinding(key, ctrl=ctrl, alt=alt, shift=shift)
@@ -196,14 +184,6 @@ def default_action_bindings(capture_binding: CaptureBinding = DEFAULT_BINDING) -
 
 
 def validate_action_bindings(bindings: Mapping[str, EditorBinding | CaptureBinding | None]) -> dict[str, EditorBinding | None]:
-    """Return a detached, complete map; reject ambiguous simultaneous chords.
-
-    Missing actions use defaults. ``None`` explicitly unbinds an action. Movement
-    keys use their own flight-only input context, but exact duplicates remain
-    invalid because editor shortcuts are also available during flight. Scene
-    Builder actions are viewport-scoped: they are checked for duplicates only
-    among themselves, never against the Replay / Flight shortcuts.
-    """
     if not isinstance(bindings, Mapping):
         raise ValueError("Editor bindings must be an action-to-binding mapping.")
     unknown = set(bindings) - set(BINDABLE_ORDER)
@@ -230,7 +210,6 @@ def validate_action_bindings(bindings: Mapping[str, EditorBinding | CaptureBindi
             if value.key in MODIFIER_KEYS and name not in MOVEMENT_ACTIONS:
                 raise ValueError(f"{ACTION_LABELS[name]} needs a keyboard key or mouse button, not a modifier alone.")
             if name == "capture":
-                # The external compatibility listener still shares this value.
                 CaptureBinding.from_dict(value.to_dict())
             if name in SCENE_BUILDER_ACTIONS and value.key in SCENE_BUILDER_RESERVED:
                 raise ValueError(f"{value.key} confirms, cancels or orbits a viewport transform. Choose another key for {ACTION_LABELS[name]}.")

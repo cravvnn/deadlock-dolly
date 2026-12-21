@@ -17,13 +17,7 @@ from ._runtime_generated import FollowTarget as _profile
 REVIEWED_CLIENT_SHA256 = 'aec678c43835313cc048d4079173c580f358b3ec5449745ec44c7a4a8d71c4a3'
 
 TARGET_SPANS = _profile.TARGET_SPANS
-# Exact stock HUD getter chain and its entity predicates. Camera mode alone
-# cannot prove that health/ability children have a non-null player receiver.
 HEALTH_CONTEXT_SPANS = _profile.HEALTH_CONTEXT_SPANS
-# Reviewed exact-build vtables. Some heroes use the familiar/clone pawn class
-# for their selected target, and the local pawn can be either the observer
-# pawn or a player pawn; both derive from CBasePlayerPawn and expose the same
-# observer-services member used below.
 CONTROLLER_VTABLE = _profile.CONTROLLER_VTABLE
 OBSERVER_PAWN_VTABLE = _profile.OBSERVER_PAWN_VTABLE
 PLAYER_PAWN_VTABLE = _profile.PLAYER_PAWN_VTABLE
@@ -37,17 +31,14 @@ OBSERVER_SERVICES_OFFSET = _profile.OBSERVER_SERVICES_OFFSET
 
 
 def valid_pawn_identity(handle, index):
-    """A live pawn handle whose low bits name its entity index."""
     return (type(handle) is int and type(index) is int
             and handle not in (0xffffffff, 0xfffffffe) and 0 < index < 0x7fff
             and handle & 0x7fff == index)
 
 
 class FollowTargetMonitor(FollowCapabilityMonitor):
-    """Uses the same exact-build/session gates as the rig capability sampler."""
 
     def __init__(self, session):
-        # Include the separately reviewed observer getters in the code audit.
         from pathlib import Path
         from .preload import _image_bytes
         super().__init__(session)
@@ -65,7 +56,6 @@ class FollowTargetMonitor(FollowCapabilityMonitor):
             raise
 
     def sample_health_hud_context(self):
-        """Allow only the reviewed spectator-to-selected-player HUD branch."""
         self._owned()
         if self.memory is None:
             raise PreloadError('Game Follow target monitor is closed.')
@@ -75,8 +65,6 @@ class FollowTargetMonitor(FollowCapabilityMonitor):
         before = ReplayCameraMonitor.sample(self)
         if not before.get('coherent') or not before.get('ready'):
             raise PreloadError('Health HUD requires a settled stock gameplay camera.')
-        # The stock HUD getter rejects observer mode4; unlike Follow, it does
-        # not require chase2/3. Still require a valid target/controller below.
         result = self.sample_target(require_chase=False, _require_health_context=True)
         after = ReplayCameraMonitor.sample(self)
         if not after.get('coherent') or not after.get('ready') or after != before:
@@ -84,7 +72,6 @@ class FollowTargetMonitor(FollowCapabilityMonitor):
         return result
 
     def sample_selection_context(self):
-        """Prove the local observer can select; never authorize HUD reveal."""
         return self.sample_target(require_chase=False, _selection_only=True)
 
     def sample_target(self, *, require_chase=True, _require_health_context=False, _selection_only=False):
@@ -156,7 +143,7 @@ class FollowTargetMonitor(FollowCapabilityMonitor):
             raise error
         handle = uint(services + _profile.OBSERVER_TARGET)
         if _selection_only:
-            pass  # Previous target may be absent/recycled; it will not be used.
+            pass
         elif handle not in (0xffffffff, 0xfffffffe):
             target = resolve(handle)
             require_type(target, (PLAYER_PAWN_VTABLE, FAMILIAR_CLONE_PAWN_VTABLE),

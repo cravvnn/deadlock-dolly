@@ -128,8 +128,6 @@ def _clear(state, *, terminal=True):
             state.native_terminal = True
     if state.bridge is not None and (state.published or terminal and identity is not None):
         try:
-            # Empty clear is recoverable within a gesture. Identity-bearing
-            # clear is terminal, including after an earlier invalid candidate.
             state.bridge.publish_visualization_preview(None, **(identity if terminal and identity else {}))
         except (RuntimeError, ValueError, OSError):
             LOG.warning("Could not clear optional curve preview", exc_info=True)
@@ -141,7 +139,6 @@ def _clear(state, *, terminal=True):
 
 
 def clear(app):
-    """Terminal clear, also safe when the game or input owner has disappeared."""
     state = getattr(app, "_curve_preview_state", None)
     if state is not None:
         _clear(state)
@@ -237,7 +234,6 @@ def _native_token(state, session, token, *, terminal=False):
 
 
 def offer_native(app, event, bridge, *, tangent=False):
-    """Apply a non-authoring native request only to a private candidate."""
     parsed = _event(app, event, tangent=tangent)
     if parsed is None:
         return False
@@ -248,7 +244,7 @@ def offer_native(app, event, bridge, *, tangent=False):
     try:
         admitted = _admitted(app, bridge, wire.NATIVE)
     except NativeStatusBusy:
-        return False  # Skip this frame; the same gesture's next offer may proceed.
+        return False
     except (RuntimeError, ValueError, OSError):
         admitted = False
     if (index != _selected(app) or app.project.keyframes[index].source != "free" or not admitted):
@@ -309,14 +305,12 @@ def clear_native(app, event):
 
 
 def finish_native(app):
-    """Existing committed edit actions terminate their current preview first."""
     state = getattr(app, "_curve_preview_state", None)
     if state is not None and state.last_identity is not None and state.last_identity["source"] == wire.NATIVE:
         _clear(state)
 
 
 def configure(app, bridge, *, active, selected):
-    """Flush at most one latest candidate per100ms; unchanged bytes heartbeat."""
     state = _state(app)
     if state.bridge is not None and state.bridge is not bridge:
         _clear(state)
@@ -329,7 +323,7 @@ def configure(app, bridge, *, active, selected):
                 if not active or not _admitted(app, bridge, state.last_identity["source"]):
                     _clear(state)
             except NativeStatusBusy:
-                pass  # A torn status read decides nothing; check again next tick.
+                pass
             except (RuntimeError, ValueError, OSError):
                 _clear(state)
         return

@@ -20,16 +20,6 @@ import urllib.request
 
 LOG = logging.getLogger("dolly")
 
-# Public root CAs used by Dolly's endpoints that Windows's local ROOT store
-# often fetches lazily via AuthRoot CTL rather than pre-populating:
-# - ISRG Root X2 (Let's Encrypt ECDSA, valid 2020..2040)
-#   SHA-256: 69729b8e15a86efc177a57afb7171dfc64add28c2fca8cf1507e34453ccb1470
-# - Sectigo Public Server Authentication Root E46 (valid 2021..2046)
-#   SHA-256: c90f26f0fb1b4018b22227519b5ca2b53e2ca5b3be5cf18efe1bef47380c5383
-# - Sectigo Public Server Authentication Root R46 (valid 2021..2046)
-#   SHA-256: 7bb647a62aeeac88bf257aa522d01ffea395e0ab45c73f93f65654ec38f25a06
-# - GTS Root R1 (Google Trust Services, valid 2016..2036)
-#   SHA-256: d947432abde7b7fa90fc2e6b59101b1280e0e1c7e4e40fa3c6887fff57a7f4cf
 ISRG_ROOT_X2_PEM = (
     "-----BEGIN CERTIFICATE-----\n"
     "MIICGzCCAaGgAwIBAgIQQdKd0XLq7qeAwSxs6S+HUjAKBggqhkjOPQQDAzBPMQsw\n"
@@ -151,7 +141,6 @@ def _certifi_cafile() -> str | None:
 
 
 def default_ssl_context() -> ssl.SSLContext:
-    """Return a strict TLS client context backed by OS roots and Mozilla CAs."""
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     ctx.verify_mode = ssl.CERT_REQUIRED
     ctx.check_hostname = True
@@ -180,10 +169,8 @@ def default_ssl_context() -> ssl.SSLContext:
 
 
 def https_handler() -> urllib.request.HTTPSHandler:
-    """Return a ``urllib`` HTTPS handler using :func:`default_ssl_context`."""
     return urllib.request.HTTPSHandler(context=default_ssl_context())
 
 
 def build_https_opener(*handlers) -> urllib.request.OpenerDirector:
-    """Return a ``urllib`` opener with Dolly's TLS context and extra handlers."""
     return urllib.request.build_opener(https_handler(), *handlers)

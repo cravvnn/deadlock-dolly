@@ -131,12 +131,11 @@ def show_error(parent, title, message, version: str = __version__) -> None:
 
 
 def _play_error_sound():
-    """Use the Windows error cue, respecting the user's sound scheme."""
     try:
         user32 = ctypes.WinDLL("user32", use_last_error=True)
         user32.MessageBeep.argtypes = [ctypes.c_uint]
         user32.MessageBeep.restype = ctypes.c_int
-        user32.MessageBeep(0x10)  # MB_ICONHAND / SystemHand; asynchronous.
+        user32.MessageBeep(0x10)
     except (OSError, AttributeError):
         pass  # An unavailable sound device must not prevent the error dialog.
 
@@ -149,8 +148,6 @@ def _font_and_metrics(user32, gdi32, window):
         raise OSError("Could not read the system message font")
     from . import ui_theme
     if ui_theme.FONT_FAMILY != ui_theme.FONT_FALLBACK:
-        # Dolly's UI face (Inter), registered privately for this process by dolly.ui.fonts;
-        # the message font's size and weight stay. Before the UI is up: the system face.
         metrics.lfMessageFont.lfFaceName = ui_theme.FONT_FAMILY
     gdi32.CreateFontIndirectW.argtypes = [_LOGFONTW]
     gdi32.CreateFontIndirectW.restype = wintypes.HFONT
@@ -193,11 +190,6 @@ def _measure(user32, gdi32, dc, message, text_width):
 def _native_dialog(parent, title: str, message: str, details: str) -> bool:
     if parent is None:
         return _run_native_dialog(None, title, message, details)
-    # A ctypes GetMessage/DispatchMessage loop on Tk's thread can dispatch a
-    # Tcl callback without _tkinter's saved Python thread state. That is a
-    # fatal PyEval_RestoreThread error, not a catchable Python exception.
-    # Keep every native dialog operation on its own thread; Tk owns the main
-    # thread's modal wait and continues servicing timers and worker results.
     from .ui.stage_page import refresh_retained_surfaces
     top = None
     try:
@@ -255,12 +247,8 @@ def _native_dialog(parent, title: str, message: str, details: str) -> bool:
         if timer is not None:
             parent.after_cancel(timer)
         if not finished.is_set() and thread_id:
-            # If Tk is shutting down, wake the native pump so its finally
-            # block destroys the dialog and releases its callback and font.
             ctypes.WinDLL("user32").PostThreadMessageW(thread_id[0], 0x0012, 0, 0)
         if finished.is_set() and user32.IsWindow(active) and user32.IsWindowEnabled(active):
-            # Restore the existing UI-thread focus, including native file-picker
-            # controls, without attaching input queues to the dialog worker.
             user32.SetActiveWindow(active)
             if (focus and user32.IsWindow(focus) and user32.IsWindowEnabled(focus)
                     and (focus == active or user32.IsChild(active, focus))):
@@ -273,7 +261,6 @@ def _native_dialog(parent, title: str, message: str, details: str) -> bool:
 
 
 def _modal_owner(user32, owner):
-    """Keep an existing native modal picker between the error and its root."""
     if not owner:
         return None
     owner = user32.GetAncestor(owner, 2) or owner
@@ -293,7 +280,7 @@ def _modal_owner(user32, owner):
 def _dialog_placement(user32, owner, width, height):
     if owner and user32.IsIconic(owner):
         user32.ShowWindow(owner, _SW_RESTORE)
-    monitor = user32.MonitorFromWindow(owner, 2)  # MONITOR_DEFAULTTONEAREST
+    monitor = user32.MonitorFromWindow(owner, 2)
     info = _MONITORINFO()
     info.cbSize = ctypes.sizeof(info)
     if not monitor or not user32.GetMonitorInfoW(monitor, ctypes.byref(info)):
@@ -447,7 +434,6 @@ def _run_native_dialog(owner, title: str, message: str, details: str) -> bool:
         user32.SendMessageW(control, _WM_SETFONT, font, True)
 
     icon_path = str(ASSETS / "dolly.ico")
-    # Title-bar and Alt+Tab icons at the dialog's DPI (24/48 px at 150 %), not stretched 16/32 px frames.
     for size, which in ((int(round(16 * scale)), _ICON_SMALL), (int(round(32 * scale)), _ICON_BIG)):
         handle = user32.LoadImageW(None, icon_path, _IMAGE_ICON, size, size, _LR_LOADFROMFILE)
         if handle:
@@ -492,9 +478,6 @@ def _run_native_dialog(owner, title: str, message: str, details: str) -> bool:
         if owner and user32.IsWindowEnabled(owner):
             disabled_owner = not bool(user32.EnableWindow(owner, False))
         user32.ShowWindow(window, _SW_SHOW)
-        # Keep the error above the game window. A modal dialog centered on a
-        # Dolly window that sits behind a fullscreen game must still be visible,
-        # or the user cannot read it and the disabled owner accepts no clicks.
         user32.SetWindowPos(window, wintypes.HWND(_HWND_TOPMOST), 0, 0, 0, 0,
                             _SWP_NOMOVE | _SWP_NOSIZE | _SWP_SHOWWINDOW)
         user32.BringWindowToTop(window)

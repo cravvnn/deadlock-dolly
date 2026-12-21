@@ -38,7 +38,7 @@ def game_config_lock(timeout_ms: int = 60_000):
         raise ctypes.WinError(ctypes.get_last_error())
     try:
         result = api.WaitForSingleObject(handle, timeout_ms)
-        if result not in (0, 0x80):  # Acquired, or abandoned by a holder that exited.
+        if result not in (0, 0x80):
             raise LaunchError("Another Dolly window is still restoring the game configuration. "
                               "Wait a moment and try again.")
         try:
@@ -53,7 +53,6 @@ def restore_session_configs(
     session_dir: Path, *, restore_gameinfo: Callable[[Path], bool] | None = None,
     game_is_running: Callable[[], bool] | None = None,
 ) -> None:
-    """Attempt both independent restorations, even if either has a conflict."""
     if restore_gameinfo is None:
         restore_gameinfo = gameinfo_transaction.restore_record
     if game_is_running is None:
@@ -64,7 +63,6 @@ def restore_session_configs(
     conflict = next((item for item in errors if isinstance(item, gameinfo_transaction.GameinfoConflict)), None)
     errors = [str(item) for item in errors]
     if conflict is not None:
-        # Keep the type so the desktop can offer the user's two choices.
         raise gameinfo_transaction.GameinfoConflict(
             "\n".join(errors), session_dir=conflict.session_dir, target=conflict.target,
             backup=conflict.backup)
@@ -80,5 +78,5 @@ def _restore_each(session_dir, restore_gameinfo, game_is_running, errors) -> Non
                 if game_is_running():
                     raise LaunchError("Exit Deadlock before restoring this session's graphics settings.")
             restore(session_dir)
-        except (OSError, LaunchError) as exc:  # GameinfoConflict is a LaunchError.
+        except (OSError, LaunchError) as exc:
             errors.append(exc)

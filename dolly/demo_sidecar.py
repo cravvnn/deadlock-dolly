@@ -156,14 +156,11 @@ def _clean_multiline(value: object, limit: int) -> str:
 
 
 def sidecar_path(demo_path: "Path | str") -> Path:
-    """Return the companion ``.dolly-demo.json`` path beside ``demo_path``."""
     demo = Path(demo_path)
     return demo.with_name(demo.name + SIDECAR_SUFFIX)
 
 
 def load_for_import(demo_path: "Path | str | None") -> LegacyWorkspace | None:
-    """Read a legacy sidecar for one-time migration; returns None if absent,
-    oversized, malformed, or of an unknown format/version so the file is kept."""
     if not demo_path:
         return None
     path = sidecar_path(demo_path)
@@ -188,7 +185,6 @@ def load_for_import(demo_path: "Path | str | None") -> LegacyWorkspace | None:
 
 
 def load(demo_path: "Path | str | None") -> LegacyWorkspace:
-    """Read a legacy sidecar leniently (an empty workspace when absent or unreadable)."""
     loaded = load_for_import(demo_path)
     return loaded if loaded is not None else LegacyWorkspace()
 

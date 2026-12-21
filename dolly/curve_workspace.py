@@ -22,15 +22,14 @@ CHANNELS = (("x", "y", "z"), ("pitch", "yaw", "roll"), ("aspect_ratio",), ("spee
 LABELS = {"x": "X", "y": "Y", "z": "Z", "pitch": "Pitch", "yaw": "Yaw",
           "roll": "Roll", "aspect_ratio": "Aspect ratio"}
 TAB_STYLES = ("Kit.Tab.TButton", "Kit.Tab.Selected.TButton")
-FIELD_WIDTH = 90       # design px
-MODE_WIDTH = 100       # design px
+FIELD_WIDTH = 90
+MODE_WIDTH = 100
 SOURCES = ("Camera", "Move", "Face")
 EASE_LABELS = ("Linear", "Easy Ease", "Step")
 EASE_GOLD = "#f2c14e"
-SNAP_PIXELS = 6.0      # design px: handle snap radius for Linear / Easy Ease
+SNAP_PIXELS = 6.0
 MOVE_PILLS = ("X", "Y", "Z", "Pitch", "Yaw", "Roll", "Scale", "Intensity", "Softness")
 FACE_PILLS = ("Strength", "Blink", "Smile", "Brows", "Tilt", "Squint", "Sneer", "Pucker", "Jaw")
-# Mirrors native kMoveCurveGroups / kFaceCurveGroups.
 ANIM_GROUPS = {"Move": (("Position", (0, 1, 2)), ("Rotation", (3, 4, 5)), ("Scale", (6,)),
                         ("Light", (7, 8))),
                "Face": (("Eyes", (1, 5)), ("Brows", (3, 4)), ("Mouth", (2, 6, 7, 8)),
@@ -39,7 +38,7 @@ LEGEND = ("Drag keys: value / time | Drag gold handles: ease | F9 Easy Ease | Up
           " | Wheel zoom | Right-drag pan | Double-click: Fit")
 SPEED_EASE_LABELS = ("Linear", "Smooth", "Step")
 SPEED_GRID = (0.05, 0.1, 0.25, 0.5, 2.0, 4.0)
-SPEED_SNAP = 0.03      # snap radius around 1.00x
+SPEED_SNAP = 0.03
 SPEED_EMPTY_HINT = "Constant 1.0x. Double-click the graph or press + Key to add a speed key."
 SPEED_LEGEND = ("Drag keys: speed / time | Double-click: add a key | Delete removes the selected key"
                 " | Wheel zoom | Right-drag pan")
@@ -108,13 +107,11 @@ def valid_value(channel, value):
 
 
 def _set_text(variable, value):
-    # Skip equal strings: Tk redraws an Entry even on a no-op set.
     if variable.get() != value:
         variable.set(value)
 
 
 def _configure_changed(widget, **options):
-    # Status polling syncs every lane repeatedly; skip unchanged options to avoid Tk re-layout CPU.
     changed = {name: value for name, value in options.items() if str(widget.cget(name)) != value}
     if changed:
         widget.configure(**changed)
@@ -126,7 +123,6 @@ def branch_offset(project, reference, channel):
             or reference.rotation_mode != "shortest"):
         return 0.0
     turns = (display_values(project, channel)[0]-display_values(reference, channel)[0])/360.0
-    # Match C++ std::round half-away-from-zero tie breaking.
     return 360.0*(math.floor(turns+.5) if turns >= 0 else math.ceil(turns-.5))
 
 
@@ -501,7 +497,6 @@ class CurveWorkspaceState:
         values = sample_channel(project, channel, start, end, 256)
         if len(self._sample_cache) >= 32:
             self._sample_cache.clear()
-        # Retain project alongside values so GC cannot recycle id(project) into a stale cache hit.
         self._sample_cache[key] = project, values
         return values
 
@@ -649,7 +644,6 @@ def _elide(widget, text, width):
 
 
 def _segment_screen_pts(p0, p1, bounds, scale):
-    # Flat segments get a 48 px virtual vertical span so handle drags stay responsive.
     p0 = (p0[0], min(max(p0[1], bounds.top+2*scale), bounds.bottom-2*scale))
     p1 = (p1[0], min(max(p1[1], bounds.top+2*scale), bounds.bottom-2*scale))
     flat = abs(p1[1]-p0[1]) < 24.0*scale
@@ -786,7 +780,6 @@ class _BaseCurveLane(tk.Frame):
         return any((event.x-x)**2+(event.y-y)**2 <= self._handle_radius**2 for x, y in self._handle_points.values())
 
     def _double_press(self, event):
-        # Tk fires Double-Button on rapid second clicks; keep key/handle drags working.
         if hit_key(self._points, event.x, event.y, self._px(12)) is not None or self._hit_any_handle(event):
             return self._press(event)
         self.workspace.frame_all()
@@ -1020,7 +1013,6 @@ class CameraCurveLane(_BaseCurveLane):
         self.workspace.clear_preview()
         if self.state.begin(self.selected_index, self.channel):
             self._editing_value, self._value_origin, self._value_error = True, self.state.gesture, ""
-            # Start edits from the exact double so focus/Enter cannot round saved keys.
             self.value_text.set(repr(self.state.gesture.original))
             self._sync_value()
 
@@ -1302,8 +1294,8 @@ class CameraCurveLane(_BaseCurveLane):
 
 @dataclass
 class AnimDrag:
-    kind: str       # "key" or "handle"
-    index: int      # key or segment owner index in timeline list
+    kind: str
+    index: int
     x: float
     y: float
     time: float
@@ -2146,7 +2138,6 @@ class CameraCurveWorkspace(tk.Frame):
         self.normalize_check.pack(side="left", padx=self._px((0, 15)))
         self.frame_all_button = KitButton(self.checks, text="Fit", kind="secondary", command=self.frame_all)
         self.frame_all_button.pack(side="left")
-        # Settle typed numeric draft before ttk focus shift cancels it.
         self.frame_all_button.bind("<ButtonPress-1>", self._settle_view_press, add="+")
         self.tools = None
         holder = self.holder = _frame(self)
@@ -2170,7 +2161,6 @@ class CameraCurveWorkspace(tk.Frame):
         self.lanes = tuple(CameraCurveLane(self.body, self, group) for group in range(3))
         self.speed_lane = SpeedCurveLane(self.body, self)
         self.anim_lane = AnimCurveLane(self.body, self)
-        # Build after lanes so stacking order stays above the hosting lane.
         self.modes_row = None
         self.mode_combos = []
         if modes:

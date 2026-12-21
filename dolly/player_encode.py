@@ -33,8 +33,6 @@ def _write_json(path, value):
 
 
 def _write_progress(folder, count):
-    # Windows readers can temporarily deny replacement while their file is open.
-    # Progress is advisory; request/result publication still uses strict writes.
     try:
         _write_json(folder / 'progress.json', dict(frames=count))
     except OSError:
@@ -43,7 +41,6 @@ def _write_progress(folder, count):
 
 def encode_in_worker(ffmpeg, bundle, output, *, fps=60, resource_mode='Background',
                      cancel=None, progress=lambda count: None):
-    """Keep GUI Python/GIL independent; publish only a complete, uncancelled MOV."""
     from .runtime import is_frozen
     _, priority = resource_policy(resource_mode)
     output = Path(output).resolve()
@@ -77,7 +74,6 @@ def encode_in_worker(ffmpeg, bundle, output, *, fps=60, resource_mode='Backgroun
                             cancelled_at = time.monotonic()
                             (folder/'cancel').touch()
                         elif time.monotonic() - cancelled_at > 5:
-                            # Windows job termination includes the encoder child.
                             job.close()
                             if process.poll() is None: process.kill()
                             break
@@ -115,7 +111,6 @@ def encode_in_worker(ffmpeg, bundle, output, *, fps=60, resource_mode='Backgroun
 
 
 def worker_main(request):
-    """Private entry point; never initializes the editor or accesses the game."""
     request = Path(request)
     folder = request.parent
     try:

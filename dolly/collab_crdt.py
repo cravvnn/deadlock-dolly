@@ -32,7 +32,6 @@ def wall_ms() -> int:
 
 @dataclass(frozen=True, order=True)
 class HLC:
-    """Hybrid logical clock stamp. Ordered by ts_ms, then counter, then peer id."""
     ts_ms: int
     counter: int
     peer_id: int
@@ -47,7 +46,6 @@ class HLC:
 
 
 class HybridClock:
-    """Issues increasing HLC stamps for one peer and absorbs remote ones."""
 
     def __init__(self, peer_id: int, now_ms: Callable[[], int] = wall_ms):
         self.peer_id = peer_id
@@ -83,7 +81,6 @@ class HybridClock:
         self._ts, self._counter = ts, counter
 
     def rebind(self, peer_id: int) -> None:
-        """Stamp future ops for a new peer id, keeping time monotonic."""
         self.peer_id = peer_id
 
 
@@ -92,7 +89,6 @@ def canonical_json(value: Any) -> str:
 
 
 def _canonical_value(value: Any) -> Any:
-    """A private, JSON-shaped copy (tuples become lists). Raises ValueError."""
     try:
         return json.loads(canonical_json(value))
     except TypeError as error:
@@ -115,8 +111,6 @@ class CrdtOp:
         value = None if self.deleted else _canonical_value(self.value)
         object.__setattr__(self, "value", value)
         object.__setattr__(self, "deleted", bool(self.deleted))
-        # Equal stamps only come from a replayed or forged op; break the tie on
-        # content so every replica still picks the same winner.
         object.__setattr__(self, "_order", (self.hlc, self.deleted, canonical_json(value)))
 
     def beats(self, other: "CrdtOp | None") -> bool:
@@ -126,17 +120,13 @@ class CrdtOp:
         return {"key": self.key, "hlc": self.hlc.to_wire(), "value": self.value, "deleted": self.deleted}
 
     def to_entry(self) -> dict:
-        """The op as a state entry (its key is the state's map key)."""
         return {"hlc": self.hlc.to_wire(), "value": self.value, "deleted": self.deleted}
 
     @classmethod
     def from_wire(cls, data: Any) -> "CrdtOp":
-        """Parse an op as the room does: ``deleted`` is true only when it is ``true``."""
         validate_wire_op(data)
         return cls(data["key"], HLC.from_wire(data["hlc"]), data.get("value"), data.get("deleted") is True)
 
-
-# Stage state grouping ------------------------------------------------------------
 
 NAMESPACE_DOMAINS = {
     "scene": "scene", "rig": "rigs",
@@ -145,7 +135,7 @@ NAMESPACE_DOMAINS = {
     "anim_marker": "anim_markers",
     "cam": "cameras", "weather": "weather", "atmo": "atmosphere", "post_fx": "post_fx",
     "fx_filter": "fx_filter",
-    "tl": "timelines",   # per-player timelines: ident "<owner>:<kind>[:<id>]"
+    "tl": "timelines",
 }
 EXACT_DOMAINS = {"anim_meta": "anim_meta", "anim_speed": "anim_speed", "stage:meta": "stage",
                  "stage:timeline_push": "timeline_push"}
@@ -159,19 +149,10 @@ def empty_stage_state() -> dict:
 
 
 def is_stage_state(state: Mapping) -> bool:
-    """True when ``state`` is grouped by domain rather than keyed by CRDT key."""
     return all(isinstance(k, str) and (k in _DOMAIN_NAMESPACE or k in _DOMAIN_EXACT) for k in state)
 
 
 def flatten_stage_state(state: Mapping, *, strict: bool = True) -> dict:
-    """Grouped Stage state -> ``{crdt_key: value}``.
-
-    ``{"scene": {"u1": {...}}, "weather": {"preset": "rain"}, "stage": {...}}``
-    becomes ``{"scene:u1": {...}, "weather:preset": "rain", "stage:meta": {...}}``.
-    Empty ``anim_meta`` / ``stage`` dicts mean "absent". With ``strict=False``
-    keys Dolly does not write (e.g. a newer peer's field) are skipped instead
-    of raising.
-    """
     flat: dict = {}
     for domain, items in state.items():
         if domain in _DOMAIN_EXACT:
@@ -205,10 +186,6 @@ def _as_flat(state: Mapping) -> dict:
 
 
 def group_flat_map(flat: Mapping) -> dict:
-    """``{crdt_key: value}`` -> grouped Stage state (all domains present).
-
-    Keys outside Dolly's namespaces (see ``_as_flat``) are skipped.
-    """
     grouped = empty_stage_state()
     for key, value in flat.items():
         if not is_valid_key(key):
@@ -223,12 +200,6 @@ def group_flat_map(flat: Mapping) -> dict:
 
 def diff_snapshots(old_map: Mapping, new_map: Mapping,
                    hlc_gen: "Callable[[], HLC] | HybridClock") -> list[CrdtOp]:
-    """The fewest ops that turn ``old_map`` into ``new_map``.
-
-    Both maps are either ``{crdt_key: value}`` or grouped Stage state (see
-    flatten_stage_state). ``hlc_gen`` stamps each op (a HybridClock or any
-    callable returning a fresh HLC). Ops come out in key order.
-    """
     stamp = hlc_gen.now if isinstance(hlc_gen, HybridClock) else hlc_gen
     old, new = _as_flat(old_map), _as_flat(new_map)
     ops: list[CrdtOp] = []
@@ -240,18 +211,13 @@ def diff_snapshots(old_map: Mapping, new_map: Mapping,
     return ops
 
 
-# Document ------------------------------------------------------------------------
-
 class CollabDocument:
-    """LWW element map over namespaced Stage keys. Tombstones are kept."""
 
     def __init__(self, clock: HybridClock | None = None):
         self.clock = clock
         self._entries: dict[str, CrdtOp] = {}
 
-    # Merging ---------------------------------------------------------------------
     def apply_op(self, op: CrdtOp) -> bool:
-        """Merge one op. True iff it won (it is newer than what the key held)."""
         if self.clock is not None:
             self.clock.observe(op.hlc)
         if not op.beats(self._entries.get(op.key)):
@@ -260,7 +226,6 @@ class CollabDocument:
         return True
 
     def apply_ops(self, ops: Iterable[CrdtOp]) -> list[CrdtOp]:
-        """Merge ops in order; returns the ones that won."""
         return [op for op in ops if self.apply_op(op)]
 
     def export_state(self) -> dict:
@@ -272,23 +237,16 @@ class CollabDocument:
         return self.apply_ops([CrdtOp.from_wire(op) for op in state_to_wire_ops(state)])
 
     def replace_state(self, state: Mapping) -> None:
-        """Make the document exactly ``state`` (a host's replacing snapshot)."""
         ops = [CrdtOp.from_wire(op) for op in state_to_wire_ops(state)]
         self._entries = {}
         self.apply_ops(ops)
 
     def restore_entry(self, key: str, op: CrdtOp | None) -> None:
-        """Force ``key`` back to ``op`` (or absent) outside the merge order.
-
-        Only for a client restoring the room's value after the room refused
-        one of its optimistic ops; never for merging.
-        """
         if op is None:
             self._entries.pop(key, None)
         else:
             self._entries[key] = op
 
-    # Local edits -----------------------------------------------------------------
     def _stamp(self) -> HLC:
         if self.clock is None:
             raise RuntimeError("this document has no clock to stamp local edits")
@@ -305,13 +263,11 @@ class CollabDocument:
         return op
 
     def local_update(self, new_state: Mapping) -> list[CrdtOp]:
-        """Diff the live state against ``new_state`` (flat or grouped) and apply."""
         if self.clock is None:
             raise RuntimeError("this document has no clock to stamp local edits")
         ops = diff_snapshots(self.flat_map(), new_state, self.clock)
         return self.apply_ops(ops)
 
-    # Reading ---------------------------------------------------------------------
     def entry(self, key: str) -> CrdtOp | None:
         return self._entries.get(key)
 
@@ -335,19 +291,15 @@ class CollabDocument:
         return sorted(k for k, op in self._entries.items() if not op.deleted)
 
     def flat_map(self) -> dict:
-        """Live values keyed by CRDT key."""
         return {k: copy.deepcopy(op.value) for k, op in sorted(self._entries.items()) if not op.deleted}
 
     def materialize_stage_state(self) -> dict:
-        """Live values grouped by domain; every domain is present."""
         return group_flat_map(self.flat_map())
 
     def digest(self) -> str:
-        """SHA-256 over every entry, tombstones and stamps included."""
         return hashlib.sha256(canonical_json(self.export_state()).encode("utf-8")).hexdigest()
 
     def value_digest(self) -> str:
-        """SHA-256 over the live values only."""
         return hashlib.sha256(canonical_json(self.flat_map()).encode("utf-8")).hexdigest()
 
 

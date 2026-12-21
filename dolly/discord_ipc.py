@@ -44,7 +44,6 @@ class FrameReader:
 
 
 class WindowsPipe:
-    """One nonblocking named-pipe handle, owned solely by the presence worker."""
     def __init__(self, path):
         api = ctypes.WinDLL("kernel32", use_last_error=True)
         api.CreateFileW.argtypes = [wt.LPCWSTR, wt.DWORD, wt.DWORD, ctypes.c_void_p,
@@ -63,7 +62,7 @@ class WindowsPipe:
         if self.handle == ctypes.c_void_p(-1).value:
             self.handle = None
             raise ctypes.WinError(ctypes.get_last_error())
-        mode = wt.DWORD(1)  # PIPE_READMODE_BYTE | PIPE_NOWAIT: never wait on Discord.
+        mode = wt.DWORD(1)
         if not api.SetNamedPipeHandleState(self.handle, ctypes.byref(mode), None, None):
             error = ctypes.WinError(ctypes.get_last_error())
             self.close()

@@ -73,7 +73,6 @@ _PNG_SIG = b"\x89PNG\r\n\x1a\n"
 _HERO_TAG_RE = re.compile(r"[^a-z0-9_-]+")
 _THUMB_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}\.png$")
 
-# Control subsets for partial-mask merging.
 UPPER_CONTROLS = frozenset((
     "head_pitch", "head_yaw", "head_roll",
     "spine_bend", "spine_twist", "spine_lean",
@@ -88,7 +87,6 @@ HAND_DETAIL_GROUPS = ("hands",)
 UPPER_IK_LIMBS = ("arm_l", "arm_r")
 LOWER_IK_FIELDS = ("leg_l", "leg_r", "pelvis_z", "stretch")
 
-# Bone token classification used to split Deep-tier bone overrides by mask.
 _LOWER_BONE_TOKENS = frozenset((
     "pelvis", "hips", "hip", "leg", "thigh", "calf", "shin", "knee", "ankle",
     "foot", "ball", "toe", "toes", "heel", "butt", "buttock", "glute", "glutes",
@@ -124,7 +122,6 @@ _EXTRA_TEMPLATE_BONES = (
 )
 _mask_bone_cache: dict[str, frozenset[str]] = {}
 
-# Curated starter poses: (name, pose layers). Ids are the tuple index.
 BUILTIN_POSES = (
     ("Heroic Stance", {
         "controls": {"head_pitch": -8.0, "spine_bend": -5.0, "arm_l_raise": 12.0,
@@ -165,8 +162,6 @@ BUILTIN_POSES = (
 
 
 def default_store_dir() -> Path:
-    """``%LOCALAPPDATA%\\DeadlockDolly\\pose_library`` (``DOLLY_POSE_LIBRARY_DIR``
-    overrides it, as the native drawer does); never created here."""
     override = os.environ.get(STORE_DIR_ENV)
     if override:
         return Path(override)
@@ -197,7 +192,6 @@ def clean_name(name) -> str:
 
 
 def clean_hero_tag(tag) -> str:
-    """Normalize a hero tag (e.g. ``"hero_haze"``) or ``""`` for universal."""
     if tag is None:
         return ""
     if not isinstance(tag, str):
@@ -207,7 +201,6 @@ def clean_hero_tag(tag) -> str:
 
 
 def validate_mask(mask) -> str:
-    """Validate one partial-mask mode from :data:`MASK_MODES`."""
     if mask is None:
         return DEFAULT_MASK
     if not isinstance(mask, str) or mask not in MASK_MODES:
@@ -216,7 +209,6 @@ def validate_mask(mask) -> str:
 
 
 def clean_thumbnail_name(name) -> str:
-    """Validate a relative PNG thumbnail filename inside ``pose_thumbs/``."""
     if name is None or name == "":
         return ""
     if not isinstance(name, str):
@@ -230,13 +222,11 @@ def clean_thumbnail_name(name) -> str:
 
 
 def extract_layers(pose) -> dict:
-    """The library layers of ``pose`` (validated; ``{}`` when it holds none)."""
     current = rig_pose.validate(pose)
     return {name: current[name] for name in POSE_LAYERS if name in current}
 
 
 def validate_layers(layers, label: str = "Library pose") -> dict:
-    """A normalized library pose; raises for anything but valid pose layers."""
     if not isinstance(layers, dict) or set(layers) - set(POSE_LAYERS):
         raise ValueError(f"{label} must hold only {', '.join(POSE_LAYERS)}")
     return extract_layers(rig_pose.validate(layers, label))
@@ -247,8 +237,6 @@ def _bone_tokens(name: str) -> set[str]:
 
 
 def _classify_bone_name(name: str) -> set[str]:
-    """Return the mask categories (subset of ``{"lower", "upper", "face", "hands"}``)
-    that ``name`` belongs to."""
     low = name.lower()
     tokens = _bone_tokens(name)
     cats: set[str] = set()
@@ -266,7 +254,6 @@ def _classify_bone_name(name: str) -> set[str]:
 
 
 def _bone_mask_sets(bone_names=None) -> dict[str, frozenset[str]]:
-    """Build/extend cached ``{"lower", "upper", "face", "hands"}`` bone key_text sets."""
     if not _mask_bone_cache:
         buckets: dict[str, set[str]] = {"lower": set(), "upper": set(), "face": set(), "hands": set()}
         all_names = set(rig_pose._bundled_bone_names()) | set(_EXTRA_TEMPLATE_BONES)
@@ -303,8 +290,6 @@ def _bone_mask_sets(bone_names=None) -> dict[str, frozenset[str]]:
 
 
 def apply_layers(pose, layers) -> dict:
-    """``pose`` with its pose layers replaced by ``layers``; the base preset,
-    clip, cloth and bodygroups are kept."""
     current = rig_pose.validate(pose)
     result = {name: value for name, value in current.items() if name not in POSE_LAYERS}
     result.update(validate_layers(layers))
@@ -312,17 +297,6 @@ def apply_layers(pose, layers) -> dict:
 
 
 def apply_pose_with_mask(current_pose, saved_pose, mask: str = "full", *, bone_names=None) -> dict:
-    """Merge ONLY the requested ``mask`` layer from ``saved_pose`` into ``current_pose``.
-
-    * ``"full"``: replaces all pose layers while preserving preset/clip/cloth/bodygroups.
-    * ``"upper"``: replaces upper-body controls (head, spine, arms, elbows), upper-body
-      bone overrides (spine, neck, head, clavicles, arms, hands, face), arm IK, hands,
-      and face/expression details, while keeping pelvis/leg bone overrides, leg controls,
-      leg IK (``leg_l``, ``leg_r``, ``pelvis_z``, ``stretch``) and ``extras``.
-    * ``"face"``: replaces ``face``, ``face_expr``, ``face_lr`` details and face-region
-      bone overrides only.
-    * ``"hands"``: replaces ``hands`` details and hand/wrist/finger bone overrides only.
-    """
     mode = validate_mask(mask)
     current = rig_pose.validate(current_pose or {})
     saved = extract_layers(saved_pose or {})
@@ -336,7 +310,6 @@ def apply_pose_with_mask(current_pose, saved_pose, mask: str = "full", *, bone_n
     sav_bones = saved.get("bones", {})
 
     if mode == "upper":
-        # Quick controls: keep lower controls, replace upper controls
         cur_ctrl = dict(result.get("controls", {}))
         new_ctrl = {k: v for k, v in cur_ctrl.items() if k not in UPPER_CONTROLS}
         for k, v in saved.get("controls", {}).items():
@@ -347,7 +320,6 @@ def apply_pose_with_mask(current_pose, saved_pose, mask: str = "full", *, bone_n
         else:
             result.pop("controls", None)
 
-        # Bones: keep lower/pelvis overrides, replace upper-body overrides
         lower_keys = sets["lower"]
         upper_keys = sets["upper"]
         new_bones = {k: v for k, v in cur_bones.items() if k in lower_keys or k not in upper_keys}
@@ -359,7 +331,6 @@ def apply_pose_with_mask(current_pose, saved_pose, mask: str = "full", *, bone_n
         else:
             result.pop("bones", None)
 
-        # IK: preserve leg IK & pelvis_z & stretch; replace arm IK
         cur_ik = dict(result.get("ik", {}))
         new_ik = {k: copy.deepcopy(v) for k, v in cur_ik.items() if k in LOWER_IK_FIELDS}
         sav_ik = saved.get("ik", {})
@@ -371,7 +342,6 @@ def apply_pose_with_mask(current_pose, saved_pose, mask: str = "full", *, bone_n
         else:
             result.pop("ik", None)
 
-        # Upper detail groups: hands and face layers
         for group in (*HAND_DETAIL_GROUPS, *FACE_DETAIL_GROUPS):
             if group in saved:
                 result[group] = copy.deepcopy(saved[group])
@@ -421,15 +391,12 @@ def apply_pose_with_mask(current_pose, saved_pose, mask: str = "full", *, bone_n
     raise ValueError(f"Unsupported pose mask: {mode!r}")
 
 
-# -- Pure-stdlib PNG encoding & crisp Kara placeholder thumbnails --------------
-
 def _png_chunk(chunk_type: bytes, data: bytes) -> bytes:
     crc = zlib.crc32(chunk_type + data) & 0xFFFFFFFF
     return struct.pack(">I", len(data)) + chunk_type + data + struct.pack(">I", crc)
 
 
 def _encode_rgb_png(width: int, height: int, rgb: bytes | bytearray, *, channels: int = 3) -> bytes:
-    """Encode raw RGB (channels=3) or RGBA (channels=4) bytes as a valid PNG."""
     if width <= 0 or height <= 0:
         raise ValueError("PNG dimensions must be positive")
     if channels not in (3, 4):
@@ -441,7 +408,7 @@ def _encode_rgb_png(width: int, height: int, rgb: bytes | bytearray, *, channels
     ihdr = struct.pack(">IIBBBBB", width, height, 8, color_type, 0, 0, 0)
     raw_rows = bytearray()
     for y in range(height):
-        raw_rows.append(0)  # filter type 0 (None)
+        raw_rows.append(0)
         start = y * row_bytes
         raw_rows.extend(rgb[start:start + row_bytes])
     idat = zlib.compress(bytes(raw_rows), level=6)
@@ -507,17 +474,10 @@ def _draw_circle(buf: bytearray, w: int, h: int, center: tuple[float, float],
 
 
 def render_placeholder_pose_thumb(pose_dict, size: int = THUMB_SIZE) -> bytes:
-    """Render a crisp ``size x size`` dark Kara PNG silhouette preview for ``pose_dict``.
-
-    Uses pure stdlib (no PIL required) so thumbnails always render cleanly offline.
-    The silhouette reflects the pose's spine, head, arm, elbow, leg, knee, hand,
-    and face layers in Kara's Dolly Blue palette.
-    """
     dim = _validate_thumb_size(size)
     pose = rig_pose.validate(pose_dict or {})
     ctrl = pose.get("controls", {})
 
-    # Kara "Dolly Blue" surface palette (#070809 -> #0f1012, border #29292d, accent #2f5cb7)
     buf = bytearray(dim * dim * 3)
     cx = dim * 0.5
     cy = dim * 0.45
@@ -534,7 +494,6 @@ def render_placeholder_pose_thumb(pose_dict, size: int = THUMB_SIZE) -> bytes:
             buf[idx + 1] = g
             buf[idx + 2] = b
 
-    # Subtle 1px card border (#29292d) and floor horizon line
     edge_col = (41, 41, 45)
     for i in range(dim):
         _blend_pixel(buf, dim, dim, i, 0, edge_col, 1.0)
@@ -546,7 +505,6 @@ def render_placeholder_pose_thumb(pose_dict, size: int = THUMB_SIZE) -> bytes:
     for x in range(int(dim * 0.12), int(dim * 0.88)):
         _blend_pixel(buf, dim, dim, x, floor_y, (47, 92, 183), 0.35)
 
-    # 2D stylized rig skeleton driven by pose quick controls
     s = dim / 96.0
     pelvis = (dim * 0.5, dim * 0.54)
 
@@ -571,10 +529,8 @@ def render_placeholder_pose_thumb(pose_dict, size: int = THUMB_SIZE) -> bytes:
 
     def _arm_pts(shoulder: tuple[float, float], side: float, raise_deg: float,
                  swing_deg: float, elbow_deg: float):
-        # side: -1 left (viewer left), +1 right (viewer right)
         upper_len = 13.0 * s
         lower_len = 12.0 * s
-        # Angle from straight down (+Y), outward by raise_deg
         ang1 = math.radians(15.0 + max(-30.0, min(160.0, raise_deg)) * 0.85 + swing_deg * 0.12)
         ex = shoulder[0] + side * math.sin(ang1) * upper_len
         ey = shoulder[1] + math.cos(ang1) * upper_len
@@ -615,7 +571,6 @@ def render_placeholder_pose_thumb(pose_dict, size: int = THUMB_SIZE) -> bytes:
     kn_l, ft_l = _leg_pts(hip_l, -1.0, float(ctrl.get("leg_l_stride", 0.0)), float(ctrl.get("knee_l", 0.0)))
     kn_r, ft_r = _leg_pts(hip_r, 1.0, float(ctrl.get("leg_r_stride", 0.0)), float(ctrl.get("knee_r", 0.0)))
 
-    # Soft blue rim halo behind silhouette
     glow_col = (47, 92, 183)
     body_col = (210, 218, 226)
     joint_col = (94, 154, 240)
@@ -639,7 +594,6 @@ def render_placeholder_pose_thumb(pose_dict, size: int = THUMB_SIZE) -> bytes:
         _draw_capsule(buf, dim, dim, p0, p1, rad, body_col, 0.95)
     _draw_circle(buf, dim, dim, head_pos, 5.8 * s, (230, 236, 240), 0.98)
 
-    # Highlight joints & active hand/face layers with Dolly Blue accents
     for pt in (pelvis, chest, el_l, el_r, kn_l, kn_r):
         _draw_circle(buf, dim, dim, pt, 1.8 * s, joint_col, 0.85)
     if pose.get("hands"):
@@ -656,10 +610,8 @@ def render_placeholder_pose_thumb(pose_dict, size: int = THUMB_SIZE) -> bytes:
 
 
 def _coerce_thumbnail_png(png_bytes_or_rgb, size: int) -> bytes:
-    """Normalize PNG bytes, raw RGB/RGBA bytes, ``(w, h, bytes)``, or PIL Image to ``size x size`` PNG."""
     dim = _validate_thumb_size(size)
 
-    # PIL Image support (optional)
     if hasattr(png_bytes_or_rgb, "convert") and hasattr(png_bytes_or_rgb, "resize"):
         img = png_bytes_or_rgb.convert("RGBA")
         if img.size != (dim, dim):
@@ -670,7 +622,6 @@ def _coerce_thumbnail_png(png_bytes_or_rgb, size: int) -> bytes:
         img.save(out, format="PNG")
         return out.getvalue()
 
-    # Tuple (w, h, raw_bytes)
     if isinstance(png_bytes_or_rgb, tuple) and len(png_bytes_or_rgb) == 3:
         w, h, raw = png_bytes_or_rgb
         if not isinstance(w, int) or not isinstance(h, int) or w <= 0 or h <= 0:
@@ -725,7 +676,6 @@ def _coerce_thumbnail_png(png_bytes_or_rgb, size: int) -> bytes:
 
 
 def thumbnail_path(library_path, thumbnail_or_id) -> Path:
-    """Resolve the absolute path of a pose thumbnail inside ``pose_thumbs/``."""
     base = _dir(library_path)
     if isinstance(thumbnail_or_id, int) and not isinstance(thumbnail_or_id, bool):
         if not 0 <= thumbnail_or_id <= MAX_POSE_ID:
@@ -740,11 +690,6 @@ def thumbnail_path(library_path, thumbnail_or_id) -> Path:
 
 def save_pose_thumbnail(library_path, pose_id: int, png_bytes_or_rgb,
                         size: int = THUMB_SIZE) -> str:
-    """Save a pose's ``size x size`` PNG thumbnail inside ``pose_thumbs/<pose_id>.png``.
-
-    ``library_path`` may be either the pose library directory or the ``poses.json``
-    file path. Returns the relative thumbnail filename (``"<pose_id>.png"``).
-    """
     from .file_ops import _atomic_write
     if isinstance(pose_id, bool) or not isinstance(pose_id, int) or not 0 <= pose_id <= MAX_POSE_ID:
         raise ValueError("pose_id must be an integer between 0 and 65535")
@@ -757,7 +702,6 @@ def save_pose_thumbnail(library_path, pose_id: int, png_bytes_or_rgb,
 
 
 def load_pose_thumbnail(library_path, pose_id_or_name) -> bytes | None:
-    """Read raw PNG bytes for one pose thumbnail, or ``None`` if absent/unreadable."""
     try:
         path = thumbnail_path(library_path, pose_id_or_name)
         if not path.is_file() or path.stat().st_size > MAX_THUMB_BYTES:
@@ -768,8 +712,6 @@ def load_pose_thumbnail(library_path, pose_id_or_name) -> bytes | None:
     except (OSError, ValueError):
         return None
 
-
-# -- Library storage & CRUD ----------------------------------------------------
 
 def _builtins() -> list[dict]:
     return [
@@ -849,13 +791,6 @@ def _store_user(poses, store_dir) -> None:
 
 def list_poses(store_dir=None, *, hero_tag: str | None = None,
                include_universal: bool = True, layer_mask: str | None = None) -> list[dict]:
-    """Built-in poses then user poses: ``{"id", "name", "builtin", "pose",
-    "hero_tag", "layer_mask", "thumbnail"}``.
-
-    Optional ``hero_tag`` filters to poses matching that hero (plus universal
-    ``hero_tag == ""`` poses when ``include_universal`` is True). Optional
-    ``layer_mask`` filters to one mask mode from :data:`MASK_MODES`.
-    """
     entries = _builtins() + _load_user(store_dir)
     if hero_tag is not None:
         wanted_tag = clean_hero_tag(hero_tag)
@@ -874,7 +809,6 @@ def list_poses(store_dir=None, *, hero_tag: str | None = None,
 
 
 def get_pose(pose_id, store_dir=None) -> dict:
-    """One library entry by id; raises ``ValueError`` when it does not exist."""
     if isinstance(pose_id, bool) or not isinstance(pose_id, int):
         raise ValueError("Choose a pose from the library")
     for item in list_poses(store_dir):
@@ -884,7 +818,6 @@ def get_pose(pose_id, store_dir=None) -> dict:
 
 
 def unique_name(base: str, store_dir=None) -> str:
-    """``"<base> N"`` with the smallest N >= 1 no library pose uses yet."""
     base = clean_name(base)[:NAME_MAX - 6].rstrip()
     taken = {item["name"].casefold() for item in list_poses(store_dir)}
     number = 1
@@ -942,8 +875,6 @@ def save_pose(name, pose, store_dir=None, *, hero_tag: str = "",
 
 
 def delete_pose(pose_id, store_dir=None) -> dict:
-    """Remove one user pose (built-ins cannot be removed); returns the removed
-    entry, deletes any cached thumbnail, and rewrites the index."""
     if isinstance(pose_id, bool) or not isinstance(pose_id, int):
         raise ValueError("Choose a pose from the library")
     if 0 <= pose_id < len(BUILTIN_POSES):
@@ -965,7 +896,6 @@ def delete_pose(pose_id, store_dir=None) -> dict:
 
 
 def index_text(poses) -> str:
-    """The ``poses.idx`` text for ``poses`` (``list_poses`` entries, native index format 1)."""
     lines = [f"{INDEX_MAGIC}\t{INDEX_FORMAT}\t{len(poses)}"]
     for item in poses:
         name = " ".join(str(item["name"]).replace("\t", " ").splitlines()).strip()
@@ -974,7 +904,6 @@ def index_text(poses) -> str:
 
 
 def write_index(store_dir=None) -> Path:
-    """Rewrite ``poses.idx`` from the library; returns its path."""
     from .file_ops import _atomic_write
     directory = _dir(store_dir)
     directory.mkdir(parents=True, exist_ok=True)
@@ -984,9 +913,6 @@ def write_index(store_dir=None) -> Path:
 
 
 def ensure_index(store_dir=None):
-    """Write ``poses.idx`` when it is missing or stale; returns its path, or
-    ``None`` when the folder cannot be written (the drawer then falls back to
-    the built-in names)."""
     try:
         directory = _dir(store_dir)
         path = directory / INDEX_NAME

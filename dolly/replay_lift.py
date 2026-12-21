@@ -68,7 +68,6 @@ def normalize_camera_source(source: object) -> str:
 
 
 def default_cache_dir() -> Path:
-    """Return ``%LOCALAPPDATA%/DeadlockDolly/cache/replay_lift``."""
     base = os.environ.get("LOCALAPPDATA") or str(Path.home())
     return Path(base) / "DeadlockDolly" / "cache" / "replay_lift"
 
@@ -92,12 +91,6 @@ def resolve_lift_span(
     loop_out: int | None = None,
     default_seconds: float = DEFAULT_SPAN_SECONDS,
 ) -> tuple[int, int, str]:
-    """Resolve ``(start_tick, end_tick, source)`` from Replay In/Out or default window.
-
-    Uses the Replay In/Out loop region when both bounds are set and valid
-    (clamped to :data:`MAX_SPAN_SECONDS`), otherwise builds a centered
-    ``default_seconds`` window around ``current_tick``.
-    """
     rate = float(tick_rate) if (isinstance(tick_rate, (int, float)) and tick_rate > 1.0) else 64.0
     min_ticks = max(8, int(round(MIN_SPAN_SECONDS * rate)))
     max_ticks = max(min_ticks, int(round(MAX_SPAN_SECONDS * rate)))
@@ -136,10 +129,6 @@ def write_lift_request(
     cache_dir: str | Path | None = None,
     offsets: Mapping[str, int] | None = None,
 ) -> tuple[int, Path, Path]:
-    """Atomically write ``request.txt`` for ``DollyNative.dll`` to execute.
-
-    Returns ``(request_id, request_path, output_path)``.
-    """
     root = Path(cache_dir) if cache_dir is not None else default_cache_dir()
     root.mkdir(parents=True, exist_ok=True)
     req_id = int(request_id) if request_id else int(time.time() * 1000)
@@ -254,7 +243,6 @@ def rdp_decimate_move_samples(
     pos_epsilon: float = DEFAULT_POS_EPSILON,
     yaw_epsilon: float = DEFAULT_YAW_EPSILON,
 ) -> list[int]:
-    """Return sorted indices of Move keyframes retained by RDP decimation."""
     n = len(samples)
     if n <= 2:
         return list(range(n))
@@ -321,7 +309,6 @@ def filter_lifted_heroes(
     max_heroes: int = MAX_HEROES,
     near_radius: float = DEFAULT_NEAR_CAMERA_RADIUS,
 ) -> list[Mapping[str, Any]]:
-    """Filter captured heroes by ``Near camera | Selected | All``."""
     valid = [
         h for h in heroes
         if isinstance(h, Mapping) and isinstance(h.get("samples"), list) and h["samples"]
@@ -357,12 +344,6 @@ def filter_lifted_scene_entities(
     max_entities: int = DEFAULT_MAX_SCENE_ENTITIES,
     near_radius: float = DEFAULT_SCENE_RADIUS,
 ) -> list[Mapping[str, Any]]:
-    """Filter and prioritize captured non-hero map entities around lifted players/camera.
-
-    Prioritizes map objectives (Guardians, Walkers, Patrons, Shrines, Mid Boss)
-    first, then active NPCs/Troopers/Turrets, then nearby breakables/props,
-    sorted by proximity to the closest lifted hero or camera position.
-    """
     if max_entities <= 0:
         return []
     valid = [
@@ -431,7 +412,6 @@ def rdp_decimate_camera_samples(
     fov_epsilon: float = 0.5,
     max_keys: int = 96,
 ) -> list[int]:
-    """RDP-decimate moving camera samples (position + angles + FOV) to key indices."""
     n = len(samples)
     if n <= 2:
         return list(range(n))
@@ -506,7 +486,6 @@ def _apply_lifted_camera_track(
     t0: float,
     span_s: float,
 ) -> None:
-    """Populate Stage camera keyframes from either the Replay campath or live F9 samples."""
     if camera_source == "campath" and replay_keyframes and len(replay_keyframes) >= 2:
         src = sorted(replay_keyframes, key=lambda k: float(k.time))
         # Preserve 1:1 real-second camera timing instead of squeezing the entire
@@ -628,8 +607,6 @@ def build_stage_project_from_lift(
     if not kept:
         raise ValueError("No animated hero tracks available in replay lift capture")
 
-    # Select nearby Guardians, Walkers, Patrons, Shrines, Troopers, Neutrals, breakables, and props
-    # around the kept heroes AND camera (fitting strictly inside MAX_OBJECTS after heroes).
     kept_scene: list[Mapping[str, Any]] = []
     eff_max_scene = (
         DEFAULT_MAX_SCENE_ENTITIES
@@ -656,13 +633,10 @@ def build_stage_project_from_lift(
                 near_radius=eff_scene_radius,
             )
 
-    # Compute global start time t0 across kept heroes.
     t0 = min(float(h["samples"][0].get("time_s", 0.0) or 0.0) for h in kept)
     t_end = max(float(h["samples"][-1].get("time_s", t0) or t0) for h in kept)
     span_s = max(anim_timeline.DURATION_MIN, min(anim_timeline.DURATION_MAX, max(0.5, t_end - t0)))
 
-    # Budget pose keys, move keys, and bones-per-key strictly within anim_timeline limits,
-    # reserving full fidelity for heroes first and allocating remaining slots to animated NPCs/props.
     hero_n = len(kept)
     rigged_scene_n = sum(
         1 for e in kept_scene
@@ -671,7 +645,6 @@ def build_stage_project_from_lift(
     total_pose_actors = hero_n + rigged_scene_n
     max_pose_per_hero = max(2, min(32, anim_timeline.MAX_POSE_KEYS // max(1, total_pose_actors)))
     max_pose_per_npc = max(2, min(16, max_pose_per_hero))
-    # Only entities that actually move consume Move key slots (static Guardians/crates use 0 Move keys!).
     moving_scene_flags: list[bool] = []
     for ent in kept_scene:
         esamps = ent["samples"]
@@ -788,7 +761,6 @@ def build_stage_project_from_lift(
             )
         )
 
-    # Materialize kept Guardians, Walkers, Patrons, Shrines, Troopers, Neutrals, breakables, and props.
     for eslot, (ent, is_moving) in enumerate(zip(kept_scene, moving_scene_flags)):
         esamps = ent["samples"]
         first = esamps[0]

@@ -49,7 +49,6 @@ def _write_varint(value: int) -> bytes:
 
 
 def _uncompress_snappy(data: bytes) -> bytes:
-    """Decode one bounded raw Snappy block from a demo record."""
     expected, pos = _read_varint(data, 0)
     if expected > _MAX_PACKET:
         raise ReplayRepairUnavailable("The replay's first packet is too large to repair safely.")
@@ -97,7 +96,6 @@ def _uncompress_snappy(data: bytes) -> bytes:
 
 
 def _compress_literal(data: bytes) -> bytes:
-    """Write a valid raw Snappy block without changing the packet's bytes."""
     if not data:
         return b"\x00"
     size = len(data) - 1
@@ -110,7 +108,6 @@ def _compress_literal(data: bytes) -> bytes:
 
 
 def _byte_field_range(packet: bytes, field: int, *, required=True) -> tuple[int, int, int] | None:
-    """Find one protobuf bytes field without changing any other field."""
     pos = 0
     found = None
     while pos < len(packet):
@@ -179,7 +176,6 @@ class _Bits:
 
 
 def _proto_fields(data: bytes) -> list[tuple[int, int, object, int, int]]:
-    """Read the boundaries of protobuf fields, including unknown fields."""
     rows = []
     pos = 0
     while pos < len(data):
@@ -251,9 +247,6 @@ def _scan_packet(packet: bytes, kind: int, record_offset: int, loads: dict, upda
                 manifest = _one_field(rows, 8, 2)
                 flags = _one_field(rows, 9, 0)
                 incomplete = _one_field(rows, 11, 0)
-                # Only the observed non-initial, explicitly incomplete group
-                # with a real manifest is a candidate. Initial map loads and
-                # unmatched/unknown cases remain untouched.
                 if (group and 0 < group[2] <= 0xffffffff and manifest and manifest[2]
                         and flags and not (flags[2] & 8) and incomplete and incomplete[2] == 1):
                     if payload[incomplete[3]:incomplete[4]] != b"\x01":
@@ -277,12 +270,9 @@ def _scan_packet(packet: bytes, kind: int, record_offset: int, loads: dict, upda
         ordinal += 1
         if ordinal > 100000:
             raise ReplayRepairUnavailable("The replay's packet has too many messages to repair safely.")
-    # Remaining padding is left byte-for-byte intact; only selected flag bits
-    # are changed, so its value has no bearing on the message boundaries.
 
 
 def _manifest_patches(loads: dict, updates: dict) -> dict[int, list[int]]:
-    """Require two identical loads and a later complete update for that group."""
     patches: dict[int, list[int]] = {}
     for (record, group, _digest, _length), occurrences in loads.items():
         if len(occurrences) != 2:

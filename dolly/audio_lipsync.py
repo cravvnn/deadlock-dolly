@@ -57,8 +57,6 @@ BACKENDS = ("biquad", "rhubarb")
 RHUBARB_SHAPES = ("X", "A", "B", "C", "D", "E", "F", "G", "H")
 _RHUBARB_DIR_ENV = "DOLLY_RHUBARB"
 
-# Clean-room Preston Blair (A-H, X) viseme targets authored in Dolly's
-# rig_pose detail channel space (jaw/smile/brows/pucker/sneer/tongue/upper_lip/lower_lip).
 RHUBARB_VISEMES: dict[str, dict[str, float]] = {
     "X": {"jaw": 0.0, "smile": 0.0, "pucker": 0.0, "sneer": 0.0, "tongue": 0.0,
           "upper_lip": 0.0, "lower_lip": 0.0, "activity": 0.0},
@@ -80,10 +78,9 @@ RHUBARB_VISEMES: dict[str, dict[str, float]] = {
           "upper_lip": 15.0, "lower_lip": 20.0, "activity": 0.75},
 }
 
-# (low edge Hz, high edge Hz) of the three speech bands.
-_LOW_BAND = (150.0, 650.0)     # vowel openness (F1)
-_MID_BAND = (650.0, 2200.0)    # mouth width vs. rounding (F2)
-_HIGH_BAND = (2200.0, 6000.0)  # sibilants and fricatives
+_LOW_BAND = (150.0, 650.0)
+_MID_BAND = (650.0, 2200.0)
+_HIGH_BAND = (2200.0, 6000.0)
 
 _PatchT = dict[str, dict[str, "float | int"]]
 
@@ -94,7 +91,6 @@ class AudioLipSyncError(RuntimeError):
 
 @dataclass(frozen=True)
 class VisemeCue:
-    """One timed Preston Blair mouth shape (``A``-``H`` or ``X``)."""
     start_s: float
     end_s: float
     value: str
@@ -129,11 +125,7 @@ class AudioLipSyncResult:
         return self.samples[lo][1]
 
 
-# --------------------------------------------------------------------------- FFmpeg
-
-
 def find_ffmpeg(configured: "str | Path | None" = None) -> "Path | None":
-    """Locate FFmpeg the way Dolly's exporters do; returns None when absent."""
     from .video_export import bundled_ffmpeg_path, resolve_ffmpeg
 
     for candidate in (configured, os.environ.get("DOLLY_FFMPEG")):
@@ -185,11 +177,7 @@ def _decode_with_ffmpeg(path: Path, ffmpeg: "str | Path | None") -> tuple[list[f
         shutil.rmtree(tmp_dir, ignore_errors=True)
 
 
-# --------------------------------------------------------------------------- WAV reading
-
-
 def _pcm_to_mono(raw: bytes, width: int, channels: int) -> list[float]:
-    """Decode little-endian PCM frames into mono floats in -1..1."""
     if width == 1:
         values = [(b - 128) / 128.0 for b in raw]
     elif width == 2:
@@ -248,7 +236,6 @@ class _WavFormatError(AudioLipSyncError):
 
 
 def load_audio_mono(path: "str | Path", *, ffmpeg: "str | Path | None" = None) -> tuple[list[float], int]:
-    """Read ``path`` as mono float samples; returns ``(samples, sample_rate)``."""
     p = Path(path)
     if not p.is_file():
         raise AudioLipSyncError(f"Audio file not found:\n{p}")
@@ -265,9 +252,6 @@ def load_audio_mono(path: "str | Path", *, ffmpeg: "str | Path | None" = None) -
     return _decode_with_ffmpeg(p, ffmpeg)
 
 
-# --------------------------------------------------------------------------- DSP helpers
-
-
 def _downsample(samples: list[float], rate: int) -> tuple[list[float], int]:
     """Box-filter decimation toward ~16 kHz (enough for the 6 kHz top band)."""
     factor = int(round(rate / ANALYSIS_RATE))
@@ -279,7 +263,6 @@ def _downsample(samples: list[float], rate: int) -> tuple[list[float], int]:
 
 
 def _bandpass_coeffs(band: tuple[float, float], rate: int) -> tuple[float, float, float, float, float] | None:
-    """RBJ constant-0-dB-peak band-pass biquad covering ``band`` (None above Nyquist)."""
     lo, hi = band
     hi = min(hi, rate * 0.45)
     if hi <= lo * 1.05:
@@ -293,7 +276,6 @@ def _bandpass_coeffs(band: tuple[float, float], rate: int) -> tuple[float, float
 
 
 def _band_energies(data: list[float], bounds: list[int], coeffs) -> list[float]:
-    """Mean-square output of a band-pass biquad over each ``bounds`` segment (stateful)."""
     out = [0.0] * (len(bounds) - 1)
     if coeffs is None:
         return out
@@ -325,7 +307,6 @@ def _clamp(v: float, lo: float, hi: float) -> float:
 
 
 def waveform_peaks(samples: list[float], bars: int = WAVEFORM_BARS) -> tuple[float, ...]:
-    """``bars`` peak heights in 0..1 (normalized to the loudest bar)."""
     n = len(samples)
     if n == 0 or bars <= 0:
         return tuple(0.0 for _ in range(max(0, bars)))
@@ -343,7 +324,6 @@ def waveform_peaks(samples: list[float], bars: int = WAVEFORM_BARS) -> tuple[flo
 
 
 def blink_times(duration_s: float) -> list[float]:
-    """Deterministic natural blink onsets every ~3.2-4.6 s (seeded by the clip length)."""
     state = (int(round(duration_s * 1000.0)) * 2654435761 + 12345) & 0xFFFFFFFF
 
     def rand() -> float:
@@ -366,7 +346,6 @@ def _blink_value(t: float, onsets: list[float]) -> float:
     for onset in onsets:
         u = (t - onset) / _BLINK_LEN
         if 0.0 <= u <= 1.0:
-            # Fast close, short hold, slightly slower open.
             if u < 0.35:
                 return 100.0 * (u / 0.35)
             if u < 0.55:
@@ -375,9 +354,6 @@ def _blink_value(t: float, onsets: list[float]) -> float:
         if onset > t:
             break
     return 0.0
-
-
-# --------------------------------------------------------------------------- analyzer
 
 
 def _det(name: str, value: float) -> int:
@@ -396,7 +372,6 @@ def analyze_samples(
     add_blinks: bool = True,
     add_head_emphasis: bool = True,
 ) -> AudioLipSyncResult:
-    """Analyze mono float ``samples`` into per-frame ``rig_pose`` patches."""
     if sample_rate <= 0:
         raise AudioLipSyncError("Invalid sample rate.")
     duration = len(samples) / float(sample_rate)
@@ -409,10 +384,8 @@ def analyze_samples(
     data, rate = _downsample(samples, sample_rate)
     n = len(data)
     frame_count = int(math.floor(duration * fps)) + 1 if samples else 0
-    # Each frame owns the samples within half a frame of its time.
     bounds = [max(0, min(n, int(round((f - 0.5) / fps * rate)))) for f in range(frame_count + 1)]
 
-    # Pass 1: raw per-frame features (loudness, band balance, zero crossings).
     bands = [_band_energies(data, bounds, _bandpass_coeffs(band, rate))
              for band in (_LOW_BAND, _MID_BAND, _HIGH_BAND)]
     rms_db: list[float] = []
@@ -438,7 +411,6 @@ def analyze_samples(
         else:
             feats.append((lo_p / total, mid_p / total, hi_p / total, zcr))
 
-    # Soft AGC: noise floor from the quiet frames, loud reference from the loud ones.
     floor_db = max(-80.0, _percentile(rms_db, 0.10))
     loud_db = _percentile(rms_db, 0.95)
     span = loud_db - floor_db
@@ -474,7 +446,6 @@ def analyze_samples(
         level = levels[f]
         rl, rm, rh, zcr = feats[f]
         voiced = level > 0.02
-        # Sibilance: strong top band or a high zero-crossing rate while sounding.
         sib = _clamp(max((rh - 0.38) * 2.4, (zcr - 0.22) * 3.0), 0.0, 1.0) if voiced else 0.0
         openness = _clamp(0.35 + rl * 0.95 + rm * 0.35 - rh * 0.6, 0.18, 1.0)
         jaw = level * openness * (1.0 - 0.6 * sib) * 100.0
@@ -544,7 +515,6 @@ def find_rhubarb(configured: "str | Path | None" = None) -> "Path | None":
 
 
 def viseme_to_facs24(shape: str) -> dict[str, "float | tuple[float, float]"]:
-    """Map one Preston Blair viseme (``A``-``H``/``X``) onto Dolly's ``FACS_24`` weights."""
     v = RHUBARB_VISEMES.get(str(shape or "X").upper(), RHUBARB_VISEMES["X"])
     jaw = _clamp(v["jaw"] / 100.0, 0.0, 1.0)
     smile = _clamp(v["smile"] / 100.0, 0.0, 1.0)
@@ -583,7 +553,6 @@ def viseme_to_facs24(shape: str) -> dict[str, "float | tuple[float, float]"]:
 
 
 def parse_rhubarb_json(raw_text: str) -> tuple[float, tuple[VisemeCue, ...]]:
-    """Parse and strictly validate Rhubarb ``-f json`` output."""
     if not isinstance(raw_text, str) or len(raw_text.encode("utf-8")) > RHUBARB_MAX_OUTPUT_BYTES:
         raise AudioLipSyncError("Rhubarb output is empty or exceeds the size limit.")
     try:
@@ -707,7 +676,6 @@ def analyze_rhubarb_cues(
     add_blinks: bool = True,
     add_head_emphasis: bool = True,
 ) -> AudioLipSyncResult:
-    """Convert timed Preston Blair ``VisemeCue`` spans into smoothed ``rig_pose`` patches."""
     if sample_rate <= 0:
         raise AudioLipSyncError("Invalid sample rate.")
     duration = max(0.0, float(duration_s))
@@ -717,7 +685,6 @@ def analyze_rhubarb_cues(
     ordered = tuple(sorted(cues, key=lambda c: (c.start_s, c.end_s)))
     frame_count = int(math.floor(duration * fps)) + 1 if duration > 0.0 else 0
 
-    # Keep mouth transitions slightly snappier than biquad so bilabial A closures hit cleanly.
     min_cutoff = 5.5 - smooth * 4.5
     filters = {
         key: fc.OneEuroFilter(min_cutoff=min_cutoff * scale, beta=0.35, d_cutoff=1.0)
@@ -810,7 +777,6 @@ def analyze_audio_lipsync(
     rhubarb: "str | Path | None" = None,
     transcript: "str | None" = None,
 ) -> AudioLipSyncResult:
-    """Read ``path`` and analyze it into a lip-sync take (``biquad`` or opt-in ``rhubarb``)."""
     mode = str(backend or "biquad").strip().lower()
     if mode not in BACKENDS:
         raise AudioLipSyncError(f"Unsupported lip-sync backend: {backend!r}")
@@ -835,7 +801,6 @@ def analyze_audio_lipsync(
 
 
 def route_patch(patch: _PatchT, *, drive_head: bool = True, drive_morphs: bool = True) -> _PatchT:
-    """Drop the groups the Face Capture *Drive* checkboxes turned off."""
     out: _PatchT = {
         "controls": dict(patch.get("controls") or {}) if drive_head else {},
         "face": dict(patch.get("face") or {}) if drive_morphs else {},
@@ -857,7 +822,6 @@ def write_audio_lipsync_to_timeline(
     drive_head: bool = True,
     drive_morphs: bool = True,
 ) -> tuple[dict, int]:
-    """RDP-decimate ``result`` into Pose keys on ``timeline``; returns ``(timeline, keys)``."""
     samples = result.samples
     skip = max(0.0, -float(start_time_s))
     if skip > 0.0:

@@ -30,8 +30,6 @@ class GameUiHandoffMixin:
             if not isinstance(enabled, bool):
                 raise ValueError("Game UI visibility must be a boolean.")
             if not enabled:
-                # Refuse unverified return before changing camera/input owner,
-                # hiding the console or taking new HUD restoration snapshots.
                 self._require_probe()
             elif (not _allow_during_recording
                   and callable(getattr(self, "_recorder_active", None))
@@ -47,16 +45,12 @@ class GameUiHandoffMixin:
             bridge = self._native_bridge()
             configure = getattr(bridge, "configure_editor", None)
             if callable(configure):
-                # Keep ordinary game input available until native flight is
-                # actually ready on return; never optimistically enable flight.
                 configure(owner="game_ui")
             if self._console_open:
                 self.toggle_console(enabled=False)
                 if callable(configure):
                     configure(owner="game_ui")
             if enabled and self._stage_map:
-                # Stage: Play hero. No replay spectator, saved hero or own
-                # health panel to settle; the playable HUD returns instead.
                 return self._stage_play_hero()
             if enabled:
                 if _preserve_participant:
@@ -76,9 +70,6 @@ class GameUiHandoffMixin:
                     # the hero-HUD return; keep the saved hero pending instead.
                     LOG.warning("Saved spectator hero handoff remains pending: %s", exc)
                     hero_pending = True
-                # Keep Valve's classic bottom replay scrubber hidden on Fast Replay:
-                # all 12 top hero portraits, match HUD, and spectator follow work
-                # directly on the live stream without reloading the .dem.
                 values = {"citadel_hud_visible": 1, "citadel_hide_replay_hud": 1, "hud_free_cursor": 1}
                 if OWN_HEALTH_HUD in self._game_ui_restore:
                     values[OWN_HEALTH_HUD] = self._game_ui_restore[OWN_HEALTH_HUD]
@@ -112,16 +103,7 @@ class GameUiHandoffMixin:
             return self.status()
 
     def _detach_spectator_view(self):
-        """Detach game hero effects only after native has captured the view.
-
-        Hiding the HUD and overriding the camera pose do not leave PlayerView:
-        the selected hero can still drive death effects behind Dolly's camera.
-        Switching first would lose the hero view used to seed a new camera.
-        POV recording deliberately never calls this helper.
-        """
         self._remember_spectator_hero()
-        # Seeking or applying a pose can bypass playback HUD preparation.
-        # Suppress the ability container before invalidating its stock player.
         self._suppress_own_health_hud()
         name = "citadel_spectator_mode"
         current = read_cvar_value(name, self._request(name))
@@ -133,7 +115,6 @@ class GameUiHandoffMixin:
             self._verify_game_ui_values({name: 1})
 
     def _restore_spectator_view(self):
-        """Return F9 to the user's selected viewing mode, retaining its target."""
         name = "citadel_spectator_mode"
         if name in self._game_ui_restore:
             self._suppress_own_health_hud()
@@ -143,7 +124,6 @@ class GameUiHandoffMixin:
             del self._game_ui_restore[name]
 
     def _remember_spectator_hero(self):
-        """Retain hero intent, never an entity handle from before reload."""
         command = getattr(self._session, 'command', ())
         bridge = self._native_bridge()
         if (self._game_hero_restore is not None or not isinstance(command, (tuple, list)) or not command
@@ -166,7 +146,6 @@ class GameUiHandoffMixin:
                 monitor.close()
 
     def _restore_spectator_hero(self):
-        """Explicit F9/Stop return; automatic shot completion never calls it."""
         if self._game_hero_restore is None:
             return
         session, demo, model_path = self._game_hero_restore
@@ -190,7 +169,6 @@ class GameUiHandoffMixin:
         try:
             monitor.sample_selection_context()
             expected = fresh_player()
-            # Keep all HUD children asleep while the stock target setter runs.
             self._suppress_own_health_hud()
             self._request('spec_target ' + str(expected['entity_index']))
             deadline = time.monotonic() + 5
@@ -209,9 +187,6 @@ class GameUiHandoffMixin:
                 except (RuntimeError, ValueError, OSError) as exc:
                     last_error = exc
                     text = str(exc).lower()
-                    # A reviewed-build/predicate/identity mismatch is deterministic
-                    # and cannot settle; do not stall the F9 return for the whole
-                    # deadline when the profile simply does not match this build.
                     if ("reviewed build" in text or "predicates differ" in text
                             or "object type differs" in text):
                         raise RuntimeError('Saved spectator hero handoff remains pending: ' + str(exc)) from exc
@@ -224,9 +199,6 @@ class GameUiHandoffMixin:
     def _remember_game_ui_settings(self):
         names = ("citadel_hud_visible", "citadel_hide_replay_hud", "hud_free_cursor")
         missing = [name for name in names if name not in self._game_ui_restore]
-        # Validate all controls before releasing a camera or writing the HUD.
-        # Only missing originals are saved: repeated handoffs must never
-        # replace the baseline with temporary editing/playback values.
         output = self._request("; ".join(names))
         current = {name: read_cvar_value(name, output) for name in names}
         own_health = self._own_health_hud_value()
@@ -234,14 +206,10 @@ class GameUiHandoffMixin:
             current[OWN_HEALTH_HUD] = own_health
             if OWN_HEALTH_HUD not in self._game_ui_restore:
                 missing.append(OWN_HEALTH_HUD)
-        # Take one complete snapshot, before any UI write or camera release.
-        # A playing shot's temporary hidden values are not the restore target.
         self._game_ui_restore.update({name: self._playback_restore.get(name, value)
                                       for name, value in current.items() if name in missing})
 
     def _hide_game_ui(self):
-        # Hiding only the replay controls leaves the spectated hero HUD on
-        # screen. Hide the full game HUD as well; Dolly's DX11 panel is separate.
         values = {"citadel_hud_visible": 0, "citadel_hide_replay_hud": 1, "hud_free_cursor": 0}
         if OWN_HEALTH_HUD in self._game_ui_restore:
             values[OWN_HEALTH_HUD] = 1
@@ -256,7 +224,6 @@ class GameUiHandoffMixin:
                 raise RuntimeError("The game did not apply " + name + ". Retry the replay UI control.")
 
     def _own_health_hud_value(self):
-        """Optional exact-build panel control, independent of health renderers."""
         command = getattr(self._session, 'command', ())
         if not isinstance(command, (tuple, list)) or not command:
             return None
@@ -273,13 +240,9 @@ class GameUiHandoffMixin:
                 monitor.close()
 
     def _suppress_own_health_hud(self):
-        # This collapses abilities as well as health. Its lifetime is camera
-        # ownership, not one shot; keep the first outer original for handoff.
         value = self._own_health_hud_value()
         if value is not None:
             self._game_ui_restore.setdefault(OWN_HEALTH_HUD, value)
-            # Collapse alone does not stop stock ability child updates. Hide
-            # the main/replay HUD before changing its player/camera context.
             for name, hidden in (('citadel_hud_visible', 0), ('citadel_hide_replay_hud', 1)):
                 current = read_cvar_value(name, self._request(name))
                 self._game_ui_restore.setdefault(name, self._playback_restore.get(name, current))
@@ -299,14 +262,11 @@ class GameUiHandoffMixin:
             try:
                 self._verify_health_hud_handoff()
             except (RuntimeError, ValueError, OSError) as exc:
-                # Dolly's own mode handoff can transiently expose an invalid
-                # stock player context. Keep the panel hidden and retry later.
                 LOG.info('Health panel reveal deferred: %s', exc)
                 return self._defer_health_reveal(values, keep_hud=keep_hud), True
         return dict(values), False
 
     def _verify_health_hud_handoff(self):
-        """Expose ability UI only after a coherent stock player handoff."""
         if self._native_active or self._native_manual:
             raise RuntimeError('Dolly still owns the camera; health panel restoration remains pending.')
         self._require_demo(require_tick=False)
@@ -320,7 +280,6 @@ class GameUiHandoffMixin:
                 monitor.close()
 
     def _safe_health_hud_values(self, values, *, keep_hud=False):
-        """Keep an unsafe reveal hidden, preserving the outer original."""
         values = dict(values)
         reveal_health = values.get(OWN_HEALTH_HUD) == 0
         reveal_hud = (values.get('citadel_hud_visible') == 1 and
@@ -337,14 +296,6 @@ class GameUiHandoffMixin:
         return values, False
 
     def _defer_health_reveal(self, values, *, keep_hud=False):
-        """Hide an unverifiable health reveal and retain its outer original.
-
-        ``keep_hud`` is used by the explicit F9/Stop handoff: the replay UI and
-        cursor must still return so the user can select a hero, which is what
-        makes a later verified handoff possible. Automatic playback completion
-        and preference application keep the conservative behavior and hold the
-        main HUD too, deferring its reveal to that explicit handoff.
-        """
         values = dict(values)
         if OWN_HEALTH_HUD in values and values[OWN_HEALTH_HUD] == 0:
             self._game_ui_restore.setdefault(OWN_HEALTH_HUD, 0)
@@ -376,7 +327,6 @@ class GameUiHandoffMixin:
         for name, original, hidden in (('citadel_hud_visible', 1, 0), ('citadel_hide_replay_hud', 0, 1)):
             current = read_cvar_value(name, self._request(name))
             if name not in originals:
-                # Already restored; only a full-HUD reload needs it still hidden.
                 if require_full_hud and current != hidden:
                     return False
                 continue
@@ -385,7 +335,6 @@ class GameUiHandoffMixin:
         return True
 
     def _restore_game_ui_settings(self):
-        """Restore the original automatic cursor/HUD on Stop or disconnect."""
         if not self._game_ui_restore and self._game_hero_restore is None:
             return None
         process = getattr(self._session, "process", None)
@@ -400,8 +349,6 @@ class GameUiHandoffMixin:
             return None
         try:
             self._require_connection()
-            # Mode restoration must settle before checking the player context;
-            # batching it with the reveal recreates the stock null-panel fault.
             self._restore_spectator_view()
             try:
                 self._restore_spectator_hero()
@@ -415,7 +362,6 @@ class GameUiHandoffMixin:
                     and callable(getattr(self, "_fast_active", None))
                     and self._fast_active()
                     and "citadel_hide_replay_hud" in requested):
-                # Never re-expose Valve's classic bottom scrubber on a live stream.
                 requested["citadel_hide_replay_hud"] = 1
             values, health_pending = self._safe_health_hud_values(requested, keep_hud=True)
             values, deferred = self._require_own_health_hud(values, keep_hud=True)

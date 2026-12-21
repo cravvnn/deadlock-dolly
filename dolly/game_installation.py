@@ -20,9 +20,6 @@ class GamePaths:
 
 
 def _find_game_executable(directory: Path) -> Path | None:
-    """Prefer the current executable name when a folder was selected."""
-    # Windows filenames are case-insensitive. Retain their actual spelling when
-    # inspecting an installation copied onto a case-sensitive filesystem too.
     if directory.is_dir():
         files = {entry.name.casefold(): entry for entry in directory.iterdir() if entry.is_file()}
         for name in GAME_EXECUTABLE_NAMES:

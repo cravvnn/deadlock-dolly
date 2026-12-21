@@ -36,17 +36,11 @@ from pathlib import PurePosixPath
 
 from . import source2_assets, stage_fx, vpk_particles
 
-# An instant event (duration 0) stays on the FX track this long, so its burst
-# plays out before the reconciler releases it softly.
 INSTANT_FX_SECONDS = 1.5
 MAX_EVENTS = 256
-# The particle event types that create an effect.
 CREATE_TYPES = frozenset(("Create", "Create_CFG"))
 
 GENERIC_MUZZLE_FLASH = "particles/weapon_fx/default_muzzle_flash.vpcf"
-# model (source path) -> its primary weapon's muzzle flash (heroes.vdata ->
-# abilities.vdata m_szMuzzleFlashEffectName). Models several heroes share
-# (gen_man) and weapons without a flash are left to the fallbacks.
 MUZZLE_FLASHES = {
     "models/heroes_staging/archer/archer.vmdl": "particles/weapon_fx/archer/archer_muzzle_flash.vpcf",
     "models/heroes_staging/astro/astro.vmdl": "particles/weapon_fx/astro/astro_muzzle_flash.vpcf",
@@ -102,7 +96,6 @@ MUZZLE_FLASHES = {
 
 @dataclass(frozen=True)
 class ParticleEvent:
-    """One stageable particle event, in clip seconds."""
     time_s: float
     duration_s: float
     path: str
@@ -111,7 +104,6 @@ class ParticleEvent:
 
 @dataclass(frozen=True)
 class SoundEvent:
-    """One tagged sound event (``m_name`` a tag), in clip seconds."""
     time_s: float
     name: str
     attachment: str = ""
@@ -134,21 +126,16 @@ def _fraction(value) -> float | None:
 
 
 def _resource_path(value) -> str:
-    """``resource:"x"`` decodes to its plain string; anything else is empty."""
     return value.strip() if isinstance(value, str) else ""
 
 
 def stageable_particle(path) -> bool:
-    """A stock effect the timeline may stamp: a valid ``particles/...vpcf``
-    outside the HUD, UI, preview, debug and indicator effects."""
     if not isinstance(path, str) or not stage_fx.valid_path(path):
         return False
     return vpk_particles.is_stageable(path + "_c")
 
 
 def parse_clip_events(root) -> ClipEvents | None:
-    """The events of one decoded ``.vnmclip_c`` DATA block (``None`` when it
-    has no positive ``m_flDuration``). Non-stageable effects are dropped."""
     if not isinstance(root, dict):
         return None
     duration = root.get("m_flDuration")
@@ -186,7 +173,6 @@ def parse_clip_events(root) -> ClipEvents | None:
 
 
 def read_clip_events(archive, clip_path, decoder=None) -> ClipEvents | None:
-    """The events of stock clip ``clip_path`` (``None`` when unreadable)."""
     path = str(clip_path or "")
     if not path.endswith(".vnmclip_c"):
         return None
@@ -198,7 +184,6 @@ def read_clip_events(archive, clip_path, decoder=None) -> ClipEvents | None:
 
 
 def anchor_for(attachment) -> str:
-    """The Stage FX anchor nearest a clip event's attachment point."""
     name = str(attachment or "").casefold()
     if not name:
         return "origin"
@@ -218,8 +203,6 @@ def anchor_for(attachment) -> str:
 
 
 def strip_times(strip, clip_duration, event_time) -> list[float]:
-    """The timeline seconds clip-local ``event_time`` plays at inside ``strip``
-    (``start_s``, ``duration_s``, ``trim_in_s``, ``speed``, ``loop``)."""
     if not (math.isfinite(clip_duration) and clip_duration > 0 and math.isfinite(event_time)):
         return []
     start = float(strip["start_s"])
@@ -229,7 +212,7 @@ def strip_times(strip, clip_duration, event_time) -> list[float]:
     if not (all(math.isfinite(v) for v in (start, length, trim, speed))
             and speed > 0 and length > 0):
         return []
-    begin, end = trim, trim + length * speed  # clip-time span the strip plays
+    begin, end = trim, trim + length * speed
     times = []
     if strip.get("loop", True):
         first = math.floor((begin - event_time) / clip_duration)
@@ -263,7 +246,6 @@ def clip_fx_cues(strip, events: ClipEvents, *, limit=stage_fx.MAX_FX_CUES) -> li
 
 
 def clip_label(clip_path) -> str:
-    """``Haze Shoot Idle R`` from ``models/heroes_staging/haze/clips/shoot_idle_r.vnmclip_c``."""
     path = PurePosixPath(str(clip_path or ""))
     parts = path.parts
     hero = ""
@@ -278,13 +260,11 @@ def clip_label(clip_path) -> str:
 
 
 def model_source(model) -> str:
-    """A model path as its source ``.vmdl`` (lowercase, forward slashes)."""
     path = str(model or "").replace("\\", "/").casefold()
     return path[:-2] if path.endswith(".vmdl_c") else path
 
 
 def hero_names(model) -> list[str]:
-    """Folder and file stems of a hero model, without version suffixes."""
     path = PurePosixPath(model_source(model))
     names = []
     for raw in (path.parent.name, path.stem):
@@ -297,12 +277,6 @@ def hero_names(model) -> list[str]:
     return names
 
 
-# Shooting effects that belong on a gun's muzzle (checked against the stock
-# VPK's particles/weapon_fx and ability muzzle effects). A word outside
-# particles/weapon_fx must say "muzzle" or "shoot"; inside it, a muzzle flash,
-# firing / fire / shoot / barrel / flamethrower or a hero's weapon effect.
-# Impacts, blood, explosions, tracers (they span two points), trails and
-# projectiles never ride the muzzle.
 _MUZZLE_WORDS = frozenset({"muzzle"})
 _SHOOT_WORDS = frozenset({"shoot", "shooting", "gunfire"})
 _WEAPON_FX_WORDS = frozenset({"flash", "firing", "fire", "barrel", "flamethrower", "weapon",
@@ -316,10 +290,6 @@ _NOT_MUZZLE_WORDS = frozenset({
 
 @dataclass(frozen=True)
 class ClipRootMotion:
-    """Decoded root-motion track of one ``.vnmclip_c`` DATA block.
-
-    Each transform in ``transforms`` is ``(x, y, z, scale, qx, qy, qz, qw)``.
-    """
     duration_s: float
     transforms: tuple[tuple[float, ...], ...]
     total_delta: tuple[float, ...]
@@ -405,7 +375,6 @@ def _transform_yaw(t) -> float:
 
 
 def parse_clip_root_motion(root) -> ClipRootMotion | None:
-    """Parse ``m_rootMotion`` from a decoded ``.vnmclip_c`` DATA block."""
     if not isinstance(root, dict):
         return None
     duration = root.get("m_flDuration")
@@ -449,7 +418,6 @@ def parse_clip_root_motion(root) -> ClipRootMotion | None:
 
 
 def read_clip_root_motion(archive, clip_path, decoder=None) -> ClipRootMotion | None:
-    """Read ``m_rootMotion`` from stock clip ``clip_path`` (``None`` when unreadable)."""
     path = str(clip_path or "")
     if not path.endswith(".vnmclip_c"):
         return None
@@ -461,7 +429,6 @@ def read_clip_root_motion(archive, clip_path, decoder=None) -> ClipRootMotion | 
 
 
 def sample_clip_root_motion(motion: ClipRootMotion, time_s: float, *, loop: bool = True) -> tuple[float, float, float]:
-    """Sample planar ``(x, y, yaw_rad)`` root motion at clip time ``time_s`` (mirrors C++ ``vnmclip::root_motion``)."""
     n = len(motion.transforms)
     if n <= 1 or motion.duration_s <= 0.0 or not math.isfinite(time_s):
         t0 = motion.transforms[0] if motion.transforms else (0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0)
@@ -504,9 +471,6 @@ def sample_clip_root_motion(motion: ClipRootMotion, time_s: float, *, loop: bool
 
 
 def is_muzzle_fx(path) -> bool:
-    """A shooting / muzzle-flash effect (``.vpcf`` or ``.vpcf_c``) that should
-    attach to a character's gun muzzle; never ground impacts, blood or world
-    explosions."""
     if not isinstance(path, str) or not path:
         return False
     text = path.replace("\\", "/").strip().lower()
@@ -524,9 +488,6 @@ def is_muzzle_fx(path) -> bool:
 
 
 def muzzle_flash_for(model, exists=None) -> str:
-    """The stock muzzle flash of the gun ``model`` holds. ``exists(path)``
-    (a compiled-path check against the archive) filters every candidate;
-    without it the table is trusted."""
     def present(path):
         return exists is None or exists(path + "_c")
 

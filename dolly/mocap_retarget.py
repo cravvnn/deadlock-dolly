@@ -41,18 +41,17 @@ DEFAULT_SAMPLE_HZ = 12.0
 DEFAULT_RDP_TOLERANCE_DEG = 1.5
 ZERO_ANGLE_EPS_DEG = 0.05
 
-# glTF 2.0 constants
 _GLB_MAGIC = b"glTF"
 _GLB_VERSION = 2
 _GLB_CHUNK_JSON = 0x4E4F534A
 _GLB_CHUNK_BIN = 0x004E4942
 _GLTF_COMPONENT_FORMAT = {
-    5120: ("b", 1, 127.0),     # BYTE
-    5121: ("B", 1, 255.0),     # UNSIGNED_BYTE
-    5122: ("h", 2, 32767.0),   # SHORT
-    5123: ("H", 2, 65535.0),   # UNSIGNED_SHORT
-    5125: ("I", 4, 1.0),       # UNSIGNED_INT
-    5126: ("f", 4, 1.0),       # FLOAT
+    5120: ("b", 1, 127.0),
+    5121: ("B", 1, 255.0),
+    5122: ("h", 2, 32767.0),
+    5123: ("H", 2, 65535.0),
+    5125: ("I", 4, 1.0),
+    5126: ("f", 4, 1.0),
 }
 _GLTF_TYPE_COUNTS = {
     "SCALAR": 1,
@@ -62,7 +61,6 @@ _GLTF_TYPE_COUNTS = {
     "MAT4": 16,
 }
 
-# Bone priority (lower number = higher priority when capping to MAX_BONES_PER_OBJECT).
 CORE_DEADLOCK_BONES: tuple[str, ...] = (
     "pelvis",
     "spine_0", "spine_1", "spine_2", "spine_3",
@@ -122,7 +120,6 @@ HUMANOID_BONE_MAP: dict[str, str] = {
     "head": "head",
     "spine006": "head",
 
-    # -- Left Arm --------------------------------------------------------------
     "claviclel": "clavicle_L",
     "leftclavicle": "clavicle_L",
     "leftshoulder": "clavicle_L",
@@ -149,7 +146,6 @@ HUMANOID_BONE_MAP: dict[str, str] = {
     "leftwrist": "hand_L",
     "wristl": "hand_L",
 
-    # -- Right Arm -------------------------------------------------------------
     "clavicler": "clavicle_R",
     "rightclavicle": "clavicle_R",
     "rightshoulder": "clavicle_R",
@@ -176,7 +172,6 @@ HUMANOID_BONE_MAP: dict[str, str] = {
     "rightwrist": "hand_R",
     "wristr": "hand_R",
 
-    # -- Left Leg --------------------------------------------------------------
     "legupperl": "leg_upper_L",
     "leftupleg": "leg_upper_L",
     "leftupperleg": "leg_upper_L",
@@ -208,7 +203,6 @@ HUMANOID_BONE_MAP: dict[str, str] = {
     "toel": "ball_L",
     "toesl": "ball_L",
 
-    # -- Right Leg -------------------------------------------------------------
     "legupperr": "leg_upper_R",
     "rightupleg": "leg_upper_R",
     "rightupperleg": "leg_upper_R",
@@ -262,12 +256,10 @@ def _register_finger_aliases() -> None:
                     f"finger_{dl_finger}_{idx}_{side_dl}"
                 )
             for alias in aliases:
-                # Mixamo: LeftHandIndex1..3 -> finger_index_0..2_L
                 for mx_idx, dl_idx in ((1, 0), (2, 1), (3, 2)):
                     HUMANOID_BONE_MAP[f"{side_word}hand{alias}{mx_idx}"] = (
                         f"finger_{dl_finger}_{dl_idx}_{side_dl}"
                     )
-                # VRM / Rokoko: leftIndexProximal / Intermediate / Medial / Distal
                 if dl_finger == "thumb":
                     HUMANOID_BONE_MAP[f"{side_word}{alias}metacarpal"] = f"finger_thumb_0_{side_dl}"
                     HUMANOID_BONE_MAP[f"{side_word}{alias}proximal"] = f"finger_thumb_0_{side_dl}"
@@ -292,7 +284,6 @@ def _register_finger_aliases() -> None:
                     HUMANOID_BONE_MAP[f"{side_word}{alias}distal"] = (
                         f"finger_{dl_finger}_2_{side_dl}"
                     )
-                # Blender Rigify: DEF-thumb.01.L..03.L and DEF-f_index.01.L..03.L
                 rigify_stems = (alias,) if dl_finger == "thumb" else (f"f{alias}", alias)
                 for stem in rigify_stems:
                     for rg_idx, dl_idx in (("01", 0), ("02", 1), ("03", 2)):
@@ -314,14 +305,12 @@ _PREFIX_RE = re.compile(
 _NON_ALNUM_RE = re.compile(r"[^a-z0-9]+")
 
 
-# -- Data structures -----------------------------------------------------------
-
 @dataclass(frozen=True)
 class MocapJoint:
     name: str
-    parent: int  # -1 for root
+    parent: int
     offset: tuple[float, float, float] = (0.0, 0.0, 0.0)
-    rest_rot: tuple[float, float, float, float] = (0.0, 0.0, 0.0, 1.0)  # xyzw
+    rest_rot: tuple[float, float, float, float] = (0.0, 0.0, 0.0, 1.0)
     channels: tuple[str, ...] = ()
 
 
@@ -358,14 +347,12 @@ class RetargetedKey:
 @dataclass
 class RetargetResult:
     keys: list[RetargetedKey]
-    mapped_bones: dict[str, str]   # source_joint -> deadlock_bone
-    bone_keys: dict[str, str]      # deadlock_bone -> rig_pose 8-hex key_text
+    mapped_bones: dict[str, str]
+    bone_keys: dict[str, str]
     unmapped_bones: list[str]
     source_duration_s: float
     dropped_frames: int = 0
 
-
-# -- Quaternion & math primitives (xyzw) ---------------------------------------
 
 def quat_normalize(q: Sequence[float]) -> tuple[float, float, float, float]:
     x, y, z, w = float(q[0]), float(q[1]), float(q[2]), float(q[3])
@@ -450,7 +437,6 @@ def quat_slerp(
 def quat_delta(
     q_rest: Sequence[float], q_frame: Sequence[float]
 ) -> tuple[float, float, float, float]:
-    """Rest-pose quaternion delta ``q_rest_inv * q_frame`` on the positive-w hemisphere."""
     delta = quat_normalize(quat_mul(quat_conjugate(quat_normalize(q_rest)), quat_normalize(q_frame)))
     if delta[3] < 0.0:
         delta = (-delta[0], -delta[1], -delta[2], -delta[3])
@@ -458,11 +444,6 @@ def quat_delta(
 
 
 def euler_channels_to_quat(channels: Sequence[tuple[str, float]]) -> tuple[float, float, float, float]:
-    """Compose BVH-ordered rotation channels (degrees) into a local xyzw quaternion.
-
-    In BVH, channel sequence ``(A, B, C)`` means intrinsic A then B then C, i.e.
-    ``q = q_A * q_B * q_C``. Supports all 6 rotation orders (ZXY, XYZ, YXZ, etc.).
-    """
     q = (0.0, 0.0, 0.0, 1.0)
     axes = {
         "xrotation": (1.0, 0.0, 0.0),
@@ -484,7 +465,6 @@ def yup_quat_to_dolly_zup(q: Sequence[float]) -> tuple[float, float, float, floa
 
 
 def yup_vec_to_dolly_zup(v: Sequence[float]) -> tuple[float, float, float]:
-    """Convert right-handed Y-up vector ``(x, y, z)`` to Z-up ``(z, x, y)``."""
     return (float(v[2]), float(v[0]), float(v[1]))
 
 
@@ -511,11 +491,9 @@ def quat_to_dolly_angles(q: Sequence[float]) -> list[float]:
 def _mat4_to_trs(mat: Sequence[float]) -> tuple[
     tuple[float, float, float], tuple[float, float, float, float]
 ]:
-    """Extract (translation, rotation xyzw) from a glTF column-major 4x4 matrix."""
     if len(mat) != 16:
         return (0.0, 0.0, 0.0), (0.0, 0.0, 0.0, 1.0)
     tx, ty, tz = float(mat[12]), float(mat[13]), float(mat[14])
-    # Column vectors of upper-left 3x3
     c0 = (float(mat[0]), float(mat[1]), float(mat[2]))
     c1 = (float(mat[4]), float(mat[5]), float(mat[6]))
     c2 = (float(mat[8]), float(mat[9]), float(mat[10]))
@@ -553,14 +531,10 @@ def _mat4_to_trs(mat: Sequence[float]) -> tuple[
     return (tx, ty, tz), quat_normalize((qx, qy, qz, qw))
 
 
-# -- Bone mapping --------------------------------------------------------------
-
 def normalize_bone_token(name: str) -> str:
-    """Normalize a source bone name for canonical humanoid lookup."""
     text = str(name or "").strip()
     if not text:
         return ""
-    # Strip arbitrary Maya/FBX namespace prefix like "Character1:" or "Armature|"
     if ":" in text and not text.lower().startswith("mixamorig"):
         text = text.rsplit(":", 1)[-1]
     if "|" in text:
@@ -570,17 +544,10 @@ def normalize_bone_token(name: str) -> str:
         if stripped == text:
             break
         text = stripped
-    # Normalize VRM J_Bip_L_UpperArm style if side was embedded before stripping
     return _NON_ALNUM_RE.sub("", text.lower())
 
 
 def load_bone_overrides(source: Mapping[str, str] | str | Path | None) -> dict[str, str]:
-    """Load user bone overrides from a dict or a JSON file path.
-
-    JSON files may hold either a flat ``{"SourceBone": "deadlock_bone"}`` map or
-    ``{"bone_overrides": {"SourceBone": "deadlock_bone"}}``. Mapping a source
-    bone to ``""`` explicitly skips that bone.
-    """
     if source is None:
         return {}
     raw: Any
@@ -612,22 +579,15 @@ def map_bone_name(
     source_name: str,
     bone_overrides: Mapping[str, str] | None = None,
 ) -> tuple[str, str] | None:
-    """Map one external skeleton bone name to ``(deadlock_bone_name, rig_pose_key_text)``.
-
-    Returns ``None`` when the bone has no humanoid mapping (or is explicitly
-    unmapped via ``bone_overrides``).
-    """
     if not isinstance(source_name, str) or not source_name.strip():
         return None
     raw = source_name.strip()
     if bone_overrides:
-        # 1. Exact match
         if raw in bone_overrides:
             target = bone_overrides[raw]
             if not target:
                 return None
             return target, rig_pose.key_text(rig_pose.bone_key(target))
-        # 2. Case-insensitive match
         raw_cf = raw.casefold()
         for k, v in bone_overrides.items():
             if k.casefold() == raw_cf:
@@ -635,7 +595,6 @@ def map_bone_name(
                     return None
                 return v, rig_pose.key_text(rig_pose.bone_key(v))
 
-    # Special-case VRM J_Bip_L_UpperArm / J_Bip_R_Hand / J_Bip_C_Spine style
     m_vrm = re.match(r"^j_bip_([clr])_(.+)$", raw, re.IGNORECASE)
     if m_vrm:
         side_char, stem = m_vrm.group(1).lower(), m_vrm.group(2)
@@ -668,7 +627,6 @@ def map_skeleton_bones(
     used_targets: set[str] = set()
     unmapped: list[str] = []
 
-    # Pass 1: explicit user overrides first
     for name in joint_names:
         if name.strip().casefold() not in override_keys_cf:
             continue
@@ -682,7 +640,6 @@ def map_skeleton_bones(
             bone_keys[dl_name] = key_hex
             used_targets.add(dl_name)
 
-    # Pass 2: automatic clean-room humanoid lookup for remaining joints
     for name in joint_names:
         if name in mapped or name in unmapped:
             continue
@@ -701,10 +658,7 @@ def map_skeleton_bones(
     return mapped, bone_keys, unmapped
 
 
-# -- Pure-stdlib BVH parser ----------------------------------------------------
-
 def parse_bvh_text(text: str, *, source_name: str = "clip.bvh") -> MocapClip:
-    """Parse a BVH motion-capture string into a normalized :class:`MocapClip`."""
     if not isinstance(text, str) or not text.strip():
         raise ValueError("BVH input is empty")
     lines = [line.strip() for line in text.splitlines() if line.strip()]
@@ -716,9 +670,8 @@ def parse_bvh_text(text: str, *, source_name: str = "clip.bvh") -> MocapClip:
     idx += 1
 
     joints: list[MocapJoint] = []
-    # Temporary mutable records during hierarchy parse
     joint_records: list[dict[str, Any]] = []
-    stack: list[int] = []  # indices into joint_records (-1 sentinel for End Site)
+    stack: list[int] = []
 
     motion_line_idx = -1
     while idx < total_lines:
@@ -747,7 +700,7 @@ def parse_bvh_text(text: str, *, source_name: str = "clip.bvh") -> MocapClip:
             joint_records.append(rec)
             stack.append(len(joint_records) - 1)
         elif upper.startswith("END SITE") or upper == "ENDSITE":
-            stack.append(-2)  # sentinel for End Site block
+            stack.append(-2)
         elif line == "{":
             pass
         elif line == "}":
@@ -813,14 +766,12 @@ def parse_bvh_text(text: str, *, source_name: str = "clip.bvh") -> MocapClip:
         raise ValueError("BVH HIERARCHY defines no animated channels")
 
     frames: list[MocapFrame] = []
-    # Collect numeric tokens across remaining lines (tolerates wrapped frame lines)
     data_tokens: list[str] = []
     for line in lines[idx:]:
         data_tokens.extend(line.split())
 
     needed = num_frames * total_channels
     if len(data_tokens) < needed:
-        # Tolerate slightly fewer rows than declared if at least 1 full frame exists
         actual_frames = len(data_tokens) // total_channels
         if actual_frames <= 0:
             raise ValueError(
@@ -879,8 +830,6 @@ def parse_bvh_file(path: str | Path) -> MocapClip:
     text = file_path.read_text(encoding="utf-8", errors="replace")
     return parse_bvh_text(text, source_name=file_path.name)
 
-
-# -- Pure-stdlib GLB / glTF 2.0 parser -----------------------------------------
 
 def _decode_gltf_buffer(
     buf_def: Mapping[str, Any],
@@ -980,7 +929,6 @@ def _sample_gltf_channel(
     if not times or not values:
         return (0.0, 0.0, 0.0, 1.0) if is_quat else (0.0, 0.0, 0.0)
     if interpolation == "CUBICSPLINE":
-        # Each key stores [in_tangent, value, out_tangent]
         key_count = len(times)
         if len(values) < key_count * 3:
             raise ValueError("CUBICSPLINE glTF sampler output is truncated")
@@ -995,7 +943,6 @@ def _sample_gltf_channel(
         v = val_at(len(times) - 1)
         return quat_normalize(v) if is_quat else v
 
-    # Binary search bracketing interval [lo, hi]
     lo, hi = 0, len(times) - 1
     while hi - lo > 1:
         mid = (lo + hi) // 2
@@ -1025,7 +972,6 @@ def parse_gltf_dict(
     animation_index: int = 0,
     sample_hz: float | None = None,
 ) -> MocapClip:
-    """Parse a decoded glTF 2.0 JSON dict + optional BIN chunk into :class:`MocapClip`."""
     if not isinstance(gltf, Mapping):
         raise ValueError("glTF JSON root must be an object")
     nodes = gltf.get("nodes") or []
@@ -1040,7 +986,6 @@ def parse_gltf_dict(
     buf_defs = gltf.get("buffers") or []
     buffers = [_decode_gltf_buffer(b, bin_chunk, base_dir) for b in buf_defs]
 
-    # Determine parent index for every glTF node
     node_parent: dict[int, int] = {}
     for parent_idx, node in enumerate(nodes):
         for child_idx in node.get("children") or ():
@@ -1053,7 +998,6 @@ def parse_gltf_dict(
     if not channels:
         raise ValueError("glTF animation has no channels")
 
-    # Decode all rotation/translation channels first
     decoded_channels: list[dict[str, Any]] = []
     animated_nodes: set[int] = set()
     all_times: list[float] = []
@@ -1089,13 +1033,11 @@ def parse_gltf_dict(
     if not decoded_channels:
         raise ValueError("glTF animation contains no rotation or translation channels")
 
-    # Collect skeleton node indices: skin joints + animated nodes + their ancestors
     selected_nodes: set[int] = set(animated_nodes)
     for skin in gltf.get("skins") or ():
         for j_idx in skin.get("joints") or ():
             if isinstance(j_idx, int) and 0 <= j_idx < len(nodes):
                 selected_nodes.add(j_idx)
-    # Include ancestors of selected nodes so FK hierarchy stays connected
     for n_idx in list(selected_nodes):
         cur = node_parent.get(n_idx)
         visited: set[int] = {n_idx}
@@ -1104,7 +1046,6 @@ def parse_gltf_dict(
             selected_nodes.add(cur)
             cur = node_parent.get(cur)
 
-    # Topological ordering (parents before children)
     ordered_nodes: list[int] = []
     visited_order: set[int] = set()
 
@@ -1156,7 +1097,6 @@ def parse_gltf_dict(
             channels=(),
         ))
 
-    # Build frame timestamps
     t_min = min(all_times)
     t_max = max(all_times)
     duration = max(0.0, t_max - t_min)
@@ -1265,7 +1205,6 @@ def load_mocap(
     animation_index: int = 0,
     sample_hz: float | None = None,
 ) -> MocapClip:
-    """Load a ``.bvh``, ``.glb``, or ``.gltf`` mocap file from disk."""
     file_path = Path(path)
     if not file_path.is_file():
         raise FileNotFoundError(f"Mocap file not found: {file_path}")
@@ -1305,7 +1244,6 @@ def _compute_fk_world_positions(
     source_up: str = "y",
     unit_scale: float = 1.0,
 ) -> list[tuple[float, float, float]]:
-    """Compute world-space joint positions in Dolly's Z-up space for one frame."""
     world_pos: list[tuple[float, float, float]] = []
     world_rot: list[tuple[float, float, float, float]] = []
     for joint in joints:
@@ -1346,7 +1284,6 @@ def _resample_clip(
     sample_hz: float,
     max_duration_s: float | None = None,
 ) -> list[MocapFrame]:
-    """Resample ``clip.frames`` uniformly at ``sample_hz`` up to ``max_duration_s``."""
     if not clip.frames:
         return []
     if len(clip.frames) == 1:
@@ -1436,7 +1373,6 @@ def _prioritize_bones(
 def _pose_interp_error(
     a: RetargetedKey, b: RetargetedKey, mid: RetargetedKey
 ) -> float:
-    """Maximum angular (degrees) or root-position deviation of ``mid`` from linear a->b."""
     span = b.time_s - a.time_s
     u = (mid.time_s - a.time_s) / span if span > 1e-9 else 0.0
     max_err = 0.0
@@ -1458,7 +1394,6 @@ def _pose_interp_error(
     rb = b.pose.get("root_pos", (0.0, 0.0, 0.0))
     rm = mid.pose.get("root_pos", (0.0, 0.0, 0.0))
     for ca, cb, cm in zip(ra, rb, rm):
-        # 1 model unit of root shift is roughly comparable to 1 degree of posture change
         err = abs(cm - (ca + (cb - ca) * u))
         if err > max_err:
             max_err = err
@@ -1466,7 +1401,6 @@ def _pose_interp_error(
 
 
 def _rdp_indices(keys: Sequence[RetargetedKey], epsilon: float) -> list[int]:
-    """Ramer-Douglas-Peucker index selection in pose space."""
     n = len(keys)
     if n <= 2 or epsilon <= 0.0:
         return list(range(n))
@@ -1501,11 +1435,6 @@ def decimate_keys_to_budget(
     rdp_tolerance_deg: float = DEFAULT_RDP_TOLERANCE_DEG,
     key_to_dl: Mapping[str, str] | None = None,
 ) -> list[RetargetedKey]:
-    """Decimate retargeted pose keys via RDP + uniform fallback to fit timeline budgets.
-
-    Guarantees ``len(result) <= max_keys`` and
-    ``sum(rig_pose.row_count(k.pose) for k in result) <= max_rows``.
-    """
     if not keys or max_keys <= 0 or max_rows <= 0:
         return []
 
@@ -1515,14 +1444,12 @@ def decimate_keys_to_budget(
     def _fits(seq: Sequence[RetargetedKey]) -> bool:
         return len(seq) <= max_keys and _rows(seq) <= max_rows
 
-    # Initial RDP pass at requested tolerance
     tol = max(0.0, float(rdp_tolerance_deg))
     indices = _rdp_indices(keys, tol)
     candidate = [keys[i] for i in indices]
     if _fits(candidate):
         return candidate
 
-    # Progressive RDP relaxation to preserve high-curvature motion peaks
     low_tol = max(tol, 0.25)
     high_tol = low_tol
     while high_tol < 720.0:
@@ -1530,7 +1457,6 @@ def decimate_keys_to_budget(
         cand_idx = _rdp_indices(keys, high_tol)
         cand = [keys[i] for i in cand_idx]
         if _fits(cand):
-            # Binary search between low_tol and high_tol to retain maximum fidelity
             lo, hi = low_tol, high_tol
             best = cand
             for _ in range(10):
@@ -1543,7 +1469,6 @@ def decimate_keys_to_budget(
                     lo = mid
             return best
 
-    # Fallback: uniform stride selection (always keeping first and last when >= 2 fit)
     n = len(keys)
     max_rows_per_key = max((rig_pose.row_count(k.pose) for k in keys), default=1)
     safe_count = min(max_keys, n, max(1, max_rows // max(1, max_rows_per_key)))
@@ -1555,7 +1480,6 @@ def decimate_keys_to_budget(
                 keys[int(round(i * (n - 1) / (safe_count - 1)))]
                 for i in range(safe_count)
             ]
-            # Deduplicate any identical index
             dedup: list[RetargetedKey] = []
             seen_t: set[float] = set()
             for item in uniform:
@@ -1567,7 +1491,6 @@ def decimate_keys_to_budget(
             return uniform
         safe_count -= 1
 
-    # Last-resort trim: shrink bone count on the first key so it strictly fits max_rows
     first = keys[0]
     pose = copy.deepcopy(first.pose)
     non_bone_rows = rig_pose.row_count(pose) - len(pose.get("bones", {}))
@@ -1640,7 +1563,6 @@ def retarget_mocap(
         if _is_foot_joint(j.name, mapped.get(j.name))
     ]
 
-    # Reference rest root position in Dolly Z-up space
     rest_root_raw = root_joint.offset
     if source_up.lower() == "y":
         rest_root_zup = tuple(v * unit_scale for v in yup_vec_to_dolly_zup(rest_root_raw))
@@ -1722,8 +1644,6 @@ def retarget_mocap(
         dropped_frames=max(0, len(raw_keys) - len(decimated)),
     )
 
-
-# -- High-level Stage Project integration --------------------------------------
 
 def _extract_timeline(project: Any) -> dict[str, Any]:
     if project is None:
@@ -1820,7 +1740,6 @@ def import_mocap_to_stage_project(
     if not retargeted.keys:
         raise ValueError("Mocap clip produced no retargetable pose keyframes")
 
-    # Rebuild timeline with kept poses, then insert retargeted keys
     if kept_poses:
         base_tl["poses"] = kept_poses
     else:

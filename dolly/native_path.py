@@ -51,13 +51,6 @@ SEGMENT_BYTES = SEGMENT_TIMES.size + len(CHANNELS) * CHANNEL_RECORD.size
 
 
 def compile_project(project: Project) -> bytes:
-    """Return one immutable path blob without changing the saved project.
-
-The current Project evaluator remains the definition of camera motion:
-nonuniform position Hermite, bounded angular/zoom PCHIP, shortest yaw/roll
-unwrapping, two-key linear motion, and linear fallback for invalid tangents.
-The callback consumes these coefficients rather than a sampled pose stream.
-"""
     if not isinstance(project, Project):
         raise ValueError("Native camera compilation requires a Project")
     project.validate()
@@ -111,7 +104,6 @@ The callback consumes these coefficients rather than a sampled pose stream.
 
 
 def _ease_record(ease) -> tuple[int, int | None]:
-    """``(kind, Bezier word or None)`` of an authored segment ease."""
     if ease == "step":
         return 0, None
     if ease == "linear":
@@ -120,8 +112,6 @@ def _ease_record(ease) -> tuple[int, int | None]:
 
 
 def _eased_piece(samples, begin: float, end: float):
-    """The kind 0 / 1 / 3 record of [begin, end] inside an eased key segment,
-    or None when that span is not eased."""
     if samples.eases is None:
         return None
     times = samples.key_times
@@ -143,11 +133,6 @@ def _eased_piece(samples, begin: float, end: float):
 
 
 def _piece(samples, begin: float, end: float) -> tuple[int, float, float, float, float]:
-    """Restrict one channel to [begin, end] inside a single source segment.
-
-    A cubic Hermite restricted to a sub-interval is again an exact cubic
-    Hermite, so the native evaluator reproduces the editor's samples exactly.
-    """
     times, values = samples.times, samples.values
     if len(times) == 1:
         return 1, values[0], values[0], 0.0, 0.0, None
@@ -179,7 +164,6 @@ def _piece(samples, begin: float, end: float) -> tuple[int, float, float, float,
 
 
 def _compile_track(project: Project) -> bytes:
-    """Track paths: one segment per position sub-knot, all channels restricted."""
     names = CHANNELS + (("lens_scale",) if any(k.lens_scale is not None for k in project.keyframes) else ())
     samples = {name: project._camera_channel_samples(name) for name in names}
     knots = samples["x"].times
@@ -244,7 +228,7 @@ def compile_master(project: Project) -> bytes:
             samples = {}
             for name in names:
                 if name == "lens_scale" and not has_lens:
-                    samples[name] = None  # the default lens, held constant
+                    samples[name] = None
                 else:
                     samples[name] = view._camera_channel_samples(name)
             views[cam] = samples
@@ -261,7 +245,7 @@ def compile_master(project: Project) -> bytes:
 
     blends = {blend[0]: blend for blend in project.master_blends()}
     cache: dict = {}
-    pieces = []  # per span: [(begin, end, [(kind, left, right, d0, d1, word)] per channel)]
+    pieces = []
     for index, (begin, end, cam, offset) in enumerate(spans):
         samples = channels(cam)
         stop = end if index + 1 == len(spans) else end - CUT_HOLD
@@ -289,7 +273,6 @@ def compile_master(project: Project) -> bytes:
                    for (s_left, s_right), (c_left, c_right)
                    in zip(zip(shot_knots, shot_knots[1:]), zip(cam_knots, cam_knots[1:]))]
         if blended and own:
-            # Land the blend bit-for-bit on the span's own first values.
             last_begin, last_end, last_entries = blended[-1]
             blended[-1] = (last_begin, last_end, [
                 entry[:2] + (start[1],) + entry[3:]
@@ -299,8 +282,6 @@ def compile_master(project: Project) -> bytes:
     for index, span_pieces in enumerate(pieces):
         records.extend(span_pieces)
         if index + 1 < len(pieces):
-            # The cut: hold the outgoing camera's exact last value, then land
-            # on the incoming camera's exact first value at the cut time.
             outgoing, incoming = span_pieces[-1], pieces[index + 1][0]
             records.append((outgoing[1], incoming[0], [
                 (0, before[2], after[1], 0.0, 0.0, None)
@@ -324,8 +305,6 @@ def compile_master(project: Project) -> bytes:
     return bytes(result)
 
 
-# Cut blends: Hermite pieces per unit of blend time, their bounds, and the
-# verification tolerance per channel (position units, degrees, aspect / lens).
 BLEND_STEPS_PER_SECOND = 32
 BLEND_MIN_STEPS, BLEND_MAX_STEPS = 16, 160
 BLEND_DOUBLINGS = 2
@@ -334,7 +313,6 @@ _BLEND_TOLERANCE = {"x": .005, "y": .005, "z": .005, "pitch": .005, "yaw": .005,
 
 
 def _jump_times(samples, offset: float) -> set[float]:
-    """Shot times at which a stepped channel of one camera jumps."""
     if samples is None:
         return set()
     if samples.interpolation == "step":
@@ -348,7 +326,6 @@ def _jump_times(samples, offset: float) -> set[float]:
 
 
 def _blend_knots(a: float, b: float, steps: int, sources, jumps) -> list[float]:
-    """The uniform grid of [a, b] united with every source key time inside it."""
     knots = {a + (b - a) * i / steps for i in range(steps + 1)}
     knots.add(b)
     knots.update(jumps)
@@ -369,14 +346,6 @@ def _blend_knots(a: float, b: float, steps: int, sources, jumps) -> list[float]:
 
 def _blend_pieces(project: Project, cache: dict, blend, cam: int, offset: float, names,
                   out_samples: dict, in_samples: dict, stop: float) -> list:
-    """The cut blend ``blend`` over ``[a, stop]`` as cubic Hermite records.
-
-    Each piece is the unique cubic through the exact blend sampled at its
-    ends and thirds; between two knots every source channel is one smooth
-    piece, and a stepped source jumps with a kind 0 record of ``CUT_HOLD``
-    like the cut itself. A fit off by more than ``_BLEND_TOLERANCE`` at any
-    of 7 interior points per piece doubles the step count (at most twice).
-    """
     from .path import CUT_HOLD
     _index, a, _b, _ease, _out_cam, out_offset = blend
     lens_flag = [int(name == "lens_scale") for name in names]
@@ -404,15 +373,12 @@ def _blend_pieces(project: Project, cache: dict, blend, cam: int, offset: float,
                 f0, f1, f2, f3 = (row[channel] for row in f)
                 d0 = (-11 * f0 + 18 * f1 - 9 * f2 + 2 * f3) / (2 * h)
                 d1 = (-2 * f0 + 9 * f1 - 18 * f2 + 11 * f3) / (2 * h)
-                # Flags 0: no endpoint clamp, so an interior extremum is
-                # kept; the lens channel must carry flag 1.
                 entries.append((2, f0, f3, d0, d1, lens_flag[channel]))
             records.append((t0, end, entries))
             if jump:
                 landing = exact(t1)
                 records.append((end, t1, [(0, value, after, 0.0, 0.0, None)
                                           for value, after in zip(f[3], landing)]))
-        # Connect every record bit-for-bit to its predecessor.
         for position in range(1, len(records)):
             begin, end, entries = records[position]
             before = records[position - 1][2]
@@ -425,7 +391,6 @@ def _blend_pieces(project: Project, cache: dict, blend, cam: int, offset: float,
 
 
 def _blend_fits(records, names, lens_flag, exact) -> bool:
-    """Whether every Hermite record stays within tolerance of the exact blend."""
     for begin, end, entries in records:
         if entries[0][0] != 2:
             continue
@@ -445,7 +410,6 @@ def _blend_fits(records, names, lens_flag, exact) -> bool:
 
 
 def evaluate_blob(blob: bytes, time: float) -> tuple[float, ...]:
-    """Evaluate a compiled path blob like ``NativePath::evaluate`` (tests, tools)."""
     version = struct.unpack_from("<I", blob, 8)[0]
     header = LENS_HEADER if version == 2 else HEADER
     channels = 8 if version == 2 else 7
@@ -484,7 +448,6 @@ def evaluate_blob(blob: bytes, time: float) -> tuple[float, ...]:
 
 
 def eased_value(word: int, left: float, right: float, u0: float, u1: float, u: float) -> float:
-    """A kind 3 channel at piece time ``u`` (mirrors ``NativePath::evaluate``)."""
     if word & 0xC0000000 != anim_timeline.EASING_BEZIER:
         return left
     grid = (anim_timeline._from_grid_x(word & 0x7F), anim_timeline._from_grid_y(word >> 7 & 0xFF),

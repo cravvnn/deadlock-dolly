@@ -27,7 +27,6 @@ def remove_partial(path: "Path | None") -> None:
 
 
 def last_line(result) -> str:
-    """The last line FFmpeg reported, for a short user-facing error."""
     lines = (result.stderr or "").strip().splitlines()
     return lines[-1] if lines else "unknown error"
 

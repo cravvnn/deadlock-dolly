@@ -71,17 +71,12 @@ _FIELDS = ("path", "name", "duration_s", "offset_s", "gain_db", "muted", "snap_b
            "bus", "clips", "export_stems", "auto_duck", "duck_amount_db",
            "bus_muted", "bus_solo")
 _FLAGS = ("muted", "snap_beats", "include_in_export")
-# Face detail values that read as expression (gaze and head follow do not).
 _FACE_ACTIVITY_SKIP = frozenset(("look_at", "head_follow", "eye_yaw", "eye_pitch", "preset"))
-# face_lr carries Face Capture's left / right splits (blink, smile, brows, cheeks, lips).
 _FACE_GROUPS = ("face", "face_expr", "face_lr", "facs", "morphs")
 
 
 class AnimAudioError(RuntimeError):
     """The audio file cannot be read or analyzed."""
-
-
-# --------------------------------------------------------------------------- validation
 
 
 def _finite(value, label: str) -> float:
@@ -133,7 +128,7 @@ def _markers(values) -> list[dict]:
     merged: list[dict] = []
     for row in rows:
         if merged and row["time_s"] - merged[-1]["time_s"] < MARKER_SAME_TIME:
-            merged[-1] = row  # the later entry of two coincident markers wins
+            merged[-1] = row
         else:
             merged.append(row)
     return merged[:MAX_MARKERS]
@@ -203,10 +198,6 @@ def _clips(values) -> list[dict]:
 
 
 def validate(raw) -> dict | None:
-    """A normalized copy of an anim audio track, or ``None`` when it is empty.
-
-    Wrong types raise ``ValueError``; numbers outside their range are clamped.
-    """
     if not raw:
         return None
     if not isinstance(raw, dict):
@@ -275,7 +266,6 @@ def validate(raw) -> dict | None:
         "markers": markers,
         "waveform_peaks": peaks,
     }
-    # Keep additive multi-bus fields omitted at defaults so legacy shots stay bit-identical.
     if bus != DEFAULT_BUS:
         result["bus"] = bus
     if clips:
@@ -294,7 +284,6 @@ def validate(raw) -> dict | None:
 
 
 def _track(track) -> dict:
-    """The validated track, or an empty marker-only shell to edit."""
     value = validate(track)
     if value is not None:
         return value
@@ -305,9 +294,6 @@ def _track(track) -> dict:
 
 def _finish(track: dict) -> dict | None:
     return validate(track)
-
-
-# --------------------------------------------------------------------------- analysis
 
 
 def _decimate_stride(rate: int) -> int:
@@ -346,7 +332,6 @@ def _moving_average(values: list[float], radius: int) -> list[float]:
 
 
 def novelty_curve(envelope: list[float]) -> list[float]:
-    """Positive half-wave rectified log-energy flux, mean-removed and >= 0."""
     if len(envelope) < 2:
         return [0.0] * len(envelope)
     top = max(envelope)
@@ -355,12 +340,11 @@ def novelty_curve(envelope: list[float]) -> list[float]:
     scale = 1000.0 / top
     compressed = [math.log1p(scale * e) for e in envelope]
     flux = [0.0] + [max(0.0, compressed[i] - compressed[i - 1]) for i in range(1, len(compressed))]
-    local = _moving_average(flux, 25)  # ~0.5 s window
+    local = _moving_average(flux, 25)
     return [max(0.0, f - m) for f, m in zip(flux, local)]
 
 
 def pick_onsets(novelty: list[float], *, hop_s: float = HOP_S, min_gap_s: float = 0.1) -> list[int]:
-    """Frames of novelty peaks above an adaptive moving-average threshold."""
     n = len(novelty)
     if n < 3:
         return []
@@ -387,7 +371,6 @@ def pick_onsets(novelty: list[float], *, hop_s: float = HOP_S, min_gap_s: float 
 
 
 def _tempo_lag(novelty: list[float], hop_s: float) -> float:
-    """The dominant beat period in frames (fractional), or 0.0 when none."""
     n = len(novelty)
     low = int(math.floor(60.0 / (TEMPO_SEARCH[1] * hop_s)))
     high = int(math.ceil(60.0 / (TEMPO_SEARCH[0] * hop_s)))
@@ -410,14 +393,12 @@ def _tempo_lag(novelty: list[float], hop_s: float) -> float:
     best_lag, best_score = 0, 0.0
     for lag in range(low, high + 1):
         bpm = 60.0 / (lag * hop_s)
-        # Mild log-tempo prior around 120 BPM breaks octave ties.
         prior = math.exp(-0.5 * (math.log2(bpm / 120.0) / 1.0) ** 2)
         score = (raw[lag] + 0.5 * ac(2 * lag)) * prior
         if score > best_score:
             best_lag, best_score = lag, score
     if best_lag == 0 or raw[best_lag] <= 0.0:
         return 0.0
-    # Parabolic refinement for a sub-frame period.
     y0, y1, y2 = raw.get(best_lag - 1, 0.0), raw[best_lag], raw.get(best_lag + 1, 0.0)
     denom = y0 - 2.0 * y1 + y2
     shift = 0.5 * (y0 - y2) / denom if abs(denom) > 1e-12 else 0.0
@@ -425,7 +406,6 @@ def _tempo_lag(novelty: list[float], hop_s: float) -> float:
 
 
 def detect_beats(samples, sample_rate: int) -> tuple[float, list[float]]:
-    """``(bpm, beat_times_s)`` of a mono signal; ``(0.0, [])`` without a pulse."""
     envelope = energy_envelope(samples, sample_rate)
     novelty = novelty_curve(envelope)
     onsets = pick_onsets(novelty)
@@ -458,7 +438,6 @@ def detect_beats(samples, sample_rate: int) -> tuple[float, list[float]]:
     while f <= last + 0.5 * period and f < n:
         grid.append(f)
         f += period
-    # Snap grid beats onto nearby strong onsets for crisp timestamps.
     strengths = [novelty[i] for i in onsets]
     strong_cut = 0.35 * max(strengths)
     snap = max(2, int(round(0.05 / HOP_S)))
@@ -472,7 +451,6 @@ def detect_beats(samples, sample_rate: int) -> tuple[float, list[float]]:
             beats.append(float(strong[j]))
         else:
             beats.append(g)
-    # Plus off-grid accents: very strong onsets far from every grid beat.
     accent_cut = 0.8 * max(strengths)
     for i in onsets:
         if novelty[i] >= accent_cut and all(abs(i - b) > 0.25 * period for b in beats):
@@ -483,7 +461,6 @@ def detect_beats(samples, sample_rate: int) -> tuple[float, list[float]]:
 
 
 def _decode_wav_pcm(path: Path) -> tuple[array, int, int] | None:
-    """Decode uncompressed PCM WAV natively preserving stereo & sample rate."""
     try:
         with wave.open(str(path), "rb") as wf:
             if wf.getcomptype() != "NONE":
@@ -531,7 +508,6 @@ def _decode_wav_pcm(path: Path) -> tuple[array, int, int] | None:
         pcm = array("h")
         pcm.frombytes(scaled.tobytes())
         return pcm, rate, out_ch
-    # Pure-Python fallback for 1/3/4-byte or multi-channel WAV.
     samples_f = []
     if width == 1:
         samples_f = [(b - 128) / 128.0 for b in raw]
@@ -613,7 +589,6 @@ def load_audio_playback(path, *, ffmpeg=None,
     resolved = audio_lipsync._resolve_ffmpeg(ffmpeg)
     if resolved:
         return _decode_ffmpeg_pcm(src, resolved, target_rate=target_rate, channels=2)
-    # Fallback to audio_lipsync mono decoder if FFmpeg isn't available.
     try:
         samples, rate = audio_lipsync.load_audio_mono(src, ffmpeg=ffmpeg)
     except audio_lipsync.AudioLipSyncError as exc:
@@ -625,11 +600,6 @@ def load_audio_playback(path, *, ffmpeg=None,
 def compute_waveform_profile(pcm_or_samples, *, channels: int = 1,
                              num_bins: int = WAVE_BINS,
                              is_int16: bool = True) -> tuple[list[float], list[float]]:
-    """High-resolution ``(peaks, rms)`` lists in ``0..1`` across the full track.
-
-    Computed directly on the full-rate PCM so zoomed-in waveforms keep crisp
-    transients and rich RMS body without blocky stair-stepped bins.
-    """
     num_bins = max(1, min(WAVE_BINS, int(num_bins)))
     channels = max(1, int(channels))
     try:
@@ -667,7 +637,6 @@ def compute_waveform_profile(pcm_or_samples, *, channels: int = 1,
             peaks = np.clip(peaks / top, 0.0, 1.0)
             rms = np.clip(rms / top, 0.0, 1.0)
         return [round(float(v), 4) for v in peaks], [round(float(v), 4) for v in rms]
-    # Pure-Python fallback.
     scale = (1.0 / 32768.0) if is_int16 else 1.0
     total = len(pcm_or_samples) // channels
     if total <= 0:
@@ -764,7 +733,6 @@ def load_track_studio(track, path, *, ffmpeg=None, num_bars: int = MAX_PEAKS,
 
 
 def analyze_samples(samples, sample_rate: int, *, num_bars: int = MAX_PEAKS) -> dict:
-    """Duration, waveform peaks and beats of decoded mono samples."""
     num_bars = max(1, min(MAX_PEAKS, int(num_bars)))
     duration = len(samples) / sample_rate if sample_rate > 0 else 0.0
     peaks = [round(p, 3) for p in audio_lipsync.waveform_peaks(list(samples), num_bars)]
@@ -774,7 +742,6 @@ def analyze_samples(samples, sample_rate: int, *, num_bars: int = MAX_PEAKS) -> 
 
 
 def analyze_anim_audio(path, *, ffmpeg=None, num_bars: int = MAX_PEAKS) -> dict:
-    """Decode ``path`` and return a validated track dict with peaks and beats."""
     try:
         samples, rate = audio_lipsync.load_audio_mono(path, ffmpeg=ffmpeg)
     except audio_lipsync.AudioLipSyncError as exc:
@@ -784,7 +751,6 @@ def analyze_anim_audio(path, *, ffmpeg=None, num_bars: int = MAX_PEAKS) -> dict:
 
 
 def load_track_with_samples(track, path, *, ffmpeg=None, num_bars: int = MAX_PEAKS) -> tuple[dict, list[float], int]:
-    """``load_track`` plus the decoded mono samples so callers avoid a second decode."""
     base = _track(track)
     try:
         samples, rate = audio_lipsync.load_audio_mono(path, ffmpeg=ffmpeg)
@@ -798,16 +764,11 @@ def load_track_with_samples(track, path, *, ffmpeg=None, num_bars: int = MAX_PEA
 
 
 def load_track(track, path, *, ffmpeg=None, num_bars: int = MAX_PEAKS) -> dict:
-    """``track`` with a new audio file analyzed in; markers and settings stay."""
     merged, _samples, _rate = load_track_with_samples(track, path, ffmpeg=ffmpeg, num_bars=num_bars)
     return merged
 
 
-# --------------------------------------------------------------------------- editing
-
-
 def add_marker(track, time_s: float, label: str = "") -> dict:
-    """Add a marker at ``time_s`` (or update the one within 0.05 s)."""
     value = _track(track)
     t = round(_clamped(time_s, 0.0, TIME_LIMIT, "Marker time"), 4) + 0.0
     text = _label(label, "Marker label")
@@ -831,7 +792,6 @@ def add_marker(track, time_s: float, label: str = "") -> dict:
 
 
 def remove_marker(track, time_s_or_index) -> dict | None:
-    """Remove a marker by index (int) or by time (float, nearest within 0.05 s)."""
     value = _track(track)
     markers = list(value["markers"])
     if isinstance(time_s_or_index, int) and not isinstance(time_s_or_index, bool):
@@ -858,20 +818,17 @@ def rename_marker(track, index: int, label: str) -> dict | None:
 
 
 def move_marker(track, index: int, time_s: float) -> dict | None:
-    """Move marker ``index`` to ``time_s``, keeping its label."""
     value = _track(track)
     markers = [dict(m) for m in value["markers"]]
     if not 0 <= index < len(markers):
         raise IndexError("No marker at that index")
     moved = markers.pop(index)
     moved["time_s"] = round(_clamped(time_s, 0.0, TIME_LIMIT, "Marker time"), 4) + 0.0
-    # Append moved last so if it lands within MARKER_SAME_TIME of another, the moved one wins cleanly.
     markers.append(moved)
     return _finish({**value, "markers": markers})
 
 
 def beat_times_on_timeline(track) -> list[float]:
-    """Beat times shifted onto the Anim timeline by ``offset_s``."""
     value = validate(track)
     if not value:
         return []
@@ -879,7 +836,6 @@ def beat_times_on_timeline(track) -> list[float]:
 
 
 def snap_time(track, time_s: float, threshold_s: float = SNAP_THRESHOLD) -> float:
-    """``time_s`` snapped to the nearest beat or marker when Snap is on."""
     value = validate(track)
     t = _finite(time_s, "Time")
     if not value or not value["snap_beats"]:
@@ -917,7 +873,6 @@ def toggle_export(track) -> dict | None:
 
 
 def clear_audio(track, keep_markers: bool = False) -> dict | None:
-    """Drop the audio file (and its analysis); optionally keep the markers."""
     value = _track(track)
     if not keep_markers:
         return None
@@ -925,7 +880,6 @@ def clear_audio(track, keep_markers: bool = False) -> dict | None:
 
 
 def set_bus(track, bus: str) -> dict | None:
-    """Assign the primary track's mixdown bus (``voice``, ``sfx``, or ``music``)."""
     return _finish({**_track(track), "bus": _bus(bus, "Anim audio bus")})
 
 
@@ -937,20 +891,17 @@ def toggle_export_stems(track, enabled: bool | None = None) -> dict | None:
 
 
 def toggle_auto_duck(track, enabled: bool | None = None) -> dict | None:
-    """Toggle FFmpeg sidechaincompress music ducking under Voice clips."""
     value = _track(track)
     next_val = (not value.get("auto_duck", False)) if enabled is None else bool(enabled)
     return _finish({**value, "auto_duck": next_val})
 
 
 def set_duck_amount_db(track, duck_db: float) -> dict | None:
-    """Set auto-duck attenuation depth in dB (``-24..-3``)."""
     return _finish({**_track(track),
                     "duck_amount_db": _clamped(duck_db, *DUCK_RANGE_DB, "Duck amount")})
 
 
 def cycle_duck_amount_db(track) -> dict | None:
-    """Cycle auto-duck attenuation through ``-6 / -12 / -18 / -24 dB`` and enable ducking."""
     value = _track(track)
     cur = float(value.get("duck_amount_db", DUCK_DEFAULT_DB))
     nxt = DUCK_PRESETS_DB[0]
@@ -962,7 +913,6 @@ def cycle_duck_amount_db(track) -> dict | None:
 
 
 def toggle_bus_mute(track, bus: str, muted: bool | None = None) -> dict | None:
-    """Toggle mute on one audio bus (``music``, ``voice``, or ``sfx``)."""
     target = _bus(bus, "Bus mute")
     value = _track(track)
     cur = set(value.get("bus_muted", ()))
@@ -981,7 +931,6 @@ def toggle_bus_mute(track, bus: str, muted: bool | None = None) -> dict | None:
 
 
 def toggle_bus_solo(track, bus: str) -> dict | None:
-    """Toggle solo on one audio bus (``music``, ``voice``, or ``sfx``)."""
     target = _bus(bus, "Bus solo")
     value = _track(track)
     nxt = "" if value.get("bus_solo", "") == target else target
@@ -989,7 +938,6 @@ def toggle_bus_solo(track, bus: str) -> dict | None:
 
 
 def bus_effective_muted(track, bus: str) -> bool:
-    """True when ``bus`` is silenced either by explicit mute or another bus's solo."""
     value = validate(track)
     if not value:
         return False
@@ -1014,7 +962,6 @@ def add_clip(
     gain_db: float = 0.0,
     name: str = "",
 ) -> dict | None:
-    """Append one bus-tagged audio clip to the timeline audio track."""
     value = _track(track)
     existing = [dict(c) for c in value.get("clips", ())]
     if len(existing) >= MAX_AUDIO_CLIPS:
@@ -1035,14 +982,12 @@ def add_clip(
 
 
 def remove_clip(track, clip_id: int) -> dict | None:
-    """Remove a bus-tagged clip by id."""
     value = _track(track)
     remaining = [dict(c) for c in value.get("clips", ()) if c["id"] != clip_id]
     return _finish({**value, "clips": remaining})
 
 
 def update_clip(track, clip_id: int, **changes) -> dict | None:
-    """Update one clip's bus, timing, gain, name, or mute state."""
     value = _track(track)
     clips = [dict(c) for c in value.get("clips", ())]
     found = False
@@ -1059,7 +1004,6 @@ def update_clip(track, clip_id: int, **changes) -> dict | None:
 
 
 def all_clips(track, *, include_muted: bool = False) -> list[dict]:
-    """Unified flat list of primary track (if present) + all additional bus clips."""
     value = validate(track)
     if not value:
         return []
@@ -1086,7 +1030,6 @@ def all_clips(track, *, include_muted: bool = False) -> list[dict]:
 
 
 def has_multibus_features(track) -> bool:
-    """True when the track uses extra clips, stem export, or auto-ducking."""
     value = validate(track)
     if not value:
         return False
@@ -1098,7 +1041,6 @@ def has_multibus_features(track) -> bool:
 
 
 def export_ready(track) -> bool:
-    """The track has opted-in audible audio (primary or clips) whose files exist."""
     value = validate(track)
     if not value:
         return False
@@ -1108,9 +1050,6 @@ def export_ready(track) -> bool:
         if clip["path"] and Path(clip["path"]).is_file():
             return True
     return False
-
-
-# --------------------------------------------------------------------------- face activity
 
 
 def _face_activity(pose) -> float:
@@ -1137,11 +1076,6 @@ def _face_activity(pose) -> float:
 
 def compute_face_activity_bars(anim_timeline, uid: int, duration_s: float,
                                num_bars: int = 128) -> tuple[list[float], list[tuple[float, float]]]:
-    """A ``0..1`` facial activity contour of ``uid``'s Pose keys and its active spans.
-
-    Values interpolate linearly between keys and hold beyond the first and last
-    key. Spans are contiguous runs of bars above a small threshold.
-    """
     num_bars = max(1, int(num_bars))
     duration = max(0.0, float(duration_s or 0.0))
     poses = anim_timeline.get("poses", []) if isinstance(anim_timeline, dict) else []
@@ -1177,9 +1111,6 @@ def compute_face_activity_bars(anim_timeline, uid: int, duration_s: float,
     return bars, spans
 
 
-# --------------------------------------------------------------------------- live playback
-
-
 _WAVE_MAPPER = 0xFFFFFFFF
 _WAVE_FORMAT_PCM = 1
 _WHDR_BEGINLOOP = 0x4
@@ -1206,7 +1137,6 @@ _WaveHdr._fields_ = [("lpData", ctypes.c_void_p), ("dwBufferLength", ctypes.c_ui
 
 
 class WinMMOutput:
-    """One ``waveOut`` stream of 16-bit mono or stereo PCM buffers held in memory."""
 
     def __init__(self, sample_rate: int, channels: int = 1):
         channels = 2 if int(channels) >= 2 else 1
@@ -1269,7 +1199,7 @@ def _default_output(sample_rate: int, channels: int = 1):
     try:
         return WinMMOutput(sample_rate, channels=channels)
     except (OSError, AttributeError, ValueError):
-        return None  # no device, or winmm unavailable
+        return None
 
 
 _PLAYERS: "weakref.WeakSet[AnimAudioPlayer]" = weakref.WeakSet()
@@ -1277,7 +1207,6 @@ _PLAYERS_LOCK = threading.Lock()
 
 
 def shutdown_all_players() -> None:
-    """Stop every live player (registered with ``atexit``)."""
     with _PLAYERS_LOCK:
         players = list(_PLAYERS)
     for player in players:
@@ -1294,7 +1223,6 @@ MAX_RENDER_S = 600.0
 
 
 def _resample_int16(samples, rate: int) -> tuple[array, int]:
-    """Mono int16 PCM at a rate every waveOut device accepts."""
     target = min(PLAYBACK_RATES, key=lambda r: abs(r - rate)) if rate > 0 else 16000
     try:
         import numpy as np
@@ -1323,7 +1251,6 @@ def _resample_int16(samples, rate: int) -> tuple[array, int]:
 
 
 def playback_mix_key(track) -> str:
-    """Stable key describing the audible multi-bus mix of ``track`` (Music + Voice + SFX)."""
     validated = validate(track)
     if not validated:
         return ""
@@ -1368,7 +1295,6 @@ def _cached_clip_pcm(path: str, *, ffmpeg=None, clip_cache: dict | None = None) 
 
 
 def _to_stereo_48k_float(pcm: array, rate: int, channels: int):
-    """Convert int16 PCM at ``rate``/``channels`` into float32 (N, 2) at PLAYBACK_TARGET_RATE."""
     import numpy as np
     arr = np.frombuffer(pcm, dtype="<i2").astype(np.float32)
     ch = max(1, int(channels))
@@ -1404,7 +1330,7 @@ def mix_track_playback(
     validated = validate(track)
     if not validated:
         return array("h"), PLAYBACK_TARGET_RATE, 2
-    entries: list[tuple[str, str, float, float]] = []  # (path, bus, start_s, gain_db)
+    entries: list[tuple[str, str, float, float]] = []
     if validated.get("path"):
         pbus = validated.get("bus", DEFAULT_BUS)
         if not validated.get("muted") and not bus_effective_muted(validated, pbus):
@@ -1490,7 +1416,6 @@ def mix_track_playback(
         out.frombytes(mix.astype("<i2").tobytes())
         return out, PLAYBACK_TARGET_RATE, 2
 
-    # Pure-Python fallback when NumPy is absent.
     mix_buf = [0.0] * (total_frames * 2)
     for bus, start_s, gain_db, pcm, rate, ch in decoded:
         k = 10.0 ** (gain_db / 20.0)
@@ -1509,14 +1434,6 @@ def mix_track_playback(
 
 
 class AnimAudioPlayer:
-    """Plays the Anim audio track in sync with the timeline playhead.
-
-    ``play`` renders PCM from the playhead (timeline seconds) through the loop
-    end or the end of the audio, then optionally a looping loop segment, with
-    ``gain_db`` baked in. Gain and mute changes while playing restart the
-    stream at the current playhead. Without Windows or an audio device every
-    call is a harmless no-op.
-    """
 
     def __init__(self, output_factory=None):
         self._factory = output_factory or _default_output
@@ -1532,7 +1449,6 @@ class AnimAudioPlayer:
         with _PLAYERS_LOCK:
             _PLAYERS.add(self)
 
-    # -- state
     @property
     def loaded(self) -> bool:
         return self._rate > 0 and len(self._pcm) > 0
@@ -1580,7 +1496,6 @@ class AnimAudioPlayer:
             self._pcm, self._rate, self._channels, self._path = pcm, rate, 1, path
             self._gain_cache = None
 
-    # -- rendering
     def _gained(self, gain_db: float) -> array:
         gain_db = round(float(gain_db), 1)
         if gain_db == 0.0:
@@ -1603,7 +1518,6 @@ class AnimAudioPlayer:
         return scaled
 
     def render(self, t0: float, t1: float, *, offset_s: float = 0.0, gain_db: float = 0.0) -> bytes:
-        """16-bit PCM (mono or interleaved stereo) of timeline span ``[t0, t1)``."""
         rate = self._rate
         ch = max(1, self._channels)
         if rate <= 0 or t1 <= t0:
@@ -1628,11 +1542,9 @@ class AnimAudioPlayer:
             out.extend(array("h", bytes(2 * ch * count_frames)))
         return out.tobytes()
 
-    # -- transport
     def play(self, playhead_s: float, *, offset_s: float = 0.0, gain_db: float = 0.0,
              muted: bool = False, loop_start: float | None = None,
              loop_end: float | None = None) -> bool:
-        """Start playback at ``playhead_s``; returns True when audio is audible."""
         with self._lock:
             self.stop()
             if self._closed or not self.loaded:
@@ -1684,7 +1596,6 @@ class AnimAudioPlayer:
                 pass
 
     def position_s(self) -> float | None:
-        """The playhead the stream is at now (timeline seconds), or None."""
         with self._lock:
             state = self._state
             if state is None:

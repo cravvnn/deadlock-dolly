@@ -15,8 +15,6 @@ class ReplayEntry:
     modified_ns: int
 
 
-# Displayed ordering applies only to the library; source entries and their
-# stable indices remain unchanged so selection still identifies the same file.
 REPLAY_SORTS = {
     "Name ↑": ("name", False),
     "Name ↓": ("name", True),
@@ -25,7 +23,6 @@ REPLAY_SORTS = {
     "Modified ↑": ("modified_ns", False),
     "Modified ↓": ("modified_ns", True),
 }
-# Stable names stored in settings; the labels above are display text only.
 REPLAY_SORT_IDS = {
     "name_asc": "Name ↑", "name_desc": "Name ↓",
     "size_asc": "Size ↑", "size_desc": "Size ↓",
@@ -36,17 +33,14 @@ DEFAULT_REPLAY_SORT = REPLAY_SORT_IDS[DEFAULT_REPLAY_SORT_ID]
 
 
 def replay_sort_label(sort_id):
-    """Display label for a saved sort name, or the default for unknown names."""
     return REPLAY_SORT_IDS.get(sort_id, DEFAULT_REPLAY_SORT)
 
 
 def replay_sort_id(label):
-    """Saved name for a display label, or None for anything else."""
     return next((key for key, value in REPLAY_SORT_IDS.items() if value == label), None)
 
 
 def sorted_replay_indices(entries, sort=DEFAULT_REPLAY_SORT):
-    """Return source indices in the requested order, using raw sizes and timestamps."""
     field, descending = REPLAY_SORTS.get(sort, REPLAY_SORTS[DEFAULT_REPLAY_SORT])
     def key(index):
         entry = entries[index]
@@ -58,13 +52,6 @@ def sorted_replay_indices(entries, sort=DEFAULT_REPLAY_SORT):
 
 
 def same_replay_name(selected: str | os.PathLike[str], reported: str | None) -> bool:
-    """Match an engine basename with or without the final .dem extension.
-
-    A custom recording may contain dots in its name. Only the known .dem
-    extension is optional; stripping arbitrary suffixes can reject that name
-    or mistake a different file type for the selected replay. Replay process
-    ownership and live playback status remain the controller's responsibility.
-    """
     if not isinstance(reported, str) or any(char in reported for char in "\0\r\n"):
         return False
     expected = str(selected).replace("\\", "/").rsplit("/", 1)[-1].casefold()
@@ -77,17 +64,10 @@ def same_replay_name(selected: str | os.PathLike[str], reported: str | None) -> 
     return actual in {expected, expected[:-4]}
 
 
-# The Fast Replay Engine's stub demos (dolly.fast_replay) are never replays to open.
 STREAM_STUB_PREFIX = "dolly_stream_"
 
 
 def discover_replays(folder: str | os.PathLike[str]) -> list[ReplayEntry]:
-    """List local replay files without opening or parsing their binary content.
-
-    Files removed during a Steam download/cleanup are skipped. Folder access
-    errors propagate so the UI can explain them. No recursive disk scan occurs.
-    Fast Replay Engine stubs are left out even if one ends up in this folder.
-    """
     directory = Path(folder).expanduser()
     entries = []
     for candidate in directory.iterdir():
@@ -105,10 +85,6 @@ def discover_replays(folder: str | os.PathLike[str]) -> list[ReplayEntry]:
 
 
 def find_replay_folder(game_path: str | os.PathLike[str]) -> Path:
-    """Resolve Dolly's supported installation selections to citadel/replays.
-
-    This only computes a path; launch-time game validation remains in launcher.
-    """
     path = Path(game_path).expanduser()
     if path.name.casefold() in {"deadlock.exe", "citadel.exe"}:
         path = path.parent
@@ -133,11 +109,6 @@ LAUNCH_OPTIONS_HELP = "Additional options: -windowed, -fullscreen, -noborder, -w
 _SWITCHES["-dolly-lite"] = "-dolly-lite"
 
 def parse_launch_options(value: str) -> list[str]:
-    """Return validated argv additions; never evaluate a shell or game command.
-
-    Dolly owns game/addon selection, renderer, console ports and replay startup.
-    The editable portion therefore accepts only window, size and refresh flags.
-    """
     if not isinstance(value, str) or len(value) > 2048:
         raise ValueError("Additional launch options must be text of at most 2048 characters.")
     if any(ord(char) < 32 for char in value):

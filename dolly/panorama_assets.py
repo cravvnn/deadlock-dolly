@@ -14,8 +14,6 @@ _VPK_TREE_CACHE_LOCK = threading.Lock()
 _VPK_TREE_CACHE_KEY = None
 _VPK_TREE_CACHE_VAL = None
 
-# These current stock inputs were reviewed alongside the content-preserving
-# loading layout. A game UI update must refresh the override and these pins.
 STOCK_UI_SHA256 = {
     'panorama/layout/citadel_prewarm_assets_status.vxml_c': '274ef6908d928a3821c2875b2f705d989074b1bc10b7efc817107db90163de8d',
     'panorama/styles/citadel_prewarm_assets_status.vcss_c': '597b44d3847ed9d8d8763317046aa04ff8ebfd6362bf0dcb1dcb9575e7ff0c9c',
@@ -33,7 +31,6 @@ OVERRIDE_RESOURCES = frozenset((
 ))
 
 def verify_stock_ui_assets(citadel_dir):
-    """Refuse changed stock layouts before preparing a new native deployment."""
     try:
         actual = read_vpk_entries(Path(citadel_dir) / 'pak01_dir.vpk', STOCK_UI_SHA256)
         changed = [name for name, payload in actual.items()
@@ -45,7 +42,6 @@ def verify_stock_ui_assets(citadel_dir):
                          "Use a Dolly build reviewed for this game update. " + str(exc)) from exc
 
 def _read_vpk_tree(index_path, max_tree_bytes):
-    """Read one validated VPK directory tree: (header size, tree size, tree)."""
     global _VPK_TREE_CACHE_KEY, _VPK_TREE_CACHE_VAL
     index = Path(index_path)
     if not index.name.casefold().endswith('_dir.vpk'):

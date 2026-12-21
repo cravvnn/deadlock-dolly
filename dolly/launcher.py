@@ -30,7 +30,6 @@ import uuid
 from .assert_watcher import dismiss_assert_dialogs
 from . import gameinfo_transaction, game_processes, session_recovery
 from .game_installation import GamePaths, GAME_EXECUTABLE_NAMES, _find_game_executable, validate_game
-# Compatibility exports for existing launcher callers.
 from .launch_errors import LaunchError
 from .file_ops import _atomic_write
 from .keyvalues import _Token, _Entry, _tokens, _parse, _named
@@ -60,8 +59,6 @@ CONFETTI_PACK_SHA256 = "99c0325fe333bfa12c3f23a2808767c2fd27b49fe0e5abe4531fa472
 UI_OVERRIDE_PACK = NATIVE_ROOT / "assets" / "ui" / "pak02_dir.vpk"
 UI_OVERRIDE_PACK_SHA256 = "5c6d63922379baf8f1a442d17bd4b195a556933b603f9e261eb387b494df114e"
 UNLOCKER_SHA256 = _Unlocker.SHA256
-# Accepted game-module SHA-256 pins come from native/profiles/manifest.json, the
-# single source of truth shared with the native bridge and its build tests.
 try:
     NATIVE_GAME_SHA256 = accepted_pins()
 except CompatibilityError:
@@ -69,7 +66,6 @@ except CompatibilityError:
 
 
 def game_pins() -> dict[str, tuple[str, ...]]:
-    """Reviewed module pins plus published definitions. Reviewed values win."""
     return merged_pins(NATIVE_GAME_SHA256, definitions.module_pins())
 
 
@@ -100,12 +96,6 @@ def _quote(value: str) -> str:
 
 
 def _editing_gameinfo(paths: GamePaths, *, provenance: dict | None = None) -> str:
-    """Verify config consumers, stock provenance and the reviewed unlocker pair.
-
-    Competitive gameinfo files can alter much more than ConVars. Never guess
-    which entries are stock, or mount an old full gameinfo after a game update.
-    This check is separate from, and does not authorize, native injection.
-    """
     from .compatibility import CAMERA_MODULE_RELATIVES, hash_file
     from .stock_provenance import CONFIGURATION_MODULES, verify
     try:
@@ -116,8 +106,6 @@ def _editing_gameinfo(paths: GamePaths, *, provenance: dict | None = None) -> st
                 or set(profile.get("configuration_modules", {})) != set(CONFIGURATION_MODULES)
                 or hashlib.sha256(data).hexdigest() != profile.get("gameinfo_sha256")):
             raise ValueError("Editing configuration failed its integrity check")
-        # Published definitions may accept an updated module identity. They are
-        # additive: the bundled pin always stays accepted.
         published = definitions.current()
         for relative in CONFIGURATION_MODULES:
             expected = profile["configuration_modules"][relative]
@@ -151,12 +139,6 @@ def _editing_gameinfo(paths: GamePaths, *, provenance: dict | None = None) -> st
 
 
 def make_gameinfo(original: str, overlay_name: str, *, isolated_settings: bool = False) -> str:
-    """Temporarily mount the plugin in current FileSystem/SearchPaths only.
-
-    The generated overlay name is a restricted, single relative directory.
-    All existing relative paths retain their meaning because the file stays in
-    its original directory. Other blocks stay exact.
-    """
     if not re.fullmatch(r"citadel_dolly_[a-z0-9_]+", overlay_name):
         raise LaunchError("Invalid temporary plugin directory name.")
     if not isinstance(isolated_settings, bool):
@@ -186,7 +168,6 @@ def make_gameinfo(original: str, overlay_name: str, *, isolated_settings: bool =
             edits.append((entry.key.start, entry.end, "// Dolly session-only settings mount replaces this entry."))
             continue
         if entry.key.value.casefold() == "game" and raw.strip("/").casefold() == "citadel/cvar_unlocker":
-            # Avoid mounting a user's second unlocker in the development session.
             edits.append((entry.key.start, entry.end, "// Existing unlocker mount temporarily replaced by Dolly."))
             continue
 
@@ -198,12 +179,8 @@ def make_gameinfo(original: str, overlay_name: str, *, isolated_settings: bool =
     additions = ["// Dolly temporary development mount; original bytes are backed up in this session's logs."]
     kinds = {entry.key.value.casefold() for entry in entries}
     if isolated_settings:
-        # Defaults can explicitly request MOD, so GAME priority alone cannot
-        # keep modified default bindings/schema out of the editing session.
         additions.append('Mod\t' + _quote(overlay_name + "/cvar_unlocker"))
         additions.append('Mod\t"citadel"')
-        # The engine prefixes Write with its game directory; absolute suffixes
-        # are not supported here. Unclassified session files stay in our mount.
         additions.append('Write\t' + _quote(overlay_name + '/session-files'))
     elif "mod" not in kinds:
         additions.append('Mod\t"citadel"')
@@ -213,7 +190,6 @@ def make_gameinfo(original: str, overlay_name: str, *, isolated_settings: bool =
     insertion = (newline + indent).join(additions) + newline + indent
     edits.append((first_game.key.start, first_game.key.start, insertion))
     result = original
-    # Replacement precedes insertion at identical start positions.
     for start, end, value in sorted(edits, key=lambda edit: (edit[0], edit[1]), reverse=True):
         result = result[:start] + value + result[end:]
     bom = "\ufeff" if result.startswith("\ufeff") else ""
@@ -284,14 +260,6 @@ def _addon_config_block(text: str) -> str | None:
 
 def merge_addon_mounts(original: str, editing: str,
                        mounts: tuple[tuple[str, str], ...] | list[tuple[str, str]] | None = None) -> str:
-    """Carry the installed gameinfo.gi's addon mounts into Dolly's baseline.
-
-    The reviewed baseline stays byte-identical on disk; only the temporary
-    session file receives the user's own mount lines, so their mods keep loading
-    while competitive rendering settings still come from the reviewed file.
-    ``mounts`` restricts this to the entries a Dolly session may load; by default
-    every recognised addon entry is carried (legacy callers).
-    """
     explicit = mounts is not None
     mounts = tuple(mounts) if explicit else mod_search_paths(original)
     config = None if explicit and not mounts else _addon_config_block(original)
@@ -318,9 +286,6 @@ def merge_addon_mounts(original: str, editing: str,
         mounted_addons = mounted_addons or key.casefold() == "game"
         additions.append(f'{key}\t{_quote(path)}')
     if mounted_addons:
-        # Mounting folders ahead of citadel without these write paths reproduces
-        # the game's "Unable to read default keybinding configuration" startup
-        # failure that all three mod managers avoid by declaring them.
         for key, path in (("Mod", "citadel"), ("Write", "citadel"), ("Mod", "core"), ("Write", "core")):
             if (key.casefold(), path.casefold()) in existing:
                 continue
@@ -347,12 +312,6 @@ def _game_is_running(processes: set[str]) -> bool:
 
 
 def _already_running_message(details, selected_executable: Path) -> str:
-    """Name the process that blocks launch, including an install mismatch.
-
-    The process-name guard is deliberately conservative. Without PID, path and
-    session, a hidden or orphaned game looks exactly like Dolly being stuck on
-    an old state, so the refusal must carry that evidence.
-    """
     selected = os.path.normcase(os.path.abspath(str(selected_executable)))
     parts = []
     different_install = False
@@ -397,18 +356,12 @@ def _steam_roots() -> list[Path]:
 
 
 def _library_path(value: str) -> Path:
-    """Map a Linux Steam library path onto Wine's Z: drive, which Proton roots at /."""
     if os.name == "nt" and value.startswith("/"):
         return Path("Z:" + value)
     return Path(value)
 
 
 def discover_game() -> Path | None:
-    """Return the installation root from Steam registry/library manifests.
-
-    Each library's manifest is read in turn. Under Proton the prefix's Steam
-    folder lists only the Linux Steam root, whose manifest lists the rest.
-    """
     libraries = _steam_roots()
     for root in libraries:
         manifest = root / "steamapps" / "libraryfolders.vdf"
@@ -457,7 +410,6 @@ def _check_runtime() -> None:
 
 
 def _listener_table_rows(data: bytes, family: int) -> list[tuple[int, int]]:
-    """Decode IP Helper listener rows as (localhost-capable port, owner PID)."""
     if len(data) < 4:
         raise LaunchError("Windows returned an incomplete TCP listener table.")
     count = struct.unpack_from("<I", data)[0]
@@ -476,7 +428,7 @@ def _listener_table_rows(data: bytes, family: int) -> list[tuple[int, int]]:
             address = data[start:start + 16]
             port = struct.unpack_from("<I", data, start + 20)[0]
             pid = struct.unpack_from("<I", data, start + 52)[0]
-            local = address == b"\0" * 16  # An IPv6 wildcard may accept IPv4 too.
+            local = address == b"\0" * 16
         if local:
             listeners.append((socket.ntohs(port & 0xFFFF), pid))
     return listeners
@@ -503,10 +455,10 @@ def _tcp_listeners() -> list[tuple[int, int]]:
     from ctypes import wintypes
     get_table = _get_extended_tcp_table()
     listeners: list[tuple[int, int]] = []
-    for family in (2, 23):  # Windows AF_INET and AF_INET6.
+    for family in (2, 23):
         size = wintypes.DWORD()
         result = get_table(None, ctypes.byref(size), False, family, 3, 0)
-        if result in (50, 87) and family == 23:  # IPv6 not supported on this system.
+        if result in (50, 87) and family == 23:
             continue
         if result not in (0, 122):
             raise LaunchError(f"Could not verify the console listener's Windows process owner (error {result}).")
@@ -521,10 +473,6 @@ def _tcp_listeners() -> list[tuple[int, int]]:
     return listeners
 
 
-# Verified on game build 6864 without Dolly loaded: a demo written by the
-# ``record`` command plays with every snapshot refused, so nothing in the scene
-# moves, and a backward seek ends playback because the file has no full packets.
-# A SourceTV recording of the same local game plays and seeks normally.
 PLAYER_RECORDED_DEMO_MESSAGE = (
     "This demo was recorded with the in-game \"record\" command. Deadlock cannot play "
     "that kind of demo back correctly: heroes and models stay frozen and seeking stops "
@@ -568,8 +516,6 @@ def loose_ui_source_overrides(paths: GamePaths, mounts: tuple[tuple[str, str], .
         if key.casefold() != "game" or "|" in value:
             continue
         try:
-            # SearchPaths are relative to the game directory (game/), so
-            # ``citadel/addons`` is game/citadel/addons.
             resolved = (paths.game_dir / value).resolve()
             resolved.relative_to(paths.game_dir.resolve())
         except (OSError, ValueError):
@@ -585,7 +531,7 @@ def loose_ui_source_overrides(paths: GamePaths, mounts: tuple[tuple[str, str], .
                     found.extend(path for path in directory.rglob("*")
                                  if path.is_file() and path.suffix.casefold() in (".xml", ".js"))
             except OSError:
-                continue  # Best-effort diagnostic; the launch check follows anyway.
+                continue
     return sorted(found)
 
 
@@ -606,12 +552,6 @@ def _refuse_loose_ui_sources(paths: GamePaths, mounts: tuple[tuple[str, str], ..
 
 
 def build_command(paths: GamePaths, overlay_dir: Path, port: int, demo_path: Path | None = None, protocol: str = "netcon", launch_options: str = "", *, native: bool = False) -> list[str]:
-    """Start the development lobby; replay loading waits for unlocker readiness.
-
-    The selected replay is still validated here, but neither it nor an unlocker
-    command is executed on the command line. The controller sends cvar_unhide
-    after connecting in the pre-lobby/hideout and only then loads the replay.
-    """
     _validate_port(port)
     if overlay_dir.parent.resolve() != paths.game_dir.resolve() or not re.fullmatch(r"citadel_dolly_[a-z0-9_]+", overlay_dir.name):
         raise LaunchError("The temporary plugin directory must be inside this Deadlock installation.")
@@ -619,15 +559,10 @@ def build_command(paths: GamePaths, overlay_dir: Path, port: int, demo_path: Pat
         raise LaunchError("Console protocol must be vconsole or netcon.")
     args = [str(paths.executable), "-dev", "-insecure", "-console"]
     args.extend(["-vconsole", "-vconport", str(port)] if protocol == "vconsole" else ["-netconport", str(port)])
-    # Preserve citadel game identity; alternate game names can reject real demos.
     args.extend(["-game", str(paths.citadel_dir.resolve())])
     _validate_demo(demo_path)
     from .replays import parse_launch_options
     args.extend(parse_launch_options(launch_options))
-    # Settings isolation is reviewed against DX11's read/save consumer in both
-    # modes. Native recording additionally needs its Present callbacks. Renderer
-    # launch options are refused by parse_launch_options; ordinary settings are
-    # never rewritten to select this process-scoped renderer.
     args.append("-dx11")
     return args
 
@@ -649,7 +584,6 @@ def _verified_unlocker() -> Path:
 
 
 def _verified_native(paths: GamePaths) -> Path:
-    """Fail closed on changed game binaries or a missing native release build."""
     try:
         report = scan_game_modules(paths.game_dir, pins=game_pins()).camera_report()
     except CompatibilityError as exc:
@@ -713,7 +647,6 @@ def _restore_record(session_dir: Path) -> bool:
 
 
 def resolve_gameinfo_conflict(session_dir: str | os.PathLike[str], *, keep_current: bool) -> list[str]:
-    """Apply the user's conflict choice, then finish the remaining recovery."""
     _check_runtime()
     if _game_is_running(running_processes()):
         raise LaunchError("Exit Deadlock before resolving the game configuration.")
@@ -770,9 +703,6 @@ def recover_pending(game_path: str | os.PathLike[str] | None = None) -> list[str
         if not pending and not Path(preliminary.get("overlay_dir", "")).exists():
             continue
         if not pending and Path(preliminary.get("session_dir", "")).resolve() != journal.parent.resolve():
-            # A portable folder may have been moved with its historical logs.
-            # Do not rewrite that old journal's identity; discover its marked
-            # mount independently and verify the current game search paths.
             paths = validate_game(Path(preliminary["original_gameinfo"]).parent)
             installations[paths.game_dir] = paths
             continue
@@ -828,7 +758,6 @@ class Session:
         return "running" if code is None else f"exited ({code})"
 
     def owns_console_port(self) -> bool:
-        """True only if this live game's PID owns the chosen local TCP port."""
         if not self.running:
             return False
         owners = {pid for port, pid in _tcp_listeners() if port == self.port}
@@ -843,11 +772,6 @@ class Session:
         return self.log_path.read_text(encoding="utf-8", errors="replace")
 
     def record_exit(self, code: int) -> None:
-        """Keep the exit result in the same durable journal as launch recovery.
-
-        Serialize with gameinfo restoration so an exit notification cannot
-        overwrite a newer config_state with an earlier copy of the journal.
-        """
         with self._restore_lock:
             record = _load_record(self.session_dir)
             record["exit_code"] = int(code)
@@ -855,22 +779,12 @@ class Session:
             _save_record(self.session_dir, record)
 
     def restore_gameinfo(self) -> bool:
-        """Restore original bytes after the caller confirms unlocker loaded.
-
-        Safe to call during our game session once its plugin has initialized.
-        On external modifications, raise with backup location and do not write.
-        """
         with self._restore_lock:
             result = _restore_record(self.session_dir)
             self.log("Original gameinfo.gi restored; loaded plugin stays available in this development process.")
             return result
 
     def close(self) -> bool:
-        """Restore config and remove our plugin directory after game exit.
-
-        Never terminate or attach to a game. Returns False while the game runs;
-        the UI should call restore_gameinfo explicitly before closing itself.
-        """
         if self.running:
             return False
         if self.native is not None:
@@ -908,11 +822,6 @@ class Session:
             pass  # Diagnostics must not prevent configuration recovery.
 
     def start_cleanup_helper(self) -> bool:
-        """Start the background helper that cleans up if Dolly is gone at game exit.
-
-        Called as soon as the game starts, so a Dolly that crashes or is killed
-        still gets its game files put back when this game exits.
-        """
         if self._cleanup_handed_off:
             return True
         from .session_cleanup import start_waiter
@@ -929,7 +838,6 @@ class Session:
         return self._cleanup_handed_off
 
     def handoff_cleanup(self) -> bool:
-        """Keep game-exit cleanup alive when the desktop editor is closing."""
         if not self.running:
             return self.close()
         self.record_native_diagnostics()
@@ -945,7 +853,7 @@ class Session:
 def launch(game_path: str | os.PathLike[str], demo_path: str | os.PathLike[str] | None = None, port: int = 29090, protocol: str = "netcon", native: bool = False, launch_options: str = "", graphics_profile: str = "", allow_mod_overrides: bool = False, nvidia_dlss: bool = False, skip_game_mods: bool = False, classic_map_no_snow: bool = False) -> Session:
     _check_runtime()
     from .replays import parse_launch_options
-    parse_launch_options(launch_options)  # Validate before changing game files.
+    parse_launch_options(launch_options)
     paths = validate_game(game_path)
     port = _validate_port(port)
     if protocol not in ("vconsole", "netcon"):
@@ -982,24 +890,19 @@ def _launch_locked(config_lock: contextlib.ExitStack, paths: GamePaths, demo: Pa
                    launch_options: str, graphics_profile: str, allow_mod_overrides: bool,
                    nvidia_dlss: bool, *, skip_game_mods: bool = False,
                    classic_map_no_snow: bool = False) -> Session:
-    # Recover any unfinished previous session first, so the original we back up
-    # and journal is the user's true file, not a still-mounted Dolly session.
     recover_pending(paths.root)
-    # No game is running here, so no older session's log is still open.
     from .game_logging import prune_session_logs
     prune_session_logs(PACKAGE_ROOT / "logs")
     if "steam.exe" not in processes:
         raise LaunchError("Open Steam and sign in before launching Deadlock through Dolly.")
     try:
         original_data = paths.gameinfo.read_bytes()
-        original_text = original_data.decode("utf-8")  # Validate before preparing any replacement.
+        original_text = original_data.decode("utf-8")
     except (OSError, UnicodeError) as exc:
         raise LaunchError("Could not read the installed UTF-8 gameinfo.gi; no game files were changed.") from exc
     installed_mounts = tuple(mod_search_paths(original_text))
     from . import mod_policy
     if skip_game_mods:
-        # Vanilla assets: no installed mod mount joins the session, whatever its
-        # content or the mixed-mod allowance. The original file is untouched.
         carried_mounts = []
         excluded_mounts = [{"key": key, "path": value, "reason": SKIPPED_VANILLA_REASON, "evidence": []}
                            for key, value in installed_mounts]
@@ -1009,21 +912,15 @@ def _launch_locked(config_lock: contextlib.ExitStack, paths: GamePaths, demo: Pa
     carried_pairs = tuple((record["key"], record["path"]) for record in carried_mounts)
     carried_content = sum(record["key"].casefold() in mod_policy.CONTENT_MOUNT_KEYS
                           for record in carried_mounts)
-    # Content mods may join the session; render/visual interface overrides do
-    # not, because they change what the capture sees or fight Dolly's own UI.
-    # The exact original file is still backed up and restored on exit.
     _refuse_loose_ui_sources(paths, carried_pairs)
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
         try:
-            # Exclusive bind on Windows prevents claiming another app's listener.
             if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
                 probe.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
             probe.bind(("127.0.0.1", port))
         except OSError as exc:
             raise LaunchError(f"Console port {port} is busy. Close the previous Dolly/game session or choose another port.") from exc
     dll = _verified_unlocker()
-    # Keep previous-session recovery above intact. Verify the same-path stock
-    # UI inputs before creating a new bridge, session journal or deployment.
     ui_override_pack = _verified_ui_override_pack() if native else None
     if native:
         try:
@@ -1064,12 +961,7 @@ def _launch_locked(config_lock: contextlib.ExitStack, paths: GamePaths, demo: Pa
             # This mounted game search path exists before Deadlock starts, so
             # Source 2 resolves the custom particle systems as native assets.
             shutil.copyfile(_verified_confetti_pack(), target.parents[1] / "pak01_dir.vpk")
-            # The verified pack also presents the Panorama shader-loading card
-            # and hides the development client-status/debug capture overlays.
             shutil.copyfile(ui_override_pack, target.parents[1] / "pak02_dir.vpk")
-            # When content mods override stock character models, pack untouched
-            # stock .vmdl_c copies into a session-only pak03_dir.vpk at
-            # models/dolly_stock/... so both stock and modded skins coexist.
             shadow_vpk_path = target.parents[1] / "pak03_dir.vpk"
             if not skip_game_mods and carried_content > 0:
                 try:
@@ -1094,9 +986,6 @@ def _launch_locked(config_lock: contextlib.ExitStack, paths: GamePaths, demo: Pa
             (target / "dolly_native.cfg").write_text(
                 f"DOLLY_NATIVE_1\n{bridge.token}\n{bridge.editor_pid}\n",
                 encoding="ascii", newline="\n")
-            # Published build definitions travel beside the deployed DLL. The
-            # bridge parses them fail-closed; an empty document leaves the
-            # bundled reviewed table active.
             definitions.write_native(target / definitions.NATIVE_NAME)
         seasonal_override = None
         if classic_map_no_snow:
@@ -1117,10 +1006,6 @@ def _launch_locked(config_lock: contextlib.ExitStack, paths: GamePaths, demo: Pa
                 except Exception as exc:
                     LOG.warning("Could not write contiguous pak03 placeholder: %s", exc)
         command = build_command(paths, overlay, port, demo, protocol, launch_options, native=native)
-        # The engine's own log is the only record of console output after its
-        # logger starts: DLSS launches have no stdout, and ordinary launches
-        # see nothing on stdout past early startup. Keep it in both modes so a
-        # game that quits on its own leaves its reason behind.
         from .game_logging import ENGINE_LOG
         command.extend(["-condebug", "-con_logfile", str((session_dir / ENGINE_LOG).resolve())])
         metadata = {**marker, "command": command, "selected_demo": str(demo) if demo is not None else None, "port": port, "protocol": protocol, "dolly_version": DOLLY_VERSION, "overlay_dir": str(overlay), "unlocker_version": _Unlocker.VERSION, "unlocker_sha256": UNLOCKER_SHA256, "validation": "Windows game startup and selected console protocol require a local probe.", "backup_name": "original.gameinfo.gi", "patched_sha256": hashlib.sha256(patched_data).hexdigest(), "original_mode": stat.S_IMODE(paths.gameinfo.stat().st_mode), "config_state": "prepared", "editing_configuration_provenance": configuration_provenance}
@@ -1146,13 +1031,11 @@ def _launch_locked(config_lock: contextlib.ExitStack, paths: GamePaths, demo: Pa
         if native:
             metadata["native_camera"] = {"abi": NATIVE_ABI, "game_sha256": game_pins(),
                                          "dll_sha256": hashlib.sha256(native_dll.read_bytes()).hexdigest()}
-        # Durably save the original and journal before touching the installed file.
         _atomic_write(session_dir / "original.gameinfo.gi", original_data)
         _save_record(session_dir, metadata)
         log_path.write_text("Deadlock Dolly development launcher\n" + json.dumps(metadata, indent=2) + "\n", encoding="utf-8")
         settings = editing_session.prepare(session_dir, paths, graphics_profile=graphics_profile,
                                            editing_root=EDITING_ROOT, launch_options=launch_options)
-        # Check again immediately before process creation, after file preparation.
         if _game_is_running(running_processes()):
             raise LaunchError("Deadlock started while Dolly was preparing. Exit it and try again.")
         if hashlib.sha256(paths.gameinfo.read_bytes()).hexdigest() != metadata["original_sha256"]:
@@ -1210,7 +1093,7 @@ def _launch_locked(config_lock: contextlib.ExitStack, paths: GamePaths, demo: Pa
                     for action in dismiss_assert_dialogs(process.pid):
                         session.log("Dismissed Deadlock's assertion dialog with '" + action + "'.")
                 except Exception:
-                    pass  # Dismissal is best-effort and must never end the watch.
+                    pass
                 try:
                     code = process.wait(timeout=0.5)
                     break
@@ -1235,10 +1118,6 @@ def _launch_locked(config_lock: contextlib.ExitStack, paths: GamePaths, demo: Pa
                 except OSError:
                     pass
 
-        # Start the exit watcher before any attach step. A failure after the
-        # game started must still restore the temporary gameinfo when it exits,
-        # instead of leaving the process running with Dolly's patched config and
-        # no cleanup until the next manual launch.
         threading.Thread(target=watch, name="dolly-game-exit", daemon=True).start()
         session.start_cleanup_helper()
         if bridge is not None:

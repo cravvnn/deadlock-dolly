@@ -12,7 +12,7 @@ MAX_PLAYERS = 32
 
 @dataclass(frozen=True)
 class KillIndex:
-    status: int = 0  # unavailable, loading, complete, failed
+    status: int = 0
     total_ticks: int = 0
     kills: tuple = ()
     players: tuple = ()

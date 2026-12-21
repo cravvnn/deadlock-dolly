@@ -4,8 +4,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-# These are Windows virtual-key codes, independent of Tk key names or scan codes.
-# Primary clicks and modifier-only bindings are deliberately unavailable.
 _KEY_CODES = {
     "Mouse4": 0x05, "Mouse5": 0x06, "MiddleMouse": 0x04,
     **{chr(code): code for code in range(ord("A"), ord("Z") + 1)},
@@ -21,7 +19,6 @@ KEY_CHOICES = tuple(_KEY_CODES)
 
 @dataclass(frozen=True)
 class CaptureBinding:
-    """One supported keyboard/mouse button with optional required modifiers."""
 
     key: str = "K"
     ctrl: bool = True

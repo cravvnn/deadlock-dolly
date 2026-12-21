@@ -58,7 +58,6 @@ def _vendor_from(device_id: str, description: str) -> str:
 
 
 def gpu_adapters() -> tuple[tuple[str, str], ...]:
-    """Installed display adapters as (vendor, description); never raises."""
     if sys.platform != "win32":
         return ()
     try:
@@ -109,11 +108,6 @@ _PROBING_LOCK = threading.Lock()
 
 
 def _probe(path: Path, key: tuple[str, int, str], codec: str) -> bool:
-    """Run one test encode. Only a clean answer is cached for the session.
-
-    A timeout or a process that could not start can pass a moment later, so
-    those fail this call without being remembered.
-    """
     from .runtime import external_program_environment
     try:
         with external_program_environment() as environment:
@@ -134,7 +128,6 @@ def _probe(path: Path, key: tuple[str, int, str], codec: str) -> bool:
 
 
 def _probe_once(path: Path, key: tuple[str, int, str], codec: str) -> None:
-    """Background probe; skips an answered or already running test encode."""
     with _PROBING_LOCK:
         if key in _PROBING or key in _PROBE_CACHE:
             return
@@ -155,14 +148,6 @@ def _probe_key(ffmpeg, codec: str):
 
 
 def encoder_works(ffmpeg, codec: str, *, wait: bool = True) -> bool:
-    """Encode one tiny frame once per FFmpeg build; never raises.
-
-    ``ffmpeg -encoders`` lists NVENC, AMF and Quick Sync whatever the
-    hardware, so only a real encode shows whether the driver can use them.
-    With ``wait=False`` an unanswered probe continues in the background and
-    the encoder is assumed to work; a real failure is still reported when
-    the take starts encoding.
-    """
     probe = _probe_key(ffmpeg, codec)
     if probe is None:
         return False
@@ -179,7 +164,6 @@ def encoder_works(ffmpeg, codec: str, *, wait: bool = True) -> bool:
 
 
 def prewarm(ffmpeg) -> None:
-    """Answer Auto's test encode off the UI thread before Record needs it."""
     def run():
         preferred = VENDOR_ENCODERS.get(detect_vendor())
         probe = _probe_key(ffmpeg, preferred[0]) if preferred is not None else None
@@ -189,12 +173,6 @@ def prewarm(ffmpeg) -> None:
 
 
 def auto_encoder(vendor: str | None = None, ffmpeg=None, *, wait: bool = True) -> tuple[str, str]:
-    """Return the (codec key, label) Auto should use for this machine.
-
-    With ``ffmpeg``, a vendor encoder that cannot encode a test frame falls
-    back to the vendor-neutral Media Foundation encoder. ``wait`` is passed
-    to :func:`encoder_works`.
-    """
     resolved = detect_vendor() if vendor is None else vendor
     preferred = VENDOR_ENCODERS.get(resolved)
     if preferred is None or (ffmpeg is not None and not encoder_works(ffmpeg, preferred[0], wait=wait)):

@@ -62,12 +62,6 @@ def _integer(value, label, low, high):
 def build_visualization(project: Project | None, *, sequence=2, enabled=True,
                         selected_camera=0, sample_budget=DEFAULT_SAMPLES,
                         marker_budget=DEFAULT_MARKERS, revision=0, session_id=0) -> bytes:
-    """Build a viewer packet without modifying a shot or its playback curves.
-
-    Empty shots produce a clearing packet. Large shots keep every camera's
-    position in the sampled line; glyphs are evenly spaced and always include
-    the selected camera. This budget changes only drawing, never playback.
-    """
     revision = _integer(revision, "Shot revision", 0, 0xFFFFFFFF)
     session_id = _integer(session_id, "Shot session", 0, 0xFFFFFFFFFFFFFFFF)
     sequence = _integer(sequence, "Viewer sequence", 2, 0xFFFFFFFE)
@@ -126,7 +120,7 @@ def _multicam_tail(project: Project, master: bytes) -> bytes:
         try:
             path = compile_project(project.camera_view(camera.id))
         except ValueError:
-            continue  # a camera that cannot compile is simply not previewable
+            continue
         keys = camera.keyframes
         body += struct.pack(f"<{len(keys)}d", *(float(key.time) for key in keys))
         body += bytes(int(key.source == "attach") for key in keys)
@@ -153,8 +147,6 @@ def _packet(project: Project, master: bytes, *, sequence, selected_camera, sampl
                          flags, len(tail) if tail else len(master)))
     result += struct.pack(f"<{len(keys)}d", *(float(key.time) for key in keys))
     from .native_path import CHANNELS
-    # Prepare each channel once rather than evaluating/validating a whole shot
-    # for every key. The compiler above has already validated these inputs.
     samples = {name: project._camera_channel_samples(name) for name in POSITION_CHANNELS}
     for index, key in enumerate(keys):
         tangents = []
@@ -163,7 +155,6 @@ def _packet(project: Project, master: bytes, *, sequence, selected_camera, sampl
             if tangent.mode == "auto":
                 channel = samples[name]
                 if channel.interpolation == "track":
-                    # Track tables use sub-knots; each key time is one of them.
                     incoming = outgoing = channel.tangents[channel.times.index(float(key.time))]
                 elif channel.incoming_tangents is not None:
                     incoming, outgoing = channel.incoming_tangents[index], channel.outgoing_tangents[index]
@@ -172,7 +163,6 @@ def _packet(project: Project, master: bytes, *, sequence, selected_camera, sampl
                 elif len(keys) == 1:
                     incoming = outgoing = 0.0
                 else:
-                    # Match camera_tangent_slopes' finite secant fallback.
                     def slope(left):
                         value = ((channel.values[left + 1] - channel.values[left])
                                  / (channel.times[left + 1] - channel.times[left]))

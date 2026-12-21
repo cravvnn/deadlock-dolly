@@ -35,10 +35,6 @@ STAGE_MAPS = (HIDEOUT_MAP, MIDTOWN_MAP)
 STAGE_NPC_CLEAR_SETTLE_SECONDS = 0.30
 _MAP_NAME = re.compile(r"[a-z0-9_]{1,64}")
 
-# Midtown is a live match. Stop lane troopers, neutrals and practice bots
-# before the map loads (so no wave ever spawns), and remove any live ones once
-# it has. The ~190 ``npc_trooper`` entities Midtown keeps afterwards are its
-# dormant pool (EF_NODRAW, LIFE_DEAD, Inert, no nav area), not walking units.
 NPC_OFF_CVARS = {"citadel_trooper_spawn_enabled": 0, "citadel_npc_spawn_enabled": 0,
                  "citadel_neutral_spawn_enabled": 0, "citadel_spawn_practice_bots": 0}
 # Midtown also runs periodic passive tick-gold (soul) payouts and soul-crate
@@ -60,17 +56,11 @@ STAGE_QUIET_CVARS = {
     "citadel_powerup_spawn_enabled": 0,
     "citadel_koth_enabled": 0,
     "citadel_midboss_initial_spawn_time_override": 999999,
-    # Hero chatter and announcer voice lines (build 6897, server.dll and
-    # soundsystem.dll). Only the voice bus is muted: footsteps, gunfire and
-    # other Stage sound effects keep playing. Journaled and restored like the rest.
     "announcer_vo_disable_hero_test": 1,
     "announcer_vo_disable_hideout": 1,
     "snd_gamevoicevolume": 0,
 }
 NPC_CLEAR_COMMAND = "citadel_destroy_all_npcs; citadel_force_kill troopers"
-# Second post-spawn sweep removes any Patron (Hidden King / Archmother),
-# Shrine, Guardian or NPC that finished spawning during changeteam / selecthero
-# without force-killing troopers into soul orbs after the hero joined a team.
 POST_SPAWN_NPC_CLEAR_COMMAND = "citadel_destroy_all_npcs"
 # Source 2's netcon/CCommand line buffer caps single lines at 512 bytes; batch
 # multi-cvar queries and writes well under that limit so no tail cvar truncates.
@@ -90,14 +80,8 @@ STAGE_PHOTOMODE = "citadel_photomode_enabled"
 STAGE_HUD_VALUES = {"citadel_hud_visible": 0, "citadel_hide_replay_hud": 1,
                     "hud_free_cursor": 0, "r_drawviewmodel": 0,
                     "citadel_hud_hide_own_health": 1, STAGE_PHOTOMODE: 1}
-# Play hero returns these to the user's journaled originals.
 STAGE_PLAY_RESTORED = ("citadel_hide_replay_hud", "citadel_hud_hide_own_health", STAGE_PHOTOMODE)
-# Photo mode stops the hero's particles from emitting; the live ones fade out
-# over about two seconds (measured on build 6894). A take prepared sooner
-# waits for the rest of this, so its first frames carry no fading glow.
 STAGE_PARTICLE_SETTLE_S = 2.5
-# Playing the hero shows the normal playable HUD and view model with mouse
-# look. The free cursor stays off: it would turn walking into a menu cursor.
 STAGE_PLAY_HUD_VALUES = {"citadel_hud_visible": 1, "hud_free_cursor": 0, "r_drawviewmodel": 1}
 # A fresh Midtown player has no team and sits on the Choose Hero popup, where
 # ``selecthero`` does nothing. Joining The Hidden King first (``changeteam 2``)
@@ -115,7 +99,6 @@ STAGE_READY_MESSAGE = ("Stage ready. Walk around or press Esc to swap hero; use 
 
 
 def validate_stage_map(name) -> str:
-    """The supported Stage map for ``name``, or ValueError."""
     if not isinstance(name, str) or not _MAP_NAME.fullmatch(name):
         raise ValueError("Stage maps are lowercase names such as dl_hideout or dl_midtown.")
     if name not in STAGE_MAPS:
@@ -124,7 +107,6 @@ def validate_stage_map(name) -> str:
 
 
 def is_stage_session_name(name) -> bool:
-    """Exactly the native ``stage:[a-z0-9_]{1,64}`` sentinel."""
     return (isinstance(name, str) and name.startswith(STAGE_PREFIX)
             and _MAP_NAME.fullmatch(name[len(STAGE_PREFIX):]) is not None)
 
@@ -137,19 +119,15 @@ def stage_session_name(stage_map) -> str:
 
 
 def stage_map_of(name):
-    """The map of a Stage session name, or None for anything else."""
     return name[len(STAGE_PREFIX):] if is_stage_session_name(name) else None
 
 
 class StageModeMixin:
-    """Stage-session behaviour on the Controller; inert while ``_stage_map`` is None."""
 
     _stage_map = None
 
-    # -- identity -------------------------------------------------------------
 
     def _session_name(self):
-        """The native camera identity: ``stage:<map>`` or the replay's file name."""
         if self._stage_map:
             return stage_session_name(self._stage_map)
         if self._demo is None:
@@ -157,14 +135,12 @@ class StageModeMixin:
         return self._demo.name
 
     def _session_key(self):
-        """What a take or export binds to besides the game session."""
         return (STAGE_PREFIX, self._stage_map) if self._stage_map else self._demo
 
     def _require_session(self, require_tick=True, *, timeout=3):
         return self._require_demo(require_tick, timeout=timeout)
 
     def _require_stage(self, require_tick=True, *, timeout=3):
-        """A live stage: no replay may be playing. There is no replay tick."""
         output = self._request("demo_info", allow_error=True, timeout=timeout)
         try:
             info = parse_demo_info(output)
@@ -191,13 +167,11 @@ class StageModeMixin:
         if state in disallowed:
             raise RuntimeError("Native camera is unavailable: " + str(status.get("message") or state))
 
-    # -- startup --------------------------------------------------------------
 
     def start_stage(self, game_path, stage_map, protocol="netcon", native=True,
                     launch_options="", cancel_event=None, graphics_profile="",
                     allow_mod_overrides=False, nvidia_dlss=False, skip_game_mods=False,
                     classic_map_no_snow=False):
-        """Launch, initialize in the Hideout, enter the stage map on a playable hero."""
         stage_map = validate_stage_map(stage_map)
         if not native:
             raise ValueError("Stage mode needs the Native camera driver.")
@@ -244,8 +218,6 @@ class StageModeMixin:
                 try:
                     self._wait_dashboard_preload(initial_frame, cancel_event)
                 except Exception as exc:
-                    # The stage never opens a replay, so a dashboard preload that
-                    # never starts does not block it. Cancellation still does.
                     self._check_startup_cancelled(cancel_event)
                     if not self._alive():
                         raise
@@ -253,12 +225,7 @@ class StageModeMixin:
                     self._startup_evidence["stage_preload"] = str(exc)
                 self._check_startup_cancelled(cancel_event)
                 self._enter_stage_map(bridge, cancel_event)
-                # Weather bakes this map's collision grid; without its name
-                # every Stage weather block arrives with no map and never draws.
                 self._publish_stage_weather_map(bridge)
-                # The stage opens on the playable hero with its normal HUD. The
-                # game keeps input; only the configured Panel, Game UI and
-                # Flight shortcuts reach Dolly until the Native Camera opens.
                 self._native_active = self._native_manual = False
                 self._game_ui_visible = True
                 bridge.configure_editor(enabled=True, stage=True, owner="game_ui")
@@ -278,22 +245,15 @@ class StageModeMixin:
                 raise
 
     def _publish_stage_weather_map(self, bridge):
-        """Tell the native weather which map the Stage stands on (start tick 0)."""
         setter = getattr(bridge, "set_weather_map", None)
         if callable(setter) and self._stage_map:
             setter(self._stage_map)
 
     def _enter_stage_map(self, bridge, cancel_event):
         if self._stage_map == HIDEOUT_MAP:
-            # The Hideout is already a live local map with a playable hero. The
-            # native camera hides that hero only while the stage camera owns
-            # the view.
             self._startup_evidence["stage"] = {"map": HIDEOUT_MAP, "loaded": False}
-            # The Hideout keeps its announcer and hero voice lines otherwise.
             self._stage_silence_economy()
             return
-        # NPC spawning is off before the match world exists, so no lane
-        # trooper wave or practice bot is ever created.
         self._stage_npc_preamble(clear=False)
         before = bridge.scene_sandbox_status() or {}
         generation = before.get("world_generation")
@@ -327,15 +287,8 @@ class StageModeMixin:
             return True
 
         self._startup_wait(answering, "waiting for the Midtown console", cancel_event, timeout=60)
-        # Replays leave sv_cheats at 0; re-enable it on the local Stage server
-        # before applying cheat-protected Stage NPC and hero ConVars.
         self._request("sv_cheats 1", timeout=4, allow_error=True)
-        # The map's own config may reset the spawn switches; set them again
-        # and remove any live NPC while the player has no team yet, so the
-        # clear awards no souls, boons or kill-feed entries to the hero.
         self._stage_npc_preamble(clear=True)
-        # Let client scene-object light updates (C_BarnLight / deleted NPC
-        # attachments) drain before changeteam triggers player entity spawn.
         if STAGE_NPC_CLEAR_SETTLE_SECONDS > 0:
             if cancel_event is not None:
                 cancel_event.wait(STAGE_NPC_CLEAR_SETTLE_SECONDS)
@@ -359,7 +312,6 @@ class StageModeMixin:
         self._startup_evidence["stage"] = evidence
 
     def _stage_player_hero(self):
-        """The local player's hero name ('' while unspawned), or None without a player."""
         try:
             output = str(self._request(STAGE_PLAYER_QUERY, timeout=4, allow_error=True))
         except ConsoleError:
@@ -368,7 +320,6 @@ class StageModeMixin:
         return match.group(1) if match else None
 
     def _stage_spawn_playable_hero(self, cancel_event, timeout=10.0):
-        """Join a team, then pick the stage hero; returns the hero that spawned."""
         self._message("Spawning the playable stage hero...", startup_stage="loading_stage")
         self._request(STAGE_TEAM_COMMAND, allow_error=True)
         hero = None
@@ -381,8 +332,6 @@ class StageModeMixin:
             hero = self._stage_player_hero()
             if hero == STAGE_HERO:
                 return hero
-            # The team's player entity exists before selecthero can apply;
-            # repeat it while the hero has not spawned.
             now = time.monotonic()
             if hero is not None and (selected is None or now - selected >= 2):
                 self._request(STAGE_SELECT_HERO_COMMAND, allow_error=True)
@@ -406,8 +355,6 @@ class StageModeMixin:
         return journal
 
     def _stage_silence_economy(self):
-        """Journal and silence the map's passive soul-drip, pickup, crate and
-        voice-line cvars (skipped while the user resumed map events)."""
         if not self.stage_map_events_paused():
             return
         journal = self._stage_journal()
@@ -429,15 +376,9 @@ class StageModeMixin:
             )
 
     def stage_map_events_paused(self) -> bool:
-        """True while a Stage session keeps its map events paused (the
-        default); always False outside Stage."""
         return bool(self._stage_map) and getattr(self, "_stage_events_paused", True)
 
     def set_stage_map_events(self, paused):
-        """Pause (True) or resume (False) Midtown's map events in a Stage
-        session: silence STAGE_QUIET_CVARS (journaling the originals first) or
-        write those journaled originals back. Replay sessions refuse it and
-        send nothing."""
         if not self._stage_map:
             raise RuntimeError("Pause map events is a Stage setting.")
         if type(paused) is not bool:
@@ -453,8 +394,6 @@ class StageModeMixin:
         return self.status()
 
     def _stage_resume_economy(self):
-        """Write the journaled originals of STAGE_QUIET_CVARS back and drop
-        them from the journal (a later pause journals them again)."""
         journal = self._stage_journal()
         present = [name for name in STAGE_QUIET_CVARS if name in journal]
         if not present:
@@ -467,7 +406,6 @@ class StageModeMixin:
             journal.pop(name, None)
 
     def _stage_npc_preamble(self, clear=True):
-        """Journal the NPC spawn switches once, turn them off, optionally clear."""
         journal = self._stage_journal()
         missing = [name for name in NPC_OFF_CVARS if name not in journal]
         if missing:
@@ -480,7 +418,6 @@ class StageModeMixin:
             self._request(NPC_CLEAR_COMMAND, allow_error=True)
 
     def _apply_stage_hud(self):
-        """Hide the HUD, free cursor and view model; originals return on disconnect."""
         current = self._journal_stage_hud()[1]
         self._request("; ".join(name + " " + numeric(value) for name, value in STAGE_HUD_VALUES.items()))
         self._verify_game_ui_values(dict(STAGE_HUD_VALUES))
@@ -488,7 +425,6 @@ class StageModeMixin:
             self._stage_particles_hidden_at = time.monotonic()
 
     def _stage_wait_particles_settled(self):
-        """Let the hero's stopped particles finish fading before a take starts."""
         if self._stop_event.is_set():
             raise RuntimeError("Recording preparation was cancelled.")
         hidden_at = getattr(self, "_stage_particles_hidden_at", None)
@@ -500,10 +436,6 @@ class StageModeMixin:
         return max(0.0, remaining)
 
     def _journal_stage_hud(self):
-        """Save the first originals of every HUD control either view writes.
-
-        Returns the journal and the values read now.
-        """
         journal = self._stage_journal()
         output = self._request("; ".join(STAGE_HUD_VALUES))
         current = {name: read_cvar_value(name, output) for name in STAGE_HUD_VALUES}
@@ -512,7 +444,6 @@ class StageModeMixin:
         return journal, current
 
     def _apply_stage_play_hud(self):
-        """The normal playable HUD, view model and mouse look; NPCs stay off."""
         journal = self._journal_stage_hud()[0]
         values = dict(STAGE_PLAY_HUD_VALUES)
         for name in STAGE_PLAY_RESTORED:
@@ -522,13 +453,6 @@ class StageModeMixin:
         self._verify_game_ui_values(values)
 
     def _stage_play_hero(self):
-        """Play hero: release the stage camera and hand the walking hero back.
-
-        Called by toggle_game_ui(True) once the game owns input. The native
-        bridge clears the stage hide as the lease releases, so whichever hero
-        the user spawned or swapped to reappears. Placed sandbox objects,
-        lights, rigs and Anim timelines are left untouched.
-        """
         self._halt(native_action="release")
         self._invalidate_paused_camera()
         restoration_error = self._restore_playback_settings()
@@ -541,10 +465,8 @@ class StageModeMixin:
                       "camera bind to return to Native Camera.", playing=False, paused_flight=False)
         return self.status()
 
-    # -- live Play-Hero take recorder (L2-13) ---------------------------------
 
     def stage_hero_take_recorder(self):
-        """Return this controller's lazy :class:`HeroTakeRecorder` instance."""
         recorder = getattr(self, "_hero_take_recorder", None)
         if recorder is None:
             from .hero_take_recorder import HeroTakeRecorder
@@ -552,12 +474,10 @@ class StageModeMixin:
         return recorder
 
     def hero_take_recording_active(self) -> bool:
-        """True while a live Play-Hero take is actively sampling."""
         recorder = getattr(self, "_hero_take_recorder", None)
         return bool(recorder is not None and recorder.is_recording)
 
     def _stage_sample_playable_hero(self):
-        """Read one live Play-Hero ``(x, y, z, yaw)`` sample from the active Stage."""
         from .hero_take_recorder import HeroTakeSample
         bridge = self._native_bridge() if hasattr(self, "_native_bridge") else None
         pose = None
@@ -589,7 +509,6 @@ class StageModeMixin:
 
     def start_hero_take_recording(self, actor_uid, *, start_time_s=0.0, hero_id="",
                                   sample_hz=30.0, sampler=None):
-        """Start sampling live Play-Hero motion for Stage actor ``actor_uid``."""
         if not self._stage_map:
             raise RuntimeError("Live hero take recording is a Stage feature.")
         resolved_hero = str(hero_id or "")
@@ -607,7 +526,6 @@ class StageModeMixin:
         return self.status()
 
     def stop_hero_take_recording(self, *, cancel=False):
-        """Stop (or cancel) the active Play-Hero take and return captured samples."""
         recorder = getattr(self, "_hero_take_recorder", None)
         if recorder is None:
             return []
@@ -620,7 +538,6 @@ class StageModeMixin:
         return samples
 
     def _stage_enter_camera_view(self):
-        """A shot started while walking hides the playable HUD first."""
         if self._game_ui_visible:
             self._apply_stage_hud()
             self._game_ui_visible = False
@@ -648,7 +565,6 @@ class StageModeMixin:
             return "Stage HUD settings could not be restored. " + str(exc)
         return None
 
-    # -- game UI handoff (stage keeps its own session-long HUD journal) --------
 
     def _remember_game_ui_settings(self):
         if self._stage_map:
@@ -666,8 +582,6 @@ class StageModeMixin:
         return super()._restore_game_ui_settings()
 
     def _detach_spectator_view(self):
-        # No spectated replay hero: Midtown already spectates, the Hideout
-        # hero is hidden by the native stage camera.
         if self._stage_map:
             return None
         return super()._detach_spectator_view()
@@ -677,7 +591,6 @@ class StageModeMixin:
             return None
         return super()._suppress_own_health_hud()
 
-    # -- probe ----------------------------------------------------------------
 
     def _stage_probe(self):
         from .camera_commands import ASPECT_CVAR
@@ -719,7 +632,6 @@ class StageModeMixin:
         self._message("Stage camera controls found.", startup_stage="stage_ready")
         return self._probe_result
 
-    # -- recording preparation ------------------------------------------------
 
     def _stage_prepare_recording(self, project=None, *, frozen=False):
         self._recording_replay = None
@@ -741,7 +653,6 @@ class StageModeMixin:
         self.enter_native_flight(pose=pose)
         if project is None:
             self._resume_debug_view()
-        # Started from Play hero, the hero's particles began fading just now.
         self._stage_wait_particles_settled()
         self._recording_replay = (self._session, self._session_name(), 0)
         self._message("Stage prepared for recording. Play the shot once, then finish recording.")
@@ -760,7 +671,6 @@ class StageModeMixin:
         self._recording_warmup = None
         return None
 
-    # -- playback ---------------------------------------------------------------
 
     def _stage_play(self, project, time=0, speed=1, rate=60, frozen=False, hide_hud=True):
         native = self._native_bridge()
@@ -844,7 +754,6 @@ class StageModeMixin:
                 raise
 
     def _run_stage_native(self, project, start, speed, rate):
-        """Monitor the native stage camera; the shot clock runs in the renderer."""
         bridge = self._native_bridge()
         began = time.perf_counter()
         last_fresh = began
@@ -932,8 +841,6 @@ class StageModeMixin:
         finally:
             waiter.close()
             details = self._playback_details or {}
-            # A stage shot from the Dolly UI comes back to it when it finishes
-            # and also when it fails mid-playback, so the error banner shows.
             return_to_panel = ((finished or failure is not None)
                                and self._playback_return_to_panel(details))
             return_to_flight = (finished and bool(details.get("resume_free_camera"))
@@ -955,7 +862,6 @@ class StageModeMixin:
                               playing=False, shot_finished=True)
 
     def _stage_handoff(self):
-        """No replay spectator to settle: keep the final stage view held."""
         bridge = self._native_bridge()
         if bridge is None or not self._native_active:
             return

@@ -30,11 +30,7 @@ from .file_ops import replace_retrying
 
 
 FORMAT_NAME = "deadlock-dolly"
-# Camera position interpolation modes. "track" keeps the path shape independent
-# of key timing (see dolly/track_path.py).
 INTERPOLATIONS = ("linear", "smooth", "spline", "track")
-# Interpolation given to brand-new shots. Saved shots keep their own mode, and a
-# file without one still loads as "smooth".
 NEW_SHOT_INTERPOLATION = "spline"
 FORMAT_VERSION = 2
 VECTOR_FORMAT_VERSION = 3
@@ -47,55 +43,18 @@ TANGENTS_FORMAT_VERSION = 12
 RIGID_ATTACH_FORMAT_VERSION = 13
 WEATHER_FORMAT_VERSION = 14
 TRACK_FORMAT_VERSION = 15
-# Scene sandbox: placed objects carry stable uids, stock model paths and light
-# parameters. Version 16 writes the full object record; older versions still
-# load (their objects use the legacy fields only).
 SANDBOX_FORMAT_VERSION = 16
-# Animation timeline (clip strips, pose keys and move keys of placed objects).
-# Written only while the timeline holds a track, so other shots keep version 16.
 ANIM_FORMAT_VERSION = 17
-# Cinematography (camera Look-At, rack focus and shake). Written only while the
-# settings differ from the defaults, so other shots keep their older version.
 CINEMA_FORMAT_VERSION = 18
-# Stage FX cues (stock particle effects on the Anim timeline, the optional
-# "fx" list of anim_timeline). Written only while a cue exists, so every other
-# shot keeps its older version and its exact bytes.
 STAGE_FX_FORMAT_VERSION = 19
-# Multi-camera cut switcher (extra named cameras, cut strips and the camera
-# being edited). Written only while a shot holds more than the default Cam A
-# (or a cut strip), so every single-camera shot keeps its exact bytes.
 MULTICAM_FORMAT_VERSION = 20
-# Camera key easing (After Effects style): a key's optional outgoing segment
-# ease ("ease" preset and / or "ease_bezier" handles). Written only while a
-# camera key carries one, so every other shot keeps its older version and its
-# exact bytes.
 EASE_FORMAT_VERSION = 21
-# Anim timeline audio track (music / dialogue file, beats, markers and export
-# opt-in, dolly.anim_audio). Written only while the track holds a file or a
-# marker, so every other shot keeps its older version and its exact bytes.
 ANIM_AUDIO_FORMAT_VERSION = 22
-# Configurable per-shot replay pre-roll (warmup_seconds, 0..600 s, default 2 s).
-# Written only when non-default so existing shots keep their older version and bytes.
 WARMUP_FORMAT_VERSION = 23
-# Shot Post-FX (dolly.post_fx: LUT, halation, flare, warp, grain, vignette).
-# Written only while it differs from all-off, so every other shot keeps its
-# older version and its exact bytes.
 POST_FX_FORMAT_VERSION = 24
-# Live FX filter (dolly.fx_filter: Hide all particles and the hidden effect
-# paths; a solo is a session preview and is never saved). Written only while
-# something is hidden, so every other shot keeps its older version and bytes.
 FX_FILTER_FORMAT_VERSION = 25
-# Blended camera cuts (CameraCut.blend_s) and the keyframed speed curve
-# (Project.speed_keys, dolly.speed_curve). Written only while a cut has a blend
-# or the curve has a key, so every other shot keeps its older version and bytes.
 SPEED_BLEND_FORMAT_VERSION = 26
-# Parametric physical camera rigs (Project.camera_rigs, dolly.camera_rigs).
-# Written only while a shot holds at least one rig, so every other shot keeps
-# its older version and exact bytes.
 CAMERA_RIG_FORMAT_VERSION = 27
-# Replay-to-Stage frozen moment provenance (Project.replay_moment,
-# dolly.replay_to_stage). Written only when present, so every other shot keeps
-# its older version and exact bytes.
 REPLAY_MOMENT_FORMAT_VERSION = 28
 LATEST_FORMAT_VERSION = REPLAY_MOMENT_FORMAT_VERSION
 WARMUP_SECONDS_DEFAULT = 2.0
@@ -112,7 +71,6 @@ MAX_PROJECT_BYTES = 8 * 1024 * 1024
 PROJECT_NAME_LIMIT = 256
 MAX_KEYS = 100_000
 STANDARD_ASPECT = 16.0 / 9.0
-# Deliberate editor limits, not a claim about native attach payload bounds.
 ATTACH_POINTS = ("eyes", "weapon", "bone")
 _BONE_NAME = re.compile(r"(?:[A-Za-z_][A-Za-z0-9_.]*|\$cloth_m[0-9]+p[0-9]+)")
 ATTACH_BONE_LIMIT = 64
@@ -130,14 +88,10 @@ CAMERA_EASE_PRESETS = {"linear": (1 / 3, 1 / 3, 2 / 3, 2 / 3), "smooth": (1 / 3,
 # The u32 ease word of a key: 0 not authored, EASE_WORD_PRESET | preset index,
 # or a DLYANM01 Bezier word (bit 31 set, bit 30 clear).
 EASE_WORD_PRESET = 0x40000000
-# The existing render-view bridge rejects XYZ positions outside this bound.
-# Apply it only to newly authored Smooth segments, preserving legacy paths.
 AUTHORED_POSITION_LIMIT = 1e8
 ATTACH_OFFSET_LIMIT = 10000.0
 ATTACH_SMOOTHING_MAX = 5.0
 ATTACH_MODEL_LIMIT = 260
-# Deliberate editor limits, not a claim about native r_aspectratio bounds.
-# Zero is the game's automatic-aspect sentinel and is never a curve value.
 ASPECT_MIN = 0.5
 ASPECT_MAX = 4.0
 
@@ -153,7 +107,6 @@ CAMERA_CVAR_NAMES = frozenset({
     "spec_fov", "r_aspectratio", "r_drawviewmodel", "cl_drawhud", "citadel_hud_visible",
     "mat_depth_blur_focal_distance", "mat_depth_blur_strength",
 })
-# Only verified multi-component camera controls accept numeric arrays.
 CVAR_COMPONENTS = {"r_dof_override_ranges": 4}
 CvarValue = float | tuple[float, ...]
 _CVAR_NUMBER = re.compile(r"[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?\Z", re.ASCII)
@@ -161,12 +114,6 @@ _CVAR_IDENTIFIER = re.compile(r"[a-z][a-z0-9_]{0,95}\Z", re.ASCII)
 
 
 def validate_cvar_name(name: str) -> str:
-    """Return an allowed camera cvar identifier or raise ``ValueError``.
-
-    Deliberately rejects whitespace, separators, aliases, mixed case and
-    command-like inputs. Numeric values are validated separately. This list
-    does not unlock variables or establish whether a cvar exists in the game.
-    """
     if not isinstance(name, str) or not _CVAR_IDENTIFIER.fullmatch(name):
         raise ValueError("Camera cvar names must be lowercase identifiers without spaces or punctuation")
     if name not in CAMERA_CVAR_NAMES and not name.startswith(CAMERA_CVAR_PREFIXES):
@@ -187,7 +134,6 @@ def _finite(value: Any, label: str) -> float:
 
 
 def validate_cvar_value(name: str, value: Any, label: str = "Camera value") -> CvarValue:
-    """Validate a scalar or the exact component count for a known vector cvar."""
     validate_cvar_name(name)
     count = CVAR_COMPONENTS.get(name, 1)
     if count == 1:
@@ -199,7 +145,6 @@ def validate_cvar_value(name: str, value: Any, label: str = "Camera value") -> C
 
 
 def parse_cvar_value(name: str, text: str, label: str = "Camera value") -> CvarValue:
-    """Parse editor text without accepting console syntax or arbitrary strings."""
     validate_cvar_name(name)
     if not isinstance(text, str):
         raise ValueError(f"{label} must be numeric text")
@@ -214,7 +159,6 @@ def parse_cvar_value(name: str, text: str, label: str = "Camera value") -> CvarV
 
 
 def format_cvar_value(value: CvarValue) -> str:
-    """Format already validated scalar/vector data for display or console use."""
     values = value if isinstance(value, (tuple, list)) else (value,)
     return " ".join(format(_finite(component, "Camera value"), ".9g") for component in values)
 
@@ -261,17 +205,12 @@ class AttachKey:
     entity_id: int = 0
     model: str = ""
     point: str = "eyes"
-    # Bone name for ``point == "bone"``; empty otherwise. Hashed into the
-    # native payload and resolved against the model's bone-name vector.
     bone: str = ""
     offset: tuple[float, float, float, float, float, float] = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
     smoothing: float = 0.0
     hide_body: bool = True
     clearance_mode: str = "exact"
-    # Old projects use component-wise angle offsets. Snap uses a composed
-    # target-relative orientation without changing previously authored shots.
     orientation_mode: str = "legacy"
-    # Per-camera option: keep bone/weapon yaw but ignore its pitch and roll.
     lock_vertical_aim: bool = False
 
 
@@ -328,12 +267,6 @@ def _attach_dict(attach: AttachKey) -> dict[str, Any]:
 
 @dataclass(frozen=True)
 class CameraTangent:
-    """Optional incoming/outgoing XYZ derivatives, in world units per second.
-
-    Auto follows the shot's existing interpolation. Flat sets both derivatives
-    to zero; Linked shares one derivative; Broken stores each side separately.
-    Authored values only affect Smooth motion and stay saved in other modes.
-    """
 
     mode: str = "auto"
     incoming: float | None = None
@@ -371,14 +304,10 @@ class Keyframe:
     aspect_ratio: float = STANDARD_ASPECT
     source: str = "free"
     attach: AttachKey | None = None
-    # Rotation framing curve overrides: when set, this channel is driven by the
-    # authored curve value at this key instead of the camera key's own angle.
     curve_pitch: float | None = None
     curve_yaw: float | None = None
     curve_roll: float | None = None
-    source_blend: float = 0.0  # Seconds of eased arrival into this key's source.
-    # Captured tan(horizontal FOV / 2) / aspect. Independent of the game's
-    # spectator lens, which can change when a replay restarts.
+    source_blend: float = 0.0
     lens_scale: float | None = None
     tangents: dict[str, CameraTangent] = field(default_factory=dict)
     # Optional outgoing segment ease (None: the shot's interpolation and
@@ -406,8 +335,6 @@ def _validate_ease_bezier(value: Any, label: str) -> tuple[float, float, float, 
 
 
 def camera_key_ease(key: "Keyframe"):
-    """A key's authored outgoing ease: None (legacy interpolation), "step",
-    "linear", or the gridded ``(x1, y1, x2, y2)`` handles it evaluates."""
     if key.ease_bezier is not None:
         return _grid_bezier(key.ease_bezier)
     if key.ease is None:
@@ -419,10 +346,6 @@ def camera_key_ease(key: "Keyframe"):
 
 def camera_ease_handles(key: "Keyframe", *, plays_linear: bool = False
                         ) -> tuple[float, float, float, float]:
-    """The handles a key's outgoing segment draws with (gridded). A key without
-    an authored ease, or with Step, reads as Easy Ease's so a drag starts smooth;
-    ``plays_linear`` (a two-key or linear-interpolation shot, whose unauthored
-    segment plays linearly) shows an unauthored ease as Linear instead."""
     ease = camera_key_ease(key)
     if isinstance(ease, tuple):
         return ease
@@ -431,13 +354,10 @@ def camera_ease_handles(key: "Keyframe", *, plays_linear: bool = False
 
 
 def camera_plays_linear(project) -> bool:
-    """Whether a segment without an authored ease plays linearly: a two-key
-    camera or a linear-interpolation shot (``_sample``)."""
     return len(project.keyframes) == 2 or project.interpolation == "linear"
 
 
 def camera_ease_progress(ease, u: float) -> float:
-    """Eased progress at segment time ``u`` (0..1) of a :func:`camera_key_ease`."""
     if not math.isfinite(u):
         return 0.0
     u = min(1.0, max(0.0, float(u)))
@@ -466,7 +386,6 @@ def camera_ease_word(key: "Keyframe") -> int:
 
 
 def camera_ease_from_word(word: int) -> tuple[str | None, tuple[float, float, float, float] | None]:
-    """``(ease, ease_bezier)`` of a u32 ease word (see :func:`camera_ease_word`)."""
     if isinstance(word, bool) or not isinstance(word, int) or not 0 <= word <= 0xFFFFFFFF:
         raise ValueError("The camera ease is invalid")
     if word == 0:
@@ -530,7 +449,6 @@ def _keyframe_dict(key: Keyframe) -> dict[str, Any]:
 
 
 def channel_value(key: Keyframe, name: str) -> float:
-    """Effective authored value: a rotation-curve override replaces the angle."""
     if name == "lens_scale":
         return key.lens_scale if key.lens_scale is not None else .75
     if name in CURVE_CHANNELS:
@@ -561,7 +479,6 @@ def _unwrap(values: list[float]) -> list[float]:
     result = [values[0]]
     for index, value in enumerate(values[1:], start=1):
         delta = (value - result[-1] + 180.0) % 360.0 - 180.0
-        # Exactly half a turn follows the sign explicitly chosen by the user.
         if delta == -180.0 and authored[index] > authored[index - 1]:
             delta = 180.0
         result.append(result[-1] + delta)
@@ -569,7 +486,6 @@ def _unwrap(values: list[float]) -> list[float]:
 
 
 def branch_values(project: Project, name: str) -> list[float]:
-    """Key values on the evaluator's branch: shortest-mode yaw/roll are unwrapped."""
     values = [float(channel_value(key, name)) for key in project.keyframes]
     return _unwrap(values) if project.rotation_mode == "shortest" and name in ("yaw", "roll") else values
 
@@ -583,9 +499,6 @@ def _position_tangents(times: list[float], values: list[float]) -> list[float]:
               for i in range(len(times) - 1)]
     if len(times) == 2:
         return [slopes[0], slopes[0]]
-    # Central secants weight by the actual time intervals. In particular, a
-    # tiny neighboring interval cannot arbitrarily amplify a long-segment
-    # tangent, as happens with an unweighted average of interval velocities.
     return [slopes[0]] + [
         (values[i + 1] - values[i - 1]) / (times[i + 1] - times[i - 1])
         for i in range(1, len(times) - 1)
@@ -593,7 +506,6 @@ def _position_tangents(times: list[float], values: list[float]) -> list[float]:
 
 
 def _monotone_tangents(times: list[float], values: list[float]) -> list[float]:
-    """Fritsch-Butland/PCHIP derivatives for nonuniform sample times."""
     spacing = [times[i + 1] - times[i] for i in range(len(times) - 1)]
     slopes = [(values[i + 1] - values[i]) / spacing[i] for i in range(len(spacing))]
     if len(times) == 2:
@@ -621,14 +533,12 @@ def _monotone_tangents(times: list[float], values: list[float]) -> list[float]:
 
 
 def _spline_tangents(times: list[float], values: list[float]) -> list[float]:
-    """Natural cubic spline derivatives (C2) for nonuniform sample times."""
     count = len(times)
     if count == 2:
         slope = (values[1] - values[0]) / (times[1] - times[0])
         return [slope, slope]
     spacing = [times[i + 1] - times[i] for i in range(count - 1)]
     slopes = [(values[i + 1] - values[i]) / spacing[i] for i in range(count - 1)]
-    # Tridiagonal system for the interior second derivatives, natural ends.
     lower = [0.0] * count
     diagonal = [1.0] * count
     upper = [0.0] * count
@@ -655,7 +565,6 @@ def _spline_tangents(times: list[float], values: list[float]) -> list[float]:
 
 def _validate_authored_segment(left: float, right: float, span: float,
                                outgoing: float, incoming: float, label: str) -> None:
-    """Check the whole Hermite segment against the bridge's position contract."""
     depart, arrive = span * outgoing, span * incoming
     if not math.isfinite(depart) or not math.isfinite(arrive):
         raise ValueError(f"{label} slopes are too large for this camera interval")
@@ -691,15 +600,12 @@ def _validate_authored_segment(left: float, right: float, span: float,
 
 
 def _auto_tangents(times, values, interpolation: str, monotone: bool) -> list[float] | None:
-    """Derived key slopes, or None when they cannot be computed finitely."""
     try:
         if interpolation == "spline":
             tangents = _spline_tangents(times, values)
         else:
             tangents = (_monotone_tangents if monotone else _position_tangents)(times, values)
     except ArithmeticError:
-        # Extremely close timestamps can exceed floating-point derivative
-        # precision. Callers fall back to finite linear segments.
         return None
     return tangents if all(math.isfinite(value) for value in tangents) else None
 
@@ -743,7 +649,6 @@ def _sample(times: list[float], values: list[float], time: float,
 
 
 def _parse_keyframes(raw_keys: Any, version: int) -> list[Keyframe]:
-    """Parse one camera's saved keyframe list (validated later by Project)."""
     keyframes: list[Keyframe] = []
     for i, raw in enumerate(_array(raw_keys, "Camera keyframes")):
         key = _object(raw, f"Camera keyframe {i}")
@@ -785,9 +690,6 @@ def _parse_keyframes(raw_keys: Any, version: int) -> list[Keyframe]:
             except TypeError as exc:
                 raise ValueError(f"Camera keyframe {i} attach has invalid fields") from exc
         try:
-            # No FOV-to-aspect conversion is valid for the unreliable
-            # legacy free-camera FOV controls. Keep the old value as
-            # metadata and start migrated zoom keys at standard aspect.
             pose = {name: key[name] for name in fields if name in key}
             if "source_blend" in key:
                 pose["source_blend"] = key["source_blend"]
@@ -822,28 +724,15 @@ def _parse_keyframes(raw_keys: Any, version: int) -> list[Keyframe]:
     return keyframes
 
 
-# -- multi-camera cut switcher ---------------------------------------------------
-# Camera 0 ("Cam A") is the shot's primary camera: its keys are the saved
-# "keyframes". Extra cameras 1..7 carry their own keys with the same schema.
-# Whichever camera is being edited (``Project.active_camera_id``) keeps its
-# keys in ``Project.keyframes`` so every existing camera tool edits it; its
-# ``ShotCamera`` entry then holds no keys. Saving always writes Cam A's keys
-# as "keyframes".
 MAX_CAMERAS = 8
 CAMERA_LETTERS = "ABCDEFGH"
 CAMERA_NAME_BYTES = 24   # the DLYCUT01 name field, UTF-8 with a NUL
 MAX_CAMERA_CUTS = 32
 CUT_MIN = 0.05
 CUT_TIME_LIMIT = 86400.0
-# The cut-assembled camera holds the outgoing camera for this long before a
-# cut, so the native path (which needs connected segments) switches with one
-# step segment and never blends two cameras.
 CUT_HOLD = 1e-6
-# A cut's incoming blend (CameraCut.blend_s): the cut fades in from the
-# outgoing camera over [start_s, start_s + blend_s], inside its own strip.
 BLEND_MAX = 5.0
 BLEND_EASES = ("linear", "smooth", "ease_in", "ease_out")   # wire ids 0..3
-# Speed curve (Project.speed_keys): shot seconds per output second.
 SPEED_MIN, SPEED_MAX = 0.05, 4.0
 SPEED_EASES = ("linear", "smooth", "step")                  # wire ids 0..2
 MAX_SPEED_KEYS = 64
@@ -851,7 +740,6 @@ SPEED_KEY_GAP = 0.01
 
 
 def blend_weight(ease: str, u: float) -> float:
-    """The incoming camera's weight ``w(u)`` of a cut blend, ``u`` in [0, 1]."""
     u = min(1.0, max(0.0, u))
     if ease == "linear":
         return u
@@ -875,12 +763,6 @@ class ShotCamera:
 
 @dataclass(frozen=True)
 class CameraCut:
-    """One cut strip: ``cam_id`` owns ``[start_s, start_s + duration_s]``.
-
-    ``blend_s`` > 0 blends in from the outgoing camera over the strip's first
-    ``blend_s`` seconds (``blend_ease`` shapes it); 0 is a hard cut, whose ease
-    is always ``"smooth"`` so an unblended cut equals one from an older shot.
-    """
     cam_id: int
     start_s: float
     duration_s: float
@@ -971,8 +853,6 @@ def _parse_cuts(raw: Any, version: int = 0) -> list[CameraCut]:
 
 @dataclass(frozen=True)
 class SpeedKey:
-    """One key of the shot's speed curve: ``speed`` shot seconds per output
-    second at shot time ``time_s``; ``ease`` shapes the segment to the next key."""
     time_s: float
     speed: float
     ease: str = "smooth"
@@ -1015,12 +895,6 @@ def _parse_speed_keys(raw: Any) -> list[SpeedKey]:
 
 @dataclass(frozen=True)
 class CameraChannelSamples:
-    """Immutable camera-only evaluator for a validated batch of graph samples.
-
-    Playback's sampler still owns the interpolation arithmetic. Preparing its
-    inputs once avoids validating the whole shot, evaluating unrelated cvars,
-    and rebuilding the same derivatives at every plotted timestamp.
-    """
     times: tuple[float, ...]
     values: tuple[float, ...]
     interpolation: str
@@ -1028,16 +902,12 @@ class CameraChannelSamples:
     tangents: tuple[float, ...] | None = None
     incoming_tangents: tuple[float, ...] | None = None
     outgoing_tangents: tuple[float, ...] | None = None
-    # Authored camera key eases: the key times and values (Track tables use
-    # sub-knots in ``times``) and each key's ease (None: a legacy segment).
-    # None when no key of the camera carries one.
     key_times: tuple[float, ...] | None = None
     key_values: tuple[float, ...] | None = None
     eases: tuple | None = None
     clamp_ease: bool = False
 
     def eased_segment(self, time: float) -> int | None:
-        """Index of the eased key segment holding ``time``, else None."""
         if self.eases is None:
             return None
         times = self.key_times
@@ -1081,28 +951,16 @@ class Project:
     particles_intensity: float = PARTICLE_INTENSITY_DEFAULT
     objects: list[PlacedObject] = field(default_factory=list)
     weather: WeatherSettings = WEATHER_OFF
-    # dolly.anim_timeline JSON; {} while the timeline holds no track.
     anim_timeline: dict = field(default_factory=dict)
-    # dolly.anim_audio track; None while it holds neither a file nor a marker.
     anim_audio: dict | None = None
-    # dolly.cinema settings; CINEMA_DEFAULT keeps the saved file unchanged.
     cinema: CinemaSettings = CINEMA_DEFAULT
-    # dolly.post_fx settings; POST_FX_DEFAULT (all off) keeps the saved file unchanged.
     post_fx: PostFx = POST_FX_DEFAULT
-    # dolly.fx_filter saved filter (never a solo); FX_FILTER_DEFAULT keeps the
-    # saved file unchanged.
     fx_filter: FxFilter = FX_FILTER_DEFAULT
-    # Multi-camera cut switcher (see ShotCamera). Empty for a single-camera
-    # shot; otherwise one entry per camera, Cam A (id 0) first.
     cameras: list[ShotCamera] = field(default_factory=list)
     camera_cuts: list[CameraCut] = field(default_factory=list)
-    # The camera being edited; its keys are ``keyframes``.
     active_camera_id: int = 0
-    # Speed curve over shot time (dolly.speed_curve); [] plays at a constant 1.0x.
     speed_keys: list[SpeedKey] = field(default_factory=list)
-    # Parametric physical camera rigs (dolly.camera_rigs); [] keeps the saved file unchanged.
     camera_rigs: list[camera_rigs.CameraRig] = field(default_factory=list)
-    # Replay-to-Stage frozen moment provenance (dolly.replay_to_stage); None keeps the saved file unchanged.
     replay_moment: dict[str, Any] | None = None
 
     def validate(self) -> None:
@@ -1180,8 +1038,6 @@ class Project:
         anim_audio.validate(self.anim_audio)
         if not isinstance(self.cinema, CinemaSettings):
             raise ValueError("Cinematography settings are invalid")
-        # A target uid whose object is gone simply resolves to nothing; deleting
-        # an object clears it in the same Undo step (object_picker.remove).
         self.cinema.validate()
         if not isinstance(self.post_fx, PostFx):
             raise ValueError("Post-FX settings are invalid")
@@ -1210,7 +1066,6 @@ class Project:
             seen_ids.add(rig.rig_id)
 
     def _validate_keyframes(self) -> None:
-        """Validate ``keyframes`` (the camera being edited)."""
         _array(self.keyframes, "Camera keyframes")
         for i, key in enumerate(self.keyframes):
             if not isinstance(key, Keyframe):
@@ -1269,7 +1124,6 @@ class Project:
                         )
 
     def _validate_cameras(self) -> None:
-        """The multi-camera fields: camera list, cut strips and the active camera."""
         if not isinstance(self.cameras, list) or len(self.cameras) > MAX_CAMERAS:
             raise ValueError(f"A shot holds at most {MAX_CAMERAS} cameras")
         ids = []
@@ -1296,11 +1150,9 @@ class Project:
                 raise ValueError(f"{camera.name}: {exc}") from exc
         _validate_cuts(self.camera_cuts, ids or [0])
 
-    # -- multi-camera views ------------------------------------------------------
 
     @property
     def multicam(self) -> bool:
-        """Whether the shot uses more than the default single Cam A."""
         return bool(self.camera_cuts) or len(self.cameras) > 1 or (
             len(self.cameras) == 1 and self.cameras[0].name != default_camera_name(0))
 
@@ -1315,7 +1167,6 @@ class Project:
         return camera.name if camera is not None else default_camera_name(cam_id)
 
     def camera_keys(self, cam_id: int) -> list[Keyframe]:
-        """One camera's keys (the active camera's are ``keyframes``)."""
         if cam_id == self.active_camera_id:
             return self.keyframes
         camera = self.camera_entry(cam_id)
@@ -1324,7 +1175,6 @@ class Project:
         return camera.keyframes
 
     def all_camera_keys(self) -> list[Keyframe]:
-        """Every camera's keys, the edited camera's first."""
         keys = list(self.keyframes)
         for camera in self.cameras:
             if camera.id != self.active_camera_id:
@@ -1332,12 +1182,10 @@ class Project:
         return keys
 
     def camera_view(self, cam_id: int) -> "Project":
-        """A single-camera shot evaluating only ``cam_id`` (shared settings)."""
         return replace(self, keyframes=list(self.camera_keys(cam_id)), cameras=[],
                        camera_cuts=[], active_camera_id=0, speed_keys=[], camera_rigs=[])
 
     def with_active_camera(self, cam_id: int) -> "Project":
-        """A copy editing ``cam_id``: its keys move into ``keyframes``."""
         if cam_id not in self.camera_ids():
             raise ValueError("That camera is not in the shot")
         if cam_id == self.active_camera_id:
@@ -1354,7 +1202,6 @@ class Project:
                        active_camera_id=cam_id)
 
     def cut_at(self, time: float) -> CameraCut | None:
-        """The cut strip owning ``time``; a cut owns its end unless the next starts there."""
         starts = [cut.start_s for cut in self.camera_cuts]
         index = bisect_right(starts, time) - 1
         if index < 0:
@@ -1363,7 +1210,6 @@ class Project:
         return cut if time <= cut.end_s + 1e-9 else None
 
     def _playable(self, cam_id: int) -> int | None:
-        """``cam_id`` if it has keys, else Cam A, else any camera with keys."""
         ids = self.camera_ids()
         for candidate in (cam_id, 0, self.active_camera_id, *ids):
             if candidate in ids and self.camera_keys(candidate):
@@ -1371,13 +1217,6 @@ class Project:
         return None
 
     def playback_camera_at(self, time: float) -> int | None:
-        """The camera playback shows at ``time``.
-
-        Without cut strips that is the camera being edited (single-camera
-        shots play exactly as before). With cuts, the strip covering ``time``
-        decides; uncovered time plays Cam A. A camera without keys falls back
-        to Cam A (then to any camera with keys).
-        """
         if not self.camera_cuts:
             return self.active_camera_id if self.keyframes else None
         cut = self.cut_at(time)
@@ -1420,12 +1259,6 @@ class Project:
         return spans
 
     def master_locate(self, time: float) -> tuple[int, int, float]:
-        """``(span index, camera, evaluation time)`` of the cut-assembled camera
-        at ``time`` (span index -1 without cut strips).
-
-        Within :data:`CUT_HOLD` before a cut the outgoing camera holds its
-        pose, exactly like the compiled native path's step segment.
-        """
         spans = self.master_spans()
         if not spans:
             cam = self.playback_camera_at(time)
@@ -1477,12 +1310,6 @@ class Project:
         return blends
 
     def master_pose(self, time: float, cache: dict | None = None) -> dict[str, float]:
-        """The cut-assembled, blended camera fields at ``time`` (no cvars and
-        no validation; the caller validated the shot).
-
-        ``cache`` (optional, reused across calls of one sampling pass) keeps
-        each camera's prepared channel tables and the span / blend layout.
-        """
         if cache is None:
             cache = {}
         if not self.camera_cuts:
@@ -1535,7 +1362,6 @@ class Project:
         return outgoing + weight * (incoming - outgoing)
 
     def _master_channel(self, cache: dict, cam: int, name: str, at: float) -> float:
-        """One camera's channel at its own time ``at`` (cached tables)."""
         key = ("channel", cam, name)
         samples = cache.get(key)
         if samples is None:
@@ -1549,24 +1375,19 @@ class Project:
         return samples if isinstance(samples, float) else samples.evaluate(at)
 
     def master_camera_at(self, time: float) -> tuple[int, float]:
-        """``(camera, evaluation time)`` of the cut-assembled camera at ``time``
-        (the camera's own time; see :meth:`master_locate`)."""
         _index, cam, at = self.master_locate(time)
         return cam, at
 
     @property
     def duration(self) -> float:
-        """Last authored timestamp, including independent cvar tracks."""
         ends = [self.keyframes[-1].time] if self.keyframes else [0.0]
         ends.extend(track.keys[-1].time for track in self.tracks if track.keys)
-        # A multi-camera shot runs until its last camera key or cut strip.
         ends.extend(camera.keyframes[-1].time for camera in self.cameras
                     if camera.id != self.active_camera_id and camera.keyframes)
         ends.extend(cut.end_s for cut in self.camera_cuts)
         return float(max(ends))
 
     def shot_duration(self) -> float:
-        """Playable shot length, including active Anim timeline content on tripod shots."""
         end = self.duration
         anim_end = anim_timeline.content_end(self.anim_timeline) if self.anim_timeline else 0.0
         return float(max(end, anim_end))
@@ -1584,8 +1405,6 @@ class Project:
         return False
 
     def playable_copy(self) -> "Project":
-        """A standalone copy ready for compilation/recording; extends a 1-key
-        tripod shot with an active Anim timeline into a matching 2-key hold."""
         copied = Project.from_dict(self.to_dict())
         if len(copied.keyframes) == 1 and not copied.camera_cuts:
             span = copied.shot_duration()
@@ -1595,15 +1414,6 @@ class Project:
         return copied
 
     def retime(self, tick_rate: float) -> None:
-        """Reinterpret every authored time at a corrected replay tick rate.
-
-        Replay-timed captures are authored as ``(replay tick - start tick) /
-        rate``. When the loaded replay uses a different rate (its own
-        CDemoFileInfo is authoritative), stored times are scaled by
-        ``old_rate / new_rate`` and the project adopts the new rate. Camera keys
-        and cvar tracks share one shot timeline, so all times and source-arrival
-        durations move together. Attach smoothing uses rendered time instead.
-        """
         rate = _finite(tick_rate, "Tick rate")
         if rate <= 0:
             raise ValueError("Tick rate must be positive")
@@ -1617,8 +1427,6 @@ class Project:
                 raise ValueError(
                     f"Retiming to {rate:g} ticks/second would stretch camera {index + 1:02d}'s source blend "
                     f"to {key.source_blend * factor:.1f} s, past the 10 s limit. Shorten that blend first.")
-            # Derivatives use seconds, including while authored handles are
-            # dormant in Linear or Spline. Preserve their replay-time shape.
             tangents = {
                 channel: (CameraTangent(tangent.mode,
                                         _finite(tangent.incoming / factor, "Incoming camera slope"),
@@ -1630,9 +1438,7 @@ class Project:
                                 source_blend=key.source_blend * factor))
         tracks = [replace(track, keys=[replace(key, time=key.time * factor) for key in track.keys])
                   for track in self.tracks]
-        # The animation timeline runs on the same shot seconds.
         anim = anim_timeline.retime(self.anim_timeline, factor)
-        # Every other camera and the cut strips move with the shot clock.
         cameras = []
         for camera in self.cameras:
             if camera.id == self.active_camera_id or not camera.keyframes:
@@ -1688,14 +1494,12 @@ class Project:
         self.tick_rate = rate
 
     def camera_channel_samples(self, name: str) -> CameraChannelSamples:
-        """Prepare an immutable graph evaluator without changing the project."""
         self.validate()
         if not self.keyframes:
             raise ValueError("Add a camera keyframe before evaluating the shot")
         return self._camera_channel_samples(name)
 
     def _camera_channel_samples(self, name: str) -> CameraChannelSamples:
-        """Prepare a channel after the caller has validated this project."""
         fields = CAMERA_FIELDS + (("lens_scale",) if any(k.lens_scale is not None for k in self.keyframes) else ())
         if name not in fields:
             raise KeyError(name)
@@ -1723,8 +1527,6 @@ class Project:
             return CameraChannelSamples(table.times, table.values[axis], "track", False,
                                         table.derivatives[axis])
         if interpolation == "track":
-            # Track only shapes the position of a multi-camera shot. Rotation,
-            # and a shot with one camera, use the bounded Smooth curves.
             interpolation = "smooth"
         if interpolation not in ("step", "linear") and (len(times) > 2 or (authored and len(times) > 1)):
             derivatives = _auto_tangents(times, values, interpolation, monotone)
@@ -1771,7 +1573,6 @@ class Project:
         return self.keyframes[index]
 
     def camera_tangent(self, index: int, channel: str) -> CameraTangent:
-        """Return the saved intent; an absent entry is automatic motion."""
         return self._camera_tangent_key(index, channel).tangents.get(channel, CameraTangent())
 
     def camera_tangent_slopes(self, index: int, channel: str) -> tuple[float, float]:
@@ -1784,7 +1585,6 @@ class Project:
         self._camera_tangent_key(index, channel)
         samples = self.camera_channel_samples(channel)
         if samples.interpolation == "track":
-            # Track samples use sub-knots; each key time is one of them.
             knot = samples.times.index(float(self.keyframes[index].time))
             return samples.tangents[knot], samples.tangents[knot]
         if samples.incoming_tangents is not None:
@@ -1803,11 +1603,6 @@ class Project:
 
     def set_camera_tangent(self, index: int, channel: str, mode: str, *,
                            incoming: float | None = None, outgoing: float | None = None) -> bool:
-        """Set saved intent without switching interpolation; return whether it changed.
-
-        Validation completes before any mutation. Selecting Auto removes the
-        optional metadata so an otherwise unedited shot keeps its old format.
-        """
         key = self._camera_tangent_key(index, channel)
         tangent = CameraTangent(mode, incoming, outgoing)
         _validate_camera_tangent(tangent, "Camera tangent")
@@ -1842,7 +1637,6 @@ class Project:
         self.validate()
         time = _finite(time, "Evaluation time")
         if self.camera_cuts:
-            # Cut strips: the cut-assembled camera, switching instantly.
             return self._evaluate_master(time)
         if not self.keyframes:
             raise ValueError("Add a camera keyframe before evaluating the shot")
@@ -1857,13 +1651,11 @@ class Project:
         return any(key.lens_scale is not None for key in self.all_camera_keys())
 
     def _evaluate_master(self, time: float) -> dict[str, Any]:
-        """The cut-assembled camera of an already validated shot at ``time``."""
         result: dict[str, Any] = self.master_pose(time)
         result["cvars"] = self._evaluate_cvars(time)
         return result
 
     def _evaluate_cvars(self, time: float) -> dict[str, CvarValue]:
-        """Evaluate the cvar channels for an already validated shot and time."""
         cvars = {name: validate_cvar_value(name, value) for name, value in self.setup_values.items()}
         for track in self.tracks:
             if track.keys:
@@ -1900,86 +1692,46 @@ class Project:
                           self.particles_intensity != PARTICLE_INTENSITY_DEFAULT)
         if particles_used:
             version = PARTICLE_FORMAT_VERSION
-        if any(k.lens_scale is not None for k in self.keyframes):
-            version = LENS_FORMAT_VERSION
-            particles_used = True  # New-format files include the existing optional-setting schema.
-        if self.interpolation == "spline":
-            version = SPLINE_FORMAT_VERSION
-            particles_used = True  # New-format files include the existing optional-setting schema.
-        if any(_authored_tangents(key) for key in self.keyframes):
-            version = TANGENTS_FORMAT_VERSION
-            particles_used = True
-        if any(key.attach is not None and (key.attach.orientation_mode == "rigid" or
-                                           key.attach.lock_vertical_aim)
-               for key in self.keyframes):
-            version = RIGID_ATTACH_FORMAT_VERSION
-            particles_used = True
-        # Weather is written only when a preset is on (or the shot's sky and fog layer,
-        # wet ground or Lens Rain are used), so a shot without it keeps the older format
-        # earlier editors open. Lens Rain counts on its own: with the preset off its
-        # settings would otherwise be dropped on save.
         weather_used = (self.weather.enabled or self.weather.atmosphere_used
                         or self.weather.wet_ground > 0.0 or self.weather.lens_used)
-        if weather_used:
-            version = WEATHER_FORMAT_VERSION
-            particles_used = True
-        if self.interpolation == "track":
-            version = TRACK_FORMAT_VERSION
-            particles_used = True
-        # Scene sandbox is the newest object record: it wins over every earlier
-        # feature version because its placed objects carry the extra fields.
-        if self.objects:
-            version = SANDBOX_FORMAT_VERSION
-            particles_used = True
         anim = anim_timeline.validate(self.anim_timeline)
-        if anim:
-            version = ANIM_FORMAT_VERSION
-            particles_used = True
         cinema_used = self.cinema != CINEMA_DEFAULT
-        if cinema_used:
-            version = CINEMA_FORMAT_VERSION
-            particles_used = True
-        if anim.get("fx"):
-            version = STAGE_FX_FORMAT_VERSION
-            particles_used = True
         multicam = self.multicam
-        if multicam:
-            version = MULTICAM_FORMAT_VERSION
-            particles_used = True
-        if any(_ease_authored(key) for key in self.all_camera_keys()):
-            version = EASE_FORMAT_VERSION
-            particles_used = True
         audio = anim_audio.validate(self.anim_audio)
-        if audio:
-            version = ANIM_AUDIO_FORMAT_VERSION
-            particles_used = True
         warmup_custom = abs(float(self.warmup_seconds) - WARMUP_SECONDS_DEFAULT) > 1e-9
-        if warmup_custom:
-            version = WARMUP_FORMAT_VERSION
-            particles_used = True
         post_fx_used = self.post_fx != POST_FX_DEFAULT
-        if post_fx_used:
-            version = POST_FX_FORMAT_VERSION
-            particles_used = True
         fx_filter_used = self.fx_filter.saved != FX_FILTER_DEFAULT
-        if fx_filter_used:
-            version = FX_FILTER_FORMAT_VERSION
-            particles_used = True
         timing_used = bool(self.speed_keys) or any(cut.blend_s > 0 for cut in self.camera_cuts)
-        if timing_used:
-            version = SPEED_BLEND_FORMAT_VERSION
-            particles_used = True
         rigs_used = bool(self.camera_rigs)
-        if rigs_used:
-            version = CAMERA_RIG_FORMAT_VERSION
-            particles_used = True
         replay_moment_data = None
         if self.replay_moment is not None:
             from .replay_to_stage import validate_replay_moment_metadata
             replay_moment_data = validate_replay_moment_metadata(self.replay_moment)
-        if replay_moment_data:
-            version = REPLAY_MOMENT_FORMAT_VERSION
-            particles_used = True
+        for used, fmt_ver in (
+            (any(k.lens_scale is not None for k in self.keyframes), LENS_FORMAT_VERSION),
+            (self.interpolation == "spline", SPLINE_FORMAT_VERSION),
+            (any(_authored_tangents(key) for key in self.keyframes), TANGENTS_FORMAT_VERSION),
+            (any(key.attach is not None and (key.attach.orientation_mode == "rigid" or key.attach.lock_vertical_aim)
+                 for key in self.keyframes), RIGID_ATTACH_FORMAT_VERSION),
+            (weather_used, WEATHER_FORMAT_VERSION),
+            (self.interpolation == "track", TRACK_FORMAT_VERSION),
+            (bool(self.objects), SANDBOX_FORMAT_VERSION),
+            (bool(anim), ANIM_FORMAT_VERSION),
+            (cinema_used, CINEMA_FORMAT_VERSION),
+            (bool(anim.get("fx")), STAGE_FX_FORMAT_VERSION),
+            (multicam, MULTICAM_FORMAT_VERSION),
+            (any(_ease_authored(key) for key in self.all_camera_keys()), EASE_FORMAT_VERSION),
+            (bool(audio), ANIM_AUDIO_FORMAT_VERSION),
+            (warmup_custom, WARMUP_FORMAT_VERSION),
+            (post_fx_used, POST_FX_FORMAT_VERSION),
+            (fx_filter_used, FX_FILTER_FORMAT_VERSION),
+            (timing_used, SPEED_BLEND_FORMAT_VERSION),
+            (rigs_used, CAMERA_RIG_FORMAT_VERSION),
+            (bool(replay_moment_data), REPLAY_MOMENT_FORMAT_VERSION),
+        ):
+            if used:
+                version = fmt_ver
+                particles_used = True
         return {
             "format": FORMAT_NAME,
             "version": version,
@@ -2043,50 +1795,32 @@ class Project:
                 or not 1 <= version <= LATEST_FORMAT_VERSION:
             raise ValueError(f"Unsupported project version: {version!r}; expected 1 through "
                              f"{LATEST_FORMAT_VERSION}")
-        allowed = ("format", "version", "name", "interpolation", "rotation_mode",
-                   "start_tick", "tick_rate", "setup_values", "keyframes", "tracks")
-        if version >= FORMAT_VERSION:
-            allowed += ("standard_aspect", "lens_interpolation")
-            for required in ("standard_aspect", "lens_interpolation"):
-                if required not in obj:
-                    raise ValueError(f"Project version {version} is missing required field: {required}")
-        if version >= CONFETTI_FORMAT_VERSION:
-            allowed += ("confetti_enabled", "confetti_spawn_height",
-                        "confetti_despawn_on_ground")
-            for required in ("confetti_enabled", "confetti_spawn_height",
-                             "confetti_despawn_on_ground"):
-                if required not in obj:
-                    raise ValueError(f"Project version {version} is missing required field: {required}")
-        if version >= PARTICLE_FORMAT_VERSION:
-            allowed += ("particles_preset", "particles_intensity")
-            for required in ("particles_preset", "particles_intensity"):
-                if required not in obj:
-                    raise ValueError(f"Project version {version} is missing required field: {required}")
-        if version >= OBJECTS_FORMAT_VERSION:
-            allowed += ("objects",)
-        if version >= WEATHER_FORMAT_VERSION:
-            allowed += ("weather",)
-        if version >= ANIM_FORMAT_VERSION:
-            allowed += ("anim_timeline",)
-        if version >= CINEMA_FORMAT_VERSION:
-            allowed += ("cinema",)
-        if version >= MULTICAM_FORMAT_VERSION:
-            allowed += ("cameras", "camera_cuts", "active_camera")
-        if version >= ANIM_AUDIO_FORMAT_VERSION:
-            allowed += ("anim_audio",)
-        if version >= WARMUP_FORMAT_VERSION:
-            allowed += ("warmup_seconds",)
-        if version >= POST_FX_FORMAT_VERSION:
-            allowed += ("post_fx",)
-        if version >= FX_FILTER_FORMAT_VERSION:
-            allowed += ("fx_filter",)
-        if version >= SPEED_BLEND_FORMAT_VERSION:
-            allowed += ("speed_keys",)
-        if version >= CAMERA_RIG_FORMAT_VERSION:
-            allowed += ("camera_rigs",)
-        if version >= REPLAY_MOMENT_FORMAT_VERSION:
-            allowed += ("replay_moment",)
-        _members(obj, allowed, "project")
+        allowed = ["format", "version", "name", "interpolation", "rotation_mode",
+                   "start_tick", "tick_rate", "setup_values", "keyframes", "tracks"]
+        for min_ver, fields, required in (
+            (FORMAT_VERSION, ("standard_aspect", "lens_interpolation"), True),
+            (CONFETTI_FORMAT_VERSION, ("confetti_enabled", "confetti_spawn_height", "confetti_despawn_on_ground"), True),
+            (PARTICLE_FORMAT_VERSION, ("particles_preset", "particles_intensity"), True),
+            (OBJECTS_FORMAT_VERSION, ("objects",), False),
+            (WEATHER_FORMAT_VERSION, ("weather",), False),
+            (ANIM_FORMAT_VERSION, ("anim_timeline",), False),
+            (CINEMA_FORMAT_VERSION, ("cinema",), False),
+            (MULTICAM_FORMAT_VERSION, ("cameras", "camera_cuts", "active_camera"), False),
+            (ANIM_AUDIO_FORMAT_VERSION, ("anim_audio",), False),
+            (WARMUP_FORMAT_VERSION, ("warmup_seconds",), False),
+            (POST_FX_FORMAT_VERSION, ("post_fx",), False),
+            (FX_FILTER_FORMAT_VERSION, ("fx_filter",), False),
+            (SPEED_BLEND_FORMAT_VERSION, ("speed_keys",), False),
+            (CAMERA_RIG_FORMAT_VERSION, ("camera_rigs",), False),
+            (REPLAY_MOMENT_FORMAT_VERSION, ("replay_moment",), False),
+        ):
+            if version >= min_ver:
+                allowed.extend(fields)
+                if required:
+                    for field in fields:
+                        if field not in obj:
+                            raise ValueError(f"Project version {version} is missing required field: {field}")
+        _members(obj, tuple(allowed), "project")
         keyframes = _parse_keyframes(obj.get("keyframes", []), version)
         tracks: list[CvarTrack] = []
         for i, raw in enumerate(_array(obj.get("tracks", []), "Cvar tracks")):
@@ -2169,7 +1903,6 @@ class Project:
         return project
 
     def _validate_cameras_saved(self) -> None:
-        """Checks of a saved camera list before the active camera moves in."""
         ids = [camera.id for camera in self.cameras]
         if self.camera_cuts and not ids:
             ids = [0]
@@ -2177,7 +1910,6 @@ class Project:
             raise ValueError("Cameras must start with Cam A and have unique, ascending ids")
 
     def save(self, path: str | Path) -> None:
-        """Write validated JSON atomically beside the destination."""
         import os
         import tempfile
 
@@ -2193,13 +1925,13 @@ class Project:
                 handle.write(encoded)
                 handle.flush()
                 os.fsync(handle.fileno())
-            replace_retrying(temporary, destination)  # OneDrive or a scanner may hold the shot briefly.
+            replace_retrying(temporary, destination)
         finally:
             if temporary is not None:
                 try:
                     Path(temporary).unlink(missing_ok=True)
                 except OSError:
-                    pass  # Retain a private leftover without hiding the save result.
+                    pass
 
     @classmethod
     def load(cls, path: str | Path) -> "Project":
@@ -2207,7 +1939,6 @@ class Project:
 
     @classmethod
     def load_versioned(cls, path: str | Path) -> tuple["Project", int]:
-        """Return a validated shot and its version from one bounded JSON snapshot."""
         def reject_constant(value: str) -> None:
             raise ValueError(f"Non-finite JSON number is not permitted: {value}")
 

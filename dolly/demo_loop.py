@@ -21,9 +21,7 @@ from . import demo_workspace
 
 LOG = logging.getLogger("dolly")
 
-# A Resume offer expires after this much wall time.
 RESUME_OFFER_SECONDS = 30.0
-# Player POV and bone-camera takes are bounded like their own duration field.
 POV_MIN_SECONDS = 0.1
 POV_MAX_SECONDS = 120.0
 STAGE_REFUSAL = "A live stage has no replay to loop."
@@ -35,17 +33,6 @@ def format_duration(seconds: float) -> str:
 
 def range_export_window(source, *, in_tick, out_tick, tick_rate, start_tick=None, duration=None,
                         speed_map=None):
-    """What "Use In/Out range" records for a camera ``source``.
-
-    ``source`` is ``"pov"`` (Player POV), ``"bone"`` (a single attached camera)
-    or ``"path"`` (the shot's camera path). Returns a dict with ``ok`` and
-    either ``reason`` or the window: ``start_tick`` / ``seconds`` for POV and
-    bone takes, ``t0`` / ``t1`` (shot seconds) for a camera path. A camera
-    path with a speed curve (``speed_map``, ``dolly.speed_curve``) also gets
-    ``out_seconds``, the window's output length ``out_time(t1) -
-    out_time(t0)``; ``seconds`` stays shot (replay) seconds, so the replay
-    tick bounds remain ``[in_tick, out_tick]``.
-    """
     if in_tick is None or out_tick is None or out_tick - in_tick < demo_workspace.MIN_LOOP_TICKS:
         return {"ok": False, "reason": "Set In ([) and Out (]) first."}
     if not tick_rate or not math.isfinite(float(tick_rate)) or tick_rate <= 0:
@@ -72,7 +59,6 @@ def range_export_window(source, *, in_tick, out_tick, tick_rate, start_tick=None
 
 
 class DemoWorkspaceMixin:
-    """Mixed into ``Controller`` ahead of ``FastReplayMixin``."""
 
     _ws = None
     _ws_key = ""
@@ -85,7 +71,6 @@ class DemoWorkspaceMixin:
     _resume_offer_at = 0.0
     _export_loop_range = False
 
-    # Compatibility: the pre-B-12 attribute name ------------------------------------
 
     @property
     def _demo_workspace(self):
@@ -95,7 +80,6 @@ class DemoWorkspaceMixin:
     def _demo_workspace(self, value):
         self._ws = value
 
-    # Session -----------------------------------------------------------------------
 
     def _ws_message(self, text):
         message = getattr(self, "_message", None)
@@ -109,7 +93,6 @@ class DemoWorkspaceMixin:
         return self._ws_state == "newer" or not self._ws_key
 
     def open_demo_workspace(self, demo, *, sha256=""):
-        """Open ``demo``'s workspace. Re-opening the same replay keeps it in memory."""
         if getattr(self, "_stage_map", None) or not demo:
             return
         path = Path(demo)
@@ -121,8 +104,6 @@ class DemoWorkspaceMixin:
                 self._ws = demo_workspace.with_demo(self._ws, sha256=sha256)
             return
         if collision:
-            # Discard the wrongly-loaded workspace without checkpointing Demo B's
-            # metadata back into Demo A's <key>.json.
             self._ws, self._ws_key, self._ws_state, self._ws_demo = None, "", "missing", None
             self._reset_loop_session()
         else:
@@ -206,8 +187,6 @@ class DemoWorkspaceMixin:
         return int(total) if total else None
 
     def checkpoint_demo_workspace(self):
-        """Record the displayed tick as ``last_tick`` and save (an F9 handoff,
-        a replay switch, disconnect or app close)."""
         if self._ws is None or self._ws_read_only():
             return
         tick, total = self._current_replay_tick()
@@ -220,7 +199,6 @@ class DemoWorkspaceMixin:
         self._save()
 
     def close_demo_workspace(self):
-        """Save ``last_tick`` and forget the workspace."""
         if self._ws is None:
             return
         try:
@@ -263,7 +241,6 @@ class DemoWorkspaceMixin:
             self._export_loop_range = False
         return self._ws
 
-    # Loop region -------------------------------------------------------------------
 
     def _loop_tick(self, tick):
         if tick is None:
@@ -280,7 +257,6 @@ class DemoWorkspaceMixin:
         return self.demo_workspace_status()
 
     def set_loop_in(self, tick=None):
-        """Set (or, with None, clear) the loop In point."""
         tick = self._loop_tick(tick)
         ws = self._mutate(lambda w: demo_workspace.with_loop(w, in_tick=tick,
                                                              total_ticks=self._ws_total_ticks()))
@@ -315,8 +291,6 @@ class DemoWorkspaceMixin:
         return self._after_loop_change("Loop region cleared.")
 
     def _clamped_loop(self):
-        """In-memory loop bounds clamped to the open replay's total_ticks
-        without rewriting the saved file on disk."""
         ws = self._ws
         if ws is None:
             return None, None, False
@@ -341,7 +315,6 @@ class DemoWorkspaceMixin:
                     and not getattr(self, "_stage_map", None))
 
     def _apply_loop(self):
-        """Tell the live engine the effective loop (idempotent)."""
         fast = getattr(self, "_fast", None)
         if fast is None or not getattr(fast, "attached", False):
             return False
@@ -370,7 +343,6 @@ class DemoWorkspaceMixin:
 
     @contextmanager
     def _loop_suspended(self):
-        """Hold the loop off (nests); ``ws.loop_enabled`` is untouched."""
         self._loop_hold += 1
         self._apply_loop_quietly()
         try:
@@ -380,7 +352,6 @@ class DemoWorkspaceMixin:
             self._apply_loop_quietly()
 
     def _hold_loop_for_play(self):
-        """``play()``'s hold: taken at the start, released when the take ends."""
         self._resume_offer = None
         if self._play_loop_held:
             return
@@ -395,7 +366,6 @@ class DemoWorkspaceMixin:
         self._loop_hold = max(0, self._loop_hold - 1)
         self._apply_loop_quietly()
 
-    # Bookmarks, notes, shots, filters ---------------------------------------------
 
     def set_demo_marker(self, tick, label="", color=0):
         tick = self._loop_tick(tick)
@@ -413,7 +383,6 @@ class DemoWorkspaceMixin:
         return self.fast_replay_status()
 
     def add_demo_marker(self, tick, label=""):
-        """The tk panel's bookmark button (pre-B-12 name)."""
         self.set_demo_marker(tick, label)
         return self.fast_replay_status()
 
@@ -425,7 +394,6 @@ class DemoWorkspaceMixin:
         return self.fast_replay_status()
 
     def record_demo_linked_shot(self, shot_path):
-        """Push a saved shot to the replay's recent shots."""
         if self._ws is None or self._ws_read_only() or not shot_path:
             return
         updated = demo_workspace.with_recent_shot(demo_workspace.without_missing_shots(self._ws), shot_path)
@@ -434,7 +402,6 @@ class DemoWorkspaceMixin:
             self._save()
 
     def remember_demo_fx_filter(self, fx):
-        """Mirror the shot's saved FX filter (never a solo) into the workspace."""
         if self._ws is None or self._ws_read_only() or getattr(self, "_stage_map", None):
             return False
         try:
@@ -458,10 +425,8 @@ class DemoWorkspaceMixin:
             self._ws = updated
             self._save()
 
-    # Pre-B-12 entry points (tk panel, gui) -----------------------------------------
 
     def set_replay_loop(self, enabled, in_tick=0, out_tick=0):
-        """The tk panel's Loop row: both points and the toggle at once."""
         in_tick, out_tick = int(in_tick or 0), int(out_tick or 0)
         if in_tick or out_tick:
             if in_tick and out_tick:
@@ -478,7 +443,6 @@ class DemoWorkspaceMixin:
         return self.fast_replay_status()
 
     def _load_demo_workspace(self, fast):
-        """Attach: open the workspace with the stream's SHA-256, then apply it."""
         demo = getattr(self, "_demo", None)
         if demo:
             self.open_demo_workspace(demo, sha256=str((getattr(fast, "info", None) or {}).get("sha256") or ""))
@@ -508,7 +472,6 @@ class DemoWorkspaceMixin:
             except FastReplayError:
                 LOG.debug("Could not restore the shot's FX filter", exc_info=True)
 
-    # Range export ------------------------------------------------------------------
 
     def set_export_loop_range(self, enabled):
         if enabled:
@@ -519,13 +482,11 @@ class DemoWorkspaceMixin:
         return self.demo_workspace_status()
 
     def loop_export_window(self):
-        """``(in_tick, out_tick)`` while "Use In/Out range" is on, else None."""
         in_t, out_t, complete = self._clamped_loop()
         if not self._export_loop_range or not complete or getattr(self, "_stage_map", None):
             return None
         return int(in_t), int(out_t)
 
-    # Resume offer ------------------------------------------------------------------
 
     def dismiss_demo_resume(self):
         self._resume_offer = None
@@ -543,10 +504,8 @@ class DemoWorkspaceMixin:
             return None
         return int(offer)
 
-    # Status ------------------------------------------------------------------------
 
     def demo_workspace_status(self) -> dict:
-        """What the Kara transport, the Export drawer and the Library show."""
         ws = self._ws
         stage = bool(getattr(self, "_stage_map", None))
         if ws is None or stage:

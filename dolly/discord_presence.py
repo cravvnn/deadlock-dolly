@@ -9,7 +9,7 @@ import time
 from . import __version__
 from .discord_ipc import DiscordRpc
 
-APPLICATION_ID = "1564091346917138512"  # Public application identity; never a token.
+APPLICATION_ID = "1564091346917138512"
 UPDATE_INTERVAL = 15.0
 RECONNECT_INTERVAL = 30.0
 LOG = logging.getLogger("dolly")
@@ -22,7 +22,6 @@ class Activity:
 
 
 def activity_for(status, video, *, cameras=0, processing_players=False):
-    """Build a whitelist of phrases, never forwarding logs, paths or names."""
     if processing_players:
         return Activity("Processing the Players layer")
     state = video.get("state")

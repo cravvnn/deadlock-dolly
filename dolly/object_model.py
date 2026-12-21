@@ -47,13 +47,7 @@ DEFAULT_OUTER_CONE = 42.0
 DEFAULT_SOFTNESS = 0.0
 KINDS = ("prop", "light", "plume", "fog_volume")
 LIGHT_TYPES = ("omni", "spot", "directional", "ortho", "barn")
-# A retired directional / ortho "light_mode" (Both | Reflections | Diffuse):
-# Source 2's dynamic light binner ignores that split on live lights. Shots
-# saved with it still load; the key is accepted and dropped.
 RETIRED_LIGHT_MODES = ("both", "reflections_only", "diffuse_only")
-# The barn-backed lights' "Soft reflection" look (scene_sandbox.hpp
-# kSoftReflectionSoftness / kSoftReflectionIntensityCap): a broad luminaire
-# at a subtler intensity, capped so a repeat click changes nothing.
 SOFT_REFLECTION_SOFTNESS = 0.85
 SOFT_REFLECTION_INTENSITY_CAP = 1.5
 # Barn-backed lights (omni, spot, barn): an independent vertical barn-door
@@ -62,10 +56,6 @@ SOFT_REFLECTION_INTENSITY_CAP = 1.5
 SOFT_Y_MIN, SOFT_Y_MAX = 0.0, 1.0
 LUMINAIRE_SCALE_MIN, LUMINAIRE_SCALE_MAX = 0.1, 10.0
 DEFAULT_LUMINAIRE_SCALE = 1.0
-# Volumetric plumes (library id "plume"): a GPU smoke / steam emitter drawn by
-# the weather pass. The light fields carry its look: ``intensity`` is the
-# density, ``radius`` the plume radius, ``outer_cone`` the jet cone half-angle
-# (89.5 = omnidirectional) and ``softness`` the jet speed / PLUME_JET_MAX.
 PLUME_DENSITY_MIN, PLUME_DENSITY_MAX = 0.0, 4.0
 PLUME_RADIUS_MIN, PLUME_RADIUS_MAX = 32.0, 2048.0
 PLUME_CONE_MIN, PLUME_CONE_MAX = 5.0, 89.5
@@ -82,15 +72,11 @@ _SANDBOX_FIELDS = ("kind", "name", "light_type", "color", "intensity", "radius",
                    "visible", "uid", "rig_pose", "attach_uid", "attach_bone", "softness",
                    "volumetric_fog", "soft_y", "luminaire_scale", "attach_camera",
                    "natural_falloff", "fog_height_falloff")
-# Stock model folders whose skinned models are posable characters (heroes, their
-# work-in-progress and staging variants, NPCs). A model here that turns out to
-# carry no character skeleton is spawned as an ordinary static prop.
 CHARACTER_PREFIXES = ("models/heroes/", "models/heroes_wip/", "models/heroes_staging/",
                       "models/npc/", "models/npc_units/")
 
 
 def is_hero_prop_model(model) -> bool:
-    """Whether ``model`` is one of the curated held hero weapon/accessory props."""
     if not isinstance(model, str) or not model:
         return False
     from . import hero_props
@@ -99,7 +85,6 @@ def is_hero_prop_model(model) -> bool:
 
 
 def is_character_model(model) -> bool:
-    """Whether a stock model path is a (possibly) riggable character."""
     if not isinstance(model, str):
         return False
     low = model.replace("\\", "/").casefold()
@@ -107,8 +92,6 @@ def is_character_model(model) -> bool:
         low = "models/" + low[len("models/dolly_stock/"):]
     if not low.startswith(CHARACTER_PREFIXES):
         return False
-    # Exclude boneless static UI/helper meshes living inside hero folders
-    # (e.g. models/heroes_wip/familiar/helper/familiar_helper_hero_select.vmdl_c).
     if "/helper/" in low or "_hero_select" in low:
         return False
     return not is_hero_prop_model(low)
@@ -121,8 +104,6 @@ class PlacedObject:
     position: list[float] = field(default_factory=lambda: [0.0, 0.0, 0.0])
     angles: list[float] = field(default_factory=lambda: [0.0, 0.0, 0.0])
     scale: float = 1.0
-    # Scene sandbox fields (Milestone 1). ``kind`` empty means "infer from the
-    # library id"; ``to_dict`` always writes the resolved value.
     kind: str = ""
     name: str = ""
     light_type: str = "spot"
@@ -131,39 +112,23 @@ class PlacedObject:
     radius: float = DEFAULT_RADIUS
     inner_cone: float = DEFAULT_INNER_CONE
     outer_cone: float = DEFAULT_OUTER_CONE
-    # Light softness 0..1 (Blender's light radius / spot blend): a softer
-    # range fade, a larger luminaire, feathered barn doors and spot edges.
-    # Omitted from the saved JSON while 0, so older shots stay byte-identical.
     softness: float = DEFAULT_SOFTNESS
     cast_shadows: bool = True
     include_in_players: bool = False
     visible: bool = True
     uid: int = 0
-    # Riggable characters only (see dolly/rig_pose.py); empty for every other
-    # object, and omitted from the saved JSON while empty.
     rig_pose: dict = field(default_factory=dict)
-    # Hero extra props: the character uid and attach point this prop rides
-    # on (0 and "" for a free-standing object).
     attach_uid: int = 0
     attach_bone: str = ""
-    # Barn-backed lights only (omni, spot, barn), each omitted from the saved
-    # JSON while at its default so older shots stay byte-identical:
-    # ``volumetric_fog`` lets the light scatter in the map's volumetric fog
-    # (row flag 256); ``soft_y`` is an independent vertical barn-door feather
-    # (None = linked to ``softness``); ``luminaire_scale`` scales the source.
     volumetric_fog: bool = False
     soft_y: float | None = None
     luminaire_scale: float = DEFAULT_LUMINAIRE_SCALE
-    # Camera-mounted lights (B-05) and natural inverse-square falloff (B-09),
-    # each omitted from saved JSON while False so older shots stay byte-identical.
     attach_camera: bool = False
     natural_falloff: bool = False
-    # Localized fog volume height falloff (0..1); omitted for non-fog objects.
     fog_height_falloff: float = FOG_DEFAULT_HEIGHT_FALLOFF
 
     @property
     def resolved_kind(self) -> str:
-        """``"light"`` / ``"plume"`` for those library entries, else ``"prop"``."""
         if self.kind in KINDS:
             return self.kind
         return _inferred_kind(self.library_id)
@@ -186,8 +151,6 @@ class PlacedObject:
 
     @property
     def is_character(self) -> bool:
-        # Characters stay riggable even when parented onto another object (e.g. a
-        # hero riding a car); curated held hero props are excluded by is_character_model.
         return not self.is_light and not self.is_plume and not self.is_fog_volume and is_character_model(self.model)
 
     def validate(self, label: str = "Object") -> None:
@@ -331,7 +294,6 @@ class PlacedObject:
             raise ValueError("Object entry must be a JSON object")
         allowed = set(_LEGACY_FIELDS) | set(_SANDBOX_FIELDS)
         if "light_mode" in value:
-            # Retired: a known value is dropped, anything else is still refused.
             if value["light_mode"] not in RETIRED_LIGHT_MODES:
                 raise ValueError("Invalid object entry: unknown light mode")
             value = {name: item for name, item in value.items() if name != "light_mode"}
@@ -349,7 +311,6 @@ class PlacedObject:
                 if name in value:
                     fields[name] = list(value[name]) if name == "color" else value[name]
             if "rig_pose" in fields:
-                # Pre-Posed | Bind shots with authored layers load as Posed.
                 fields["rig_pose"] = rig_pose.upgrade_legacy(fields["rig_pose"])
             if "light_type" not in fields:
                 fields["light_type"] = light_type_for(value["library_id"])
@@ -395,7 +356,6 @@ def _number(value, low: float, high: float, label: str) -> float:
 
 
 def _model_path(value: str, label: str) -> None:
-    """A stock compiled model path: relative, forward slashes, ``.vmdl_c``."""
     from pathlib import PurePosixPath
     pure = PurePosixPath(value)
     if (not value.casefold().endswith(".vmdl_c") or pure.is_absolute()
@@ -467,8 +427,6 @@ def assign_uids(objects) -> None:
         seen.add(uid)
 
 
-# -- Colour temperature --------------------------------------------------------
-
 KELVIN_MIN, KELVIN_MAX = 2000.0, 10000.0
 KELVIN_DEFAULT = 5600.0
 
@@ -481,8 +439,6 @@ def _clamp_kelvin(kelvin) -> float:
 
 
 def _kelvin_rgb_exact(kelvin: float) -> tuple[float, float, float]:
-    """Unrounded Planckian locus approximation (Tanner Helland's fit), 0..1 sRGB.
-    Mirrors ``scene_sandbox::kelvin_to_rgb`` in native/src/dolly_scene_sandbox.cpp."""
     temp = kelvin / 100.0
     if temp <= 66.0:
         red = 255.0
@@ -500,16 +456,10 @@ def _kelvin_rgb_exact(kelvin: float) -> tuple[float, float, float]:
 
 
 def kelvin_to_rgb(kelvin) -> tuple[float, float, float]:
-    """A light colour for ``kelvin`` (clamped to 2000..10000 K) as ``(r, g, b)``
-    in 0..1, rounded to 4 decimals: warm temperatures are red-heavy, cool
-    ones blue-heavy."""
     return tuple(round(channel, 4) + 0.0 for channel in _kelvin_rgb_exact(_clamp_kelvin(kelvin)))
 
 
 def rgb_to_kelvin(rgb) -> float:
-    """The correlated temperature of a light colour (2000..10000 K): the
-    kelvin whose blue / red balance matches ``rgb`` on the same locus, so
-    ``rgb_to_kelvin(kelvin_to_rgb(k))`` returns ``k`` within a few kelvin."""
     if not isinstance(rgb, (list, tuple)) or len(rgb) != 3:
         raise ValueError("A colour needs red, green and blue")
     channels = []

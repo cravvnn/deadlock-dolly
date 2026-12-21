@@ -11,7 +11,6 @@ import struct
 PREFIX = "citadel_camera_override_"
 ENABLED = "citadel_camera_overrides_enabled"
 FOLLOW_AIM = "citadel_camera_spectator_auto_target_view"
-# Reviewed build-6712 registration limits, not restore values.
 BOUNDS = {
     "ads_fov": (20, 120), "fov": (50, 150),
     "ads_x_offset": (-400, 100), "x_offset": (-400, 100),
@@ -68,7 +67,6 @@ class FollowSettings:
             raise ValueError("Game Follow custom_offsets must be a boolean")
         if isinstance(self.distance, bool) or not isinstance(self.distance, (int, float)) or self.distance < 0:
             raise ValueError("Game Follow distance must be nonnegative")
-        # Validate UI inputs before negation can turn Boolean values into ints.
         for value in (self.shoulder, self.height):
             if isinstance(value, bool) or not isinstance(value, (int, float)):
                 raise ValueError("Game Follow offsets must be numbers")
@@ -113,7 +111,6 @@ class FollowTransaction:
         values = settings.values()
         snapshot = self.originals
         if not self.originals:
-            # Finish all reads and validation before the first mutation.
             snapshot = {name: validate_value(name, self.read(name)) for name in NAMES}
         if not settings.custom_offsets:
             if not self.originals:
@@ -139,9 +136,6 @@ class FollowTransaction:
             values[PREFIX + "ads_fov"] = validate_value(PREFIX + "ads_fov", normal_fov)
         except ValueError as exc:
             raise ValueError("Game Follow needs a normal FOV between 50 and 120 to preserve weapon zoom.") from exc
-        # The stock crouch blend can briefly pulse at slide boundaries. Keep
-        # Follow's pivot fixed through it, without changing the hero's world
-        # movement, aiming, collision or the native anchor correction.
         for axis in "xyz":
             standing = PREFIX + "pivot_" + axis + "_offset"
             crouching = standing + "_crouching"
@@ -165,8 +159,6 @@ class FollowTransaction:
     def restore(self):
         if not self.originals:
             return
-        # Suspend overrides while restoring the complete descriptor; original
-        # enable state is restored only after every other value verifies.
         self.restoring = True
         try:
             self._write_verified(ENABLED, 0)

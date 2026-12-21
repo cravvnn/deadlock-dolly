@@ -30,11 +30,6 @@ JOURNAL = "editing-session.json"
 MAX_BYTES = 128 * 1024
 EMPTY_CONVARS = b'"config"\n{\n\t"convars"\n\t{\n\t}\n}\n'
 
-# Audio levels are player preferences, not rendering overrides. Dolly's
-# isolated settings folder otherwise starts from game defaults, which can make
-# a quiet player's mix unexpectedly loud. Copy only these reviewed audio keys
-# from the active Steam profile; performance, input and UI preferences remain
-# isolated.
 AUDIO_CONVARS = frozenset({
     "volume",
     "dsp_volume",
@@ -54,8 +49,6 @@ AUDIO_CONVARS = frozenset({
     "snd_steamaudio_enable_perspective_correction",
 })
 
-# Carry device/display identity only. Performance tiers, rendering quality,
-# upscalers, render scale, commands and all unknown fields remain excluded.
 DISPLAY_FIELDS = {
     "vendorid": (0, 65535),
     "deviceid": (0, 65535),
@@ -90,7 +83,6 @@ def _values(data: bytes) -> dict[str, str]:
 
 
 def _convar_values(data: bytes) -> dict[str, str]:
-    """Read one ``config { convars { ... } }`` VCFG without other settings."""
     from . import keyvalues
     roots = keyvalues._parse(data.decode("utf-8-sig"))
     config = keyvalues._named(roots, "config")
@@ -108,7 +100,6 @@ def _convar_values(data: bytes) -> dict[str, str]:
 
 
 def _audio() -> tuple[dict[str, str], str | None]:
-    """Copy reviewed audio levels from the active profile without other settings."""
     try:
         cfg = Path(graphics_profiles.current_video()).parent
         values: dict[str, str] = {}
@@ -164,7 +155,6 @@ def _baseline(editing_root: Path | None = None) -> bytes | None:
 
 
 def _display() -> tuple[dict[str, str], str | None]:
-    """Reading an unavailable active Steam profile is optional, never a write."""
     try:
         values = _values(graphics_profiles.read_video(graphics_profiles.current_video()))
         result = {}
@@ -174,14 +164,11 @@ def _display() -> tuple[dict[str, str], str | None]:
                 result[name] = str(int(value))
         return result, None
     except (OSError, LaunchError, ValueError, TypeError) as exc:
-        # Do not persist the user's Steam path/account or arbitrary file content.
         return {}, f"Display settings were unavailable ({type(exc).__name__}); using Dolly/game defaults."
 
 
 def _video(baseline: bytes | None, display: dict[str, str], profile_id: str,
            overrides: dict[str, str] | None = None) -> tuple[bytes | None, dict]:
-    """Baseline, then normal display identity, then the profile, then explicit
-    Display launch options (which win for this launch)."""
     overrides = overrides or {}
     values = _values(baseline) if baseline is not None else {"version": graphics_profiles.VIDEO_VERSION}
     values.update(display)
@@ -197,8 +184,6 @@ def _video(baseline: bytes | None, display: dict[str, str], profile_id: str,
     values.update(overrides)
     if baseline is None and not display and not overrides:
         return None, {"baseline": "game_defaults", "quality_values": {}}
-    # Baselines are pinned data, and copied display values are bounded integers.
-    # Escaping also keeps future reviewed flat video values in their own token.
     def quote(value: str) -> str:
         return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
     data = ('"video.cfg"\n{\n' + "".join(
@@ -207,7 +192,6 @@ def _video(baseline: bytes | None, display: dict[str, str], profile_id: str,
     audit = {
         "baseline": "reviewed" if baseline is not None else "game_defaults_with_display",
         "quality_values": {key: value for key, value in values.items() if key in graphics_profiles.QUALITY_FIELDS},
-        # What this launch wrote, so in-game changes can be offered for saving.
         "profile_fields": {key: value for key, value in values.items() if key in graphics_profiles.FIELD_LABELS},
     }
     if profile is not None:
@@ -216,9 +200,6 @@ def _video(baseline: bytes | None, display: dict[str, str], profile_id: str,
 
 
 def _environment(paths: GamePaths, directory: Path) -> dict[str, str]:
-    # The installed engine forms USRLOCAL%s from its initialized -game value.
-    # Dolly supplies an absolute -game path. Include slash spelling and the
-    # stock short name too; the runtime gate must confirm the selected root.
     game = str(paths.citadel_dir.resolve())
     suffixes = (game, game.replace("\\", "/"), "citadel", "")
     additions = {"USRLOCAL" + suffix: str(directory) for suffix in suffixes}
@@ -228,7 +209,6 @@ def _environment(paths: GamePaths, directory: Path) -> dict[str, str]:
 
 
 def descriptor(session_dir: Path) -> dict:
-    """Read only the settings record belonging to this ordinary owned session."""
     gameinfo_transaction.load_record(session_dir)
     data = json.loads(_read(session_dir / JOURNAL), object_pairs_hook=_unique_object)
     expected = session_dir / DIRECTORY
@@ -241,11 +221,6 @@ def descriptor(session_dir: Path) -> dict:
 
 
 def verify_runtime(session_dir: Path, query, *, pid: int) -> dict:
-    """Confirm the live engine's settings root and config gate before replay load.
-
-    Preparation is not runtime proof. Read the normal console's filesystem
-    search paths and current ConVar value; no game or Steam settings are set.
-    """
     record = descriptor(session_dir)
     record['runtime_verified'] = False
     _atomic_write(session_dir / JOURNAL, (json.dumps(record, indent=2) + '\n').encode('utf-8'))
@@ -272,7 +247,6 @@ def verify_runtime(session_dir: Path, query, *, pid: int) -> dict:
 
 
 def _user_settings_roots(output: str) -> list[str]:
-    """Read path IDs as tokens, outside quoted directory names."""
     roots = []
     in_block = False
     for original in output.splitlines():
@@ -303,7 +277,6 @@ def _user_settings_roots(output: str) -> list[str]:
 
 
 def preview_video(profile_id: str = '') -> tuple[bytes | None, dict]:
-    """Describe the clean settings for a future session without writing files."""
     display, warning = _display()
     video, audit = _video(_baseline(), display, profile_id)
     if warning:
@@ -313,12 +286,6 @@ def preview_video(profile_id: str = '') -> tuple[bytes | None, dict]:
 
 def prepare(session_dir: Path, paths: GamePaths, *, graphics_profile: str = "",
             editing_root: Path | None = None, launch_options: str = "") -> dict:
-    """Return child environment additions and a durable settings descriptor.
-
-    Call after the original gameinfo journal exists and before replacing the
-    installed gameinfo or starting a process. Every write belongs to this new
-    session. The ordinary user's saved settings are only optionally read.
-    """
     try:
         session_dir = Path(session_dir)
         if not session_dir.is_absolute() or not _plain_ancestors(session_dir):
@@ -392,18 +359,6 @@ def prepare(session_dir: Path, paths: GamePaths, *, graphics_profile: str = "",
         raise LaunchError(f"Could not prepare Dolly's isolated editing settings: {exc}") from exc
 
 def session_graphics(session_dir: Path) -> dict | None:
-    """Graphics the user changed in-game during a finished Dolly session.
-
-    Compares the session's own video.txt (written by the game) with what the
-    launch wrote, over the profile allowlist. Returns None when nothing
-    changed or the session has no comparable record. Normal settings are
-    never read or written here.
-
-    Applying any setting in-game makes the game rewrite every setting, in its
-    own number format and including fields this launch never wrote. Only real
-    differences count: a field the launch did not write is compared with the
-    game's default, and is left out when that is unknown.
-    """
     session_dir = Path(session_dir)
     try:
         audit = json.loads(_read(session_dir / JOURNAL))
@@ -431,12 +386,6 @@ def session_graphics(session_dir: Path) -> dict | None:
 
 
 def save_session_graphics(session_dir: Path, *, profile_id: str = "", name: str = "") -> dict:
-    """Save the graphics changed in a finished session into a Dolly profile.
-
-    Exactly the changed settings are saved, so a profile never pins values the
-    user did not choose. With profile_id, that profile takes them; otherwise a
-    new profile named ``name`` is created and selected for the next launch.
-    """
     found = session_graphics(session_dir)
     if found is None:
         raise LaunchError("This Dolly session has no graphics changes to save.")

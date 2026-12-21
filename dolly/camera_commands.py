@@ -61,7 +61,6 @@ def tick_rates_match(left, right, tolerance=.02):
 
 
 def tick_rate_advice(replay_rate, project_rate):
-    """Explain a replay/project tick-rate mismatch and how to repair it."""
     return (f"This replay runs at {float(replay_rate):.3g} ticks/second, but the shot uses "
             f"{float(project_rate):.3g}. Replay-timed cameras would arrive at the wrong replay "
             "moments. Retime the shot to this replay (Shot settings) or set Ticks/second to "
@@ -76,7 +75,6 @@ def _tail_file(path, limit=2_000_000):
 
 
 def parse_camera(output, fov=90.0, roll=0.0, *, aspect_ratio=STANDARD_ASPECT):
-    """spec_pos produces spec_goto X Y Z pitch yaw; getpos has a second form."""
     match = re.search(r"\bspec_goto\s+" + r"\s+".join([f"({NUMBER})"] * 5), output)
     if match:
         xyzpy = [float(v) for v in match.groups()]
@@ -93,7 +91,6 @@ def parse_camera(output, fov=90.0, roll=0.0, *, aspect_ratio=STANDARD_ASPECT):
 
 
 def parse_camera_readback(output, *, roll, aspect_ratio):
-    """Accept a printed position, never the outgoing multi-command echo."""
     clean = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", output)
     pattern = (r"^[ \t]*(?:\[[^\]\r\n]*\][ \t]*)*spec_goto[ \t]+"
                + r"[ \t]+".join([f"({NUMBER})"] * 5) + r"[ \t\r]*$")
@@ -119,7 +116,7 @@ def frame_commands(frame, lens_cvar=ASPECT_CVAR):
         value = validate_cvar_value(name, value)
         if (name == "r_dof_override_ranges" and cvars.get("r_citadel_depthoffield_enable", 0)
                 and cvars.get("r_dof_override") == 0):
-            value = (0.0,) * 4  # Suppress the override without changing authored curves.
+            value = (0.0,) * 4
         if name == ASPECT_CVAR or name in LEGACY_FOV_CONTROLS:
             raise ValueError("Use the Framing curve for aspect ratio. Legacy FOV and duplicate aspect tracks are disabled.")
         if name in DOF_RANGES:

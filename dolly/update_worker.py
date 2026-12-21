@@ -19,13 +19,8 @@ from .file_ops import _atomic_write, replace_retrying
 from .updater import MANIFEST, digest_file, read_manifest, version_key, owned_name
 
 PENDING = "DOLLY_UPDATE_PENDING.json"
-# The update helper keeps one branded window on screen for the whole handoff so
-# users never see the editor close and reopen with nothing in between. Even a
-# fast install stays visible for at least this long so it never just flashes.
 MIN_PROGRESS_SECONDS = 2.0
-# How long a recovery waits for another recovery of the same folder to finish.
 RECOVERY_LOCK_WAIT = 30.0
-# How long the updated Dolly gets to pass its startup check.
 SMOKE_TIMEOUT = 60
 
 
@@ -51,11 +46,6 @@ def checked_file(root, name, *, allow_dir=False):
 
 
 def _prune(directory, root):
-    """Remove folders a removal left empty, up to the installation root.
-
-    rmdir only succeeds on an empty folder, so nothing with content is touched.
-    A release that turns a folder into a file needs the empty folder gone.
-    """
     root = Path(root).resolve()
     directory = Path(directory)
     while directory.resolve() != root and directory.resolve().is_relative_to(root):
@@ -67,7 +57,6 @@ def _prune(directory, root):
 
 
 def _vacated(path, target, removed):
-    """True when the folder at path holds only owned files this update removes."""
     root = Path(target).resolve()
     for item in path.rglob("*"):
         if item.is_symlink() or getattr(item, "is_junction", lambda: False)():
@@ -78,11 +67,6 @@ def _vacated(path, target, removed):
 
 
 def _clear_readonly(path):
-    """An executable extracted from a ZIP can carry the read-only attribute.
-
-    os.replace onto a read-only file fails with WinError 5 (access denied) even
-    though nothing holds it open, so clear the flag before moving the new file in.
-    """
     try:
         if path.exists() and not os.access(path, os.W_OK):
             os.chmod(path, 0o666)
@@ -139,8 +123,6 @@ def rollback(plan):
     if state["target"] != str(target):
         raise ValueError("Rollback target mismatch")
     if state["state"] == "complete":
-        # Every file was installed and the startup check passed; only the
-        # recovery record was left behind. Keep the update.
         _remove_pending(target)
         return
     # Backups are complete before any installed file is touched. Repeating this
@@ -183,8 +165,6 @@ def install(plan, health_check=lambda target: None, replace=replace_file):
     before = {}
     modified = set()
     for name in names:
-        # A folder may stand where the new release has a file, but only if it
-        # holds nothing except owned files this update removes.
         vacated = (name in new["files"] and (target / name).is_dir()
                    and _vacated(checked_file(target, name, allow_dir=True), target, removed))
         path = checked_file(target, name, allow_dir=vacated)
@@ -194,8 +174,6 @@ def install(plan, health_check=lambda target: None, replace=replace_file):
             if path.exists() and name not in old["files"] and not vacated:
                 raise ValueError("Update would overwrite an unowned file: " + name)
             if name in old["files"] and path.is_file() and digest_file(path) != old["files"][name]:
-                # A locally modified application file (for example a hand-built
-                # DLL) is backed up like any other before the new version wins.
                 modified.add(name)
         before[name] = digest_file(path) if path.is_file() else None
         if path.is_file():
@@ -210,11 +188,7 @@ def install(plan, health_check=lambda target: None, replace=replace_file):
     state = {"state": "applying", "target": str(target), "before": before, "modified": sorted(modified)}
     atomic_json(work / "journal.json", state)
     try:
-        # The recovery record goes first: nothing installed changes without it.
         atomic_json(target / PENDING, plan)
-        # Removals first (deepest first, pruning emptied folders), then writes,
-        # so a file can replace a folder and the reverse. Manifest is last so
-        # it describes a fully installed set.
         for name in sorted(removed, reverse=True):
             path = checked_file(target, name)
             _clear_readonly(path)
@@ -228,20 +202,10 @@ def install(plan, health_check=lambda target: None, replace=replace_file):
     except BaseException:
         rollback(plan)
         raise
-    # A complete journal is never rolled back. If the record cannot be removed
-    # now, opening Dolly.exe again finishes this step: rollback keeps a
-    # complete journal and only removes the record.
     _remove_pending(target)
 
 
 def _never_started(work, target):
-    """An "applying" journal without its recovery record changed nothing.
-
-    install writes the record before it touches an installed file and rolls
-    back if the record cannot be written. Only a stop between the two writes,
-    or a failure of that rollback's own journal write, leaves this state, and
-    starting over is then safe.
-    """
     if (target / PENDING).exists():
         return False
     try:
@@ -292,7 +256,7 @@ def wait_parent(pid):
     handle = api.OpenProcess(0x100000, False, pid)
     if not handle:
         if ctypes.get_last_error() == 87:
-            return  # Parent already exited.
+            return
         raise OSError("Cannot verify that Dolly closed")
     try:
         if api.WaitForSingleObject(handle, 120000) != 0:
@@ -302,12 +266,6 @@ def wait_parent(pid):
 
 
 def _run_bounded(command, cwd, timeout):
-    """Run a program to its exit code; at the timeout end everything it started.
-
-    Dolly.exe starts the editor as a separate process. Ending only Dolly.exe
-    would leave a hidden editor running, which keeps the app files in use so
-    they can be neither restored nor updated again.
-    """
     api = ctypes.WinDLL("kernel32", use_last_error=True)
     api.CreateJobObjectW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p]
     api.CreateJobObjectW.restype = ctypes.c_void_p
@@ -327,11 +285,10 @@ def _run_bounded(command, cwd, timeout):
                         ("pm", ctypes.c_size_t), ("jm", ctypes.c_size_t),
                         ("pp", ctypes.c_size_t), ("pj", ctypes.c_size_t)]
         limits = _Extended()
-        limits.basic.flags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        limits.basic.flags = 0x2000
         api.SetInformationJobObject(job, 9, ctypes.byref(limits), ctypes.sizeof(limits))
     try:
         process = subprocess.Popen(command, cwd=cwd)
-        # Processes it starts from here on join the job with it.
         grouped = bool(job) and bool(api.AssignProcessToJobObject(job, int(process._handle)))
         try:
             return process.wait(timeout)
@@ -362,24 +319,16 @@ def smoke(target, work):
 
 def notify(text):
     from .ui.scale import enable_dpi_awareness
-    enable_dpi_awareness()  # a sharp message box on scaled displays
+    enable_dpi_awareness()
     ctypes.windll.user32.MessageBoxW(None, text, "Dolly update", 0x40)
 
 
 class UpdateWindow:
-    """One branded window shown while an update installs, verifies and relaunches.
-
-    The helper copies Dolly.exe and re-runs it as DollyUpdater.exe; without this
-    window the editor closes, files are replaced with no visible owner, and the
-    relaunch smoke test briefly paints a window, which reads as random flashing.
-    This keeps a single steady window on screen across the whole handoff.
-    """
-    scale = 1.0  # display scale; sizes below are design px
+    scale = 1.0
 
     def __init__(self):
         from . import ui_theme
         from .ui.scale import enable_dpi_awareness, ui_scale
-        # Before the window exists, like the editor: drawn sharp at the display's DPI.
         enable_dpi_awareness()
         self.root = tk.Tk()
         self.scale = ui_scale(self.root)
@@ -396,12 +345,9 @@ class UpdateWindow:
         style = ttk.Style(self.root)
         style.theme_use("clam")
         style.configure("Update.TFrame", background=ui_theme.TOKENS["bg"])
-        # FONT_FAMILY stays the Segoe UI fallback here on purpose: this process replaces Dolly's
-        # files, and a privately registered font file (Inter, dolly.ui.fonts) stays open until exit.
         style.configure("Update.TLabel", background=ui_theme.TOKENS["bg"],
                         foreground=ui_theme.TOKENS["text"], font=(ui_theme.FONT_FAMILY, ui_theme.FONT_SIZES["body"]))
         style.configure("Title.Update.TLabel", font=(ui_theme.FONT_FAMILY, 16, "bold"))
-        # clam draws the bar -arrowsize thick (14 px at 100 %, in screen pixels at any DPI).
         style.configure("Update.Horizontal.TProgressbar", background=ui_theme.TOKENS["accent"],
                         troughcolor=ui_theme.TOKENS["button"], bordercolor=ui_theme.TOKENS["button"],
                         lightcolor=ui_theme.TOKENS["accent"], darkcolor=ui_theme.TOKENS["accent"], borderwidth=0,
@@ -419,8 +365,6 @@ class UpdateWindow:
         self.progress.pack(fill="x")
         self.progress.start(15)
         self.close_button = ttk.Button(body, text="Close", style="Update.TButton", command=self._close)
-        # The window is not cancellable during install; the Close button appears
-        # only if the update fails, so a stuck window can still be dismissed.
         self.closed = False
         self._close_allowed = False
         self.root.protocol("WM_DELETE_WINDOW", self._request_close)
@@ -444,12 +388,6 @@ class UpdateWindow:
         self.close_button.pack(anchor="e", pady=self._dp((20, 0)))
 
     def _request_close(self):
-        """Ignore a user close while the transaction is running.
-
-        The worker is a daemon thread, so destroying its window can terminate
-        the helper in the middle of replacing files. The failure screen is
-        dismissible; successful installs close themselves after the hold.
-        """
         if self._close_allowed:
             self._close()
 
@@ -463,13 +401,6 @@ class UpdateWindow:
 
 
 def _progress_helper_window(work, target, *, recover, parent_pid):
-    """Run the install/verify/relaunch on a worker while one window stays up.
-
-    Returns the same exit semantics as the non-GUI path. Worker results arrive
-    through a queue drained on the UI thread (Tk is not touched off it). Any
-    failure is shown in the window instead of a separate message box, and the
-    window stays until the user closes it so the reason is never lost in a flash.
-    """
     import queue
     window = UpdateWindow()
     events = queue.Queue()
@@ -508,9 +439,6 @@ def _progress_helper_window(work, target, *, recover, parent_pid):
                     try:
                         launch_program([str(target / "Dolly.exe"), "--updated"], target)
                     except (OSError, RuntimeError) as error:
-                        # The transaction already succeeded. Don't report an
-                        # install failure or leave an undismissable progress
-                        # window when only the subsequent launch failed.
                         result["passed"] = False
                         window.show_failure(
                             "Dolly was updated, but could not reopen automatically. "
@@ -523,8 +451,6 @@ def _progress_helper_window(work, target, *, recover, parent_pid):
         window.root.after(100, poll)
 
     def hold_then_close():
-        # Keep the window at least MIN_PROGRESS_SECONDS so a fast update is still
-        # visible rather than a flash.
         remaining = MIN_PROGRESS_SECONDS - (time.monotonic() - started)
         if remaining > 0:
             window.root.after(int(remaining * 1000), window._close)
@@ -538,7 +464,6 @@ def _progress_helper_window(work, target, *, recover, parent_pid):
 
 
 class DollyStillOpen(RuntimeError):
-    """This installation has another process open; launcher is True for Dolly.exe."""
 
     def __init__(self, message, *, launcher=False):
         super().__init__(message)
@@ -546,12 +471,6 @@ class DollyStillOpen(RuntimeError):
 
 
 def check_processes_settled(target, exclude_pid=0, timeout=10.0):
-    """check_processes, allowing a second Dolly.exe start a moment to exit.
-
-    A double-click starts Dolly.exe twice. The extra one closes by itself when
-    it finds an update in progress, so it is waited for rather than reported.
-    An open editor is refused at once.
-    """
     deadline = time.monotonic() + timeout
     while True:
         try:
@@ -563,7 +482,6 @@ def check_processes_settled(target, exclude_pid=0, timeout=10.0):
 
 
 def check_processes(target, exclude_pid=0):
-    """Conservative last-moment guard, independent of desktop telemetry."""
     excluded = {exclude_pid} if isinstance(exclude_pid, int) else set(exclude_pid)
     target = Path(target).resolve()
     from ctypes import wintypes as wt
@@ -624,7 +542,6 @@ def launch_worker(target, work, *, recover=False, parent_pid=None):
     target, work = Path(target).resolve(), Path(work).resolve()
     if work.parent != target or not work.name.startswith(".dolly-update-"):
         raise ValueError("Unexpected update workspace")
-    # A private copy can replace Dolly.exe after both onefile processes close.
     helper = work / "DollyUpdater.exe"
     if not recover:
         shutil.copyfile(target / "Dolly.exe", helper)
@@ -635,8 +552,6 @@ def launch_worker(target, work, *, recover=False, parent_pid=None):
                str(os.getpid() if parent_pid is None else parent_pid)]
     if recover:
         command.append("--recover")
-    # Show the update window for a normal install so the user sees progress
-    # instead of the editor closing and file replacement happening invisibly.
     if not recover:
         command.append("--progress")
     return launch_program(command, work)
@@ -660,7 +575,7 @@ def pending_work(target):
         if saved != plan:
             raise ValueError("Pending update plan disagrees with recovery journal")
     except PermissionError:
-        raise  # Another process may hold it; that is not a damaged record.
+        raise
     except (OSError, ValueError, KeyError, TypeError, RecursionError) as error:
         raise PendingUpdateError(f"Dolly's unfinished update record cannot be used ({marker}): "
                                  f"{type(error).__name__}: {error}") from error
@@ -668,12 +583,6 @@ def pending_work(target):
 
 
 def clear_unusable_pending(target):
-    """Drop an unusable unfinished-update record when the installed app is whole.
-
-    Without its workspace no rollback is possible, so the only safe question
-    is whether every installed file still matches the app's own manifest. If
-    so, the record is removed and Dolly can open; otherwise it stays.
-    """
     from .updater import read_manifest, verify_payload
     target = Path(target).resolve()
     try:
@@ -685,7 +594,6 @@ def clear_unusable_pending(target):
 
 
 def _workspace_finished(work, keep):
-    """Decide whether a workspace is safe to delete or still in use."""
     if keep is not None and work.resolve() == keep:
         return False
     journal = work / "journal.json"
@@ -694,23 +602,18 @@ def _workspace_finished(work, keep):
             data = json.loads(journal.read_text(encoding="utf-8"))
         except (OSError, ValueError, RecursionError):
             return False
-        # Ambiguous or future journal states do not authorize backup deletion.
         return isinstance(data, dict) and data.get("state") in ("complete", "rolled_back")
     if (work / "result.json").exists():
         return True
     if _verified_download(work, work.parent):
-        # An open editor may still install this download (staged_payload).
         return False
     try:
-        # No result yet: another instance may still be downloading. Writing
-        # into the download does not change the folder's own time.
         return time.time() - _newest_mtime(work) >= 3600
     except OSError:
         return False
 
 
 def _verified_download(work, target):
-    """True for a finished download of a release newer than the installed one."""
     try:
         marker = json.loads((work / "verified.json").read_text(encoding="utf-8"))
         version = marker["version"]
@@ -722,7 +625,7 @@ def _verified_download(work, target):
     try:
         return version_key(version) > version_key(read_manifest(target)["version"])
     except (OSError, ValueError, KeyError, TypeError, RecursionError):
-        return False  # No installed version (or a legacy sidecar): nothing can reuse it.
+        return False
 
 
 def _newest_mtime(work):
@@ -732,12 +635,11 @@ def _newest_mtime(work):
             try:
                 newest = max(newest, os.stat(os.path.join(folder, name)).st_mtime)
             except OSError:
-                pass  # Removed while scanning.
+                pass
     return newest
 
 
 def _workspace_records_target(work, target):
-    """Only claim a legacy sidecar workspace that names this installation."""
     recorded = None
     for name in ("plan.json", "journal.json"):
         try:
@@ -755,18 +657,6 @@ def _workspace_records_target(work, target):
 
 
 def cleanup_workspaces(target, keep=None):
-    """Remove update workspaces that no recovery depends on.
-
-    The public launcher calls this before opening the editor, and after a
-    successful update the relaunched launcher removes the folder it was
-    installed from. Workspaces are kept while a recovery is pending or a
-    transaction is mid-apply. A verified download of a newer release is kept
-    for an open editor to install. Any other folder without a result may be
-    an active download in another instance and is left alone until nothing in
-    it has changed for an hour.
-    Releases before the in-folder change staged beside the install; those
-    legacy folders are removed too when they record this installation.
-    """
     target = Path(target).resolve()
     keep = Path(keep).resolve() if keep is not None else None
     if (target / PENDING).exists():
@@ -798,7 +688,6 @@ def self_test(report):
             plan = {"work": str(work), "target": str(target)}
             def failed_health(_target):
                 raise RuntimeError("simulated startup failure")
-            # Explicit checks: assert statements vanish under python -O.
             def require(condition, message):
                 if not condition:
                     raise RuntimeError(message)
@@ -811,7 +700,6 @@ def self_test(report):
             require((target / "Dolly.exe").read_text() == "1.0.0", "rollback did not restore Dolly.exe")
             require((target / "my-shot.json").read_text() == "keep this shot", "rollback lost a user file")
             require(not (target / PENDING).exists(), "rollback left a pending record")
-            # Exercise a fresh transaction after recovery.
             (work / "journal.json").unlink()
             install(plan)
             require((target / "Dolly.exe").read_text() == "1.0.1", "install did not replace Dolly.exe")
@@ -840,7 +728,6 @@ def _install_error_message(error, work, target):
     if not (Path(target) / PENDING).exists():
         message = "Dolly could not finish updating. Your previous files were retained or restored."
     else:
-        # The rollback did not finish either; the record stays for recovery.
         message = ("The Dolly update is not finished. Open Dolly.exe again and it will restore your "
                    "previous files, or finish the update if it was already installed.")
     message += "\n\n" + str(error)
@@ -870,8 +757,6 @@ def _apply_plan(plan, work, target, recover, *, on_status=None):
     if on_status:
         on_status("Restoring your previous Dolly files..." if recover
                   else "Replacing application files...")
-    # Two quick starts of Dolly.exe can each hand off to a recovery. The second
-    # waits for the first, then finds nothing left to do and stays silent.
     with install_lock(target, wait=RECOVERY_LOCK_WAIT if recover else 0.0):
         if recover and not (target / PENDING).exists():
             return False
@@ -897,8 +782,6 @@ def main(argv=None):
     if args.self_test:
         return self_test(args.self_test)
     if args.plan is None:
-        # Double-click recovery remains usable even if the main Python bundle
-        # was interrupted mid-replacement; this executable is self-contained.
         target = Path(sys.executable).resolve().parent
         marker = target / PENDING
         if not marker.is_file():
@@ -917,7 +800,7 @@ def main(argv=None):
         if args.parent:
             wait_parent(args.parent)
         if not _apply_plan(plan, work, target, args.recover):
-            return 0  # The recovery that did the work opens Dolly.
+            return 0
     except Exception as error:
         atomic_json(work / "result.json", {"passed": False, "error": str(error)})
         notify(_install_error_message(error, work, target))

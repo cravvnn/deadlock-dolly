@@ -46,7 +46,6 @@ from .path import (BLEND_EASES, BLEND_MAX, CAMERA_NAME_BYTES, CUT_MIN, CUT_TIME_
 MAGIC = b"DLYCUT01"
 ABI = 1
 PAGE_OFFSET = 56640
-# object_wire.SCENE_ANIM_OFFSET (2 MiB + 106,496) + PAGE_OFFSET.
 CUTS_OFFSET = 2203648 + PAGE_OFFSET
 HEADER = struct.Struct("<8s6I")
 KEYS = struct.Struct(f"<{MAX_CAMERAS}I")
@@ -88,14 +87,11 @@ def _known(project: Project, cam_id) -> int:
 
 
 def _cameras(project: Project) -> list[ShotCamera]:
-    """The explicit camera list (Cam A listed when the shot had none)."""
     return [replace(camera, keyframes=list(camera.keyframes)) for camera in project.cameras] or [
         ShotCamera(0, default_camera_name(0))]
 
 
 def _normalized(project: Project) -> Project:
-    """Drop the camera list again once only an unrenamed Cam A remains with no cuts,
-    so the shot saves byte-identically to a single-camera shot."""
     if (len(project.cameras) == 1 and not project.camera_cuts
             and project.cameras[0].name == default_camera_name(0)
             and project.active_camera_id == 0):
@@ -104,15 +100,11 @@ def _normalized(project: Project) -> Project:
     return project
 
 
-# -- cameras ----------------------------------------------------------------------
-
 def select_camera(project: Project, cam_id: int) -> Project:
-    """Edit ``cam_id``: its keys become ``keyframes``."""
     return _normalized(project.with_active_camera(_known(project, cam_id)))
 
 
 def add_camera(project: Project, name: str | None = None) -> tuple[Project, int]:
-    """Add the next free camera id (``Cam B`` ...) and edit it."""
     cameras = _cameras(project)
     if len(cameras) >= MAX_CAMERAS:
         raise ValueError(f"A shot holds at most {MAX_CAMERAS} cameras")
@@ -133,7 +125,6 @@ def rename_camera(project: Project, cam_id: int, name: str) -> Project:
 
 
 def delete_camera(project: Project, cam_id: int) -> Project:
-    """Delete a non-primary camera, its keys and every cut strip it owns."""
     _known(project, cam_id)
     if cam_id == 0:
         raise ValueError("Cam A is the shot's primary camera and cannot be deleted")
@@ -144,10 +135,7 @@ def delete_camera(project: Project, cam_id: int) -> Project:
     return _normalized(replace(project, cameras=cameras, camera_cuts=cuts))
 
 
-# -- cut strips -------------------------------------------------------------------
-
 def _free_span(cuts: list[CameraCut], start: float, skip: int = -1) -> tuple[float, float]:
-    """The free gap around ``start`` (other strips than ``skip``)."""
     low, high = 0.0, CUT_TIME_LIMIT
     for index, cut in enumerate(cuts):
         if index == skip:
@@ -166,7 +154,6 @@ def _sorted(cuts: list[CameraCut]) -> list[CameraCut]:
 
 
 def _blend(blend_s: float, ease: str, length: float) -> tuple[float, str]:
-    """A blend clamped to ``[0, min(BLEND_MAX, length)]``; 0 resets the ease."""
     blend = _round(min(max(0.0, _number(blend_s, "Cut blend")), BLEND_MAX, length))
     if ease not in BLEND_EASES:
         raise ValueError("Choose a blend ease: " + ", ".join(BLEND_EASES))
@@ -176,7 +163,6 @@ def _blend(blend_s: float, ease: str, length: float) -> tuple[float, str]:
 def add_cut(project: Project, cam_id: int, start_s: float,
             duration_s: float, blend_s: float = 0.0,
             blend_ease: str = "smooth") -> tuple[Project, int]:
-    """Add a cut strip of ``cam_id``; it is shortened to the free gap it starts in."""
     _known(project, cam_id)
     if len(project.camera_cuts) >= MAX_CAMERA_CUTS:
         raise ValueError(f"A shot holds at most {MAX_CAMERA_CUTS} cut strips")
@@ -210,7 +196,6 @@ def _cut(project: Project, index) -> CameraCut:
 
 
 def edit_cut(project: Project, index: int, start_s: float, duration_s: float) -> Project:
-    """Move / trim cut ``index``; it stays clear of its neighbours."""
     cut = _cut(project, index)
     start = _round(max(0.0, _number(start_s, "Cut start")))
     length = _round(_number(duration_s, "Cut length"))
@@ -241,8 +226,6 @@ def switch_cut(project: Project, index: int, cam_id: int) -> Project:
 
 def split_cut(project: Project, index: int, time_s: float,
               cam_id: int | None = None) -> tuple[Project, int]:
-    """Split cut ``index`` at ``time_s``; both halves keep its camera unless
-    ``cam_id`` names the camera of the second half."""
     cut = _cut(project, index)
     if cam_id is not None:
         _known(project, cam_id)
@@ -263,9 +246,6 @@ def split_cut(project: Project, index: int, time_s: float,
 
 def set_cut_blend(project: Project, index: int, blend_s: float,
                   ease: str | None = None) -> Project:
-    """Blend cut ``index`` in from the outgoing camera over ``blend_s`` seconds
-    (clamped to ``[0, min(BLEND_MAX, strip length)]``; 0 is a hard cut and
-    resets the ease). Returns ``project`` itself when nothing changes."""
     cut = _cut(project, index)
     blend, ease = _blend(blend_s, cut.blend_ease if ease is None else ease, cut.duration_s)
     if blend == cut.blend_s and ease == cut.blend_ease:
@@ -305,7 +285,6 @@ def pack(sequence: int, project: Project | None) -> bytes:
 
 
 def unpack(data: bytes) -> dict | None:
-    """Decode a block for tests and diagnostics (None for an invalid block)."""
     if len(data) != BLOCK_BYTES:
         return None
     magic, sequence, abi, active, mask, count, flags = HEADER.unpack_from(data, 0)
@@ -329,10 +308,7 @@ def unpack(data: bytes) -> dict | None:
     return {"sequence": sequence, "active": active, "cameras": cameras, "cuts": cuts}
 
 
-# -- editor actions (195 scene_anim_camera, 196 scene_anim_cut) --------------------
-
 def encode_name(name: str) -> list[float]:
-    """The six rename words of ``name`` (native ``camera_cuts::encode_name``)."""
     name = validate_camera_name(name)
     raw = name.encode("utf-8")
     if len(raw) > NAME_MAX_BYTES:
@@ -342,8 +318,6 @@ def encode_name(name: str) -> list[float]:
 
 
 def decode_name(words) -> str:
-    """The name six rename words hold (native ``camera_cuts::decode_name``);
-    raises on anything the native check refuses."""
     if not isinstance(words, (list, tuple)) or len(words) != NAME_WORDS:
         raise ValueError("A camera name is six words")
     values = []
@@ -364,7 +338,6 @@ def decode_name(words) -> str:
 
 
 def valid_action(kind: int, value, pose) -> bool:
-    """Mirror of ``camera_cuts::valid_action``: 0 the camera action, 1 the cut action."""
     if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
         return False
     if value != int(value) or not 0 <= value < (MAX_CAMERAS if kind == 0 else MAX_CAMERA_CUTS):
@@ -396,7 +369,6 @@ def valid_action(kind: int, value, pose) -> bool:
                 and 0 <= pose[2] <= len(BLEND_EASES) - 1 and all(v == 0 for v in pose[3:6])
                 and pose[6] in (0, 1))
     if op == CUT_SPLIT:
-        # pose[2] = 1 + the camera of the second half (0 keeps the cut's).
         return (0 <= pose[1] <= CUT_TIME_LIMIT and pose[2] == math.floor(pose[2])
                 and 0 <= pose[2] <= MAX_CAMERAS and all(v == 0 for v in pose[3:]))
     return all(v == 0 for v in pose[1:])

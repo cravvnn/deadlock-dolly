@@ -38,7 +38,6 @@ STREAM_CACHE_DIR = "dolly_stream_cache"
 STUB_PREFIX = STREAM_STUB_PREFIX
 _STUB_NAME = re.compile(r"^dolly_stream_(\d+)_(\d+)(?:_\d+)?\.dem$", re.IGNORECASE)
 
-# Live entity filters shown in the replay controls: (key, server class mask, label).
 FILTERS = (("troopers", HIDE_TROOPERS, "Troopers"),
            ("neutrals", HIDE_NEUTRALS, "Neutrals"),
            ("soul_orbs", HIDE_SOUL_ORBS, "Soul orbs"))
@@ -48,19 +47,10 @@ ATTACH_TIMEOUT = 20.0
 LEAD_RECORDS = 4
 LEAD_TIMEOUT = 5.0
 SEEK_TIMEOUT = 3.0
-# Demo ticks the player runs past a seek record before a paused seek pauses it again. The
-# client's curtime can predict a tick or two ahead while paused, so the executed server tick
-# alone may pass the seek before the player has dispatched it; the player's own tick cannot.
-# The server queues idle keepalives behind the seek, so these ticks are always there.
-# Idle ticks played past a paused seek's demo_tick before demo_pause fires: 3 ticks clears
-# client.dll's 2-tick interpolation window so every entity transform has updated on screen.
 PAUSED_SETTLE_TICKS = 3
-# A paused scrub drag pauses the player again once no newer target arrives for this long.
 SCRUB_SETTLE_SECONDS = 0.15
-# The stub's idle stretch: long enough for the stub to load and pause on a slow machine.
 STUB_IDLE_SECONDS = 30.0
 STEP_CHUNK = 1024
-# Gate results that mean this game can never take the stream; the rest are retried.
 FATAL_GATES = frozenset({"engine_unreviewed", "player_vtable", "buffer_vtable",
                          "header_proof", "unreadable", "unknown"})
 
@@ -70,7 +60,6 @@ class FastReplayError(RuntimeError):
 
 
 def is_stream_stub(name) -> bool:
-    """Whether a file name is one of the stream's stub demos."""
     base = str(name).replace("\\", "/").rsplit("/", 1)[-1].casefold()
     return base.startswith(STUB_PREFIX) and base.endswith(".dem")
 
@@ -80,7 +69,6 @@ def citadel_dir(game_path) -> Path:
 
 
 def stream_cache_dir(game_path) -> Path:
-    """``game/citadel/dolly_stream_cache``: beside ``replays``, never inside it."""
     return citadel_dir(game_path) / STREAM_CACHE_DIR
 
 
@@ -116,11 +104,11 @@ def process_alive(pid: int) -> bool:
     if os.name == "nt":
         import ctypes
         kernel = _win_kernel32()
-        handle = kernel.OpenProcess(0x00100000 | 0x1000, False, pid)  # SYNCHRONIZE | QUERY_LIMITED
+        handle = kernel.OpenProcess(0x00100000 | 0x1000, False, pid)
         if not handle:
-            return ctypes.get_last_error() == 5  # access denied: it exists
+            return ctypes.get_last_error() == 5
         try:
-            return kernel.WaitForSingleObject(handle, 0) == 0x102  # WAIT_TIMEOUT
+            return kernel.WaitForSingleObject(handle, 0) == 0x102
         finally:
             kernel.CloseHandle(handle)
     try:
@@ -133,11 +121,6 @@ def process_alive(pid: int) -> bool:
 
 
 def clean_stale_stubs(directory, *, alive=process_alive) -> list[Path]:
-    """Remove stub demos whose game has exited; returns the files removed.
-
-    A stub names its game's pid. One that a running game may still read is kept, and a file
-    the game still holds open stays for the next cleanup.
-    """
     folder = Path(directory)
     removed = []
     try:
@@ -157,7 +140,6 @@ def clean_stale_stubs(directory, *, alive=process_alive) -> list[Path]:
 
 
 def reviewed_engines(profiles_dir=None) -> frozenset:
-    """engine2.dll hashes whose profile carries a reviewed ``engine.replay_stream`` block."""
     if profiles_dir is None:
         from .runtime import resource_root
         profiles_dir = resource_root() / "native" / "profiles"
@@ -193,7 +175,6 @@ def file_sha256(path) -> str:
 
 
 def unavailable_reason(game_path, *, helper=None, profiles_dir=None):
-    """Why the stream cannot run for this game, or None when it can."""
     if os.name != "nt":
         return "The replay stream requires Windows."
     executable = Path(helper) if helper is not None else helper_path()
@@ -217,16 +198,6 @@ def _reached(value, target) -> bool:
 
 
 def executed(header, server_tick, demo_tick=None, settle_ticks=0) -> bool:
-    """Whether the game client has executed the record with ``server_tick``.
-
-    The demo player claims records several ticks before the client executes them, so a
-    claimed seek is not yet on screen. A bridge that does not publish the executed server
-    tick (NO_TICK) only offers the claim, which then has to do.
-
-    With ``demo_tick`` (the demo tick the record is framed at) the demo player's own tick
-    must also have reached ``demo_tick + settle_ticks``: the executed server tick comes from
-    the client's curtime, which can run a tick or two ahead of the records dispatched.
-    """
     if server_tick is not None:
         done = header.get("executed_server_tick", NO_TICK)
         if done != NO_TICK and not _reached(done, server_tick):
@@ -239,7 +210,6 @@ def executed(header, server_tick, demo_tick=None, settle_ticks=0) -> bool:
 
 
 def split_commands(command: str) -> list[str]:
-    """The ``;``-separated pieces of a console command line, outside quotes."""
     pieces, current, quoted = [], [], False
     for char in command:
         if char == '"':
@@ -258,7 +228,6 @@ STREAM_COMMANDS = frozenset({"demo_pause", "demo_resume", "demo_togglepause", "d
 
 
 class FastReplay:
-    """One stream session: the helper, its stub and the replay clock it owns."""
 
     def __init__(self, replay, *, game_pid, stub_dir, client_factory=ReplayStreamClient,
                  clock=time.monotonic, sleep=time.sleep, total_ticks=None, fx_names=None):
@@ -274,12 +243,9 @@ class FastReplay:
         self.attached_once = False
         self.rate = 1.0
         self.hide_mask = 0
-        # The live FX filter sent to the server (set_fx_filter fields) and the
-        # effect names file it reads at start.
         self.fx_request = None
         self.fx_names = fx_names
         self.loop = (False, 0, 0)
-        # The loop the server was last told (differs from ``loop`` while suspended).
         self._loop_sent = (False, 0, 0)
         self.exporting = False
         self._closed = False
@@ -298,10 +264,8 @@ class FastReplay:
         self._scrub_server_tick = None
         self._scrub_demo_tick = None
 
-    # Lifecycle -----------------------------------------------------------------------
 
     def start(self) -> Path:
-        """Index the replay and write the stub; returns the stub path for ``playdemo``."""
         self.stub_dir.mkdir(parents=True, exist_ok=True)
         clean_stale_stubs(self.stub_dir)
         extra = {"fx_names": self.fx_names} if self.fx_names else {}
@@ -344,7 +308,6 @@ class FastReplay:
         return bool(header and "stream_attached" in header["flags"] and self.running)
 
     def matches(self, name) -> bool:
-        """Whether a demo name the game reports is this session's replay or its stub."""
         if same_replay_name(self.replay, name):
             return True
         stub = self.stub
@@ -361,7 +324,6 @@ class FastReplay:
         return int(ticks) if isinstance(ticks, int) else None
 
     def close(self) -> None:
-        """Stop scrubbing and export, stop the helper, and remove its stub."""
         if self._closed:
             return
         with self._scrub_lock:
@@ -398,15 +360,8 @@ class FastReplay:
         except ReplayStreamError as exc:
             raise FastReplayError(str(exc)) from exc
 
-    # Attach --------------------------------------------------------------------------
 
     def attach(self, *, pause, resume, cancelled=None, timeout=ATTACH_TIMEOUT) -> dict:
-        """Pause the stub, wait for the bridge to swap the stream in, fill the lead, resume.
-
-        ``pause`` and ``resume`` send the real console ``demo_pause`` / ``demo_resume``: the
-        bridge only swaps into a paused player, and the player reads the stream only after
-        it resumes. Both are kept: later pauses and resumes drive the same demo player.
-        """
         self._require()
         self._pause_player, self._resume_player = pause, resume
         self.pause_player()
@@ -440,10 +395,8 @@ class FastReplay:
         self.attached_once = True
         return header
 
-    # Clock ---------------------------------------------------------------------------
 
     def current(self) -> dict:
-        """The replay position as ``_require_demo`` reports it."""
         header = self.header()
         if not header:
             raise FastReplayError("The replay stream is not running.")
@@ -460,7 +413,6 @@ class FastReplay:
         header = self.header()
         return bool(header and "paused" in header["flags"])
 
-    # Demo player ---------------------------------------------------------------------
 
     @property
     def player_paused(self) -> bool:
@@ -473,7 +425,6 @@ class FastReplay:
             return bool(self._scrub_resumed)
 
     def pause_player(self) -> None:
-        """The real ``demo_pause``: stop the game's clock, particles and cloth."""
         with self._player_lock:
             if self._player_paused:
                 return
@@ -487,7 +438,6 @@ class FastReplay:
             self._player_paused = True
 
     def resume_player(self) -> None:
-        """The real ``demo_resume``: let the game read the stream again."""
         with self._player_lock:
             if not self._player_paused:
                 return
@@ -501,7 +451,6 @@ class FastReplay:
             self._player_paused = False
 
     def _resume_briefly(self) -> bool:
-        """Resume a paused player so it reads the record just queued; True if it did."""
         with self._player_lock:
             if not self._player_paused:
                 return False
@@ -509,7 +458,6 @@ class FastReplay:
             return True
 
     def _repause(self) -> None:
-        """Pause the player again unless the session was played meanwhile."""
         with self._player_lock:
             if self._player_paused or not self.paused:
                 return
@@ -518,10 +466,8 @@ class FastReplay:
             except FastReplayError as exc:
                 LOG.warning("Fast Replay Engine could not pause the replay again: %s", exc)
 
-    # Controls ------------------------------------------------------------------------
 
     def pause(self) -> dict:
-        """Pause the player, then the server, which keeps idle keepalives queued."""
         with self._player_lock:
             with self._scrub_lock:
                 self._scrub_resumed = False
@@ -576,11 +522,6 @@ class FastReplay:
             return self._call("play", self.rate)
 
     def step(self, count=1, *, wait=True, timeout=SEEK_TIMEOUT) -> int:
-        """Play ``count`` ticks forward while paused; a backward step is a seek.
-
-        With ``wait`` it returns once the game has read the last stepped tick (or the
-        replay ended), so the caller sees the tick the viewport shows.
-        """
         count = int(count)
         start = self.current()["tick"]
         if count < 0:
@@ -596,7 +537,6 @@ class FastReplay:
             return target
         status = reply.get("status") if isinstance(reply, dict) else None
         produced = status.get("produced_server_tick") if isinstance(status, dict) else None
-        # A paused player reads the stepped ticks only while resumed, so it always waits.
         resumed = self._resume_briefly()
         if not wait and not resumed:
             return target
@@ -629,12 +569,6 @@ class FastReplay:
 
     @staticmethod
     def _step_server_tick(header, produced):
-        """The server tick whose execution shows the last stepped tick.
-
-        Once the last stepped tick is claimed, the handed server tick is at or past its
-        record; the server's produced tick also counts the idle keepalives queued behind
-        the steps. The earlier of the two is still at or past the last step.
-        """
         found = [int(t) for t in (header.get("handed_server_tick"), produced)
                  if t is not None and t != NO_TICK]
         if not found:
@@ -646,8 +580,6 @@ class FastReplay:
         return best
 
     def _send_seek(self, tick, full=False):
-        """Send a seek; returns (replay tick, seek seq or None, server tick or None, demo tick
-        or None, pending)."""
         total = self.total_ticks
         tick = max(0, int(tick))
         if total:
@@ -659,10 +591,6 @@ class FastReplay:
 
     def _wait_seek(self, seq, timeout, what="seek", server_tick=None, demo_tick=None,
                    settle_ticks=0) -> None:
-        """Wait until the game has read the seek record with ``seq`` and, when the bridge
-        publishes it, executed its ``server_tick`` and played ``settle_ticks`` demo ticks past
-        its ``demo_tick``: the demo player claims records ahead of the client, so a claimed
-        seek is not on screen yet."""
         deadline = self._clock() + timeout
         read = False
         while True:
@@ -683,8 +611,6 @@ class FastReplay:
             self._sleep(0.002)
 
     def _read_paused(self, seq, timeout, what, server_tick=None, demo_tick=None) -> None:
-        """While paused, resume the player until it executes record ``seq`` and plays
-        PAUSED_SETTLE_TICKS past it, then pause it."""
         if not self._resume_briefly():
             return
         try:
@@ -693,11 +619,6 @@ class FastReplay:
             self._repause()
 
     def seek(self, tick, *, wait=True, timeout=SEEK_TIMEOUT, full=False) -> int:
-        """Seek the stream; with ``wait`` return once the game reads the seek record.
-
-        While paused the server queues the seek record and idle keepalives behind it; the
-        player is resumed until it reads the seek, then paused again.
-        """
         actual, seq, server_tick, demo_tick, pending = self._send_seek(tick, full)
         if pending or not wait:
             return actual
@@ -708,11 +629,6 @@ class FastReplay:
         return actual
 
     def scrub(self, tick) -> None:
-        """Seek to the newest requested tick; requests made while one is sent are merged.
-
-        A paused player is resumed for the drag so every target streams in, and paused
-        again once the drag settles, unless the replay was played meanwhile.
-        """
         with self._scrub_lock:
             if self._closed:
                 raise FastReplayError("The Fast Replay Engine is not running.")
@@ -757,7 +673,6 @@ class FastReplay:
                 LOG.warning("Fast Replay Engine scrub failed: %s", exc)
 
     def _settle_scrub_player(self) -> None:
-        """The drag went quiet: once the last target is read, pause the player again."""
         with self._scrub_lock:
             seq = self._scrub_seq
             server_tick = self._scrub_server_tick
@@ -766,7 +681,7 @@ class FastReplay:
         while True:
             with self._scrub_lock:
                 if self._scrub_target is not None or self._closed or not self._scrub_resumed:
-                    return  # a newer target arrived or another control took over
+                    return
             header = self.header()
             if (header is None or not self.running or seq is None
                     or (_reached(header["active_seek_seq"], seq)
@@ -782,10 +697,6 @@ class FastReplay:
             self._repause()
 
     def settle_scrub(self, timeout=SEEK_TIMEOUT, *, paused=False) -> None:
-        """Wait until queued scrubs are sent (for a caller that reads the result).
-
-        With ``paused`` it also waits for a paused drag to pause the player again.
-        """
         deadline = self._clock() + timeout
         while True:
             with self._scrub_lock:
@@ -807,8 +718,6 @@ class FastReplay:
         return reply
 
     def suspend_loop(self) -> None:
-        """Turn the server loop off for a take; ``self.loop`` (what the user set)
-        is kept so ``resume_loop`` restores it."""
         enabled, in_tick, out_tick = self.loop
         if not enabled or getattr(self, "_loop_sent", self.loop)[0] is False:
             return
@@ -816,7 +725,6 @@ class FastReplay:
         self._loop_sent = (False, in_tick, out_tick)
 
     def resume_loop(self) -> None:
-        """Re-send ``self.loop`` after ``suspend_loop``."""
         if getattr(self, "_loop_sent", self.loop) == self.loop:
             return
         enabled, in_tick, out_tick = self.loop
@@ -831,26 +739,22 @@ class FastReplay:
         self.hide_mask = mask
         seek = reply.get("seek") if isinstance(reply, dict) else None
         if seek and self.player_paused:
-            # The filter record is read on the player's next tick.
             self._read_paused(seek.get("seq"), SEEK_TIMEOUT, "filter", seek.get("server_tick"),
                               seek.get("demo_tick"))
         return reply
 
     def set_fx_filter(self, hide_all=False, hidden=(), solo=0) -> dict:
-        """Withhold particle systems live (``fx_filter.FxFilter.server_request``)."""
         request = {"hide_all": bool(hide_all), "hidden": sorted(int(h) for h in hidden),
                    "solo": int(solo)}
         reply = self._call("set_fx_filter", **request)
         self.fx_request = request
         seek = reply.get("seek") if isinstance(reply, dict) else None
         if seek and self.player_paused:
-            # The filter record is read on the player's next tick.
             self._read_paused(seek.get("seq"), SEEK_TIMEOUT, "FX filter", seek.get("server_tick"),
                               seek.get("demo_tick"))
         return reply
 
     def fx_list(self) -> dict:
-        """The particle systems showing around the handed tick (``fx_list``)."""
         return self._call("fx_list")
 
     def begin_export(self, ticks) -> None:
@@ -875,7 +779,6 @@ class FastReplay:
         self._call("set_export", False)
         self.resume_loop()
 
-    # Console shim --------------------------------------------------------------------
 
     @staticmethod
     def handles(piece: str) -> bool:
@@ -883,7 +786,6 @@ class FastReplay:
         return bool(parts) and parts[0].casefold() in STREAM_COMMANDS
 
     def run(self, piece: str) -> str:
-        """Carry out one demo console command on the stream; returns console-like output."""
         parts = piece.split()
         name, args = parts[0].casefold(), parts[1:]
         if name == "demo_pause":
@@ -919,7 +821,6 @@ class FastReplay:
         if name == "demo_info":
             return f"Playing back demo: '{current['name']}' at tick {current['tick']}\n"
         if name == "demo_pauseatservertick":
-            # It counts stream server ticks; a streamed replay needs no settling run.
             return ""
         raise FastReplayError(f"{name} is not a replay stream command.")
 

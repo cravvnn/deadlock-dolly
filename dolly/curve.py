@@ -86,7 +86,6 @@ class TimelineView:
 
 def sample_channel(project: Project, name: str, start: float, end: float,
                    samples: int = 160) -> list[tuple[float, float]]:
-    """Sample one evaluated channel, preserving step jumps and authored keys."""
     start, end = float(start), float(end)
     if end <= start:
         end = start + 1.0
@@ -99,7 +98,6 @@ def sample_channel(project: Project, name: str, start: float, end: float,
     previous = None
     for key in project.keyframes:
         key_time = float(key.time)
-        # A Step ease holds its key's value up to the next key, then jumps.
         stepped = interpolation == "step" or (previous is not None and previous.ease == "step"
                                               and previous.ease_bezier is None)
         if start <= key_time <= end:
@@ -112,7 +110,6 @@ def sample_channel(project: Project, name: str, start: float, end: float,
 
 
 def hit_key(points: list[tuple[float, float]], x: float, y: float, radius: float = 12.0) -> int | None:
-    """Find the nearest key within a useful pointer target, including overlapped keys."""
     if not points:
         return None
     distances = [(px - x) ** 2 + (py - y) ** 2 for px, py in points]
@@ -122,7 +119,6 @@ def hit_key(points: list[tuple[float, float]], x: float, y: float, radius: float
 
 @dataclass(frozen=True)
 class PositionBounds(PlotBounds):
-    """World-unit mapping that also handles very large finite saved coordinates."""
 
     def point(self, time: float, value: float) -> tuple[float, float]:
         scale = max(abs(self.low), abs(self.high), 1.0)

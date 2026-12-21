@@ -44,7 +44,6 @@ BUILD_STAMP_NAME = ".particle_thumb_build"
 MAX_CACHED_THUMBNAILS = 4096
 _MAX_VPCF_SCAN_BYTES = 512 * 1024
 
-# Kara's desktop/in-game tile palette (matches dolly/vpk_thumbnails.py).
 _PANEL_TOP = (21, 23, 27)
 _PANEL_BOTTOM = (15, 16, 18)
 _EDGE = (41, 41, 45)
@@ -107,7 +106,6 @@ _PATH_LOCKS = tuple(threading.Lock() for _ in range(64))
 
 @dataclass(frozen=True)
 class ParticleVisualMeta:
-    """Visual summary extracted from a ``.vpcf_c`` payload and path."""
     primary_rgb: tuple[int, int, int]
     secondary_rgb: tuple[int, int, int]
     shape: str
@@ -117,7 +115,6 @@ class ParticleVisualMeta:
 
 
 def canonical_particle_path(vpcf_path: str) -> str:
-    """Normalize and validate a stock ``.vpcf`` path (strips compiled ``_c``)."""
     if not isinstance(vpcf_path, str):
         raise ValueError("Choose a stock particle effect (particles/...vpcf)")
     normalized = vpcf_path.replace("\\", "/").lower()
@@ -125,30 +122,25 @@ def canonical_particle_path(vpcf_path: str) -> str:
 
 
 def thumb_name(vpcf_path: str) -> str:
-    """Stable ``<sha1_16>.png`` filename for one canonical ``.vpcf`` path."""
     canonical = canonical_particle_path(vpcf_path)
     digest = hashlib.sha1(canonical.casefold().encode("utf-8")).hexdigest()[:16]
     return f"{digest}.png"
 
 
 def thumb_relpath(vpcf_path: str) -> str:
-    """Cache-relative path ``thumbs/particles/<sha1_16>.png``."""
     return f"{vpk_models.THUMBS_DIR}/{PARTICLE_THUMBS_SUBDIR}/{thumb_name(vpcf_path)}"
 
 
 def thumbs_dir(cache_dir=None) -> Path:
-    """The particle thumbnail directory ``<cache_dir>/thumbs/particles``."""
     root = Path(cache_dir) if cache_dir is not None else vpk_particles.default_cache_dir()
     return root / vpk_models.THUMBS_DIR / PARTICLE_THUMBS_SUBDIR
 
 
 def thumbnail_path(vpcf_path: str, cache_dir=None) -> Path:
-    """Absolute path of the cached 96x96 PNG for ``vpcf_path``."""
     return thumbs_dir(cache_dir) / thumb_name(vpcf_path)
 
 
 def build_hash(vpk_size: int, vpk_mtime_ns: int, *, version: str = THUMB_VERSION) -> str:
-    """Deterministic cache build key from VPK fingerprint and renderer version."""
     raw = f"{version}|{int(vpk_size)}|{int(vpk_mtime_ns)}".encode("utf-8")
     return hashlib.sha256(raw).hexdigest()[:24]
 
@@ -156,7 +148,6 @@ def build_hash(vpk_size: int, vpk_mtime_ns: int, *, version: str = THUMB_VERSION
 def resolve_build_key(*, vpk_path=None, vpk_size: int | None = None,
                       vpk_mtime_ns: int | None = None,
                       build_key: str | None = None) -> str:
-    """Resolve the active build key for particle thumbnail cache validation."""
     if build_key:
         return str(build_key).strip()
     if vpk_size is not None and vpk_mtime_ns is not None:
@@ -257,7 +248,6 @@ def _brighten(rgb: tuple[int, int, int], factor: float = 1.35) -> tuple[int, int
 
 
 def _extract_payload_colors(payload: bytes) -> list[tuple[int, int, int]]:
-    """Extract RGB triples from textual/KV3 or embedded color fields in ``.vpcf_c``."""
     chunk = payload[:_MAX_VPCF_SCAN_BYTES]
     colors: list[tuple[int, int, int]] = []
     for match in _KV3_COLOR_RE.finditer(chunk):
@@ -282,7 +272,6 @@ def _extract_payload_colors(payload: bytes) -> list[tuple[int, int, int]]:
 
 def parse_vpcf_metadata(payload: bytes | None, vpcf_path: str = "",
                         category: str = "") -> ParticleVisualMeta:
-    """Derive deterministic color, shape, and density metadata for one effect."""
     cat = category or (vpk_particles.category_for(vpcf_path) if vpcf_path else "")
     primary, secondary = _CATEGORY_PALETTES.get(cat, _DEFAULT_PALETTE)
     shape = "burst"
@@ -387,7 +376,6 @@ def _stamp_segment(buf: bytearray, size: int, x0: float, y0: float, x1: float, y
 def render_particle_thumbnail(vpcf_path: str, category: str = "", *,
                               payload: bytes | None = None,
                               vpk_path=None) -> bytes:
-    """Render a deterministic 96x96 RGBA PNG for ``vpcf_path``."""
     canonical = canonical_particle_path(vpcf_path)
     data = payload
     if data is None and vpk_path is not None:
@@ -398,7 +386,6 @@ def render_particle_thumbnail(vpcf_path: str, category: str = "", *,
     size = THUMB_SIZE
     buf = bytearray(size * size * 4)
 
-    # Kara dark tile gradient + 1px border (matches vpk_thumbnails.py).
     for y in range(size):
         t = y / max(1, size - 1)
         br = int(_PANEL_TOP[0] + (_PANEL_BOTTOM[0] - _PANEL_TOP[0]) * t)
@@ -418,7 +405,6 @@ def render_particle_thumbnail(vpcf_path: str, category: str = "", *,
     secondary = meta.secondary_rgb
     phase = (digest[1] / 255.0) * math.tau
 
-    # Soft ambient bloom behind every effect.
     _stamp_glow(buf, size, cx, cy, 42.0, primary, 0.28, falloff=1.8)
 
     if meta.shape == "ring":
@@ -497,7 +483,7 @@ def render_particle_thumbnail(vpcf_path: str, category: str = "", *,
             _stamp_glow(buf, size, cx + math.cos(a) * length, cy + math.sin(a) * length,
                         3.0, secondary, 0.78, falloff=1.5)
         _stamp_glow(buf, size, cx, cy, 13.0, secondary, 0.88, falloff=1.8)
-    else:  # "burst"
+    else:
         count = int(10 + meta.density * 8)
         for i in range(count):
             a = phase + (i / count) * math.tau + ((digest[i % 16] / 255.0) - 0.5) * 0.4
@@ -512,7 +498,6 @@ def render_particle_thumbnail(vpcf_path: str, category: str = "", *,
 
 
 def _read_vpcf_payload(vpk_path, canonical_vpcf: str) -> bytes | None:
-    """Read the compiled ``.vpcf_c`` payload from the stock VPK (bounded, never raises)."""
     if vpk_path is None:
         return None
     try:
@@ -553,7 +538,6 @@ def ensure_particle_thumbnail(vpcf_path: str, category: str = "", *,
                               cache_dir=None, vpk_path=None,
                               payload: bytes | None = None,
                               build_key: str | None = None) -> Path:
-    """Return the cached 96x96 PNG for ``vpcf_path``, rendering lazily if missing."""
     canonical = canonical_particle_path(vpcf_path)
     ensure_particle_thumbnail_build(cache_dir, vpk_path=vpk_path, build_key=build_key)
     path = thumbnail_path(canonical, cache_dir)
@@ -575,7 +559,6 @@ def ensure_particle_thumbnail(vpcf_path: str, category: str = "", *,
 
 
 class ParticleThumbnailQueue:
-    """Bounded background daemon worker for particle thumbnails (never blocks UI)."""
 
     def __init__(self, *, cache_dir=None, vpk_path=None, build_key: str | None = None,
                  max_pending: int = 256, name: str = "dolly-particle-thumbs"):
@@ -598,7 +581,6 @@ class ParticleThumbnailQueue:
         return self
 
     def submit(self, vpcf_path: str, category: str = "") -> bool:
-        """Queue one particle effect; duplicates, cached tiles, or full queue skip."""
         if not isinstance(vpcf_path, str) or not vpcf_path or self._stop.is_set():
             return False
         try:
@@ -628,7 +610,6 @@ class ParticleThumbnailQueue:
         return True
 
     def request(self, rows: Iterable) -> int:
-        """Queue ``ParticleRow`` or ``(vpcf_path, category)`` items; returns queued count."""
         count = 0
         for row in rows:
             path = getattr(row, "path", None)
@@ -691,7 +672,6 @@ _QUEUE_GUARD = threading.Lock()
 
 def shared_queue(*, cache_dir=None, vpk_path=None,
                  build_key: str | None = None) -> ParticleThumbnailQueue:
-    """Process-wide particle thumbnail worker, created lazily on first use."""
     global _QUEUE
     with _QUEUE_GUARD:
         if _QUEUE is None:
@@ -707,7 +687,6 @@ def shared_queue(*, cache_dir=None, vpk_path=None,
 
 def request_particle_thumbnails(rows: Iterable, *, cache_dir=None, vpk_path=None,
                                 build_key: str | None = None) -> int:
-    """Queue visible or favorite particle rows for background thumbnail rendering."""
     return shared_queue(cache_dir=cache_dir, vpk_path=vpk_path,
                         build_key=build_key).request(rows)
 

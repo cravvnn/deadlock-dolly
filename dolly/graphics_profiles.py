@@ -30,8 +30,6 @@ JOURNAL = "graphics-session.json"
 ORIGINAL = "original.video.txt"
 APPLIED = "applied.video.txt"
 CURRENT = "Clean Dolly settings (default)"
-# Values are copied, not synthesized. Validation below bounds syntax and size;
-# it does not claim to know every engine build's accepted quality enum values.
 QUALITY_FIELDS = {
     "setting.r_citadel_ssao_quality": "Ambient occlusion",
     "setting.r_citadel_distancefield_ao_quality": "Distance-field occlusion",
@@ -57,7 +55,6 @@ UPSCALER_FIELDS = {
     "setting.r_citadel_fsr_rcas_sharpness": "FSR sharpness",
     "setting.r_citadel_fsr2_sharpness": "FSR 2 sharpness",
 }
-# Bounded integers, as editing_session copies them from normal settings.
 DISPLAY_FIELDS = {
     "setting.defaultres": ("Width", 320, 16384),
     "setting.defaultresheight": ("Height", 200, 16384),
@@ -72,9 +69,6 @@ DISPLAY_FIELDS = {
 FIELD_LABELS = {**QUALITY_FIELDS, **UPSCALER_FIELDS,
                 **{key: spec[0] for key, spec in DISPLAY_FIELDS.items()}}
 LIBRARY_FORMATS = (1, 2)
-# The game's own defaults for the profile fields a Dolly launch does not write
-# (its cvar defaults, as it writes them to video.txt). Used only to tell a real
-# in-game change from an untouched setting; a launch never writes these.
 GAME_DEFAULTS = {
     "setting.r_citadel_dlss_settings_mode": "0",
     "setting.r_dlss_preset": "5",
@@ -85,7 +79,6 @@ _PLAIN_NUMBER = re.compile(r"-?\d+(?:\.\d+)?")
 
 
 def same_value(first: str, second: str) -> bool:
-    """Whether two video.txt values mean the same; the game rewrites 1.000000 as 1."""
     if first == second:
         return True
     if _PLAIN_NUMBER.fullmatch(first) and _PLAIN_NUMBER.fullmatch(second):
@@ -104,12 +97,10 @@ def _read(path: Path) -> bytes:
 
 
 def read_video(path: Path) -> bytes:
-    """Read bounded, ordinary local video settings for a profile preview."""
     return _read(path)
 
 
 def excluded_fields(data: bytes, profile: dict) -> list[str]:
-    """Names kept from the destination rather than saved in this profile."""
     return sorted(_values(data).keys() - profile["values"].keys())
 
 
@@ -127,7 +118,6 @@ def _document(data: bytes):
             raise ValueError("file is too large")
         text = data.decode("utf-8-sig")
         tokens = _tokens(text)
-        # Reject nesting/conditions/includes before invoking the recursive parser.
         if sum(t.kind == "brace" for t in tokens) != 2 or any(t.kind == "condition" for t in tokens):
             raise ValueError("expected a single flat video.cfg block")
         roots = _parse(text)
@@ -233,7 +223,6 @@ def load_library() -> dict:
 
 
 def save_library(library: dict) -> None:
-    # Format 2 profiles may carry upscaler and display values.
     library = {**library, "format": 2}
     _validate_library(library)
     data = (json.dumps(library, indent=2) + "\n").encode("utf-8")
@@ -350,7 +339,6 @@ def pending(session: Path) -> bool:
 
 
 def restore(session: Path) -> None:
-    """Caller must establish that no game is running. Never discard conflicts."""
     if not pending(session):
         return
     record, target, original, applied = _transaction(session)
@@ -358,8 +346,6 @@ def restore(session: Path) -> None:
     safe = current in (original, applied)
     if not safe:
         try:
-            # Engine reserialization may change whitespace/order, but changes to
-            # ANY value (including unmanaged keys) are a conflict, not permission.
             safe = _semantic_values(current) in (_semantic_values(original), _semantic_values(applied))
         except LaunchError:
             safe = False
@@ -368,7 +354,6 @@ def restore(session: Path) -> None:
         _save_journal(session, record)
         raise LaunchError(f"video.txt changed during the Dolly session. Newer settings were left untouched. "
                           f"Compare with the original backup: {session / ORIGINAL}. Graphics recovery remains pending.")
-    # Recheck before replacing, including formatting-only changes made mid-read.
     if _read(target) != current:
         raise LaunchError(f"video.txt is still changing; close Steam settings and retry recovery. Backup: {session / ORIGINAL}")
     _atomic_write(target, original, record["original_mode"])
@@ -379,18 +364,12 @@ def restore(session: Path) -> None:
 
 
 def audit_runtime(session: Path, query) -> dict | None:
-    """Read render CVARs once; record overrides without fighting engine settings.
-
-    Non-render settings are file-only evidence. Matching CVARs do not establish
-    visual correctness. The controller treats failures here as diagnostic only.
-    """
     if (session / 'editing-session.json').exists() and not (session / JOURNAL).exists():
         from .editing_session import descriptor
         record = descriptor(session)
         values = _quality(record['quality_values'])
         profile_name = record.get('profile', {}).get('name', CURRENT)
     elif (session / JOURNAL).exists():
-        # Retain exact recovery and diagnostics for older versions' transactions.
         record, _target, _original, _applied = _transaction(session)
         values = record["profile"]["values"]
         profile_name = record['profile']['name']

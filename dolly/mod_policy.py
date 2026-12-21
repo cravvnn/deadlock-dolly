@@ -25,30 +25,16 @@ LOG = logging.getLogger(__name__)
 # (checked against its pak01); sound/ and animations/ are kept for older packs.
 ALLOWED_ROOTS = frozenset({"models", "maps", "sound", "sounds", "soundevents", "scenes", "animations",
                            "animgraphs", "materials"})
-# Material overrides are only content when they belong to a model or map. Any
-# other material path is a visual/render override (environment, effects, ...).
 ALLOWED_MATERIAL_ROOTS = frozenset({"models", "maps"})
-# Named only for a clearer message; any other unrecognised directory is refused
-# by the same rule.
 DENIED_ROOTS = frozenset({"panorama", "shaders", "cfg", "scripts", "particles", "effects", "resource",
                           "tools", "dev"})
-# Mod managers put each mod in a folder below a shared mount. One level below the
-# mount root is a mod folder; deeper is content.
 MAX_CONTAINER_DEPTH = 1
 MAX_VPK_TREE_BYTES = 16 * 1024 * 1024
 MAX_EVIDENCE = 4
-# Replay storage is not an asset search root. Mod managers can put a junction
-# here; do not inspect its target or let it classify the surrounding skin pack.
 NON_ASSET_FOLDERS = frozenset({"replays"})
 
 
 def _not_loaded(child: Path, depth: int) -> bool:
-    """True for entries the game never loads from this mount.
-
-    The engine mounts packs only at the mount root, so a pack in a subfolder
-    (DMM's other profiles below citadel/addons) is not loaded; hidden folders
-    (Grimoire keeps disabled mods in citadel/addons/.disabled) are skipped.
-    """
     name = child.name.casefold()
     if name in NON_ASSET_FOLDERS or name.startswith("."):
         return True
@@ -60,11 +46,6 @@ class MountInspectionError(ValueError):
 
 
 def _holds_compiled_files(folder: Path) -> bool:
-    """True when compiled game files (``*.v…_c``) sit directly in ``folder``.
-
-    The game loads those from an asset folder such as ``postprocessing/``; a
-    mod-manager container holds packs or content folders instead.
-    """
     try:
         return any(entry.is_file() and entry.suffix.casefold().endswith("_c") for entry in folder.iterdir())
     except OSError as exc:
@@ -72,7 +53,6 @@ def _holds_compiled_files(folder: Path) -> bool:
 
 
 def _content(parts: list[str]) -> bool:
-    """True when this virtual path is reviewed skin/map/audio content."""
     root = parts[0].casefold()
     if root in DENIED_ROOTS:
         return False
@@ -82,7 +62,6 @@ def _content(parts: list[str]) -> bool:
 
 
 def _reason(parts: list[str]) -> str | None:
-    """Why one virtual path is not content-only, or None when it is allowed."""
     if _content(parts):
         return None
     root = parts[0].casefold()
@@ -108,13 +87,12 @@ def _scan_materials(root: Path, evidence: list[str]) -> None:
 
 
 def _scan_vpk(pack: Path, evidence: list[str]) -> None:
-    """Validate the complete directory tree, retaining bounded policy evidence."""
     try:
         _header, _tree_size, tree = _read_vpk_tree(pack, MAX_VPK_TREE_BYTES)
         for key, _crc, _preload, _archive, _offset, _length in _iter_vpk_tree(tree):
             parts = [part for part in key.replace("\\", "/").split("/") if part]
             if len(parts) < 2:
-                continue  # A root-level readme or licence is not content.
+                continue
             reason = _reason(parts)
             if reason:
                 if len(evidence) < MAX_EVIDENCE:
@@ -136,7 +114,6 @@ def _vpk_has_content(pack: Path) -> bool:
 
 
 def _has_content(root: Path, depth: int = 0) -> bool:
-    """Find reviewed skin/map/audio content even when the mount also has UI files."""
     try:
         children = sorted(root.iterdir(), key=lambda item: item.name.casefold())
     except OSError:
@@ -185,8 +162,6 @@ def _scan_loose(root: Path, depth: int, evidence: list[str]) -> None:
             raise MountInspectionError(f"{child.name} is a link")
         name = child.name.casefold()
         if child.is_file():
-            # Source 2 mounts a pack through its *_dir.vpk index; numbered
-            # shards beside it carry payload only and have no tree of their own.
             if name.endswith("_dir.vpk"):
                 _scan_vpk(child, evidence)
             continue
@@ -205,12 +180,6 @@ def _scan_loose(root: Path, depth: int, evidence: list[str]) -> None:
 
 
 def classify_mount(root: Path, *, allow_overrides: bool = False) -> dict:
-    """Return ``{"allowed", "reason", "evidence"}`` for one installed mount.
-
-    ``allow_overrides`` is the explicit user override for mixed skin packs.
-    The mount must still be a plain folder inside the game; only its content
-    classification is skipped.
-    """
     path = Path(root)
     try:
         if not _plain_path(path):
@@ -233,11 +202,6 @@ def classify_mount(root: Path, *, allow_overrides: bool = False) -> dict:
                 "evidence": evidence[:MAX_EVIDENCE]}
     if evidence:
         if _has_content(path):
-            # A skin pack may also ship its own HUD, post-processing or shader
-            # content in the same VPK mount. Source 2 cannot mount only part of
-            # that pack, so carry the mixed skin pack automatically; the
-            # evidence remains visible in diagnostics. Pure UI/render packs
-            # without models/maps/audio are still refused.
             return {"allowed": True, "reason": None,
                     "evidence": evidence[:MAX_EVIDENCE], "mixed_skin": True}
         return {"allowed": False, "reason": evidence[0], "evidence": evidence[:MAX_EVIDENCE]}
@@ -245,7 +209,6 @@ def classify_mount(root: Path, *, allow_overrides: bool = False) -> dict:
 
 
 def _mount_path(game_dir: Path, value: str, game_root: Path) -> Path | None:
-    """Resolve a SearchPaths value inside the game folder, or None."""
     text = value.replace("\\", "/").strip("/")
     parts = text.split("/")
     if not text or "|" in text or ":" in text or text.startswith("/") or ".." in parts:
@@ -263,11 +226,6 @@ CONTENT_MOUNT_KEYS = frozenset({"game", "addonroot", "officialaddonroot"})
 
 def split_mounts(mounts, game_dir, *, log: logging.Logger | None = None,
                  allow_overrides: bool = False) -> tuple[list[dict], list[dict]]:
-    """Split ``(key, path)`` mounts into carried and excluded records.
-
-    Content keys mount files and are classified; ``Mod``/``Write`` only describe
-    lookup and write paths, so they travel with a carried content mount.
-    """
     game_dir = Path(game_dir)
     try:
         game_root = game_dir.resolve()
@@ -293,8 +251,6 @@ def split_mounts(mounts, game_dir, *, log: logging.Logger | None = None,
         missing_addon_root = (key.casefold() != "game"
                               and verdict["reason"] == "the mount folder is missing")
         if verdict["allowed"] or missing_addon_root:
-            # An addon root that does not exist yet loads nothing; its entry is
-            # still carried so an installed official-addon folder keeps working.
             carried.append(record)
             content_carried = content_carried or bool(verdict["allowed"])
             if verdict.get("allow_overrides"):
@@ -309,7 +265,6 @@ def split_mounts(mounts, game_dir, *, log: logging.Logger | None = None,
             continue
         excluded.append({**record, "reason": verdict["reason"], "evidence": verdict["evidence"]})
     if not content_carried:
-        # Metadata without a content mount would still change addon lookup.
         carried = []
     for record in excluded:
         (log or LOG).warning("Not loading mod mount %s: %s", record["path"], record["reason"])

@@ -156,9 +156,6 @@ _VPK_CHUNK_RE = re.compile(r"_\d{3}\.vpk$", re.IGNORECASE)
 _VPK_NUM_RE = re.compile(r"(\d+)")
 _GAMEINFO_PATH_RE = re.compile(r'^\s*(?:Game|Mod)\s+"?([^"\s/][^"\r\n]*?)"?\s*(?://.*)?$', re.IGNORECASE)
 MODS_SIG_NAME = ".mods_sig"
-# Virtual prefix inside Dolly's session-only pak03_dir.vpk holding untouched
-# stock .vmdl_c copies of character models overridden by active custom mods,
-# so both the modded skin and the stock character can coexist in one scene.
 DOLLY_STOCK_PREFIX = "models/dolly_stock/"
 STOCK_SHADOW_VPK_NAME = "pak03_dir.vpk"
 _VPK_SIGNATURE = 0x55AA1234
@@ -168,12 +165,10 @@ _VPK_ENTRY_TERMINATOR = 0xFFFF
 
 
 def is_dolly_stock_shadow_path(model: str) -> bool:
-    """True for a session shadow path aliasing an untouched stock character model."""
     return isinstance(model, str) and model.replace("\\", "/").casefold().startswith(DOLLY_STOCK_PREFIX)
 
 
 def canonical_model_path(model: str) -> str:
-    """Strip ``models/dolly_stock/`` back to ``models/`` for hero/clip/preset lookup."""
     if not isinstance(model, str):
         return ""
     norm = model.replace("\\", "/")
@@ -183,7 +178,6 @@ def canonical_model_path(model: str) -> str:
 
 
 def dolly_stock_shadow_path(model: str) -> str:
-    """Map a stock ``models/...`` path to its ``models/dolly_stock/...`` shadow path."""
     norm = str(model).replace("\\", "/")
     if norm.casefold().startswith(DOLLY_STOCK_PREFIX):
         return norm
@@ -191,10 +185,6 @@ def dolly_stock_shadow_path(model: str) -> str:
         return DOLLY_STOCK_PREFIX + norm[len("models/"):]
     return DOLLY_STOCK_PREFIX + norm
 
-# Curated starter list of reviewed stock props. Every path was checked against
-# the stock pak01_dir.vpk; a path that disappears from a game build is simply
-# no longer marked a favorite (the catalog never invents an entry). These rows
-# are listed first in ``All``; toggling a favorite never reorders them.
 FAVORITES = (
     "models/props_street/citi_crate_01.vmdl_c",
     "models/props_street/citi_crate_02.vmdl_c",
@@ -215,11 +205,6 @@ FAVORITES = (
 _FAVORITE_SET = frozenset(FAVORITES)
 _FAVORITE_ORDER = {model: index for index, model in enumerate(FAVORITES)}
 
-# Paths that are not placeable props. The stock tree carries a lot of internal
-# material: dev/tool helpers, ability-FX models, particle/blend geometry, UI
-# markers and collision/proxy clutter. Everything the browser should show
-# (props, street furniture, architecture, vehicles, foliage, items, heroes and
-# characters) stays browsable.
 _JUNK_PREFIXES = (
     "models/dev/",
     "models/editor/",
@@ -236,9 +221,6 @@ _JUNK_PREFIXES = (
     "models/ui/",
     "models/hud/",
 )
-# Substrings checked against the whole path. Each one was verified against
-# pak01_dir.vpk: none removes a curated favorite, a vehicle, a piece of
-# architecture, or a hero body model (hero pickscreen FX still drop).
 _JUNK_TOKENS = ("skybox", "cubemap", "reflection_probe", "/error", "_brush", "artist_",
                 "_fx", "_vfx", "_gib", "_collision", "_phys", "_hitbox", "_ragdoll",
                 "_proxy", "_occluder", "clip_", "nodraw", "placeholder", "test_",
@@ -265,7 +247,6 @@ _FOLIAGE_WORDS = ("foliage", "canopy", "fir_tree", "fern", "bush", "shrub", "vin
 
 @dataclass(frozen=True)
 class ModelRow:
-    """One catalog row; ``thumb`` is relative to the scene sandbox cache directory."""
     id: int
     category: str
     favorite: bool
@@ -284,7 +265,6 @@ class ModelRow:
 
 @dataclass(frozen=True)
 class Catalog:
-    """A scanned or cached catalog plus the VPK fingerprint it belongs to."""
     vpk: str
     size: int
     mtime_ns: int
@@ -305,18 +285,11 @@ class Catalog:
 
 
 def default_cache_dir() -> Path:
-    """``%LOCALAPPDATA%\\DeadlockDolly\\cache\\scene_sandbox`` (never created here)."""
     base = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
     return Path(base) / "DeadlockDolly" / "cache" / CACHE_DIR_NAME
 
 
 def resolve_vpk(path) -> Path | None:
-    """The stock ``pak01_dir.vpk`` named by a game install, folder or VPK path.
-
-    Accepts the installation root, ``game``, ``game/citadel``, the VPK itself,
-    or any folder inside the installation (a few parents are checked). Returns
-    ``None`` when no stock index is found; never looks at custom mod VPKs.
-    """
     if path in (None, ""):
         return None
     value = Path(path).expanduser()
@@ -337,7 +310,6 @@ def resolve_vpk(path) -> Path | None:
 
 
 def vpk_fingerprint(vpk_path) -> tuple[int, int]:
-    """``(size, mtime_ns)`` of the stock index; a change invalidates the cache."""
     stat = Path(vpk_path).stat()
     return (int(stat.st_size), int(stat.st_mtime_ns))
 
@@ -347,13 +319,11 @@ MAX_MODEL_BYTES = 64 * 1024 * 1024
 
 
 def _vpk_sort_key(path: Path) -> tuple:
-    """Natural numeric sort key so ``pak02_dir.vpk`` precedes ``pak10_dir.vpk``."""
     parts = _VPK_NUM_RE.split(path.name.casefold())
     return tuple((0, int(part)) if part.isdigit() else (1, part) for part in parts)
 
 
 def _is_dolly_session_dir(candidate: Path, game_dir: Path) -> bool:
-    """True when ``candidate`` lies inside a temporary ``citadel_dolly_*`` overlay."""
     try:
         rel = candidate.resolve().relative_to(game_dir.resolve())
     except (OSError, ValueError):
@@ -362,12 +332,6 @@ def _is_dolly_session_dir(candidate: Path, game_dir: Path) -> bool:
 
 
 def _resolve_mod_dirs(vpk_path, *, mod_mounts=None, skip_mods: bool = False) -> tuple[Path, ...]:
-    """Mounted custom mod directories in highest-priority-first order.
-
-    Always excludes Dolly's own temporary ``citadel_dolly_*`` overlay directories
-    so an active session's ``cvar_unlocker/pak03_dir.vpk`` is never scanned back
-    in as a custom mod.
-    """
     if skip_mods:
         return ()
     stock = Path(vpk_path)
@@ -441,9 +405,6 @@ def _resolve_mod_dirs(vpk_path, *, mod_mounts=None, skip_mods: bool = False) -> 
                 continue
             _add_raw(match.group(1))
 
-    # Only fall back to citadel/addons when gameinfo.gi is absent; when
-    # gameinfo.gi exists, trust its SearchPaths so unmounted addon folders
-    # are not falsely shown as active mods.
     if not gi.is_file():
         _add_dir(citadel_dir / "addons")
 
@@ -460,8 +421,6 @@ def discover_mod_vpks(vpk_path, *, mod_mounts=None, skip_mods: bool = False) -> 
     missing folders are silently skipped.
     """
     search_dirs = _resolve_mod_dirs(vpk_path, mod_mounts=mod_mounts, skip_mods=skip_mods)
-    # Convert highest-first search_dirs into ascending overlay order (lowest first,
-    # highest last so later overlays win). Inside one folder, pak01 < pak02 < pak10.
     ordered: list[Path] = []
     seen_vpks: set[str] = set()
     for folder in reversed(search_dirs):
@@ -484,7 +443,6 @@ def discover_mod_vpks(vpk_path, *, mod_mounts=None, skip_mods: bool = False) -> 
 
 def discover_loose_mod_models(vpk_path, *, mod_mounts=None,
                               skip_mods: bool = False) -> tuple[tuple[str, Path, Path], ...]:
-    """Loose (unpacked) ``models/**/*.vmdl_c`` files in mounted mod dirs, ascending priority."""
     search_dirs = _resolve_mod_dirs(vpk_path, mod_mounts=mod_mounts, skip_mods=skip_mods)
     found: list[tuple[str, Path, Path]] = []
     for folder in reversed(search_dirs):
@@ -514,7 +472,6 @@ def discover_loose_mod_models(vpk_path, *, mod_mounts=None,
 
 
 def _discover_loose_mod_assets(search_dirs: tuple[Path, ...]) -> tuple[tuple[str, Path], ...]:
-    """Loose ``.vmat_c`` / ``.vtex_c`` files under ``models/`` or ``materials/``, ascending priority."""
     found: list[tuple[str, Path]] = []
     for folder in reversed(search_dirs):
         for root_name in ("models", "materials"):
@@ -563,7 +520,6 @@ _MOD_FP_GUARD = threading.Lock()
 
 
 def mod_fingerprint(vpk_path, *, mod_mounts=None, skip_mods: bool = False) -> str:
-    """Deterministic fingerprint of active custom mod VPKs and loose models."""
     if skip_mods:
         return "vanilla|shadow2"
     import time
@@ -601,7 +557,6 @@ def mod_fingerprint(vpk_path, *, mod_mounts=None, skip_mods: bool = False) -> st
 
 
 class _StockIndex:
-    """A parsed stock + custom-mod overlay model/material/texture entry map."""
 
     __slots__ = ("fingerprint", "mod_sig", "entries", "casefold", "assets",
                  "stock_entries", "stock_casefold", "stock_assets",
@@ -653,12 +608,9 @@ def _stock_index(vpk_path, *, mod_mounts=None, skip_mods: bool = False) -> _Stoc
         elif lowered.endswith(".vmat_c") or lowered.endswith(".vtex_c"):
             assets[lowered] = (index, header_size, tree_size, archive, offset, length, preload)
 
-    # Snapshot untouched stock tables before overlaying custom mod VPKs so
-    # shadow stock coexistence entries and thumbnails can always read stock bytes.
     stock_entries = dict(entries)
     stock_assets = dict(assets)
 
-    # Overlay custom mod VPKs and loose files in ascending priority (highest-priority mod wins).
     modded_models: set[str] = set()
     modded_assets: set[str] = set()
     search_dirs = _resolve_mod_dirs(index, mod_mounts=mod_mounts, skip_mods=skip_mods)
@@ -710,7 +662,6 @@ def _stock_index(vpk_path, *, mod_mounts=None, skip_mods: bool = False) -> _Stoc
 
 
 def is_modded_model(vpk_path, model: str) -> bool:
-    """True when ``model`` is supplied or overridden by an active custom mod VPK."""
     if not vpk_path or not isinstance(model, str) or not model:
         return False
     try:
@@ -721,7 +672,6 @@ def is_modded_model(vpk_path, model: str) -> bool:
 
 
 def mod_model_stamp(vpk_path, model: str) -> str:
-    """Change stamp when ``model`` comes from a custom mod VPK (``""`` for stock)."""
     if not vpk_path or not isinstance(model, str) or not model:
         return ""
     try:
@@ -739,7 +689,6 @@ def mod_model_stamp(vpk_path, model: str) -> str:
 
 
 def clear_entry_cache() -> None:
-    """Drop the parsed stock entry map (tests and a game update only)."""
     with _ENTRY_CACHE_GUARD:
         _ENTRY_CACHE.clear()
         _CLIP_CACHE.clear()
@@ -752,10 +701,6 @@ _CLIP_VARIANT = ".vnmclip+non_additive"
 
 
 def clip_paths(vpk_path) -> dict[int, str]:
-    """``{clip_id: path}`` of every visible stock animation clip (``.vnmclip_c``,
-    generated ``+non_additive`` variants folded away) in ``pak01_dir.vpk``, keyed
-    by ``rig_pose.clip_id``: how an in-game Clips pick (an id) becomes the
-    readable path a saved shot stores. Parsed once per VPK fingerprint."""
     from . import rig_pose
     index = Path(vpk_path)
     if index.name.casefold() != STOCK_VPK_NAME:
@@ -782,7 +727,6 @@ def clip_paths(vpk_path) -> dict[int, str]:
             continue
     visible = set(paths.values())
     for lowered in variants:
-        # An orphan variant (no base clip) stays a visible clip of its own.
         base = lowered[:lowered.index(_CLIP_VARIANT)] + ".vnmclip_c"
         if base not in visible:
             try:
@@ -797,12 +741,6 @@ def clip_paths(vpk_path) -> dict[int, str]:
 def read_vpk_entry(vpk_path, model: str, *,
                    max_payload_bytes: int = MAX_MODEL_BYTES,
                    stock_only: bool = False) -> bytes:
-    """Read one compiled model's full payload from ``pak01_dir.vpk`` (or active mod overlay).
-
-    When ``stock_only=True`` or ``model`` uses the ``models/dolly_stock/`` shadow
-    prefix, reads the untouched stock bytes from ``pak01_dir.vpk`` regardless of
-    any active custom mod overriding the canonical path.
-    """
     if not isinstance(model, str) or not model:
         raise ValueError("Choose a stock model to read")
     pure = PurePosixPath(model)
@@ -849,12 +787,6 @@ def read_vpk_entry(vpk_path, model: str, *,
 def read_vpk_asset_prefix(vpk_path, resource_path: str, *,
                           max_bytes: int = 65536,
                           stock_only: bool = False) -> bytes | None:
-    """Read up to ``max_bytes`` of a compiled ``.vmat_c`` or ``.vtex_c`` from ``pak01_dir.vpk``.
-
-    Source 2 stores texture mips smallest-to-largest, so reading only a 32-48 KB
-    prefix gives the full header plus all low mips up to 128x128 without touching
-    multi-megabyte full-resolution mips on disk.
-    """
     if not isinstance(resource_path, str) or not resource_path or max_bytes <= 0:
         return None
     normalized = resource_path.replace("\\", "/").strip()
@@ -902,7 +834,6 @@ def read_vpk_asset_prefix(vpk_path, resource_path: str, *,
 
 
 def display_name(model: str) -> str:
-    """A clean label from a compiled model path (``ac_tall.vmdl_c`` -> ``AC Tall``)."""
     stem = PurePosixPath(model).name
     if stem.casefold().endswith(".vmdl_c"):
         stem = stem[:-len(".vmdl_c")]
@@ -923,7 +854,6 @@ def display_name(model: str) -> str:
 # (see :func:`hero_display_name`); a prop that merely shares a word keeps its
 # plain path-derived label.
 HERO_DISPLAY_NAMES = {
-    # Current heroes.
     "abrams": "Abrams",
     "archer": "Grey Talon",
     "astro": "Holliday",
@@ -965,7 +895,6 @@ HERO_DISPLAY_NAMES = {
     "werewolf_transform": "Silver (Transformed)",
     "wraith": "Wraith",
     "yamato": "Yamato",
-    # Legacy, unreleased and work-in-progress heroes.
     "archer_v2": "Grey Talon",
     "artist": "Violet",
     "atlas": "Abrams",
@@ -989,9 +918,6 @@ HERO_DISPLAY_NAMES = {
     "wrecker": "Wrecker",
     "yakuza": "The Boss",
 }
-# Older codenames that never appear in the current body's model path, so a
-# search for them still finds the hero (mirrored by native
-# dolly_sandbox_catalog.cpp hero_search_aliases).
 HERO_SEARCH_ALIASES = {
     "abrams": ("atlas",),
     "archer": ("orion",),
@@ -1010,7 +936,6 @@ _CURRENT_HERO_NAMES = frozenset(HERO_DISPLAY_NAMES[path.rsplit("/", 1)[1]]
 
 
 def _model_view(model: str) -> str:
-    """Canonical lowercase path without the ``.vmdl_c`` / ``.vmdl`` suffix."""
     lo = canonical_model_path(str(model or "")).casefold()
     if lo.endswith(".vmdl_c"):
         return lo[:-7]
@@ -1020,12 +945,6 @@ def _model_view(model: str) -> str:
 
 
 def hero_codename(model: str) -> str:
-    """The internal codename (file stem) of a hero body model, else ``""``.
-
-    Only body models under the hero folders count (stock shadows under
-    ``models/dolly_stock/`` resolve to their stock path first); weapons, pets,
-    helpers and every prop return ``""``.
-    """
     view = _model_view(model)
     if not view.startswith(_HERO_BODY_PREFIXES):
         return ""
@@ -1038,11 +957,6 @@ def hero_codename(model: str) -> str:
 
 
 def hero_display_name(model: str) -> str | None:
-    """The official hero name for a hero body model, or ``None``.
-
-    A legacy body whose name is also a current hero's reads ``(Legacy)`` so
-    both rows stay distinct in the ``All`` list.
-    """
     codename = hero_codename(model)
     name = HERO_DISPLAY_NAMES.get(codename)
     if name is None:
@@ -1053,22 +967,14 @@ def hero_display_name(model: str) -> str | None:
 
 
 def library_display_name(model: str) -> str:
-    """Library label: the official hero name for hero bodies, else :func:`display_name`."""
     return hero_display_name(model) or display_name(model)
 
 
 def hero_search_aliases(model: str) -> tuple[str, ...]:
-    """Extra lowercase search tokens (older codenames) for a hero body model."""
     return HERO_SEARCH_ALIASES.get(hero_codename(model), ())
 
 
 def tooltip_alias(name: str, model: str) -> str:
-    """The internal codename to show in a tile tooltip, or ``""``.
-
-    Shown only for hero bodies whose label does not already spell the codename
-    (``Holliday`` shows ``astro``; ``Haze`` shows nothing). Mirrors native
-    ``sandbox_catalog::tooltip_alias``.
-    """
     codename = hero_codename(model)
     if not codename:
         return ""
@@ -1086,7 +992,6 @@ def _search_haystack(row) -> str:
 
 
 def is_placeable(model: str) -> bool:
-    """True for a stock compiled model path that belongs in the browser."""
     if not isinstance(model, str) or len(model) > 255:
         return False
     pure = PurePosixPath(model)
@@ -1104,7 +1009,6 @@ def is_placeable(model: str) -> bool:
 
 
 def _parent_stem(parent: str) -> str:
-    """A short folder label for duplicate display names (``props_street`` -> ``street``)."""
     lower = parent.casefold()
     for prefix in ("props_", "prop_", "arch_", "models_"):
         if lower.startswith(prefix) and len(parent) > len(prefix):
@@ -1113,7 +1017,6 @@ def _parent_stem(parent: str) -> str:
 
 
 def category_for(model: str) -> str:
-    """One of :data:`CATEGORIES` for a stock model path."""
     from .object_model import is_character_model
     lower = canonical_model_path(model).casefold()
     if is_character_model(lower):
@@ -1132,7 +1035,6 @@ def category_for(model: str) -> str:
 
 
 def thumb_name(model: str) -> str:
-    """The shared thumbnail stem: first 16 hex digits of the model path's SHA-1."""
     return hashlib.sha1(model.encode("utf-8")).hexdigest()[:16]
 
 
@@ -1140,12 +1042,10 @@ def thumb_relpath(model: str) -> str:
     return f"{THUMBS_DIR}/{thumb_name(model)}.png"
 
 
-# -- persistent user favorites -------------------------------------------------
 _FAVORITES_GUARD = threading.Lock()
 
 
 def _stock_model_path(value) -> str | None:
-    """A structurally valid stock ``.vmdl_c`` path, or ``None``."""
     if not isinstance(value, str) or not value or len(value) > 255:
         return None
     pure = PurePosixPath(value)
@@ -1157,7 +1057,6 @@ def _stock_model_path(value) -> str | None:
 
 
 def _favorite_paths(value) -> frozenset[str]:
-    """A bounded, validated path set from one JSON list (never raises)."""
     if not isinstance(value, list):
         return frozenset()
     paths = set()
@@ -1169,7 +1068,6 @@ def _favorite_paths(value) -> frozenset[str]:
 
 
 def read_user_favorites(cache_dir=None) -> tuple[frozenset[str], frozenset[str]]:
-    """The user's ``(added, removed)`` overrides; corrupt or missing files are empty."""
     root = Path(cache_dir) if cache_dir is not None else default_cache_dir()
     try:
         document = json.loads((root / USER_FAVORITES_NAME).read_bytes().decode("utf-8"))
@@ -1181,7 +1079,6 @@ def read_user_favorites(cache_dir=None) -> tuple[frozenset[str], frozenset[str]]
 
 
 def write_user_favorites(added, removed, cache_dir=None) -> Path:
-    """Atomically write the bounded favorite overrides; returns the file path."""
     added_paths = sorted({path for path in map(_stock_model_path, added or ())
                           if path is not None})
     removed_paths = sorted({path for path in map(_stock_model_path, removed or ())
@@ -1197,7 +1094,6 @@ def write_user_favorites(added, removed, cache_dir=None) -> Path:
 
 
 def _favorite_state(model: str, added, removed) -> bool:
-    """``(FAVORITES | added) - removed`` for one catalog path."""
     return model in added or (model in _FAVORITE_SET and model not in removed)
 
 
@@ -1209,7 +1105,6 @@ def _clamp_utf8_bytes(text: str, limit: int = 64) -> str:
 
 
 def _mod_folder_label(mount_dir: Path, default: str = "addons") -> str:
-    """Short readable mod pack label derived from one mounted addon folder."""
     folder = mount_dir.name.strip()
     if folder.casefold().startswith("addons_") and len(folder) > 7:
         folder = folder[7:]
@@ -1221,7 +1116,6 @@ def _mod_folder_label(mount_dir: Path, default: str = "addons") -> str:
 
 
 def _mod_pack_label(mod_vpk: Path) -> str:
-    """Short readable mod pack label derived from the VPK's parent folder."""
     stem = mod_vpk.stem
     if stem.casefold().endswith("_dir"):
         stem = stem[:-4]
@@ -1240,12 +1134,6 @@ def _apply_favorite_sets(catalog: Catalog, added, removed) -> Catalog:
 
 
 def apply_user_favorites(catalog: Catalog, cache_dir=None) -> Catalog:
-    """Return ``catalog`` with the persisted favorite overrides applied.
-
-    Overrides for paths that are not in this catalog are ignored, so a game
-    build that drops a model never invents a row. The row order (and therefore
-    every row ``id``) never changes here.
-    """
     if not isinstance(catalog, Catalog):
         raise ValueError("Expected a stock model catalog")
     added, removed = read_user_favorites(cache_dir)
@@ -1253,13 +1141,6 @@ def apply_user_favorites(catalog: Catalog, cache_dir=None) -> Catalog:
 
 
 def toggle_favorite(model_path, cache_dir=None) -> bool:
-    """Toggle one catalog model's favorite bit and rewrite the native index.
-
-    Returns the new favorite state. The catalog must already be cached (the
-    browser has been opened at least once). The JSON cache and
-    ``vpk_models.idx`` are rewritten atomically with the exact same rows, ids
-    and order; only the row's favorite bit changes.
-    """
     path = _stock_model_path(model_path)
     if path is None:
         raise ValueError("Choose a model from the stock catalog")
@@ -1288,7 +1169,6 @@ def toggle_favorite(model_path, cache_dir=None) -> bool:
 
 
 def classify_character(model: str) -> str:
-    """Sub-category inside the Characters Library tab (mirrors native classify_character)."""
     lo = canonical_model_path(str(model or "")).casefold()
     if lo.startswith("models/npc/") or lo.startswith("models/npc_units/"):
         return "NPCs & Bosses"
@@ -1309,7 +1189,6 @@ def classify_character(model: str) -> str:
 
 def search_characters(catalog: Catalog, query: str = "", subcategory: str = "Heroes",
                       *, limit: int | None = None) -> list[ModelRow]:
-    """Filter ``catalog`` to Characters matching ``subcategory`` and multi-token ``query``."""
     if not isinstance(catalog, Catalog):
         raise ValueError("Expected a stock model catalog")
     if subcategory not in CHARACTER_SUBCATEGORIES:
@@ -1386,7 +1265,6 @@ def _pack_vpk_v2(entries: dict[str, bytes]) -> bytes:
 
 
 def stock_shadow_candidates(vpk_path, *, mod_mounts=None, skip_mods: bool = False) -> tuple[str, ...]:
-    """Canonical stock character ``.vmdl_c`` paths currently overridden by active mods."""
     stock = _stock_index(vpk_path, mod_mounts=mod_mounts, skip_mods=skip_mods)
     if not stock.modded_models:
         return ()
@@ -1405,13 +1283,6 @@ def stock_shadow_candidates(vpk_path, *, mod_mounts=None, skip_mods: bool = Fals
 
 def build_stock_shadow_vpk(vpk_path, destination, *, mod_mounts=None,
                            skip_mods: bool = False) -> int:
-    """Pack untouched stock character ``.vmdl_c`` bytes into a session ``pak03_dir.vpk``.
-
-    Every stock character model overridden by an active custom mod VPK or loose
-    file is copied verbatim under ``models/dolly_stock/<rest>`` so both the
-    modded skin and the stock character can be placed side by side in the same
-    Scene session. Returns the number of models packed (writes nothing when 0).
-    """
     vpk = resolve_vpk(vpk_path)
     if vpk is None:
         return 0
@@ -1432,15 +1303,6 @@ def build_stock_shadow_vpk(vpk_path, destination, *, mod_mounts=None,
 
 
 def scan(vpk_path, *, cache_dir=None, mod_mounts=None, skip_mods: bool = False) -> Catalog:
-    """Walk the stock VPK (plus any active custom mod VPKs) and build the catalog.
-
-    Curated favorites come first (in :data:`FAVORITES` order), then every other
-    row alphabetically. When ``cache_dir`` is given, the user's added/removed
-    favorites are applied to the favorite bit (never to the order). When an
-    active custom mod overrides a stock character model, a companion untouched
-    stock shadow entry (``models/dolly_stock/...``) is included so both stock
-    and modded skins can coexist in one scene.
-    """
     vpk = Path(vpk_path)
     if vpk.name.casefold() != STOCK_VPK_NAME:
         raise ValueError("The model catalog reads only the stock pak01_dir.vpk")
@@ -1474,8 +1336,6 @@ def scan(vpk_path, *, cache_dir=None, mod_mounts=None, skip_mods: bool = False) 
         if lo not in seen_lower:
             seen_lower.add(lo)
             entries.append(rel)
-    # For every stock character model overridden by a mod, also expose its
-    # untouched stock copy via the session shadow path (models/dolly_stock/...).
     shadow_models: set[str] = set()
     for lo in sorted(mod_pack_by_model):
         stock_orig = stock_by_lower.get(lo)
@@ -1494,8 +1354,6 @@ def scan(vpk_path, *, cache_dir=None, mod_mounts=None, skip_mods: bool = False) 
                                        value.casefold(), value))
     if len(models) > _MAX_MODELS:
         raise ValueError("The stock model catalog is larger than this build supports")
-    # Duplicate stems are common across architecture families; qualify those
-    # rows with their parent folder so two tiles never read identically.
     stems = [library_display_name(model) for model in models]
     counts = {}
     for model, stem in zip(models, stems):
@@ -1525,12 +1383,6 @@ def scan(vpk_path, *, cache_dir=None, mod_mounts=None, skip_mods: bool = False) 
 
 def search(catalog: Catalog, query: str = "", category: str | None = None,
            *, favorites_only: bool = False, limit: int | None = None) -> list[ModelRow]:
-    """Case-insensitive multi-token search with category filtering.
-
-    Every whitespace-separated token must occur in the display name or the model
-    path, so ``"street barrel"`` finds ``props_street/barrel_01``. ``category``
-    accepts one of :data:`CATEGORY_FILTERS`; ``None`` means all.
-    """
     if not isinstance(catalog, Catalog):
         raise ValueError("Expected a stock model catalog")
     if category is not None and category not in CATEGORY_FILTERS:
@@ -1578,7 +1430,6 @@ def _index_document(catalog: Catalog) -> bytes:
 
 
 def _field(value: str) -> str:
-    """Tab-separated fields cannot carry tabs or newlines; none are legal in a path."""
     return str(value).replace("\t", " ").replace("\r", " ").replace("\n", " ")
 
 
@@ -1601,7 +1452,6 @@ def _atomic_write(path: Path, data: bytes) -> None:
 
 
 def write_cache(catalog: Catalog, cache_dir=None) -> Path:
-    """Write the JSON cache and the native index, both atomically."""
     root = Path(cache_dir) if cache_dir is not None else default_cache_dir()
     root.mkdir(parents=True, exist_ok=True)
     _atomic_write(root / JSON_NAME, _json_document(catalog))
@@ -1651,7 +1501,6 @@ def _catalog_from_document(document, expected) -> Catalog | None:
 
 
 def read_cache(cache_dir=None, expected=None) -> Catalog | None:
-    """Read the JSON cache, or ``None`` when it is missing, stale or malformed."""
     root = Path(cache_dir) if cache_dir is not None else default_cache_dir()
     try:
         raw = (root / JSON_NAME).read_bytes()
@@ -1662,7 +1511,6 @@ def read_cache(cache_dir=None, expected=None) -> Catalog | None:
 
 
 def read_index(cache_dir=None) -> tuple[tuple[str, ...], list[ModelRow]] | None:
-    """Parse the native index back into ``(header, rows)``; ``None`` when malformed."""
     root = Path(cache_dir) if cache_dir is not None else default_cache_dir()
     try:
         text = (root / INDEX_NAME).read_text(encoding="utf-8")
@@ -1701,13 +1549,6 @@ def read_index(cache_dir=None) -> tuple[tuple[str, ...], list[ModelRow]] | None:
 
 def load_catalog(vpk_path=None, *, cache_dir=None, force: bool = False,
                  mod_mounts=None, skip_mods: bool = False) -> Catalog:
-    """Return the catalog for ``vpk_path``, rebuilding the cache when stale.
-
-    ``vpk_path`` may be any path :func:`resolve_vpk` understands. A missing
-    stock VPK raises ``ValueError`` so the caller can show a plain message.
-    Persisted user favorites are applied to the favorite bit; they never change
-    the row order. Active custom mod VPKs are overlaid and tracked via ``.mods_sig``.
-    """
     vpk = resolve_vpk(vpk_path)
     if vpk is None:
         raise ValueError("Choose the Deadlock installation to browse its stock models")
@@ -1733,11 +1574,10 @@ def load_catalog(vpk_path=None, *, cache_dir=None, force: bool = False,
             except (IndexError, TypeError, ValueError):
                 stale = True
             if stale:
-                write_cache(cached, cache_dir)   # repair a missing/stale native index
+                write_cache(cached, cache_dir)
             return cached
     catalog = scan(vpk, cache_dir=cache_dir, mod_mounts=mod_mounts, skip_mods=skip_mods)
     if catalog.fingerprint != expected:
-        # The VPK changed while the tree was read; the next call retries.
         raise ValueError("Deadlock's stock archive is changing; try the model browser again")
     write_cache(catalog, cache_dir)
     if current_mods:
@@ -1754,7 +1594,6 @@ def load_catalog(vpk_path=None, *, cache_dir=None, force: bool = False,
 
 
 def catalog_signature(catalog: Catalog) -> tuple:
-    """A cheap change token for UI/publication caches."""
     return (catalog.vpk, catalog.size, catalog.mtime_ns, len(catalog.rows))
 
 

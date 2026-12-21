@@ -52,7 +52,6 @@ LIGHT_TYPE_LABELS = tuple(LIGHT_LABELS[name] for name in LIGHT_TYPES)
 LIGHT_LABEL_TO_TYPE = {label: name for name, label in LIGHT_LABELS.items()}
 LIGHT_TYPE_INDEX = {name: index for index, name in enumerate(LIGHT_TYPES)}
 
-# Match Kara's single clean Asset Browser tile fill (#17171A) edge-to-edge.
 _PANEL_TOP = (23, 23, 26)
 _PANEL_BOTTOM = (23, 23, 26)
 _EDGE = (41, 41, 45)
@@ -67,13 +66,9 @@ _CATEGORY_TINTS = {
     "Characters": (178, 86, 92),
 }
 _BOUNDS_LIMIT_BYTES = 8 * 1024 * 1024
-# The thumbnail folder is bounded: the oldest model tiles are dropped once it
-# holds more than this many PNGs. Light tiles are never evicted.
 MAX_CACHED_THUMBNAILS = 4096
 _NUMBER = re.compile(rb"[-+]?(?:\d+\.\d*|\.\d+|\d+)(?:[eE][-+]?\d+)?")
 
-# Bump when the model renderer changes; ensure_model_thumbnail_version clears
-# the old model tiles (never thumbs/lights/*.png) before the first new render.
 THUMB_VERSION = "v5-flat-tile-1"
 THUMB_VERSION_NAME = ".thumb_version"
 THUMB_REFRESH_NAME = ".thumb_refresh"
@@ -96,10 +91,6 @@ _TEX_CACHE_GUARD = threading.Lock()
 _VMAT_COLOR_CACHE: OrderedDict[tuple[str, str], tuple[str, tuple[float, float, float]] | None] = OrderedDict()
 _VTEX_MIP_CACHE: OrderedDict[tuple[str, str], tuple[int, int, bytes] | None] = OrderedDict()
 
-# Exact hero character model stem -> Panorama hero portrait card stem
-# (`panorama/images/heroes/<stem>_card_psd.vtex_c` or `*_sm_psd.vtex_c`).
-# Weapons, turrets, pigeons and other sub-props under models/heroes_* are
-# deliberately excluded so they render as textured 3D models.
 _HERO_CARD_STEMS = {
     "abrams": "bull",
     "archer": "archer",
@@ -174,7 +165,6 @@ class _MaterialTextureC(ctypes.Structure):
 
 
 def clear_texture_caches() -> None:
-    """Clear the in-memory material and low-mip texture LRU caches (tests)."""
     with _TEX_CACHE_GUARD:
         _VMAT_COLOR_CACHE.clear()
         _VTEX_MIP_CACHE.clear()
@@ -192,7 +182,6 @@ def _native_dll_candidates() -> tuple[Path, ...]:
 
 
 def _native_renderer():
-    """``dolly_render_vmdl_thumbnail`` from the shipped helper, or ``None``."""
     global _NATIVE_RENDERER, _NATIVE_LIBRARY, _NATIVE_LOADED
     with _NATIVE_GUARD:
         if _NATIVE_LOADED:
@@ -217,7 +206,6 @@ def _native_renderer():
             function.restype = ctypes.c_int
             _NATIVE_LIBRARY = library
             _NATIVE_RENDERER = function
-            # Optional textured-thumbnail & hero-card exports (graceful if older DLL).
             try:
                 fn_mats = library.dolly_extract_vmdl_materials
                 fn_mats.argtypes = [ctypes.POINTER(ctypes.c_uint8), ctypes.c_size_t,
@@ -281,7 +269,6 @@ def _lru_put(cache: OrderedDict, key, value, limit: int) -> None:
 
 
 def _hero_portrait_candidates(model: str) -> tuple[str, ...]:
-    """Stock Panorama portrait `.vtex_c` candidates for a playable hero model."""
     from . import vpk_models
     lower = vpk_models.canonical_model_path(model).replace("\\", "/").casefold()
     if not (lower.startswith("models/heroes_wip/") or lower.startswith("models/heroes_staging/")):
@@ -302,7 +289,6 @@ def _hero_portrait_candidates(model: str) -> tuple[str, ...]:
 
 
 def _render_hero_card(model: str, vpk_path) -> bytes | None:
-    """RGBA pixels from a stock Panorama hero portrait card, or ``None``."""
     if vpk_path is None:
         return None
     _native_renderer()
@@ -331,7 +317,6 @@ def _render_hero_card(model: str, vpk_path) -> bytes | None:
 
 
 def _resolve_vmat_color(vpk_path, vpk_key: str, mat_path: str, *, stock_only: bool = False):
-    """Cached ``(vtex_path, (r, g, b))`` for one compiled material, or ``None``."""
     fn_vmat = _NATIVE_FUNCS.get("vmat")
     if fn_vmat is None or not mat_path:
         return None
@@ -360,7 +345,6 @@ def _resolve_vmat_color(vpk_path, vpk_key: str, mat_path: str, *, stock_only: bo
 
 
 def _decode_vtex_low_mip(vpk_path, vpk_key: str, vtex_path: str, *, stock_only: bool = False):
-    """Cached ``(width, height, rgba_bytes)`` decoded from one low mip, or ``None``."""
     fn_vtex = _NATIVE_FUNCS.get("vtex")
     if fn_vtex is None or not vtex_path:
         return None
@@ -391,7 +375,6 @@ def _decode_vtex_low_mip(vpk_path, vpk_key: str, vtex_path: str, *, stock_only: 
 
 
 def _render_native(payload: bytes, *, vpk_path=None, stock_only: bool = False) -> bytes | None:
-    """RGBA pixels from the native textured (or clay) mesh renderer, or ``None``."""
     function = _native_renderer()
     if function is None or not payload or len(payload) > _MAX_NATIVE_PAYLOAD_BYTES:
         return None
@@ -451,11 +434,6 @@ def _render_native(payload: bytes, *, vpk_path=None, stock_only: bool = False) -
 
 
 def ensure_model_thumbnail_version(cache_dir=None) -> Path:
-    """Invalidate model tiles written by an older renderer once per cache.
-
-    The version stamp lives beside the tiles. A missing/old stamp deletes only
-    the top-level model PNGs; ``thumbs/lights`` and the light tiles are kept.
-    """
     root = (Path(cache_dir) if cache_dir is not None else _default_cache_dir())
     folder = root / THUMBS_DIR
     stamp = folder / THUMB_VERSION_NAME
@@ -483,15 +461,7 @@ def ensure_model_thumbnail_version(cache_dir=None) -> Path:
     return stamp
 
 
-
 def refresh_character_thumbnails(cache_dir=None, *, game_path=None, vpk_path=None) -> tuple[int, int]:
-    """Clear cached 3D character previews so swapped VPK skins re-render cleanly.
-
-    Returns ``(removed, queued)``. Never removes light tiles (``thumbs/lights``)
-    or 2D Anim timeline portraits (``thumbs/portraits``). Writes a refresh stamp
-    so a running in-game overlay drops stale DX11 textures and picks up the new
-    renders automatically.
-    """
     import time
     from . import vpk_models
 
@@ -554,19 +524,16 @@ def refresh_character_thumbnails(cache_dir=None, *, game_path=None, vpk_path=Non
 
 
 def thumbnail_path(model: str, cache_dir=None) -> Path:
-    """``<cache_dir>/thumbs/<sha1_16>.png`` for a stock model path."""
     root = Path(cache_dir) if cache_dir is not None else _default_cache_dir()
     return root / THUMBS_DIR / f"{thumb_name(model)}.png"
 
 
 def portrait_thumbnail_path(model: str, cache_dir=None) -> Path:
-    """``<cache_dir>/thumbs/portraits/<sha1_16>.png`` for a hero's 2D timeline portrait."""
     root = Path(cache_dir) if cache_dir is not None else _default_cache_dir()
     return root / THUMBS_DIR / "portraits" / f"{thumb_name(model)}.png"
 
 
 def ensure_hero_portrait(model: str, *, cache_dir=None, vpk_path=None) -> Path | None:
-    """Write the cached 2D Panorama hero portrait PNG for timeline rows when available."""
     if vpk_path is None or not _hero_portrait_candidates(model):
         return None
     path = portrait_thumbnail_path(model, cache_dir)
@@ -589,7 +556,6 @@ def ensure_hero_portrait(model: str, *, cache_dir=None, vpk_path=None) -> Path |
 
 
 def light_thumbnail_path(light_type: str, cache_dir=None) -> Path:
-    """``<cache_dir>/thumbs/lights/<type>.png`` for one of the five light types."""
     if light_type not in LIGHT_TYPES:
         raise ValueError("Choose a light type from the library")
     root = Path(cache_dir) if cache_dir is not None else _default_cache_dir()
@@ -602,12 +568,6 @@ def _default_cache_dir() -> Path:
 
 
 def model_bounds(payload: bytes) -> tuple[float, float, float] | None:
-    """Best-effort ``(x, y, z)`` bounds from a compiled model's textual KV3.
-
-    Returns ``None`` for the usual binary payload, which is why the renderer has
-    a silhouette fallback. Only a bounded prefix is inspected and only a finite,
-    sane extent is accepted, so arbitrary binary data cannot produce garbage.
-    """
     if not isinstance(payload, (bytes, bytearray)) or not payload:
         return None
     data = bytes(payload[:_BOUNDS_LIMIT_BYTES])
@@ -638,13 +598,12 @@ def model_bounds(payload: bytes) -> tuple[float, float, float] | None:
 
 
 def _png_bytes(width: int, height: int, pixels: bytearray) -> bytes:
-    """Encode RGBA bytes as a PNG without any third-party dependency."""
     if len(pixels) != width * height * 4:
         raise ValueError("RGBA buffer has the wrong size")
     raw = bytearray()
     stride = width * 4
     for y in range(height):
-        raw.append(0)                      # filter: none
+        raw.append(0)
         raw += pixels[y * stride:(y + 1) * stride]
 
     def chunk(kind: bytes, body: bytes) -> bytes:
@@ -670,7 +629,6 @@ def _shade(color, amount: float):
 
 
 class _Raster:
-    """A tiny supersampled RGB canvas: solid and alpha-blended polygon fills."""
 
     def __init__(self, width: int, height: int):
         self.width, self.height = width, height
@@ -761,7 +719,6 @@ def _render_model(model: str, category: str, extent=None) -> bytes:
     if extent is not None:
         longest = max(extent)
         dims = tuple(max(0.12, value / longest) for value in extent)
-        # Bounds are extents; use the vertical one as height.
         scale = size * 0.55 / max(0.5, dims[0] + dims[1])
     else:
         if category == "Props":
@@ -875,7 +832,7 @@ def _render_light(light_type: str) -> bytes:
             line(a, b, c, d, ink, 2.4)
         for offset in (-0.07, 0.0, 0.07):
             line(cx - size * 0.13, cy + size * offset, cx + size * 0.13, cy + size * offset, ray, 2.0)
-    else:  # barn doors
+    else:
         raster.polygon([(cx - size * 0.26, cy - size * 0.12),
                         (cx + size * 0.18, cy - size * 0.22),
                         (cx + size * 0.24, cy + size * 0.20),
@@ -887,7 +844,6 @@ def _render_light(light_type: str) -> bytes:
 
 
 def _finish(raster: _Raster) -> bytes:
-    """Downsample and encode a flat-background RGBA PNG (UI rounds the card)."""
     size = THUMB_SIZE
     factor = SUPERSAMPLE
     width = raster.width
@@ -914,7 +870,6 @@ def _finish(raster: _Raster) -> bytes:
 def render_model_thumbnail(model: str, category: str = "Misc", *,
                            payload: bytes | None = None,
                            vpk_path=None) -> bytes:
-    """PNG bytes for a model; textured 3D standing renders win over fallback."""
     if not isinstance(model, str) or not model:
         raise ValueError("A thumbnail needs a model path")
     from . import vpk_models
@@ -930,7 +885,6 @@ def render_model_thumbnail(model: str, category: str = "Misc", *,
 
 
 def render_light_thumbnail(light_type: str) -> bytes:
-    """PNG bytes for one light picker tile."""
     return _render_light(light_type)
 
 
@@ -959,12 +913,6 @@ def _path_lock(path: Path) -> threading.Lock:
 
 
 def _prune_thumbs(root: Path) -> int:
-    """Keep the model thumbnail folder under ``MAX_CACHED_THUMBNAILS`` tiles.
-
-    Oldest files (by mtime) are removed first. Light tiles live in ``lights/``
-    and are never considered. A prune racing another process is harmless: a
-    missing image is simply rendered again later.
-    """
     folder = root / THUMBS_DIR
     try:
         entries = [entry for entry in folder.iterdir()
@@ -992,7 +940,6 @@ def _prune_thumbs(root: Path) -> int:
 
 
 def _read_payload(vpk_path, model: str) -> bytes | None:
-    """The compiled-model payload for the native mesh renderer."""
     if vpk_path is None:
         return None
     try:
@@ -1021,7 +968,6 @@ def _maybe_prune_thumbs(root: Path) -> int:
 
 
 def _sync_mod_thumb_stamp(cache_dir, model: str, stamp: str, path: Path) -> bool:
-    """Return True if a stale cached PNG was invalidated because the model's mod stamp changed."""
     import json
     root = Path(cache_dir) if cache_dir is not None else path.parent.parent
     stamp_file = root / _MOD_STAMPS_NAME
@@ -1066,12 +1012,6 @@ def _sync_mod_thumb_stamp(cache_dir, model: str, stamp: str, path: Path) -> bool
 
 def ensure_thumbnail(model: str, category: str = "Misc", *, cache_dir=None,
                      vpk_path=None, payload: bytes | None = None) -> Path:
-    """The cached thumbnail for ``model``, rendering it first when missing.
-
-    Safe under concurrent calls: the PNG is written to a temporary file and
-    replaced atomically, and an existing non-empty file is never rewritten
-    unless an active custom VPK mod changed the model.
-    """
     ensure_model_thumbnail_version(cache_dir)
     path = thumbnail_path(model, cache_dir)
     mod_stamp = ""
@@ -1094,8 +1034,6 @@ def ensure_thumbnail(model: str, category: str = "Misc", *, cache_dir=None,
                 return path
         except OSError:
             pass
-        # Render ALL characters (both stock and modded) as textured 3D standing
-        # models so modded skins show up cleanly and tiles share one cohesive look.
         data = payload if payload is not None else _read_payload(vpk_path, model)
         _atomic_write(path, render_model_thumbnail(
             model, category, payload=data, vpk_path=vpk_path))
@@ -1106,7 +1044,6 @@ def ensure_thumbnail(model: str, category: str = "Misc", *, cache_dir=None,
 
 
 def ensure_light_thumbnail(light_type: str, *, cache_dir=None) -> Path:
-    """The cached tile for one light type, rendering it first when missing."""
     ensure_model_thumbnail_version(cache_dir)
     path = light_thumbnail_path(light_type, cache_dir)
     try:
@@ -1125,7 +1062,6 @@ def ensure_light_thumbnail(light_type: str, *, cache_dir=None) -> Path:
 
 
 class ThumbnailQueue:
-    """One bounded background worker for thumbnail requests (never blocks the UI)."""
 
     def __init__(self, *, cache_dir=None, vpk_path=None, max_pending: int = 256,
                  name: str = "dolly-thumbnails"):
@@ -1147,7 +1083,6 @@ class ThumbnailQueue:
         return self
 
     def submit(self, model: str, category: str = "Misc") -> bool:
-        """Queue one model; a duplicate, cached or full queue is skipped."""
         if not isinstance(model, str) or not model or self._stop.is_set():
             return False
         ensure_model_thumbnail_version(self.cache_dir)
@@ -1163,7 +1098,6 @@ class ThumbnailQueue:
         return self._enqueue(("model", model, category), str(path))
 
     def submit_light(self, light_type: str) -> bool:
-        """Queue one light tile; a cached or already queued tile is skipped."""
         if light_type not in LIGHT_TYPES or self._stop.is_set():
             return False
         path = light_thumbnail_path(light_type, self.cache_dir)
@@ -1190,7 +1124,6 @@ class ThumbnailQueue:
         return True
 
     def request(self, rows: Iterable) -> int:
-        """Queue rows (``ModelRow`` or ``(model, category)`` pairs); returns the count."""
         count = 0
         for row in rows:
             model = getattr(row, "model", None)
@@ -1206,7 +1139,6 @@ class ThumbnailQueue:
             return not self._pending
 
     def wait_idle(self, timeout: float = 10.0) -> bool:
-        """Block until queued work finishes (tests and shutdown only)."""
         import time
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
@@ -1239,7 +1171,7 @@ class ThumbnailQueue:
                 else:
                     ensure_thumbnail(value, category, cache_dir=self.cache_dir,
                                      vpk_path=self.vpk_path)
-            except Exception:  # a thumbnail must never stop the browser
+            except Exception:
                 LOG.debug("Thumbnail render failed", exc_info=True)
             finally:
                 if item is not None:
@@ -1256,7 +1188,6 @@ _QUEUE_GUARD = threading.Lock()
 
 
 def shared_queue(*, cache_dir=None, vpk_path=None) -> ThumbnailQueue:
-    """Dolly's process-wide thumbnail worker, created on first use."""
     global _QUEUE
     with _QUEUE_GUARD:
         if _QUEUE is None:
@@ -1267,7 +1198,6 @@ def shared_queue(*, cache_dir=None, vpk_path=None) -> ThumbnailQueue:
 
 
 def request_thumbnails(rows: Iterable, *, cache_dir=None, vpk_path=None) -> int:
-    """Queue visible browser rows for background rendering; never blocks."""
     return shared_queue(cache_dir=cache_dir, vpk_path=vpk_path).request(rows)
 
 

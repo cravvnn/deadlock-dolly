@@ -126,7 +126,6 @@ def select_release(data, current):
 
 
 def check_latest(current):
-    """Return validated release metadata; downloading is a separate action."""
     with open_url(LATEST_URL) as response:
         payload = response.read(2 * 1024 * 1024 + 1)
     if len(payload) > 2 * 1024 * 1024:
@@ -135,7 +134,6 @@ def check_latest(current):
 
 
 def verify_payload(destination, version):
-    """Recheck a staged payload against its own manifest before it is trusted."""
     destination = Path(destination)
     manifest = read_manifest(destination)
     if manifest["version"] != version:
@@ -178,14 +176,6 @@ def extract_verified(archive, destination, release):
 
 
 def staged_payload(target, version, sha256=None):
-    """Return a verified workspace matching the approved version and digest.
-
-    A deferred or retried update reuses its download instead of fetching the
-    same release again and leaving another update folder behind. The completion
-    marker is written only after full extraction verification; install rechecks
-    every staged file, so a tampered payload still fails closed. A missing
-    approved digest or an older marker without a digest cannot authorize reuse.
-    """
     if not isinstance(sha256, str) or not re.fullmatch(r"[0-9a-f]{64}", sha256):
         return None
     for work in sorted(Path(target).glob(".dolly-update-*")):
@@ -205,9 +195,6 @@ def staged_payload(target, version, sha256=None):
 
 
 def download_update(release, target, progress=lambda text: None):
-    # Staging inside the install folder keeps update artifacts on one volume and
-    # out of the user's surrounding folders. This directory is application-
-    # created; a failed download never changes installed files.
     target = Path(target)
     work = staged_payload(target, release["version"], release["sha256"])
     if work is not None:
@@ -231,8 +218,6 @@ def download_update(release, target, progress=lambda text: None):
             json.dumps({"version": release["version"], "sha256": release["sha256"]}) + "\n", encoding="utf-8")
         archive.unlink()
     except BaseException:
-        # Nothing installed depends on this folder yet; a retry starts clean
-        # instead of leaving a multi-gigabyte workspace behind each time.
         shutil.rmtree(work, ignore_errors=True)
         raise
     return work

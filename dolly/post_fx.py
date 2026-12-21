@@ -32,7 +32,6 @@ WIRE = struct.Struct("<8s5I15f64s")
 WIRE_OFFSET = 2 * 1024 * 1024 + 172032 + 4352
 LUT_FILE_BYTES = 64
 
-# Effect switches in flag-bit and SetPostFxToggle order.
 TOGGLES = ("lut_enabled", "halation_enabled", "flare_enabled", "grain_enabled",
            "vignette_enabled", "warp_auto_zoom")
 TOGGLE_LABELS = ("Color LUT", "Film halation", "Anamorphic flare", "Film grain", "Vignette",
@@ -73,7 +72,6 @@ PARAM_NAMES = tuple(name for name, *_ in PARAMS)
 RANGES = {name: (low, high) for name, low, high, _ in PARAMS}
 DEFAULTS = {name: default for name, _, _, default in PARAMS}
 
-# The saved ``"post_fx"`` object: group -> ((json key, field), ...).
 _GROUPS = {
     "lut": (("enabled", "lut_enabled"), ("preset", "lut_preset"), ("file", "lut_file"),
             ("intensity", "lut_intensity")),
@@ -96,7 +94,6 @@ _HALF_MAX = 65504.0
 _RESERVED_STEMS = frozenset({"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)),
                              *(f"LPT{i}" for i in range(1, 10))})
 _BAD_NAME_CHARS = set('/\\:*?"<>|')
-# std::from_chars general format, plus the leading '+' the native parser skips.
 _NUMBER = re.compile(r"\+?-?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?\Z")
 _INTEGER = re.compile(r"-?\d+\Z")
 
@@ -148,7 +145,6 @@ class PostFx:
 
     @property
     def any_active(self) -> bool:
-        """Whether any visible effect is on (auto-zoom alone draws nothing)."""
         return (self.lut_enabled or self.halation_enabled or self.flare_enabled
                 or self.grain_enabled or self.vignette_enabled or self.warp_mode != "off")
 
@@ -156,7 +152,6 @@ class PostFx:
     def flags(self) -> int:
         return sum(1 << i for i, name in enumerate(TOGGLES) if getattr(self, name))
 
-    # ---- drawer edits (EditorAction 223..228) ----
     def with_toggle(self, index: int, on: bool) -> "PostFx":
         if isinstance(index, bool) or not isinstance(index, int) or not 0 <= index < len(TOGGLES):
             raise ValueError("Unknown Post-FX switch")
@@ -184,7 +179,6 @@ class PostFx:
             changes["lut_file"] = lut_file
         return replace(self, **changes).validate()
 
-    # ---- saved shot ----
     def to_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {}
         for group, keys in _GROUPS.items():
@@ -196,8 +190,6 @@ class PostFx:
 
     @classmethod
     def from_dict(cls, value) -> "PostFx":
-        """Load a saved ``"post_fx"`` object. Unknown keys are ignored and finite
-        out-of-range values are clamped; a wrong type is an error."""
         if not isinstance(value, dict):
             raise ValueError("Post-FX settings must be an object")
         changes: dict[str, Any] = {}
@@ -236,7 +228,6 @@ class PostFx:
                     changes[name] = item
         return cls(**changes).validate()
 
-    # ---- wire ----
     def pack_wire(self, sequence: int = 0, *, warp_hold: bool = False) -> bytes:
         self.validate()
         name = self.lut_file.encode("utf-8") if self.lut_preset == "custom" else b""
@@ -283,7 +274,6 @@ def unpack_wire(data) -> tuple[PostFx, bool]:
 
 
 def summary(settings: PostFx) -> str:
-    """One line for a closed drawer: the effects that are on."""
     parts = []
     if settings.lut_enabled:
         label = PRESET_LABELS[settings.lut_preset]
@@ -298,8 +288,6 @@ def summary(settings: PostFx) -> str:
         parts.append(WARP_LABELS[settings.warp_mode])
     return " · ".join(parts) if parts else "Off"
 
-
-# ---- custom .cube files ----
 
 def valid_lut_basename(name) -> bool:
     """The rules of native ``post_fx::valid_lut_basename``: a plain ``.cube``
@@ -322,8 +310,6 @@ def valid_lut_basename(name) -> bool:
 
 
 def lut_directory() -> Path:
-    """The user LUT folder native reads custom ``.cube`` files from
-    (``DOLLY_LUT_DIR`` overrides it for tests)."""
     override = os.environ.get("DOLLY_LUT_DIR")
     if override:
         return Path(override)
@@ -334,8 +320,6 @@ def lut_directory() -> Path:
 
 
 def parse_cube(data: bytes) -> int:
-    """Validate a 3D ``.cube`` file with the native parser's rules; returns its
-    LUT_3D_SIZE. Raises ValueError with the reason for anything native rejects."""
     if len(data) > MAX_CUBE_FILE_BYTES:
         raise ValueError("The .cube file is too large.")
     if b"\0" in data:
@@ -424,12 +408,8 @@ def _safe_basename(source_name: str) -> str:
 
 
 def import_cube_file(source, directory=None) -> str:
-    """Validate a ``.cube`` file and copy it into the LUT folder; returns the
-    basename the shot stores. A same-named file with other contents gets a
-    numbered name; an identical one is reused."""
     source = Path(source)
     try:
-        # A device name (CON, NUL, ...) or a folder would block or fail the read.
         if not source.is_file() or source.name.split(".", 1)[0].upper() in _RESERVED_STEMS:
             raise ValueError("Choose a .cube file.")
         if source.stat().st_size > MAX_CUBE_FILE_BYTES:

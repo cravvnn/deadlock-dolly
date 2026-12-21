@@ -13,24 +13,6 @@ from .path import format_cvar_value
 
 
 class LayerModesMixin:
-    # Scene-system classes used to isolate recording layers. Flags byte 8
-    # hides a class for the current frames; 0 restores it. The live registry
-    # is read with sc_showclasses so a game update is detected instead of
-    # silently producing a wrong layer.
-    #
-    # Every mode is expressed as a KEEP-list: the layer shows exactly the listed
-    # classes and hides the rest of the live registry. This is deliberate — the
-    # registry is dynamic (a build can add or drop classes such as
-    # ``projectedDecal``), so a hide-list would silently leak an unlisted class
-    # into the layer. A keep-list excludes unknown classes by default and fails
-    # closed when a required class disappears (`apply_layer_mode`). Reviewed
-    # legacy classes absent from current builds are optional; if registered,
-    # they are still kept. Unknown classes remain hidden.
-    #
-    # Owners (verified live 2026-09-27 by hiding each class and comparing the
-    # rendered frame): characters -> SkinnedObject, effects -> ParticleSystem,
-    # static world/lighting -> AggregateDesc/BarnLight/Default and the remaining
-    # scene classes.
     LAYER_MODES = {
         "world": {"keep": ("AggregateDesc", "BarnLight", "OmniLight",
                            "LightProbeVolume", "Default", "MeshBuilderObject",
@@ -53,13 +35,6 @@ class LayerModesMixin:
         return classes
 
     def apply_layer_mode(self, mode):
-        """Show exactly the selected layer's keep-list; hide every other class.
-
-        Owners verified live: characters -> SkinnedObject, effects ->
-        ParticleSystem, static world/lighting -> AggregateDesc/BarnLight/Default
-        and the remaining scene classes. Unknown/new registry classes are hidden
-        by default (keep-list), so the layer fails closed instead of leaking.
-        """
         if mode not in self.LAYER_MODES:
             raise ValueError("Unknown layer mode: " + str(mode))
         classes = self.scene_classes()
@@ -71,14 +46,8 @@ class LayerModesMixin:
                                + mode + " layer: " + ", ".join(missing))
         keep.update(spec.get("optional_keep", ()))
         targets = [name for name in classes if name not in keep]
-        # Flags are about to change: the next reset must touch the game again.
         self._layer_modes_clean_session = None
-        # A console batch can fail after earlier classes were hidden. Retain
-        # every possible owned change before the first command, for retry.
         self._layer_hidden = set(targets) | set(self._layer_hidden or ())
-        # Start from a clean slate: flags left by a previous layer must never
-        # hide the class this layer keeps. Each class is its own short command
-        # because the engine silently drops over-long multi-command lines.
         failures = []
         for name in classes:
             try:
@@ -93,28 +62,16 @@ class LayerModesMixin:
         if failures:
             raise RuntimeError("Could not hide scene classes for the " + mode + " layer: "
                                + ", ".join(failures))
-        # Remember exactly which classes this layer hid so reset restores only
-        # what needs restoring (the registry is dynamic; a keep-list can hide
-        # many classes).
         self._layer_hidden = set(targets)
         return {"mode": mode, "hidden": targets, "classes": classes}
 
     def reset_layer_modes(self):
-        """Restore every scene class the layer export can hide.
-
-        Raises when any class could not be shown again: a silently failed
-        restore would leave the game hiding players or effects. Once every
-        class is restored, later resets in the same game session send nothing
-        until a layer is applied again.
-        """
         pending = getattr(self, "_layer_hidden", None)
         session = getattr(self, "_session", None)
         complete = True
         if pending is None:
             if session is not None and getattr(self, "_layer_modes_clean_session", None) is session:
                 return
-            # No layer applied this session; try the live registry so a stray
-            # flag cannot persist, but send nothing if it is unreadable.
             try:
                 classes = self.scene_classes()
             except (RuntimeError, ValueError, OSError):
@@ -147,11 +104,6 @@ class LayerModesMixin:
     )
 
     def begin_matte_layer(self):
-        """Disable screen post-processing for clean matte passes.
-
-        Values are saved and restored by :meth:`end_matte_layer`; a cvar that
-        cannot be read or written is skipped instead of failing the take.
-        """
         if getattr(self, "_matte_cvar_restore", None) is not None:
             return
         saved = {}
@@ -163,8 +115,6 @@ class LayerModesMixin:
             except (RuntimeError, ValueError, OSError):
                 continue
         commands = [name + " 0" for name in saved]
-        # A failed batch may have applied a prefix. Keep originals until a
-        # successful restore rather than losing them on either failure path.
         self._matte_cvar_restore = saved
         if commands:
             self._request("; ".join(commands))

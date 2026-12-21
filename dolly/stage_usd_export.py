@@ -53,8 +53,6 @@ _HERO_PATH_RE = re.compile(
     r"^models/(?:heroes|heroes_wip|heroes_staging|npc|npc_units)/([^/]+)/"
 )
 
-# Canonical Z-up humanoid bone topology (inches) corresponding to Dolly's
-# rig_pose controls and attach points: (joint_path, parent_index, rest_local).
 _HUMANOID_JOINTS: tuple[tuple[str, int, tuple[float, float, float]], ...] = (
     ("root", -1, (0.0, 0.0, 0.0)),
     ("root/pelvis", 0, (0.0, 0.0, 38.0)),
@@ -75,7 +73,6 @@ _HUMANOID_JOINTS: tuple[tuple[str, int, tuple[float, float, float]], ...] = (
 
 
 def _usd_ident(raw: str, fallback: str, used: set[str]) -> str:
-    """Sanitize a label into a unique valid USD prim identifier."""
     cleaned = _IDENT_BAD_RE.sub("_", (raw or "").strip()).strip("_")
     if not cleaned:
         cleaned = fallback
@@ -95,7 +92,6 @@ def _normalize_vpk_path(path: str) -> str:
 
 
 def _extract_hero_id(model: str) -> str:
-    """Derive a hero/NPC identifier from a stock VPK character model path."""
     norm = _normalize_vpk_path(model).casefold()
     if norm.startswith("models/dolly_stock/"):
         norm = "models/" + norm[len("models/dolly_stock/"):]
@@ -115,11 +111,6 @@ def _unwrap_angle(angle: float, previous: float) -> float:
 
 
 def _object_rotations_xyz(angles_series: list[tuple[float, float, float]]) -> list[tuple[float, float, float]]:
-    """Convert Source (pitch, yaw, roll) to continuous USD rotateXYZ (roll, pitch, yaw).
-
-    For Z-up objects with +X forward, +Y left, +Z up, Rz(yaw) * Ry(pitch) * Rx(roll)
-    maps directly to USD's ``xformOp:rotateXYZ = (roll, pitch, yaw)``.
-    """
     result: list[tuple[float, float, float]] = []
     prev: tuple[float, float, float] | None = None
     for pitch, yaw, roll in angles_series:
@@ -134,7 +125,6 @@ def _object_rotations_xyz(angles_series: list[tuple[float, float, float]]) -> li
 
 
 def _light_rotations_xyz(angles_series: list[tuple[float, float, float]]) -> list[tuple[float, float, float]]:
-    """Convert Source (pitch, yaw, roll) to continuous USD -Z-emission rotateXYZ."""
     result: list[tuple[float, float, float]] = []
     prev: tuple[float, float, float] | None = None
     for pitch, yaw, roll in angles_series:
@@ -144,14 +134,12 @@ def _light_rotations_xyz(angles_series: list[tuple[float, float, float]]) -> lis
 
 
 def _usd_samples_at(frame_indices: list[int], values, indent: str = "        ") -> str:
-    """Format a USD timeSamples dictionary for arbitrary frame indices."""
     inner = indent + "    "
     rows = "".join(f"{inner}{frame}: {value},\n" for frame, value in zip(frame_indices, values))
     return "{\n" + rows + indent + "}"
 
 
 def _usd_quatf(q_xyzw: tuple[float, float, float, float]) -> tuple[float, float, float, float]:
-    """Convert (x, y, z, w) quaternion to USD quatf (real, i, j, k) = (w, x, y, z)."""
     return (q_xyzw[3], q_xyzw[0], q_xyzw[1], q_xyzw[2])
 
 
@@ -240,7 +228,6 @@ def _build_camera_and_keys(
     height: int,
     origin: tuple[float, float, float],
 ) -> tuple[str, list[str]]:
-    """Build the ``Camera`` and ``Keys`` prims matching ``camera_export.build_usda``."""
     frames = take.frames
     vertical_aperture = USD_APERTURE * height / width
     holds = frozenset(frame for frame, _name in take.cuts)
@@ -467,7 +454,6 @@ def _collect_bone_keys(obj: PlacedObject, timeline: dict) -> list[str]:
 
 
 def _merge_pose(base_pose: dict, keyed_pose: dict | None) -> dict:
-    """Layer an evaluated timeline pose over the actor's static rig_pose."""
     if not keyed_pose:
         return base_pose or {}
     merged = dict(base_pose or {})
@@ -482,7 +468,6 @@ def _pose_to_joint_trs(
     bone_keys: list[str],
     rest_locals: list[tuple[float, float, float]],
 ) -> tuple[list[tuple[float, float, float]], list[tuple[float, float, float, float]]]:
-    """Evaluate local translations and USD quatf rotations for every skeleton joint."""
     controls = pose.get("controls", {}) or {}
     bones = pose.get("bones", {}) or {}
     ik = pose.get("ik", {}) or {}
@@ -490,31 +475,30 @@ def _pose_to_joint_trs(
     root_rot = pose.get("root_rot", (0.0, 0.0, 0.0))
     pelvis_z = float(ik.get("pelvis_z", 0.0))
 
-    # Angles (pitch, yaw, roll) for the 15 canonical humanoid joints.
     canonical_angles: list[tuple[float, float, float]] = [
-        (float(root_rot[0]), float(root_rot[1]), float(root_rot[2])),  # 0: root
-        (0.0, 0.0, 0.0),  # 1: pelvis
+        (float(root_rot[0]), float(root_rot[1]), float(root_rot[2])),
+        (0.0, 0.0, 0.0),
         (float(controls.get("spine_bend", 0.0)),
          float(controls.get("spine_twist", 0.0)),
-         float(controls.get("spine_lean", 0.0))),  # 2: spine
-        (0.0, 0.0, 0.0),  # 3: chest
+         float(controls.get("spine_lean", 0.0))),
+        (0.0, 0.0, 0.0),
         (float(controls.get("head_pitch", 0.0)),
          float(controls.get("head_yaw", 0.0)),
-         float(controls.get("head_roll", 0.0))),  # 4: head
+         float(controls.get("head_roll", 0.0))),
         (float(controls.get("arm_l_swing", 0.0)),
          0.0,
-         float(controls.get("arm_l_raise", 0.0))),  # 5: arm_L
-        (float(controls.get("elbow_l", 0.0)), 0.0, 0.0),  # 6: elbow_L
-        (0.0, 0.0, 0.0),  # 7: hand_L
+         float(controls.get("arm_l_raise", 0.0))),
+        (float(controls.get("elbow_l", 0.0)), 0.0, 0.0),
+        (0.0, 0.0, 0.0),
         (float(controls.get("arm_r_swing", 0.0)),
          0.0,
-         -float(controls.get("arm_r_raise", 0.0))),  # 8: arm_R
-        (float(controls.get("elbow_r", 0.0)), 0.0, 0.0),  # 9: elbow_R
-        (0.0, 0.0, 0.0),  # 10: hand_R
-        (float(controls.get("leg_l_stride", 0.0)), 0.0, 0.0),  # 11: leg_L
-        (float(controls.get("knee_l", 0.0)), 0.0, 0.0),  # 12: knee_L
-        (float(controls.get("leg_r_stride", 0.0)), 0.0, 0.0),  # 13: leg_R
-        (float(controls.get("knee_r", 0.0)), 0.0, 0.0),  # 14: knee_R
+         -float(controls.get("arm_r_raise", 0.0))),
+        (float(controls.get("elbow_r", 0.0)), 0.0, 0.0),
+        (0.0, 0.0, 0.0),
+        (float(controls.get("leg_l_stride", 0.0)), 0.0, 0.0),
+        (float(controls.get("knee_l", 0.0)), 0.0, 0.0),
+        (float(controls.get("leg_r_stride", 0.0)), 0.0, 0.0),
+        (float(controls.get("knee_r", 0.0)), 0.0, 0.0),
     ]
 
     translations = list(rest_locals)
@@ -545,7 +529,6 @@ def _build_skel_block(
     frame_indices: list[int],
     phases: list[float],
 ) -> str:
-    """Build ``SkelRoot`` / ``Skeleton`` / ``SkelAnimation`` for a Stage character."""
     bone_keys = _collect_bone_keys(obj, timeline)
     joint_specs: list[tuple[str, int, tuple[float, float, float]]] = list(_HUMANOID_JOINTS)
     for key in bone_keys:
@@ -554,7 +537,6 @@ def _build_skel_block(
     joint_names = [spec[0] for spec in joint_specs]
     rest_locals = [spec[2] for spec in joint_specs]
 
-    # Accumulate bind positions in skeleton space from parent indices.
     bind_positions: list[tuple[float, float, float]] = []
     for _name, parent_idx, local in joint_specs:
         if parent_idx < 0:
@@ -749,7 +731,6 @@ def build_stage_usd(
     take: Take | None = None,
     map_name: str | None = None,
 ) -> tuple[str, list[str]]:
-    """Build a complete Z-up ASCII ``.usda`` Stage scene and return ``(stage_text, warnings)``."""
     if not math.isfinite(fps) or fps <= 0:
         raise ValueError(f"Invalid fps ({fps})")
     if not math.isfinite(speed) or speed <= 0:
@@ -920,7 +901,6 @@ def export_stage_usd(
     overwrite: bool = False,
     **options,
 ) -> list[str]:
-    """Write a complete Stage scene to ``path`` as ASCII ``.usda`` atomically."""
     stage, warnings = build_stage_usd(project, fps, **options)
     _atomic_write_stage(path, stage, overwrite=overwrite)
     return warnings

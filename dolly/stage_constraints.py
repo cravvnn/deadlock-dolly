@@ -100,8 +100,6 @@ _DEG_TO_RAD = math.pi / 180.0
 _RAD_TO_DEG = 180.0 / math.pi
 
 
-# -- Math helpers (matching dolly::rig::angles_quat / quat_angles) -------------
-
 def _quat_normalize(q: tuple[float, float, float, float]) -> tuple[float, float, float, float]:
     x, y, z, w = q
     norm = math.sqrt(x * x + y * y + z * z + w * w)
@@ -137,7 +135,6 @@ def _quat_axis_angle(axis: tuple[float, float, float], radians: float) -> tuple[
 
 
 def angles_to_quat(angles: Sequence[float]) -> tuple[float, float, float, float]:
-    """Source 2 aerospace Z-Y-X order: yaw(Z) * pitch(Y) * roll(X)."""
     pitch = float(angles[0]) * _DEG_TO_RAD
     yaw = float(angles[1]) * _DEG_TO_RAD
     roll = float(angles[2]) * _DEG_TO_RAD
@@ -148,7 +145,6 @@ def angles_to_quat(angles: Sequence[float]) -> tuple[float, float, float, float]
 
 
 def quat_to_angles(q: tuple[float, float, float, float]) -> list[float]:
-    """Inverse of ``angles_to_quat`` -> ``[pitch, yaw, roll]`` in degrees."""
     x, y, z, w = _quat_normalize(q)
     roll = math.atan2(2.0 * (w * x + y * z), 1.0 - 2.0 * (x * x + y * y))
     sin_pitch = max(-1.0, min(1.0, 2.0 * (w * y - z * x)))
@@ -158,7 +154,6 @@ def quat_to_angles(q: tuple[float, float, float, float]) -> list[float]:
 
 
 def quat_rotate(q: tuple[float, float, float, float], v: Sequence[float]) -> list[float]:
-    """Rotate 3D vector ``v`` by unit quaternion ``q``."""
     ux, uy, uz, w = _quat_normalize(q)
     vx, vy, vz = float(v[0]), float(v[1]), float(v[2])
     tx = 2.0 * (uy * vz - uz * vy)
@@ -204,7 +199,6 @@ def quat_slerp(
 
 
 def look_at_quat(origin: Sequence[float], target: Sequence[float]) -> tuple[float, float, float, float]:
-    """Source 2 look-at rotation: +X aims from ``origin`` toward ``target``, Z-up."""
     dx = float(target[0]) - float(origin[0])
     dy = float(target[1]) - float(origin[1])
     dz = float(target[2]) - float(origin[2])
@@ -212,7 +206,6 @@ def look_at_quat(origin: Sequence[float], target: Sequence[float]) -> tuple[floa
     if horiz <= 1e-8 and abs(dz) <= 1e-8:
         return (0.0, 0.0, 0.0, 1.0)
     yaw = math.atan2(dy, dx) * _RAD_TO_DEG
-    # Positive pitch in Source 2 Z-Y-X rotates +X downward toward -Z.
     pitch = -math.atan2(dz, horiz) * _RAD_TO_DEG
     return angles_to_quat((pitch, yaw, 0.0))
 
@@ -220,8 +213,6 @@ def look_at_quat(origin: Sequence[float], target: Sequence[float]) -> tuple[floa
 def _lerp3(a: Sequence[float], b: Sequence[float], u: float) -> list[float]:
     return [float(a[i]) + (float(b[i]) - float(a[i])) * u for i in range(3)]
 
-
-# -- Validation ----------------------------------------------------------------
 
 def _finite(value, label: str) -> float:
     if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
@@ -300,7 +291,6 @@ def _validate_constraint(value, label: str) -> dict:
         target_anchor = anchor_str
         target_bone = _valid_bone_name(raw_bone, f"{label} target_bone") if target_anchor == "bone" else ""
     else:
-        # Shorthand: passing a bone name directly as target_anchor maps to ("bone", name).
         target_anchor = "bone"
         target_bone = _valid_bone_name(anchor_str, f"{label} target_bone")
     if target_anchor == "bone" and not target_bone:
@@ -343,7 +333,6 @@ def _validate_constraint(value, label: str) -> dict:
 
 
 def validate(value, label: str = "Stage constraints") -> list[dict]:
-    """Validate and normalize a list of Stage constraints."""
     if value is None or value == []:
         return []
     if not isinstance(value, (list, tuple)):
@@ -365,7 +354,6 @@ def validate(value, label: str = "Stage constraints") -> list[dict]:
 
 
 def next_id(constraints: Sequence[Mapping]) -> int:
-    """Allocate the next positive integer constraint id."""
     highest = 0
     for item in constraints or ():
         try:
@@ -376,7 +364,6 @@ def next_id(constraints: Sequence[Mapping]) -> int:
 
 
 def content_end(constraints: Sequence[Mapping]) -> float:
-    """Latest influence keyframe time across all constraints (0.0 if none)."""
     end = 0.0
     for item in constraints or ():
         for key in item.get("influence_keys", ()):
@@ -385,7 +372,6 @@ def content_end(constraints: Sequence[Mapping]) -> float:
 
 
 def retime(constraints: Sequence[Mapping], factor: float) -> list[dict]:
-    """Scale all influence keyframe times by ``factor``."""
     factor = _finite(factor, "Retime factor")
     if factor <= 0.0:
         raise ValueError("Retime factor must be positive")
@@ -403,7 +389,6 @@ def retime(constraints: Sequence[Mapping], factor: float) -> list[dict]:
 
 
 def prune(constraints: Sequence[Mapping], live_uids: set[int]) -> list[dict]:
-    """Drop constraints whose slave_uid or non-zero target_uid no longer exists."""
     kept = []
     for item in validate(constraints):
         if item["slave_uid"] not in live_uids:
@@ -414,11 +399,8 @@ def prune(constraints: Sequence[Mapping], live_uids: set[int]) -> list[dict]:
     return kept
 
 
-# -- Cycle-guarded topological sort --------------------------------------------
-
 @dataclass(frozen=True)
 class ConstraintOrder:
-    """Deterministic topological evaluation order plus any cycle-rejected items."""
 
     ordered: list[dict]
     rejected_ids: list[int]
@@ -426,14 +408,6 @@ class ConstraintOrder:
 
 
 def resolve_constraint_order(constraints: Sequence[Mapping]) -> ConstraintOrder:
-    """Resolve deterministic evaluation order, rejecting self- and multi-node cycles.
-
-    Dependency direction: ``target_uid -> slave_uid`` (targets evaluate before
-    slaves). Self-constraints (``slave_uid == target_uid``) and any constraint
-    whose ``slave_uid`` participates in a directed cycle (e.g. A->B->A) are
-    deterministically rejected so evaluation never loops or depends on input
-    ordering.
-    """
     validated = validate(constraints)
     if not validated:
         return ConstraintOrder(ordered=[], rejected_ids=[], cycle_uids=[])
@@ -442,8 +416,6 @@ def resolve_constraint_order(constraints: Sequence[Mapping]) -> ConstraintOrder:
     rejected_ids: list[int] = []
     cycle_uid_set: set[int] = set()
 
-    # Muted constraints do not participate in dependency edges, but stay
-    # excluded from active evaluation without flagging a cycle.
     for item in validated:
         if item.get("muted"):
             continue
@@ -453,7 +425,6 @@ def resolve_constraint_order(constraints: Sequence[Mapping]) -> ConstraintOrder:
             continue
         active.append(item)
 
-    # Build UID-level dependency graph: target_uid -> slave_uid.
     nodes: set[int] = set()
     adj: dict[int, set[int]] = {}
     indegree: dict[int, int] = {}
@@ -471,7 +442,6 @@ def resolve_constraint_order(constraints: Sequence[Mapping]) -> ConstraintOrder:
                 adj[t].add(s)
                 indegree[s] += 1
 
-    # Deterministic Kahn's algorithm using a min-heap over UIDs.
     ready = [uid for uid in nodes if indegree[uid] == 0]
     heapq.heapify(ready)
     uid_order: list[int] = []
@@ -514,7 +484,6 @@ def resolve_constraint_order(constraints: Sequence[Mapping]) -> ConstraintOrder:
 # -- Evaluation & offset math --------------------------------------------------
 
 def evaluate_influence(constraint: Mapping, t: float) -> float:
-    """Evaluate a constraint's influence in ``[0.0, 1.0]`` at time ``t``."""
     if constraint.get("muted"):
         return 0.0
     keys = constraint.get("influence_keys") or ()
@@ -552,8 +521,6 @@ def compute_maintain_offset(
     target_angles: Sequence[float],
     kind: str = "parent",
 ) -> tuple[list[float], list[float]]:
-    """Compute exact ``(offset_pos, offset_rot)`` so evaluating the constraint
-    at this pose yields the exact ``(slave_pos, slave_angles)`` with zero pop."""
     if kind not in KINDS:
         raise ValueError(f"Constraint kind must be one of {KINDS}")
     s_pos = [float(slave_pos[i]) for i in range(3)]
@@ -575,7 +542,6 @@ def compute_maintain_offset(
     if kind == "orient":
         local_rot = quat_to_angles(_quat_mul(_quat_conj(q_t), q_s))
         return ([0.0, 0.0, 0.0], [round(v, 4) + 0.0 for v in local_rot])
-    # aim
     q_aim = look_at_quat(s_pos, t_pos)
     local_rot = quat_to_angles(_quat_mul(_quat_conj(q_aim), q_s))
     return ([0.0, 0.0, 0.0], [round(v, 4) + 0.0 for v in local_rot])
@@ -588,7 +554,6 @@ def _solve_single_target(
     target_pos: Sequence[float],
     target_quat: tuple[float, float, float, float],
 ) -> tuple[list[float], tuple[float, float, float, float], bool, bool]:
-    """Compute the full-weight constrained ``(pos, quat, affects_pos, affects_rot)``."""
     kind = constraint["kind"]
     maintain = bool(constraint.get("maintain_offset", True))
     off_pos = constraint.get("offset_pos", (0.0, 0.0, 0.0)) if maintain else (0.0, 0.0, 0.0)
@@ -606,7 +571,6 @@ def _solve_single_target(
     if kind == "orient":
         rot = _quat_mul(target_quat, q_off)
         return [float(slave_pos[i]) for i in range(3)], rot, False, True
-    # aim
     q_aim = look_at_quat(slave_pos, target_pos)
     rot = _quat_mul(q_aim, q_off)
     return [float(slave_pos[i]) for i in range(3)], rot, False, True
@@ -618,13 +582,6 @@ def evaluate_constraints(
     t: float,
     anchor_resolver: Callable[[int, str, str, Sequence[float], Sequence[float]], tuple[Sequence[float], Sequence[float]]] | None = None,
 ) -> tuple[dict[int, tuple[list[float], list[float]]], ConstraintOrder]:
-    """Evaluate all non-cyclic constraints at time ``t`` in topological order.
-
-    ``base_transforms`` maps ``uid -> (position, angles)``.
-    Optional ``anchor_resolver(target_uid, anchor, bone, base_pos, base_angles)``
-    returns ``(anchor_pos, anchor_angles)`` in world space; when omitted, the
-    target object's own transform is used.
-    """
     order = resolve_constraint_order(constraints)
     transforms: dict[int, tuple[list[float], list[float]]] = {
         int(uid): ([float(p[0]), float(p[1]), float(p[2])], [float(a[0]), float(a[1]), float(a[2])])
@@ -633,7 +590,6 @@ def evaluate_constraints(
     if not order.ordered:
         return transforms, order
 
-    # Group ordered constraints by slave_uid while preserving topological order.
     grouped: list[tuple[int, list[dict]]] = []
     for item in order.ordered:
         s_uid = item["slave_uid"]
@@ -697,7 +653,6 @@ def evaluate_constraints(
         if rot_samples:
             w_sum = sum(w for w, _ in rot_samples)
             if w_sum > 1e-7:
-                # Progressive normalized slerp across active rotation constraints.
                 acc_w, acc_q = rot_samples[0]
                 for w_i, q_i in rot_samples[1:]:
                     acc_w += w_i
@@ -710,15 +665,12 @@ def evaluate_constraints(
     return transforms, order
 
 
-# -- Authoring helpers & 1-Click Prop Hand-Off ---------------------------------
-
 def set_influence_key(
     constraint: Mapping,
     time_s: float,
     influence: float,
     easing: str = DEFAULT_EASING,
 ) -> dict:
-    """Insert or replace an influence keyframe on a constraint (pure copy)."""
     item = copy.deepcopy(dict(constraint))
     t = round(_ranged(time_s, *TIME_RANGE, "Influence key time"), 4) + 0.0
     inf = round(_ranged(influence, *INFLUENCE_RANGE, "Influence"), 4) + 0.0
@@ -754,8 +706,6 @@ def add_constraint(
     base_transforms: Mapping[int, tuple[Sequence[float], Sequence[float]]] | None = None,
     anchor_resolver=None,
 ) -> tuple[list[dict], dict]:
-    """Append a new constraint (optionally computing maintain_offset from
-    ``base_transforms``) and verify it does not introduce a cycle."""
     existing = validate(constraints)
     off_p = list(offset_pos)
     off_r = list(offset_rot)
@@ -811,19 +761,6 @@ def handoff_prop_constraint(
     transition_s: float = 0.0,
     anchor_resolver=None,
 ) -> tuple[list[dict], dict]:
-    """1-Click Prop Hand-Off: transition ``prop_uid`` from its current holder
-    (or world) to ``new_target_uid`` at ``time_s`` with ZERO world-space pop.
-
-    1. Evaluates the prop's exact world transform at ``time_s`` under the
-       existing constraint stack.
-    2. Keys every currently active constraint on ``prop_uid`` from ``1 -> 0``
-       at ``time_s`` (using ``step`` for instantaneous hand-off or ``smooth``
-       across ``[time_s, time_s + transition_s]``).
-    3. Computes exact ``maintain_offset`` between the prop's world transform at
-       ``time_s`` and ``new_target_uid``'s world/anchor transform at ``time_s``.
-    4. Creates (or updates) the constraint to ``new_target_uid`` keyed ``0 -> 1``
-       so at ``time_s`` the prop's world transform matches identically.
-    """
     t = round(_ranged(time_s, *TIME_RANGE, "Hand-off time"), 4) + 0.0
     trans = _ranged(transition_s, 0.0, 10.0, "Hand-off transition")
     prop_uid = _uint(prop_uid, "prop_uid")
@@ -836,7 +773,6 @@ def handoff_prop_constraint(
         raise ValueError(f"Target uid {new_target_uid} is missing from scene transforms")
 
     existing = validate(constraints)
-    # 1. Evaluate current world transforms at hand-off frame t.
     solved_at_t, _order = evaluate_constraints(
         existing, base_transforms, t, anchor_resolver=anchor_resolver
     )
@@ -859,7 +795,6 @@ def handoff_prop_constraint(
         prop_pos, prop_angles, tgt_pos, tgt_angles, kind=kind
     )
 
-    # 2. Key existing active constraints on prop_uid from 1 -> 0 at t.
     updated: list[dict] = []
     for item in existing:
         if item["slave_uid"] != prop_uid or item.get("muted"):
@@ -868,11 +803,9 @@ def handoff_prop_constraint(
         cur_inf = evaluate_influence(item, t)
         c = copy.deepcopy(item)
         if trans <= 1e-6:
-            # Ensure influence holds its current value before t, then steps to 0 at t.
             if not c.get("influence_keys") and t > SAME_TIME:
                 c = set_influence_key(c, 0.0, cur_inf, easing="step")
             elif t > SAME_TIME:
-                # Ensure all keys strictly before t stay intact and step cleanly.
                 prev_keys = [k for k in c["influence_keys"] if k["time_s"] < t - SAME_TIME]
                 if prev_keys:
                     prev_keys[-1]["easing"] = "step"
@@ -886,7 +819,6 @@ def handoff_prop_constraint(
             c = set_influence_key(c, t_end, 0.0, easing="smooth")
         updated.append(c)
 
-    # 3. Create new constraint to new_target_uid keyed 0 -> 1 at t.
     if trans <= 1e-6:
         new_keys = []
         if t > SAME_TIME:
@@ -916,8 +848,6 @@ def handoff_prop_constraint(
     return candidate, created
 
 
-# -- Bake-to-Keys integration with anim_timeline -------------------------------
-
 def bake_constraints_to_timeline(
     timeline: Mapping | None,
     constraints: Sequence[Mapping] | None = None,
@@ -932,10 +862,6 @@ def bake_constraints_to_timeline(
     easing: str = "linear",
     object_template: Mapping | None = None,
 ) -> tuple[dict, list[dict], int]:
-    """Evaluate constrained transforms of ``slave_uid`` across ``[t_start, t_end]``
-    and write standard Move keyframes into ``anim_timeline``, muting or removing
-    the source constraints for ``slave_uid`` so downstream USD/collab/export
-    sees normal keyframes."""
     from . import anim_timeline
 
     slave_uid = _uint(slave_uid, "slave_uid")
@@ -950,7 +876,6 @@ def bake_constraints_to_timeline(
         constraints if constraints is not None else tl.get("constraints", [])
     )
 
-    # Determine sample timestamps, respecting anim_timeline.MAX_MOVE_KEYS budget.
     existing_other_moves = sum(
         1 for k in tl.get("moves", ()) if int(k.get("uid", 0)) != slave_uid
     )
@@ -967,7 +892,6 @@ def bake_constraints_to_timeline(
             round(t0 + span * (i / steps), 4) + 0.0
             for i in range(steps + 1)
         ]
-        # Deduplicate timestamps closer than anim_timeline.SAME_TIME.
         deduped = [sample_times[0]]
         for ts in sample_times[1:]:
             if abs(ts - deduped[-1]) >= anim_timeline.SAME_TIME:
@@ -1018,7 +942,6 @@ def bake_constraints_to_timeline(
         )
         keys_written += 1
 
-    # Mute or remove the source constraints targeting slave_uid.
     new_constraints: list[dict] = []
     for item in src_constraints:
         if item["slave_uid"] == slave_uid:

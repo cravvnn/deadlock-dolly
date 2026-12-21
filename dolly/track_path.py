@@ -27,7 +27,6 @@ from dataclasses import dataclass
 from functools import lru_cache
 import math
 
-# Gauss-Legendre 5-point nodes/weights on [0, 1].
 _GL = tuple(((1 + x) / 2, w / 2) for x, w in (
     (0.0, 0.5688888888888889),
     (-0.5384693101056831, 0.47862867049936647),
@@ -35,11 +34,11 @@ _GL = tuple(((1 + x) / 2, w / 2) for x, w in (
     (-0.906179845938664, 0.23692688505618908),
     (0.906179845938664, 0.23692688505618908),
 ))
-ARC_TABLE_STEPS = 32          # arc-length table entries per rail segment
+ARC_TABLE_STEPS = 32
 MIN_PIECES, MAX_PIECES = 2, 16
-TOLERANCE = 0.05              # world units between the Hermite table and the exact track
+TOLERANCE = 0.05
 MAX_SEGMENTS = 4095           # native path blob limit
-_HOLD_EPSILON = 1e-6          # positions this close are the same rail knot
+_HOLD_EPSILON = 1e-6
 
 
 @dataclass(frozen=True)
@@ -61,19 +60,16 @@ def _norm(a: Vec) -> float:
 
 
 class _Rail:
-    """Centripetal Catmull-Rom rail with an arc-length parameterization."""
 
     def __init__(self, points: list[Vec]):
         self.points = points
         count = len(points)
         scale = max(1.0, max(abs(c) for p in points for c in p))
-        # Phantom endpoints reflect the neighbors, giving natural end tangents.
         ext = [_sub(points[0], _sub(points[1], points[0]))] + points + [
             _sub(points[-1], _sub(points[-2], points[-1]))]
         knots = [0.0]
         for i in range(len(ext) - 1):
             knots.append(knots[-1] + max(math.sqrt(_norm(_sub(ext[i + 1], ext[i]))), 1e-12 * scale))
-        # Barry-Goldman tangent at each real point, in the global knot parameter.
         tangents = []
         for i in range(1, count + 1):
             t0, t1, t2 = knots[i - 1], knots[i], knots[i + 1]
@@ -81,14 +77,13 @@ class _Rail:
             tangents.append(tuple(
                 (p1[k] - p0[k]) / (t1 - t0) - (p2[k] - p0[k]) / (t2 - t0) + (p2[k] - p1[k]) / (t2 - t1)
                 for k in range(3)))
-        # Per segment Hermite in local u in [0, 1].
         self.segments = []
         for j in range(count - 1):
             span = knots[j + 2] - knots[j + 1]
             self.segments.append((points[j], points[j + 1],
                                   tuple(c * span for c in tangents[j]),
                                   tuple(c * span for c in tangents[j + 1])))
-        self.tables = []      # (u list, cumulative length list) per segment
+        self.tables = []
         self.starts = [0.0]
         for j in range(count - 1):
             us, lengths = [0.0], [0.0]
@@ -115,7 +110,6 @@ class _Rail:
         return (b - a) * sum(w * _norm(self.velocity(j, a + (b - a) * x)) for x, w in _GL)
 
     def locate(self, s: float) -> tuple[int, float]:
-        """Segment and local u at rail distance ``s``."""
         if s <= 0 or len(self.segments) == 0:
             return 0, 0.0
         j = min(max(bisect_right(self.starts, s) - 1, 0), len(self.segments) - 1)
@@ -126,7 +120,7 @@ class _Rail:
         target = local - lengths[k]
         low, high = a, b
         u = a + (b - a) * (target / (lengths[k + 1] - lengths[k])) if lengths[k + 1] > lengths[k] else a
-        for _ in range(8):  # safeguarded Newton on the arc length
+        for _ in range(8):
             error = self._length(j, a, u) - target
             speed = _norm(self.velocity(j, u))
             if error > 0:
@@ -141,8 +135,7 @@ class _Rail:
 
 
 def _push_tangents(times: list[float], distances: list[float]) -> list[float]:
-    """Natural-spline slopes for distance(time), Hyman-filtered to stay monotone."""
-    from .path import _spline_tangents  # local import: path imports this module
+    from .path import _spline_tangents
 
     count = len(times)
     secants = [(distances[i + 1] - distances[i]) / (times[i + 1] - times[i]) for i in range(count - 1)]
@@ -167,7 +160,6 @@ def _hermite(v0: float, v1: float, d0: float, d1: float, span: float, u: float) 
 @lru_cache(maxsize=32)
 def build_track(times: tuple[float, ...], xs: tuple[float, ...], ys: tuple[float, ...],
                 zs: tuple[float, ...]) -> TrackTable | None:
-    """Sample the track into Hermite sub-knots, or None when not representable."""
     count = len(times)
     if count < 2:
         return None
@@ -180,7 +172,6 @@ def build_track(times: tuple[float, ...], xs: tuple[float, ...], ys: tuple[float
 def _build(times: tuple[float, ...], positions: list[Vec]) -> TrackTable | None:
     count = len(times)
     scale = max(1.0, max(abs(c) for p in positions for c in p))
-    # Distinct rail knots; consecutive equal positions are holds on one knot.
     knots = [positions[0]]
     knot_of = [0]
     for p in positions[1:]:
@@ -241,8 +232,6 @@ def _build(times: tuple[float, ...], positions: list[Vec]) -> TrackTable | None:
         out_t.extend(grid[1:])
         out_p.extend(state[0] for state in states[1:])
         out_d.extend(state[1] for state in states[1:])
-    # Key knots carry the authored positions exactly (first key above, each
-    # interval end via ``states[-1]`` or the hold branch).
     if not all(math.isfinite(c) for p in out_p + out_d for c in p):
         return None
     return TrackTable(tuple(out_t),

@@ -65,7 +65,6 @@ HEADER = {
     'short_reads': (128, '<I'),
     'refused_seeks': (132, '<I'),
     'unexpected_calls': (136, '<I'),
-    # What the game client has executed; the demo player peeks records ahead of it.
     'executed_demo_tick': (140, '<I'),
     'executed_server_tick': (144, '<I'),
 }
@@ -85,7 +84,6 @@ FLAGS = {
 RECORD_FLAGS = {'seek': 1, 'loop': 2, 'step': 4, 'filter': 8, 'idle': 16}
 NO_TICK = 0xFFFFFFFF
 
-# Class masks accepted by set_filter (native/replay_server/internal/index/filter.go).
 HIDE_STRIP = 1
 HIDE_TROOPERS = 2
 HIDE_NEUTRALS = 4
@@ -138,7 +136,6 @@ def _kernel32():
 
 
 class RingView:
-    """Read access to the shared ring header, mapped by name."""
 
     def __init__(self, name: str):
         if os.name != 'nt':
@@ -250,7 +247,6 @@ class RingView:
 
 
 def _cleanup(state: dict) -> None:
-    """Stop the helper and remove the stub; safe to call more than once."""
     pipe = state.pop('pipe', None)
     if pipe is not None:
         try:
@@ -300,12 +296,6 @@ def _cleanup(state: dict) -> None:
 
 
 class ReplayStreamClient:
-    """One DollyReplayServer.exe session.
-
-    ``owner_pid`` names the pipe and ring and is the process the helper follows: pass the
-    game's pid so the bridge inside it finds ``Local\\DollyReplayRing_<pid>``. The helper
-    also dies with this process through the kill-on-close job.
-    """
 
     def __init__(self, replay, *, owner_pid: int | None = None, helper: Path | None = None,
                  stub_dir: Path | None = None, ring_mb: int = 8, idle_seconds: float = 15.0,
@@ -322,7 +312,6 @@ class ReplayStreamClient:
         if attach_sync not in ('full', 'delta'):
             raise ValueError("attach_sync must be 'full' or 'delta'")
         self.attach_sync = attach_sync
-        # Effect paths (one per line) that name particle systems in fx_list.
         self.fx_names = Path(fx_names) if fx_names else None
         self.ready_timeout = float(ready_timeout)
         self.request_timeout = float(request_timeout)
@@ -336,7 +325,6 @@ class ReplayStreamClient:
         self.info: dict | None = None
         self._stderr: list[bytes] = []
 
-    # Lifecycle -----------------------------------------------------------------------
 
     def start(self) -> dict:
         if self.info is not None:
@@ -431,7 +419,6 @@ class ReplayStreamClient:
                 time.sleep(0.02)
 
     def close(self) -> None:
-        """Ask the helper to stop, then make sure it is gone and the stub removed."""
         pipe = self._state.get('pipe')
         if pipe is not None:
             acquired = self._lock.acquire(timeout=1.0)
@@ -475,7 +462,6 @@ class ReplayStreamClient:
         self.close()
         return False
 
-    # Requests ------------------------------------------------------------------------
 
     def _send(self, message: dict) -> None:
         pipe = self._state.get('pipe')
@@ -499,9 +485,9 @@ class ReplayStreamClient:
             ok = api.PeekNamedPipe(handle, None, 0, None, c.byref(avail), None)
             if not ok:
                 err = c.get_last_error()
-                if err in (109, 232, 233):  # ERROR_BROKEN_PIPE / NO_DATA / PIPE_NOT_CONNECTED
+                if err in (109, 232, 233):
                     raise ReplayStreamError('DollyReplayServer.exe closed the control pipe')
-                return  # Non-pipe handle in tests; fall through to read().
+                return
             if avail.value > 0:
                 return
             if time.monotonic() > deadline:
@@ -529,7 +515,6 @@ class ReplayStreamClient:
         return reply
 
     def request(self, op: str, *, ordered: bool = True, **fields) -> dict:
-        """Send one request and return the reply. ``ordered`` requests carry seq/epoch."""
         message = {'op': op, **{k: v for k, v in fields.items() if v is not None}}
         with self._lock:
             if ordered:
@@ -548,7 +533,6 @@ class ReplayStreamClient:
                             replay_sha256=replay_sha256 or (self.info or {}).get('sha256'))['info']
 
     def seek(self, replay_tick: int, *, snap: bool = True, full: bool = False) -> dict:
-        """Seeks; ``full`` sends a non-delta entity frame instead of a delta."""
         fields = {'replay_tick': int(replay_tick), 'snap': bool(snap)}
         if full:
             fields['full'] = True
@@ -570,8 +554,6 @@ class ReplayStreamClient:
         return self.request('set_filter', hide_mask=int(hide_mask))
 
     def set_fx_filter(self, hide_all: bool = False, hidden=(), solo: int = 0) -> dict:
-        """Withhold particle systems (resource ids): every one, the hidden ones,
-        or all but ``solo``. A change re-sends the tick (a ``seek`` reply)."""
         hidden = sorted({int(h) for h in hidden})
         if len(hidden) > 1024 or any(not 0 < h < 1 << 64 for h in hidden) \
                 or not 0 <= int(solo) < 1 << 64:
@@ -584,7 +566,6 @@ class ReplayStreamClient:
         return self.request('set_fx_filter', **fields)
 
     def fx_list(self, replay_tick: int | None = None) -> dict:
-        """The particle systems showing around the handed (or a given) tick."""
         fields = {} if replay_tick is None else {'replay_tick': int(replay_tick)}
         return self.request('fx_list', ordered=False, **fields).get('fx') or {}
 

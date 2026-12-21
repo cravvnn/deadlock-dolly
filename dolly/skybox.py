@@ -72,7 +72,6 @@ PATH_BYTES = 520
 CACHE_MAGIC = b"DLYSKY01"
 CACHE_HEADER = struct.Struct("<8s5I")
 CACHE_FORMAT_BC6H_CUBE = 1
-# The largest face the cache keeps: 512 x 512 BC6H is 1.5 MiB for six faces.
 CACHE_MAX_FACE = 512
 _VTEX_FORMAT_BC6H = 19
 _VTEX_FLAG_CUBE = 0x10
@@ -103,7 +102,6 @@ def is_stock(sky: str) -> bool:
 
 
 def validate_custom_path(path: str) -> str:
-    """A custom sky image path: absolute, a supported image type, and short enough."""
     if not isinstance(path, str) or not path.strip():
         raise ValueError("Choose a sky image")
     if "\x00" in path or any("\ud800" <= character <= "\udfff" for character in path):
@@ -119,7 +117,6 @@ def validate_custom_path(path: str) -> str:
 
 
 def cache_directory() -> Path:
-    """``%LOCALAPPDATA%\\DeadlockDolly\\cache\\skybox`` (never created here)."""
     base = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
     return Path(base) / "DeadlockDolly" / "cache" / "skybox"
 
@@ -131,7 +128,6 @@ def stock_cache_path(sky: str, cache_dir=None) -> Path:
 
 
 def sky_file(settings, cache_dir=None) -> str:
-    """The image file the game loads for the shot's sky ("" when none is needed)."""
     if not settings.sky_on:
         return ""
     if settings.sky == SKY_CUSTOM:
@@ -142,7 +138,6 @@ def sky_file(settings, cache_dir=None) -> str:
 
 
 def stock_texture(vpk_path, sky: str) -> str | None:
-    """The stock texture entry of a curated sky, or None when this build lacks it."""
     prefix = next((item[2] for item in STOCK_SKIES if item[0] == sky), None)
     if prefix is None:
         raise ValueError("Choose a stock sky")
@@ -159,8 +154,6 @@ def _bc6h_bytes(size: int) -> int:
 
 
 def cube_from_vtex(data: bytes) -> tuple[int, list[bytes]]:
-    """``(face size, mips)`` of a compiled BC6H cube texture, largest mip first, each mip
-    six faces of block data, keeping mips no larger than CACHE_MAX_FACE."""
     if len(data) < 16:
         raise ValueError("Not a compiled texture")
     header, header_version, resource_version, table_rel, blocks = struct.unpack_from(
@@ -194,7 +187,6 @@ def cube_from_vtex(data: bytes) -> tuple[int, list[bytes]]:
             raise ValueError("Truncated texture extra data")
         if struct.unpack_from("<I", data, row)[0] == 4:
             raise ValueError("Compressed sky mips are not supported")
-    # Mips run smallest to largest, six faces each.
     cursor = header
     stored = []
     for level in range(mips - 1, -1, -1):
@@ -224,7 +216,6 @@ def pack_cache(face: int, mips: list[bytes], source_length: int = 0) -> bytes:
 
 
 def read_cache_header(path) -> tuple[int, int, int, int] | None:
-    """``(format, face, mips, source length)`` of a cache file, or None."""
     try:
         with open(path, "rb") as stream:
             head = stream.read(CACHE_HEADER.size)
@@ -254,8 +245,6 @@ _cache_lock = threading.Lock()
 
 
 def ensure_stock_cache(sky: str, vpk_path, cache_dir=None) -> Path | None:
-    """Writes the stock sky's cache file once (read-only VPK access). Returns its path,
-    or None when the stock VPK or this sky's texture is not available."""
     target = stock_cache_path(sky, cache_dir)
     vpk = vpk_models.resolve_vpk(vpk_path) if vpk_path else None
     with _cache_lock:
@@ -289,8 +278,6 @@ def ensure_stock_cache(sky: str, vpk_path, cache_dir=None) -> Path | None:
 
 
 def prepare_async(sky: str, vpk_path, on_done=None, cache_dir=None) -> bool:
-    """Builds a stock sky's cache on a worker thread (the game retries until the file
-    appears). False when ``sky`` is not a stock sky."""
     if not is_stock(sky):
         return False
 

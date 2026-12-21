@@ -42,28 +42,25 @@ CAMERA_FIELDS_V2 = CAMERA_FIELDS + ["capture_time"]
 
 
 class Frame(NamedTuple):
-    """One video frame's camera."""
     frame: int
-    time: float  # seconds
+    time: float
     position: tuple[float, float, float]
-    angles: tuple[float, float, float]  # pitch, yaw, roll
-    fov: float  # horizontal, degrees
+    angles: tuple[float, float, float]
+    fov: float
     phase: float
-    basis: tuple[float, ...] | None = None  # right, up, -forward; full renderer orientation
+    basis: tuple[float, ...] | None = None
     projection: tuple[float, ...] | None = None
     capture_time: float | None = None
     video_time: float | None = None
 
 
 class Marker(NamedTuple):
-    """Where the camera was when the shot reached one keyframe."""
-    key: int  # keyframe
-    time: float  # video seconds
+    key: int
+    time: float
     position: tuple[float, float, float]
 
 
 class Take(NamedTuple):
-    """Every sampled frame, the video length in frames, accuracy warnings and keyframe markers."""
     frames: list[Frame]
     video_frames: int
     warnings: list[str]
@@ -73,13 +70,10 @@ class Take(NamedTuple):
     first_qpc: int | None = None
     fixed_step: bool | None = None
     depth: bool = False
-    # Multi-camera cut strips: (first frame, camera name) of every camera the
-    # take cuts to after its first frame. Empty for a single-camera shot.
     cuts: tuple[tuple[int, str], ...] = ()
 
 
 def angle_vectors(pitch: float, yaw: float, roll: float):
-    """Vectors: forward, right and up."""
     sp, cp = math.sin(math.radians(pitch)), math.cos(math.radians(pitch))
     sy, cy = math.sin(math.radians(yaw)), math.cos(math.radians(yaw))
     sr, cr = math.sin(math.radians(roll)), math.cos(math.radians(roll))
@@ -90,7 +84,6 @@ def angle_vectors(pitch: float, yaw: float, roll: float):
 
 
 def horizontal_fov(lens_scale: float, aspect_ratio: float) -> float:
-    """Horizontal FOV in degrees"""
     fov = math.degrees(2 * math.atan(lens_scale * aspect_ratio))
     if not math.isfinite(fov) or not 1 < fov < 179:
         raise ValueError(f"Invalid FOV ({fov})")
@@ -98,14 +91,11 @@ def horizontal_fov(lens_scale: float, aspect_ratio: float) -> float:
 
 
 def comp_size(standard_aspect: float, width: int = DEFAULT_COMP) -> tuple[int, int]:
-    """The shot's standard aspect, with an even height."""
     height = max(2, int(round(width / standard_aspect / 2)) * 2)
     return width, height
 
 
 def _speed_map(project: Project, speed: float, speed_map):
-    """The take's speed curve map (built at ``speed`` from the shot's keys
-    unless given), or None for a constant-speed shot."""
     if speed_map is not None:
         return speed_map
     if not getattr(project, "speed_keys", None):
@@ -115,8 +105,6 @@ def _speed_map(project: Project, speed: float, speed_map):
 
 
 def _center_offset(shutter_plan, fps: float) -> float:
-    """Output seconds from a frame's start to its sharp sub-frame (B-18): a
-    motion-blur take records its camera, depth and phase there."""
     if shutter_plan is None:
         return 0.0
     from . import shutter
@@ -133,14 +121,6 @@ def _frame_phase(time: float, offset: float, speed: float, speed_map) -> float:
 def sample_camera(project: Project, fps: float, speed: float = 1.0,
                   video_frames: int | None = None, speed_map=None, *,
                   shutter_plan=None) -> Take:
-    """Sample the camera data once per video frame.
-
-    With a speed curve (``speed_map``, built from the shot's keys at ``speed``
-    when omitted) frame ``k`` shows shot time ``speed_map.shot_time(k / fps)``.
-    A motion-blur take (``shutter_plan``, B-18) records each frame at its sharp
-    sub-frame: ``t_out = k / fps + center_offset_frames(plan) / fps`` is mapped
-    the same way, so the camera matches the centre of the blur.
-    """
     if not math.isfinite(fps) or fps <= 0:
         raise ValueError(f"Invalid fps ({fps})")
     if not math.isfinite(speed) or speed <= 0:
@@ -166,8 +146,6 @@ def sample_camera(project: Project, fps: float, speed: float = 1.0,
     aspect = project._camera_channel_samples("aspect_ratio")
     lens = project._camera_channel_samples("lens_scale") if has_lens else None
     frames = []
-    # Look-At and handheld shake apply after the path at each frame's shot
-    # time, exactly like native playback (dolly.cinema / dolly_cinema.hpp).
     from . import cinema, wave2_wire
     settings = getattr(project, "cinema", cinema.CINEMA_DEFAULT)
     shaped = settings.look_at_enabled or settings.shake_enabled
@@ -203,11 +181,6 @@ def sample_camera(project: Project, fps: float, speed: float = 1.0,
 
 def _sample_master(project: Project, fps: float, speed: float,
                    video_frames: int | None, speed_map=None, *, shutter_plan=None) -> Take:
-    """Sample the cut-assembled camera once per video frame (cut strips).
-
-    Each frame evaluates :meth:`Project.master_pose`: a hard cut lands on
-    exactly one frame, a cut blend moves smoothly between its two cameras.
-    """
     if not project.all_camera_keys():
         raise ValueError("Add a camera keyframe before exporting the camera.")
     duration = speed_map.out_duration if speed_map is not None else project.duration / speed
@@ -242,9 +215,6 @@ def _sample_master(project: Project, fps: float, speed: float,
 
 
 def take_cuts(project: Project, frames: list[Frame]) -> tuple[tuple[int, str], ...]:
-    """Every frame where the cut-assembled camera cuts (after the first),
-    including a cut between two strips of one camera (it replays from its
-    start). A boundary that blends is a move, not a cut marker."""
     if not project.camera_cuts or not frames:
         return ()
     blended = {blend[0] for blend in project.master_blends()}
@@ -259,7 +229,6 @@ def take_cuts(project: Project, frames: list[Frame]) -> tuple[tuple[int, str], .
 
 
 def _read_camera_json(path):
-    # Bound the actual read as well as the declared size (including replaced files).
     with Path(path).open("rb") as handle:
         raw = handle.read(MAX_CAMERA_BYTES + 1)
     if not raw or len(raw) > MAX_CAMERA_BYTES:
@@ -268,7 +237,6 @@ def _read_camera_json(path):
 
 
 def sample_camera_data(path: str | Path, fps: float, *, expected_status=None) -> Take:
-    """Validate complete encoded-frame coverage; preserve both capture and conform clocks."""
     if not math.isfinite(fps) or fps <= 0:
         raise ValueError(f"Invalid fps ({fps})")
     data = _read_camera_json(path)
@@ -296,7 +264,6 @@ def sample_camera_data(path: str | Path, fps: float, *, expected_status=None) ->
             raise ValueError("Camera data has no valid source")
         size = (data["width"], data["height"])
     if expected_status is not None:
-        # New auto-exports require the current recording identity, not a matching filename.
         if data["version"] != 2:
             raise ValueError("Legacy camera data cannot identify this recording")
         for field in ("frames_written", "first_qpc", "qpc_frequency", "width", "height", "fps"):
@@ -321,7 +288,6 @@ def sample_camera_data(path: str | Path, fps: float, *, expected_status=None) ->
 
 
 def sample_camera_bundle(path: str | Path, fps: float) -> Take:
-    """Adapt validated renderer data without changing the depth format or reader."""
     from .camera_bundle import load_bundle, validate_bundle
     if not math.isfinite(fps) or fps <= 0:
         raise ValueError("Invalid camera frame rate")
@@ -376,11 +342,6 @@ def load_take(project: Project, fps: float, camera_data: str | Path | None = Non
               speed: float = 1.0, video_frames: int | None = None, pov: bool = False,
               *, expected_status=None, camera_bundle=None, require_recorded=False,
               speed_map=None, shutter_plan=None) -> Take:
-    """The shared input for both exporters. Auto-export never invents missing motion.
-
-    Recorded camera data already carries each frame's sharp-instant phase; an
-    authored sample of a motion-blur take (``shutter_plan``) is shifted to it.
-    """
     if camera_data is not None:
         take = sample_camera_data(camera_data, fps, expected_status=expected_status)
         if camera_bundle is None and take.depth and expected_status is not None:
@@ -409,12 +370,9 @@ def load_take(project: Project, fps: float, camera_data: str | Path | None = Non
 
 
 def key_markers(project: Project, frames: list[Frame], recorded: bool) -> tuple[Marker, ...]:
-    """A marker for every keyframe in the take."""
     markers = []
     timed = [(float(key.time), key) for key in project.keyframes]
     if project.camera_cuts:
-        # Cut strips: every key of the camera on screen, at the shot time
-        # its span plays it (a camera cut twice shows its keys twice).
         timed = []
         spans = project.master_spans()
         for index, (begin, end, cam, offset) in enumerate(spans):
@@ -431,13 +389,12 @@ def key_markers(project: Project, frames: list[Frame], recorded: bool) -> tuple[
                 markers.append(Marker(number, *arrival))
         elif key.source != "attach":
             arrival = arrival_at(frames, time)
-            if arrival is not None:  # An early finish never reaches the later keys.
+            if arrival is not None:
                 markers.append(Marker(number, arrival[0], (key.x, key.y, key.z)))
     return tuple(markers)
 
 
 def arrival_at(frames: list[Frame], phase: float):
-    """Time and camera position when the shot reached a certain phase, or None if it never did."""
     from itertools import pairwise
     step = abs(frames[-1].phase - frames[-2].phase) if len(frames) > 1 else 0.0
     if frames[0].phase - step <= phase < frames[0].phase:
@@ -453,27 +410,19 @@ def arrival_at(frames: list[Frame], phase: float):
     return None
 
 
-# Depth of field
 CITADEL_SWITCHES = ("r_depth_of_field", "r_citadel_depthoffield_enable")
 CITADEL_FOCUS = "r_citadel_depthoffield_focus_distance"
 CITADEL_APERTURE = "r_citadel_depthoffield_aperture_diameter"
-CITADEL_FOCUS_DEFAULT = 200.0  # Dolly's Citadel default when no focus is authored
+CITADEL_FOCUS_DEFAULT = 200.0
 NATIVE_RANGES = "r_dof_override_ranges"
 NATIVE_DISTANCES = ("r_dof_override_near_blurry", "r_dof_override_near_crisp",
                     "r_dof_override_far_crisp", "r_dof_override_far_blurry")
-NATIVE_DEFAULTS = (-100.0, 0.0, 180.0, 2000.0)  # The game's defaults
+NATIVE_DEFAULTS = (-100.0, 0.0, 180.0, 2000.0)
 NATIVE_CRISP_BLUR = 1 / 1500
 NATIVE_FULL_BLUR = 1 / 50
 
 
 def native_lens(ranges, fov: float):
-    """A lens approximating Native DOF's ranges: (focus distance, aperture) in inches, or None.
-
-    A lens blurs in proportion to |1/focus - 1/distance|. With both sides, the
-    focus sits between the crisp edges and both are just noticeably blurred.
-    With one side, its crisp-to-blurry ramp sets the rate and the focus sits
-    just inside its crisp edge.
-    """
     near_blurry, near_crisp, far_crisp, far_blurry = ranges
     near = 0 < near_blurry < near_crisp
     far = 0 < far_crisp < far_blurry
@@ -490,14 +439,10 @@ def native_lens(ranges, fov: float):
         rate = spread / (1 / near_blurry - 1 / near_crisp)
         inverse = 1 / near_crisp - NATIVE_CRISP_BLUR / rate
     focus = min(1e6, max(1.0, 1 / inverse if inverse > 0 else 1e6))
-    # Blur as a fraction of the width is aperture / (2 * tan(hfov / 2)) * |1/focus - 1/distance|.
     return focus, rate * 2 * math.tan(math.radians(fov) / 2)
 
 
 def _rack_focus(project: Project, frames: list[Frame]):
-    """Per-frame rack-focus distance (None where the target is missing), or
-    None when the shot has no focus target. Frames are filtered in order with
-    ``dt`` = the rendered time between them, like the native focus pull."""
     from . import cinema
     settings = getattr(project, "cinema", cinema.CINEMA_DEFAULT)
     if not settings.focus_enabled             or cinema.find_object(project.objects, settings.focus_uid) is None:
@@ -518,13 +463,6 @@ def _rack_focus(project: Project, frames: list[Frame]):
 
 
 def depth_of_field(project: Project, frames: list[Frame]):
-    """Depth of field for every frame, or None when no frame uses it.
-
-    Each entry is (focus distance, aperture diameter) in inches, with aperture 0
-    where the lens is off. Values come from the shot at the time each frame
-    rendered. These are authored lens conversions rather than effective
-    renderer readback; Native DOF ranges are approximate.
-    """
     if not project.all_camera_keys() or not frames:
         return None, []
 
@@ -533,10 +471,9 @@ def depth_of_field(project: Project, frames: list[Frame]):
     lenses, notes = [], set()
     for index, frame in enumerate(frames):
         cvars = project._evaluate_cvars(_finite(max(0.0, frame.phase), "Evaluation time"))
-        aperture = float(cvars.get(CITADEL_APERTURE, 0))  # The game's default aperture has no blur.
+        aperture = float(cvars.get(CITADEL_APERTURE, 0))
         if all(cvars.get(name, 0) for name in CITADEL_SWITCHES) and aperture > 0:
             if rack is not None and rack[index] is not None:
-                # Rack focus drives the Citadel focus distance, as in playback.
                 lenses.append((rack[index], aperture))
                 if cvars.get("r_citadel_depthoffield_mode", 0):
                     notes.add("Citadel near-only and far-only modes are exported as normal depth of field.")
@@ -547,7 +484,6 @@ def depth_of_field(project: Project, frames: list[Frame]):
                 notes.add("Citadel near-only and far-only modes are exported as normal depth of field.")
             lenses.append((max(1.0, float(cvars.get(CITADEL_FOCUS, CITADEL_FOCUS_DEFAULT))), aperture))
         elif cvars.get("r_dof_override", 0) and cvars.get("r_depth_of_field", 0):
-            # Four zeros in the combined setting leave the separate distances in charge.
             ranges = tuple(float(v) for v in cvars.get(NATIVE_RANGES, (0, 0, 0, 0)))
             if not any(ranges):
                 ranges = tuple(float(cvars.get(name, default))
@@ -565,7 +501,6 @@ def depth_of_field(project: Project, frames: list[Frame]):
     if not any(lenses):
         return None, sorted(notes)
 
-    # A frame with the lens off keeps the nearest focus distance, so focus never jumps.
     focus = next(lens[0] for lens in lenses if lens)
     filled = []
     for lens in lenses:
@@ -574,14 +509,11 @@ def depth_of_field(project: Project, frames: list[Frame]):
     return filled, sorted(notes)
 
 
-# After Effects (.jsx)
 def ae_vector(x: float, y: float, z: float) -> tuple[float, float, float]:
-    """Source vector to After Effects vector."""
     return (x, -z, y)
 
 
 def ae_rotation(pitch: float, yaw: float, roll: float) -> list[tuple[float, float, float]]:
-    """Source to AE camera rotation"""
     forward, right, up = angle_vectors(pitch, yaw, roll)
     columns = (ae_vector(*right), tuple(-v for v in ae_vector(*up)), ae_vector(*forward))
     matrix = [[columns[col][row] for col in range(3)] for row in range(3)]
@@ -589,7 +521,6 @@ def ae_rotation(pitch: float, yaw: float, roll: float) -> list[tuple[float, floa
 
 
 def euler_candidates(matrix) -> list[tuple[float, float, float]]:
-    """Returns both solutions of R = Rx(a) * Ry(b) * Rz(c), in degrees."""
     r02 = max(-1.0, min(1.0, matrix[0][2]))
     if abs(r02) >= GIMBAL: # Gimbal lock
         b = math.copysign(90.0, r02)
@@ -608,7 +539,6 @@ def nearest(value: float, previous: float) -> float:
 
 
 def continuous(candidates, previous):
-    """Pick the euler candidate closest to the previous frame."""
     if previous is None:
         return candidates[0]
     best = None
@@ -621,7 +551,6 @@ def continuous(candidates, previous):
 
 
 def ae_rotations(frames: list[Frame]) -> list[tuple[float, float, float]]:
-    """AE x,y,z Rotation for every frame, continuous from frame to frame."""
     rotations = []
     previous = None
     for frame in frames:
@@ -634,18 +563,11 @@ def build_jsx(project: Project, fps: float, *, camera_data: str | Path | None = 
               width: int | None = None, height: int | None = None,
               speed: float = 1.0, video_frames: int | None = None,
               video: str | None = None, pov: bool = False, take: Take | None = None) -> tuple[str, list[str]]:
-    """Return the JSX source and accuracy warnings for a shot.
-
-    With the native camera available, every frame is sampled; otherwise the
-    path is sampled from its keyframes. Video is the recorded file's name,
-    which the script imports from its own folder.
-    """
     take = take if take is not None else load_take(project, fps, camera_data, speed, video_frames, pov)
     frames = take.frames
     default_width, default_height = comp_size(project.standard_aspect)
     width, height = width or (take.size[0] if take.size else default_width), height or (take.size[1] if take.size else default_height)
 
-    # Positions are offsets from the first frame's camera,
     origin = ae_vector(*frames[0].position)
     def offset(position):
         return tuple(value - base for value, base in zip(ae_vector(*position), origin))
@@ -781,11 +703,6 @@ def build_jsx(project: Project, fps: float, *, camera_data: str | Path | None = 
 
 
 def _jsx_cuts(take: Take) -> tuple[str, str]:
-    """Hold keys and comp markers for a cut-strip take (both empty otherwise).
-
-    Every frame has its own key, so holding the key before each cut keeps
-    After Effects (and its motion blur) from blending the two cameras.
-    """
     if not take.cuts:
         return "", ""
     cuts = array(array([str(frame), json.dumps(name, ensure_ascii=True)])
@@ -814,21 +731,18 @@ def _jsx_cuts(take: Take) -> tuple[str, str]:
 
 
 def export_jsx(project: Project, path: str | Path, fps: float, **options) -> list[str]:
-    """Write the script"""
     script, warnings = build_jsx(project, fps, **options)
     write_script(path, script)
     return warnings
 
 
-# USD (.usda)
-USD_APERTURE = 36.0 # horizontal aperture
-USD_METERS_PER_UNIT = 0.0254 # one unit is about an inch
+USD_APERTURE = 36.0
+USD_METERS_PER_UNIT = 0.0254
 
 
 def usd_rotation(pitch: float, yaw: float, roll: float) -> list[tuple[float, float, float]]:
-    """Both rotatation solutions (R = Rz * Ry * Rx, degrees)"""
     forward, right, up = angle_vectors(pitch, yaw, roll)
-    columns = (right, up, tuple(-v for v in forward)) # USD cameras look down -Z
+    columns = (right, up, tuple(-v for v in forward))
     m = [[columns[col][row] for col in range(3)] for row in range(3)]
     r20 = max(-1.0, min(1.0, m[2][0]))
     if abs(r20) >= GIMBAL: # Gimbal lock
@@ -844,7 +758,6 @@ def usd_rotation(pitch: float, yaw: float, roll: float) -> list[tuple[float, flo
 
 
 def usd_rotations(frames: list[Frame]) -> list[tuple[float, float, float]]:
-    """Applies USD rotation conversion for eahc frame"""
     rotations = []
     previous = None
     for frame in frames:
@@ -854,7 +767,6 @@ def usd_rotations(frames: list[Frame]) -> list[tuple[float, float, float]]:
 
 
 def usd_string(text: str) -> str:
-    # Keep valid Unicode and replace control characters and lone surrogates.
     safe = "".join(c if c >= " " and not "\x7f" <= c <= "\x9f"
                    and not "\ud800" <= c <= "\udfff" else "?" for c in text)
     return '"' + safe.replace("\\", "\\\\").replace('"', '\\"') + '"'
@@ -864,13 +776,10 @@ def usd_tuple(values) -> str:
     return "(" + ", ".join(map(number, values)) + ")"
 
 
-USD_HOLD = 1e-3  # frames: a held sample just before each camera cut
+USD_HOLD = 1e-3
 
 
 def usd_samples(frames: list[Frame], values, holds=()) -> str:
-    """Samples keyed by video frame. A frame in ``holds`` starts a camera cut:
-    the previous value is repeated just before it, so linear interpolation
-    (and motion blur) never blends the two cameras."""
     if not holds:
         rows = "".join(f"            {f.frame}: {v},\n" for f, v in zip(frames, values))
         return "{\n" + rows + "        }"
@@ -887,14 +796,12 @@ def build_usda(project: Project, fps: float, *, camera_data: str | Path | None =
                width: int | None = None, height: int | None = None,
                speed: float = 1.0, video_frames: int | None = None,
                pov: bool = False, take: Take | None = None) -> tuple[str, list[str]]:
-    """Return the USD stage and accuracy warnings for a shot."""
     take = take if take is not None else load_take(project, fps, camera_data, speed, video_frames, pov)
     frames = take.frames
     default_width, default_height = comp_size(project.standard_aspect)
     width, height = width or (take.size[0] if take.size else default_width), height or (take.size[1] if take.size else default_height)
     vertical_aperture = USD_APERTURE * height / width
 
-    # Positions are offsets from the first frame's camera.
     origin = frames[0].position
     def offset(position):
         return tuple(value - base for value, base in zip(position, origin))
@@ -906,8 +813,6 @@ def build_usda(project: Project, fps: float, *, camera_data: str | Path | None =
     lenses, dof_warnings = depth_of_field(project, frames)
     dof = ""
     if lenses:
-        # focalLength is in tenths of a unit, so fStop = focal / 10 / aperture.
-        # fStop 0 turns depth of field off.
         stops = (number(focal / 10 / aperture) if aperture else "0"
                  for focal, (_focus, aperture) in zip(focals, lenses))
         dof = (f"        float focusDistance.timeSamples = {usd_samples(frames, (number(focus) for focus, _ in lenses), holds)}\n"
@@ -974,7 +879,6 @@ def Xform "Dolly"
 
 
 def export_usda(project: Project, path: str | Path, fps: float, **options) -> list[str]:
-    """Write the USD stage"""
     stage, warnings = build_usda(project, fps, **options)
     write_script(path, stage)
     return warnings
@@ -1038,7 +942,6 @@ def export_camera_track_json(
     return payload
 
 
-# Helpers
 def write_script(path: str | Path, script: str) -> None:
     import os
     import tempfile
@@ -1062,7 +965,6 @@ def write_script(path: str | Path, script: str) -> None:
 
 
 def number(value: float) -> str:
-    """Rounding numbers to 6 decimals"""
     return format(round(value, 6), ".10g")
 
 

@@ -20,9 +20,6 @@ _GIB = 1024 ** 3
 _DEFAULT_THRESHOLD_BYTES = 2 * _GIB
 _DEFAULT_WINDOW_SECONDS = 60.0
 _DEFAULT_MIN_SAMPLES = 3
-# The UI poll runs several times a second; each sample opens a process handle.
-# Growth is judged over a 60s window, so sampling every few seconds is enough
-# and removes a per-poll handle open from the idle path.
 _DEFAULT_SAMPLE_INTERVAL_SECONDS = 3.0
 
 
@@ -43,7 +40,6 @@ class _MemoryStatusEx(ctypes.Structure):
 
 
 def private_bytes(pid) -> int | None:
-    """Committed private bytes of the owned process, or None when unreadable."""
     if not isinstance(pid, int) or pid <= 0:
         return None
     try:
@@ -85,11 +81,6 @@ def available_commit() -> int | None:
 
 
 class PausedMemoryWatch:
-    """Warn once per paused episode when the owned process keeps growing.
-
-    History is dropped whenever playback is not paused, the tick changes, or
-    the PID changes, so ordinary loading and moving replays never warn.
-    """
 
     def __init__(self, *, sample=private_bytes, clock=time.monotonic,
                  threshold_bytes: float = _DEFAULT_THRESHOLD_BYTES,
@@ -138,8 +129,6 @@ class PausedMemoryWatch:
             return None
         value = self._sample(pid)
         if value is None:
-            # An unreadable process is a failed observation, not a throttling
-            # anchor: retry promptly rather than suppressing the next read.
             return None
         self._last_sample_at = now
         self._samples.append((now, int(value)))

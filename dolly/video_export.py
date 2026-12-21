@@ -28,25 +28,17 @@ from .display import client_size
 
 ACTIVE_STATES = frozenset(("starting", "recording", "finalizing"))
 TERMINAL_STATES = frozenset(("idle", "completed", "cancelled", "failed"))
-# Matches kFinalizeHardCapMs in native/include/dolly_video_math.hpp: the native
-# encoder keeps waiting while FFmpeg still makes progress, up to this bound.
 NATIVE_FINALIZE_LIMIT_S = 20 * 60
 # How the native recorder's error starts when it discards a take with missing
 # frames (its error code is 0x8007000D).
 LOST_FRAMES_ERROR = "Export lost frames and was discarded"
 BITRATE_PRESETS = {"10 Mbps": 10_000_000, "20 Mbps": 20_000_000, "40 Mbps": 40_000_000}
-# Output containers offered by the Export tab. The lossless codec and the
-# built-in Media Foundation writer each force their own container.
 CONTAINER_CHOICES = (("mp4", "MP4 video"), ("mkv", "Matroska video (MKV)"),
                      ("mov", "QuickTime movie (MOV)"))
 CONTAINER_LABEL_TO_KEY = {label: key for key, label in CONTAINER_CHOICES}
 CONTAINER_KEYS = frozenset(key for key, _label in CONTAINER_CHOICES)
 DEFAULT_CONTAINER = "mp4"
 
-# key -> (label, native encoder, native codec, requires ffmpeg). The numeric
-# encoder/codec values match dolly::video::Encoder/Codec in dolly_video.hpp.
-# "auto" prefers hardware FFmpeg (NVENC) when an ffmpeg path is available and
-# otherwise uses the built-in Media Foundation encoder.
 CODEC_CHOICES = (
     ("auto", "Auto (hardware when available)", 0, 0, False),
     ("h264_nvenc", "NVIDIA H.264 (NVENC)", 1, 1, True),
@@ -67,8 +59,6 @@ DEFAULT_CODEC_KEY = "auto"
 LOSSLESS_CODEC_ID = 10
 QUALITY_RANGE = (0, 51)
 PRESET_RANGE = (0, 7)
-# Depth preview encoding maps the native codec id to a bundled-ffmpeg encoder.
-# libx264/libx265 are not in the LGPL bundle; libopenh264/hevc_mf stand in.
 PREVIEW_CODECS = {1: "h264_nvenc", 2: "hevc_nvenc", 3: "h264_mf", 4: "libopenh264",
                   5: "hevc_mf", 6: "h264_qsv", 7: "hevc_qsv", 8: "h264_amf",
                   9: "hevc_amf", 10: "ffv1"}
@@ -76,13 +66,11 @@ LOG = logging.getLogger(__name__)
 
 
 def _session_key(controller):
-    """The replay (or ``stage:`` map) a take belongs to, beside its game session."""
     key = getattr(controller, "_session_key", None)
     return key() if callable(key) else getattr(controller, "_demo", None)
 
 
 def resolve_ffmpeg(configured: "Path | None") -> "Path | None":
-    """Return a usable ffmpeg.exe path or None; never raises."""
     if not configured:
         return None
     try:
@@ -93,7 +81,6 @@ def resolve_ffmpeg(configured: "Path | None") -> "Path | None":
 
 
 def bundled_ffmpeg_path() -> "Path | None":
-    """Locate the pinned FFmpeg shipped with a packaged Dolly, if present."""
     try:
         from .runtime import resource_root
         root = resource_root()
@@ -110,7 +97,6 @@ def bundled_ffmpeg_path() -> "Path | None":
 
 
 def default_ffmpeg_path() -> "Path | None":
-    """Return bundled FFmpeg if present, else an ``ffmpeg`` executable on PATH."""
     bundled = bundled_ffmpeg_path()
     if bundled is not None:
         return bundled
@@ -168,18 +154,12 @@ AUTO_CODECS = frozenset({codec for codec, _label in encoder_select.VENDOR_ENCODE
 
 
 def _auto_key(options: "VideoOptions") -> str:
-    """Auto's encoder key: the one validated() stored, else resolved now."""
     if options.auto_codec in AUTO_CODECS:
         return options.auto_codec
     return encoder_select.auto_encoder(ffmpeg=options.ffmpeg_path)[0]
 
 
 def resolve_backend(options: "VideoOptions") -> tuple[int, int]:
-    """Choose the native (encoder, codec) pair for validated options.
-
-    Auto maps the machine's GPU vendor to that vendor's FFmpeg encoder instead
-    of assuming NVENC, and keeps the built-in encoder when FFmpeg is absent.
-    """
     _label, encoder, codec_id, needs_ffmpeg = CODEC_BY_KEY[options.codec]
     if options.codec == "auto":
         if not options.ffmpeg_path:
@@ -193,34 +173,26 @@ def resolve_backend(options: "VideoOptions") -> tuple[int, int]:
 
 def resolve_container(codec_key: str, container: str | None = None, *,
                       ffmpeg_available: bool = True) -> str:
-    """The container actually used for a codec, never an invalid combination."""
     _label, _encoder, codec_id, _needs = CODEC_BY_KEY.get(codec_key, CODEC_BY_KEY[DEFAULT_CODEC_KEY])
     if codec_id == LOSSLESS_CODEC_ID:
         return "mkv"
     if codec_key == "builtin" or (codec_key == "auto" and not ffmpeg_available):
-        # The built-in Media Foundation writer only creates MP4 files.
         return "mp4"
     return container if container in CONTAINER_KEYS else DEFAULT_CONTAINER
 
 
 def video_suffix(codec_key: str, container: str | None = None, *,
                  ffmpeg_available: bool = True) -> str:
-    """Container suffix for a codec and optional chosen container."""
     return "." + resolve_container(codec_key, container, ffmpeg_available=ffmpeg_available)
 
 
-# Characters Windows refuses in a filename, plus unpaired surrogates, which no
-# filesystem path can encode. Everything else (accents, combining marks, CJK,
-# emoji) is kept as typed.
 _UNSAFE_STEM = re.compile('[<>:"/\\\\|?*\x00-\x1f\ud800-\udfff]')
-# Opening one of these names (with any extension) reaches a device, not a file.
 _DEVICE_NAMES = frozenset(("CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$",
                            *(f"{port}{number}" for port in ("COM", "LPT")
                              for number in "0123456789¹²³")))
 
 
 def safe_stem(name: str, fallback: str = "shot") -> str:
-    """A filename stem from a shot name that Windows saves as an ordinary file."""
     stem = _UNSAFE_STEM.sub("_", str(name)).strip(" .")
     if not stem:
         return fallback
@@ -230,7 +202,6 @@ def safe_stem(name: str, fallback: str = "shot") -> str:
 
 
 def partial_video_path(path: Path) -> Path:
-    """Where a take records until it is complete (the native recorder renames it)."""
     path = Path(path)
     return path.with_name(path.stem + ".partial" + path.suffix)
 
@@ -241,12 +212,10 @@ def _name_taken(path: Path) -> bool:
 
 
 def default_video_path(shot_name: str, directory: Path | None = None, *, now: datetime | None = None) -> Path:
-    """Choose an unused filename without creating directories or files."""
     if directory is None:
         videos = Path.home() / "Videos"
         directory = videos if videos.is_dir() else Path.home()
     name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", str(shot_name)).strip(" .")[:80] or "Dolly"
-    # Prefixing with Dolly avoids Windows device basenames such as CON.mp4.
     stamp = (now or datetime.now()).strftime("%Y%m%d_%H%M%S")
     stem = f"Dolly_{name}_{stamp}"
     candidate = Path(directory) / (stem + ".mp4")
@@ -272,7 +241,6 @@ def templated_video_path(
     suffix: str = ".mp4",
     now: datetime | None = None,
 ) -> Path:
-    """Resolve an allowlisted output path template safely inside ``directory``."""
     if directory is None:
         videos = Path.home() / "Videos"
         directory = videos if videos.is_dir() else Path.home()
@@ -305,19 +273,6 @@ def finalize_take_sidecar(
     project=None,
     save_project_copy: bool = False,
 ) -> dict[str, Path | None]:
-    """Finalize export timing sidecars and optional reloadable shot copy after post-processing.
-
-    Runs only after internal consumers (fixed-step movie audio, layer matte
-    combiner, and take audit) have finished reading the native ``.shot.json``:
-      * When ``keep_timing_sidecar`` is False (default), removes bare
-        ``shot.json`` / ``<video>.shot.json`` so users never mistake the NLE
-        timing sidecar for a reloadable Dolly project.
-      * When ``keep_timing_sidecar`` is True, moves the timing sidecar cleanly
-        to ``metadata/<stem>_timing.json``.
-      * When ``save_project_copy`` is True and ``project`` is provided, writes
-        a reloadable ``.dolly.json`` project into ``project/<stem>.dolly.json``
-        (for take folders) or beside the exported video.
-    """
     video = Path(output_path)
     root = Path(folder) if folder is not None else video.parent
     is_take_folder = folder is not None and Path(folder).is_dir()
@@ -374,15 +329,11 @@ def finalize_take_sidecar(
     return {"timing_sidecar": timing_dest, "project_copy": project_dest}
 
 
-# Windows MAX_PATH: a file path holds at most 259 characters and a new folder
-# 247 (CreateDirectoryW keeps 12 for an 8.3 name). The game's recorder and
-# Dolly's own take-folder writes use plain paths, not \\?\ long paths.
 MAX_FILE_PATH = 259
 MAX_FOLDER_PATH = 247
 
 
 def take_folder_entries(folder: Path, name: str, options: "VideoOptions") -> list[tuple[Path, bool]]:
-    """The longest paths a take creates in its folder, as (path, is_folder)."""
     suffix = Path(name).suffix
     entries = [(folder, True), (folder / (name + ".shot.json"), False)]
     if options.camera_track:
@@ -398,16 +349,14 @@ def take_folder_entries(folder: Path, name: str, options: "VideoOptions") -> lis
         entries += [(layer_dir, True), (layer_dir / (layer + "_white" + suffix + ".shot.json"), False),
                     (layer_dir / (layer + ".partial.mov"), False)]
         if layer == "players":
-            # player_encode stages the master under a uuid4 hex token.
             entries.append((layer_dir / ("players." + "0" * 32 + ".partial.mov"), False))
     if options.bundle_audio:
-        mux = folder / "dolly-mux-xxxxxxxx"  # tempfile's eight-character name
+        mux = folder / "dolly-mux-xxxxxxxx"
         entries += [(mux, True), (mux / ("with_audio" + suffix), False)]
     return entries
 
 
 def _check_take_folder_length(folder: Path, name: str, options: "VideoOptions") -> None:
-    """Refuse a take whose folder files would exceed MAX_PATH mid-export."""
     limit = min((MAX_FOLDER_PATH if is_folder else MAX_FILE_PATH) - (len(str(entry)) - len(str(folder)))
                 for entry, is_folder in take_folder_entries(folder, name, options))
     if len(str(folder)) > limit:
@@ -427,57 +376,30 @@ class VideoOptions:
     preset: int = 0
     ffmpeg_path: "Path | None" = None
     fixed_step: bool = True
-    # Replay slow-motion for fixed-step export (same range as playback speed).
     speed: float = 1.0
-    # Paired depth master. When on, the take records into its own folder: the
-    # color video plus one subfolder per layer, with the depth layer holding
-    # depth.mov, manifest.json and preview.mp4. Off by default; requires a
-    # frame-paired game capture with a verified scene sample per frame.
     depth: bool = False
-    # Also write the float EXR precision master under the depth layer's exr/.
-    # Off by default: the depth.mov is the deliverable, the EXRs are for VFX.
     depth_exr: bool = False
     # Additional isolated layer takes recorded beside the color take, one per
     # selected layer ("world", "players", "effects"). Each layer records its
     # own video in a subfolder of the take; fixed-step keeps them aligned with
     # the color take frame for frame.
     layers: tuple[str, ...] = ()
-    # Matte pass for a layer take: force the engine's color clear to white so
-    # the black and white passes can be combined into a real alpha channel.
     white_clear: bool = False
-    # Capture only frames that carry a replay time (set automatically for
-    # depth/layer takes; the white matte pass sets it explicitly).
     shot_only: bool = False
-    # Inherited by the extra passes of a depth take so their geometry matches.
     full_resolution: bool = False
-    # Group the video and optional audio deliverables in one take folder.
     bundle_audio: bool = False
-    # Optional hard native admission cap for bounded checks; 0 is unlimited.
     max_frames: int = 0
     players_scratch: "Path | None" = None
     camera_track: bool = False
-    # Output container: "mp4", "mkv" or "mov". Empty keeps the historical
-    # codec-derived choice; validated() records the resolved container.
     container: str = ""
     camera_only: bool = False
-    # Auto's encoder, resolved once by validated() and reused for the take.
     auto_codec: str = ""
-    # The plate this pass records: "color", "world", "players", "effects_black",
-    # "effects_white" or "depth". Native passes such as weather follow it.
     plate: str = "color"
-    # Exclude Lens Rain and ReShade on the World plate (B-03).
     clean_world_plate: bool = False
-    # Sub-frame motion blur (B-18, fixed-step only): 1 off, 4/8/16/32 sub-frames
-    # blended, the shutter angle 90/180/360 setting the engine frames per frame.
     shutter_samples: int = 1
     shutter_angle: int = 180
-    # The slowest speed of the take for the engine-rate cap: a speed curve's
-    # minimum (B-10, shutter.min_speed); 0 uses Export speed.
     shutter_min_speed: float = 0.0
-    # Opt-in NLE timing sidecar (metadata/<take>_timing.json); off by default so
-    # users do not mistake bare shot.json for a reloadable Dolly project.
     write_timing_sidecar: bool = False
-    # Opt-in reloadable .dolly.json project copy saved beside the finished render.
     save_project_copy: bool = False
 
     @property
@@ -492,7 +414,6 @@ class VideoOptions:
         minimum = self.shutter_min_speed
         if (isinstance(minimum, bool) or not isinstance(minimum, (int, float))
                 or not math.isfinite(minimum) or minimum < 0 or minimum > 16):
-            # A speed curve (keys up to 4x) at Export speed up to 4x: 16x at most.
             raise ValueError("The slowest export speed must be a number between 0 and 16.")
         if self.shutter_samples == 1:
             return
@@ -630,7 +551,6 @@ class VideoOptions:
                 if resolved_key is None:
                     adapters = encoder_select.gpu_adapters()
                     vendor = encoder_select.detect_vendor(adapters)
-                    # Never wait on Tk for the test encode; prewarm answers it early.
                     resolved_key, _label = encoder_select.auto_encoder(vendor, ffmpeg=ffmpeg, wait=False)
                     LOG.info("Auto encoder: %s selected for %s (vendor=%s).", resolved_key,
                              encoder_select.describe_adapters(adapters), vendor or "unknown")
@@ -668,24 +588,12 @@ class VideoOptions:
         return result
 
 
-# --------------------------------------------------------------------------- Anim audio mux
-
 ANIM_AUDIO_CONTAINERS = (".mp4", ".mov", ".mkv")
 _AUDIO_STREAM = re.compile(r"^\s*Stream #0:\d+(?:\[[^\]]*\])?(?:\([^)]*\))?: Audio:", re.MULTILINE)
 
 
 def build_anim_audio_mux_args(video_path, audio_track, output_path, *, duration_s=None,
                               ffmpeg="ffmpeg", video_audio_streams: int = 0) -> list[str]:
-    """FFmpeg arguments that add the Anim audio track to a finished video.
-
-    Returns ``[]`` when the track is empty, muted or not opted into export.
-    Video time 0 is Anim timeline time 0: a positive ``offset_s`` delays the
-    track (``adelay``), a negative one skips into the file (``-ss``).
-    ``gain_db`` becomes a ``volume`` filter. With existing audio streams the
-    track is mixed into the first one (the others are copied); otherwise it
-    becomes the only audio stream, padded or cut to ``duration_s``. The video
-    stream is always copied.
-    """
     from . import anim_audio
 
     track = anim_audio.validate(audio_track)
@@ -731,7 +639,6 @@ def build_anim_audio_mux_args(video_path, audio_track, output_path, *, duration_
 
 
 def _count_audio_streams(ffmpeg: Path, video: Path) -> int:
-    """Audio streams in ``video`` (FFmpeg prints them while probing ``-i``)."""
     try:
         with external_program_environment() as environment:
             result = run_ffmpeg([str(ffmpeg), "-hide_banner", "-nostdin", "-i", str(video)],
@@ -849,19 +756,11 @@ def mux_anim_audio(video, audio_track, *, ffmpeg: "Path | None" = None,
 
 
 def _anim_audio_for_take(options: "VideoOptions", project) -> "dict | None":
-    """The Anim audio track a take should carry, or None.
-
-    Only a normal-speed color take of a shot whose track is opted in, audible
-    and on disk. Takes that bundle game audio are skipped: their clip audio
-    mux runs later and keeps only the video stream and the game tracks.
-    """
     from . import anim_audio
 
     track = getattr(project, "anim_audio", None) if project is not None else None
     if not anim_audio.export_ready(track):
         return None
-    # A speed curve ramps the picture; music cannot follow it without pitch
-    # artefacts, so it is treated like a slow-motion take.
     if (options.speed != 1.0 or options.plate != "color" or options.white_clear
             or options.camera_only or options.bundle_audio
             or getattr(project, "speed_keys", None)):
@@ -871,8 +770,6 @@ def _anim_audio_for_take(options: "VideoOptions", project) -> "dict | None":
 
 
 def _anim_audio_for_bundled_take(options: "VideoOptions", project) -> "dict | None":
-    """The Anim audio track a take that bundles game audio should carry
-    after its clip audio mux (normal-speed color takes only), or None."""
     from . import anim_audio
 
     track = getattr(project, "anim_audio", None) if project is not None else None
@@ -927,7 +824,6 @@ def format_video_status(status: dict) -> str:
 
 
 class VideoExport:
-    """Small lifecycle adapter; the native encoder owns the output file."""
 
     def __init__(self, controller):
         self.controller = controller
@@ -945,20 +841,14 @@ class VideoExport:
         self._finish_pending = False
         self._finished_status: dict | None = None
         self.output_path: Path | None = None
-        # The folder that receives new takes (the take folder's parent when a
-        # layered take created one) and the current layered folder, if any.
         self.output_directory: Path | None = None
         self._layer_folder: Path | None = None
-        # The opted-in Anim audio track muxed into this take when it finishes.
         self._anim_audio: dict | None = None
-        # The same for a take that bundles game audio: mixed in by the
-        # desktop after its clip audio mux (mux_bundled_anim_audio).
         self._bundled_anim_audio: dict | None = None
         self._anim_audio_ffmpeg: "Path | None" = None
 
     @property
     def finish_pending(self) -> bool:
-        """The operation worker still owns output finishing or restoration."""
         timing = getattr(self.controller, "_export_timing", None)
         with self._lock:
             return self._finish_pending or (isinstance(timing, dict) and bool(timing.get("restore_pending")))
@@ -993,8 +883,6 @@ class VideoExport:
                 raise RuntimeError("The native recorder returned an unsupported state.")
             if pending:
                 if current.get("ack") == start_ack and current.get("state") not in ACTIVE_STATES:
-                    # A timed-out start may still execute later. Old idle or
-                    # completed telemetry cannot authorize a second start.
                     current = last
                 elif current.get("command_error"):
                     current = {**current, "state": "failed", "error": str(current.get("command_message") or "The native recorder rejected the request.")}
@@ -1021,7 +909,7 @@ class VideoExport:
                 try:
                     exited = self.controller.status().get("game_running") is False
                 except (RuntimeError, ValueError, OSError):
-                    exited = False  # Unreadable ownership is not native completion.
+                    exited = False
                 current = {**last, "state": "failed" if exited else last["state"],
                            "error": str(exc), "status_unavailable": not exited,
                            "message": "Recorder status unavailable. Finish or discard before recording again."}
@@ -1039,7 +927,6 @@ class VideoExport:
             self._last = current
             pending = self._start_pending
         if newly_failed:
-            # The popup is the only other record; diagnostics need the reason.
             LOG.warning("Recording %s after %s frames: %s", current.get("state"),
                         current.get("frames_written", "?"),
                         current.get("error") or current.get("message") or "no reason reported")
@@ -1093,7 +980,6 @@ class VideoExport:
             raise
 
     def _resolve_recording_backend(self, options: VideoOptions) -> tuple[int, int, str]:
-        """Resolve the encoder for this take and log the automatic choice."""
         encoder, codec_id = resolve_backend(options)
         codec_name = CODEC_BY_KEY[options.codec][0]
         if options.codec != "auto":
@@ -1110,12 +996,10 @@ class VideoExport:
                                     or getattr(project, "speed_keys", None)):
             raise ValueError("Camera-only export requires a normal-speed native camera path.")
         if options.shutter_samples > 1 and (frozen or capture_only):
-            # A frozen take plays on the wall clock, never host_framerate.
             LOG.info("Motion blur is skipped for a frozen replay take.")
             options = replace(options, shutter_samples=1)
         timing_rate_speed = None
         if options.shutter_samples > 1 and project is not None and not pov:
-            # The engine-rate cap holds at a speed curve's slowest trough (B-10).
             slowest = shutter.min_speed(project, options.speed)
             engine = shutter.engine_fps(options.fps, slowest, options.shutter_plan.sub_steps)
             if engine > shutter.MAX_ENGINE_FPS + 1e-6:
@@ -1134,9 +1018,6 @@ class VideoExport:
         if not capture_only and not options.camera_only:
             encoder, codec_id, codec_name = self._resolve_recording_backend(options)
         if "players" in options.layers:
-            # Reject an impossible Players pass before spending time on Color,
-            # Depth and World. Recheck measured dimensions/frame count at the
-            # actual handoff: this estimate cannot reserve future disk space.
             deployment = self.controller.deployment_directory()
             dimensions = client_size(self.controller.game_pid())
             if deployment is None or dimensions is None or project is None:
@@ -1169,10 +1050,7 @@ class VideoExport:
         self._runtime_context = (session, demo) if session is not None and demo is not None else None
         if options.full_resolution:
             self.controller.set_export_resolution()
-        # Read the recorder's acknowledgement before this take creates its
-        # folder or applies fixed-step timing, so a failed read leaves neither.
         initial_ack = None if capture_only else bridge.video_status().get("ack")
-        # Layered and audio takes keep their video and sidecars in one folder.
         folder = options.path.with_suffix("") if (options.depth or options.layers or options.bundle_audio) else None
         color_path = options.path
         if folder is not None:
@@ -1197,8 +1075,6 @@ class VideoExport:
                     pass
             raise
         if capture_only:
-            # The arm callback created this request. Pin it now, before a later
-            # marker replacement could be mistaken for this capture at Stop.
             try:
                 capture_request = player_layer.capture_request_id(
                     self.controller.deployment_directory())
@@ -1227,7 +1103,6 @@ class VideoExport:
             self._start_pending = True
             self._start_ack = initial_ack
             self._depth_options = options if options.depth else None
-            # A constant-speed fixed-step take lets the audit check the step rate.
             self._audit_speed = (options.speed if options.fixed_step and not frozen and not pov
                                  and not getattr(project, "speed_keys", None) else None)
             self._finish_pending = True
@@ -1244,13 +1119,11 @@ class VideoExport:
                 limited["camera_track"] = True
             if options.camera_only:
                 limited["camera_only"] = True
-            if options.plate != "color":  # the color take keeps the original request
+            if options.plate != "color":
                 limited["plate"] = options.plate
             if options.clean_world_plate:
                 limited["clean_world_plate"] = True
             if plan.active:
-                # Only with motion blur, so the colour take's command stays
-                # byte-identical otherwise and existing bridge fakes keep working.
                 limited["shutter_samples"] = plan.samples
                 limited["shutter_angle_deg"] = float(options.shutter_angle)
             bridge.start_video(str(color_path), fps=options.fps, bitrate=options.bitrate,
@@ -1283,15 +1156,11 @@ class VideoExport:
                 and _session_key(self.controller) == context[1])
 
     def _require_export_context(self, *, capture_readback: bool = False) -> None:
-        """Never restore this take's runtime values into another session/replay."""
         if not self._same_export_owner():
             raise RuntimeError("The recording's editing session or selected replay changed; its runtime restoration is pending.")
         if self.controller.status().get("game_running") is False:
-            return  # The same originating game exited; its restore methods do no writes.
+            return
         if capture_readback:
-            # The renderer may be draining Players writes and unable to answer
-            # netcon. Validate the same owned replay through its native readback
-            # before the file stop request; use console checks after draining.
             bridge = self.controller._native_bridge()
             if bridge is None:
                 raise RuntimeError("Players capture stop is pending: the native bridge is unavailable.")
@@ -1321,7 +1190,6 @@ class VideoExport:
             player_layer.request_stop(deployment)
 
     def _confirm_player_stop(self, timeout: float, *, cancel: bool) -> str | None:
-        """Keep capture ownership until this exact request finishes draining."""
         from . import player_layer
 
         self._capture_cancel_pending = self._capture_cancel_pending or cancel
@@ -1345,9 +1213,6 @@ class VideoExport:
                 request_id=self._capture_stop_request)
             terminal = status.startswith(("complete", "failed"))
             if status.startswith("rejected"):
-                # A local scratch-ack validation error can also say rejected
-                # while native capture is still armed. Only a native rejection
-                # stamped with this request can acknowledge shutdown.
                 terminal = "request " + self._capture_stop_request in status.splitlines()
             if not terminal:
                 raise RuntimeError("The native capture has not acknowledged stop" +
@@ -1362,13 +1227,6 @@ class VideoExport:
                                "a new capture is blocked until cleanup is confirmed.") from exc
 
     def _wait_player_restore_context(self) -> None:
-        """After stop acknowledgement, let a busy console recover before writes.
-
-        Keep the reservation and originals across at most three read attempts.
-        Each attempt first verifies native ownership and the pinned request;
-        every non-timeout error remains an immediate refusal. Existing console
-        query timeouts bound each attempt, on the operation worker, not Tk.
-        """
         for attempt in range(3):
             self._require_export_context(capture_readback=True)
             try:
@@ -1438,8 +1296,6 @@ class VideoExport:
             stop_error = exc
             raise
         finally:
-            # An unacknowledged capture still owns timing, size and camera.
-            # Keep originals and reservation for retry, including normal Finish.
             with self._lock:
                 unconfirmed = (self._capture_only or self._start_pending
                                or self._last.get("state") in ACTIVE_STATES)
@@ -1473,8 +1329,6 @@ class VideoExport:
                     self._finish_pending = False
 
     def _finish_terminal(self, status: dict, *, cancel: bool) -> dict:
-        # A native frame cap or shutdown can finish before Stop is requested.
-        # Run desktop finishing on the worker in that case too, exactly once.
         if status.get("state") == "completed" and not cancel:
             with self._lock:
                 finished = self._finished_status
@@ -1495,8 +1349,6 @@ class VideoExport:
         return status
 
     def mux_bundled_anim_audio(self, status: dict, video=None) -> dict:
-        """After a take's bundled game audio was muxed in, also mix in the
-        shot's opted-in Anim audio track (best-effort, never raises)."""
         with self._lock:
             track = getattr(self, "_bundled_anim_audio", None)
             self._bundled_anim_audio = None
@@ -1504,11 +1356,6 @@ class VideoExport:
         return self._mux_track(status, track, output)
 
     def _mux_anim_audio(self, status: dict) -> dict:
-        """Add the shot's opted-in Anim audio track to the finished color video.
-
-        Best-effort like the depth preview: a failure is logged and the
-        exported video stays exactly as the recorder wrote it.
-        """
         with self._lock:
             track, self._anim_audio = getattr(self, "_anim_audio", None), None
             output = self.output_path
@@ -1532,11 +1379,6 @@ class VideoExport:
         return status
 
     def _audit_take(self, status: dict) -> dict:
-        """Attach a read-only take-folder validation report to the status.
-
-        Diagnostics only: findings are logged for support and surfaced by the
-        UI, but a validator problem can never fail a finished recording.
-        """
         folder = self._layer_folder
         if folder is None:
             return status
@@ -1555,7 +1397,6 @@ class VideoExport:
         return result
 
     def _discard_empty_layer_folder(self):
-        """Remove only a take folder this session created and left empty."""
         with self._lock:
             folder = self._layer_folder
         if folder is None:
@@ -1567,7 +1408,6 @@ class VideoExport:
             pass
 
     def _finish_layered_sidecar(self):
-        """Move the native sidecar next to the color video's take-folder root."""
         with self._lock:
             output = self.output_path
             folder = self._layer_folder
@@ -1581,12 +1421,6 @@ class VideoExport:
             LOG.warning("Shot metadata could not be moved into the take folder: %s", exc)
 
     def _encode_depth_preview(self, status: dict) -> dict:
-        """Encode the depth layer's normalized raw stream into a preview video.
-
-        The depth.mov is the master and the optional EXR sequence is the float
-        precision master. The preview is best-effort: a missing encoder or
-        failure only logs, and the raw stream is kept for diagnosis.
-        """
         with self._lock:
             options, self._depth_options = self._depth_options, None
             output = self.output_path
@@ -1611,7 +1445,7 @@ class VideoExport:
             return status
         encoder, codec_id = resolve_backend(options)
         if encoder == 0:
-            codec_id = 3  # Media Foundation built-in: encode the preview via ffmpeg MF.
+            codec_id = 3
         codec = PREVIEW_CODECS.get(codec_id, "h264_mf")
         suffix = ".mkv" if codec == "ffv1" else ".mp4"
         target = directory / ("preview" + suffix)
@@ -1620,14 +1454,12 @@ class VideoExport:
                 "-video_size", f"{width}x{height}", "-framerate", str(options.fps),
                 "-i", str(source), "-c:v", codec]
         if codec != "ffv1":
-            # The native preview is half the scene size and can be odd; yuv420p needs even.
             args += ["-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2",
                      "-pix_fmt", "yuv420p", "-b:v", str(options.bitrate)]
         args.append(str(target))
         try:
             frames = max(1, source.stat().st_size // max(1, width * height))
             with external_program_environment() as environment:
-                # A failed or killed encoder leaves no empty or truncated preview.
                 result = run_ffmpeg(args, timeout=scaled_timeout(120.0, 0.5, frames),
                                     env=environment, partial=target)
             encoded = result.returncode == 0 and target.is_file()

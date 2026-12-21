@@ -45,7 +45,6 @@ PARTICLE_INTENSITY_SCALE = 20
 
 
 def _intensity_bits(value: float) -> int:
-    """Quantise intensity for the six flag bits; zero means 'not sent'."""
     raw = int(round(float(value) * PARTICLE_INTENSITY_SCALE))
     return max(2, min(PARTICLE_INTENSITY_MASK, raw))
 CONTROL_BYTES = 2 * 1024 * 1024
@@ -97,7 +96,6 @@ def _next_even_sequence(current):
 
 
 def _winerror_from(exc):
-    """Find a Windows error code anywhere in a wrapped exception chain."""
     seen = set()
     while exc is not None and id(exc) not in seen:
         seen.add(id(exc))
@@ -109,14 +107,6 @@ def _winerror_from(exc):
 
 
 def _load_atomic_library():
-    """Load the verified Dolly helper, without invoking its game factory.
-
-    Windows x64 implements the Interlocked APIs as compiler intrinsics; they
-    cannot be assumed to exist as kernel32 exports for ctypes. Dolly exports
-    small wrappers compiled with those intrinsics and their memory barriers.
-    Loading this DLL initializes no game hooks: only CreateInterface can start
-    the separate game-side loader, and the editor never calls that export.
-    """
     native = resource_root() / "native"
     dll = native / "bin" / "win64" / "DollyNative.dll"
     try:
@@ -138,8 +128,6 @@ def _load_atomic_library():
             or struct.unpack_from("<H", data, offset + 24)[0] != 0x20B):
         raise NativeBridgeError("The native camera helper must be a Windows x64 DLL.")
     try:
-        # An absolute path and restricted dependency search avoid selecting
-        # an unrelated DLL from the editor's working directory or PATH.
         library = ctypes.WinDLL(str(dll.resolve()), use_last_error=True, winmode=0x1100)
         protocol = library.DollyNativeProtocolVersion
         protocol.argtypes = []
@@ -195,11 +183,6 @@ class NativeBridge(MediaTransport):
     @classmethod
     def create(cls, *, mapping_factory=None, clock=time.monotonic,
                sleep=time.sleep, start_heartbeat=True, editor_pid=None, token=None):
-        """Create a private session mapping before starting its development game.
-
-        The injectable factory/clock are for portable transport tests; the
-        production mapping is always a Windows pagefile-backed named mapping.
-        """
         editor_pid = _pid(os.getpid() if editor_pid is None else editor_pid)
         token = uuid.uuid4().hex if token is None else token
         if not isinstance(token, str) or re.fullmatch(r"[a-f0-9]{32}", token) is None:
@@ -247,8 +230,6 @@ class NativeBridge(MediaTransport):
         self._heartbeat_lock = threading.Lock()
         self._thread = None
         self._closed = False
-        # Last refused/faulted command snapshot, kept for diagnostics export
-        # even while the game is still running.
         self._last_fault = None
         self._command = 0
         self._sequence = 0
@@ -269,7 +250,7 @@ class NativeBridge(MediaTransport):
         self._atmosphere_sequence = 0
         self._atmosphere_ext_sequence = 0
         self._trails_sequence = 0
-        self._trails = ("", 0.0, 0.0)  # track store, shot window start and end (s)
+        self._trails = ("", 0.0, 0.0)
         self._start = 0.0
         self._speed = 1.0
         self._demo = b""
@@ -436,12 +417,6 @@ class NativeBridge(MediaTransport):
             return command
 
     def bind_game(self, pid, exited=None):
-        """Attach to the game process. ``exited`` reports whether it has ended.
-
-        Acknowledgment waits poll it, so a game that dies mid-command ends the
-        wait on the next poll instead of after the full timeout (which would
-        hold ``_operations`` and delay the exit watcher's close).
-        """
         pid = _pid(pid)
         with self._operations, self._lock:
             self._check_open()
@@ -460,7 +435,6 @@ class NativeBridge(MediaTransport):
             raise NativeBridgeError("Deadlock exited before the native camera answered.")
 
     def _confetti_diagnostics(self):
-        """Optional bounded Dolly-side confetti counters, or None when unwritten."""
         for _ in range(4):
             first = self._load_sequence(CONFETTI_DIAGNOSTICS_OFFSET + 8)
             if first & 1:
@@ -470,7 +444,7 @@ class NativeBridge(MediaTransport):
             if first != self._load_sequence(CONFETTI_DIAGNOSTICS_OFFSET + 8):
                 continue
             if not any(data):
-                return None  # Older helpers never publish this optional block.
+                return None
             values = CONFETTI_DIAGNOSTICS.unpack(data)
             magic, sequence, abi = values[:3]
             if (magic != CONFETTI_DIAGNOSTICS_MAGIC or sequence != first
@@ -505,14 +479,12 @@ class NativeBridge(MediaTransport):
 
     @staticmethod
     def _optional_status(reader):
-        """Telemetry failure belongs to its feature, not the camera protocol."""
         try:
             return reader()
         except (NativeBridgeError, OSError, ValueError, struct.error) as exc:
             return {"error": str(exc)}
 
     def capabilities(self):
-        """Read feature admission without invalidating an independent view."""
         from . import native_capabilities as wire
         def read():
             for _ in range(4):
@@ -555,7 +527,6 @@ class NativeBridge(MediaTransport):
             raise NativeBridgeError(label + ' is unavailable: ' + str(reason))
 
     def status(self):
-        """Return one coherent, validated native status snapshot."""
         with self._lock:
             self._check_open()
             self._sample_graphics()
@@ -614,9 +585,6 @@ class NativeBridge(MediaTransport):
                     "capabilities": self.capabilities()}
             now = self._clock()
             if now - self._view_sample_at >= 1:
-                # Reuse this validated read, including outside path playback.
-                # Compare game-provided and applied poses with input/graphics
-                # observations; no additional game reads or writes are needed.
                 self._view_sample_at = now
                 self._view_samples.append({"sampled_at": now, **deepcopy(result)})
             return result
@@ -624,8 +592,6 @@ class NativeBridge(MediaTransport):
     def _wait(self, command, states, timeout):
         deadline = self._clock() + timeout
         while True:
-            # A writer holding the status sequence odd is still progress: poll
-            # it like an unacknowledged snapshot. Other status errors end here.
             try:
                 snapshot = self.status()
             except NativeStatusBusy as busy:
@@ -638,9 +604,6 @@ class NativeBridge(MediaTransport):
                 # Unsupported is a session-wide startup/build failure, independent
                 # of command acknowledgments, and cannot be recovered by a shot.
                 if snapshot["state"] == "unsupported" or (acknowledged and snapshot["state"] == "fault"):
-                    # Keep the exact refused snapshot for diagnostics export,
-                    # including a fault that already sent Release through a
-                    # failed prepare.
                     fault = {
                         "state": snapshot.get("state"),
                         "error": snapshot.get("error"),
@@ -656,8 +619,6 @@ class NativeBridge(MediaTransport):
                                   or "Native camera refused this game build or view")
                     effect_error = fault.get("effect_error")
                     if effect_error and "effect error" not in message.casefold():
-                        # Surface a silent effect refusal next to the camera error
-                        # so a support report does not need the raw status bytes.
                         message += f" (native effect error {effect_error})"
                     raise NativeBridgeError(message)
                 if acknowledged and snapshot["state"] in states:
@@ -681,8 +642,6 @@ class NativeBridge(MediaTransport):
         demo = demo_name.encode("utf-8")
         if len(demo) >= 512:
             raise ValueError("Replay name is too long for the native camera protocol")
-        # A speed curve carries the Play / Export speed as its gain; a POV
-        # take plays at a constant speed.
         payload = compile_shot(project, gain=speed, curve=pov is not True)
         if type(pov) is not bool or (pov and (frozen or project.tracks or project.setup_values
                                              or any(key.source != "free" for key in project.all_camera_keys()))):
@@ -703,7 +662,6 @@ class NativeBridge(MediaTransport):
             self._confetti_despawn_on_ground = project.confetti_despawn_on_ground
             self._particles_preset = project.particles_preset
             self._particles_intensity = float(project.particles_intensity)
-            # Weather first, so the helper holds it before the shot starts.
             from . import stage_mode
             self._weather = project.weather
             self._weather_start = 0 if stage_mode.is_stage_session_name(demo_name) else int(project.start_tick)
@@ -731,11 +689,6 @@ class NativeBridge(MediaTransport):
         return (1 if self._frozen else 0) | (16 if self._pov else 2) | (0 if self._relief else 4) | confetti
 
     def set_seek_relief(self, enabled):
-        """Enable or disable the native render relief applied while seeking.
-
-        Republishes the current control flags without advancing the command so
-        the change applies immediately, including during the game's own seeks.
-        """
         with self._operations, self._lock:
             self._check_open()
             self._relief = bool(enabled)
@@ -744,7 +697,6 @@ class NativeBridge(MediaTransport):
 
     def set_confetti(self, enabled, spawn_height=CONFETTI_SPAWN_HEIGHT_DEFAULT,
                      despawn_on_ground=False, *, preset=None, intensity=None):
-        """Apply particle controls immediately to the active native view."""
         if not isinstance(enabled, bool) or not isinstance(despawn_on_ground, bool):
             raise ValueError("Particle switches must be booleans")
         height = _number(spawn_height, "Particle spawn height", positive=True)
@@ -778,11 +730,9 @@ class NativeBridge(MediaTransport):
             WEATHER_OFFSET, "_weather_sequence",
             lambda sequence: self._weather.pack_wire(sequence, self._weather_map,
                                                      self._weather_start))
-        # Lens rain rides with the weather in its own block.
         self._publish_block(
             LENS_WIRE_OFFSET, "_lens_sequence",
             lambda sequence: self._weather.pack_lens_wire(sequence, self._weather_start))
-        # So do the fog layer and the sky swap (they also draw with the weather Off).
         sky_file = skybox.sky_file(self._weather)
         self._publish_block(
             ATMO_WIRE_OFFSET, "_atmosphere_sequence",
@@ -792,7 +742,6 @@ class NativeBridge(MediaTransport):
             lambda sequence: self._weather.pack_atmosphere_ext_wire(sequence))
 
     def set_weather(self, settings, start_tick=None):
-        """Apply the shot's weather immediately to the active native view."""
         if not isinstance(settings, WeatherSettings):
             raise ValueError("Weather settings are invalid")
         settings.validate()
@@ -807,9 +756,6 @@ class NativeBridge(MediaTransport):
             self._publish_weather()
 
     def set_hero_trails(self, store_path="", window_start=0.0, window_end=0.0, replay=""):
-        """Name the open replay's hero track store (the game fills it while the replay plays)
-        and the shot's replay time window whose tracks it draws; ``replay`` is the replay the
-        store belongs to (the game ignores it while playing another). Empty: no replay open."""
         store = str(store_path or "")
         name = str(replay or "")
         window = (float(window_start), float(window_end))
@@ -825,7 +771,6 @@ class NativeBridge(MediaTransport):
                                                   replay=name))
 
     def set_weather_map(self, map_name):
-        """The replay's map, whose collision grid the helper bakes for weather."""
         name = map_name if isinstance(map_name, str) else ""
         if name == self._weather_map:
             return
@@ -835,7 +780,6 @@ class NativeBridge(MediaTransport):
             self._publish_weather()
 
     def set_particles(self, enabled, spawn_height, despawn_on_ground, preset, intensity):
-        """Preset-aware entry point used by the editor's Particles panel."""
         self.set_confetti(enabled, spawn_height, despawn_on_ground,
                           preset=preset, intensity=intensity)
 
@@ -846,8 +790,6 @@ class NativeBridge(MediaTransport):
             if not self._prepared:
                 raise NativeBridgeError("Prepare a native camera path before playing")
             if self._editor_values.get("enabled"):
-                # Authored footage starts with the panel hidden. F8 can reopen
-                # it; manual integration is inactive while the path plays.
                 self.configure_editor(owner="flight")
             command = self._publish(2)
             try:
@@ -868,8 +810,6 @@ class NativeBridge(MediaTransport):
             command = self._publish(0)
             if not self.game_pid:
                 return self.status()
-            # Only Stopped follows native effect restoration. Probe means no
-            # native command exists, so it cannot acknowledge this release.
             return self._wait(command, {"stopped"}, timeout)
 
     def hold(self, timeout=3):
@@ -883,7 +823,6 @@ class NativeBridge(MediaTransport):
             return self._wait(command, {"armed"}, timeout)
 
     def _wait_editor_input(self, timeout, cancelled=None, *, require_paused=True):
-        """Wait for the actual game window's input/renderer, not foreground focus."""
         required = ("enabled", "ready", "overlay_available", "input_available")
         if require_paused:
             required += ("paused",)
@@ -895,7 +834,7 @@ class NativeBridge(MediaTransport):
             try:
                 native = self.status()
             except NativeStatusBusy:
-                pass  # A writer mid-publication is progress, as in _wait.
+                pass
             else:
                 if native["state"] == "unsupported":
                     raise NativeBridgeError(native.get("message") or "Native camera does not support this game build")
@@ -919,12 +858,6 @@ class NativeBridge(MediaTransport):
 
     def start_flight(self, demo_name, pose=None, timeout=8, *, cancelled=None, owner="flight",
                      playback=False, phase=0.0):
-        """Enter native manual flight, optionally seeded from a displayed view.
-
-        ``playback`` selects the replay state to wait for: ``False`` requires
-        the paused camera flow, ``True`` arms against a replay that keeps
-        playing, and ``None`` follows the replay's current state.
-        """
         timeout = _number(timeout, "Native acknowledgment timeout")
         phase = _number(phase, "Manual camera phase")
         if phase < 0:
@@ -976,7 +909,6 @@ class NativeBridge(MediaTransport):
             return result
 
     def configure_editor(self, **values):
-        """Publish UI/input settings without replacing the native camera path."""
         from . import editor_wire as wire
         with self._lock:
             self._check_open()
@@ -991,7 +923,6 @@ class NativeBridge(MediaTransport):
             self._editor_values = changed
 
     def configure_editor_dof(self, values, *, enabled):
-        """Optional shot-settings block; does not mutate camera/effect runtime."""
         from . import editor_wire as wire
         with self._lock:
             self._check_open()
@@ -999,7 +930,6 @@ class NativeBridge(MediaTransport):
                                 lambda odd: wire.pack_dof(odd, enabled, values))
 
     def configure_editor_citadel_dof(self, sensor_size, focus_distance, *, available, enabled):
-        """Optional Citadel DOF block; does not mutate camera/effect runtime."""
         from . import editor_wire as wire
         with self._lock:
             self._check_open()
@@ -1007,7 +937,6 @@ class NativeBridge(MediaTransport):
                                 lambda odd: wire.pack_citadel_dof(odd, available, enabled, sensor_size, focus_distance))
 
     def configure_editor_follow(self, settings, *, available=False, active=False, pending=False, show_hud=False):
-        """Publish Follow controls only; camera settings are applied by Controller."""
         from . import editor_wire as wire
         with self._lock:
             self._check_open()
@@ -1025,7 +954,6 @@ class NativeBridge(MediaTransport):
                                                                   can_undo=can_undo, can_redo=can_redo))
 
     def configure_shader_loading(self, loading):
-        """Publish a noninteractive startup notice independently of editor ownership."""
         from .lite_mode import REPLAY_INFO, REPLAY_INFO_OFFSET, pack_replay_info
         from .path import Project
         with self._lock:
@@ -1074,8 +1002,6 @@ class NativeBridge(MediaTransport):
                                 lambda odd: wire.pack(odd, index))
 
     def configure_framing_grid(self, *, enabled=False, binding=None, guide=None):
-        """Optional framing-guide block: the guide flags (thirds, centre cross,
-        safe frames, aspect matte and its opacity) and the bindable action."""
         from . import editor_wire as wire
         with self._lock:
             self._check_open()
@@ -1083,8 +1009,6 @@ class NativeBridge(MediaTransport):
                                 lambda odd: wire.pack_framing_grid(odd, enabled, binding, guide))
 
     def configure_cinema(self, settings):
-        """Optional cinematography block: the shot's Look-At, rack-focus and
-        shake settings (plus optional shake keyframes) for the native drawers."""
         from . import cinema
         with self._lock:
             self._check_open()
@@ -1094,12 +1018,6 @@ class NativeBridge(MediaTransport):
                                 lambda odd: cinema.pack_shake_keys(odd, settings, fixed_size=True))
 
     def configure_level_view(self, *, binding=None, standard_aspect=None):
-        """Optional level-view block: the key binding and the normal framing.
-
-        Native keeps the live-only reset; this block only carries the shortcut
-        and the project's normal aspect so nothing round-trips through Python
-        while the camera is being levelled.
-        """
         from . import editor_wire as wire
         with self._lock:
             self._check_open()
@@ -1107,7 +1025,6 @@ class NativeBridge(MediaTransport):
                                 lambda odd: wire.pack_level_view(odd, binding, standard_aspect))
 
     def configure_extra_keys(self, *, record_binding=None, clear_binding=None):
-        """Optional extra shortcut bindings (Record video, Clear all cameras)."""
         from . import editor_wire as wire
         with self._lock:
             self._check_open()
@@ -1115,7 +1032,6 @@ class NativeBridge(MediaTransport):
                                 lambda odd: wire.pack_extra_keys(odd, record_binding, clear_binding))
 
     def configure_scene_keys(self, bindings):
-        """Optional Scene Builder viewport keys (Move / Rotate / Scale, X / Y / Z)."""
         from . import editor_wire as wire
         with self._lock:
             self._check_open()
@@ -1123,7 +1039,6 @@ class NativeBridge(MediaTransport):
                                 lambda odd: wire.pack_scene_keys(odd, bindings))
 
     def configure_editor_debug_view(self, view_index, *, available=False, exposure_pin=0.0):
-        """Optional session-only debug view block; never persisted on disk."""
         from . import editor_wire as wire
         with self._lock:
             self._check_open()
@@ -1133,11 +1048,6 @@ class NativeBridge(MediaTransport):
 
     def configure_object_picker(self, objects, *, active=False, preview=False, selected=-1,
                                 distance=None, binding=None):
-        """Optional Object Picker block: the placed list and its bindable action.
-
-        The block lives in one appended 4 KiB page (object_wire.OBJECT_BASE); the
-        mapping is sized to include it. ``objects`` is the project's placed list.
-        """
         from . import object_wire as wire
         with self._lock:
             self._check_open()
@@ -1177,11 +1087,9 @@ class NativeBridge(MediaTransport):
                 wire.SCENE_SANDBOX_OFFSET, "_editor_scene_sandbox_sequence",
                 lambda odd: wire.pack_sandbox(odd, objects, active=active, selected=selected,
                                               cache_dir=cache_dir, prewarmed=prewarmed))
-            # Character poses ride in their own seqlocked block in the rig page.
             self._publish_block(
                 wire.SCENE_RIG_OFFSET, "_editor_scene_rig_sequence",
                 lambda odd: wire.pack_rig(odd, objects))
-            # The animation timeline rides in its own seqlocked Anim page.
             from . import anim_timeline
             epoch = int(anim_playhead_epoch or 0) & 0xFFFFFFFF
             self._publish_block(
@@ -1222,7 +1130,6 @@ class NativeBridge(MediaTransport):
                                 lambda odd: shot_timing.pack(odd, cuts_source))
 
     def wait_scene_sandbox_ready(self, timeout=5.0) -> bool:
-        """Wait until any async Scene sandbox models finish streaming (or timeout)."""
         deadline = self._clock() + max(0.0, float(timeout))
         while True:
             try:
@@ -1357,7 +1264,7 @@ class NativeBridge(MediaTransport):
         FX filter page (``demo_workspace_wire.pack`` fields). Returns the even
         sequence (0 on an older mapping)."""
         from . import demo_workspace_wire
-        demo_workspace_wire.pack(0, **fields)  # validate before touching the mapping
+        demo_workspace_wire.pack(0, **fields)
         with self._lock:
             self._check_open()
             if len(self._mapping) < demo_workspace_wire.WIRE_OFFSET + demo_workspace_wire.BLOCK_BYTES:
@@ -1386,7 +1293,6 @@ class NativeBridge(MediaTransport):
                 lambda odd: data[:8] + struct.pack("<I", odd) + data[12:])
 
     def scene_sandbox_status(self):
-        """Read the native Scene sandbox runtime diagnostics block (or None if unpublished)."""
         from . import object_wire as wire
         with self._lock:
             self._check_open()
@@ -1396,7 +1302,6 @@ class NativeBridge(MediaTransport):
             return wire.unpack_sandbox_status(raw)
 
     def configure_editor_attach(self, offsets, attach=None, preview=False, snap_request=0, picker=False):
-        """Optional attach block: schema offsets plus the selected key's state."""
         from . import editor_wire as wire
         with self._lock:
             self._check_open()
@@ -1409,7 +1314,6 @@ class NativeBridge(MediaTransport):
             return even
 
     def editor_bone_picker(self):
-        """Optional native picker session/result; old DLLs leave it unwritten."""
         from . import editor_wire as wire
         with self._lock:
             self._check_open()
@@ -1418,7 +1322,6 @@ class NativeBridge(MediaTransport):
                                                        NativeStatusBusy))
 
     def editor_object_status(self):
-        """Optional native Object Picker status; old DLLs leave it unwritten."""
         from . import object_wire as wire
         with self._lock:
             self._check_open()
@@ -1426,7 +1329,6 @@ class NativeBridge(MediaTransport):
                                                        "The Object Picker is updating; retry in a moment."))
 
     def editor_roster(self):
-        """Optional native player roster for the attach target picker."""
         from . import editor_wire as wire
         with self._lock:
             self._check_open()
@@ -1435,7 +1337,6 @@ class NativeBridge(MediaTransport):
                                                        NativeStatusBusy))
 
     def editor_bones(self):
-        """Bounded bone names for the natively resolved selected player."""
         from . import editor_wire as wire
         with self._lock:
             self._check_open()
@@ -1444,7 +1345,6 @@ class NativeBridge(MediaTransport):
             return wire.unpack_bones(data) if any(data) else None
 
     def editor_attach_result(self):
-        """Latest native snap / attached-fly offsets, or None while unwritten."""
         from . import editor_wire as wire
         with self._lock:
             self._check_open()
@@ -1491,7 +1391,6 @@ class NativeBridge(MediaTransport):
             self.configure_editor()
 
     def _sample_graphics(self, *, force=False):
-        """Read at most once a second; probe errors cannot stop camera input."""
         if self._closed:
             return
         now = self._clock()
@@ -1511,8 +1410,6 @@ class NativeBridge(MediaTransport):
                 sample = wire.unpack(data)
                 if sample is not None and (not self._graphics_samples or
                         sample["sample"] != self._graphics_samples[-1]["sample"]):
-                    # First observation time on the same monotonic bridge
-                    # clock as input samples; leave cached times unchanged.
                     sample["sampled_at"] = now
                     self._graphics_samples.append(sample)
                 self._graphics_error = ""
@@ -1522,7 +1419,6 @@ class NativeBridge(MediaTransport):
             self._graphics_error = str(exc)
 
     def latest_graphics(self):
-        """Most recent cached renderer observation, without forcing a new read."""
         with self._lock:
             return deepcopy(self._graphics_samples[-1]) if self._graphics_samples else None
 
@@ -1537,7 +1433,6 @@ class NativeBridge(MediaTransport):
                             "No renderer state or camera timing is changed."}
 
     def _sample_input(self, *, force=False):
-        """Bound optional telemetry reads; an input probe cannot fault the camera."""
         if self._closed:
             return
         now = self._clock()
@@ -1612,12 +1507,6 @@ class NativeBridge(MediaTransport):
         self._viewer_enabled = bool(struct.unpack_from("<I", packet, 16)[0])
 
     def publish_visualization(self, project=None, *, enabled=True, selected_camera=0, revision=0, session_id=0):
-        """Publish optional in-game guides without changing camera transport.
-
-        Call only after a shot, selection, or visibility change; compilation
-        runs on the editor side and never streams samples during playback.
-        Viewer failures remain diagnostic and cannot fail camera operations.
-        """
         from . import visualization_wire as wire
         with self._lock:
             try:
@@ -1627,7 +1516,6 @@ class NativeBridge(MediaTransport):
                                                    enabled=enabled, selected_camera=selected_camera,
                                                    revision=revision, session_id=session_id)
                 if self._viewer_mapping is None:
-                    # A disabled or empty shot needs no additional OS object.
                     if not struct.unpack_from("<I", packet, 16)[0]:
                         self._viewer_enabled = False
                         self._viewer_error = ""
@@ -1652,7 +1540,6 @@ class NativeBridge(MediaTransport):
                 return False
 
     def _close_visualization(self):
-        """Clear before unmapping: the game may still hold its read-only view."""
         if self._viewer_mapping is None:
             return
         from . import visualization_wire as wire
@@ -1686,11 +1573,6 @@ class NativeBridge(MediaTransport):
         self._preview_enabled = bool(struct.unpack_from("<I", packet, 16)[0])
 
     def publish_visualization_preview(self, packet=None, **identity):
-        """Publish optional render-only bytes without touching committed guides.
-
-        ``packet`` is already compiled by the bounded gesture lifecycle. Only
-        its envelope sequence changes for a stationary-drag heartbeat.
-        """
         from . import visualization_preview_wire as wire
         with self._lock:
             try:
@@ -1710,7 +1592,6 @@ class NativeBridge(MediaTransport):
                 return True
             except Exception as exc:
                 self._preview_error = str(exc)
-                # Draft failure clears only the separate optional mapping.
                 if self._preview_mapping is not None:
                     try:
                         sequence = _next_even_sequence(self._preview_sequence)
@@ -1793,7 +1674,6 @@ class NativeBridge(MediaTransport):
         return result
 
     def close(self):
-        """Release once, stop heartbeats, and close the mapping even after faults."""
         with self._operations:
             if self._closed:
                 return

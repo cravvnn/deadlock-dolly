@@ -17,7 +17,6 @@ from dataclasses import dataclass
 
 @dataclass(frozen=True)
 class DebugViewOption:
-    """One selectable live debug view and the console commands that own it."""
 
     id: str
     label: str
@@ -138,7 +137,6 @@ DEBUG_VIEW_IDS: tuple[str, ...] = tuple(opt.id for opt in DEBUG_VIEW_OPTIONS)
 
 
 def debug_view_id(value: str) -> str:
-    """Resolve an option id or dropdown label to its canonical option id."""
     if not isinstance(value, str):
         raise ValueError(f"Unknown debug view: {value!r}")
     if value in DEBUG_VIEW_BY_ID:
@@ -149,7 +147,6 @@ def debug_view_id(value: str) -> str:
 
 
 def debug_view_label(option_id: str) -> str:
-    """Display label for ``option_id`` (falls back to Normal for unknown ids)."""
     return DEBUG_VIEW_LABELS.get(option_id, DEBUG_VIEW_LABELS[DEBUG_VIEW_DEFAULT])
 
 
@@ -157,7 +154,6 @@ VIS_GRID_UNKNOWN_MESSAGE = "Visibility grid state is unknown; load the replay ag
 
 
 class DebugViewState:
-    """Track live session debug-view state and sequence undo-before-apply transitions."""
 
     def __init__(self) -> None:
         self.current: str = DEBUG_VIEW_DEFAULT
@@ -167,14 +163,12 @@ class DebugViewState:
         self.suspended: bool = False
 
     def is_heavy(self) -> bool:
-        """True when the active view should pause while Dolly seeks or warms up a shot."""
         return (
             self.current != DEBUG_VIEW_DEFAULT
             and DEBUG_VIEW_BY_ID[self.current].suspend_while_positioning
         )
 
     def reset_local(self) -> None:
-        """Clear local tracking when a session starts or dies (the game state went with it)."""
         self.current = DEBUG_VIEW_DEFAULT
         self.vis_grid_active = False
         self.vis_grid_uncertain = False
@@ -194,19 +188,10 @@ class DebugViewState:
         self.suspended = False
 
     def drop_view(self) -> None:
-        """The replay was reloaded and the view will not be re-applied: show Normal.
-
-        ``cheats_owned`` is kept so the next switch still turns off cheats Dolly turned on.
-        """
         self.after_reload()
         self.current = DEBUG_VIEW_DEFAULT
 
     def _undo_active(self, *, send, force_full_reset: bool = False) -> None:
-        """Fully undo the active debug view (or all views when ``force_full_reset``).
-
-        Every step is attempted even when an earlier one fails, so one lost reply cannot
-        leave cheats or overlays on; the first failure is raised afterwards.
-        """
         failure = None
 
         def attempt(command):
@@ -228,8 +213,6 @@ class DebugViewState:
                     attempt(command)
         if self.cheats_owned and attempt("sv_cheats 0"):
             self.cheats_owned = False
-        # The grid toggle goes last: it is the one command whose state cannot be read back.
-        # Only toggle it when known active; never toggle blindly while uncertain.
         if self.vis_grid_active and not self.vis_grid_uncertain:
             if attempt("vis_debug_show"):
                 self.vis_grid_active = False
@@ -242,7 +225,6 @@ class DebugViewState:
             raise failure
 
     def _ensure_cheats(self, *, send, read_cvar) -> bool:
-        """Turn ``sv_cheats`` on if it is not already; True when this call turned it on."""
         if read_cvar("sv_cheats") == 1.0:
             return False
         send("sv_cheats 1", allow_error=False)
@@ -250,7 +232,6 @@ class DebugViewState:
         return True
 
     def _toggle_vis_grid_on(self, *, send) -> bool:
-        """Turn ``vis_debug_show`` on if known off; mark uncertain on send failure."""
         if self.vis_grid_uncertain:
             raise RuntimeError(VIS_GRID_UNKNOWN_MESSAGE)
         if self.vis_grid_active:
@@ -258,7 +239,6 @@ class DebugViewState:
         try:
             send("vis_debug_show", allow_error=False)
         except Exception:
-            # The game may have processed the toggle before the reply was lost.
             self.vis_grid_active = False
             self.vis_grid_uncertain = True
             raise
@@ -266,11 +246,6 @@ class DebugViewState:
         return True
 
     def apply(self, target: str, *, send, read_cvar) -> str:
-        """Switch to ``target`` (id or label), undoing the previous view first.
-
-        Choosing the current view again re-sends it (except the grid toggle), so a view
-        lost to a failed reload can be re-asserted. Returns the active option id.
-        """
         target_id = debug_view_id(target)
         option = DEBUG_VIEW_BY_ID[target_id]
         if target_id == DEBUG_VIEW_DEFAULT:
@@ -289,7 +264,6 @@ class DebugViewState:
         if option.is_toggle and self.vis_grid_uncertain:
             raise RuntimeError(VIS_GRID_UNKNOWN_MESSAGE)
 
-        # Always fully undo any active view before applying the next.
         if (
             self.current != DEBUG_VIEW_DEFAULT
             or self.vis_grid_active
@@ -298,7 +272,6 @@ class DebugViewState:
         ):
             self._undo_active(send=send, force_full_reset=False)
 
-        # Apply the requested option, rolling back on failure so nothing stacks.
         turned_on_cheats = False
         applied_commands: list[str] = []
         try:
@@ -341,11 +314,6 @@ class DebugViewState:
         return self.current
 
     def reapply(self, *, send, read_cvar) -> None:
-        """Re-assert the active debug view after a replay reload (call :meth:`after_reload` first).
-
-        ``disconnect`` + ``playdemo`` resets cheat-protected convars and the grid toggle;
-        re-applying keeps the selected view through playback and export.
-        """
         if self.current == DEBUG_VIEW_DEFAULT:
             return
         option = DEBUG_VIEW_BY_ID[self.current]
@@ -359,18 +327,12 @@ class DebugViewState:
         self.suspended = False
 
     def defer_heavy(self) -> bool:
-        """Keep an active heavy view off after a confirmed reload until :meth:`resume`."""
         if not self.is_heavy():
             return False
         self.suspended = True
         return True
 
     def suspend(self, *, send) -> bool:
-        """Temporarily undo a heavy view while Dolly seeks or warms up a shot.
-
-        Keeps ``current`` and ``cheats_owned`` intact so :meth:`resume` can restore the
-        view afterwards. Safe to call when already suspended or on non-heavy views.
-        """
         if self.suspended or not self.is_heavy():
             return False
         option = DEBUG_VIEW_BY_ID[self.current]
@@ -399,7 +361,6 @@ class DebugViewState:
         return True
 
     def resume(self, *, send, read_cvar) -> bool:
-        """Re-apply a heavy view paused by :meth:`suspend` or :meth:`defer_heavy`."""
         if not self.suspended:
             return False
         if self.current == DEBUG_VIEW_DEFAULT:
@@ -421,7 +382,6 @@ class DebugViewState:
         return True
 
     def reset_best_effort(self, *, send) -> None:
-        """Return the running game to Normal during disconnect without blocking."""
         try:
             if (
                 self.current != DEBUG_VIEW_DEFAULT

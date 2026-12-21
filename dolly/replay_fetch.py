@@ -135,7 +135,6 @@ class InvalidMatchIdError(ReplayFetchError, ValueError):
 
 
 class ReplayExpiredError(ReplayFetchError):
-    """Valve's CDN no longer hosts this match replay (HTTP 404 or GC expiry)."""
 
     def __init__(
         self,
@@ -177,7 +176,6 @@ class ReplayFetchCancelledError(ReplayFetchError):
 
 @dataclass(frozen=True)
 class MatchSaltResult:
-    """Resolved match salt and download metadata from a :class:`SaltResolver`."""
 
     match_id: int
     cluster_id: int | None = None
@@ -191,7 +189,6 @@ class MatchSaltResult:
 
     @property
     def has_replay_download(self) -> bool:
-        """True when a direct ``demo_url`` or valid ``(cluster_id, replay_salt)`` is present."""
         if self.demo_url and self.demo_url.strip():
             return True
         return (
@@ -203,7 +200,6 @@ class MatchSaltResult:
 
     @property
     def resolved_demo_url(self) -> str | None:
-        """Return ``demo_url`` or construct Valve's replay CDN URL from cluster and replay_salt."""
         if self.demo_url and self.demo_url.strip():
             return self.demo_url.strip()
         if (
@@ -218,7 +214,6 @@ class MatchSaltResult:
 
 @dataclass(frozen=True)
 class ReplayFetchResult:
-    """Completed local or downloaded replay ready for Dolly's replay launcher."""
 
     match_id: int
     path: Path
@@ -244,7 +239,6 @@ class SaltResolver(Protocol):
         *,
         cancel_check: CancelCheck | None = None,
     ) -> MatchSaltResult | None:
-        """Return :class:`MatchSaltResult`, or ``None`` to fall through to the next resolver."""
         ...
 
 
@@ -283,7 +277,6 @@ def build_valve_replay_url(cluster_id: int, match_id: int, replay_salt: int) -> 
 
 
 def default_replay_cache_dir() -> Path:
-    """Return Dolly's local cache directory for fetched replays."""
     local_app_data = os.environ.get("LOCALAPPDATA")
     if local_app_data:
         return Path(local_app_data) / "DeadlockDolly" / "Replays"
@@ -685,7 +678,6 @@ def default_salt_resolvers(
     opener: urllib.request.OpenerDirector | None = None,
     timeout: float = DEFAULT_TIMEOUT_SECONDS,
 ) -> tuple[SaltResolver, ...]:
-    """Return the default salt resolver chain: local Steam GC helper first, API fallback second."""
     return (
         SteamGCHelperSaltResolver(helper_path=gc_helper_path, timeout=min(timeout, DEFAULT_GC_TIMEOUT_SECONDS)),
         DeadlockAPISaltResolver(timeout=timeout, opener=opener),
@@ -698,7 +690,6 @@ def resolve_match_salts(
     *,
     cancel_check: CancelCheck | None = None,
 ) -> MatchSaltResult:
-    """Resolve replay download salts by trying each resolver in priority order."""
     mid = parse_match_id(match_id)
     _check_cancelled(cancel_check)
     chain = tuple(resolvers) if resolvers is not None else default_salt_resolvers()
@@ -741,10 +732,6 @@ def _decompress_archive(
     *,
     cancel_check: CancelCheck | None = None,
 ) -> tuple[str, str, int]:
-    """Decompress a downloaded ``.dem.bz2`` (bzip2 or zstd) archive into ``dest_temp_path``.
-
-    Returns ``(compression_name, demo_sha256, demo_bytes)``.
-    """
     with archive_path.open("rb") as src:
         magic = src.read(4)
         src.seek(0)
@@ -776,7 +763,6 @@ def _decompress_bz2_stream(
                 if not chunk:
                     break
                 if decompressor.eof:
-                    # Ignore trailing bytes only if empty; otherwise stream is malformed.
                     if chunk.strip(b"\x00"):
                         raise CorruptReplayError("Downloaded bzip2 replay contains unexpected trailing data.")
                     break
@@ -931,12 +917,6 @@ def download_and_extract_replay(
     cancel_check: CancelCheck | None = None,
     progress_callback: ProgressCallback | None = None,
 ) -> ReplayFetchResult:
-    """Download a ``.dem.bz2`` archive, verify SHA-256, decompress, and publish read-only.
-
-    Never mutates an existing ``.dem`` file in place. All temporary files are
-    created in ``destination_dir`` and removed in a ``finally`` block on error,
-    corruption, or cancellation.
-    """
     mid = parse_match_id(match_id)
     _check_cancelled(cancel_check)
     url = _validate_download_url(demo_url)
@@ -944,7 +924,6 @@ def download_and_extract_replay(
     target_dir.mkdir(parents=True, exist_ok=True)
     final_path = (target_dir / f"{mid}.dem").resolve()
 
-    # Never overwrite or mutate an already-present .dem file.
     if final_path.is_file():
         return ReplayFetchResult(
             match_id=mid,
@@ -1054,13 +1033,11 @@ def download_and_extract_replay(
         )
         _check_cancelled(cancel_check)
 
-        # Mark read-only before publishing so Dolly never mutates .dem files in place.
         readonly_mode = stat.S_IREAD if os.name == "nt" else 0o444
         os.chmod(demo_temp, readonly_mode)
         try:
             publish_new(demo_temp, final_path)
         except FileExistsError:
-            # Another concurrent fetch published the same match ID; keep it untouched.
             return ReplayFetchResult(
                 match_id=mid,
                 path=final_path,
@@ -1124,7 +1101,6 @@ def fetch_match_replay(
             demo_bytes=local_hit.stat().st_size,
         )
 
-    # Step 2: resolve cluster and replay_salt via pluggable resolver chain.
     active_resolvers = (
         resolvers
         if resolvers is not None
@@ -1135,7 +1111,6 @@ def fetch_match_replay(
     if not demo_url:
         raise ReplayUnavailableError(f"Resolved salt for match {mid} did not yield a replay URL.")
 
-    # Step 3: choose destination directory and download + verify + decompress atomically.
     target_dir = Path(destination_dir).expanduser() if destination_dir else None
     if target_dir is None:
         if search_dirs:

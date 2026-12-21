@@ -32,18 +32,6 @@ def _number(value: float, label: str, *, positive: bool = False) -> float:
 
 
 class ReplayClock:
-    """Estimate a fractional tick from acknowledged integer tick samples.
-
-    ``tick_rate`` is replay ticks per game second and ``speed`` is game seconds
-    per real second. Supply timestamps from the same monotonic clock to
-    :meth:`observe` and :meth:`position`. Zero is accepted as a time origin.
-
-    Repeated observations preserve the phase target. Increasing ticks cannot
-    move the estimate backward or snap it forward; it can briefly lag a newly
-    acknowledged tick. A decreasing observed tick represents a seek/rewind and
-    immediately resets continuity. Larger forward gaps recover at bounded speed
-    rather than teleporting; the caller should stop externally initiated seeks.
-    """
 
     MAX_RATE_CORRECTION = 0.2
     PHASE_HEADROOM_TICKS = 0.2
@@ -61,8 +49,6 @@ class ReplayClock:
         self._target_time = 0.0
         self._last_time = 0.0
         self._last_position = 0.0
-        # Four replay-tick periods at slow speed; avoid chasing individual
-        # response timestamps when the requested playback speed is higher.
         self._correction_time = max(0.15, 4.0 / self._ticks_per_second)
 
     @property
@@ -71,15 +57,12 @@ class ReplayClock:
 
     @property
     def lag_ticks(self) -> float:
-        """Current lag behind the latest integer acknowledgement, if any."""
         return max(0.0, self._tick - self._last_position) if self._tick is not None else 0.0
 
     @property
     def phase_error_ticks(self) -> float:
-        """Target minus estimated phase at the last clock update."""
         if self._tick is None:
             return 0.0
-        # Diagnostics remain finite even after an unusually large timestamp.
         elapsed = max(0.0, self._last_time - self._target_time)
         horizon = min(elapsed, 2.0 / self._ticks_per_second)
         target = min(self._tick + 1.0, self._target_tick + horizon * self._ticks_per_second)
@@ -94,7 +77,6 @@ class ReplayClock:
         remaining = max(0.0, upper - self._last_position)
         rate = self._ticks_per_second
         minimum_rate = rate * (1.0 - self.MAX_RATE_CORRECTION)
-        # This also avoids overflowing elapsed * rate after a long stall.
         if not remaining or elapsed >= remaining / minimum_rate:
             self._last_position = upper
             self._last_time = now
@@ -108,9 +90,6 @@ class ReplayClock:
         maximum_correction = rate * self.MAX_RATE_CORRECTION
         threshold = maximum_correction * self._correction_time
         magnitude = abs(error)
-        # Exact integration of rate + clamp(phase_error / tau, +/-20% rate).
-        # It is continuous across observations and independent of how often
-        # position() is called, until the acknowledged upper bound is reached.
         linear_time = min(elapsed, max(0.0, magnitude - threshold) / maximum_correction)
         correction = maximum_correction * linear_time
         remainder = elapsed - linear_time
@@ -122,7 +101,6 @@ class ReplayClock:
         self._last_time = now
 
     def observe(self, tick: int, received_at: float) -> None:
-        """Acknowledge a tick without restarting the camera's fractional phase."""
         if isinstance(tick, bool) or not isinstance(tick, int) or tick < 0:
             raise ValueError("Replay tick must be a nonnegative integer")
         # A fractional clock must be able to represent its integer input.
@@ -143,11 +121,6 @@ class ReplayClock:
         self._target_time = self._last_time
 
     def position(self, now: float) -> float:
-        """Return the estimated tick, at most one above the latest observation.
-
-        A first observation is required. Backward caller timestamps do not
-        rewind the camera; only an actual decreasing tick observation does.
-        """
         now = _number(now, "Playback timestamp")
         if self._tick is None:
             raise RuntimeError("Observe a replay tick before reading the playback clock")

@@ -101,13 +101,6 @@ class ReplayCameraMonitor:
                 'ready': state == 7 and not blend and current_type == self.base+GAMEPLAY_CAMERA_VTABLE}
 
     def sample_startup(self):
-        """Wait for both camera and stock HUD handoff before the initial pause.
-
-        The match-start cinematic can keep the HUD taken over after its camera
-        blend ends. Pausing there freezes hidden replay controls. Observe the
-        root's reviewed takeover count; never clear it or advance by a timer.
-        Health/Follow callers of sample() retain their camera-only contract.
-        """
         camera = self.sample()
         result = dict(camera, camera_ready=bool(camera.get('ready')),
                       hud_takeover_count=None, ready=False)

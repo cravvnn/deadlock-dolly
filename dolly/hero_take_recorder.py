@@ -32,10 +32,10 @@ LOG = logging.getLogger("dolly.hero_take_recorder")
 
 MAX_RECORDED_SAMPLES = 36000
 DEFAULT_SAMPLE_HZ = 30.0
-DEFAULT_POS_EPSILON = 6.0       # Source units (~15 cm)
-DEFAULT_YAW_EPSILON_DEG = 4.0   # degrees
+DEFAULT_POS_EPSILON = 6.0
+DEFAULT_YAW_EPSILON_DEG = 4.0
 DEFAULT_MAX_YAW_STEP_DEG = 120.0
-DEFAULT_MIN_DT = 0.05           # seconds between decimated Move keys
+DEFAULT_MIN_DT = 0.05
 DEFAULT_MIN_SEGMENT_S = 0.18    # debounce floor for locomotion state changes
 DEFAULT_CLIP_CROSSFADE_S = 0.12
 
@@ -70,7 +70,6 @@ HERO_CODENAME_SLUGS: dict[str, str] = {
     "yamato": "yamato",
 }
 
-# Ordered clip filename preference patterns per locomotion state.
 STATE_CLIP_PATTERNS: dict[str, tuple[str, ...]] = {
     "idle": ("stand_idle", "combat_idle", "idle_stand", "idle"),
     "walk": ("walk_f", "walk_fwd", "walk_forward", "walk", "jog"),
@@ -85,7 +84,6 @@ _SLUG_CLEAN_RE = re.compile(r"[^a-z0-9_]+")
 
 @dataclass(frozen=True)
 class HeroTakeSample:
-    """One timestamped Play-Hero world & locomotion sample."""
 
     t: float
     x: float
@@ -103,7 +101,6 @@ class HeroTakeSample:
 
 @dataclass(frozen=True)
 class LocomotionThresholds:
-    """Horizontal ground speed cutoffs (Source units/s) for locomotion states."""
 
     idle_max: float = 25.0
     walk_max: float = 180.0
@@ -130,7 +127,6 @@ class LocomotionSegment:
 
 @dataclass(frozen=True)
 class HeroTakeBakeSummary:
-    """Structured result from :func:`bake_hero_take_to_timeline`."""
 
     actor_uid: int
     sample_count: int
@@ -142,8 +138,6 @@ class HeroTakeBakeSummary:
     decimated_samples: tuple[HeroTakeSample, ...] = ()
 
 
-# -- sample normalization & angle math -----------------------------------------
-
 def _finite_float(value: Any, default: float = 0.0) -> float:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return default
@@ -152,7 +146,6 @@ def _finite_float(value: Any, default: float = 0.0) -> float:
 
 
 def coerce_sample(raw: HeroTakeSample | Sequence[Any] | dict[str, Any]) -> HeroTakeSample | None:
-    """Normalize a :class:`HeroTakeSample`, tuple, or dict; ``None`` if invalid."""
     if isinstance(raw, HeroTakeSample):
         if not all(math.isfinite(v) for v in (raw.t, raw.x, raw.y, raw.z, raw.yaw)):
             return None
@@ -216,7 +209,6 @@ def coerce_sample(raw: HeroTakeSample | Sequence[Any] | dict[str, Any]) -> HeroT
 
 
 def shortest_angle_delta(a: float, b: float) -> float:
-    """Signed shortest delta from ``a`` to ``b`` in degrees, within ``[-180, 180]``."""
     delta = math.fmod(float(b) - float(a), 360.0)
     if delta > 180.0:
         delta -= 360.0
@@ -226,7 +218,6 @@ def shortest_angle_delta(a: float, b: float) -> float:
 
 
 def unwrap_yaw_degrees(yaws: Sequence[float]) -> list[float]:
-    """Unwrap yaw angles in degrees into a continuous sequence across +/-180."""
     if not yaws:
         return []
     out = [float(yaws[0])]
@@ -248,8 +239,6 @@ def normalize_angle_deg(angle: float) -> float:
     return 0.0 if abs(wrapped) < 1e-9 else wrapped
 
 
-# -- generalized RDP path decimation -------------------------------------------
-
 def _normalize_ordered_samples(
     samples: Sequence[HeroTakeSample | Sequence[Any] | dict[str, Any]],
 ) -> list[HeroTakeSample]:
@@ -261,7 +250,6 @@ def _normalize_ordered_samples(
     if not cleaned:
         return []
     cleaned.sort(key=lambda s: s.t)
-    # Collapse duplicate timestamps (keep latest sample at the same instant).
     deduped: list[HeroTakeSample] = [cleaned[0]]
     for item in cleaned[1:]:
         if item.t - deduped[-1].t <= 1e-9:
@@ -312,8 +300,6 @@ def _rdp_keep_indices(
                 best_score = score
                 best_idx = idx
 
-        # Split if error exceeds tolerance OR if the yaw turn exceeds yaw_step_cap
-        # so anim_timeline.lerp_angle (short-way interpolation) never reverses spin.
         needs_split = best_score > 1.0 or abs(y1 - y0) > yaw_step_cap
         if needs_split:
             split = best_idx if best_idx > start else (start + end) // 2
@@ -382,8 +368,6 @@ def decimate_hero_path(
         cur_yaw_eps *= 1.5
 
     if len(chosen) > budget:
-        # Uniform fallback preserving exact endpoints when tolerance relaxation
-        # hits the yaw-step cap on an extremely long spinning take.
         step = (len(chosen) - 1) / float(budget - 1)
         reduced = [chosen[int(round(i * step))] for i in range(budget - 1)]
         reduced.append(chosen[-1])
@@ -395,7 +379,6 @@ def decimate_hero_path(
 # -- locomotion classification, debouncing & VPK clip lookup -------------------
 
 def hero_slug(hero_id: str | None) -> str:
-    """Normalize a hero identifier (e.g. ``hero_atlas``) to a safe VPK folder slug."""
     text = str(hero_id or "").strip().casefold()
     if text.startswith("hero_"):
         text = text[5:]
@@ -409,7 +392,6 @@ def classify_sample_locomotion(
     sample: HeroTakeSample,
     thresholds: LocomotionThresholds | None = None,
 ) -> str:
-    """Classify one Play-Hero sample into a canonical locomotion state."""
     limits = thresholds or LocomotionThresholds()
     if not sample.grounded:
         return "air"
@@ -425,7 +407,6 @@ def classify_sample_locomotion(
 
 
 def placeholder_clip_path(hero_id: str | None, state: str) -> str:
-    """Return a valid stock-formatted placeholder ``.vnmclip_c`` path for offline/test use."""
     slug = hero_slug(hero_id)
     state_slug = state if state in LOCOMOTION_STATES else "idle"
     return rig_pose.clip_path(f"models/heroes_staging/{slug}/clips/loco_{state_slug}.vnmclip_c")
@@ -438,12 +419,6 @@ def resolve_locomotion_clip(
     available_clips: Iterable[str] | None = None,
     clip_hint: str | None = None,
 ) -> str:
-    """Pick the best valid ``.vnmclip_c`` path for ``(hero_id, state)``.
-
-    Prefers an explicit valid ``clip_hint``, then hero-matched clips from
-    ``available_clips`` (e.g. from ``vpk_models.clip_paths``), and falls back
-    to :func:`placeholder_clip_path` when no VPK is mounted.
-    """
     if clip_hint:
         try:
             return rig_pose.clip_path(clip_hint)
@@ -514,7 +489,6 @@ def _merge_adjacent_runs(runs: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def _debounce_runs(runs: list[dict[str, Any]], min_segment_s: float) -> list[dict[str, Any]]:
-    """Eliminate short state flickers by absorbing runs shorter than ``min_segment_s``."""
     floor = max(anim_timeline.STRIP_MIN, float(min_segment_s))
     current = _merge_adjacent_runs(runs)
     while len(current) > 1:
@@ -528,9 +502,6 @@ def _debounce_runs(runs: list[dict[str, Any]], min_segment_s: float) -> list[dic
         if shortest_idx < 0:
             break
 
-        # Choose which neighbor absorbs the brief flicker:
-        # if both neighbors exist and share the same state, absorbing into
-        # either immediately collapses them into one clean run.
         if shortest_idx == 0:
             target = 1
         elif shortest_idx == len(current) - 1:
@@ -581,7 +552,6 @@ def classify_locomotion_segments(
 
     effective_hero = hero_id or next((s.hero_id for s in ordered if s.hero_id), "")
 
-    # Build raw interval runs: sample i owns interval [t_i, t_{i+1}].
     raw_runs: list[dict[str, Any]] = []
     for i in range(len(ordered) - 1):
         s_cur = ordered[i]
@@ -627,15 +597,12 @@ def classify_locomotion_segments(
     return segments
 
 
-# -- timeline baking -----------------------------------------------------------
-
 def _trim_overlapping_strips(
     clips: list[dict[str, Any]],
     actor_uid: int,
     t_start: float,
     t_end: float,
 ) -> list[dict[str, Any]]:
-    """Non-destructively clear ``actor_uid``'s clip strips within ``[t_start, t_end]``."""
     kept: list[dict[str, Any]] = []
     eps = anim_timeline.SAME_TIME
     for strip in clips:
@@ -647,12 +614,10 @@ def _trim_overlapping_strips(
         if s1 <= t_start + eps or s0 >= t_end - eps:
             kept.append(strip)
             continue
-        # Left remnant before t_start
         if s0 < t_start - anim_timeline.STRIP_MIN:
             left = dict(strip)
             left["duration_s"] = round(t_start - s0, 4) + 0.0
             kept.append(left)
-        # Right remnant after t_end
         if s1 > t_end + anim_timeline.STRIP_MIN:
             right = dict(strip)
             delta = t_end - s0
@@ -688,11 +653,6 @@ def bake_hero_take_to_timeline(
     clip_crossfade_s: float = DEFAULT_CLIP_CROSSFADE_S,
     grow_duration: bool = True,
 ) -> tuple[dict, HeroTakeBakeSummary]:
-    """Bake Play-Hero samples into Move keyframes and VPK Clip strips on ``timeline``.
-
-    Returns ``(updated_timeline, HeroTakeBakeSummary)``. The input ``timeline``
-    is never mutated in place so Undo history stays intact.
-    """
     uid = int(actor_uid)
     if uid <= 0 or uid > 0xFFFFFFFF:
         raise ValueError("actor_uid must name a placed Stage actor")
@@ -712,7 +672,6 @@ def bake_hero_take_to_timeline(
     origin_t = ordered[0].t
     anchor_t = max(0.0, min(anim_timeline.DURATION_MAX, float(start_time_s)))
 
-    # Shift samples into timeline shot seconds, clipping beyond DURATION_MAX.
     shifted: list[HeroTakeSample] = []
     for s in ordered:
         tl_t = round(anchor_t + (s.t - origin_t), 4) + 0.0
@@ -859,10 +818,7 @@ def bake_hero_take_to_timeline(
     return updated, summary
 
 
-# -- live Play-Hero recorder session -------------------------------------------
-
 class HeroTakeRecorder:
-    """Thread-safe Play-Hero take recorder with push or sampler-thread capture."""
 
     def __init__(self, *, clock: Callable[[], float] | None = None):
         self._clock = clock or time.monotonic
@@ -910,7 +866,6 @@ class HeroTakeRecorder:
         sample_hz: float = DEFAULT_SAMPLE_HZ,
         sampler: Callable[[], HeroTakeSample | dict[str, Any] | None] | None = None,
     ) -> None:
-        """Begin capturing a Play-Hero take for ``actor_uid``."""
         uid = int(actor_uid)
         if uid <= 0 or uid > 0xFFFFFFFF:
             raise ValueError("actor_uid must name a placed Stage actor")
@@ -950,7 +905,6 @@ class HeroTakeRecorder:
                 break
 
     def record_sample(self, sample: HeroTakeSample | Sequence[Any] | dict[str, Any]) -> bool:
-        """Append one captured sample while recording; derives speed if omitted."""
         with self._lock:
             if not self._recording or len(self._samples) >= MAX_RECORDED_SAMPLES:
                 return False
@@ -1031,7 +985,6 @@ class HeroTakeRecorder:
             return True
 
     def stop(self) -> list[HeroTakeSample]:
-        """Stop recording and return the captured samples."""
         self._stop_event.set()
         thread = self._thread
         self._thread = None
@@ -1044,7 +997,6 @@ class HeroTakeRecorder:
             return samples
 
     def cancel(self) -> None:
-        """Abort recording and discard all captured samples."""
         self._stop_event.set()
         thread = self._thread
         self._thread = None
@@ -1055,7 +1007,6 @@ class HeroTakeRecorder:
             self._samples = []
 
     def snapshot_samples(self) -> list[HeroTakeSample]:
-        """Return a shallow copy of samples captured so far without stopping."""
         with self._lock:
             return list(self._samples)
 

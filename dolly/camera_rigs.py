@@ -98,7 +98,6 @@ def _text(value: Any, label: str, limit: int, *, allow_empty: bool = False) -> s
 
 
 def rig_ease_progress(ease: str, u: float) -> float:
-    """Normalized progress ``e(u)`` in [0, 1] for ``u`` in [0, 1]."""
     if ease not in RIG_EASES:
         raise ValueError("Rig ease must be one of: " + ", ".join(RIG_EASES))
     if not math.isfinite(u):
@@ -115,7 +114,6 @@ def rig_ease_progress(ease: str, u: float) -> float:
 
 def aim_angles(position: tuple[float, float, float],
                target: tuple[float, float, float]) -> tuple[float, float | None] | None:
-    """Source ``(pitch, yaw)`` aiming from ``position`` to ``target`` (matches ``cinema.apply_look_at``)."""
     dx = target[0] - position[0]
     dy = target[1] - position[1]
     dz = target[2] - position[2]
@@ -128,13 +126,11 @@ def aim_angles(position: tuple[float, float, float],
 
 
 def _unwrap_step(previous: float, raw: float) -> float:
-    """Advance ``previous`` by the shortest signed delta to ``raw`` (continuous unwrapping)."""
     return previous + cinema.wrap180(raw - previous)
 
 
 @dataclass(frozen=True)
 class CameraRig:
-    """Parametric physical camera rig specification persisted in ``.dolly.json``."""
 
     rig_id: str
     rig_type: str = "rail"
@@ -146,14 +142,12 @@ class CameraRig:
     fov: float = 90.0
     aspect_ratio: float = STANDARD_ASPECT
     lens_scale: float | None = None
-    # Shared target / focus options
     look_at_pos: tuple[float, float, float] | None = None
     look_at_uid: int = 0
     look_at_anchor: str = "head"
     look_at_offset: tuple[float, float, float] = (0.0, 0.0, 0.0)
     focus_uid: int = 0
     focus_anchor: str = "head"
-    # Rail / Dolly Track parameters
     points: tuple[tuple[float, float, float], ...] = ()
     track_mode: str = "polyline"
     arc_height: float = 0.0
@@ -161,7 +155,6 @@ class CameraRig:
     base_angles: tuple[float, float, float] = (0.0, 0.0, 0.0)
     bank_limit: float = 0.0
     bank_gain: float = 1.0
-    # Crane / Jib parameters
     pivot: tuple[float, float, float] = (0.0, 0.0, 0.0)
     boom_length: float = 200.0
     start_yaw: float = 0.0
@@ -169,7 +162,6 @@ class CameraRig:
     start_pitch: float = 10.0
     end_pitch: float = 45.0
     stabilize_head: bool = True
-    # Orbit parameters
     center: tuple[float, float, float] = (0.0, 0.0, 0.0)
     radius: float = 200.0
     height_offset: float = 64.0
@@ -179,7 +171,6 @@ class CameraRig:
     pitch_offset: float = 0.0
     yaw_offset: float = 0.0
     roll: float = 0.0
-    # Tripod Empty parameters
     position: tuple[float, float, float] = (0.0, 0.0, 0.0)
     end_angles: tuple[float, float, float] | None = None
     pan_damping: float = 0.0
@@ -188,7 +179,6 @@ class CameraRig:
 
 
 def validate_rig(rig: Any) -> CameraRig:
-    """Validate a :class:`CameraRig` and return it, or raise ``ValueError``."""
     if not isinstance(rig, CameraRig):
         raise ValueError("Camera rig must be a CameraRig")
     _text(rig.rig_id, "Rig id", RIG_ID_LIMIT)
@@ -282,7 +272,6 @@ _TYPE_JSON_FIELDS = {
 
 
 def rig_to_dict(rig: CameraRig) -> dict[str, Any]:
-    """Serialize a validated :class:`CameraRig` to a JSON-compatible dictionary."""
     validate_rig(rig)
     out: dict[str, Any] = {
         "rig_id": rig.rig_id,
@@ -357,7 +346,6 @@ def rig_to_dict(rig: CameraRig) -> dict[str, Any]:
 
 
 def rig_from_dict(value: Any) -> CameraRig:
-    """Deserialize and validate a :class:`CameraRig` from a JSON object."""
     if not isinstance(value, dict):
         raise ValueError("Camera rig must be an object")
     if "rig_id" not in value or "rig_type" not in value:
@@ -416,10 +404,7 @@ def rig_from_dict(value: Any) -> CameraRig:
     return validate_rig(CameraRig(**kwargs))
 
 
-# -- Geometry & compilation helpers -----------------------------------------------
-
 def _resolve_target(rig: CameraRig, project: Project | None, time_s: float) -> tuple[float, float, float] | None:
-    """Resolve optional look-at target at shot time ``time_s``."""
     ox, oy, oz = rig.look_at_offset
     if rig.look_at_uid and project is not None:
         anchor = cinema.anchor_position(project, rig.look_at_uid, rig.look_at_anchor, time_s)
@@ -449,7 +434,6 @@ def _catmull_rom(p0: tuple[float, float, float], p1: tuple[float, float, float],
 def _build_rail_lut(points: tuple[tuple[float, float, float], ...],
                     track_mode: str, arc_height: float,
                     subdivisions: int = 128) -> tuple[list[float], list[tuple[float, float, float]]]:
-    """Build an arc-length-parameterized lookup table ``(cum_dist, positions)``."""
     if track_mode == "polyline":
         sampled = list(points)
     elif len(points) == 2:
@@ -491,12 +475,10 @@ def _build_rail_lut(points: tuple[tuple[float, float, float], ...],
 
 def _sample_lut(dists: list[float], positions: list[tuple[float, float, float]],
                 fraction: float) -> tuple[tuple[float, float, float], tuple[float, float, float]]:
-    """Sample ``(position, tangent)`` at arc-length fraction ``fraction`` in [0, 1]."""
     total = dists[-1]
     if total < 1e-6:
         return positions[0], (1.0, 0.0, 0.0)
     target_d = min(total, max(0.0, fraction * total))
-    # Binary search active segment
     lo, hi = 0, len(dists) - 2
     while lo < hi:
         mid = (lo + hi + 1) // 2
@@ -667,8 +649,6 @@ def _compile_orbit(rig: CameraRig, project: Project | None, count: int) -> list[
             if prev_yaw is not None:
                 yaw = _unwrap_step(prev_yaw, yaw)
         else:
-            # Analytical inward aim toward the orbit center keeps yaw strictly
-            # continuous and unwrapped across arbitrary >180 degree sweeps.
             pitch = math.degrees(math.atan2(z_off, rig.radius)) + rig.pitch_offset
             yaw = angle + 180.0 + rig.yaw_offset
         prev_yaw = yaw
@@ -725,7 +705,6 @@ def _compile_tripod(rig: CameraRig, project: Project | None, count: int) -> list
 
 def compile_rig_to_keys(rig: CameraRig, *, project: Project | None = None,
                         sample_count: int | None = None) -> list[Keyframe]:
-    """Deterministically compile ``rig`` into standard Dolly :class:`Keyframe`s."""
     validate_rig(rig)
     count = _effective_sample_count(rig, sample_count)
     if rig.rig_type == "rail":
@@ -739,7 +718,6 @@ def compile_rig_to_keys(rig: CameraRig, *, project: Project | None = None,
 
 def rig_gizmo_points(rig: CameraRig, *, project: Project | None = None,
                      segments: int = 32) -> dict[str, Any]:
-    """Deterministic 3D viewport gizmo geometry for ``rig``."""
     validate_rig(rig)
     segments = _int_bounded(segments, "Gizmo segments", 4, 256)
     keys = compile_rig_to_keys(rig, project=project, sample_count=min(MAX_SAMPLES, segments + 1))
@@ -766,8 +744,6 @@ def rig_gizmo_points(rig: CameraRig, *, project: Project | None = None,
     return gizmo
 
 
-# -- Project helpers (immutable, undo-friendly) -----------------------------------
-
 def _upsert_rig(rigs: list[CameraRig], rig: CameraRig) -> list[CameraRig]:
     updated = [r for r in rigs if r.rig_id != rig.rig_id]
     if len(updated) >= MAX_CAMERA_RIGS:
@@ -780,12 +756,6 @@ def apply_rig_to_project(project: Project, rig: CameraRig, *,
                          replace_existing: bool = True,
                          save_rig: bool = True,
                          sync_cinema: bool = False) -> Project:
-    """Compile ``rig`` onto ``project`` and return a validated copy.
-
-    When ``replace_existing`` is True (default), the active camera's keyframes
-    are replaced with the compiled rig keys. Otherwise, compiled keys replace
-    only keys falling inside ``[rig.start_time, rig.start_time + rig.duration]``.
-    """
     validate_rig(rig)
     compiled = compile_rig_to_keys(rig, project=project)
     if replace_existing:
@@ -802,7 +772,6 @@ def apply_rig_to_project(project: Project, rig: CameraRig, *,
     if sync_cinema and rig.focus_uid:
         updates["cinema"] = replace(project.cinema, focus_uid=rig.focus_uid,
                                     focus_anchor=rig.focus_anchor)
-    # Preserve continuous >180 degree rig sweeps cleanly in unwrapped mode when needed.
     if rig.rig_type in ("orbit", "crane"):
         sweep = abs((rig.end_angle - rig.start_angle) if rig.rig_type == "orbit"
                     else (rig.end_yaw - rig.start_yaw))
@@ -814,7 +783,6 @@ def apply_rig_to_project(project: Project, rig: CameraRig, *,
 
 
 def add_rig(project: Project, rig: CameraRig, *, compile_keys: bool = True) -> Project:
-    """Add or update ``rig`` on ``project``, optionally compiling its keys."""
     validate_rig(rig)
     if compile_keys:
         return apply_rig_to_project(project, rig, replace_existing=True, save_rig=True)
@@ -825,7 +793,6 @@ def add_rig(project: Project, rig: CameraRig, *, compile_keys: bool = True) -> P
 
 
 def remove_rig(project: Project, rig_id: str) -> Project:
-    """Remove ``rig_id`` from ``project.camera_rigs`` (leaving baked keyframes intact)."""
     rigs = [r for r in getattr(project, "camera_rigs", ()) if r.rig_id != rig_id]
     candidate = replace(project, camera_rigs=rigs)
     candidate.validate()
@@ -833,7 +800,6 @@ def remove_rig(project: Project, rig_id: str) -> Project:
 
 
 def compile_project_rig(project: Project, rig_id: str, *, replace_existing: bool = True) -> Project:
-    """Recompile stored rig ``rig_id`` onto ``project``."""
     rig = next((r for r in getattr(project, "camera_rigs", ()) if r.rig_id == rig_id), None)
     if rig is None:
         raise ValueError(f"Camera rig not found: {rig_id}")
@@ -858,11 +824,6 @@ def build_quick_rig(
     rig_id: str | None = None,
     name: str | None = None,
 ) -> CameraRig:
-    """Build a ready-to-compile :class:`CameraRig` from compact quick-authoring inputs.
-
-    Shared by both the desktop Physical Camera Rigs dialog and the in-game
-    Camera Rig drawer so both surfaces compile identical deterministic paths.
-    """
     if rig_type not in RIG_TYPES:
         raise ValueError("Rig type must be one of: " + ", ".join(RIG_TYPES))
     if ease not in RIG_EASES:
@@ -942,13 +903,6 @@ def build_stage_bone_camera_keyframes(
     fov: float = 90.0,
     aspect_ratio: float | None = None,
 ) -> list[Keyframe]:
-    """Sample bone-following Stage camera keyframes for ``[start_s, start_s + duration_s]``.
-
-    Evaluates the Stage hero's ``anim_timeline`` Move keys (falling back to its
-    static placed transform), adds the bone height plus local 6-DoF offsets
-    ``(forward, right, up, pitch, yaw, roll)``, and returns editable ``Keyframe``s
-    compatible with Curves, multi-cam cuts, and AE/USD export.
-    """
     uid = int(hero_uid)
     obj = next((o for o in (getattr(project, "objects", None) or ()) if int(getattr(o, "uid", 0) or 0) == uid), None)
     if obj is None:

@@ -55,27 +55,22 @@ _TIMESTAMP_RE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z\Z", re.ASCII)
 
 
 def _is_int(value: Any) -> bool:
-    """Return True when value is an int and not a bool."""
     return isinstance(value, int) and not isinstance(value, bool)
 
 
 def _has_control(text: str) -> bool:
-    """Return True when text contains ASCII control characters or DEL."""
     return any(ord(ch) < 32 or ord(ch) == 127 for ch in text)
 
 
 def _strip_control(text: str) -> str:
-    """Drop ASCII control characters and trim surrounding whitespace."""
     return "".join(ch for ch in text if not _has_control(ch)).strip()
 
 
 def now_utc() -> str:
-    """Return the current UTC time in strict ``YYYY-MM-DDTHH:MM:SSZ`` format."""
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def _valid_timestamp(value: Any) -> bool:
-    """Check that value is a real ISO-8601 UTC timestamp."""
     if not isinstance(value, str) or not _TIMESTAMP_RE.fullmatch(value):
         return False
     try:
@@ -86,7 +81,6 @@ def _valid_timestamp(value: Any) -> bool:
 
 
 def _valid_resolution(value: Any) -> bool:
-    """Check empty string or ``WIDTHxHEIGHT`` within supported pixel bounds."""
     if not isinstance(value, str) or len(value) > MAX_RESOLUTION_LEN:
         return False
     if value == "":
@@ -100,7 +94,6 @@ def _valid_resolution(value: Any) -> bool:
 
 
 def _valid_passes(value: Any) -> bool:
-    """Check that passes is a bounded tuple of unique lowercase pass tokens."""
     if not isinstance(value, tuple) or len(value) > MAX_PASSES:
         return False
     seen: set[str] = set()
@@ -119,7 +112,6 @@ def build_preset_summary(
     shutter_samples: int = 1,
     shutter_angle: int = 180,
 ) -> str:
-    """Build a compact single-line summary describing a render take's settings."""
     parts = [codec, f"{fps} FPS"]
     if resolution:
         parts.append(resolution)
@@ -132,7 +124,6 @@ def build_preset_summary(
 
 @dataclass(frozen=True)
 class RenderTakeEntry:
-    """One recorded render take and its recallable export settings."""
 
     codec: str
     passes: tuple[str, ...]
@@ -146,7 +137,6 @@ class RenderTakeEntry:
     preset_summary: str = ""
 
     def to_dict(self) -> dict[str, Any]:
-        """Serialize to a strict JSON-compatible dictionary."""
         return {
             "codec": self.codec,
             "passes": list(self.passes),
@@ -161,16 +151,13 @@ class RenderTakeEntry:
         }
 
     def validate(self) -> RenderTakeEntry:
-        """Validate every field strictly and return self or raise ValueError."""
         return validate_entry(self)
 
     def recall_settings(self) -> dict[str, Any]:
-        """Extract the 1-click recall payload for export controls."""
         return recall_settings(self)
 
     @classmethod
     def from_dict(cls, data: Any) -> RenderTakeEntry:
-        """Strictly deserialize and validate one render history JSON object."""
         if not isinstance(data, dict):
             raise ValueError("A render history entry must be a JSON object.")
         if set(data) != ENTRY_KEYS:
@@ -194,7 +181,6 @@ class RenderTakeEntry:
 
 
 def validate_entry(entry: Any) -> RenderTakeEntry:
-    """Strictly validate a ``RenderTakeEntry`` and raise ``ValueError`` on any defect."""
     if not isinstance(entry, RenderTakeEntry):
         raise ValueError("Render history entry must be a RenderTakeEntry.")
     if not isinstance(entry.codec, str) or not _CODEC_RE.fullmatch(entry.codec):
@@ -225,14 +211,6 @@ def validate_entry(entry: Any) -> RenderTakeEntry:
 
 
 def sanitize_entry(raw: RenderTakeEntry | Mapping[str, Any]) -> RenderTakeEntry:
-    """Normalize a take record or mapping into a validated ``RenderTakeEntry``.
-
-    Trims whitespace, strips control characters from display strings, normalizes
-    passes and resolution casing, fills missing ``timestamp_utc`` and
-    ``preset_summary``, and validates all bounds. Raises ``ValueError`` when
-    required fields are missing or out of range.
-    """
-    # Convert dataclass or mapping into a uniform dict without mutating caller data.
     if isinstance(raw, RenderTakeEntry):
         data: dict[str, Any] = raw.to_dict()
     elif isinstance(raw, Mapping):
@@ -243,7 +221,6 @@ def sanitize_entry(raw: RenderTakeEntry | Mapping[str, Any]) -> RenderTakeEntry:
     else:
         raise ValueError("Render history entry must be a RenderTakeEntry or mapping.")
 
-    # Normalize codec, resolution, and passes.
     codec_raw = data.get("codec")
     if not isinstance(codec_raw, str):
         raise ValueError("Render history codec must be a string.")
@@ -274,7 +251,6 @@ def sanitize_entry(raw: RenderTakeEntry | Mapping[str, Any]) -> RenderTakeEntry:
         raise ValueError("Render history resolution must be a string.")
     resolution = _strip_control(res_raw).lower().replace("×", "x").replace(" ", "")
 
-    # Normalize output path, timestamp, shot name, and default summary.
     out_raw = data.get("output_path")
     if not isinstance(out_raw, str):
         raise ValueError("Render history output_path must be a string.")
@@ -325,7 +301,6 @@ def sanitize_entry(raw: RenderTakeEntry | Mapping[str, Any]) -> RenderTakeEntry:
 
 
 def validate_history(entries: Any, *, max_entries: int = MAX_ENTRIES) -> tuple[RenderTakeEntry, ...]:
-    """Validate a bounded tuple of ``RenderTakeEntry`` records."""
     if not _is_int(max_entries) or max_entries < 1:
         raise ValueError("max_entries must be a positive integer.")
     if not isinstance(entries, tuple) or len(entries) > max_entries:
@@ -336,7 +311,6 @@ def validate_history(entries: Any, *, max_entries: int = MAX_ENTRIES) -> tuple[R
 
 
 def parse_history(raw: Any, *, max_entries: int = MAX_ENTRIES) -> tuple[RenderTakeEntry, ...]:
-    """Strictly parse a JSON array of render history entries."""
     if not _is_int(max_entries) or max_entries < 1:
         raise ValueError("max_entries must be a positive integer.")
     if not isinstance(raw, list):
@@ -352,27 +326,19 @@ def add_entry(
     *,
     max_entries: int = MAX_ENTRIES,
 ) -> tuple[RenderTakeEntry, ...]:
-    """Append a sanitized take entry with FIFO eviction capped at ``max_entries``."""
     if not _is_int(max_entries) or max_entries < 1:
         raise ValueError("max_entries must be a positive integer.")
     if not isinstance(history, Sequence) or isinstance(history, (str, bytes)):
         raise ValueError("Existing render history must be a sequence.")
 
-    # Validate existing records and normalize the incoming take.
     existing = tuple(validate_entry(item) for item in history)
     clean_entry = sanitize_entry(entry)
 
-    # Append newest take at the tail and evict oldest entries FIFO past the cap.
     combined = existing + (clean_entry,)
     return combined[-max_entries:]
 
 
 def recall_settings(entry: RenderTakeEntry | Mapping[str, Any]) -> dict[str, Any]:
-    """Extract a validated 1-click recall dictionary for UI export controls.
-
-    Deliberately excludes ``output_path`` and ``timestamp_utc`` so recalling a
-    past take's settings never overwrites a previous rendered file.
-    """
     validated = validate_entry(entry) if isinstance(entry, RenderTakeEntry) else sanitize_entry(entry)
     pass_set = frozenset(validated.passes)
     layers = [name for name in validated.passes if name in LAYER_PASSES]

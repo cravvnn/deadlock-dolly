@@ -35,7 +35,6 @@ def _finite(value: Any, label: str) -> float:
 
 @dataclass(frozen=True)
 class CameraMotion:
-    """Normalized controls: forward, right, world up, left turn, look down."""
 
     forward: float = 0.0
     right: float = 0.0
@@ -63,14 +62,6 @@ def move_camera(
     move_speed: float = DEFAULT_MOVE_SPEED,
     turn_speed: float = DEFAULT_TURN_SPEED,
 ) -> dict[str, Any]:
-    """Return an independently owned pose without changing shot/replay time.
-
-    Source 2 uses Z for height and positive pitch looks down. Rotation is
-    applied before translation, so movement follows the new viewing direction.
-    Yaw remains unwrapped. Flight uses world-up elevation, regardless of roll.
-    A stalled caller can move at most 0.1 seconds per update; it never catches
-    up with a large teleport. Boost affects translation, not rotation.
-    """
     if not isinstance(frame, dict):
         raise ValueError("Camera frame must be an object")
     if not isinstance(motion, CameraMotion):
@@ -96,7 +87,6 @@ def move_camera(
     elapsed = min(elapsed, MAX_FRAME_SECONDS)
     pitch = max(-PITCH_LIMIT, min(PITCH_LIMIT, pose["pitch"] + motion.pitch * turn * elapsed))
     yaw = pose["yaw"] + motion.yaw * turn * elapsed
-    # Reduce yaw only for trigonometry; keep the authored continuous angle.
     pitch_rad = math.radians(pitch)
     yaw_rad = math.radians(yaw % 360.0)
     sin_yaw, cos_yaw = math.sin(yaw_rad), math.cos(yaw_rad)

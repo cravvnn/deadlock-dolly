@@ -27,7 +27,6 @@ from typing import Mapping
 from ._runtime_generated import ATTACH_FIELD_SPECS, VIEW_OFFSET_VALUE_OFFSETS
 from .vpk_models import HERO_DISPLAY_NAMES
 
-# The same reviewed range the players layer accepts for schema offsets.
 _MIN_OFFSET, _MAX_OFFSET = 8, 0x8000
 
 # One schema row: optional "+" inline marker, outer offset, offset, class,
@@ -37,7 +36,6 @@ _ROW = re.compile(r"^\s*(\+?)\s*(\d+)\s+(\d+)\s+(\S+)\s+(m_\S+)\s+(.+?)\s*$", re
 
 @dataclass(frozen=True)
 class AttachField:
-    """One required or optional schema field for the attach camera."""
 
     purpose: str
     layout_class: str
@@ -75,13 +73,6 @@ def decode_view_offset(raw: bytes) -> tuple[float, float, float] | None:
     return values
 
 
-# Verified model file stems from the 2026-09-16 roster run (the folder and file
-# names differ for some heroes, so the stem is authoritative). Unknown stems
-# fall back to a readable stem; a hero name is never guessed from a partial
-# match.
-# Official hero names by body model stem, shared with the Scene Library
-# (dolly.vpk_models.HERO_DISPLAY_NAMES). A live match's Rem body is the
-# ``familiar_wip`` model, so attach labels name it plainly.
 HERO_NAMES_BY_MODEL_STEM = {
     **HERO_DISPLAY_NAMES,
     "familiar_wip": "Rem",
@@ -109,12 +100,6 @@ def parse_field(layout_text: str, field: str) -> tuple[int, str]:
 
 
 def field_report(layouts: Mapping[str, str]) -> list[dict]:
-    """Per-field status for diagnostics and the derivation tool.
-
-    ``layouts`` maps a class name to the console layout text for that class.
-    Status is one of ``ok``, ``layout`` (class text absent), ``field`` (field
-    absent), ``type`` (retyped), or ``range``.
-    """
     report = []
     for spec in ATTACH_FIELDS:
         text = layouts.get(spec.layout_class)
@@ -180,7 +165,6 @@ def parse_fields(layouts: Mapping[str, str],
 
 
 def hero_name(model_name: str) -> str:
-    """Display name for a model path; unknown stems are shown, never guessed."""
     stem = Path(str(model_name).replace("\\", "/")).stem.lower().strip()
     if not stem:
         return "Unknown"
@@ -188,7 +172,6 @@ def hero_name(model_name: str) -> str:
 
 
 def camera_summary(project) -> str:
-    """Describe the saved camera sources, independently of preview overrides."""
     sources = []
     for key in project.keyframes:
         if key.source == "attach" and key.attach:
@@ -224,10 +207,6 @@ def query_field_offsets(controller) -> dict[str, int]:
     from . import player_layer
     texts = {}
     for layout_class in RUNTIME_LAYOUT_CLASSES:
-        # The detailed pawn layout recursively expands inline structures. Build
-        # 6712 contains an inline entry that crashes the game's schema printer.
-        # Binding output uses the same typed top-level rows without expansion;
-        # m_angEyeAngles needs only that top-level contract.
         command = ("schema_dump_binding" if layout_class == "C_CitadelPlayerPawn"
                    else "schema_detailed_class_layout")
         texts[layout_class] = str(controller._request(

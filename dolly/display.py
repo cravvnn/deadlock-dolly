@@ -7,11 +7,6 @@ import os
 
 
 def focus_window(pid):
-    """Best-effort: bring the owned game's largest visible window forward.
-
-    Recording captures its first frame only while the game is focused, so a
-    desktop Start must return focus to the game. Failures are non-fatal.
-    """
     if os.name != "nt" or not pid:
         return False
     try:
@@ -55,26 +50,19 @@ def focus_window(pid):
         if not user32.EnumWindows(visit, 0) or best is None:
             return False
         user32.AllowSetForegroundWindow(0xFFFFFFFF)
-        # Restoring a maximized window would un-maximize it and resize the capture.
         if user32.IsIconic(best):
-            user32.ShowWindow(best, 9)  # SW_RESTORE
+            user32.ShowWindow(best, 9)
         return bool(user32.SetForegroundWindow(best))
     except (OSError, AttributeError, TypeError, ValueError):
         return False
 
 
 def client_aspect_ratio(pid):
-    """Return the largest visible client area's ratio, or None if unavailable.
-
-    Window coordinates are used only as a fallback for r_aspectratio's automatic
-    mode. This does not infer a custom internal render viewport or letterboxing.
-    """
     size = client_size(pid)
     return size[0] / size[1] if size is not None else None
 
 
 def client_size(pid):
-    """Largest visible client area's dimensions, for capture-space estimates."""
     if os.name != "nt" or not pid or int(pid) <= 0:
         return None
     try:

@@ -19,9 +19,6 @@ from .file_ops import publish_new, replace_retrying
 PRESET_NAME = "Deadlock-Dolly.ini"
 _SHADER_RELATIVE = Path("third_party") / "reshade_shaders"
 _PRESET_RELATIVE = Path("assets") / "reshade" / PRESET_NAME
-# ReShade's menu key (``[INPUT] KeyOverlay``: virtual key, Ctrl, Shift, Alt).
-# Its default 36,0,0,0 is Home. Dolly opens the menu through the add-on API
-# with its own key, so its private config turns ReShade's key off.
 OVERLAY_KEY_OFF = "0,0,0,0"
 
 
@@ -32,13 +29,10 @@ def _candidate_roots() -> list[Path]:
         root = resource_root()
     except (ImportError, OSError, ValueError):
         return []
-    # Source builds keep the files at the repository root. A frozen onedir
-    # bundle stores collected data under _internal, so consider both layouts.
     return [root, root / "_internal"]
 
 
 def bundled_shader_paths() -> tuple[Path | None, Path | None]:
-    """Return (Shaders, Textures) for the packaged library, or (None, None)."""
     for root in _candidate_roots():
         shaders = root / _SHADER_RELATIVE / "Shaders"
         if shaders.is_dir():
@@ -63,12 +57,6 @@ def _has_effects(folder: Path) -> bool:
 
 
 def library_paths(root) -> tuple[Path | None, Path | None]:
-    """Return (Shaders, Textures) inside a user-chosen FX library folder.
-
-    The folder may be the shader folder itself or its parent. Textures are
-    looked up beside the shaders, where the bundled and common ReShade packs
-    keep them.
-    """
     base = Path(str(root)).expanduser()
     shaders = base if _has_effects(base) else base / "Shaders"
     shaders = shaders if _has_effects(shaders) else None
@@ -79,12 +67,6 @@ def library_paths(root) -> tuple[Path | None, Path | None]:
 
 
 def discover_library(runtime_path) -> Path | None:
-    """Find a ReShade shader folder near the selected runtime DLL, or None.
-
-    Portable setups commonly keep ``reshade-shaders`` (or ``Shaders``) beside
-    the DLL or one level up. Only folders that actually contain .fx files
-    count, so this never registers an empty or unrelated directory.
-    """
     try:
         base = Path(str(runtime_path)).expanduser().parent
     except (OSError, ValueError):
@@ -104,7 +86,6 @@ def discover_library(runtime_path) -> Path | None:
 
 
 def library_issue(selected) -> str | None:
-    """Explain why a chosen ReShade FX library folder cannot be used, or None."""
     candidate = Path(str(selected)).expanduser()
     if not candidate.is_dir():
         return (f"ReShade FX library folder missing: {candidate}. Choose the folder that "
@@ -121,13 +102,6 @@ def _normalize_path(value: str) -> str:
 
 
 def runtime_issue(selected, *, application_root: Path | None = None) -> str | None:
-    """Explain why a selected ReShade runtime cannot be used yet, or None.
-
-    Dolly never bundles, copies or deletes the user's ReShade runtime: it stays
-    wherever the user put it. The two failures reported after an update are a
-    path that no longer exists (moved, cleaned or replaced) and a DLL kept
-    inside the Dolly folder, which a portable update can replace wholesale.
-    """
     candidate = Path(str(selected)).expanduser()
     if not candidate.is_file():
         return (f"ReShade runtime missing: {candidate}. Choose the DLL again; Dolly never "
@@ -145,7 +119,6 @@ def runtime_issue(selected, *, application_root: Path | None = None) -> str | No
 
 
 def _bundled_family(value: str):
-    """Name a bundled library folder (Shaders/Textures), or None."""
     text = value.strip().strip('"')
     parts = [part for part in ntpath.normpath(text).split("\\") if part and part != "."]
     if len(parts) >= 2 and parts[-2].lower() == "reshade_shaders":
@@ -156,13 +129,6 @@ def _bundled_family(value: str):
 
 
 def merge_path_list(existing: str, additions: list[Path]) -> str:
-    """Comma-join paths, dropping duplicates and stale bundled folders.
-
-    Duplicate spellings already in the list are collapsed, and a library path
-    from an older Dolly extraction is replaced by the current one instead of
-    accumulating on every update. That keeps ReShade from listing each bundled
-    effect several times.
-    """
     tokens = existing.split(",") if existing else []
     additions_text = [str(path) for path in additions if str(path)]
     families = {_bundled_family(text) for text in additions_text}
@@ -176,7 +142,7 @@ def merge_path_list(existing: str, additions: list[Path]) -> str:
             continue
         family = _bundled_family(text)
         if family is not None and family in families:
-            continue  # Stale copy of Dolly's own library; the current path wins.
+            continue
         seen.add(normalized)
         result.append(text)
     for text in additions_text:
@@ -201,7 +167,7 @@ def _install_presets(config: Path, preset: Path | None) -> tuple[Path | None, li
         target = folder / source.name
         data = source.read_bytes()
         if target.exists() or target.is_symlink():
-            continue  # Existing user presets need no temporary-file allocation.
+            continue
         temporary = folder / (".dolly-preset-" + secrets.token_hex(16) + ".tmp")
         stream = temporary.open("xb")
         try:
@@ -210,7 +176,7 @@ def _install_presets(config: Path, preset: Path | None) -> tuple[Path | None, li
             try:
                 publish_new(temporary, target)
             except FileExistsError:
-                continue  # Preserve the user's edits, including a competing install.
+                continue
             created.append(target)
         finally:
             try:
@@ -227,7 +193,7 @@ def _write_config(path: Path, data: bytes) -> None:
         with os.fdopen(descriptor, "wb") as output:
             output.write(data)
             output.flush()
-            os.fsync(output.fileno())  # Durable before it replaces the user's config.
+            os.fsync(output.fileno())
         replace_retrying(name, path)
     finally:
         try:
@@ -293,8 +259,6 @@ def prepare_config(config_path, library_root=None) -> dict:
 
 
 def _section(lines: list[str], name: str) -> tuple[int, int]:
-    """``(header, end)`` of INI section ``[name]`` in ``lines`` (``end`` one
-    past its last line), appending the section when it is missing."""
     wanted = f"[{name}]".lower()
     header = next((i for i, line in enumerate(lines) if line.strip().lower() == wanted), None)
     if header is None:
@@ -321,7 +285,6 @@ def _find_field(lines: list[str], header: int, end: int, name: str) -> tuple[int
 
 
 def _merge_library(lines: list[str], shader_paths, texture_paths, preset) -> None:
-    """Extend ``[GENERAL]``'s search paths and fill an empty ``PresetPath``."""
     header, end = _section(lines, "GENERAL")
 
     def find_field(name: str) -> tuple[int | None, str]:

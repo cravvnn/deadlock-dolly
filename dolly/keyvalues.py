@@ -25,7 +25,6 @@ class _Entry:
 
 
 def _tokens(text: str) -> list[_Token]:
-    """Tokenize Valve KeyValues, retaining offsets for localized edits."""
     out: list[_Token] = []
     pos = 0
     while pos < len(text):

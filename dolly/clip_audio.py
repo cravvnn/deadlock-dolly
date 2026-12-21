@@ -20,7 +20,6 @@ LOG = logging.getLogger("dolly")
 
 def _sample_window(offset: float, duration: float, available: int,
                    sample_rate: int = 48000) -> tuple[int, int]:
-    """Require full reference coverage before writing or muxing clip audio."""
     if not math.isfinite(offset) or not math.isfinite(duration) or duration <= 0:
         raise RuntimeError("Video audio timing is invalid")
     start = round(offset * sample_rate)
@@ -49,7 +48,6 @@ def _ffmpeg() -> Path:
 
 
 def _viewer(progress=None) -> Path:
-    """Return the reconstructed-audio extractor, installing it on first use."""
     return source2viewer.ensure_viewer(progress=progress)
 
 
@@ -65,9 +63,6 @@ def _mux(video: Path, audios: list[Path], ffmpeg: Path, duration: float = 0.0) -
         command += ["-map", "0:v:0"]
         for index in range(len(audios)):
             command += ["-map", f"{index + 1}:a:0"]
-        # Tracks have already been cropped to the capture window. Do not use
-        # -shortest: audio/container rounding can otherwise discard the final
-        # video packet even when the audio is only a fraction of a frame short.
         command += ["-c:v", "copy", "-c:a", "aac", "-b:a", "256k", str(target)]
         with external_program_environment() as environment:
             result = run_ffmpeg(command, timeout=scaled_timeout(300.0, 2.0, duration),
@@ -81,7 +76,6 @@ def _mux(video: Path, audios: list[Path], ffmpeg: Path, duration: float = 0.0) -
 
 
 class ClipAudioCapture:
-    """Capture the game process and optional native voice log with video."""
 
     def __init__(self, video: Path, *, game_audio: bool, reconstructed: bool,
                  bridge, game: Path, game_pid: int, controller=None,
@@ -100,8 +94,6 @@ class ClipAudioCapture:
         self.start_engine_seconds = start_engine_seconds
         self.movie = None
         if reconstructed and getattr(controller, "_stage_map", None):
-            # Reconstruction rebuilds voices from a replay's packets; a live
-            # stage has none. Game audio (WAV or process capture) still works.
             raise RuntimeError("Reconstructed audio needs a replay. Stage recordings capture game audio only.")
         self.folder = video.with_name(video.stem + "_reconstructed")
         self.ffmpeg = _ffmpeg()
@@ -177,7 +169,6 @@ class ClipAudioCapture:
                 raise
 
     def start_movie(self) -> None:
-        """Start the engine WAV take after fixed-step timing is armed."""
         if self.movie is not None:
             self.movie.start(self.controller, self.movie_fps)
 

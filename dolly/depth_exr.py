@@ -44,7 +44,6 @@ def _attribute(data: bytes, offset: int):
 
 
 def read_distances(path) -> np.ndarray:
-    """Read one depth frame as a (height, width) float32 array, top-down."""
     path = Path(path)
     try:
         data = path.read_bytes()

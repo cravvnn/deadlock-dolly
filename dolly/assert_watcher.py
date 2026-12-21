@@ -13,21 +13,16 @@ import os
 from typing import Iterable
 
 _TITLE = "assertion failed"
-# The rich tier0 dialog offers these actions; the compact Windows fallback
-# message box offers Continue/Try Again. Prefer a quiet ignore, then the
-# single-occurrence ones, and never choose a debugger or exit action.
 _ACTIONS = ("Ignore For 24 Hours", "Ignore", "Ignore This File", "Always Ignore",
             "Ignore All Asserts", "Continue", "Try Again")
 _BM_CLICK = 0x00F5
 
 
 def _label(text: str) -> str:
-    # Standard message-box buttons carry mnemonics ("&Continue").
     return text.replace("&", "").strip()
 
 
 def choose_assert_action(buttons: Iterable[str]) -> str | None:
-    """Return the dialog's preferred ignore action, or None when unknown."""
     available = {_label(name).casefold(): _label(name)
                  for name in buttons if name and _label(name)}
     for action in _ACTIONS:
@@ -80,12 +75,6 @@ if os.name == "nt":
 
 
 def dismiss_assert_dialogs(pid: int) -> list[str]:
-    """Click the ignore action on every assertion dialog owned by ``pid``.
-
-    Only visible top-level windows whose title is the assertion dialog and that
-    belong to the exact launched game process are touched, and only when a
-    known ignore action is present. Returns the clicked actions for the log.
-    """
     if os.name != "nt" or not pid:
         return []
     clicked: list[str] = []

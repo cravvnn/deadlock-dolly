@@ -45,9 +45,6 @@ def _read(path, limit):
     with path.open('rb') as stream:
         raw = stream.read(limit + 1)
         opened = os.fstat(stream.fileno())
-    # Windows Python versions can report creation-time as path st_ctime and
-    # change-time as handle st_ctime. Compare it within the path API, while the
-    # opened handle independently proves device/inode/size/mtime/mode identity.
     same_open_file = _identity(before)[:4] == _identity(opened)[:4] and before.st_mode == opened.st_mode
     if len(raw) > limit or len(raw) != before.st_size or not same_open_file or _identity(before) != _identity(path.stat()):
         raise ValueError('Stock provenance input changed while reading')
@@ -209,12 +206,6 @@ def _video(paths, pins):
 
 
 def verify(paths, editing_root, profile, steam_roots=(), extra_files=None):
-    """Refuse changed stock provenance before journaling/deployment; return receipt.
-
-    ``extra_files`` may add further accepted ``(bytes, sha1)`` variants per
-    stock path from published build definitions. It can never remove the
-    bundled snapshot, so the release remains the floor.
-    """
     editing_root = Path(editing_root).absolute()
     raw, _stamp = _read(editing_root/'stock-provenance.json', 64 * 1024)
     if hashlib.sha256(raw).hexdigest() != profile.get('stock_provenance_sha256'):
@@ -232,7 +223,6 @@ def verify(paths, editing_root, profile, steam_roots=(), extra_files=None):
     if files.get('game/citadel/gameinfo.gi', {}).get('sha1') != profile.get('stock_gameinfo_sha1'):
         raise ValueError('Stock GameInfo identity disagrees with editing profile')
 
-    # The current appmanifest belongs to exactly this selected Steam install.
     library = paths.root.parent.parent.parent
     app = library/'steamapps/appmanifest_1422450.acf'
     app_raw, app_stamp = _read(app, 1024 * 1024)

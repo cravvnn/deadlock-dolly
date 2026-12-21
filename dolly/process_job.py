@@ -64,7 +64,7 @@ class ProcessJob:
                 raise c.WinError(c.get_last_error())
             return
         limits = Extended()
-        limits.basic.flags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        limits.basic.flags = 0x2000
         if not (
             api.SetInformationJobObject(self.handle, 9, c.byref(limits), c.sizeof(limits))
             and api.AssignProcessToJobObject(self.handle, int(process._handle))

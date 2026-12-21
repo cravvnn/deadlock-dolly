@@ -34,7 +34,6 @@ from typing import Any, Iterable
 
 WIRE_MAGIC = b"DLYFXF01"
 WIRE_ABI = 1
-# Its own 16 KiB page after the Collab page (object_wire.SCENE_FX_FILTER_OFFSET).
 WIRE_OFFSET = 2281472
 PAGE_BYTES = 16384
 HEADER = struct.Struct("<8s10I")
@@ -56,7 +55,6 @@ ITEM_HIDDEN = 1 << 1
 ITEM_SOLO = 1 << 2
 
 CATEGORIES = ("Abilities", "Combat", "World")
-# Hidden systems a shot may keep; each always has a row, so a mute can be undone.
 MAX_HIDDEN = 48
 # How long a system stays listed after its last instance ends (DollyReplayServer
 # particles.Linger): 256 ticks, 4 s at 64 Hz.
@@ -70,10 +68,7 @@ _SEED = 0xEDABCDEF
 _M32 = 0xFFFFFFFF
 
 
-# Resource ids -----------------------------------------------------------------------
-
 def normalize_path(path: str) -> str:
-    """Lower case, forward slashes and no compiled ``_c`` suffix."""
     text = str(path).strip().replace("\\", "/").lower()
     return text[:-2] if text.endswith("_c") else text
 
@@ -113,8 +108,6 @@ def _murmur64b(data: bytes, seed: int) -> int:
 
 
 def resource_hash(path: str) -> int:
-    """The resource id a particle create carries for ``path`` (or the id an
-    ``fx_<id>.vpcf`` fallback name stands for)."""
     text = normalize_path(path)
     fallback = _FALLBACK.fullmatch(text)
     if fallback:
@@ -127,7 +120,6 @@ def fallback_path(hash_value: int) -> str:
 
 
 def valid_path(path: Any) -> bool:
-    """A stock effect path (``particles/.../x.vpcf``) or an ``fx_<id>.vpcf`` name."""
     if not isinstance(path, str) or not path or len(path.encode("utf-8")) >= PATH_BYTES:
         return False
     if _FALLBACK.fullmatch(path):
@@ -136,10 +128,6 @@ def valid_path(path: Any) -> bool:
             and path.endswith(".vpcf") and _PATH_CHARS.fullmatch(path) is not None
             and ".." not in path and "//" not in path)
 
-
-# Names and categories ---------------------------------------------------------------
-# Mirrors native/replay_server/internal/particles/names.go Classify; both are
-# tested against the same vectors.
 
 _ABILITY_PREFIXES = ("particles/abilities/", "particles/heroes/", "particles/items/",
                      "particles/upgrades/", "particles/modifiers/", "particles/status_fx/",
@@ -170,7 +158,6 @@ def _words(text: str) -> str:
 
 
 def classify(path: str) -> tuple[str, str, int]:
-    """``(friendly name, owner, category index)`` of an effect path."""
     p = normalize_path(path)
     friendly = _FRIENDLY_EFFECTS.get(p)
     if friendly is not None:
@@ -204,12 +191,8 @@ def classify(path: str) -> tuple[str, str, int]:
     return _words(name), _words(owner) or CATEGORIES[category], category
 
 
-# The shot's filter -------------------------------------------------------------------
-
 @dataclass(frozen=True)
 class FxFilter:
-    """``hide_all`` and ``hidden`` (sorted effect paths) save with the shot;
-    ``solo`` (one effect path, or ``""``) is a session preview only."""
     hide_all: bool = False
     hidden: tuple[str, ...] = ()
     solo: str = ""
@@ -230,7 +213,6 @@ class FxFilter:
 
     @property
     def saved(self) -> "FxFilter":
-        """What the shot keeps: the solo dropped."""
         return replace(self, solo="") if self.solo else self
 
     @property
@@ -238,7 +220,6 @@ class FxFilter:
         return self.hide_all or bool(self.hidden) or bool(self.solo)
 
     def suppressed(self, path: str) -> bool:
-        """Whether the effect at ``path`` is withheld."""
         if self.hide_all:
             return True
         if self.solo:
@@ -272,7 +253,6 @@ class FxFilter:
 
     @classmethod
     def from_dict(cls, value: Any) -> "FxFilter":
-        """Load a saved ``"fx_filter"`` object (a solo is never read back)."""
         if not isinstance(value, dict):
             raise ValueError("The FX filter must be an object")
         unknown = set(value) - {"hide_all", "hidden"}
@@ -287,7 +267,6 @@ class FxFilter:
         return cls(hide_all, tuple(sorted({normalize_path(p) for p in hidden}))).validate()
 
     def server_request(self) -> dict[str, Any]:
-        """The ``set_fx_filter`` fields for DollyReplayServer."""
         return {"hide_all": self.hide_all,
                 "hidden": sorted(resource_hash(p) for p in self.hidden),
                 "solo": resource_hash(self.solo) if self.solo else 0}
@@ -296,11 +275,8 @@ class FxFilter:
 FX_FILTER_DEFAULT = FxFilter()
 
 
-# Catalog rows -----------------------------------------------------------------------
-
 @dataclass(frozen=True)
 class FxItem:
-    """One particle system around the tick (or one Stage effect)."""
     hash: int
     path: str
     name: str
@@ -320,8 +296,6 @@ def item_for(path: str, *, instances: int = 0, emitting: bool = False, last_tick
 
 
 def items_from_server(reply: Any, names: dict[int, str] | None = None) -> list[FxItem]:
-    """Rows of a DollyReplayServer ``fx_list`` reply. ``names`` (resource id ->
-    path) names systems the server listed as ``fx_<id>.vpcf``."""
     fx = reply.get("fx") if isinstance(reply, dict) and "fx" in reply else reply
     rows = fx.get("items") if isinstance(fx, dict) else None
     out = []
@@ -344,8 +318,6 @@ def items_from_server(reply: Any, names: dict[int, str] | None = None) -> list[F
 
 
 def stage_items(cues: Iterable[dict], t: float, owners: dict[int, str] | None = None) -> list[FxItem]:
-    """The Stage's placed FX cues grouped by effect: instances live at ``t``,
-    emitting when any is, owned by the object the cue rides on."""
     groups: dict[str, dict] = {}
     for cue in cues or ():
         path = normalize_path(cue.get("path", ""))
@@ -367,13 +339,10 @@ def stage_items(cues: Iterable[dict], t: float, owners: dict[int, str] | None = 
 
 
 def order(items: Iterable[FxItem]) -> list[FxItem]:
-    """Emitting first, then most recently seen, then by path."""
     return sorted(items, key=lambda it: (not it.emitting, -it.last_tick, it.path))
 
 
 def rows(items: Iterable[FxItem], fx: FxFilter) -> list[tuple[FxItem, int]]:
-    """The rows the block carries: every hidden (and the soloed) effect first so
-    a mute can always be undone, then the live list, at most ``MAX_ITEMS``."""
     listed = order(items)
     by_hash = {it.hash: it for it in listed}
     pinned = [p for p in fx.hidden] + ([fx.solo] if fx.solo and fx.solo not in fx.hidden else [])
@@ -446,7 +415,6 @@ def unpack(data: bytes) -> dict | None:
 
 
 def split_hash(hash_value: int) -> tuple[float, float]:
-    """A resource id as the two exact halves an editor action carries."""
     return float(hash_value & _M32), float((hash_value >> 32) & _M32)
 
 
@@ -458,11 +426,7 @@ def join_hash(lo: Any, hi: Any) -> int:
     return int(lo) | (int(hi) << 32)
 
 
-# Effect names for the replay server ---------------------------------------------------
-
 def write_names_file(directory, paths: Iterable[str]) -> Path:
-    """Write ``fx_names.txt`` (one effect path per line, LF) atomically and
-    return its path; the replay server names systems from it."""
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
     unique = sorted({normalize_path(p) for p in paths if normalize_path(p).endswith(".vpcf")})
@@ -486,7 +450,6 @@ def names_map(paths: Iterable[str]) -> dict[int, str]:
 
 
 def vpk_effect_paths(vpk_path) -> list[str]:
-    """Every ``particles/*.vpcf`` in the stock VPK (directory walk, no payload)."""
     from . import panorama_assets, vpk_models
     vpk = Path(vpk_path)
     if vpk.name.casefold() != vpk_models.STOCK_VPK_NAME:
@@ -497,8 +460,6 @@ def vpk_effect_paths(vpk_path) -> list[str]:
 
 
 def ensure_names_file(vpk_path, directory) -> Path | None:
-    """``fx_names.txt`` in ``directory``, rebuilt when the VPK changed; ``None``
-    when the VPK cannot be read (systems then list by id)."""
     from . import vpk_models
     directory = Path(directory)
     target = directory / NAMES_FILE

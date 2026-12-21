@@ -33,7 +33,6 @@ T = ui_theme.TOKENS
 REFRESH_S = 0.25
 ROLE_TONES = {"host": ("accent", "accent_ink"), "editor": ("selected_blue", "selected_ink"),
               "viewer": ("button", "muted")}
-# The host's room actions: (label, search words, method name).
 WORKSHOP_ACTIONS = (
     ("How-to mode: All Viewer", "how-to workshop viewer read-only lock everyone", "_all_viewer"),
     ("All Editor", "how-to workshop editor unlock everyone edit", "_all_editor"),
@@ -51,7 +50,6 @@ def _font(widget, key):
 
 
 def _hex_color(rgba) -> str:
-    """A peer colour (``0xRRGGBBAA`` int, or a ``#RRGGBB`` string) -> Tk ``#rrggbb``."""
     if isinstance(rgba, str):
         text = rgba.strip().lstrip("#")
         try:
@@ -67,24 +65,20 @@ def _hex_color(rgba) -> str:
 
 
 def role_toggle_target(role: str | None) -> str:
-    """The role the host's toggle gives a peer: an Editor becomes a Viewer and vice versa."""
     return "viewer" if role == "editor" else "editor"
 
 
 def role_toggle_label(role: str | None) -> str:
-    """``Make Viewer`` for an Editor, ``Make Editor`` for a Viewer (as the in-game panel)."""
     return "Make " + role_toggle_target(role).title()
 
 
 def matches(query: str, *texts: str) -> bool:
-    """Whether every word of ``query`` appears in ``texts`` (case-insensitive)."""
     words = query.casefold().split()
     haystack = " ".join(t for t in texts if t).casefold()
     return all(word in haystack for word in words)
 
 
 class StageCollabWindow:
-    """Non-modal Stage Collab tool window."""
 
     def __init__(self, app):
         self.app = app
@@ -150,7 +144,6 @@ class StageCollabWindow:
         win.deiconify()
         win.lift()
 
-    # -- widgets ----------------------------------------------------------------
     def _label(self, parent, text="", *, var=None, fg="text", font="body", bg="panel", **kw):
         widget = tk.Label(parent, text=text, textvariable=var, bg=T[bg], fg=T[fg], anchor="w", **kw)
         face = _font(parent, font)
@@ -225,7 +218,6 @@ class StageCollabWindow:
             head, (("Relay", 72), ("Local LAN", 92)), mode_labels[self._mode.get()], on_change=_on_mode,
         )
         self._mode_switch.pack(side="right")
-        # Compatibility map for tests / callers inspecting mode controls.
         self.tab_buttons = {"relay": self._mode_switch, "lan": self._mode_switch}
 
         row = self._name_row = self._form_row(card, "Display name")
@@ -305,7 +297,6 @@ class StageCollabWindow:
         self.peer_list = ttk.Frame(card, style="Card.TFrame")
         self.peer_list.pack(fill="both", expand=True, pady=dp((4, 0)))
 
-    # -- actions ----------------------------------------------------------------
     def _run(self, command):
         try:
             command()
@@ -321,7 +312,7 @@ class StageCollabWindow:
         self.session.configure(display_name=name, relay_url=self.relay.get(), lan_port=port,
                                passcode=self.passcode.get())
         if self.session.connected:
-            self.session.set_display_name(name)   # a live rename in the room
+            self.session.set_display_name(name)
         try:
             from .settings import CollabPrefs, save_collab_prefs
             prefs = CollabPrefs(collab_display_name=name, collab_relay_url=self.relay.get().strip(),
@@ -381,7 +372,6 @@ class StageCollabWindow:
         self.session.set_timeline_mirror(bool(self.mirror.get()))
 
     def _reset_name_to_steam(self):
-        """Back to the Steam PersonaName: saved as "no custom name" and shown live in the room."""
         from .settings import default_collab_display_name
         name = default_collab_display_name()
         self.name.set(name)
@@ -394,7 +384,6 @@ class StageCollabWindow:
         shown = self.lan_row if lan else self.relay_row
         shown.pack(fill="x", pady=self._dp((0, 10)), after=self._name_row)
 
-    # -- refresh ------------------------------------------------------------------
     def refresh_if_due(self):
         if not self._closed and time.monotonic() - self._last_refresh >= REFRESH_S:
             self.refresh()

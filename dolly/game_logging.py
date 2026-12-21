@@ -16,7 +16,6 @@ import time
 ENGINE_LOG = "engine_console.log"
 CONSOLE_LOG = "console_transcript.log"
 SESSION_LOGS = (ENGINE_LOG, CONSOLE_LOG)
-# Sessions whose game logs are kept, and how many a diagnostics export reads.
 RETAINED_SESSIONS = 8
 _SESSION_NAME = re.compile(r"\d{8}_\d{6}_[0-9a-f]{10}", re.IGNORECASE)
 TRANSCRIPT_LIMIT = 8 * 1024 * 1024
@@ -26,8 +25,6 @@ _HANDLE_LOCK = threading.Lock()
 @contextmanager
 def gui_stdio(stderr_file):
     import msvcrt
-    # Only these two handles may be inherited, and their original flags must
-    # survive failed creation too. Never change the parent's standard handles.
     with _HANDLE_LOCK, open(os.devnull, "rb") as input_file:
         handles = [msvcrt.get_osfhandle(input_file.fileno()), msvcrt.get_osfhandle(stderr_file.fileno())]
         original = [os.get_handle_inheritable(handle) for handle in handles]
@@ -44,8 +41,6 @@ def gui_stdio(stderr_file):
 
 
 def spawn(command, stderr_file, **options):
-    # Supplying any ordinary Popen stream argument makes CPython construct a
-    # replacement stdout pipe, defeating the engine's GUI-application test.
     if any(name in options for name in ("stdin", "stdout", "stderr", "startupinfo", "close_fds")):
         raise ValueError("DLSS startup owns its standard handles.")
     with gui_stdio(stderr_file) as windows_options:
@@ -53,11 +48,6 @@ def spawn(command, stderr_file, **options):
 
 
 def append_transcript(path, text, *, limit=TRANSCRIPT_LIMIT):
-    """Preserve early received output within a disk cap; recent_output keeps tails.
-
-    Called only by a connection's reader. Reconnects append without erasing the
-    first attempt. Open/close per chunk keeps evidence after abrupt app exit.
-    """
     marker = b"\n[Dolly console transcript limit reached; see recent console output.]\n"
     if limit < len(marker):
         raise ValueError("Transcript limit is too small.")
@@ -72,17 +62,10 @@ def append_transcript(path, text, *, limit=TRANSCRIPT_LIMIT):
         else:
             prefix = data[:max(0, remaining - len(marker))].decode("utf-8", errors="ignore").encode("utf-8")
             stream.write(prefix + marker[:remaining - len(prefix)])
-            # Consume spare bytes after a split multibyte character so a later
-            # chunk cannot append a second marker or partial character.
             stream.write(b"\n" * max(0, remaining - len(prefix) - len(marker)))
 
 
 def newest_sessions(logs_root):
-    """Session folders, newest first by the launch time in their names.
-
-    A name later than tomorrow was made while the clock was set ahead. Those
-    go last, or they would outrank every real session until that date arrives.
-    """
     limit = time.strftime("%Y%m%d_%H%M%S", time.gmtime(time.time() + 86400))
     folders = [path.parent for path in Path(logs_root).glob("*/session.json")
                if _SESSION_NAME.fullmatch(path.parent.name)]
@@ -90,13 +73,6 @@ def newest_sessions(logs_root):
 
 
 def prune_session_logs(logs_root, *, keep=RETAINED_SESSIONS):
-    """Delete game logs from all but the newest ``keep`` session folders.
-
-    Only the engine log and console transcript are removed; journals and the
-    other small session files stay for recovery. ``keep`` matches how many
-    sessions a diagnostics export reads, so nothing it would include is lost.
-    Best-effort: a file that cannot be removed is left for the next launch.
-    """
     try:
         folders = newest_sessions(logs_root)
     except OSError:
@@ -133,7 +109,6 @@ def fatal_error(session_dir, *, tail=256_000, limit=300):
 
 
 def steam_startup_failure(session_dir, *, tail=256_000):
-    """Return True when the game exited cleanly because client.dll lost Steam."""
     for name in SESSION_LOGS:
         try:
             with (Path(session_dir) / name).open("rb") as stream:
@@ -149,7 +124,6 @@ def steam_startup_failure(session_dir, *, tail=256_000):
 
 
 UNLOCKER_REPORT = "dolly_unlocker_load.txt"
-# Windows errors that mean a security policy or product refused the file.
 _BLOCKED_BY_POLICY = {
     5: "access was denied",
     225: "the file was flagged by antivirus",
@@ -160,12 +134,6 @@ _BLOCKED_BY_POLICY = {
 
 
 def unlocker_load_failure(*directories):
-    """Why the native DLL could not start the cvar unlocker, or None.
-
-    The native DLL writes a three-line report beside itself when the unlocker
-    does not load. It is copied into the session folder at game exit, so read
-    whichever of the given folders still has it.
-    """
     for directory in directories:
         if not directory:
             continue
@@ -185,7 +153,6 @@ def unlocker_load_failure(*directories):
 
 
 def unlocker_failure_advice(failure):
-    """What to tell the user when the game could not get the unlocker interface."""
     stage = failure.get("stage") if failure else None
     code = failure.get("error", 0) if failure else 0
     blocked = _BLOCKED_BY_POLICY.get(code)
@@ -211,7 +178,6 @@ def unlocker_failure_advice(failure):
 
 
 def diagnostic_log(path, *, limit=2_000_000):
-    """Keep startup and the latest failure when an engine log grows large."""
     path = Path(path)
     with path.open("rb") as stream:
         size = stream.seek(0, os.SEEK_END)

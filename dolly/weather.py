@@ -52,14 +52,10 @@ WIND_SPEED_MIN, WIND_SPEED_MAX = 0.0, 900.0
 GUSTS_MIN, GUSTS_MAX = 0.0, 2.5
 COATING_MIN, COATING_MAX = 0.0, 1.0
 HEIGHT_CEILING_MIN, HEIGHT_CEILING_MAX = 32.0, 800.0
-# Seconds from the shot start for the surface coating to settle; 0 = already settled.
 BUILD_UP_MIN, BUILD_UP_MAX = 0.0, 600.0
-# Precipitation look: flake size and density multipliers.
 FLAKE_SIZE_MIN, FLAKE_SIZE_MAX = 0.25, 3.0
 DENSITY_MIN, DENSITY_MAX = 0.1, 4.0
 
-# Preset defaults: wind speed (units/s), gusts, coating, height ceiling (units).
-# Keep in step with kPresetDefaults in native/include/dolly_weather_state.hpp.
 _PRESET_DEFAULTS = {
     "off": (180.0, 1.0, 0.0, 180.0),
     "light_snow": (90.0, 0.5, 0.35, 260.0),
@@ -72,9 +68,6 @@ _PRESET_DEFAULTS = {
 }
 WIND_DIRECTION_DEFAULT = 30.0
 
-# Retired game-particle presets and the weather that replaces each. Particle
-# ids are protocol-stable, so these entries stay readable forever; the switch
-# that applies this mapping on load lands with the live weather pass.
 LEGACY_PARTICLE_WEATHER = {
     "snow_flakes": "light_snow",
     "snow_long_fall": "light_snow",
@@ -94,19 +87,14 @@ WIRE_FLAG_HERO_WAKES = 1
 WIRE_FLAG_INCLUDE_IN_EFFECTS = 2
 WIRE_FLAG_HERO_TRACKS = 4
 WIRE_FLAG_HIGH_QUALITY = 8
-# Presets whose ground cover takes hero tracks (snow, sand, dust and ash).
 TRACK_PRESETS = ("light_snow", "blizzard", "sandstorm", "dust_haze", "ash")
 
-# Lens rain: water on the camera lens while the shot's weather rains. Its controls
-# ride with the weather (they only matter with rain) but use their own block, since
-# the weather block fills its slot. Mirrors native/include/dolly_lens_rain_runtime.hpp.
 LENS_AMOUNT_MIN, LENS_AMOUNT_MAX = 0.0, 1.0
 LENS_SIZE_MIN, LENS_SIZE_MAX = 0.3, 3.0
 LENS_SLIDE_MIN, LENS_SLIDE_MAX = 0.0, 2.0
 LENS_TRAILS_MIN, LENS_TRAILS_MAX = 0.0, 1.0
 LENS_REFRACTION_MIN, LENS_REFRACTION_MAX = 0.0, 2.0
 LENS_SOFTNESS_MIN, LENS_SOFTNESS_MAX = 0.0, 1.0
-# Field: (low, high, default).
 LENS_RANGES = {
     "lens_amount": (LENS_AMOUNT_MIN, LENS_AMOUNT_MAX, 0.35),
     "lens_size": (LENS_SIZE_MIN, LENS_SIZE_MAX, 1.0),
@@ -127,11 +115,7 @@ LENS_WIRE_FLAG_ENABLED = 1
 LENS_WIRE_ABI_EXTRAS = 2
 LENS_WIRE_FORMAT_EXTRAS = "<8sIIIi8f"
 LENS_WIRE_BYTES_EXTRAS = struct.calcsize(LENS_WIRE_FORMAT_EXTRAS)
-# Lens "Motion reaction": how much camera speed and turns move the drops (0 = the
-# legacy lens, which ignores camera motion so re-renders match).
 LENS_MOTION_MIN, LENS_MOTION_MAX = 0.0, 1.0
-# Wet ground: darkened, glossy ground with puddles and hero footstep ripples
-# (0 = off, the legacy env pass).
 WET_GROUND_MIN, WET_GROUND_MAX = 0.0, 1.0
 # Surface extras and their (low, high) ranges, in wire order. Each is written to the
 # saved JSON only while above 0, so older shots keep their bytes.
@@ -140,8 +124,6 @@ SURFACE_RANGES = {
     "wet_ground": (WET_GROUND_MIN, WET_GROUND_MAX),
 }
 
-# Hero tracks: the editor names the open replay's track store and the shot's time window.
-# The game fills the store whenever the replay plays and draws the window's tracks from it.
 TRAILS_WIRE_OFFSET = 2 * 1024 * 1024 + 59456
 TRAILS_WIRE_MAGIC = b"DLYTRLS2"
 TRAILS_WIRE_ABI = 2
@@ -157,10 +139,6 @@ TRACK_STORE_MAGIC = b"DLYTRK03"
 TRACK_STEP = 1.0 / 15.0
 TRACK_CELL_FORMAT = "<iI3f"
 
-# Atmosphere: an RGBA fog layer and a swapped sky, saved with the weather but independent
-# of its preset (both work with the weather Off). Every default is a no-op: a shot that
-# never touches them renders, saves and publishes exactly as before. Mirrors
-# native/include/dolly_atmosphere.hpp.
 FOG_COLOR_DEFAULT = (0.72, 0.78, 0.86)
 FOG_ALPHA_MIN, FOG_ALPHA_MAX = 0.0, 1.0
 FOG_START_MIN, FOG_START_MAX = 0.0, 20000.0
@@ -171,8 +149,6 @@ SKY_EXPOSURE_MIN, SKY_EXPOSURE_MAX = 0.1, 4.0
 SKY_TINT_DEFAULT = (1.0, 1.0, 1.0)
 SKY_DEFAULT = "off"
 SKY_CUSTOM = "custom"
-# Atmosphere fields and their defaults, in JSON order. Each is written only when it differs
-# from its default, so saved shots keep their bytes.
 ATMOSPHERE_DEFAULTS = {
     "fog_color": FOG_COLOR_DEFAULT, "fog_alpha": 0.0,
     "fog_start": FOG_START_DEFAULT, "fog_end": FOG_END_DEFAULT,
@@ -253,32 +229,25 @@ class WeatherSettings:
 
     @property
     def fog_on(self) -> bool:
-        """Whether the RGBA fog layer draws (any opacity above zero)."""
         return self.fog_alpha > 0.0
 
     @property
     def sky_on(self) -> bool:
-        """Whether the sky is swapped (a custom sky needs its image)."""
         return self.sky != SKY_DEFAULT and (self.sky != SKY_CUSTOM or bool(self.sky_path))
 
     @property
     def atmosphere_used(self) -> bool:
-        """Whether any atmosphere field differs from its default (it is then saved)."""
         return any(getattr(self, name) != default
                    for name, default in ATMOSPHERE_DEFAULTS.items())
 
     @property
     def lens_used(self) -> bool:
-        """Whether Lens Rain is on or any lens control (the Motion reaction
-        included) differs from its default; the weather block is then saved
-        even with the preset off, so the lens settings survive a save."""
         return (self.lens_rain or self.lens_motion_reaction > 0.0
                 or any(getattr(self, name) != default
                        for name, (_low, _high, default) in LENS_RANGES.items()))
 
     @property
     def tracks_shown(self) -> bool:
-        """Whether this weather draws hero tracks (a ground-cover preset with coating, or wet ground)."""
         return self.hero_tracks and ((self.preset in TRACK_PRESETS and self.coating > 0.0)
                                      or self.wet_ground > 0.0)
 
@@ -343,15 +312,12 @@ class WeatherSettings:
             _number(channel, "sky tint", 0.0, 1.0)
 
     def with_fog_reset(self) -> "WeatherSettings":
-        """The fog layer back to its defaults (off)."""
         return replace(self, **{name: ATMOSPHERE_DEFAULTS[name] for name in FOG_FIELDS})
 
     def with_sky_reset(self) -> "WeatherSettings":
-        """The map's own sky again, with the yaw and exposure at their defaults."""
         return replace(self, **{name: ATMOSPHERE_DEFAULTS[name] for name in SKY_FIELDS})
 
     def with_preset(self, preset: str) -> "WeatherSettings":
-        """The preset's defaults, keeping intensity, direction and the toggles."""
         if preset not in WEATHER_IDS:
             raise ValueError("Choose a weather preset from the library")
         speed, gusts, coating, ceiling = _PRESET_DEFAULTS[preset]
@@ -390,8 +356,6 @@ class WeatherSettings:
         fields = ("preset", "intensity", "wind_direction", "wind_speed", "gusts", "coating",
                   "height_ceiling", "build_up", "flake_size", "density", "hero_wakes",
                   "include_in_effects")
-        # Lens rain, hero tracks and quality came after the first weather shots: optional.
-        # The atmosphere (fog layer and sky) came later still, and is written only when used.
         optional = ("lens_rain", "hero_tracks", "quality") + tuple(LENS_RANGES) \
             + tuple(SURFACE_RANGES) + tuple(ATMOSPHERE_DEFAULTS)
         unknown = sorted(set(value) - set(fields) - set(optional))
@@ -429,7 +393,7 @@ class WeatherSettings:
                  (WIRE_FLAG_HIGH_QUALITY if self.quality == "high" else 0))
         name = map_name.encode("ascii") if map_name else b""
         if len(name) > 31 or not re.fullmatch(rb"[a-z0-9_]*", name):
-            name = b""  # the helper ignores a name it cannot use
+            name = b""
         if isinstance(start_tick, bool) or not isinstance(start_tick, int) \
                 or not 0 <= start_tick <= 0x7fffffff:
             raise ValueError("Weather start tick must be a nonnegative integer")
@@ -461,11 +425,6 @@ class WeatherSettings:
 
 
     def pack_atmosphere_wire(self, sequence: int, sky_file: str = "") -> bytes:
-        """The native atmosphere block (fog layer and sky).
-
-        ``sky_file`` is the image the game loads: the stock sky's cache file
-        (skybox.stock_cache_path) or the custom image; procedural skies need none.
-        """
         self.validate()
         from .skybox import sky_wire_choice
         kind, index = sky_wire_choice(self.sky) if self.sky_on else (ATMO_SKY_OFF, 0)
@@ -473,8 +432,6 @@ class WeatherSettings:
         if kind in (ATMO_SKY_STOCK, ATMO_SKY_CUSTOM):
             path = str(sky_file or "").encode("utf-8")
             if not path or len(path) >= ATMO_PATH_BYTES or 0 in path:
-                # No file yet (a stock cache still building) or one the game cannot
-                # open: it keeps the map's sky and still draws the fog.
                 kind, index, path = ATMO_SKY_OFF, 0, b""
         flags = ((ATMO_FLAG_FOG if self.fog_on else 0) |
                  (ATMO_FLAG_SKY if kind != ATMO_SKY_OFF else 0) |
@@ -526,12 +483,10 @@ WEATHER_OFF = WeatherSettings()
 
 
 def preset_settings(preset: str) -> WeatherSettings:
-    """A fresh preset at its defaults."""
     return WEATHER_OFF.with_preset(preset)
 
 
 def legacy_particle_weather(particle_preset: str, intensity: float) -> WeatherSettings | None:
-    """The weather that replaces a retired particle preset, or None to keep it."""
     preset = LEGACY_PARTICLE_WEATHER.get(particle_preset)
     if preset is None:
         return None
@@ -545,9 +500,6 @@ def preset_label(preset: str) -> str:
 
 def pack_trails_wire(sequence: int, *, store_path: str = "", window_start: float = 0.0,
                      window_end: float = 0.0, replay: str = "") -> bytes:
-    """The native hero tracks block: the open replay's track store (empty: none), the replay
-    it belongs to (the game keeps and draws tracks only while it plays that replay) and the
-    shot's replay time window [window_start, window_end] in seconds."""
     data = str(store_path).encode("utf-8") if store_path else b""
     if len(data) >= TRAILS_PATH_BYTES or 0 in data:
         raise ValueError("The hero track store path is too long for the game to open")
@@ -563,13 +515,11 @@ def pack_trails_wire(sequence: int, *, store_path: str = "", window_start: float
 
 
 def hero_paths_directory() -> Path:
-    """Where hero track stores are kept, beside the game's map grids."""
     base = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
     return Path(base) / "DeadlockDolly" / "hero-paths"
 
 
 def hero_track_store(replay: str) -> Path:
-    """The track store of one replay (a separate file; the replay is never changed)."""
     digest = hashlib.sha256(str(replay).encode("utf-8")).hexdigest()[:16]
     return hero_paths_directory() / f"{digest}.tracks"
 
@@ -586,7 +536,6 @@ def read_track_store(path: Path) -> tuple[list[tuple[float, float]],
 def read_track_store_all(path: Path) -> tuple[list[tuple[float, float]],
                                               list[tuple[int, int, float, float, float]],
                                               list[tuple[int, int, float, float, float]]]:
-    """A track store's seen time ranges, hero cells, and chess-piece cells."""
     data = Path(path).read_bytes()
     if len(data) < 16 or data[:8] not in (TRACK_STORE_MAGIC_V2, TRACK_STORE_MAGIC):
         raise ValueError("Not a hero track store")
@@ -615,7 +564,6 @@ def read_track_store_all(path: Path) -> tuple[list[tuple[float, float]],
 
 
 def track_ranges(path: Path) -> list[tuple[float, float]]:
-    """Only the seen time ranges of a track store (none for a missing or bad file)."""
     try:
         with open(path, "rb") as stream:
             head = stream.read(16)
@@ -631,8 +579,6 @@ def track_ranges(path: Path) -> list[tuple[float, float]]:
 
 
 def track_coverage(ranges, start: float, end: float) -> float:
-    """How much of [start, end] the seen ranges cover (0..1); within half a second counts as
-    all (playback stops just short of a shot's end)."""
     if end <= start:
         return 1.0
     covered = sum(max(0.0, min(b, end) - max(a, start)) for a, b in ranges)
@@ -640,7 +586,6 @@ def track_coverage(ranges, start: float, end: float) -> float:
 
 
 def track_covered_until(ranges, start: float) -> float:
-    """The end of the seen range running on from ``start`` (``start`` when none does)."""
     until = start
     for a, b in sorted(ranges):
         if a <= until + TRACK_STEP and b > until:

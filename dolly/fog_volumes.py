@@ -100,11 +100,6 @@ def source_basis(angles: tuple[float, float, float] | list[float]) -> tuple[
     tuple[float, float, float],
     tuple[float, float, float],
 ]:
-    """Orthonormal Source (forward, left, up) basis from (pitch, yaw, roll) degrees.
-
-    Matches ``dolly::scene_sandbox::build_transform`` so CPU and HLSL SDF
-    evaluations agree bit-for-bit on rotated fog boxes.
-    """
     pitch = math.radians(float(angles[0]))
     yaw = math.radians(float(angles[1]))
     roll = math.radians(float(angles[2]))
@@ -126,7 +121,6 @@ def _smoothstep(edge0: float, edge1: float, x: float) -> float:
 
 @dataclass
 class FogVolume:
-    """One authored localized fog volume."""
 
     shape: str = FOG_DEFAULT_SHAPE
     position: list[float] = field(default_factory=lambda: [0.0, 0.0, 0.0])
@@ -243,7 +237,6 @@ class FogVolume:
 
     @classmethod
     def from_placed_object(cls, obj) -> "FogVolume":
-        """Reconstruct a ``FogVolume`` from a Stage ``PlacedObject``."""
         if not getattr(obj, "is_fog_volume", False):
             raise ValueError("PlacedObject is not a fog volume")
         hx = float(obj.radius)
@@ -269,11 +262,6 @@ class FogVolume:
 
 
 def evaluate_sdf_density(volume: FogVolume, point: tuple[float, float, float] | list[float]) -> float:
-    """Reference analytic SDF density at ``point`` (mirrors C++ and HLSL).
-
-    Returns 0.0 outside the volume or when hidden/zero-density, and up to
-    ``volume.density`` inside with soft edge and vertical height falloff.
-    """
     if not volume.visible or volume.density <= 0.0:
         return 0.0
     hx = max(volume.half_extents[0] * volume.scale, 1.0)

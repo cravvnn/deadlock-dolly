@@ -56,8 +56,6 @@ MAX_USER_FAVORITES = 4096
 CATEGORIES = ("Abilities", "Weapons", "Environment", "Items", "NPC")
 CATEGORY_FILTERS = ("All", "Favorites") + CATEGORIES
 
-# Curated effects that read well on a stage, each checked against the stock
-# archive; one a build drops is simply no longer a favorite.
 FAVORITES = (
     "particles/abilities/dynamo/dynamo_singularity.vpcf",
     "particles/abilities/haze/haze_invis_smoke_bomb.vpcf",
@@ -75,8 +73,6 @@ FAVORITES = (
     "particles/burning_fx/burning_character.vpcf",
     "particles/template/template_water_splash_vertical_burst.vpcf",
 )
-# Curated favorites shown under a plainer label (and category) than their path
-# gives; the template folder is otherwise hidden, so only these come from it.
 FAVORITE_LABELS = {
     "particles/template/template_water_splash_vertical_burst.vpcf": ("Water splash",
                                                                      "Environment"),
@@ -105,7 +101,6 @@ _MAX_EFFECTS = 200_000
 
 @dataclass(frozen=True)
 class ParticleRow:
-    """One catalog row; ``path`` is the source ``.vpcf`` path."""
     id: int
     category: str
     favorite: bool
@@ -135,14 +130,11 @@ class ParticleCatalog:
 
 
 def default_cache_dir() -> Path:
-    """``DOLLY_PARTICLE_CATALOG_DIR``, else the Scene sandbox cache folder."""
     forced = os.environ.get(CATALOG_DIR_ENV)
     return Path(forced) if forced else vpk_models.default_cache_dir()
 
 
 def is_stageable(entry: str) -> bool:
-    """True for a compiled stock effect that belongs in the browser (before
-    the child collapse)."""
     if not isinstance(entry, str) or not entry.endswith(_COMPILED) or len(entry) > 255:
         return False
     pure = PurePosixPath(entry)
@@ -158,9 +150,6 @@ def is_stageable(entry: str) -> bool:
 
 
 def standalone(entries) -> list[str]:
-    """The stageable compiled entries that are not a child of a sibling
-    effect (``x_ring`` beside ``x`` in one folder). Curated favorites are
-    always kept, and non-stageable entries never suppress stageable ones."""
     stageable = [entry for entry in entries if is_stageable(entry)]
     present = set(stageable)
     result = []
@@ -187,14 +176,12 @@ def category_for(path: str) -> str:
 
 
 def display_name(path: str) -> str:
-    """The browser label: a curated favorite's own label, else from its path."""
     if path in FAVORITE_LABELS:
         return FAVORITE_LABELS[path][0]
     return stage_fx.display_name(path)
 
 
 def scan(vpk_path) -> ParticleCatalog:
-    """Walk the stock VPK directory tree and build the catalog (no payload read)."""
     vpk = Path(vpk_path)
     if vpk.name.casefold() != vpk_models.STOCK_VPK_NAME:
         raise ValueError("The effect catalog reads only the stock pak01_dir.vpk")
@@ -212,7 +199,6 @@ def scan(vpk_path) -> ParticleCatalog:
 
 def search(catalog: ParticleCatalog, query: str = "", category: str | None = None,
            *, limit: int | None = None) -> list[ParticleRow]:
-    """Every whitespace token in the name or path, inside one category filter."""
     if category is not None and category not in CATEGORY_FILTERS:
         raise ValueError("Unknown effect category")
     tokens = str(query or "").casefold().split()
@@ -254,7 +240,6 @@ def write_index(catalog: ParticleCatalog, cache_dir=None) -> Path:
 
 
 def read_index(cache_dir=None) -> ParticleCatalog | None:
-    """Parse ``vpk_particles.idx``; ``None`` when missing or malformed."""
     root = Path(cache_dir) if cache_dir is not None else default_cache_dir()
     try:
         text = (root / INDEX_NAME).read_bytes().decode("utf-8")
@@ -284,12 +269,10 @@ def read_index(cache_dir=None) -> ParticleCatalog | None:
     return ParticleCatalog(header[5], size, mtime_ns, tuple(rows))
 
 
-# -- persistent user favorites -------------------------------------------------
 _FAVORITES_GUARD = threading.Lock()
 
 
 def _favorite_paths(value) -> frozenset[str]:
-    """A bounded, validated ``.vpcf`` path set from one JSON list (never raises)."""
     if not isinstance(value, list):
         return frozenset()
     return frozenset(item for item in value[:MAX_USER_FAVORITES]
@@ -297,8 +280,6 @@ def _favorite_paths(value) -> frozenset[str]:
 
 
 def read_user_favorites(cache_dir=None) -> tuple[frozenset[str], frozenset[str]]:
-    """The user's ``(added, removed)`` effect overrides; a corrupt or missing
-    file is empty."""
     root = Path(cache_dir) if cache_dir is not None else default_cache_dir()
     try:
         document = json.loads((root / USER_FAVORITES_NAME).read_bytes().decode("utf-8"))
@@ -311,7 +292,6 @@ def read_user_favorites(cache_dir=None) -> tuple[frozenset[str], frozenset[str]]
 
 
 def write_user_favorites(added, removed, cache_dir=None) -> Path:
-    """Atomically write the bounded effect overrides; returns the file path."""
     def clean(values):
         return sorted({value for value in values or ()
                        if isinstance(value, str) and stage_fx.valid_path(value)})
@@ -326,7 +306,6 @@ def write_user_favorites(added, removed, cache_dir=None) -> Path:
 
 
 def _favorite_state(path: str, added, removed) -> bool:
-    """``(FAVORITES | added) - removed`` for one catalog path."""
     return (path in _FAVORITE_SET or path in added) and path not in removed
 
 
@@ -340,8 +319,6 @@ def _apply_favorite_sets(catalog: ParticleCatalog, added, removed) -> ParticleCa
 
 
 def apply_user_favorites(catalog: ParticleCatalog, cache_dir=None) -> ParticleCatalog:
-    """``catalog`` with the persisted favorite overrides applied. Overrides for
-    effects this catalog lacks are ignored; row order and ids never change."""
     if not isinstance(catalog, ParticleCatalog):
         raise ValueError("Expected a stock effect catalog")
     added, removed = read_user_favorites(cache_dir)
@@ -349,13 +326,6 @@ def apply_user_favorites(catalog: ParticleCatalog, cache_dir=None) -> ParticleCa
 
 
 def toggle_favorite(effect_path, cache_dir=None) -> bool:
-    """Toggle one catalog effect's favorite bit and rewrite the native index.
-
-    Returns the new favorite state. The index must already exist (Browse FX
-    lists it). ``user_fx_favorites.json`` and ``vpk_particles.idx`` are
-    rewritten atomically with the exact same rows, ids and order; only the
-    row's favorite bit changes.
-    """
     if not isinstance(effect_path, str) or not stage_fx.valid_path(effect_path):
         raise ValueError("Choose an effect from the stock catalog")
     root = Path(cache_dir) if cache_dir is not None else default_cache_dir()
@@ -366,11 +336,8 @@ def toggle_favorite(effect_path, cache_dir=None) -> bool:
         row = next((row for row in catalog.rows if row.path == effect_path), None)
         if row is None:
             raise ValueError("Choose an effect from the stock catalog")
-        # Flip the star the popup shows (the index's bit).
         added, removed = read_user_favorites(root)
         favorite = not row.favorite
-        # Minimal overrides: a curated effect is only ever "removed", any
-        # other only ever "added".
         curated = effect_path in _FAVORITE_SET
         added, removed = added - {effect_path}, removed - {effect_path}
         if favorite and not curated:
@@ -385,8 +352,6 @@ def toggle_favorite(effect_path, cache_dir=None) -> bool:
 
 
 def ensure_catalog(vpk_path, *, cache_dir=None, force: bool = False) -> ParticleCatalog:
-    """The catalog for ``vpk_path`` (any path ``vpk_models.resolve_vpk``
-    understands), rescanned and rewritten only when the VPK changed."""
     vpk = vpk_models.resolve_vpk(vpk_path)
     if vpk is None:
         raise ValueError("Choose the Deadlock installation to browse its stock effects")

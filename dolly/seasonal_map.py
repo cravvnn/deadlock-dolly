@@ -40,7 +40,6 @@ from . import panorama_assets
 
 LOG = logging.getLogger(__name__)
 
-# ConVars applied when Classic map (no snow) is active, and their stock defaults.
 SNOW_DISABLE_CVARS: dict[str, int] = {
     "r_citadel_snow": 0,
     "citadel_snow_footstep_material_enable": 0,
@@ -50,7 +49,6 @@ SNOW_DEFAULT_CVARS: dict[str, int] = {
     "citadel_snow_footstep_material_enable": 1,
 }
 
-# Winter skybox -> stock dusk/sunset skybox (read locally from user's pak01_dir.vpk).
 SKYBOX_OVERRIDES: dict[str, str] = {
     "materials/skybox/dl_midtown_winter_01.vmat_c": "materials/skybox/dl_midtown_dusk_02.vmat_c",
     "materials/skybox/sky_dl_hideout_storm_01.vmat_c": "materials/skybox/sky_dl_hideout_sunset_clouds_01.vmat_c",
@@ -66,7 +64,6 @@ PRE_WINTER_MANIFEST_ID = "8818466619659317815"
 PRE_WINTER_MAPS: tuple[str, ...] = ("dl_midtown.vpk", "dl_hideout.vpk")
 PRE_WINTER_FILELIST: tuple[str, ...] = tuple(f"game/citadel/maps/{name}" for name in PRE_WINTER_MAPS)
 
-# Pinned official SteamRE/DepotDownloader 3.4.0 Windows x64 self-contained release.
 DEPOT_DOWNLOADER_VERSION = "3.4.0"
 DEPOT_DOWNLOADER_URL = (
     "https://github.com/SteamRE/DepotDownloader/releases/download/"
@@ -84,7 +81,6 @@ _QR_PROMPT = "use the steam mobile app to sign in with this qr code"
 
 
 def cache_root(base_dir: str | os.PathLike[str] | None = None) -> Path:
-    """Per-user cache directory for seasonal map assets and helper tools."""
     if base_dir is not None:
         return Path(base_dir)
     local = os.environ.get("LOCALAPPDATA")
@@ -171,7 +167,6 @@ def is_valid_vpk(path: str | os.PathLike[str]) -> bool:
 def cached_maps(base_dir: str | os.PathLike[str] | None = None,
                 *,
                 game_path: str | os.PathLike[str] | None = None) -> dict[str, Path]:
-    """Return ``{filename: path}`` for valid cached pre-winter map VPKs."""
     found: dict[str, Path] = {}
     for folder in _candidate_cache_dirs(base_dir, game_path=game_path):
         for name in PRE_WINTER_MAPS:
@@ -186,7 +181,6 @@ def cached_maps(base_dir: str | os.PathLike[str] | None = None,
 def cache_status(base_dir: str | os.PathLike[str] | None = None,
                  *,
                  game_path: str | os.PathLike[str] | None = None) -> dict:
-    """Summarize whether the pre-winter map cache is complete."""
     found = cached_maps(base_dir, game_path=game_path)
     missing = [name for name in PRE_WINTER_MAPS if name not in found]
     total_bytes = sum(path.stat().st_size for path in found.values())
@@ -204,7 +198,6 @@ def cache_status(base_dir: str | os.PathLike[str] | None = None,
 def clear_cache(base_dir: str | os.PathLike[str] | None = None,
                 *,
                 game_path: str | os.PathLike[str] | None = None) -> int:
-    """Delete cached pre-winter map VPK files. Returns number of files removed."""
     removed = 0
     for folder in _candidate_cache_dirs(base_dir, game_path=game_path):
         for name in PRE_WINTER_MAPS:
@@ -268,11 +261,6 @@ def _pack_inline_vpk(entries: dict[str, bytes]) -> bytes:
 
 def build_skybox_override_vpk(stock_vpk_path: str | os.PathLike[str],
                               destination: str | os.PathLike[str]) -> list[str]:
-    """Pack stock dusk/sunset skyboxes under the winter skybox paths at ``destination``.
-
-    Reads only from the user's installed stock ``pak01_dir.vpk``; returns the
-    list of overridden virtual paths written (empty if none were available).
-    """
     stock_index = Path(stock_vpk_path)
     sources = sorted(set(SKYBOX_OVERRIDES.values()))
     available = panorama_assets.list_vpk_entries(stock_index, prefixes=("materials/skybox/",), suffixes=(".vmat_c",))
@@ -292,7 +280,6 @@ def build_skybox_override_vpk(stock_vpk_path: str | os.PathLike[str],
 
 
 def _link_or_copy(source: Path, destination: Path) -> str:
-    """Hardlink ``source`` to ``destination`` when on the same volume, else copy."""
     destination.parent.mkdir(parents=True, exist_ok=True)
     if destination.exists():
         destination.unlink()
@@ -350,7 +337,6 @@ def ensure_depot_downloader(*,
                             base_dir: str | os.PathLike[str] | None = None,
                             on_status=None,
                             cancel_event: threading.Event | None = None) -> Path:
-    """Ensure the pinned SteamRE DepotDownloader binary is cached and verified."""
     exe = depot_downloader_path(base_dir)
     if exe.is_file() and _plain_path(exe):
         if _sha256_file(exe) == DEPOT_DOWNLOADER_EXE_SHA256:
@@ -408,7 +394,6 @@ def parse_qr_lines(raw_lines: list[bytes]) -> list[list[bool]] | None:
             text = clean.decode("utf-8")
         except UnicodeDecodeError:
             text = clean.decode("cp437", errors="replace")
-        # Every QR row uses only spaces and block chars (\u2588 / \u2580 / \u2584).
         if not text or any(ch not in (" ", "\u2588", "\u2580", "\u2584") for ch in text):
             return None
         decoded.append(text)
@@ -418,17 +403,12 @@ def parse_qr_lines(raw_lines: list[bytes]) -> list[list[bool]] | None:
     if width < 42 or width % 2 != 0 or any(len(line) != width for line in decoded):
         return None
 
-    # Convert each 2-char cell to dark (True) or light (False).
-    # Note: DepotDownloader prints inverted blocks on dark terminals (block=white
-    # quiet zone or block=dark module). Detect polarity from the outer quiet zone!
     grid: list[list[bool]] = [
         [line[col:col + 2] != "  " for col in range(0, width, 2)]
         for line in decoded
     ]
-    # In a valid QR code, the border (quiet zone) is ALWAYS light (False).
     if grid[0][0]:
         grid = [[not cell for cell in row] for row in grid]
-    # Trim all-light outer quiet-zone rows/cols so we get the exact NxN QR core.
     rows_with_ink = [r for r, row in enumerate(grid) if any(row)]
     if not rows_with_ink:
         return None
@@ -462,13 +442,6 @@ def download_pre_winter_maps(*,
                              on_qr=None,
                              on_progress=None,
                              cancel_event: threading.Event | None = None) -> dict:
-    """Download build 6899 Midtown + Hideout maps into Dolly's cache via Steam QR.
-
-    Callbacks (all optional, invoked from the worker thread):
-    - ``on_status(message: str)``
-    - ``on_qr(matrix: list[list[bool]])`` — square QR matrix ready to display
-    - ``on_progress(fraction: float, detail: str)`` — ``0.0 .. 1.0``
-    """
     exe = ensure_depot_downloader(base_dir=base_dir, on_status=on_status, cancel_event=cancel_event)
     dest_dir = maps_cache_dir(base_dir, game_path=game_path)
     dest_dir.mkdir(parents=True, exist_ok=True)
@@ -499,7 +472,6 @@ def download_pre_winter_maps(*,
             creationflags=flags,
         )
 
-        # Watch cancel_event in a tiny helper thread so blocking readline unblocks immediately.
         stop_watch = threading.Event()
         if cancel_event is not None:
             def _cancel_watcher():
@@ -539,7 +511,6 @@ def download_pre_winter_maps(*,
                 if collecting_qr:
                     if _is_qr_row_bytes(raw_line):
                         qr_buffer.append(raw_line)
-                        # DepotDownloader emits a square N-row QR block (2*N chars wide).
                         try:
                             sample = qr_buffer[0].rstrip(b"\r\n").decode("utf-8")
                         except UnicodeDecodeError:
@@ -578,7 +549,6 @@ def download_pre_winter_maps(*,
                     name = rel.rsplit("/", 1)[-1]
                     if pct >= 99.9:
                         completed_files.add(name)
-                    # DepotDownloader prints cumulative depot progress (0..100%).
                     if callable(on_progress):
                         on_progress(pct / 100.0, f"Downloading {name} ({pct:.1f}%)")
                     if callable(on_status):
@@ -607,7 +577,6 @@ def download_pre_winter_maps(*,
             detail = last_error_line or f"DepotDownloader exited with code {proc.returncode}."
             raise RuntimeError(f"Could not download pre-winter maps: {detail}")
 
-        # Verify both expected VPKs arrived and have valid VPK headers.
         out_maps = stage_dir / "out" / "game" / "citadel" / "maps"
         staged: dict[str, Path] = {}
         for name in PRE_WINTER_MAPS:

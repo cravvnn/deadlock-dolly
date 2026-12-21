@@ -16,10 +16,7 @@ VIDEO_STATES = ("idle", "starting", "recording", "finalizing", "completed", "can
 COMMANDS = {"start_video": 1, "stop_video": 2, "cancel_video": 3,
             "configure_reshade": 4, "disable_reshade": 5, "toggle_reshade": 6,
             "start_source_audio": 7, "stop_source_audio": 8, "silence_ui": 9}
-# Encoder values match native dolly::video::Encoder.
 ENCODERS = ("media_foundation", "ffmpeg")
-# Codec values match native dolly::video::Codec. libx264/libx265 require a GPL
-# FFmpeg build; the LGPL build documents which entries are actually present.
 CODECS = ("auto", "h264_nvenc", "hevc_nvenc", "h264_mf", "libx264", "libx265",
           "h264_qsv", "hevc_qsv", "h264_amf", "hevc_amf", "lossless")
 
@@ -29,7 +26,6 @@ def _path(value: str, required: bool = False) -> bytes:
         raise ValueError("Media path must be text without control characters")
     if required and not value:
         raise ValueError("Choose a media path")
-    # The native consumer is always Windows; drive-relative paths are unsafe.
     if value and (not ntpath.isabs(value) or not ntpath.splitdrive(value)[0]):
         raise ValueError("Choose an absolute Windows media path")
     encoded = value.encode("utf-16-le")
@@ -38,8 +34,6 @@ def _path(value: str, required: bool = False) -> bytes:
     return encoded + b"\0\0"
 
 
-# Which plate a recording pass produces, for native passes that differ per plate
-# (weather, lens effects). Index = native video::Plate; 0 is an older editor.
 PLATES = ("unspecified", "color", "world", "players", "effects_black", "effects_white", "depth")
 
 
@@ -109,15 +103,10 @@ def pack_command(sequence, command, *, path="", config_path="", fps=60, bitrate=
         raise ValueError("Shutter angle must be 90, 180 or 360 degrees")
     if shutter_samples > 1 and (command != "start_video" or not fixed_step or camera_only):
         raise ValueError("Motion blur requires a fixed-step video recording")
-    # Bits 11..13: motion blur samples code; 14..15: shutter angle code (B-18).
-    # Without motion blur the angle code is forced to 0, so a remembered UI
-    # angle never changes the bytes of a no-blur command.
     blur = 0
     if shutter_samples > 1:
         blur = (shutter.samples_code(shutter_samples) << 11
                 | shutter.angle_code(shutter_angle_deg) << 14)
-    # Bits 7..9: the plate this pass records (PLATES index).
-    # Bit 10: exclude lens rain and ReShade on the World plate.
     reserved = ((1 if fixed_step else 0) | (2 if depth else 0) | (4 if depth_exr else 0)
                 | (8 if shot_only else 0) | (16 if white_clear else 0) | (32 if camera_track else 0)
                 | (64 if camera_only else 0) | (PLATES.index(plate) << 7)

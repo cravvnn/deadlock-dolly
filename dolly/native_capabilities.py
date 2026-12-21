@@ -43,7 +43,7 @@ def available(report, feature):
     if feature not in ('camera', 'follow'):
         raise ValueError('Unknown native capability: ' + str(feature))
     if report is None:
-        return True  # Older verified helpers refused startup on these failures.
+        return True
     if 'error' in report:
         return False
     core = report['camera_core']['state'] == 'ready'
@@ -63,10 +63,6 @@ def select_fog_volume_backend(
     definitions=None,
     force_fallback=False,
 ):
-    """Choose the localized fog volume backend: native env_volumetric_fog_volume first,
-    falling back gracefully to DX11 SDF volume raymarching whenever the active build is
-    not pinned/verified or the native capability is unavailable.
-    """
     from .definitions import fog_volume_profile_for
 
     if force_fallback:
@@ -110,8 +106,6 @@ def select_fog_volume_backend(
     }
 
 
-# Live replay stream swap results, written by the bridge into the replay ring's
-# client_status field (native/include/dolly_replay_stream.hpp, enum Gate).
 REPLAY_STREAM_GATES = {
     0: 'none', 1: 'attached', 2: 'detached',
     10: 'not_armed', 11: 'engine_unreviewed', 12: 'player_vtable', 13: 'demo_name',
@@ -121,5 +115,4 @@ REPLAY_STREAM_GATES = {
 
 
 def replay_stream_gate(code):
-    """Name of a replay stream swap result; unknown codes are reported as such."""
     return REPLAY_STREAM_GATES.get(int(code), 'unknown')

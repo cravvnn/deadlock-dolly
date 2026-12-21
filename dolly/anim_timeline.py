@@ -76,7 +76,6 @@ POSITION_LIMIT = 1_000_000.0
 ANGLE_LIMIT = 100_000.0
 SCALE_RANGE = (0.05, 20.0)
 INTENSITY_RANGE = (0.0, 100.0)
-# Two keys of one item closer than this are the same key (a capture replaces).
 SAME_TIME = 1e-3
 
 EASINGS = ("linear", "smooth", "step")
@@ -101,9 +100,6 @@ HOLD_LEAD = 1e-4
 STRIP_LOOP = 1
 STRIP_IN_PLACE = 2
 STRIP_MASKS = ("full", "upper", "lower", "arms", "head")
-# The regions that move the legs (native anim::strip_drives_legs): only a strip
-# with one of these owns the feet, so adding it turns Pin feet off. An upper
-# body, arms or head strip (a wave, a face clip) keeps Pin feet.
 LEG_STRIP_MASKS = ("full", "lower")
 STRIP_MASK_SHIFT = 2
 STRIP_MASK_BITS = 0x7 << STRIP_MASK_SHIFT
@@ -113,7 +109,6 @@ STRIP_WEIGHT_BITS = 0xFF << STRIP_WEIGHT_SHIFT
 MOVE_LIGHT = 1
 MOVE_HIDDEN = 2
 
-# The pose layers a pose key keeps from a character's rig_pose.
 POSE_LAYERS = ("controls", "bones", "ik", *rig_pose.DETAIL_GROUPS, *rig_pose.ROOT_FIELDS)
 
 HEADER = struct.Struct("<8s8I2f")
@@ -142,8 +137,6 @@ OUTER_CONE_RANGE = (1.0, 89.5)
 SHAPE_DEFAULTS = {"radius": 640.0, "inner_cone": 22.0, "outer_cone": 42.0}
 SOFTNESS_RANGE = (0.0, 1.0)
 
-
-# -- validation -----------------------------------------------------------------
 
 def _finite(value, label):
     if isinstance(value, bool) or not isinstance(value, (int, float)) \
@@ -185,8 +178,6 @@ def _easing(value, label):
     return value
 
 
-# Round half up on both sides (the native side uses floor(v + 0.5)). The y grid
-# keeps to steps 1..254 so every grid point lies inside -0.5..1.5.
 def _grid_x(x):
     return int(math.floor(min(1.0, max(0.0, x)) * 127.0 + 0.5))
 
@@ -221,7 +212,6 @@ def pack_bezier(handles) -> int:
 
 
 def unpack_bezier(word):
-    """The handles of a Bezier easing word, or ``None`` for a preset word."""
     if word & 0xC0000000 != EASING_BEZIER:
         return None
     return quantize_bezier([_from_grid_x(word & 0x7F), _from_grid_y(word >> 7 & 0xFF),
@@ -244,7 +234,6 @@ def _vector(value, limit, label):
 
 
 def pose_layers(pose) -> dict:
-    """The pose layers of one ``rig_pose`` (what a pose key stores)."""
     pose = rig_pose.validate(pose or {})
     return rig_pose.validate({name: pose[name] for name in POSE_LAYERS if name in pose})
 
@@ -267,8 +256,6 @@ def _clip(value, label):
         result["path"] = path
     result["start_s"] = _time(value.get("start_s", 0.0), f"{label} start")
     length = value.get("duration_s", 1.0)
-    # A left-edge trim sent through float32 can land a hair under the floor
-    # (0.04999995 for 0.05); that is the minimum length, not an error.
     if isinstance(length, (int, float)) and not isinstance(length, bool) \
             and math.isfinite(length) and STRIP_MIN - 1e-5 <= length < STRIP_MIN:
         length = STRIP_MIN
@@ -318,7 +305,6 @@ def _pose_key(value, label):
 
 
 def _key_bezier(result, value, label):
-    """Custom handles replace the easing preset, which reads as ``smooth``."""
     if value.get("bezier") is not None:
         result["bezier"] = _bezier(value["bezier"], label)
         result["easing"] = "smooth"
@@ -374,7 +360,6 @@ def _no_twins(keys, label):
 
 
 def validate(value, label: str = "Anim timeline") -> dict:
-    """A normalized copy of ``value``; ``{}`` when it holds no track."""
     if value is None or value == {}:
         return {}
     if not isinstance(value, dict) \
@@ -418,8 +403,6 @@ def is_empty(timeline) -> bool:
 
 
 def has_tracks(timeline) -> bool:
-    """Whether the timeline holds at least one clip strip, pose or move key
-    or Stage FX cue."""
     try:
         return not is_empty(timeline)
     except ValueError:
@@ -427,15 +410,12 @@ def has_tracks(timeline) -> bool:
 
 
 def settings(timeline) -> tuple[float, bool]:
-    """``(duration_s, loop)`` of a validated (possibly empty) timeline."""
     timeline = timeline or {}
     return (float(timeline.get("duration_s", DURATION_DEFAULT)),
             bool(timeline.get("loop", True)))
 
 
 def idle_settings(timeline) -> tuple[float, bool]:
-    """``(duration_s, loop)`` an empty timeline publishes: the session values
-    a ``{"duration_s", "loop"}`` dict carries (validated), else the defaults."""
     timeline = timeline if isinstance(timeline, dict) else {}
     duration = round(_ranged(timeline.get("duration_s", DURATION_DEFAULT), DURATION_MIN,
                              DURATION_MAX, "Timeline duration"), 4) + 0.0
@@ -446,9 +426,6 @@ PLAYBACK_END_MIN = 1e-3
 
 
 def content_end(timeline) -> float:
-    """Where the animation ends: the latest clip end, pose or move key or
-    Stage FX cue end, in ``[0, duration_s]`` (0 for an empty timeline).
-    Mirrors ``anim::content_end`` (whose timeline carries the cues' end)."""
     timeline = timeline or {}
     duration, _ = settings(timeline)
     end = 0.0
@@ -463,20 +440,13 @@ def content_end(timeline) -> float:
 
 
 def end_time(timeline) -> float:
-    """The latest end of any track (clips, keys and Stage FX cues), clamped
-    to the duration: what Play stops at once the timeline has content."""
     return content_end(timeline)
 
 
 def playback_end(timeline) -> float:
-    """The span Play repeats (Loop on) or stops at (Loop off): the content
-    end, or the whole duration while the content ends at 0 s. Mirrors
-    ``anim::playback_end``."""
     end = content_end(timeline)
     return end if end > PLAYBACK_END_MIN else settings(timeline)[0]
 
-
-# -- editing --------------------------------------------------------------------
 
 def _base(timeline, duration=None, loop=None):
     result = copy.deepcopy(validate(timeline)) or {}
@@ -491,17 +461,11 @@ def _finish(result):
 
 
 def set_duration(timeline, seconds) -> dict:
-    """A new duration; an empty timeline stays empty (nothing to keep)."""
     seconds = round(_ranged(seconds, DURATION_MIN, DURATION_MAX, "Timeline duration"), 4) + 0.0
     return _finish(_base(timeline, duration=seconds))
 
 
 def retime(timeline, factor) -> dict:
-    """The timeline with every time scaled by ``factor`` (a corrected replay
-    tick rate): its duration, clip strip starts and lengths, and pose and move
-    key times and the Stage FX cues' starts and lengths. Clip trims and speeds
-    are clip seconds and stay. Raises
-    ValueError (nothing changes) when a scaled value leaves its range."""
     factor = _finite(factor, "Retime factor")
     if factor <= 0:
         raise ValueError("Retime factor must be positive")
@@ -542,9 +506,6 @@ def retime(timeline, factor) -> dict:
 
 
 def set_fx(timeline, cues) -> dict:
-    """The timeline with its Stage FX cue list replaced. The duration grows to
-    the next whole second past the latest cue end (as + Chain grows it), so a
-    cue dropped near the end still plays whole."""
     result = _base(timeline)
     cues = stage_fx.validate(cues)
     if cues:
@@ -559,7 +520,6 @@ def set_fx(timeline, cues) -> dict:
 
 
 def set_constraints(timeline, constraints) -> dict:
-    """The timeline with its Stage constraint list replaced."""
     result = _base(timeline)
     items = stage_constraints.validate(constraints)
     if items:
@@ -578,7 +538,6 @@ def set_loop(timeline, loop) -> dict:
 
 
 def strip_drives_legs(mask) -> bool:
-    """Whether a clip strip with body ``mask`` (``None`` is full) moves the legs."""
     return (mask or "full") in LEG_STRIP_MASKS
 
 
@@ -607,7 +566,6 @@ def decode_strip_flags(flags: int) -> dict:
 
 def add_strip(timeline, uid, clip_id, start, length, *, path=None, trim_in=0.0, speed=1.0,
               loop=True, in_place=True, mask=None, additive=None, weight=None) -> tuple[dict, int]:
-    """Append a clip strip; returns the timeline and the new strip's index."""
     result = _base(timeline)
     strip = {"uid": uid, "clip_id": clip_id, "start_s": start, "duration_s": length,
              "trim_in_s": trim_in, "speed": speed, "loop": loop, "in_place": in_place}
@@ -655,14 +613,11 @@ def update_strip(timeline, index, *, start=None, length=None, trim_in=None, spee
     return _finish(result)
 
 
-# -- clipboard (the Anim dock's Ctrl+C / Ctrl+V / Ctrl+D) ----------------------
-
 CLIPBOARD_LISTS = ("clips", "poses", "moves")
 DUPLICATE_NUDGE = 0.25
 
 
 def item_span(name, item) -> tuple[float, float]:
-    """``(start, end)`` of a clip strip (``"clips"``) or a key (its time twice)."""
     if name == "clips":
         start = float(item["start_s"])
         return start, start + float(item["duration_s"])
@@ -671,9 +626,6 @@ def item_span(name, item) -> tuple[float, float]:
 
 
 def paste_offset(spans, target, duration, *, grow=False) -> float:
-    """The shift that moves a group of ``(start, end)`` spans to start at
-    ``target``: kept inside ``[0, duration]`` while the group fits (``grow``
-    only keeps it inside ``[0, DURATION_MAX]``, the timeline growing to fit)."""
     if not spans:
         return 0.0
     first = min(start for start, _end in spans)
@@ -727,7 +679,6 @@ def paste_items(timeline, items, offset, *, grow=False) -> dict:
 
 
 def chain_blend(blend, previous_length, length) -> float:
-    """The crossfade + Chain gives a strip: ``min(blend, 40 % of either strip)``."""
     values = [float(v) for v in (blend, previous_length, length)]
     if not all(math.isfinite(v) for v in values):
         return 0.0
@@ -736,9 +687,6 @@ def chain_blend(blend, previous_length, length) -> float:
 
 
 def _chain_anchor(strips, at_time):
-    """The strip a playhead chain follows: the latest-ending strip under
-    ``at_time``, carried along any strips that touch or overlap it so a chain
-    run is never split. ``None`` when ``at_time`` sits in a gap."""
     hit = None
     for index, strip in strips:
         if strip["start_s"] - 1e-4 <= at_time <= strip_end(strip) + 1e-4 and (
@@ -755,15 +703,6 @@ def _chain_anchor(strips, at_time):
 
 
 def plan_chain(timeline, uid, length, blend=CHAIN_BLEND_DEFAULT, *, at_time=None) -> dict | None:
-    """Where + Chain puts a ``length``-second strip on ``uid`` (mirrors
-    ``anim::plan_chain``).
-
-    Without ``at_time``: after the strip that ends last, overlapping it by
-    ``chain_blend``; at 0 s for the character's first strip. With ``at_time``
-    (the playhead): after the chain run under it, overlapping by
-    ``chain_blend``; in a gap (before, between or past the strips) the strip
-    starts right at ``at_time`` with no overlap. The duration grows to the
-    next whole second past the end. ``None`` when no room is left."""
     timeline = timeline or {}
     duration, _loop = settings(timeline)
     length = float(length)
@@ -808,9 +747,6 @@ def plan_chain(timeline, uid, length, blend=CHAIN_BLEND_DEFAULT, *, at_time=None
 
 def chain_strip(timeline, uid, clip_id, length, blend=CHAIN_BLEND_DEFAULT, *, path=None,
                 trim_in=0.0, speed=1.0, loop=True, in_place=True, at_time=None) -> tuple[dict, int]:
-    """+ Chain: add a strip on ``uid`` where ``plan_chain`` puts it (after the
-    chain, or at / after the playhead ``at_time``) and grow the duration so
-    the whole chain plays. Returns the timeline and the index."""
     plan = plan_chain(timeline, uid, length, blend, at_time=at_time)
     if plan is None:
         raise ValueError(f"The timeline ends at {DURATION_MAX:g} s; there is no room to chain")
@@ -839,7 +775,6 @@ def _capture(result, name, key, limit):
     keys = result.setdefault(name, [])
     for index, existing in enumerate(keys):
         if existing["uid"] == key["uid"] and abs(existing["time_s"] - key["time_s"]) < SAME_TIME:
-            # A recapture keeps the key's ease (preset or custom handles).
             key["easing"] = existing.get("easing", DEFAULT_EASING)
             if "bezier" in existing:
                 key["bezier"] = list(existing["bezier"])
@@ -852,15 +787,11 @@ def _capture(result, name, key, limit):
 
 
 def has_cloth_track(timeline, uid) -> bool:
-    """Whether any pose key of ``uid`` carries cloth settings."""
     return any(key["uid"] == uid and "cloth" in key for key in (timeline or {}).get("poses", []))
 
 
 def capture_pose(timeline, uid, time_s, pose, easing=DEFAULT_EASING, *,
                  cloth=None) -> tuple[dict, int]:
-    """Key a character's pose layers at ``time_s`` (replacing a key already there).
-    ``cloth`` True also keys the pose's cloth settings; None does so when the
-    character already has a cloth track (or the key there carried cloth)."""
     result = _base(timeline)
     time_s = _time(time_s, "Pose key time")
     if cloth is None:
@@ -875,21 +806,16 @@ def capture_pose(timeline, uid, time_s, pose, easing=DEFAULT_EASING, *,
 
 
 def _flag_of(obj, name) -> bool:
-    """A PlacedObject property (or a dict's flag) such as ``is_light``."""
     value = obj.get(name, False) if isinstance(obj, dict) else getattr(obj, name, False)
     return bool(value() if callable(value) else value)
 
 
 def _is_light(obj) -> bool:
-    """A light, or a volumetric plume: both key their look (color, intensity,
-    radius, cones, softness) on Move keys."""
     kind = obj.get("kind", "") if isinstance(obj, dict) else getattr(obj, "kind", "")
     return kind in ("light", "plume", "fog_volume") or _flag_of(obj, "is_light") or _flag_of(obj, "is_plume") or _flag_of(obj, "is_fog_volume")
 
 
 def move_values(obj) -> dict:
-    """The move-key fields of one placed object (a light adds intensity, color,
-    radius and cones)."""
     get = (lambda name, default=None: getattr(obj, name, default)) if not isinstance(obj, dict) \
         else (lambda name, default=None: obj.get(name, default))
     values = {"position": list(get("position", (0.0, 0.0, 0.0))),
@@ -906,7 +832,6 @@ def move_values(obj) -> dict:
 
 
 def capture_move(timeline, uid, time_s, obj, easing=DEFAULT_MOVE_EASING) -> tuple[dict, int]:
-    """Key a placed object's transform (and a light's look) at ``time_s``."""
     result = _base(timeline)
     key = {"uid": uid, "time_s": _time(time_s, "Move key time"), "easing": easing,
            **move_values(obj)}
@@ -922,7 +847,6 @@ def _key_list(result, name, index):
 
 
 def retime_key(timeline, name, index, time_s) -> dict:
-    """Move key ``index`` of ``"poses"`` or ``"moves"`` to ``time_s``."""
     result = _base(timeline)
     keys = _key_list(result, name, index)
     time_s = _time(time_s, "Key time")
@@ -935,7 +859,6 @@ def retime_key(timeline, name, index, time_s) -> dict:
 
 
 def set_key_easing(timeline, name, index, easing) -> dict:
-    """An easing preset on key ``index`` (it drops any custom Bezier handles)."""
     result = _base(timeline)
     keys = _key_list(result, name, index)
     keys[index]["easing"] = _easing(easing, "Key")
@@ -954,7 +877,6 @@ def set_key_bezier(timeline, name, index, handles) -> dict:
 
 
 def _unique_key_targets(result, targets) -> list[tuple[str, int]]:
-    """Validate and deduplicate ``(list_name, index)`` pairs for pose/move keys."""
     seen: set[tuple[str, int]] = set()
     ordered: list[tuple[str, int]] = []
     for name, index in targets:
@@ -970,7 +892,6 @@ def _unique_key_targets(result, targets) -> list[tuple[str, int]]:
 
 def _apply_batch_key_times(result, updates: dict[tuple[str, int], float], *,
                            grow: bool = False, action_label: str = "Retiming") -> dict:
-    """Atomically apply ``{(name, index): new_time_s}`` with full collision checks."""
     if not updates:
         return _finish(result)
     selected = set(updates.keys())
@@ -979,7 +900,6 @@ def _apply_batch_key_times(result, updates: dict[tuple[str, int], float], *,
         if not math.isfinite(new_t) or new_t < 0.0 or new_t > DURATION_MAX:
             raise ValueError(f"{action_label} would move a key outside 0 .. {DURATION_MAX:g} s")
         max_t = max(max_t, new_t)
-    # Check against unselected keys and among updated keys per (name, uid) track.
     tracks: dict[tuple[str, int], list[float]] = {}
     for name in ("poses", "moves"):
         keys = result.get(name, [])
@@ -999,7 +919,6 @@ def _apply_batch_key_times(result, updates: dict[tuple[str, int], float], *,
 
 
 def batch_set_key_easing(timeline, targets, easing) -> dict:
-    """Apply ``easing`` to every valid pose/move key in ``targets`` atomically."""
     result = _base(timeline)
     chosen = _unique_key_targets(result, targets)
     if not chosen:
@@ -1012,7 +931,6 @@ def batch_set_key_easing(timeline, targets, easing) -> dict:
 
 
 def reverse_keys(timeline, targets) -> dict:
-    """Flip the timestamps of ``targets`` around their combined span midpoint."""
     result = _base(timeline)
     chosen = _unique_key_targets(result, targets)
     if len(chosen) < 2:
@@ -1029,7 +947,6 @@ def reverse_keys(timeline, targets) -> dict:
 
 
 def space_keys_evenly(timeline, targets) -> dict:
-    """Distribute 3+ selected keys per track evenly between their first and last key."""
     result = _base(timeline)
     chosen = _unique_key_targets(result, targets)
     groups: dict[tuple[str, int], list[tuple[float, int]]] = {}
@@ -1056,7 +973,6 @@ def space_keys_evenly(timeline, targets) -> dict:
 
 
 def scale_keys(timeline, targets, factor, *, grow: bool = True) -> dict:
-    """Scale the timing of ``targets`` around their earliest key by ``factor``."""
     factor = _finite(factor, "Scale factor")
     if not 0.25 <= factor <= 4.0 or abs(factor - 1.0) < 1e-4:
         raise ValueError("Choose a timing scale between 0.25x and 4.0x")
@@ -1075,9 +991,6 @@ def scale_keys(timeline, targets, factor, *, grow: bool = True) -> dict:
     return _apply_batch_key_times(result, updates, grow=grow, action_label="Scaling keys")
 
 
-# The Curves dock's graph channels (native anim::kMoveCurveChannels /
-# kFaceCurveDetails): a move key's X / Y / Z, Pitch / Yaw / Roll, Scale and a
-# light key's Intensity / Softness; a pose key's face sliders by detail index.
 MOVE_CHANNELS = ("x", "y", "z", "pitch", "yaw", "roll", "scale", "intensity", "softness",
                  "color_r", "color_g", "color_b", "radius", "inner_cone", "outer_cone")
 FACE_CURVE_DETAILS = ("strength", "blink", "smile", "brows", "brow_tilt", "squint", "sneer",
@@ -1085,9 +998,6 @@ FACE_CURVE_DETAILS = ("strength", "blink", "smile", "brows", "brow_tilt", "squin
 
 
 def set_key_value(timeline, name, index, channel, value) -> dict:
-    """Set one graph channel of key ``index``: a move key's ``MOVE_CHANNELS``
-    index, or a pose key's face detail (its ``rig_pose.DETAIL_IDS`` index,
-    one of ``FACE_CURVE_DETAILS``). Values clamp to the channel's range."""
     result = _base(timeline)
     keys = _key_list(result, name, index)
     key = keys[index]
@@ -1107,19 +1017,16 @@ def set_key_value(timeline, name, index, channel, value) -> dict:
         else:
             if key.get("intensity") is None:
                 raise ValueError("Intensity and softness belong to a light key")
-            if channel in (7, 8):
-                low, high = INTENSITY_RANGE if channel == 7 else SOFTNESS_RANGE
-                key[MOVE_CHANNELS[channel]] = round(min(max(value, low), high), 4) + 0.0
-            elif channel in (9, 10, 11):
+            if channel in (9, 10, 11):
                 color = list(key.get("color", (1.0, 1.0, 1.0)))
                 color[channel - 9] = round(min(max(value, 0.0), 1.0), 4) + 0.0
                 key["color"] = color
-            elif channel == 12:
-                key["radius"] = round(min(max(value, RADIUS_RANGE[0]), RADIUS_RANGE[1]), 4) + 0.0
-            elif channel == 13:
-                key["inner_cone"] = round(min(max(value, INNER_CONE_RANGE[0]), INNER_CONE_RANGE[1]), 4) + 0.0
-            elif channel == 14:
-                key["outer_cone"] = round(min(max(value, OUTER_CONE_RANGE[0]), OUTER_CONE_RANGE[1]), 4) + 0.0
+            else:
+                low, high = {
+                    7: INTENSITY_RANGE, 8: SOFTNESS_RANGE,
+                    12: RADIUS_RANGE, 13: INNER_CONE_RANGE, 14: OUTER_CONE_RANGE,
+                }[channel]
+                key[MOVE_CHANNELS[channel]] = round(min(max(value, low), high), 4) + 0.0
     elif name == "poses":
         if not 0 <= channel < len(rig_pose.DETAIL_IDS) \
                 or rig_pose.DETAIL_IDS[channel] not in FACE_CURVE_DETAILS:
@@ -1145,8 +1052,6 @@ def delete_key(timeline, name, index) -> dict:
 
 
 def clear_cloth_key(timeline, index) -> dict:
-    """Remove only the cloth layer from pose key ``index``, preserving its
-    other pose layers (deletes the key only if cloth was its sole content)."""
     result = _base(timeline)
     keys = _key_list(result, "poses", index)
     if "cloth" not in keys[index]:
@@ -1158,7 +1063,6 @@ def clear_cloth_key(timeline, index) -> dict:
 
 
 def key_at(timeline, name, uid, time_s):
-    """Index of ``uid``'s key at ``time_s`` in ``"poses"`` / ``"moves"`` (or None)."""
     for index, key in enumerate((timeline or {}).get(name, [])):
         if key["uid"] == uid and abs(key["time_s"] - time_s) < SAME_TIME:
             return index
@@ -1186,9 +1090,6 @@ def clear_moves(timeline, uid) -> dict:
 
 
 def prune(timeline, objects) -> dict:
-    """Drop the tracks of objects that are gone (and character tracks of
-    objects that stopped being characters), and the Stage FX cues attached to
-    a gone object (world cues stay)."""
     timeline = validate(timeline)
     if not timeline:
         return {}
@@ -1307,7 +1208,6 @@ def _easing_word(key) -> int:
 
 
 def _unpack_easing(word, abi, what):
-    """``(easing, bezier or None)`` of a key's easing word."""
     handles = unpack_bezier(word) if abi >= ABI else None
     if handles is not None:
         return "smooth", handles
@@ -1405,8 +1305,6 @@ def unpack(data) -> dict | None:
             "autokey": bool(flags & FLAG_AUTOKEY), "timeline": validate(timeline)}
 
 
-# -- evaluation (mirrors dolly_anim_timeline.cpp) ------------------------------------
-
 def ease(easing, u) -> float:
     u = min(1.0, max(0.0, float(u))) if math.isfinite(u) else 0.0
     if easing == "linear":
@@ -1417,9 +1315,6 @@ def ease(easing, u) -> float:
 
 
 def bezier_ease(handles, u) -> float:
-    """Progress at segment time ``u`` of the cubic Bezier ``(0, 0)``,
-    ``(x1, y1)``, ``(x2, y2)``, ``(1, 1)``: ``x(t) = u`` by Newton steps with a
-    bisection fallback (mirrors ``anim::bezier_ease``)."""
     if not math.isfinite(u):
         return 0.0
     u = min(1.0, max(0.0, float(u)))
@@ -1478,7 +1373,6 @@ def key_ease(key, u) -> float:
 
 
 def lerp_angle(a, b, u) -> float:
-    """``a`` -> ``b`` the short way round, in degrees."""
     delta = math.fmod(b - a, 360.0)
     if delta > 180.0:
         delta -= 360.0
@@ -1496,9 +1390,6 @@ def wrap_time(time_s, duration, loop) -> float:
 
 
 def seek_time(time_s, duration, loop) -> float:
-    """A placed clock (a jump, scrub or camera shot time): inside
-    ``[0, duration]`` it stays put (End holds the end with Loop on), else
-    :func:`wrap_time`. Mirrors ``anim::seek_time``."""
     if math.isfinite(time_s) and math.isfinite(duration) and duration > 0 and 0.0 <= time_s <= duration:
         return float(time_s)
     return wrap_time(time_s, duration, loop)
@@ -1513,7 +1404,6 @@ def strip_clip_time(strip, t) -> float:
 
 
 def crossfade_weight(a, b, t) -> float:
-    """The later strip ``b``'s weight over ``a`` at ``t`` (0 .. 1 across the overlap)."""
     begin, end = b["start_s"], min(strip_end(a), strip_end(b))
     if not end > begin:
         return 1.0
@@ -1521,15 +1411,11 @@ def crossfade_weight(a, b, t) -> float:
 
 
 def hold_clip_time(strip) -> float:
-    """The clip-local seconds a strip holds after its end (its last frame)."""
     lead = min(HOLD_LEAD, strip["duration_s"] * 0.5)
     return strip_clip_time(strip, strip_end(strip) - lead)
 
 
 def clip_layers(timeline, uid, t):
-    """``[(strip, clip_time, weight), ...]``: at most two layers of ``uid`` at
-    ``t``. Where no strip covers ``t`` the strip that ended last holds its last
-    frame (after the final strip and in a gap); ``[]`` before the first."""
     latest = previous = ended = None
     for strip in (timeline or {}).get("clips", []):
         if strip["uid"] != uid or t < strip["start_s"]:
@@ -1554,14 +1440,12 @@ def clip_layers(timeline, uid, t):
 
 
 def chain_order(timeline, uid) -> list[int]:
-    """The strip indices of ``uid`` in play order (start, then index)."""
     clips = (timeline or {}).get("clips", [])
     order = [index for index, strip in enumerate(clips) if strip["uid"] == uid]
     return sorted(order, key=lambda index: clips[index]["start_s"])
 
 
 def compose(a, b):
-    """Ground transforms ``(x, y, yaw radians)``: ``a`` then ``b`` in a's frame."""
     c, s = math.cos(a[2]), math.sin(a[2])
     return (a[0] + c * b[0] - s * b[1], a[1] + s * b[0] + c * b[1], a[2] + b[2])
 
@@ -1615,7 +1499,6 @@ def _segment(before, after, t):
 
 
 def evaluate_move(timeline, uid, t):
-    """The move sample of ``uid`` at ``t`` (``None`` without move keys)."""
     before, after = _bracket((timeline or {}).get("moves", []), uid, t)
     if before is None and after is None:
         return None
@@ -1645,8 +1528,6 @@ def evaluate_move(timeline, uid, t):
 
 
 def blend_cloth(a, b, u) -> dict:
-    """Cloth settings ``a`` -> ``b``: sliders lerp, switches step at the middle
-    (mirrors ``anim::blend_cloth``)."""
     if not u > 0:
         return dict(a)
     if u >= 1:
@@ -1658,7 +1539,6 @@ def blend_cloth(a, b, u) -> dict:
 
 
 def evaluate_cloth(timeline, uid, t):
-    """The keyed cloth settings of ``uid`` at ``t`` (``None`` without a cloth track)."""
     keys = [key for key in (timeline or {}).get("poses", []) if "cloth" in key]
     before, after = _bracket(keys, uid, t)
     if before is None and after is None:
@@ -1673,7 +1553,6 @@ def _angles_quat(angles):
     cr, sr = math.cos(roll / 2), math.sin(roll / 2)
     cp, sp = math.cos(pitch / 2), math.sin(pitch / 2)
     cy, sy = math.cos(yaw / 2), math.sin(yaw / 2)
-    # yaw(Z) * pitch(Y) * roll(X), as rig::angles_quat.
     return (sr * cp * cy - cr * sp * sy, cr * sp * cy + sr * cp * sy,
             cr * cp * sy - sr * sp * cy, cr * cp * cy + sr * sp * sy)
 
@@ -1701,12 +1580,10 @@ def slerp(a, b, u):
 
 
 def blend_bone(a, b, u):
-    """Bone override angles ``a`` -> ``b`` (pitch, yaw, roll) as a quaternion slerp."""
     return _quat_angles(slerp(_angles_quat(a), _angles_quat(b), u))
 
 
 def evaluate_pose(timeline, uid, t):
-    """The interpolated pose layers of ``uid`` at ``t`` (``None`` without pose keys)."""
     before, after = _bracket((timeline or {}).get("poses", []), uid, t)
     if before is None and after is None:
         return None
@@ -1765,8 +1642,6 @@ def evaluate_pose(timeline, uid, t):
         ik["stretch"] = True
     if ik:
         result["ik"] = ik
-    # The animator's Root eases channel by channel (X / Y / Z, Pitch / Yaw /
-    # Roll), exactly like the native blend.
     for name in rig_pose.ROOT_FIELDS:
         va = a.get(name, [0.0, 0.0, 0.0])
         vb = b.get(name, [0.0, 0.0, 0.0])
@@ -1778,7 +1653,6 @@ def evaluate_pose(timeline, uid, t):
 
 def _rdp_move_samples(samples: list[tuple[float, list[float], list[float]]],
                       pos_eps: float = 0.75, yaw_eps: float = 0.75) -> list[int]:
-    """Return sorted indices into ``samples`` kept by Ramer-Douglas-Peucker."""
     n = len(samples)
     if n <= 2:
         return list(range(n))
@@ -1826,13 +1700,6 @@ def bake_strip_root_motion_to_moves(
     pos_eps: float = 0.75,
     yaw_eps: float = 0.75,
 ) -> tuple[dict, int]:
-    """Bake an out-of-place clip strip's root motion into editable Move keys
-    and flip the strip to ``in_place=True`` so Curves -> Move can shape the path.
-
-    ``sample_planar_fn(clip_time_s, loop)`` returns ``(x, y, yaw_rad)`` in clip
-    space (matching :func:`dolly.vpk_clip_events.sample_clip_root_motion`).
-    Returns ``(updated_timeline, keys_written)``.
-    """
     tl = validate(timeline)
     strips = tl.get("clips", [])
     if not 0 <= strip_index < len(strips):
@@ -1847,7 +1714,6 @@ def bake_strip_root_motion_to_moves(
     if end_s <= start_s + 1e-4:
         raise ValueError("This clip strip is too short to bake")
 
-    # Anchor from existing Move evaluation at strip start if present, else object base.
     start_move = evaluate_move(tl, uid, start_s)
     origin = list(start_move["position"] if start_move else base_position)
     angles0 = list(start_move["angles"] if start_move else base_angles)
@@ -1855,7 +1721,6 @@ def bake_strip_root_motion_to_moves(
     if not math.isfinite(scale0) or scale0 <= 0.0:
         scale0 = 1.0
 
-    # Sample clip root motion relative to its pose at start_s.
     loop = bool(strip.get("loop", True))
     t_clip0 = strip_clip_time(strip, start_s)
     m0 = sample_planar_fn(t_clip0, loop)
@@ -1892,7 +1757,6 @@ def bake_strip_root_motion_to_moves(
     if room < 2:
         raise ValueError(f"Timeline already has {MAX_MOVE_KEYS} Move keys")
     if len(kept) > room:
-        # Uniformly thin interior indices while keeping start and end.
         stride = max(1, (len(kept) - 1) // max(1, room - 1))
         thinned = kept[::stride]
         if thinned[-1] != kept[-1]:

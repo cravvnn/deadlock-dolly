@@ -87,7 +87,6 @@ def hash_file(path: Path, chunk: int = 1024 * 1024) -> str:
 
 
 def pe_timestamp(path: Path) -> int | None:
-    """Return the PE ``TimeDateStamp`` without a PE-parsing dependency."""
     try:
         with path.open("rb") as stream:
             header = stream.read(0x40)
@@ -157,11 +156,6 @@ def merged_pins(
     base: dict[str, Iterable[str]] | None = None,
     extra: dict[str, Iterable[str]] | None = None,
 ) -> dict[str, tuple[str, ...]]:
-    """Union reviewed pins with published definitions, reviewed values first.
-
-    Additive only: an extra entry can add an accepted hash for a module but can
-    never drop or reorder a hash that shipped with the release.
-    """
     result = {relative: ((value,) if isinstance(value, str) else tuple(value))
               for relative, value in (base or {}).items()}
     for relative, values in (extra or {}).items():
@@ -222,7 +216,6 @@ class CompatibilityReport:
         return max(newer, key=lambda module: module.observed_timestamp or 0)
 
     def camera_report(self) -> "CompatibilityReport":
-        """Preserve the camera launch gate while reporting optional modules too."""
         modules = tuple(m for m in self.modules if m.relative in CAMERA_MODULE_RELATIVES)
         state = (INCOMPLETE if any(not m.installed for m in modules) else
                  SUPPORTED if len(modules) == len(CAMERA_MODULE_RELATIVES) and
@@ -280,7 +273,6 @@ def _manifest_for(
     manifest: dict[str, Any] | None,
     pins: dict[str, Iterable[str]] | None,
 ) -> dict[str, Any]:
-    """Select the manifest, optionally replacing accepted hashes with explicit pins."""
     if manifest is None:
         try:
             manifest = load_manifest()
@@ -318,7 +310,6 @@ def scan_game_modules(
     timestamp_reader: Callable[[Path], int | None] | None = None,
     pins: dict[str, Iterable[str]] | None = None,
 ) -> CompatibilityReport:
-    """Classify the installed modules against the bundled manifest or explicit pins."""
     document = _manifest_for(manifest, pins)
     digest_of = hash_file if hasher is None else hasher
     timestamp_of = pe_timestamp if timestamp_reader is None else timestamp_reader
@@ -379,5 +370,4 @@ def scan_game_modules(
 
 
 def report_identifier(report: CompatibilityReport) -> str:
-    """A short stable token for logs and diagnostics."""
     return uuid.uuid5(uuid.NAMESPACE_URL, report.details()).hex[:12] if report else "unknown"

@@ -8,9 +8,6 @@ from .path import AttachKey
 
 
 def _selected_camera_index(app, *, select_default=False):
-    """Resolve the active camera index, falling back to camera 0 when a shot
-    has keyframes (e.g. loaded from disk or carried over from Stage) and no
-    desktop table row is highlighted — matching editor_publication.configure."""
     count = len(app.project.keyframes)
     if not count:
         return None
@@ -82,7 +79,6 @@ def still_current(app, context):
 
 
 def discard(app):
-    """Cancel locally when the editor is gone and native can no longer finish."""
     context = getattr(app, "_bone_picker_context", None)
     if not context:
         return
@@ -108,7 +104,6 @@ def close_picker(app, *, publish, result=None, resume=True):
         selected = keys[context["index"]]
         selected.attach.point = "bone"
         selected.attach.bone = result["name"]
-        # Clear the transaction before _commit_camera refreshes the UI/config.
         app._bone_picker_context = None
         app.preview_attach = True
         app._commit_camera(keys, selected.time)
@@ -141,7 +136,6 @@ def dispatch(app, event, bridge, *, publish):
         pose = event.get("pose") or ()
         if not pose or pose[0] != context["request"]:
             raise ValueError("This bone selection belongs to an older picker session.")
-        # The native worker publishes the result asynchronously after Present.
         if not result or result.get("request") != pose[0] or not result.get("finishing"):
             if time.monotonic() - context.setdefault("finish_wait", time.monotonic()) > 5:
                 close_picker(app, resume=False, publish=publish)
@@ -158,7 +152,6 @@ def dispatch(app, event, bridge, *, publish):
 
 
 def start_attached_view(app, mutate, *, publish):
-    """Create the first attached view through the normal paused capture gate."""
     if app.busy or app.playing or app.project.keyframes:
         raise ValueError("Finish the current operation before starting a bone camera.")
     original = app.project
@@ -169,9 +162,6 @@ def start_attached_view(app, mutate, *, publish):
     rate = app._resolve_replay_tick_rate(candidate, adopt=True)
 
     def capture():
-        # Follow owns the game's camera rather than native flight. Transfer
-        # ownership through the normal restoration gate before capturing the
-        # first bone camera, so opening its picker has an active native view.
         if getattr(app.controller, "_follow_active", False) is True:
             app.controller.enter_native_flight(owner="panel")
         key = app.controller.capture_at_replay(None, rate)
@@ -201,7 +191,6 @@ def start_attached_view(app, mutate, *, publish):
 
 
 def timed_attachment(project, duration):
-    """Build a separate timed take; the single authored view stays unchanged."""
     if len(project.keyframes) != 1 or project.keyframes[0].source != "attach":
         raise ValueError("Choose a single attached camera first.")
     duration = float(duration)

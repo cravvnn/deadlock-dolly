@@ -25,13 +25,10 @@ import struct
 from dataclasses import dataclass, fields, replace
 from typing import Any
 
-# -- Settings -------------------------------------------------------------------
 
 # Anchor ids are wire-stable: append only.
 ANCHORS = ("origin", "pelvis", "chest", "head")
 ANCHOR_LABELS = {"origin": "Origin", "pelvis": "Pelvis", "chest": "Chest", "head": "Head"}
-# Default character anchor heights above the object origin, scaled by the
-# object's scale. Props and lights always aim at their origin.
 ANCHOR_OFFSET_Z = {"origin": 0.0, "pelvis": 36.0, "chest": 52.0, "head": 66.0}
 
 # Shake preset ids are wire-stable: append only.
@@ -45,7 +42,6 @@ WEIGHT_MIN, WEIGHT_MAX = 0.0, 1.0
 
 
 def is_replay_hero_uid(uid: int) -> bool:
-    """True when ``uid`` targets a live Replay hero by entity index."""
     return (isinstance(uid, int) and not isinstance(uid, bool)
             and (uid & REPLAY_HERO_UID_BIT) != 0 and (uid & ~REPLAY_HERO_UID_BIT) != 0)
 
@@ -74,7 +70,6 @@ SHAKE_KEY_OP_CLEAR = 12
 
 @dataclass(frozen=True)
 class ShakeKey:
-    """One camera shake keyframe at shot time ``time`` (seconds)."""
     time: float
     intensity: float
     speed: float = 1.0
@@ -102,18 +97,14 @@ def _integer(value, name, low, high) -> int:
 
 @dataclass(frozen=True)
 class CinemaSettings:
-    """Per-shot cinematography settings (``Project.cinema``)."""
-    # Camera Look-At: 0 is off, else a PlacedObject.uid.
     look_at_uid: int = 0
     look_at_anchor: str = "head"
     look_at_weight: float = 1.0
     look_at_offset: tuple[float, float, float] = (0.0, 0.0, 0.0)
-    # Rack focus: 0 is manual, else a PlacedObject.uid.
     focus_uid: int = 0
     focus_anchor: str = "head"
     focus_offset: float = 0.0
     focus_smoothing: float = 0.0
-    # Procedural camera shake.
     shake_preset: str = "off"
     shake_intensity: float = 1.0
     shake_speed: float = 1.0
@@ -227,7 +218,6 @@ CINEMA_DEFAULT = CinemaSettings()
 
 
 def prune(settings: CinemaSettings, objects) -> CinemaSettings:
-    """Clear a Look-At or focus target whose placed object is gone."""
     uids = {getattr(obj, "uid", 0) for obj in objects or ()}
     changes = {}
     if settings.look_at_uid and not is_replay_hero_uid(settings.look_at_uid) \
@@ -249,14 +239,11 @@ def summary(settings: CinemaSettings) -> str:
     return " · ".join(parts) or "Off"
 
 
-# -- Deterministic shake ----------------------------------------------------------
-
 _M32 = 0xFFFFFFFF
 OCTAVE_FREQS = (1.0, 2.03, 4.17)
 OCTAVE_WEIGHTS = (1.0, 0.45, 0.20)
 OCTAVE_NORM = 1.65
-SHAKE_CHANNELS = 6  # local right, forward, up, dpitch, dyaw, droll
-# Preset: base frequency (Hz), position amplitudes (units), rotation (degrees).
+SHAKE_CHANNELS = 6
 SHAKE_TABLE = {
     "off": (0.0, (0.0, 0.0, 0.0), (0.0, 0.0, 0.0)),
     "handheld": (1.1, (0.6, 0.9, 0.7), (0.45, 0.55, 0.35)),
@@ -264,12 +251,11 @@ SHAKE_TABLE = {
     "walk": (1.9, (0.4, 1.4, 2.2), (0.6, 0.5, 0.85)),
     "impact": (6.5, (1.8, 2.2, 2.0), (1.4, 1.2, 1.6)),
 }
-WALK_BOB = 0.55   # sin(2 pi f t) on local up
-WALK_SWAY = 0.45  # sin(pi f t) on local right and roll
+WALK_BOB = 0.55
+WALK_SWAY = 0.45
 
 
 def splitmix32(value: int) -> int:
-    """32-bit SplitMix finaliser (mirrors ``cinema::splitmix32``)."""
     z = (value + 0x9E3779B9) & _M32
     z = ((z ^ (z >> 16)) * 0x85EBCA6B) & _M32
     z = ((z ^ (z >> 13)) * 0xC2B2AE35) & _M32
@@ -285,7 +271,6 @@ def _lattice(cell: int, salt: int, seed_hash: int) -> float:
 
 
 def value_noise(x: float, salt: int, seed_hash: int) -> float:
-    """Stateless 1D value noise in [-1, 1] with a quintic fade."""
     cell = math.floor(x)
     f = x - cell
     u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0)
@@ -295,7 +280,6 @@ def value_noise(x: float, salt: int, seed_hash: int) -> float:
 
 
 def fbm(t: float, channel: int, seed: int, base: float) -> float:
-    """Three-octave fBm of one channel at time ``t`` (seconds)."""
     seed_hash = splitmix32(seed & _M32)
     total = 0.0
     for octave in range(3):
@@ -306,7 +290,6 @@ def fbm(t: float, channel: int, seed: int, base: float) -> float:
 
 def evaluate_shake(preset: str, intensity: float, speed: float, seed: int,
                    t: float) -> tuple[float, ...]:
-    """``(right, forward, up, dpitch, dyaw, droll)`` at shot time ``t``."""
     if preset not in SHAKE_TABLE:
         raise ValueError("Choose a camera shake preset")
     base, position, rotation = SHAKE_TABLE[preset]
@@ -328,7 +311,6 @@ def evaluate_shake(preset: str, intensity: float, speed: float, seed: int,
 
 
 def angle_vectors(pitch: float, yaw: float, roll: float):
-    """Source forward, right and up (mirrors ``camera_export.angle_vectors``)."""
     sp, cp = math.sin(math.radians(pitch)), math.cos(math.radians(pitch))
     sy, cy = math.sin(math.radians(yaw)), math.cos(math.radians(yaw))
     sr, cr = math.sin(math.radians(roll)), math.cos(math.radians(roll))
@@ -339,22 +321,17 @@ def angle_vectors(pitch: float, yaw: float, roll: float):
 
 
 def apply_shake(position, angles, offsets):
-    """Add a shake sample in the camera's local basis; returns (xyz, angles)."""
     dx, dy, dz, dp, dw, dr = offsets
     forward, right, up = angle_vectors(*angles)
     xyz = tuple(position[i] + right[i] * dx + forward[i] * dy + up[i] * dz for i in range(3))
     return xyz, (angles[0] + dp, angles[1] + dw, angles[2] + dr)
 
 
-# -- Look-At ----------------------------------------------------------------------
-
 def wrap180(value: float) -> float:
-    """Shortest signed angle in [-180, 180)."""
     return value - 360.0 * math.floor((value + 180.0) / 360.0)
 
 
 def apply_look_at(position, angles, target, weight: float):
-    """Turn pitch / yaw toward ``target`` by ``weight`` (roll is kept)."""
     dx, dy, dz = (target[i] - position[i] for i in range(3))
     horiz = math.hypot(dx, dy)
     if horiz < 1e-4 and abs(dz) < 1e-4:
@@ -370,8 +347,6 @@ def apply_look_at(position, angles, target, weight: float):
     return (out_pitch, out_yaw, roll)
 
 
-# -- Rack focus ------------------------------------------------------------------
-
 def rack_focus_distance(camera, target, offset: float) -> float:
     distance = math.sqrt(sum((target[i] - camera[i]) ** 2 for i in range(3)))
     return min(FOCUS_MAX, max(FOCUS_MIN, distance + offset))
@@ -379,7 +354,6 @@ def rack_focus_distance(camera, target, offset: float) -> float:
 
 @dataclass
 class RackFocusFilter:
-    """Exponential focus pull (mirrors ``cinema::RackFocusFilter``)."""
     state: float = 0.0
     primed: bool = False
 
@@ -395,8 +369,6 @@ class RackFocusFilter:
         return self.state
 
 
-# -- Targets ----------------------------------------------------------------------
-
 def find_object(objects, uid: int):
     if not uid:
         return None
@@ -404,12 +376,6 @@ def find_object(objects, uid: int):
 
 
 def anchor_position(project, uid: int, anchor: str, phase: float):
-    """World anchor of placed object ``uid`` at shot time ``phase`` (or None).
-
-    The object's animated move position wins over its placed position; a
-    character adds the default anchor height scaled by its (animated) scale.
-    Native playback refines this with the live posed bone when it has one.
-    """
     obj = find_object(getattr(project, "objects", ()), uid)
     if obj is None:
         return None
@@ -441,7 +407,6 @@ def focus_target(project, settings: CinemaSettings, phase: float):
 
 
 def sample_shake_params(settings: CinemaSettings, t: float) -> tuple[float, float]:
-    """Smoothstep-interpolated ``(intensity, speed)`` at shot time ``t``."""
     keys = settings.shake_keys
     if not keys or not math.isfinite(t):
         return float(settings.shake_intensity), float(settings.shake_speed)
@@ -461,7 +426,6 @@ def sample_shake_params(settings: CinemaSettings, t: float) -> tuple[float, floa
 
 
 def evaluate_settings_shake(settings: CinemaSettings, t: float) -> tuple[float, ...]:
-    """Evaluate procedural camera shake for ``settings`` at shot time ``t``."""
     if settings.shake_preset == "off":
         return (0.0,) * SHAKE_CHANNELS
     intensity, speed = sample_shake_params(settings, t)
@@ -469,7 +433,6 @@ def evaluate_settings_shake(settings: CinemaSettings, t: float) -> tuple[float, 
 
 
 def apply_camera(project, settings: CinemaSettings, phase: float, position, angles):
-    """Look-At then shake for one frame; returns ``(xyz, angles)``."""
     angles = tuple(angles)
     position = tuple(position)
     if settings.look_at_enabled:
@@ -488,8 +451,7 @@ def apply_camera(project, settings: CinemaSettings, phase: float, position, angl
 CINEMA_MAGIC = b"DLYCINE1"
 CINEMA_ABI = 1
 CINEMA_WIRE = struct.Struct("<8s5I4f2I2fI2fI")
-CINEMA_BYTES = CINEMA_WIRE.size  # 76
-# Unused mapping tail after the Scene Builder keys block (2 MiB + 60104).
+CINEMA_BYTES = CINEMA_WIRE.size
 CINEMA_OFFSET = 2 * 1024 * 1024 + 60128
 
 # Optional keyframeable shake block immediately after DLYCINE1 (60204..60412).
@@ -497,7 +459,7 @@ SHAKE_KEYS_MAGIC = b"DLYSHK1\0"
 SHAKE_KEYS_ABI = 1
 SHAKE_KEYS_HEADER = struct.Struct("<8sIHH")
 SHAKE_KEY_ENTRY = struct.Struct("<3f")
-SHAKE_KEYS_BYTES = SHAKE_KEYS_HEADER.size + MAX_SHAKE_KEYS * SHAKE_KEY_ENTRY.size  # 208
+SHAKE_KEYS_BYTES = SHAKE_KEYS_HEADER.size + MAX_SHAKE_KEYS * SHAKE_KEY_ENTRY.size
 SHAKE_KEYS_OFFSET = 2 * 1024 * 1024 + 60204
 
 
@@ -590,11 +552,9 @@ ASPECT_PRESETS = (
     ("4:3", 4.0 / 3.0),
     ("1:1 Square", 1.0),
 )
-# Every 3-bit aspect slot (0..7) is now a named preset.
 assert len(ASPECT_PRESETS) == ASPECT_MASK + 1
-ASPECT_VERTICAL = 5  # the 9:16 matte that hosts the social safe-zone masks
+ASPECT_VERTICAL = 5
 OPACITY_DEFAULT = 75
-# What the guide shows before anyone picks a matte: the legacy thirds + cross.
 GUIDE_DEFAULT = (0, OPACITY_DEFAULT, GUIDE_THIRDS | GUIDE_CROSS)
 
 
@@ -645,7 +605,6 @@ def valid_framing_flags(flags: int) -> bool:
 
 
 def matte_rect(width: float, height: float, aspect: int):
-    """Centred active frame ``(x0, y0, x1, y1)`` for an aspect preset."""
     if not 0 < aspect < len(ASPECT_PRESETS) or width <= 0 or height <= 0:
         return (0.0, 0.0, float(width), float(height))
     ratio = ASPECT_PRESETS[aspect][1]

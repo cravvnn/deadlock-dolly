@@ -78,7 +78,6 @@ class _Delete:
 DELETE = _Delete()
 _MISSING = object()
 
-# WeatherSettings fields under each ``weather:<group>`` key (one field: a scalar).
 WEATHER_GROUPS = {
     "preset": ("preset",),
     "quality": ("quality",),
@@ -89,30 +88,23 @@ WEATHER_GROUPS = {
     "lens": ("lens_rain", "lens_amount", "lens_size", "lens_slide", "lens_trails", "lens_refraction",
              "lens_softness", "lens_motion_reaction"),
 }
-# ``atmo:<key>`` -> WeatherSettings field.
 ATMO_FIELDS = {
     "fog_color": "fog_color", "fog_opacity": "fog_alpha", "fog_start": "fog_start", "fog_end": "fog_end",
     "fog_clear_indoors": "fog_clear_indoors", "sky_kind": "sky", "sky_path": "sky_path",
     "sky_yaw": "sky_yaw", "sky_exposure": "sky_exposure", "sky_tint": "sky_tint",
 }
 _COLOR_FIELDS = ("fog_color", "sky_tint")
-# Anim timeline list -> key namespace.
 ANIM_LISTS = (("clips", "anim_strip"), ("poses", "anim_pose"), ("moves", "anim_move"),
               ("fx", "anim_fx"), ("constraints", "anim_con"))
 _ANIM_NAMESPACES = {ns: name for name, ns in ANIM_LISTS}
 _CAMERA_NAMESPACES = ("cam", "anim_cut")
-# Project fields one player's timeline holds (Anim timeline, shot cameras, cuts, cinema,
-# the speed curve). ``active_camera_id`` stays last (_mirror_fields skips it).
 TIMELINE_FIELDS = ("anim_timeline", "keyframes", "cameras", "camera_cuts", "cinema", "speed_keys",
                    "active_camera_id")
 TIMELINE_DOMAINS = frozenset({"anim", "cameras"})
 TIMELINE_PUSH_KEY = "stage:timeline_push"
 
 
-# Project <-> Stage state ------------------------------------------------------------
-
 def _plain(value: Any) -> Any:
-    """JSON-shaped deep copy (tuples become lists)."""
     if isinstance(value, dict):
         return {str(k): _plain(v) for k, v in value.items()}
     if isinstance(value, (list, tuple)):
@@ -153,7 +145,6 @@ def _weather_items(weather) -> dict:
 
 
 def _post_fx_items(project) -> dict:
-    """The shot's Post-FX as ``post_fx:<group>`` keys (the saved form's groups)."""
     from . import post_fx
     settings = getattr(project, "post_fx", None)
     if not isinstance(settings, post_fx.PostFx):
@@ -162,7 +153,6 @@ def _post_fx_items(project) -> dict:
 
 
 def _patch_post_fx(project, changes: Mapping):
-    """The room's Post-FX groups over this shot's; a deleted group returns to its defaults."""
     from . import post_fx
     current = getattr(project, "post_fx", None)
     if not isinstance(current, post_fx.PostFx):
@@ -181,7 +171,6 @@ def _patch_post_fx(project, changes: Mapping):
 
 
 def _fx_filter_items(project) -> dict:
-    """The shot's saved FX filter as ``fx_filter:<field>`` keys (never a solo)."""
     from . import fx_filter
     settings = getattr(project, "fx_filter", None)
     if not isinstance(settings, fx_filter.FxFilter):
@@ -190,7 +179,6 @@ def _fx_filter_items(project) -> dict:
 
 
 def _patch_fx_filter(project, changes: Mapping):
-    """The room's FX filter fields over this shot's; a deleted field returns to its default."""
     from . import fx_filter
     current = getattr(project, "fx_filter", None)
     if not isinstance(current, fx_filter.FxFilter):
@@ -206,17 +194,11 @@ def _patch_fx_filter(project, changes: Mapping):
 
 
 def sky_share_name(path: Any) -> str:
-    """What the room sees of a custom sky image: its file name, never this machine's folders."""
     text = str(path or "").replace("\\", "/").rstrip("/")
     return text.rsplit("/", 1)[-1]
 
 
 def _resolve_sky_path(remote: Any, current: str) -> str:
-    """A room's custom sky (a file name) -> a full path on this machine, or ``""`` when it is not here.
-
-    The image this Dolly already uses with that file name is kept; an absolute
-    path from an older peer is used only when that file exists here.
-    """
     text = str(remote or "")
     if not text:
         return ""
@@ -269,7 +251,6 @@ def _anim_sort_key(name: str, item: Mapping):
 
 
 def _anim_from_items(items: Mapping) -> dict:
-    """``anim_*`` keys -> an Anim timeline dict (validated; ``{}`` when empty)."""
     from . import anim_timeline
     lists: dict[str, list] = {name: [] for name, _ns in ANIM_LISTS}
     meta = None
@@ -303,7 +284,6 @@ def _camera_items(project) -> dict:
     cuts = list(getattr(project, "camera_cuts", None) or ())
     speed_keys = list(getattr(project, "speed_keys", None) or ())
     if speed_keys:
-        # The whole curve is one value: last writer wins on the curve.
         out["anim_speed"] = {"keys": [{"time_s": float(k.time_s), "speed": float(k.speed),
                                        "ease": k.ease} for k in speed_keys]}
     if not keyframes and not cameras and not cuts:
@@ -320,11 +300,6 @@ def _camera_items(project) -> dict:
 
 
 def _valid_cuts(raw: Iterable[Mapping], ids: set) -> list:
-    """Remote cut strips a Project accepts: a known camera, a valid span, sorted, no overlap.
-
-    Two peers can add overlapping strips at once (different ``anim_cut:<start>``
-    keys); the earlier strip wins and the later overlapping one is dropped.
-    """
     from .path import (BLEND_EASES, BLEND_MAX, CUT_MIN, CUT_TIME_LIMIT, MAX_CAMERA_CUTS,
                        CameraCut)
     cuts = []
@@ -337,7 +312,6 @@ def _valid_cuts(raw: Iterable[Mapping], ids: set) -> list:
                 or int(cam_id) not in ids or not math.isfinite(start) or not math.isfinite(length)
                 or start < 0.0 or length < CUT_MIN - 1e-9 or start + length > CUT_TIME_LIMIT):
             continue
-        # A bad blend never drops the cut: it plays as a hard cut instead.
         blend, ease = value.get("blend_s", 0.0), value.get("blend_ease", "smooth")
         if (isinstance(blend, bool) or not isinstance(blend, (int, float))
                 or not math.isfinite(blend) or blend < 0.0 or ease not in BLEND_EASES):
@@ -359,9 +333,6 @@ def _valid_cuts(raw: Iterable[Mapping], ids: set) -> list:
 
 
 def _valid_speed(raw) -> list:
-    """A remote ``anim_speed`` value -> speed keys a Project accepts (never raises):
-    finite entries, speed clamped, an unknown ease made smooth, sorted, spaced
-    at least ``SPEED_KEY_GAP`` apart, at most ``MAX_SPEED_KEYS``."""
     from .path import (CUT_TIME_LIMIT, MAX_SPEED_KEYS, SPEED_EASES, SPEED_KEY_GAP, SPEED_MAX,
                        SPEED_MIN, SpeedKey)
     entries = raw.get("keys") if isinstance(raw, dict) else None
@@ -392,7 +363,6 @@ def _valid_speed(raw) -> list:
 
 
 def _cameras_from_items(project, items: Mapping) -> dict:
-    """``cam:`` / ``anim_cut:`` / ``anim_speed`` keys -> Project field updates."""
     from .path import (LATEST_FORMAT_VERSION, MAX_CAMERAS, ShotCamera, _parse_keyframes,
                        default_camera_name, validate_camera_name)
     cams: dict[int, dict] = {}
@@ -407,7 +377,7 @@ def _cameras_from_items(project, items: Mapping) -> dict:
     if not cams:
         return {"keyframes": [], "cameras": [], "camera_cuts": [], "active_camera_id": 0,
                 "speed_keys": speed_keys}
-    if 0 not in cams:   # Cam A always exists; a room that lost it gets an empty one back
+    if 0 not in cams:
         cams[0] = {"name": default_camera_name(0), "keyframes": []}
     ids = sorted(cams)
     cuts = _valid_cuts(raw_cuts, set(ids))
@@ -457,7 +427,6 @@ def _cinema_from_items(project, items: Mapping, *, objects=None):
 
 
 def project_to_flat(project, *, map_name: str = "", map_events_paused: bool = False) -> dict:
-    """A Project's Stage state as ``{crdt_key: value}`` (every value JSON-shaped)."""
     flat: dict = {}
     flat.update(_scene_items(project))
     weather = getattr(project, "weather", None)
@@ -474,13 +443,11 @@ def project_to_flat(project, *, map_name: str = "", map_events_paused: bool = Fa
 
 
 def project_to_stage_state(project, *, map_name: str = "", map_events_paused: bool = False) -> dict:
-    """A Project's Stage state grouped by domain (``collab_crdt.group_flat_map``)."""
     from .collab_crdt import group_flat_map
     return group_flat_map(project_to_flat(project, map_name=map_name, map_events_paused=map_events_paused))
 
 
 def diff_flat(old: Mapping, new: Mapping) -> dict:
-    """``{key: new value | DELETE}`` for every key that differs."""
     changes = {}
     for key in set(old) | set(new):
         if key not in new:
@@ -555,9 +522,6 @@ def _patch_objects(objects: list, changes: Mapping, context: Mapping) -> list:
         try:
             obj = PlacedObject.from_dict(data)
             if pose:
-                # Live Collab state already carries validated poses; apply via
-                # rig_pose.validate (matching incremental rig:<uid> updates)
-                # rather than PlacedObject.from_dict's legacy shot upgrade.
                 obj = replace(obj, rig_pose=rig_pose.validate(copy.deepcopy(pose)))
                 obj.validate()
         except (ValueError, TypeError, KeyError) as exc:
@@ -585,13 +549,6 @@ def _patch_objects(objects: list, changes: Mapping, context: Mapping) -> list:
 
 
 def _sanitize_links(objects: list) -> list:
-    """Objects whose parents and look targets all exist, with no parenting cycle.
-
-    Concurrent edits can leave a prop attached to a character another peer
-    deleted, two props parented to each other, or a look target that is gone.
-    Each such link is cut (the prop detaches, the eyes go back to the camera)
-    so ``object_model.validate_objects`` always accepts the merged Stage.
-    """
     from . import rig_pose
     result = list(objects)
     uids = {getattr(obj, "uid", 0) for obj in result if getattr(obj, "uid", 0)}
@@ -604,7 +561,6 @@ def _sanitize_links(objects: list) -> list:
         parent = int(getattr(obj, "attach_uid", 0) or 0)
         if parent and (parent not in uids or parent == obj.uid):
             detach(i)
-    # Break cycles: walk each chain; a chain that returns to its start detaches its start.
     for i in range(len(result)):
         start = result[i]
         walk, steps = int(getattr(start, "attach_uid", 0) or 0), 0
@@ -655,12 +611,6 @@ def _patch_weather(weather, changes: Mapping):
 
 
 def apply_flat_changes(project, changes: Mapping, context: Mapping | None = None):
-    """``project`` with ``{key: value | DELETE}`` patched in; ``project`` itself when nothing applies.
-
-    Only the touched objects / domains are rebuilt. ``context`` is the full
-    remote flat map, used for what a change refers to (a new object's pose).
-    An invalid remote value leaves that domain as it was (logged).
-    """
     context = context or {}
     domains = changed_domains(changes)
     updates: dict = {}
@@ -727,11 +677,7 @@ def apply_flat_changes(project, changes: Mapping, context: Mapping | None = None
     return replace(project, **updates) if updates else project
 
 
-# Per-player timelines ---------------------------------------------------------------
-
 def is_shared_key(key: str) -> bool:
-    """A key of the room's one shared set (scene, rigs, weather, sky & fog, Post-FX,
-    FX filter, stage:meta)."""
     return cp.is_valid_key(key) and _domain_of(key) in ("scene", "weather", "post_fx", "fx_filter",
                                                         "stage")
 
@@ -741,7 +687,6 @@ def shared_flat(flat: Mapping) -> dict:
 
 
 def timeline_flat(project) -> dict:
-    """A project's timeline (Anim timeline, shot cameras, cuts, cinema) as single-timeline keys."""
     flat: dict = {}
     flat.update(_anim_items(getattr(project, "anim_timeline", None)))
     flat.update(_camera_items(project))
@@ -750,7 +695,6 @@ def timeline_flat(project) -> dict:
 
 
 def owned_timeline(flat: Mapping, owner: int) -> dict:
-    """``tl:<owner>:*`` keys of ``flat`` -> single-timeline keys (``anim_strip:x`` ...)."""
     out = {}
     for key, value in flat.items():
         parsed = cp.split_timeline_key(key)
@@ -760,7 +704,6 @@ def owned_timeline(flat: Mapping, owner: int) -> dict:
 
 
 def timeline_to_owner(flat: Mapping, owner: int) -> dict:
-    """Single-timeline keys -> ``tl:<owner>:*`` keys (anything else is dropped)."""
     out = {}
     for key, value in flat.items():
         room_key = cp.timeline_key(owner, key)
@@ -770,7 +713,6 @@ def timeline_to_owner(flat: Mapping, owner: int) -> dict:
 
 
 def timeline_owners(flat: Mapping) -> set[int]:
-    """Every peer id with at least one ``tl:<id>:*`` key in ``flat``."""
     owners = set()
     for key in flat:
         owner = cp.timeline_owner(key)
@@ -780,7 +722,6 @@ def timeline_owners(flat: Mapping) -> set[int]:
 
 
 def timeline_snapshot(project) -> dict:
-    """The project's timeline fields (``TIMELINE_FIELDS``), as fresh lists."""
     from .cinema import CINEMA_DEFAULT, CinemaSettings
     out = {}
     for name in TIMELINE_FIELDS:
@@ -797,7 +738,6 @@ def timeline_snapshot(project) -> dict:
 
 
 def timeline_fields_from_items(project, items: Mapping) -> dict:
-    """Single-timeline keys -> the project fields they describe (an empty timeline when none)."""
     fields = {"anim_timeline": _anim_from_items(items)}
     fields.update(_cameras_from_items(project, items))
     fields["cinema"] = _cinema_from_items(project, items)
@@ -815,11 +755,6 @@ def _merge(items: dict, changes: Mapping, accept: Callable[[str], bool]) -> None
 
 
 def apply_stage_state_to_project(project, state: Mapping):
-    """``project`` made to hold ``state`` (grouped or flat Stage state) in every Stage domain.
-
-    Keys absent from ``state`` are removed; ``stage:meta``'s map fields are
-    informational and only its pre-roll is applied.
-    """
     remote = _as_flat(state)
     local = project_to_flat(project)
     changes = diff_flat(local, remote)
@@ -828,10 +763,7 @@ def apply_stage_state_to_project(project, state: Mapping):
     return apply_flat_changes(project, changes, remote)
 
 
-# Session ----------------------------------------------------------------------------
-
 def _lan_address() -> str:
-    """This machine's LAN IPv4 address (no packet is sent), else loopback."""
     with contextlib.suppress(OSError):
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
             probe.connect(("10.255.255.255", 1))
@@ -848,7 +780,6 @@ def _role_text(role: Any) -> str:
 
 
 def _pose7(value: Any) -> list[float] | None:
-    """A camera pose as ``[x, y, z, pitch, yaw, roll, fov]`` (2-decimal), or None."""
     if value is None:
         return None
     if isinstance(value, dict):
@@ -874,21 +805,16 @@ def _lerp_angle(a: float, b: float, t: float) -> float:
 
 
 class CollabSession:
-    """This Dolly's seat in a Stage Collab room. Call every public method on the UI thread."""
 
     PRESENCE_INTERVAL_S = 1.0 / 15.0
     PUBLISH_INTERVAL_S = 1.0 / 30.0
     SYNC_INTERVAL_S = 1.0 / 15.0
-    # Following moves the paused game camera by teleport, which the desktop runs
-    # at most 5 times a second (``DollyApp._collab_move_camera``); following at
-    # that cadence means no eased step is thrown away. The last step snaps.
     FOLLOW_INTERVAL_S = 0.2
     FOLLOW_SMOOTHING = 0.5
     DRAG_RELEASE_S = 0.6
     # A held drag lock is renewed by presence; resend it this often even while
     # the gizmo holds still, well inside the room's ``LOCK_TTL_S`` (15 s).
     DRAG_KEEPALIVE_S = 5.0
-    # Cap rapid reconnect loops if a faulty proxy accepts welcome then drops immediately.
     RECONNECT_STORM_MAX = 5
     RECONNECT_STORM_WINDOW_S = 60.0
     STOP_TIMEOUT_S = 3.0
@@ -940,7 +866,6 @@ class CollabSession:
         self._last_block_at = -1e9
         self._uid_lane: int | None = None
 
-    # -- state ------------------------------------------------------------------
     def _reset_room(self) -> None:
         self.state = cw.STATE_DISCONNECTED
         self.mode = cw.MODE_RELAY
@@ -978,7 +903,6 @@ class CollabSession:
         self._missing_models: list[str] = []
         self._missing_sky = ""
         self._share_url = ""
-        # True Follow: this user's own timeline while a followed peer's is shown.
         self._own_timeline_backup: dict | None = None
         self._own_idle_backup: dict | None = None
         self._mirror_peer = 0
@@ -1006,7 +930,6 @@ class CollabSession:
 
     @property
     def mirroring_timeline(self) -> bool:
-        """Whether ``app.project`` shows the followed peer's timeline instead of this user's."""
         return bool(self._mirror_peer)
 
     def peer_name(self, peer_id: int) -> str:
@@ -1044,7 +967,6 @@ class CollabSession:
             self.passcode = passcode
 
     def set_display_name(self, name: str) -> str:
-        """Rename this user; a connected session tells the room at once (presence ``name``)."""
         clean = cp.clamp_string(name, cp.MAX_NAME_CHARS)
         clean = "".join(ch for ch in clean if ch.isprintable()).strip()
         if not clean:
@@ -1055,21 +977,18 @@ class CollabSession:
         return clean
 
     def set_passcode(self, passcode: str) -> None:
-        """The passcode the next host / join uses ("" clears it)."""
         text = str(passcode or "")
         if len(text) > cp.MAX_PASSCODE_CHARS:
             raise ValueError(f"A passcode holds at most {cp.MAX_PASSCODE_CHARS} characters")
         self.passcode = text
 
     def set_timeline_mirror(self, enabled: bool) -> None:
-        """Turn True Follow's timeline mirroring on or off (it applies at once)."""
         self.mirror_timeline = bool(enabled)
         self._mirror_suspended = 0
         self._update_mirror()
 
     def set_local_playback(self, *, playing: bool, playhead_s: float, loop: bool = False,
                            duration_s: float = 0.0, clean_view: bool = False) -> None:
-        """This user's live Anim playback (from the game's Anim clock), shared in presence."""
         def seconds(value):
             try:
                 number = float(value)
@@ -1080,7 +999,6 @@ class CollabSession:
                                "loop": bool(loop), "duration_s": seconds(duration_s),
                                "clean_view": bool(clean_view)}
 
-    # -- loop thread -------------------------------------------------------------
     def _ensure_loop(self) -> asyncio.AbstractEventLoop:
         if self._thread is not None and self._thread.is_alive() and self._loop is not None:
             return self._loop
@@ -1126,11 +1044,9 @@ class CollabSession:
         if thread is not None and thread is not threading.current_thread():
             thread.join(timeout)
 
-    # -- connecting --------------------------------------------------------------
     def host_relay(self, project=None, *, relay_url: str | None = None, passcode: str | None = None,
                    default_role: Any = cp.ROLE_EDITOR, room_code: str | None = None,
                    map_name: str = "") -> concurrent.futures.Future:
-        """Open a new room on the relay as its host and seed it with ``project``."""
         url = relay_url or self.relay_url
         return self._start(cw.MODE_RELAY, url, room_code or cp.generate_room_code(), create=True,
                            passcode=passcode, default_role=_role_text(default_role), project=project,
@@ -1145,7 +1061,6 @@ class CollabSession:
     def host_lan(self, bind_host: str = "0.0.0.0", port: int | None = None, project=None, *,
                  passcode: str | None = None, default_role: Any = cp.ROLE_EDITOR,
                  room_code: str | None = None, map_name: str = "") -> concurrent.futures.Future:
-        """Run a LAN room host on this machine and join it as host."""
         port = self.lan_port if port is None else int(port)
         return self._start(cw.MODE_LAN, None, room_code or cp.generate_room_code(), create=True,
                            passcode=passcode, default_role=_role_text(default_role), project=project,
@@ -1153,7 +1068,6 @@ class CollabSession:
 
     def join_lan(self, url_or_host_port: str, room_code: str | None = None, project=None, *,
                  passcode: str | None = None) -> concurrent.futures.Future:
-        """Join a LAN room: ``ws://host:port/room/CODE``, or ``host:port`` plus ``room_code``."""
         text = (url_or_host_port or "").strip()
         if not text:
             raise ValueError("Enter the host's address (host:port)")
@@ -1197,12 +1111,7 @@ class CollabSession:
             self.app._fx_solo = ""
         if project is None and self.app is not None:
             project = self.app.project
-        # Only the shared set: this user's timeline goes out under ``tl:<peer id>``
-        # once the room has given the peer id (``_sync_own_timeline``).
         initial = shared_flat(project_to_flat(project, map_name=map_name)) if project is not None else {}
-        # The view both sides agree on: what this project holds. The host seeds
-        # the room with it; a guest's first room snapshot is diffed against it,
-        # which replaces the guest's Stage with the room's.
         self._last_flat = dict(initial)
         self._synced_project = project
         self._ensure_loop()
@@ -1219,12 +1128,6 @@ class CollabSession:
     async def _connect(self, generation: int, url: str | None, code: str, *, create: bool, passcode: str,
                        default_role: str | None, map_name: str, seed: dict | None,
                        serve: tuple[str, int] | None, options: dict) -> dict:
-        """Open the room on the loop thread.
-
-        ``leave`` (or a new ``_start``) bumps ``_generation`` on the UI thread
-        while this awaits; after every await a stale join closes its own client
-        and LAN host and leaves the session state alone.
-        """
         from .collab_ws import CollabLanServer, CollabWsClient
         server = client = None
         cancelled = ConnectionError("Stage Collab join was cancelled")
@@ -1281,7 +1184,6 @@ class CollabSession:
                     await server.stop()
             raise
 
-    # -- network thread: room events ----------------------------------------------
     def _room_from_client(self, client) -> None:
         with self._lock:
             self.peer_id = client.peer_id or 0
@@ -1369,11 +1271,8 @@ class CollabSession:
                     self._events.put(("ended", "Lost the room: " + _error_text(exc)))
                     return
 
-    # -- leaving -------------------------------------------------------------------
     @staticmethod
     async def _teardown(task, client, server) -> None:
-        """Stop one room's pump, client and LAN host (captured by ``leave``, so a
-        later room's objects are never touched)."""
         if task is not None:
             task.cancel()
             with contextlib.suppress(asyncio.CancelledError, Exception):
@@ -1386,11 +1285,6 @@ class CollabSession:
                 await asyncio.wait_for(server.stop(), 3.0)
 
     def leave(self, *, wait: bool = True, timeout: float | None = None, notice: str = "Left the room.") -> None:
-        """Close the room connection (and a LAN host), stop the loop thread, publish Disconnected.
-
-        With ``wait=False`` the close runs on the loop thread, which then stops
-        itself; the client, pump and LAN host are handed to it explicitly.
-        """
         timeout = self.STOP_TIMEOUT_S if timeout is None else timeout
         with self._lock:
             self._generation += 1
@@ -1419,18 +1313,14 @@ class CollabSession:
         self._publish_block(self.clock(), force=True)
 
     def shutdown(self) -> None:
-        """App exit: leave with a bounded wait."""
         self.leave(wait=True, timeout=2.0, notice="")
 
-    # -- local edits -----------------------------------------------------------------
     def _own_timeline_project(self, project):
-        """``project`` holding this user's own timeline (the kept one while mirroring)."""
         if self._mirror_peer and self._own_timeline_backup is not None:
             return replace(project, **self._own_timeline_backup)
         return project
 
     def _own_idle_meta(self) -> dict | None:
-        """This user's empty-timeline settings (``{"duration_s", "loop"}``) when set."""
         raw = (self._own_idle_backup if self._mirror_peer and self._own_idle_backup is not None
                else getattr(self.app, "_anim_idle", None) if self.app is not None else None)
         if not isinstance(raw, dict) or not raw:
@@ -1443,12 +1333,6 @@ class CollabSession:
         return {"duration_s": duration, "loop": bool(loop)}
 
     def _local_flat(self, project) -> dict:
-        """What the room should hold after this user's edits in ``project``.
-
-        The shared set comes from ``project``; this user's own timeline goes
-        under ``tl:<peer id>``; other peers' timelines and the host's
-        timeline push are carried over unchanged (never this user's to delete).
-        """
         meta = dict(self._last_flat.get("stage:meta") or {})
         flat = shared_flat(project_to_flat(project, map_name=meta.get("map_name", ""),
                                            map_events_paused=bool(meta.get("map_events_paused", False))))
@@ -1464,8 +1348,6 @@ class CollabSession:
                 flat[key] = value
         if (self._missing_sky and flat.get("atmo:sky_path") == ""
                 and self._last_flat.get("atmo:sky_path") == self._missing_sky):
-            # The room's custom sky is not on this machine: keep the room's
-            # choice instead of clearing it for everyone.
             flat["atmo:sky_path"] = self._missing_sky
         if self.is_host:
             local_map = self.map_getter() if callable(self.map_getter) else ""
@@ -1474,7 +1356,6 @@ class CollabSession:
         return flat
 
     def sync_local_project(self, project, *, force: bool = False) -> None:
-        """Queue this user's Stage edits in ``project`` for the room (throttled for live drags)."""
         if self._applying_remote or not self.connected or project is None:
             return
         self._pending_project = project
@@ -1493,9 +1374,6 @@ class CollabSession:
         if not changes:
             return
         if not self.can_edit():
-            # A Viewer's Stage edit never reaches the room; put the room's values
-            # back (ShotHistory.rebase drops the now-identical Undo step). Their
-            # own timeline stays theirs and goes out once they may edit.
             shared = {key: value for key, value in changes.items() if not cp.timeline_owner(key)}
             if not shared:
                 return
@@ -1516,7 +1394,6 @@ class CollabSession:
         self._send_changes(changes)
 
     def _send_changes(self, changes: Mapping) -> None:
-        """Record ``changes`` as this user's view of the room and send them (one batch)."""
         changes = dict(changes)
         self._next_batch += 1
         batch = self._next_batch
@@ -1561,7 +1438,6 @@ class CollabSession:
             if client is not None:
                 self._post_doc(client)
 
-    # -- remote edits --------------------------------------------------------------------
     def _apply_remote(self) -> None:
         with self._lock:
             post, self._doc_post = self._doc_post, None
@@ -1571,12 +1447,9 @@ class CollabSession:
         for batch in [b for b in self._local_batches if b <= applied]:
             del self._local_batches[batch]
         inflight = set().union(*self._local_batches.values()) if self._local_batches else set()
-        # Single-timeline keys (anim_*, cam:) from a pre-per-player Dolly are
-        # nobody's timeline here: never applied, never deleted.
         remote = {key: value for key, value in flat.items()
                   if cp.is_valid_key(key) and _domain_of(key) not in TIMELINE_DOMAINS}
         if self._push_seq_seen is None:
-            # A push already in the room when this user joined is not for them.
             self._push_seq_seen = _push_seq(remote.get(TIMELINE_PUSH_KEY))
         changes = {key: value for key, value in diff_flat(self._last_flat, remote).items() if key not in inflight}
         if not changes:
@@ -1593,7 +1466,7 @@ class CollabSession:
         self._apply_to_app(changes, remote)
         self._check_sky(changes)
         if self._mirror_peer and any(cp.timeline_owner(key) == self._mirror_peer for key in changes):
-            self._apply_mirror()   # the followed peer edited their timeline: show it live
+            self._apply_mirror()
         if TIMELINE_PUSH_KEY in changes:
             self._on_timeline_push(changes[TIMELINE_PUSH_KEY])
 
@@ -1623,8 +1496,6 @@ class CollabSession:
             domains = changed_domains(changes)
             history = getattr(app, "shot_history", None)
             if history is not None and hasattr(history, "rebase"):
-                # Remote cameras renumber the shot's keys: queued native actions
-                # carrying the old camera-list revision must go stale.
                 history.rebase(lambda state: apply_flat_changes(state, history_changes, context),
                                advance_revision="cameras" in changed_domains(history_changes))
             if not changes:
@@ -1677,7 +1548,6 @@ class CollabSession:
         elif self.warning.startswith("Missing custom sky"):
             self.warning = ""
 
-    # -- presence ------------------------------------------------------------------------
     def set_selected(self, uid: int) -> None:
         self.selected_uid = int(uid or 0)
 
@@ -1697,8 +1567,6 @@ class CollabSession:
             with contextlib.suppress(Exception):
                 self.set_camera_pose(self.camera_getter())
         send_pose = None if following else self._camera_pose
-        # While mirroring a followed peer's timeline, do not echo their playhead
-        # ticks back up to the room on every frame.
         playback = ({"playing": False, "playhead_s": 0.0, "loop": False, "duration_s": 0.0, "clean_view": False}
                     if self._mirror_peer else self.local_playback)
         signature = (tuple(send_pose) if send_pose else None, self.selected_uid,
@@ -1795,7 +1663,6 @@ class CollabSession:
         if self.dragging_uid and self._drag_deadline and now >= self._drag_deadline:
             self.release_lock(self.dragging_uid)
 
-    # -- host actions --------------------------------------------------------------------
     def _require_host(self) -> None:
         if not self.is_host:
             raise PermissionError("Only the room's host can do that")
@@ -1805,7 +1672,6 @@ class CollabSession:
         return self._submit(self._client.set_role(int(peer_id), _role_text(role)))
 
     def set_workshop_mode(self, default_role: Any, apply_to_existing: bool = True) -> concurrent.futures.Future:
-        """How-to mode: every new (and, with ``apply_to_existing``, current) guest gets ``default_role``."""
         self._require_host()
         return self._submit(self._client.workshop(_role_text(default_role),
                                                   apply_to_existing=bool(apply_to_existing)))
@@ -1815,7 +1681,6 @@ class CollabSession:
         return self._submit(self._client.kick(int(peer_id), reason))
 
     def summon_all(self, pose: Any = None) -> concurrent.futures.Future:
-        """Bring every guest's camera to ``pose`` (default: this camera)."""
         self._require_host()
         if pose is None and callable(self.camera_getter):
             with contextlib.suppress(Exception):
@@ -1825,7 +1690,6 @@ class CollabSession:
             raise ValueError("Move the camera first; there is no view to summon everyone to")
         return self._submit(self._client.summon(pose))
 
-    # -- cameras -------------------------------------------------------------------------
     def peer(self, peer_id: int) -> dict | None:
         with self._lock:
             return next((dict(p) for p in self.peers if p.get("peer_id") == peer_id), None)
@@ -1846,7 +1710,6 @@ class CollabSession:
         return pose
 
     def _follow_creates_cycle(self, target_peer_id: int) -> bool:
-        """True when following ``target_peer_id`` loops back to this peer."""
         if not target_peer_id or not self.peer_id:
             return False
         with self._lock:
@@ -1862,13 +1725,6 @@ class CollabSession:
         return False
 
     def follow(self, peer_id: int) -> None:
-        """Follow ``peer_id``'s camera (0 stops following).
-
-        With ``native_follow`` the game moves the camera itself every frame
-        and leaves its live manual pose right where the ride ended, so
-        unfollowing needs no teleport round-trip. With ``mirror_timeline`` the
-        followed peer's timeline is shown live until the follow ends.
-        """
         peer_id = int(peer_id or 0)
         if peer_id and peer_id == self.peer_id:
             raise ValueError("You cannot follow yourself")
@@ -1889,8 +1745,6 @@ class CollabSession:
             self.notice = "Stopped following."
 
     def _move_camera(self, pose: list[float], *, force: bool = False) -> None:
-        """Move this camera to ``pose``. ``force`` (Jump, Summon, the last Follow step)
-        asks the desktop to skip its teleport throttle; a one-argument setter still works."""
         self._camera_pose = list(pose)
         if not callable(self.camera_setter):
             return
@@ -1937,7 +1791,6 @@ class CollabSession:
         with contextlib.suppress(Exception):
             self._move_camera(smoothed, force=final)
 
-    # -- per-player timelines ------------------------------------------------------------
     def _notify_timeline(self, project) -> None:
         app = self.app
         app.project = project
@@ -1959,7 +1812,6 @@ class CollabSession:
         return self.follow_peer_id
 
     def _peer_idle_meta(self, peer_id: int, items: Mapping) -> dict | None:
-        """Validated ``{"duration_s", "loop"}`` for a mirrored or copied empty timeline."""
         from . import anim_timeline
         meta = items.get("anim_meta")
         if isinstance(meta, dict):
@@ -1981,14 +1833,13 @@ class CollabSession:
         return None
 
     def _update_mirror(self) -> None:
-        """Start, switch or end True Follow's timeline mirror to match the follow state."""
         target = self._mirror_target() if self.app is not None else 0
         if target == self._mirror_peer:
             if target and self._mirror_applied is not None:
                 items = owned_timeline(self._last_flat, target)
                 want_idle = self._peer_idle_meta(target, items)
                 if self._mirror_fields() != self._mirror_applied or want_idle != self._mirror_idle_shown:
-                    self._apply_mirror()   # Undo, desktop, or peer duration/loop changed
+                    self._apply_mirror()
             return
         if self._mirror_peer:
             self._restore_own_timeline()
@@ -2005,7 +1856,6 @@ class CollabSession:
         return tuple(id(getattr(project, name, None)) for name in TIMELINE_FIELDS[:-1])
 
     def _apply_mirror(self) -> None:
-        """Show the followed peer's timeline (``tl:<peer>:*``): no Undo step, never synced back."""
         app = self.app
         if app is None or not self._mirror_peer:
             return
@@ -2027,8 +1877,6 @@ class CollabSession:
         self._mirror_applied = self._mirror_fields()
 
     def _restore_own_timeline(self) -> None:
-        """End the mirror: put this user's own timeline back (and into any Undo state
-        recorded while the followed peer's timeline was shown)."""
         backup, idle_backup, mirrors = self._own_timeline_backup, self._own_idle_backup, self._mirror_snapshots
         self._mirror_peer = 0
         self._own_timeline_backup = None
@@ -2049,11 +1897,6 @@ class CollabSession:
         self._notify_timeline(replace(app.project, **backup))
 
     def copy_peer_timeline(self, peer_id: int, *, notice: str | None = None) -> None:
-        """Copy ``peer_id``'s timeline into this user's own, as one Undo step.
-
-        A mirror of that timeline ends (the follow goes on), so the copy can be
-        edited at once.
-        """
         peer_id = int(peer_id or 0)
         app = self.app
         if not self.connected or app is None:
@@ -2084,11 +1927,10 @@ class CollabSession:
         self.notice = notice or f"Copied {self.peer_name(peer_id)}'s timeline into yours."
 
     def push_timeline_to_room(self) -> concurrent.futures.Future | None:
-        """Host: every peer copies the host's timeline into their own (``stage:timeline_push``)."""
         self._require_host()
         if self.app is not None and getattr(self.app, "project", None) is not None:
             self._pending_project = self.app.project
-            self._flush_local()   # the room holds the host's latest timeline first
+            self._flush_local()
         if not owned_timeline(self._last_flat, self.peer_id):
             raise ValueError("Your timeline is empty; there is nothing to push")
         seq = max(_push_seq(self._last_flat.get(TIMELINE_PUSH_KEY)), self._push_seq_seen or 0) + 1
@@ -2118,7 +1960,6 @@ class CollabSession:
             self.notice = str(exc)
 
     def _sync_own_timeline(self) -> None:
-        """Send this user's whole timeline under the current peer id (join, reconnect, promotion)."""
         app = self.app
         if app is not None and getattr(app, "project", None) is not None and self.connected:
             self._pending_project = app.project
@@ -2140,16 +1981,13 @@ class CollabSession:
                     or getattr(project, "cameras", None) or getattr(project, "camera_cuts", None)
                     or (isinstance(cin, CinemaSettings) and cin != CINEMA_DEFAULT))
 
-    # -- sharing -------------------------------------------------------------------------
     def share_text(self) -> str:
-        """What "Copy code" puts on the clipboard."""
         if not self.room_code:
             return ""
         if self.mode == cw.MODE_LAN:
             return self._share_url or f"ws://{self.lan_host}/room/{self.room_code}"
         return cp.format_room_code(self.room_code)
 
-    # -- UI-thread pump ------------------------------------------------------------------
     def poll(self, app=None) -> None:
         """Run on the UI thread (Tk's poll): sync, apply remote edits, presence, DLYPER01."""
         if app is not None:
@@ -2165,7 +2003,6 @@ class CollabSession:
             if self._pending_project is not None and now - self._last_sync_at >= self.SYNC_INTERVAL_S:
                 self._flush_local()
             if self.role != self._synced_role:
-                # Promoted to Editor (or joined): the room gets this user's timeline.
                 self._synced_role = self.role
                 if self.can_edit():
                     self._sync_own_timeline()
@@ -2185,7 +2022,6 @@ class CollabSession:
             except queue.Empty:
                 return
             if kind in ("connected", "reconnect"):
-                # New uids and Stage FX cue ids go in this peer's lane (UI thread only).
                 if self.connected and payload:
                     self._set_uid_lane(int(payload))
                     self._sync_own_timeline()
@@ -2285,7 +2121,6 @@ class CollabSession:
         self._last_block = data if published is not False else None
 
     def _set_uid_lane(self, peer_id: int | None) -> None:
-        """New placed-object uids and Stage FX cue ids in ``peer_id``'s lane (None: plain +1)."""
         from . import object_picker, stage_fx
         object_picker.set_uid_lane(peer_id)
         stage_fx.set_id_lane(peer_id)
@@ -2297,7 +2132,6 @@ class CollabSession:
 
 
 def _push_seq(value: Any) -> int:
-    """The ``seq`` of a ``stage:timeline_push`` value (0 when absent or invalid)."""
     return cp.parse_uid(value.get("seq")) if isinstance(value, dict) else 0
 
 

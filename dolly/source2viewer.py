@@ -109,7 +109,6 @@ def _candidate_paths() -> list[Path]:
 
 
 def find_viewer() -> Path | None:
-    """Return an existing CLI quickly; the caller may still validate it."""
     for candidate in _candidate_paths():
         try:
             if candidate.is_file():
@@ -181,12 +180,6 @@ def _safe_extract(archive: Path, destination: Path) -> Path:
 
 
 def ensure_viewer(progress=None) -> Path:
-    """Return a working CLI, downloading the pinned official build if needed.
-
-    ``progress(downloaded, total)`` is optional and runs on the calling worker.
-    The download is verified before any file is executed. A valid cache is reused
-    without network access.
-    """
     existing = find_viewer()
     if existing is not None:
         if existing.resolve().is_relative_to(cache_root().resolve()):

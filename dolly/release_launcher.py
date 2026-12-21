@@ -11,12 +11,10 @@ import sys
 import time
 from . import update_worker
 
-# How long a start waits for another start of the same folder to get out of the way.
 LOCK_WAIT_SECONDS = 3.0
 
 
 def launcher_process_ids():
-    """Exclude our own onefile bootloader, and wait for it before replacement."""
     child = os.getpid()
     if not getattr(sys, "frozen", False) or sys.platform != "win32":
         return (child,)
@@ -61,12 +59,9 @@ def main(argv=None, *, target=None):
                 return _start(target, args)
         except update_worker.InstallLockBusy as error:
             if (target / update_worker.PENDING).exists():
-                # An update or its recovery is running, started by an earlier
-                # Dolly.exe. It reopens Dolly itself; a second window or an
-                # error box from this start would only get in its way.
                 return 0
             if time.monotonic() < deadline:
-                time.sleep(0.1)  # Another start is passing through.
+                time.sleep(0.1)
                 continue
             update_worker.notify("Dolly could not open safely. Another update may be in progress. "
                                  "Wait for it to finish, then open Dolly again.\n\n" + str(error))
@@ -94,7 +89,5 @@ def _start(target, args):
         update_worker.launch_worker(target, pending, recover=True, parent_pid=ids[-1])
         return 0
     update_worker.cleanup_workspaces(target)
-    # Release discovery belongs to the already-open desktop editor. The public
-    # launcher never downloads or installs a new release on an ordinary open.
     open_editor(target, args)
     return 0
