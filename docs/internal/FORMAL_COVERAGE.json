@@ -11103,7 +11103,7 @@
     },
     {
       "path": "native/include/dolly_player_scene_generated.hpp",
-      "sha256": "33aeb804869426ca8c37320803df2c77b8ff763c8afde5fa18f582c31975c4ed",
+      "sha256": "d65c9108a706213f6ac37b6133195a287b6daafcfd4d26d80b38e6d23c1c4bdd",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "generated",
       "disposition": "generated data/schema",
@@ -11469,7 +11469,7 @@
     },
     {
       "path": "native/include/dolly_replay_stream_generated.hpp",
-      "sha256": "7304eeef480ccfac551a4b4ba6ca52741088ed9864e53635de48671379bfe301",
+      "sha256": "48bd3f6de601bd61aa46fc83dca8fa6b8823f82c9d72b943aa02bda5a00def52",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "generated",
       "disposition": "generated data/schema",
@@ -15055,7 +15055,7 @@
     },
     {
       "path": "native/src/dolly_follow_anchor_generated.hpp",
-      "sha256": "a89eece03cad92435a7268bb06549aa4dca19d7134e6ee67e94f6aac673e7beb",
+      "sha256": "1f02db3752cb634ce2512fabd6bb69313a8f3bc25cda42628409419d37da38af",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "generated",
       "disposition": "generated data/schema",
@@ -17046,7 +17046,7 @@
     },
     {
       "path": "native/src/dolly_sound_compat_generated.hpp",
-      "sha256": "d8786285321491829976a4bacdae7d093d7b805118dd619a2f30231db4415b72",
+      "sha256": "c3fe5d95c69da25110364eb5657a698b6315a4fd18ce6e372d11a15e665816b1",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "generated",
       "disposition": "generated data/schema",
@@ -17850,7 +17850,7 @@
     },
     {
       "path": "native/src/native_follow_anchor_win.hpp",
-      "sha256": "d0ea19387490de281a558001fb6167e857a5dbfa22bdfaadd33014fba7e84f62",
+      "sha256": "d6d674dc559c1d7ef61bff66da38a86274ca172b28513ebfa531df3f9d1e7cee",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -18880,7 +18880,7 @@
     },
     {
       "path": "tools/generate_compatibility.py",
-      "sha256": "0067be9c3c08d55f3656ae88097c54947a9875e7d9bac1adc47860a3f75ce9fd",
+      "sha256": "127dae2d908e7364d8d710e8405056b46df792cb67af9442b2069236dee723f3",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L06",
       "disposition": "offline-tool scope",
@@ -18981,7 +18981,7 @@
     },
     {
       "path": "tools/generate_sound_profile.py",
-      "sha256": "6b3358da141299cc4dd8755d8da39944d2df4a211cc6410b18e701dd4ad64355",
+      "sha256": "5a955f93d49fa89974b85bc68b2e92f69661c041672bb80bd99a9b2610c06a85",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L06",
       "disposition": "offline-tool scope",

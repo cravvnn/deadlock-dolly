@@ -216,6 +216,50 @@ __declspec(noinline) static void __fastcall follow_blend_hook(float weight,
     gOriginalFollowBlend(weight, a, b, output);
 }
 
+static bool follow_code_spans_match(const FollowAnchorProfile& profile) {
+    if (!profile.spans || !profile.count || !profile.code_sha256)
+        return false;
+    BCRYPT_ALG_HANDLE alg = nullptr;
+    BCRYPT_HASH_HANDLE hash = nullptr;
+    bool ok = false;
+    if (BCryptOpenAlgorithmProvider(&alg, BCRYPT_SHA256_ALGORITHM, nullptr, 0) >= 0 &&
+        BCryptCreateHash(alg, &hash, nullptr, 0, nullptr, 0, 0) >= 0) {
+        std::vector<unsigned char> actual;
+        bool hashed = true;
+        for (std::size_t index = 0; index < profile.count; ++index) {
+            const auto& span = profile.spans[index];
+            if (!span.size || span.size > 0x100000) {
+                hashed = false;
+                break;
+            }
+            actual.resize(span.size);
+            const std::uint64_t hdr[2] = {std::uint64_t(span.rva), std::uint64_t(span.size)};
+            if (!read_memory(gClient + span.rva, actual.data(), actual.size()) ||
+                BCryptHashData(hash, reinterpret_cast<PUCHAR>(const_cast<std::uint64_t*>(hdr)),
+                               ULONG(sizeof(hdr)), 0) < 0 ||
+                BCryptHashData(hash, actual.data(), ULONG(actual.size()), 0) < 0) {
+                hashed = false;
+                break;
+            }
+        }
+        unsigned char digest[32]{};
+        if (hashed && BCryptFinishHash(hash, digest, sizeof(digest), 0) >= 0) {
+            static constexpr char digits[] = "0123456789abcdef";
+            char hex[65]{};
+            for (std::size_t i = 0; i < 32; ++i) {
+                hex[i * 2] = digits[digest[i] >> 4];
+                hex[i * 2 + 1] = digits[digest[i] & 15];
+            }
+            ok = std::strcmp(hex, profile.code_sha256) == 0;
+        }
+    }
+    if (hash)
+        BCryptDestroyHash(hash);
+    if (alg)
+        BCryptCloseAlgorithmProvider(alg, 0);
+    return ok;
+}
+
 static CapabilityResult install_follow_anchor(HMODULE client) {
     gFollowAnchorProfile = nullptr;
     for (const auto& profile : kFollowAnchorProfiles)
@@ -226,13 +270,8 @@ static CapabilityResult install_follow_anchor(HMODULE client) {
     if (!gFollowAnchorProfile)
         return {CapabilityState::NotRequired,
                 CapabilityReason::None};
-    for (std::size_t index = 0; index < gFollowAnchorProfile->count; ++index) {
-        const auto& span = gFollowAnchorProfile->spans[index];
-        std::vector<unsigned char> actual(span.size);
-        if (!read_memory(gClient + span.rva, actual.data(), actual.size()) ||
-            std::memcmp(actual.data(), span.bytes, span.size))
-            return {CapabilityState::Unavailable, CapabilityReason::SignatureMismatch};
-    }
+    if (!follow_code_spans_match(*gFollowAnchorProfile))
+        return {CapabilityState::Unavailable, CapabilityReason::SignatureMismatch};
     struct Hooks {
         void* targets[2];
         void* callbacks[2];
