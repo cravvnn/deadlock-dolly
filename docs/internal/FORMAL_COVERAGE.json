@@ -16224,7 +16224,7 @@
     },
     {
       "path": "native/src/dolly_rail_transport.cpp",
-      "sha256": "72e3f632c58907f4455e59898554b235a3e8b4e8df32788803be973d3a64a19f",
+      "sha256": "e46a36fe277bce63af3dbf01408684c1fdd899902a44e05c2cad6ce54601fd45",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -16734,7 +16734,7 @@
     },
     {
       "path": "native/src/dolly_sandbox_scene_ui.cpp",
-      "sha256": "e450a57cee3fed5cb028c790a73dfc1164091db8e3ae32bbc28db4fa3815a5f7",
+      "sha256": "6f46a15a9e39f38d75d5c3dc34d14c013a6a66a9378ed6b3a090f9c3f0e5db70",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
