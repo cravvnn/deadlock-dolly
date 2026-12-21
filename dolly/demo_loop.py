@@ -401,6 +401,19 @@ class DemoWorkspaceMixin:
             self._ws = updated
             self._save()
 
+    def record_demo_render_take(self, entry) -> bool:
+        if self._ws is None or self._ws_read_only() or entry is None:
+            return False
+        try:
+            updated = demo_workspace.with_render_take(self._ws, entry)
+        except ValueError:
+            return False
+        if updated == self._ws:
+            return False
+        self._ws = updated
+        self._save()
+        return True
+
     def remember_demo_fx_filter(self, fx):
         if self._ws is None or self._ws_read_only() or getattr(self, "_stage_map", None):
             return False

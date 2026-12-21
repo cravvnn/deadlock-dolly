@@ -1234,17 +1234,14 @@ class DollyApp:
                 self.status_text.set(f"Selected {Path(demo).name} @ tick {tick} from Moment Finder.")
 
         def _load_history() -> list[dict]:
-            ws = getattr(self, "_demo_workspace", None)
+            ws = self._active_demo_workspace()
             entries = getattr(ws, "render_history", None) or ()
-            return [e.to_dict() if hasattr(e, "to_dict") else dict(e) for e in entries]
+            return [e.to_dict() if hasattr(e, "to_dict") else dict(e) for e in reversed(entries)]
 
         def _recall(row: dict):
-            entry = render_history.RenderTake.from_dict(row) if isinstance(row, dict) else row
+            entry = render_history.RenderTakeEntry.from_dict(row) if isinstance(row, dict) else row
             settings = render_history.recall_settings(entry)
-            if settings.get("fps") and hasattr(self, "video_fps"):
-                self.video_fps.set(str(int(round(float(settings["fps"])))))
-            if settings.get("codec") and hasattr(self, "video_codec"):
-                self.video_codec.set(str(settings["codec"]))
+            self._apply_recalled_render_settings(settings)
             self._select_page(self.export_tab)
             self.status_text.set("Recalled render settings onto Export tab.")
 
@@ -2368,6 +2365,25 @@ class DollyApp:
                 save_proj,
                 copy.deepcopy(self.project) if save_proj else None,
             )
+            take_passes = ["color"]
+            if options.depth_exr:
+                take_passes.append("depth_exr")
+            elif options.depth:
+                take_passes.append("depth")
+            take_passes.extend(options.layers)
+            if options.bundle_audio:
+                take_passes.append("audio")
+            if options.camera_track:
+                take_passes.append("camera_track")
+            self._pending_render_take_spec = {
+                "codec": str(options.codec or DEFAULT_CODEC_KEY),
+                "passes": tuple(take_passes),
+                "fps": int(options.fps),
+                "shutter_samples": int(options.shutter_samples),
+                "shutter_angle": int(options.shutter_angle),
+                "output_path": str(options.path),
+                "shot_name": str(getattr(self.project, "name", "") or ""),
+            }
             if "players" in options.layers:
                 self._player_layer_frames(options, project=bone_project)
             from .player_encode import resource_policy
@@ -2578,8 +2594,10 @@ class DollyApp:
                 self.status_text.set("Color take saved. Recording the selected passes…")
             elif not self.layer_pipeline.is_active():
                 self._finalize_pending_take_sidecar()
+                self._record_completed_render_take(status)
         elif state in ("failed", "cancelled"):
             self._take_sidecar_policy = None
+            self._pending_render_take_spec = None
             self._ae_camera_take = self._usd_camera_take = self._sfx_ref_take = None
             screenshot_ui.abandon(self)
             layered = self.layer_pipeline.failed()
@@ -2721,6 +2739,7 @@ class DollyApp:
     def _finalize_layered_take(self, base):
         screenshot_ui.audit(self, base)
         DollyApp._finalize_pending_take_sidecar(self, base)
+        DollyApp._record_completed_render_take(self, base=base)
 
     def _advance_layer_pipeline(self):
         self.layer_pipeline.advance(
@@ -8478,11 +8497,99 @@ class DollyApp:
 
         return self._guard("Moment Finder", operation)
 
+    def _active_demo_workspace(self):
+        ws = getattr(self, "_demo_workspace", None)
+        if ws is not None:
+            return ws
+        return getattr(getattr(self, "controller", None), "_demo_workspace", None)
+
+    def _apply_recalled_render_settings(self, settings: dict) -> None:
+        from . import shutter
+        if settings.get("fps") and hasattr(self, "video_fps"):
+            self.video_fps.set(str(int(round(float(settings["fps"])))))
+        if settings.get("codec") and hasattr(self, "video_codec"):
+            codec_raw = str(settings["codec"])
+            codec_label = CODEC_BY_KEY[codec_raw][0] if codec_raw in CODEC_BY_KEY else codec_raw
+            self.video_codec.set(codec_label)
+        if "shutter_samples" in settings and hasattr(self, "video_shutter_samples"):
+            sample_map = dict(zip(shutter.SAMPLES, shutter.SAMPLE_LABELS))
+            self.video_shutter_samples.set(sample_map.get(int(settings["shutter_samples"]), "Off"))
+        if "shutter_angle" in settings and hasattr(self, "video_shutter_angle"):
+            angle_map = dict(zip(shutter.ANGLES, shutter.ANGLE_LABELS))
+            self.video_shutter_angle.set(angle_map.get(int(settings["shutter_angle"]), "180°"))
+        if "depth" in settings and hasattr(self, "video_depth"):
+            self.video_depth.set(bool(settings["depth"]))
+        if "depth_exr" in settings and hasattr(self, "video_depth_exr"):
+            self.video_depth_exr.set(bool(settings["depth_exr"]))
+        if "layers" in settings:
+            active_layers = set(settings.get("layers") or ())
+            for name, attr in (("world", "video_layer_world"),
+                               ("players", "video_layer_players"),
+                               ("effects", "video_layer_effects"),
+                               ("sky", "video_layer_sky")):
+                if hasattr(self, attr):
+                    getattr(self, attr).set(name in active_layers)
+        if "bundle_audio" in settings and hasattr(self, "video_game_audio"):
+            self.video_game_audio.set(bool(settings["bundle_audio"]))
+        if "camera_track" in settings and hasattr(self, "video_ae_camera"):
+            want_track = bool(settings["camera_track"])
+            usd_var = getattr(self, "video_usd_camera", None)
+            if not want_track:
+                self.video_ae_camera.set(False)
+                if usd_var is not None:
+                    usd_var.set(False)
+            elif not (usd_var is not None and usd_var.get()):
+                self.video_ae_camera.set(True)
+        for sync_name in ("_sync_depth_controls", "_sync_layer_controls"):
+            sync_fn = getattr(self, sync_name, None)
+            if callable(sync_fn):
+                try:
+                    sync_fn()
+                except Exception:
+                    pass
+
+    def _record_completed_render_take(self, status=None, *, base=None) -> bool:
+        spec = getattr(self, "_pending_render_take_spec", None)
+        if not spec:
+            return False
+        self._pending_render_take_spec = None
+        from . import render_history
+        entry_data = dict(spec)
+        if base is not None and getattr(base, "path", None) is not None:
+            entry_data["output_path"] = str(base.path)
+        elif getattr(getattr(self, "video_export", None), "output_path", None) is not None:
+            entry_data["output_path"] = str(self.video_export.output_path)
+        if isinstance(status, dict):
+            w, h = status.get("width"), status.get("height")
+            if isinstance(w, int) and isinstance(h, int) and w > 0 and h > 0:
+                entry_data["resolution"] = f"{w}x{h}"
+        try:
+            entry = render_history.sanitize_entry(entry_data)
+        except ValueError:
+            LOG.debug("Skipping invalid render history entry: %r", entry_data)
+            return False
+        ctrl = getattr(self, "controller", None)
+        recorder = getattr(ctrl, "record_demo_render_take", None) if ctrl is not None else None
+        if callable(recorder):
+            try:
+                if recorder(entry):
+                    return True
+            except Exception:  # noqa: BLE001 - history recording must never fail an export
+                LOG.debug("Could not persist render history on controller", exc_info=True)
+        ws = getattr(self, "_demo_workspace", None)
+        if ws is not None:
+            try:
+                self._demo_workspace = demo_workspace.with_render_take(ws, entry)
+                return True
+            except Exception:  # noqa: BLE001 - history recording must never fail an export
+                LOG.debug("Could not update local render history workspace", exc_info=True)
+        return False
+
     def open_render_history(self, *, recall_index=None):
         from . import render_history
 
         def operation():
-            ws = getattr(self, "_demo_workspace", None)
+            ws = self._active_demo_workspace()
             entries = list(getattr(ws, "render_history", ()) or ()) if ws is not None else []
             if not entries:
                 self.status_text.set("Render Take History: no recorded takes in this workspace yet.")
@@ -8490,11 +8597,12 @@ class DollyApp:
             if recall_index is not None and 0 <= int(recall_index) < len(entries):
                 recalled = render_history.recall_settings(entries[int(recall_index)])
                 self._last_recalled_render_settings = recalled
+                self._apply_recalled_render_settings(recalled)
                 self.status_text.set(
                     f"Recalled render settings: {recalled.get('preset_summary') or recalled.get('codec')}."
                 )
                 return recalled
-            latest = entries[0]
+            latest = entries[-1]
             self.status_text.set(
                 f"Render Take History: {len(entries)} saved takes (latest: {latest.preset_summary or latest.codec})."
             )

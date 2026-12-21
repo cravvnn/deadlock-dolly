@@ -219,6 +219,98 @@ class DemoWorkspaceRenderHistoryTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             dw.DemoWorkspace.from_dict(bad_dict, key=KEY)
 
+    def test_gui_recall_history_order_and_completion_recording(self):
+        """Regression tests for B10 (RenderTakeEntry + full recall), B11 (with_render_take), and B12 (entries[-1])."""
+        from types import SimpleNamespace as NS
+        from dolly.gui import CODEC_BY_KEY, DollyApp
+
+        class _Var:
+            def __init__(self, value=None):
+                self.value = value
+            def get(self):
+                return self.value
+            def set(self, value):
+                self.value = value
+
+        older = make_take(1, codec="auto", fps=30, passes=("color",))
+        newer = make_take(
+            2,
+            codec="hevc_nvenc",
+            fps=60,
+            shutter_samples=8,
+            shutter_angle=360,
+            passes=("color", "depth_exr", "world", "players", "audio", "camera_track"),
+        )
+        ws = dw.DemoWorkspace(key=KEY, name="match.dem", size=4096, updated="2026-12-21T00:00:00Z")
+        ws = dw.with_render_take(ws, older)
+        ws = dw.with_render_take(ws, newer)
+
+        app = NS(
+            controller=NS(_demo_workspace=ws),
+            status_text=_Var(""),
+            video_fps=_Var("30"),
+            video_codec=_Var(CODEC_BY_KEY["auto"][0]),
+            video_shutter_samples=_Var("Off"),
+            video_shutter_angle=_Var("180°"),
+            video_depth=_Var(False),
+            video_depth_exr=_Var(False),
+            video_layer_world=_Var(False),
+            video_layer_players=_Var(False),
+            video_layer_effects=_Var(False),
+            video_layer_sky=_Var(False),
+            video_game_audio=_Var(False),
+            video_ae_camera=_Var(False),
+            video_usd_camera=_Var(False),
+            _guard=lambda _title, fn: fn(),
+        )
+        app._active_demo_workspace = lambda: DollyApp._active_demo_workspace(app)
+        app._apply_recalled_render_settings = lambda s: DollyApp._apply_recalled_render_settings(app, s)
+
+        # B12: latest take must be entries[-1], not entries[0], and controller._demo_workspace is discovered.
+        entries = DollyApp.open_render_history(app)
+        self.assertEqual(len(entries), 2)
+        self.assertIn(newer.preset_summary, app.status_text.get())
+        self.assertNotIn(older.preset_summary, app.status_text.get())
+
+        # B10: RenderTakeEntry.from_dict + full settings recall (codec label, fps, shutter, depth, layers, audio, track).
+        recalled = DollyApp.open_render_history(app, recall_index=1)
+        self.assertEqual(recalled["codec"], "hevc_nvenc")
+        self.assertEqual(app.video_fps.get(), "60")
+        self.assertEqual(app.video_codec.get(), CODEC_BY_KEY["hevc_nvenc"][0])
+        # Also verify dict deserialization through RenderTakeEntry (no AttributeError).
+        from_dict_entry = rh.RenderTakeEntry.from_dict(newer.to_dict())
+        self.assertEqual(rh.recall_settings(from_dict_entry)["codec"], "hevc_nvenc")
+        self.assertEqual(app.video_shutter_samples.get(), "8×")
+        self.assertEqual(app.video_shutter_angle.get(), "360°")
+        self.assertTrue(app.video_depth.get())
+        self.assertTrue(app.video_depth_exr.get())
+        self.assertTrue(app.video_layer_world.get())
+        self.assertTrue(app.video_layer_players.get())
+        self.assertFalse(app.video_layer_effects.get())
+        self.assertFalse(app.video_layer_sky.get())
+        self.assertTrue(app.video_game_audio.get())
+        self.assertTrue(app.video_ae_camera.get())
+
+        # B11: completing a take persists via DemoWorkspace.with_render_take.
+        recorded_entries = []
+        app.controller.record_demo_render_take = lambda entry: (recorded_entries.append(entry), True)[1]
+        app.video_export = NS(output_path=Path(r"C:\renders\clip_03.mp4"))
+        app._pending_render_take_spec = {
+            "codec": "h264",
+            "passes": ("color", "depth", "audio"),
+            "fps": 120,
+            "shutter_samples": 4,
+            "shutter_angle": 180,
+            "output_path": r"C:\renders\clip_03.mp4",
+            "shot_name": "final_shot",
+        }
+        self.assertTrue(DollyApp._record_completed_render_take(app, {"width": 1920, "height": 1080}))
+        self.assertIsNone(app._pending_render_take_spec)
+        self.assertEqual(len(recorded_entries), 1)
+        self.assertEqual(recorded_entries[0].resolution, "1920x1080")
+        self.assertEqual(recorded_entries[0].fps, 120)
+        self.assertEqual(recorded_entries[0].passes, ("color", "depth", "audio"))
+
 
 if __name__ == "__main__":
     unittest.main()
