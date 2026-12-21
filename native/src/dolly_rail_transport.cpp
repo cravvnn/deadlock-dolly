@@ -1941,8 +1941,9 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
                         float tw;
                     };
                     std::vector<Chip> chips;
-                    chips.reserve(std::size_t(n_cams));
-                    std::vector<float> off(std::size_t(n_cams), 0.f);
+                    const std::size_t cnt = std::size_t(n_cams);
+                    chips.reserve(cnt);
+                    std::vector<float> raw_x(cnt), widths(cnt), weights(cnt), placed(cnt);
                     for (int ci = 0; ci < n_cams; ++ci) {
                         const float cx = x_of(cam_view_of(ci));
                         char num_txt[12];
@@ -1955,35 +1956,14 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
                             18.f + up_extra * 0.2f + (18.f - up_extra * 0.06f) * on;
                         const float cw = std::max(base_w, tw + (on > 0.35f ? 22.f : 10.f));
                         chips.push_back({ci, cx, cx, cw, on, tw});
-                        if (ci > 0)
-                            off[std::size_t(ci)] =
-                                off[std::size_t(ci - 1)] + (chips[std::size_t(ci - 1)].w + cw) * 0.5f + 2.f;
+                        raw_x[std::size_t(ci)] = cx;
+                        widths[std::size_t(ci)] = cw;
+                        weights[std::size_t(ci)] = 1.f + 3.f * on;
                     }
-                    struct PavaBlock {
-                        float s;
-                        float w;
-                        int n;
-                    };
-                    std::vector<PavaBlock> blocks;
-                    blocks.reserve(std::size_t(n_cams));
-                    for (int i = 0; i < n_cams; ++i) {
-                        const float k_w = 1.f + 3.f * chips[std::size_t(i)].on;
-                        PavaBlock b{(chips[std::size_t(i)].true_x - off[std::size_t(i)]) * k_w, k_w, 1};
-                        while (!blocks.empty() && blocks.back().s / blocks.back().w > b.s / b.w) {
-                            const PavaBlock q = blocks.back();
-                            blocks.pop_back();
-                            b.s += q.s;
-                            b.w += q.w;
-                            b.n += q.n;
-                        }
-                        blocks.push_back(b);
-                    }
-                    int bi_idx = 0;
-                    for (const auto& b : blocks) {
-                        const float base = b.s / b.w;
-                        for (int k_i = 0; k_i < b.n; ++k_i, ++bi_idx)
-                            chips[std::size_t(bi_idx)].draw_x = base + off[std::size_t(bi_idx)];
-                    }
+                    k::SolvePavaChips(raw_x.data(), widths.data(), weights.data(), placed.data(),
+                                      std::size_t(n_cams));
+                    for (int ci = 0; ci < n_cams; ++ci)
+                        chips[std::size_t(ci)].draw_x = placed[std::size_t(ci)];
                     dl->PushClipRect(screen(kTrackX, kCamsY), screen(track_end, kCamsY + kCamsH), true);
                     int hovered_cam = -1;
                     auto lerp_u32 = [](ImU32 a, ImU32 b, float t_v) -> ImU32 {
@@ -2158,39 +2138,9 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
                 const ImVec2 s_min = screen(side_x, kRulerY);
                 const ImVec2 s_max = screen(side_x + 16.f, kTimeBottom);
                 record_part(kPartSide, s_min, s_max);
-                ImGui::SetCursorScreenPos(s_min);
-                ImGui::InvisibleButton("##kara-side-resizer",
-                                       ImVec2(16.f * s, (kTimeBottom - kRulerY) * s));
-                const bool shov = ImGui::IsItemHovered();
-                if (shov || d.bar_side_dragging)
-                    ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeNS);
-                if (shov && ImGui::IsMouseDoubleClicked(0)) {
-                    d.bar_lane_h = 32.f;
-                    d.bar_side_dragging = false;
-                } else if (shov && ImGui::IsMouseClicked(0)) {
-                    d.bar_side_dragging = true;
-                    d.bar_side_grab_y = io.MousePos.y;
-                    d.bar_side_origin_h = d.bar_lane_h;
-                }
-                if (d.bar_side_dragging) {
-                    if (ImGui::IsMouseDown(0)) {
-                        const float dy = (d.bar_side_grab_y - io.MousePos.y) / s;
-                        d.bar_lane_h = std::clamp(d.bar_side_origin_h + dy, 24.f, 64.f);
-                    } else {
-                        d.bar_side_dragging = false;
-                    }
-                }
-                dl->AddRectFilled(ImVec2(s_min.x + 2.f * s, s_min.y + 2.f * s),
-                                  ImVec2(s_max.x - 2.f * s, s_max.y - 2.f * s),
-                                  rail_theme::U32(52, 52, 58, 255), 6.f * s);
-                const float kcx = (s_min.x + s_max.x) * 0.5f;
-                const ImU32 kcol = t::U32(shov || d.bar_side_dragging ? t::text_primary : t::text_muted);
-                for (float ky : {s_min.y + 8.f * s, s_max.y - 8.f * s}) {
-                    dl->AddCircleFilled(ImVec2(kcx, ky), 7.f * s, t::U32(t::bg_field_soft), 18);
-                    dl->AddCircle(ImVec2(kcx, ky), 7.f * s, kcol, 18, s);
-                }
-                if (shov && !d.bar_side_dragging)
-                    k::ShowTooltip("Drag to resize lane height (double-click to reset to 32 px).");
+                k::DrawSideResizer(dl, s_min, s_max, s, "##kara-side-resizer", d.bar_side_dragging,
+                                   d.bar_side_grab_y, d.bar_side_origin_h, d.bar_lane_h,
+                                   "Drag to resize lane height (double-click to reset to 32 px).");
             }
 
             if (show_preview) {
@@ -2260,22 +2210,11 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
                                     rail_theme::U32(245, 166, 76, 255), 2.f * s);
                     }
                 }
-                dl->AddRect(screen(tx0, kBarY + 1.f), screen(tx1, kBarY + kBarH - 1.f),
-                            t::U32(bar_hovered || timeline_bar_drag_ ? t::text_hover : t::text_muted),
-                            9.f * s, 0, s);
-                for (int hi = 0; hi < 2; ++hi) {
-                    const float hx = hi == 0 ? (tx0 + 9.f) : (tx1 - 9.f);
-                    const bool hhot =
-                        timeline_bar_drag_ == (hi + 2) || (bar_hovered && bar_part == (hi + 2));
-                    dl->AddCircleFilled(screen(hx, kBarY + kBarH * 0.5f), 9.f * s,
-                                        t::U32(t::bg_field_soft), 20);
-                    dl->AddCircle(screen(hx, kBarY + kBarH * 0.5f), 9.f * s,
-                                  hhot ? t::U32(t::text_primary) : rail_theme::U32(148, 148, 148, 255), 20, s);
-                }
-                dl->AddLine(screen(play_x, kBarY - 2.f), screen(play_x, kBarY + kBarH + 2.f),
-                            t::U32(t::playhead), 2.f * s);
-                if (bar_hovered && timeline_bar_drag_ == 0)
-                    k::ShowTooltip("Drag window to pan \xC2\xB7 Drag round ends to zoom \xC2\xB7 Double-click to fit.");
+                k::DrawOverviewThumb(dl, screen(tx0, kBarY + 1.f), screen(tx1, kBarY + kBarH - 1.f),
+                                     o.x + play_x * s, b_min.y, b_max.y, 2.f * s, s,
+                                     bar_hovered || timeline_bar_drag_ != 0, timeline_bar_drag_,
+                                     bar_hovered, bar_part,
+                                     bar_hovered && timeline_bar_drag_ == 0);
             }
 
             // =================================================================

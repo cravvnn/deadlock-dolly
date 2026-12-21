@@ -232,4 +232,15 @@ void DropShadow(ImDrawList* dl, const ImRect& r, float radius, const ImVec4& col
 void OverrideItems(const char* id, const char* const* items, int count,
                    const char* closedFormat = nullptr, const char* emptyText = nullptr);
 
+// Shared Kara dock chrome: vertical lane-height resizer, overview zoom/pan thumb, and PAVA chip layout.
+bool DrawSideResizer(ImDrawList* dl, ImVec2 s_min, ImVec2 s_max, float s, const char* id,
+                     bool& dragging, float& grab_y, float& origin_h, float& lane_h,
+                     const char* tooltip, float min_btn_h = 0.0f);
+void DrawOverviewThumb(ImDrawList* dl, ImVec2 thumb_min, ImVec2 thumb_max, float play_x_px,
+                       float bar_top_px, float bar_bot_px, float play_ext_px, float s,
+                       bool outline_hot, int drag_mode, bool bar_hovered, int hover_part,
+                       bool show_tip, const ImRect* tip_anchor = nullptr);
+void SolvePavaChips(const float* raw_x, const float* width, const float* weight, float* out_x,
+                    std::size_t n, float gap = 2.0f);
+
 }

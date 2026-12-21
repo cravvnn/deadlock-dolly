@@ -606,44 +606,13 @@ void draw_kara_transport_icon(ImDrawList* dl, ImVec2 c, float s, ImU32 col, int 
 void kara_draw_side_resizer(ImDrawList* dl, const KaraCurveLayout& L, RailDesignState& d) {
     if (!L.show_side)
         return;
-    namespace k = rail_kit;
-    namespace t = rail_theme;
-    const float s = L.s;
-    const auto& io = ImGui::GetIO();
     const ImVec2 s_min = L.pt(L.right_x - 16.f, L.ruler_y);
     const ImVec2 s_max = L.pt(L.right_x, L.graph_bot);
     d.bar_part_rects[kPartSide] = ImVec4(s_min.x, s_min.y, s_max.x, s_max.y);
-    ImGui::SetCursorScreenPos(s_min);
-    ImGui::InvisibleButton("##kara-curve-side-resizer",
-                           ImVec2(16.f * s, std::max(16.f, L.graph_bot - L.ruler_y) * s));
-    const bool shov = ImGui::IsItemHovered();
-    if (shov || d.bar_side_dragging)
-        ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeNS);
-    if (shov && ImGui::IsMouseDoubleClicked(0)) {
-        d.bar_lane_h = 32.f;
-        d.bar_side_dragging = false;
-    } else if (shov && ImGui::IsMouseClicked(0)) {
-        d.bar_side_dragging = true;
-        d.bar_side_grab_y = io.MousePos.y;
-        d.bar_side_origin_h = d.bar_lane_h;
-    }
-    if (d.bar_side_dragging) {
-        if (ImGui::IsMouseDown(0))
-            d.bar_lane_h = std::clamp(d.bar_side_origin_h + (d.bar_side_grab_y - io.MousePos.y) / s, 24.f, 64.f);
-        else
-            d.bar_side_dragging = false;
-    }
-    dl->AddRectFilled(ImVec2(s_min.x + 2.f * s, s_min.y + 2.f * s),
-                      ImVec2(s_max.x - 2.f * s, s_max.y - 2.f * s),
-                      rail_theme::U32(52, 52, 58, 255), 6.f * s);
-    const float kcx = (s_min.x + s_max.x) * 0.5f;
-    const ImU32 kcol = t::U32(shov || d.bar_side_dragging ? t::text_primary : t::text_muted);
-    for (float ky : {s_min.y + 8.f * s, s_max.y - 8.f * s}) {
-        dl->AddCircleFilled(ImVec2(kcx, ky), 7.f * s, t::U32(t::bg_field_soft), 18);
-        dl->AddCircle(ImVec2(kcx, ky), 7.f * s, kcol, 18, s);
-    }
-    if (shov && !d.bar_side_dragging)
-        k::ShowTooltip("Drag to resize curve height (double-click to reset).");
+    rail_kit::DrawSideResizer(dl, s_min, s_max, L.s, "##kara-curve-side-resizer",
+                              d.bar_side_dragging, d.bar_side_grab_y, d.bar_side_origin_h,
+                              d.bar_lane_h,
+                              "Drag to resize curve height (double-click to reset).", 16.f);
 }
 
 void kara_draw_curve_preview(ImDrawList* dl, const KaraCurveLayout& L, RailDesignState& d,
@@ -747,20 +716,12 @@ void kara_draw_curve_preview(ImDrawList* dl, const KaraCurveLayout& L, RailDesig
         const float kx = bx0 + 18.f + u * std::max(1.f, bw - 36.f);
         dl->AddLine(L.pt(kx, by + 5.f), L.pt(kx, by + bh - 5.f), rail_theme::U32(180, 180, 188, 220), s);
     }
-    dl->AddRect(L.pt(tx0, by + 1.f), L.pt(tx1, by + bh - 1.f),
-                t::U32(bar_hov || d.curve_bar_drag ? t::text_hover : t::text_muted), 9.f * s, 0, s);
-    for (int hi = 0; hi < 2; ++hi) {
-        const float hx = hi == 0 ? (tx0 + 9.f) : (tx1 - 9.f);
-        const bool hhot = d.curve_bar_drag == (hi + 2) || (bar_hov && bar_part == (hi + 2));
-        dl->AddCircleFilled(L.pt(hx, by + bh * 0.5f), 9.f * s, t::U32(t::bg_field_soft), 20);
-        dl->AddCircle(L.pt(hx, by + bh * 0.5f), 9.f * s,
-                      hhot ? t::U32(t::text_primary) : rail_theme::U32(148, 148, 148, 255), 20, s);
-    }
     const float pu = float(std::clamp((playhead - full_start) / full_span, 0.0, 1.0));
     const float px = bx0 + 18.f + pu * std::max(1.f, bw - 36.f);
-    dl->AddLine(L.pt(px, by - 2.f), L.pt(px, by + bh + 2.f), t::U32(t::playhead), 2.f * s);
-    if (bar_hov && d.curve_bar_drag == 0 && zoomable)
-        k::ShowTooltip("Drag window to pan \xC2\xB7 Drag round ends to zoom \xC2\xB7 Double-click to fit.");
+    k::DrawOverviewThumb(dl, L.pt(tx0, by + 1.f), L.pt(tx1, by + bh - 1.f), L.pt(px, 0.f).x,
+                         b_min.y, b_max.y, 2.f * s, s, bar_hov || d.curve_bar_drag != 0,
+                         d.curve_bar_drag, bar_hov, bar_part,
+                         bar_hov && d.curve_bar_drag == 0 && zoomable);
 }
 
 struct KaraCurveRulerResult {
@@ -881,8 +842,9 @@ int kara_draw_curve_cams(ImDrawList* dl, const KaraCurveLayout& L, RailDesignSta
     const float up_extra = std::max(0.f, L.cams_h - 32.f);
     struct Chip { int idx; float true_x, draw_x, w; bool active; float tw; };
     std::vector<Chip> chips;
-    chips.reserve(std::size_t(n));
-    std::vector<float> off(std::size_t(n), 0.f);
+    const std::size_t cnt = std::size_t(n);
+    chips.reserve(cnt);
+    std::vector<float> raw_x(cnt), widths(cnt), weights(cnt), placed(cnt);
     for (int i = 0; i < n; ++i) {
         char num[12];
         std::snprintf(num, sizeof(num), "%d", i + 1);
@@ -892,29 +854,13 @@ int kara_draw_curve_cams(ImDrawList* dl, const KaraCurveLayout& L, RailDesignSta
         const float cw = std::max(base_w, tw + (act ? 22.f : 10.f));
         const float cx = x_of(times[std::size_t(i)]);
         chips.push_back({i, cx, cx, cw, act, tw});
-        if (i > 0)
-            off[std::size_t(i)] = off[std::size_t(i - 1)] + (chips[std::size_t(i - 1)].w + cw) * 0.5f + 2.f;
+        raw_x[std::size_t(i)] = cx;
+        widths[std::size_t(i)] = cw;
+        weights[std::size_t(i)] = act ? 4.f : 1.f;
     }
-    struct Block { float s_sum, w_sum; int cnt; };
-    std::vector<Block> blocks;
-    blocks.reserve(std::size_t(n));
-    for (int i = 0; i < n; ++i) {
-        const float kw = chips[std::size_t(i)].active ? 4.f : 1.f;
-        Block b{(chips[std::size_t(i)].true_x - off[std::size_t(i)]) * kw, kw, 1};
-        while (!blocks.empty() && blocks.back().s_sum / blocks.back().w_sum > b.s_sum / b.w_sum) {
-            b.s_sum += blocks.back().s_sum;
-            b.w_sum += blocks.back().w_sum;
-            b.cnt += blocks.back().cnt;
-            blocks.pop_back();
-        }
-        blocks.push_back(b);
-    }
-    int bi = 0;
-    for (const auto& b : blocks) {
-        const float base = b.s_sum / b.w_sum;
-        for (int ci = 0; ci < b.cnt; ++ci, ++bi)
-            chips[std::size_t(bi)].draw_x = base + off[std::size_t(bi)];
-    }
+    k::SolvePavaChips(raw_x.data(), widths.data(), weights.data(), placed.data(), std::size_t(n));
+    for (int i = 0; i < n; ++i)
+        chips[std::size_t(i)].draw_x = placed[std::size_t(i)];
 
     int hovered_idx = -1;
     dl->PushClipRect(L.pt(L.track_x, L.cams_y), cmax, true);

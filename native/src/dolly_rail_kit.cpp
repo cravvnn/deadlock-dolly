@@ -2241,6 +2241,104 @@ void Placeholder(const char* name, float height) {
               18.0f, C(theme::text_dim));
 }
 
+bool DrawSideResizer(ImDrawList* dl, ImVec2 s_min, ImVec2 s_max, float s, const char* id,
+                     bool& dragging, float& grab_y, float& origin_h, float& lane_h,
+                     const char* tooltip, float min_btn_h) {
+    const auto& io = ImGui::GetIO();
+    ImGui::SetCursorScreenPos(s_min);
+    ImGui::InvisibleButton(id, ImVec2(s_max.x - s_min.x, std::max(min_btn_h * s, s_max.y - s_min.y)));
+    const bool hov = ImGui::IsItemHovered();
+    bool started_or_reset = false;
+    if (hov || dragging)
+        ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeNS);
+    if (hov && ImGui::IsMouseDoubleClicked(0)) {
+        lane_h = 32.0f;
+        dragging = false;
+        started_or_reset = true;
+    } else if (hov && ImGui::IsMouseClicked(0)) {
+        dragging = true;
+        grab_y = io.MousePos.y;
+        origin_h = lane_h;
+        started_or_reset = true;
+    }
+    if (dragging) {
+        if (ImGui::IsMouseDown(0))
+            lane_h = std::clamp(origin_h + (grab_y - io.MousePos.y) / s, 24.0f, 64.0f);
+        else
+            dragging = false;
+    }
+    dl->AddRectFilled(ImVec2(s_min.x + 2.0f * s, s_min.y + 2.0f * s),
+                      ImVec2(s_max.x - 2.0f * s, s_max.y - 2.0f * s),
+                      theme::U32(52, 52, 58, 255), 6.0f * s);
+    const float kcx = (s_min.x + s_max.x) * 0.5f;
+    const ImU32 kcol = theme::U32(hov || dragging ? theme::text_primary : theme::text_muted);
+    for (float ky : {s_min.y + 8.0f * s, s_max.y - 8.0f * s}) {
+        dl->AddCircleFilled(ImVec2(kcx, ky), 7.0f * s, theme::U32(theme::bg_field_soft), 18);
+        dl->AddCircle(ImVec2(kcx, ky), 7.0f * s, kcol, 18, s);
+    }
+    if (hov && !dragging && tooltip && *tooltip)
+        ShowTooltip(tooltip);
+    return started_or_reset;
+}
+
+void DrawOverviewThumb(ImDrawList* dl, ImVec2 thumb_min, ImVec2 thumb_max, float play_x_px,
+                       float bar_top_px, float bar_bot_px, float play_ext_px, float s,
+                       bool outline_hot, int drag_mode, bool bar_hovered, int hover_part,
+                       bool show_tip, const ImRect* tip_anchor) {
+    dl->AddRect(thumb_min, thumb_max,
+                theme::U32(outline_hot ? theme::text_hover : theme::text_muted), 9.0f * s, 0, s);
+    const float cy = (bar_top_px + bar_bot_px) * 0.5f;
+    for (int hi = 0; hi < 2; ++hi) {
+        const float hx = hi == 0 ? (thumb_min.x + 9.0f * s) : (thumb_max.x - 9.0f * s);
+        const bool hhot = drag_mode == (hi + 2) || (bar_hovered && hover_part == (hi + 2));
+        dl->AddCircleFilled(ImVec2(hx, cy), 9.0f * s, theme::U32(theme::bg_field_soft), 20);
+        dl->AddCircle(ImVec2(hx, cy), 9.0f * s,
+                      hhot ? theme::U32(theme::text_primary) : theme::U32(148, 148, 148, 255),
+                      20, s);
+    }
+    dl->AddLine(ImVec2(play_x_px, bar_top_px - play_ext_px),
+                ImVec2(play_x_px, bar_bot_px + play_ext_px), theme::U32(theme::playhead), 2.0f * s);
+    if (show_tip) {
+        static constexpr const char* kTip =
+            "Drag window to pan \xC2\xB7 Drag round ends to zoom \xC2\xB7 Double-click to fit.";
+        if (tip_anchor)
+            ShowTooltip(kTip, *tip_anchor);
+        else
+            ShowTooltip(kTip);
+    }
+}
+
+void SolvePavaChips(const float* raw_x, const float* width, const float* weight, float* out_x,
+                    std::size_t n, float gap) {
+    if (n == 0)
+        return;
+    std::vector<float> off(n, 0.0f);
+    for (std::size_t i = 1; i < n; ++i)
+        off[i] = off[i - 1] + (width[i - 1] + width[i]) * 0.5f + gap;
+    struct Block {
+        float s, w;
+        std::size_t cnt;
+    };
+    std::vector<Block> blocks;
+    blocks.reserve(n);
+    for (std::size_t i = 0; i < n; ++i) {
+        const float wt = weight[i];
+        Block b{(raw_x[i] - off[i]) * wt, wt, 1};
+        while (!blocks.empty() && blocks.back().s / blocks.back().w > b.s / b.w) {
+            const Block q = blocks.back();
+            blocks.pop_back();
+            b = {b.s + q.s, b.w + q.w, b.cnt + q.cnt};
+        }
+        blocks.push_back(b);
+    }
+    std::size_t idx = 0;
+    for (const auto& b : blocks) {
+        const float base = b.s / b.w;
+        for (std::size_t k = 0; k < b.cnt; ++k, ++idx)
+            out_x[idx] = base + off[idx];
+    }
+}
+
 }
 
 namespace dolly::rail_fonts {

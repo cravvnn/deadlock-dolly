@@ -517,6 +517,49 @@ std::string fit_label(std::string_view text, float width_design) {
     return k::FitText(text, width_design, k::Role::Small);
 }
 
+void draw_world_ellipse(ImDrawList* dl, const VisualizationView& view, const Vec3& centre,
+                        const Vec3& u, double ru, const Vec3& v, double rv, int count, ImU32 ink,
+                        float weight) {
+    if (!(ru > 1e-4) && !(rv > 1e-4))
+        return;
+    std::array<Vec3, 32> points{};
+    count = std::clamp(count, 3, int(points.size()));
+    for (int index = 0; index < count; ++index) {
+        const double angle = 6.283185307179586 * index / count;
+        const double c = std::cos(angle) * ru, s = std::sin(angle) * rv;
+        points[std::size_t(index)] = {centre[0] + u[0] * c + v[0] * s,
+                                      centre[1] + u[1] * c + v[1] * s,
+                                      centre[2] + u[2] * c + v[2] * s};
+    }
+    polyline(dl, view, points.data(), count, true, ink, weight);
+}
+
+void draw_world_arrow(ImDrawList* dl, const VisualizationView& view, const Vec3& from,
+                      const Vec3& to, float scale, ImU32 col, float weight, bool filled_head,
+                      float head_px) {
+    ImVec2 a{}, b{};
+    if (!project_world(view, from, a) || !project_world(view, to, b))
+        return;
+    dl->AddLine(a, b, col, weight);
+    const ImVec2 dir(b.x - a.x, b.y - a.y);
+    const float len = std::sqrt(dir.x * dir.x + dir.y * dir.y);
+    if (len <= 8.0f * scale)
+        return;
+    const ImVec2 unit(dir.x / len, dir.y / len);
+    const float head = head_px * scale;
+    const float spread = filled_head ? 0.55f : 0.6f;
+    const ImVec2 p1(b.x - unit.x * head - unit.y * head * spread,
+                    b.y - unit.y * head + unit.x * head * spread);
+    const ImVec2 p2(b.x - unit.x * head + unit.y * head * spread,
+                    b.y - unit.y * head - unit.x * head * spread);
+    if (filled_head) {
+        dl->AddTriangleFilled(b, p1, p2, col);
+    } else {
+        dl->AddLine(b, p1, col, weight);
+        dl->AddLine(b, p2, col, weight);
+    }
+}
+
 void draw_light_helper(ImDrawList* dl, const VisualizationView& view, const ss::Item& item,
                        bool selected, float scale) {
     ss::Transform transform{};
@@ -536,21 +579,6 @@ void draw_light_helper(ImDrawList* dl, const VisualizationView& view, const ss::
     Vec3 right{}, up{};
     if (!make_aim_basis(forward, right, up))
         return;
-
-    const auto ring = [&](const Vec3& centre, double radius, int count, ImU32 ink) {
-        if (!(radius > 1e-4))
-            return;
-        std::array<Vec3, 32> points{};
-        count = std::clamp(count, 3, int(points.size()));
-        for (int index = 0; index < count; ++index) {
-            const double angle = 6.283185307179586 * index / count;
-            const double c = std::cos(angle) * radius, s = std::sin(angle) * radius;
-            points[std::size_t(index)] = {centre[0] + right[0] * c + up[0] * s,
-                                          centre[1] + right[1] * c + up[1] * s,
-                                          centre[2] + right[2] * c + up[2] * s};
-        }
-        polyline(dl, view, points.data(), count, true, ink, weight);
-    };
 
     switch (item.light_type) {
     case ss::kWireSpot:
@@ -580,9 +608,10 @@ void draw_light_helper(ImDrawList* dl, const VisualizationView& view, const ss::
                     dl->AddLine(a2, b2, colour, weight);
             }
         } else {
-            ring(tip, outer, 20, colour);
+            draw_world_ellipse(dl, view, tip, right, outer, up, outer, 20, colour, weight);
             if (inner > 0)
-                ring(tip, inner, 16, tint(source, alpha * 0.7f));
+                draw_world_ellipse(dl, view, tip, right, inner, up, inner, 16,
+                                   tint(source, alpha * 0.7f), weight);
             for (int index = 0; index < 8; ++index) {
                 const double angle = 6.283185307179586 * index / 8.0;
                 const double c = std::cos(angle) * outer, s = std::sin(angle) * outer;
@@ -601,13 +630,8 @@ void draw_light_helper(ImDrawList* dl, const VisualizationView& view, const ss::
     case ss::kWireOrtho:
     default: {
         if (item.light_type == ss::kWireOmni) {
-            std::array<Vec3, 32> ring_points{};
-            for (int index = 0; index < 32; ++index) {
-                const double angle = 6.283185307179586 * index / 32.0;
-                ring_points[std::size_t(index)] = {origin[0] + std::cos(angle) * reach,
-                                                   origin[1] + std::sin(angle) * reach, origin[2]};
-            }
-            polyline(dl, view, ring_points.data(), 32, true, colour, weight);
+            draw_world_ellipse(dl, view, origin, {1, 0, 0}, reach, {0, 1, 0}, reach, 32, colour,
+                               weight);
             ImVec2 a{}, b{};
             if (project_world(view, origin, a)) {
                 for (int axis = 0; axis < 3; ++axis) {
@@ -618,30 +642,12 @@ void draw_light_helper(ImDrawList* dl, const VisualizationView& view, const ss::
                 }
             }
         } else {
-            ImVec2 a{}, b{};
-            if (project_world(view, origin, a) && project_world(view, tip, b)) {
-                dl->AddLine(a, b, colour, weight);
-                const ImVec2 direction(b.x - a.x, b.y - a.y);
-                const float length = std::sqrt(direction.x * direction.x +
-                                               direction.y * direction.y);
-                if (length > 8 * scale) {
-                    const ImVec2 unit(direction.x / length, direction.y / length);
-                    const float head = 7 * scale;
-                    dl->AddLine(b, ImVec2(b.x - unit.x * head - unit.y * head * .6f,
-                                          b.y - unit.y * head + unit.x * head * .6f),
-                                colour, weight);
-                    dl->AddLine(b, ImVec2(b.x - unit.x * head + unit.y * head * .6f,
-                                          b.y - unit.y * head - unit.x * head * .6f),
-                                colour, weight);
-                }
-            }
+            draw_world_arrow(dl, view, origin, tip, scale, colour, weight, false, 7.0f);
             const Vec3 companion{origin[0] + right[0] * 10.0, origin[1] + right[1] * 10.0,
                                  origin[2] + right[2] * 10.0};
-            Vec3 companion_tip{tip[0] + right[0] * 10.0, tip[1] + right[1] * 10.0,
-                               tip[2] + right[2] * 10.0};
-            companion_tip = {companion[0] + (companion_tip[0] - companion[0]) * 0.6,
-                             companion[1] + (companion_tip[1] - companion[1]) * 0.6,
-                             companion[2] + (companion_tip[2] - companion[2]) * 0.6};
+            const Vec3 companion_tip{companion[0] + (tip[0] - origin[0]) * 0.6,
+                                     companion[1] + (tip[1] - origin[1]) * 0.6,
+                                     companion[2] + (tip[2] - origin[2]) * 0.6};
             ImVec2 c{}, d{};
             if (project_world(view, companion, c) && project_world(view, companion_tip, d))
                 dl->AddLine(c, d, tint(source, alpha * 0.7f), weight);
@@ -675,20 +681,9 @@ void draw_fog_volume_helper(ImDrawList* dl, const VisualizationView& view, const
                 c[2] + ax[2] * x + ay[2] * y + az[2] * z};
     };
     if (vol.shape == fog::Shape::Sphere) {
-        auto ellip = [&](const Vec3& u, double ru, const Vec3& v, double rv, ImU32 ink) {
-            std::array<Vec3, 32> ring{};
-            for (int i = 0; i < 32; ++i) {
-                const double a = 6.283185307179586 * i / 32.0;
-                const double ca = std::cos(a) * ru, sa = std::sin(a) * rv;
-                ring[std::size_t(i)] = {c[0] + u[0] * ca + v[0] * sa,
-                                        c[1] + u[1] * ca + v[1] * sa,
-                                        c[2] + u[2] * ca + v[2] * sa};
-            }
-            polyline(dl, view, ring.data(), 32, true, ink, weight);
-        };
-        ellip(ax, hx, ay, hy, colour);
-        ellip(ax, hx, az, hz, quiet);
-        ellip(ay, hy, az, hz, quiet);
+        draw_world_ellipse(dl, view, c, ax, hx, ay, hy, 32, colour, weight);
+        draw_world_ellipse(dl, view, c, ax, hx, az, hz, 32, quiet, weight);
+        draw_world_ellipse(dl, view, c, ay, hy, az, hz, 32, quiet, weight);
     } else {
         const Vec3 corners[8] = {
             pt(-hx, -hy, -hz), pt(+hx, -hy, -hz), pt(+hx, +hy, -hz), pt(-hx, +hy, -hz),
@@ -728,17 +723,6 @@ void draw_plume_helper(ImDrawList* dl, const VisualizationView& view, const ss::
     Vec3 right{}, up{};
     if (!make_aim_basis(forward, right, up))
         return;
-    auto ring = [&](const Vec3& centre, const Vec3& a, const Vec3& b, double size, ImU32 ink) {
-        std::array<Vec3, 32> points{};
-        for (int index = 0; index < 32; ++index) {
-            const double angle = 6.283185307179586 * index / 32.0;
-            const double c = std::cos(angle) * size, s = std::sin(angle) * size;
-            points[std::size_t(index)] = {centre[0] + a[0] * c + b[0] * s,
-                                          centre[1] + a[1] * c + b[1] * s,
-                                          centre[2] + a[2] * c + b[2] * s};
-        }
-        polyline(dl, view, points.data(), 32, true, ink, weight);
-    };
     auto dashed = [&](const Vec3& from, const Vec3& to, ImU32 ink) {
         constexpr int kDashes = 8;
         for (int dash = 0; dash < kDashes; ++dash) {
@@ -752,37 +736,23 @@ void draw_plume_helper(ImDrawList* dl, const VisualizationView& view, const ss::
                 dl->AddLine(sa, sb, ink, weight);
         }
     };
-    ring(origin, right, up, std::min(radius * 0.18, 48.0), colour);
+    const double collar = std::min(radius * 0.18, 48.0);
+    draw_world_ellipse(dl, view, origin, right, collar, up, collar, 32, colour, weight);
     const bool omni = item.outer_cone >= ss::kPlumeConeMax;
     if (omni) {
         const Vec3 x{1, 0, 0}, y{0, 1, 0}, z{0, 0, 1};
-        ring(origin, x, y, reach, quiet);
-        ring(origin, x, z, reach, quiet);
-        ring(origin, y, z, reach, quiet);
+        draw_world_ellipse(dl, view, origin, x, reach, y, reach, 32, quiet, weight);
+        draw_world_ellipse(dl, view, origin, x, reach, z, reach, 32, quiet, weight);
+        draw_world_ellipse(dl, view, origin, y, reach, z, reach, 32, quiet, weight);
         return;
     }
     const Vec3 tip{origin[0] + forward[0] * reach, origin[1] + forward[1] * reach,
                    origin[2] + forward[2] * reach};
-    ImVec2 a{}, b{};
-    if (project_world(view, origin, a) && project_world(view, tip, b)) {
-        dl->AddLine(a, b, colour, weight * 1.3f);
-        const ImVec2 direction(b.x - a.x, b.y - a.y);
-        const float length = std::sqrt(direction.x * direction.x + direction.y * direction.y);
-        if (length > 8 * scale) {
-            const ImVec2 unit(direction.x / length, direction.y / length);
-            const float head = 8 * scale;
-            dl->AddTriangleFilled(b,
-                                  ImVec2(b.x - unit.x * head - unit.y * head * .55f,
-                                         b.y - unit.y * head + unit.x * head * .55f),
-                                  ImVec2(b.x - unit.x * head + unit.y * head * .55f,
-                                         b.y - unit.y * head - unit.x * head * .55f),
-                                  colour);
-        }
-    }
+    draw_world_arrow(dl, view, origin, tip, scale, colour, weight * 1.3f, true, 8.0f);
     const double cone = std::clamp(double(item.outer_cone), double(ss::kPlumeConeMin), 80.0) *
                         3.14159265358979323846 / 180.0;
     const double spread = std::tan(cone) * reach;
-    ring(tip, right, up, spread, quiet);
+    draw_world_ellipse(dl, view, tip, right, spread, up, spread, 32, quiet, weight);
     for (int index = 0; index < 4; ++index) {
         const double angle = 1.5707963267948966 * index;
         const double c = std::cos(angle) * spread, s = std::sin(angle) * spread;
@@ -1834,22 +1804,37 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
         return preview;
     };
 
+    const auto find_item_index = [&](std::uint32_t uid) -> unsigned {
+        for (unsigned i = 0; i < scene_count; ++i)
+            if (scene.items[i].uid == uid)
+                return i;
+        return unsigned(scene_sandbox::kMaxItems);
+    };
+    struct ModalConfirm {
+        bool rmb = false, lmb = false, enter = false;
+    };
+    const auto poll_modal_confirm = [&](ImGuiID id) -> ModalConfirm {
+        ModalConfirm c{};
+        c.rmb = ImGui::IsMouseClicked(ImGuiMouseButton_Right, ImGuiInputFlags_None, id);
+        c.lmb = ImGui::IsMouseClicked(ImGuiMouseButton_Left, ImGuiInputFlags_None, id);
+        c.enter = ImGui::IsKeyPressed(ImGuiKey_Enter, ImGuiInputFlags_None, id) ||
+                  ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, ImGuiInputFlags_None, id);
+        ImGui::SetKeyOwner(ImGuiKey_MouseLeft, id,
+                           c.lmb ? ImGuiInputFlags_LockUntilRelease : ImGuiInputFlags_LockThisFrame);
+        ImGui::SetKeyOwner(ImGuiKey_MouseRight, id,
+                           c.rmb ? ImGuiInputFlags_LockUntilRelease : ImGuiInputFlags_LockThisFrame);
+        ImGui::SetKeyOwner(ImGuiKey_Enter, id, ImGuiInputFlags_LockThisFrame);
+        ImGui::SetKeyOwner(ImGuiKey_KeypadEnter, id, ImGuiInputFlags_LockThisFrame);
+        return c;
+    };
+
     bool modal_click = false;
-    // Gizmo drag: commit exactly once on release, while a live drag override
-    // keeps the engine object under the cursor in real time. This runs before
-    // the projection pass below so the marker, the axes and the light helper all
-    // read the pose this frame actually produced.
     if (gizmo.active) {
         if (!gizmo.moved_3px &&
             std::hypot(io.MousePos.x - gizmo.base_mouse.x, io.MousePos.y - gizmo.base_mouse.y) >=
                 3.0f)
             gizmo.moved_3px = true;
-        const unsigned index = [&] {
-            for (unsigned i = 0; i < scene_count; ++i)
-                if (scene.items[i].uid == gizmo.uid)
-                    return i;
-            return unsigned(scene_sandbox::kMaxItems);
-        }();
+        const unsigned index = find_item_index(gizmo.uid);
         Vec3 gizmo_walked{};
         if (index < scene_count && scene.items[index].rig()) {
             if (const auto info = scene_sandbox_runtime::rig_info(gizmo.uid);
@@ -2056,21 +2041,8 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
             // Lock confirm/cancel buttons and Enter for this frame (and until
             // release on click) so downstream drawers, Kara fields, Anim dock
             // or keyboard-nav buttons under the pointer never also consume them.
-            const bool rmb_clicked =
-                ImGui::IsMouseClicked(ImGuiMouseButton_Right, ImGuiInputFlags_None, hit_id);
-            const bool lmb_clicked =
-                ImGui::IsMouseClicked(ImGuiMouseButton_Left, ImGuiInputFlags_None, hit_id);
-            const bool enter_pressed =
-                ImGui::IsKeyPressed(ImGuiKey_Enter, ImGuiInputFlags_None, hit_id) ||
-                ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, ImGuiInputFlags_None, hit_id);
-            ImGui::SetKeyOwner(ImGuiKey_MouseLeft, hit_id,
-                               lmb_clicked ? ImGuiInputFlags_LockUntilRelease
-                                           : ImGuiInputFlags_LockThisFrame);
-            ImGui::SetKeyOwner(ImGuiKey_MouseRight, hit_id,
-                               rmb_clicked ? ImGuiInputFlags_LockUntilRelease
-                                           : ImGuiInputFlags_LockThisFrame);
-            ImGui::SetKeyOwner(ImGuiKey_Enter, hit_id, ImGuiInputFlags_LockThisFrame);
-            ImGui::SetKeyOwner(ImGuiKey_KeypadEnter, hit_id, ImGuiInputFlags_LockThisFrame);
+            const ModalConfirm mc = poll_modal_confirm(hit_id);
+            const bool rmb_clicked = mc.rmb, lmb_clicked = mc.lmb, enter_pressed = mc.enter;
             if (rmb_clicked) {
                 cancel();
                 modal_click = true;
@@ -2249,10 +2221,8 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
         }
     }
     if (!gizmo.active && gizmo.override_active) {
-        const ss::Item* target = nullptr;
-        for (unsigned index = 0; index < scene_count; ++index)
-            if (scene.items[index].uid == gizmo.uid)
-                target = &scene.items[index];
+        const unsigned idx = find_item_index(gizmo.uid);
+        const ss::Item* target = idx < scene_count ? &scene.items[idx] : nullptr;
         bool reflected = target != nullptr;
         if (target) {
             // Compared as rows: a held prop publishes its offset on the bone.
@@ -2282,10 +2252,7 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
             std::hypot(io.MousePos.x - ring.base_mouse.x, io.MousePos.y - ring.base_mouse.y) >=
                 3.0f)
             ring.moved_3px = true;
-        unsigned index = unsigned(scene_sandbox::kMaxItems);
-        for (unsigned i = 0; i < scene_count; ++i)
-            if (scene.items[i].uid == ring.uid)
-                index = i;
+        const unsigned index = find_item_index(ring.uid);
         const auto cancel = [&] {
             scene_sandbox_runtime::clear_bone_drag_override();
             ring.active = false;
@@ -2325,11 +2292,10 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
             bool changed = false;
             for (int axis = 0; axis < 3; ++axis)
                 changed |= std::abs(ring.live[axis] - ring.start[axis]) > 1e-3f;
-            CameraPose pose{};
-            pose[0] = double(ring.key);
-            for (int axis = 0; axis < 3; ++axis)
-                pose[std::size_t(axis) + 1] = double(ring.live[axis]);
-            if (changed && d.send(EditorAction::SceneSandboxRigBone, double(index), &pose)) {
+            if (changed &&
+                d.send_pose(EditorAction::SceneSandboxRigBone, double(index),
+                            {double(ring.key), double(ring.live[0]), double(ring.live[1]),
+                             double(ring.live[2])})) {
                 // Hold the live angles until DLYRIG01 reflects the commit
                 // (bounded to .35 s) so the release never snaps back.
                 for (int axis = 0; axis < 3; ++axis)
@@ -2376,10 +2342,7 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
             std::hypot(io.MousePos.x - ik_drag.base_mouse.x, io.MousePos.y - ik_drag.base_mouse.y) >=
                 3.0f)
             ik_drag.moved_3px = true;
-        unsigned index = unsigned(scene_sandbox::kMaxItems);
-        for (unsigned i = 0; i < scene_count; ++i)
-            if (scene.items[i].uid == ik_drag.uid)
-                index = i;
+        const unsigned index = find_item_index(ik_drag.uid);
         const auto info = scene_sandbox_runtime::rig_info(ik_drag.uid);
         const auto limb = std::size_t(std::clamp(ik_drag.limb, 0, int(rig::kLimbCount) - 1));
         const bool leg_drag =
@@ -2441,14 +2404,11 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
             bool changed = false;
             for (int axis = 0; axis < 3; ++axis)
                 changed |= std::abs(ik_drag.live[axis] - ik_drag.start[axis]) > 1e-3f;
-            CameraPose pose{};
-            pose[0] = double(limb);
-            for (int axis = 0; axis < 3; ++axis)
-                pose[std::size_t(axis) + 1] = double(ik_drag.live[axis]);
-            pose[4] = double(rig::quantize_ik_roll(ik_drag.roll));
-            pose[5] = 1.0;
-            pose[6] = 0.0;
-            if (changed && d.send(EditorAction::SceneSandboxRigIk, double(index), &pose)) {
+            if (changed &&
+                d.send_pose(EditorAction::SceneSandboxRigIk, double(index),
+                            {double(limb), double(ik_drag.live[0]), double(ik_drag.live[1]),
+                             double(ik_drag.live[2]), double(rig::quantize_ik_roll(ik_drag.roll)),
+                             1.0, 0.0})) {
                 // The drawer shows the commit at once; the override holds the
                 // live target until DLYRIG01 reflects it (bounded to .35 s).
                 auto& edit = sandbox.ik_edit;
@@ -2584,17 +2544,13 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
                 end_drag_preview(sandbox, false);
             }
             if (drag_scene && ImGui::IsMouseReleased(0)) {
-                if (drop_ready) {
-                    CameraPose pose{};
-                    pose[0] = drop_point[0];
-                    pose[1] = drop_point[1];
-                    pose[2] = drop_point[2];
-                    pose[4] = double(sandbox.drag_yaw);
-                    if (d.send(sandbox.drag_kind ? EditorAction::SceneSandboxPlaceLight
-                                                 : EditorAction::SceneSandboxPlaceProp,
-                               double(sandbox.drag_id), &pose))
-                        drop_handoff = sandbox.drag_kind == 0;
-                }
+                if (drop_ready &&
+                    d.send_pose(sandbox.drag_kind ? EditorAction::SceneSandboxPlaceLight
+                                                  : EditorAction::SceneSandboxPlaceProp,
+                                double(sandbox.drag_id),
+                                {drop_point[0], drop_point[1], drop_point[2], 0.0,
+                                 double(sandbox.drag_yaw)}))
+                    drop_handoff = sandbox.drag_kind == 0;
                 end_drag_preview(sandbox, drop_handoff);
                 sandbox.drag_active = false;
                 sandbox.drag_distance_override = false;
@@ -3260,10 +3216,7 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
         }
     }
     if (bm.active) {
-        unsigned index = unsigned(scene_sandbox::kMaxItems);
-        for (unsigned i = 0; i < scene_count; ++i)
-            if (scene.items[i].uid == bm.uid)
-                index = i;
+        const unsigned index = find_item_index(bm.uid);
         const auto info = scene_sandbox_runtime::rig_info(bm.uid);
         const std::size_t bones =
             info ? std::min(info->names.size(), info->world_origins.size() / 3) : 0;
@@ -3303,21 +3256,8 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
             if (mods.snap)
                 ImGui::SetKeyOwner(ImGuiMod_Alt, ImGui::GetID("##sandbox-bone-modal-snap"),
                                    ImGuiInputFlags_LockUntilRelease);
-            const bool rmb_clicked =
-                ImGui::IsMouseClicked(ImGuiMouseButton_Right, ImGuiInputFlags_None, hit_id);
-            const bool lmb_clicked =
-                ImGui::IsMouseClicked(ImGuiMouseButton_Left, ImGuiInputFlags_None, hit_id);
-            const bool enter_pressed =
-                ImGui::IsKeyPressed(ImGuiKey_Enter, ImGuiInputFlags_None, hit_id) ||
-                ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, ImGuiInputFlags_None, hit_id);
-            ImGui::SetKeyOwner(ImGuiKey_MouseLeft, hit_id,
-                               lmb_clicked ? ImGuiInputFlags_LockUntilRelease
-                                           : ImGuiInputFlags_LockThisFrame);
-            ImGui::SetKeyOwner(ImGuiKey_MouseRight, hit_id,
-                               rmb_clicked ? ImGuiInputFlags_LockUntilRelease
-                                           : ImGuiInputFlags_LockThisFrame);
-            ImGui::SetKeyOwner(ImGuiKey_Enter, hit_id, ImGuiInputFlags_LockThisFrame);
-            ImGui::SetKeyOwner(ImGuiKey_KeypadEnter, hit_id, ImGuiInputFlags_LockThisFrame);
+            const ModalConfirm mc = poll_modal_confirm(hit_id);
+            const bool rmb_clicked = mc.rmb, lmb_clicked = mc.lmb, enter_pressed = mc.enter;
             if (rmb_clicked) {
                 cancel();
                 modal_click = true;
@@ -4458,11 +4398,9 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
         else if (has_selected && plain_ctrl(ImGuiKey_C))
             scene_clipboard_uid_ = scene.items[selected].uid;
         else if (scene_clipboard_uid_ && collab_can_edit && plain_ctrl(ImGuiKey_V)) {
-            for (unsigned i = 0; i < scene_count; ++i)
-                if (scene.items[i].uid == scene_clipboard_uid_) {
-                    d.send(EditorAction::SceneSandboxDuplicate, i);
-                    break;
-                }
+            if (const unsigned clip_idx = find_item_index(scene_clipboard_uid_);
+                clip_idx < scene_count)
+                d.send(EditorAction::SceneSandboxDuplicate, clip_idx);
         } else if (has_selected && may_move(selected) && !curves_owns_keys && !anim_owns_keys &&
                    !io.KeyCtrl && !io.KeyAlt && !io.KeyShift &&
                    ImGui::IsKeyPressed(ImGuiKey_Delete, ImGuiInputFlags_None, vp_keys_owner)) {
