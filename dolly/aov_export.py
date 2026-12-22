@@ -638,13 +638,15 @@ def finalize_take_aovs(
 
     # 2. Emission static-lightmap residual preflight inspection
     emission_dir = aov_root / "emission"
+    emission_residual_detected = False
     if profile.emission and emission_dir.is_dir():
         em_frames = sorted(emission_dir.glob("frame_*.exr"))
         if em_frames:
             first_em = exr_io.read_exr(em_frames[0])
             preflight = analyze_emission_residual(_part_rgb32(first_em))
+            emission_residual_detected = bool(preflight["residual_detected"])
             summary["passes"]["emission_preflight"] = preflight
-            if preflight["residual_detected"]:
+            if emission_residual_detected:
                 summary["warnings"].append(preflight["warning"])
                 _emit("AOV Emission warning: " + preflight["warning"])
             mpath = emission_dir / "aov_manifest.json"
@@ -656,16 +658,21 @@ def finalize_take_aovs(
             except (OSError, ValueError):
                 pass
 
-    # 3. Dynamic Shadows-Only Multiply ratio from Beauty HDR + Unshadowed (+ Emission)
+    # 3. Dynamic Shadows-Only Multiply ratio from Beauty HDR + Unshadowed (+ pure Emission)
     if profile.shadows:
         beauty_dir = aov_root / "beauty_hdr"
         unsh_dir = aov_root / "unshadowed"
         if beauty_dir.is_dir() and unsh_dir.is_dir():
+            use_em_dir = (
+                emission_dir
+                if (profile.emission and emission_dir.is_dir() and not emission_residual_detected)
+                else None
+            )
             manifest = generate_shadow_exr_sequence(
                 beauty_dir,
                 unsh_dir,
                 aov_root / "shadows",
-                emission_dir=emission_dir if (profile.emission and emission_dir.is_dir()) else None,
+                emission_dir=use_em_dir,
                 include_ao=profile.include_ao_in_shadows,
                 compression=profile.compression,
                 cancelled=cancelled,

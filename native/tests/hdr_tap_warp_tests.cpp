@@ -285,12 +285,25 @@ int main() {
     }
 
     // -------------------------------------------------------------------------
-    // Case 2: 4-pass render graph (Scene RGBA16F -> TAA RGBA16F (+0.5 G) ->
-    // Tonemap RGBA8 -> Clear both RGBA16F targets). Verify Tap B is preferred!
+    // Case 2: 5-pass render graph (Scene RGBA16F -> unrelated RGBA16F overlay
+    // that does NOT read scene_hdr -> TAA RGBA16F (+0.5 G) reading scene_hdr ->
+    // Tonemap RGBA8 reading TAA -> Clear all RGBA16F targets). Verify unrelated
+    // overlay is ignored and true post-TAA Tap B is captured!
     // -------------------------------------------------------------------------
     {
+        Com<ID3D11Texture2D> unrelated_hdr;
+        Com<ID3D11RenderTargetView> unrelated_rtv;
+        if (!create_tex2d(device.p, W, H, DXGI_FORMAT_R16G16B16A16_TYPELESS,
+                          D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE,
+                          "scratchrendertarget_64x64_particles.vtex", unrelated_hdr) ||
+            FAILED(device.p->CreateRenderTargetView(unrelated_hdr.p, &hdr_rtv_desc,
+                                                    unrelated_rtv.put()))) {
+            return fail("Case 2: failed creating unrelated RGBA16F overlay target");
+        }
+
         const FLOAT zero[4] = {0, 0, 0, 0};
         ctx.p->ClearRenderTargetView(scene_rtv.p, zero);
+        ctx.p->ClearRenderTargetView(unrelated_rtv.p, zero);
         ctx.p->ClearRenderTargetView(taa_rtv.p, zero);
         ctx.p->ClearDepthStencilView(scene_dsv.p, D3D11_CLEAR_DEPTH, 1.0f, 0);
 
@@ -301,6 +314,11 @@ int main() {
         ID3D11RenderTargetView* rt0 = scene_rtv.p;
         ctx.p->OMSetRenderTargets(1, &rt0, scene_dsv.p);
         ctx.p->Draw(3, 0);
+
+        // Unrelated translucent/particle pass writes RGBA16F without reading scene_srv!
+        ID3D11RenderTargetView* un_rt = unrelated_rtv.p;
+        ctx.p->OMSetRenderTargets(1, &un_rt, nullptr);
+        ctx.p->ClearRenderTargetView(unrelated_rtv.p, zero);
 
         // TAA pass: reads scene_srv, writes taa_rtv (RGBA16F).
         ID3D11RenderTargetView* taa_rt = taa_rtv.p;

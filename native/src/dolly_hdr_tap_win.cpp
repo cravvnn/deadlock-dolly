@@ -78,6 +78,12 @@ struct SceneCandidate {
     bool cleared = false;
 };
 
+struct ChainEntry {
+    Com<ID3D11Texture2D> tex;
+    D3D11_TEXTURE2D_DESC desc{};
+    depth::DepthViewportRect vp{};
+};
+
 struct FrameState {
     std::array<SceneCandidate, 8> candidates{};
     Com<ID3D11Texture2D> scene_tex;
@@ -88,15 +94,34 @@ struct FrameState {
     bool scene_cleared = false;
 
     bool tap_a_captured = false;
+    bool tap_a_dirty = false;
     std::uint32_t tap_a_w = 0;
     std::uint32_t tap_a_h = 0;
 
+    std::array<ChainEntry, 8> hdr_chain{};
+    std::size_t hdr_chain_count = 0;
     Com<ID3D11Texture2D> resolved_tex;
     D3D11_TEXTURE2D_DESC resolved_desc{};
     depth::DepthViewportRect resolved_vp{};
     bool tap_b_captured = false;
     std::uint32_t tap_b_w = 0;
     std::uint32_t tap_b_h = 0;
+    bool tonemap_tapped = false;
+
+    void clear_hdr_chain() noexcept {
+        for (auto& e : hdr_chain) {
+            e.tex.reset();
+            e.desc = {};
+            e.vp = {};
+        }
+        hdr_chain_count = 0;
+        resolved_tex.reset();
+        resolved_desc = {};
+        resolved_vp = {};
+        tap_b_captured = false;
+        tap_b_w = 0;
+        tap_b_h = 0;
+    }
 
     void clear_per_frame() noexcept {
         for (auto& c : candidates) {
@@ -114,16 +139,55 @@ struct FrameState {
         scene_draws = 0;
         scene_cleared = false;
         tap_a_captured = false;
+        tap_a_dirty = false;
         tap_a_w = 0;
         tap_a_h = 0;
-        resolved_tex.reset();
-        resolved_desc = {};
-        resolved_vp = {};
-        tap_b_captured = false;
-        tap_b_w = 0;
-        tap_b_h = 0;
+        clear_hdr_chain();
+        tonemap_tapped = false;
         gHasSceneCandidate.store(false, std::memory_order_release);
         gFrameTapsDone.store(false, std::memory_order_release);
+    }
+
+    const ChainEntry* find_in_chain(ID3D11Texture2D* tex) const noexcept {
+        if (!tex) return nullptr;
+        for (std::size_t i = 0; i < hdr_chain_count; ++i) {
+            if (hdr_chain[i].tex.p == tex) return &hdr_chain[i];
+        }
+        return nullptr;
+    }
+
+    void add_to_chain(ID3D11Texture2D* tex,
+                      const D3D11_TEXTURE2D_DESC& desc,
+                      const depth::DepthViewportRect& vp) noexcept {
+        if (!tex || tex == scene_tex.p) return;
+        for (std::size_t i = 0; i < hdr_chain_count; ++i) {
+            if (hdr_chain[i].tex.p == tex) {
+                hdr_chain[i].desc = desc;
+                hdr_chain[i].vp = vp;
+                resolved_tex.assign_addref(tex);
+                resolved_desc = desc;
+                resolved_vp = vp;
+                return;
+            }
+        }
+        std::size_t slot = hdr_chain_count;
+        if (slot >= hdr_chain.size()) {
+            // Shift left, keeping the most recent chain entries.
+            for (std::size_t i = 1; i < hdr_chain.size(); ++i) {
+                hdr_chain[i - 1].tex.assign_addref(hdr_chain[i].tex.p);
+                hdr_chain[i - 1].desc = hdr_chain[i].desc;
+                hdr_chain[i - 1].vp = hdr_chain[i].vp;
+            }
+            slot = hdr_chain.size() - 1;
+        } else {
+            ++hdr_chain_count;
+        }
+        hdr_chain[slot].tex.assign_addref(tex);
+        hdr_chain[slot].desc = desc;
+        hdr_chain[slot].vp = vp;
+        resolved_tex.assign_addref(tex);
+        resolved_desc = desc;
+        resolved_vp = vp;
     }
 
     void promote_best_candidate_locked() noexcept {
@@ -135,12 +199,22 @@ struct FrameState {
             }
         }
         if (!best) return;
+        const bool switched = (scene_tex.p != best->tex.p);
         scene_tex.assign_addref(best->tex.p);
         scene_dsv_tex.assign_addref(best->dsv_tex.p);
         scene_desc = best->desc;
         scene_vp = best->vp;
         scene_draws = best->draws;
         scene_cleared = best->cleared;
+        if (switched) {
+            // A higher-draw main scene target overtook an earlier helper RT:
+            // invalidate any stale Tap A / chain captured from the helper RT.
+            tap_a_captured = false;
+            tap_a_dirty = true;
+            tap_a_w = 0;
+            tap_a_h = 0;
+            clear_hdr_chain();
+        }
     }
 };
 
@@ -373,56 +447,216 @@ bool scene_dsv_currently_bound(ID3D11DeviceContext* ctx, ID3D11Texture2D* scene_
     return match;
 }
 
-void maybe_latch_resolved_target_from_om_locked(ID3D11DeviceContext* ctx) noexcept {
-    if (!gFrame.tap_a_captured || gFrame.tap_b_captured || gFrame.resolved_tex.p) return;
-    ID3D11RenderTargetView* rtv = nullptr;
-    ctx->OMGetRenderTargets(1, &rtv, nullptr);
-    if (!rtv) return;
-    ID3D11Texture2D* tex = view_to_tex2d(rtv);
-    if (tex && tex != gFrame.scene_tex.p) {
-        D3D11_TEXTURE2D_DESC desc{};
-        tex->GetDesc(&desc);
-        if (is_scene_hdr_rtv(rtv, desc) && desc.SampleDesc.Count == 1 &&
-            desc.Width >= gFrame.tap_a_w && desc.Height >= gFrame.tap_a_h) {
-            gFrame.resolved_tex.assign_addref(tex);
-            gFrame.resolved_desc = desc;
-            gFrame.resolved_vp = current_viewport_for_texture(ctx, desc.Width, desc.Height);
-        }
+bool latch_tap_a_locked(ID3D11DeviceContext* ctx) noexcept {
+    if (gResizing || gFrame.scene_cleared || !gFrame.scene_tex.p || gFrame.scene_draws == 0) {
+        return false;
     }
-    if (tex) tex->Release();
-    rtv->Release();
-}
-
-void latch_tap_a_locked(ID3D11DeviceContext* ctx) noexcept {
-    if (gResizing || gFrame.tap_a_captured || gFrame.scene_cleared || !gFrame.scene_tex.p ||
-        gFrame.scene_draws == 0) {
-        return;
+    if (gFrame.tap_a_captured && !gFrame.tap_a_dirty) {
+        return true;
     }
+    const bool first_this_frame = !gFrame.tap_a_captured;
     if (copy_subrect_to_tap_locked(ctx, gFrame.scene_tex.p, gFrame.scene_desc, gFrame.scene_vp,
                                    gGpu.tap_a, gGpu.tap_a_w, gGpu.tap_a_h)) {
         gFrame.tap_a_captured = true;
+        gFrame.tap_a_dirty = false;
         gFrame.tap_a_w = gGpu.tap_a_w;
         gFrame.tap_a_h = gGpu.tap_a_h;
-        ++gStatus.tap_a_count;
-        maybe_latch_resolved_target_from_om_locked(ctx);
+        if (first_this_frame) {
+            ++gStatus.tap_a_count;
+        }
+        return true;
     }
+    return false;
 }
 
-void latch_tap_b_locked(ID3D11DeviceContext* ctx) noexcept {
-    if (gResizing || gFrame.tap_b_captured || !gFrame.resolved_tex.p) return;
-    if (copy_subrect_to_tap_locked(ctx, gFrame.resolved_tex.p, gFrame.resolved_desc,
-                                   gFrame.resolved_vp, gGpu.tap_b, gGpu.tap_b_w, gGpu.tap_b_h)) {
+bool latch_tap_b_from_entry_locked(ID3D11DeviceContext* ctx,
+                                   ID3D11Texture2D* tex,
+                                   const D3D11_TEXTURE2D_DESC& desc,
+                                   const depth::DepthViewportRect& vp,
+                                   bool is_tonemap_boundary) noexcept {
+    if (gResizing || !tex) return false;
+    if (gFrame.tap_b_captured && !is_tonemap_boundary) return true;
+    const bool first_this_frame = !gFrame.tap_b_captured;
+    if (copy_subrect_to_tap_locked(ctx, tex, desc, vp, gGpu.tap_b, gGpu.tap_b_w, gGpu.tap_b_h)) {
         gFrame.tap_b_captured = true;
         gFrame.tap_b_w = gGpu.tap_b_w;
         gFrame.tap_b_h = gGpu.tap_b_h;
-        ++gStatus.tap_b_count;
-        gFrameTapsDone.store(true, std::memory_order_release);
+        if (first_this_frame) {
+            ++gStatus.tap_b_count;
+        }
+        if (is_tonemap_boundary) {
+            gFrame.tonemap_tapped = true;
+            gFrameTapsDone.store(true, std::memory_order_release);
+        }
+        return true;
     }
+    return false;
+}
+
+bool match_srvs_against_hdr_locked(ID3D11ShaderResourceView* const* views,
+                                   UINT count,
+                                   const ChainEntry*& out_chain,
+                                   bool& out_reads_scene) noexcept {
+    out_chain = nullptr;
+    out_reads_scene = false;
+    if (!views || count == 0) return false;
+    const UINT limit = std::min<UINT>(count, 16u);
+    std::size_t best_chain_idx = 0;
+    for (UINT i = 0; i < limit; ++i) {
+        if (!views[i]) continue;
+        ID3D11Texture2D* tex = view_to_tex2d(views[i]);
+        if (!tex) continue;
+        if (tex == gFrame.scene_tex.p) {
+            out_reads_scene = true;
+        } else {
+            for (std::size_t c = 0; c < gFrame.hdr_chain_count; ++c) {
+                if (gFrame.hdr_chain[c].tex.p == tex) {
+                    if (!out_chain || c >= best_chain_idx) {
+                        out_chain = &gFrame.hdr_chain[c];
+                        best_chain_idx = c;
+                    }
+                    break;
+                }
+            }
+        }
+        tex->Release();
+    }
+    return out_chain != nullptr || out_reads_scene;
+}
+
+bool is_sdr_uav_format(ID3D11UnorderedAccessView* uav, const D3D11_TEXTURE2D_DESC& desc) noexcept {
+    if (is_sdr_output_format(desc.Format)) return true;
+    if (!uav) return false;
+    D3D11_UNORDERED_ACCESS_VIEW_DESC vd{};
+    uav->GetDesc(&vd);
+    return is_sdr_output_format(vd.Format);
+}
+
+// Evaluates a bound post-process / TAA / tonemapper state using HDR-chain
+// provenance: only textures written by a pass reading scene_tex (or an earlier
+// chain texture) enter hdr_chain, eliminating unrelated translucent/particle
+// RGBA16F overlay buffers.
+void evaluate_post_pass_locked(ID3D11DeviceContext* ctx,
+                               const ChainEntry* src_chain,
+                               bool src_reads_scene,
+                               ID3D11RenderTargetView* om_rtv0,
+                               ID3D11DepthStencilView* om_dsv,
+                               bool query_om,
+                               UINT num_uavs,
+                               ID3D11UnorderedAccessView* const* uavs,
+                               bool is_compute) noexcept {
+    if (gResizing || gFrame.tonemap_tapped || !gFrame.scene_tex.p) return;
+    if (!src_chain && !src_reads_scene) return;
+
+    ID3D11RenderTargetView* fetched_rtv = nullptr;
+    ID3D11DepthStencilView* fetched_dsv = nullptr;
+    if (query_om && !is_compute) {
+        ctx->OMGetRenderTargets(1, &fetched_rtv, &fetched_dsv);
+        om_rtv0 = fetched_rtv;
+        om_dsv = fetched_dsv;
+    }
+
+    bool dsv_is_scene = false;
+    if (!is_compute && om_dsv && gFrame.scene_dsv_tex.p) {
+        ID3D11Texture2D* dtex = view_to_tex2d(om_dsv);
+        dsv_is_scene = (dtex == gFrame.scene_dsv_tex.p);
+        if (dtex) dtex->Release();
+    }
+
+    const std::uint32_t min_w = gFrame.scene_vp.vp_w ? gFrame.scene_vp.vp_w : gFrame.scene_desc.Width;
+    const std::uint32_t min_h = gFrame.scene_vp.vp_h ? gFrame.scene_vp.vp_h : gFrame.scene_desc.Height;
+
+    if (!dsv_is_scene && !is_compute && om_rtv0) {
+        ID3D11Texture2D* out_tex = view_to_tex2d(om_rtv0);
+        if (out_tex) {
+            D3D11_TEXTURE2D_DESC out_desc{};
+            out_tex->GetDesc(&out_desc);
+            const bool full_res = (out_desc.Width >= min_w && out_desc.Height >= min_h);
+            if (is_sdr_output_format(out_desc.Format) && full_res) {
+                // Tonemapper boundary (HDR -> SDR full-res output): capture the exact HDR SRV!
+                if (src_chain) {
+                    latch_tap_b_from_entry_locked(ctx, src_chain->tex.p, src_chain->desc,
+                                                  src_chain->vp, true);
+                } else if (src_reads_scene) {
+                    if (latch_tap_a_locked(ctx)) {
+                        gFrame.tonemap_tapped = true;
+                        gFrameTapsDone.store(true, std::memory_order_release);
+                    }
+                }
+            } else if (is_scene_hdr_rtv(om_rtv0, out_desc) && out_desc.SampleDesc.Count == 1 &&
+                       full_res && out_tex != gFrame.scene_tex.p) {
+                // Post-scene HDR pass (e.g. TAA / upscale) reading scene_tex or chain -> RGBA16F.
+                if (src_reads_scene) {
+                    latch_tap_a_locked(ctx);
+                }
+                if (src_chain && out_tex != src_chain->tex.p) {
+                    latch_tap_b_from_entry_locked(ctx, src_chain->tex.p, src_chain->desc,
+                                                  src_chain->vp, false);
+                }
+                const auto out_vp = current_viewport_for_texture(ctx, out_desc.Width, out_desc.Height);
+                gFrame.add_to_chain(out_tex, out_desc, out_vp);
+            } else if (!full_res) {
+                // Smaller-res pass (e.g. bloom downsample) reading the HDR scene or resolved target.
+                if (src_chain) {
+                    latch_tap_b_from_entry_locked(ctx, src_chain->tex.p, src_chain->desc,
+                                                  src_chain->vp, false);
+                } else if (src_reads_scene) {
+                    latch_tap_a_locked(ctx);
+                }
+            }
+            out_tex->Release();
+        }
+    }
+
+    if (uavs && num_uavs > 0) {
+        const UINT ulimit = std::min<UINT>(num_uavs, 8u);
+        for (UINT i = 0; i < ulimit; ++i) {
+            if (!uavs[i]) continue;
+            ID3D11Texture2D* out_tex = view_to_tex2d(uavs[i]);
+            if (!out_tex) continue;
+            D3D11_TEXTURE2D_DESC out_desc{};
+            out_tex->GetDesc(&out_desc);
+            const bool full_res = (out_desc.Width >= min_w && out_desc.Height >= min_h);
+            if (is_sdr_uav_format(uavs[i], out_desc) && full_res) {
+                // Compute-shader tonemapper boundary (HDR -> SDR full-res UAV).
+                if (src_chain) {
+                    latch_tap_b_from_entry_locked(ctx, src_chain->tex.p, src_chain->desc,
+                                                  src_chain->vp, true);
+                } else if (src_reads_scene) {
+                    if (latch_tap_a_locked(ctx)) {
+                        gFrame.tonemap_tapped = true;
+                        gFrameTapsDone.store(true, std::memory_order_release);
+                    }
+                }
+            } else if (out_tex == gFrame.scene_tex.p && !dsv_is_scene) {
+                // In-place compute post-process about to overwrite scene_tex: tap before CS runs.
+                latch_tap_a_locked(ctx);
+            } else if (is_scene_hdr_uav(uavs[i], out_desc) && out_desc.SampleDesc.Count == 1 &&
+                       full_res && out_tex != gFrame.scene_tex.p) {
+                // Compute TAA / post-process reading scene_tex or chain -> RGBA16F UAV.
+                if (src_reads_scene) {
+                    latch_tap_a_locked(ctx);
+                }
+                if (src_chain && out_tex != src_chain->tex.p) {
+                    latch_tap_b_from_entry_locked(ctx, src_chain->tex.p, src_chain->desc,
+                                                  src_chain->vp, false);
+                }
+                gFrame.add_to_chain(out_tex, out_desc,
+                                    depth::DepthViewportRect::full(out_desc.Width, out_desc.Height));
+            }
+            out_tex->Release();
+            if (gFrame.tonemap_tapped) break;
+        }
+    }
+
+    if (fetched_rtv) fetched_rtv->Release();
+    if (fetched_dsv) fetched_dsv->Release();
 }
 
 void inspect_srv_views_for_tap(ID3D11DeviceContext* ctx,
                                UINT num_views,
-                               ID3D11ShaderResourceView* const* views) noexcept {
+                               ID3D11ShaderResourceView* const* views,
+                               bool is_compute) noexcept {
     if (!ctx || !views || num_views == 0) return;
     if (!gArmed.load(std::memory_order_relaxed)) return;
     if (!gHasSceneCandidate.load(std::memory_order_acquire)) return;
@@ -430,25 +664,25 @@ void inspect_srv_views_for_tap(ID3D11DeviceContext* ctx,
     if (ctx != gImmediateCtx.load(std::memory_order_relaxed)) return;
 
     std::lock_guard<std::mutex> lock(gTapMutex);
-    if (gResizing || !gFrame.scene_tex.p) return;
+    if (gResizing || gFrame.tonemap_tapped || !gFrame.scene_tex.p) return;
 
-    const UINT limit = std::min<UINT>(num_views, 32u);
-    for (UINT i = 0; i < limit; ++i) {
-        if (!views[i]) continue;
-        ID3D11Texture2D* tex = view_to_tex2d(views[i]);
-        if (!tex) continue;
+    const ChainEntry* src_chain = nullptr;
+    bool src_reads_scene = false;
+    if (!match_srvs_against_hdr_locked(views, num_views, src_chain, src_reads_scene)) {
+        return;
+    }
 
-        if (!gFrame.tap_a_captured && tex == gFrame.scene_tex.p) {
-            // Only tap once scene geometry finished and unbound the scene DSV.
-            if (!scene_dsv_currently_bound(ctx, gFrame.scene_dsv_tex.p)) {
-                latch_tap_a_locked(ctx);
-            }
-        } else if (gFrame.tap_a_captured && !gFrame.tap_b_captured && gFrame.resolved_tex.p &&
-                   tex == gFrame.resolved_tex.p) {
-            latch_tap_b_locked(ctx);
+    if (is_compute) {
+        ID3D11UnorderedAccessView* bound_uavs[8]{};
+        ctx->CSGetUnorderedAccessViews(0, 8, bound_uavs);
+        evaluate_post_pass_locked(ctx, src_chain, src_reads_scene, nullptr, nullptr, false, 8,
+                                  bound_uavs, true);
+        for (auto* u : bound_uavs) {
+            if (u) u->Release();
         }
-        tex->Release();
-        if (gFrame.tap_a_captured && gFrame.tap_b_captured) break;
+    } else {
+        evaluate_post_pass_locked(ctx, src_chain, src_reads_scene, nullptr, nullptr, true, 0,
+                                  nullptr, false);
     }
 }
 
@@ -465,102 +699,23 @@ void inspect_om_bind_for_tap(ID3D11DeviceContext* ctx,
     if (ctx != gImmediateCtx.load(std::memory_order_relaxed)) return;
 
     std::lock_guard<std::mutex> lock(gTapMutex);
-    if (gResizing || !gFrame.scene_tex.p) return;
+    if (gResizing || gFrame.tonemap_tapped || !gFrame.scene_tex.p) return;
 
-    // Handle the reverse DX11 bind order where PSSetShaderResources(scene_tex)
-    // ran before OMSetRenderTargets unbound the scene DSV.
-    if (!gFrame.tap_a_captured && gFrame.scene_draws > 0 && !gFrame.scene_cleared) {
-        bool dsv_is_scene = false;
-        if (dsv && gFrame.scene_dsv_tex.p) {
-            ID3D11Texture2D* dsv_tex = view_to_tex2d(dsv);
-            dsv_is_scene = (dsv_tex == gFrame.scene_dsv_tex.p);
-            if (dsv_tex) dsv_tex->Release();
-        }
-        bool rtv0_is_scene = false;
-        if (rtvs && num_views > 0 && rtvs[0]) {
-            ID3D11Texture2D* rtv_tex = view_to_tex2d(rtvs[0]);
-            rtv0_is_scene = (rtv_tex == gFrame.scene_tex.p);
-            if (rtv_tex) rtv_tex->Release();
-        }
-        if (!dsv_is_scene && !rtv0_is_scene) {
-            ID3D11ShaderResourceView* bound[16]{};
-            ctx->PSGetShaderResources(0, 16, bound);
-            bool scene_in_srv = false;
-            for (auto* srv : bound) {
-                if (!srv) continue;
-                ID3D11Texture2D* t = view_to_tex2d(srv);
-                if (t == gFrame.scene_tex.p) scene_in_srv = true;
-                if (t) t->Release();
-                srv->Release();
-            }
-            if (scene_in_srv) {
-                latch_tap_a_locked(ctx);
-            }
-        }
+    // Handle the reverse DX11 bind order where PSSetShaderResources ran before
+    // OMSetRenderTargets bound the post-process / TAA / tonemap target.
+    ID3D11ShaderResourceView* bound[16]{};
+    ctx->PSGetShaderResources(0, 16, bound);
+    const ChainEntry* src_chain = nullptr;
+    bool src_reads_scene = false;
+    const bool matched = match_srvs_against_hdr_locked(bound, 16, src_chain, src_reads_scene);
+    for (auto* srv : bound) {
+        if (srv) srv->Release();
     }
+    if (!matched) return;
 
-    // If Tap A already fired and we have not yet spotted a resolved post-TAA RGBA16F
-    // output target, check newly bound RTV0 or UAVs.
-    if (gFrame.tap_a_captured && !gFrame.tap_b_captured) {
-        if (!gFrame.resolved_tex.p) {
-            if (rtvs && num_views > 0 && rtvs[0]) {
-                ID3D11Texture2D* tex = view_to_tex2d(rtvs[0]);
-                if (tex) {
-                    if (tex != gFrame.scene_tex.p) {
-                        D3D11_TEXTURE2D_DESC desc{};
-                        tex->GetDesc(&desc);
-                        if (is_scene_hdr_rtv(rtvs[0], desc) && desc.SampleDesc.Count == 1 &&
-                            desc.Width >= gFrame.tap_a_w && desc.Height >= gFrame.tap_a_h) {
-                            gFrame.resolved_tex.assign_addref(tex);
-                            gFrame.resolved_desc = desc;
-                            gFrame.resolved_vp =
-                                current_viewport_for_texture(ctx, desc.Width, desc.Height);
-                        }
-                    }
-                    tex->Release();
-                }
-            }
-            if (!gFrame.resolved_tex.p && uavs && num_uavs > 0) {
-                const UINT ulimit = std::min<UINT>(num_uavs, 8u);
-                for (UINT i = 0; i < ulimit; ++i) {
-                    if (!uavs[i]) continue;
-                    ID3D11Texture2D* tex = view_to_tex2d(uavs[i]);
-                    if (!tex) continue;
-                    if (tex != gFrame.scene_tex.p) {
-                        D3D11_TEXTURE2D_DESC desc{};
-                        tex->GetDesc(&desc);
-                        if (is_scene_hdr_uav(uavs[i], desc) && desc.SampleDesc.Count == 1 &&
-                            desc.Width >= gFrame.tap_a_w && desc.Height >= gFrame.tap_a_h) {
-                            gFrame.resolved_tex.assign_addref(tex);
-                            gFrame.resolved_desc = desc;
-                            gFrame.resolved_vp =
-                                current_viewport_for_texture(ctx, desc.Width, desc.Height);
-                            tex->Release();
-                            break;
-                        }
-                    }
-                    tex->Release();
-                }
-            }
-        } else if (rtvs && num_views > 0 && rtvs[0]) {
-            // If engine binds a smaller-res bloom RT or 8-bit/10-bit tonemap RT after
-            // writing resolved_tex, latch Tap B now before bloom/tonemap overwrites it.
-            ID3D11Texture2D* tex = view_to_tex2d(rtvs[0]);
-            if (tex) {
-                if (tex != gFrame.resolved_tex.p) {
-                    D3D11_TEXTURE2D_DESC desc{};
-                    tex->GetDesc(&desc);
-                    const bool smaller_bloom =
-                        desc.Width < gFrame.resolved_desc.Width || desc.Height < gFrame.resolved_desc.Height;
-                    if (is_sdr_output_format(desc.Format) || smaller_bloom) {
-                        latch_tap_b_locked(ctx);
-                    }
-                }
-                tex->Release();
-            }
-        }
-    }
-    (void)dsv;
+    ID3D11RenderTargetView* rtv0 = (rtvs && num_views > 0) ? rtvs[0] : nullptr;
+    evaluate_post_pass_locked(ctx, src_chain, src_reads_scene, rtv0, dsv, false, num_uavs, uavs,
+                              false);
 }
 
 template <unsigned I>
@@ -568,7 +723,7 @@ void STDMETHODCALLTYPE hook_ps_set_srvs(ID3D11DeviceContext* c,
                                         UINT start_slot,
                                         UINT num_views,
                                         ID3D11ShaderResourceView* const* views) {
-    inspect_srv_views_for_tap(c, num_views, views);
+    inspect_srv_views_for_tap(c, num_views, views, false);
     using Fn = void(STDMETHODCALLTYPE*)(ID3D11DeviceContext*, UINT, UINT,
                                         ID3D11ShaderResourceView* const*);
     reinterpret_cast<Fn>(gOriginals[I][0])(c, start_slot, num_views, views);
@@ -607,7 +762,7 @@ void STDMETHODCALLTYPE hook_cs_set_srvs(ID3D11DeviceContext* c,
                                         UINT start_slot,
                                         UINT num_views,
                                         ID3D11ShaderResourceView* const* views) {
-    inspect_srv_views_for_tap(c, num_views, views);
+    inspect_srv_views_for_tap(c, num_views, views, true);
     using Fn = void(STDMETHODCALLTYPE*)(ID3D11DeviceContext*, UINT, UINT,
                                         ID3D11ShaderResourceView* const*);
     reinterpret_cast<Fn>(gOriginals[I][3])(c, start_slot, num_views, views);
@@ -624,29 +779,18 @@ void STDMETHODCALLTYPE hook_cs_set_uavs(ID3D11DeviceContext* c,
         !gFrameTapsDone.load(std::memory_order_acquire) &&
         c == gImmediateCtx.load(std::memory_order_relaxed) && uavs && num_uavs > 0) {
         std::lock_guard<std::mutex> lock(gTapMutex);
-        if (!gResizing && gFrame.scene_tex.p) {
-            const UINT ulimit = std::min<UINT>(num_uavs, 8u);
-            for (UINT i = 0; i < ulimit; ++i) {
-                if (!uavs[i]) continue;
-                ID3D11Texture2D* tex = view_to_tex2d(uavs[i]);
-                if (!tex) continue;
-                if (!gFrame.tap_a_captured && tex == gFrame.scene_tex.p &&
-                    !scene_dsv_currently_bound(c, gFrame.scene_dsv_tex.p)) {
-                    // In-place compute post-process about to overwrite scene_tex: tap before CS runs.
-                    latch_tap_a_locked(c);
-                } else if (gFrame.tap_a_captured && !gFrame.tap_b_captured &&
-                           !gFrame.resolved_tex.p && tex != gFrame.scene_tex.p) {
-                    D3D11_TEXTURE2D_DESC desc{};
-                    tex->GetDesc(&desc);
-                    if (is_scene_hdr_uav(uavs[i], desc) && desc.SampleDesc.Count == 1 &&
-                        desc.Width >= gFrame.tap_a_w && desc.Height >= gFrame.tap_a_h) {
-                        gFrame.resolved_tex.assign_addref(tex);
-                        gFrame.resolved_desc = desc;
-                        gFrame.resolved_vp =
-                            depth::DepthViewportRect::full(desc.Width, desc.Height);
-                    }
-                }
-                tex->Release();
+        if (!gResizing && !gFrame.tonemap_tapped && gFrame.scene_tex.p) {
+            ID3D11ShaderResourceView* bound[16]{};
+            c->CSGetShaderResources(0, 16, bound);
+            const ChainEntry* src_chain = nullptr;
+            bool src_reads_scene = false;
+            const bool matched = match_srvs_against_hdr_locked(bound, 16, src_chain, src_reads_scene);
+            for (auto* srv : bound) {
+                if (srv) srv->Release();
+            }
+            if (matched) {
+                evaluate_post_pass_locked(c, src_chain, src_reads_scene, nullptr, nullptr, false,
+                                          num_uavs, uavs, true);
             }
         }
     }
@@ -812,7 +956,7 @@ void observe_scene_draw(ID3D11DeviceContext* context) noexcept {
         const auto vp = current_viewport_for_texture(context, color_desc.Width, color_desc.Height);
         {
             std::lock_guard<std::mutex> lock(gTapMutex);
-            if (!gResizing && !gFrame.tap_a_captured) {
+            if (!gResizing && !gFrame.tonemap_tapped) {
                 bool updated = false;
                 for (auto& cand : gFrame.candidates) {
                     if (cand.tex.p == color_tex) {
@@ -844,6 +988,9 @@ void observe_scene_draw(ID3D11DeviceContext* context) noexcept {
                     }
                 }
                 gFrame.promote_best_candidate_locked();
+                if (gFrame.scene_tex.p == color_tex && gFrame.tap_a_captured) {
+                    gFrame.tap_a_dirty = true;
+                }
                 if (gFrame.scene_tex.p) {
                     gHasSceneCandidate.store(true, std::memory_order_release);
                 }
@@ -867,14 +1014,16 @@ void observe_clear_rt(ID3D11DeviceContext* context, ID3D11RenderTargetView* view
         {
             std::lock_guard<std::mutex> lock(gTapMutex);
             if (!gResizing) {
-                if (!gFrame.tap_a_captured && gFrame.scene_tex.p == tex) {
-                    if (gFrame.scene_draws > 0 && !gFrame.scene_cleared) {
+                if (gFrame.scene_tex.p == tex) {
+                    if (gFrame.scene_draws > 0 && !gFrame.scene_cleared &&
+                        (!gFrame.tap_a_captured || gFrame.tap_a_dirty)) {
                         latch_tap_a_locked(context);
                     }
                     gFrame.scene_cleared = true;
-                } else if (gFrame.tap_a_captured && !gFrame.tap_b_captured &&
-                           gFrame.resolved_tex.p == tex) {
-                    latch_tap_b_locked(context);
+                } else if (const auto* ce = gFrame.find_in_chain(tex)) {
+                    if (!gFrame.tap_b_captured) {
+                        latch_tap_b_from_entry_locked(context, ce->tex.p, ce->desc, ce->vp, false);
+                    }
                 }
                 for (auto& cand : gFrame.candidates) {
                     if (cand.tex.p == tex) {
@@ -941,8 +1090,9 @@ bool consume_frame(ID3D11Device* device,
         // Defensive fallback: if scene geometry drew into RGBA16F and was never
         // cleared/overwritten by a post-process SRV read (e.g. direct single-pass
         // draw), still fail-closed if cleared, else tap before Present finishes.
-        if (!gFrame.tap_a_captured && gFrame.scene_tex.p && gFrame.scene_draws > 0 &&
-            !gFrame.scene_cleared && !scene_dsv_currently_bound(immediate, gFrame.scene_dsv_tex.p)) {
+        if ((!gFrame.tap_a_captured || gFrame.tap_a_dirty) && gFrame.scene_tex.p &&
+            gFrame.scene_draws > 0 && !gFrame.scene_cleared &&
+            !scene_dsv_currently_bound(immediate, gFrame.scene_dsv_tex.p)) {
             latch_tap_a_locked(immediate);
         }
 

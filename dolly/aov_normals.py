@@ -41,12 +41,13 @@ def decode_normal_ws_buffer(
     rgb = arr[:, :, :3]
     out = rgb * 2.0 - 1.0
     non_finite = ~np.all(np.isfinite(out), axis=2)
+    black_sky = np.all(rgb <= 1.0e-4, axis=2)
     if normalize:
         lengths = np.linalg.norm(out, axis=2, keepdims=True)
-        valid_len = (lengths[:, :, 0] > 1.0e-5) & (~non_finite)
+        valid_len = (lengths[:, :, 0] > 1.0e-5) & (~non_finite) & (~black_sky)
         out = np.where(valid_len[:, :, None], out / np.maximum(lengths, 1.0e-5), 0.0)
     else:
-        out = np.where(non_finite[:, :, None], 0.0, out)
+        out = np.where((non_finite | black_sky)[:, :, None], 0.0, out)
 
     if depth_z is not None:
         z = np.asarray(depth_z, dtype=np.float32)

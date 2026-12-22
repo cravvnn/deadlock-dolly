@@ -280,7 +280,7 @@
     },
     {
       "path": "dolly/aov_export.py",
-      "sha256": "c27015fc7ddcc8da1c078fa2b5cbd649d4d3c21c874fc2113a6376d23bd3fba8",
+      "sha256": "4db094444262f68b0f3dc5bede37d28f2e756bdd56f432efb7b7cbf59b5eb437",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "stateful partial/open",
@@ -304,7 +304,7 @@
     },
     {
       "path": "dolly/aov_normals.py",
-      "sha256": "752b97dbbc78b4c4cdb43d1b3216bf40ab54e5e02e465412479af32816542755",
+      "sha256": "495a5cfa41c981fe72cfa4215529daec4274b2e0f0505ad165769b896b71f2fc",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L02",
       "disposition": "pure/stateless or deterministic transform",
@@ -15192,7 +15192,7 @@
     },
     {
       "path": "native/src/dolly_exr_writer.cpp",
-      "sha256": "e07e799f0728b776d9814f7b834b21627e1ee5e373a302016863c52830a797a4",
+      "sha256": "881341b4f5f1a8975f2f88b74b32a45b66ffb85acba09a74e3d5237a4430ca8f",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L02",
       "disposition": "native owner/delegated contract open",
@@ -15291,7 +15291,7 @@
     },
     {
       "path": "native/src/dolly_hdr_tap_win.cpp",
-      "sha256": "e14f462d49d47c6cf40d92a10ec3ae3031a57588f7c5e6fc7bfd294cfd6a7380",
+      "sha256": "80d402b10914f79c17a731f4e3b24ab4b2d48ca190d7b9a8ba0ded00304ca048",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L02",
       "disposition": "native owner/delegated contract open",
@@ -17571,7 +17571,7 @@
     },
     {
       "path": "native/src/dolly_video_win.cpp",
-      "sha256": "d35c4e908171de857cdd51ce6b08a1bba4bf5a1bae3f1fd24129a5197734d3cd",
+      "sha256": "c43addc10a5ed2b335983b43fc9de0942d1fd01828b1f5afd5409258c4766645",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L02",
       "disposition": "native owner/delegated contract open",
@@ -20470,7 +20470,7 @@
       "instances": [
         "RecorderApi"
       ],
-      "owner_utf8_lf_sha256": "d35c4e908171de857cdd51ce6b08a1bba4bf5a1bae3f1fd24129a5197734d3cd"
+      "owner_utf8_lf_sha256": "c43addc10a5ed2b335983b43fc9de0942d1fd01828b1f5afd5409258c4766645"
     },
     "native/src/CaptureFailure.tla": {
       "path": "native/src/dolly_player_capture.cpp",
@@ -20518,7 +20518,7 @@
       "instances": [
         "RecorderApi"
       ],
-      "owner_utf8_lf_sha256": "d35c4e908171de857cdd51ce6b08a1bba4bf5a1bae3f1fd24129a5197734d3cd"
+      "owner_utf8_lf_sha256": "c43addc10a5ed2b335983b43fc9de0942d1fd01828b1f5afd5409258c4766645"
     },
     "tools/AssetEnvironment.tla": {
       "path": "tools/export_captured_audio.py",
@@ -20627,7 +20627,7 @@
         "native/src/HdrTapLifecycle.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "e14f462d49d47c6cf40d92a10ec3ae3031a57588f7c5e6fc7bfd294cfd6a7380"
+      "owner_utf8_lf_sha256": "80d402b10914f79c17a731f4e3b24ab4b2d48ca190d7b9a8ba0ded00304ca048"
     }
   },
   "export_census": [

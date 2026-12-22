@@ -163,12 +163,9 @@ bool atomic_replace_utf8(const std::string& src_utf8, const std::string& dst_utf
 std::string unique_temp_path(const std::string& utf8_path) {
     static std::atomic<std::uint64_t> gSeq{0};
     const std::uint64_t seq = gSeq.fetch_add(1, std::memory_order_relaxed) + 1;
-#ifdef _WIN32
-    const unsigned long tid = static_cast<unsigned long>(GetCurrentThreadId());
-#else
-    const unsigned long tid = 0;
-#endif
-    return utf8_path + ".dolly_tmp." + std::to_string(tid) + "." + std::to_string(seq);
+    char suffix[24]{};
+    std::snprintf(suffix, sizeof(suffix), ".t%llx", static_cast<unsigned long long>(seq));
+    return utf8_path + suffix;
 }
 
 void remove_utf8_quiet(const std::string& path_utf8) noexcept {

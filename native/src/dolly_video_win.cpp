@@ -845,9 +845,19 @@ bool write_aov_exr_frame(Session& s, const CpuFrame& frame) noexcept {
                     norm_xyz[i * 3 + 2] = 0;
                     continue;
                 }
-                const float nx = exr::half_to_float(frame.hdr.rgba16f[i * 4 + 0]) * 2.0f - 1.0f;
-                const float ny = exr::half_to_float(frame.hdr.rgba16f[i * 4 + 1]) * 2.0f - 1.0f;
-                const float nz = exr::half_to_float(frame.hdr.rgba16f[i * 4 + 2]) * 2.0f - 1.0f;
+                const float r0 = exr::half_to_float(frame.hdr.rgba16f[i * 4 + 0]);
+                const float g0 = exr::half_to_float(frame.hdr.rgba16f[i * 4 + 1]);
+                const float b0 = exr::half_to_float(frame.hdr.rgba16f[i * 4 + 2]);
+                if (!std::isfinite(r0) || !std::isfinite(g0) || !std::isfinite(b0) ||
+                    (r0 <= 1e-4f && g0 <= 1e-4f && b0 <= 1e-4f)) {
+                    norm_xyz[i * 3 + 0] = 0;
+                    norm_xyz[i * 3 + 1] = 0;
+                    norm_xyz[i * 3 + 2] = 0;
+                    continue;
+                }
+                const float nx = r0 * 2.0f - 1.0f;
+                const float ny = g0 * 2.0f - 1.0f;
+                const float nz = b0 * 2.0f - 1.0f;
                 const float len = std::sqrt(nx * nx + ny * ny + nz * nz);
                 if (len > 1e-4f && std::isfinite(len)) {
                     norm_xyz[i * 3 + 0] = exr::float_to_half(nx / len);
@@ -870,9 +880,9 @@ bool write_aov_exr_frame(Session& s, const CpuFrame& frame) noexcept {
             const auto* nbytes = reinterpret_cast<const std::uint8_t*>(norm_xyz.data());
             const std::size_t row_bytes = static_cast<std::size_t>(w) * 6u;
             part.channels = {
-                {"X", exr::PixelType::Half, nbytes + 0, 6, row_bytes, true},
-                {"Y", exr::PixelType::Half, nbytes + 2, 6, row_bytes, true},
-                {"Z", exr::PixelType::Half, nbytes + 4, 6, row_bytes, true},
+                {"normal.X", exr::PixelType::Half, nbytes + 0, 6, row_bytes, true},
+                {"normal.Y", exr::PixelType::Half, nbytes + 2, 6, row_bytes, true},
+                {"normal.Z", exr::PixelType::Half, nbytes + 4, 6, row_bytes, true},
             };
             ok = exr::write_exr_file(full_utf8, {part}, &err);
         } else if ((s.aov_mask & aov::kMaskMultiPart) != 0 &&

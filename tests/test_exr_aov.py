@@ -388,9 +388,11 @@ class EmissionAndShadowAovTests(unittest.TestCase):
             self.assertIn("shadows", summary["passes"])
             self.assertIn("multipart", summary["passes"])
 
-            # Verify shadow multiply pixel values (left half shadowed ~0.487, right half lit 1.0)
+            # Verify shadow multiply skips subtracting baked-lightmap residual Emission
+            # so matte walls stay clean (ratio = 1.0/2.0 = 0.5, lit = 1.0).
             sh_part = exr_io.read_exr(aov_root / "shadows" / "frame_000001.exr")
-            self.assertAlmostEqual(float(sh_part.channels["shadow.R"][8, 2]), (1.0 - 0.05) / (2.0 - 0.05), places=2)
+            self.assertFalse(summary["passes"]["shadows"]["emission_subtracted"])
+            self.assertAlmostEqual(float(sh_part.channels["shadow.R"][8, 2]), 0.5, places=2)
             self.assertAlmostEqual(float(sh_part.channels["shadow.R"][8, 15]), 1.0, places=2)
 
             # Verify multi-part EXR contains all 6 parts!
