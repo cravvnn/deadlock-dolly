@@ -288,6 +288,27 @@ def read_bundle_frame(bundle: Path, index: int) -> tuple[int, int, bytes]:
         return width, height, pixels
 
 
+def write_hero_hdr_exr(width: int, height: int, pixels: bytes, folder: Path,
+                       *, compression: str = "zip") -> Path:
+    """Write ``hero_hdr.exr`` directly from the raw premultiplied RGBA16F player frame."""
+    from . import exr_io
+
+    rgba16f = player_layer.validate_linear_rgba16f(width, height, pixels)
+    out_path = Path(folder) / "hero_hdr.exr"
+    return exr_io.write_rgba16f_exr(
+        out_path,
+        rgba16f,
+        include_alpha=True,
+        compression=compression,
+        string_attrs={
+            "dollyColorSpace": "lin_rec709",
+            "dollyPremultipliedAlpha": "1",
+            "dollyAovPass": "players_hdr_still",
+        },
+        write_rec709=True,
+    )
+
+
 def write_hero_stills(width: int, height: int, pixels: bytes, folder: Path) -> tuple[Path, Path]:
     import math
     folder = Path(folder)

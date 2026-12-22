@@ -352,6 +352,113 @@ def wait_until_armed(deployment: Path, timeout: float = 10.0) -> None:
     raise RuntimeError("Player capture did not acknowledge this take. Use a matching updated Dolly build.")
 
 
+def validate_linear_rgba16f(width: int, height: int, pixels: bytes):
+    """Validate and view raw premultiplied RGBA16F player pixels as (H, W, 4) float16.
+
+    Enforces the exact same alpha [0, 1] and finite RGB contract as
+    ``player_pixels.convert_rgba``, without applying Reinhard tonemapping or
+    8-bit sRGB quantization.
+    """
+    import numpy as np
+
+    expected = int(width) * int(height) * 8
+    if len(pixels) != expected:
+        raise ValueError("Truncated Players pixels.")
+    raw_u16 = np.frombuffer(pixels, dtype="<u2").reshape(height, width, 4)
+    alpha_u16 = raw_u16[:, :, 3]
+    if bool(np.any((alpha_u16 > 0x3C00) & (alpha_u16 != 0x8000))):
+        raise ValueError("Invalid Players alpha.")
+    visible = (alpha_u16 > 0) & (alpha_u16 != 0x8000)
+    if bool(np.any(visible)):
+        vis_rgb = raw_u16[visible, :3]
+        if bool(np.any((vis_rgb & 0x7C00) == 0x7C00)):
+            raise ValueError("Invalid Players color.")
+    return raw_u16.view("<f2")
+
+
+def encode_bundle_exr(bundle: Path, output_dir: Path, *, fps: int = 60,
+                      compression: str = "zip", cancelled=lambda: False,
+                      progress=lambda count: None) -> dict:
+    """Write a scene-linear premultiplied RGBA HALF EXR sequence directly from a Players bundle.
+
+    Bypasses ``player_pixels.convert_rgba``'s Reinhard 8-bit sRGB crush so all
+    > 1.0 specular and emissive highlights on players are preserved losslessly.
+    """
+    if fps not in (30, 60, 120, 300, 600):
+        raise ValueError("Unsupported player layer FPS.")
+    import numpy as np
+    from . import exr_io
+
+    out_dir = Path(output_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    frames_iter = iter(iter_frames(bundle))
+    first = next(frames_iter, None)
+    if first is None:
+        raise RuntimeError("The player layer captured no frames.")
+
+    import itertools
+    width, height, _ = first
+    written = 0
+    max_lum = 0.0
+    gt1_pixels = 0
+    total_pixels = 0
+    try:
+        for index, (w, h, pixels) in enumerate(itertools.chain((first,), frames_iter), start=1):
+            if cancelled():
+                raise InterruptedError("Players EXR export cancelled.")
+            if (w, h) != (width, height):
+                raise RuntimeError("Player layer dimensions changed during capture.")
+            rgba16f = validate_linear_rgba16f(w, h, pixels)
+            rgb32 = rgba16f[:, :, :3].astype(np.float32)
+            peak = np.maximum(rgb32[:, :, 0], np.maximum(rgb32[:, :, 1], rgb32[:, :, 2]))
+            finite_peak = np.where(np.isfinite(peak), peak, np.float32(0.0))
+            frame_max = float(np.max(finite_peak)) if finite_peak.size else 0.0
+            if frame_max > max_lum:
+                max_lum = frame_max
+            gt1_pixels += int(np.count_nonzero(finite_peak > 1.001))
+            total_pixels += int(w * h)
+            frame_path = out_dir / f"frame_{index:06d}.exr"
+            exr_io.write_rgba16f_exr(
+                frame_path,
+                rgba16f,
+                include_alpha=True,
+                compression=compression,
+                string_attrs={
+                    "dollyColorSpace": "lin_rec709",
+                    "dollyPremultipliedAlpha": "1",
+                    "dollyAovPass": "players_hdr",
+                },
+                float_attrs={"dollyFps": float(fps), "dollyMaxLuminance": frame_max},
+                write_rec709=True,
+            )
+            written += 1
+            progress(written)
+    finally:
+        frames_iter.close()
+
+    manifest = {
+        "format": "deadlock-dolly-aov",
+        "version": 1,
+        "pass": "players_hdr",
+        "width": width,
+        "height": height,
+        "fps": fps,
+        "frames_written": written,
+        "compression": str(compression).lower(),
+        "color_space": "lin_rec709",
+        "alpha_mode": "premultiplied",
+        "pixel_type": "HALF",
+        "max_luminance": max_lum,
+        "fraction_gt_one": (gt1_pixels / float(total_pixels)) if total_pixels else 0.0,
+        "pattern": "frame_%06d.exr",
+    }
+    manifest_path = out_dir / "aov_manifest.json"
+    tmp = manifest_path.with_name("aov_manifest.json.dolly_tmp")
+    tmp.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    os.replace(tmp, manifest_path)
+    return manifest
+
+
 def encode_bundle(ffmpeg: Path, bundle: Path, output: Path, *, fps: int = 60,
                   resource_mode="Balanced", cancelled=lambda: False, progress=lambda count: None,
                   partial_path=None) -> Path:

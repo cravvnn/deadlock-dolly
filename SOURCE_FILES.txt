@@ -676,6 +676,7 @@ dolly/__main__.py
 dolly/_runtime_generated.py
 dolly/anim_audio.py
 dolly/anim_timeline.py
+dolly/aov_normals.py
 dolly/assert_watcher.py
 dolly/attach_camera.py
 dolly/audio_lipsync.py
@@ -736,6 +737,7 @@ dolly/editor_wire.py
 dolly/encoder_select.py
 dolly/export_audit.py
 dolly/export_timing.py
+dolly/exr_io.py
 dolly/face_capture.py
 dolly/face_capture_ui.py
 dolly/fast_replay.py
@@ -1520,6 +1522,7 @@ tests/test_display.py
 tests/test_e04_undo_and_capture.py
 tests/test_export_hardening.py
 tests/test_export_page_layout.py
+tests/test_exr_aov.py
 tests/test_f9_server_hardening.py
 tests/test_face_capture.py
 tests/test_fast_replay.py
