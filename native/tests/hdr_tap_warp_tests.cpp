@@ -167,10 +167,12 @@ int main() {
 
     constexpr UINT W = 64, H = 64;
     Com<ID3D11Texture2D> scene_hdr, taa_hdr, sdr_out, depth_tex;
-    if (!create_tex2d(device.p, W, H, DXGI_FORMAT_R16G16B16A16_FLOAT,
+    // Match real Source 2 DX11: scene HDR texture allocated as R16G16B16A16_TYPELESS
+    // and bound through explicit R16G16B16A16_FLOAT RTV/SRV views.
+    if (!create_tex2d(device.p, W, H, DXGI_FORMAT_R16G16B16A16_TYPELESS,
                       D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE,
                       "scratchrendertarget_64x64_hdr.vtex", scene_hdr) ||
-        !create_tex2d(device.p, W, H, DXGI_FORMAT_R16G16B16A16_FLOAT,
+        !create_tex2d(device.p, W, H, DXGI_FORMAT_R16G16B16A16_TYPELESS,
                       D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE,
                       "scratchrendertarget_64x64_taa.vtex", taa_hdr) ||
         !create_tex2d(device.p, W, H, DXGI_FORMAT_R8G8B8A8_UNORM,
@@ -181,14 +183,22 @@ int main() {
         return fail("CreateTexture2D failed");
     }
 
+    D3D11_RENDER_TARGET_VIEW_DESC hdr_rtv_desc{};
+    hdr_rtv_desc.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+    hdr_rtv_desc.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D;
+    D3D11_SHADER_RESOURCE_VIEW_DESC hdr_srv_desc{};
+    hdr_srv_desc.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+    hdr_srv_desc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+    hdr_srv_desc.Texture2D.MipLevels = 1;
+
     Com<ID3D11RenderTargetView> scene_rtv, taa_rtv, sdr_rtv;
     Com<ID3D11ShaderResourceView> scene_srv, taa_srv;
     Com<ID3D11DepthStencilView> scene_dsv;
-    if (FAILED(device.p->CreateRenderTargetView(scene_hdr.p, nullptr, scene_rtv.put())) ||
-        FAILED(device.p->CreateRenderTargetView(taa_hdr.p, nullptr, taa_rtv.put())) ||
+    if (FAILED(device.p->CreateRenderTargetView(scene_hdr.p, &hdr_rtv_desc, scene_rtv.put())) ||
+        FAILED(device.p->CreateRenderTargetView(taa_hdr.p, &hdr_rtv_desc, taa_rtv.put())) ||
         FAILED(device.p->CreateRenderTargetView(sdr_out.p, nullptr, sdr_rtv.put())) ||
-        FAILED(device.p->CreateShaderResourceView(scene_hdr.p, nullptr, scene_srv.put())) ||
-        FAILED(device.p->CreateShaderResourceView(taa_hdr.p, nullptr, taa_srv.put())) ||
+        FAILED(device.p->CreateShaderResourceView(scene_hdr.p, &hdr_srv_desc, scene_srv.put())) ||
+        FAILED(device.p->CreateShaderResourceView(taa_hdr.p, &hdr_srv_desc, taa_srv.put())) ||
         FAILED(device.p->CreateDepthStencilView(depth_tex.p, nullptr, scene_dsv.put()))) {
         return fail("Create views failed");
     }

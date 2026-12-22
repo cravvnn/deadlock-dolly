@@ -51,8 +51,8 @@ constexpr std::array<unsigned, 5> kTapSlots{8, 33, 34, 67, 68};
 
 std::mutex gInstallMutex;
 bool gHooksInstalled = false;
-std::array<void*, 5> gOriginals{};
-std::array<void*, 5> gTargets{};
+std::array<std::array<void*, 5>, 2> gOriginals{};
+std::array<std::array<void*, 5>, 2> gTargets{};
 std::atomic<ID3D11DeviceContext*> gImmediateCtx{nullptr};
 
 std::atomic<bool> gRecordingArmed{false};
@@ -69,7 +69,17 @@ std::mutex gTapMutex;
 bool gResizing = false;
 bool gSessionProvenHdr = false;
 
+struct SceneCandidate {
+    Com<ID3D11Texture2D> tex;
+    Com<ID3D11Texture2D> dsv_tex;
+    D3D11_TEXTURE2D_DESC desc{};
+    depth::DepthViewportRect vp{};
+    std::uint64_t draws = 0;
+    bool cleared = false;
+};
+
 struct FrameState {
+    std::array<SceneCandidate, 4> candidates{};
     Com<ID3D11Texture2D> scene_tex;
     Com<ID3D11Texture2D> scene_dsv_tex;
     D3D11_TEXTURE2D_DESC scene_desc{};
@@ -89,6 +99,14 @@ struct FrameState {
     std::uint32_t tap_b_h = 0;
 
     void clear_per_frame() noexcept {
+        for (auto& c : candidates) {
+            c.tex.reset();
+            c.dsv_tex.reset();
+            c.desc = {};
+            c.vp = {};
+            c.draws = 0;
+            c.cleared = false;
+        }
         scene_tex.reset();
         scene_dsv_tex.reset();
         scene_desc = {};
@@ -106,6 +124,23 @@ struct FrameState {
         tap_b_h = 0;
         gHasSceneCandidate.store(false, std::memory_order_release);
         gFrameTapsDone.store(false, std::memory_order_release);
+    }
+
+    void promote_best_candidate_locked() noexcept {
+        const SceneCandidate* best = nullptr;
+        for (const auto& c : candidates) {
+            if (!c.tex.p || c.draws == 0) continue;
+            if (!best || c.draws > best->draws) {
+                best = &c;
+            }
+        }
+        if (!best) return;
+        scene_tex.assign_addref(best->tex.p);
+        scene_dsv_tex.assign_addref(best->dsv_tex.p);
+        scene_desc = best->desc;
+        scene_vp = best->vp;
+        scene_draws = best->draws;
+        scene_cleared = best->cleared;
     }
 };
 
@@ -168,17 +203,38 @@ ID3D11Texture2D* view_to_tex2d(ID3D11View* view) noexcept {
     return SUCCEEDED(hr) ? tex : nullptr;
 }
 
-bool is_scene_hdr_format(DXGI_FORMAT fmt) noexcept {
-    return fmt == DXGI_FORMAT_R16G16B16A16_FLOAT;
+bool is_scene_hdr_tex_format(DXGI_FORMAT fmt) noexcept {
+    return fmt == DXGI_FORMAT_R16G16B16A16_FLOAT || fmt == DXGI_FORMAT_R16G16B16A16_TYPELESS;
+}
+
+bool is_scene_hdr_rtv(ID3D11RenderTargetView* rtv, const D3D11_TEXTURE2D_DESC& tex_desc) noexcept {
+    if (!is_scene_hdr_tex_format(tex_desc.Format)) return false;
+    if (tex_desc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT) return true;
+    if (!rtv) return false;
+    D3D11_RENDER_TARGET_VIEW_DESC vd{};
+    rtv->GetDesc(&vd);
+    return vd.Format == DXGI_FORMAT_R16G16B16A16_FLOAT;
+}
+
+bool is_scene_hdr_uav(ID3D11UnorderedAccessView* uav, const D3D11_TEXTURE2D_DESC& tex_desc) noexcept {
+    if (!is_scene_hdr_tex_format(tex_desc.Format)) return false;
+    if (tex_desc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT) return true;
+    if (!uav) return false;
+    D3D11_UNORDERED_ACCESS_VIEW_DESC vd{};
+    uav->GetDesc(&vd);
+    return vd.Format == DXGI_FORMAT_R16G16B16A16_FLOAT;
 }
 
 bool is_sdr_output_format(DXGI_FORMAT fmt) noexcept {
     switch (fmt) {
         case DXGI_FORMAT_R8G8B8A8_UNORM:
         case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB:
+        case DXGI_FORMAT_R8G8B8A8_TYPELESS:
         case DXGI_FORMAT_B8G8R8A8_UNORM:
         case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB:
+        case DXGI_FORMAT_B8G8R8A8_TYPELESS:
         case DXGI_FORMAT_R10G10B10A2_UNORM:
+        case DXGI_FORMAT_R10G10B10A2_TYPELESS:
             return true;
         default:
             return false;
@@ -323,19 +379,18 @@ void maybe_latch_resolved_target_from_om_locked(ID3D11DeviceContext* ctx) noexce
     ctx->OMGetRenderTargets(1, &rtv, nullptr);
     if (!rtv) return;
     ID3D11Texture2D* tex = view_to_tex2d(rtv);
-    rtv->Release();
-    if (!tex) return;
-    if (tex != gFrame.scene_tex.p) {
+    if (tex && tex != gFrame.scene_tex.p) {
         D3D11_TEXTURE2D_DESC desc{};
         tex->GetDesc(&desc);
-        if (is_scene_hdr_format(desc.Format) && desc.SampleDesc.Count == 1 &&
+        if (is_scene_hdr_rtv(rtv, desc) && desc.SampleDesc.Count == 1 &&
             desc.Width >= gFrame.tap_a_w && desc.Height >= gFrame.tap_a_h) {
             gFrame.resolved_tex.assign_addref(tex);
             gFrame.resolved_desc = desc;
             gFrame.resolved_vp = current_viewport_for_texture(ctx, desc.Width, desc.Height);
         }
     }
-    tex->Release();
+    if (tex) tex->Release();
+    rtv->Release();
 }
 
 void latch_tap_a_locked(ID3D11DeviceContext* ctx) noexcept {
@@ -368,11 +423,10 @@ void latch_tap_b_locked(ID3D11DeviceContext* ctx) noexcept {
 void inspect_srv_views_for_tap(ID3D11DeviceContext* ctx,
                                UINT num_views,
                                ID3D11ShaderResourceView* const* views) noexcept {
-    if (!views || num_views == 0) return;
+    if (!ctx || !views || num_views == 0) return;
     if (!gArmed.load(std::memory_order_relaxed)) return;
     if (!gHasSceneCandidate.load(std::memory_order_acquire)) return;
     if (gFrameTapsDone.load(std::memory_order_acquire)) return;
-    if (ctx != gImmediateCtx.load(std::memory_order_relaxed)) return;
 
     std::lock_guard<std::mutex> lock(gTapMutex);
     if (gResizing || !gFrame.scene_tex.p) return;
@@ -403,10 +457,10 @@ void inspect_om_bind_for_tap(ID3D11DeviceContext* ctx,
                              ID3D11DepthStencilView* dsv,
                              UINT num_uavs,
                              ID3D11UnorderedAccessView* const* uavs) noexcept {
+    if (!ctx) return;
     if (!gArmed.load(std::memory_order_relaxed)) return;
     if (!gHasSceneCandidate.load(std::memory_order_acquire)) return;
     if (gFrameTapsDone.load(std::memory_order_acquire)) return;
-    if (ctx != gImmediateCtx.load(std::memory_order_relaxed)) return;
 
     std::lock_guard<std::mutex> lock(gTapMutex);
     if (gResizing || !gFrame.scene_tex.p) return;
@@ -453,7 +507,7 @@ void inspect_om_bind_for_tap(ID3D11DeviceContext* ctx,
                     if (tex != gFrame.scene_tex.p) {
                         D3D11_TEXTURE2D_DESC desc{};
                         tex->GetDesc(&desc);
-                        if (is_scene_hdr_format(desc.Format) && desc.SampleDesc.Count == 1 &&
+                        if (is_scene_hdr_rtv(rtvs[0], desc) && desc.SampleDesc.Count == 1 &&
                             desc.Width >= gFrame.tap_a_w && desc.Height >= gFrame.tap_a_h) {
                             gFrame.resolved_tex.assign_addref(tex);
                             gFrame.resolved_desc = desc;
@@ -473,7 +527,7 @@ void inspect_om_bind_for_tap(ID3D11DeviceContext* ctx,
                     if (tex != gFrame.scene_tex.p) {
                         D3D11_TEXTURE2D_DESC desc{};
                         tex->GetDesc(&desc);
-                        if (is_scene_hdr_format(desc.Format) && desc.SampleDesc.Count == 1 &&
+                        if (is_scene_hdr_uav(uavs[i], desc) && desc.SampleDesc.Count == 1 &&
                             desc.Width >= gFrame.tap_a_w && desc.Height >= gFrame.tap_a_h) {
                             gFrame.resolved_tex.assign_addref(tex);
                             gFrame.resolved_desc = desc;
@@ -507,6 +561,7 @@ void inspect_om_bind_for_tap(ID3D11DeviceContext* ctx,
     (void)dsv;
 }
 
+template <unsigned I>
 void STDMETHODCALLTYPE hook_ps_set_srvs(ID3D11DeviceContext* c,
                                         UINT start_slot,
                                         UINT num_views,
@@ -514,19 +569,21 @@ void STDMETHODCALLTYPE hook_ps_set_srvs(ID3D11DeviceContext* c,
     inspect_srv_views_for_tap(c, num_views, views);
     using Fn = void(STDMETHODCALLTYPE*)(ID3D11DeviceContext*, UINT, UINT,
                                         ID3D11ShaderResourceView* const*);
-    reinterpret_cast<Fn>(gOriginals[0])(c, start_slot, num_views, views);
+    reinterpret_cast<Fn>(gOriginals[I][0])(c, start_slot, num_views, views);
 }
 
+template <unsigned I>
 void STDMETHODCALLTYPE hook_om_set_rts(ID3D11DeviceContext* c,
                                        UINT num_views,
                                        ID3D11RenderTargetView* const* rtvs,
                                        ID3D11DepthStencilView* dsv) {
     using Fn = void(STDMETHODCALLTYPE*)(ID3D11DeviceContext*, UINT,
                                         ID3D11RenderTargetView* const*, ID3D11DepthStencilView*);
-    reinterpret_cast<Fn>(gOriginals[1])(c, num_views, rtvs, dsv);
+    reinterpret_cast<Fn>(gOriginals[I][1])(c, num_views, rtvs, dsv);
     inspect_om_bind_for_tap(c, num_views, rtvs, dsv, 0, nullptr);
 }
 
+template <unsigned I>
 void STDMETHODCALLTYPE hook_om_set_rts_uavs(ID3D11DeviceContext* c,
                                             UINT num_rtvs,
                                             ID3D11RenderTargetView* const* rtvs,
@@ -538,11 +595,12 @@ void STDMETHODCALLTYPE hook_om_set_rts_uavs(ID3D11DeviceContext* c,
     using Fn = void(STDMETHODCALLTYPE*)(ID3D11DeviceContext*, UINT,
                                         ID3D11RenderTargetView* const*, ID3D11DepthStencilView*,
                                         UINT, UINT, ID3D11UnorderedAccessView* const*, const UINT*);
-    reinterpret_cast<Fn>(gOriginals[2])(c, num_rtvs, rtvs, dsv, uav_start, num_uavs, uavs,
-                                        initial_counts);
+    reinterpret_cast<Fn>(gOriginals[I][2])(c, num_rtvs, rtvs, dsv, uav_start, num_uavs, uavs,
+                                           initial_counts);
     inspect_om_bind_for_tap(c, num_rtvs, rtvs, dsv, num_uavs, uavs);
 }
 
+template <unsigned I>
 void STDMETHODCALLTYPE hook_cs_set_srvs(ID3D11DeviceContext* c,
                                         UINT start_slot,
                                         UINT num_views,
@@ -550,18 +608,18 @@ void STDMETHODCALLTYPE hook_cs_set_srvs(ID3D11DeviceContext* c,
     inspect_srv_views_for_tap(c, num_views, views);
     using Fn = void(STDMETHODCALLTYPE*)(ID3D11DeviceContext*, UINT, UINT,
                                         ID3D11ShaderResourceView* const*);
-    reinterpret_cast<Fn>(gOriginals[3])(c, start_slot, num_views, views);
+    reinterpret_cast<Fn>(gOriginals[I][3])(c, start_slot, num_views, views);
 }
 
+template <unsigned I>
 void STDMETHODCALLTYPE hook_cs_set_uavs(ID3D11DeviceContext* c,
                                         UINT start_slot,
                                         UINT num_uavs,
                                         ID3D11UnorderedAccessView* const* uavs,
                                         const UINT* initial_counts) {
-    if (gArmed.load(std::memory_order_relaxed) &&
+    if (c && gArmed.load(std::memory_order_relaxed) &&
         gHasSceneCandidate.load(std::memory_order_acquire) &&
-        !gFrameTapsDone.load(std::memory_order_acquire) &&
-        c == gImmediateCtx.load(std::memory_order_relaxed) && uavs && num_uavs > 0) {
+        !gFrameTapsDone.load(std::memory_order_acquire) && uavs && num_uavs > 0) {
         std::lock_guard<std::mutex> lock(gTapMutex);
         if (!gResizing && gFrame.scene_tex.p) {
             const UINT ulimit = std::min<UINT>(num_uavs, 8u);
@@ -577,7 +635,7 @@ void STDMETHODCALLTYPE hook_cs_set_uavs(ID3D11DeviceContext* c,
                            !gFrame.resolved_tex.p && tex != gFrame.scene_tex.p) {
                     D3D11_TEXTURE2D_DESC desc{};
                     tex->GetDesc(&desc);
-                    if (is_scene_hdr_format(desc.Format) && desc.SampleDesc.Count == 1 &&
+                    if (is_scene_hdr_uav(uavs[i], desc) && desc.SampleDesc.Count == 1 &&
                         desc.Width >= gFrame.tap_a_w && desc.Height >= gFrame.tap_a_h) {
                         gFrame.resolved_tex.assign_addref(tex);
                         gFrame.resolved_desc = desc;
@@ -591,7 +649,17 @@ void STDMETHODCALLTYPE hook_cs_set_uavs(ID3D11DeviceContext* c,
     }
     using Fn = void(STDMETHODCALLTYPE*)(ID3D11DeviceContext*, UINT, UINT,
                                         ID3D11UnorderedAccessView* const*, const UINT*);
-    reinterpret_cast<Fn>(gOriginals[4])(c, start_slot, num_uavs, uavs, initial_counts);
+    reinterpret_cast<Fn>(gOriginals[I][4])(c, start_slot, num_uavs, uavs, initial_counts);
+}
+
+template <unsigned I> std::array<void*, 5> tap_detours() {
+    return {
+        reinterpret_cast<void*>(&hook_ps_set_srvs<I>),
+        reinterpret_cast<void*>(&hook_om_set_rts<I>),
+        reinterpret_cast<void*>(&hook_om_set_rts_uavs<I>),
+        reinterpret_cast<void*>(&hook_cs_set_srvs<I>),
+        reinterpret_cast<void*>(&hook_cs_set_uavs<I>),
+    };
 }
 
 }  // namespace
@@ -600,12 +668,19 @@ bool install_hooks(ID3D11Device* device, ID3D11DeviceContext* immediate) noexcep
     if (!device || !immediate || immediate->GetType() != D3D11_DEVICE_CONTEXT_IMMEDIATE) {
         return false;
     }
-    gImmediateCtx.store(immediate, std::memory_order_release);
-    auto** vtable = *reinterpret_cast<void***>(immediate);
-    std::array<void*, 5> found{};
-    for (std::size_t i = 0; i < kTapSlots.size(); ++i) {
-        found[i] = vtable[kTapSlots[i]];
+    ID3D11DeviceContext* deferred = nullptr;
+    if (FAILED(device->CreateDeferredContext(0, &deferred)) || !deferred) {
+        return false;
     }
+    gImmediateCtx.store(immediate, std::memory_order_release);
+    std::array<std::array<void*, 5>, 2> found{};
+    auto** a = *reinterpret_cast<void***>(immediate);
+    auto** b = *reinterpret_cast<void***>(deferred);
+    for (std::size_t m = 0; m < kTapSlots.size(); ++m) {
+        found[0][m] = a[kTapSlots[m]];
+        found[1][m] = b[kTapSlots[m]];
+    }
+    deferred->Release();
     try {
         std::lock_guard<std::mutex> lock(gInstallMutex);
         if (gHooksInstalled) {
@@ -615,29 +690,27 @@ bool install_hooks(ID3D11Device* device, ID3D11DeviceContext* immediate) noexcep
         if (init != MH_OK && init != MH_ERROR_ALREADY_INITIALIZED) {
             return false;
         }
-        const std::array<void*, 5> detours{
-            reinterpret_cast<void*>(&hook_ps_set_srvs),
-            reinterpret_cast<void*>(&hook_om_set_rts),
-            reinterpret_cast<void*>(&hook_om_set_rts_uavs),
-            reinterpret_cast<void*>(&hook_cs_set_srvs),
-            reinterpret_cast<void*>(&hook_cs_set_uavs),
-        };
+        const std::array<std::array<void*, 5>, 2> callbacks{tap_detours<0>(), tap_detours<1>()};
         std::vector<void*> created;
-        created.reserve(5);
+        created.reserve(10);
         auto rollback = [&]() {
             for (void* t : created) {
                 MH_DisableHook(t);
                 MH_RemoveHook(t);
             }
         };
-        for (std::size_t i = 0; i < 5; ++i) {
-            void* orig = nullptr;
-            if (MH_CreateHook(found[i], detours[i], &orig) != MH_OK) {
-                rollback();
-                return false;
+        for (unsigned i = 0; i < 2; ++i) {
+            for (std::size_t m = 0; m < kTapSlots.size(); ++m) {
+                if (i && found[i][m] == found[0][m]) {
+                    gOriginals[i][m] = gOriginals[0][m];
+                    continue;
+                }
+                if (MH_CreateHook(found[i][m], callbacks[i][m], &gOriginals[i][m]) != MH_OK) {
+                    rollback();
+                    return false;
+                }
+                created.push_back(found[i][m]);
             }
-            created.push_back(found[i]);
-            gOriginals[i] = orig;
         }
         for (void* t : created) {
             if (MH_EnableHook(t) != MH_OK) {
@@ -718,14 +791,16 @@ void observe_scene_draw(ID3D11DeviceContext* context) noexcept {
         }
 
         ID3D11Texture2D* color_tex = view_to_tex2d(rtv);
-        rtv->Release();
         if (!color_tex) {
+            rtv->Release();
             dsv_tex->Release();
             return;
         }
         D3D11_TEXTURE2D_DESC color_desc{};
         color_tex->GetDesc(&color_desc);
-        if (!is_scene_hdr_format(color_desc.Format)) {
+        const bool is_hdr = is_scene_hdr_rtv(rtv, color_desc);
+        rtv->Release();
+        if (!is_hdr || color_desc.Width != dsv_desc.Width || color_desc.Height != dsv_desc.Height) {
             color_tex->Release();
             dsv_tex->Release();
             return;
@@ -735,17 +810,32 @@ void observe_scene_draw(ID3D11DeviceContext* context) noexcept {
         {
             std::lock_guard<std::mutex> lock(gTapMutex);
             if (!gResizing && !gFrame.tap_a_captured) {
-                if (!gFrame.scene_tex.p) {
-                    gFrame.scene_tex.assign_addref(color_tex);
-                    gFrame.scene_dsv_tex.assign_addref(dsv_tex);
-                    gFrame.scene_desc = color_desc;
-                    gFrame.scene_vp = vp;
-                    gFrame.scene_draws = 1;
-                    gFrame.scene_cleared = false;
+                bool updated = false;
+                for (auto& cand : gFrame.candidates) {
+                    if (cand.tex.p == color_tex) {
+                        ++cand.draws;
+                        cand.vp = vp;
+                        cand.cleared = false;
+                        updated = true;
+                        break;
+                    }
+                }
+                if (!updated) {
+                    for (auto& cand : gFrame.candidates) {
+                        if (!cand.tex.p) {
+                            cand.tex.assign_addref(color_tex);
+                            cand.dsv_tex.assign_addref(dsv_tex);
+                            cand.desc = color_desc;
+                            cand.vp = vp;
+                            cand.draws = 1;
+                            cand.cleared = false;
+                            break;
+                        }
+                    }
+                }
+                gFrame.promote_best_candidate_locked();
+                if (gFrame.scene_tex.p) {
                     gHasSceneCandidate.store(true, std::memory_order_release);
-                } else if (gFrame.scene_tex.p == color_tex) {
-                    ++gFrame.scene_draws;
-                    gFrame.scene_vp = vp;
                 }
                 ++gStatus.scene_color_draws;
             }
@@ -760,7 +850,6 @@ void observe_clear_rt(ID3D11DeviceContext* context, ID3D11RenderTargetView* view
     if (!context || !view || !gArmed.load(std::memory_order_relaxed)) return;
     if (!gHasSceneCandidate.load(std::memory_order_acquire)) return;
     if (gFrameTapsDone.load(std::memory_order_acquire)) return;
-    if (context != gImmediateCtx.load(std::memory_order_relaxed)) return;
     try {
         ID3D11Texture2D* tex = view_to_tex2d(view);
         if (!tex) return;
@@ -775,6 +864,11 @@ void observe_clear_rt(ID3D11DeviceContext* context, ID3D11RenderTargetView* view
                 } else if (gFrame.tap_a_captured && !gFrame.tap_b_captured &&
                            gFrame.resolved_tex.p == tex) {
                     latch_tap_b_locked(context);
+                }
+                for (auto& cand : gFrame.candidates) {
+                    if (cand.tex.p == tex) {
+                        cand.cleared = true;
+                    }
                 }
             }
         }
