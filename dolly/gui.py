@@ -582,6 +582,10 @@ class DollyApp:
             "video_ae_camera": False, "video_usd_camera": False, "video_sfx_ref": True,
             "video_output_template": file_ops.OUTPUT_TEMPLATE_PRESETS[0][0],
             "video_timing_sidecar": False, "video_save_project": False,
+            "video_aov_beauty_hdr": False, "video_aov_players_hdr": False,
+            "video_aov_normal_mode": "Off", "video_aov_emission": False,
+            "video_aov_shadows": False, "video_aov_shadow_ao": False,
+            "video_aov_compression": "ZIP16", "video_aov_multipart": False,
             "reshade_runtime_path": getattr(self.app_settings, "reshade_runtime_path", ""),
             "reshade_status_text": "Choose the ReShade runtime to enable its in-game menu.",
             "replay_folder": self.app_settings.replay_folder,
@@ -2358,6 +2362,9 @@ class DollyApp:
                         chosen_output.parent.mkdir(parents=True, exist_ok=True)
             write_sidecar = bool(getattr(self, "video_timing_sidecar", None) and self.video_timing_sidecar.get())
             save_proj = bool(getattr(self, "video_save_project", None) and self.video_save_project.get())
+            aov_profile = self._current_aov_profile()
+            if aov_profile.players_hdr and "players" not in layers:
+                layers = layers + ("players",)
             options = VideoOptions(chosen_output, int(self.video_fps.get()),
                                    BITRATE_PRESETS[self.video_bitrate.get()], codec=codec_key,
                                    ffmpeg_path=self.ffmpeg_path.get().strip() or None,
@@ -2379,7 +2386,8 @@ class DollyApp:
                                    shutter_samples=shutter_samples, shutter_angle=shutter_angle,
                                    shutter_min_speed=shutter_min_speed,
                                    write_timing_sidecar=write_sidecar,
-                                   save_project_copy=save_proj).validated()
+                                   save_project_copy=save_proj,
+                                   aov_profile=aov_profile).validated()
             self._take_sidecar_policy = (
                 write_sidecar,
                 save_proj,
@@ -2458,7 +2466,6 @@ class DollyApp:
         self._sfx_ref_take = self._stage_sfx_take(stage, speed, camera_project)
         self._pending_auto_play = project is not None
         self._auto_finish_layered = project is not None
-        self._base_capture = options if options.layers else None
         queue = []
         for name in options.layers:
             if name == "players":
@@ -2467,6 +2474,13 @@ class DollyApp:
             queue.append((name, "black"))
             if name == "effects":
                 queue.append((name, "white"))
+        if options.aov_profile.normal_mode == "normal_ws":
+            queue.append(("aov", "normal_ws"))
+        if options.aov_profile.emission:
+            queue.append(("aov", "emission"))
+        if options.aov_profile.shadows:
+            queue.append(("aov", "unshadowed"))
+        self._base_capture = options if (options.layers or queue or options.aov_profile.any_enabled()) else None
         self._layer_queue = queue
         self._active_layer_take = None
         self._publish_post_fx_hold()
@@ -2756,7 +2770,50 @@ class DollyApp:
         if res.get("timing_sidecar"):
             self._log("NLE timing sidecar saved to " + str(res["timing_sidecar"]))
 
+    def _current_aov_profile(self):
+        from .aov_profile import AOV_PROFILE_DEFAULT, AovProfile
+        normal_map = {
+            "Off": "off",
+            "World Normals (mat_debug)": "normal_ws",
+            "Depth Normals (0-pass)": "depth_geometric",
+        }
+        comp_map = {"ZIP16": "zip", "ZIPS": "zips", "PIZ": "piz", "None": "none"}
+        def _flag(attr):
+            var = getattr(self, attr, None)
+            return bool(var.get()) if var is not None else False
+        norm_var = getattr(self, "video_aov_normal_mode", None)
+        comp_var = getattr(self, "video_aov_compression", None)
+        normal_mode = normal_map.get(norm_var.get() if norm_var is not None else "Off", "off")
+        compression = comp_map.get(comp_var.get() if comp_var is not None else "ZIP16", "zip")
+        profile = AovProfile(
+            beauty_hdr=_flag("video_aov_beauty_hdr"),
+            players_hdr=_flag("video_aov_players_hdr"),
+            normal_mode=normal_mode,
+            emission=_flag("video_aov_emission"),
+            shadows=_flag("video_aov_shadows"),
+            include_ao_in_shadows=_flag("video_aov_shadow_ao"),
+            compression=compression,
+            multipart=_flag("video_aov_multipart"),
+        )
+        return AOV_PROFILE_DEFAULT if profile.is_default() else profile.validate()
+
     def _finalize_layered_take(self, base):
+        aov_session = getattr(getattr(self, "controller", None), "_aov_pass_session", None)
+        if aov_session is not None:
+            try:
+                aov_session.restore_all(release_render_scale=True)
+            except Exception as exc:  # noqa: BLE001
+                LOG.warning("AOV pass restoration warning at finalize: %s", exc)
+        aov_profile = getattr(base, "aov_profile", None)
+        if aov_profile is not None and aov_profile.any_enabled():
+            try:
+                from . import aov_export
+                aov_export.finalize_take_aovs(
+                    base.path.with_suffix(""), aov_profile, log=self._log
+                )
+            except Exception as exc:  # noqa: BLE001 - report clearly without losing color take
+                LOG.exception("AOV post-processing failed")
+                self._log("AOV post-processing failed: " + str(exc))
         screenshot_ui.audit(self, base)
         DollyApp._finalize_pending_take_sidecar(self, base)
         DollyApp._record_completed_render_take(self, base=base)
@@ -2804,6 +2861,33 @@ class DollyApp:
         base = self._base_capture
         folder = base.path.with_suffix("")
         suffix = base.path.suffix
+        if layer == "aov":
+            aov_dir = folder / "aov" / pass_name
+            aov_dir.mkdir(parents=True, exist_ok=True)
+            target = aov_dir / (pass_name + suffix)
+            def configure_aov():
+                self.controller.end_matte_layer()
+                self.controller.reset_layer_modes()
+                session = self.controller.aov_pass_session()
+                session.pin_render_scale()
+                if pass_name == "normal_ws":
+                    session.begin_normal_ws()
+                elif pass_name == "emission":
+                    session.begin_emission()
+                elif pass_name == "unshadowed":
+                    session.begin_unshadowed(include_ao=base.aov_profile.include_ao_in_shadows)
+                else:
+                    raise ValueError(f"Unknown AOV pass: {pass_name!r}")
+            options = VideoOptions(
+                target, fps=base.fps, bitrate=base.bitrate, codec=base.codec,
+                quality=base.quality, preset=base.preset, ffmpeg_path=base.ffmpeg_path,
+                fixed_step=True, speed=base.speed, shot_only=True,
+                full_resolution=True, container=base.container, auto_codec=base.auto_codec,
+                shutter_samples=base.shutter_samples, shutter_angle=base.shutter_angle,
+                shutter_min_speed=base.shutter_min_speed,
+                aov_profile=base.aov_profile, aov_pass=pass_name, aov_dir=aov_dir,
+            ).validated()
+            return self._start_pass(layer, pass_name, options, configure_aov)
         white = pass_name == "white"
         def configure_layer():
             applied = self.controller.apply_layer_mode(layer)
@@ -2993,6 +3077,16 @@ class DollyApp:
                 resource_mode=getattr(self, '_player_resource_mode', 'Background'),
                 cancel=self._player_encode_cancel,
                 progress=lambda count: setattr(self, '_player_encode_progress', count))
+            if getattr(base, "aov_profile", None) is not None and base.aov_profile.players_hdr:
+                exr_dir = base.path.with_suffix("") / "aov" / "players_hdr"
+                player_layer.encode_bundle_exr(
+                    data_dir / player_layer.BUNDLE_NAME,
+                    exr_dir,
+                    fps=base.fps,
+                    compression=base.aov_profile.compression,
+                    cancelled=lambda: bool(self._player_encode_cancel and self._player_encode_cancel.is_set()),
+                )
+                LOG.info("Players linear HDR EXR sequence saved to %s", exr_dir)
         except InterruptedError:
             if data_dir != Path(deployment):
                 try:

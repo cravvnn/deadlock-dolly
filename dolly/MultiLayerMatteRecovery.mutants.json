@@ -23,8 +23,8 @@
     "name": "M3: finalizing sidecar after effects_black deletes shot.json mid-layered-run",
     "replace": [
       [
-        "AdvanceEffectsWhite ==\n    /\\ stage = \"effects_black\"\n    /\\ stage' = \"effects_white\"\n    /\\ UNCHANGED <<gameClasses, layerHiddenTracked, cleanSessionCache, gameMatte,\n                   matteJournal, sidecarFinalized, faults, reportedError,\n                   pendingRestores>>",
-        "AdvanceEffectsWhite ==\n    /\\ stage = \"effects_black\"\n    /\\ stage' = \"effects_white\"\n    /\\ sidecarFinalized' = TRUE\n    /\\ UNCHANGED <<gameClasses, layerHiddenTracked, cleanSessionCache, gameMatte,\n                   matteJournal, faults, reportedError,\n                   pendingRestores>>"
+        "AdvanceEffectsWhite ==\n    /\\ stage = \"effects_black\"\n    /\\ stage' = \"effects_white\"\n    /\\ UNCHANGED <<gameClasses, layerHiddenTracked, cleanSessionCache, gameMatte,\n                   matteJournal, gameDebugView, debugJournal, gameShadows,\n                   shadowJournal, renderScalePinned, sidecarFinalized, faults,\n                   reportedError, pendingRestores>>",
+        "AdvanceEffectsWhite ==\n    /\\ stage = \"effects_black\"\n    /\\ stage' = \"effects_white\"\n    /\\ sidecarFinalized' = TRUE\n    /\\ UNCHANGED <<gameClasses, layerHiddenTracked, cleanSessionCache, gameMatte,\n                   matteJournal, gameDebugView, debugJournal, gameShadows,\n                   shadowJournal, renderScalePinned, faults,\n                   reportedError, pendingRestores>>"
       ]
     ],
     "expect": "SidecarNeverFinalizedMidRun"
@@ -38,5 +38,45 @@
       ]
     ],
     "expect": "DirtyClassesNeverUncached"
+  },
+  {
+    "name": "M5: entering emission pass without restoring mat_debug NONE contaminates emission",
+    "replace": [
+      [
+        "AdvanceAovEmission ==\n    /\\ stage = \"aov_normals\"\n    /\\ gameDebugView' = \"none\"\n    /\\ debugJournal' = \"none\"",
+        "AdvanceAovEmission ==\n    /\\ stage = \"aov_normals\"\n    /\\ gameDebugView' = gameDebugView\n    /\\ debugJournal' = debugJournal"
+      ]
+    ],
+    "expect": "PriorAovRestoredBeforeNextPass"
+  },
+  {
+    "name": "M6: disabling shadows without saving shadowJournal loses user ConVars",
+    "replace": [
+      [
+        "    /\\ shadowJournal' = IF shadowJournal = \"none\" THEN gameShadows ELSE shadowJournal\n    /\\ gameShadows' = \"disabled\"",
+        "    /\\ shadowJournal' = \"none\"\n    /\\ gameShadows' = \"disabled\""
+      ]
+    ],
+    "expect": "ShadowOriginalsNeverLost"
+  },
+  {
+    "name": "M7: running AOV normal pass without pinning render scale to 100%",
+    "replace": [
+      [
+        "StartAovNormals ==\n    /\\ stage = \"players_cap\"\n    /\\ renderScalePinned' = TRUE",
+        "StartAovNormals ==\n    /\\ stage = \"players_cap\"\n    /\\ renderScalePinned' = FALSE"
+      ]
+    ],
+    "expect": "NoAovPassAtUnpinnedRenderScale"
+  },
+  {
+    "name": "M8: swallowing mat_debug NONE restore error leaves debug view dirty unreported",
+    "replace": [
+      [
+        "    /\\ pendingRestores' = pendingRestores \\cup {\"debug_view\"}\n    /\\ reportedError' = TRUE",
+        "    /\\ pendingRestores' = pendingRestores\n    /\\ reportedError' = FALSE"
+      ]
+    ],
+    "expect": "PendingRestorationHonest"
   }
 ]

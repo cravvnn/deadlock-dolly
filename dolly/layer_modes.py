@@ -139,3 +139,15 @@ class LayerModesMixin:
             if not math.isfinite(actual) or not math.isclose(actual, expected, rel_tol=1e-6, abs_tol=1e-6):
                 raise RuntimeError("Could not restore the matte setting for " + name + "; use Stop / restore to retry")
         self._matte_cvar_restore = None
+
+    def aov_pass_session(self):
+        session = getattr(self, "_aov_pass_session", None)
+        if session is None:
+            from .aov_export import AovPassSession
+            session = AovPassSession(
+                request=self._request,
+                scene_classes_fn=self.scene_classes,
+                reset_classes_fn=self.reset_layer_modes,
+            )
+            self._aov_pass_session = session
+        return session

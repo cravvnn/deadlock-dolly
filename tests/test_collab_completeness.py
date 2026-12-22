@@ -47,6 +47,7 @@ COLLAB_LOCAL_ONLY_PROJECT_FIELDS = frozenset({
     "anim_audio",                   # local audio file path (never leaked to room)
     "camera_rigs",                  # parametric rig specs (compiled keyframes sync normally)
     "replay_moment",                # read-only local replay snapshot provenance
+    "aov_profile",                  # local HDR EXR / AOV export pass selection
 })
 
 # Project fields synced per-player under tl:<peer_id>:* (mirrored during True Follow).

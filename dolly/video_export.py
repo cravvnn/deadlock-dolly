@@ -20,6 +20,7 @@ import threading
 import time
 
 from . import encoder_select, file_ops, player_layer, shutter
+from .aov_profile import AOV_PROFILE_DEFAULT, AovProfile
 from .console import ConsoleTimeout
 from .ffmpeg_run import last_line, remove_partial, run_ffmpeg, scaled_timeout
 from .runtime import external_program_environment
@@ -353,6 +354,18 @@ def take_folder_entries(folder: Path, name: str, options: "VideoOptions") -> lis
     if options.bundle_audio:
         mux = folder / "dolly-mux-xxxxxxxx"
         entries += [(mux, True), (mux / ("with_audio" + suffix), False)]
+    if options.aov_profile.any_enabled():
+        aov_root = folder / "aov"
+        entries += [
+            (aov_root, True),
+            (aov_root / "aov_manifest.json.dolly_tmp", False),
+            (aov_root / "beauty_hdr", True),
+            (aov_root / "beauty_hdr" / "frame_000001.exr.dolly_tmp", False),
+            (aov_root / "normal_depth", True),
+            (aov_root / "normal_depth" / "frame_000001.exr.dolly_tmp", False),
+            (aov_root / "aov_multipart", True),
+            (aov_root / "aov_multipart" / "frame_000001.exr.dolly_tmp", False),
+        ]
     return entries
 
 
@@ -401,6 +414,9 @@ class VideoOptions:
     shutter_min_speed: float = 0.0
     write_timing_sidecar: bool = False
     save_project_copy: bool = False
+    aov_profile: AovProfile = AOV_PROFILE_DEFAULT
+    aov_pass: str = ""
+    aov_dir: "Path | None" = None
 
     @property
     def shutter_plan(self) -> shutter.Plan:
@@ -476,7 +492,7 @@ class VideoOptions:
         suffix = "." + container
         if path.suffix.lower() != suffix:
             raise ValueError(f"The output filename must end in {suffix}.")
-        if not path.parent.is_dir() and not ((self.depth or self.layers)
+        if not path.parent.is_dir() and not ((self.depth or self.layers or self.aov_profile.any_enabled())
                                              and path.parent.parent.is_dir()):
             raise ValueError("Choose an existing output folder.")
         if path.exists() or path.is_symlink():
@@ -491,7 +507,19 @@ class VideoOptions:
             raise ValueError("Depth export must be on or off.")
         if type(self.depth_exr) is not bool:
             raise ValueError("Depth EXR export must be on or off.")
-        if self.depth_exr and not self.depth:
+        if not isinstance(self.aov_profile, AovProfile):
+            raise ValueError("AOV export profile is invalid.")
+        self.aov_profile.validate()
+        if self.aov_pass not in ("", "beauty_hdr", "normal_ws", "emission", "unshadowed"):
+            raise ValueError(f"Unknown AOV pass: {self.aov_pass!r}")
+        if (self.aov_profile.any_enabled()
+                and (self.aov_profile.normal_mode != "off" or self.aov_profile.emission
+                     or self.aov_profile.shadows or self.aov_profile.players_hdr)
+                and not self.fixed_step):
+            raise ValueError("Multi-pass AOV exports need Fixed-step export so every pass stays aligned.")
+        effective_depth = self.depth or self.aov_profile.needs_depth_exr()
+        effective_depth_exr = self.depth_exr or self.aov_profile.needs_depth_exr()
+        if effective_depth_exr and not effective_depth:
             raise ValueError("Choose the depth master before adding its EXR sequence.")
         if type(self.layers) is not tuple or any(type(name) is not str for name in self.layers):
             raise ValueError("Layer exports must be a tuple of layer names.")
@@ -530,15 +558,21 @@ class VideoOptions:
             from .player_scratch import checked_directory
             scratch = checked_directory(scratch or path.parent)
         result = VideoOptions(path, self.fps, self.bitrate, self.codec, self.quality, self.preset,
-                              ffmpeg, self.fixed_step, speed, self.depth, self.depth_exr,
+                              ffmpeg, self.fixed_step, speed, effective_depth, effective_depth_exr,
                               self.layers, self.white_clear, self.shot_only,
-                              self.full_resolution or self.depth or ("players" in self.layers),
+                              self.full_resolution or effective_depth or ("players" in self.layers)
+                              or self.aov_profile.any_enabled(),
                               self.bundle_audio, self.max_frames, scratch, self.camera_track,
                               container=container, plate=self.plate,
                               clean_world_plate=self.clean_world_plate,
                               shutter_samples=self.shutter_samples,
                               shutter_angle=self.shutter_angle,
-                              shutter_min_speed=float(self.shutter_min_speed))
+                              shutter_min_speed=float(self.shutter_min_speed),
+                              write_timing_sidecar=self.write_timing_sidecar,
+                              save_project_copy=self.save_project_copy,
+                              aov_profile=self.aov_profile,
+                              aov_pass=self.aov_pass,
+                              aov_dir=self.aov_dir)
         if ffmpeg is not None:
             # Reject an encoder the configured FFmpeg does not provide before
             # the replay is reloaded and the native recorder is armed. The
@@ -570,7 +604,7 @@ class VideoOptions:
                 f"Built-in Windows Media Foundation does not support {self.fps} FPS H.264. "
                 f"Choose 30, 60, or 120 FPS, or install/select FFmpeg (included in the Windows "
                 f"release ZIP) for {self.fps} FPS export.")
-        if self.depth:
+        if effective_depth:
             encoder, _codec_id = resolve_backend(result)
             if encoder != 1:
                 raise ValueError("The depth master needs an FFmpeg encoder; choose Auto or a "
@@ -580,7 +614,7 @@ class VideoOptions:
             if encoder != 1 or ffmpeg is None:
                 raise ValueError("Layer exports need an FFmpeg encoder for the alpha matte; "
                                  "choose Auto or a hardware encoder.")
-        if self.depth or self.layers or self.bundle_audio:
+        if effective_depth or self.layers or self.bundle_audio or (self.aov_profile.any_enabled() and not self.aov_pass):
             folder = path.with_suffix("")
             if folder.exists() or folder.is_symlink():
                 raise ValueError("A take folder with this name already exists. Choose a new filename.")
@@ -1051,7 +1085,10 @@ class VideoExport:
         if options.full_resolution:
             self.controller.set_export_resolution()
         initial_ack = None if capture_only else bridge.video_status().get("ack")
-        folder = options.path.with_suffix("") if (options.depth or options.layers or options.bundle_audio) else None
+        folder = (options.path.with_suffix("")
+                  if (options.depth or options.layers or options.bundle_audio
+                      or (options.aov_profile.any_enabled() and not options.aov_pass))
+                  else None)
         color_path = options.path
         if folder is not None:
             try:
@@ -1126,6 +1163,14 @@ class VideoExport:
             if plan.active:
                 limited["shutter_samples"] = plan.samples
                 limited["shutter_angle_deg"] = float(options.shutter_angle)
+            aov_pass = options.aov_pass
+            if not aov_pass and (options.aov_profile.beauty_hdr or options.aov_profile.shadows):
+                aov_pass = "beauty_hdr"
+            if aov_pass:
+                aov_root = options.aov_dir or ((folder or color_path.parent) / "aov" / aov_pass)
+                aov_root = Path(aov_root)
+                aov_root.mkdir(parents=True, exist_ok=True)
+                limited["aov"] = options.aov_profile.media_aov_dict(aov_pass, aov_root)
             bridge.start_video(str(color_path), fps=options.fps, bitrate=options.bitrate,
                                encoder=encoder, codec=codec_id, quality=options.quality,
                                preset=options.preset,
@@ -1133,6 +1178,7 @@ class VideoExport:
                                fixed_step=options.fixed_step, depth=options.depth,
                                depth_exr=options.depth_exr,
                                shot_only=bool(options.depth or options.layers or options.shot_only
+                                              or options.aov_profile.any_enabled()
                                               or (project is not None and not frozen)),
                                white_clear=options.white_clear, **limited)
         except Exception as exc:

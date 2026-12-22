@@ -676,7 +676,9 @@ dolly/__main__.py
 dolly/_runtime_generated.py
 dolly/anim_audio.py
 dolly/anim_timeline.py
+dolly/aov_export.py
 dolly/aov_normals.py
+dolly/aov_profile.py
 dolly/assert_watcher.py
 dolly/attach_camera.py
 dolly/audio_lipsync.py

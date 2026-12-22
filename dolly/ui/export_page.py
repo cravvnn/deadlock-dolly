@@ -43,6 +43,10 @@ BLENDER_EXPORT_INFO = ("Exports the current Stage or Replay shot directly to an 
                    "for Cycles and EEVEE, including rigged heroes, shot-sliced map geometry, and a "
                    "behind-camera shadow & reflection shell. Requires Blender 4.2 LTS or newer.")
 PASSES_INFO = "Color video always records first. Ticked passes are extra takes recorded automatically after it."
+AOV_INFO = ("Scene-linear 16-bit half-float OpenEXR passes captured pre-tonemap from Deadlock DX11 "
+            "for Nuke, Blender, After Effects, and DaVinci Resolve compositing.")
+AOV_NORMAL_CHOICES = ("Off", "World Normals (mat_debug)", "Depth Normals (0-pass)")
+AOV_COMPRESSION_CHOICES = ("ZIP16", "ZIPS", "PIZ", "None")
 DEPTH_INFO = ("Depth and its extra passes use 100% render scale; your scale is restored afterward. "
               "This can make export slower.")
 PLAYERS_ALPHA_INFO = ("Exports players.mov in Apple ProRes 4444 (ap4h) with straight alpha transparency. "
@@ -122,6 +126,14 @@ class ExportState:
     output_template_choices: tuple[str, ...] = ()
     video_timing_sidecar: "tk.Variable | None" = None
     video_save_project: "tk.Variable | None" = None
+    video_aov_beauty_hdr: "tk.Variable | None" = None
+    video_aov_players_hdr: "tk.Variable | None" = None
+    video_aov_normal_mode: "tk.Variable | None" = None
+    video_aov_emission: "tk.Variable | None" = None
+    video_aov_shadows: "tk.Variable | None" = None
+    video_aov_shadow_ao: "tk.Variable | None" = None
+    video_aov_compression: "tk.Variable | None" = None
+    video_aov_multipart: "tk.Variable | None" = None
 
 
 @dataclass(frozen=True)
@@ -386,6 +398,38 @@ class ExportPage:
         if state.video_layer_sky is not None:
             self.video_layer_checkboxes.append(
                 card.row(height=18).check("Sky layer (skybox matte)", state.video_layer_sky, commands.layer_toggled))
+        self.aov_disclosure = None
+        self.video_aov_shadow_ao_row = None
+        self.video_aov_shadow_ao_checkbox = None
+        self._video_aov_shadows = state.video_aov_shadows
+        if state.video_aov_beauty_hdr is not None:
+            aov = self.aov_disclosure = card.disclosure("Cinema HDR EXR & AOVs", top=15)
+            aov.body.row(height=18).check(
+                "Beauty HDR EXR (pre-tonemap)", state.video_aov_beauty_hdr, commands.layer_toggled, info=AOV_INFO)
+            if state.video_aov_players_hdr is not None:
+                aov.body.row(height=18).check(
+                    "Players HDR EXR (linear alpha)", state.video_aov_players_hdr, commands.layer_toggled)
+            if state.video_aov_emission is not None:
+                aov.body.row(height=18).check(
+                    "Emission HDR EXR", state.video_aov_emission, commands.layer_toggled)
+            if state.video_aov_shadows is not None:
+                aov.body.row(height=18).check(
+                    "Dynamic Shadows EXR (multiply)", state.video_aov_shadows, commands.layer_toggled)
+                if state.video_aov_shadow_ao is not None:
+                    ao_row = self.video_aov_shadow_ao_row = aov.body.row(height=18)
+                    ao_row.gap(17)
+                    self.video_aov_shadow_ao_checkbox = ao_row.check(
+                        "Include SSAO / DF-AO", state.video_aov_shadow_ao)
+                    self._trace(state.video_aov_shadows, lambda *_args: self.sync_pass_options())
+            if state.video_aov_normal_mode is not None:
+                aov.body.row(height=18, top=8).label("World normals")
+                aov.body.row(top=4).combo(state.video_aov_normal_mode, AOV_NORMAL_CHOICES)
+            if state.video_aov_compression is not None:
+                aov.body.row(height=18, top=8).label("EXR compression")
+                aov.body.row(top=4).combo(state.video_aov_compression, AOV_COMPRESSION_CHOICES)
+            if state.video_aov_multipart is not None:
+                aov.body.row(height=18, top=8).check(
+                    "Pack into Multi-Part EXR", state.video_aov_multipart)
         self._video_depth = state.video_depth
         self._video_layer_world = state.video_layer_world
         self._trace(state.video_depth, lambda *_args: self.sync_pass_options())
@@ -414,6 +458,12 @@ class ExportPage:
                 world_on = bool(self._video_layer_world.get())
                 self.video_clean_world_row.set_visible(world_on)
                 self.video_clean_world_checkbox.configure(state="normal" if world_on else "disabled")
+            if (self.video_aov_shadow_ao_row is not None
+                    and self.video_aov_shadow_ao_checkbox is not None
+                    and self._video_aov_shadows is not None):
+                sh_on = bool(self._video_aov_shadows.get())
+                self.video_aov_shadow_ao_row.set_visible(sh_on)
+                self.video_aov_shadow_ao_checkbox.configure(state="normal" if sh_on else "disabled")
         except tk.TclError:
             pass
 

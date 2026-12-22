@@ -248,7 +248,7 @@ class TestBuildStageProjectAndRoundTrip(unittest.TestCase):
         snap = self._sample_snapshot()
         project = build_stage_project_from_moment(snap, hold_duration_s=4.0)
 
-        self.assertEqual(LATEST_FORMAT_VERSION, REPLAY_MOMENT_FORMAT_VERSION)
+        self.assertGreaterEqual(LATEST_FORMAT_VERSION, REPLAY_MOMENT_FORMAT_VERSION)
         self.assertEqual(REPLAY_MOMENT_FORMAT_VERSION, 28)
         self.assertEqual(project.start_tick, 0)
         self.assertEqual(len(project.objects), 2)

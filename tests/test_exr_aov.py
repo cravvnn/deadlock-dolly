@@ -10,7 +10,7 @@ from pathlib import Path
 
 import numpy as np
 
-from dolly import aov_normals, exr_io, player_layer, screenshot
+from dolly import aov_export, aov_normals, aov_profile, exr_io, path as dolly_path, player_layer, screenshot, video_export
 
 
 def _make_players_bundle(path: Path, frames: list[np.ndarray]) -> Path:
@@ -204,6 +204,265 @@ class WorldNormalTests(unittest.TestCase):
             self.assertEqual(sorted(part.channels.keys()), ["normal.X", "normal.Y", "normal.Z"])
             self.assertAlmostEqual(float(part.channels["normal.X"][10, 10]), -1.0, places=3)
             self.assertEqual(part.string_attrs.get("dollyNormalSpace"), "world_z_up")
+
+
+class EmissionAndShadowAovTests(unittest.TestCase):
+    def test_emission_static_lightmap_residual_preflight(self):
+        # Clean emission pass: matte background ~0, emissive signs bright (12.0 on 5% of frame).
+        clean = np.zeros((20, 20, 3), dtype=np.float32)
+        clean[0:1, :, :] = 12.0
+        res_clean = aov_export.analyze_emission_residual(clean)
+        self.assertFalse(res_clean["residual_detected"])
+        self.assertEqual(res_clean["warning"], "")
+        self.assertAlmostEqual(res_clean["max_luminance"], 12.0, places=3)
+
+        # Map with static baked lightmap residual (matte surfaces at 0.08 > 1e-3).
+        baked = np.full((20, 20, 3), 0.08, dtype=np.float32)
+        res_baked = aov_export.analyze_emission_residual(baked)
+        self.assertTrue(res_baked["residual_detected"])
+        self.assertIn("Static baked lightmap", res_baked["warning"])
+        self.assertGreater(res_baked["median_luminance"], 0.05)
+
+    def test_shadow_multiply_math_edge_cases(self):
+        h, w = 1, 7
+        lit = np.zeros((h, w, 3), dtype=np.float32)
+        unsh = np.zeros((h, w, 3), dtype=np.float32)
+        em = np.zeros((h, w, 3), dtype=np.float32)
+
+        # px 0: fully lit wall (2.0 / 2.0 -> 1.0)
+        lit[0, 0] = [2.0, 2.0, 2.0]
+        unsh[0, 0] = [2.0, 2.0, 2.0]
+        # px 1: half-shadowed wall (1.0 / 2.0 -> 0.5)
+        lit[0, 1] = [1.0, 1.0, 1.0]
+        unsh[0, 1] = [2.0, 2.0, 2.0]
+        # px 2: colored indirect shadow tint
+        lit[0, 2] = [0.3, 0.4, 0.6]
+        unsh[0, 2] = [1.0, 1.0, 1.0]
+        # px 3: pure black albedo (0 / 0 -> neutral 1.0, no NaN!)
+        lit[0, 3] = [0.0, 0.0, 0.0]
+        unsh[0, 3] = [0.0, 0.0, 0.0]
+        # px 4: mid floor ramp (den = 2.5e-4 = 0.5 * 5e-4, raw=0 -> smoothstep(0.5)=0.5 -> 0.5)
+        lit[0, 4] = [0.0, 0.0, 0.0]
+        unsh[0, 4] = [2.5e-4, 2.5e-4, 2.5e-4]
+        # px 5: emissive subtraction ((5.5 - 5.0) / (6.0 - 5.0) = 0.5)
+        lit[0, 5] = [5.5, 5.5, 5.5]
+        unsh[0, 5] = [6.0, 6.0, 6.0]
+        em[0, 5] = [5.0, 5.0, 5.0]
+        # px 6: non-finite input -> safe 1.0
+        lit[0, 6] = [np.nan, 1.0, 1.0]
+        unsh[0, 6] = [1.0, 1.0, 1.0]
+
+        s = aov_export.compute_shadow_multiply(lit, unsh, em)
+        self.assertTrue(bool(np.all(np.isfinite(s))))
+        np.testing.assert_allclose(s[0, 0], [1.0, 1.0, 1.0], atol=1e-5)
+        np.testing.assert_allclose(s[0, 1], [0.5, 0.5, 0.5], atol=1e-5)
+        np.testing.assert_allclose(s[0, 2], [0.3, 0.4, 0.6], atol=1e-5)
+        np.testing.assert_allclose(s[0, 3], [1.0, 1.0, 1.0], atol=1e-5)
+        np.testing.assert_allclose(s[0, 4], [0.5, 0.5, 0.5], atol=1e-5)
+        np.testing.assert_allclose(s[0, 5], [0.5, 0.5, 0.5], atol=1e-5)
+        np.testing.assert_allclose(s[0, 6], [1.0, 1.0, 1.0], atol=1e-5)
+
+    def test_aov_pass_session_journals_and_fault_retry(self):
+        sent: list[str] = []
+        fail_once = {"mat_debug NONE"}
+        cvar_values = {
+            "sv_cheats": "sv_cheats = false",
+            "r_indirectlighting": "r_indirectlighting = true",
+            "r_citadel_shadow_quality": "r_citadel_shadow_quality = 2",
+            "r_citadel_distancefield_shadows": "r_citadel_distancefield_shadows = true",
+            "r_shadows": "r_shadows = true",
+            "r_citadel_ssao_quality": "r_citadel_ssao_quality = 3",
+            "r_citadel_distancefield_ao_quality": "r_citadel_distancefield_ao_quality = 1",
+        }
+
+        def fake_request(cmd: str) -> str:
+            sent.append(cmd)
+            if cmd in fail_once:
+                fail_once.remove(cmd)
+                raise RuntimeError("transient console drop")
+            return cvar_values.get(cmd, "")
+
+        session = aov_export.AovPassSession(
+            request=fake_request,
+            scene_classes_fn=lambda: ["BarnLight", "OmniLight", "EnvMap", "Skybox", "ShadowDecal", "Default"],
+        )
+
+        # NoAovPassAtUnpinnedRenderScale: must refuse unpinned render scale.
+        with self.assertRaises(RuntimeError):
+            session.begin_normal_ws()
+
+        session.pin_render_scale()
+        session.begin_normal_ws()
+        self.assertTrue(session.debug_journal)
+        self.assertIn("mat_debug NORMAL_WS", sent)
+
+        # Transient fault during restore leaves debug_view in pending_restores honestly.
+        with self.assertRaises(RuntimeError):
+            session.restore_all()
+        self.assertIn("debug_view", session.pending_restores)
+        self.assertTrue(session.debug_journal)
+
+        # Retry succeeds and clears pending_restores!
+        session.restore_all()
+        self.assertEqual(session.pending_restores, set())
+        self.assertFalse(session.debug_journal)
+
+        # Emission -> Shadows transition automatically restores emission classes + r_indirectlighting.
+        session.begin_emission()
+        self.assertIn("BarnLight", session.hidden_classes)
+        self.assertIn("r_indirectlighting", session.cvar_journal)
+
+        session.begin_unshadowed(include_ao=True)
+        self.assertIn("sc_setclassflags BarnLight 0", sent)
+        self.assertIn("r_indirectlighting 1", sent)
+        self.assertIn("r_citadel_shadow_quality 0", sent)
+        self.assertIn("r_citadel_ssao_quality 0", sent)
+        self.assertIn("ShadowDecal", session.hidden_classes)
+
+        session.restore_all(release_render_scale=True)
+        self.assertEqual(session.pending_restores, set())
+        self.assertFalse(session.render_scale_pinned)
+        self.assertFalse(session.cheats_owned)
+        self.assertIn("r_citadel_shadow_quality 2", sent)
+        self.assertIn("r_citadel_ssao_quality 3", sent)
+        self.assertIn("sv_cheats 0", sent)
+
+    def test_finalize_take_aovs_end_to_end_multipart(self):
+        h, w = 16, 20
+        with tempfile.TemporaryDirectory() as td:
+            take = Path(td) / "shot01"
+            aov_root = take / "aov"
+            # Beauty HDR (lit) + Unshadowed + Emission + Players HDR
+            lit = np.full((h, w, 3), 2.0, dtype=np.float16)
+            lit[:, :w // 2, :] = 1.0  # Left half in shadow -> ratio 0.5
+            unsh = np.full((h, w, 3), 2.0, dtype=np.float16)
+            em = np.full((h, w, 3), 0.05, dtype=np.float16)  # Triggers baked lightmap residual warning
+            players = np.zeros((h, w, 4), dtype=np.float16)
+            players[4:12, 4:12] = [8.0, 2.0, 0.5, 1.0]
+
+            exr_io.write_rgba16f_exr(aov_root / "beauty_hdr" / "frame_000001.exr", lit, include_alpha=False)
+            exr_io.write_rgba16f_exr(aov_root / "unshadowed" / "frame_000001.exr", unsh, include_alpha=False)
+            exr_io.write_rgba16f_exr(aov_root / "emission" / "frame_000001.exr", em, include_alpha=False)
+            exr_io.write_rgba16f_exr(aov_root / "players_hdr" / "frame_000001.exr", players, include_alpha=True)
+
+            # Synthetic depth EXR (uncompressed float Z) + camera.json for 0-pass depth normals
+            depth_dir = take / "depth"
+            z = np.full((h, w), 200.0, dtype=np.float32)
+            exr_io.write_exr(depth_dir / "exr" / "00000000.exr", {"Z": z}, compression="none", write_rec709=False)
+            cam = {
+                "format": "deadlock-dolly-camera",
+                "version": 1,
+                "complete": True,
+                "frames": 1,
+                "width": w,
+                "height": h,
+                "color_width": w,
+                "color_height": h,
+                "records": [{
+                    "frame": 0, "sample": 0, "replay_time": 0.0, "capture_pts_100ns": 0, "state": "complete",
+                    "view": [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1],
+                    "position": [0.0, 0.0, 64.0],
+                    "forward": [1.0, 0.0, 0.0],
+                    "up": [0.0, 0.0, 1.0],
+                    "projection": [1.0, 0, 0, 0, 0, 1.25, 0, 0, 0, 0, 0, -1, 0, 0, 1, 0],
+                    "inverse_z": [0.0, 1.0, 1.0, 0.0],
+                    "viewport": [0.0, 1.0], "near": 7.0, "far": None,
+                }],
+            }
+            (depth_dir / "camera.json").write_text(json.dumps(cam), encoding="utf-8")
+
+            profile = aov_profile.AovProfile(
+                beauty_hdr=True,
+                players_hdr=True,
+                normal_mode="depth_geometric",
+                emission=True,
+                shadows=True,
+                include_ao_in_shadows=False,
+                compression="zip",
+                multipart=True,
+            )
+            logs: list[str] = []
+            summary = aov_export.finalize_take_aovs(take, profile, log=logs.append)
+            self.assertEqual(len(summary["warnings"]), 1)
+            self.assertIn("normal_depth", summary["passes"])
+            self.assertIn("shadows", summary["passes"])
+            self.assertIn("multipart", summary["passes"])
+
+            # Verify shadow multiply pixel values (left half shadowed ~0.487, right half lit 1.0)
+            sh_part = exr_io.read_exr(aov_root / "shadows" / "frame_000001.exr")
+            self.assertAlmostEqual(float(sh_part.channels["shadow.R"][8, 2]), (1.0 - 0.05) / (2.0 - 0.05), places=2)
+            self.assertAlmostEqual(float(sh_part.channels["shadow.R"][8, 15]), 1.0, places=2)
+
+            # Verify multi-part EXR contains all 6 parts!
+            mp_parts = exr_io.read_exr_parts(aov_root / "aov_multipart" / "frame_000001.exr")
+            self.assertEqual([p.name for p in mp_parts],
+                             ["beauty", "players", "normal", "emission", "shadows", "depth"])
+
+
+class SchemaV29AndVideoOptionsTests(unittest.TestCase):
+    def test_schema_v29_default_omitted_and_round_trip(self):
+        self.assertEqual(dolly_path.AOV_PROFILE_FORMAT_VERSION, 29)
+        self.assertEqual(dolly_path.LATEST_FORMAT_VERSION, 29)
+
+        plain = dolly_path.Project(
+            keyframes=[
+                dolly_path.Keyframe(0.0, 0.0, 0.0, 64.0, 0.0, 0.0, 0.0),
+                dolly_path.Keyframe(2.0, 100.0, 0.0, 64.0, 0.0, 0.0, 0.0),
+            ]
+        )
+        plain_dict = plain.to_dict()
+        self.assertLess(plain_dict["version"], dolly_path.AOV_PROFILE_FORMAT_VERSION)
+        self.assertNotIn("aov_profile", plain_dict)
+
+        prof = aov_profile.AovProfile(
+            beauty_hdr=True,
+            players_hdr=True,
+            normal_mode="depth_geometric",
+            emission=True,
+            shadows=True,
+            include_ao_in_shadows=True,
+            compression="piz",
+            multipart=True,
+            tap_mode="tap_b",
+        )
+        with_aov = dolly_path.Project(
+            keyframes=plain.keyframes,
+            aov_profile=prof,
+        )
+        encoded = with_aov.to_dict()
+        self.assertEqual(encoded["version"], 29)
+        self.assertIn("aov_profile", encoded)
+        reloaded = dolly_path.Project.from_dict(encoded)
+        self.assertEqual(reloaded.aov_profile, prof)
+
+        # v28 project with aov_profile is rejected by strict version gating.
+        bad_v28 = dict(encoded, version=28)
+        with self.assertRaises(ValueError):
+            dolly_path.Project.from_dict(bad_v28)
+
+    def test_video_options_aov_validation_and_max_path_budget(self):
+        prof_depth_norm = aov_profile.AovProfile(beauty_hdr=True, normal_mode="depth_geometric")
+        with tempfile.TemporaryDirectory() as td:
+            out_mp4 = Path(td) / "shot.mp4"
+            # Multi-pass AOVs reject fixed_step=False.
+            with self.assertRaises(ValueError):
+                video_export.VideoOptions(
+                    out_mp4, codec="builtin", fixed_step=False, aov_profile=prof_depth_norm
+                ).validated()
+
+            # Single-pass Beauty HDR pins full_resolution=True.
+            prof_beauty = aov_profile.AovProfile(beauty_hdr=True)
+            opts = video_export.VideoOptions(
+                out_mp4, codec="builtin", fixed_step=True, full_resolution=False, aov_profile=prof_beauty
+            ).validated()
+            self.assertTrue(opts.full_resolution)
+
+            # Deep output path exceeds Windows MAX_PATH when AOV subdirs are budgeted.
+            deep_name = "a" * 200 + ".mp4"
+            with self.assertRaises(ValueError):
+                video_export.VideoOptions(
+                    Path(td) / deep_name, codec="builtin", fixed_step=True, aov_profile=prof_beauty
+                ).validated()
 
 
 if __name__ == "__main__":

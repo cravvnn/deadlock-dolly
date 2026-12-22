@@ -494,6 +494,7 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
         self._native_dof_unavailable = None
         self._layer_hidden = None
         self._layer_modes_clean_session = None
+        self._aov_pass_session = None
         self._near_opacity_restore = {}
         self._no_pop_in_restore = {}
         self._ae_lock_restore = {}
@@ -1156,6 +1157,7 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             self._healthbars_hidden = False
             self._look_restore.clear()
             self._debug_view.reset_local()
+            self._aov_pass_session = None
             self._console_open = None
             self._native_last_status = {}
             self._native_handoff_details = {}
@@ -6524,6 +6526,15 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                 restoration_error = ((restoration_error or "")
                                      + " Scene classes could not be restored; use Stop / restore to retry. "
                                      + str(exc))
+            aov_session = getattr(self, "_aov_pass_session", None)
+            if aov_session is not None:
+                try:
+                    aov_session.restore_all(release_render_scale=True)
+                except (RuntimeError, ValueError, OSError) as exc:
+                    LOG.warning("Could not restore AOV pass settings: %s", exc)
+                    restoration_error = ((restoration_error or "")
+                                         + " AOV pass settings could not be restored; use Stop / restore to retry. "
+                                         + str(exc))
         if restoration_error:
             self._message(restoration_error, playing=False)
 
@@ -6548,6 +6559,7 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                          "Could not reset debug view during disconnect")
         elif not self._alive():
             self._debug_view.reset_local()
+            self._aov_pass_session = None
         try:
             self.stop(reset_speed=True)
         except Exception as exc:  # noqa: BLE001 - a closed game must not block disconnect
@@ -6626,6 +6638,7 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             self._export_timing = self._export_resolution = None
             self._healthbars_hidden = self._glow_disabled = False
             self._debug_view.reset_local()
+            self._aov_pass_session = None
             self._invalidate_probe()
             self._invalidate_paused_camera()
             self._reset_camera_position()
