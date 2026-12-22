@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import ctypes
+from pathlib import Path
+import struct
 import sys
 import threading
 import tkinter as tk
@@ -536,6 +538,67 @@ def _copy_text(text: str) -> bool:
     try:
         user32.EmptyClipboard()
         if not user32.SetClipboardData(cf_unicode_text, handle):
+            kernel32.GlobalFree(handle)
+            return False
+    finally:
+        user32.CloseClipboard()
+    return True
+
+
+def build_hdrop_payload(paths) -> bytes:
+    """Build a Win32 CF_HDROP DROPFILES payload (UTF-16-LE) for file-paste into Discord/Explorer."""
+    resolved = []
+    for item in paths:
+        text = str(item or "").strip()
+        if not text:
+            continue
+        resolved.append(str(Path(text).resolve()))
+    if not resolved:
+        raise ValueError("At least one file path is required for CF_HDROP.")
+    # DROPFILES: DWORD pFiles(20), POINT pt(0,0), BOOL fNC(0), BOOL fWide(1)
+    header = struct.pack("<IiiII", 20, 0, 0, 0, 1)
+    body = ("\0".join(resolved) + "\0\0").encode("utf-16-le")
+    return header + body
+
+
+def copy_file_to_clipboard(path: Path | str) -> bool:
+    """Place a single file onto the Windows clipboard as CF_HDROP for one-paste Discord upload."""
+    if sys.platform != "win32":
+        return False
+    target = Path(path)
+    if not target.is_file():
+        return False
+    from ctypes import wintypes
+
+    cf_hdrop = 15
+    gmem_moveable_zero = 0x0042
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    kernel32.GlobalAlloc.argtypes = [wintypes.UINT, ctypes.c_size_t]
+    kernel32.GlobalAlloc.restype = wintypes.HANDLE
+    kernel32.GlobalLock.argtypes = [wintypes.HANDLE]
+    kernel32.GlobalLock.restype = ctypes.c_void_p
+    kernel32.GlobalUnlock.argtypes = [wintypes.HANDLE]
+    kernel32.GlobalFree.argtypes = [wintypes.HANDLE]
+    user32.OpenClipboard.argtypes = [wintypes.HWND]
+    user32.SetClipboardData.argtypes = [wintypes.UINT, wintypes.HANDLE]
+    user32.SetClipboardData.restype = wintypes.HANDLE
+    payload = build_hdrop_payload((target,))
+    handle = kernel32.GlobalAlloc(gmem_moveable_zero, len(payload))
+    if not handle:
+        return False
+    buffer = kernel32.GlobalLock(handle)
+    if not buffer:
+        kernel32.GlobalFree(handle)
+        return False
+    ctypes.memmove(buffer, payload, len(payload))
+    kernel32.GlobalUnlock(handle)
+    if not user32.OpenClipboard(None):
+        kernel32.GlobalFree(handle)
+        return False
+    try:
+        user32.EmptyClipboard()
+        if not user32.SetClipboardData(cf_hdrop, handle):
             kernel32.GlobalFree(handle)
             return False
     finally:

@@ -656,6 +656,17 @@ class FfmpegRunTests(unittest.TestCase):
         self.assertEqual(ffmpeg_run.scaled_timeout(120.0, 0.5, 36000), 18000.0)
         self.assertEqual(ffmpeg_run.scaled_timeout(120.0, 0.5, 10), 120.0)
 
+    def test_run_ffmpeg_enforces_default_memory_limit(self):
+        from dolly import ffmpeg_run, process_job
+        captured = {}
+        def fake_run_in_job(command, **kwargs):
+            captured.update(kwargs)
+            return subprocess.CompletedProcess(command, 0, '', '')
+        with patch.object(ffmpeg_run, 'run_in_job', side_effect=fake_run_in_job):
+            res = ffmpeg_run.run_ffmpeg(['ffmpeg', '-version'], timeout=10.0)
+        self.assertEqual(res.returncode, 0)
+        self.assertEqual(captured['memory_limit_bytes'], process_job.FFMPEG_MEMORY_LIMIT_BYTES)
+
 
 class AutoEncoderTests(unittest.TestCase):
     """Auto's vendor encoder must pass one real test encode before it is used."""

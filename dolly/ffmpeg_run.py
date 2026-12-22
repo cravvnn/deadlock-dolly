@@ -5,7 +5,7 @@ import logging
 from pathlib import Path
 import subprocess
 
-from .process_job import run_in_job
+from .process_job import FFMPEG_MEMORY_LIMIT_BYTES, run_in_job
 
 LOG = logging.getLogger(__name__)
 
@@ -32,7 +32,8 @@ def last_line(result) -> str:
 
 
 def run_ffmpeg(command, *, timeout: float, env=None, partial: "Path | None" = None,
-               timeout_message: "str | None" = None) -> subprocess.CompletedProcess:
+               timeout_message: "str | None" = None,
+               memory_limit_bytes: "int | None" = FFMPEG_MEMORY_LIMIT_BYTES) -> subprocess.CompletedProcess:
     """Run FFmpeg once and return its result.
 
     FFmpeg prints paths as UTF-8 whatever the Windows code page, so stderr is
@@ -45,7 +46,8 @@ def run_ffmpeg(command, *, timeout: float, env=None, partial: "Path | None" = No
         result = run_in_job(list(command), capture_output=True, text=True,
                             encoding="utf-8", errors="replace",
                             stdin=subprocess.DEVNULL, timeout=timeout, env=env,
-                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                            memory_limit_bytes=memory_limit_bytes)
     except subprocess.TimeoutExpired as exc:
         remove_partial(partial)
         if timeout_message is not None:

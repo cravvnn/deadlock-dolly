@@ -376,7 +376,8 @@ def encode_bundle(ffmpeg: Path, bundle: Path, output: Path, *, fps: int = 60,
                *REC709_OUTPUT_ARGS, "-vendor", "apl0",
                "-threads", str(threads), str(temporary)]
     import itertools
-    process = None; timer = None
+    from .process_job import FFMPEG_MEMORY_LIMIT_BYTES, ProcessJob
+    process = None; job = None; timer = None
     monitor_stop = threading.Event()
     monitor = None
     try:
@@ -386,6 +387,8 @@ def encode_bundle(ffmpeg: Path, bundle: Path, output: Path, *, fps: int = 60,
                     command, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
                     stderr=errors, env=environment, bufsize=4 * 1024 * 1024,
                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) | priority)
+            if isinstance(getattr(process, "_handle", None), int):
+                job = ProcessJob(process, required=False, memory_limit_bytes=FFMPEG_MEMORY_LIMIT_BYTES)
             def watch_cancel():
                 while not monitor_stop.wait(.1):
                     if cancelled():
@@ -432,6 +435,8 @@ def encode_bundle(ffmpeg: Path, bundle: Path, output: Path, *, fps: int = 60,
         if timer: timer.cancel()
         if process and process.poll() is None:
             process.kill(); process.wait()
+        if job is not None:
+            job.close()
         if process and process.stdin:
             try:
                 process.stdin.close()

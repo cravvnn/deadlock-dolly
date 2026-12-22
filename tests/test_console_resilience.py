@@ -341,6 +341,19 @@ class DiagnosticsExportTests(unittest.TestCase):
         self.assertEqual([d["name"] for d in report["crash_dumps_omitted"]], [big_dump.name])
         self.assertEqual(len(report["crash_analysis"]), 2)
 
+    def test_hdrop_payload_packs_wide_dropfiles_for_discord_paste(self):
+        import struct
+        from dolly import dialogs
+
+        sample = self.out / "dolly-diagnostics.zip"
+        sample.write_bytes(b"PK\x05\x06" + b"\x00" * 18)
+        payload = dialogs.build_hdrop_payload((sample,))
+        pfiles, px, py, fnc, fwide = struct.unpack("<IiiII", payload[:20])
+        self.assertEqual((pfiles, px, py, fnc, fwide), (20, 0, 0, 0, 1))
+        decoded = payload[20:].decode("utf-16-le")
+        self.assertEqual(decoded, str(sample.resolve()) + "\0\0")
+        self.assertFalse(dialogs.copy_file_to_clipboard(self.out / "missing.zip"))
+
 
 class PovRecorderTests(unittest.TestCase):
     def make(self, state):

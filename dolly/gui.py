@@ -915,7 +915,8 @@ class DollyApp:
             "Hide log" if self.show_log.get() else "Show log"))
         self.stage.set_links((FooterLink("Open output folder", self._open_output_folder),
                               FooterLink(self._log_link_text, self._toggle_log_link),
-                              FooterLink("Export Diagnostics", self._diagnostics)))
+                              FooterLink("Export Diagnostics", self._diagnostics),
+                              FooterLink("Copy Crash ZIP", self._copy_diagnostics_zip)))
         self.stage.bind_progress(self.startup_bar)
         self.stage.bind_status(self._footer_status, (self.status_text, self.startup_progress, self.busy_text))
         self.stage.bind_session(self.session_text, _session_tone)
@@ -8378,6 +8379,15 @@ class DollyApp:
             self.project.name = name
             self._mark_dirty()
 
+    def _on_diagnostics_exported(self, exported: Path) -> None:
+        copied = dialogs.copy_file_to_clipboard(exported)
+        if copied:
+            self.status_text.set(
+                f"Diagnostics exported to {exported.name} (copied to clipboard — Ctrl+V in Discord)."
+            )
+        else:
+            self.status_text.set(f"Diagnostics exported to {exported.name}.")
+
     def _diagnostics(self):
         path = _run_file_dialog(
             self, filedialog.asksaveasfilename, parent=self.root, title="Export diagnostics",
@@ -8387,8 +8397,18 @@ class DollyApp:
             game_path = self.game_path.get().strip()
             self._submit("Exporting diagnostics",
                          lambda: self.controller.export_diagnostics(path, game_path=game_path),
-                         lambda result: self.status_text.set(f"Diagnostics exported to {Path(result or path).name}."),
+                         lambda result: self._on_diagnostics_exported(Path(result or path)),
                          allow_during_picker=True)
+
+    def _copy_diagnostics_zip(self):
+        game_path = self.game_path.get().strip()
+        target_dir = self._output_dir()
+        target_dir.mkdir(parents=True, exist_ok=True)
+        target = target_dir / "dolly-diagnostics.zip"
+        self._submit("Packaging Crash ZIP",
+                     lambda: self.controller.export_diagnostics(target, game_path=game_path),
+                     lambda result: self._on_diagnostics_exported(Path(result or target)),
+                     allow_during_picker=True)
 
     def _check_dof(self):
         game_path = self.game_path.get().strip()
