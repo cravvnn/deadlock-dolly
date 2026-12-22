@@ -8,6 +8,9 @@ struct ID3D11Texture2D;
 namespace dolly::depth {
 struct SceneFrame;
 }
+namespace dolly::hdr_tap {
+struct CapturedFrame;
+}
 
 namespace dolly::video {
 enum class State : std::uint32_t {
@@ -69,6 +72,14 @@ struct Options {
     std::uint32_t max_frames = 0;
     std::uint32_t shutter_samples = 1;
     float shutter_angle_deg = 180.0f;
+    // Additive DLYAOV01 scene-linear HDR / AOV EXR options.
+    std::uint32_t aov_mask = 0;
+    std::uint32_t aov_flags = 0;
+    std::uint32_t aov_tap_mode = 0;
+    std::uint32_t aov_compression = 1;
+    float aov_exposure_scale = 0.0f;
+    std::uint32_t aov_tile_size = 0;
+    const wchar_t* aov_dir = nullptr;
 };
 struct Status {
     State state = State::idle;
@@ -85,6 +96,10 @@ Status status() noexcept;
 // render/view callbacks that do not need dimensions, counts or error text.
 State current_state() noexcept;
 bool wants_depth() noexcept;
+bool wants_hdr_tap() noexcept;
+std::uint32_t hdr_tap_mode() noexcept;
+bool hdr_tap_require_proof() noexcept;
+void aov_exr_counts(std::uint64_t& written, std::uint64_t& failed) noexcept;
 bool wants_white_clear() noexcept;
 bool wants_shot_only() noexcept;
 bool wants_fixed_step() noexcept;
@@ -108,7 +123,7 @@ bool post_fx_allowed() noexcept;
 
 void capture(IDXGISwapChain* swapchain, ID3D11Device* device, ID3D11DeviceContext* context,
              const depth::SceneFrame* scene = nullptr, double replay_time = -1,
-             bool native_clock = false) noexcept;
+             bool native_clock = false, const hdr_tap::CapturedFrame* hdr = nullptr) noexcept;
 bool present_should_capture(State state, bool editor_focused) noexcept;
 struct CameraSample {
     double position[3]{}, angles[3]{};

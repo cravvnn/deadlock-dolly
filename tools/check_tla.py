@@ -95,6 +95,7 @@ def check(root=ROOT):
         root / "native" / "src" / "BridgeCommandAdmission.cfg",
         root / "native" / "src" / "PlayerCaptureRingCadence.cfg",
         root / "native" / "src" / "ViewportSubrectContract.cfg",
+        root / "native" / "src" / "HdrTapLifecycle.cfg",
     ]
     jobs = int(os.environ.get("DOLLY_TLA_JOBS", os.environ.get("DOLLY_TEST_JOBS", "1")))
     if not 1 <= jobs <= 32:

@@ -74,7 +74,25 @@ class MediaTransport:
     def video_status(self):
         return self.media_status()
 
-    def _media_command(self, command, *, wait=True, timeout=5, required=True, **options):
+    def media_aov_status(self):
+        with self._lock:
+            if self._media_mapping is None or self._closed:
+                return {"available": False, "tap_state": "idle", "proven_hdr": False}
+            for _ in range(3):
+                before = self._media_atomic(wire.AOV_STATUS_OFFSET + 8)
+                if before & 1:
+                    continue
+                data = bytes(
+                    self._media_mapping[wire.AOV_STATUS_OFFSET:wire.AOV_STATUS_OFFSET + wire.AOV_STATUS.size]
+                )
+                if before == self._media_atomic(wire.AOV_STATUS_OFFSET + 8):
+                    try:
+                        return wire.unpack_aov_status(data)
+                    except ValueError as exc:
+                        raise NativeBridgeError(str(exc)) from exc
+            return {"available": False, "tap_state": "idle", "proven_hdr": False}
+
+    def _media_command(self, command, *, wait=True, timeout=5, required=True, aov=None, **options):
         with self._operations:
             with self._lock:
                 self._ensure_media()
@@ -82,9 +100,16 @@ class MediaTransport:
                 if seq > 0xfffffffe:
                     seq = 2
                 packet = wire.pack_command(seq, command, **options)
+                aov_packet = wire.pack_aov_command(seq, **aov) if aov is not None else None
                 self._media_atomic(8, seq - 1)
                 self._media_mapping[:8] = packet[:8]
                 self._media_mapping[12:len(packet)] = packet[12:]
+                if aov_packet is not None:
+                    self._media_mapping[wire.AOV_OFFSET:wire.AOV_OFFSET + len(aov_packet)] = aov_packet
+                else:
+                    self._media_mapping[wire.AOV_OFFSET:wire.AOV_OFFSET + wire.AOV_COMMAND.size] = (
+                        b"\0" * wire.AOV_COMMAND.size
+                    )
                 self._media_atomic(8, seq)
                 self._media_sequence = seq
                 self._media_last_command = command
@@ -108,7 +133,7 @@ class MediaTransport:
                     quality=0, preset=0, ffmpeg_path="", fixed_step=False, depth=False,
                     depth_exr=False, shot_only=False, white_clear=False, max_frames=0, camera_track=False,
                     camera_only=False, plate="unspecified", clean_world_plate=False,
-                    shutter_samples=1, shutter_angle_deg=180.0):
+                    shutter_samples=1, shutter_angle_deg=180.0, aov=None):
         blur = ({"shutter_samples": shutter_samples, "shutter_angle_deg": shutter_angle_deg}
                 if shutter_samples != 1 else {})
         return self._media_command("start_video", path=str(path), fps=fps, bitrate=bitrate,
@@ -118,7 +143,17 @@ class MediaTransport:
                                    depth_exr=bool(depth_exr), shot_only=bool(shot_only),
                                    white_clear=bool(white_clear), max_frames=max_frames, camera_track=camera_track,
                                    camera_only=camera_only, plate=plate,
-                                   clean_world_plate=bool(clean_world_plate), **blur)
+                                   clean_world_plate=bool(clean_world_plate), aov=aov, **blur)
+
+    def probe_hdr_tap(self, enabled: bool = True, *, tap_mode: str = "auto",
+                      require_hdr_proof: bool = True, timeout: float = 5.0):
+        flags = wire.AOV_FLAG_PROBE_ONLY | (wire.AOV_FLAG_REQUIRE_HDR_PROOF if require_hdr_proof else 0)
+        aov = {
+            "aov_mask": wire.AOV_BEAUTY_HDR if enabled else 0,
+            "flags": flags,
+            "tap_mode": tap_mode,
+        }
+        return self._media_command("probe_hdr_tap", timeout=timeout, aov=aov)
 
     def stop_video(self, cancel=False):
         if type(cancel) is not bool:

@@ -975,6 +975,7 @@ native/include/dolly_flight.hpp
 native/include/dolly_fog_volume.hpp
 native/include/dolly_follow_anchor.hpp
 native/include/dolly_fx_filter_wire.hpp
+native/include/dolly_hdr_tap.hpp
 native/include/dolly_hero_portrait.hpp
 native/include/dolly_hide.hpp
 native/include/dolly_lens_rain.hpp
@@ -1157,6 +1158,9 @@ native/src/CaptureFailure.tla
 native/src/DrawProof.cfg
 native/src/DrawProof.mutants.json
 native/src/DrawProof.tla
+native/src/HdrTapLifecycle.cfg
+native/src/HdrTapLifecycle.mutants.json
+native/src/HdrTapLifecycle.tla
 native/src/MediaDetach.cfg
 native/src/MediaDetach.mutants.json
 native/src/MediaDetach.tla
@@ -1214,6 +1218,7 @@ native/src/dolly_exr_writer.cpp
 native/src/dolly_fog_volume.cpp
 native/src/dolly_follow_anchor_generated.hpp
 native/src/dolly_game_audio.cpp
+native/src/dolly_hdr_tap_win.cpp
 native/src/dolly_hero_portrait.cpp
 native/src/dolly_lens_rain.cpp
 native/src/dolly_lens_rain_dx11.cpp
@@ -1337,6 +1342,7 @@ native/tests/flight_tests.cpp
 native/tests/fog_volume_tests.cpp
 native/tests/follow_anchor_tests.cpp
 native/tests/fx_filter_tests.cpp
+native/tests/hdr_tap_warp_tests.cpp
 native/tests/hero_portrait_tests.cpp
 native/tests/idle_preset_extract.cpp
 native/tests/kara_overlay_preview.hpp
@@ -1529,6 +1535,7 @@ tests/test_ingame_audio_bus.py
 tests/test_layer_modes.py
 tests/test_lens_rain.py
 tests/test_light_softness.py
+tests/test_media_aov_wire.py
 tests/test_metadata_boundaries.py
 tests/test_mocap_retarget.py
 tests/test_motion_blur.py

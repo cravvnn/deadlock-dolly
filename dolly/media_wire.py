@@ -1,4 +1,4 @@
-"""Optional video/ReShade transport; camera and editor payloads stay independent."""
+"""Optional video/ReShade/AOV transport; camera and editor payloads stay independent."""
 from __future__ import annotations
 
 import math
@@ -10,18 +10,49 @@ from . import shutter
 ABI = 3
 MAPPING_BYTES = 12288
 STATUS_OFFSET = 8192
+AOV_OFFSET = 6192
+AOV_ABI = 1
+AOV_STATUS_OFFSET = 10624
+AOV_STATUS_ABI = 1
+
 COMMAND = struct.Struct("<8s6I4I2048s2048s2048s")
+AOV_COMMAND = struct.Struct("<8s6IfI8I952s")
 STATUS = struct.Struct("<8s10I3Q2I768s768s768s2Q")
+AOV_STATUS = struct.Struct("<8s10I5Q2f8I384s")
+
 VIDEO_STATES = ("idle", "starting", "recording", "finalizing", "completed", "cancelled", "failed")
 COMMANDS = {"start_video": 1, "stop_video": 2, "cancel_video": 3,
             "configure_reshade": 4, "disable_reshade": 5, "toggle_reshade": 6,
-            "start_source_audio": 7, "stop_source_audio": 8, "silence_ui": 9}
+            "start_source_audio": 7, "stop_source_audio": 8, "silence_ui": 9,
+            "probe_hdr_tap": 10}
 ENCODERS = ("media_foundation", "ffmpeg")
 CODECS = ("auto", "h264_nvenc", "hevc_nvenc", "h264_mf", "libx264", "libx265",
           "h264_qsv", "hevc_qsv", "h264_amf", "hevc_amf", "lossless")
 
+AOV_BEAUTY_HDR = 1 << 0
+AOV_PLAYERS_HDR = 1 << 1
+AOV_NORMAL_WS = 1 << 2
+AOV_NORMAL_DEPTH = 1 << 3
+AOV_EMISSION = 1 << 4
+AOV_SHADOWS = 1 << 5
+AOV_DEPTH_EXR_ZIP = 1 << 6
+AOV_MULTIPART = 1 << 7
+AOV_MASK_ALL = 0xFF
 
-def _path(value: str, required: bool = False) -> bytes:
+AOV_FLAG_REQUIRE_HDR_PROOF = 1 << 0
+AOV_FLAG_WRITE_EXPOSURE_META = 1 << 1
+AOV_FLAG_TILED_EXR = 1 << 2
+AOV_FLAG_DECODE_NORMAL_WS = 1 << 3
+AOV_FLAG_PROBE_ONLY = 1 << 4
+AOV_FLAGS_ALL = 0x1F
+
+AOV_TAP_MODES = ("auto", "tap_a", "tap_b")
+AOV_COMPRESSIONS = ("none", "zip", "zips", "piz")
+AOV_TAP_STATES = ("idle", "armed", "tap_a_ready", "tap_b_ready", "missed", "failed_proof")
+AOV_TAP_POINTS = ("none", "tap_a", "tap_b")
+
+
+def _path(value: str, required: bool = False, max_bytes: int = 2048) -> bytes:
     if not isinstance(value, str) or any(ord(c) < 32 for c in value):
         raise ValueError("Media path must be text without control characters")
     if required and not value:
@@ -29,8 +60,8 @@ def _path(value: str, required: bool = False) -> bytes:
     if value and (not ntpath.isabs(value) or not ntpath.splitdrive(value)[0]):
         raise ValueError("Choose an absolute Windows media path")
     encoded = value.encode("utf-16-le")
-    if len(encoded) >= 2048:
-        raise ValueError("Media path is too long (maximum 1,023 UTF-16 characters)")
+    if len(encoded) >= max_bytes:
+        raise ValueError(f"Media path is too long (maximum {max_bytes // 2 - 1} UTF-16 characters)")
     return encoded + b"\0\0"
 
 
@@ -84,12 +115,6 @@ def pack_command(sequence, command, *, path="", config_path="", fps=60, bitrate=
     needs_ffmpeg = command == "start_video" and encoder == 1
     if codec == len(CODECS) - 1 and path and not str(path).lower().endswith(".mkv"):
         raise ValueError("Lossless video requires a .mkv destination")
-    # Reserved bit 0: fixed-step export. Bit 1: paired depth master (.mov).
-    # Bit 2: also write the float EXR sequence. Bit 3: capture only frames
-    # with a replay time so layered takes stay aligned. Bit 4: force a white
-    # clear for the matte pass. Bits 16..31: hard admission limit (0 unlimited).
-    # Bit 5 requests camera metadata; bit 6 requests camera-only capture.
-    # Older native builds reject an unsupported camera flag or nonzero limit.
     if type(camera_track) is not bool:
         raise ValueError("Camera track must be on or off")
     if plate not in PLATES:
@@ -117,6 +142,44 @@ def pack_command(sequence, command, *, path="", config_path="", fps=60, bitrate=
                         _path(path, command in ("start_video", "configure_reshade", "start_source_audio")),
                         _path(config_path, command == "configure_reshade"),
                         _path(ffmpeg_path, needs_ffmpeg))
+
+
+def pack_aov_command(sequence, *, aov_mask=0, flags=AOV_FLAG_REQUIRE_HDR_PROOF,
+                     tap_mode="auto", compression="zip", exposure_scale=0.0,
+                     tile_size=0, aov_dir=""):
+    if type(sequence) is not int or not 0 < sequence <= 0xfffffffe or sequence & 1:
+        raise ValueError("Invalid AOV command sequence")
+    if type(aov_mask) is not int or aov_mask < 0 or (aov_mask & ~AOV_MASK_ALL):
+        raise ValueError("Invalid AOV mask")
+    if type(flags) is not int or flags < 0 or (flags & ~AOV_FLAGS_ALL):
+        raise ValueError("Invalid AOV flags")
+    if isinstance(tap_mode, str):
+        if tap_mode not in AOV_TAP_MODES:
+            raise ValueError("Unknown HDR tap mode")
+        tap_code = AOV_TAP_MODES.index(tap_mode)
+    elif type(tap_mode) is int and 0 <= tap_mode < len(AOV_TAP_MODES):
+        tap_code = tap_mode
+    else:
+        raise ValueError("Unknown HDR tap mode")
+    if isinstance(compression, str):
+        if compression not in AOV_COMPRESSIONS:
+            raise ValueError("Unknown EXR compression")
+        comp_code = AOV_COMPRESSIONS.index(compression)
+    elif type(compression) is int and 0 <= compression < len(AOV_COMPRESSIONS):
+        comp_code = compression
+    else:
+        raise ValueError("Unknown EXR compression")
+    if isinstance(exposure_scale, bool) or not isinstance(exposure_scale, (int, float)) or not math.isfinite(exposure_scale) or exposure_scale < 0.0:
+        raise ValueError("Exposure scale must be a non-negative finite number")
+    if type(tile_size) is not int or tile_size not in (0, 32, 64, 128, 256):
+        raise ValueError("EXR tile size must be 0, 32, 64, 128 or 256")
+    needs_dir = bool(aov_mask) and not bool(flags & AOV_FLAG_PROBE_ONLY)
+    return AOV_COMMAND.pack(
+        b"DLYAOV01", sequence, AOV_ABI, aov_mask, flags, tap_code, comp_code,
+        float(exposure_scale), tile_size,
+        0, 0, 0, 0, 0, 0, 0, 0,
+        _path(str(aov_dir) if aov_dir else "", required=needs_dir, max_bytes=952),
+    )
 
 
 def _text(data):
@@ -147,3 +210,38 @@ def unpack_status(data):
             "error": _text(video_message),
             "reshade": {"state": reshade_state, "open": bool(reshade_open),
                         "error_code": reshade_error, "message": _text(reshade_message)}}
+
+
+def unpack_aov_status(data):
+    if len(data) != AOV_STATUS.size:
+        raise ValueError("Wrong AOV status size")
+    if not any(data):
+        return {"available": False, "tap_state": "idle", "proven_hdr": False}
+    fields = AOV_STATUS.unpack(data)
+    (magic, seq, abi, tap_state, tap_w, tap_h, tap_fmt, tap_point, proven_hdr,
+     has_non_finite, hooks_installed, tap_a_count, tap_b_count, scene_draws,
+     exr_written, exr_failed, max_lum, frac_gt1, *rest) = fields
+    message = rest[-1]
+    if (magic != b"DLYAOS01" or abi != AOV_STATUS_ABI or (seq & 1)
+            or tap_state >= len(AOV_TAP_STATES) or tap_point >= len(AOV_TAP_POINTS)):
+        raise ValueError("AOV status does not match this Dolly build")
+    return {
+        "available": True,
+        "sequence": seq,
+        "tap_state": AOV_TAP_STATES[tap_state],
+        "tap_width": tap_w,
+        "tap_height": tap_h,
+        "tap_format": tap_fmt,
+        "tap_point": AOV_TAP_POINTS[tap_point],
+        "proven_hdr": bool(proven_hdr),
+        "has_non_finite": bool(has_non_finite),
+        "hooks_installed": bool(hooks_installed),
+        "tap_a_count": tap_a_count,
+        "tap_b_count": tap_b_count,
+        "scene_color_draws": scene_draws,
+        "exr_frames_written": exr_written,
+        "exr_frames_failed": exr_failed,
+        "max_luminance": max_lum,
+        "fraction_gt_one": frac_gt1,
+        "message": _text(message),
+    }

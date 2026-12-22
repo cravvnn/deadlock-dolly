@@ -1,0 +1,66 @@
+[
+  {
+    "name": "M1: tap after ClearRTV contaminates HDR tap with cleared target",
+    "replace": [
+      [
+        "    /\\ ~cleared /\\ ~tonemapped\n    /\\ tapACount = 0\n    /\\ tapACount' = 1\n    /\\ tapSource' = \"pre_tonemap_hdr\"",
+        "    /\\ tapACount = 0\n    /\\ tapACount' = 1\n    /\\ tapSource' = IF cleared THEN \"post_clear\" ELSE \"pre_tonemap_hdr\""
+      ]
+    ],
+    "expect": "NoPostTonemapContamination"
+  },
+  {
+    "name": "M2: tap RGBA8 target contaminates HDR tap with SDR8",
+    "replace": [
+      [
+        "SceneDrawSdrIgnored ==\n    /\\ armed\n    /\\ phase = \"idle\"\n    /\\ rtFmt' = \"rgba8\"\n    /\\ UNCHANGED <<armed, phase, sceneDsv, draws, cleared, tonemapped,\n                   tapACount, tapBCount, tapSource, hdrProof, published, comRefs>>",
+        "SceneDrawSdrIgnored ==\n    /\\ armed\n    /\\ phase = \"idle\"\n    /\\ rtFmt' = \"rgba8\"\n    /\\ phase' = \"drawing\"\n    /\\ draws' = 1\n    /\\ UNCHANGED <<armed, sceneDsv, cleared, tonemapped,\n                   tapACount, tapBCount, tapSource, hdrProof, published, comRefs>>"
+      ],
+      [
+        "    /\\ rtFmt = \"rgba16f\"\n    /\\ ~sceneDsv\n    /\\ draws >= 1\n    /\\ ~cleared /\\ ~tonemapped\n    /\\ tapACount = 0\n    /\\ tapACount' = 1\n    /\\ tapSource' = \"pre_tonemap_hdr\"",
+        "    /\\ rtFmt \\in {\"rgba16f\", \"rgba8\"}\n    /\\ ~sceneDsv\n    /\\ draws >= 1\n    /\\ ~cleared /\\ ~tonemapped\n    /\\ tapACount = 0\n    /\\ tapACount' = 1\n    /\\ tapSource' = IF rtFmt = \"rgba8\" THEN \"sdr8\" ELSE \"pre_tonemap_hdr\""
+      ]
+    ],
+    "expect": "NoPostTonemapContamination"
+  },
+  {
+    "name": "M3: double-copy overwrite allows second Tap A in same frame",
+    "replace": [
+      [
+        "    /\\ phase = \"drawing\"\n    /\\ rtFmt = \"rgba16f\"\n    /\\ ~sceneDsv\n    /\\ draws >= 1\n    /\\ ~cleared /\\ ~tonemapped\n    /\\ tapACount = 0\n    /\\ tapACount' = 1",
+        "    /\\ phase \\in {\"drawing\", \"tapped_a\"}\n    /\\ rtFmt = \"rgba16f\"\n    /\\ ~sceneDsv\n    /\\ draws >= 1\n    /\\ ~cleared /\\ ~tonemapped\n    /\\ tapACount < 2\n    /\\ tapACount' = tapACount + 1"
+      ]
+    ],
+    "expect": "SingleTapPerFrame"
+  },
+  {
+    "name": "M4: silent SDR fallback on tap miss or failed HDR proof",
+    "replace": [
+      [
+        "    /\\ published' = IF (tapSource = \"pre_tonemap_hdr\" /\\ hdrProof = \"proven_hdr\")\n                    THEN \"hdr_exr\"\n                    ELSE \"fail_closed\"",
+        "    /\\ published' = IF (tapSource = \"pre_tonemap_hdr\" /\\ hdrProof = \"proven_hdr\")\n                    THEN \"hdr_exr\"\n                    ELSE \"sdr_fallback\""
+      ]
+    ],
+    "expect": "FailClosedOnMiss"
+  },
+  {
+    "name": "M5: leak COM texture ref across ResizeBuffers",
+    "replace": [
+      [
+        "    /\\ phase' = \"resizing\"\n    /\\ comRefs' = 0",
+        "    /\\ phase' = \"resizing\"\n    /\\ comRefs' = comRefs"
+      ]
+    ],
+    "expect": "NoDanglingTextureRef"
+  },
+  {
+    "name": "M6: Present publish races with ResizeBuffers",
+    "replace": [
+      [
+        "    /\\ phase \\in {\"idle\", \"drawing\", \"tapped_a\", \"tapped_b\"}\n    /\\ phase' = \"presented\"",
+        "    /\\ phase \\in {\"idle\", \"drawing\", \"tapped_a\", \"tapped_b\", \"resizing\"}\n    /\\ phase' = IF phase = \"resizing\" THEN \"resizing\" ELSE \"presented\""
+      ]
+    ],
+    "expect": "PresentResizeMutualExclusion"
+  }
+]

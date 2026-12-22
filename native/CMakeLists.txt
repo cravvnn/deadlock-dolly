@@ -291,8 +291,8 @@ if(WIN32)
     target_include_directories(minhook PUBLIC vendor/minhook/include)
 
     add_library(dolly_depth_scene STATIC src/dolly_depth_scene_win.cpp src/dolly_depth_hooks_win.cpp
-        src/dolly_render_class_win.cpp src/dolly_player_capture.cpp)
-    target_link_libraries(dolly_depth_scene PUBLIC dolly_depth_readback minhook dxguid)
+        src/dolly_hdr_tap_win.cpp src/dolly_render_class_win.cpp src/dolly_player_capture.cpp)
+    target_link_libraries(dolly_depth_scene PUBLIC dolly_depth_readback dolly_exr_writer minhook dxguid)
 
     # DX11 half of the Scene sandbox catalog: lazy WIC-decoded 96x96 PNGs in a
     # bounded LRU cache, released with the overlay device.
@@ -312,6 +312,13 @@ if(WIN32)
         target_link_libraries(depth_scene_smoke PRIVATE dolly_depth_scene d3dcompiler)
         add_test(NAME native_depth_scene_smoke COMMAND depth_scene_smoke)
         set_tests_properties(native_depth_scene_smoke PROPERTIES TIMEOUT 30)
+        add_executable(hdr_tap_warp_tests tests/hdr_tap_warp_tests.cpp)
+        target_link_libraries(hdr_tap_warp_tests PRIVATE dolly_depth_scene d3dcompiler)
+        if(MSVC)
+            target_compile_options(hdr_tap_warp_tests PRIVATE /W4 /EHsc /permissive-)
+        endif()
+        add_test(NAME native_hdr_tap_warp_tests COMMAND hdr_tap_warp_tests)
+        set_tests_properties(native_hdr_tap_warp_tests PROPERTIES TIMEOUT 30)
     endif()
 
     # Pinned, unmodified Dear ImGui core and official backends. No game assets,

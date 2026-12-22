@@ -17,6 +17,8 @@
 #include <io.h>
 #include <fcntl.h>
 #include <cwchar>
+#include <filesystem>
+#include <fstream>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -29,6 +31,9 @@
 #include "dolly_capture_timing.hpp"
 #include "dolly_depth_scene.hpp"
 #include "dolly_depth_sequence.hpp"
+#include "dolly_exr_writer.hpp"
+#include "dolly_hdr_tap.hpp"
+#include "dolly_media.hpp"
 #include "dolly_sound_capture.hpp"
 #include "dolly_shutter.hpp"
 #include "dolly_shutter_dx11.hpp"
@@ -119,6 +124,7 @@ struct CpuFrame {
     std::vector<std::uint8_t> pixels;
     std::uint64_t pts = 0;
     depth::RawFrame depth;
+    hdr_tap::CapturedFrame hdr;
 };
 struct Session {
     std::wstring path;
@@ -132,6 +138,21 @@ struct Session {
     bool clean_world_plate = false;
     bool depth_enabled = false;
     bool depth_exr = false;
+    std::uint32_t aov_mask = 0;
+    std::uint32_t aov_flags = 0;
+    std::uint32_t aov_tap_mode = 0;
+    std::uint32_t aov_compression = 1;
+    std::uint32_t aov_tile_size = 0;
+    float aov_exposure_scale = 0.0f;
+    std::wstring aov_dir;
+    std::atomic<std::uint64_t> aov_written{0}, aov_failed{0};
+    std::uint32_t aov_width = 0, aov_height = 0, aov_last_tap = 0;
+    float aov_max_lum = 0.0f, aov_max_frac_gt1 = 0.0f;
+    bool aov_proven_hdr = false;
+    bool aov_dir_ready = false;
+    bool aov_needs_hdr_tap() const noexcept {
+        return (aov_mask & (aov::kMaskBeautyHdr | aov::kMaskNormalWs | aov::kMaskEmission)) != 0;
+    }
     bool shot_only = false;
     bool white_clear = false;
     bool camera_enabled = false;
@@ -185,6 +206,7 @@ struct GpuSlot {
     std::uint64_t pts = 0;
     depth::RawFrame depth;
     bool depth_ready = false;
+    hdr_tap::CapturedFrame hdr;
 };
 // One open motion-blur output frame (B-18). Present/Resize lock only.
 struct SubFrame {
@@ -211,6 +233,7 @@ struct RenderResources {
             slot.staging.reset();
             slot.depth = {};
             slot.depth_ready = false;
+            slot.hdr = {};
         }
         depth_queue.reset();
         resolved.reset();
@@ -237,6 +260,9 @@ struct CachedStatus {
     std::atomic<std::uint32_t> width{0}, height{0}, fps{0}, error_code{0};
     std::atomic<std::uint64_t> written{0}, dropped{0}, duration{0}, first_qpc{0}, frequency{0};
     std::atomic<bool> depth{false};
+    std::atomic<bool> hdr_tap{false};
+    std::atomic<std::uint32_t> hdr_tap_mode{0};
+    std::atomic<bool> hdr_tap_require_proof{true};
     std::atomic<bool> white_clear{false};
     std::atomic<bool> shot_only{false};
     std::atomic<bool> fixed_step{false};
@@ -244,6 +270,7 @@ struct CachedStatus {
     std::atomic<bool> clean_world_plate{false};
     std::atomic<std::uint32_t> shutter_samples{1}, shutter_sub_steps{1}, shutter_sharp{0};
 } cached;
+std::atomic<std::uint64_t> gAovExrWritten{0}, gAovExrFailed{0};
 // The take whose error text the cached snapshot reports. Holding it keeps a
 // composed error_buffer alive for lock-free readers after start() replaces it.
 std::shared_ptr<const Session> cached_owner;
@@ -256,6 +283,8 @@ void clear_cached_plate(const Session* finished) noexcept {
     cached.plate.store(static_cast<std::uint8_t>(Plate::Unspecified), std::memory_order_release);
     cached.clean_world_plate.store(false, std::memory_order_release);
     cached.fixed_step.store(false, std::memory_order_release);
+    cached.hdr_tap.store(false, std::memory_order_release);
+    hdr_tap::set_recording_armed(false);
     cached.fps.store(0, std::memory_order_release);
     cached.shutter_samples.store(1, std::memory_order_release);
     cached.shutter_sub_steps.store(1, std::memory_order_release);
@@ -714,6 +743,236 @@ HRESULT write_sample(Session& s, IMFSinkWriter* writer, DWORD stream, IMFSample*
     }
     return hr;
 }
+std::string wide_to_utf8(const std::wstring& w) {
+    if (w.empty()) return {};
+    const int n = WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()),
+                                      nullptr, 0, nullptr, nullptr);
+    if (n <= 0) return {};
+    std::string out(static_cast<std::size_t>(n), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()),
+                        out.data(), n, nullptr, nullptr);
+    return out;
+}
+
+exr::Compression aov_exr_compression(std::uint32_t code) noexcept {
+    switch (code) {
+        case aov::kCompressionNone: return exr::Compression::None;
+        case aov::kCompressionZip: return exr::Compression::Zip;
+        case aov::kCompressionZips: return exr::Compression::Zips;
+        case aov::kCompressionPiz: return exr::Compression::Piz;
+        default: return exr::Compression::Zip;
+    }
+}
+
+const char* aov_compression_name(std::uint32_t code) noexcept {
+    switch (code) {
+        case aov::kCompressionNone: return "none";
+        case aov::kCompressionZip: return "zip";
+        case aov::kCompressionZips: return "zips";
+        case aov::kCompressionPiz: return "piz";
+        default: return "zip";
+    }
+}
+
+bool write_aov_exr_frame(Session& s, const CpuFrame& frame) noexcept {
+    if (!s.aov_needs_hdr_tap()) return true;
+    try {
+        if (frame.hdr.rgba16f.empty() || frame.hdr.width == 0 || frame.hdr.height == 0) {
+            s.aov_failed.fetch_add(1, std::memory_order_relaxed);
+            gAovExrFailed.fetch_add(1, std::memory_order_relaxed);
+            return false;
+        }
+        if (!s.aov_dir_ready) {
+            std::error_code ec;
+            std::filesystem::create_directories(std::filesystem::path(s.aov_dir), ec);
+            if (ec) {
+                s.aov_failed.fetch_add(1, std::memory_order_relaxed);
+                gAovExrFailed.fetch_add(1, std::memory_order_relaxed);
+                return false;
+            }
+            s.aov_dir_ready = true;
+        }
+        const std::uint64_t idx = s.aov_written.load(std::memory_order_relaxed) + 1;
+        wchar_t fname[64]{};
+        std::swprintf(fname, 64, L"frame_%06llu.exr", static_cast<unsigned long long>(idx));
+        const std::wstring full_w = s.aov_dir + L"\\" + fname;
+        const std::string full_utf8 = wide_to_utf8(full_w);
+
+        const std::uint32_t w = frame.hdr.width;
+        const std::uint32_t h = frame.hdr.height;
+        const bool decode_normal =
+            (s.aov_mask & aov::kMaskNormalWs) != 0 && (s.aov_flags & aov::kFlagDecodeNormalWs) != 0;
+        const char* tap_name = (frame.hdr.tap_point == hdr_tap::TapPoint::TapB) ? "tap_b" : "tap_a";
+        const char* aov_kind = (s.aov_mask & aov::kMaskNormalWs)   ? "normal_ws"
+                             : (s.aov_mask & aov::kMaskEmission)   ? "emission"
+                                                                   : "beauty";
+
+        std::vector<std::pair<std::string, std::string>> str_attrs = {
+            {"dollyAovKind", aov_kind},
+            {"dollyTapPoint", tap_name},
+        };
+        if (!decode_normal) {
+            str_attrs.emplace_back("dollyColorSpace", "lin_rec709");
+        }
+        std::vector<std::pair<std::string, float>> flt_attrs = {
+            {"dollyMaxLuminance", frame.hdr.proof.max_luminance},
+            {"dollyFractionGtOne", frame.hdr.proof.fraction_gt_one},
+        };
+        if (s.aov_exposure_scale > 0.0f) {
+            flt_attrs.emplace_back("dollyExposureScale", s.aov_exposure_scale);
+        }
+
+        const auto comp = aov_exr_compression(s.aov_compression);
+        std::string err;
+        bool ok = false;
+
+        if (decode_normal) {
+            // Decode [0,1] normal buffer to signed [-1,1] world-space normals and
+            // mask sky pixels to (0,0,0) when paired linearized depth is available.
+            const std::size_t npix = static_cast<std::size_t>(w) * static_cast<std::size_t>(h);
+            std::vector<std::uint16_t> norm_xyz(npix * 3u);
+            const float* lin_depth = (s.depth_enabled && s.depth_output.linear_count() == npix)
+                                         ? s.depth_output.linear_data()
+                                         : nullptr;
+            for (std::size_t i = 0; i < npix; ++i) {
+                const bool is_sky = lin_depth && !std::isfinite(lin_depth[i]);
+                if (is_sky) {
+                    norm_xyz[i * 3 + 0] = 0;
+                    norm_xyz[i * 3 + 1] = 0;
+                    norm_xyz[i * 3 + 2] = 0;
+                    continue;
+                }
+                const float nx = exr::half_to_float(frame.hdr.rgba16f[i * 4 + 0]) * 2.0f - 1.0f;
+                const float ny = exr::half_to_float(frame.hdr.rgba16f[i * 4 + 1]) * 2.0f - 1.0f;
+                const float nz = exr::half_to_float(frame.hdr.rgba16f[i * 4 + 2]) * 2.0f - 1.0f;
+                const float len = std::sqrt(nx * nx + ny * ny + nz * nz);
+                if (len > 1e-4f && std::isfinite(len)) {
+                    norm_xyz[i * 3 + 0] = exr::float_to_half(nx / len);
+                    norm_xyz[i * 3 + 1] = exr::float_to_half(ny / len);
+                    norm_xyz[i * 3 + 2] = exr::float_to_half(nz / len);
+                } else {
+                    norm_xyz[i * 3 + 0] = 0;
+                    norm_xyz[i * 3 + 1] = 0;
+                    norm_xyz[i * 3 + 2] = 0;
+                }
+            }
+            exr::PartSpec part;
+            part.name = "normal";
+            part.width = w;
+            part.height = h;
+            part.compression = comp;
+            part.string_attrs = str_attrs;
+            part.float_attrs = flt_attrs;
+            part.write_rec709_chromaticities = false;
+            const auto* nbytes = reinterpret_cast<const std::uint8_t*>(norm_xyz.data());
+            const std::size_t row_bytes = static_cast<std::size_t>(w) * 6u;
+            part.channels = {
+                {"X", exr::PixelType::Half, nbytes + 0, 6, row_bytes, true},
+                {"Y", exr::PixelType::Half, nbytes + 2, 6, row_bytes, true},
+                {"Z", exr::PixelType::Half, nbytes + 4, 6, row_bytes, true},
+            };
+            ok = exr::write_exr_file(full_utf8, {part}, &err);
+        } else if ((s.aov_mask & aov::kMaskMultiPart) != 0 &&
+                   (s.aov_mask & aov::kMaskDepthExrZip) != 0 && s.depth_enabled &&
+                   s.depth_output.linear_count() == static_cast<std::size_t>(w) * h) {
+            exr::PartSpec p_color;
+            p_color.name = aov_kind;
+            p_color.width = w;
+            p_color.height = h;
+            p_color.compression = comp;
+            p_color.string_attrs = str_attrs;
+            p_color.float_attrs = flt_attrs;
+            p_color.write_rec709_chromaticities = true;
+            const auto* cbytes = reinterpret_cast<const std::uint8_t*>(frame.hdr.rgba16f.data());
+            const std::size_t crow = static_cast<std::size_t>(w) * 8u;
+            p_color.channels = {
+                {"B", exr::PixelType::Half, cbytes + 4, 8, crow, false},
+                {"G", exr::PixelType::Half, cbytes + 2, 8, crow, false},
+                {"R", exr::PixelType::Half, cbytes + 0, 8, crow, false},
+            };
+            exr::PartSpec p_depth;
+            p_depth.name = "depth";
+            p_depth.width = w;
+            p_depth.height = h;
+            p_depth.compression = comp;
+            p_depth.write_rec709_chromaticities = false;
+            p_depth.channels = {
+                {"Z", exr::PixelType::Float, s.depth_output.linear_data(), 4,
+                 static_cast<std::size_t>(w) * 4u, true},
+            };
+            ok = exr::write_exr_file(full_utf8, {p_color, p_depth}, &err);
+        } else {
+            ok = exr::write_rgba16f_exr(
+                full_utf8, w, h, frame.hdr.rgba16f.data(), static_cast<std::size_t>(w) * 8u,
+                false, comp, str_attrs, flt_attrs, &err);
+        }
+
+        if (!ok) {
+            s.aov_failed.fetch_add(1, std::memory_order_relaxed);
+            gAovExrFailed.fetch_add(1, std::memory_order_relaxed);
+            return false;
+        }
+        s.aov_written.store(idx, std::memory_order_release);
+        gAovExrWritten.fetch_add(1, std::memory_order_relaxed);
+        s.aov_width = w;
+        s.aov_height = h;
+        s.aov_last_tap = static_cast<std::uint32_t>(frame.hdr.tap_point);
+        if (frame.hdr.proof.max_luminance > s.aov_max_lum)
+            s.aov_max_lum = frame.hdr.proof.max_luminance;
+        if (frame.hdr.proof.fraction_gt_one > s.aov_max_frac_gt1)
+            s.aov_max_frac_gt1 = frame.hdr.proof.fraction_gt_one;
+        if (frame.hdr.proof.proven_hdr)
+            s.aov_proven_hdr = true;
+        return true;
+    } catch (...) {
+        s.aov_failed.fetch_add(1, std::memory_order_relaxed);
+        gAovExrFailed.fetch_add(1, std::memory_order_relaxed);
+        return false;
+    }
+}
+
+void write_aov_manifest(const Session& s) noexcept {
+    if (!s.aov_needs_hdr_tap() || s.aov_dir.empty() || s.aov_written.load() == 0) return;
+    try {
+        const std::wstring manifest_w = s.aov_dir + L"\\aov_manifest.json";
+        const std::wstring tmp_w = manifest_w + L".tmp";
+        const char* tap_str = (s.aov_last_tap == static_cast<std::uint32_t>(hdr_tap::TapPoint::TapB))
+                                  ? "tap_b"
+                                  : "tap_a";
+        char buf[1024]{};
+        std::snprintf(
+            buf, sizeof(buf),
+            "{\n"
+            "  \"schema\": 1,\n"
+            "  \"frames\": %llu,\n"
+            "  \"width\": %u,\n"
+            "  \"height\": %u,\n"
+            "  \"aov_mask\": %u,\n"
+            "  \"compression\": \"%s\",\n"
+            "  \"color_space\": \"lin_rec709\",\n"
+            "  \"tap_point\": \"%s\",\n"
+            "  \"proven_hdr\": %s,\n"
+            "  \"max_luminance\": %.6f,\n"
+            "  \"max_fraction_gt_one\": %.6f,\n"
+            "  \"exposure_scale\": %.6f\n"
+            "}\n",
+            static_cast<unsigned long long>(s.aov_written.load()), s.aov_width, s.aov_height,
+            s.aov_mask, aov_compression_name(s.aov_compression), tap_str,
+            s.aov_proven_hdr ? "true" : "false", double(s.aov_max_lum), double(s.aov_max_frac_gt1),
+            double(s.aov_exposure_scale));
+        std::ofstream out(std::filesystem::path(tmp_w), std::ios::binary | std::ios::trunc);
+        if (!out) return;
+        out.write(buf, static_cast<std::streamsize>(std::strlen(buf)));
+        out.close();
+        if (out) {
+            MoveFileExW(tmp_w.c_str(), manifest_w.c_str(), MOVEFILE_REPLACE_EXISTING);
+        } else {
+            DeleteFileW(tmp_w.c_str());
+        }
+    } catch (...) {
+    }
+}
+
 HRESULT consume_frame(MediaApi& api, Session& s, IMFSinkWriter* writer, DWORD stream,
                       Com<IMFSample>& previous, std::uint64_t& previous_pts,
                       FrameStamp& previous_stamp) {
@@ -724,6 +983,10 @@ HRESULT consume_frame(MediaApi& api, Session& s, IMFSinkWriter* writer, DWORD st
     if (SUCCEEDED(hr) && s.depth_enabled && !s.depth_output.write(frame.depth, frame.pts)) {
         hr = s.depth_output.error();
         fail(s, hr, L"Depth frame could not be written; paired recording stopped.");
+    }
+    if (SUCCEEDED(hr) && s.aov_needs_hdr_tap() && !write_aov_exr_frame(s, frame)) {
+        hr = E_FAIL;
+        fail(s, hr, L"Scene-linear HDR EXR frame could not be written; recording stopped.");
     }
     const auto pts = frame.pts;
     const auto stamp = frame.stamp;
@@ -1223,31 +1486,37 @@ void encode_ffmpeg(std::shared_ptr<Session> s) noexcept {
             HRESULT hr = write_all(*s, child.input, frame.pixels.data(), frame.pixels.size());
             if (FAILED(hr))
                 return hr;
-            if (!s->depth_enabled)
-                return S_OK;
-            write_stage = WriteStage::depth_sequence;
-            if (!s->depth_output.write(frame.depth, frame.pts))
-                return s->depth_output.error();
-            if (!depth_child.process) {
-                write_stage = WriteStage::depth_pipe;
-                std::wstring error;
-                if (!spawn_depth_ffmpeg(*s, depth_child, frame.depth.frame.width,
-                                        frame.depth.frame.height, error)) {
-                    fail_text(*s, HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND),
-                              error.empty() ? std::wstring(L"The depth encoder could not start.")
-                                            : error);
-                    return E_FAIL;
+            if (s->depth_enabled) {
+                write_stage = WriteStage::depth_sequence;
+                if (!s->depth_output.write(frame.depth, frame.pts))
+                    return s->depth_output.error();
+                if (!depth_child.process) {
+                    write_stage = WriteStage::depth_pipe;
+                    std::wstring error;
+                    if (!spawn_depth_ffmpeg(*s, depth_child, frame.depth.frame.width,
+                                            frame.depth.frame.height, error)) {
+                        fail_text(*s, HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND),
+                                  error.empty() ? std::wstring(L"The depth encoder could not start.")
+                                                : error);
+                        return E_FAIL;
+                    }
+                }
+                if (depth_child.process && depth_child.input) {
+                    write_stage = WriteStage::depth_pipe;
+                    const auto* linear = s->depth_output.linear_data();
+                    const auto count = s->depth_output.linear_count();
+                    depth_gray.resize(count);
+                    for (std::size_t i = 0; i < count; ++i)
+                        depth_gray[i] = depth_gray16(linear[i], kDepthUnitMax);
+                    hr = write_all(*s, depth_child.input, depth_gray.data(),
+                                   depth_gray.size() * sizeof(std::uint16_t));
+                    if (FAILED(hr))
+                        return hr;
                 }
             }
-            if (depth_child.process && depth_child.input) {
-                write_stage = WriteStage::depth_pipe;
-                const auto* linear = s->depth_output.linear_data();
-                const auto count = s->depth_output.linear_count();
-                depth_gray.resize(count);
-                for (std::size_t i = 0; i < count; ++i)
-                    depth_gray[i] = depth_gray16(linear[i], kDepthUnitMax);
-                return write_all(*s, depth_child.input, depth_gray.data(),
-                                 depth_gray.size() * sizeof(std::uint16_t));
+            if (s->aov_needs_hdr_tap() && !write_aov_exr_frame(*s, frame)) {
+                fail(*s, E_FAIL, L"Scene-linear HDR EXR frame could not be written; recording stopped.");
+                return E_FAIL;
             }
             return S_OK;
         };
@@ -1408,6 +1677,7 @@ void encode_ffmpeg(std::shared_ptr<Session> s) noexcept {
         if (s->shot.open())
             write_shot_sidecar(*s);
         write_camera_sidecar(*s);
+        write_aov_manifest(*s);
     }
     if (created && finalized && !cancelled && SUCCEEDED(s->error.load()))
         remember_capture_rate(*s);
@@ -1616,6 +1886,7 @@ void encode(std::shared_ptr<Session> s) noexcept {
         if (s->shot.open())
             write_shot_sidecar(*s);
         write_camera_sidecar(*s);
+        write_aov_manifest(*s);
     }
     if (created && finalized && !cancelled && SUCCEEDED(s->error.load()))
         remember_capture_rate(*s);
@@ -1787,6 +2058,20 @@ bool start(const Options& options) noexcept {
         next->clean_world_plate = options.clean_world_plate;
         next->depth_enabled = options.depth;
         next->depth_exr = options.depth_exr;
+        next->aov_mask = options.aov_mask;
+        next->aov_flags = options.aov_flags;
+        next->aov_tap_mode = options.aov_tap_mode;
+        next->aov_compression = options.aov_compression;
+        next->aov_tile_size = options.aov_tile_size;
+        next->aov_exposure_scale = options.aov_exposure_scale;
+        if (options.aov_dir && *options.aov_dir) {
+            const auto aov_len = std::wcslen(options.aov_dir);
+            if (!absolute_path(options.aov_dir, aov_len))
+                return false;
+            next->aov_dir = options.aov_dir;
+        }
+        if (next->aov_needs_hdr_tap() && next->aov_dir.empty())
+            return false;
         next->shot_only = options.shot_only;
         next->white_clear = options.white_clear;
         next->camera_enabled = options.camera_track;
@@ -1813,6 +2098,14 @@ bool start(const Options& options) noexcept {
         next->frequency = std::uint64_t(frequency.QuadPart);
         *encoder_thread = std::thread(encode, next);
         cached.depth.store(options.depth, std::memory_order_release);
+        const bool needs_hdr = next->aov_needs_hdr_tap();
+        cached.hdr_tap.store(needs_hdr, std::memory_order_release);
+        cached.hdr_tap_mode.store(next->aov_tap_mode, std::memory_order_release);
+        cached.hdr_tap_require_proof.store((next->aov_flags & aov::kFlagRequireHdrProof) != 0,
+                                           std::memory_order_release);
+        gAovExrWritten.store(0, std::memory_order_relaxed);
+        gAovExrFailed.store(0, std::memory_order_relaxed);
+        hdr_tap::set_recording_armed(needs_hdr);
         // A lock-free status() reader must see this take, never the previous
         // take's terminal state or counters.
         cached.width.store(0);
@@ -1920,6 +2213,26 @@ bool wants_depth() noexcept {
         return wanted;
     }
     return cached.depth.load(std::memory_order_acquire);
+}
+bool wants_hdr_tap() noexcept {
+    std::unique_lock<std::mutex> lock(control_mutex, std::try_to_lock);
+    if (lock.owns_lock()) {
+        const bool wanted =
+            current && !current->done.load(std::memory_order_acquire) && current->aov_needs_hdr_tap();
+        cached.hdr_tap.store(wanted, std::memory_order_release);
+        return wanted;
+    }
+    return cached.hdr_tap.load(std::memory_order_acquire);
+}
+std::uint32_t hdr_tap_mode() noexcept {
+    return cached.hdr_tap_mode.load(std::memory_order_acquire);
+}
+bool hdr_tap_require_proof() noexcept {
+    return cached.hdr_tap_require_proof.load(std::memory_order_acquire);
+}
+void aov_exr_counts(std::uint64_t& written, std::uint64_t& failed) noexcept {
+    written = gAovExrWritten.load(std::memory_order_relaxed);
+    failed = gAovExrFailed.load(std::memory_order_relaxed);
 }
 bool wants_white_clear() noexcept {
     std::unique_lock<std::mutex> lock(control_mutex, std::try_to_lock);
@@ -2235,7 +2548,8 @@ void capture_sub_frame(Session& s, ID3D11Device* device, ID3D11DeviceContext* co
 }
 }
 void capture(IDXGISwapChain* swapchain, ID3D11Device* device, ID3D11DeviceContext* context,
-             const depth::SceneFrame* scene, double replay_time, bool native_clock) noexcept {
+             const depth::SceneFrame* scene, double replay_time, bool native_clock,
+             const hdr_tap::CapturedFrame* hdr) noexcept {
     gCaptureAttempts.fetch_add(1, std::memory_order_relaxed);
     if (!swapchain || !device || !context)
         return;
@@ -2491,6 +2805,10 @@ void capture(IDXGISwapChain* swapchain, ID3D11Device* device, ID3D11DeviceContex
             frame.depth = std::move(slot.depth);
             slot.depth_ready = false;
         }
+        if (s.aov_needs_hdr_tap()) {
+            frame.hdr = std::move(slot.hdr);
+            slot.hdr = {};
+        }
         s.produced.store(write + 1, std::memory_order_release);
         s.capture_produced.fetch_add(1, std::memory_order_relaxed);
         ++gpu.drained;
@@ -2585,6 +2903,15 @@ void capture(IDXGISwapChain* swapchain, ID3D11Device* device, ID3D11DeviceContex
     auto& slot = gpu.slots[gpu.submitted % kSlots];
     if (s.depth_enabled && enqueue_depth(s, device, context, scene, replay_time) != DepthStep::queued)
         return;
+    if (s.aov_needs_hdr_tap()) {
+        if (!hdr || hdr->rgba16f.empty()) {
+            fail(s, E_FAIL,
+                 L"Pre-tonemap HDR tap missed or failed scene-linear proof; recording stopped "
+                 L"rather than substituting SDR.");
+            return;
+        }
+        slot.hdr = *hdr;
+    }
     copy_backbuffer(context, slot, backbuffer.p, desc);
     if (timing)
         timing->outcome = CaptureTrace::admitted;

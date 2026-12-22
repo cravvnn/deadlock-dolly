@@ -8,6 +8,7 @@
 #include <string>
 #include "dolly_media.hpp"
 #include "dolly_editor.hpp"
+#include "dolly_hdr_tap.hpp"
 #include "dolly_video.hpp"
 #include "dolly_reshade.hpp"
 #include "dolly_sound_capture.hpp"
@@ -62,11 +63,42 @@ void close_mapping() noexcept {
     command_message[0] = 0;
     next_open = next_status = 0;
 }
+template <std::size_t N> bool terminated_n(const char16_t (&text)[N]) noexcept {
+    for (std::size_t i = 0; i < N; ++i)
+        if (text[i] == 0)
+            return true;
+    return false;
+}
 bool terminated(const char16_t* text) noexcept {
     for (unsigned i = 0; i < 1024; ++i)
         if (text[i] == 0)
             return true;
     return false;
+}
+bool read_paired_aov(std::uint32_t expected_sequence, MediaAovCommand& out, bool& invalid) noexcept {
+    out = {};
+    invalid = false;
+    MediaAovCommand candidate{};
+    std::memcpy(&candidate, memory + kMediaAovOffset, sizeof(candidate));
+    bool any_nonzero = false;
+    const auto* raw = reinterpret_cast<const unsigned char*>(&candidate);
+    for (std::size_t i = 0; i < sizeof(candidate); ++i) {
+        if (raw[i] != 0) {
+            any_nonzero = true;
+            break;
+        }
+    }
+    if (!any_nonzero)
+        return false;
+    if (std::memcmp(candidate.magic, "DLYAOV01", 8) != 0 || candidate.abi != kMediaAovAbi ||
+        candidate.sequence != expected_sequence || (candidate.aov_mask & ~aov::kMaskAllValid) != 0 ||
+        (candidate.flags & ~aov::kFlagAllValid) != 0 || candidate.tap_mode > aov::kTapModeMax ||
+        candidate.compression > aov::kCompressionMax || !terminated_n(candidate.aov_dir)) {
+        invalid = true;
+        return false;
+    }
+    out = candidate;
+    return true;
 }
 void consume() noexcept {
     const auto before = sequence(8);
@@ -96,6 +128,13 @@ void consume() noexcept {
         (samples_code && (command.command != 1 || !(command.reserved & 1u) ||
                           (command.reserved & 64u)))) {
         reject(L"Media protocol differs from this Dolly build.");
+        return;
+    }
+    MediaAovCommand aov_cmd{};
+    bool aov_invalid = false;
+    const bool has_aov = read_paired_aov(before, aov_cmd, aov_invalid);
+    if (aov_invalid) {
+        reject(L"Media AOV protocol differs from this Dolly build.");
         return;
     }
     const auto path = reinterpret_cast<const wchar_t*>(command.path);
@@ -129,6 +168,15 @@ void consume() noexcept {
         options.max_frames = command.reserved >> 16;
         options.shutter_samples = shutter::samples_from_code(samples_code);
         options.shutter_angle_deg = float(shutter::angle_from_code(angle_code));
+        if (has_aov) {
+            options.aov_mask = aov_cmd.aov_mask;
+            options.aov_flags = aov_cmd.flags;
+            options.aov_tap_mode = aov_cmd.tap_mode;
+            options.aov_compression = aov_cmd.compression;
+            options.aov_exposure_scale = aov_cmd.exposure_scale;
+            options.aov_tile_size = aov_cmd.tile_size;
+            options.aov_dir = reinterpret_cast<const wchar_t*>(aov_cmd.aov_dir);
+        }
         if (!video::start(options)) {
             const auto state = video::status();
             reject(state.error[0] ? state.error
@@ -167,6 +215,13 @@ void consume() noexcept {
         if (!sound_silence_ui_voices(kUiSilenceWindowMs))
             reject(L"The sound hooks are unavailable; the replay pause cue will still play.");
         break;
+    case 10: {
+        const bool arm = has_aov && aov_cmd.aov_mask != 0;
+        const std::uint32_t tap_mode = has_aov ? aov_cmd.tap_mode : aov::kTapModeAuto;
+        const bool req_proof = !has_aov || ((aov_cmd.flags & aov::kFlagRequireHdrProof) != 0);
+        hdr_tap::set_probe_armed(arm, tap_mode, req_proof);
+        break;
+    }
     default:
         reject(L"Unknown native media command.");
         break;
@@ -211,6 +266,39 @@ void publish() noexcept {
     std::memcpy(memory + kMediaStatusOffset + 12,
                 reinterpret_cast<const unsigned char*>(&status) + 12, sizeof(status) - 12);
     InterlockedExchange(slot, static_cast<LONG>(publication));
+
+    // Publish additive DLYAOS01 HDR tap / AOV status block in the free status tail.
+    const auto tap = hdr_tap::status();
+    std::uint64_t exr_written = 0, exr_failed = 0;
+    video::aov_exr_counts(exr_written, exr_failed);
+    MediaAovStatus aov_status{};
+    std::memcpy(aov_status.magic, "DLYAOS01", 8);
+    aov_status.sequence = publication;
+    aov_status.abi = kMediaAovStatusAbi;
+    aov_status.tap_state = tap.tap_state;
+    aov_status.tap_width = tap.tap_width;
+    aov_status.tap_height = tap.tap_height;
+    aov_status.tap_format = tap.tap_format;
+    aov_status.tap_point = tap.tap_point;
+    aov_status.proven_hdr = tap.proven_hdr ? 1u : 0u;
+    aov_status.has_non_finite = tap.has_non_finite ? 1u : 0u;
+    aov_status.hooks_installed = tap.hooks_installed ? 1u : 0u;
+    aov_status.tap_a_count = tap.tap_a_count;
+    aov_status.tap_b_count = tap.tap_b_count;
+    aov_status.scene_color_draws = tap.scene_color_draws;
+    aov_status.exr_frames_written = exr_written;
+    aov_status.exr_frames_failed = exr_failed;
+    aov_status.max_luminance = tap.max_luminance;
+    aov_status.fraction_gt_one = tap.fraction_gt_one;
+    wchar_t aov_msg[192]{};
+    MultiByteToWideChar(CP_UTF8, 0, tap.message, -1, aov_msg, 191);
+    copy_text(aov_status.status_message, aov_msg);
+    auto* aov_slot = reinterpret_cast<volatile LONG*>(memory + kMediaAovStatusOffset + 8);
+    InterlockedExchange(aov_slot, static_cast<LONG>(publication - 1));
+    std::memcpy(memory + kMediaAovStatusOffset, &aov_status, 8);
+    std::memcpy(memory + kMediaAovStatusOffset + 12,
+                reinterpret_cast<const unsigned char*>(&aov_status) + 12, sizeof(aov_status) - 12);
+    InterlockedExchange(aov_slot, static_cast<LONG>(publication));
 }
 }
 

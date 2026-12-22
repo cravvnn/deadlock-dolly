@@ -1,4 +1,5 @@
 #include "dolly_depth_scene.hpp"
+#include "dolly_hdr_tap.hpp"
 #include "dolly_render_class.hpp"
 #include "dolly_player_capture.hpp"
 #include <d3d11.h>
@@ -148,6 +149,10 @@ void select_white_target() noexcept {
     gRememberedTarget.compare_exchange_strong(expected, chosen, std::memory_order_relaxed);
 }
 void observe_draw(ID3D11DeviceContext* context) noexcept {
+    // Track pre-tonemap scene-linear RGBA16F independently of gWhiteTarget so
+    // gWhiteTarget latching on frame 1 never starves HDR capture.
+    if (hdr_tap::is_armed())
+        hdr_tap::observe_scene_draw(context);
     if (!gWhiteTarget.load(std::memory_order_relaxed)) {
         note_scene_color_target(context);
         select_white_target();
@@ -233,6 +238,8 @@ void STDMETHODCALLTYPE clear_rt(ID3D11DeviceContext* c, ID3D11RenderTargetView* 
                                 const FLOAT color[4]) {
     using Fn =
         void(STDMETHODCALLTYPE*)(ID3D11DeviceContext*, ID3D11RenderTargetView*, const FLOAT*);
+    if (hdr_tap::is_armed())
+        hdr_tap::observe_clear_rt(c, view);
     static const FLOAT white[4] = {1, 1, 1, 1};
     const FLOAT* use = color;
     if (gWhiteClear.load(std::memory_order_relaxed) &&
