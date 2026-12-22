@@ -1,0 +1,31 @@
+/* SPDX-License-Identifier: BSD-3-Clause */
+/* Static single-library OpenEXRCore configuration for Deadlock Dolly. */
+#ifndef INCLUDED_OPENEXR_CONFIG_H
+#define INCLUDED_OPENEXR_CONFIG_H 1
+#pragma once
+
+#define OPENEXR_VERSION_MAJOR 3
+#define OPENEXR_VERSION_MINOR 3
+#define OPENEXR_VERSION_PATCH 17
+#define OPENEXR_SOVERSION 32
+#define OPENEXR_VERSION_STRING "3.3.17"
+#define OPENEXR_PACKAGE_STRING "OpenEXR 3.3.17"
+#define OPENEXR_VERSION_RELEASE_TYPE ""
+#define OPENEXR_VERSION_EXTRA ""
+#define OPENEXR_LIB_VERSION_STRING "3.3.17"
+
+#define OPENEXR_VERSION_HEX \
+    (((OPENEXR_VERSION_MAJOR) << 24) | ((OPENEXR_VERSION_MINOR) << 16) | ((OPENEXR_VERSION_PATCH) << 8))
+
+#ifndef __has_attribute
+#    define __has_attribute(x) 0
+#endif
+
+#define OPENEXR_EXPORT
+#define OPENEXR_EXPORT_TYPE
+#define OPENEXR_EXPORT_ENUM
+#define OPENEXR_EXPORT_TEMPLATE_TYPE
+#define OPENEXR_EXPORT_EXTERN_TEMPLATE
+#define OPENEXR_EXPORT_TEMPLATE_INSTANCE
+
+#endif /* INCLUDED_OPENEXR_CONFIG_H */

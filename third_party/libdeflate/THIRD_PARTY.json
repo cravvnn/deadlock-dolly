@@ -1,0 +1,9 @@
+{
+  "name": "libdeflate",
+  "version": "v1.27",
+  "license": "MIT",
+  "source_url": "https://github.com/ebiggers/libdeflate",
+  "release_url": "https://github.com/ebiggers/libdeflate/releases/tag/v1.27",
+  "source_checkout_commit": "d168ceba9e89e6db03f463dfb0b05e1cf5dd2cf3",
+  "notes": "Unmodified pure-C compression sources vendored for static OpenEXRCore ZIP16/ZIPS encoding and decoding."
+}

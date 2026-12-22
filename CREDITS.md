@@ -43,6 +43,8 @@ The early workflow research is recorded in
 | --- | --- |
 | [Dear ImGui](https://github.com/ocornut/imgui), Omar Cornut and contributors, including the bundled [stb](https://github.com/nothings/stb) components | The native in-game editor, font rendering and supporting UI code. Dolly retains upstream licenses and records its local vendor patches. |
 | [MinHook](https://github.com/TsudaKageyu/minhook), Tsuda Kageyu and contributors | Native function hooking. |
+| [OpenEXRCore](https://github.com/AcademySoftwareFoundation/openexr), Academy Software Foundation and OpenEXR contributors (BSD-3-Clause) | Pure-C scene-linear HDR, multi-part AOV, ZIP16/PIZ, and tiled OpenEXR encoding and decoding. |
+| [libdeflate](https://github.com/ebiggers/libdeflate), Eric Biggers and contributors (MIT) | Fast lossless deflate/zlib compression backing OpenEXRCore ZIP16/ZIPS streams. |
 | [cvar-unhide-s2-citadel](https://github.com/Artemon121/cvar-unhide-s2-citadel), Artemon121 and upstream contributors | The console unlocker. Dolly bundles a locally modified build with pinned source and patch records; its retained MIT notice credits Saul Rennison. |
 | [DemoFile.Net](https://github.com/saul/demofile-net), Saul Rennison and contributors | Deadlock replay parsing for Dolly's player and kill-event index, through the `DemoFile.Game.Deadlock` package and DollyReplayIndex helper. |
 | [FFmpeg](https://ffmpeg.org/) and the [BtbN FFmpeg builds](https://github.com/BtbN/FFmpeg-Builds) | Video and audio encoding, decoding, depth-master and preview encoding, and other media operations. The Windows package uses a pinned LGPL shared build. |

@@ -23,6 +23,77 @@ endif()
 add_library(dolly_depth STATIC src/dolly_depth.cpp)
 target_include_directories(dolly_depth PUBLIC include)
 
+# Vendored pure-C libdeflate (MIT) and OpenEXRCore (BSD-3-Clause) under third_party/
+# for scene-linear HDR RGBA16F, multi-part AOV, ZIP16/PIZ, and tiled EXR output.
+set(DOLLY_LIBDEFLATE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../third_party/libdeflate")
+set(DOLLY_OPENEXR_CORE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../third_party/openexr_core")
+add_library(dolly_libdeflate STATIC
+    "${DOLLY_LIBDEFLATE_DIR}/lib/adler32.c"
+    "${DOLLY_LIBDEFLATE_DIR}/lib/crc32.c"
+    "${DOLLY_LIBDEFLATE_DIR}/lib/deflate_compress.c"
+    "${DOLLY_LIBDEFLATE_DIR}/lib/deflate_decompress.c"
+    "${DOLLY_LIBDEFLATE_DIR}/lib/gzip_compress.c"
+    "${DOLLY_LIBDEFLATE_DIR}/lib/gzip_decompress.c"
+    "${DOLLY_LIBDEFLATE_DIR}/lib/utils.c"
+    "${DOLLY_LIBDEFLATE_DIR}/lib/zlib_compress.c"
+    "${DOLLY_LIBDEFLATE_DIR}/lib/zlib_decompress.c"
+    "${DOLLY_LIBDEFLATE_DIR}/lib/x86/cpu_features.c"
+    "${DOLLY_LIBDEFLATE_DIR}/lib/arm/cpu_features.c")
+target_include_directories(dolly_libdeflate PUBLIC "${DOLLY_LIBDEFLATE_DIR}")
+if(MSVC)
+    target_compile_options(dolly_libdeflate PRIVATE /W0)
+endif()
+
+add_library(dolly_openexr_core STATIC
+    "${DOLLY_OPENEXR_CORE_DIR}/src/internal_rle.c"
+    "${DOLLY_OPENEXR_CORE_DIR}/src/internal_zip.c"
+    "${DOLLY_OPENEXR_CORE_DIR}/src/internal_pxr24.c"
+    "${DOLLY_OPENEXR_CORE_DIR}/src/internal_b44.c"
+    "${DOLLY_OPENEXR_CORE_DIR}/src/internal_b44_table.c"
+    "${DOLLY_OPENEXR_CORE_DIR}/src/internal_piz.c"
+    "${DOLLY_OPENEXR_CORE_DIR}/src/internal_dwa.c"
+    "${DOLLY_OPENEXR_CORE_DIR}/src/internal_huf.c"
+    "${DOLLY_OPENEXR_CORE_DIR}/src/attributes.c"
+    "${DOLLY_OPENEXR_CORE_DIR}/src/string.c"
+    "${DOLLY_OPENEXR_CORE_DIR}/src/string_vector.c"
+    "${DOLLY_OPENEXR_CORE_DIR}/src/float_vector.c"
+    "${DOLLY_OPENEXR_CORE_DIR}/src/channel_list.c"
+    "${DOLLY_OPENEXR_CORE_DIR}/src/opaque.c"
+    "${DOLLY_OPENEXR_CORE_DIR}/src/preview.c"
+    "${DOLLY_OPENEXR_CORE_DIR}/src/base.c"
+    "${DOLLY_OPENEXR_CORE_DIR}/src/context.c"
+    "${DOLLY_OPENEXR_CORE_DIR}/src/memory.c"
+    "${DOLLY_OPENEXR_CORE_DIR}/src/internal_structs.c"
+    "${DOLLY_OPENEXR_CORE_DIR}/src/part.c"
+    "${DOLLY_OPENEXR_CORE_DIR}/src/part_attr.c"
+    "${DOLLY_OPENEXR_CORE_DIR}/src/std_attr.c"
+    "${DOLLY_OPENEXR_CORE_DIR}/src/parse_header.c"
+    "${DOLLY_OPENEXR_CORE_DIR}/src/write_header.c"
+    "${DOLLY_OPENEXR_CORE_DIR}/src/chunk.c"
+    "${DOLLY_OPENEXR_CORE_DIR}/src/coding.c"
+    "${DOLLY_OPENEXR_CORE_DIR}/src/compression.c"
+    "${DOLLY_OPENEXR_CORE_DIR}/src/decoding.c"
+    "${DOLLY_OPENEXR_CORE_DIR}/src/encoding.c"
+    "${DOLLY_OPENEXR_CORE_DIR}/src/pack.c"
+    "${DOLLY_OPENEXR_CORE_DIR}/src/unpack.c"
+    "${DOLLY_OPENEXR_CORE_DIR}/src/validation.c"
+    "${DOLLY_OPENEXR_CORE_DIR}/src/debug.c")
+target_include_directories(dolly_openexr_core PUBLIC
+    "${DOLLY_OPENEXR_CORE_DIR}/src"
+    "${DOLLY_OPENEXR_CORE_DIR}/config")
+target_link_libraries(dolly_openexr_core PUBLIC dolly_libdeflate)
+if(MSVC)
+    target_compile_options(dolly_openexr_core PRIVATE /W0)
+    target_compile_definitions(dolly_openexr_core PRIVATE _CRT_SECURE_NO_WARNINGS)
+endif()
+
+add_library(dolly_exr_writer STATIC src/dolly_exr_writer.cpp)
+target_include_directories(dolly_exr_writer PUBLIC include)
+target_link_libraries(dolly_exr_writer PUBLIC dolly_openexr_core)
+if(MSVC)
+    target_compile_options(dolly_exr_writer PRIVATE /W4 /EHsc /permissive-)
+endif()
+
 add_library(dolly_map_grid STATIC src/dolly_map_grid.cpp)
 target_include_directories(dolly_map_grid PUBLIC include)
 if(WIN32)
@@ -129,6 +200,12 @@ if(BUILD_TESTING)
     add_executable(depth_tests tests/depth_tests.cpp)
     target_link_libraries(depth_tests PRIVATE dolly_depth)
     add_test(NAME native_depth_tests COMMAND depth_tests)
+    add_executable(exr_multichannel_tests tests/exr_multichannel_tests.cpp)
+    target_link_libraries(exr_multichannel_tests PRIVATE dolly_exr_writer)
+    if(MSVC)
+        target_compile_options(exr_multichannel_tests PRIVATE /W4 /EHsc /permissive-)
+    endif()
+    add_test(NAME native_exr_multichannel_tests COMMAND exr_multichannel_tests)
     add_executable(pattern_tests tests/pattern_tests.cpp)
     target_include_directories(pattern_tests PRIVATE include)
     add_test(NAME native_pattern_tests COMMAND pattern_tests)
