@@ -3,7 +3,6 @@
 #include <cmath>
 #include <cstring>
 #include <limits>
-#include <ostream>
 #include <string>
 #include <vector>
 
@@ -49,32 +48,6 @@ bool linearize_valid(const Projection& projection, double device_z, float& dista
         return false;
     distance = static_cast<float>(value);
     return distance > 0;
-}
-void append(std::string& out, std::uint64_t value, unsigned bytes = 4) {
-    for (unsigned i = 0; i < bytes; ++i)
-        out.push_back(static_cast<char>(value >> (8 * i)));
-}
-void floating(std::string& out, float value) {
-    static_assert(sizeof(float) == 4 && std::numeric_limits<float>::is_iec559,
-                  "OpenEXR requires IEEE 754 binary32");
-    std::uint32_t bits = 0;
-    std::memcpy(&bits, &value, 4);
-    append(out, bits);
-}
-void attribute(std::string& out, const char* name, const char* type, const std::string& data) {
-    out.append(name).push_back(0);
-    out.append(type).push_back(0);
-    append(out, data.size());
-    out.append(data);
-}
-void double_attribute(std::string& out, const char* name, double value) {
-    static_assert(sizeof(double) == 8 && std::numeric_limits<double>::is_iec559,
-                  "OpenEXR requires IEEE 754 binary64");
-    std::uint64_t bits = 0;
-    std::memcpy(&bits, &value, 8);
-    std::string data;
-    append(data, bits, 8);
-    attribute(out, name, "double", data);
 }
 }
 
@@ -244,66 +217,44 @@ bool preview(const float* source, std::size_t count, double near_distance, doubl
     return true;
 }
 
-bool write_exr(std::ostream& output, const Frame& frame, const float* pixels, std::size_t count) {
-    if (!dimensions(frame.width, frame.height) || !pixels ||
+bool write_exr(const std::string& utf8_path, const Frame& frame, const float* pixels,
+               std::size_t count, bool allow_overwrite, exr::Compression compression) {
+    if (utf8_path.empty() || !dimensions(frame.width, frame.height) || !pixels ||
         count != std::uint64_t(frame.width) * frame.height || !frame.projection.valid() ||
-        !std::isfinite(frame.replay_time) || frame.replay_time < 0 || output.tellp() != 0)
+        !std::isfinite(frame.replay_time) || frame.replay_time < 0)
         return false;
     for (std::size_t i = 0; i < count; ++i)
         if (!distance_value(pixels[i]))
             return false;
-    std::string header;
-    append(header, 20000630);
-    append(header, 2);
-    std::string channels("Z", 2);
-    append(channels, 2);
-    append(channels, 0);
-    append(channels, 1);
-    append(channels, 1);
-    channels.push_back(0);
-    attribute(header, "channels", "chlist", channels);
-    attribute(header, "compression", "compression", std::string(1, 0));
-    std::string window;
-    append(window, 0);
-    append(window, 0);
-    append(window, frame.width - 1);
-    append(window, frame.height - 1);
-    attribute(header, "dataWindow", "box2i", window);
-    attribute(header, "displayWindow", "box2i", window);
-    attribute(header, "lineOrder", "lineOrder", std::string(1, 0));
-    std::string one, center;
-    floating(one, 1);
-    floating(center, 0);
-    floating(center, 0);
-    attribute(header, "pixelAspectRatio", "float", one);
-    attribute(header, "screenWindowCenter", "v2f", center);
-    attribute(header, "screenWindowWidth", "float", one);
-    attribute(header, "dollySample", "string", std::to_string(frame.sample));
-    attribute(header, "dollyDepthUnits", "string", "positive camera-axis game units");
-    double_attribute(header, "dollyReplayTime", frame.replay_time);
-    attribute(header, "dollyCapturePTS100ns", "string", std::to_string(frame.capture_pts_100ns));
-    constexpr const char* names[] = {"dollyInverseZA", "dollyInverseZB", "dollyInverseZC",
-                                     "dollyInverseZD"};
-    for (unsigned i = 0; i < 4; ++i)
-        double_attribute(header, names[i], frame.projection.inverse_z[i]);
-    double_attribute(header, "dollyViewportMinZ", frame.projection.viewport_min);
-    double_attribute(header, "dollyViewportMaxZ", frame.projection.viewport_max);
-    header.push_back(0);
-    const auto first_row = std::uint64_t(header.size()) + std::uint64_t(frame.height) * 8;
-    const auto row_bytes = std::uint64_t(frame.width) * 4;
-    for (std::uint32_t y = 0; y < frame.height; ++y)
-        append(header, first_row + y * (row_bytes + 8), 8);
-    output.write(header.data(), static_cast<std::streamsize>(header.size()));
-    std::string row;
-    row.resize(static_cast<std::size_t>(row_bytes + 8));
-    static_assert(sizeof(float) == 4, "IEEE-754 32-bit float required for EXR scanlines");
-    for (std::uint32_t y = 0; y < frame.height && output; ++y) {
-        const std::uint32_t row_header[2] = {y, static_cast<std::uint32_t>(row_bytes)};
-        std::memcpy(row.data(), row_header, 8);
-        std::memcpy(row.data() + 8, pixels + std::size_t(y) * frame.width,
-                    static_cast<std::size_t>(row_bytes));
-        output.write(row.data(), static_cast<std::streamsize>(row.size()));
-    }
-    return bool(output);
+    static_assert(sizeof(float) == 4 && std::numeric_limits<float>::is_iec559,
+                  "OpenEXR requires IEEE 754 binary32");
+    exr::PartSpec part{};
+    part.width = frame.width;
+    part.height = frame.height;
+    part.compression = compression;
+    part.write_rec709_chromaticities = false;
+    exr::ChannelInput ch{};
+    ch.name = "Z";
+    ch.type = exr::PixelType::Float;
+    ch.data = pixels;
+    ch.x_stride = sizeof(float);
+    ch.y_stride = std::size_t(frame.width) * sizeof(float);
+    ch.perceptual_linear = false;
+    part.channels.push_back(std::move(ch));
+    part.string_attrs = {
+        {"dollySample", std::to_string(frame.sample)},
+        {"dollyDepthUnits", "positive camera-axis game units"},
+        {"dollyCapturePTS100ns", std::to_string(frame.capture_pts_100ns)},
+    };
+    part.double_attrs = {
+        {"dollyReplayTime", frame.replay_time},
+        {"dollyInverseZA", frame.projection.inverse_z[0]},
+        {"dollyInverseZB", frame.projection.inverse_z[1]},
+        {"dollyInverseZC", frame.projection.inverse_z[2]},
+        {"dollyInverseZD", frame.projection.inverse_z[3]},
+        {"dollyViewportMinZ", frame.projection.viewport_min},
+        {"dollyViewportMaxZ", frame.projection.viewport_max},
+    };
+    return exr::write_exr_file(utf8_path, {part}, nullptr, allow_overwrite);
 }
 }

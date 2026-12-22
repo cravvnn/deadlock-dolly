@@ -60,6 +60,18 @@ std::wstring filename(std::uint64_t index) {
         number.insert(0, 8 - number.size(), L'0');
     return number + L".exr";
 }
+std::string wide_to_utf8(const std::wstring& w) {
+    if (w.empty())
+        return {};
+    const int n = WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), nullptr, 0,
+                                      nullptr, nullptr);
+    if (n <= 0)
+        return {};
+    std::string out(static_cast<std::size_t>(n), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), out.data(), n, nullptr,
+                        nullptr);
+    return out;
+}
 }
 struct Sequence::Impl {
     std::wstring directory;
@@ -186,7 +198,7 @@ struct Sequence::Impl {
                 else
                     out << ",\n  \"master\": null";
                 if (write_exr)
-                    out << ",\n  \"exr\": \"exr/NNNNNNNN.exr single-channel Z FLOAT (+inf sky)\"";
+                    out << ",\n  \"exr\": \"exr/NNNNNNNN.exr single-channel Z FLOAT ZIP16 (+inf sky)\"";
                 else
                     out << ",\n  \"exr\": null";
                 out << ",\n  \"order\": \"zero-based encoded color frame index\","
@@ -307,10 +319,11 @@ bool Sequence::write(const RawFrame& raw, std::uint64_t pts) noexcept {
         if (s.write_exr) {
             auto metadata = frame;
             metadata.capture_pts_100ns = pts;
-            if (!s.file(s.exr_directory, filename(s.written), [&](std::ostream& out) {
-                    return write_exr(out, metadata, s.linear.data(), s.linear.size());
-                }))
-                return false;
+            const std::wstring full_wide = s.exr_directory + L"\\" + filename(s.written);
+            const std::string full_utf8 = wide_to_utf8(full_wide);
+            if (full_utf8.empty() ||
+                !write_exr(full_utf8, metadata, s.linear.data(), s.linear.size(), false))
+                return s.fail(ERROR_WRITE_FAULT);
         }
         if (s.camera_records.size() < Impl::kCameraRecordLimit)
             s.camera_records.push_back(

@@ -3,9 +3,9 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <limits>
-#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -17,13 +17,6 @@ void require(bool condition, const char* message) {
 }
 void close_to(float actual, double expected, const char* message) {
     require(std::abs(actual - expected) <= std::abs(expected) * 1e-6, message);
-}
-std::uint32_t read32(const std::string& data, std::size_t at) {
-    require(at + 4 <= data.size(), "Truncated EXR integer");
-    std::uint32_t value = 0;
-    for (unsigned i = 0; i < 4; ++i)
-        value |= std::uint32_t(static_cast<unsigned char>(data[at + i])) << (8 * i);
-    return value;
 }
 }
 
@@ -292,55 +285,71 @@ int main(int argc, char** argv) {
         require(!preview(master.data(), master.size(), 21, 7, gray.data()),
                 "Invalid preview range accepted");
 
+        namespace fs = std::filesystem;
+        const auto tmp_dir = fs::temp_directory_path() / "dolly_depth_exr_zip16_test";
+        fs::remove_all(tmp_dir);
+        fs::create_directories(tmp_dir);
+        const auto exr_path = (tmp_dir / "master.exr").u8string();
+
         Frame frame{3, 2, 9007199254740993ULL, 123.125, captured};
-        std::ostringstream output(std::ios::out | std::ios::binary);
-        require(write_exr(output, frame, master.data(), master.size()), "EXR write failed");
-        const auto bytes = output.str();
-        require(read32(bytes, 0) == 20000630 && read32(bytes, 4) == 2, "Invalid EXR magic/version");
-        std::size_t at = 8;
-        bool channel = false, sample = false;
-        while (bytes.at(at)) {
-            const auto end = bytes.find('\0', at);
-            const auto name = bytes.substr(at, end - at);
-            at = bytes.find('\0', end + 1) + 1;
-            const auto size = read32(bytes, at);
-            at += 4;
-            if (name == "channels") {
-                channel = true;
-                require(bytes.substr(at, 2) == std::string("Z", 2) && read32(bytes, at + 2) == 2,
-                        "Depth is not a 32-bit float Z channel");
-            }
-            if (name == "dollySample") {
-                sample = true;
-                require(bytes.substr(at, size) == "9007199254740993", "Sample ID lost precision");
-            }
-            at += size;
+        require(write_exr(exr_path, frame, master.data(), master.size(), false),
+                "ZIP16 EXR write failed");
+        require(!write_exr(exr_path, frame, master.data(), master.size(), false),
+                "Existing depth EXR overwritten despite allow_overwrite=false");
+        int part_count = 0;
+        dolly::exr::ReadPart part;
+        std::string err;
+        require(dolly::exr::query_exr_part_count(exr_path, part_count, &err) && part_count == 1 &&
+                    dolly::exr::read_exr_part(exr_path, 0, part, &err),
+                "ZIP16 depth EXR read back failed");
+        require(part.width == 3 && part.height == 2 &&
+                    part.compression == dolly::exr::Compression::Zip && !part.has_chromaticities,
+                "Depth EXR must be single-part ZIP16 without chromaticities");
+        const auto* zch = part.find_channel("Z");
+        require(zch != nullptr && zch->type == dolly::exr::PixelType::Float &&
+                    zch->float_pixels.size() == master.size(),
+                "Depth is not a 32-bit float Z channel");
+        for (std::size_t i = 0; i < master.size(); ++i) {
+            std::uint32_t expected_bits = 0, actual_bits = 0;
+            std::memcpy(&expected_bits, &master[i], 4);
+            std::memcpy(&actual_bits, &zch->float_pixels[i], 4);
+            require(actual_bits == expected_bits, "ZIP16 EXR changed a float Z sample");
         }
-        require(channel && sample, "Depth metadata missing");
-        ++at;
-        for (unsigned y = 0; y < 2; ++y) {
-            const auto offset = std::uint64_t(read32(bytes, at + y * 8)) |
-                                (std::uint64_t(read32(bytes, at + y * 8 + 4)) << 32);
-            require(read32(bytes, offset) == y && read32(bytes, offset + 4) == 12,
-                    "EXR scanline table points to wrong data");
-            for (unsigned x = 0; x < 3; ++x) {
-                const auto bits = read32(bytes, offset + 8 + x * 4);
-                std::uint32_t expected = 0;
-                std::memcpy(&expected, &master[y * 3 + x], 4);
-                require(bits == expected, "EXR changed a float sample");
+        std::string sample_attr;
+        double replay_attr = 0.0;
+        require(part.find_string_attr("dollySample", sample_attr) &&
+                    sample_attr == "9007199254740993",
+                "Sample ID lost precision");
+        require(part.find_double_attr("dollyReplayTime", replay_attr) && replay_attr == 123.125,
+                "Replay time metadata missing");
+
+        // Verify meaningful ZIP16 compression on a realistic 256x256 smooth depth + sky frame.
+        std::vector<float> smooth(256u * 256u);
+        for (unsigned y = 0; y < 256; ++y) {
+            for (unsigned x = 0; x < 256; ++x) {
+                smooth[y * 256u + x] =
+                    y < 64 ? std::numeric_limits<float>::infinity() : (100.0f + float(y) * 4.0f + float(x) * 0.25f);
             }
         }
-        std::ostringstream invalid;
-        require(!write_exr(invalid, frame, master.data(), 5) && invalid.str().empty(),
-                "Invalid frame wrote a partial header");
-        std::ostringstream failed;
-        failed.setstate(std::ios::badbit);
-        require(!write_exr(failed, frame, master.data(), master.size()), "Stream failure ignored");
+        Frame big_frame{256, 256, 42, 2.5, captured};
+        const auto big_path = (tmp_dir / "smooth_256.exr").u8string();
+        require(write_exr(big_path, big_frame, smooth.data(), smooth.size(), false),
+                "256x256 ZIP16 EXR write failed");
+        const auto compressed_bytes = fs::file_size(tmp_dir / "smooth_256.exr");
+        const auto raw_bytes = std::uint64_t(256) * 256 * 4;
+        require(compressed_bytes < raw_bytes / 2,
+                "ZIP16 depth EXR did not compress realistic depth frame below 50% of raw size");
+
+        const auto bad_path = (tmp_dir / "bad.exr").u8string();
+        require(!write_exr(bad_path, frame, master.data(), 5, false) && !fs::exists(tmp_dir / "bad.exr"),
+                "Invalid frame wrote a partial EXR");
+        require(!write_exr("", frame, master.data(), master.size(), false),
+                "Empty path accepted");
         if (argc == 2) {
-            std::ofstream fixture(argv[1], std::ios::out | std::ios::binary);
-            require(write_exr(fixture, frame, master.data(), master.size()),
+            require(write_exr(argv[1], frame, master.data(), master.size(), true),
                     "Fixture write failed");
         }
+        fs::remove_all(tmp_dir);
         if (argc == 3 && std::string(argv[1]) == "--per-view") {
             std::ifstream capture(argv[2], std::ios::binary);
             const std::vector<char> raw((std::istreambuf_iterator<char>(capture)), {});

@@ -42,6 +42,7 @@ struct PartSpec {
     std::vector<ChannelInput> channels;
     std::vector<std::pair<std::string, std::string>> string_attrs;
     std::vector<std::pair<std::string, float>> float_attrs;
+    std::vector<std::pair<std::string, double>> double_attrs;
     bool write_rec709_chromaticities = true;
 };
 
@@ -75,16 +76,19 @@ struct ReadPart {
     std::vector<ReadChannel> channels;
     std::vector<std::pair<std::string, std::string>> string_attrs;
     std::vector<std::pair<std::string, float>> float_attrs;
+    std::vector<std::pair<std::string, double>> double_attrs;
 
     const ReadChannel* find_channel(const std::string& channel_name) const noexcept;
     bool find_string_attr(const std::string& attr_name, std::string& out) const;
     bool find_float_attr(const std::string& attr_name, float& out) const;
+    bool find_double_attr(const std::string& attr_name, double& out) const;
 };
 
 // Write a single-part or multi-part scanline OpenEXR file atomically.
 bool write_exr_file(const std::string& utf8_path,
                     const std::vector<PartSpec>& parts,
-                    std::string* error_out = nullptr);
+                    std::string* error_out = nullptr,
+                    bool allow_overwrite = true);
 
 // Convenience writer for interleaved R16G16B16A16_FLOAT images (Beauty, Players, Normals, Emission, Shadows).
 bool write_rgba16f_exr(const std::string& utf8_path,

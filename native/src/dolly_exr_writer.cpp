@@ -92,6 +92,7 @@ bool apply_common_part_attrs(exr_context_t ctx,
                              int part_index,
                              const std::vector<std::pair<std::string, std::string>>& string_attrs,
                              const std::vector<std::pair<std::string, float>>& float_attrs,
+                             const std::vector<std::pair<std::string, double>>& double_attrs,
                              bool write_rec709,
                              const ErrorCapture& cap,
                              std::string* error_out) {
@@ -127,10 +128,35 @@ bool apply_common_part_attrs(exr_context_t ctx,
             return false;
         }
     }
+    for (const auto& kv : double_attrs) {
+        if (kv.first.empty()) continue;
+        exr_result_t rc = exr_attr_set_double(ctx, part_index, kv.first.c_str(), kv.second);
+        if (rc != EXR_ERR_SUCCESS) {
+            set_error(error_out, cap, "exr_attr_set_double", rc);
+            return false;
+        }
+    }
     return true;
 }
 
-bool atomic_replace_utf8(const std::string& src_utf8, const std::string& dst_utf8, std::string* error_out) {
+bool path_exists_utf8(const std::string& utf8_path) noexcept {
+#ifdef _WIN32
+    if (utf8_path.empty()) return false;
+    const int n = MultiByteToWideChar(CP_UTF8, 0, utf8_path.data(), static_cast<int>(utf8_path.size()), nullptr, 0);
+    if (n <= 0) return false;
+    std::wstring w(static_cast<std::size_t>(n), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, utf8_path.data(), static_cast<int>(utf8_path.size()), w.data(), n);
+    return GetFileAttributesW(w.c_str()) != INVALID_FILE_ATTRIBUTES;
+#else
+    std::error_code ec;
+    return std::filesystem::exists(std::filesystem::u8path(utf8_path), ec);
+#endif
+}
+
+bool atomic_replace_utf8(const std::string& src_utf8,
+                         const std::string& dst_utf8,
+                         std::string* error_out,
+                         bool allow_overwrite = true) {
 #ifdef _WIN32
     auto to_wide = [](const std::string& s) -> std::wstring {
         if (s.empty()) return {};
@@ -142,14 +168,21 @@ bool atomic_replace_utf8(const std::string& src_utf8, const std::string& dst_utf
     };
     const std::wstring wsrc = to_wide(src_utf8);
     const std::wstring wdst = to_wide(dst_utf8);
-    if (!MoveFileExW(wsrc.c_str(), wdst.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
-        if (error_out) *error_out = "MoveFileExW failed publishing EXR file";
+    const DWORD flags = MOVEFILE_WRITE_THROUGH | (allow_overwrite ? MOVEFILE_REPLACE_EXISTING : 0u);
+    if (!MoveFileExW(wsrc.c_str(), wdst.c_str(), flags)) {
+        if (error_out) *error_out = allow_overwrite ? "MoveFileExW failed publishing EXR file"
+                                                    : "Destination EXR already exists or cannot be published";
         DeleteFileW(wsrc.c_str());
         return false;
     }
     return true;
 #else
     std::error_code ec;
+    if (!allow_overwrite && std::filesystem::exists(std::filesystem::u8path(dst_utf8), ec)) {
+        if (error_out) *error_out = "Destination EXR already exists";
+        std::filesystem::remove(std::filesystem::u8path(src_utf8), ec);
+        return false;
+    }
     std::filesystem::rename(std::filesystem::u8path(src_utf8), std::filesystem::u8path(dst_utf8), ec);
     if (ec) {
         if (error_out) *error_out = ec.message();
@@ -254,11 +287,26 @@ bool ReadPart::find_float_attr(const std::string& attr_name, float& out) const {
     return false;
 }
 
+bool ReadPart::find_double_attr(const std::string& attr_name, double& out) const {
+    for (const auto& kv : double_attrs) {
+        if (kv.first == attr_name) {
+            out = kv.second;
+            return true;
+        }
+    }
+    return false;
+}
+
 bool write_exr_file(const std::string& utf8_path,
                     const std::vector<PartSpec>& parts,
-                    std::string* error_out) {
+                    std::string* error_out,
+                    bool allow_overwrite) {
     if (utf8_path.empty() || parts.empty()) {
         if (error_out) *error_out = "EXR path and parts list must be non-empty";
+        return false;
+    }
+    if (!allow_overwrite && path_exists_utf8(utf8_path)) {
+        if (error_out) *error_out = "Destination EXR already exists";
         return false;
     }
     for (std::size_t i = 0; i < parts.size(); ++i) {
@@ -331,7 +379,7 @@ bool write_exr_file(const std::string& utf8_path,
             }
         }
         if (!apply_common_part_attrs(guard.ctx, part_index, p.string_attrs, p.float_attrs,
-                                     p.write_rec709_chromaticities, cap, error_out)) {
+                                     p.double_attrs, p.write_rec709_chromaticities, cap, error_out)) {
             return false;
         }
     }
@@ -421,7 +469,7 @@ bool write_exr_file(const std::string& utf8_path,
         return false;
     }
     guard.temp_cleanup.clear();
-    return atomic_replace_utf8(temp_path, utf8_path, error_out);
+    return atomic_replace_utf8(temp_path, utf8_path, error_out, allow_overwrite);
 }
 
 bool write_rgba16f_exr(const std::string& utf8_path,
@@ -579,7 +627,7 @@ bool TiledExrWriter::open(const std::string& utf8_path,
             return false;
         }
     }
-    if (!apply_common_part_attrs(impl_->ctx, impl_->part_index, string_attrs, float_attrs,
+    if (!apply_common_part_attrs(impl_->ctx, impl_->part_index, string_attrs, float_attrs, {},
                                  write_rec709_chromaticities, impl_->cap, error_out)) {
         abort();
         return false;
@@ -827,6 +875,8 @@ bool read_exr_part(const std::string& utf8_path,
                     attr->name, std::string(attr->string->str, static_cast<std::size_t>(attr->string->length)));
             } else if (attr->type == EXR_ATTR_FLOAT) {
                 out.float_attrs.emplace_back(attr->name, attr->f);
+            } else if (attr->type == EXR_ATTR_DOUBLE) {
+                out.double_attrs.emplace_back(attr->name, attr->d);
             }
         }
     }

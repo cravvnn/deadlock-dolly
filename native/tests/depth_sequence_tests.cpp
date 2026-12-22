@@ -59,10 +59,22 @@ int main() {
         const auto first = contents(directory / "exr" / "00000000.exr");
         require(first.size() > 200 && first.find("dollyCapturePTS100ns") != std::string::npos,
                 "EXR capture timestamp missing");
+        {
+            int part_count = 0;
+            dolly::exr::ReadPart part;
+            std::string err;
+            const auto first_path = (directory / "exr" / "00000000.exr").u8string();
+            require(dolly::exr::query_exr_part_count(first_path, part_count, &err) &&
+                        part_count == 1 && dolly::exr::read_exr_part(first_path, 0, part, &err) &&
+                        part.compression == dolly::exr::Compression::Zip &&
+                        part.find_channel("Z") != nullptr,
+                    "Depth sequence EXR did not write lossless ZIP16 float32 Z");
+        }
         const auto manifest = contents(directory / "manifest.json");
         require(manifest.find("\"frames\": 2") != std::string::npos &&
-                    manifest.find("\"complete\": true") != std::string::npos,
-                "Manifest frame count missing");
+                    manifest.find("\"complete\": true") != std::string::npos &&
+                    manifest.find("ZIP16") != std::string::npos,
+                "Manifest frame count or ZIP16 marker missing");
         require(manifest.find("depth.mov") != std::string::npos &&
                     manifest.find("8192") != std::string::npos,
                 "Depth master mapping missing");

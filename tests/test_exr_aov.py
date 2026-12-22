@@ -703,6 +703,34 @@ class SchemaV29AndVideoOptionsTests(unittest.TestCase):
                 editor_dispatch.dispatch(
                     app, {"action": "set_video_aov", "value": bad_val, "pose": [0.0] * 7}, None, publish=pub)
 
+    def test_depth_exr_reads_zip16_zips_and_legacy_uncompressed_losslessly(self):
+        from dolly import depth_exr, exr_io
+
+        h, w = 40, 48
+        z = np.full((h, w), np.inf, dtype=np.float32)
+        ys, xs = np.mgrid[10:h, 0:w]
+        z[10:, :] = (120.0 + ys * 5.25 + xs * 0.5).astype(np.float32)
+        with tempfile.TemporaryDirectory() as td:
+            td_p = Path(td)
+            sizes: dict[str, int] = {}
+            for comp in ("none", "zips", "zip"):
+                p = td_p / f"depth_{comp}.exr"
+                exr_io.write_exr(p, {"Z": z}, compression=comp, write_rec709=False)
+                sizes[comp] = p.stat().st_size
+                got = depth_exr.read_distances(p)
+                self.assertEqual(got.dtype, np.float32)
+                np.testing.assert_array_equal(got.view("<u4"), z.view("<u4"))
+            # ZIP16 compresses realistic smooth depth + sky dramatically smaller than uncompressed.
+            self.assertLess(sizes["zip"], sizes["none"] * 0.5)
+
+            # Corrupt compressed payload must raise DepthExrError cleanly.
+            bad = bytearray((td_p / "depth_zip.exr").read_bytes())
+            bad[-4:] = b"\x00\xFF\x00\xFF"
+            bad_p = td_p / "corrupt_zip.exr"
+            bad_p.write_bytes(bytes(bad))
+            with self.assertRaises(depth_exr.DepthExrError):
+                depth_exr.read_distances(bad_p)
+
 
 if __name__ == "__main__":
     unittest.main()

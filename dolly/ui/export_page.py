@@ -48,7 +48,7 @@ AOV_INFO = ("Scene-linear 16-bit half-float OpenEXR passes captured pre-tonemap 
 AOV_NORMAL_CHOICES = ("Off", "World Normals (mat_debug)", "Depth Normals (0-pass)")
 AOV_COMPRESSION_CHOICES = ("ZIP16", "ZIPS", "None")
 DEPTH_INFO = ("Depth and its extra passes use 100% render scale; your scale is restored afterward. "
-              "This can make export slower.")
+              "EXR sequences write lossless ZIP16-compressed 32-bit float Z OpenEXR frames.")
 PLAYERS_ALPHA_INFO = ("Exports players.mov in Apple ProRes 4444 (ap4h) with straight alpha transparency. "
                       "Open in After Effects, Premiere Pro, DaVinci Resolve, Blender, or VLC "
                       "(Windows Media Player does not decode ProRes 4444).")

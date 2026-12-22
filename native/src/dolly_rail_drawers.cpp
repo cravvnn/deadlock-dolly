@@ -10569,6 +10569,8 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                 k::VGap(10);
                 check("EXR sequence (float)", s.video_depth_exr, EditorAction::SetVideoDepthExr,
                       !s.video_depth);
+                k::ItemTooltip("Lossless ZIP16-compressed 32-bit float Z depth OpenEXR sequence "
+                               "(2x-4x smaller than uncompressed, bit-for-bit lossless).");
                 if (!s.video_depth) {
                     k::VGap(4);
                     k::BeginRow(18, 0);

@@ -1,11 +1,11 @@
 """Reader for the depth sequence's OpenEXR frames (single-channel float Z).
 
-The native depth writer produces a minimal, standard single-part scanline
-OpenEXR: exactly one FLOAT channel named ``Z``, no compression, increasing
-line order, little-endian, values are positive camera-axis distances. FFmpeg
-cannot decode this shape ("Not yet implemented in FFmpeg"), so Dolly reads its
-own frames directly instead of guessing at third-party conversions. Only that
-exact shape is accepted; anything else fails with ``DepthExrError``.
+The native depth writer produces a standard single-part scanline OpenEXR with
+exactly one 32-bit FLOAT channel named ``Z``, lossless ZIP16 compression
+(OpenEXRCore + libdeflate), increasing line order, and positive camera-axis
+distances. Legacy uncompressed (``NONE``) and ``ZIPS`` depth EXRs are also
+accepted for backwards compatibility. Anything outside that exact shape fails
+with ``DepthExrError``.
 """
 
 from __future__ import annotations
@@ -80,8 +80,8 @@ def read_distances(path) -> np.ndarray:
             line_order = payload[0] if payload else None
     if channels is None or data_window is None:
         raise DepthExrError("missing channels or dataWindow")
-    if compression != 0:
-        raise DepthExrError("only uncompressed depth frames are supported")
+    if compression not in (0, 2, 3):
+        raise DepthExrError("only uncompressed, ZIPS, and ZIP16 depth frames are supported")
     if line_order != 0:
         raise DepthExrError("only increasing line order is supported")
     if (len(channels) != 19 or channels[:2] != b"Z\0" or channels[-1] != 0
@@ -92,6 +92,35 @@ def read_distances(path) -> np.ndarray:
     width, height = x_max - x_min + 1, y_max - y_min + 1
     if width <= 0 or height <= 0 or width * height > 64 * 1024 * 1024:
         raise DepthExrError("unsupported frame dimensions")
+    if compression in (2, 3):
+        from . import exr_io
+        lines_per_chunk = 16 if compression == 3 else 1
+        chunk_count = (height + lines_per_chunk - 1) // lines_per_chunk
+        table_end = offset + 8 * chunk_count
+        if table_end > len(data):
+            raise DepthExrError("truncated scanline table")
+        offsets = np.frombuffer(data, dtype="<u8", count=chunk_count, offset=offset)
+        rows = np.empty((height, width), dtype=np.float32)
+        for index in range(chunk_count):
+            chunk_offset = int(offsets[index])
+            if chunk_offset < table_end or chunk_offset + 8 > len(data):
+                raise DepthExrError("scanline offset out of range")
+            y, packed_size = struct.unpack_from("<2i", data, chunk_offset)
+            expected_y = y_min + index * lines_per_chunk
+            lines_here = min(lines_per_chunk, height - index * lines_per_chunk)
+            if y != expected_y or packed_size < 0 or chunk_offset + 8 + packed_size > len(data):
+                raise DepthExrError("unexpected scanline shape")
+            expected_bytes = lines_here * width * 4
+            try:
+                raw_block = exr_io._zip_decompress_block(
+                    data[chunk_offset + 8:chunk_offset + 8 + packed_size],
+                    expected_bytes,
+                )
+            except exr_io.ExrError as exc:
+                raise DepthExrError(str(exc)) from exc
+            block = np.frombuffer(raw_block, dtype="<f4").reshape(lines_here, width)
+            rows[index * lines_per_chunk:index * lines_per_chunk + lines_here] = block
+        return rows
     table_end = offset + 8 * height
     if table_end > len(data):
         raise DepthExrError("truncated scanline table")

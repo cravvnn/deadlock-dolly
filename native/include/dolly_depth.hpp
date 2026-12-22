@@ -1,9 +1,10 @@
 #pragma once
 #include "dolly_depth_viewport.hpp"
+#include "dolly_exr_writer.hpp"
 #include <array>
 #include <cstddef>
 #include <cstdint>
-#include <iosfwd>
+#include <string>
 
 namespace dolly::depth {
 // The inverse projection's lower-right 2x2, as supplied by the scene's
@@ -40,8 +41,10 @@ struct Frame {
     std::uint64_t capture_pts_100ns = 0;
     DepthViewportRect viewport{};
 };
-// Standard single-part scanline OpenEXR, one 32-bit FLOAT Z channel, without
-// lossy conversion or compression. Call only on an output worker. The stream
-// must be empty at offset zero; file creation/finalization belongs to its owner.
-bool write_exr(std::ostream& output, const Frame& frame, const float* pixels, std::size_t count);
+// Lossless ZIP16-compressed single-part scanline OpenEXR, one 32-bit FLOAT Z
+// channel, written atomically via OpenEXRCore + libdeflate. Call only on an
+// output worker; fails without overwriting when allow_overwrite is false.
+bool write_exr(const std::string& utf8_path, const Frame& frame, const float* pixels,
+               std::size_t count, bool allow_overwrite = false,
+               exr::Compression compression = exr::Compression::Zip);
 }
