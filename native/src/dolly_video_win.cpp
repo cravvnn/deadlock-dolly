@@ -151,7 +151,9 @@ struct Session {
     bool aov_proven_hdr = false;
     bool aov_dir_ready = false;
     bool aov_needs_hdr_tap() const noexcept {
-        return (aov_mask & (aov::kMaskBeautyHdr | aov::kMaskNormalWs | aov::kMaskEmission)) != 0;
+        return (aov_mask &
+                (aov::kMaskBeautyHdr | aov::kMaskNormalWs | aov::kMaskEmission |
+                 aov::kMaskShadows)) != 0;
     }
     bool shot_only = false;
     bool white_clear = false;
@@ -805,6 +807,7 @@ bool write_aov_exr_frame(Session& s, const CpuFrame& frame) noexcept {
         const char* tap_name = (frame.hdr.tap_point == hdr_tap::TapPoint::TapB) ? "tap_b" : "tap_a";
         const char* aov_kind = (s.aov_mask & aov::kMaskNormalWs)   ? "normal_ws"
                              : (s.aov_mask & aov::kMaskEmission)   ? "emission"
+                             : (s.aov_mask & aov::kMaskShadows)    ? "unshadowed"
                                                                    : "beauty";
 
         std::vector<std::pair<std::string, std::string>> str_attrs = {
@@ -1671,6 +1674,15 @@ void encode_ffmpeg(std::shared_ptr<Session> s) noexcept {
     }
     if (created && (!finalized || cancelled) && !keep_unfinished)
         DeleteFileW(s->staging.c_str());
+    if (s->aov_needs_hdr_tap() && (!finalized || cancelled) && !keep_unfinished && !s->aov_dir.empty()) {
+        const std::uint64_t n = s->aov_written.load(std::memory_order_relaxed);
+        for (std::uint64_t i = 1; i <= n; ++i) {
+            wchar_t fname[64]{};
+            std::swprintf(fname, 64, L"frame_%06llu.exr", static_cast<unsigned long long>(i));
+            DeleteFileW((s->aov_dir + L"\\" + fname).c_str());
+        }
+        DeleteFileW((s->aov_dir + L"\\aov_manifest.json").c_str());
+    }
     if (created && finalized && !cancelled && SUCCEEDED(s->error.load()))
         publish_take(*s);
     if (finalized && !cancelled && SUCCEEDED(s->error.load())) {
@@ -1880,6 +1892,15 @@ void encode(std::shared_ptr<Session> s) noexcept {
     }
     if (created && (!finalized || cancelled))
         DeleteFileW(s->staging.c_str());
+    if (s->aov_needs_hdr_tap() && (!finalized || cancelled) && !s->aov_dir.empty()) {
+        const std::uint64_t n = s->aov_written.load(std::memory_order_relaxed);
+        for (std::uint64_t i = 1; i <= n; ++i) {
+            wchar_t fname[64]{};
+            std::swprintf(fname, 64, L"frame_%06llu.exr", static_cast<unsigned long long>(i));
+            DeleteFileW((s->aov_dir + L"\\" + fname).c_str());
+        }
+        DeleteFileW((s->aov_dir + L"\\aov_manifest.json").c_str());
+    }
     if (created && finalized && !cancelled && SUCCEEDED(s->error.load()))
         publish_take(*s);
     if (finalized && !cancelled && SUCCEEDED(s->error.load())) {
@@ -2072,6 +2093,9 @@ bool start(const Options& options) noexcept {
         }
         if (next->aov_needs_hdr_tap() && next->aov_dir.empty())
             return false;
+        if (next->aov_needs_hdr_tap() &&
+            (next->aov_tile_size != 0 || (next->aov_flags & aov::kFlagTiledExr) != 0))
+            return false;
         next->shot_only = options.shot_only;
         next->white_clear = options.white_clear;
         next->camera_enabled = options.camera_track;
@@ -2079,6 +2103,8 @@ bool start(const Options& options) noexcept {
         next->max_frames = options.max_frames;
         next->shutter = shutter::plan(options.shutter_samples, angle);
         next->shutter_angle = angle;
+        if (next->shutter.active() && next->aov_needs_hdr_tap())
+            return false;
         if (options.camera_only)
             next->camera_trace.reserve(options.max_frames);
         if (options.ffmpeg)
@@ -2549,7 +2575,7 @@ void capture_sub_frame(Session& s, ID3D11Device* device, ID3D11DeviceContext* co
 }
 void capture(IDXGISwapChain* swapchain, ID3D11Device* device, ID3D11DeviceContext* context,
              const depth::SceneFrame* scene, double replay_time, bool native_clock,
-             const hdr_tap::CapturedFrame* hdr) noexcept {
+             hdr_tap::CapturedFrame* hdr) noexcept {
     gCaptureAttempts.fetch_add(1, std::memory_order_relaxed);
     if (!swapchain || !device || !context)
         return;
@@ -2910,7 +2936,7 @@ void capture(IDXGISwapChain* swapchain, ID3D11Device* device, ID3D11DeviceContex
                  L"rather than substituting SDR.");
             return;
         }
-        slot.hdr = *hdr;
+        slot.hdr = std::move(*hdr);
     }
     copy_backbuffer(context, slot, backbuffer.p, desc);
     if (timing)

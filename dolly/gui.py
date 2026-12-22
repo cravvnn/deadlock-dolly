@@ -2233,10 +2233,20 @@ class DollyApp:
             self.video_depth_exr.set(False)
 
     def _layer_toggled(self):
-        # Layer takes must align with the color take frame for frame, which
-        # only the fixed-step engine pacing guarantees.
+        # Layer and multi-pass AOV takes must align with the color take frame
+        # for frame, which only fixed-step engine pacing guarantees.
+        if getattr(self, "_refreshing_aov", False):
+            return
+        aov_normal = getattr(self, "video_aov_normal_mode", None)
+        aov_multipass = (
+            bool(getattr(self, "video_aov_players_hdr", None) and self.video_aov_players_hdr.get())
+            or bool(getattr(self, "video_aov_emission", None) and self.video_aov_emission.get())
+            or bool(getattr(self, "video_aov_shadows", None) and self.video_aov_shadows.get())
+            or (aov_normal is not None and aov_normal.get() != "Off")
+        )
         if (self.video_layer_world.get() or self.video_layer_players.get()
-                or self.video_layer_effects.get() or self.video_layer_sky.get()):
+                or self.video_layer_effects.get() or self.video_layer_sky.get()
+                or aov_multipass):
             self.video_fixed_step.set(True)
         if not self.video_layer_world.get():
             self.video_clean_world_plate.set(False)
@@ -2474,13 +2484,16 @@ class DollyApp:
             queue.append((name, "black"))
             if name == "effects":
                 queue.append((name, "white"))
-        if options.aov_profile.normal_mode == "normal_ws":
-            queue.append(("aov", "normal_ws"))
-        if options.aov_profile.emission:
-            queue.append(("aov", "emission"))
-        if options.aov_profile.shadows:
-            queue.append(("aov", "unshadowed"))
-        self._base_capture = options if (options.layers or queue or options.aov_profile.any_enabled()) else None
+        aov_prof = getattr(options, "aov_profile", None)
+        if aov_prof is not None:
+            if aov_prof.normal_mode == "normal_ws":
+                queue.append(("aov", "normal_ws"))
+            if aov_prof.emission:
+                queue.append(("aov", "emission"))
+            if aov_prof.shadows:
+                queue.append(("aov", "unshadowed"))
+        has_aov = bool(aov_prof is not None and aov_prof.any_enabled())
+        self._base_capture = options if (options.layers or queue or has_aov) else None
         self._layer_queue = queue
         self._active_layer_take = None
         self._publish_post_fx_hold()
@@ -2680,6 +2693,14 @@ class DollyApp:
         except (RuntimeError, ValueError, OSError) as exc:
             if strict:
                 errors.append("matte settings: " + str(exc))
+        aov_session = getattr(self.controller, "_aov_pass_session", None)
+        if aov_session is not None and aov_session.has_pending_state():
+            try:
+                aov_session.restore_all(release_render_scale=True)
+            except (RuntimeError, ValueError, OSError) as exc:
+                LOG.warning("AOV pass settings could not all be restored: %s", exc)
+                if strict:
+                    errors.append("AOV pass settings: " + str(exc))
         try:
             self.controller.reset_layer_modes()
         except (RuntimeError, ValueError, OSError) as exc:
@@ -2692,6 +2713,7 @@ class DollyApp:
     def _clear_layer_pipeline(self):
         self.layer_pipeline.clear()
         self._bone_take_project = None
+        self._pending_aov_finalize = None
         screenshot_ui.abandon(self)
         self._publish_post_fx_hold()
 
@@ -2798,25 +2820,31 @@ class DollyApp:
         return AOV_PROFILE_DEFAULT if profile.is_default() else profile.validate()
 
     def _finalize_layered_take(self, base):
-        aov_session = getattr(getattr(self, "controller", None), "_aov_pass_session", None)
-        if aov_session is not None:
-            try:
-                aov_session.restore_all(release_render_scale=True)
-            except Exception as exc:  # noqa: BLE001
-                LOG.warning("AOV pass restoration warning at finalize: %s", exc)
         aov_profile = getattr(base, "aov_profile", None)
         if aov_profile is not None and aov_profile.any_enabled():
-            try:
-                from . import aov_export
-                aov_export.finalize_take_aovs(
-                    base.path.with_suffix(""), aov_profile, log=self._log
-                )
-            except Exception as exc:  # noqa: BLE001 - report clearly without losing color take
-                LOG.exception("AOV post-processing failed")
-                self._log("AOV post-processing failed: " + str(exc))
+            # Heavy EXR derivation / multi-part packing and console restoration
+            # run on the background operation worker in _finish_layered_restore.
+            self._pending_aov_finalize = base
         screenshot_ui.audit(self, base)
         DollyApp._finalize_pending_take_sidecar(self, base)
         DollyApp._record_completed_render_take(self, base=base)
+
+    def _finish_layered_restore(self):
+        folder = screenshot_ui.restore(self)
+        pending = getattr(self, "_pending_aov_finalize", None)
+        self._pending_aov_finalize = None
+        if pending is not None:
+            aov_profile = getattr(pending, "aov_profile", None)
+            if aov_profile is not None and aov_profile.any_enabled():
+                try:
+                    from . import aov_export
+                    aov_export.finalize_take_aovs(
+                        pending.path.with_suffix(""), aov_profile, log=self._enqueue_log
+                    )
+                except Exception as exc:  # noqa: BLE001 - report clearly without losing color take
+                    LOG.exception("AOV post-processing failed")
+                    self._enqueue_log("AOV post-processing failed: " + str(exc))
+        return folder
 
     def _advance_layer_pipeline(self):
         self.layer_pipeline.advance(
@@ -2829,7 +2857,7 @@ class DollyApp:
             start_next=self._start_next_layer_take,
             complete=self._video_operation_done,
             audit=lambda base: DollyApp._finalize_layered_take(self, base),
-            restore=lambda: screenshot_ui.restore(self),
+            restore=lambda: DollyApp._finish_layered_restore(self),
             restored=lambda folder: screenshot_ui.restored(self, folder),
         )
 
@@ -6775,7 +6803,10 @@ class DollyApp:
                                         else self.project.particles_preset),
                       particles_intensity=(numeric(intensity_variable, self.project.particles_intensity, "Particle intensity")
                                            if intensity_variable is not None
-                                           else self.project.particles_intensity))
+                                           else self.project.particles_intensity),
+                      aov_profile=(self._current_aov_profile()
+                                   if hasattr(self, "video_aov_beauty_hdr")
+                                   else self.project.aov_profile))
         changed = any(getattr(self.project, name) != value for name, value in values.items())
         if changed:
             candidate = copy.deepcopy(self.project)
@@ -7711,6 +7742,34 @@ class DollyApp:
             self.particles_preset.set(PARTICLE_LABELS.get(self.project.particles_preset,
                                                           self.project.particles_preset))
             self.particles_intensity.set(_number(self.project.particles_intensity))
+        if hasattr(self, "video_aov_beauty_hdr"):
+            prof = getattr(self.project, "aov_profile", None)
+            if prof is not None:
+                norm_labels = {
+                    "off": "Off",
+                    "normal_ws": "World Normals (mat_debug)",
+                    "depth_geometric": "Depth Normals (0-pass)",
+                }
+                comp_labels = {"zip": "ZIP16", "zips": "ZIPS", "piz": "PIZ", "none": "None"}
+                self._refreshing_aov = True
+                try:
+                    self.video_aov_beauty_hdr.set(bool(prof.beauty_hdr))
+                    if hasattr(self, "video_aov_players_hdr"):
+                        self.video_aov_players_hdr.set(bool(prof.players_hdr))
+                    if hasattr(self, "video_aov_normal_mode"):
+                        self.video_aov_normal_mode.set(norm_labels.get(prof.normal_mode, "Off"))
+                    if hasattr(self, "video_aov_emission"):
+                        self.video_aov_emission.set(bool(prof.emission))
+                    if hasattr(self, "video_aov_shadows"):
+                        self.video_aov_shadows.set(bool(prof.shadows))
+                    if hasattr(self, "video_aov_shadow_ao"):
+                        self.video_aov_shadow_ao.set(bool(prof.include_ao_in_shadows))
+                    if hasattr(self, "video_aov_compression"):
+                        self.video_aov_compression.set(comp_labels.get(prof.compression, "ZIP16"))
+                    if hasattr(self, "video_aov_multipart"):
+                        self.video_aov_multipart.set(bool(prof.multipart))
+                finally:
+                    self._refreshing_aov = False
         self._refresh_weather()
         try:
             from .editor_dispatch import prepare_sky
@@ -8497,10 +8556,12 @@ class DollyApp:
     def _copy_diagnostics_zip(self):
         game_path = self.game_path.get().strip()
         target_dir = self._output_dir()
-        target_dir.mkdir(parents=True, exist_ok=True)
         target = target_dir / "dolly-diagnostics.zip"
+        def _package():
+            target_dir.mkdir(parents=True, exist_ok=True)
+            return self.controller.export_diagnostics(target, game_path=game_path)
         self._submit("Packaging Crash ZIP",
-                     lambda: self.controller.export_diagnostics(target, game_path=game_path),
+                     _package,
                      lambda result: self._on_diagnostics_exported(Path(result or target)),
                      allow_during_picker=True)
 

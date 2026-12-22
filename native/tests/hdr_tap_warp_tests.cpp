@@ -355,13 +355,44 @@ int main() {
     }
 
     // -------------------------------------------------------------------------
-    // Case 4: reset_resources() releases every COM reference cleanly.
+    // Case 4: Resize barrier suppresses capture & discards stale resources;
+    // non-finite pixels are rejected by analyze_rgba16f_proof().
+    // -------------------------------------------------------------------------
+    {
+        dolly::hdr_tap::begin_resize();
+        const FLOAT zero[4] = {0, 0, 0, 0};
+        ctx.p->ClearRenderTargetView(scene_rtv.p, zero);
+        ctx.p->ClearDepthStencilView(scene_dsv.p, D3D11_CLEAR_DEPTH, 1.0f, 0);
+        ID3D11RenderTargetView* rt0 = scene_rtv.p;
+        ctx.p->OMSetRenderTargets(1, &rt0, scene_dsv.p);
+        ctx.p->PSSetShader(ps_scene.p, nullptr, 0);
+        ctx.p->Draw(3, 0);
+        dolly::hdr_tap::CapturedFrame during_resize;
+        if (dolly::hdr_tap::consume_frame(device.p, ctx.p, dolly::aov::kTapModeAuto, true, during_resize)) {
+            return fail("Case 4: consume_frame must fail closed while resize is in progress");
+        }
+        dolly::hdr_tap::end_resize();
+
+        // Proof stats must reject non-finite half pixels (proven_hdr == false).
+        std::vector<std::uint16_t> bad_pixels(4u * 4u, 0);
+        bad_pixels[0] = dolly::exr::float_to_half(12.0f);
+        bad_pixels[1] = 0x7E00u;  // NaN in IEEE 754 binary16
+        bad_pixels[2] = dolly::exr::float_to_half(0.5f);
+        bad_pixels[3] = 0x3C00u;
+        const auto proof = dolly::hdr_tap::analyze_rgba16f_proof(bad_pixels.data(), 2, 2, true);
+        if (!proof.has_non_finite || proof.proven_hdr) {
+            return fail("Case 4: analyze_rgba16f_proof must flag non-finite pixels and reject proven_hdr");
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Case 5: reset_resources() releases every COM reference cleanly.
     // -------------------------------------------------------------------------
     dolly::hdr_tap::set_recording_armed(false);
     dolly::hdr_tap::reset_resources();
     const auto st = dolly::hdr_tap::status();
     if (st.tap_width != 0 || st.tap_height != 0 || st.proven_hdr) {
-        return fail("Case 4: reset_resources did not clear tap state");
+        return fail("Case 5: reset_resources did not clear tap state");
     }
 
     std::cout << "native_hdr_tap_warp_tests: OK\n";

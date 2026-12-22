@@ -362,9 +362,11 @@ def take_folder_entries(folder: Path, name: str, options: "VideoOptions") -> lis
             (aov_root / "beauty_hdr", True),
             (aov_root / "beauty_hdr" / "frame_000001.exr.dolly_tmp", False),
             (aov_root / "normal_depth", True),
-            (aov_root / "normal_depth" / "frame_000001.exr.dolly_tmp", False),
+            (aov_root / "normal_depth" / ".frame_000001.exr.000000000000.dolly_tmp", False),
+            (aov_root / "unshadowed", True),
+            (aov_root / "unshadowed" / ("unshadowed" + suffix + ".shot.json"), False),
             (aov_root / "aov_multipart", True),
-            (aov_root / "aov_multipart" / "frame_000001.exr.dolly_tmp", False),
+            (aov_root / "aov_multipart" / ".frame_000001.exr.000000000000.dolly_tmp", False),
         ]
     return entries
 
@@ -440,6 +442,9 @@ class VideoOptions:
         if "players" in self.layers:
             raise ValueError("Motion blur cannot be combined with the Players layer. "
                              "Turn one of them off.")
+        if self.aov_profile.needs_hdr_tap():
+            raise ValueError("Motion blur cannot be combined with HDR EXR AOVs yet. "
+                             "Turn one of them off.")
         plan = self.shutter_plan
         engine = shutter.engine_fps(self.fps, minimum or speed, plan.sub_steps)
         if engine > shutter.MAX_ENGINE_FPS + 1e-6:
@@ -512,13 +517,19 @@ class VideoOptions:
         self.aov_profile.validate()
         if self.aov_pass not in ("", "beauty_hdr", "normal_ws", "emission", "unshadowed"):
             raise ValueError(f"Unknown AOV pass: {self.aov_pass!r}")
+        if self.aov_profile.compression == "piz" and self.aov_profile.needs_python_exr():
+            raise ValueError(
+                "PIZ compression is only supported for standalone native Beauty HDR or "
+                "World Normals EXR; choose ZIP16, ZIPS, or None for multi-pass AOVs."
+            )
         if (self.aov_profile.any_enabled()
                 and (self.aov_profile.normal_mode != "off" or self.aov_profile.emission
                      or self.aov_profile.shadows or self.aov_profile.players_hdr)
                 and not self.fixed_step):
             raise ValueError("Multi-pass AOV exports need Fixed-step export so every pass stays aligned.")
-        effective_depth = self.depth or self.aov_profile.needs_depth_exr()
-        effective_depth_exr = self.depth_exr or self.aov_profile.needs_depth_exr()
+        needs_depth_for_aov = (not self.aov_pass) and self.aov_profile.needs_depth_exr()
+        effective_depth = self.depth or needs_depth_for_aov
+        effective_depth_exr = self.depth_exr or needs_depth_for_aov
         if effective_depth_exr and not effective_depth:
             raise ValueError("Choose the depth master before adding its EXR sequence.")
         if type(self.layers) is not tuple or any(type(name) is not str for name in self.layers):
@@ -1104,6 +1115,13 @@ class VideoExport:
             if before_record is not None:
                 before_record()
         except Exception:
+            if options.aov_pass:
+                aov_session = getattr(self.controller, "_aov_pass_session", None)
+                if aov_session is not None:
+                    try:
+                        aov_session.restore_all(release_render_scale=False)
+                    except Exception:  # noqa: BLE001 - preserve original start error
+                        LOG.warning("AOV pass restoration failed after before_record error", exc_info=True)
             self._clear_export_timing()
             if folder is not None:
                 try:
@@ -1171,6 +1189,13 @@ class VideoExport:
                 aov_root = Path(aov_root)
                 aov_root.mkdir(parents=True, exist_ok=True)
                 limited["aov"] = options.aov_profile.media_aov_dict(aov_pass, aov_root)
+            multi_pass_aov = bool(
+                options.aov_pass
+                or options.aov_profile.normal_mode != "off"
+                or options.aov_profile.emission
+                or options.aov_profile.shadows
+                or options.aov_profile.players_hdr
+            )
             bridge.start_video(str(color_path), fps=options.fps, bitrate=options.bitrate,
                                encoder=encoder, codec=codec_id, quality=options.quality,
                                preset=options.preset,
@@ -1178,10 +1203,17 @@ class VideoExport:
                                fixed_step=options.fixed_step, depth=options.depth,
                                depth_exr=options.depth_exr,
                                shot_only=bool(options.depth or options.layers or options.shot_only
-                                              or options.aov_profile.any_enabled()
+                                              or multi_pass_aov
                                               or (project is not None and not frozen)),
                                white_clear=options.white_clear, **limited)
         except Exception as exc:
+            if options.aov_pass:
+                aov_session = getattr(self.controller, "_aov_pass_session", None)
+                if aov_session is not None:
+                    try:
+                        aov_session.restore_all(release_render_scale=False)
+                    except Exception:  # noqa: BLE001 - preserve original start error
+                        LOG.warning("AOV pass restoration failed after start_video error", exc_info=True)
             if folder is not None:
                 try:
                     folder.rmdir()

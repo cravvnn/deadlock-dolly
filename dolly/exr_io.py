@@ -25,8 +25,25 @@ import numpy as np
 
 EXR_MAGIC = 20000630
 EXR_VERSION = 2
+EXR_FLAG_TILED = 0x00000200
 EXR_FLAG_LONG_NAMES = 0x00000400
+EXR_FLAG_DEEP = 0x00000800
 EXR_FLAG_MULTIPART = 0x00001000
+
+RESERVED_ATTR_NAMES = frozenset((
+    "channels",
+    "compression",
+    "dataWindow",
+    "displayWindow",
+    "lineOrder",
+    "pixelAspectRatio",
+    "screenWindowCenter",
+    "screenWindowWidth",
+    "chromaticities",
+    "name",
+    "type",
+    "chunkCount",
+))
 
 COMPRESSION_NONE = 0
 COMPRESSION_ZIPS = 2
@@ -160,6 +177,7 @@ def _build_header(
     ordered_channels: Sequence[tuple[str, int, np.ndarray]],
     *,
     multipart: bool,
+    part_name: str | None = None,
 ) -> tuple[bytes, int, bool]:
     lines_per = _lines_per_chunk(comp_code)
     chunk_count = (height + lines_per - 1) // lines_per
@@ -189,19 +207,29 @@ def _build_header(
         hdr += _pack_attr("chromaticities", "chromaticities", struct.pack("<8f", *(float(v) for v in chroma)))
 
     if multipart:
-        part_name = (part.name or "part").encode("utf-8")
-        hdr += _pack_attr("name", "string", part_name)
+        resolved_name = (part_name if part_name is not None else (part.name or "part")).encode("utf-8")
+        hdr += _pack_attr("name", "string", resolved_name)
         hdr += _pack_attr("type", "string", b"scanlineimage")
         hdr += _pack_attr("chunkCount", "int", struct.pack("<i", chunk_count))
 
     for key, val in sorted((part.string_attrs or {}).items()):
-        if len(key) > 31:
+        skey = str(key)
+        if not skey or not skey.isascii() or "\0" in skey:
+            raise ExrError(f"Invalid EXR attribute name: {skey!r}")
+        if skey in RESERVED_ATTR_NAMES:
+            raise ExrError(f"Custom EXR attribute cannot overwrite reserved header field: {skey!r}")
+        if len(skey) > 31:
             long_names = True
-        hdr += _pack_attr(str(key), "string", str(val).encode("utf-8"))
+        hdr += _pack_attr(skey, "string", str(val).encode("utf-8"))
     for key, val in sorted((part.float_attrs or {}).items()):
-        if len(key) > 31:
+        skey = str(key)
+        if not skey or not skey.isascii() or "\0" in skey:
+            raise ExrError(f"Invalid EXR attribute name: {skey!r}")
+        if skey in RESERVED_ATTR_NAMES:
+            raise ExrError(f"Custom EXR attribute cannot overwrite reserved header field: {skey!r}")
+        if len(skey) > 31:
             long_names = True
-        hdr += _pack_attr(str(key), "float", struct.pack("<f", float(val)))
+        hdr += _pack_attr(skey, "float", struct.pack("<f", float(val)))
 
     hdr += b"\0"
     return bytes(hdr), chunk_count, long_names
@@ -255,21 +283,23 @@ def write_multipart_exr(path: str | Path, parts: Sequence[ExrPart]) -> Path:
         raise ExrError("At least one EXR part is required")
     multipart = len(parts) > 1
     seen_names: set[str] = set()
-    validated: list[tuple[ExrPart, int, int, int, list[tuple[str, int, np.ndarray]]]] = []
+    validated: list[tuple[ExrPart, str, int, int, int, list[tuple[str, int, np.ndarray]]]] = []
     for idx, part in enumerate(parts):
         w, h, comp_code, ordered = _validate_part(part)
+        pname = part.name or f"part_{idx}"
         if multipart:
-            pname = part.name or f"part_{idx}"
             if pname in seen_names:
                 raise ExrError(f"Duplicate multi-part EXR part name: {pname!r}")
             seen_names.add(pname)
-        validated.append((part, w, h, comp_code, ordered))
+        validated.append((part, pname, w, h, comp_code, ordered))
 
     headers: list[bytes] = []
     chunk_counts: list[int] = []
     long_names = False
-    for part, w, h, comp_code, ordered in validated:
-        hdr, count, is_long = _build_header(part, w, h, comp_code, ordered, multipart=multipart)
+    for part, pname, w, h, comp_code, ordered in validated:
+        hdr, count, is_long = _build_header(
+            part, w, h, comp_code, ordered, multipart=multipart, part_name=pname
+        )
         headers.append(hdr)
         chunk_counts.append(count)
         long_names = long_names or is_long
@@ -287,7 +317,7 @@ def write_multipart_exr(path: str | Path, parts: Sequence[ExrPart]) -> Path:
         table_positions.append(len(out))
         out += b"\0" * (8 * count)
 
-    for part_idx, (_part, _w, h, comp_code, ordered) in enumerate(validated):
+    for part_idx, (_part, _pname, _w, h, comp_code, ordered) in enumerate(validated):
         chunks = _encode_part_chunks(h, comp_code, ordered)
         offsets: list[int] = []
         for y0, payload in chunks:
@@ -408,6 +438,7 @@ def _parse_chlist(payload: bytes) -> list[tuple[str, int]]:
 def _parse_header(data: bytes, offset: int) -> tuple[dict, int]:
     meta: dict = {
         "name": "main",
+        "type": None,
         "channels": None,
         "data_window": None,
         "compression": None,
@@ -436,12 +467,16 @@ def _parse_header(data: bytes, offset: int) -> tuple[dict, int]:
             meta["chunk_count"] = struct.unpack("<i", payload)[0]
         elif name == "name" and kind == "string":
             meta["name"] = payload.decode("utf-8", "replace")
+        elif name == "type" and kind == "string":
+            meta["type"] = payload.decode("ascii", "replace")
         elif name == "chromaticities" and kind == "chromaticities" and len(payload) == 32:
             meta["chromaticities"] = struct.unpack("<8f", payload)
         elif kind == "string":
-            meta["string_attrs"][name] = payload.decode("utf-8", "replace")
+            if name not in RESERVED_ATTR_NAMES:
+                meta["string_attrs"][name] = payload.decode("utf-8", "replace")
         elif kind == "float" and len(payload) == 4:
-            meta["float_attrs"][name] = struct.unpack("<f", payload)[0]
+            if name not in RESERVED_ATTR_NAMES:
+                meta["float_attrs"][name] = struct.unpack("<f", payload)[0]
     if meta["channels"] is None or meta["data_window"] is None or meta["compression"] is None:
         raise ExrError("EXR header missing required channels, dataWindow, or compression")
     return meta, offset
@@ -458,8 +493,10 @@ def read_exr_parts(path: str | Path) -> list[ExrPart]:
     version_word = struct.unpack_from("<i", data, 4)[0]
     if (version_word & 0xFF) != EXR_VERSION:
         raise ExrError(f"Unsupported EXR version {version_word & 0xFF}")
-    if version_word & 0x200:
+    if version_word & EXR_FLAG_TILED:
         raise ExrError("Tiled EXR reading is not supported by pure-Python scanline reader")
+    if version_word & EXR_FLAG_DEEP:
+        raise ExrError("Deep EXR reading is not supported by pure-Python scanline reader")
     multipart = bool(version_word & EXR_FLAG_MULTIPART)
 
     offset = 8
@@ -481,6 +518,9 @@ def read_exr_parts(path: str | Path) -> list[ExrPart]:
 
     offset_tables: list[np.ndarray] = []
     for meta in headers:
+        part_type = meta.get("type")
+        if part_type not in (None, "scanlineimage"):
+            raise ExrError(f"Unsupported EXR part type {part_type!r} in pure-Python scanline reader")
         x0, y0, x1, y1 = meta["data_window"]
         width, height = x1 - x0 + 1, y1 - y0 + 1
         if width <= 0 or height <= 0 or width * height > MAX_EXR_PIXELS:

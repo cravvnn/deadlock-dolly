@@ -373,7 +373,9 @@ def validate_linear_rgba16f(width: int, height: int, pixels: bytes):
         vis_rgb = raw_u16[visible, :3]
         if bool(np.any((vis_rgb & 0x7C00) == 0x7C00)):
             raise ValueError("Invalid Players color.")
-    return raw_u16.view("<f2")
+    clean = np.array(raw_u16, copy=True)
+    clean[~visible] = 0
+    return clean.view("<f2")
 
 
 def encode_bundle_exr(bundle: Path, output_dir: Path, *, fps: int = 60,
@@ -454,8 +456,15 @@ def encode_bundle_exr(bundle: Path, output_dir: Path, *, fps: int = 60,
     }
     manifest_path = out_dir / "aov_manifest.json"
     tmp = manifest_path.with_name("aov_manifest.json.dolly_tmp")
-    tmp.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
-    os.replace(tmp, manifest_path)
+    try:
+        tmp.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+        os.replace(tmp, manifest_path)
+    except BaseException:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
     return manifest
 
 

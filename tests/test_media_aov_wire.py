@@ -42,6 +42,7 @@ class _FakeBridge(MediaTransport):
         self._source_audio_recording = False
         self._media_last = {"available": False, "state": "idle", "ack": 0,
                             "reshade": {"state": 0, "open": False}}
+        self._media_aov_last = {"available": False, "tap_state": "idle", "proven_hdr": False}
         self._clock_val = 0.0
         self._on_write = None
 
@@ -204,6 +205,13 @@ class MediaAovWireTests(unittest.TestCase):
         self.assertTrue(aov_status["available"])
         self.assertTrue(aov_status["proven_hdr"])
         self.assertEqual(aov_status["tap_state"], "tap_a_ready")
+
+        # Transient odd seqlock sequence must return the last good AOV status, not reset to idle.
+        struct.pack_into("<I", bridge._media_mapping, wire.AOV_STATUS_OFFSET + 8, 3)
+        cached = bridge.media_aov_status()
+        self.assertTrue(cached["available"])
+        self.assertTrue(cached["proven_hdr"])
+        self.assertEqual(cached["tap_state"], "tap_a_ready")
 
         # Starting a regular video without aov clears the DLYAOV01 block to zeros.
         bridge.start_video(r"C:\out\take.mp4", fps=60)

@@ -82,6 +82,8 @@ bool consume_frame(ID3D11Device* device,
 
 // Release ALL held COM texture references synchronously before ResizeBuffers,
 // DeviceRemoved, or shutdown (NoDanglingTextureRef invariant).
+void begin_resize() noexcept;
+void end_resize() noexcept;
 void reset_resources() noexcept;
 
 // Thread-safe snapshot for MediaAovStatus (DLYAOS01).

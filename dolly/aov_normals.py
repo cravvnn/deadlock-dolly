@@ -271,6 +271,9 @@ def reconstruct_depth_normal_sequence(
         right = tuple(float(v) for v in np.cross(fwd, up))
         px = abs(float(rec.projection[0]))
         py = abs(float(rec.projection[5]))
+        proj_w = abs(float(rec.projection[14])) if len(rec.projection) > 14 else 1.0
+        if not math.isfinite(proj_w) or proj_w <= 1.0e-6:
+            proj_w = 1.0
         if px <= 1.0e-6 or py <= 1.0e-6:
             raise ValueError(f"Invalid projection scale in camera record {rec.frame}")
         normals = reconstruct_depth_normals_from_basis(
@@ -278,8 +281,8 @@ def reconstruct_depth_normal_sequence(
             forward=fwd,
             right=right,
             up=up,
-            tan_x=1.0 / px,
-            tan_y=1.0 / py,
+            tan_x=proj_w / px,
+            tan_y=proj_w / py,
             sky_depth=sky_depth,
         )
         write_normal_exr(
@@ -304,8 +307,15 @@ def reconstruct_depth_normal_sequence(
     }
     mpath = out_dir / "aov_manifest.json"
     tmp = mpath.with_name("aov_manifest.json.dolly_tmp")
-    tmp.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
-    os.replace(tmp, mpath)
+    try:
+        tmp.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+        os.replace(tmp, mpath)
+    except BaseException:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
     return manifest
 
 

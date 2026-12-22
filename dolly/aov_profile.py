@@ -63,6 +63,16 @@ class AovProfile:
     def needs_players_capture(self) -> bool:
         return self.players_hdr
 
+    def needs_python_exr(self) -> bool:
+        """Return True when Python exr_io reads or writes any EXR for this profile."""
+        return (
+            self.players_hdr
+            or self.normal_mode == "depth_geometric"
+            or self.emission
+            or self.shadows
+            or self.multipart
+        )
+
     def effective_passes(self) -> tuple[str, ...]:
         """Return ordered AOV pass identifiers produced by this profile."""
         passes: list[str] = []

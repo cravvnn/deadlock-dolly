@@ -3,6 +3,7 @@
 #include <windows.h>
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cstring>
 #include <cwchar>
 #include <string>
@@ -75,11 +76,10 @@ bool terminated(const char16_t* text) noexcept {
             return true;
     return false;
 }
-bool read_paired_aov(std::uint32_t expected_sequence, MediaAovCommand& out, bool& invalid) noexcept {
+bool validate_paired_aov(const MediaAovCommand& candidate, std::uint32_t expected_sequence,
+                         MediaAovCommand& out, bool& invalid) noexcept {
     out = {};
     invalid = false;
-    MediaAovCommand candidate{};
-    std::memcpy(&candidate, memory + kMediaAovOffset, sizeof(candidate));
     bool any_nonzero = false;
     const auto* raw = reinterpret_cast<const unsigned char*>(&candidate);
     for (std::size_t i = 0; i < sizeof(candidate); ++i) {
@@ -90,10 +90,16 @@ bool read_paired_aov(std::uint32_t expected_sequence, MediaAovCommand& out, bool
     }
     if (!any_nonzero)
         return false;
+    const bool valid_tile = candidate.tile_size == 0 || candidate.tile_size == 32 ||
+                            candidate.tile_size == 64 || candidate.tile_size == 128 ||
+                            candidate.tile_size == 256;
+    const bool valid_exposure =
+        std::isfinite(candidate.exposure_scale) && candidate.exposure_scale >= 0.0f;
     if (std::memcmp(candidate.magic, "DLYAOV01", 8) != 0 || candidate.abi != kMediaAovAbi ||
         candidate.sequence != expected_sequence || (candidate.aov_mask & ~aov::kMaskAllValid) != 0 ||
         (candidate.flags & ~aov::kFlagAllValid) != 0 || candidate.tap_mode > aov::kTapModeMax ||
-        candidate.compression > aov::kCompressionMax || !terminated_n(candidate.aov_dir)) {
+        candidate.compression > aov::kCompressionMax || !valid_tile || !valid_exposure ||
+        !terminated_n(candidate.aov_dir)) {
         invalid = true;
         return false;
     }
@@ -105,7 +111,9 @@ void consume() noexcept {
     if (!before || (before & 1) || before == accepted)
         return;
     MediaCommand command{};
+    MediaAovCommand raw_aov{};
     std::memcpy(&command, memory, sizeof(command));
+    std::memcpy(&raw_aov, memory + kMediaAovOffset, sizeof(raw_aov));
     MemoryBarrier();
     if (sequence(8) != before || command.sequence != before)
         return;
@@ -132,7 +140,7 @@ void consume() noexcept {
     }
     MediaAovCommand aov_cmd{};
     bool aov_invalid = false;
-    const bool has_aov = read_paired_aov(before, aov_cmd, aov_invalid);
+    const bool has_aov = validate_paired_aov(raw_aov, before, aov_cmd, aov_invalid);
     if (aov_invalid) {
         reject(L"Media AOV protocol differs from this Dolly build.");
         return;
@@ -320,6 +328,7 @@ void media_worker_tick(const wchar_t* session_name, bool connected) noexcept {
         if (!named) {
             disconnected_since.store(0, std::memory_order_release);
             session_seen.store(0, std::memory_order_release);
+            hdr_tap::set_probe_armed(false, 0, true);
             video::stop(false);
             sound_capture_stop();
             reshade_set_enabled(false);
@@ -335,6 +344,7 @@ void media_worker_tick(const wchar_t* session_name, bool connected) noexcept {
                 return;
             disconnected_since.store(0, std::memory_order_release);
             session_seen.store(0, std::memory_order_release);
+            hdr_tap::set_probe_armed(false, 0, true);
             video::stop(false);
             sound_capture_stop();
             reshade_set_enabled(false);
@@ -370,6 +380,7 @@ void media_worker_tick(const wchar_t* session_name, bool connected) noexcept {
         }
     } catch (...) {
         session_seen.store(0, std::memory_order_release);
+        hdr_tap::set_probe_armed(false, 0, true);
         video::stop(false);
         sound_capture_stop();
         reshade_set_enabled(false);

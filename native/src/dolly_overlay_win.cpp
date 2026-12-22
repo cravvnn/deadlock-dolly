@@ -396,6 +396,8 @@ void release_device() noexcept {
     // leave a reference behind.
     sandbox_catalog::textures::release_device_resources();
     reset_depth_lifecycle();
+    hdr_tap::set_probe_armed(false, 0, true);
+    hdr_tap::reset_resources();
     video::reset_resources();
     reshade_release_device();
     weather_runtime::release();
@@ -951,6 +953,8 @@ void suspend_media(IDXGISwapChain* chain) {
     if (media_suspended || chain != swapchain || !immediate)
         return;
     reset_depth_lifecycle();
+    hdr_tap::set_probe_armed(false, 0, true);
+    hdr_tap::reset_resources();
     video::reset_resources();
     pip_abort_burst(true);
     panel_ui.set_pip_frame(0, 0, 0, false, 0);
@@ -1044,7 +1048,7 @@ void render_overlay(IDXGISwapChain* chain) {
     depth::SceneFrame scene_frame{};
     const depth::SceneFrame* scene_sample = nullptr;
     hdr_tap::CapturedFrame hdr_frame{};
-    const hdr_tap::CapturedFrame* hdr_sample = nullptr;
+    hdr_tap::CapturedFrame* hdr_sample = nullptr;
     {
         const auto editor = editor_snapshot();
         const auto snapshot = video::status();
@@ -1053,12 +1057,16 @@ void render_overlay(IDXGISwapChain* chain) {
         if (media_session_active() && (hdr_recording || hdr_probing)) {
             depth::install_scene_hooks(device, immediate);
             if (hdr_tap::install_hooks(device, immediate)) {
-                const std::uint32_t tap_mode =
-                    hdr_recording ? video::hdr_tap_mode() : hdr_tap::probe_tap_mode();
-                const bool req_proof =
-                    hdr_recording ? video::hdr_tap_require_proof() : hdr_tap::probe_require_hdr_proof();
-                if (hdr_tap::consume_frame(device, immediate, tap_mode, req_proof, hdr_frame)) {
-                    hdr_sample = &hdr_frame;
+                const bool should_consume =
+                    hdr_probing || video::present_should_capture(snapshot.state, editor.focused);
+                if (should_consume) {
+                    const std::uint32_t tap_mode =
+                        hdr_recording ? video::hdr_tap_mode() : hdr_tap::probe_tap_mode();
+                    const bool req_proof = hdr_recording ? video::hdr_tap_require_proof()
+                                                         : hdr_tap::probe_require_hdr_proof();
+                    if (hdr_tap::consume_frame(device, immediate, tap_mode, req_proof, hdr_frame)) {
+                        hdr_sample = &hdr_frame;
+                    }
                 }
             }
         }
@@ -1116,7 +1124,7 @@ void render_overlay(IDXGISwapChain* chain) {
     }
     struct CleanUser {
         const depth::SceneFrame* sample = nullptr;
-        const hdr_tap::CapturedFrame* hdr = nullptr;
+        hdr_tap::CapturedFrame* hdr = nullptr;
         bool pip = false, pip_done = false, skip_video = false;
         float pip_width = 0;
     };
@@ -1145,7 +1153,7 @@ void render_overlay(IDXGISwapChain* chain) {
             !video::present_should_capture(snapshot.state, editor.focused))
             return;
         const auto* sample = clean ? clean->sample : nullptr;
-        const auto* hdr = clean ? clean->hdr : nullptr;
+        auto* hdr = clean ? clean->hdr : nullptr;
         double replay_time = -1.0;
         const bool native_clock = video::path_replay_time(replay_time);
         if (!native_clock)
@@ -1542,6 +1550,7 @@ HRESULT STDMETHODCALLTYPE resize_hook(IDXGISwapChain* chain, UINT count, UINT wi
             diagnostic_resizes.fetch_add(1, std::memory_order_relaxed);
             game_resize = true;
             resizing = true;
+            hdr_tap::begin_resize();
             reset_depth_lifecycle();
             video::reset_resources();
             reshade_release_device();
@@ -1557,6 +1566,7 @@ HRESULT STDMETHODCALLTYPE resize_hook(IDXGISwapChain* chain, UINT count, UINT wi
         if (chain == swapchain &&
             (result == DXGI_ERROR_DEVICE_REMOVED || result == DXGI_ERROR_DEVICE_RESET))
             release_device();
+        hdr_tap::end_resize();
         resizing = false;
     }
     return result;

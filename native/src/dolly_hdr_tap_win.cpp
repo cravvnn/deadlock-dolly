@@ -79,7 +79,7 @@ struct SceneCandidate {
 };
 
 struct FrameState {
-    std::array<SceneCandidate, 4> candidates{};
+    std::array<SceneCandidate, 8> candidates{};
     Com<ID3D11Texture2D> scene_tex;
     Com<ID3D11Texture2D> scene_dsv_tex;
     D3D11_TEXTURE2D_DESC scene_desc{};
@@ -427,6 +427,7 @@ void inspect_srv_views_for_tap(ID3D11DeviceContext* ctx,
     if (!gArmed.load(std::memory_order_relaxed)) return;
     if (!gHasSceneCandidate.load(std::memory_order_acquire)) return;
     if (gFrameTapsDone.load(std::memory_order_acquire)) return;
+    if (ctx != gImmediateCtx.load(std::memory_order_relaxed)) return;
 
     std::lock_guard<std::mutex> lock(gTapMutex);
     if (gResizing || !gFrame.scene_tex.p) return;
@@ -461,6 +462,7 @@ void inspect_om_bind_for_tap(ID3D11DeviceContext* ctx,
     if (!gArmed.load(std::memory_order_relaxed)) return;
     if (!gHasSceneCandidate.load(std::memory_order_acquire)) return;
     if (gFrameTapsDone.load(std::memory_order_acquire)) return;
+    if (ctx != gImmediateCtx.load(std::memory_order_relaxed)) return;
 
     std::lock_guard<std::mutex> lock(gTapMutex);
     if (gResizing || !gFrame.scene_tex.p) return;
@@ -481,8 +483,8 @@ void inspect_om_bind_for_tap(ID3D11DeviceContext* ctx,
             if (rtv_tex) rtv_tex->Release();
         }
         if (!dsv_is_scene && !rtv0_is_scene) {
-            ID3D11ShaderResourceView* bound[8]{};
-            ctx->PSGetShaderResources(0, 8, bound);
+            ID3D11ShaderResourceView* bound[16]{};
+            ctx->PSGetShaderResources(0, 16, bound);
             bool scene_in_srv = false;
             for (auto* srv : bound) {
                 if (!srv) continue;
@@ -512,7 +514,7 @@ void inspect_om_bind_for_tap(ID3D11DeviceContext* ctx,
                             gFrame.resolved_tex.assign_addref(tex);
                             gFrame.resolved_desc = desc;
                             gFrame.resolved_vp =
-                                depth::DepthViewportRect::full(desc.Width, desc.Height);
+                                current_viewport_for_texture(ctx, desc.Width, desc.Height);
                         }
                     }
                     tex->Release();
@@ -532,7 +534,7 @@ void inspect_om_bind_for_tap(ID3D11DeviceContext* ctx,
                             gFrame.resolved_tex.assign_addref(tex);
                             gFrame.resolved_desc = desc;
                             gFrame.resolved_vp =
-                                depth::DepthViewportRect::full(desc.Width, desc.Height);
+                                current_viewport_for_texture(ctx, desc.Width, desc.Height);
                             tex->Release();
                             break;
                         }
@@ -619,7 +621,8 @@ void STDMETHODCALLTYPE hook_cs_set_uavs(ID3D11DeviceContext* c,
                                         const UINT* initial_counts) {
     if (c && gArmed.load(std::memory_order_relaxed) &&
         gHasSceneCandidate.load(std::memory_order_acquire) &&
-        !gFrameTapsDone.load(std::memory_order_acquire) && uavs && num_uavs > 0) {
+        !gFrameTapsDone.load(std::memory_order_acquire) &&
+        c == gImmediateCtx.load(std::memory_order_relaxed) && uavs && num_uavs > 0) {
         std::lock_guard<std::mutex> lock(gTapMutex);
         if (!gResizing && gFrame.scene_tex.p) {
             const UINT ulimit = std::min<UINT>(num_uavs, 8u);
@@ -821,16 +824,23 @@ void observe_scene_draw(ID3D11DeviceContext* context) noexcept {
                     }
                 }
                 if (!updated) {
+                    SceneCandidate* slot = nullptr;
                     for (auto& cand : gFrame.candidates) {
                         if (!cand.tex.p) {
-                            cand.tex.assign_addref(color_tex);
-                            cand.dsv_tex.assign_addref(dsv_tex);
-                            cand.desc = color_desc;
-                            cand.vp = vp;
-                            cand.draws = 1;
-                            cand.cleared = false;
+                            slot = &cand;
                             break;
                         }
+                        if (!slot || cand.draws < slot->draws) {
+                            slot = &cand;
+                        }
+                    }
+                    if (slot && (!slot->tex.p || slot->draws <= 1)) {
+                        slot->tex.assign_addref(color_tex);
+                        slot->dsv_tex.assign_addref(dsv_tex);
+                        slot->desc = color_desc;
+                        slot->vp = vp;
+                        slot->draws = 1;
+                        slot->cleared = false;
                     }
                 }
                 gFrame.promote_best_candidate_locked();
@@ -850,6 +860,7 @@ void observe_clear_rt(ID3D11DeviceContext* context, ID3D11RenderTargetView* view
     if (!context || !view || !gArmed.load(std::memory_order_relaxed)) return;
     if (!gHasSceneCandidate.load(std::memory_order_acquire)) return;
     if (gFrameTapsDone.load(std::memory_order_acquire)) return;
+    if (context != gImmediateCtx.load(std::memory_order_relaxed)) return;
     try {
         ID3D11Texture2D* tex = view_to_tex2d(view);
         if (!tex) return;
@@ -902,8 +913,8 @@ ProofStats analyze_rgba16f_proof(const std::uint16_t* rgba16f,
     stats.max_luminance = max_lum;
     stats.fraction_gt_one = npix > 0 ? static_cast<float>(gt_one) / static_cast<float>(npix) : 0.0f;
     stats.has_non_finite = (non_finite > 0);
-    const bool any_finite = (non_finite < npix);
-    stats.proven_hdr = any_finite && (max_lum > 1.001f || session_already_proven);
+    // Reject frames with non-finite radiance (NaN/Inf) so corrupted buffers never pass HDR proof.
+    stats.proven_hdr = !stats.has_non_finite && (max_lum > 1.001f || session_already_proven);
     return stats;
 }
 
@@ -915,86 +926,94 @@ bool consume_frame(ID3D11Device* device,
     out = CapturedFrame{};
     if (!device || !immediate) return false;
 
-    std::lock_guard<std::mutex> lock(gTapMutex);
-    auto finish_frame = [&]() noexcept { gFrame.clear_per_frame(); };
-
-    if (gResizing) {
-        finish_frame();
-        return false;
-    }
-
-    // Defensive fallback: if scene geometry drew into RGBA16F and was never
-    // cleared/overwritten by a post-process SRV read (e.g. direct single-pass
-    // draw), still fail-closed if cleared, else tap before Present finishes.
-    if (!gFrame.tap_a_captured && gFrame.scene_tex.p && gFrame.scene_draws > 0 &&
-        !gFrame.scene_cleared && !scene_dsv_currently_bound(immediate, gFrame.scene_dsv_tex.p)) {
-        latch_tap_a_locked(immediate);
-    }
-
-    ID3D11Texture2D* selected = nullptr;
     std::uint32_t sel_w = 0, sel_h = 0;
     TapPoint sel_point = TapPoint::None;
+    bool session_proven_before = false;
+    {
+        std::lock_guard<std::mutex> lock(gTapMutex);
+        auto finish_frame = [&]() noexcept { gFrame.clear_per_frame(); };
 
-    const bool prefer_b = (tap_mode != aov::kTapModeTapAOnly);
-    if (prefer_b && gFrame.tap_b_captured && gGpu.tap_b.p) {
-        selected = gGpu.tap_b.p;
-        sel_w = gFrame.tap_b_w;
-        sel_h = gFrame.tap_b_h;
-        sel_point = TapPoint::TapB;
-    } else if (gFrame.tap_a_captured && gGpu.tap_a.p) {
-        selected = gGpu.tap_a.p;
-        sel_w = gFrame.tap_a_w;
-        sel_h = gFrame.tap_a_h;
-        sel_point = TapPoint::TapA;
-    }
+        if (gResizing) {
+            finish_frame();
+            return false;
+        }
 
-    if (!selected || sel_w == 0 || sel_h == 0) {
-        gStatus.tap_state = aov::kTapStateMissed;
-        gStatus.tap_point = 0;
-        set_status_message_locked("Pre-tonemap RGBA16F scene tap missed this frame.");
-        finish_frame();
-        return false;
-    }
+        // Defensive fallback: if scene geometry drew into RGBA16F and was never
+        // cleared/overwritten by a post-process SRV read (e.g. direct single-pass
+        // draw), still fail-closed if cleared, else tap before Present finishes.
+        if (!gFrame.tap_a_captured && gFrame.scene_tex.p && gFrame.scene_draws > 0 &&
+            !gFrame.scene_cleared && !scene_dsv_currently_bound(immediate, gFrame.scene_dsv_tex.p)) {
+            latch_tap_a_locked(immediate);
+        }
 
-    if (!ensure_staging_rgba16f(device, sel_w, sel_h)) {
-        gStatus.tap_state = aov::kTapStateMissed;
-        set_status_message_locked("Could not allocate RGBA16F HDR staging readback texture.");
-        finish_frame();
-        return false;
-    }
+        ID3D11Texture2D* selected = nullptr;
+        const bool prefer_b = (tap_mode != aov::kTapModeTapAOnly);
+        if (prefer_b && gFrame.tap_b_captured && gGpu.tap_b.p) {
+            selected = gGpu.tap_b.p;
+            sel_w = gFrame.tap_b_w;
+            sel_h = gFrame.tap_b_h;
+            sel_point = TapPoint::TapB;
+        } else if (gFrame.tap_a_captured && gGpu.tap_a.p) {
+            selected = gGpu.tap_a.p;
+            sel_w = gFrame.tap_a_w;
+            sel_h = gFrame.tap_a_h;
+            sel_point = TapPoint::TapA;
+        }
 
-    immediate->CopyResource(gGpu.staging.p, selected);
-    D3D11_MAPPED_SUBRESOURCE mapped{};
-    if (FAILED(immediate->Map(gGpu.staging.p, 0, D3D11_MAP_READ, 0, &mapped)) || !mapped.pData) {
-        gStatus.tap_state = aov::kTapStateMissed;
-        set_status_message_locked("Could not map RGBA16F HDR staging readback texture.");
-        finish_frame();
-        return false;
-    }
+        if (!selected || sel_w == 0 || sel_h == 0) {
+            gStatus.tap_state = aov::kTapStateMissed;
+            gStatus.tap_point = 0;
+            set_status_message_locked("Pre-tonemap RGBA16F scene tap missed this frame.");
+            finish_frame();
+            return false;
+        }
 
-    const std::size_t row_bytes = static_cast<std::size_t>(sel_w) * 8u;
-    if (mapped.RowPitch < row_bytes) {
+        if (!ensure_staging_rgba16f(device, sel_w, sel_h)) {
+            gStatus.tap_state = aov::kTapStateMissed;
+            set_status_message_locked("Could not allocate RGBA16F HDR staging readback texture.");
+            finish_frame();
+            return false;
+        }
+
+        immediate->CopyResource(gGpu.staging.p, selected);
+        D3D11_MAPPED_SUBRESOURCE mapped{};
+        if (FAILED(immediate->Map(gGpu.staging.p, 0, D3D11_MAP_READ, 0, &mapped)) || !mapped.pData) {
+            gStatus.tap_state = aov::kTapStateMissed;
+            set_status_message_locked("Could not map RGBA16F HDR staging readback texture.");
+            finish_frame();
+            return false;
+        }
+
+        const std::size_t row_bytes = static_cast<std::size_t>(sel_w) * 8u;
+        if (mapped.RowPitch < row_bytes) {
+            immediate->Unmap(gGpu.staging.p, 0);
+            gStatus.tap_state = aov::kTapStateMissed;
+            set_status_message_locked("Invalid RGBA16F staging row pitch.");
+            finish_frame();
+            return false;
+        }
+
+        out.width = sel_w;
+        out.height = sel_h;
+        out.format = static_cast<std::uint32_t>(DXGI_FORMAT_R16G16B16A16_FLOAT);
+        out.tap_point = sel_point;
+        out.rgba16f.resize(static_cast<std::size_t>(sel_w) * static_cast<std::size_t>(sel_h) * 4u);
+        auto* dst_bytes = reinterpret_cast<std::uint8_t*>(out.rgba16f.data());
+        const auto* src_bytes = static_cast<const std::uint8_t*>(mapped.pData);
+        for (std::uint32_t y = 0; y < sel_h; ++y) {
+            std::memcpy(dst_bytes + static_cast<std::size_t>(y) * row_bytes,
+                        src_bytes + static_cast<std::size_t>(y) * mapped.RowPitch, row_bytes);
+        }
         immediate->Unmap(gGpu.staging.p, 0);
-        gStatus.tap_state = aov::kTapStateMissed;
-        set_status_message_locked("Invalid RGBA16F staging row pitch.");
+        session_proven_before = gSessionProvenHdr;
         finish_frame();
-        return false;
     }
 
-    out.width = sel_w;
-    out.height = sel_h;
-    out.format = static_cast<std::uint32_t>(DXGI_FORMAT_R16G16B16A16_FLOAT);
-    out.tap_point = sel_point;
-    out.rgba16f.resize(static_cast<std::size_t>(sel_w) * static_cast<std::size_t>(sel_h) * 4u);
-    auto* dst_bytes = reinterpret_cast<std::uint8_t*>(out.rgba16f.data());
-    const auto* src_bytes = static_cast<const std::uint8_t*>(mapped.pData);
-    for (std::uint32_t y = 0; y < sel_h; ++y) {
-        std::memcpy(dst_bytes + static_cast<std::size_t>(y) * row_bytes,
-                    src_bytes + static_cast<std::size_t>(y) * mapped.RowPitch, row_bytes);
-    }
-    immediate->Unmap(gGpu.staging.p, 0);
+    // Run CPU HDR radiance scan outside gTapMutex so media_worker_tick and
+    // render threads are never blocked during full-frame pixel analysis.
+    out.proof = analyze_rgba16f_proof(out.rgba16f.data(), sel_w, sel_h, session_proven_before);
 
-    out.proof = analyze_rgba16f_proof(out.rgba16f.data(), sel_w, sel_h, gSessionProvenHdr);
+    std::lock_guard<std::mutex> lock(gTapMutex);
     if (out.proof.max_luminance > 1.001f && !out.proof.has_non_finite) {
         gSessionProvenHdr = true;
     }
@@ -1012,7 +1031,6 @@ bool consume_frame(ID3D11Device* device,
         gStatus.tap_state = aov::kTapStateFailedProof;
         set_status_message_locked("HDR tap captured RGBA16F but failed >1.0 scene-linear proof.");
         out = CapturedFrame{};
-        finish_frame();
         return false;
     }
 
@@ -1021,11 +1039,10 @@ bool consume_frame(ID3D11Device* device,
     set_status_message_locked(sel_point == TapPoint::TapB
                                   ? "Pre-tonemap HDR Tap B (post-TAA) active."
                                   : "Pre-tonemap HDR Tap A (pre-post) active.");
-    finish_frame();
     return true;
 }
 
-void reset_resources() noexcept {
+void begin_resize() noexcept {
     std::lock_guard<std::mutex> lock(gTapMutex);
     gResizing = true;
     gFrame.clear_per_frame();
@@ -1037,8 +1054,17 @@ void reset_resources() noexcept {
     gStatus.proven_hdr = false;
     gStatus.tap_state = gArmed.load(std::memory_order_relaxed) ? aov::kTapStateArmed
                                                                : aov::kTapStateIdle;
-    set_status_message_locked("HDR tap resources released for resize/reset.");
+    set_status_message_locked("HDR tap resources released for ResizeBuffers.");
+}
+
+void end_resize() noexcept {
+    std::lock_guard<std::mutex> lock(gTapMutex);
     gResizing = false;
+}
+
+void reset_resources() noexcept {
+    begin_resize();
+    end_resize();
 }
 
 StatusSnapshot status() noexcept {

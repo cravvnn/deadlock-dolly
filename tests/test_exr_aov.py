@@ -464,6 +464,116 @@ class SchemaV29AndVideoOptionsTests(unittest.TestCase):
                     Path(td) / deep_name, codec="builtin", fixed_step=True, aov_profile=prof_beauty
                 ).validated()
 
+            # Motion blur cannot be combined with HDR EXR AOVs.
+            with self.assertRaises(ValueError):
+                video_export.VideoOptions(
+                    out_mp4, codec="builtin", fixed_step=True,
+                    shutter_samples=4, shutter_angle=180, aov_profile=prof_beauty
+                ).validated()
+
+            # PIZ compression is rejected when Python EXR passes are enabled.
+            prof_piz_mp = aov_profile.AovProfile(beauty_hdr=True, multipart=True, compression="piz")
+            with self.assertRaises(ValueError):
+                video_export.VideoOptions(
+                    out_mp4, codec="builtin", fixed_step=True, aov_profile=prof_piz_mp
+                ).validated()
+
+            # Secondary AOV sub-pass does not re-enable depth capture when depth_geometric is set.
+            sub_opts = video_export.VideoOptions(
+                out_mp4, codec="builtin", fixed_step=True,
+                aov_profile=prof_depth_norm, aov_pass="emission", aov_dir=Path(td),
+            ).validated()
+            self.assertFalse(sub_opts.depth)
+            self.assertFalse(sub_opts.depth_exr)
+
+    def test_red_team_regressions_layer_modes_exr_sanitization_and_multipart_strict(self):
+        from dolly.layer_modes import LayerModesMixin
+
+        # 1. LayerModesMixin + AovPassSession: hiding classes in Emission must invalidate
+        # _layer_modes_clean_session and restore every hidden class even after a clean reset.
+        class _DummyController(LayerModesMixin):
+            def __init__(self):
+                self._session = object()
+                self._layer_hidden = None
+                self._layer_modes_clean_session = self._session
+                self.cmds: list[str] = []
+
+            def _request(self, cmd: str) -> str:
+                self.cmds.append(cmd)
+                if cmd == "sc_showclasses":
+                    return "BarnLight\nOmniLight\nSkinnedObject\nShadowDecal\n"
+                if cmd == "sv_cheats":
+                    return "sv_cheats = false"
+                if cmd == "r_indirectlighting":
+                    return "r_indirectlighting = true"
+                return ""
+
+        ctrl = _DummyController()
+        sess = ctrl.aov_pass_session()
+        sess.pin_render_scale()
+        sess.begin_emission()
+        self.assertIsNone(ctrl._layer_modes_clean_session)
+        self.assertIn("BarnLight", ctrl._layer_hidden)
+        self.assertTrue(sess.has_pending_state())
+        sess.restore_all(release_render_scale=True)
+        self.assertIn("sc_setclassflags BarnLight 0", ctrl.cmds)
+        self.assertIn("sc_setclassflags OmniLight 0", ctrl.cmds)
+        self.assertFalse(sess.has_pending_state())
+
+        # 2. begin_normal_ws enables sv_cheats and keeps it enabled if mat_debug NONE fails.
+        ctrl2 = _DummyController()
+        fail_none = [True]
+        orig_req = ctrl2._request
+        def _flaky_req(cmd: str) -> str:
+            if cmd == "mat_debug NONE" and fail_none[0]:
+                raise RuntimeError("transient console timeout")
+            return orig_req(cmd)
+        ctrl2._request = _flaky_req
+        sess2 = ctrl2.aov_pass_session()
+        sess2.pin_render_scale()
+        sess2.begin_normal_ws()
+        self.assertIn("sv_cheats 1", ctrl2.cmds)
+        with self.assertRaises(RuntimeError):
+            sess2.restore_all()
+        self.assertNotIn("sv_cheats 0", ctrl2.cmds)
+        self.assertTrue(sess2.cheats_owned)
+        fail_none[0] = False
+        sess2.restore_all(release_render_scale=True)
+        self.assertIn("mat_debug NONE", ctrl2.cmds)
+        self.assertIn("sv_cheats 0", ctrl2.cmds)
+
+        # 3. Transparent players pixel with NaN RGB is zero-sanitized in validate_linear_rgba16f.
+        raw = np.zeros((2, 2, 4), dtype="<u2")
+        raw[0, 0] = [0x7E00, 0x7C00, 0xFC00, 0x0000]  # NaN/+Inf/-Inf with alpha=0
+        raw[0, 1] = [np.float16(6.0).view("<u2"), np.float16(2.0).view("<u2"),
+                     np.float16(1.0).view("<u2"), np.float16(1.0).view("<u2")]
+        clean = player_layer.validate_linear_rgba16f(2, 2, raw.tobytes())
+        self.assertTrue(bool(np.all(np.isfinite(clean))))
+        self.assertEqual(float(clean[0, 0, 0]), 0.0)
+        self.assertAlmostEqual(float(clean[0, 1, 0]), 6.0, places=2)
+
+        # 4. exr_io rejects reserved header attribute collisions and handles empty part names uniquely.
+        with tempfile.TemporaryDirectory() as td:
+            ch = {"R": np.zeros((4, 4), dtype=np.float16)}
+            with self.assertRaises(exr_io.ExrError):
+                exr_io.write_exr(Path(td) / "bad.exr", ch, string_attrs={"channels": "bad"})
+            mp_path = Path(td) / "anon_parts.exr"
+            exr_io.write_multipart_exr(
+                mp_path,
+                [exr_io.ExrPart("", 4, 4, ch), exr_io.ExrPart("", 4, 4, ch)],
+            )
+            parts = exr_io.read_exr_parts(mp_path)
+            self.assertEqual([p.name for p in parts], ["part_0", "part_1"])
+
+            # 5. assemble_multipart_exr_sequence fails closed when a secondary pass frame is missing.
+            b_dir = Path(td) / "b"
+            e_dir = Path(td) / "e"
+            exr_io.write_exr(b_dir / "frame_000001.exr", ch)
+            exr_io.write_exr(b_dir / "frame_000002.exr", ch)
+            exr_io.write_exr(e_dir / "frame_000001.exr", ch)
+            with self.assertRaises(RuntimeError):
+                aov_export.assemble_multipart_exr_sequence({"beauty": b_dir, "emission": e_dir}, Path(td) / "mp")
+
 
 if __name__ == "__main__":
     unittest.main()

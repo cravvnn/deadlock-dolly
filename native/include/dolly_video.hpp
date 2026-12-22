@@ -123,7 +123,7 @@ bool post_fx_allowed() noexcept;
 
 void capture(IDXGISwapChain* swapchain, ID3D11Device* device, ID3D11DeviceContext* context,
              const depth::SceneFrame* scene = nullptr, double replay_time = -1,
-             bool native_clock = false, const hdr_tap::CapturedFrame* hdr = nullptr) noexcept;
+             bool native_clock = false, hdr_tap::CapturedFrame* hdr = nullptr) noexcept;
 bool present_should_capture(State state, bool editor_focused) noexcept;
 struct CameraSample {
     double position[3]{}, angles[3]{};

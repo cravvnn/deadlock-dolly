@@ -3,6 +3,7 @@
 #include <openexr.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstring>
 #include <filesystem>
@@ -159,10 +160,33 @@ bool atomic_replace_utf8(const std::string& src_utf8, const std::string& dst_utf
 #endif
 }
 
+std::string unique_temp_path(const std::string& utf8_path) {
+    static std::atomic<std::uint64_t> gSeq{0};
+    const std::uint64_t seq = gSeq.fetch_add(1, std::memory_order_relaxed) + 1;
+#ifdef _WIN32
+    const unsigned long tid = static_cast<unsigned long>(GetCurrentThreadId());
+#else
+    const unsigned long tid = 0;
+#endif
+    return utf8_path + ".dolly_tmp." + std::to_string(tid) + "." + std::to_string(seq);
+}
+
 void remove_utf8_quiet(const std::string& path_utf8) noexcept {
     if (path_utf8.empty()) return;
-    std::error_code ec;
-    std::filesystem::remove(std::filesystem::u8path(path_utf8), ec);
+    try {
+#ifdef _WIN32
+        const int n = MultiByteToWideChar(CP_UTF8, 0, path_utf8.c_str(), -1, nullptr, 0);
+        if (n > 0) {
+            std::wstring w(static_cast<std::size_t>(n), L'\0');
+            MultiByteToWideChar(CP_UTF8, 0, path_utf8.c_str(), -1, w.data(), n);
+            DeleteFileW(w.c_str());
+        }
+#else
+        std::error_code ec;
+        std::filesystem::remove(std::filesystem::u8path(path_utf8), ec);
+#endif
+    } catch (...) {
+    }
 }
 
 struct ExrContextGuard {
@@ -263,7 +287,7 @@ bool write_exr_file(const std::string& utf8_path,
     init.error_handler_fn = &exr_error_callback;
     init.user_data = &cap;
 
-    const std::string temp_path = utf8_path + ".dolly_tmp";
+    const std::string temp_path = unique_temp_path(utf8_path);
     remove_utf8_quiet(temp_path);
 
     ExrContextGuard guard;
@@ -502,7 +526,7 @@ bool TiledExrWriter::open(const std::string& utf8_path,
     impl_->cap.message.clear();
     impl_->failed = false;
     impl_->final_path = utf8_path;
-    impl_->temp_path = utf8_path + ".dolly_tmp";
+    impl_->temp_path = unique_temp_path(utf8_path);
     remove_utf8_quiet(impl_->temp_path);
 
     exr_context_initializer_t init = EXR_DEFAULT_CONTEXT_INITIALIZER;
@@ -684,6 +708,10 @@ bool TiledExrWriter::finish(std::string* error_out) {
         remove_utf8_quiet(tmp);
         if (rc != EXR_ERR_SUCCESS) {
             set_error(error_out, impl_->cap, "exr_finish", rc);
+        } else if (error_out && error_out->empty()) {
+            *error_out = impl_->cap.message.empty()
+                             ? "Earlier tiled EXR write failed; output discarded"
+                             : impl_->cap.message;
         }
         return false;
     }

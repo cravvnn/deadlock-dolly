@@ -24,6 +24,7 @@ import json
 import math
 import os
 from pathlib import Path
+import re
 from typing import Any, Mapping, Sequence
 
 import numpy as np
@@ -76,8 +77,15 @@ def _atomic_write_json(path: Path, payload: Mapping[str, Any]) -> Path:
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f".{path.name}.dolly_tmp")
-    tmp.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
-    os.replace(tmp, path)
+    try:
+        tmp.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
     return path
 
 
@@ -320,11 +328,16 @@ def assemble_multipart_exr_sequence(
     for zero_idx, anchor_file in enumerate(anchor_files):
         if cancelled():
             raise InterruptedError("Multi-part EXR assembly cancelled.")
+        match = re.fullmatch(r"frame_(\d+)", anchor_file.stem)
+        frame_index = int(match.group(1)) if match else (zero_idx + 1)
+        depth_index = max(0, frame_index - 1)
         parts: list[exr_io.ExrPart] = []
         for pname, pdir in ordered_passes:
             fpath = pdir / anchor_file.name
             if not fpath.is_file():
-                continue
+                raise RuntimeError(
+                    f"Missing aligned AOV frame {anchor_file.name} in pass {pname!r} ({pdir})"
+                )
             part = exr_io.read_exr(fpath)
             part.name = pname
             part.compression = compression
@@ -333,20 +346,23 @@ def assemble_multipart_exr_sequence(
                 width, height = part.width, part.height
 
         if d_dir is not None:
-            df = d_dir / f"{zero_idx:08d}.exr"
-            if df.is_file():
-                z = depth_exr.read_distances(df)
-                parts.append(
-                    exr_io.ExrPart(
-                        name="depth",
-                        width=int(z.shape[1]),
-                        height=int(z.shape[0]),
-                        channels={"Z": z},
-                        compression=compression,
-                        string_attrs={"dollyAovPass": "depth", "dollyColorSpace": "data_linear"},
-                        write_rec709=False,
-                    )
+            df = d_dir / f"{depth_index:08d}.exr"
+            if not df.is_file():
+                raise RuntimeError(
+                    f"Missing aligned depth EXR {df.name} for {anchor_file.name} in {d_dir}"
                 )
+            z = depth_exr.read_distances(df)
+            parts.append(
+                exr_io.ExrPart(
+                    name="depth",
+                    width=int(z.shape[1]),
+                    height=int(z.shape[0]),
+                    channels={"Z": z},
+                    compression=compression,
+                    string_attrs={"dollyAovPass": "depth", "dollyColorSpace": "data_linear"},
+                    write_rec709=False,
+                )
+            )
 
         if not parts:
             continue
@@ -381,10 +397,20 @@ class AovPassSession:
       error so the caller can retry via Stop / restore.
     """
 
-    def __init__(self, *, request, scene_classes_fn=None, reset_classes_fn=None):
+    def __init__(
+        self,
+        *,
+        request,
+        scene_classes_fn=None,
+        reset_classes_fn=None,
+        mark_classes_dirty_fn=None,
+        restore_classes_fn=None,
+    ):
         self._request = request
         self._scene_classes_fn = scene_classes_fn
         self._reset_classes_fn = reset_classes_fn
+        self._mark_classes_dirty_fn = mark_classes_dirty_fn
+        self._restore_classes_fn = restore_classes_fn
         self.debug_journal: bool = False
         self.hidden_classes: set[str] = set()
         self.cvar_journal: dict[str, tuple[str, bool]] = {}  # name -> (orig_value_str, is_bool_like)
@@ -392,6 +418,16 @@ class AovPassSession:
         self.render_scale_pinned: bool = False
         self.pending_restores: set[str] = set()
         self.active_pass: str | None = None
+
+    def has_pending_state(self) -> bool:
+        return bool(
+            self.debug_journal
+            or self.hidden_classes
+            or self.cvar_journal
+            or self.cheats_owned
+            or self.pending_restores
+            or self.active_pass is not None
+        )
 
     def _read_cvar_raw(self, name: str) -> str | None:
         try:
@@ -445,6 +481,8 @@ class AovPassSession:
             return []
         # Record hidden classes BEFORE mutating game state (DirtyClassesNeverUncached).
         self.hidden_classes.update(targets)
+        if self._mark_classes_dirty_fn is not None:
+            self._mark_classes_dirty_fn(targets)
         for name in targets:
             self._request(f"sc_setclassflags {name} 8")
         return targets
@@ -458,6 +496,7 @@ class AovPassSession:
             raise RuntimeError("AOV passes require render scale pinned to 100% before capture.")
         if self.active_pass is not None:
             self.restore_all()
+        self._ensure_cheats()
         # Journal BEFORE sending mat_debug NORMAL_WS (DebugViewRestoredOrJournaled).
         self.debug_journal = True
         self.active_pass = "normal_ws"
@@ -500,17 +539,39 @@ class AovPassSession:
                 errors.append(f"debug_view ({exc})")
 
         if self.hidden_classes:
-            try:
-                if self._reset_classes_fn is not None:
+            if self._restore_classes_fn is not None:
+                try:
+                    remaining, class_errors = self._restore_classes_fn(sorted(self.hidden_classes))
+                    self.hidden_classes = set(remaining)
+                    if self.hidden_classes or class_errors:
+                        self.pending_restores.add("classes")
+                        errors.append("classes (" + ", ".join(class_errors or sorted(self.hidden_classes)) + ")")
+                    else:
+                        self.pending_restores.discard("classes")
+                except Exception as exc:  # noqa: BLE001
+                    self.pending_restores.add("classes")
+                    errors.append(f"classes ({exc})")
+            elif self._reset_classes_fn is not None:
+                try:
                     self._reset_classes_fn()
-                else:
-                    for name in sorted(self.hidden_classes):
+                    self.hidden_classes.clear()
+                    self.pending_restores.discard("classes")
+                except Exception as exc:  # noqa: BLE001
+                    self.pending_restores.add("classes")
+                    errors.append(f"classes ({exc})")
+            else:
+                failed_classes: set[str] = set()
+                for name in sorted(self.hidden_classes):
+                    try:
                         self._request(f"sc_setclassflags {name} 0")
-                self.hidden_classes.clear()
-                self.pending_restores.discard("classes")
-            except Exception as exc:  # noqa: BLE001
-                self.pending_restores.add("classes")
-                errors.append(f"classes ({exc})")
+                    except Exception as exc:  # noqa: BLE001
+                        failed_classes.add(name)
+                        errors.append(f"classes:{name} ({exc})")
+                self.hidden_classes = failed_classes
+                if failed_classes:
+                    self.pending_restores.add("classes")
+                else:
+                    self.pending_restores.discard("classes")
 
         if self.cvar_journal:
             failed_cvars: dict[str, tuple[str, bool]] = {}
@@ -526,7 +587,7 @@ class AovPassSession:
             else:
                 self.pending_restores.discard("shadows")
 
-        if self.cheats_owned and not self.cvar_journal:
+        if self.cheats_owned and not self.cvar_journal and not self.debug_journal:
             try:
                 self._request("sv_cheats 0")
                 self.cheats_owned = False
@@ -635,5 +696,18 @@ def finalize_take_aovs(
             )
             summary["passes"]["multipart"] = manifest
             _emit(f"AOV Multi-Part EXR: packed {len(manifest['parts'])} parts across {manifest['frames_written']} frames.")
+
+    # 5. Remove temporary dummy companion videos created only to drive AOV sub-passes.
+    for subpass in ("normal_ws", "emission", "unshadowed"):
+        sub_dir = aov_root / subpass
+        if not sub_dir.is_dir():
+            continue
+        for ext in (".mp4", ".mkv", ".mov"):
+            for candidate in (sub_dir / (subpass + ext), sub_dir / (subpass + ext + ".shot.json")):
+                if candidate.is_file() and not candidate.is_symlink():
+                    try:
+                        candidate.unlink()
+                    except OSError:
+                        pass
 
     return summary

@@ -1985,6 +1985,8 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                     and report['heartbeat'] - report['progress_ms'] < 30000)
 
     def pending_export_restoration(self):
+        aov_session = getattr(self, "_aov_pass_session", None)
+        aov_pending = bool(aov_session is not None and aov_session.has_pending_state())
         pending = (
             ("capture reservation", self._recording_pending),
             ("native camera", self._native_active),
@@ -1995,6 +1997,7 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             ("replay HUD", self._replay_hud_restore),
             ("replay speed", self._demo_speed_changed),
             ("matte settings", getattr(self, "_matte_cvar_restore", None)),
+            ("AOV pass settings", aov_pending),
             ("scene classes", getattr(self, "_layer_hidden", None)),
             ("export timing", getattr(self, "_export_timing", None)),
             ("render scale", getattr(self, "_export_resolution", None) is not None),

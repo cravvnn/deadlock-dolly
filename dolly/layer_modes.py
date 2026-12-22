@@ -140,6 +140,29 @@ class LayerModesMixin:
                 raise RuntimeError("Could not restore the matte setting for " + name + "; use Stop / restore to retry")
         self._matte_cvar_restore = None
 
+    def mark_aov_classes_hidden(self, class_names):
+        names = [str(name) for name in class_names if name]
+        if not names:
+            return
+        self._layer_modes_clean_session = None
+        self._layer_hidden = set(getattr(self, "_layer_hidden", None) or ()) | set(names)
+
+    def restore_aov_classes(self, class_names):
+        remaining = []
+        errors = []
+        hidden = getattr(self, "_layer_hidden", None)
+        for name in sorted(set(class_names)):
+            try:
+                self._request("sc_setclassflags " + name + " 0")
+                if hidden is not None:
+                    hidden.discard(name)
+            except (RuntimeError, ValueError, OSError) as exc:
+                remaining.append(name)
+                errors.append(f"{name} ({exc})")
+        if hidden is not None and not hidden:
+            self._layer_hidden = None
+        return remaining, errors
+
     def aov_pass_session(self):
         session = getattr(self, "_aov_pass_session", None)
         if session is None:
@@ -147,7 +170,8 @@ class LayerModesMixin:
             session = AovPassSession(
                 request=self._request,
                 scene_classes_fn=self.scene_classes,
-                reset_classes_fn=self.reset_layer_modes,
+                mark_classes_dirty_fn=self.mark_aov_classes_hidden,
+                restore_classes_fn=self.restore_aov_classes,
             )
             self._aov_pass_session = session
         return session

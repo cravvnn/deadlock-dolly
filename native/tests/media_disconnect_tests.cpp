@@ -48,6 +48,14 @@ void stop(bool) noexcept {
 }
 Status status() noexcept { return video_state; }
 State current_state() noexcept { return video_state.state; }
+void aov_exr_counts(std::uint64_t& written, std::uint64_t& failed) noexcept {
+    written = 0;
+    failed = 0;
+}
+}
+namespace hdr_tap {
+void set_probe_armed(bool, std::uint32_t, bool) noexcept {}
+StatusSnapshot status() noexcept { return {}; }
 }
 EditorSnapshot editor_snapshot() noexcept { return {}; }
 bool reshade_initialize_async(const wchar_t*, const wchar_t*) noexcept { return true; }

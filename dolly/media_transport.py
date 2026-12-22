@@ -19,6 +19,7 @@ class MediaTransport:
         self._source_audio_recording = False
         self._media_last = {"available": False, "state": "idle", "ack": 0,
                             "reshade": {"state": 0, "open": False}}
+        self._media_aov_last = {"available": False, "tap_state": "idle", "proven_hdr": False}
 
     def _media_atomic(self, offset, value=None):
         if self._atomic32 is None:
@@ -75,9 +76,10 @@ class MediaTransport:
         return self.media_status()
 
     def media_aov_status(self):
+        default = {"available": False, "tap_state": "idle", "proven_hdr": False}
         with self._lock:
             if self._media_mapping is None or self._closed:
-                return {"available": False, "tap_state": "idle", "proven_hdr": False}
+                return deepcopy(getattr(self, "_media_aov_last", default))
             for _ in range(3):
                 before = self._media_atomic(wire.AOV_STATUS_OFFSET + 8)
                 if before & 1:
@@ -87,10 +89,11 @@ class MediaTransport:
                 )
                 if before == self._media_atomic(wire.AOV_STATUS_OFFSET + 8):
                     try:
-                        return wire.unpack_aov_status(data)
+                        self._media_aov_last = wire.unpack_aov_status(data)
+                        return deepcopy(self._media_aov_last)
                     except ValueError as exc:
                         raise NativeBridgeError(str(exc)) from exc
-            return {"available": False, "tap_state": "idle", "proven_hdr": False}
+            return deepcopy(getattr(self, "_media_aov_last", default))
 
     def _media_command(self, command, *, wait=True, timeout=5, required=True, aov=None, **options):
         with self._operations:
