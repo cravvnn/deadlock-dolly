@@ -1064,6 +1064,7 @@ native/profiles/deadlock-2026-12-11-6912-complete.json
 native/profiles/deadlock-2026-12-11-6913-complete.json
 native/profiles/deadlock-2026-12-19-6915-complete.json
 native/profiles/deadlock-2026-12-22-6938-complete.json
+native/profiles/deadlock-2026-12-22-6940-complete.json
 native/profiles/manifest.json
 native/profiles/runtime-contracts.json
 native/profiles/scenesystem-2026-12-06-6899.json
@@ -1701,6 +1702,7 @@ third_party/cvar_unlocker/unlocker-build-6911.patch
 third_party/cvar_unlocker/unlocker-build-6912.patch
 third_party/cvar_unlocker/unlocker-build-6915.patch
 third_party/cvar_unlocker/unlocker-build-6938.patch
+third_party/cvar_unlocker/unlocker-build-6940.patch
 third_party/cvar_unlocker/unlocker-shutdown.patch
 third_party/libdeflate/LICENSE.txt
 third_party/libdeflate/THIRD_PARTY.json

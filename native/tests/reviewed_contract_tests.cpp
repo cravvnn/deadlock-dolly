@@ -71,11 +71,15 @@ int main() {
     // Old correction profiles must never acquire the newer pawn member simply
     // because the current Python observer monitor was updated.
     static_assert(FollowTarget::OBSERVER_SERVICES_OFFSET == 0xe98);
-    static_assert(sizeof(kFollowAnchorProfiles) / sizeof(*kFollowAnchorProfiles) == 8);
+    static_assert(sizeof(kFollowAnchorProfiles) / sizeof(*kFollowAnchorProfiles) == 9);
     unsigned reviewed_current = 0;
     for (const auto& profile : kFollowAnchorProfiles) {
         // Keep this reviewed correction independent of future camera-only reviews.
-        if (!std::strcmp(profile.hash, "d51d3ae1b8959c2fd33b28d0b86743b98ea71265b2b4c75f352fc2bdb5604443")) {
+        if (!std::strcmp(profile.hash, "ef72c5bc46958671e8c7d60aab4e62131f676071167db64aa2cbca6ed71ca7cc")) {
+            ++reviewed_current;
+            assert(profile.observer_services_offset == 0xe98);
+            assert(profile.local_player_table == 0x28db980);
+        } else if (!std::strcmp(profile.hash, "d51d3ae1b8959c2fd33b28d0b86743b98ea71265b2b4c75f352fc2bdb5604443")) {
             ++reviewed_current;
             assert(profile.observer_services_offset == 0xe98);
             assert(profile.local_player_table == 0x28db910);
@@ -110,7 +114,7 @@ int main() {
         }
         assert(composition && blend);
     }
-    assert(reviewed_current == 8);
+    assert(reviewed_current == 9);
     // A network vector contains metadata between its float components. Verify
     // the shared decoder indices against a fixed layout fixture.
     unsigned char raw[36]{};

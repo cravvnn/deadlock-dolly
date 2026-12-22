@@ -25,6 +25,63 @@ new `native/profiles/deadlock-*-complete.json`, re-run
 `tools/generate_compatibility.py`, and confirm `check_game_update.py` returns
 `0` before building a release.
 
+## December 22 build 6940 review
+
+Build 6940 (VersionDate Dec 22 2026 14:56:05, SourceRevision 11364394, Steam
+buildid 27610422) is a same-day hotfix over build 6938 that changes only
+`client.dll` (`ef72c5bc...`, same `SizeOfImage` `0x4654000` and file size
+`62399640`), `server.dll` (`5d996fe0...`, same `SizeOfImage` `0x4c0c000`), and
+Steam depot manifests (`1422451: 5936813801939626496`,
+`1422452: 593318517575333914`, `1422456: 7259343730404154553`). `engine2.dll`
+(`065580e4...`), `tier0.dll` (`f5567818...`), `scenesystem.dll`,
+`soundsystem.dll`, `resourcesystem.dll`, `rendersystemdx11.dll`,
+`meshsystem.dll`, `filesystem_stdio.dll`, stock `gameinfo.gi` (`sha1
+4035ec91...`), `cfg/video_defaults_0..3.txt` + `cfg/video_version.txt`, and
+Stock Panorama UI (`pak01_dir.vpk`) are byte-identical to build 6938.
+
+The 6940 `client.dll` was relocated directly against the retained 6915 image by
+aligned `.pdata` function mapping with masked whole-span verification: camera
+wrapper `0x1adfa00`, matrix `0x1ad9400`, producer `0x68bd70`, globals pointer
+`0x35f3990`, and the unique named `m_pObserverServices` record (`0x3550890`;
+getters `0x8c46e0`/`0x8c4700`, still `0xe98`) were verified.
+`ReplayCamera.HUD_TAKEOVER_COUNT` remains `0x29c` across all four HUD spans
+(`0x1cddc70`, `0x1d11a67`, `0x1cda3d0`, `0x1cebb50`). All Follow ConVar refs
+shifted uniformly `+0x10` (`ENABLED_REF` `0x3a58ba0`, `REFS`
+`0x3a58bb0..0x3a58cb0`, `FOLLOW_AIM_REF` `0x3a588f0`), while `OWN_HEALTH_REF`
+(`0x40e8ff8`), `Preload.MANAGER` (`0x34ed870`), and all 10 Follow anchor spans
+(`0x69c5c0`, `0x6a8a80`, ..., `PLAYER_PAWN_VTABLE` `0x28db980`) were verified.
+Minimap contracts (`MINIMAP_UPDATE` `0x1f71b20` len `6420`, `MINIMAP_RANGE_READ`
+`0x1f71d93`, `MINIMAP_CALLERS` `0x1f58680`/`0x1f58728`/`0x1f58d84`,
+`MINIMAP_INIT` `0x1f5b9e0`), `AttachRuntime.INITIALIZER` (`0x2255480`),
+gameplay-effects filter (`0x350ce40`, `0x953400`, `0x962af5`, `0x6708b0`,
+`0x6d83ef`), confetti particle table (manager `0x18a3840`, create `0xce5040`,
+release `0xd1d300`, destroy `0xd1d4a0`, set_control_point `0xce59a0`, set_color
+`0xd0e490`), Scene Sandbox light/shadow normalizers (`0x23A0CC0`, `0x6F1250`,
+`0x6F0A70`), and the fog volume profile pin were relocated and verified.
+
+The 6940 `server.dll` (`0x4c0c000`) relocated its unique RTTI
+`CCitadelGameConfiguration` secondary (+8) vtable to `0x2d152a8` with slots
+`0xa91184`/`0xa91190`/`0xa8c820` and all three complete `.pdata` method bodies
+(`0xa873d0` len 59, `0xa87450` len 56, `0xa8c820` len 298) masked-equal against
+6915. The static-CRT cvar unlocker (`server.dll` sha256 `fa219700...`) was
+rebuilt for exact build 6940 `server.dll` + unchanged 6938 `tier0.dll` (keeping
+build 6938 accepted alongside 6940, `kSlots6938`, and `DollySafeGetConVarData`
+bounds checking) and passed all 3 unlocker CTest suites, 6938 predecessor-mutant
+rejection, and PE export/import/Tier0 audits.
+
+Offline and live verification on build 6940 passed: `generate_compatibility.py
+--verify-game-dir` and `check_game_update.py` exit `0`; `DollyNative.dll`
+rebuilt with 89/89 native CTests passing; targeted Python suites and TLA+
+checks passed; live Stage Midtown verified `unlocker_ready=True`, hidden CVar
+queries via `cvar_unhide`, advancing frames (`1883 -> 2035`),
+`camera_core`/`camera_effects`/`follow_anchor`/`confetti` ready, Scene Sandbox
+`world_ready=True` (`last_error=0`), Native Camera arm/release, DX11 HDR tap
+probe, and byte-exact `gameinfo.gi` restoration; live Fast Replay
+(`155670384.dem`) verified `unlocker_ready=True`, `fast=True`, attach schema
+offsets, 12-player roster, Apply Follow (`id=1`), unpause (`tick 691 -> 787`),
+pause, exact timeline scrub (`788 -> 1428`), byte-exact `gameinfo.gi`
+restoration, and zero leftover processes or overlays.
+
 ## December 22 build 6938 review
 
 Build 6938 (VersionDate Dec 22 2026 13:49:40, SourceRevision 11364116, Steam
