@@ -103,6 +103,7 @@ constexpr char kBuild6793EngineHash[] =
 // Build 6801: independently reviewed named tables and complete accessor bodies.
 constexpr char kBuild6801EngineHash[] =
     "f7dd5763050e203361809360b4354ef3f768753bb6e43fb314d4822065d28da6";
+constexpr char kBuild6938EngineHash[] = "065580e4769a54051e00f078954a6add25a8061ba382eb6151392bc79eda240a";
 constexpr char kBuild6915EngineHash[] = "3047f41bf4b2a6b4428f2e2404944f754b6825ecce161c5ed05e216029011b61";
 constexpr char kBuild6913EngineHash[] = "35d9a994855149d0803cd7b382ab34d3cb4b0a443a799ebf0dcc602bb5d4fd9d";
 constexpr char kBuild6912EngineHash[] = "eabdb5ddfd809a772ef5623247780eba87ccbaca52c94ede56903759832f8790";
@@ -163,6 +164,8 @@ constexpr EngineLayout kEngine6912Layout{0x5ba440, 0x4d9ed8, 0x4e4820, 0x2d460, 
 constexpr EngineLayout kEngine6913Layout{0x5ba440, 0x4d9ed8, 0x4e4820, 0x2d450, 0x73190, 0x34c30, 0x28b30, 0x34c70, 0x731e0};
 // Build 6915: same image size; demo pointer, primary vtables, and all 9 replay layout accessors kept their 6913 RVAs (named slot + masked body proofs vs 6913).
 constexpr EngineLayout kEngine6915Layout{0x5ba440, 0x4d9ed8, 0x4e4820, 0x2d450, 0x73190, 0x34c30, 0x28b30, 0x34c70, 0x731e0};
+// Build 6938: same image size; demo pointer, primary vtables, and all 9 replay layout accessors kept their 6915 RVAs (named slot + masked body proofs vs 6915).
+constexpr EngineLayout kEngine6938Layout{0x5ba440, 0x4d9ed8, 0x4e4820, 0x2d450, 0x73190, 0x34c30, 0x28b30, 0x34c70, 0x731e0};
 constexpr EngineLayout kEngine6866Layout{0x5b9430, 0x4d8e88, 0x4e37c0, 0x2d560, 0x733b0, 0x34e70, 0x28b10, 0x34eb0, 0x73400};
 // Build 6864: every reviewed accessor, both tables and the demo pointer kept their RVAs.
 constexpr EngineLayout kEngine6861Layout{0x5b8430, 0x4d7e88, 0x4e27f0, 0x2d560, 0x73290, 0x34e70, 0x28b10, 0x34eb0, 0x732e0};
@@ -584,6 +587,11 @@ static double curved_host_framerate(const speed_curve::Map& map, double phase,
 // published definitions entry may add another accepted engine identity that
 // reuses a named layout, but it can never override a compiled one.
 static bool resolve_engine_layout(HMODULE engine, EngineLayout& layout) {
+    if (module_matches(engine, kBuild6938EngineHash, 0x907000)) {
+        layout = kEngine6938Layout;
+        gReviewedMovieAudioEngine = true;
+        return true;
+    }
     if (module_matches(engine, kBuild6915EngineHash, 0x907000)) {
         layout = kEngine6915Layout;
         gReviewedMovieAudioEngine = true;
@@ -3551,6 +3559,8 @@ static DWORD WINAPI worker(void*) {
                 (module_matches(engine, kBuild6913EngineHash, 0x907000) &&
                  module_matches(sound_module, kSound6905Hash, 0x6c0000)) ||
                 (module_matches(engine, kBuild6915EngineHash, 0x907000) &&
+                 module_matches(sound_module, kSound6905Hash, 0x6c0000)) ||
+                (module_matches(engine, kBuild6938EngineHash, 0x907000) &&
                  module_matches(sound_module, kSound6905Hash, 0x6c0000)),
                 module_matches(engine, kBuild6853EngineHash, 0x906000),
                 module_matches(engine, kBuild6861EngineHash, 0x905000),
@@ -3561,7 +3571,8 @@ static DWORD WINAPI worker(void*) {
                 module_matches(engine, kBuild6905EngineHash, 0x907000),
                 module_matches(engine, kBuild6912EngineHash, 0x907000),
                 module_matches(engine, kBuild6913EngineHash, 0x907000),
-                module_matches(engine, kBuild6915EngineHash, 0x907000));
+                module_matches(engine, kBuild6915EngineHash, 0x907000),
+                module_matches(engine, kBuild6938EngineHash, 0x907000));
         };
         install_movie_audio(sound);
         // Hook and original trampoline remain resident until process exit. Losing

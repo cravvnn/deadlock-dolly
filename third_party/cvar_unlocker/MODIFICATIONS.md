@@ -1,5 +1,21 @@
 # Bundled cvar unlocker modifications
 
+- `unlocker-build-6938.patch` (apply after 6915, with `cvar_slots_6938.inc`):
+  adds the exact reviewed 6938 server (`fe5914a7...`) paired with the new
+  reviewed 6938 Tier0 binary (`f5567818...`) and its relocated Config001
+  secondary table and methods (`0x2d15298`; slots `0xa91064`/`0xa91070`/`0xa8c700`,
+  all three complete method bodies `0xa872b0`/`0xa87330`/`0xa8c700` masked-equal
+  to 6915). The new Tier0 retains `CCvar` vtable `0x313208` and shifts all 14
+  adapter slots uniformly by `+0x20` (`cvar_slots_6938.inc`, all 14 bodies
+  masked-equal/leaf-equal to 6897-6915); `CCvar::GetConVarData` (slot 41,
+  `0x6c670`, 191 bytes masked-equal) retains the `+0x48`/`+0x4a`/`+0x50` 16-byte
+  `CUtlLinkedList` layout so `DollySafeGetConVarData` slot-43 bounds checking
+  is enabled for build 6938 as well. Earlier accepted pairs, secure-mode
+  rejection, and owned-command shutdown behavior remain intact. Three compiled
+  CTest suites (`shutdown_lifecycle_tests`, `cvar_adapter_tests`, `pair_tests`
+  against the real 6938/6915 binaries), 6915 predecessor mutant rejection, and
+  the static-CRT/export/18-symbol Tier0 import audit pass.
+
 - `unlocker-build-6915.patch` (apply after 6912): adds the exact reviewed 6915
   server paired with the unchanged reviewed 6897/6899/6905/6909/6911/6912 Tier0 binary
   and its relocated Config001 secondary table and methods (`0x2be8be0`; slots

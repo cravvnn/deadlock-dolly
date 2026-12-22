@@ -67,6 +67,7 @@ static bool g_6844_server=false;
 static bool g_6848_server=false;
 static bool g_6851_server=false;
 static bool g_6853_server=false;
+static bool g_6938_server=false;
 static bool g_6915_server=false;
 static bool g_6912_server=false;
 static bool g_6911_server=false;
@@ -105,6 +106,9 @@ static constexpr DollyCvarSlot kSlots6861[]={
 };
 static constexpr DollyCvarSlot kSlots6864[]={
 #include "cvar_slots_6864.inc"
+};
+static constexpr DollyCvarSlot kSlots6938[]={
+#include "cvar_slots_6938.inc"
 };
 static std::string ModuleHash(HMODULE module) {
     wchar_t path[32768];
@@ -173,11 +177,12 @@ static void* DollySafeGetConVarData(void* original, std::uint64_t raw_handle) {
 bool DollyVerifyUnlockerBuild(void* real_server_module) {
     auto tier=GetModuleHandleW(L"tier0.dll");
     const auto hash=ModuleHash(tier);
+    const bool tier6938=hash=="f5567818eacdbf9643a76f3e15ea7acb345b3f4593f95971e5261e146643e0f0";
     const bool tier6897=hash=="d6c5b1b7bde73d50c622689203f45d966bef05d0ad7641b520a5233c71ec1b1e";
     const bool tier6866=hash=="695535d80ee3904159f84633e3afcbaae65426ba9748f9f2fd38a16e83422ca7";
     const bool tier6864=hash=="112d97c1380cff76a80d28eb8c2259fa2006113835b82e62ff948a6b26f0014c";
     const bool tier6861=hash=="29eae7e1e78245c64da8cb8ee7102df05cfc9c0c3181105d65c547f66e48bdf2";
-    const bool tier6853=tier6897 || tier6866 || tier6864 || tier6861 || hash=="3eb86a30eba4e33140232a536555ae846cdba1ba45068635f3b6b33c49c10313";
+    const bool tier6853=tier6938 || tier6897 || tier6866 || tier6864 || tier6861 || hash=="3eb86a30eba4e33140232a536555ae846cdba1ba45068635f3b6b33c49c10313";
     const bool tier6801=hash=="666c9022739190d571a67161646d1a55511e130b62c3a93f8c95b47beaede433";
     const bool tier6793=hash=="ec99a83124781f051cfdc74f536a6462d92cb1fb5d3b7053fe7d1427fa01d45b";
     const bool tier6779=hash=="784e692b1391809ba31c8fd8fddc121ad1950c36241411d198c2f1cbbb2c2eb6";
@@ -238,6 +243,8 @@ bool DollyVerifyUnlockerBuild(void* real_server_module) {
     g_6851_server=server_hash=="dd191d3ceafa49f5e92c3706d82c78f337c65ae176074e65c1ff8e9a83004407";
     // Build 6858 retains the reviewed 6853 Config001 layout and Tier0 ABI.
     g_6853_server=server_hash=="004e9bb537eb081e7383715400c41cf3899b23af4733697c1963daec7eb9516f" || server_hash=="a6d7a488bde35b02f600178b5da0d4924e74bae9918c07a84c5119d0bebf3866";
+    g_6938_server=server_hash=="fe5914a7aab9c4e9f2088e3ddb918d09be5f7138f12ba2e4c77176e3c4f40fd8";
+    if(tier6938 != g_6938_server) return false;
     g_6915_server=server_hash=="d111f9d47fa0e350aee4f67f3e9424f02aa4dab16da747b4ff0e6147df259826";
     g_6912_server=server_hash=="283a9509a1457f7a4ce31bc5f60a4cb10a6598505b59476773ae04159f004a16";
     g_6911_server=server_hash=="1aa13a6cc659272f478527af6f4c97080c11a36274afc31c252ab0591722b79f";
@@ -267,21 +274,23 @@ bool DollyVerifyUnlockerBuild(void* real_server_module) {
     g_6861_server=server_hash=="86eefc584d5fd7fb17e8ee59d35061b47efc7cbe8c8ecee6b27490625fe241ed";
     if(tier6861 != g_6861_server) return false;
     g_6860_server=server_hash=="1415c83dadf8f8b0a72fc253df728804188b13c1ea22a877d43b98b1081cfd3b";
-    if (tier6853 != (g_6853_server || g_6860_server || g_6861_server || g_6864_server || g_6865_server || g_6866_server || g_6871_server || g_6872_server || g_6873_server || g_6875_server || g_6877_server || g_6880_server || g_6882_server || g_6883_server || g_6889_server || g_6890_server || g_6891_server || g_6894_server || g_6895_server || g_6897_server || g_6899_server || g_6905_server || g_6909_server || g_6911_server || g_6912_server || g_6915_server)) return false;
+    if (tier6853 != (g_6853_server || g_6860_server || g_6861_server || g_6864_server || g_6865_server || g_6866_server || g_6871_server || g_6872_server || g_6873_server || g_6875_server || g_6877_server || g_6880_server || g_6882_server || g_6883_server || g_6889_server || g_6890_server || g_6891_server || g_6894_server || g_6895_server || g_6897_server || g_6899_server || g_6905_server || g_6909_server || g_6911_server || g_6912_server || g_6915_server || g_6938_server)) return false;
     g_6844_server=server_hash=="fbeec5547ac12562ec3d8216592e95797c7572278cbad18c469aacbc129829e4";
     g_6842_server=server_hash=="fb0de9a1d2789934c1310bdf56c6b8d762f1a864d806c0c5668dff4c02f220bb";
     g_6839_server=server_hash=="e7db4fca4c87f2994c6e5454dfcbf7c6d055b99b82c2c0d6ee727fc05113d324";
-    if (tier6726 != (g_6915_server || g_6912_server || g_6911_server || g_6909_server || g_6905_server || g_6899_server || g_6897_server || g_6895_server || g_6894_server || g_6891_server || g_6890_server || g_6889_server || g_6883_server || g_6882_server || g_6880_server || g_6877_server || g_6875_server || g_6873_server || g_6872_server || g_6871_server || g_6866_server || g_6865_server || g_6864_server || g_6861_server || g_6860_server || g_6853_server || g_6726_server || g_6728_server || g_6730_server || g_6731_server || g_6739_server || g_6742_server || g_6745_server || g_6746_server || g_6753_server || g_6757_server || g_6759_server || g_6762_server || g_6763_server || g_6765_server || g_6766_server || g_6769_server || g_6774_server || g_6779_server || g_6793_server || g_6801_server || g_6805_server || g_6806_server || g_6807_server || g_6810_server || g_6812_server || g_6813_server || g_6814_server || g_6815_server || g_6817_server || g_6819_server || g_6821_server || g_6826_server || g_6827_server || g_6828_server || g_6829_server || g_6831_server || g_6835_server || g_6837_server || g_6844_server || g_6848_server || g_6851_server || g_6842_server || g_6839_server)) return false;
+    if (tier6726 != (g_6938_server || g_6915_server || g_6912_server || g_6911_server || g_6909_server || g_6905_server || g_6899_server || g_6897_server || g_6895_server || g_6894_server || g_6891_server || g_6890_server || g_6889_server || g_6883_server || g_6882_server || g_6880_server || g_6877_server || g_6875_server || g_6873_server || g_6872_server || g_6871_server || g_6866_server || g_6865_server || g_6864_server || g_6861_server || g_6860_server || g_6853_server || g_6726_server || g_6728_server || g_6730_server || g_6731_server || g_6739_server || g_6742_server || g_6745_server || g_6746_server || g_6753_server || g_6757_server || g_6759_server || g_6762_server || g_6763_server || g_6765_server || g_6766_server || g_6769_server || g_6774_server || g_6779_server || g_6793_server || g_6801_server || g_6805_server || g_6806_server || g_6807_server || g_6810_server || g_6812_server || g_6813_server || g_6814_server || g_6815_server || g_6817_server || g_6819_server || g_6821_server || g_6826_server || g_6827_server || g_6828_server || g_6829_server || g_6831_server || g_6835_server || g_6837_server || g_6844_server || g_6848_server || g_6851_server || g_6842_server || g_6839_server)) return false;
     if (tier6793 != g_6793_server) return false;
-    if ((tier6801 || tier6853) != (g_6915_server || g_6912_server || g_6911_server || g_6909_server || g_6905_server || g_6899_server || g_6897_server || g_6895_server || g_6894_server || g_6891_server || g_6890_server || g_6889_server || g_6883_server || g_6882_server || g_6880_server || g_6877_server || g_6875_server || g_6873_server || g_6872_server || g_6871_server || g_6866_server || g_6865_server || g_6864_server || g_6861_server || g_6860_server || g_6853_server || g_6801_server || g_6805_server || g_6806_server || g_6807_server || g_6810_server || g_6812_server || g_6813_server || g_6814_server || g_6815_server || g_6817_server || g_6819_server || g_6821_server || g_6826_server || g_6827_server || g_6828_server || g_6829_server || g_6831_server || g_6835_server || g_6837_server || g_6844_server || g_6848_server || g_6851_server || g_6842_server || g_6839_server)) return false;
+    if ((tier6801 || tier6853) != (g_6938_server || g_6915_server || g_6912_server || g_6911_server || g_6909_server || g_6905_server || g_6899_server || g_6897_server || g_6895_server || g_6894_server || g_6891_server || g_6890_server || g_6889_server || g_6883_server || g_6882_server || g_6880_server || g_6877_server || g_6875_server || g_6873_server || g_6872_server || g_6871_server || g_6866_server || g_6865_server || g_6864_server || g_6861_server || g_6860_server || g_6853_server || g_6801_server || g_6805_server || g_6806_server || g_6807_server || g_6810_server || g_6812_server || g_6813_server || g_6814_server || g_6815_server || g_6817_server || g_6819_server || g_6821_server || g_6826_server || g_6827_server || g_6828_server || g_6829_server || g_6831_server || g_6835_server || g_6837_server || g_6844_server || g_6848_server || g_6851_server || g_6842_server || g_6839_server)) return false;
     if (tier6779 != g_6779_server) return false;
-    return g_6915_server || g_6912_server || g_6911_server || g_6909_server || g_6905_server || g_6899_server || g_6897_server || g_6895_server || g_6894_server || g_6891_server || g_6890_server || g_6889_server || g_6883_server || g_6882_server || g_6880_server || g_6877_server || g_6875_server || g_6873_server || g_6872_server || g_6871_server || g_6866_server || g_6865_server || g_6864_server || g_6861_server || g_6860_server || g_6853_server || g_6851_server || g_6848_server || g_6844_server || g_6842_server || g_6839_server || g_6837_server || g_6835_server || g_6831_server || g_6829_server || g_6828_server || g_6827_server || g_6826_server || g_6821_server || g_6819_server || g_6817_server || g_6815_server || g_6814_server || g_6813_server || g_6812_server || g_6810_server || g_6807_server || g_6806_server || g_6805_server || g_6801_server || g_6793_server || g_6779_server || g_6774_server || g_6769_server || g_6766_server || g_6765_server || g_6763_server || g_6762_server || g_6759_server || g_6757_server || g_6753_server || g_6746_server || g_6745_server || g_6742_server || g_6739_server || g_6731_server || g_6730_server || g_6728_server || g_6726_server || g_latest_server || g_hotfix_server || server_hash=="cb480d4091735abe7b74695c8c8077a882528aaaaa9f457d81fbca886b6c9bd8";
+    return g_6938_server || g_6915_server || g_6912_server || g_6911_server || g_6909_server || g_6905_server || g_6899_server || g_6897_server || g_6895_server || g_6894_server || g_6891_server || g_6890_server || g_6889_server || g_6883_server || g_6882_server || g_6880_server || g_6877_server || g_6875_server || g_6873_server || g_6872_server || g_6871_server || g_6866_server || g_6865_server || g_6864_server || g_6861_server || g_6860_server || g_6853_server || g_6851_server || g_6848_server || g_6844_server || g_6842_server || g_6839_server || g_6837_server || g_6835_server || g_6831_server || g_6829_server || g_6828_server || g_6827_server || g_6826_server || g_6821_server || g_6819_server || g_6817_server || g_6815_server || g_6814_server || g_6813_server || g_6812_server || g_6810_server || g_6807_server || g_6806_server || g_6805_server || g_6801_server || g_6793_server || g_6779_server || g_6774_server || g_6769_server || g_6766_server || g_6765_server || g_6763_server || g_6762_server || g_6759_server || g_6757_server || g_6753_server || g_6746_server || g_6745_server || g_6742_server || g_6739_server || g_6731_server || g_6730_server || g_6728_server || g_6726_server || g_latest_server || g_hotfix_server || server_hash=="cb480d4091735abe7b74695c8c8077a882528aaaaa9f457d81fbca886b6c9bd8";
 }
 bool DollyVerifyServerConfig(void* config) {
     if(!config) return false;
     if(!g_new_build) return true;
     auto base=reinterpret_cast<std::uintptr_t>(g_real_server);
     auto table=*static_cast<std::uintptr_t**>(config);
+    if (g_6938_server)
+        return reinterpret_cast<std::uintptr_t>(table)==base+0x2d15298 && table[0]==base+0xa91064 && table[1]==base+0xa91070 && table[13]==base+0xa8c700;
     if (g_6915_server)
         return reinterpret_cast<std::uintptr_t>(table)==base+0x2be8be0 && table[0]==base+0x9c3c44 && table[1]==base+0x9c3c50 && table[13]==base+0x9c8580;
     if (g_6912_server)
@@ -427,11 +436,11 @@ bool DollyAdaptCvarInterface() {
     if(!g_new_build) return g_pCVar!=nullptr;
     if(!g_pCVar || cvar!=g_pCVar) return false;
     const auto base=reinterpret_cast<std::uintptr_t>(GetModuleHandleW(L"tier0.dll"));
-    if(!DollyConfigureCvarProxy(g_proxy,g_pCVar,reinterpret_cast<void**>(base+((g_6915_server || g_6912_server || g_6911_server || g_6909_server || g_6905_server || g_6899_server || g_6897_server || g_6895_server || g_6894_server || g_6891_server || g_6890_server || g_6889_server || g_6883_server || g_6882_server || g_6880_server || g_6877_server || g_6875_server || g_6873_server || g_6872_server || g_6871_server || g_6866_server || g_6865_server || g_6864_server) ? 0x313208 : g_6861_server ? 0x313208 : 0x313208)),base,
-        (g_6915_server || g_6912_server || g_6911_server || g_6909_server || g_6905_server || g_6899_server || g_6897_server || g_6895_server || g_6894_server || g_6891_server || g_6890_server || g_6889_server || g_6883_server || g_6882_server || g_6880_server || g_6877_server || g_6875_server || g_6873_server || g_6872_server || g_6871_server || g_6866_server || g_6865_server || g_6864_server) ? kSlots6864 : g_6861_server ? kSlots6861 : kSlots,sizeof(kSlots)/sizeof(kSlots[0]),kDollyThunks,
+    if(!DollyConfigureCvarProxy(g_proxy,g_pCVar,reinterpret_cast<void**>(base+((g_6938_server || g_6915_server || g_6912_server || g_6911_server || g_6909_server || g_6905_server || g_6899_server || g_6897_server || g_6895_server || g_6894_server || g_6891_server || g_6890_server || g_6889_server || g_6883_server || g_6882_server || g_6880_server || g_6877_server || g_6875_server || g_6873_server || g_6872_server || g_6871_server || g_6866_server || g_6865_server || g_6864_server) ? 0x313208 : g_6861_server ? 0x313208 : 0x313208)),base,
+        g_6938_server ? kSlots6938 : (g_6915_server || g_6912_server || g_6911_server || g_6909_server || g_6905_server || g_6899_server || g_6897_server || g_6895_server || g_6894_server || g_6891_server || g_6890_server || g_6889_server || g_6883_server || g_6882_server || g_6880_server || g_6877_server || g_6875_server || g_6873_server || g_6872_server || g_6871_server || g_6866_server || g_6865_server || g_6864_server) ? kSlots6864 : g_6861_server ? kSlots6861 : kSlots,sizeof(kSlots)/sizeof(kSlots[0]),kDollyThunks,
         reinterpret_cast<void*>(&UnsupportedCvarMethod),reinterpret_cast<void*>(&DollyNewMaxSplitScreenSlots))) return false;
     g_real_get_convar_data=reinterpret_cast<DollyGetConVarDataFn>(g_proxy.targets[43]);
-    g_bounds_check_convar_list=(g_6915_server || g_6912_server || g_6911_server || g_6909_server || g_6905_server || g_6899_server || g_6897_server);
+    g_bounds_check_convar_list=(g_6938_server || g_6915_server || g_6912_server || g_6911_server || g_6909_server || g_6905_server || g_6899_server || g_6897_server);
     g_proxy.targets[43]=reinterpret_cast<void*>(&DollySafeGetConVarData);
     g_pCVar=cvar=reinterpret_cast<ICvar*>(&g_proxy);
     return true;

@@ -31,6 +31,12 @@ struct GameplayEffectsProfile {
     std::array<unsigned char, 5> screen_call;
 };
 constexpr GameplayEffectsProfile kGameplayEffectsProfiles[] = {
+    // Build 6938: reviewed intercepted ABI; controller (0x350ce30 via composition 0x69cb3c->0x9526a0),
+    // hook prologues, weight call site (0x962ae5) and screen option call site (0x66ddb8aa -> 0x6708b0 at 0x6d83ef)
+    // verified against retained 6915 image.
+    {"d51d3ae1b8959c2fd33b28d0b86743b98ea71265b2b4c75f352fc2bdb5604443",
+     0x4654000, 0x350ce30, 0x9533f0, 0x962ae5, 0x6708b0, 0x6d83ef, 36,
+     {0x48, 0x89, 0x5c, 0x24, 0x08, 0x57, 0x48, 0x83, 0xec, 0x40, 0x48, 0x8b, 0xd9, 0x33}, {0xe8, 0x0b, 0x09, 0xff, 0xff}, {0x66, 0x0f, 0x6e, 0xca, 0x4c, 0x8d, 0x1d, 0x45, 0x69, 0xfd, 0x02, 0x66, 0x0f, 0x70, 0xc9, 0x00}, {0xe8, 0xc1, 0x84, 0xf9, 0xff}},
     // Build 6915: reviewed intercepted ABI; controller (0x33e4380), hook prologues, weight call site and screen
     // option call site (0x66ddb8aa -> relocated option helper) verified against retained 6913 image.
     {"aec678c43835313cc048d4079173c580f358b3ec5449745ec44c7a4a8d71c4a3",

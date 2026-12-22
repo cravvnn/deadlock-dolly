@@ -25,6 +25,88 @@ new `native/profiles/deadlock-*-complete.json`, re-run
 `tools/generate_compatibility.py`, and confirm `check_game_update.py` returns
 `0` before building a release.
 
+## December 22 build 6938 review
+
+Build 6938 (VersionDate Dec 22 2026 13:49:40, SourceRevision 11364116, Steam
+buildid 27609124) changes `client.dll` (`d51d3ae1...`, `SizeOfImage`
+`0x4654000`), `engine2.dll` (`065580e4...`, `SizeOfImage` `0x907000`),
+`tier0.dll` (`f5567818...`, `SizeOfImage` `0x3fa000`), `server.dll`
+(`fe5914a7...`, `SizeOfImage` `0x4c0c000`), and Steam depot manifests
+(`1422451: 6585545587731455956`, `1422452: 5115419359913453902`,
+`1422456: 5737470665681114394`). All other reviewed binaries (`scenesystem.dll`,
+`soundsystem.dll`, `resourcesystem.dll`, `rendersystemdx11.dll`,
+`meshsystem.dll`, `filesystem_stdio.dll`), stock `gameinfo.gi` (`sha1
+4035ec91...`), `cfg/video_defaults_0..3.txt` + `cfg/video_version.txt`, and
+Stock Panorama UI (`pak01_dir.vpk`) are byte-identical to build 6915.
+
+The 6938 `client.dll` was relocated directly against the retained 6915 image by
+aligned `.pdata` function mapping with masked whole-span verification: camera
+wrapper `0x1adf9f0`, matrix `0x1ad93f0`, producer `0x68bd70`, globals pointer
+`0x35f3990`, and the unique named `m_pObserverServices` record (`0x3550880`;
+getters `0x8c46d0`/`0x8c46f0`, still `0xe98`) were verified. One client struct
+offset changed: `ReplayCamera.HUD_TAKEOVER_COUNT` shifted from `0x284` to
+`0x29c`, independently confirmed across all four HUD code spans (`0x1cddc60`,
+`0x1d11a57`, `0x1cda3c0`, `0x1cebb40`). All other camera, preload (`MANAGER`
+`0x34ed870`), Follow capability (`ENABLED_REF` `0x3a58b90`, `OWN_HEALTH_REF`
+`0x40e8ff8`), Follow anchor (`PLAYER_PAWN_VTABLE` `0x28db910`, all 10 spans),
+FollowTarget predicates, attach, and minimap contracts (`MINIMAP_UPDATE`
+`0x1f71b10` grew `+117` bytes to `6420` with matching epilogue and unchanged
+`+0x273` `MINIMAP_RANGE_READ` bytes; `MINIMAP_INIT` `0x1f5b9d0` with 36 rebased
+switch-table RVAs; `MINIMAP_CALLERS` `0x1f58670`/`0x1f58718`/`0x1f58d74`) were
+relocated and verified. Gameplay-effects filter (`0x350ce30`, `0x9533f0`,
+`0x962ae5`, `0x6708b0`, `0x6d83ef`), confetti particle table (manager
+`0x18a3830`, create `0xce5030`, release `0xd1d2f0`, destroy `0xd1d490`,
+set_control_point `0xce5990`, set_color `0xd0e480`), Scene Sandbox light/shadow
+normalizers (`0x23A0CB0`, `0x6F1250`, `0x6F0A70`), and the fog volume profile
+pin were relocated and verified.
+
+`engine2.dll` was relocated against the retained 6915 image (same `SizeOfImage`
+`0x907000`). Primary vtables (`CEngineClient` `0x4e4820`, `CDemoPlayer`
+`0x4d9ed8`, `CDemoFile` `0x4da030`) and `EngineLayout` (`{0x5ba440, 0x4d9ed8,
+0x4e4820, 0x2d450, 0x73190, 0x34c30, 0x28b30, 0x34c70, 0x731e0}`) stayed at
+their 6915 RVAs while `CNetworkClientService` moved (`0x521dc8 -> 0x521de8`,
+`network_service_get_tick` `0x1d6260`). For `engine.replay_stream`,
+`CDiskDemoBuffer`/`CRealMemoryDemoBuffer` relocated to `0x528238`/`0x5282b8`,
+`read_header_fn` stayed `0x2c950` (1604-byte masked-equal; all 89 `+0x30` proof
+bytes identical), and `CDemoPlayer` slot 24 (`0x2c790`) kept its offsets.
+`CMovieRecorder` primary/audio tables moved to `0x4f8bd0`/`0x4f8c60`,
+`host_framerate` moved back to `0x8b5fc8` (`recorder` `0x5bb750`,
+`float_accessor` `0x3b8f0`), and framerate/frame/time getters moved to
+`0xfdad0`/`0xfdac0`/`0xff8cc`. Dynamic `ApplyClockDrift` (`0x67010`) remained
+`ok`.
+
+`tier0.dll` (`f5567818...`, same `SizeOfImage` `0x3fa000`) kept `CCvar` vtable
+`0x313208` while shifting all 46 `CCvar` slots uniformly by `+0x20` (captured
+in `third_party/cvar_unlocker/cvar_slots_6938.inc`). `CCvar::GetConVarData`
+(slot 41, `0x6c650 -> 0x6c670`, 191 bytes masked-equal) preserves the exact
+`CUtlLinkedList` layout (`+0x48` total, `+0x4a` capacity `& 0x7fff`, `+0x50`
+16-byte nodes), confirming `DollySafeGetConVarData` requires no structural
+changes. The native effects CVar setter moved `+0x310` to `0x210020` (633 bytes
+masked-equal; `find` `0x6c730`, `data` `0x6c670`).
+
+The 6938 `server.dll` grew to `0x4c0c000`; its unique RTTI
+`CCitadelGameConfiguration` secondary (+8) vtable relocated to `0x2d15298` with
+slots `0xa91064`/`0xa91070`/`0xa8c700` and all three complete `.pdata` method
+bodies (`0xa872b0` len 59, `0xa87330` len 56, `0xa8c700` len 298) verified
+masked-equal against 6915. The static-CRT cvar unlocker (`server.dll` sha256
+`8a546e29...`) was rebuilt for exact build 6938 `server.dll` + `tier0.dll`
+(`kSlots6938` + `DollySafeGetConVarData` bounds checking) and passed all 3
+unlocker CTest suites, predecessor-mutant rejection, and PE export/import/Tier0
+audits.
+
+Offline and live verification on build 6938 passed: `generate_compatibility.py
+--verify-game-dir` and `check_game_update.py` exit `0`; `DollyNative.dll` built
+cleanly with 89/89 native CTests passing; all TLA+ models/mutants and targeted
+Python regression suites passed; live Stage Midtown verified
+`unlocker_ready=True`, hidden CVar queries via `cvar_unhide`, advancing frames,
+`camera_core`/`camera_effects`/`follow_anchor`/`confetti` ready, Scene Sandbox
+`world_ready=True` (`last_error=0`), Native Camera arm/release, DX11 HDR tap
+hooks installed, clean exit `0`, and byte-exact `gameinfo.gi` restoration; live
+Fast Replay (`155670384.dem`) verified `unlocker_ready=True`, `fast=True`,
+attach schema offsets, 12-player roster, Apply Follow (`id=1`), unpause
+(`tick 681 -> 777`), pause, exact timeline scrub (`778 -> 1418`), byte-exact
+`gameinfo.gi` restoration, and zero leftover processes or overlays.
+
 ## December 19 build 6915 review
 
 Build 6915 (VersionDate Dec 19 2026 19:37:55, SourceRevision 11359682) changes

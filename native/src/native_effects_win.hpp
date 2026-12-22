@@ -372,6 +372,13 @@ struct CvarLayout {
 };
 
 static bool resolve_cvar_layout(HMODULE tier0, CvarLayout& layout) {
+    if (module_matches(tier0, "f5567818eacdbf9643a76f3e15ea7acb345b3f4593f95971e5261e146643e0f0", 0x3fa000)) {
+        layout.table = 0x313208; layout.setter = 0x210020;
+        layout.find = 0x6c730; layout.data = 0x6c670;
+        layout.data_slot = 41; layout.extended = true;
+        layout.season2_types = true;
+        return true;
+    }
     if (module_matches(tier0, "d6c5b1b7bde73d50c622689203f45d966bef05d0ad7641b520a5233c71ec1b1e", 0x3fa000) ||
         module_matches(tier0, "695535d80ee3904159f84633e3afcbaae65426ba9748f9f2fd38a16e83422ca7", 0x3fa000)) {
         layout.table = 0x313208; layout.setter = 0x20fd10;

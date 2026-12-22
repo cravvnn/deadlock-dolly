@@ -326,6 +326,7 @@ docs/RELEASE_NOTES_0.9.7-beta.md
 docs/RELEASE_NOTES_0.9.8-beta.md
 docs/RELEASE_NOTES_0.9.9-beta.md
 docs/RELEASE_NOTES_0.9.10-beta.md
+docs/RELEASE_NOTES_0.9.11-beta.md
 docs/SCREENSHOTS.md
 docs/SUPPORTED_CAMERA_CVARS.json
 docs/SUPPORTED_CAMERA_CVARS.md
@@ -1062,6 +1063,7 @@ native/profiles/deadlock-2026-12-11-6911-complete.json
 native/profiles/deadlock-2026-12-11-6912-complete.json
 native/profiles/deadlock-2026-12-11-6913-complete.json
 native/profiles/deadlock-2026-12-19-6915-complete.json
+native/profiles/deadlock-2026-12-22-6938-complete.json
 native/profiles/manifest.json
 native/profiles/runtime-contracts.json
 native/profiles/scenesystem-2026-12-06-6899.json
@@ -1620,6 +1622,7 @@ third_party/cvar_unlocker/bin/win64/server.dll
 third_party/cvar_unlocker/build_compat.cpp
 third_party/cvar_unlocker/cvar_slots_6861.inc
 third_party/cvar_unlocker/cvar_slots_6864.inc
+third_party/cvar_unlocker/cvar_slots_6938.inc
 third_party/cvar_unlocker/sdk-disconnect.patch
 third_party/cvar_unlocker/unlocker-build-6712.patch
 third_party/cvar_unlocker/unlocker-build-6722.patch
@@ -1697,6 +1700,7 @@ third_party/cvar_unlocker/unlocker-build-6909.patch
 third_party/cvar_unlocker/unlocker-build-6911.patch
 third_party/cvar_unlocker/unlocker-build-6912.patch
 third_party/cvar_unlocker/unlocker-build-6915.patch
+third_party/cvar_unlocker/unlocker-build-6938.patch
 third_party/cvar_unlocker/unlocker-shutdown.patch
 third_party/libdeflate/LICENSE.txt
 third_party/libdeflate/THIRD_PARTY.json

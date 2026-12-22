@@ -10,6 +10,7 @@ constexpr FollowCodeSpan kFollowCode6911Spans[] = {{0x609b50, 1635}, {0x616010, 
 constexpr FollowCodeSpan kFollowCode6912Spans[] = {{0x609d30, 1635}, {0x6161f0, 1230}, {0x60a3a0, 626}, {0x620b00, 581}, {0x622d30, 225}, {0x603210, 254}, {0x614b50, 1030}, {0x631350, 1005}, {0x5d14f0, 181}, {0x5c9f00, 71}};
 constexpr FollowCodeSpan kFollowCode6913Spans[] = {{0x609d70, 1635}, {0x616230, 1230}, {0x60a3e0, 626}, {0x620c80, 581}, {0x622eb0, 225}, {0x603250, 254}, {0x614b90, 1030}, {0x631560, 1005}, {0x5d1530, 181}, {0x5c9f40, 71}};
 constexpr FollowCodeSpan kFollowCode6915Spans[] = {{0x609b30, 1635}, {0x615ff0, 1230}, {0x60a1a0, 626}, {0x620a40, 581}, {0x622c70, 225}, {0x603010, 254}, {0x614950, 1030}, {0x631320, 1005}, {0x5d12f0, 181}, {0x5c9d00, 71}};
+constexpr FollowCodeSpan kFollowCode6938Spans[] = {{0x69c5c0, 1635}, {0x6a8a80, 1230}, {0x69cc30, 626}, {0x6b34d0, 581}, {0x6b5700, 225}, {0x695aa0, 254}, {0x6a73e0, 1030}, {0x6c3db0, 1005}, {0x663d70, 181}, {0x65c780, 71}};
 struct FollowAnchorProfile {
     const char* hash;
     std::uintptr_t controller;
@@ -41,4 +42,5 @@ constexpr FollowAnchorProfile kFollowAnchorProfiles[] = {
     {"38989611a06d0ebc30da95234a3f380474d48d3e136fc4a14070ee7cb05e9246", 0x3ecbdf0, 0x2c688d8, 0x609d30, 0x620b00, 0x609f5c, 0x447f000, 0x38a5d00, 0x38a4310, 0x27f7180, 0x27feb18, 0x285cf10, 0x368f9e8, 0x27da640, 0x285da90, 0x27e7290, 0xe98, 0x27e7290, kFollowCode6912Spans, sizeof(kFollowCode6912Spans) / sizeof(*kFollowCode6912Spans), "1cb972ecc0e59621732bc8ecb5115b6fa6ef32e0348fb1bce8c01d843a3b663c"},
     {"64f021e1dbead528f175ee20504493d6788c31566e536c9e2df93ef4942a940d", 0x3ecbdf0, 0x2c688a8, 0x609d70, 0x620c80, 0x609f9c, 0x447f000, 0x38a5d00, 0x38a4310, 0x27f7180, 0x27feb18, 0x285cf00, 0x368f9e8, 0x27da640, 0x285da80, 0x27e7290, 0xe98, 0x27e7290, kFollowCode6913Spans, sizeof(kFollowCode6913Spans) / sizeof(*kFollowCode6913Spans), "8b6218521c0683d126d49de7610c41ed80da70593304eed035bce87c066a8528"},
     {"aec678c43835313cc048d4079173c580f358b3ec5449745ec44c7a4a8d71c4a3", 0x3ecadf0, 0x2c68b68, 0x609b30, 0x620a40, 0x609d5c, 0x447e000, 0x38a4d20, 0x38a3330, 0x27f71b0, 0x27feb48, 0x285cf30, 0x368e9e8, 0x27da670, 0x285dab0, 0x27e72c0, 0xe98, 0x27e72c0, kFollowCode6915Spans, sizeof(kFollowCode6915Spans) / sizeof(*kFollowCode6915Spans), "61ad23543ee3c5642aee23f3bf7937a914759ee58ca29016947a13209b9879e5"},
+    {"d51d3ae1b8959c2fd33b28d0b86743b98ea71265b2b4c75f352fc2bdb5604443", 0x4081948, 0x2d62368, 0x69c5c0, 0x6b34d0, 0x69c7ec, 0x4654000, 0x3a58b90, 0x3a57160, 0x28eb7c0, 0x28f3158, 0x29519a0, 0x37c1828, 0x28cecd0, 0x29537b0, 0x28db910, 0xe98, 0x28db910, kFollowCode6938Spans, sizeof(kFollowCode6938Spans) / sizeof(*kFollowCode6938Spans), "11fc505b2796800c347bf2d760bbb588c2b47c965a67fbe42d8157dbd20e7b90"},
 };
