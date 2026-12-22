@@ -385,7 +385,10 @@ enum class EditorAction : std::uint32_t {
     // Attach-Camera config on a multi-cam ShotCamera slot (L1-08 / DLYCUT02).
     SetCutAttach,
     // Pose Library v2 partial-mask apply & thumbnail save (L2-09).
-    ScenePoseLibraryV2
+    ScenePoseLibraryV2,
+    // Cinema HDR EXR & AOVs toggle/mode change from the in-game Export drawer:
+    // value = field * 256 + val (0..5 booleans, 6 normal_mode 0..2, 7 compression 0..2).
+    SetVideoAov
 };
 static_assert(static_cast<std::uint32_t>(EditorAction::SetCameraEase) == 207 &&
                   static_cast<std::uint32_t>(EditorAction::SceneAnimClipboard) == 208,
@@ -554,10 +557,33 @@ static_assert(static_cast<std::uint32_t>(EditorAction::ApplyCameraRig) == 247 &&
                   static_cast<std::uint32_t>(EditorAction::MoveSplineNode) == 253 &&
                   static_cast<std::uint32_t>(EditorAction::SetShaderCurve) == 254 &&
                   static_cast<std::uint32_t>(EditorAction::SetCutAttach) == 255 &&
-                  static_cast<std::uint32_t>(EditorAction::ScenePoseLibraryV2) == 256,
-              "Stable Wave 1 and Wave 2 editor action IDs");
-constexpr EditorAction kEditorActionLast = EditorAction::ScenePoseLibraryV2;
-static_assert(static_cast<std::uint32_t>(kEditorActionLast) == 256, "Last editor action ID");
+                  static_cast<std::uint32_t>(EditorAction::ScenePoseLibraryV2) == 256 &&
+                  static_cast<std::uint32_t>(EditorAction::SetVideoAov) == 257,
+              "Stable Wave 1, Wave 2, and AOV editor action IDs");
+constexpr EditorAction kEditorActionLast = EditorAction::SetVideoAov;
+static_assert(static_cast<std::uint32_t>(kEditorActionLast) == 257, "Last editor action ID");
+constexpr unsigned kEditorAovFieldBeautyHdr = 0, kEditorAovFieldPlayersHdr = 1,
+                   kEditorAovFieldEmission = 2, kEditorAovFieldShadows = 3,
+                   kEditorAovFieldShadowAo = 4, kEditorAovFieldMultipart = 5,
+                   kEditorAovFieldNormalMode = 6, kEditorAovFieldCompression = 7,
+                   kEditorAovFieldCount = 8;
+constexpr bool editor_aov_action_valid(double value) noexcept {
+    if (!(value >= 0.0 && value < double(kEditorAovFieldCount * 256u)))
+        return false;
+    const auto code = static_cast<std::uint32_t>(value);
+    if (static_cast<double>(code) != value)
+        return false;
+    const std::uint32_t field = code / 256u;
+    const std::uint32_t val = code % 256u;
+    return field <= kEditorAovFieldMultipart ? (val <= 1u) : (val <= 2u);
+}
+static_assert(editor_aov_action_valid(0.0) && editor_aov_action_valid(1.0) &&
+                  !editor_aov_action_valid(2.0) &&
+                  editor_aov_action_valid(double(kEditorAovFieldNormalMode * 256u + 2u)) &&
+                  !editor_aov_action_valid(double(kEditorAovFieldNormalMode * 256u + 3u)) &&
+                  editor_aov_action_valid(double(kEditorAovFieldCompression * 256u + 2u)) &&
+                  !editor_aov_action_valid(double(kEditorAovFieldCount * 256u)),
+              "EditorAction::SetVideoAov encoding");
 constexpr std::uint32_t kConstraintOpAdd = 0, kConstraintOpHandoff = 1,
                         kConstraintOpSetInfluence = 2, kConstraintOpToggleMute = 3,
                         kConstraintOpRemove = 4, kConstraintOpBake = 5,
@@ -967,8 +993,15 @@ constexpr std::uint32_t editor_stage_step_bits(std::uint32_t fps) noexcept {
 constexpr unsigned kEditorConfigShutterSamplesShift = 8;
 constexpr unsigned kEditorConfigShutterAngleShift = 11;
 constexpr std::uint32_t kEditorConfigShutterMask = 31u << kEditorConfigShutterSamplesShift;
+// Bits 16..25 carry the Cinema HDR EXR & AOV export toggles and modes so the
+// in-game Export drawer stays in live sync with the desktop Export tab without
+// growing EditorConfig: 16 beauty_hdr, 17 players_hdr, 18 emission, 19 shadows,
+// 20 shadow_ao, 21 multipart, 22..23 normal_mode (0..2), 24..25 compression (0..2).
+constexpr unsigned kEditorConfigAovShift = 16;
+constexpr std::uint32_t kEditorConfigAovMask = 0x3FFu << kEditorConfigAovShift;
 constexpr bool editor_config_flags_valid(std::uint32_t flags) noexcept {
-    return (flags & ~(1u | kEditorConfigShutterMask)) == 0;
+    return (flags & ~(1u | kEditorConfigShutterMask | kEditorConfigAovMask)) == 0 &&
+           ((flags >> 22) & 3u) <= 2u && ((flags >> 24) & 3u) <= 2u;
 }
 constexpr std::uint32_t editor_shutter_samples(std::uint32_t flags) noexcept {
     switch ((flags >> kEditorConfigShutterSamplesShift) & 7u) {
@@ -990,8 +1023,10 @@ static_assert(editor_shutter_samples(0) == 1 && editor_shutter_angle(0) == 180 &
                   editor_shutter_samples(2u << 8) == 8 && editor_shutter_angle(2u << 11) == 360 &&
                   editor_shutter_samples(7u << 8) == 1 && editor_shutter_angle(3u << 11) == 180 &&
                   editor_config_flags_valid(1u | kEditorConfigShutterMask) &&
+                  editor_config_flags_valid((0x3Fu << 16) | (2u << 22) | (2u << 24)) &&
+                  !editor_config_flags_valid(3u << 22) && !editor_config_flags_valid(3u << 24) &&
                   !editor_config_flags_valid(2u) && !editor_config_flags_valid(1u << 13),
-              "EditorConfig.flags motion-blur bits");
+              "EditorConfig.flags motion-blur and AOV bits");
 constexpr std::uint32_t kEditorStatusStage = 128u;
 struct EditorEvent {
     std::uint32_t sequence, action;
@@ -1692,6 +1727,14 @@ struct EditorSnapshot {
     bool video_sfx_ref = false;
     bool video_clean_world_plate = false;
     bool video_layer_sky = false;
+    bool video_aov_beauty_hdr = false;
+    bool video_aov_players_hdr = false;
+    bool video_aov_emission = false;
+    bool video_aov_shadows = false;
+    bool video_aov_shadow_ao = false;
+    bool video_aov_multipart = false;
+    std::uint32_t video_aov_normal_mode = 0;
+    std::uint32_t video_aov_compression = 0;
     std::uint32_t video_shutter_samples = 1;
     std::uint32_t video_shutter_angle = 180;
     double video_speed = 1;

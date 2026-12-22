@@ -185,8 +185,17 @@ def export_shutter(app, fps, speed, *, pov=False):
                                 if getattr(app, "video_shutter_angle", None) is not None else 180)
     players = getattr(app, "video_layer_players", None)
     frozen = getattr(app, "frozen", None)
+    aov_norm = getattr(app, "video_aov_normal_mode", None)
+    aov_blocks_blur = (
+        bool(getattr(app, "video_aov_beauty_hdr", None) and app.video_aov_beauty_hdr.get())
+        or bool(getattr(app, "video_aov_players_hdr", None) and app.video_aov_players_hdr.get())
+        or bool(getattr(app, "video_aov_emission", None) and app.video_aov_emission.get())
+        or bool(getattr(app, "video_aov_shadows", None) and app.video_aov_shadows.get())
+        or (aov_norm is not None and aov_norm.get() == "World Normals (mat_debug)")
+    )
     if (requested == 1 or not bool(app.video_fixed_step.get())
             or (players is not None and players.get())
+            or aov_blocks_blur
             or (not pov and frozen is not None and frozen.get())):
         return 1, angle, 0.0
     project = None if pov else getattr(app, "project", None)
@@ -232,8 +241,14 @@ def take_estimate_text(app):
         sub_steps = shutter.plan(*export_shutter(app, int(app.video_fps.get()), speed, pov=pov)[:2]).sub_steps
         rate = (app._take_rates.rate(depth, bool(app.video_depth_exr.get()), sub_steps=sub_steps)
                 if fixed else None)
-        layered = any(getattr(app, name, None) is not None and getattr(app, name).get()
-                      for name in ("video_layer_world", "video_layer_players", "video_layer_effects", "video_layer_sky"))
+        aov_norm_est = getattr(app, "video_aov_normal_mode", None)
+        layered = (
+            any(getattr(app, name, None) is not None and getattr(app, name).get()
+                for name in ("video_layer_world", "video_layer_players", "video_layer_effects",
+                             "video_layer_sky", "video_aov_players_hdr", "video_aov_emission",
+                             "video_aov_shadows"))
+            or (aov_norm_est is not None and aov_norm_est.get() != "Off")
+        )
         return capture_estimate.estimate_line(
             frames, capture_estimate.video_seconds(duration, speed, scaled, out_duration), rate,
             per_pass=layered)

@@ -7151,6 +7151,31 @@ static void rail_regressions(const char* output, bool motion = false) {
             snapshot = saved;
             frame();
             observed_actions.clear();
+            // Cinema HDR EXR & AOVs disclosure sits flush inside the right column of the Replay top pill.
+            ctx->NavNextActivateId = exporter->GetID("Cinema HDR EXR & AOVs");
+            frame();
+            frame();
+            auto* aov_host = find("##drawer-scroll") ? find("##drawer-scroll") : exporter;
+            observed_actions.clear();
+            ctx->NavNextActivateId = aov_host->GetID("Beauty HDR EXR (pre-tonemap)");
+            frame();
+            require(observed_actions.size() == 1 &&
+                        observed_actions[0].action == dolly::EditorAction::SetVideoAov &&
+                        observed_actions[0].value == 1.0,
+                    "Replay Export: Beauty HDR EXR did not dispatch SetVideoAov(0*256+1)");
+            auto* aov_nav = ctx->NavWindow;
+            require(aov_nav != nullptr, "Replay Export: Beauty HDR EXR is not keyboard accessible");
+            auto aov_rect = aov_nav->NavRectRel[ImGuiNavLayer_Main];
+            aov_rect.Translate(aov_nav->Pos);
+            require(aov_rect.Min.x >= exporter->Pos.x &&
+                        aov_rect.Max.x <= exporter->Pos.x + exporter->Size.x &&
+                        aov_rect.Min.x > exporter->Pos.x + exporter->Size.x * .4f,
+                    "Replay Export: Cinema HDR EXR & AOVs escaped the right column bounds");
+            // Collapse Cinema HDR EXR & AOVs back so later drawer checks start from default height.
+            ctx->NavNextActivateId = aov_host->GetID("Cinema HDR EXR & AOVs");
+            frame();
+            frame();
+            observed_actions.clear();
         }
         {
             // Relocated camera actions keep their real dispatch and use the same

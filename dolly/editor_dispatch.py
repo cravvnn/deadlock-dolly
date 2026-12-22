@@ -3788,6 +3788,7 @@ _COLLAB_VIEWER_ONLY_BLOCKED = frozenset({
     "set_video_speed", "set_video_depth", "set_video_depth_exr",
     "set_video_shutter_samples", "set_video_shutter_angle",
     "set_video_layer_world", "set_video_layer_players", "set_video_layer_effects",
+    "set_video_aov",
     "set_video_source", "set_pov_duration", "set_pause_after_capture",
     "set_video_ae_camera", "set_video_usd_camera", "set_video_sfx_ref",
     "set_framing_guide", "set_camera_look_at", "set_camera_focus_target",
@@ -5298,6 +5299,55 @@ def _dispatch(app, event, bridge, *, publish):
         if var is not None:
             var.set(bool(event["value"]))
         app._layer_toggled()
+        publish()
+    elif action == "set_video_aov":
+        raw = event["value"]
+        if (isinstance(raw, bool) or not isinstance(raw, (int, float))
+                or not math.isfinite(raw) or raw != int(raw) or raw < 0 or raw >= 8 * 256):
+            raise ValueError("Invalid Cinema HDR AOV setting.")
+        field, val = divmod(int(raw), 256)
+        bool_fields = (
+            "video_aov_beauty_hdr",
+            "video_aov_players_hdr",
+            "video_aov_emission",
+            "video_aov_shadows",
+            "video_aov_shadow_ao",
+            "video_aov_multipart",
+        )
+        if field < len(bool_fields):
+            if val not in (0, 1):
+                raise ValueError("AOV switch must be on or off.")
+            var = getattr(app, bool_fields[field], None)
+            if var is not None:
+                var.set(bool(val))
+            if field == 3 and not val:
+                ao_var = getattr(app, "video_aov_shadow_ao", None)
+                if ao_var is not None:
+                    ao_var.set(False)
+        elif field == 6:
+            labels = ("Off", "World Normals (mat_debug)", "Depth Normals (0-pass)")
+            if not 0 <= val < len(labels):
+                raise ValueError("Invalid AOV normal mode.")
+            var = getattr(app, "video_aov_normal_mode", None)
+            if var is not None:
+                var.set(labels[val])
+        elif field == 7:
+            labels = ("ZIP16", "ZIPS", "None")
+            if not 0 <= val < len(labels):
+                raise ValueError("Invalid AOV EXR compression.")
+            var = getattr(app, "video_aov_compression", None)
+            if var is not None:
+                var.set(labels[val])
+        else:
+            raise ValueError("Unknown Cinema HDR AOV field.")
+        if callable(getattr(app, "_layer_toggled", None)):
+            app._layer_toggled()
+        export_page = getattr(app, "export_page", None)
+        if export_page is not None:
+            if callable(getattr(export_page, "sync_pass_options", None)):
+                export_page.sync_pass_options()
+            if callable(getattr(export_page, "sync_motion_blur", None)):
+                export_page.sync_motion_blur()
         publish()
     elif action == "set_video_speed":
         value = event["value"]

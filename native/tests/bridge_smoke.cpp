@@ -3747,8 +3747,15 @@ void editor_framing_checks() {
                         std::uint32_t(EditorAction::SetVideoShutterSamples) == 243 &&
                         std::uint32_t(EditorAction::SetVideoShutterAngle) == 244 &&
                         std::uint32_t(EditorAction::PipCameraEdit) == 245 &&
-                        kEditorActionLast == EditorAction::ScenePoseLibraryV2,
+                        std::uint32_t(EditorAction::SetVideoAov) == 257 &&
+                        kEditorActionLast == EditorAction::SetVideoAov,
                     "Camera cut action ids moved");
+            require(editor_enqueue(EditorAction::SetVideoAov, 1.0) &&
+                        editor_enqueue(EditorAction::SetVideoAov, double(6u * 256u + 1u)) &&
+                        !editor_enqueue(EditorAction::SetVideoAov, 2.0) &&
+                        !editor_enqueue(EditorAction::SetVideoAov, double(6u * 256u + 3u)) &&
+                        !editor_enqueue(EditorAction::SetVideoAov, double(8u * 256u)),
+                    "SetVideoAov validation did not enforce field and value bounds");
             // Camera-preview PiP edits: malformed payloads never enter the ring.
             dolly::gAcknowledged = dolly::gLastEvent;
             const CameraPose pip_noop{0, 2, 0, 0, 0, 0, 2.0};

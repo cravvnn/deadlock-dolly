@@ -737,7 +737,8 @@ struct RailDesignState {
         double sent_at = 0;
     };
     std::map<ImGuiID, Number> numbers;
-    bool rotation = false, visibility = false, overrides = false, encoder = false;
+    bool rotation = false, visibility = false, overrides = false, encoder = false,
+         hdr_aovs = false;
     bool viewport_guides = false, cinematography = false, camera_rig = false;
     int camera_rig_type = 0;
     int camera_rig_ease = 1;

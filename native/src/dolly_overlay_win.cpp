@@ -1248,7 +1248,9 @@ void render_overlay(IDXGISwapChain* chain) {
         const bool layered_export =
             (recording == video::State::starting || recording == video::State::recording) &&
             (ed.video_layer_world || ed.video_layer_players || ed.video_layer_effects ||
-             ed.video_layer_sky || ed.video_depth || video::wants_depth());
+             ed.video_layer_sky || ed.video_depth || video::wants_depth() ||
+             ed.video_aov_beauty_hdr || ed.video_aov_players_hdr || ed.video_aov_emission ||
+             ed.video_aov_shadows || ed.video_aov_normal_mode != 0);
         DeviceStateScope post_fx_scope;
         const double rendered_fov = camera_pip::rendered_fov();
         post_fx_runtime::render(device, immediate, target, layered_export, pip_capture,

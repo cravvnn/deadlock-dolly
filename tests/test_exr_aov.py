@@ -576,6 +576,133 @@ class SchemaV29AndVideoOptionsTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 aov_export.assemble_multipart_exr_sequence({"beauty": b_dir, "emission": e_dir}, Path(td) / "mp")
 
+    def test_in_game_export_drawer_aov_wire_and_dispatch(self):
+        from types import SimpleNamespace as NS
+        from dolly import editor_dispatch, editor_wire
+        from dolly.gui import export_shutter
+
+        # 1. EditorConfig.flags bits 16..25 pack cleanly and stay byte-identical at defaults.
+        def flags(**vals):
+            return editor_wire.CONFIG.unpack(editor_wire.pack_config(2, 0, 0, vals))[9]
+
+        self.assertEqual(editor_wire.LAST_ACTION, 257)
+        self.assertEqual(flags(), 0)
+        self.assertEqual(
+            editor_wire.pack_config(2, 0, 0, {}),
+            editor_wire.pack_config(
+                2, 0, 0,
+                {
+                    "video_aov_beauty_hdr": False,
+                    "video_aov_players_hdr": False,
+                    "video_aov_emission": False,
+                    "video_aov_shadows": False,
+                    "video_aov_shadow_ao": False,
+                    "video_aov_multipart": False,
+                    "video_aov_normal_mode": "off",
+                    "video_aov_compression": "zip",
+                },
+            ),
+        )
+        self.assertEqual(
+            flags(
+                video_aov_beauty_hdr=True,
+                video_aov_players_hdr=True,
+                video_aov_emission=True,
+                video_aov_shadows=True,
+                video_aov_shadow_ao=True,
+                video_aov_multipart=True,
+                video_aov_normal_mode="depth_geometric",
+                video_aov_compression="none",
+            ),
+            (0x3F << 16) | (2 << 22) | (2 << 24),
+        )
+        for bad in (
+            {"video_aov_beauty_hdr": 1},
+            {"video_aov_normal_mode": "invalid"},
+            {"video_aov_normal_mode": 3},
+            {"video_aov_compression": "piz"},
+            {"video_aov_compression": 3},
+        ):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                editor_wire.pack_config(2, 0, 0, bad)
+
+        # 2. Dispatching set_video_aov updates desktop vars, auto-enables fixed-step, and clears AO.
+        store: dict[str, object] = {}
+
+        def var(name, init):
+            store[name] = init
+            return NS(get=lambda: store[name], set=lambda new: store.__setitem__(name, new))
+
+        synced: list[str] = []
+
+        def layer_toggled():
+            if (store["video_aov_players_hdr"] or store["video_aov_emission"]
+                    or store["video_aov_shadows"] or store["video_aov_normal_mode"] != "Off"):
+                store["video_fixed_step"] = True
+
+        app = NS(
+            video_aov_beauty_hdr=var("video_aov_beauty_hdr", False),
+            video_aov_players_hdr=var("video_aov_players_hdr", False),
+            video_aov_emission=var("video_aov_emission", False),
+            video_aov_shadows=var("video_aov_shadows", False),
+            video_aov_shadow_ao=var("video_aov_shadow_ao", False),
+            video_aov_multipart=var("video_aov_multipart", False),
+            video_aov_normal_mode=var("video_aov_normal_mode", "Off"),
+            video_aov_compression=var("video_aov_compression", "ZIP16"),
+            video_fixed_step=var("video_fixed_step", False),
+            video_shutter_samples=var("video_shutter_samples", "8×"),
+            video_shutter_angle=var("video_shutter_angle", "180°"),
+            video_layer_players=var("video_layer_players", False),
+            _layer_toggled=layer_toggled,
+            export_page=NS(
+                sync_pass_options=lambda: synced.append("pass"),
+                sync_motion_blur=lambda: synced.append("blur"),
+            ),
+            camera_tree=None,
+            key_tree=None,
+            _selection_index=lambda *_: None,
+            busy=False,
+        )
+        pubs: list[str] = []
+        pub = lambda: pubs.append("pub")
+        self.assertTrue(editor_dispatch.dispatch(
+            app, {"action": "set_video_aov", "value": 0 * 256 + 1, "pose": [0.0] * 7}, None, publish=pub))
+        self.assertTrue(store["video_aov_beauty_hdr"])
+        self.assertFalse(store["video_fixed_step"])  # beauty_hdr alone does not force fixed_step
+        # HDR tap disables motion blur in export_shutter().
+        store["video_fixed_step"] = True
+        self.assertEqual(export_shutter(app, 60, 1.0)[0], 1)
+
+        # Shadows + AO enable, then disabling Shadows clears AO automatically.
+        store["video_fixed_step"] = False
+        self.assertTrue(editor_dispatch.dispatch(
+            app, {"action": "set_video_aov", "value": 3 * 256 + 1, "pose": [0.0] * 7}, None, publish=pub))
+        self.assertTrue(store["video_aov_shadows"])
+        self.assertTrue(store["video_fixed_step"])
+        self.assertTrue(editor_dispatch.dispatch(
+            app, {"action": "set_video_aov", "value": 4 * 256 + 1, "pose": [0.0] * 7}, None, publish=pub))
+        self.assertTrue(store["video_aov_shadow_ao"])
+        self.assertTrue(editor_dispatch.dispatch(
+            app, {"action": "set_video_aov", "value": 3 * 256 + 0, "pose": [0.0] * 7}, None, publish=pub))
+        self.assertFalse(store["video_aov_shadows"])
+        self.assertFalse(store["video_aov_shadow_ao"])
+
+        # Normals and compression dropdown codes.
+        self.assertTrue(editor_dispatch.dispatch(
+            app, {"action": "set_video_aov", "value": 6 * 256 + 1, "pose": [0.0] * 7}, None, publish=pub))
+        self.assertEqual(store["video_aov_normal_mode"], "World Normals (mat_debug)")
+        self.assertTrue(editor_dispatch.dispatch(
+            app, {"action": "set_video_aov", "value": 7 * 256 + 2, "pose": [0.0] * 7}, None, publish=pub))
+        self.assertEqual(store["video_aov_compression"], "None")
+        self.assertIn("pass", synced)
+        self.assertIn("blur", synced)
+        self.assertEqual(len(pubs), 6)
+
+        for bad_val in (-1.0, 2.0, 6 * 256 + 3, 8 * 256, float("nan")):
+            with self.assertRaises(ValueError):
+                editor_dispatch.dispatch(
+                    app, {"action": "set_video_aov", "value": bad_val, "pose": [0.0] * 7}, None, publish=pub)
+
 
 if __name__ == "__main__":
     unittest.main()

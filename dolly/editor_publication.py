@@ -590,6 +590,22 @@ def configure(app):
     from . import curve_preview, shutter
     values["video_shutter_samples"] = shutter.parse_samples(_value(app, "video_shutter_samples", "Off"))
     values["video_shutter_angle"] = shutter.parse_angle(_value(app, "video_shutter_angle", "180°"))
+    _aov_norm_labels = {
+        "Off": "off",
+        "World Normals (mat_debug)": "normal_ws",
+        "Depth Normals (0-pass)": "depth_geometric",
+    }
+    _aov_comp_labels = {"ZIP16": "zip", "ZIPS": "zips", "None": "none"}
+    values["video_aov_beauty_hdr"] = bool(_value(app, "video_aov_beauty_hdr", False))
+    values["video_aov_players_hdr"] = bool(_value(app, "video_aov_players_hdr", False))
+    values["video_aov_emission"] = bool(_value(app, "video_aov_emission", False))
+    values["video_aov_shadows"] = bool(_value(app, "video_aov_shadows", False))
+    values["video_aov_shadow_ao"] = bool(_value(app, "video_aov_shadow_ao", False))
+    values["video_aov_multipart"] = bool(_value(app, "video_aov_multipart", False))
+    values["video_aov_normal_mode"] = _aov_norm_labels.get(
+        str(_value(app, "video_aov_normal_mode", "Off")), "off")
+    values["video_aov_compression"] = _aov_comp_labels.get(
+        str(_value(app, "video_aov_compression", "ZIP16")), "zip")
     values["stage"] = stage_active
     # One snapshot of export timing, read and published under its lock so worker
     # suspend/resume cannot be overwritten by a stale read.

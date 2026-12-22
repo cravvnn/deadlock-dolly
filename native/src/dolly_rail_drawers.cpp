@@ -522,8 +522,13 @@ double export_min_speed(const EditorSnapshot& s) noexcept {
     }
     return speed;
 }
+bool export_aov_blocks_blur(const EditorSnapshot& s) noexcept {
+    return s.video_aov_beauty_hdr || s.video_aov_players_hdr || s.video_aov_emission ||
+           s.video_aov_shadows || s.video_aov_normal_mode == 1;
+}
 std::uint32_t export_shutter_samples(const EditorSnapshot& s) noexcept {
-    if (!s.video_fixed_step || s.video_layer_players || s.video_shutter_samples <= 1)
+    if (!s.video_fixed_step || s.video_layer_players || export_aov_blocks_blur(s) ||
+        s.video_shutter_samples <= 1)
         return 1;
     return shutter::limit_samples(s.video_fps, export_min_speed(s), s.video_shutter_samples,
                                   s.video_shutter_angle);
@@ -10450,10 +10455,12 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                 const std::uint32_t blur_values[]{1, 4, 8, 16, 32};
                 const char* angle_labels[]{"90\xC2\xB0", "180\xC2\xB0", "360\xC2\xB0"};
                 const std::uint32_t angle_values[]{90, 180, 360};
-                const bool off = !s.video_fixed_step || s.video_layer_players;
-                const char* why = !s.video_fixed_step ? "Requires Fixed-step export"
-                                  : s.video_layer_players ? "Not available with the Players layer"
-                                                          : nullptr;
+                const bool aov_no_blur = export_aov_blocks_blur(s);
+                const bool off = !s.video_fixed_step || s.video_layer_players || aov_no_blur;
+                const char* why = !s.video_fixed_step      ? "Requires Fixed-step export"
+                                  : s.video_layer_players  ? "Not available with the Players layer"
+                                  : aov_no_blur            ? "Not available with HDR EXR AOVs"
+                                                           : nullptr;
                 int blur = 0;
                 for (int i = 0; i < 5; ++i)
                     if (s.video_shutter_samples == blur_values[i])
@@ -10534,7 +10541,9 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                 } else if (const auto frames = export_take_frames(s)) {
                     k::VGap(10);
                     const bool layered = s.video_layer_world || s.video_layer_players ||
-                                         s.video_layer_effects || s.video_layer_sky;
+                                         s.video_layer_effects || s.video_layer_sky ||
+                                         s.video_aov_players_hdr || s.video_aov_emission ||
+                                         s.video_aov_shadows || s.video_aov_normal_mode != 0;
                     two_line_text(estimate::estimate_line(
                                       frames, export_take_seconds(s),
                                       s.video_fixed_step
@@ -10587,6 +10596,94 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                 k::VGap(10);
                 check("Sky", s.video_layer_sky, EditorAction::SetVideoLayerSky);
                 k::ItemTooltip("Record an isolated Skybox pass (excludes Lens Rain and ReShade).");
+                k::VGap(15);
+                auto aov_send = [&](unsigned field, unsigned val) {
+                    d.send(EditorAction::SetVideoAov, double(field * 256u + val));
+                };
+                auto aov_check = [&](const char* label, bool value, unsigned field,
+                                     const char* tip = nullptr) {
+                    bool v = value;
+                    if (k::Checkbox(label, &v))
+                        aov_send(field, v ? 1u : 0u);
+                    if (tip)
+                        k::ItemTooltip(tip);
+                };
+                k::Disclosure("Cinema HDR EXR & AOVs", &d.hdr_aovs);
+                k::ItemTooltip("Scene-linear 16-bit half-float OpenEXR passes captured pre-tonemap "
+                               "from Deadlock DX11 for Nuke, Blender, After Effects, and Resolve.");
+                const bool any_aov = s.video_aov_beauty_hdr || s.video_aov_players_hdr ||
+                                     s.video_aov_emission || s.video_aov_shadows ||
+                                     s.video_aov_normal_mode != 0;
+                if (!d.hdr_aovs && any_aov) {
+                    std::string active;
+                    auto add_tag = [&](const char* tag) {
+                        if (!active.empty())
+                            active += " \xC2\xB7 ";
+                        active += tag;
+                    };
+                    if (s.video_aov_beauty_hdr)
+                        add_tag("Beauty HDR");
+                    if (s.video_aov_players_hdr)
+                        add_tag("Players HDR");
+                    if (s.video_aov_emission)
+                        add_tag("Emission");
+                    if (s.video_aov_shadows)
+                        add_tag(s.video_aov_shadow_ao ? "Shadows+AO" : "Shadows");
+                    if (s.video_aov_normal_mode == 1)
+                        add_tag("World normals");
+                    else if (s.video_aov_normal_mode == 2)
+                        add_tag("Depth normals");
+                    k::VGap(6);
+                    k::Text(active.c_str(), t::text_muted, k::Role::Small, 16);
+                }
+                if (d.hdr_aovs) {
+                    k::VGap(12);
+                    aov_check("Beauty HDR EXR (pre-tonemap)", s.video_aov_beauty_hdr,
+                              kEditorAovFieldBeautyHdr,
+                              "True 16-bit scene-linear pre-tonemap beauty EXR tapped before "
+                              "Deadlock's tonemapper.");
+                    k::VGap(10);
+                    aov_check("Players HDR EXR (linear alpha)", s.video_aov_players_hdr,
+                              kEditorAovFieldPlayersHdr,
+                              "Linear RGBA16F premultiplied hero cutout preserving >1.0 HDR glow "
+                              "and crisp alpha edges.");
+                    k::VGap(10);
+                    aov_check("Emission HDR EXR", s.video_aov_emission, kEditorAovFieldEmission,
+                              "Isolated self-lit emissive and ability glow pass in linear EXR.");
+                    k::VGap(10);
+                    aov_check("Dynamic Shadows EXR (multiply)", s.video_aov_shadows,
+                              kEditorAovFieldShadows,
+                              "Multiply-blend shadow matte (lit / unshadowed) for relighting.");
+                    if (s.video_aov_shadows) {
+                        k::VGap(8);
+                        k::BeginRow(18, 0);
+                        k::HGap(20);
+                        aov_check("Include SSAO / DF-AO", s.video_aov_shadow_ao,
+                                  kEditorAovFieldShadowAo,
+                                  "Disable screen-space and distance-field AO in the unshadowed "
+                                  "pass so AO folds into the shadow matte.");
+                        k::EndRow();
+                    }
+                    k::VGap(12);
+                    const char* norm_items[]{"Off", "World Normals (mat_debug)",
+                                             "Depth Normals (0-pass)"};
+                    int norm = int(std::min<std::uint32_t>(s.video_aov_normal_mode, 2u));
+                    if (row_dropdown("Normals", "##aov-normals", &norm, norm_items, 3, false, 0, 56))
+                        aov_send(kEditorAovFieldNormalMode, unsigned(std::clamp(norm, 0, 2)));
+                    k::ItemTooltip("World-space normals pass (mat_debug) or zero-pass normals "
+                                   "reconstructed from float depth.");
+                    k::VGap(10);
+                    const char* comp_items[]{"ZIP16", "ZIPS", "None"};
+                    int comp = int(std::min<std::uint32_t>(s.video_aov_compression, 2u));
+                    if (row_dropdown("EXR", "##aov-comp", &comp, comp_items, 3, false, 0, 56))
+                        aov_send(kEditorAovFieldCompression, unsigned(std::clamp(comp, 0, 2)));
+                    k::ItemTooltip("Lossless OpenEXR scanline compression (ZIP16 recommended).");
+                    k::VGap(12);
+                    aov_check("Pack into Multi-Part EXR", s.video_aov_multipart,
+                              kEditorAovFieldMultipart,
+                              "Combine all enabled AOV passes into one multi-part .exr sequence "
+                              "per frame for Nuke, Blender, and After Effects.");
+                }
             };
             k::BeginColumns(50);
             {

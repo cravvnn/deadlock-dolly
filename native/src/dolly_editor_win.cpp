@@ -1060,6 +1060,14 @@ EditorSnapshot editor_snapshot() noexcept {
         result.video_sfx_ref = (c->camera_export_flags & 4) != 0;
         result.video_clean_world_plate = (c->camera_export_flags & 8) != 0;
         result.video_layer_sky = (c->camera_export_flags & 16) != 0;
+        result.video_aov_beauty_hdr = (c->flags & (1u << 16)) != 0;
+        result.video_aov_players_hdr = (c->flags & (1u << 17)) != 0;
+        result.video_aov_emission = (c->flags & (1u << 18)) != 0;
+        result.video_aov_shadows = (c->flags & (1u << 19)) != 0;
+        result.video_aov_shadow_ao = (c->flags & (1u << 20)) != 0;
+        result.video_aov_multipart = (c->flags & (1u << 21)) != 0;
+        result.video_aov_normal_mode = (c->flags >> 22) & 3u;
+        result.video_aov_compression = (c->flags >> 24) & 3u;
         result.video_shutter_samples = editor_shutter_samples(c->flags);
         result.video_shutter_angle = editor_shutter_angle(c->flags);
         const auto confetti = c->reserved;
@@ -2585,6 +2593,8 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
         return false;
     if ((action == EditorAction::SetVideoCleanWorldPlate || action == EditorAction::SetVideoLayerSky) &&
         (pose_override || (value != 0.0 && value != 1.0)))
+        return false;
+    if (action == EditorAction::SetVideoAov && (pose_override || !editor_aov_action_valid(value)))
         return false;
     if (action == EditorAction::SetDebugView &&
         (!state.ready || !state.debug_view_available || state.busy || state.playing ||

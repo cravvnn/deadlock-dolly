@@ -1663,6 +1663,26 @@ static void install_kara_preview_handlers(dolly::OverlayPanel& panel) {
         case A::SetVideoShutterAngle:
             snapshot.video_shutter_angle = unsigned(std::clamp(int(value), 45, 360));
             break;
+        case A::SetVideoAov: {
+            const auto code = unsigned(std::max(0.0, value));
+            const unsigned field = code / 256u;
+            const unsigned val = code % 256u;
+            switch (field) {
+            case dolly::kEditorAovFieldBeautyHdr: snapshot.video_aov_beauty_hdr = (val != 0); break;
+            case dolly::kEditorAovFieldPlayersHdr: snapshot.video_aov_players_hdr = (val != 0); break;
+            case dolly::kEditorAovFieldEmission: snapshot.video_aov_emission = (val != 0); break;
+            case dolly::kEditorAovFieldShadows: snapshot.video_aov_shadows = (val != 0); break;
+            case dolly::kEditorAovFieldShadowAo: snapshot.video_aov_shadow_ao = (val != 0); break;
+            case dolly::kEditorAovFieldMultipart: snapshot.video_aov_multipart = (val != 0); break;
+            case dolly::kEditorAovFieldNormalMode: snapshot.video_aov_normal_mode = std::min(val, 2u); break;
+            case dolly::kEditorAovFieldCompression: snapshot.video_aov_compression = std::min(val, 2u); break;
+            default: break;
+            }
+            if (snapshot.video_aov_players_hdr || snapshot.video_aov_emission ||
+                snapshot.video_aov_shadows || snapshot.video_aov_normal_mode != 0)
+                snapshot.video_fixed_step = true;
+            break;
+        }
         case A::SetFxHidden:
         case A::SetFxSolo:
         case A::SetFxHideAll:

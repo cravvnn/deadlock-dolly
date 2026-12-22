@@ -347,6 +347,51 @@ static void stage_ui_captures(const char* output) {
                               "Effects", "Sky", "Fixed-step export"})
         require(activate(4, label).size() == 1,
                 "Stage UI: a capture layer or fixed-step toggle stopped working on a stage");
+    // Cinema HDR EXR & AOVs disclosure on the Stage right-side Export pill.
+    activate(4, "Cinema HDR EXR & AOVs");
+    settle(4);
+    require(activate(4, "Include SSAO / DF-AO").empty(),
+            "Stage UI: Include SSAO / DF-AO shows before Dynamic Shadows EXR is enabled");
+    {
+        const auto acts = activate(4, "Beauty HDR EXR (pre-tonemap)");
+        require(acts.size() == 1 && acts[0].action == dolly::EditorAction::SetVideoAov &&
+                    acts[0].value == 1.0,
+                "Stage UI: Beauty HDR EXR did not dispatch SetVideoAov on a stage");
+    }
+    snapshot.video_aov_shadows = true;
+    settle(40);
+    {
+        const auto acts = activate(4, "Include SSAO / DF-AO");
+        require(acts.size() == 1 && acts[0].action == dolly::EditorAction::SetVideoAov &&
+                    acts[0].value == double(4u * 256u + 1u),
+                "Stage UI: Include SSAO / DF-AO did not dispatch SetVideoAov when Shadows EXR is on");
+    }
+    capture("replay_export_aov");
+    // Also verify the exact same Export drawer opens flush on the Stage right-side pill (rail_mode 1).
+    panel.set_rail_mode(1, false);
+    settle(4);
+    {
+        auto* pill = find("##rail-tab4");
+        require(pill != nullptr, "Stage UI: Export side pill missing in Stage mode");
+        ctx->NavNextActivateId = pill->GetID("##rail-button");
+        frame();
+        settle(40);
+        auto* drawer = find("##rail-tab4");
+        require(drawer != nullptr &&
+                    std::abs((drawer->Pos.x + drawer->Size.x) - io.DisplaySize.x) <= 2.0f,
+                "Stage UI: Export side-pill drawer does not sit flush against the right edge");
+        const auto acts = activate(4, "Beauty HDR EXR (pre-tonemap)");
+        require(acts.size() == 1 && acts[0].action == dolly::EditorAction::SetVideoAov &&
+                    acts[0].value == 1.0,
+                "Stage UI: Beauty HDR EXR did not dispatch SetVideoAov on the Stage side pill");
+        capture("stage_export_aov");
+    }
+    snapshot.video_aov_shadows = false;
+    activate(4, "Cinema HDR EXR & AOVs");
+    settle(40);
+    panel.set_rail_mode(0, false);
+    settle(4);
+    open_tab(4);
     require(activate(4, "Record POV").empty(),
             "Stage UI: the Record button still reads Record POV on a stage");
     require(sent(activate(4, "Record video"), dolly::EditorAction::StartVideo),

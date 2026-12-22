@@ -67,6 +67,7 @@ MOTION_BLUR_INFO = ("Blends several game frames into each video frame. The game 
                     "frames per video frame, so the take takes longer to record.")
 BLUR_NEEDS_FIXED = "Requires Fixed-step export"
 BLUR_NO_PLAYERS = "Not available with the Players layer"
+BLUR_NO_HDR_AOV = "Not available with HDR EXR AOVs"
 
 
 def speed_curve_hint(project, speed) -> str:
@@ -296,7 +297,8 @@ class ExportPage:
         self.video_blur_limit.set_visible(False)
         for variable in (state.video_shutter_samples, state.video_shutter_angle, state.video_fixed_step,
                          state.video_layer_players, state.video_fps, state.video_export_speed,
-                         state.video_source):
+                         state.video_source, state.video_aov_beauty_hdr, state.video_aov_players_hdr,
+                         state.video_aov_emission, state.video_aov_shadows, state.video_aov_normal_mode):
             if variable is not None:
                 self._trace(variable, lambda *_args: self.sync_motion_blur())
         self.page.bind("<Map>", lambda _event: self.sync_motion_blur(), add="+")
@@ -308,8 +310,17 @@ class ExportPage:
         if state is None or self.video_blur_combo is None:
             return
         try:
-            reason = ("" if state.video_fixed_step.get() else BLUR_NEEDS_FIXED) or (
-                BLUR_NO_PLAYERS if state.video_layer_players.get() else "")
+            aov_blocks = (
+                bool(state.video_aov_beauty_hdr is not None and state.video_aov_beauty_hdr.get())
+                or bool(state.video_aov_players_hdr is not None and state.video_aov_players_hdr.get())
+                or bool(state.video_aov_emission is not None and state.video_aov_emission.get())
+                or bool(state.video_aov_shadows is not None and state.video_aov_shadows.get())
+                or (state.video_aov_normal_mode is not None
+                    and state.video_aov_normal_mode.get() == "World Normals (mat_debug)")
+            )
+            reason = (("" if state.video_fixed_step.get() else BLUR_NEEDS_FIXED)
+                      or (BLUR_NO_PLAYERS if state.video_layer_players.get() else "")
+                      or (BLUR_NO_HDR_AOV if aov_blocks else ""))
             on = state.video_shutter_samples.get() not in ("", "Off")
             self.video_blur_combo.configure(state="disabled" if reason else "readonly")
             self.video_shutter_combo.configure(

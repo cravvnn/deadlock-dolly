@@ -352,9 +352,14 @@ WAVE2_ACTIONS = (
     "scene_pose_library_v2",
 )
 EXTRA_ACTIONS += WAVE2_ACTIONS
-LAST_ACTION = 256
+AOV_ACTIONS = ("set_video_aov",)
+EXTRA_ACTIONS += AOV_ACTIONS
+LAST_ACTION = 257
 CONFIG_SHUTTER_SAMPLES_SHIFT = 8
 CONFIG_SHUTTER_ANGLE_SHIFT = 11
+CONFIG_AOV_SHIFT = 16
+AOV_NORMAL_TO_CODE = {"off": 0, "normal_ws": 1, "depth_geometric": 2}
+AOV_COMPRESSION_TO_CODE = {"zip": 0, "zips": 1, "none": 2}
 
 CINEMATIC_OFFSET = 2 * 1024 * 1024 + 60000
 CINEMATIC_STATUS = struct.Struct("<8s5I")
@@ -1118,9 +1123,40 @@ def pack_config(sequence, owner_sequence, ack_event, values):
     shutter_angle = values.get("video_shutter_angle", shutter.DEFAULT_ANGLE)
     if not shutter.valid_angle(shutter_angle):
         raise ValueError("Shutter angle must be 90, 180 or 360 degrees")
+    aov_bools = (
+        ("video_aov_beauty_hdr", 0),
+        ("video_aov_players_hdr", 1),
+        ("video_aov_emission", 2),
+        ("video_aov_shadows", 3),
+        ("video_aov_shadow_ao", 4),
+        ("video_aov_multipart", 5),
+    )
+    aov_bits = 0
+    for key, bit in aov_bools:
+        val = values.get(key, False)
+        if type(val) is not bool:
+            raise ValueError(f"AOV option {key} must be a boolean")
+        if val:
+            aov_bits |= 1 << (CONFIG_AOV_SHIFT + bit)
+    aov_norm = values.get("video_aov_normal_mode", "off")
+    if isinstance(aov_norm, str) and aov_norm in AOV_NORMAL_TO_CODE:
+        aov_norm_code = AOV_NORMAL_TO_CODE[aov_norm]
+    elif type(aov_norm) is int and 0 <= aov_norm <= 2:
+        aov_norm_code = aov_norm
+    else:
+        raise ValueError("Invalid AOV normal mode")
+    aov_comp = values.get("video_aov_compression", "zip")
+    if isinstance(aov_comp, str) and aov_comp in AOV_COMPRESSION_TO_CODE:
+        aov_comp_code = AOV_COMPRESSION_TO_CODE[aov_comp]
+    elif type(aov_comp) is int and 0 <= aov_comp <= 2:
+        aov_comp_code = aov_comp
+    else:
+        raise ValueError("Invalid AOV EXR compression")
+    aov_bits |= (aov_norm_code << (CONFIG_AOV_SHIFT + 6)) | (aov_comp_code << (CONFIG_AOV_SHIFT + 8))
     config_flags = (int(bool(values.get("invert_y", False)))
                     | shutter.samples_code(shutter_samples) << CONFIG_SHUTTER_SAMPLES_SHIFT
-                    | shutter.angle_code(shutter_angle) << CONFIG_SHUTTER_ANGLE_SHIFT)
+                    | shutter.angle_code(shutter_angle) << CONFIG_SHUTTER_ANGLE_SHIFT
+                    | aov_bits)
     confetti_enabled = values.get("confetti_enabled", False)
     confetti_despawn = values.get("confetti_despawn_on_ground", False)
     if type(confetti_enabled) is not bool or type(confetti_despawn) is not bool:
