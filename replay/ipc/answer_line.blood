@@ -21,7 +21,7 @@ pub struct Answer {
 /// answer_line carries out a request line for a session.
 /// The caller reads lines with a LineBuffer, sends each answer back, and answers an error of the buffer with failed_line.
 /// The session does not see a request that names no command, so such a request takes no place in the order.
-pub fn answer_line<S, L: dolly_replay.stream.Live<S>, R: dolly_replay.stream.Ring>(
+pub fn answer_line<S, L: dolly_replay.stream.Live<S> + ?Discard, R: dolly_replay.stream.Ring>(
     mut session: dolly_replay.stream.Session<S, L, R>, served: Served, line: [u8],
 ) -> Answer {
     // A line that cannot be read ends the connection.
@@ -41,7 +41,7 @@ pub fn answer_line<S, L: dolly_replay.stream.Live<S>, R: dolly_replay.stream.Rin
 }
 
 /// carry_out hands a request to the session and returns the line that answers it.
-priv fn carry_out<S, L: dolly_replay.stream.Live<S>, R: dolly_replay.stream.Ring>(
+priv fn carry_out<S, L: dolly_replay.stream.Live<S> + ?Discard, R: dolly_replay.stream.Ring>(
     mut session: dolly_replay.stream.Session<S, L, R>, served: Served, message: Message,
 ) -> Vec<u8> {
     // Find the command.
