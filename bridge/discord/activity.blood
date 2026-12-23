@@ -1,0 +1,52 @@
+namespace dolly_bridge
+
+/// STARTED_STAGES lists the stages of the game's start after which nobody waits for a replay anymore.
+priv const STARTED_STAGES: [str; 5] = ["editing_ready", "replay_ready", "failed", "cancelled", "game_closed"]
+
+/// Activity is what Dolly tells Discord about the person's work. It never has the name of a project or a replay.
+@derive(Eq)
+pub struct Activity {
+    /// details is the first line.
+    pub details: str,
+    /// state is the second line.
+    pub state: str,
+}
+
+/// WorkState is what Dolly is doing.
+pub struct WorkState {
+    /// has_players_job is true while Dolly processes the Players layer of an export.
+    pub has_players_job: bool,
+    /// video_state is the state of the video export, such as "recording", or empty.
+    pub video_state: str,
+    /// is_playing is true while the camera path plays.
+    pub is_playing: bool,
+    /// is_game_running is true while the game runs.
+    pub is_game_running: bool,
+    /// startup_stage is how far the game's start is, such as "replay_ready".
+    pub startup_stage: str,
+    /// is_game_ui_visible is true while the person uses the game's own replay controls.
+    pub is_game_ui_visible: bool,
+    /// cameras is the number of cameras in the shot.
+    pub cameras: u64,
+}
+
+/// work_activity creates an activity with the usual second line.
+priv fn work_activity(details: str) -> Activity { Activity { details: details.clone(), state: "Local replay filmmaking" } }
+
+/// activity_for chooses the activity to share. An export comes before everything else.
+pub fn activity_for(work: WorkState) -> Activity {
+    // Name the export.
+    if work.has_players_job { return work_activity("Processing the Players layer") }
+    if work.video_state == "finalizing" { return work_activity("Saving a video export") }
+    if work.video_state == "starting" || work.video_state == "recording" { return work_activity("Exporting video") }
+
+    // Name what the person watches.
+    if work.is_playing { return work_activity("Previewing a campath") }
+    if work.is_game_running && !STARTED_STAGES.any({ stage => stage == work.startup_stage }) { return work_activity("Preparing a replay") }
+    if work.is_game_ui_visible { return work_activity("Browsing a replay") }
+
+    // Name what the person edits.
+    if work.cameras == 0 { return work_activity("Ready to create") }
+    let count = std.num.min(work.cameras, 9999)
+    Activity { details: "Editing a campath", state: "${count} camera${if count == 1 { "" } else { "s" }} in the shot" }
+}

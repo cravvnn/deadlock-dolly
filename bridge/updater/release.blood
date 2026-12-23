@@ -1,0 +1,87 @@
+namespace dolly_bridge
+
+/// RELEASE_REPOSITORY is where the project publishes Dolly.
+priv const RELEASE_REPOSITORY: str = "https://github.com/cravvnn/deadlock-dolly"
+/// LATEST_RELEASE_URL returns the description of the newest release.
+pub const LATEST_RELEASE_URL: str = "https://api.github.com/repos/cravvnn/deadlock-dolly/releases/latest"
+/// UPDATE_AGENT is the name that Dolly sends with its requests.
+pub const UPDATE_AGENT: str = "Deadlock-Dolly-Updater"
+/// RELEASE_JSON_BYTES is the largest description that Dolly reads.
+pub const RELEASE_JSON_BYTES: u64 = 2097152
+/// UPDATE_DOWNLOAD_BYTES is the largest download.
+pub const UPDATE_DOWNLOAD_BYTES: u64 = 1073741824
+/// DOWNLOAD_HOSTS lists the computers that may send an update.
+priv const DOWNLOAD_HOSTS: [str; 3] = ["github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com"]
+
+/// Release is a newer version that Dolly can install.
+@derive(Eq)
+pub struct Release {
+    /// version is the version without a leading letter.
+    pub version: str,
+    /// url is where to download it.
+    pub url: str,
+    /// sha256 is the SHA-256 hash of the download in lowercase hexadecimal.
+    pub sha256: str,
+    /// size is the size of the download in bytes.
+    pub size: u64,
+    /// notes_url is the web page of the release.
+    pub notes_url: str,
+    /// notes lists the most important changes.
+    pub notes: Vec<ReleaseNote>,
+}
+
+/// update_accept returns the content type to ask for at an address.
+pub fn update_accept(url: str) -> str { if url == LATEST_RELEASE_URL { "application/vnd.github+json" } else { "application/octet-stream" } }
+
+/// check_redirect fails when a server sends the download to a computer that Dolly does not know.
+pub fn check_redirect(url: str) fails { BridgeError } {
+    let bad = refused("Unexpected update download redirect")
+    if url.contains("\\") { fail bad.clone() }
+    let parsed = try { std.url.parse(url)? } catch { std.Malformed { .. } => { fail bad.clone() } }
+    if parsed.scheme != "https" || !DOWNLOAD_HOSTS.any({ host => host == parsed.host }) { fail bad.clone() }
+}
+
+/// text_member returns the text of a member, or empty text when it has none.
+priv fn text_member(value: std.json.Value, key: str) -> str { (value.get_view(key) ?? NO_JSON).as_str() ?? "" }
+
+/// is_false reports whether a member is there and false.
+priv fn is_false(value: std.json.Value, key: str) -> bool { (value.get_view(key) ?? NO_JSON).as_bool() == .Some(false) }
+
+/// find_package returns the only finished upload with a name.
+priv fn find_package(release: std.json.Value, name: str) -> std.json.Value fails { BridgeError } {
+    let found: Vec<std.json.Value> = []
+    for asset in json_items(release.get_view("assets") ?? NO_JSON) ?? [] {
+        if text_member(asset, "name") == name && text_member(asset, "state") == "uploaded" { found.push(asset.clone()) }
+    }
+    if found.len() != 1 { fail refused("Latest release has no unique Windows x64 package") }
+    found[0].clone()
+}
+
+/// select_release reads the description of the newest release at `LATEST_RELEASE_URL`.
+/// It returns nothing when the release is unfinished, a test version, or not newer than `current`.
+pub fn select_release(data: [u8], current: str) -> Option<Release> fails { BridgeError } {
+    // Skip releases that are not for everybody.
+    if data.len() > RELEASE_JSON_BYTES { fail refused("Release metadata is too large") }
+    let release = parse_json(data, "Release metadata is not valid JSON")?
+    if !release.is_object() { fail refused("Release metadata is not valid JSON") }
+    if !is_false(release, "draft") || !is_false(release, "prerelease") { return .None }
+
+    // Skip versions that are not newer.
+    let tag = text_member(release, "tag_name")
+    if parse_release_version(tag)? <= parse_release_version(current)? { return .None }
+
+    // Find the package. Only the project's own address is allowed.
+    let version = without_v(tag)
+    let name = "Deadlock_Dolly_${version}_Windows_x64.zip"
+    let asset = find_package(release, name)?
+    let url = "${RELEASE_REPOSITORY}/releases/download/${tag}/${name}"
+    let size_value = asset.get_view("size") ?? NO_JSON
+    let size = if is_integer_number(size_value) { size_value.as_i64() ?? 0 } else { 0 }
+    if text_member(asset, "browser_download_url") != url || size <= 0 || size > UPDATE_DOWNLOAD_BYTES.to_i64() { fail refused("Invalid Windows release asset") }
+
+    // Without a hash, Dolly could not check the download.
+    let sha256 = text_member(asset, "digest").strip_prefix("sha256:") ?? ""
+    if !is_lower_hex(sha256, SHA256_DIGITS) { fail refused("Latest release is missing its GitHub SHA-256 digest; update deferred") }
+    let notes = parse_release_notes(text_member(release, "body"), version)
+    .Some(Release { version, url, sha256, size: size.to_u64(), notes_url: "${RELEASE_REPOSITORY}/releases/tag/${tag}", notes })
+}

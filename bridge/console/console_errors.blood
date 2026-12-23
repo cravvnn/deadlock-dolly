@@ -1,0 +1,130 @@
+namespace dolly_bridge
+
+/// ERROR_PHRASES lists the phrases with which the game rejects a command.
+priv const ERROR_PHRASES: [str; 17] = [
+    "unknown command", "unknown convar", "unknown cvar", "no such command", "no such convar", "no such cvar", "no cvar or command named",
+    "no convar or command named", "is cheat protected", "cannot change", "cannot set", "cannot use", "can't change", "can't set", "can't use",
+    "not currently playing back a demo", "not allowed",
+]
+
+/// ERROR_PAIRS lists phrases that mean a rejection when the second one follows on the same line.
+priv const ERROR_PAIRS: [[str; 2]; 4] = [["command", "not found"], ["convar", "not found"], ["cvar", "not found"], ["cheat command", "ignored"]]
+
+/// without_colors returns console text without the codes that color it in a terminal.
+priv fn without_colors(text: str) -> str {
+    // Copy the text between the codes.
+    let out = ""
+    let kept: u64 = 0
+    let at: u64 = 0
+    while find_after(text, "\u{1b}[", at) is .Some(found) {
+        let end = std.text.skip_bytes(text, found + 2, { byte => is_ascii_digit(byte) || byte == ';' })
+        at = found + 2
+        if end < text.len() && std.text.is_ascii_alpha(text.byte(end)) {
+            out.push(text[kept..found])
+            kept = end + 1
+            at = end + 1
+        }
+    }
+
+    // Copy the rest.
+    out.push(text[kept..text.len()])
+    out
+}
+
+/// find_phrase returns where a phrase appears at or after `from` as the start of a word. With `is_whole`, a word must also end with it.
+priv fn find_phrase(line: str, phrase: str, from: u64, is_whole: bool) -> Option<u64> {
+    let at = from
+    while find_after(line, phrase, at) is .Some(found) {
+        if is_word_edge(line, found) && (!is_whole || is_word_edge(line, found + phrase.len())) { return .Some(found) }
+        at = found + phrase.len()
+    }
+    .None
+}
+
+/// is_labeled_error reports whether a line starts with "error:" or "error -", perhaps after names in square brackets.
+priv fn is_labeled_error(line: str) -> bool {
+    // Skip the names.
+    let at = skip_space(line, 0)
+    while std.text.matches_at(line, at, "[") {
+        let .Some(end) = find_after(line, "]", at) else { return false }
+        at = skip_space(line, end + 1)
+    }
+
+    // Check the word and the sign after it.
+    if !std.text.matches_at(line, at, "error") { return false }
+    at = skip_space(line, at + 5)
+    std.text.matches_at(line, at, ":") || std.text.matches_at(line, at, "-")
+}
+
+/// needs_cheats reports whether a line says that a command requires cheats, with any space between the words.
+priv fn needs_cheats(line: str) -> bool {
+    let at: u64 = 0
+    while find_phrase(line, "require", at, false) is .Some(found) {
+        at = found + 7
+        let end = if std.text.matches_at(line, at, "s") { at + 1 } else { at }
+        let next = skip_space(line, end)
+        if next > end && std.text.matches_at(line, next, "sv_cheats") && is_word_edge(line, next + 9) { return true }
+    }
+    false
+}
+
+/// is_error_line reports whether a line in lowercase rejects a command.
+priv fn is_error_line(line: str) -> bool {
+    // Look for the fixed phrases.
+    if ERROR_PHRASES.any({ phrase => find_phrase(line, phrase, 0, true).is_some() }) || needs_cheats(line) { return true }
+
+    // Look for the pairs.
+    for pair in ERROR_PAIRS {
+        if find_phrase(line, pair[0], 0, false) is .Some(at) { if find_phrase(line, pair[1], at + pair[0].len(), true).is_some() { return true } }
+    }
+    is_labeled_error(line)
+}
+
+/// error_text returns the first line with which the game rejected a command, if there is one.
+pub fn error_text(output: str) -> Option<str> {
+    let clean = without_colors(output)
+    for line in text_lines(clean) {
+        let content = clean[line.start..line.end].clone()
+        if is_error_line(std.text.lower(content)) { return .Some(trim_space(content)) }
+    }
+    .None
+}
+
+/// is_console_byte reports whether a byte can be part of a console name.
+priv fn is_console_byte(byte: u8) -> bool { is_ascii_digit(byte) || std.text.is_ascii_alpha(byte) || byte == '_' }
+
+/// help_command returns the command that asks the game about a variable or a command.
+pub fn help_command(name: str) -> str fails { BridgeError } {
+    let is_name = std.bytes.of_str(name).all({ byte => is_console_byte(byte) })
+    if name.is_empty() || !is_name || is_ascii_digit(name.byte(0)) { fail refused("Expected one plain console variable/command name.") }
+    "help ${name}"
+}
+
+/// is_echoed_help reports whether a line contains the `help` command for a name.
+priv fn is_echoed_help(line: str, name: str) -> bool {
+    let at: u64 = 0
+    while find_phrase(line, "help", at, false) is .Some(found) {
+        at = found + 4
+        let next = skip_space(line, at)
+        if next > at && std.text.matches_at(line, next, name) && is_word_edge(line, next + name.len()) { return true }
+    }
+    false
+}
+
+/// is_supported reads the reply to `help_command`. It returns false when the game rejected the name, and nothing when the reply does not tell.
+/// A flood of other messages can hide the answer, so do not treat nothing as a rejection.
+pub fn is_supported(name: str, reply: str) -> Option<bool> {
+    // An error is a rejection.
+    if error_text(reply).is_some() { return .Some(false) }
+
+    // Look for the name outside the command itself. Only ASCII letters count as part of a console name.
+    for line in text_lines(reply) {
+        let content = reply[line.start..line.end].clone()
+        let at: u64 = if is_echoed_help(content, name) { content.len() } else { 0 }
+        while find_after(content, name, at) is .Some(found) {
+            at = found + name.len()
+            if (found == 0 || !is_console_byte(content.byte(found - 1))) && (at == content.len() || !is_console_byte(content.byte(at))) { return .Some(true) }
+        }
+    }
+    .None
+}
