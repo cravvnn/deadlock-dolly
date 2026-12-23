@@ -1,0 +1,89 @@
+namespace dolly_media.vpk_clips
+
+/// MAX_ROUNDS is how many rounds of a looping clip add to its movement.
+priv const MAX_ROUNDS: f64 = 1000.0
+
+/// LEAST_MOVE is how far or how fast a clip must move the hero to count as moving, in the game's units.
+priv const LEAST_MOVE: f64 = 1.0
+
+/// LEAST_TURN is how far a clip must turn the hero to count as moving, in radians.
+priv const LEAST_TURN: f64 = 0.02
+
+/// RootMotion is how a clip moves the whole hero.
+@derive(Eq)
+pub struct RootMotion {
+    /// duration_s is the length of the clip in seconds.
+    pub duration_s: f64,
+    /// frames are the places of the hero, evenly spread over the clip. There is at least one.
+    pub frames: Vec<BoneTransform>,
+    /// total is the movement of one whole round.
+    pub total: BoneTransform,
+    /// is_moving says whether the clip moves or turns the hero at all.
+    pub is_moving: bool,
+}
+
+/// RootPlace is where the hero stands at a moment of a clip.
+@derive(Copy, Eq)
+pub struct RootPlace {
+    /// x is the first part of the place.
+    pub x: f64,
+    /// y is the second part of the place.
+    pub y: f64,
+    /// yaw is the direction in radians.
+    pub yaw: f64,
+}
+
+/// parse reads the movement from the decoded DATA block of a clip. It returns none for a clip without movement data or with damaged data.
+pub fn RootMotion.parse(root: std.json.Value) -> Option<RootMotion> {
+    // Read the places.
+    let .Some(duration) = clip_seconds(root) else { return .None }
+    let .Some(motion) = root.get_view("m_rootMotion") else { return .None }
+    if !motion.is_object() { return .None }
+    let frames: Vec<BoneTransform> = []
+    if motion.get_view("m_transforms") is .Some(member) {
+        for i in 0..if member.is_array() { member.len() } else { 0 } {
+            let .Some(item) = member.at_view(i) else { return .None }
+            let .Some(frame) = BoneTransform.from_json(item) else { return .None }
+            frames.push(frame)
+        }
+    }
+    if frames.is_empty() { frames.push(BoneTransform {}) }
+
+    // Without a usable total, the first and the last place give it.
+    let total = frames[frames.len() - 1].then(frames[0].inverse())
+    if motion.get_view("m_totalDelta") is .Some(member) { if BoneTransform.from_json(member) is .Some(known) { total = known } }
+    let speed = if motion.get_view("m_flAverageLinearVelocity") is .Some(member) { finite_number(member) ?? 0.0 } else { 0.0 }
+    let is_moving = speed.abs() > LEAST_MOVE || has_movement(frames)
+    .Some(RootMotion { duration_s: duration, frames, total, is_moving })
+}
+
+/// has_movement says whether any place differs from the first one.
+priv fn has_movement(frames: [BoneTransform]) -> bool {
+    let first = frames[0]
+    frames.any({ frame =>
+        let x = frame.x - first.x
+        let y = frame.y - first.y
+        let turn = (frame.yaw() - first.yaw() + std.f64.PI).rem_euclid(2.0 * std.f64.PI) - std.f64.PI
+        x * x + y * y > LEAST_MOVE || turn.abs() > LEAST_TURN
+    })
+}
+
+/// place_at returns where the hero stands at a time of the clip. A looping clip carries on from where its last round ended.
+pub fn RootMotion.place_at(motion: RootMotion, time_s: f64, is_looping: bool) -> RootPlace {
+    // A single place never moves.
+    let last = motion.frames.len() - 1
+    if last == 0 || !time_s.is_finite() { return root_place(motion.frames[0]) }
+
+    // Mix the two places around the time.
+    let local = if is_looping { time_s.rem_euclid(motion.duration_s) } else { std.num.clamp(time_s, 0.0, motion.duration_s) }
+    let at = local / motion.duration_s * last.to_f64()
+    let from = std.num.min(at.to_u64(), last)
+    let place = motion.frames[from].between(motion.frames[std.num.min(from + 1, last)], std.num.clamp(at - from.to_f64(), 0.0, 1.0))
+
+    // Add the whole rounds before it.
+    let rounds = if is_looping { std.num.clamp((time_s / motion.duration_s).floor(), -MAX_ROUNDS, MAX_ROUNDS).to_i64() } else { 0 }
+    root_place(if rounds == 0 { place } else { motion.total.repeated(rounds).then(place) })
+}
+
+/// root_place returns the place and the direction of a transform.
+priv fn root_place(frame: BoneTransform) -> RootPlace { RootPlace { x: frame.x, y: frame.y, yaw: frame.yaw() } }

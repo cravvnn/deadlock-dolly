@@ -1,0 +1,28 @@
+namespace dolly_media.vpk_sounds
+
+/// scan lists the sounds in the game's archive, with what the heroes say.
+pub fn SoundCatalog.scan(archive: dolly_media.vpk_particles.StockArchive) -> SoundCatalog needs { std.sys.Fs } fails { dolly_media.vpk_particles.CatalogError } {
+    let folders: Vec<str> = [folder.clone() for folder in SOUND_FOLDERS]
+    let paths = archive.list(dolly_media.vpk_particles.NameFilter { folders, extension: "vsnd_c", limit: MAX_SOUNDS })?
+    SoundCatalog.from_paths(archive, paths, Transcripts.load(archive.path))
+}
+
+/// read_sound_index reads the saved list from a folder. It returns none if there is no usable one.
+pub fn read_sound_index(folder: str) -> Option<SoundCatalog> needs { std.sys.Fs } {
+    let text: Option<str> = try std.sys.Fs.read_text(std.path.join(folder, SOUND_INDEX))
+    if text is .Some(content) { SoundCatalog.from_index(content) } else { .None }
+}
+
+/// load_sounds returns the sounds of the game. It reads the archive only if the saved list in `folder` is out of date.
+/// A list that cannot be saved is still returned.
+pub fn load_sounds(archive: dolly_media.vpk_particles.StockArchive, folder: str) -> SoundCatalog needs { std.sys.Fs } fails { dolly_media.vpk_particles.CatalogError } {
+    // Use the saved list if the game has not changed.
+    if read_sound_index(folder) is .Some(saved) { if saved.archive.is_same(archive) { return saved } }
+
+    // Make a new one.
+    let catalog = SoundCatalog.scan(archive)?
+    try {
+        dolly_media.vpk_particles.save_list(folder, SOUND_INDEX, catalog.to_index())?
+        catalog
+    } catch { dolly_media.vpk_particles.CatalogError.File { .. } => catalog, _ => ? }
+}

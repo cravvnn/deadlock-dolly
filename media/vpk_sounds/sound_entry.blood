@@ -1,0 +1,100 @@
+namespace dolly_media.vpk_sounds
+
+/// SOUND_FOLDERS lists the folders with the sounds to offer.
+priv const SOUND_FOLDERS: [str; 3] = ["sounds/vo/", "sounds/abilities/", "sounds/weapons/"]
+
+/// SOUND_ENDING ends the path of a sound.
+priv const SOUND_ENDING: str = ".vsnd_c"
+
+/// SHORT_WORDS lists the words that a label shows in capitals.
+priv const SHORT_WORDS: [str; 5] = ["vo", "sfx", "ult", "alt", "hp"]
+
+/// SoundCategory is a group of sounds.
+@derive(Copy, Eq)
+pub enum SoundCategory {
+    /// Voicelines holds what the heroes and the announcers say.
+    Voicelines,
+    /// Abilities holds the sounds of abilities.
+    Abilities,
+    /// Weapons holds the sounds of weapons.
+    Weapons,
+}
+
+/// SoundEntry is what the path of a sound says about it.
+@derive(Eq)
+pub struct SoundEntry {
+    /// category is the group of the sound.
+    pub category: SoundCategory,
+    /// hero is the folder of the hero or the announcer.
+    pub hero: str,
+    /// turn is the place in a conversation, if the line belongs to one.
+    pub turn: Option<ConversationTurn>,
+    /// label is the name to show.
+    pub label: str,
+}
+
+/// label returns the name of a group, which the saved list uses too.
+pub fn SoundCategory.label(category: SoundCategory) -> str {
+    match category {
+        .Voicelines => "Voicelines",
+        .Abilities => "Abilities",
+        .Weapons => "Weapons",
+    }
+}
+
+/// from_label returns the group with a name.
+pub fn SoundCategory.from_label(label: str) -> Option<SoundCategory> {
+    match label {
+        "Voicelines" => .Some(.Voicelines),
+        "Abilities" => .Some(.Abilities),
+        "Weapons" => .Some(.Weapons),
+        _ => .None,
+    }
+}
+
+/// is_sound_path says whether a path in the archive is a sound to offer.
+pub fn is_sound_path(path: str) -> bool {
+    path.ends_with(SOUND_ENDING) && path.len() <= 255 && !path.contains("\\") && !path.contains("..") && SOUND_FOLDERS.any({ folder => path.starts_with(folder) })
+}
+
+/// sound_stem returns the file name of a sound without its ending.
+pub fn sound_stem(path: str) -> str {
+    let name = std.path.file_name(path) ?? ""
+    if name.ends_with(SOUND_ENDING) { name[..name.len() - SOUND_ENDING.len()].clone() } else { name }
+}
+
+/// from_path reads the path of a sound. It returns none for a file outside a hero's folder.
+pub fn SoundEntry.from_path(path: str) -> Option<SoundEntry> {
+    // The path needs a group, a hero and a name.
+    if !is_sound_path(path) { return .None }
+    let parts: Vec<str> = [part.clone() for part in std.text.split(path, "/") if !part.is_empty() && part != "."]
+    if parts.len() < 4 { return .None }
+    let stem = sound_stem(path)
+    let hero = std.text.lower(parts[2])
+
+    // Only the heroes' lines form conversations. Each announcer has a folder below a shared one.
+    match parts[1] {
+        "vo" => {
+            if hero == "announcer" && parts.len() >= 5 { hero = std.text.lower(parts[3]) }
+            .Some(SoundEntry { category: .Voicelines, label: line_label(stem, hero), hero, turn: ConversationTurn.from_stem(stem) })
+        },
+        "abilities" => .Some(SoundEntry { category: .Abilities, label: line_label(stem, hero), hero, turn: .None }),
+        _ => .Some(SoundEntry { category: .Weapons, label: line_label(stem, hero), hero, turn: .None }),
+    }
+}
+
+/// line_label turns a file name into words. It leaves out the hero's name at the start.
+priv fn line_label(stem: str, hero: str) -> str {
+    // Leave out the hero.
+    let start = hero.len() + 1
+    let is_named = stem.len() > start && std.text.lower(stem).starts_with("${hero}_")
+    let text = if is_named { stem[start..].clone() } else { stem.clone() }
+
+    // Write the words.
+    let words: Vec<str> = []
+    for word in std.text.split(text, "_") {
+        if word.is_empty() { continue }
+        words.push(if SHORT_WORDS.any({ short => short == word }) { std.text.upper(word) } else { dolly_media.vpk_particles.capitalized(word) })
+    }
+    if words.is_empty() { stem.clone() } else { std.text.join(words, " ") }
+}

@@ -1,0 +1,102 @@
+namespace dolly_media.vpk_clips
+
+/// VERSION_ENDINGS lists what the game adds to the name of a hero's newer files.
+priv const VERSION_ENDINGS: [str; 4] = ["_v2", "_v3", "_v4", "_wip"]
+
+/// EffectAnchor is the part of a hero that an effect follows.
+@derive(Copy, Eq)
+pub enum EffectAnchor {
+    /// Origin is the ground below the hero.
+    Origin,
+    /// Pelvis is the hip.
+    Pelvis,
+    /// Chest is the chest or the back.
+    Chest,
+    /// Head is the head.
+    Head,
+    /// RightHand is the right hand, which holds most weapons.
+    RightHand,
+    /// LeftHand is the left hand.
+    LeftHand,
+    /// Muzzle is the end of the weapon.
+    Muzzle,
+    /// LeftMuzzle is the end of the weapon in the left hand.
+    LeftMuzzle,
+}
+
+/// id returns the name that Dolly's files use for an anchor.
+pub fn EffectAnchor.id(anchor: EffectAnchor) -> str {
+    match anchor {
+        .Origin => "origin",
+        .Pelvis => "pelvis",
+        .Chest => "chest",
+        .Head => "head",
+        .RightHand => "hand_r",
+        .LeftHand => "hand_l",
+        .Muzzle => "muzzle",
+        .LeftMuzzle => "muzzle_l",
+    }
+}
+
+/// from_attachment returns the anchor for the name of an attachment point in a clip.
+pub fn EffectAnchor.from_attachment(attachment: str) -> EffectAnchor {
+    // Look for the weapon's end and the left hand.
+    let name = std.text.lower(attachment)
+    let is_left = name.ends_with("_l") || name.ends_with("_left") || name.ends_with("_l_fx")
+    if name.contains("muzzle") { return if is_left { .LeftMuzzle } else { .Muzzle } }
+    if name.contains("hand_l") || name.ends_with("_l_fx") { return .LeftHand }
+
+    // Look for the other parts.
+    if ["weapon", "gun", "sword", "pommel", "book", "hand"].any({ part => name.contains(part) }) { return .RightHand }
+    if ["head", "eye", "mouth"].any({ part => name.contains(part) }) { return .Head }
+    if ["chest", "spine", "jetpack", "back", "port"].any({ part => name.contains(part) }) { return .Chest }
+    if ["foot", "pelvis", "hip"].any({ part => name.contains(part) }) { return .Pelvis }
+    .Origin
+}
+
+/// path_parts returns the folders and the name in a path of the archive.
+priv fn path_parts(path: str) -> Vec<str> { [part.clone() for part in std.text.split(path, "/") if !part.is_empty() && part != "."] }
+
+/// without_version returns a name without what the game adds to newer files.
+priv fn without_version(name: str) -> str {
+    let plain = name.clone()
+    for ending in VERSION_ENDINGS { if plain.ends_with(ending) { plain = plain[..plain.len() - ending.len()].clone() } }
+    plain
+}
+
+/// clip_label returns the name to show for a clip, such as "Haze Reload Mid".
+pub fn clip_label(path: str) -> str {
+    // The clip needs a name before its first dot.
+    let parts = path_parts(path)
+    let name = if parts.is_empty() { "" } else { parts[parts.len() - 1].clone() }
+    let stem = std.text.split(name, ".")[0].clone()
+    if stem.is_empty() { return "Clip" }
+
+    // Clips of a model start with the hero.
+    let hero = if parts.len() >= 3 && parts[0] == "models" { without_version(parts[2]) } else { "" }
+    dolly_media.vpk_particles.readable_name(if hero.is_empty() { stem } else { "${hero}_$stem" })
+}
+
+/// model_source returns the source path of a model in lower case with forward slashes.
+pub fn model_source(model: str) -> str {
+    let path = std.text.lower(model.replace("\\", "/"))
+    if path.ends_with(".vmdl_c") { path[..path.len() - 2].clone() } else { path }
+}
+
+/// hero_folders returns the names under which the game can file a hero's effects: the model's folder and its file name.
+pub fn hero_folders(model: str) -> Vec<str> {
+    // Take both names.
+    let parts = path_parts(model_source(model))
+    if parts.is_empty() { return [] }
+    let file = parts[parts.len() - 1].clone()
+    let dot = std.text.rfind(file, ".") ?? 0
+    let stem = if dot > 0 { file[..dot].clone() } else { file }
+
+    // Leave out versions and repeats.
+    let names: Vec<str> = []
+    for raw in [if parts.len() > 1 { parts[parts.len() - 2].clone() } else { "" }, stem] {
+        let name = without_version(raw)
+        if !name.is_empty() && !names.contains(name) { names.push(name) }
+    }
+    names
+}

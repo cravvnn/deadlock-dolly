@@ -1,0 +1,82 @@
+namespace dolly_media.vpk_particles
+
+/// FAVORITES_FILE is the name of the file with the person's changes to the favorites.
+pub const FAVORITES_FILE: str = "user_fx_favorites.json"
+
+/// MAX_FAVORITES is the largest number of changes of one kind.
+priv const MAX_FAVORITES: u64 = 4096
+
+/// EffectFavorites are the person's changes to the first favorites.
+pub struct EffectFavorites {
+    /// added are the effects that the person gave a star.
+    pub added: Set<str> = Set.new<str>(),
+    /// removed are the first favorites whose star the person took away.
+    pub removed: Set<str> = Set.new<str>(),
+}
+
+/// path_list returns the valid paths in a JSON list.
+priv fn path_list(value: std.json.Value, name: str) -> Set<str> {
+    // Only a list counts.
+    let paths: Set<str> = Set.new<str>()
+    let .Some(member) = value.get_view(name) else { return paths }
+    let .List { items } = member else { return paths }
+
+    // Leave out what is no effect.
+    for i in 0..std.num.min(items.len(), MAX_FAVORITES) {
+        if items[i].as_str() is .Some(path) { if is_effect_path(path) { let _ = paths.insert(path) } }
+    }
+    paths
+}
+
+/// path_json returns the paths of a set as a sorted JSON list. The characters of a path need no escapes.
+priv fn path_json(paths: Set<str>) -> str {
+    let sorted: Vec<str> = paths.items_view().to_vec()
+    sorted.sort()
+    let quoted: Vec<str> = ["\"$path\"" for path in sorted]
+    "[${std.text.join(quoted[..std.num.min(quoted.len(), MAX_FAVORITES)].to_vec(), ",")}]"
+}
+
+/// from_json reads the person's changes. Damaged text or another format counts as no changes.
+pub fn EffectFavorites.from_json(text: str) -> EffectFavorites {
+    // Check the format.
+    let parsed = try std.json.Value.parse(text)
+    let .Ok(value) = parsed else { return EffectFavorites {} }
+    let is_known = if value.get_view("format") is .Some(format) { if format is .Number { value: number } { number.text == "1" } else { false } } else { false }
+    if !is_known { return EffectFavorites {} }
+
+    // Read both lists.
+    EffectFavorites { added: path_list(value, "added"), removed: path_list(value, "removed") }
+}
+
+/// to_json returns the content of the file with the changes.
+pub fn EffectFavorites.to_json(favorites: EffectFavorites) -> str {
+    "{\"format\":1,\"added\":${path_json(favorites.added)},\"removed\":${path_json(favorites.removed)}}"
+}
+
+/// has says whether an effect has a star.
+pub fn EffectFavorites.has(favorites: EffectFavorites, path: str) -> bool {
+    (favorite_rank(path).is_some() || favorites.added.contains(path)) && !favorites.removed.contains(path)
+}
+
+/// set gives an effect a star or takes it away.
+pub fn EffectFavorites.set(mut favorites: EffectFavorites, path: str, is_favorite: bool) {
+    // Forget the earlier change.
+    let _ = favorites.added.remove(path)
+    let _ = favorites.removed.remove(path)
+
+    // Only a difference from the first favorites is a change.
+    let is_first = favorite_rank(path).is_some()
+    if is_favorite && !is_first { let _ = favorites.added.insert(path.clone()) }
+    if !is_favorite && is_first { let _ = favorites.removed.insert(path.clone()) }
+}
+
+/// mark updates the stars in a list. It returns whether any star changed.
+pub fn EffectFavorites.mark(favorites: EffectFavorites, mut catalog: EffectCatalog) -> bool {
+    let has_changed = false
+    for row in mut catalog.rows {
+        let is_favorite = favorites.has(row.path)
+        if row.is_favorite != is_favorite { has_changed = true }
+        row.is_favorite = is_favorite
+    }
+    has_changed
+}

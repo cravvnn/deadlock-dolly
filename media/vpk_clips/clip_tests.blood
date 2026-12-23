@@ -1,0 +1,123 @@
+namespace dolly_media.vpk_clips
+
+/// CLIP is a clip of a hero.
+priv const CLIP: str = "models/heroes_staging/haze/clips/reload_mid.vnmclip_c"
+
+/// SMOKE is an effect in a hero's weapon folder.
+priv const SMOKE: str = "particles/weapon_fx/haze/haze_reload_smoke.vpcf"
+
+/// SPARK is an effect of an ability.
+priv const SPARK: str = "particles/abilities/haze/haze_dagger_spark.vpcf"
+
+/// HAZE is the model of a hero with a listed flash.
+priv const HAZE: str = "models/heroes_staging/haze/haze.vmdl"
+
+/// SAMPLE_CLIP is a clip of two seconds with usable, unusable and damaged events.
+priv const SAMPLE_CLIP: str = r#"{"m_flDuration": 2.0, "m_events": [
+  {"_class": "CNmParticleEvent", "m_flStartTime": {"m_flValue": 0.5}, "m_flDuration": {"m_flValue": 0.25}, "m_type": "Create",
+   "m_hParticleSystem": "particles/weapon_fx/haze/haze_reload_smoke.vpcf_c", "m_attachmentPoint0": "muzzle_fx"},
+  {"_class": "CNmParticleEvent", "m_flStartTime": 0.25, "m_type": "Create_CFG", "m_hParticleSystem": "particles/abilities/haze/haze_dagger_spark.vpcf"},
+  {"_class": "CNmParticleEvent", "m_flStartTime": 0.1, "m_type": "Destroy", "m_hParticleSystem": "particles/abilities/haze/haze_dagger_spark.vpcf"},
+  {"_class": "CNmParticleEvent", "m_flStartTime": 0.1, "m_type": "Create", "m_hParticleSystem": "particles/ui/hud_ring.vpcf"},
+  {"_class": "CNmTaggedSoundEvent", "m_flStartTime": {"m_flValue": 0.75}, "m_name": " reload_mid "},
+  {"_class": "CNmTaggedSoundEvent", "m_flStartTime": 7, "m_name": "end", "m_attachmentName": "head"},
+  {"_class": "CNmTaggedSoundEvent", "m_flStartTime": 0.1, "m_name": ""},
+  {"_class": "CNmFootEvent", "m_flStartTime": 0.3}, {"_class": "CNmParticleEvent", "m_flStartTime": "x"}, "junk"]}"#
+
+/// sample_strip returns a looping strip of four seconds that starts after one second.
+priv fn sample_strip() -> ClipStrip { ClipStrip { start_s: 1.0, duration_s: 4.0 } }
+
+/// events_of reads the events of a clip written as JSON.
+priv fn events_of(text: str) -> Option<ClipEvents> fails { std.json.Bad } { ClipEvents.parse(std.json.Value.parse(text)?) }
+
+test "a clip's events are read and sorted" {
+    let .Some(events) = events_of(SAMPLE_CLIP)? else { fail std.NotFound {} }
+    assert events.duration_s == 2.0
+    assert events.particles == [
+        ParticleEvent { time_s: 0.5, duration_s: 0.0, path: SPARK, attachment: "" },
+        ParticleEvent { time_s: 1.0, duration_s: 0.5, path: SMOKE, attachment: "muzzle_fx" },
+    ]
+    assert events.sounds == [SoundEvent { time_s: 1.5, name: "reload_mid", attachment: "" }, SoundEvent { time_s: 2.0, name: "end", attachment: "head" }]
+}
+
+test "a clip without a length has no events" {
+    for text in ["null", "[]", "{}", r#"{"m_flDuration": 0}"#, r#"{"m_flDuration": 1e999}"#, r#"{"m_flDuration": true}"#] { assert events_of(text)?.is_none() }
+    assert events_of(r#"{"m_flDuration": 1.0, "m_events": null}"#)? == .Some(ClipEvents { duration_s: 1.0, particles: [], sounds: [] })
+}
+
+test "only the first events of a clip count" {
+    let event = r#"{"_class": "CNmTaggedSoundEvent", "m_flStartTime": 0, "m_name": "a"}"#
+    let list: Vec<str> = [event.clone() for _ in 0..300]
+    let .Some(events) = events_of("{\"m_flDuration\": 1, \"m_events\": [${std.text.join(list, ",")}]}")? else { fail std.NotFound {} }
+    assert events.sounds.len() == MAX_EVENTS
+}
+
+test "a looping strip repeats an event" {
+    let strip = sample_strip()
+    assert strip.event_times(2.0, 0.5) == [1.5, 3.5]
+    assert ClipStrip { trim_in_s: 1.0, ..strip }.event_times(2.0, 0.5) == [2.5, 4.5]
+    assert ClipStrip { speed: 2.0, ..strip }.event_times(2.0, 0.5) == [1.25, 2.25, 3.25, 4.25]
+    assert ClipStrip { duration_s: 299.0, ..strip }.event_times(0.5, 0.0).len() == MAX_EVENTS
+}
+
+test "a strip that does not loop plays an event once" {
+    let strip = ClipStrip { is_looping: false, ..sample_strip() }
+    assert strip.event_times(2.0, 0.5) == [1.5] && ClipStrip { speed: 0.5, ..strip }.event_times(2.0, 1.0) == [3.0]
+    assert ClipStrip { trim_in_s: 1.0, ..strip }.event_times(2.0, 0.5).is_empty() && ClipStrip { duration_s: 0.25, ..strip }.event_times(2.0, 0.5).is_empty()
+}
+
+test "a strip that cannot play has no events" {
+    let strip = sample_strip()
+    assert strip.event_times(0.0, 0.5).is_empty() && strip.event_times(2.0, std.f64.NAN).is_empty()
+    assert ClipStrip { speed: 0.0, ..strip }.event_times(2.0, 0.5).is_empty() && ClipStrip { start_s: 299.9, ..strip }.event_times(2.0, 0.5).is_empty()
+}
+
+test "a strip's effects become cues" {
+    let particles: Vec<ParticleEvent> = [
+        ParticleEvent { time_s: 0.5, duration_s: 0.0, path: SPARK, attachment: "muzzle_flash_l" },
+        ParticleEvent { time_s: 1.0, duration_s: 0.5, path: SMOKE, attachment: "weapon_hand_R" },
+    ]
+    let events = ClipEvents { duration_s: 2.0, particles, sounds: [] }
+    assert ClipStrip { speed: 0.5, ..sample_strip() }.effect_cues(events, 64) == [
+        EffectCue { path: SPARK, start_s: 2.0, duration_s: INSTANT_EFFECT_S, anchor: .LeftMuzzle },
+        EffectCue { path: SMOKE, start_s: 3.0, duration_s: 1.0, anchor: .RightHand },
+    ]
+    assert ClipStrip { duration_s: 200.0, ..sample_strip() }.effect_cues(events, 5).len() == 5
+}
+
+test "an attachment names a part of the hero" {
+    let names = [
+        ("", "origin"), ("muzzle_fx", "muzzle"), ("muzzle_flash_l", "muzzle_l"), ("muzzle_flash_r", "muzzle"), ("hand_L", "hand_l"), ("weapon_hand_R", "hand_r"),
+        ("sword_tip", "hand_r"), ("head_fx", "head"), ("jetpack_port", "chest"), ("foot_l", "pelvis"), ("something", "origin"), ("arm_l_fx", "hand_l"),
+    ]
+    for (name, anchor) in names { assert EffectAnchor.from_attachment(name).id() == anchor }
+}
+
+test "clips and models have readable names" {
+    assert clip_label(CLIP) == "Haze Reload Mid" && clip_label("models/heroes_staging/hornet_v3/clips/shoot.vnmclip_c") == "Hornet Shoot" && clip_label("") == "Clip"
+    assert model_source("Models\\heroes_staging\\Haze\\haze.vmdl_c") == HAZE
+    assert hero_folders("models/heroes_staging/kelvin_v2/kelvin.vmdl") == ["kelvin"] && hero_folders("models/heroes_wip/x_v3/y.vmdl") == ["x", "y"]
+}
+
+test "a model gets its own muzzle flash or the generic one" {
+    // The archive decides.
+    let flash = "particles/weapon_fx/haze/haze_muzzle_flash.vpcf"
+    assert listed_flash("${HAZE}_c") == flash && listed_flash("models/props/crate.vmdl") == GENERIC_FLASH
+    assert find_flash(HAZE, { path => path == "${flash}_c" }) == flash && find_flash(HAZE, { _ => false }) == GENERIC_FLASH
+    assert find_flash("models/heroes_staging/haze/other.vmdl", { path => path == "${flash}_c" }) == flash
+
+    // Every listed flash is a muzzle flash that the game can name.
+    for (model, name) in MUZZLE_FLASHES {
+        let path = "particles/weapon_fx/$name.vpcf"
+        assert model == std.text.lower(model) && dolly_media.vpk_particles.is_effect_path(path) && is_muzzle_flash(path)
+    }
+}
+
+test "a path tells whether an effect belongs at the muzzle" {
+    for path in [GENERIC_FLASH, "${GENERIC_FLASH}_c", "particles\\weapon_fx\\haze\\haze_muzzle_flash.vpcf", "particles/abilities/haze/haze_shoot_glow.vpcf"] {
+        assert is_muzzle_flash(path)
+    }
+    for path in ["particles/weapon_fx/haze/haze_bullet_impact.vpcf", "particles/weapon_fx/haze/haze_muzzle_trail.vpcf", SPARK, SMOKE, "", "fire.vpcf"] {
+        assert !is_muzzle_flash(path)
+    }
+}

@@ -1,0 +1,116 @@
+namespace dolly_media.vpk_particles
+
+/// EffectCategory is a group of effects in Browse FX.
+@derive(Copy, Eq)
+pub enum EffectCategory {
+    /// Abilities holds the effects of the heroes' abilities.
+    Abilities,
+    /// Weapons holds muzzle flashes, impacts and blood.
+    Weapons,
+    /// Environment holds fire, scenery and events.
+    Environment,
+    /// Items holds the effects of items and conditions.
+    Items,
+    /// Npc holds everything else.
+    Npc,
+}
+
+/// EFFECT_CATEGORIES lists the groups in the order to show them.
+pub const EFFECT_CATEGORIES: [EffectCategory; 5] = [.Abilities, .Weapons, .Environment, .Items, .Npc]
+
+/// WATER_SPLASH is the only effect listed from the game's templates.
+priv const WATER_SPLASH: str = "particles/template/template_water_splash_vertical_burst.vpcf"
+
+/// FAVORITE_EFFECTS lists the effects that are favorites from the start, in the order to show them.
+pub const FAVORITE_EFFECTS: [str; 15] = [
+    "particles/abilities/dynamo/dynamo_singularity.vpcf",
+    "particles/abilities/haze/haze_invis_smoke_bomb.vpcf",
+    "particles/abilities/vampirebat/vampirebat_batcloud_bats.vpcf",
+    "particles/abilities/inferno/inferno_afterburn_debuff.vpcf",
+    "particles/abilities/gigawatt/gigawatt_lightning_ball.vpcf",
+    "particles/abilities/abrams/abrams_charge.vpcf",
+    "particles/abilities/bebop/bebop_sticky_bomb_explode.vpcf",
+    "particles/abilities/lash/lash_death_slam_start.vpcf",
+    "particles/abilities/wraith/wraith_card_trick_club.vpcf",
+    "particles/abilities/familiar/familiar_ambient_candle.vpcf",
+    "particles/environment/creep_campfire.vpcf",
+    "particles/environment/altar_portal.vpcf",
+    "particles/environment/candle_flame.vpcf",
+    "particles/burning_fx/burning_character.vpcf",
+    WATER_SPLASH,
+]
+
+/// HIDDEN_FOLDERS lists the folders whose effects make no sense on a stage.
+priv const HIDDEN_FOLDERS: [str; 5] = ["particles/ui/", "particles/dev/", "particles/template/", "particles/teams/", "particles/library/"]
+
+/// HIDDEN_WORDS lists parts of a path that mark an effect of the interface or a test.
+priv const HIDDEN_WORDS: [str; 10] = [
+    "_hud", "_screen", "_ui_", "cast_range", "minimap", "_preview", "_debug", "_test", "_aoe_indicator", "_indicator",
+]
+
+/// CATEGORY_FOLDERS maps the folders below "particles/" to their groups.
+priv const CATEGORY_FOLDERS: [(str, EffectCategory); 20] = [
+    ("abilities", .Abilities), ("heroes", .Abilities), ("dynamo", .Abilities), ("familiar", .Abilities), ("weapon_fx", .Weapons),
+    ("impact_fx", .Weapons), ("blood_impact", .Weapons), ("blood_fx", .Weapons), ("environment", .Environment), ("environmental", .Environment),
+    ("hideout", .Environment), ("fire", .Environment), ("burning_fx", .Environment), ("event", .Environment), ("endgame", .Environment),
+    ("vehicle", .Environment), ("items", .Items), ("upgrades", .Items), ("modifiers", .Items), ("status_fx", .Items),
+]
+
+/// label returns the name of a group, which the saved list uses too.
+pub fn EffectCategory.label(category: EffectCategory) -> str {
+    match category {
+        .Abilities => "Abilities",
+        .Weapons => "Weapons",
+        .Environment => "Environment",
+        .Items => "Items",
+        .Npc => "NPC",
+    }
+}
+
+/// from_label returns the group with a name.
+pub fn EffectCategory.from_label(label: str) -> Option<EffectCategory> {
+    for category in EFFECT_CATEGORIES { if category.label() == label { return .Some(category) } }
+    .None
+}
+
+/// of_path returns the group of an effect.
+pub fn EffectCategory.of_path(path: str) -> EffectCategory {
+    if path == WATER_SPLASH { return .Environment }
+    for (folder, category) in CATEGORY_FOLDERS { if path.starts_with("particles/$folder/") { return category } }
+    .Npc
+}
+
+/// favorite_rank returns the place of an effect among the first favorites.
+priv fn favorite_rank(path: str) -> Option<u64> {
+    for i in 0..FAVORITE_EFFECTS.len() { if FAVORITE_EFFECTS[i] == path { return .Some(i) } }
+    .None
+}
+
+/// effect_name returns the name to show for an effect.
+pub fn effect_name(path: str) -> str { if path == WATER_SPLASH { "Water splash" } else { readable_name(path) } }
+
+/// is_stageable says whether Browse FX can offer an effect, given its path without the "_c" of the compiled file.
+pub fn is_stageable(path: str) -> bool {
+    if !is_effect_path(path) || path.contains("/./") { return false }
+    if path == WATER_SPLASH { return true }
+    !HIDDEN_FOLDERS.any({ folder => path.starts_with(folder) }) && !HIDDEN_WORDS.any({ word => path.contains(word) })
+}
+
+/// standalone_effects returns the effects to offer. It leaves out the parts that a larger effect creates by itself:
+/// the game names them after that effect, so "ring_glow" is a part of "ring" in the same folder.
+pub fn standalone_effects(paths: [str]) -> Vec<str> {
+    let offered: Vec<str> = [path.clone() for path in paths if is_stageable(path)]
+    let present: Set<str> = Set.new<str>()
+    for path in offered { let _ = present.insert(path.clone()) }
+    [path.clone() for path in offered if favorite_rank(path).is_some() || !is_part(path, present)]
+}
+
+/// is_part says whether an effect is a part of a larger one.
+priv fn is_part(path: str, present: Set<str>) -> bool {
+    let at = std.text.rfind(path, "/") ?? 0
+    while std.text.find_byte_from(path, at + 1, { b => b == '_' }) is .Some(mark) {
+        if present.contains("${path[..mark]}.vpcf") { return true }
+        at = mark
+    }
+    false
+}

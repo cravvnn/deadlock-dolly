@@ -1,0 +1,116 @@
+namespace dolly_media.vpk_particles
+
+/// MAX_TREE_BYTES is the largest list of files that is read from an archive.
+priv const MAX_TREE_BYTES: u64 = 67108864
+
+/// INLINE_ARCHIVE is the archive number of a file whose content lies in the index itself.
+priv const INLINE_ARCHIVE: u16 = 0x7FFF
+
+/// TreeSpan is where the list of files lies in an archive's index.
+@derive(Copy, Eq)
+priv struct TreeSpan {
+    /// start is the offset of the list.
+    start: u64,
+    /// bytes is the size of the list.
+    bytes: u64,
+}
+
+/// NameFilter picks files by their path.
+@derive(Eq)
+pub struct NameFilter {
+    /// folders are the starts that a path can have, such as "particles/".
+    pub folders: Vec<str>,
+    /// extension is the text after the last dot of the name.
+    pub extension: str,
+    /// limit is the largest number of files to accept.
+    pub limit: u64,
+}
+
+/// tree_span reads the first 12 bytes of an index.
+priv fn tree_span(header: [u8]) -> TreeSpan fails { CatalogError } {
+    // Read the numbers.
+    let reader = std.bytes.Reader.new(header)
+    let mark = reader.u32_le() ?? 0
+    let version = reader.u32_le() ?? 0
+    let .Some(size) = reader.u32_le() else { fail damaged("Truncated VPK header.") }
+
+    // Check that this version knows the format.
+    let is_known = mark == 0x55AA1234 && (version == 1 || version == 2)
+    if !is_known || size == 0 || size.to_u64() > MAX_TREE_BYTES { fail damaged("Unsupported or invalid VPK header.") }
+    TreeSpan { start: if version == 2 { 28 } else { 12 }, bytes: size.to_u64() }
+}
+
+/// text_end returns where the text at `at` ends and moves past its zero byte.
+priv fn text_end(tree: [u8], mut at: u64) -> u64 fails { CatalogError } {
+    while at < tree.len() && tree[at] != 0 { at += 1 }
+    if at == tree.len() { fail damaged("Unterminated VPK tree string.") }
+    at += 1
+    at - 1
+}
+
+/// decoded returns a part of the list as text.
+priv fn decoded(bytes: [u8]) -> str fails { CatalogError } {
+    try { std.text.from_utf8_slice(bytes)? } catch { std.Malformed { .. } => fail damaged("Invalid VPK entry.") }
+}
+
+/// next_has_content moves past what follows a file's name and says whether the file has any content.
+priv fn next_has_content(tree: [u8], mut at: u64) -> bool fails { CatalogError } {
+    // Read the numbers.
+    if at + 18 > tree.len() { fail damaged("Truncated VPK entry.") }
+    let reader = std.bytes.Reader.new(tree[at + 4..at + 18])
+    let preload = reader.u16_le() ?? 0
+    let archive = reader.u16_le() ?? 0
+    let _ = reader.skip(4)
+    let length = reader.u32_le() ?? 0
+    let end = reader.u16_le() ?? 0
+
+    // Move past the bytes that the list itself holds.
+    if end != 0xFFFF || at + 18 + preload.to_u64() > tree.len() { fail damaged("Invalid VPK entry.") }
+    at += 18 + preload.to_u64()
+    archive != INLINE_ARCHIVE || length > 0 || preload > 0
+}
+
+/// list_names returns the sorted paths of the files in a list that pass a filter. The whole list must be valid.
+pub fn list_names(tree: [u8], filter: NameFilter) -> Vec<str> fails { CatalogError } {
+    // The list groups the files by extension.
+    let names: Vec<str> = []
+    let at: u64 = 0
+    loop {
+        let start = at
+        let end = text_end(tree, mut at)?
+        if end == start { break }
+        let is_wanted = decoded(tree[start..end])? == filter.extension
+        read_folders(tree, mut at, filter, is_wanted, mut names)?
+    }
+    if at != tree.len() { fail damaged("VPK tree length mismatch.") }
+
+    // A path can appear only once.
+    names.sort()
+    for i in 1..names.len() { if names[i] == names[i - 1] { fail damaged("Duplicate named VPK resource.") } }
+    names
+}
+
+/// read_folders reads the folders of one extension and adds the files that pass the filter.
+priv fn read_folders(tree: [u8], mut at: u64, filter: NameFilter, is_wanted: bool, mut names: Vec<str>) fails { CatalogError } {
+    loop {
+        // A folder named with a space is the top one.
+        let start = at
+        let end = text_end(tree, mut at)?
+        if end == start { return }
+        let path = if is_wanted { decoded(tree[start..end])? } else { "" }
+        let prefix = if path == " " { "" } else { "$path/" }
+
+        // Read its files.
+        loop {
+            let name_start = at
+            let name_end = text_end(tree, mut at)?
+            if name_end == name_start { break }
+            let has_content = next_has_content(tree, mut at)?
+            if !is_wanted { continue }
+            let full = "${prefix}${decoded(tree[name_start..name_end])?}.${filter.extension}"
+            if !has_content || !filter.folders.any({ start => full.starts_with(start) }) { continue }
+            if names.len() >= filter.limit { fail damaged("VPK entry limit exceeded.") }
+            names.push(full)
+        }
+    }
+}

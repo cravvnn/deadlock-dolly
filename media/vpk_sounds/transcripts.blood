@@ -1,0 +1,106 @@
+namespace dolly_media.vpk_sounds
+
+/// TRANSCRIPT_FILE is where the game keeps the English text of its lines, next to the archive.
+priv const TRANSCRIPT_FILE: str = "resource/localization/citadel_generated_vo/citadel_generated_vo_english.txt"
+
+/// ROLE_ENDINGS lists what the keys of the text file add to the name of a sound. A longer ending comes before the shorter one inside it.
+priv const ROLE_ENDINGS: [str; 13] = [
+    "_hero_zipline_3d", "_hero_announcer", "_announcer_tutorial", "_zipline_3d", "_hero_3d", "_ability_3d", "_ult_3d", "_ping_2d", "_announcer",
+    "_shopkeeper", "_idol", "_2d", "_3d",
+]
+
+/// MAX_CUTS is how many words at the end of a name the search for its text leaves out.
+priv const MAX_CUTS: u64 = 6
+
+/// Transcripts holds what the heroes and the announcers say.
+pub struct Transcripts {
+    /// exact maps the keys of the text file.
+    exact: Map<str, str> = Map.new<str, str>(),
+    /// plain maps the same keys without what they add to the name of a sound. The first of several counts.
+    plain: Map<str, str> = Map.new<str, str>(),
+}
+
+/// without_role returns a key without what it adds to the name of a sound.
+priv fn without_role(key: str) -> str {
+    for ending in ROLE_ENDINGS { if key.ends_with(ending) { return key[..key.len() - ending.len()].clone() } }
+    key.clone()
+}
+
+/// quoted returns the text between two quotes at a place and moves past them. A backslash keeps the next character from ending the text.
+priv fn quoted(line: str, mut at: u64, has_escapes: bool) -> Option<str> {
+    // Find the first quote.
+    if at >= line.len() || line.byte(at) != '"' { return .None }
+    let start = at + 1
+    let end = start
+
+    // Find the last one.
+    while end < line.len() && line.byte(end) != '"' {
+        if has_escapes && line.byte(end) == '\\' { end += 1 }
+        end += 1
+    }
+    if end >= line.len() { return .None }
+    at = end + 1
+    .Some(line[start..end].clone())
+}
+
+/// skip_space returns the offset of the next character that is not white space.
+priv fn skip_space(line: str, at: u64) -> u64 { std.text.skip_bytes(line, at, { b => b == ' ' || (b >= 0x09 && b <= 0x0D) }) }
+
+/// parse reads the text file. It skips every line that is not a key and its text.
+pub fn Transcripts.parse(text: str) -> Transcripts {
+    let transcripts = Transcripts {}
+    for line in std.text.split(text.replace("\r", "\n"), "\n") {
+        // Read the key and the text.
+        let at = skip_space(line, if line.starts_with("\u{FEFF}") { 3 } else { 0 })
+        let .Some(first) = quoted(line, mut at, false) else { continue }
+        let gap = skip_space(line, at)
+        if gap == at { continue }
+        at = gap
+        let .Some(second) = quoted(line, mut at, true) else { continue }
+
+        // Skip the file's own settings and empty lines.
+        let key = std.text.lower(std.text.trim(first))
+        let words = std.text.trim(second.replace("\\\"", "\"").replace("\\\\", "\\").replace("\\n", " ").replace("\\t", " "))
+        if key.is_empty() || key == "lang" || key == "language" || key == "tokens" || words.is_empty() { continue }
+
+        // Remember it.
+        let plain = without_role(key)
+        if !plain.is_empty() && plain != key && !transcripts.plain.contains(plain) { transcripts.plain.insert(plain, words.clone()) }
+        transcripts.exact.insert(key, words)
+    }
+    transcripts
+}
+
+/// lookup returns the text with exactly a key.
+priv fn Transcripts.lookup(transcripts: Transcripts, key: str) -> Option<str> {
+    let exact = transcripts.exact.lookup(key)
+    if exact.is_some() { exact } else { transcripts.plain.lookup(key) }
+}
+
+/// find returns the text of a sound, given its file name without the ending. The file name can have extra words at its end.
+pub fn Transcripts.find(transcripts: Transcripts, stem: str) -> Option<str> {
+    // Try the name as it is.
+    let key = std.text.lower(stem)
+    if transcripts.lookup(key) is .Some(words) { return .Some(words) }
+    let plain = without_role(key)
+    if plain != key {
+        key = plain
+        if transcripts.lookup(key) is .Some(words) { return .Some(words) }
+    }
+
+    // Leave out one word after another.
+    for _ in 0..MAX_CUTS {
+        let cut = std.text.rfind(key, "_") ?? 0
+        if cut == 0 { break }
+        key = key[..cut].clone()
+        if transcripts.lookup(key) is .Some(words) { return .Some(words) }
+    }
+    .None
+}
+
+/// load reads the text file next to the game's archive. A missing file counts as empty.
+pub fn Transcripts.load(archive: str) -> Transcripts needs { std.sys.Fs } {
+    let path = std.path.join(std.path.parent(archive) ?? "", TRANSCRIPT_FILE)
+    let data = try std.sys.Fs.read(path)
+    if data is .Ok(bytes) { Transcripts.parse(std.text.from_utf8_lossy(bytes)) } else { Transcripts {} }
+}

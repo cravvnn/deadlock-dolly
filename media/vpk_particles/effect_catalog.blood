@@ -1,0 +1,92 @@
+namespace dolly_media.vpk_particles
+
+/// MAX_EFFECTS is the largest number of effects in a list.
+priv const MAX_EFFECTS: u64 = 200000
+
+/// EffectRow is one effect that Browse FX offers.
+@derive(Eq)
+pub struct EffectRow {
+    /// id is the place of the row in the list. It stays the same for one version of the game.
+    pub id: u64,
+    /// category is the group of the effect.
+    pub category: EffectCategory,
+    /// is_favorite says whether the effect has a star.
+    pub is_favorite: bool,
+    /// name is the name to show.
+    pub name: str,
+    /// path is where the game finds the effect.
+    pub path: str,
+}
+
+/// EffectFilter picks the rows to show.
+@derive(Copy, Eq)
+pub enum EffectFilter {
+    /// All shows every effect.
+    All,
+    /// Favorites shows the effects with a star.
+    Favorites,
+    /// Only shows one group.
+    Only(EffectCategory),
+}
+
+/// EffectCatalog lists the effects of one version of the game.
+@derive(Eq)
+pub struct EffectCatalog {
+    /// archive is the game's archive that holds the effects.
+    pub archive: StockArchive,
+    /// rows are the effects, the first favorites first.
+    pub rows: Vec<EffectRow>,
+}
+
+/// from_paths lists the effects among the paths of an archive.
+pub fn EffectCatalog.from_paths(archive: StockArchive, paths: [str]) -> EffectCatalog {
+    // The first favorites come in their own order, the others by path.
+    let offered = standalone_effects(paths)
+    let ordered: Vec<str> = [path.clone() for path in FAVORITE_EFFECTS if offered.contains(path)]
+    offered.sort()
+    for path in offered { if favorite_rank(path).is_none() { ordered.push(path.clone()) } }
+
+    // Number the rows.
+    let rows: Vec<EffectRow> = []
+    for path in ordered {
+        let is_favorite = favorite_rank(path).is_some()
+        rows.push(EffectRow { id: rows.len(), category: .of_path(path), is_favorite, name: effect_name(path), path: path.clone() })
+    }
+    EffectCatalog { archive: archive.clone(), rows }
+}
+
+/// scan lists the effects in the game's archive.
+pub fn EffectCatalog.scan(archive: StockArchive) -> EffectCatalog needs { std.sys.Fs } fails { CatalogError } {
+    let files = archive.list(NameFilter { folders: ["particles/"], extension: "vpcf_c", limit: MAX_EFFECTS })?
+    let paths: Vec<str> = [file[..file.len() - 2].clone() for file in files]
+    EffectCatalog.from_paths(archive, paths)
+}
+
+/// find returns the row of an effect.
+pub fn EffectCatalog.find(catalog: EffectCatalog, path: str) -> Option<EffectRow> {
+    for row in catalog.rows { if row.path == path { return .Some(row.clone()) } }
+    .None
+}
+
+/// search returns the rows whose name or path has every word of a query, at most `limit` of them.
+pub fn EffectCatalog.search(catalog: EffectCatalog, query: str, filter: EffectFilter, limit: u64) -> Vec<EffectRow> {
+    let words = std.text.split_whitespace(std.text.lower(query))
+    let found: Vec<EffectRow> = []
+    for row in catalog.rows {
+        if found.len() >= limit { break }
+        let is_shown = match filter {
+            .All => true,
+            .Favorites => row.is_favorite,
+            .Only(category) => row.category == category,
+        }
+        if is_shown && has_words("${row.name} ${row.path}", words) { found.push(row.clone()) }
+    }
+    found
+}
+
+/// has_words says whether text contains every word, in any case. The words must be in lower case.
+pub fn has_words(text: str, words: [str]) -> bool {
+    if words.len() == 0 { return true }
+    let lower = std.text.lower(text)
+    words.all({ word => lower.contains(word) })
+}

@@ -1,0 +1,41 @@
+namespace dolly_media.vpk_sounds
+
+/// HERO_NAMES maps the names of the game's folders to the names to show.
+priv const HERO_NAMES: [(str, str); 71] = [
+    ("abrams", "Abrams"), ("archer", "Grey Talon"), ("astro", "Holliday"), ("bebop", "Bebop"), ("bookworm", "Paige"), ("chrono", "Paradox"),
+    ("digger", "Mo & Krill"), ("doorman", "The Doorman"), ("drifter", "Drifter"), ("dynamo", "Dynamo"), ("familiar", "Rem"),
+    ("familiar_wip", "Rem (WIP)"), ("fencer", "Apollo"), ("frank", "Victor"), ("geist", "Lady Geist"), ("gigawatt", "Seven"),
+    ("gigawatt_prisoner", "Seven"), ("haze", "Haze"), ("hornet", "Vindicta"), ("inferno", "Infernus"), ("ivy", "Ivy"), ("kelvin", "Kelvin"),
+    ("lash", "Lash"), ("magician", "Sinclair"), ("mcginnis", "McGinnis"), ("mirage", "Mirage"), ("nano", "Calico"), ("necro", "Graves"),
+    ("pocket", "Pocket"), ("priest", "Venator"), ("punkgoat", "Billy"), ("shiv", "Shiv"), ("unicorn", "Celeste"), ("vampirebat", "Mina"),
+    ("viper", "Vyper"), ("viscous", "Viscous"), ("warden", "Warden"), ("werewolf", "Silver"), ("werewolf_transform", "Silver (Transformed)"),
+    ("wraith", "Wraith"), ("yamato", "Yamato"), ("archer_v2", "Grey Talon"), ("artist", "Violet"), ("atlas", "Abrams"),
+    ("atlas_detective", "Abrams Detective"), ("baba", "Baba"), ("chessmaster", "Solomon"), ("deadpack", "Deadman Danny"), ("engineer", "McGinnis"),
+    ("forge", "McGinnis"), ("frank_basebody", "Victor Basebody"), ("ghost", "Lady Geist"), ("krill", "Mo & Krill"), ("nurse", "Nurse Harrow"),
+    ("operative", "Raven"), ("orion", "Grey Talon"), ("prof_dynamo", "Prof. Dynamo"), ("ratking", "Rat King"), ("slork", "Fathom"),
+    ("synth", "Pocket"), ("tengu", "Ivy"), ("wrecker", "Wrecker"), ("yakuza", "The Boss"), ("announcer", "Announcer"),
+    ("female_patron", "Sapphire Patron"), ("male_patron", "Amber Patron"), ("patron", "Patron"), ("shopkeeper", "Curiosity Shop"),
+    ("mokrill", "Mo & Krill"), ("neutral_gremlin", "Neutral Gremlin"), ("skyrunner", "Skyrunner"),
+]
+
+/// hero_name returns the name to show for a folder of the game's sounds.
+pub fn hero_name(key: str) -> str {
+    // Look for a known name.
+    let folder = std.text.lower(std.text.trim(key))
+    if folder.is_empty() { return "General" }
+    for (known, name) in HERO_NAMES { if known == folder { return name.clone() } }
+
+    // Turn any other folder into words.
+    title_text(folder.replace("_", " "))
+}
+
+/// title_text gives every run of letters a capital first letter.
+priv fn title_text(text: str) -> str {
+    let out = ""
+    let is_inside = false
+    for c in text.chars() {
+        std.text.push_scalar(mut out, if is_inside { std.text.lower_char(c) } else { std.text.upper_char(c) })
+        is_inside = std.text.is_alphabetic(c)
+    }
+    out
+}
