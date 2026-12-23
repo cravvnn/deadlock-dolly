@@ -1,0 +1,5 @@
+namespace dolly_bridge
+
+test "dolly_bridge placeholder" {
+    std.r#test.assert_eq("ok", 1i64, 1i64)
+}
