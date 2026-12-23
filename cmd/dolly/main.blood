@@ -1,10 +1,16 @@
 namespace dolly
 
-/// main runs the Dolly command-line application.
-pub fn main() -> i64 {
-    0i64
+/// main runs the command line and returns the process exit code.
+pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Stdio } {
+    // Answer the command line.
+    let now = format_utc(std.sys.Clock.wall())
+    let report = run(std.os.args(), std.sys.Env.vars(), now)
+
+    // Print the answer; a closed output counts as a failure.
+    if !report.stderr.is_empty() { std.sys.Stdio.eprintln(report.stderr.trim_end()) }
+    try { std.sys.Stdio.write_out(report.stdout)? } catch { std.sys.IoError { .. } => { return EXIT_RUNTIME } }
+    report.code
 }
 
-test "dolly cli placeholder" {
-    std.r#test.assert_eq("ok", main(), 0i64)
-}
+/// format_utc writes a time to the second, such as "2026-12-23T08:30:00Z".
+priv fn format_utc(time: std.time.Timestamp) -> str { std.time.format_civil(std.time.utc(time), "%Y-%m-%dT%H:%M:%SZ") }

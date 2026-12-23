@@ -1,0 +1,181 @@
+namespace dolly
+
+/// VERSION is the release this program belongs to.
+pub const VERSION: str = "0.9.13-beta"
+/// EXIT_USAGE is the exit code for a command line that cannot be understood.
+pub const EXIT_USAGE: u8 = 2
+/// EXIT_VALIDATION is the exit code for a value that was understood and refused.
+pub const EXIT_VALIDATION: u8 = 3
+/// EXIT_RUNTIME is the exit code for work that failed.
+pub const EXIT_RUNTIME: u8 = 4
+/// RENDER is the name of the render command.
+priv const RENDER: str = "render"
+/// RENDER_ALIAS is the program name older scripts pass as the first argument.
+priv const RENDER_ALIAS: str = "dolly-render"
+/// NO_UI is the switch older scripts use to ask for a render.
+priv const NO_UI: str = "--no-ui"
+
+/// Action names each operation the program can run.
+@derive(Copy, Eq)
+pub enum Action {
+    /// Render checks a render request and reports it as JSON lines.
+    Render,
+    /// Version prints the version.
+    Version,
+    /// Estimate prints the size of a take.
+    Estimate,
+    /// CheckCameraName checks a camera name.
+    CheckCameraName,
+    /// Room prints a room code the way people share it.
+    Room,
+    /// Relay prints the collaboration relay's address.
+    Relay,
+}
+
+/// build_app describes the command line.
+pub fn build_app() -> blood_cli.App<Action> {
+    // Set up the program and the main commands.
+    let app: blood_cli.App<Action> = blood_cli.App.new(blood_cli.Command { name: "dolly", usage: "camera paths and renders for Deadlock" })
+    app.version = VERSION
+    app.suggest = true
+    app.slice_separator = ""
+    app.command(render_command())
+    app.command(.{ name: "version", usage: "print the version", action: .Some(.Version) })
+
+    // Add the tools of each package.
+    app.group(.{ name: "core", usage: "take tools" }) { core =>
+        core.command(.{
+            name: "estimate", usage: "print a take's frames and video length", action: .Some(.Estimate),
+            flags: [
+                .{ name: "duration", aliases: ["d"], value: .Float64(0.0), usage: "shot length in `SECONDS`", required: true, default_text: .Some("") },
+                .{ name: "fps", value: .Float64(60.0), usage: "frames per second" },
+                .{ name: "speed", value: .Float64(1.0), usage: "export speed" },
+            ],
+        })
+    }
+    app.group(.{ name: "camera", usage: "camera tools" }) { camera =>
+        camera.command(.{ name: "check-name", usage: "check a camera name", args_usage: "NAME", action: .Some(.CheckCameraName) })
+    }
+    app.group(.{ name: "collab", usage: "collaboration tools" }) { collab =>
+        collab.command(.{ name: "room", usage: "check a room code and print its full form", args_usage: "CODE", action: .Some(.Room) })
+        collab.command(.{
+            name: "relay", usage: "print the relay address", action: .Some(.Relay),
+            flags: [.{ name: "url", value: .String(""), usage: "use another relay `URL`", env_vars: [dolly_collab.RELAY_URL_ENV.clone()] }],
+        })
+    }
+    app
+}
+
+/// render_command describes the render command and its flags.
+priv fn render_command() -> blood_cli.Command<Action> {
+    .{
+        name: RENDER.clone(),
+        usage: "check a render request",
+        args_usage: "[QUEUE.json | SHOT.dolly.json...]",
+        description: "Prints JSON lines. Exit codes: 0 ok, 2 bad usage, 3 refused value, 4 failed.\nThis build checks arguments only; it cannot open shots or render.",
+        action: .Some(.Render),
+        flags: [
+            .{ name: "no-ui", value: .Bool(false), usage: "accepted for older scripts", hidden: true },
+            .{ name: "queue", aliases: ["q"], value: .Path(""), usage: "render queue `FILE`" },
+            .{ name: "shot", aliases: ["s"], value: .StringSlice([]), usage: "shot `FILE`; repeat for more" },
+            .{ name: "output", aliases: ["o"], value: .Path(""), usage: "output file, or folder for several shots" },
+            .{ name: "codec", value: .String("auto"), usage: "video codec" },
+            .{ name: "fps", value: .Int64(60), usage: "frames per second" },
+            .{ name: "shutter-samples", value: .Int64(1), usage: "motion blur samples: 1, 4, 8, 16 or 32" },
+            .{ name: "shutter-angle", value: .Int64(180), usage: "motion blur angle: 90, 180 or 360" },
+            .{ name: "resolution", value: .String(""), usage: "picture size as `WIDTHxHEIGHT`" },
+            .{ name: "passes", value: .String("color"), usage: "passes separated by commas" },
+            .{ name: "validate-only", value: .Bool(false), usage: "check the inputs and stop" },
+            .{ name: "dry-run", value: .Bool(false), usage: "check the inputs and list the planned work" },
+            .{ name: "stop-on-error", value: .Bool(false), usage: "stop after the first failed item" },
+        ],
+    }
+}
+
+/// normalize_args rewrites the older forms "dolly-render ..." and "... --no-ui ..." to the render command.
+pub fn normalize_args(args: [str]) -> Vec<str> {
+    // Leave anything else alone.
+    if args.is_empty() { return [] }
+    let named = args[0] == RENDER_ALIAS
+    let is_command = build_app().help(args[..1]).is_some()
+    let given = args.to_vec()
+    if !named && (is_command || !given.contains(NO_UI)) { return given }
+
+    // Put the command first and drop the older name for it.
+    let argv: Vec<str> = [RENDER.clone()]
+    let after_switch = args[0] == NO_UI && args.len() > 1 && (args[1] == RENDER_ALIAS || args[1] == RENDER)
+    let from: u64 = if named { 1 } else if after_switch { 2 } else { 0 }
+    for argument in args[from..] { argv.push(argument.clone()) }
+    argv
+}
+
+/// run answers a command line without touching the process. `now` is the UTC time that events carry.
+pub fn run(args: [str], env: [(str, str)], now: str) -> blood_cli.Report {
+    // Report a render's usage errors as events, like its other results.
+    let argv = normalize_args(args)
+    let app = build_app()
+    if blood_cli.resolve(app, argv, env) is .Invalid { error, .. } {
+        if error.code() != 1 && !argv.is_empty() && argv[0] == RENDER {
+            return blood_cli.Report { stdout: usage_events(error.message(), now), code: EXIT_USAGE }
+        }
+        let report = blood_cli.run(app, argv, env) { _, _ => .Ok(()) }
+        if report.code != 1 { report.code = EXIT_USAGE }
+        return report
+    }
+
+    // Run the action and collect what it prints.
+    let out: str = ""
+    let report = blood_cli.run(app, argv, env) { action, context => try perform(action, context, now, mut out) }
+    if !out.is_empty() { report.stdout = out }
+    report
+}
+
+/// perform runs one action and appends its output to `out`.
+priv fn perform(action: Action, context: blood_cli.Context, now: str, mut out: str) fails { blood_cli.ExitError } {
+    match action {
+        .Render => {
+            let outcome = render(context, now)
+            out.push(outcome.events)
+            if outcome.code != 0 { fail blood_cli.ExitError { code: outcome.code } }
+        },
+        .Version => {
+            take_args(context, 0)?
+            out.push("dolly version $VERSION\n")
+        },
+        .Estimate => {
+            take_args(context, 0)?
+            out.push("${estimate(context.float64("duration"), context.float64("fps"), context.float64("speed"))?}\n")
+        },
+        .CheckCameraName => {
+            let name = take_args(context, 1)?
+            try { dolly_camera.validate_camera_name(name)? } catch { dolly_camera.CameraError { message } => { fail refused(message) } }
+            out.push("$name\n")
+        },
+        .Room => {
+            let code = dolly_collab.format_room_code(take_args(context, 1)?) ?? { fail refused("Room codes look like DOLLY-ABC234") }
+            out.push("$code\n")
+        },
+        .Relay => {
+            take_args(context, 0)?
+            out.push("${dolly_collab.relay_url(context.string("url"))}\n")
+        },
+    }
+}
+
+/// estimate describes a fixed-step take, such as "600 frames · 10.0 s of video".
+priv fn estimate(duration: f64, fps: f64, speed: f64) -> str fails { blood_cli.ExitError } {
+    let .Some(frames) = dolly_core.capture.take_frames(duration, fps, speed, true) else { fail refused("Duration, fps and speed must be positive numbers") }
+    let video = dolly_core.capture.video_seconds(duration, speed, true) ?? 0.0
+    dolly_core.capture.estimate_line(frames, video, .None)
+}
+
+/// take_args fails unless there are exactly `count` arguments, and returns the first or empty text.
+priv fn take_args(context: blood_cli.Context, count: u64) -> str fails { blood_cli.ExitError } {
+    let args = context.args()
+    if args.len() < count { fail blood_cli.ExitError { code: EXIT_USAGE, message: "${context.command_path()} needs an argument" } }
+    if args.len() > count { fail blood_cli.ExitError { code: EXIT_USAGE, message: "${context.command_path()} got too many arguments" } }
+    if args.first() is .Some(first) { first.to_owned() } else { "" }
+}
+
+/// refused returns the error for a value that was understood and refused.
+priv fn refused(message: str) -> blood_cli.ExitError { blood_cli.ExitError { code: EXIT_VALIDATION, message: message.clone() } }

@@ -1,0 +1,11 @@
+Lock {
+  deps: [
+    LockedDep {
+      name: "blood_cli"
+      url: "https://github.com/aperturerobotics/blood-cli.git"
+      version: "0.1.0"
+      commit: "e6e24dceb3fc8a7b06d6e38c93f7c09eba7c55c5"
+      hash: "blake3:ebff4e370744730fa5dc94a6fa4e5df06e32f1a408191bb7896ffc06c11fab95"
+    }
+  ]
+}
