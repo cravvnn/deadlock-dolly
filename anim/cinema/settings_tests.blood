@@ -1,0 +1,181 @@
+namespace dolly_anim.cinema
+
+/// REFUSALS pairs saved forms with the reference's error text.
+priv const REFUSALS: [(str, str); 22] = [
+    ("[]", "Cinematography settings must be an object"),
+    ("{\"zeta\": 1, \"alpha\": 2}", "Unknown cinematography setting: alpha"),
+    ("{\"look_at_offset\": [1, 2]}", "Look-At offset must be three numbers"),
+    ("{\"look_at_offset\": [1, true, 2]}", "Look-At offset must be a finite number"),
+    ("{\"look_at_uid\": 7.0}", "Look-At target must be a whole number between 0 and 4294967295"),
+    ("{\"look_at_uid\": -1}", "Look-At target must be a whole number between 0 and 4294967295"),
+    ("{\"look_at_uid\": 4294967296}", "Look-At target must be a whole number between 0 and 4294967295"),
+    ("{\"look_at_anchor\": \"toe\"}", "Choose a Look-At anchor"),
+    ("{\"look_at_weight\": 2}", "Look-At blend must be between 0 and 1"),
+    ("{\"focus_offset\": 501}", "Focus offset must be between -500 and 500"),
+    ("{\"focus_smoothing\": \"a\"}", "Focus pull smoothing must be a finite number"),
+    ("{\"shake_preset\": 3}", "Choose a camera shake preset"),
+    ("{\"shake_seed\": 0}", "Shake seed must be a whole number between 1 and 9999"),
+    ("{\"shake_speed\": 0.2}", "Shake speed must be between 0.25 and 4"),
+    ("{\"shake_keys\": [[1]]}", "Each shake key must be [time, intensity, speed]"),
+    ("{\"shake_keys\": [[1, 2], [1, 2]]}", "Shake keys must have strictly increasing times"),
+    ("{\"shake_keys\": [[1, 2], [0.5, \"a\"]]}", "Shake key intensity must be a finite number"),
+    ("{\"shake_keys\": {}}", "Shake keys must be a list of at most 16 entries"),
+    ("{\"shake_keys\": [[3601, 2]]}", "Shake key time must be between 0 and 3600"),
+    ("{\"look_at_offset\": [1001, 0, 0]}", "Look-At offset must be between -1000 and 1000"),
+    ("{\"look_at_offset\": null}", "Look-At offset must be three numbers"),
+    ("{\"focus_anchor\": null}", "Choose a focus anchor"),
+]
+
+/// styled_json returns the reference's saved form of `styled`.
+priv fn styled_json() -> str {
+    std.text.join([
+        "{\"look_at_uid\":7,\"look_at_anchor\":\"chest\",\"look_at_weight\":0.5,\"look_at_offset\":[1.0,2.0,3.25],\"focus_uid\":2147483653,",
+        "\"focus_anchor\":\"pelvis\",\"focus_offset\":-12.5,\"focus_smoothing\":0.3,\"shake_preset\":\"walk\",\"shake_intensity\":1.25,\"shake_speed\":0.7,",
+        "\"shake_seed\":42,\"shake_keys\":[[0.1,0.5,1.0],[2.0,1.7,2.5]]}",
+    ], "")
+}
+
+/// default_json returns the reference's saved form of an untouched shot.
+priv fn default_json() -> str {
+    std.text.join([
+        "{\"look_at_uid\":0,\"look_at_anchor\":\"head\",\"look_at_weight\":1.0,\"look_at_offset\":[0.0,0.0,0.0],\"focus_uid\":0,\"focus_anchor\":\"head\",",
+        "\"focus_offset\":0.0,\"focus_smoothing\":0.0,\"shake_preset\":\"off\",\"shake_intensity\":1.0,\"shake_speed\":1.0,\"shake_seed\":1}",
+    ], "")
+}
+
+/// styled_block returns the reference's block for `styled` with sequence 3.
+priv fn styled_block() -> str {
+    std.text.join([
+        "444c5943494e453103000000010000000000000007000000020000000000003f0000803f00000040000050400500008001000000000048c19a99993e030000000000a03f3333333f2a000000",
+    ], "")
+}
+
+/// styled_keys returns the reference's shake key block for `styled` with sequence 4.
+priv fn styled_keys() -> str {
+    std.text.join([
+        "444c5953484b31000400000001000200cdcccc3d0000003f0000803f000000409a99d93f00002040",
+    ], "")
+}
+
+/// styled is a shot that uses every setting.
+priv fn styled() -> CinemaSettings {
+    CinemaSettings {
+        look_at_uid: 7, look_at_anchor: .Chest, look_at_weight: 0.5, look_at_offset: Vec3 { x: 1.0, y: 2.0, z: 3.25 },
+        focus_uid: 0x80000005, focus_anchor: .Pelvis, focus_offset: -12.5, focus_smoothing: 0.3,
+        shake_preset: .Walk, shake_intensity: 1.25, shake_speed: 0.7, shake_seed: 42,
+        shake_keys: [ShakeKey { time: 0.1, intensity: 0.5 }, ShakeKey { time: 2.0, intensity: 1.7, speed: 2.5 }],
+    }
+}
+
+/// read_text reads settings from JSON text and returns the refusal, or nothing when they are accepted.
+priv fn read_text(text: str) -> str fails { std.json.Bad } {
+    let value = std.json.Value.parse(text)?
+    if (try CinemaSettings.from_json(value)) is .Err(e) { e.message.clone() } else { "" }
+}
+
+test "cinema settings save and load as the reference does" {
+    std.r#test.assert_eq("styled", styled().to_json()?.encode(), styled_json())
+    std.r#test.assert_eq("default", (CinemaSettings {}).to_json()?.encode(), default_json())
+    assert CinemaSettings.from_json(std.json.Value.parse(styled_json())?)? == styled()
+    assert CinemaSettings.from_json(std.json.Value.parse("{}")?)? == (CinemaSettings {})
+}
+
+test "cinema settings accept whole numbers and keys without a speed" {
+    let got = CinemaSettings.from_json(std.json.Value.parse("{\"look_at_weight\":0,\"look_at_offset\":[1,2,3],\"shake_keys\":[[1,2],[2,3,4]]}")?)?
+    assert got.look_at_weight == 0.0
+    assert got.look_at_offset == (Vec3 { x: 1.0, y: 2.0, z: 3.0 })
+    assert got.shake_keys == [ShakeKey { time: 1.0, intensity: 2.0 }, ShakeKey { time: 2.0, intensity: 3.0, speed: 4.0 }]
+}
+
+test "cinema settings refuse bad saved forms with the reference's text" {
+    for case in REFUSALS { std.r#test.assert_eq(case.0, read_text(case.0)?, case.1) }
+}
+
+test "cinema blocks match the reference bytes" {
+    std.r#test.assert_eq("settings", std.enc.hex_str(styled().pack(3)?), styled_block())
+    std.r#test.assert_eq("keys", std.enc.hex_str(styled().pack_shake_keys(4)?), styled_keys())
+    let slot = styled().pack_shake_slot(4)?
+    assert slot.len() == SHAKE_KEYS_BYTES
+    assert std.enc.hex_str(slot).starts_with(styled_keys())
+    assert unpack_shake_keys(slot)?.len() == 2
+    assert SHAKE_KEYS_OFFSET == CINEMA_OFFSET + CINEMA_BYTES
+}
+
+test "cinema shot blocks round trip with any number of keys" {
+    for count in [0u64, 1, 2, 16] {
+        let settings = CinemaSettings { shake_preset: .Handheld, shake_seed: 5 }
+        for at in 0..count { settings.shake_keys.push(ShakeKey { time: 0.25 * at.to_f64(), intensity: 0.5, speed: 1.25 }) }
+        let block = settings.pack_shot()?
+        assert block.len() == CINEMA_BYTES + (if count == 0 { 0 } else { 16 + 12 * count })
+        assert CinemaSettings.unpack(block)? == settings
+    }
+}
+
+test "cinema unpack refuses blocks from another build" {
+    for change in [(12u64, 2u32), (16, 1), (24, 4), (48, 4), (60, 5)] {
+        let block = styled().pack(3)?
+        block.put_u32_le(change.0, change.1)
+        assert (try CinemaSettings.unpack(block)) is .Err(e) && e.message == "Cinema block does not match this build"
+    }
+}
+
+test "shake key blocks refuse a wrong size, header or order" {
+    let keys = styled().pack_shake_keys(0)?
+    assert (try unpack_shake_keys(keys[0..15])) is .Err(e) && e.message == "Shake keys block is too small"
+    assert (try unpack_shake_keys(keys[0..39])) is .Err(e) && e.message == "Shake keys block has the wrong size"
+    keys.put_u16_le(14, 17)
+    assert (try unpack_shake_keys(keys)) is .Err(e) && e.message == "Shake keys block does not match this build"
+    let shot = styled().pack_shot()?
+    shot.put_u32_le(CINEMA_BYTES + 28, 0)
+    assert (try CinemaSettings.unpack(shot)) is .Err(e) && e.message == "Shake keys must have strictly increasing times"
+}
+
+test "cinema settings out of range cannot be saved or sent" {
+    let settings = CinemaSettings { shake_seed: 10000 }
+    assert (try settings.to_json()) is .Err(e) && e.message == "Shake seed must be a whole number between 1 and 9999"
+    assert (try settings.pack(0)) is .Err(_)
+    let crowded = CinemaSettings {}
+    for at in 0u64..17 { crowded.shake_keys.push(ShakeKey { time: at.to_f64(), intensity: 1.0 }) }
+    assert (try crowded.validate()) is .Err(_)
+}
+
+test "cinema summary names the active parts" {
+    assert styled().summary() == "Look-At · Walk"
+    assert (CinemaSettings {}).summary() == "Off"
+}
+
+test "framing flags match the reference and round trip" {
+    let safe = FramingGuide { thirds: false, cross: false, safe: true, aspect: .Scope, opacity: 60 }
+    let full = FramingGuide { safe: true, aspect: .Vertical, opacity: 100, social_safe: .Reels }
+    let cases: [(FramingGuide, u32); 4] = [(FramingGuide {}, 1), (safe, 48148), (full, 189527), (FramingGuide { social_safe: .TikTok }, 117507)]
+    for case in cases {
+        assert framing_flags(true, case.0) == case.1
+        assert framing_flags(false, case.0) == 0
+        assert decode_framing_flags(case.1) is .Some(guide) && guide == case.0
+    }
+    assert framing_flags(true, FramingGuide { thirds: false, cross: false, social_safe: .TikTok }) == 0
+}
+
+test "framing flags refuse unknown bits" {
+    for flags in [2u32, 0x8000 | 101 << 8, 0x8000 | 0x8, 0x8000 | 1 << 18] {
+        assert !are_valid_framing_flags(flags)
+        assert decode_framing_flags(flags) is .None
+    }
+    assert are_valid_framing_flags(0x8000) && decode_framing_flags(0x8000) is .None
+}
+
+test "aspects and social areas keep their wire order" {
+    for at in 0..ASPECTS.len() { assert ASPECTS[at].index().to_u64() == at }
+    for at in 0..SOCIAL_SAFES.len() { assert SOCIAL_SAFES[at].index().to_u64() == at }
+    for at in 0..ANCHORS.len() { assert ANCHORS[at].index().to_u64() == at }
+    for at in 0..SHAKE_PRESETS.len() { assert SHAKE_PRESETS[at].index().to_u64() == at }
+}
+
+test "matte is centered in wide and tall viewports" {
+    let scope = matte_rect(1920.0, 1080.0, .Scope)
+    assert std.f64.abs(scope.top - 138.326359832636) < 1e-9 && std.f64.abs(scope.bottom - 941.673640167364) < 1e-9
+    assert matte_rect(1920.0, 1080.0, .Vertical) == (Rect { left: 656.25, top: 0.0, right: 1263.75, bottom: 1080.0 })
+    assert matte_rect(1920.0, 1080.0, .Academy) == (Rect { left: 240.0, top: 0.0, right: 1680.0, bottom: 1080.0 })
+    assert matte_rect(1080.0, 1920.0, .Square) == (Rect { left: 0.0, top: 420.0, right: 1080.0, bottom: 1500.0 })
+    assert matte_rect(1920.0, 1080.0, .Off) == (Rect { left: 0.0, top: 0.0, right: 1920.0, bottom: 1080.0 })
+}

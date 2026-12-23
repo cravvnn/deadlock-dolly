@@ -1,0 +1,72 @@
+namespace dolly_anim
+
+/// Range is the closed interval that a setting may take.
+@derive(Copy)
+pub struct Range {
+    /// low is the smallest allowed value.
+    pub low: f64,
+    /// high is the largest allowed value.
+    pub high: f64,
+}
+
+/// contains reports whether a value lies in the range. NaN never does.
+pub fn Range.contains(range: Range, value: f64) -> bool { value >= range.low && value <= range.high }
+
+/// text describes the range for an error message, as in "between 0.25 and 4".
+pub fn Range.text(range: Range) -> str {
+    // Write both ends without trailing zeros.
+    let out = "between "
+    std.text.push_f64_shortest_compact(mut out, range.low)
+    out.push(" and ")
+    std.text.push_f64_shortest_compact(mut out, range.high)
+    out
+}
+
+/// UNIT is the range from zero to one.
+pub const UNIT: Range = Range { low: 0.0, high: 1.0 }
+
+/// first_unknown returns the alphabetically first member of an object that is not in `known`.
+pub fn first_unknown(value: std.json.Value, known: [str]) -> Option<str> {
+    let .Object { keys, .. } = value else { return .None }
+    let first: Option<str> = .None
+    for at in 0..value.len() {
+        let name: view str = std.buf.get(keys, at)
+        if is_listed(known, name) { continue }
+        if first is .Some(best) && best <= name { continue }
+        first = .Some(name.to_owned())
+    }
+    first
+}
+
+/// is_listed reports whether `names` holds a name.
+priv fn is_listed(names: [str], name: str) -> bool {
+    for known in names {
+        if known == name { return true }
+    }
+    false
+}
+
+/// number_of returns the value of a JSON number, which is infinite when it is beyond the range of a double.
+pub fn number_of(value: std.json.Value) -> Option<f64> {
+    let .Number { value: number } = value else { return .None }
+    .Some(std.num.parse_f64(number.text) ?? std.f64.INFINITY)
+}
+
+/// is_triple reports whether a value is a JSON list of three elements.
+pub fn is_triple(value: std.json.Value) -> bool { value.is_array() && value.len() == 3 }
+
+/// text_value returns a JSON string.
+pub fn text_value(text: str) -> std.json.Value { std.json.Value.Str { value: text.clone() } }
+
+/// number_list returns a JSON list of numbers.
+pub fn number_list(numbers: [f64]) -> std.json.Value {
+    let items: buf<std.json.Value> = std.buf.new()
+    for number in numbers { items.push(std.json.Value.from_f64(number)) }
+    std.json.Value.List { items: move items }
+}
+
+/// push_f32 appends a number as a little-endian single-precision float.
+pub fn push_f32(mut block: std.bytes.Bytes, value: f64) { block.push_u32_le(value.to_f32().to_bits()) }
+
+/// load_f32 reads a little-endian single-precision float.
+pub fn load_f32(data: [u8], at: u64) -> f64 { std.f32.from_bits(std.bytes.load_u32_le(data, at)).to_f64() }

@@ -1,0 +1,130 @@
+namespace dolly_anim.cinema
+
+/// ShakeCase is one reference sample.
+priv struct ShakeCase {
+    /// preset is the shake's character.
+    preset: ShakePreset,
+    /// strength is the shake's strength.
+    strength: Strength,
+    /// seed is the shake's seed.
+    seed: u32,
+    /// time is the shot time in seconds.
+    time: f64,
+    /// want holds the offsets along right, forward, up, pitch, yaw and roll.
+    want: [f64; 6],
+}
+
+/// SHAKE_CASES holds samples of the Python evaluator. The first seven also pin the native one.
+priv const SHAKE_CASES: [ShakeCase; 10] = [
+    ShakeCase {
+        preset: ShakePreset.Handheld, strength: Strength { intensity: 1.0, speed: 1.0 }, seed: 1, time: 0.0,
+        want: [0.1809958694627795, 0.49312943733052655, -0.0028520793103282973, -0.015156549181804436, 0.009598510586563134, 0.09497054364365744],
+    },
+    ShakeCase {
+        preset: ShakePreset.Handheld, strength: Strength { intensity: 1.0, speed: 1.0 }, seed: 1, time: 0.5,
+        want: [0.16890171597811413, 0.038850240582359856, 0.1386996075233186, 0.057864198131883274, 0.1545165915004283, 0.013730712799572742],
+    },
+    ShakeCase {
+        preset: ShakePreset.Breath, strength: Strength { intensity: 0.7, speed: 1.5 }, seed: 42, time: 3.25,
+        want: [-0.05429386861329673, -0.05227151547777832, 0.13670917082495848, 0.12149936338104965, 0.004753941678480518, 0.01373222164527947],
+    },
+    ShakeCase {
+        preset: ShakePreset.Walk, strength: Strength { intensity: 1.5, speed: 0.75 }, seed: 7, time: 2.125,
+        want: [-0.05443220020898681, 0.4404260226633616, 2.7404044305768442, 0.5087703583122402, 0.10457391105485662, 0.4152822065354742],
+    },
+    ShakeCase {
+        preset: ShakePreset.Impact, strength: Strength { intensity: 3.0, speed: 4.0 }, seed: 9999, time: 10.0,
+        want: [1.0852946419245262, -0.4211611544538211, 1.0072771803878762, -0.43453310312634685, 2.834215154282812, -0.6526283919819362],
+    },
+    ShakeCase {
+        preset: ShakePreset.Walk, strength: Strength { intensity: 1.0, speed: 1.0 }, seed: 1234, time: -1.75,
+        want: [0.0018307638708397356, 0.3140467803315667, -0.12921530560371958, 0.0500656221057135, 0.2422103261192795, -0.11827053113909138],
+    },
+    ShakeCase {
+        preset: ShakePreset.Handheld, strength: Strength { intensity: 2.0, speed: 0.25 }, seed: 5, time: 123.456,
+        want: [0.14768295564869513, 0.11582201953545658, 0.4042357873058381, -0.5723057463066387, 0.20766884144466283, -0.09898671284347849],
+    },
+    ShakeCase {
+        preset: ShakePreset.Walk, strength: Strength { intensity: 2.0, speed: 1.5 }, seed: 77, time: -1234.5678,
+        want: [-0.5165089329017913, 0.2460824776965539, 1.7298748990964838, 0.08614980007118649, -0.010838602924330261, -1.754325303490736],
+    },
+    ShakeCase {
+        preset: ShakePreset.Impact, strength: Strength { intensity: 0.3, speed: 2.2 }, seed: 500, time: 3599.99,
+        want: [-0.017341232762948886, 0.0372740237847963, -0.0008001989674031217, 0.027912622423725265, -0.16739484453041065, -0.04797819000785841],
+    },
+    ShakeCase {
+        preset: ShakePreset.Breath, strength: Strength { intensity: 3.0, speed: 0.25 }, seed: 9999, time: 0.001,
+        want: [-0.12899850570549676, 0.3212597338988235, 1.3073820788349022, 0.13935441612863875, 0.26876122376641187, 0.10790045590682917],
+    },
+]
+
+/// near reports whether two numbers agree to a trillionth.
+priv fn near(a: f64, b: f64) -> bool { std.f64.abs(a - b) <= 1e-12 }
+
+/// channels lists the offsets of a sample in wire order.
+priv fn channels(s: ShakeSample) -> [f64; 6] { [s.right, s.forward, s.up, s.pitch, s.yaw, s.roll] }
+
+test "shake matches the reference samples" {
+    for case in SHAKE_CASES {
+        let got = channels(evaluate_shake(case.preset, case.strength, case.seed, case.time))
+        for at in 0..6 { assert near(got[at], case.want[at]) }
+    }
+}
+
+test "noise hash and value match the reference" {
+    assert split_mix(0) == 2462723854
+    assert split_mix(1) == 2527132011
+    assert split_mix(0xFFFFFFFF) == 920564995
+    assert channel_salt(5, 2) == 3438840106
+    assert near(value_noise(0.5, 7, 99), -0.28896776081271647)
+    assert near(value_noise(-1.25, 7, 99), -0.08199769953352318)
+    assert near(value_noise(4294967296.5, 7, 99), -0.28896776081271647)
+}
+
+test "shake is silent when it is off or its time is unusable" {
+    let one = Strength { intensity: 1.0, speed: 1.0 }
+    let still = ShakeSample {}
+    assert evaluate_shake(.Off, one, 1, 2.0) == still
+    assert evaluate_shake(.Handheld, Strength { intensity: 0.0, speed: 1.0 }, 1, 2.0) == still
+    assert evaluate_shake(.Handheld, Strength { intensity: 1.0, speed: std.f64.INFINITY }, 1, 1.0) == still
+    assert evaluate_shake(.Handheld, Strength { intensity: 1.0, speed: 4.0 }, 1, 1e308) == still
+    assert evaluate_shake(.Handheld, one, 1, std.f64.NAN) == still
+}
+
+test "shake stays quiet and finite at times too large to interpolate" {
+    for t in [1e16f64, 1e300, 1.7e308, -1e300] {
+        assert evaluate_shake(.Impact, Strength { intensity: 1.0, speed: 1.0 }, 1, t) == (ShakeSample {})
+    }
+}
+
+test "shake stays within the reach of its preset and depends on the seed" {
+    let one = Strength { intensity: 1.0, speed: 1.0 }
+    let reach = channels(motion(.Handheld).reach)
+    for step in 0u64..500 {
+        let got = channels(evaluate_shake(.Handheld, one, 9, step.to_f64() * 0.0137))
+        for at in 0..6 { assert std.f64.abs(got[at]) <= reach[at] + 1e-12 }
+    }
+    assert evaluate_shake(.Handheld, one, 1, 0.7) != evaluate_shake(.Handheld, one, 2, 0.7)
+}
+
+test "shake keys ease the strength and hold at both ends" {
+    let keys: Vec<ShakeKey> = [ShakeKey { time: 1.0, intensity: 0.0 }, ShakeKey { time: 2.0, intensity: 2.0, speed: 2.0 }, ShakeKey { time: 3.0, intensity: 0.0 }]
+    let settings = CinemaSettings { shake_preset: .Impact, shake_intensity: 0.0, shake_seed: 42, shake_keys: move keys }
+    assert settings.shake_enabled()
+    assert settings.strength_at(0.2) == (Strength { intensity: 0.0, speed: 1.0 })
+    assert settings.strength_at(1.5) == (Strength { intensity: 1.0, speed: 1.5 })
+    assert settings.strength_at(2.0) == (Strength { intensity: 2.0, speed: 2.0 })
+    assert settings.strength_at(4.0) == (Strength { intensity: 0.0, speed: 1.0 })
+    assert settings.shake_at(0.5) == (ShakeSample {})
+    assert settings.shake_at(2.0) == evaluate_shake(.Impact, Strength { intensity: 2.0, speed: 2.0 }, 42, 2.0)
+}
+
+test "shake strength matches the reference between uneven keys" {
+    let keys: Vec<ShakeKey> = [ShakeKey { time: 0.1, intensity: 0.5 }, ShakeKey { time: 2.0, intensity: 1.7, speed: 2.5 }]
+    let settings = CinemaSettings { shake_preset: .Walk, shake_intensity: 1.25, shake_speed: 0.7, shake_keys: move keys }
+    let early = settings.strength_at(0.7)
+    assert near(early.intensity, 0.7834232395392914) && near(early.speed, 1.3542790494241141)
+    let middle = settings.strength_at(1.05)
+    assert near(middle.intensity, 1.1) && near(middle.speed, 1.75)
+    assert settings.strength_at(std.f64.NAN) == (Strength { intensity: 1.25, speed: 0.7 })
+}

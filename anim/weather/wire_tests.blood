@@ -1,0 +1,94 @@
+namespace dolly_anim.weather
+
+/// weather_hex returns the reference's weather block for `stormy`.
+priv fn weather_hex() -> str {
+    std.text.join([
+        "444c5957544852310900000001000000030000000e000000000000400000344200008243cdcc8c3f9a99193f00000c430000f041646c5f6d6964746f776e0000000000000000000000000000",
+        "0000000000000000d20400000000c03fcdcc0c40",
+    ], "")
+}
+
+/// lens_hex returns the reference's longer lens block for `stormy`.
+priv fn lens_hex() -> str {
+    std.text.join([
+        "444c594c454e53310700000002000000010000008a0c00000000003f9a99d93f0000803f3333b33e0000403f0000003fcdcccc3e3333333f",
+    ], "")
+}
+
+/// plain_lens_hex returns the reference's lens block for `stormy` without surface extras.
+priv fn plain_lens_hex() -> str {
+    std.text.join([
+        "444c594c454e5331080000000100000001000000000000000000003f9a99d93f0000803f3333b33e0000403f0000003f",
+    ], "")
+}
+
+/// atmosphere_hex returns the start of the reference's fog and sky block for `stormy`.
+priv fn atmosphere_hex() -> str {
+    std.text.join([
+        "444c5941544d4f310200000001000000070000000200000002000000cdcc4c3ecdcccc3e9a99193f0000003f0000964300409c450000b4420000c03f433a5c63616368655c732e646c79736b",
+        "79000000",
+    ], "")
+}
+
+/// skyless_hex returns the start of that block when the sky has no file.
+priv fn skyless_hex() -> str {
+    std.text.join([
+        "444c5941544d4f310300000001000000050000000000000000000000cdcc4c3ecdcccc3e9a99193f0000003f0000964300409c450000b4420000c03f",
+    ], "")
+}
+
+test "weather block matches the reference bytes" {
+    std.r#test.assert_eq("weather", std.enc.hex_str(stormy().pack_weather(9, "dl_midtown", 1234)?), weather_hex())
+    assert stormy().pack_weather(9, "", 0)?.len() == WEATHER_BYTES
+}
+
+test "weather block leaves out map names the game cannot look up" {
+    let unnamed = stormy().pack_weather(1, "", 0)?
+    for name in ["DL", "dl midtown", "dl/é", "a".repeat(32)] { assert stormy().pack_weather(1, name, 0)? == unnamed }
+    assert stormy().pack_weather(1, "a".repeat(31), 0)? != unnamed
+}
+
+test "lens block matches the reference bytes in both versions" {
+    std.r#test.assert_eq("extras", std.enc.hex_str(stormy().pack_lens(7, 3210)?), lens_hex())
+    let plain = WeatherSettings { lens_motion_reaction: 0.0, wet_ground: 0.0, ..stormy() }
+    std.r#test.assert_eq("plain", std.enc.hex_str(plain.pack_lens(8, 0)?), plain_lens_hex())
+    assert plain.pack_lens(8, 0)?.len() == LENS_BYTES
+    assert stormy().pack_lens(8, 0)?.len() == LENS_EXTRAS_BYTES
+}
+
+test "atmosphere block matches the reference bytes" {
+    let block = stormy().pack_atmosphere(2, "C:\\cache\\s.dlysky")?
+    assert block.len() == ATMOSPHERE_BYTES
+    std.r#test.assert_eq("start", std.enc.hex_str(block[0..80]), atmosphere_hex())
+    for at in 80..block.len() { assert block[at] == 0 }
+    std.r#test.assert_eq("tint", std.enc.hex_str(stormy().pack_tint(6)?), "444c5941544d583106000000010000000000803f6666663fcdcc4c3f")
+}
+
+test "atmosphere block keeps the map's sky when the sky has no usable file" {
+    std.r#test.assert_eq("missing", std.enc.hex_str(stormy().pack_atmosphere(3, "")?[0..60]), skyless_hex())
+    std.r#test.assert_eq("long", std.enc.hex_str(stormy().pack_atmosphere(3, "x".repeat(520))?[0..60]), skyless_hex())
+    std.r#test.assert_eq("nul", std.enc.hex_str(stormy().pack_atmosphere(3, "a\0b")?[0..60]), skyless_hex())
+}
+
+test "a procedural sky needs no file and never sends one" {
+    let settings = WeatherSettings { sky: .SunsetDusk }
+    let block = settings.pack_atmosphere(1, "C:\\ignored.png")?
+    assert std.bytes.load_u32_le(block, 16) == 2
+    assert std.bytes.load_u32_le(block, 20) == 1
+    assert std.bytes.load_u32_le(block, 24) == 1
+    for at in 60..block.len() { assert block[at] == 0 }
+}
+
+test "weather blocks refuse a tick or setting out of range" {
+    assert (try stormy().pack_weather(1, "", 0x80000000)) is .Err(e) && e.message == "Weather start tick must be a nonnegative integer"
+    assert (try stormy().pack_lens(1, 0x80000000)) is .Err(_)
+    let bad = WeatherSettings { gusts: std.f64.NAN }
+    assert (try bad.pack_weather(1, "", 0)) is .Err(e) && e.message == "Weather gusts must be between 0 and 2.5"
+    assert (try bad.pack_atmosphere(1, "")) is .Err(_)
+}
+
+test "weather blocks do not overlap in the shared mapping" {
+    assert LENS_OFFSET + LENS_EXTRAS_BYTES <= TRAILS_OFFSET
+    assert ATMOSPHERE_OFFSET + ATMOSPHERE_BYTES <= TINT_OFFSET
+    assert WEATHER_OFFSET + WEATHER_BYTES <= LENS_OFFSET
+}

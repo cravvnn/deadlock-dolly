@@ -1,5 +1,0 @@
-namespace dolly_anim
-
-test "dolly_anim placeholder" {
-    std.r#test.assert_eq("ok", 1i64, 1i64)
-}

@@ -1,0 +1,66 @@
+namespace dolly_anim.weather
+
+/// SKY_PATHS pairs image paths with the reference's error text, which is empty for a path the game can open.
+priv const SKY_PATHS: [(str, str); 26] = [
+    ("C:\\a.png", ""),
+    ("C:/a.JPG", ""),
+    ("C:\\a.jpeg", ""),
+    ("\\\\srv\\share\\a.hdr", ""),
+    ("//srv/share/a.hdr", ""),
+    ("C:\\a.png\\", ""),
+    ("C:\\a.png\\.", ""),
+    ("C:\\x..png", ""),
+    ("\\\\?\\C:\\a.png", ""),
+    ("\\\\?\\UNC\\srv\\share\\a.png", ""),
+    ("C:\\d\\..\\a.png", ""),
+    ("\\\\srv\\\\a.png", ""),
+    ("C:a.png", "The sky image path must be a full path"),
+    ("\\a.png", "The sky image path must be a full path"),
+    ("a.png", "The sky image path must be a full path"),
+    ("CC:\\a.png", "The sky image path must be a full path"),
+    ("\\\\srv", "The sky image must be a .png, .jpg or .hdr panorama"),
+    ("\\\\?\\x.png", "The sky image must be a .png, .jpg or .hdr panorama"),
+    ("\\\\srv\\share", "The sky image must be a .png, .jpg or .hdr panorama"),
+    ("\\\\srv\\a.png", "The sky image must be a .png, .jpg or .hdr panorama"),
+    ("C:\\.png", "The sky image must be a .png, .jpg or .hdr panorama"),
+    ("C:\\a.bmp", "The sky image must be a .png, .jpg or .hdr panorama"),
+    ("C:\\a.png:x", "The sky image must be a .png, .jpg or .hdr panorama"),
+    ("C:\\a.png.", "The sky image must be a .png, .jpg or .hdr panorama"),
+    ("C:\\", "The sky image must be a .png, .jpg or .hdr panorama"),
+    ("  ", "Choose a sky image"),
+]
+
+/// path_refusal returns why an image path is refused, or nothing when it is accepted.
+priv fn path_refusal(path: str) -> str { if (try check_sky_path(path)) is .Err(e) { e.message.clone() } else { "" } }
+
+test "sky image paths are accepted and refused as the reference does" {
+    for case in SKY_PATHS { std.r#test.assert_eq(case.0, path_refusal(case.0), case.1) }
+    std.r#test.assert_eq("nul", path_refusal("C:\\a\0.png"), "The sky image path is invalid")
+}
+
+test "sky image paths must leave room for the final nul" {
+    assert path_refusal("C:\\${"x".repeat(512)}.png") == ""
+    assert path_refusal("C:\\${"x".repeat(513)}.png") == "The sky image path is too long for the game to open"
+}
+
+test "file names ignore the drive, share and trailing separators" {
+    let cases: [(str, str); 10] = [
+        ("B:/r/1.dem", "1.dem"), ("B:\\r\\1.dem", "1.dem"), ("1.dem", "1.dem"), ("B:1.dem", "1.dem"), ("r/", "r"),
+        ("", ""), ("a/..", ".."), ("B:\\", ""), ("\\\\srv\\share", ""), ("./x", "x"),
+    ]
+    for case in cases { std.r#test.assert_eq(case.0, file_name(case.0), case.1) }
+}
+
+test "skies keep their wire numbers" {
+    // The procedural skies come first, then the stock ones.
+    for at in 0..SKIES.len() {
+        let sky = SKIES[at].sky
+        assert position(sky) == at
+        assert Sky.from_name(sky.name()) is .Some(found) && found == sky
+        if at >= 1 && at <= 5 { assert sky.kind() == .Procedural && sky.index().to_u64() == at - 1 }
+        if at >= 6 && at <= 18 { assert sky.kind() == .Stock && sky.index().to_u64() == at - 6 }
+    }
+    assert Sky.Off.kind().index() == 0 && Sky.Custom.kind().index() == 3
+    assert Sky.MidtownDusk.label() == "Deadlock: Midtown Dusk"
+    assert Sky.from_name("nowhere") is .None
+}

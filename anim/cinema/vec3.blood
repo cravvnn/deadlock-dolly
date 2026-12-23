@@ -1,0 +1,18 @@
+namespace dolly_anim.cinema
+
+/// Vec3 is a world position or direction, with X forward at yaw 0, Y forward at yaw 90 and Z up.
+@derive(Copy, Eq)
+pub struct Vec3 {
+    /// x is the X component.
+    pub x: f64 = 0.0,
+    /// y is the Y component.
+    pub y: f64 = 0.0,
+    /// z is the Z component.
+    pub z: f64 = 0.0,
+}
+
+/// plus returns the sum of two vectors.
+pub fn Vec3.plus(a: Vec3, b: Vec3) -> Vec3 { Vec3 { x: a.x + b.x, y: a.y + b.y, z: a.z + b.z } }
+
+/// minus returns the vector from `b` to `a`.
+pub fn Vec3.minus(a: Vec3, b: Vec3) -> Vec3 { Vec3 { x: a.x - b.x, y: a.y - b.y, z: a.z - b.z } }
