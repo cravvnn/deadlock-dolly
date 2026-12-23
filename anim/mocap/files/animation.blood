@@ -1,0 +1,156 @@
+namespace dolly_anim.mocap
+
+/// Blend says how a channel moves from one key to the next.
+@derive(Copy, Eq)
+priv enum Blend {
+    /// Linear changes at a steady rate.
+    Linear,
+    /// Step holds until the next key.
+    Step,
+    /// Cubic has a tangent before and after each value. The tangents are not used, so it changes at a steady rate too.
+    Cubic,
+}
+
+/// Curve is the motion of one node.
+priv struct Curve {
+    /// node is the position of the node.
+    priv node: u64,
+    /// turns reports whether the curve holds rotations. Otherwise it holds positions.
+    priv turns: bool,
+    /// blend says how the curve moves between its keys.
+    priv blend: Blend,
+    /// times holds the time of each key in seconds.
+    priv times: Vec<f64>,
+    /// rows holds the values.
+    priv rows: Rows,
+}
+
+/// clip returns one of the animations of the file, counted from zero. `files` must hold every file that `outside_paths` names.
+pub fn Gltf.clip(gltf: Gltf, animation: u64, files: [OutsideFile]) -> Clip fails { MocapError } {
+    // Read the curves.
+    if entries(gltf.root, "nodes") == 0 { fail invalid("glTF contains no nodes") }
+    if entries(gltf.root, "animations") == 0 { fail invalid("glTF contains no animations") }
+    let .Some(take) = entry(gltf.root, "animations", animation) else { fail invalid("glTF animation_index $animation out of range") }
+    if entries(take, "channels") == 0 { fail invalid("glTF animation has no channels") }
+    let curves: Vec<Curve> = []
+    for at in 0..entries(take, "channels") {
+        if gltf.curve(take, at, files)? is .Some(curve) { curves.push(curve) }
+    }
+    if curves.is_empty() { fail invalid("glTF animation contains no rotation or translation channels") }
+
+    // Build the skeleton.
+    let parents = parents_of(gltf.root)
+    let animated: Vec<u64> = [curve.node for curve in curves]
+    let nodes = joint_nodes(gltf.root, parents, animated)?
+    let joints = joints_of(gltf.root, parents, nodes)?
+
+    // Read each curve at every time that any of them has a key. The last curve for a part of a joint wins.
+    let moments = key_times(curves)
+    for at in 0..nodes.len() {
+        for curve in curves {
+            if curve.node != nodes[at] { continue }
+            if curve.turns { joints[at].turns = [curve.turn_at(time) for time in moments] }
+            else { joints[at].places = [curve.place_at(time) for time in moments] }
+        }
+    }
+    let first = moments[0]
+    Clip.new([dolly_anim.rounded(time - first, 6) for time in moments], move joints)?
+}
+
+/// curve reads a channel of an animation. It returns none for a channel that moves no node or animates something else.
+priv fn Gltf.curve(gltf: Gltf, take: std.json.Value, at: u64, files: [OutsideFile]) -> Option<Curve> fails { MocapError } {
+    // Find what the channel moves.
+    let .Some(channel) = entry(take, "channels", at) else { return .None }
+    let .Some(target) = channel.get_view("target") else { return .None }
+    let .Some(node) = index_of(target, "node") else { return .None }
+    let path = text_of(target, "path")
+    if node >= entries(gltf.root, "nodes") || path != "rotation" && path != "translation" { return .None }
+    let .Some(place) = index_of(channel, "sampler") else { return .None }
+    let .Some(sampler) = entry(take, "samplers", place) else { return .None }
+
+    // Read the keys.
+    let (.Some(input), .Some(output)) = (index_of(sampler, "input"), index_of(sampler, "output")) else {
+        fail invalid("glTF animation sampler needs an input and an output")
+    }
+    let blend = match std.text.upper(text_of(sampler, "interpolation")) {
+        "STEP" => Blend.Step,
+        "CUBICSPLINE" => Blend.Cubic,
+        _ => Blend.Linear,
+    }
+    let keys = read_rows(gltf, files, input)?
+    let times = [keys.numbers[row * keys.width] for row in 0..row_total(keys)]
+    if times.is_empty() { return .None }
+
+    // Check that every key has a value.
+    let (rows, turns) = (read_rows(gltf, files, output)?, path == "rotation")
+    let needed = if blend == .Cubic { times.len() * 3 } else { times.len() }
+    if row_total(rows) < needed || rows.width < (if turns { 4 } else { 3 }) { fail invalid("glTF $path sampler output is truncated") }
+    .Some(Curve { node, turns, blend, times, rows })
+}
+
+/// key_times returns the times of all keys in order, rounded to a microsecond. When there are more than MAX_FRAMES it returns that many of
+/// them, evenly picked.
+priv fn key_times(curves: [Curve]) -> Vec<f64> {
+    // Sort the times.
+    let all: Vec<f64> = []
+    for curve in curves { all.append_move(curve.times.clone()) }
+    all.sort()
+
+    // Drop the repeated ones.
+    let out: Vec<f64> = []
+    for at in 0..all.len() {
+        if at > 0 && all[at] == all[at - 1] { continue }
+        let time = dolly_anim.rounded(all[at], 6)
+        if out.is_empty() || time != out[out.len() - 1] { out.push(time) }
+    }
+    if out.len() <= MAX_FRAMES { return out }
+
+    // Pick the ones to keep.
+    let step = (out.len() - 1).to_f64() / (MAX_FRAMES - 1).to_f64()
+    [out[std.f64.round_ties_even(at.to_f64() * step).to_u64()] for at in 0..MAX_FRAMES]
+}
+
+/// around returns the keys before and after a time, and how far the time lies between them, from 0 to 1.
+priv fn Curve.around(curve: Curve, time: f64) -> (u64, u64, f64) {
+    // Stay on the first or last key outside of the curve.
+    let last = curve.times.len() - 1
+    if time <= curve.times[0] || last == 0 { return (0, 0, 0.0) }
+    if time >= curve.times[last] { return (last, last, 0.0) }
+
+    // Halve the range until two keys are left.
+    let (low, high) = (0u64, last)
+    while high - low > 1 {
+        let middle = (low + high) / 2
+        if curve.times[middle] <= time { low = middle } else { high = middle }
+    }
+    let span = curve.times[high] - curve.times[low]
+    if curve.blend == .Step || span <= 1e-12 { return (low, low, 0.0) }
+    (low, high, (time - curve.times[low]) / span)
+}
+
+/// start_of returns where the value of a key starts in the rows.
+priv fn Curve.start_of(curve: Curve, key: u64) -> u64 { (if curve.blend == .Cubic { key * 3 + 1 } else { key }) * curve.rows.width }
+
+/// turn_of returns the rotation of a key.
+priv fn Curve.turn_of(curve: Curve, key: u64) -> dolly_anim.constraints.Quat {
+    let (n, at) = (curve.rows.numbers.view_of(), curve.start_of(key))
+    unit_quat(n[at], n[at + 1], n[at + 2], n[at + 3])
+}
+
+/// place_of returns the position of a key.
+priv fn Curve.place_of(curve: Curve, key: u64) -> dolly_anim.cinema.Vec3 {
+    let (n, at) = (curve.rows.numbers.view_of(), curve.start_of(key))
+    dolly_anim.cinema.Vec3 { x: n[at], y: n[at + 1], z: n[at + 2] }
+}
+
+/// turn_at returns the rotation at a time.
+priv fn Curve.turn_at(curve: Curve, time: f64) -> dolly_anim.constraints.Quat {
+    let (low, high, part) = curve.around(time)
+    curve.turn_of(low).slerp(curve.turn_of(high), part)
+}
+
+/// place_at returns the position at a time.
+priv fn Curve.place_at(curve: Curve, time: f64) -> dolly_anim.cinema.Vec3 {
+    let (low, high, part) = curve.around(time)
+    between(curve.place_of(low), curve.place_of(high), part)
+}

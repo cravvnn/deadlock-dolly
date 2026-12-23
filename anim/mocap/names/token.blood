@@ -1,0 +1,92 @@
+namespace dolly_anim.mocap
+
+/// Prefix is text that a rig puts before the names of its joints.
+priv struct Prefix {
+    /// text is the start of the prefix.
+    priv text: str,
+    /// is_numbered reports whether digits may follow the text.
+    priv is_numbered: bool = false,
+    /// ends holds the characters that may end the prefix.
+    priv ends: str,
+}
+
+/// PREFIXES lists the prefixes of common rigs in lower case.
+priv const PREFIXES: [Prefix; 8] = [
+    Prefix { text: "mixamorig", is_numbered: true, ends: ":_" },
+    Prefix { text: "def", ends: "-_" },
+    Prefix { text: "org", ends: "-_" },
+    Prefix { text: "mch", ends: "-_" },
+    Prefix { text: "bip", is_numbered: true, ends: "-_ " },
+    Prefix { text: "valvebiped.bip", is_numbered: true, ends: "-_" },
+    Prefix { text: "armature", ends: ":_/" },
+    Prefix { text: "skeleton", ends: ":_/" },
+]
+/// VRM_PREFIX starts the names of a VRM skeleton. A letter for the side follows it.
+priv const VRM_PREFIX: str = "j_bip_"
+
+/// joint_token returns the lowercase letters and digits of a joint name without the prefixes of its rig. A VRM name starts with its side instead.
+priv fn joint_token(name: str) -> str {
+    // Write out the side of a VRM name.
+    let text = std.text.lower(name.trim())
+    if after_vrm_side(text) is .Some(after) && after > VRM_PREFIX.len() + 1 && after < text.len() {
+        let side = match text.byte(VRM_PREFIX.len()) {
+            'l' => "left",
+            'r' => "right",
+            _ => "",
+        }
+        return "$side${plain(text[after..text.len()])}"
+    }
+
+    // Drop the namespace and the path.
+    if !text.starts_with("mixamorig") { text = after_last(text, ":") }
+    text = after_last(text, "|")
+
+    // Drop the prefixes.
+    while prefix_end(text) is .Some(end) { text = text[end..text.len()].clone() }
+    plain(text)
+}
+
+/// plain returns the lowercase ASCII letters and digits of a text.
+priv fn plain(text: str) -> str {
+    let out = ""
+    for at in 0..text.len() {
+        let byte = text.byte(at)
+        if byte < 128 && (byte >= 'a' && byte <= 'z' || is_digit(byte)) { out.push_byte(byte) }
+    }
+    out
+}
+
+/// is_digit reports whether a character is a decimal digit.
+priv fn is_digit(byte: u8) -> bool { byte >= '0' && byte <= '9' }
+
+/// after_last returns the text after the last separator, or all of it when there is none.
+priv fn after_last(text: str, separator: str) -> str {
+    let start = try { std.text.rfind(text, separator)? + separator.len() } catch { std.NotFound => 0 }
+    text[start..text.len()].clone()
+}
+
+/// prefix_end returns where the prefix of a rig ends in a lowercase name, or none when the name has no prefix.
+priv fn prefix_end(text: str) -> Option<u64> {
+    for prefix in PREFIXES {
+        if !text.starts_with(prefix.text) { continue }
+        let at = prefix.text.len()
+        while prefix.is_numbered && at < text.len() && is_digit(text.byte(at)) { at += 1 }
+        if at < text.len() && has_byte(prefix.ends, text.byte(at)) { return .Some(at + 1) }
+    }
+    after_vrm_side(text)
+}
+
+/// after_vrm_side returns where the side letter of a VRM name ends, with the underscore after it if there is one.
+priv fn after_vrm_side(text: str) -> Option<u64> {
+    let at = VRM_PREFIX.len()
+    if !text.starts_with(VRM_PREFIX) || at >= text.len() || !has_byte("clr", text.byte(at)) { return .None }
+    .Some(if at + 1 < text.len() && text.byte(at + 1) == '_' { at + 2 } else { at + 1 })
+}
+
+/// has_byte reports whether an ASCII text holds a character.
+priv fn has_byte(text: str, byte: u8) -> bool {
+    for at in 0..text.len() {
+        if text.byte(at) == byte { return true }
+    }
+    false
+}

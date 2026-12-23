@@ -1,0 +1,147 @@
+namespace dolly_anim.mocap
+
+/// case_map returns one "map" operation with the reference's result.
+priv fn case_map() -> str {
+    std.text.join([
+        "{\"op\":\"map\",\"a\":{\"names\":[\"Bip01 n-0 \",\"mixamorig:thumb01\",\"  finG ErpInkYmetal\"],\"ov\":{\"BIP01 N-0 \":\"tail_0\"}},\"w\"",
+        ":{\"map\":[[\"Bip01 n-0 \",\"tail_0\"],[\"  finG ErpInkYmetal\",\"finger_pinky_meta_L\"]],\"unmapped\":[\"mixamorig:thumb01\"]}}",
+    ], "")
+}
+
+/// case_bvh returns one "bvh" operation with the reference's result.
+priv fn case_bvh() -> str {
+    std.text.join([
+        "{\"op\":\"bvh\",\"a\":{\"bvh\":\"HIERARCHY\\nROOT mixamorig:Hips\\n{\\n  OFFSET -13.439 51.493 -19.659\\n  JOINT helper_01\\n  {\\",
+        "n    OFFSET 16.605 -18.012 17.141\\n    CHANNELS 6 Xposition Yposition Zposition Yrotation Zrotation Xrotation\\n    ",
+        "End Site\\n    {\\n      OFFSET 0 1 0\\n    }\\n  }\\n  JOINT mixamorig:RightUpLeg\\n  {\\n    OFFSET -6.072 17.796 12.015",
+        "\\n    CHANNELS 2 Zrotation Xrotation\\n    End Site\\n    {\\n      OFFSET 0 1 0\\n    }\\n  }\\n}\\nMOTION\\nFrames: 3\\nFr",
+        "ame Time: 0.100000\\n11.5054 57.8798 -7.0884 -178.1458 91.0610 -105.0319 -81.8110 -175.0281\\n18.6931 63.4694 3.8641 ",
+        "-156.5140 57.6620 -87.1845 -49.0798 -159.7377\\n23.3993 64.9890 14.0717 -129.3866 19.4955 -70.4654 -16.5909 -135.024",
+        "9\\n\"},\"w\":{\"joints\":[[\"mixamorig:Hips\",-1,[-13.439,51.493,-19.659],[0.0,0.0,0.0,1.0]],[\"helper_01\",0,[16.605,-18.01",
+        "2,17.141],[0.0,0.0,0.0,1.0]],[\"mixamorig:RightUpLeg\",0,[-6.072,17.796,12.015],[0.0,0.0,0.0,1.0]]],\"count\":3,\"frames",
+        "\":[[0.0,[[\"mixamorig:Hips\",null,null],[\"helper_01\",[-0.44320633575584967,-0.4354072820102725,-0.5487867563800546,-0",
+        ".5593046922207596],[11.5054,57.8798,-7.0884]],[\"mixamorig:RightUpLeg\",[-0.7550793313380145,0.6541971145999427,-0.02",
+        "8402137376083693,0.032781964976440425],null]]],[0.1,[[\"mixamorig:Hips\",null,null],[\"helper_01\",[-0.4648888925946094",
+        ",-0.688882272742224,-0.5203276526940896,-0.19641452513886185],[18.6931,63.4694,3.8641]],[\"mixamorig:RightUpLeg\",[-0",
+        ".8954883741865294,0.40885092322658034,-0.07305679664567982,0.16001312051644773],null]]],[0.2,[[\"mixamorig:Hips\",nul",
+        "l,null],[\"helper_01\",[-0.3680667021011526,-0.7695197436416455,-0.4548891662521727,0.25581656196673586],[23.3993,64.",
+        "989,14.0717]],[\"mixamorig:RightUpLeg\",[-0.9142954746030005,0.13330713418059414,-0.05518368930723257,0.3784808496231",
+        "6647],null]]]]}}",
+    ], "")
+}
+
+/// case_gltf returns one "gltf" operation with the reference's result.
+priv fn case_gltf() -> str {
+    std.text.join([
+        "{\"op\":\"gltf\",\"a\":{\"gltf\":\"{\\\"nodes\\\": [{\\\"name\\\": \\\"mixamorig:Neck\\\", \\\"translation\\\": [0.084, -0.274, 0.372], \\\"ro",
+        "tation\\\": [-0.22239, -1.06774, -0.18958, -1.33608]}, {\\\"name\\\": \\\"DEF-f_ring.02.R\\\", \\\"translation\\\": [-0.238, -0.3",
+        "24, -0.155], \\\"children\\\": [0]}, {\\\"name\\\": \\\"mixamorig:LeftFoot\\\", \\\"rotation\\\": [-0.17245, -0.02962, -0.48464, 1.",
+        "38228]}, {\\\"name\\\": \\\"mixamorig:Head\\\", \\\"rotation\\\": [-0.41893, -0.49693, -0.80635, -2.04964]}], \\\"animations\\\": [",
+        "{\\\"channels\\\": [{\\\"sampler\\\": 0, \\\"target\\\": {\\\"node\\\": 3, \\\"path\\\": \\\"rotation\\\"}}], \\\"samplers\\\": [{\\\"input\\\": 0,",
+        " \\\"output\\\": 1, \\\"interpolation\\\": \\\"LINEAR\\\"}]}], \\\"bufferViews\\\": [{\\\"buffer\\\": 0, \\\"byteOffset\\\": 0, \\\"byteLengt",
+        "h\\\": 28}, {\\\"buffer\\\": 0, \\\"byteOffset\\\": 28, \\\"byteLength\\\": 28}], \\\"accessors\\\": [{\\\"bufferView\\\": 0, \\\"component",
+        "Type\\\": 5126, \\\"count\\\": 7, \\\"type\\\": \\\"SCALAR\\\"}, {\\\"bufferView\\\": 1, \\\"componentType\\\": 5120, \\\"count\\\": 7, \\\"typ",
+        "e\\\": \\\"VEC4\\\", \\\"normalized\\\": true}], \\\"skins\\\": [{\\\"joints\\\": [3, 2, 1]}], \\\"buffers\\\": [{\\\"uri\\\": \\\"data:applica",
+        "tion/octet-stream;base64,AAAAP5qZGT+amVk/CtdjP6RwfT9SuJ4/Uri+Pw7u7YWZBeK9/8IRk+/S6I735/KFY8cm2Qbm3ok=\\\"}]}\"},\"w\":{\"",
+        "joints\":[[\"DEF-f_ring.02.R\",-1,[-0.238,-0.324,-0.155],[0.0,0.0,0.0,1.0]],[\"mixamorig:LeftFoot\",-1,[0.0,0.0,0.0],[-0",
+        ".11690006862789763,-0.020078747652991173,-0.32852681507581505,0.9370172621801701]],[\"mixamorig:Head\",-1,[0.0,0.0,0.",
+        "0],[-0.18242533067183123,-0.21639085186249035,-0.3511294616934359,-0.8925268058105462]]],\"count\":7,\"frames\":[[0.0,[",
+        "[\"DEF-f_ring.02.R\",null,null],[\"mixamorig:LeftFoot\",null,null],[\"mixamorig:Head\",[0.11064514689839494,-0.1422580460",
+        "1222206,-0.15016127079067887,-0.9720966477501841],null]]],[0.39,[[\"DEF-f_ring.02.R\",null,null],[\"mixamorig:LeftFoot",
+        "\",null,null],[\"mixamorig:Head\",[-0.13449349380576603,-0.3639235722107562,-0.18987316919844818,-0.9018976179876619],",
+        "null]]],[0.99,[[\"DEF-f_ring.02.R\",null,null],[\"mixamorig:LeftFoot\",null,null],[\"mixamorig:Head\",[0.0473912741044834",
+        "7,-0.20536204175373102,-0.26855031811522895,-0.9399261809236413],null]]]]}}",
+    ], "")
+}
+
+/// case_glb returns one "glb" operation with the reference's result.
+priv fn case_glb() -> str {
+    std.text.join([
+        "{\"op\":\"glb\",\"a\":{\"glb\":\"Z2xURgIAAADAAwAAZAMAAEpTT057Im5vZGVzIjogW3sibmFtZSI6ICJtaXhhbW9yaWc6TGVmdEhhbmQiLCAidHJhbnN",
+        "sYXRpb24iOiBbLTAuOTk0LCAtMC4xMjksIC0wLjcyNF0sICJyb3RhdGlvbiI6IFstMC4wNjExOSwgMC4zNjc3LCAtMS4wMjI1MSwgLTEuNTAwOTddfS",
+        "wgeyJuYW1lIjogIkRFRi1mX3JpbmcuMDIuUiIsICJ0cmFuc2xhdGlvbiI6IFstMC4yNjIsIDAuODg0LCAtMC4wMDFdLCAicm90YXRpb24iOiBbMC41N",
+        "zcxMiwgMC4zOTk3NSwgMC4yNTQ3NywgMC4xMzg1M119LCB7Im5hbWUiOiAibWl4YW1vcmlnOkxlZnRTaG91bGRlciIsICJ0cmFuc2xhdGlvbiI6IFst",
+        "MC41NDUsIDAuOTg4LCAtMC42OTNdLCAiY2hpbGRyZW4iOiBbMCwgMV19XSwgImFuaW1hdGlvbnMiOiBbeyJjaGFubmVscyI6IFt7InNhbXBsZXIiOiA",
+        "wLCAidGFyZ2V0IjogeyJub2RlIjogMCwgInBhdGgiOiAicm90YXRpb24ifX1dLCAic2FtcGxlcnMiOiBbeyJpbnB1dCI6IDAsICJvdXRwdXQiOiAxLC",
+        "AiaW50ZXJwb2xhdGlvbiI6ICJMSU5FQVIifV19XSwgImJ1ZmZlclZpZXdzIjogW3siYnVmZmVyIjogMCwgImJ5dGVPZmZzZXQiOiAwLCAiYnl0ZUxlb",
+        "md0aCI6IDMyfSwgeyJidWZmZXIiOiAwLCAiYnl0ZU9mZnNldCI6IDMyLCAiYnl0ZUxlbmd0aCI6IDMyfV0sICJhY2Nlc3NvcnMiOiBbeyJidWZmZXJW",
+        "aWV3IjogMCwgImNvbXBvbmVudFR5cGUiOiA1MTI2LCAiY291bnQiOiA4LCAidHlwZSI6ICJTQ0FMQVIifSwgeyJidWZmZXJWaWV3IjogMSwgImNvbXB",
+        "vbmVudFR5cGUiOiA1MTIwLCAiY291bnQiOiA4LCAidHlwZSI6ICJWRUM0IiwgIm5vcm1hbGl6ZWQiOiB0cnVlfV0sICJza2lucyI6IFt7ImpvaW50cy",
+        "I6IFsxXX1dLCAiYnVmZmVycyI6IFt7ImJ5dGVMZW5ndGgiOiA2NH1dfSAgQAAAAEJJTgAAAAAAiYgIPYmIiD2rqio+baBTPjfQ6T61gQ4/tYFOP+L/i",
+        "933APGD1MXKqhlcxcf2Q6rCGVK6xAARt5v6OJba\"},\"w\":{\"joints\":[[\"mixamorig:LeftShoulder\",-1,[-0.545,0.988,-0.693],[0.0,0.",
+        "0,0.0,1.0]],[\"mixamorig:LeftHand\",0,[-0.994,-0.129,-0.724],[-0.03300398303236623,0.19832594477857599,-0.55151009463",
+        "02467,-0.8095765388476996]],[\"DEF-f_ring.02.R\",0,[-0.262,0.884,-0.001],[0.7597856082302014,0.526275812465385,0.3354",
+        "0785176186655,0.18237645603709765]]],\"count\":8,\"frames\":[[0.0,[[\"mixamorig:LeftShoulder\",null,null],[\"mixamorig:Lef",
+        "tHand\",[-0.23855397446988344,-0.007951799148996115,-0.9303605004325455,-0.27831297021486406],null],[\"DEF-f_ring.02.",
+        "R\",null,null]]],[0.206667,[[\"mixamorig:LeftShoulder\",null,null],[\"mixamorig:LeftHand\",[-0.07948244325235243,0.53253",
+        "50881161769,-0.6835521170714072,-0.49279349060933203],null],[\"DEF-f_ring.02.R\",null,null]]],[0.806667,[[\"mixamorig:",
+        "LeftShoulder\",null,null],[\"mixamorig:LeftHand\",[-0.04765508171245161,0.4447807626495483,-0.841906443586645,-0.30181",
+        "551751219354],null],[\"DEF-f_ring.02.R\",null,null]]]]}}",
+    ], "")
+}
+
+/// case_retarget returns one "ret" operation with the reference's result.
+priv fn case_retarget() -> str {
+    std.text.join([
+        "{\"op\":\"ret\",\"a\":{\"bvh\":\"HIERARCHY\\nROOT mixamorig:Hips\\n{\\n  OFFSET -5.732 42.371 -15.055\\n  CHANNELS 6 Xposition Y",
+        "position Zposition Zrotation Yrotation Xrotation\\n  End Site\\n  {\\n    OFFSET 0 1 0\\n  }\\n}\\nMOTION\\nFrames: 3\\nFra",
+        "me Time: 0.033333\\n23.4775 19.7400 24.2459 40.9141 56.8620 -87.7033\\n23.6761 21.5511 24.4113 28.8193 39.4974 -72.19",
+        "59\\n23.8611 23.6050 24.5653 16.5892 22.1715 -57.8829\\n\",\"o\":{\"sample_hz\":30.0,\"foot_lock\":false,\"floor_z\":5.5,\"rdp_",
+        "tolerance_deg\":0.0,\"unit_scale\":1.0,\"source_up\":\"y\",\"bone_overrides\":{\" mixamorig:Hips\":\"head\"}}},\"w\":{\"keys\":[[0.0",
+        ",{\"root_pos\":[39.3009,29.2095,-22.631],\"bones\":{\"b2694bc3\":[-50.99,-88.01,145.33]}},null],[0.0333,{\"root_pos\":[39.4",
+        "663,29.4081,-20.8199],\"bones\":{\"b2694bc3\":[-68.11,-50.73,93.7]}},null],[0.0667,{\"root_pos\":[39.6203,29.5931,-18.766",
+        "],\"bones\":{\"b2694bc3\":[-60.34,-5.74,32.3]}},null]],\"map\":[[\"mixamorig:Hips\",\"head\"]],\"unmapped\":[],\"dropped\":0}}",
+    ], "")
+}
+
+/// case_gltf_retarget returns one "retg" operation with the reference's result.
+priv fn case_gltf_retarget() -> str {
+    std.text.join([
+        "{\"op\":\"retg\",\"a\":{\"gltf\":\"{\\\"nodes\\\": [{\\\"name\\\": \\\"mixamorig:LeftFoot\\\", \\\"translation\\\": [-0.614, 0.186, -0.464]}",
+        "], \\\"animations\\\": [{\\\"channels\\\": [{\\\"sampler\\\": 0, \\\"target\\\": {\\\"node\\\": 0, \\\"path\\\": \\\"rotation\\\"}}], \\\"sampler",
+        "s\\\": [{\\\"input\\\": 0, \\\"output\\\": 1, \\\"interpolation\\\": \\\"LINEAR\\\"}]}], \\\"bufferViews\\\": [{\\\"buffer\\\": 0, \\\"byteOffs",
+        "et\\\": 0, \\\"byteLength\\\": 44}, {\\\"buffer\\\": 0, \\\"byteOffset\\\": 44, \\\"byteLength\\\": 176}], \\\"accessors\\\": [{\\\"bufferV",
+        "iew\\\": 0, \\\"componentType\\\": 5126, \\\"count\\\": 11, \\\"type\\\": \\\"SCALAR\\\"}, {\\\"bufferView\\\": 1, \\\"componentType\\\": 512",
+        "6, \\\"count\\\": 11, \\\"type\\\": \\\"VEC4\\\"}], \\\"buffers\\\": [{\\\"uri\\\": \\\"data:application/octet-stream;base64,AACAvj0KV757",
+        "FC6+WfILvm2g073otIG9j8L1vA50WjttoNM9nTZQPmAseT43k3O9319RvwL7Dz+wD9m9hwUBP9Mz/j676cQ+78oXP1n4wD4xxH+9IfRkvrqNZT/aYIy",
+        "+X2XLvlDXM74Vpls/RyX+PMBhLz5AMma+f291PyF3Az96LvA+zY3xPd1vNT9HPCi9xJ8lPvxq6rzUTXw/uKTgvhnQfr5qPhO+1fVZP3Fihr6tUzY7E2",
+        "rcPrsTXT/yBEA/3+3vvgIFsz4AQZ4+o+6nPO1sQj+3Azi+rvgfPw==\\\"}]}\",\"o\":{\"sample_hz\":4.0,\"foot_lock\":true,\"floor_z\":5.5,\"r",
+        "dp_tolerance_deg\":0.0,\"unit_scale\":1.0,\"source_up\":\"y\",\"max_duration_s\":0.35}},\"w\":{\"keys\":[[0.0,{\"root_pos\":[0.0,0",
+        ".0,5.314],\"bones\":{\"8f280e3f\":[68.84,162.84,-3.49]}},0.186],[0.25,{\"root_pos\":[0.0,0.0,5.314],\"bones\":{\"8f280e3f\":[",
+        "-50.12,-23.97,-5.97]}},0.186],[0.35,{\"root_pos\":[0.0,0.0,5.314],\"bones\":{\"8f280e3f\":[-27.75,-15.37,54.64]}},0.186]]",
+        ",\"map\":[[\"mixamorig:LeftFoot\",\"ankle_L\"]],\"unmapped\":[],\"dropped\":0}}",
+    ], "")
+}
+
+/// case_budget returns one "budget" operation with the reference's result.
+priv fn case_budget() -> str {
+    std.text.join([
+        "{\"op\":\"budget\",\"a\":{\"bvh\":\"HIERARCHY\\nROOT mixamorig:Hips\\n{\\n  OFFSET 8.512 38.778 8.136\\n  CHANNELS 6 Xposition Y",
+        "position Zposition Yrotation Xrotation Zrotation\\n  End Site\\n  {\\n    OFFSET 0 1 0\\n  }\\n}\\nMOTION\\nFrames: 2\\nFra",
+        "me Time: 0.008333\\n-21.7814 28.2972 20.3351 23.5957 -20.6768 -25.1633\\n-22.5497 28.1755 20.3205 24.6838 -21.9868 -2",
+        "5.3405\\n\",\"o\":{\"sample_hz\":24.0,\"foot_lock\":true,\"floor_z\":0.0,\"rdp_tolerance_deg\":1.5,\"unit_scale\":0.4,\"source_up\"",
+        ":\"y\"},\"mk\":9,\"mr\":3},\"w\":{\"keys\":[[0.0,{\"root_pos\":[4.8796,-12.1174,-4.1923],\"bones\":{\"8fa29148\":[-20.68,23.6,-25.1",
+        "6]}},null]],\"map\":[[\"mixamorig:Hips\",\"pelvis\"]],\"unmapped\":[],\"dropped\":1}}",
+    ], "")
+}
+
+/// case_import returns one "import" operation with the reference's result.
+priv fn case_import() -> str {
+    std.text.join([
+        "{\"op\":\"import\",\"a\":{\"bvh\":\"HIERARCHY\\nROOT mixamorig:Hips\\n{\\n  OFFSET -9.437 41.167 -8.137\\n  CHANNELS 6 Xposition",
+        " Yposition Zposition Xrotation Zrotation Yrotation\\n\\tJOINT J_Bip_L_LowerLeg\\n\\t{\\n\\t  OFFSET -5.706 -37.966 -5.533",
+        "\\n\\t  CHANNELS 3 Zrotation Yrotation Xrotation\\n\\t  End Site\\n\\t  {\\n\\t    OFFSET 0 1 0\\n\\t  }\\n\\t}\\n}\\nMOTION\\nFra",
+        "mes: 1\\nFrame Time: 0.500000\\n9.8994 41.3777 5.6476 10.3332 10.9445 -39.7739 -38.0300 -39.9641 -38.7198\\n\",\"o\":{\"sa",
+        "mple_hz\":24.0,\"foot_lock\":false,\"floor_z\":5.5,\"rdp_tolerance_deg\":8.0,\"unit_scale\":39.37,\"source_up\":\"z\",\"bone_over",
+        "rides\":{\"j_bip_l_lowerleg\":\"\",\"MIXAMORIG:HIPS\":\"tail_0\"}},\"t\":{\"duration_s\":15.0,\"loop\":true,\"poses\":[{\"uid\":7,\"tim",
+        "e_s\":2.681,\"easing\":\"linear\",\"pose\":{\"bones\":{\"8f39a863\":[-44.86,-2.11,0.0]}}},{\"uid\":7,\"time_s\":0.244,\"easing\":\"st",
+        "ep\",\"pose\":{\"bones\":{\"b2694bc3\":[-32.66,11.57,0.0]}}},{\"uid\":3,\"time_s\":2.121,\"easing\":\"step\",\"pose\":{\"bones\":{\"8f3",
+        "9a863\":[30.77,-74.21,0.0]}},\"cloth\":{\"enabled\":true,\"freeze\":false,\"tails\":false,\"stiffness\":0.45,\"damping\":0.65,\"g",
+        "ravity\":0.55,\"wind\":0.5}}]},\"uid\":7,\"start\":2.345,\"ease\":\"smooth\",\"rep\":true},\"w\":{\"duration_s\":15.0,\"loop\":true,\"p",
+        "oses\":[{\"uid\":7,\"time_s\":2.681,\"easing\":\"linear\",\"pose\":{\"bones\":{\"8f39a863\":[-44.86,-2.11,0.0]}}},{\"uid\":7,\"time_s",
+        "\":0.244,\"easing\":\"step\",\"pose\":{\"bones\":{\"b2694bc3\":[-32.66,11.57,0.0]}}},{\"uid\":3,\"time_s\":2.121,\"easing\":\"step\",\"",
+        "pose\":{\"bones\":{\"8f39a863\":[30.77,-74.21,0.0]}},\"cloth\":{\"enabled\":true,\"freeze\":false,\"tails\":false,\"stiffness\":0.",
+        "45,\"damping\":0.65,\"gravity\":0.55,\"wind\":0.5}},{\"uid\":7,\"time_s\":2.345,\"easing\":\"smooth\",\"pose\":{\"root_pos\":[761.274",
+        "1,8.2953,542.6997],\"bones\":{\"c14a4d0c\":[-40.96,2.19,13.49]}}}]}}",
+    ], "")
+}
