@@ -1,0 +1,144 @@
+namespace dolly_bridge
+
+/// DEBUG_VIEWS is the number of debug views that the game can show.
+pub const DEBUG_VIEWS: u32 = 12
+
+/// pack_debug_view returns the message that selects a debug view.
+/// `exposure_pin` holds the exposure at 0.1 through 4, or is zero to let the game choose.
+pub fn pack_debug_view(sequence: u32, index: u32, is_available: bool, exposure_pin: f64) -> Vec<u8> fails { BridgeError } {
+    // Check the choices.
+    if index >= DEBUG_VIEWS { fail refused("Unknown native editor debug view") }
+    let pin = check_range(exposure_pin, 0.0, 4.0, "exposure pin")?
+    if pin > 0.0 && pin < 0.1 { fail refused("Exposure pin must be 0 (auto) or between 0.1 and 4.0") }
+
+    // The pin travels in hundredths above the switch.
+    let out = new_block("DLYDBGV1")
+    out.words([sequence, 1, index, flag(is_available, 1) | (pin * 100.0).round_ties_even().to_u32() << 8])
+    out.finish()
+}
+
+/// FramingGuide is what the game draws over the view to help with framing.
+@derive(Copy, Eq)
+pub struct FramingGuide {
+    /// guides holds the lines: 1 for thirds, 2 for the center cross, and 4 for safe frames.
+    pub guides: u32 = 3,
+    /// aspect is the number of the matte's shape, or zero for none.
+    pub aspect: u32 = 0,
+    /// opacity is the matte's opacity in percent.
+    pub opacity: u32 = 75,
+    /// social_safe is the number of the phone app whose safe area to draw, or zero for none.
+    pub social_safe: u32 = 0,
+}
+
+/// framing_flags returns the guide as the game stores it. The default guide keeps the value from before guides had settings.
+priv fn framing_flags(guide: FramingGuide) -> u32 {
+    if guide.guides == 0 && guide.aspect == 0 { return 0 }
+    if guide == (FramingGuide {}) { return 1 }
+    0x8000 | guide.guides | guide.aspect << 4 | guide.opacity << 8 | guide.social_safe << 16
+}
+
+/// pack_framing_grid returns the message that shows a framing guide, or hides it when there is none.
+pub fn pack_framing_grid(sequence: u32, guide: Option<FramingGuide>, chord: Option<KeyChord>) -> Vec<u8> fails { BridgeError } {
+    // Check the guide.
+    let shown = guide ?? (FramingGuide { guides: 0 })
+    if shown.guides > 7 || shown.aspect > 7 || shown.opacity > 100 || shown.social_safe > 3 { fail refused("Framing guide settings are out of range") }
+
+    // Write it with its key.
+    let out = new_block("DLYGRID1")
+    out.words([sequence, 1, framing_flags(shown), chord_word(chord)])
+    out.finish()
+}
+
+/// pack_level_view returns the message with the key that levels the view and the project's normal framing, if it has one.
+pub fn pack_level_view(sequence: u32, chord: Option<KeyChord>, standard_aspect: Option<f64>) -> Vec<u8> fails { BridgeError } {
+    // Check the framing.
+    let aspect = standard_aspect ?? 0.0
+    if aspect != 0.0 && !(aspect >= 0.5 && aspect <= 4.0) { fail refused("Level view framing must be between 0.5 and 4") }
+
+    // Write it with its key.
+    let out = new_block("DLYLEVL1")
+    out.words([sequence, 1, flag(chord.is_some(), 1), chord_word(chord)])
+    out.double(aspect)
+    out.finish()
+}
+
+/// FollowMode selects the game camera that follows a player.
+@derive(Copy, Eq)
+pub enum FollowMode {
+    /// PlayerView shows what the player sees.
+    PlayerView,
+    /// HeroChase stays behind the hero.
+    HeroChase,
+}
+
+/// FollowCamera is the state of the camera that follows a player.
+@derive(Copy)
+pub struct FollowCamera {
+    /// mode selects the game camera.
+    pub mode: FollowMode = FollowMode.PlayerView,
+    /// uses_offsets replaces the hero's own camera position with the three distances.
+    pub uses_offsets: bool = false,
+    /// distance is how far the camera stays behind, from 0 to 400.
+    pub distance: f64 = 135.0,
+    /// shoulder is how far the camera stays to the right, from -150 to 150.
+    pub shoulder: f64 = 34.0,
+    /// height is how far the camera stays above, from -150 to 150.
+    pub height: f64 = 0.0,
+    /// is_available is true when the game can follow.
+    pub is_available: bool = false,
+    /// is_active is true while the camera follows.
+    pub is_active: bool = false,
+    /// is_pending is true while the camera is about to follow.
+    pub is_pending: bool = false,
+    /// shows_hud keeps the player's HUD on the screen.
+    pub shows_hud: bool = false,
+}
+
+/// pack_follow returns the message with the follow camera's state.
+pub fn pack_follow(sequence: u32, follow: FollowCamera) -> Vec<u8> fails { BridgeError } {
+    // Check the distances.
+    if !(follow.distance >= 0.0) { fail refused("Game Follow distance must be nonnegative") }
+    let is_near = follow.distance <= 400.0 && follow.shoulder.abs() <= 150.0 && follow.height.abs() <= 150.0
+    if !is_near { fail refused("Game Follow setting is outside its reviewed range") }
+
+    // Write the switches and the distances.
+    let out = new_block("DLYFOLL1")
+    let flags = flag(follow.is_available, 1) | flag(follow.is_active, 2) | flag(follow.is_pending, 4) | flag(follow.shows_hud, 8)
+    out.words([sequence, 1, flags, flag(follow.uses_offsets, 1) | flag(follow.mode == .HeroChase, 2)])
+    out.doubles([follow.distance, follow.shoulder, follow.height])
+    out.finish()
+}
+
+/// pack_dof returns the message with the values of the depth of field controls, the first two of which are switches.
+pub fn pack_dof(sequence: u32, is_enabled: bool, values: [f64; 11]) -> Vec<u8> fails { BridgeError } {
+    // The game stores 32-bit floats.
+    for value in values { let _ = check_range(value, -3.4028234663852886e38, 3.4028234663852886e38, "DOF value")? }
+    if (values[0] != 0.0 && values[0] != 1.0) || (values[1] != 0.0 && values[1] != 1.0) { fail refused("Invalid native DOF switch") }
+
+    // Write them.
+    let out = new_block("DLYDOF01")
+    out.words([sequence, 1, flag(is_enabled, 1), 0])
+    out.doubles(values)
+    out.finish()
+}
+
+/// CitadelDof is the state of the game's own depth of field.
+@derive(Copy)
+pub struct CitadelDof {
+    /// is_available is true when the game has the settings.
+    pub is_available: bool,
+    /// is_enabled turns the blur on.
+    pub is_enabled: bool,
+    /// sensor_size is the size of the camera's sensor, from 0.5 to 3.
+    pub sensor_size: f64,
+    /// focus_distance is the distance in focus, from 0 to 10000.
+    pub focus_distance: f64,
+}
+
+/// pack_citadel_dof returns the message with the game's own depth of field settings.
+pub fn pack_citadel_dof(sequence: u32, dof: CitadelDof) -> Vec<u8> fails { BridgeError } {
+    let out = new_block("DLYCDOF1")
+    out.words([sequence, 1, flag(dof.is_available, 1), flag(dof.is_enabled, 1)])
+    out.doubles([check_range(dof.sensor_size, 0.5, 3.0, "sensor size")?, check_range(dof.focus_distance, 0.0, 10000.0, "focus distance")?])
+    out.finish()
+}

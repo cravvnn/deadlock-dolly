@@ -1,0 +1,105 @@
+namespace dolly_bridge
+
+/// SHADER_CURVES_OFFSET is where the ReShade curves start in the shared memory.
+pub const SHADER_CURVES_OFFSET: u64 = 2296512
+/// SHADER_CURVES_BYTES is the size of their message.
+pub const SHADER_CURVES_BYTES: u64 = 768
+/// SHADER_CURVE_ROWS is the number of curves that the game can run.
+pub const SHADER_CURVE_ROWS: u64 = 8
+/// SHADER_KEY_ROWS is the number of keys in one curve.
+pub const SHADER_KEY_ROWS: u64 = 6
+
+/// ShaderKey is a value at a time.
+@derive(Copy, Eq)
+pub struct ShaderKey {
+    /// time is the shot time in seconds.
+    pub time: f64,
+    /// value is the setting's value.
+    pub value: f64,
+}
+
+/// ShaderCurve changes one ReShade setting over time.
+@derive(Eq)
+pub struct ShaderCurve {
+    /// uniform_name is the setting's name in its shader, of which 31 bytes are sent.
+    pub uniform_name: str,
+    /// component_mask selects the parts of a color or a vector as bits, from 1 to 15.
+    pub component_mask: u32 = 1,
+    /// base_value is the value without keys.
+    pub base_value: f64 = 0.0,
+    /// keys lists the values in any order, of which the six earliest are sent.
+    pub keys: Vec<ShaderKey> = [],
+}
+
+/// sorted_keys returns the keys in time order. Keys at the same time keep their order.
+priv fn sorted_keys(curve: ShaderCurve) -> Vec<ShaderKey> {
+    let keys = curve.keys.clone()
+    keys.sort_by({ (a: ShaderKey, b: ShaderKey) -> std.Ordering => a.time.cmp(b.time) })
+    keys
+}
+
+/// push_curve appends one curve.
+priv fn push_curve(mut out: Block, curve: ShaderCurve) fails { BridgeError } {
+    // Write the setting. The cut may split a character, as the game expects.
+    let name = std.bytes.of_str(curve.uniform_name)
+    out.field(name.view_of()[0..std.num.min(name.len(), 31)], 32)
+    let keys = sorted_keys(curve)
+    let count = std.num.min(keys.len(), SHADER_KEY_ROWS)
+    out.words([count.to_u32(), std.num.clamp(curve.component_mask, 1, 15)])
+    out.float(fit(curve.base_value, -1000000.0, 1000000.0, 0.0))?
+
+    // Write the times and then the values.
+    for row in 0..SHADER_KEY_ROWS { out.float(if row < count { keys[row].time } else { 0.0 })? }
+    for row in 0..SHADER_KEY_ROWS { out.float(if row < count { keys[row].value } else { 0.0 })? }
+}
+
+/// pack_shader_curves returns the message with the first eight curves. An odd sequence is rounded down to an even one.
+pub fn pack_shader_curves(curves: [ShaderCurve], sequence: u32) -> Vec<u8> fails { BridgeError } {
+    // Write the count and then the curves.
+    let count = std.num.min(curves.len(), SHADER_CURVE_ROWS)
+    let out = new_block("DLYSHC01")
+    out.words([sequence & ~1, 1, count.to_u32(), 0])
+    for row in 0..count { push_curve(mut out, curves[row])? }
+    out.fill(SHADER_CURVES_BYTES)
+    out.finish()
+}
+
+/// parse_shader_curves reads a message with curves.
+pub fn parse_shader_curves(data: [u8]) -> Vec<ShaderCurve> fails { BridgeError } {
+    // Check that this version knows the format.
+    if data.len() < SHADER_CURVES_BYTES { fail refused("DLYSHC01 buffer too short") }
+    if !has_magic(data, "DLYSHC01") || word_at(data, 12) != 1 { fail refused("Invalid DLYSHC01 header") }
+
+    // Read the rows in use. A name that was cut inside a character loses that character.
+    let curves: Vec<ShaderCurve> = []
+    for row in 0..std.num.min(word_at(data, 16).to_u64(), SHADER_CURVE_ROWS) {
+        let at = 24 + row * 92
+        let count = std.num.min(word_at(data, at + 32).to_u64(), SHADER_KEY_ROWS)
+        let keys: Vec<ShaderKey> = [ShaderKey { time: float_at(data, at + 44 + key * 4), value: float_at(data, at + 68 + key * 4) } for key in 0..count]
+        let uniform_name = text_at(data, at, 32).replace("\u{fffd}", "")
+        curves.push(ShaderCurve { uniform_name, component_mask: word_at(data, at + 36), base_value: float_at(data, at + 40), keys: move keys })
+    }
+    curves
+}
+
+/// value_at returns the setting's value at a shot time, easing in and out between keys.
+pub fn ShaderCurve.value_at(curve: ShaderCurve, time: f64) -> f64 {
+    // Hold the first and last values outside the keys.
+    let keys = sorted_keys(curve)
+    if keys.is_empty() { return curve.base_value }
+    let last = keys.len() - 1
+    if last == 0 || time <= keys[0].time { return keys[0].value }
+    if time >= keys[last].time { return keys[last].value }
+
+    // Find the keys around the time.
+    let index: u64 = 0
+    while index + 1 < last && time > keys[index + 1].time { index += 1 }
+    let from = keys[index]
+    let to = keys[index + 1]
+    let span = to.time - from.time
+    if span <= 0.000001 { return to.value }
+
+    // Ease between them.
+    let u = ((time - from.time) / span).min(1.0).max(0.0)
+    from.value + (to.value - from.value) * (u * u * (3.0 - 2.0 * u))
+}

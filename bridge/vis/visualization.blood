@@ -1,0 +1,228 @@
+namespace dolly_bridge
+
+/// VIEWER_BYTES is the size of the shared memory that holds the path guides.
+pub const VIEWER_BYTES: u64 = 2097152
+/// VIEWER_HEADER_BYTES is the size of the start of the guides' message.
+pub const VIEWER_HEADER_BYTES: u64 = 64
+/// VIEWER_KEY_BYTES is the size of what the message tells about one key after its time.
+priv const VIEWER_KEY_BYTES: u64 = 136
+/// MAX_VIEWER_KEYS is the number of camera keys that the game can draw.
+pub const MAX_VIEWER_KEYS: u64 = 4096
+/// VIEWER_CAMERAS is the number of cameras in a shot.
+priv const VIEWER_CAMERAS: u64 = 8
+
+/// TangentMode selects how a position curve passes through a key.
+@derive(Copy, Eq)
+pub enum TangentMode {
+    /// Auto lets the path choose the slopes.
+    Auto,
+    /// Flat stops the movement at the key.
+    Flat,
+    /// Linked keeps the slope before and after the key together.
+    Linked,
+    /// Broken lets them differ.
+    Broken,
+}
+
+/// ViewerTangent is how one position curve passes through a key.
+@derive(Copy)
+pub struct ViewerTangent {
+    /// mode selects who chooses the slopes.
+    pub mode: TangentMode = TangentMode.Auto,
+    /// incoming is the slope before the key in units per second. For `Auto` it is the slope that the path really has.
+    pub incoming: f64 = 0.0,
+    /// outgoing is the slope after the key.
+    pub outgoing: f64 = 0.0,
+}
+
+/// ViewerKey is one camera key as the game draws it.
+pub struct ViewerKey {
+    /// time is the shot time in seconds.
+    pub time: f64,
+    /// values holds the place, the pitch, yaw, and roll, and the aspect ratio.
+    pub values: [f64; 7],
+    /// is_attached is true when a player carries the camera.
+    pub is_attached: bool = false,
+    /// ease_word is the key's packed ease, or zero without one.
+    pub ease_word: u32 = 0,
+    /// tangents tells how the X, Y, and Z curves pass through the key.
+    pub tangents: [ViewerTangent; 3] = [ViewerTangent {}, ViewerTangent {}, ViewerTangent {}],
+}
+
+/// ViewerCamera is a camera of the shot that is not being edited.
+pub struct ViewerCamera {
+    /// id is the camera's number, from 0 to 7.
+    pub id: u32,
+    /// times lists its key times in seconds.
+    pub times: Vec<f64>,
+    /// attached tells for each key whether a player carries the camera.
+    pub attached: Vec<bool>,
+    /// path is the camera's compiled path.
+    pub path: Vec<u8>,
+}
+
+/// ViewerShot is the part of a shot that the game draws.
+/// While the edited camera has no keys but the shot has cuts, it holds the camera that plays instead and no others.
+pub struct ViewerShot {
+    /// keys lists the edited camera's keys in time order.
+    pub keys: Vec<ViewerKey>,
+    /// path is the edited camera's compiled path.
+    pub path: Vec<u8>,
+    /// cut_path is the compiled path through every cut, or empty without cuts.
+    pub cut_path: Vec<u8> = [],
+    /// is_unwrapped is true when the camera turns through every degree between keys.
+    pub is_unwrapped: bool = false,
+    /// is_smooth is true when the camera moves smoothly between keys.
+    pub is_smooth: bool = false,
+    /// active_camera is the edited camera's number, from 0 to 7.
+    pub active_camera: u32 = 0,
+    /// others lists the other cameras that have keys and a path.
+    pub others: Vec<ViewerCamera> = [],
+}
+
+/// ViewerOptions is what the guides need besides the shot.
+@derive(Copy)
+pub struct ViewerOptions {
+    /// sequence is the message's even sequence.
+    pub sequence: u32 = 2,
+    /// selected_camera is the index of the selected key.
+    pub selected_camera: u32 = 0,
+    /// sample_budget is the number of points along the drawn path, from 2 to 4096.
+    pub sample_budget: u32 = 2048,
+    /// marker_budget is the number of drawn keys, from 1 to 128.
+    pub marker_budget: u32 = 64,
+    /// revision identifies this version of the shot.
+    pub revision: u32 = 0,
+    /// session_id identifies the open shot.
+    pub session_id: u64 = 0,
+}
+
+/// check_options fails when an option is out of range.
+priv fn check_options(options: ViewerOptions) fails { BridgeError } {
+    if options.sequence < 2 || options.sequence % 2 == 1 { fail refused("Viewer sequence must be even") }
+    if options.selected_camera.to_u64() >= MAX_VIEWER_KEYS { fail refused("Selected camera must be an integer from 0 to 4095") }
+    if options.sample_budget < 2 || options.sample_budget > 4096 { fail refused("Viewer sample budget must be an integer from 2 to 4096") }
+    if options.marker_budget < 1 || options.marker_budget > 128 { fail refused("Viewer marker budget must be an integer from 1 to 128") }
+}
+
+/// hide_visualization returns the message that hides the guides.
+pub fn hide_visualization(options: ViewerOptions) -> Vec<u8> fails { BridgeError } {
+    // Everything about the shot stays at zero.
+    check_options(options)?
+    let out = new_block("DLYVIS01")
+    out.words([options.sequence, 4, 0, 0, 0, 0, options.sample_budget, options.marker_budget, options.revision])
+    out.long(options.session_id)
+    out.words([0, 0, 0])
+    out.finish()
+}
+
+/// check_shot fails when the shot cannot be drawn.
+priv fn check_shot(shot: ViewerShot, selected: u32) fails { BridgeError } {
+    // Check the edited camera.
+    if selected.to_u64() >= shot.keys.len() { fail refused("Selected camera is outside this shot") }
+    if shot.keys.len() > MAX_VIEWER_KEYS { fail refused("Native camera paths support at most 4,096 camera keys") }
+    if shot.active_camera.to_u64() >= VIEWER_CAMERAS { fail refused("Viewer camera is outside this shot") }
+
+    // Check the others, whose numbers must differ.
+    let seen: u32 = 1 << shot.active_camera
+    for camera in shot.others {
+        let is_known = camera.id.to_u64() < VIEWER_CAMERAS && seen >> camera.id & 1 == 0
+        if !is_known || camera.times.is_empty() || camera.times.len() != camera.attached.len() { fail refused("Viewer camera is outside this shot") }
+        seen = seen | 1 << camera.id
+    }
+}
+
+/// push_key appends what the message tells about one key after its time.
+priv fn push_key(mut out: Block, key: ViewerKey) {
+    // Write the values and the source.
+    out.doubles(key.values)
+    out.words([flag(key.is_attached, 1), key.ease_word])
+
+    // Write the curves.
+    for tangent in key.tangents {
+        let mode: u32 = match tangent.mode {
+            .Auto => 0,
+            .Flat => 1,
+            .Linked => 2,
+            .Broken => 3,
+        }
+        out.words([mode, 0])
+        out.doubles(if tangent.mode == .Flat { [0.0, 0.0] } else { [tangent.incoming, tangent.outgoing] })
+    }
+}
+
+/// other_cameras returns the end of the message, which holds the path through the cuts and the other cameras.
+priv fn other_cameras(shot: ViewerShot) -> Vec<u8> {
+    // Order the cameras by number and count what each one holds.
+    let sizes = [0u32; 8]
+    let counts = [0u32; 8]
+    counts[shot.active_camera.to_u64()] = shot.keys.len().to_u32()
+    let mask: u32 = 0
+    let body = new_block("")
+    for id in 0..VIEWER_CAMERAS.to_u32() {
+        let found = shot.others.find_index({ camera => camera.id == id })
+        let .Some(index) = found else { continue }
+        push_camera(mut body, shot.others[index])
+        sizes[id.to_u64()] = shot.others[index].path.len().to_u32()
+        counts[id.to_u64()] = shot.others[index].times.len().to_u32()
+        mask = mask | 1 << id
+    }
+
+    // Put the counts before the paths.
+    let out = new_block("")
+    out.words([shot.cut_path.len().to_u32(), shot.active_camera, mask, 0])
+    out.words(sizes)
+    out.words(counts)
+    out.raw(shot.cut_path)
+    out.raw(body.finish())
+    out.finish()
+}
+
+/// push_camera appends another camera's key times, sources, and path.
+priv fn push_camera(mut out: Block, camera: ViewerCamera) {
+    out.doubles(camera.times)
+    for is_attached in camera.attached { out.byte(flag(is_attached, 1).to_u8()) }
+    out.raw(camera.path)
+}
+
+/// pack_viewer returns the message whose `tail` holds the other cameras, or whose end is only the path through the cuts when that is empty.
+priv fn pack_viewer(shot: ViewerShot, options: ViewerOptions, tail: [u8]) -> Vec<u8> {
+    // The version tells what follows the edited camera's path.
+    let count = shot.keys.len()
+    let has_cuts = !shot.cut_path.is_empty()
+    let version: u32 = if !tail.is_empty() { 6 } else if has_cuts { 5 } else { 4 }
+    let flags = flag(shot.is_unwrapped, 1) | flag(shot.is_smooth, 2) | flag(has_cuts, 4) | flag(!tail.is_empty(), 8)
+    let end = if tail.is_empty() { shot.cut_path.len() } else { tail.len() }
+
+    // Write the counts.
+    let out = new_block("DLYVIS01")
+    out.words([options.sequence, version, 1, options.selected_camera, count.to_u32(), shot.path.len().to_u32()])
+    out.words([std.num.max(options.sample_budget, count.to_u32()), options.marker_budget, options.revision])
+    out.long(options.session_id)
+    out.words([(count * VIEWER_KEY_BYTES).to_u32(), flags, end.to_u32()])
+
+    // Write the keys and the paths.
+    for key in shot.keys { out.double(key.time) }
+    for key in shot.keys { push_key(mut out, key) }
+    out.raw(shot.path)
+    out.raw(if tail.is_empty() { shot.cut_path.view_of() } else { tail })
+    out.finish()
+}
+
+/// pack_visualization returns the message that draws a shot's guides, or hides them when the shot has no keys.
+/// The other cameras are left out when they do not fit.
+pub fn pack_visualization(shot: ViewerShot, options: ViewerOptions) -> Vec<u8> fails { BridgeError } {
+    // Check the shot.
+    if shot.keys.is_empty() { return hide_visualization(options)? }
+    check_options(options)?
+    check_shot(shot, options.selected_camera)?
+
+    // Send every camera if there is room.
+    if !shot.others.is_empty() {
+        let full = pack_viewer(shot, options, other_cameras(shot))
+        if full.len() <= VIEWER_BYTES { return full }
+    }
+    let message = pack_viewer(shot, options, [])
+    if message.len() > VIEWER_BYTES { fail refused("Viewer packet exceeds its fixed mapping size") }
+    message
+}

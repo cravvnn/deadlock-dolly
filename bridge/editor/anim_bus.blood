@@ -1,0 +1,176 @@
+namespace dolly_bridge
+
+/// CLIP_ROWS is the number of clips that the timeline can show.
+pub const CLIP_ROWS: u64 = 36
+/// ANIM_BUS_BYTES is the size of the clip message.
+pub const ANIM_BUS_BYTES: u64 = 2232
+
+/// AudioBus is a group of sounds with its own switches.
+@derive(Copy, Eq)
+pub enum AudioBus {
+    /// Music is the timeline's music.
+    Music,
+    /// Voice is speech.
+    Voice,
+    /// Sfx is sound effects.
+    Sfx,
+}
+
+/// AudioClip is one voice line or sound effect on the timeline.
+pub struct AudioClip {
+    /// id identifies the clip, from 1 to 65535.
+    pub id: u32,
+    /// is_sfx is true for a sound effect and false for a voice line.
+    pub is_sfx: bool = false,
+    /// start is the timeline second at which it starts.
+    pub start: f64,
+    /// duration is its length in seconds.
+    pub duration: f64,
+    /// gain_db is the change in loudness in decibels.
+    pub gain_db: f64 = 0.0,
+    /// is_muted silences it.
+    pub is_muted: bool = false,
+    /// name is what the timeline calls it.
+    pub name: str = "",
+    /// peaks lists the loudness from 0 to 1 at 16 even steps, or is empty when unknown.
+    pub peaks: Vec<f64> = [],
+}
+
+/// Audition is the sound that the library plays.
+pub struct Audition {
+    /// is_playing is true while it plays.
+    pub is_playing: bool = false,
+    /// position is the current second.
+    pub position: f64 = 0.0,
+    /// duration is its length in seconds.
+    pub duration: f64 = 0.0,
+    /// request grows with every sound that is played.
+    pub request: u32 = 0,
+    /// label is the sound's name.
+    pub label: str = "",
+}
+
+/// AnimBuses is what the timeline shows about voices and sound effects.
+pub struct AnimBuses {
+    /// muted lists the silenced groups. It includes the music when the music track itself is muted.
+    pub muted: Vec<AudioBus> = [],
+    /// solo is the only group that plays, if one is chosen.
+    pub solo: Option<AudioBus> = .None,
+    /// ducks_music lowers the music while someone speaks.
+    pub ducks_music: bool = false,
+    /// duck_db is by how many decibels.
+    pub duck_db: f64 = -12.0,
+    /// exports_stems writes each group to its own file.
+    pub exports_stems: bool = false,
+    /// clips lists the clips, of which the first 36 are shown.
+    pub clips: Vec<AudioClip> = [],
+    /// audition is the sound that the library plays.
+    pub audition: Audition = Audition {},
+}
+
+/// bus_bit returns a group's bit, starting from the bit of the music.
+priv fn bus_bit(bus: AudioBus, music: u32) -> u32 {
+    match bus {
+        .Music => music,
+        .Voice => music << 1,
+        .Sfx => music << 2,
+    }
+}
+
+/// push_clip appends one clip.
+priv fn push_clip(mut out: Block, clip: AudioClip) fails { BridgeError } {
+    // Write the numbers and the switches.
+    out.floats([clip.start, clip.duration, clip.gain_db])?
+    out.byte(flag(clip.is_sfx, 1).to_u8())
+    out.byte(flag(clip.is_muted, 1).to_u8())
+    out.half(std.num.clamp(clip.id, 1, 65535).to_u16())
+
+    // Write the name and the waveform.
+    out.text(clip.name, 28)
+    push_levels(mut out, clip.peaks, 16)
+}
+
+/// pack returns the message with the timeline's voices and sound effects.
+pub fn AnimBuses.pack(buses: AnimBuses, sequence: u32) -> Vec<u8> fails { BridgeError } {
+    // Collect the switches.
+    let flags = flag(buses.ducks_music, 1) | flag(buses.exports_stems, 2) | flag(buses.audition.is_playing, 256)
+    for bus in buses.muted { flags = flags | bus_bit(bus, 4) }
+    if buses.solo is .Some(bus) { flags = flags | bus_bit(bus, 32) }
+
+    // Write the library's sound.
+    let count = std.num.min(buses.clips.len(), CLIP_ROWS)
+    let out = new_block("DLYBUS01")
+    out.words([sequence, 1, flags, count.to_u32()])
+    out.floats([buses.duck_db, buses.audition.position, buses.audition.duration])?
+    out.word(buses.audition.request)
+    out.text(buses.audition.label, 32)
+
+    // Write the clips.
+    for index in 0..count { push_clip(mut out, buses.clips[index])? }
+    out.fill(ANIM_BUS_BYTES)
+    out.finish()
+}
+
+/// ClipReport is one clip in a clip message.
+@derive(Eq)
+pub struct ClipReport {
+    /// id identifies the clip.
+    pub id: u32,
+    /// is_sfx is true for a sound effect and false for a voice line.
+    pub is_sfx: bool,
+    /// start is the timeline second at which it starts.
+    pub start: f64,
+    /// duration is its length in seconds.
+    pub duration: f64,
+    /// gain_db is the change in loudness in decibels.
+    pub gain_db: f64,
+    /// is_muted is true when it is silent.
+    pub is_muted: bool,
+    /// name is what the timeline calls it.
+    pub name: str,
+    /// peaks lists the loudness from 0 to 255.
+    pub peaks: Vec<u8>,
+}
+
+/// AnimBusReport is the content of a clip message, for tests and diagnostics.
+@derive(Eq)
+pub struct AnimBusReport {
+    /// sequence is the message's sequence.
+    pub sequence: u32,
+    /// flags holds the switches as bits.
+    pub flags: u32,
+    /// duck_db is by how many decibels the music is lowered.
+    pub duck_db: f64,
+    /// audition_position is the current second of the library's sound.
+    pub audition_position: f64,
+    /// audition_duration is its length in seconds.
+    pub audition_duration: f64,
+    /// audition_request is its number.
+    pub audition_request: u32,
+    /// audition_label is its name.
+    pub audition_label: str,
+    /// clips lists the clips.
+    pub clips: Vec<ClipReport>,
+}
+
+/// parse_anim_bus reads a clip message.
+pub fn parse_anim_bus(data: [u8]) -> AnimBusReport fails { BridgeError } {
+    // Check that this version knows the format.
+    if data.len() < ANIM_BUS_BYTES || !has_magic(data, "DLYBUS01") || word_at(data, 12) != 1 { fail refused("Invalid DLYBUS01 message") }
+
+    // Read the rows in use.
+    let clips: Vec<ClipReport> = []
+    for row in 0..std.num.min(word_at(data, 20).to_u64(), CLIP_ROWS) {
+        let at = 72 + row * 60
+        clips.push(ClipReport {
+            id: half_at(data, at + 14), is_sfx: data[at + 12] != 0, start: float_at(data, at), duration: float_at(data, at + 4), gain_db: float_at(data, at + 8),
+            is_muted: data[at + 13] & 1 != 0, name: text_at(data, at + 16, 28), peaks: bytes_at(data, at + 44, 16, 16),
+        })
+    }
+
+    // Read the rest.
+    AnimBusReport {
+        sequence: word_at(data, 8), flags: word_at(data, 16), duck_db: float_at(data, 24), audition_position: float_at(data, 28),
+        audition_duration: float_at(data, 32), audition_request: word_at(data, 36), audition_label: text_at(data, 40, 32), clips: move clips,
+    }
+}

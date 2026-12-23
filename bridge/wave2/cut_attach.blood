@@ -1,0 +1,121 @@
+namespace dolly_bridge
+
+/// CUT_ATTACH_OFFSET is where the attached cameras of cuts start in the shared memory.
+pub const CUT_ATTACH_OFFSET: u64 = 2297280
+/// CUT_ATTACH_BYTES is the size of their message.
+pub const CUT_ATTACH_BYTES: u64 = 464
+/// CUT_CAMERAS is the number of cameras in a shot.
+priv const CUT_CAMERAS: u32 = 8
+/// CUT_ATTACH_ROLES names the ways to choose the followed player, by number.
+pub const CUT_ATTACH_ROLES: [str; 5] = ["none", "selected", "victim", "killer", "hero_slot"]
+
+/// CutAttach makes a player carry one of a shot's cameras.
+@derive(Eq)
+pub struct CutAttach {
+    /// camera is the camera's number, from 0 to 7.
+    pub camera: u32,
+    /// is_enabled turns it on.
+    pub is_enabled: bool = true,
+    /// target_handle identifies the player, or is zero to choose by role.
+    pub target_handle: u32 = 0,
+    /// role is the number of the way to choose the player.
+    pub role: u32 = 0,
+    /// part is the followed part: 0 for the eyes, 1 for the weapon, and 2 for a bone.
+    pub part: u32 = 0,
+    /// locks_vertical_aim ignores the player's pitch and roll.
+    pub locks_vertical_aim: bool = false,
+    /// bone_key identifies the bone.
+    pub bone_key: u32 = 0,
+    /// offsets is the camera's place ahead, to the right, and above, and its added pitch, yaw, and roll.
+    pub offsets: [f64; 6] = [-95.0, 0.0, 12.0, 0.0, 0.0, 0.0],
+    /// fov is the field of view in degrees, from 15 to 150.
+    pub fov: f64 = 90.0,
+}
+
+/// push_cut_attach appends one camera.
+priv fn push_cut_attach(mut out: Block, attach: CutAttach) fails { BridgeError } {
+    out.words([attach.target_handle, std.num.min(attach.role, 4), std.num.min(attach.part, 2), flag(attach.locks_vertical_aim, 1), attach.bone_key])
+    out.floats(attach.offsets)?
+    out.floats([fit(attach.fov, 15.0, 150.0, 90.0), 0.0, 0.0])?
+}
+
+/// pack_cut_attach returns the message with the attached cameras. An odd sequence is rounded down to an even one.
+/// A camera that is off or follows nobody is left out, and the first entry for a camera counts.
+pub fn pack_cut_attach(cameras: [CutAttach], sequence: u32) -> Vec<u8> fails { BridgeError } {
+    // Write each camera's row.
+    let rows = new_block("")
+    let mask: u32 = 0
+    for number in 0..CUT_CAMERAS {
+        let found = cameras.find_index({ attach => attach.camera == number })
+        if found is .Some(index) {
+            let attach = cameras[index]
+            if attach.is_enabled && (attach.target_handle != 0 || attach.role != 0) {
+                push_cut_attach(mut rows, attach)?
+                mask = mask | 1 << number
+            }
+        }
+        rows.fill((number.to_u64() + 1) * 56)
+    }
+
+    // Tell the game which rows are in use.
+    let out = new_block("DLYCUT02")
+    out.word(sequence & ~1)
+    out.half(1)
+    out.half(mask.to_u16())
+    out.raw(rows.finish())
+    out.finish()
+}
+
+/// parse_cut_attach reads a message with attached cameras, in the order of their numbers.
+pub fn parse_cut_attach(data: [u8]) -> Vec<CutAttach> fails { BridgeError } {
+    // Check that this version knows the format.
+    if data.len() < CUT_ATTACH_BYTES { fail refused("DLYCUT02 buffer too short") }
+    if !has_magic(data, "DLYCUT02") || half_at(data, 12) != 1 { fail refused("Invalid DLYCUT02 header") }
+
+    // Read the rows in use.
+    let cameras: Vec<CutAttach> = []
+    for camera in 0..CUT_CAMERAS {
+        if half_at(data, 14) >> camera & 1 == 0 { continue }
+        let at = 16 + camera.to_u64() * 56
+        let offsets = [0.0f64; 6]
+        for index in 0..6 { offsets[index] = float_at(data, at + 20 + index * 4) }
+        cameras.push(CutAttach {
+            camera, target_handle: word_at(data, at), role: word_at(data, at + 4), part: word_at(data, at + 8), locks_vertical_aim: word_at(data, at + 12) != 0,
+            bone_key: word_at(data, at + 16), offsets, fov: float_at(data, at + 44),
+        })
+    }
+    cameras
+}
+
+/// CutPose is where an attached camera stands and looks.
+@derive(Copy, Eq)
+pub struct CutPose {
+    /// pose is the place and the angles, rounded to a thousandth.
+    pub pose: CameraPose,
+    /// fov is the field of view in degrees.
+    pub fov: f64,
+}
+
+/// pose returns the camera's pose for a player's pose. `bone_height` is the height of the followed part above the player's position.
+pub fn CutAttach.pose(attach: CutAttach, player: CameraPose, bone_height: f64) -> CutPose {
+    // Find the directions in which the player faces.
+    let pitch = if attach.locks_vertical_aim { 0.0 } else { player.angles[0] }
+    let yaw = player.angles[1]
+    let roll = if attach.locks_vertical_aim { 0.0 } else { player.angles[2] }
+    let (pitch_radians, yaw_radians) = (pitch * (std.f64.PI / 180.0), yaw * (std.f64.PI / 180.0))
+    let (sin_pitch, cos_pitch) = (pitch_radians.sin(), pitch_radians.cos())
+    let (sin_yaw, cos_yaw) = (yaw_radians.sin(), yaw_radians.cos())
+
+    // Move the camera along them.
+    let to = attach.offsets
+    let x = player.position[0] + cos_pitch * cos_yaw * to[0] + sin_yaw * to[1] + sin_pitch * cos_yaw * to[2]
+    let y = player.position[1] + cos_pitch * sin_yaw * to[0] - cos_yaw * to[1] + sin_pitch * sin_yaw * to[2]
+    let z = player.position[2] + bone_height - sin_pitch * to[0] + cos_pitch * to[2]
+
+    // Turn it.
+    let turned_yaw = (yaw + to[4] + 180.0).rem_euclid(360.0) - 180.0
+    let angles = [(pitch + to[3]).min(89.0).max(-89.0), turned_yaw, (roll + to[5]).min(180.0).max(-180.0)]
+    let position = [round_decimals(x, 3), round_decimals(y, 3), round_decimals(z, 3)]
+    let rounded = [round_decimals(angles[0], 3), round_decimals(angles[1], 3), round_decimals(angles[2], 3)]
+    CutPose { pose: CameraPose { position, angles: rounded }, fov: round_decimals(fit(attach.fov, 15.0, 150.0, 90.0), 3) }
+}

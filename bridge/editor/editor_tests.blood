@@ -1,0 +1,225 @@
+namespace dolly_bridge
+
+/// CTRL_K is Ctrl+K.
+priv const CTRL_K: KeyChord = KeyChord { vk: 75, ctrl: true }
+
+/// plain_config returns the configuration of an editor that is off and has no keys.
+priv fn plain_config() -> EditorConfig { EditorConfig { chords: [.None; 26] } }
+
+/// packed_word returns the word at an offset of a configuration's message.
+priv fn packed_word(config: EditorConfig, at: u64) -> u32 fails { BridgeError } { word_at(config.pack(2, 1, 0)?, at) }
+
+/// config_refusal returns why a configuration is refused.
+priv fn config_refusal(config: EditorConfig) -> str { refusal(try config.pack(2, 1, 0)) }
+
+/// full_export returns export settings that differ from the defaults.
+priv fn full_export() -> ExportConfig {
+    let passes = PassExport { beauty_hdr: true, shadow_ao: true, normals: .Geometric, compression: .Uncompressed }
+    ExportConfig {
+        fps: 300, bitrate_mbps: 40, encoder: 7, speed: 0.5, is_fixed_step: true, shutter_samples: 8, shutter_angle: 360, pov_seconds: .Some(12.5),
+        depth: .MasterAndExr, passes, layer_players: true, layer_sky: true, ae_camera: true, sfx_reference: true,
+    }
+}
+
+test "a full configuration matches the Python message" {
+    // Set the keys at both ends of the list.
+    let config = plain_config()
+    config.chords[0] = .Some(CTRL_K)
+    config.chords[25] = .Some(KeyChord { vk: 76, alt: true, shift: true })
+
+    // Set the camera and the texts.
+    config.is_enabled = true
+    config.owner = .Panel
+    config.inverts_y = true
+    config.speed = 512.5
+    config.sensitivity = 0.25
+    config.shot_name = "Café \u{2014} \u{201c}q\u{201d}\u{2026}"
+    config.message = "\u{2192} it\u{2019}s ready"
+
+    // Set the shot.
+    config.camera_count = 3
+    config.selected_camera = 2
+    config.duration = 12.5
+    config.playhead = 1.25
+    config.replay_tick = -5
+    config.playback_speed = 0.5
+    config.playback_rate = 60
+
+    // Set the states.
+    config.is_playing = true
+    config.pauses_after_capture = true
+    config.is_recording_take = true
+    config.replay_lift_state = 3
+    config.appearance_flags = 65
+    config.is_stage = true
+    config.stage_step_fps = 120
+
+    // Pack it with the export settings.
+    config.particles = Particles { is_enabled: true, despawns_on_ground: true, spawn_height: 100.5, preset: 9, intensity: 0.275 }
+    config.export = full_export()
+    let message = config.pack(6, 3, 9)?
+    assert message.len() == 448
+    assert digest(message) == 0xf342_3e3d_ca6c_d263
+}
+
+test "motion blur and render passes share the flags word" {
+    // With the defaults, the word is zero.
+    let config = plain_config()
+    assert packed_word(config, 40)? == 0
+
+    // Bits 8 through 12 hold the motion blur.
+    config.inverts_y = true
+    config.export = ExportConfig { shutter_samples: 8, shutter_angle: 360 }
+    assert packed_word(config, 40)? == 1 | 2 << 8 | 2 << 11
+
+    // Bits 16 through 25 hold the passes.
+    let colors = PassExport { beauty_hdr: true, players_hdr: true, emission: true, shadows: true, shadow_ao: true, multipart: true }
+    config.inverts_y = false
+    config.export = ExportConfig { passes: PassExport { normals: .Geometric, compression: .Uncompressed, ..colors } }
+    assert packed_word(config, 40)? == 0x3f << 16 | 2 << 22 | 2 << 24
+}
+
+test "only the stage sends its fixed frame rate" {
+    // The stage sends each rate as a code.
+    let config = plain_config()
+    config.is_stage = true
+    for fps in [0u32, 30, 60, 120, 300, 600] {
+        config.stage_step_fps = fps
+        let word = packed_word(config, 44)?
+        assert word >> 28 & 1 == 1
+        assert stage_step_fps(word) == fps
+    }
+
+    // A replay sends none, and unknown codes mean none.
+    config.is_stage = false
+    assert packed_word(config, 44)? >> 28 == 0
+    assert stage_step_fps(6u32 << 29) == 0
+    assert stage_step_fps(7u32 << 29) == 0
+}
+
+test "a configuration refuses values outside the choices" {
+    let config = plain_config()
+    config.owner = .Unfocused
+    assert config_refusal(config) == "Unknown native editor input owner"
+    config.owner = .Flight
+    config.selected_camera = 1
+    assert config_refusal(config) == "Selected native camera is out of range"
+    config.selected_camera = 0
+    config.stage_step_fps = 45
+    assert config_refusal(config) == "Stage fixed-step FPS must be 0, 30, 60, 120, 300, or 600"
+    config.stage_step_fps = 0
+
+    // Numbers must be finite and in range.
+    config.speed = std.f64.NAN
+    assert config_refusal(config) == "Invalid native editor movement speed"
+    config.speed = 320.0
+    config.export = ExportConfig { shutter_samples: 2 }
+    assert config_refusal(config) == "Motion blur samples must be 1, 4, 8, 16 or 32"
+    config.export = ExportConfig { fps: 50 }
+    assert config_refusal(config) == "Native editor video FPS must be 30, 60, 120, 300, or 600"
+}
+
+/// status_with returns a report with these flags and one event for each action, starting at sequence 1.
+priv fn status_with(flags: u32, actions: [u32]) -> Vec<u8> {
+    // Write the state of the editor and the camera.
+    let count = actions.len().to_u32()
+    let out = new_block("DLYEDS01")
+    out.words([4, 2, 1, flags, 1, 3, count, 0])
+    out.double(320.0)
+    out.doubles([1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 2.0])
+    out.text("ready", 128)
+    out.double(0.5)
+    out.words([100, 0x302])
+    out.long(77)
+
+    // Write the events.
+    for index in 0..count {
+        out.words([index + 1, actions[index.to_u64()]])
+        out.double(9.0)
+        out.doubles([0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.5])
+        out.words([100, 1])
+    }
+    out.fill(STATUS_BYTES)
+    out.finish()
+}
+
+test "a report lists the new events in order" {
+    let status = parse_status(status_with(128 | 1, [150, 177, 0]), 1)? ?? { fail refused("missing") }
+    assert status.is_stage && status.is_enabled && !status.is_ready
+    assert status.owner == .Flight
+    assert status.pose == [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 2.0]
+    assert status.message == "ready"
+    assert status.viewer == .Ready
+    assert status.engine_paused == .Some(true)
+    assert status.frame_count == 77
+
+    // The first event was handled before.
+    assert status.events.len() == 2
+    assert ACTIONS[status.events[0].action.to_u64()] == "scene_sandbox_rig_ik"
+    assert status.events[1].sequence == 3
+}
+
+test "a report is refused when it is damaged" {
+    // Zeros only mean that the game has not started.
+    assert parse_status(zeros(STATUS_BYTES), 0)? == .None
+    assert refusal(try parse_status(zeros(8), 0)) == "Native editor returned the wrong status size"
+    assert refusal(try parse_status(status_with(256, []), 0)) == "Native editor protocol or input state does not match this build"
+    assert refusal(try parse_status(status_with(1, [258]), 0)) == "Native editor returned an invalid action"
+
+    // Dolly must not skip an event that it never saw.
+    let gap = status_with(1, [1, 2, 3])
+    for index in 256..336 { gap[index] = 0 }
+    assert refusal(try parse_status(gap, 0)) == "Native editor action queue lost synchronization; stop and reconnect the editor"
+    assert parse_status(gap, 1)? != .None
+}
+
+/// camera_rows returns this many keys, half a second apart.
+priv fn camera_rows(count: u32) -> Vec<CameraRow> {
+    [CameraRow { time: index.to_f64() * 0.5, aspect_ratio: 2.0, roll: index.to_f64(), is_attached: index % 2 == 1 } for index in 0..count]
+}
+
+test "the camera list sends one page" {
+    let list = CameraList { keys: camera_rows(40), revision: 4, first: 8, can_undo: true }
+    let message = list.pack(2)?
+    assert message.len() == 1064
+    assert digest(message) == 0x10e2_f3f2_e9d1_584d
+
+    // Dolly sends the redo switch even when the list is empty.
+    assert word_at(CameraList { keys: [], revision: 1, can_redo: true }.pack(2)?, 32) == 2
+    assert refusal(try CameraList { keys: [], revision: 0 }.pack(2)) == "Invalid camera list page or revision"
+    assert refusal(try CameraList { keys: camera_rows(40), revision: 1, first: 5 }.pack(2)) == "Invalid camera list page or revision"
+
+    // Times must grow.
+    let rows = camera_rows(2)
+    rows[1].time = 0.0
+    assert refusal(try CameraList { keys: rows, revision: 1 }.pack(2)) == "Invalid camera list row"
+}
+
+test "the small view messages match the Python messages" {
+    assert digest(pack_debug_view(2, 11, true, 1.005)?) == 0xc293_f566_98d8_68c7
+    assert digest(pack_framing_grid(2, .Some(FramingGuide { guides: 5, aspect: 2, opacity: 40, social_safe: 1 }), .Some(CTRL_K))?) == 0x1373_c07f_e334_8de2
+    assert digest(pack_framing_grid(2, .Some(FramingGuide {}), .None)?) == 0x8289_d6d0_7e0f_5875
+    assert digest(pack_level_view(2, .Some(CTRL_K), .Some(2.35))?) == 0x069a_a2f8_786a_02f7
+    assert digest(pack_dof(2, true, [1.0, 0.0, 2.5, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, -1.5])?) == 0xcb3c_78f6_858d_f026
+    let citadel = CitadelDof { is_available: true, is_enabled: false, sensor_size: 1.5, focus_distance: 250.0 }
+    assert digest(pack_citadel_dof(2, citadel)?) == 0xc9cc_353c_c87b_fbe1
+    assert digest(pack_extra_keys(2, .Some(CTRL_K), .None)) == 0x2b72_c61f_d48a_687f
+
+    // The scene builder's keys and the follow camera need more settings.
+    let chords: [Option<KeyChord>; 12] = [.None; 12]
+    chords[0] = .Some(CTRL_K)
+    chords[11] = .Some(CTRL_K)
+    assert digest(pack_scene_keys(2, chords)) == 0x6ee8_c7db_8084_879f
+    let distances = FollowCamera { uses_offsets: true, distance: 200.0, shoulder: -20.0, height: 5.5 }
+    let follow = FollowCamera { mode: .HeroChase, is_available: true, is_pending: true, shows_hud: true, ..distances }
+    assert digest(pack_follow(2, follow)?) == 0x6c29_34e5_a428_42b8
+}
+
+test "the small view messages refuse values outside the choices" {
+    assert refusal(try pack_debug_view(2, DEBUG_VIEWS, true, 0.0)) == "Unknown native editor debug view"
+    assert refusal(try pack_debug_view(2, 0, true, 0.05)) == "Exposure pin must be 0 (auto) or between 0.1 and 4.0"
+    assert refusal(try pack_framing_grid(2, .Some(FramingGuide { opacity: 101 }), .None)) == "Framing guide settings are out of range"
+    assert refusal(try pack_level_view(2, .None, .Some(4.5))) == "Level view framing must be between 0.5 and 4"
+    assert refusal(try pack_follow(2, FollowCamera { shoulder: 151.0 })) == "Game Follow setting is outside its reviewed range"
+    assert refusal(try pack_dof(2, true, [0.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])) == "Invalid native DOF switch"
+}

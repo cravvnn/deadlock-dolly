@@ -1,0 +1,146 @@
+namespace dolly_bridge
+
+/// ATTACH_FIELDS locates the player fields in a pretend game.
+priv const ATTACH_FIELDS: [u32; 8] = [16, 24, 32, 40, 48, 56, 64, 72]
+
+/// attach_bytes returns the message of an attach panel that shows this key.
+priv fn attach_bytes(move key: AttachView) -> Vec<u8> fails { BridgeError } { AttachConfig { fields: ATTACH_FIELDS, key: .Some(move key) }.pack(4)? }
+
+test "the attach panel matches the Python message" {
+    let key = AttachView {
+        handle: 4097, entity_id: 11, model: 0x1122_3344_5566_7788, part: .Bone("$$cloth_m0p12"), avoids_walls: true, locks_vertical_aim: true,
+        offset: [1.0, -2.0, 3.5, 4.0, 5.0, -6.0], smoothing: 0.25, blend_seconds: 0.0015, attached_keys: 2, key_count: 5,
+    }
+    let message = AttachConfig { fields: ATTACH_FIELDS, key: .Some(key), is_previewing: true, is_picking: true, snap_request: 7 }.pack(4)?
+    assert message.len() == 228
+    assert digest(message) == 0xf069_b2c9_8a24_6624
+}
+
+test "the attach panel uses the lowest version that can describe the key" {
+    assert word_at(attach_bytes(AttachView {})?, 12) == 2
+    assert word_at(attach_bytes(AttachView { blend_seconds: 1.0 })?, 12) == 3
+    assert word_at(attach_bytes(AttachView { avoids_walls: true })?, 12) == 5
+    assert word_at(attach_bytes(AttachView { is_rigid: true })?, 12) == 6
+
+    // Bad names, counts, and offsets are refused.
+    assert refusal(try attach_bytes(AttachView { part: .Bone("9a") })) == "Choose a valid bone name"
+    assert refusal(try attach_bytes(AttachView { attached_keys: 1 })) == "Attach key counts are inconsistent"
+    assert refusal(try attach_bytes(AttachView { smoothing: 5.1 })) == "Invalid native editor attach smoothing"
+    assert refusal(try AttachConfig { fields: [4, 24, 32, 40, 48, 56, 64, 72] }.pack(4)) == "Attach camera field is outside the reviewed range: scene_node"
+}
+
+/// attach_answer returns the game's answer with these flags and this reason.
+priv fn attach_answer(flags: u32, reason: u32) -> Vec<u8> {
+    let out = new_block("DLYATR01")
+    out.words([8, 1, flags, 3, 4097, 11, 2, reason])
+    out.long(99)
+    out.doubles([1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 0.5])
+    out.finish()
+}
+
+test "an attach answer tells how the request ended" {
+    let answer = parse_attach_result(attach_answer(1, 0))?
+    assert answer.outcome == .Attached
+    assert answer.config_sequence == 3 && answer.handle == 4097 && answer.model == 99
+    assert answer.offset == [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]
+    assert answer.smoothing == 0.5
+
+    // Only a failed request has a reason.
+    assert parse_attach_result(attach_answer(0, 6))?.outcome == .Idle
+    assert parse_attach_result(attach_answer(2, 6))?.outcome == .Failed(6)
+    assert refusal(try parse_attach_result(attach_answer(3, 0))) == "Native attach result protocol does not match this build"
+}
+
+test "the game lists players and bones" {
+    // List one player.
+    let roster = new_block("DLYROS01")
+    roster.words([2, 1, 1, 1, 4097, 11])
+    roster.long(99)
+    roster.text("models/a.vmdl", 96)
+    roster.fill(ROSTER_BYTES)
+    let players = parse_roster(roster.finish())?.players
+    assert players == [RosterPlayer { handle: 4097, entity_id: 11, model: 99, model_path: "models/a.vmdl" }]
+
+    // List two of three bones.
+    let bones = new_block("DLYBONE1")
+    bones.words([2, 1, 4097, 11])
+    bones.long(99)
+    bones.words([2, 3])
+    bones.text("head", 64)
+    bones.text("spine_0", 64)
+    bones.fill(BONES_BYTES)
+
+    // Dolly refuses the whole list when one name is invalid.
+    let data = bones.finish()
+    let list = parse_bones(data)?
+    assert list.names == ["head", "spine_0"]
+    assert list.total == 3
+    data[40] = '9'
+    assert refusal(try parse_bones(data)) == "Native bone picker returned an invalid name"
+}
+
+test "the bone picker reports the selected bone" {
+    // Zeros mean that the picker was never open.
+    assert parse_picker(zeros(PICKER_BYTES))? == .None
+    let out = new_block("DLYPICK1")
+    out.words([2, 1, 3, 5, 4097, 11])
+    out.long(99)
+    out.words([7, 9])
+    out.text("head", 64)
+    out.doubles([1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 2.0])
+
+    // Read the report.
+    let data = out.finish()
+    let report = parse_picker(data)? ?? { fail refused("missing") }
+    assert report.is_active && report.is_ready && !report.is_finishing
+    assert report.selected == .Some(7) && report.name == "head"
+
+    // An odd sequence means that the game is writing.
+    data[8] = 3
+    assert refusal(try parse_picker(data)) == "Invalid Bone Picker result"
+}
+
+test "the timeline's audio matches the Python message" {
+    // Pack a track with a file, beats, and a marker.
+    let file = MusicFile { name: "Mix \u{2014} 1", duration: 30.5, gain_db: -3.0, bpm: 120.0, peaks: [0.0, 0.5, 1.0, 1.5], beats: [0.1, 0.5, 1.00005] }
+    let markers: Vec<AudioMarker> = [AudioMarker { time: 1.5, label: "Drop" }]
+    let track = MusicTrack { file: .Some(file), offset: -0.25, snaps_to_beats: true, is_exported: true, markers }
+    let audio = AnimAudio { track: .Some(track), face_peaks: [0.0, 0.5], is_capturing_face: true, play_request: 5, wants_play: true }
+    let message = audio.pack(2)?
+    assert message.len() == ANIM_AUDIO_BYTES
+    assert digest(message) == 0xdea0_b6da_2990_9a1c
+
+    // Read it back. The first beat falls before the timeline starts.
+    let report = parse_anim_audio(message)?
+    assert report.beats.len() == 2 && report.beats[0] == 0.25
+    assert report.markers == [AudioMarker { time: 1.5, label: "Drop" }]
+    assert report.peaks == [0, 128, 255, 255]
+}
+
+test "the timeline's clips match the Python message" {
+    let clip = AudioClip { id: 70000, is_sfx: true, start: 1.5, duration: 0.75, gain_db: -2.0, is_muted: true, name: "hit", peaks: [0.25, 1.0] }
+    let audition = Audition { is_playing: true, position: 0.5, duration: 2.0, request: 3, label: "boom" }
+    let buses = AnimBuses { muted: [.Music, .Sfx], solo: .Some(.Voice), ducks_music: true, duck_db: -9.0, clips: [clip], audition }
+    let message = buses.pack(2)?
+    assert message.len() == ANIM_BUS_BYTES
+    assert digest(message) == 0xc680_7aeb_7d43_09fd
+
+    // The clip's number is held to 16 bits.
+    let report = parse_anim_bus(message)?
+    assert report.audition_label == "boom"
+    assert report.clips.len() == 1
+    assert report.clips[0].id == 65535 && report.clips[0].is_sfx && report.clips[0].name == "hit"
+}
+
+test "the detailed waveform keeps all 2048 steps" {
+    let peaks: Vec<f64> = [0.5 for _ in 0..WAVE_ROWS]
+    let averages: Vec<f64> = [0.25 for _ in 0..WAVE_ROWS]
+    let message = pack_anim_wave(4, peaks, averages)
+    assert message.len() == ANIM_WAVE_BYTES
+    assert digest(message) == 0xa4f3_ded0_a444_9019
+    let report = parse_anim_wave(message)?
+    assert report.peaks.len() == 2048 && report.averages.len() == 2048
+
+    // Too few averages are left out.
+    assert parse_anim_wave(pack_anim_wave(4, [0.5, 0.5, 0.5], [0.25, 0.25]))?.averages.is_empty()
+}

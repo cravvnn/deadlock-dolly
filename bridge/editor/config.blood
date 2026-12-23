@@ -1,0 +1,167 @@
+namespace dolly_bridge
+
+/// InputOwner is what receives the keyboard and the mouse.
+@derive(Copy, Eq)
+pub enum InputOwner {
+    /// Disabled leaves them to the game.
+    Disabled,
+    /// Flight flies the camera.
+    Flight,
+    /// Panel is Dolly's panel.
+    Panel,
+    /// GameUi is the game's interface.
+    GameUi,
+    /// Console is the game's console.
+    Console,
+    /// Unfocused means that another window has them, which only the game reports.
+    Unfocused,
+    /// Reshade is the ReShade menu.
+    Reshade,
+}
+
+/// OWNERS lists the input owners by the number that the game uses.
+priv const OWNERS: [InputOwner; 7] = [.Disabled, .Flight, .Panel, .GameUi, .Console, .Unfocused, .Reshade]
+
+/// Particles is the state of the particles that fall around the camera.
+@derive(Copy)
+pub struct Particles {
+    /// is_enabled is true while they fall.
+    pub is_enabled: bool = false,
+    /// despawns_on_ground removes them when they land.
+    pub despawns_on_ground: bool = false,
+    /// spawn_height is how far above the camera they start, from 100 to 1500.
+    pub spawn_height: f64 = 250.0,
+    /// preset is the number of the kind, from 0 to 15.
+    pub preset: u32 = 0,
+    /// intensity is how many fall, from 0.25 to 3.
+    pub intensity: f64 = 1.0,
+}
+
+/// STAGE_STEPS lists the fixed frame rates of the stage by the number that the game uses.
+priv const STAGE_STEPS: [u32; 6] = [0, 30, 60, 120, 300, 600]
+
+/// EditorConfig is everything that the game's editor shows and obeys.
+pub struct EditorConfig {
+    /// is_enabled turns the editor on.
+    pub is_enabled: bool = false,
+    /// owner is what should receive the input.
+    pub owner: InputOwner = InputOwner.Disabled,
+    /// chords lists the keys of the first `KEY_ACTIONS` actions. They must not conflict, which the key settings check.
+    pub chords: [Option<KeyChord>; 26],
+    /// reshade opens the ReShade menu.
+    pub reshade: Option<KeyChord> = .Some(KeyChord { vk: 0x7a }),
+    /// inverts_y swaps up and down for the mouse.
+    pub inverts_y: bool = false,
+    /// speed is how fast the camera flies, from 1 to 10000 units in a second.
+    pub speed: f64 = 320.0,
+    /// sensitivity is how far the mouse turns the camera, from 0.001 to 10.
+    pub sensitivity: f64 = 0.12,
+    /// shot_name is the name of the shot.
+    pub shot_name: str = "Untitled shot",
+    /// message is what the editor tells the person.
+    pub message: str = "",
+    /// camera_count is the number of camera keys.
+    pub camera_count: u32 = 0,
+    /// selected_camera is the index of the selected key.
+    pub selected_camera: u32 = 0,
+    /// duration is the length of the shot in seconds.
+    pub duration: f64 = 0.0,
+    /// playhead is the current shot time in seconds.
+    pub playhead: f64 = 0.0,
+    /// replay_tick is the replay tick.
+    pub replay_tick: i32 = 0,
+    /// playback_speed is the replay speed, from 0.05 to 4.
+    pub playback_speed: f64 = 1.0,
+    /// playback_rate is how often the camera moves in a second: 30, 60, or 120.
+    pub playback_rate: u32 = 120,
+    /// is_playing is true while the shot plays.
+    pub is_playing: bool = false,
+    /// is_busy is true while Dolly cannot take another request.
+    pub is_busy: bool = false,
+    /// pauses_after_capture pauses the replay after a camera is captured.
+    pub pauses_after_capture: bool = false,
+    /// is_recording_take is true while a hero's movement is recorded.
+    pub is_recording_take: bool = false,
+    /// replay_lift_state is the progress of copying the replay to the stage, from 0 to 4.
+    pub replay_lift_state: u32 = 0,
+    /// appearance_flags holds the scene's appearance switches in seven bits.
+    pub appearance_flags: u32 = 0,
+    /// is_stage shows the stage's interface instead of the replay's.
+    pub is_stage: bool = false,
+    /// stage_step_fps is the stage's fixed frame rate: 0 for none, 30, 60, 120, 300, or 600.
+    pub stage_step_fps: u32 = 0,
+    /// particles is the state of the falling particles.
+    pub particles: Particles = Particles {},
+    /// export is what the export panel shows.
+    pub export: ExportConfig = ExportConfig {},
+}
+
+/// display_text replaces the punctuation that the game's font lacks and removes zero bytes.
+priv fn display_text(text: str) -> str {
+    text.replace("\0", "").replace("\u{2026}", "...").replace("\u{2014}", "--").replace("\u{2013}", "-").replace("\u{2192}", "->").replace("\u{2019}", "'")
+}
+
+/// stage_step_fps returns the stage's fixed frame rate in the word that `scene_word` writes, or zero for none.
+pub fn stage_step_fps(word: u32) -> u32 {
+    let code = (word >> 29).to_u64()
+    if code < STAGE_STEPS.len() { STAGE_STEPS[code] } else { 0 }
+}
+
+/// scene_word returns the particles and the stage as one word.
+priv fn scene_word(config: EditorConfig) -> u32 fails { BridgeError } {
+    // Bits 0 through 27 hold the particles.
+    let particles = config.particles
+    if particles.preset > 15 { fail refused("Particle preset must be a preset index") }
+    let height = check_range(particles.spawn_height, 100.0, 1500.0, "confetti spawn height")?.round_ties_even().to_u32()
+    let intensity = (check_range(particles.intensity, 0.25, 3.0, "particle intensity")? * 20.0).round_ties_even().to_u32()
+    let falling = height | flag(particles.is_enabled, 1 << 16) | flag(particles.despawns_on_ground, 1 << 17) | particles.preset << 18 | intensity << 22
+
+    // The stage's frame rate only counts on the stage.
+    let .Some(code) = STAGE_STEPS.find_index({ fps => fps == config.stage_step_fps }) else {
+        fail refused("Stage fixed-step FPS must be 0, 30, 60, 120, 300, or 600")
+    }
+    if config.is_stage { falling | 1 << 28 | code.to_u32() << 29 } else { falling }
+}
+
+/// check_config fails when a number is not one of the choices.
+priv fn check_config(config: EditorConfig) fails { BridgeError } {
+    // Check the states.
+    if config.owner == .Unfocused { fail refused("Unknown native editor input owner") }
+    if config.replay_lift_state > 4 { fail refused("Unknown replay lift state") }
+    if config.appearance_flags > 127 { fail refused("Unknown scene appearance flags") }
+
+    // Check the selection and the rate.
+    if config.selected_camera >= std.num.max(1u32, config.camera_count) { fail refused("Selected native camera is out of range") }
+    if !is_one_of(config.playback_rate, [30u32, 60, 120]) { fail refused("Native editor playback update rate must be 30, 60, or 120") }
+    check_export(config.export)?
+}
+
+/// pack returns the message with the configuration.
+/// `owner_sequence` grows when the owner changes, and `ack_event` is the last of the game's events that Dolly has handled.
+pub fn EditorConfig.pack(config: EditorConfig, sequence: u32, owner_sequence: u32, ack_event: u32) -> Vec<u8> fails { BridgeError } {
+    // Write who has the input and which key is selected.
+    check_config(config)?
+    let out = new_block("DLYEDIT1")
+    let owner = OWNERS.find_index({ owner => owner == config.owner }).unwrap_or(0).to_u32()
+    out.words([sequence, 2, flag(config.is_enabled, 1), owner, owner_sequence, config.selected_camera, config.camera_count, ack_event])
+    out.words([flag(config.inverts_y, 1) | shutter_flags(config.export) | pass_flags(config.export.passes), scene_word(config)?])
+
+    // Write the controls and the texts.
+    out.doubles([check_range(config.speed, 1.0, 10000.0, "movement speed")?, check_range(config.sensitivity, 0.001, 10.0, "mouse sensitivity")?])
+    for chord in config.chords { push_chord(mut out, chord) }
+    out.text(display_text(config.shot_name), 96)
+    out.text(display_text(config.message), 128)
+
+    // Write the playback.
+    out.doubles([check_range(config.duration, 0.0, 1e9, "duration")?, check_range(config.playhead, 0.0, 1e9, "playhead")?])
+    let playback = flag(config.is_playing, 1) | flag(config.is_busy, 2) | flag(config.pauses_after_capture, 4) | flag(config.is_recording_take, 8)
+    out.words([config.replay_tick.cast_unsigned(), playback | config.replay_lift_state << 4])
+    out.double(check_range(config.playback_speed, 0.05, 4.0, "playback speed")?)
+    out.word(config.playback_rate)
+    push_chord(mut out, config.reshade)
+
+    // Write the export and the appearance.
+    push_export(mut out, config.export)?
+    out.byte(config.appearance_flags.to_u8())
+    out.finish()
+}
