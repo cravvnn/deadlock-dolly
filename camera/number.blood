@@ -15,8 +15,17 @@ priv fn check_finite(value: f64, label: str) fails { CameraError } {
     if !value.is_finite() { fail invalid("${label} must be a finite number") }
 }
 
+/// check_between fails when a value is not a finite number from `low` to `high`.
+priv fn check_between(value: f64, label: str, low: f64, high: f64) fails { CameraError } {
+    check_finite(value, label)?
+    if value < low || value > high { fail invalid("${label} must be between ${format_significant(low, 6)} and ${format_significant(high, 6)}") }
+}
+
+/// round_decimals rounds a value to at most 18 decimals, resolving exact ties to the even digit.
+priv fn round_decimals(value: f64, decimals: u64) -> f64 { std.num.parse_f64(std.text.fmt_f64_fixed_ties_even(value, decimals)) ?? value }
+
 /// round_cut_time rounds seconds to 0.1 ms, resolving exact ties to the even digit, and never returns negative zero.
-pub fn round_cut_time(value: f64) -> f64 { (std.num.parse_f64(std.text.fmt_f64_fixed_ties_even(value, 4)) ?? value) + 0.0 }
+pub fn round_cut_time(value: f64) -> f64 { round_decimals(value, 4) + 0.0 }
 
 /// significant_digits returns a finite value's magnitude as `digits` decimal digits and the exponent of the first one.
 /// Exact ties round to the even digit.

@@ -1,0 +1,179 @@
+namespace dolly_camera
+
+/// RigEase shapes how a rig moves from its start to its end.
+@derive(Copy, Eq)
+pub enum RigEase {
+    /// Linear moves at a constant rate.
+    Linear,
+    /// EaseIn starts slowly.
+    EaseIn,
+    /// EaseOut ends slowly.
+    EaseOut,
+    /// EaseInOut starts and ends slowly.
+    EaseInOut,
+}
+
+/// TrackMode selects how a rail joins its points.
+@derive(Copy, Eq)
+pub enum TrackMode {
+    /// Polyline joins them with straight lines.
+    Polyline,
+    /// Arc joins them with one smooth curve.
+    Arc,
+}
+
+/// AimMode selects where a rail camera without a target looks.
+@derive(Copy, Eq)
+pub enum AimMode {
+    /// Target keeps the base angles until a target is set.
+    Target,
+    /// Tangent looks along the track.
+    Tangent,
+    /// Fixed keeps the base angles.
+    Fixed,
+}
+
+/// Anchor is the part of a placed character that a rig aims at.
+@derive(Copy, Eq)
+pub enum Anchor {
+    /// Origin is the point between the feet.
+    Origin,
+    /// Pelvis is the hip height.
+    Pelvis,
+    /// Chest is the chest height.
+    Chest,
+    /// Head is the head height.
+    Head,
+}
+
+/// RigKind is a type of camera rig.
+@derive(Copy, Eq)
+pub enum RigKind {
+    /// Rail follows a track.
+    Rail,
+    /// Crane swings on a boom.
+    Crane,
+    /// Orbit circles a center.
+    Orbit,
+    /// Tripod turns in place.
+    Tripod,
+}
+
+/// name returns the ease's name in saved shots.
+pub fn RigEase.name(ease: RigEase) -> str {
+    match ease {
+        .Linear => "linear",
+        .EaseIn => "ease_in",
+        .EaseOut => "ease_out",
+        .EaseInOut => "ease_in_out",
+    }
+}
+
+/// from_name returns the ease with this name in saved shots.
+pub fn RigEase.from_name(name: str) -> Option<RigEase> {
+    for ease in [RigEase.Linear, RigEase.EaseIn, RigEase.EaseOut, RigEase.EaseInOut] {
+        if ease.name() == name { return .Some(ease) }
+    }
+    .None
+}
+
+/// name returns the mode's name in saved shots.
+pub fn TrackMode.name(mode: TrackMode) -> str {
+    match mode {
+        .Polyline => "polyline",
+        .Arc => "arc",
+    }
+}
+
+/// from_name returns the mode with this name in saved shots.
+pub fn TrackMode.from_name(name: str) -> Option<TrackMode> {
+    for mode in [TrackMode.Polyline, TrackMode.Arc] {
+        if mode.name() == name { return .Some(mode) }
+    }
+    .None
+}
+
+/// name returns the mode's name in saved shots.
+pub fn AimMode.name(mode: AimMode) -> str {
+    match mode {
+        .Target => "target",
+        .Tangent => "tangent",
+        .Fixed => "fixed",
+    }
+}
+
+/// from_name returns the mode with this name in saved shots.
+pub fn AimMode.from_name(name: str) -> Option<AimMode> {
+    for mode in [AimMode.Target, AimMode.Tangent, AimMode.Fixed] {
+        if mode.name() == name { return .Some(mode) }
+    }
+    .None
+}
+
+/// name returns the anchor's name in saved shots.
+pub fn Anchor.name(anchor: Anchor) -> str {
+    match anchor {
+        .Origin => "origin",
+        .Pelvis => "pelvis",
+        .Chest => "chest",
+        .Head => "head",
+    }
+}
+
+/// from_name returns the anchor with this name in saved shots.
+pub fn Anchor.from_name(name: str) -> Option<Anchor> {
+    for anchor in [Anchor.Origin, Anchor.Pelvis, Anchor.Chest, Anchor.Head] {
+        if anchor.name() == name { return .Some(anchor) }
+    }
+    .None
+}
+
+/// name returns the kind's name in saved shots.
+pub fn RigKind.name(kind: RigKind) -> str {
+    match kind {
+        .Rail => "rail",
+        .Crane => "crane",
+        .Orbit => "orbit",
+        .Tripod => "tripod",
+    }
+}
+
+/// from_name returns the kind with this name in saved shots.
+pub fn RigKind.from_name(name: str) -> Option<RigKind> {
+    for kind in [RigKind.Rail, RigKind.Crane, RigKind.Orbit, RigKind.Tripod] {
+        if kind.name() == name { return .Some(kind) }
+    }
+    .None
+}
+
+/// progress returns how far along its move a rig is after a fraction `u` of its time, which is held to 0 through 1.
+pub fn RigEase.progress(ease: RigEase, u: f64) -> f64 {
+    if !u.is_finite() { return 0.0 }
+    let t = u.max(0.0).min(1.0)
+    match ease {
+        .Linear => t,
+        .EaseIn => t * t,
+        .EaseOut => 1.0 - (1.0 - t) * (1.0 - t),
+        .EaseInOut => t * t * (3.0 - 2.0 * t),
+    }
+}
+
+/// height returns the anchor's height above the feet of a character at scale 1.
+pub fn Anchor.height(anchor: Anchor) -> f64 {
+    match anchor {
+        .Origin => 0.0,
+        .Pelvis => 36.0,
+        .Chest => 52.0,
+        .Head => 66.0,
+    }
+}
+
+/// label returns the kind's name in the editor.
+pub fn RigKind.label(kind: RigKind) -> str {
+    match kind {
+        .Rail => "Rail / Dolly Track",
+        .Crane => "Crane / Jib",
+        .Orbit => "Orbit",
+        .Tripod => "Tripod Empty",
+    }
+}

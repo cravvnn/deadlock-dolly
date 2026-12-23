@@ -16,7 +16,16 @@ pub struct ShotCamera {
     pub keyframes: Vec<Keyframe> = [],
 }
 
-/// Shot is the camera part of a project: its cameras, their keys, and the cuts between them.
+/// RotationMode selects how a camera turns between two keys.
+@derive(Copy, Eq)
+pub enum RotationMode {
+    /// Shortest turns the shorter way around.
+    Shortest,
+    /// Unwrapped turns through every degree between the authored angles.
+    Unwrapped,
+}
+
+/// Shot is the camera part of a project: its cameras, their keys, the cuts between them, and the rigs that made the keys.
 @derive(Eq)
 pub struct Shot {
     /// keyframes holds the keys of the camera being edited.
@@ -27,6 +36,10 @@ pub struct Shot {
     pub camera_cuts: Vec<CameraCut> = [],
     /// active_camera_id is the camera being edited.
     pub active_camera_id: u64 = 0,
+    /// camera_rigs lists the parametric rigs, which stay editable after they compile to keys.
+    pub camera_rigs: Vec<CameraRig> = [],
+    /// rotation_mode selects how the camera turns between keys.
+    pub rotation_mode: RotationMode = RotationMode.Shortest,
     /// start_tick is the replay tick at shot time zero.
     pub start_tick: u64 = 0,
     /// tick_rate is the number of replay ticks in a second.
@@ -91,12 +104,16 @@ pub fn Shot.with_active_camera(shot: Shot, cam_id: u64) -> Shot fails { CameraEr
     next
 }
 
-/// validate checks the shot's clock, keys, cameras, and cuts.
+/// validate checks the shot's clock, keys, cameras, cuts, and rigs.
 pub fn Shot.validate(shot: Shot) fails { CameraError } {
+    // Check the clock.
     check_finite(shot.tick_rate, "Tick rate")?
     if shot.tick_rate <= 0.0 { fail invalid("Tick rate must be positive") }
+
+    // Check what the shot holds.
     validate_keyframes(shot.keyframes)?
     validate_cameras(shot)?
+    validate_rigs(shot.camera_rigs)?
 }
 
 /// validate_cameras checks that the cameras are ordered, named, and keep their keys in one place.

@@ -1,0 +1,26 @@
+namespace dolly_camera
+
+/// source_label describes what places one camera key.
+priv fn source_label(source: CameraSource) -> str {
+    let .Attach(attach) = source else { return "Free path" }
+    let point = match attach.point {
+        .Eyes => "Eyes",
+        .Weapon => "Weapon",
+        .Bone(name) => "Bone ${name}",
+    }
+    "Attach — ${hero_name(attach.model)}, ${point}"
+}
+
+/// camera_summary describes what places a camera's keys in one line.
+pub fn camera_summary(keys: [Keyframe]) -> str {
+    // Collect the different sources in order.
+    let sources: Vec<str> = []
+    for key in keys {
+        let label = source_label(key.source)
+        if !sources.contains(label) { sources.push(label) }
+    }
+
+    // Name up to two of them.
+    if sources.is_empty() { return "Free path" }
+    if sources.len() <= 2 { std.text.join(sources, " / ") } else { "${sources.len()} camera sources · ${keys.len()} keys" }
+}

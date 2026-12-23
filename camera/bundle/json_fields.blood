@@ -1,0 +1,26 @@
+namespace dolly_camera
+
+/// json_number returns the value of a number, which may be infinite when the text is out of range.
+priv fn json_number(value: std.json.Value) -> Option<f64> {
+    if value is .Number { value: number } { .Some(std.num.parse_f64(number.text) ?? std.f64.NAN) } else { .None }
+}
+
+/// json_integer_text returns the digits of a whole number written without a fraction or an exponent.
+priv fn json_integer_text(value: std.json.Value) -> Option<str> {
+    let .Number { value: number } = value else { return .None }
+    if number.text.contains(".") || number.text.contains("e") || number.text.contains("E") { return .None }
+    .Some(if number.text == "-0" { "0" } else { number.text.clone() })
+}
+
+/// json_integer returns a whole number that fits 64 bits.
+priv fn json_integer(value: std.json.Value) -> Option<i64> {
+    let .Some(text) = json_integer_text(value) else { return .None }
+    let parsed: Option<i64> = try std.num.parse_i64(text)
+    parsed
+}
+
+/// required_member returns an object's member, or fails when it is missing.
+priv fn required_member(value: std.json.Value, key: str, label: str) -> view std.json.Value fails { CameraError } {
+    let .Some(member) = value.get_view(key) else { fail invalid("${label} is missing ${key}") }
+    member
+}

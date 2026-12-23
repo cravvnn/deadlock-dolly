@@ -1,0 +1,129 @@
+namespace dolly_camera
+
+/// MATRIX_TOLERANCE is how far a matrix entry may be from its exact value.
+priv const MATRIX_TOLERANCE: f64 = 0.001
+/// PLACE_TOLERANCE is how far the view's translation may be from the camera's position in game units.
+priv const PLACE_TOLERANCE: f64 = 0.05
+/// F32_EPSILON is the relative precision of the numbers that the game stores.
+priv const F32_EPSILON: f64 = 0.00000011920928955078125
+
+/// is_close reports whether two finite numbers agree within a tolerance that grows with their size.
+priv fn is_close(a: f64, b: f64, tolerance: f64) -> bool {
+    a.is_finite() && b.is_finite() && (a - b).abs() <= tolerance * a.abs().max(b.abs()).max(1.0)
+}
+
+/// projection_issue returns what is wrong with a record's projection, or empty text.
+priv fn projection_issue(record: CameraRecord, width: i64, height: i64) -> str {
+    // Depth must not depend on the place in the image.
+    let p = record.projection
+    for index in [1u64, 3, 4, 7, 8, 9, 12, 13] { if !is_close(p[index], 0.0, MATRIX_TOLERANCE) { return "projection is oblique or malformed" } }
+
+    // Jitter may move the image by at most one pixel.
+    let limit = 2.0 * p[14].abs() * (1.0 + 4.0 * F32_EPSILON)
+    if !(p[2].abs() * width.to_f64() <= limit && p[6].abs() * height.to_f64() <= limit) { return "projection jitter exceeds one depth pixel" }
+    if p[0] == 0.0 || p[5] == 0.0 { return "projection scale is zero" }
+
+    // The stored inverse must undo the depth block.
+    let z = record.inverse_z
+    let is_inverse = is_close(p[10] * z[0] + p[11] * z[2], 1.0, MATRIX_TOLERANCE) && is_close(p[10] * z[1] + p[11] * z[3], 0.0, MATRIX_TOLERANCE)
+        && is_close(p[14] * z[0] + p[15] * z[2], 0.0, MATRIX_TOLERANCE) && is_close(p[14] * z[1] + p[15] * z[3], 1.0, MATRIX_TOLERANCE)
+    if is_inverse { "" } else { "inverse_z does not invert the projection" }
+}
+
+/// view_issue returns what is wrong with a record's view, or empty text.
+priv fn view_issue(seen: BundleView) -> str {
+    // The last column must be that of an affine matrix.
+    let m = seen.matrix
+    let is_affine = is_close(m[3], 0.0, MATRIX_TOLERANCE) && is_close(m[7], 0.0, MATRIX_TOLERANCE) && is_close(m[11], 0.0, MATRIX_TOLERANCE)
+        && is_close(m[15], 1.0, MATRIX_TOLERANCE)
+    if !is_affine { return "view is not an affine matrix" }
+
+    // The axes must be at right angles and of length one.
+    let axes = [Vec3 { x: m[0], y: m[4], z: m[8] }, Vec3 { x: m[1], y: m[5], z: m[9] }, Vec3 { x: m[2], y: m[6], z: m[10] }]
+    for first in 0..3 {
+        for second in 0..3 {
+            let expected = if first == second { 1.0 } else { 0.0 }
+            if !is_close(axes[first].dot(axes[second]), expected, MATRIX_TOLERANCE) { return "view axes are not orthonormal" }
+        }
+    }
+
+    // The named axes and the position must repeat what the matrix says.
+    let up = [seen.up.x, seen.up.y, seen.up.z]
+    let forward = [seen.forward.x, seen.forward.y, seen.forward.z]
+    let upward = [axes[1].x, axes[1].y, axes[1].z]
+    let backward = [axes[2].x, axes[2].y, axes[2].z]
+    for axis in 0..3 {
+        let agrees = is_close(up[axis], upward[axis], MATRIX_TOLERANCE) && is_close(forward[axis], -backward[axis], MATRIX_TOLERANCE)
+        if !agrees { return "up/forward disagree with the view axes" }
+        if (m[12 + axis] + axes[axis].dot(seen.position)).abs() > PLACE_TOLERANCE { return "view translation does not match the position" }
+    }
+    ""
+}
+
+/// count_issues returns the ways in which a bundle's header contradicts its records.
+priv fn count_issues(bundle: CameraBundle) -> Vec<str> {
+    // Compare the counts.
+    let issues: Vec<str> = []
+    let count = bundle.records.len().to_i64()
+    if bundle.complete && (count == 0 || bundle.frames != count) { issues.push("complete bundle does not match its record count") }
+    if !bundle.complete && count > bundle.frames { issues.push("more records than frames") }
+
+    // Only an incomplete bundle has a reason.
+    if bundle.complete && !bundle.partial_reason.is_empty() { issues.push("complete bundle carries a partial_reason") }
+    if !bundle.complete && bundle.partial_reason.is_empty() { issues.push("incomplete bundle has no partial_reason") }
+    issues
+}
+
+/// validate returns every way in which the bundle contradicts itself, or nothing when it is sound.
+/// `requires_complete` also reports a bundle that stopped early.
+pub fn CameraBundle.validate(bundle: CameraBundle, requires_complete: bool) -> Vec<str> {
+    // Check the records in order.
+    let issues = count_issues(bundle)
+    let expected_frame: i64 = 0
+    let previous_sample: Option<i64> = .None
+    let partial: u64 = 0
+    for record in bundle.records {
+        // Frames follow each other and samples only grow.
+        let owner = "record ${record.frame}"
+        if record.frame != expected_frame { issues.push("${owner}: frame index is not sequential") }
+        expected_frame = record.frame.wrapping_add(1)
+        if previous_sample is .Some(previous) { if record.sample <= previous { issues.push("${owner}: sample is not strictly increasing") } }
+        previous_sample = .Some(record.sample)
+
+        // The matrices agree with each other.
+        let found = projection_issue(record, bundle.width, bundle.height)
+        if !found.is_empty() { issues.push("${owner}: ${found}") }
+        let seen_issue = if record.view is .Some(seen) { view_issue(seen) } else { "" }
+        if !seen_issue.is_empty() { issues.push("${owner}: ${seen_issue}") }
+        if record.view.is_none() { partial += 1 }
+    }
+
+    // Check that nothing is missing.
+    if bundle.complete && partial > 0 { issues.push("${partial} projection-only record(s) in a complete bundle") }
+    if requires_complete && !bundle.complete { issues.push("bundle is not complete") }
+    issues
+}
+
+/// manifest_integer returns the digits of a manifest's whole member, or empty text when it has none.
+priv fn manifest_integer(manifest: std.json.Value, key: str) -> str {
+    let .Some(member) = manifest.get_view(key) else { return "" }
+    json_integer_text(member) ?? ""
+}
+
+/// compare_manifest returns every way in which the bundle disagrees with its take's depth manifest.
+pub fn CameraBundle.compare_manifest(bundle: CameraBundle, manifest: std.json.Value) -> Vec<str> {
+    // Compare how much was recorded.
+    if !manifest.is_object() { return ["manifest is not an object"] }
+    let issues: Vec<str> = []
+    let frames = manifest_integer(manifest, "frames")
+    if !frames.is_empty() && frames != "${bundle.frames}" { issues.push("frame count differs from the manifest (${bundle.frames} vs ${frames})") }
+    let finished = if manifest.get_view("complete") is .Some(member) { member.as_bool() ?? false } else { false }
+    if finished && !bundle.complete { issues.push("bundle is not complete for a completed take") }
+
+    // Compare the image sizes, where zero means unknown.
+    let width = manifest_integer(manifest, "width")
+    let height = manifest_integer(manifest, "height")
+    if !width.is_empty() && width != "0" && width != "${bundle.width}" { issues.push("width differs from the manifest") }
+    if !height.is_empty() && height != "0" && height != "${bundle.height}" { issues.push("height differs from the manifest") }
+    issues
+}
