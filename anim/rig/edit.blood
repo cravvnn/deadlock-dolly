@@ -1,0 +1,106 @@
+namespace dolly_anim.rig
+
+/// with_mode returns the pose with the mode stated. Every edit stays.
+pub fn Pose.with_mode(pose: Pose, mode: Mode) -> Pose fails { RigError } { (Pose { stated_mode: .Some(mode), ..pose.clone() }).checked()? }
+
+/// with_control returns the pose with a control set to a value, which is clamped to its range. Zero removes it.
+pub fn Pose.with_control(pose: Pose, control: Control, degrees: f64) -> Pose fails { RigError } {
+    let out = pose.clone()
+    out.controls[control.index()] = clamped(degrees, control.range(), "Pose control")?
+    out.checked()?
+}
+
+/// with_bone returns the pose with the override of one bone set and its angles clamped. Zero angles remove it.
+pub fn Pose.with_bone(pose: Pose, key: BoneKey, angles: dolly_anim.cinema.Angles) -> Pose fails { RigError } {
+    // Clamp the angles, and check that a new bone still fits.
+    let out = pose.checked()?
+    put_bone(mut out.bones, BonePose { key, angles: clamped_angles(angles)? })
+    if out.bones.len() > MAX_BONES { fail invalid("A character can override at most $MAX_BONES bones") }
+    out.checked()?
+}
+
+/// clamped_angles returns the angles of a bone moved into range.
+priv fn clamped_angles(angles: dolly_anim.cinema.Angles) -> dolly_anim.cinema.Angles fails { RigError } {
+    dolly_anim.cinema.Angles {
+        pitch: clamped(angles.pitch, BONE_ANGLE, "Bone angle")?,
+        yaw: clamped(angles.yaw, BONE_ANGLE, "Bone angle")?,
+        roll: clamped(angles.roll, BONE_ANGLE, "Bone angle")?,
+    }
+}
+
+/// with_clip returns the pose with another clip, or without one.
+pub fn Pose.with_clip(pose: Pose, clip: Option<Clip>) -> Pose fails { RigError } {
+    let out = pose.clone()
+    out.clip = if clip is .Some(next) { .Some(checked_clip(next, "Rig clip")?) } else { .None }
+    out.checked()?
+}
+
+/// with_cloth returns the pose with other cloth settings, each clamped to its range.
+pub fn Pose.with_cloth(pose: Pose, cloth: Cloth) -> Pose fails { RigError } { (Pose { cloth: checked_cloth(cloth, "Rig cloth")?, ..pose.clone() }).checked()? }
+
+/// with_details returns the pose with the eight values of one detail group replaced.
+pub fn Pose.with_details(pose: Pose, group: DetailGroup, values: [i32; 8]) -> Pose fails { RigError } {
+    (Pose { details: pose.details.with_group(group, values)?, ..pose.clone() }).checked()?
+}
+
+/// with_limb returns the pose with a limb pinned to a target, or free. The roll is clamped to its range.
+pub fn Pose.with_limb(pose: Pose, limb: Limb, pin: Option<LimbPin>) -> Pose fails { RigError } {
+    let ik = pose.ik.clone()
+    ik.pins[limb.index()] = pin
+    (Pose { ik: checked_ik(ik, "Rig IK")?, ..pose.clone() }).checked()?
+}
+
+/// with_pelvis returns the pose with the pelvis raised or lowered by an offset, which is clamped to its range.
+pub fn Pose.with_pelvis(pose: Pose, offset: f64) -> Pose fails { RigError } {
+    (Pose { ik: checked_ik(LimbIk { pelvis: offset, ..pose.ik.clone() }, "Rig IK")?, ..pose.clone() }).checked()?
+}
+
+/// with_stretch returns the pose with leg stretching on or off.
+pub fn Pose.with_stretch(pose: Pose, stretches: bool) -> Pose fails { RigError } {
+    (Pose { ik: LimbIk { stretches, ..pose.ik.clone() }, ..pose.clone() }).checked()?
+}
+
+/// without_ik returns the pose with every limb free and the pelvis at rest.
+pub fn Pose.without_ik(pose: Pose) -> Pose fails { RigError } { (Pose { ik: LimbIk {}, ..pose.clone() }).checked()? }
+
+/// without_leg_pins returns the pose with both legs free, so that a walking clip can move them.
+/// The pelvis offset goes too, unless an arm is still pinned.
+pub fn Pose.without_leg_pins(pose: Pose) -> Pose fails { RigError } {
+    // A pose without leg pins stays as it is.
+    let ik = pose.ik.clone()
+    if ik.pin(.LegL) is .None && ik.pin(.LegR) is .None { return pose.checked()? }
+
+    // Free the legs.
+    ik.pins[Limb.LegL.index()] = .None
+    ik.pins[Limb.LegR.index()] = .None
+    if ik.pin(.ArmL) is .None && ik.pin(.ArmR) is .None { ik.pelvis = 0.0 }
+    (Pose { ik: move ik, ..pose.clone() }).checked()?
+}
+
+/// with_look returns the pose with another look target.
+pub fn Pose.with_look(pose: Pose, look: LookTarget) -> Pose fails { RigError } { (Pose { look: checked_look(look, "Look target")?, ..pose.clone() }).checked()? }
+
+/// with_mesh_groups returns the pose with other mesh groups shown, or the model's own choice when none.
+pub fn Pose.with_mesh_groups(pose: Pose, mask: Option<u64>) -> Pose fails { RigError } { (Pose { mesh_groups: mask, ..pose.clone() }).checked()? }
+
+/// with_root returns the pose with another root, clamped to its limits.
+pub fn Pose.with_root(pose: Pose, root: Root) -> Pose fails { RigError } { (Pose { root: root.within_limits()?, ..pose.clone() }).checked()? }
+
+/// reset returns the pose without its edits. The mode, cloth, mesh groups and look target stay.
+pub fn Pose.reset(pose: Pose) -> Pose fails { RigError } {
+    (Pose { stated_mode: pose.stated_mode, cloth: pose.cloth, mesh_groups: pose.mesh_groups, look: pose.look }).checked()?
+}
+
+/// frozen returns the pose with its clip, controls and overrides replaced by the bones of one frame. Everything else stays.
+pub fn Pose.frozen(pose: Pose, bones: [BonePose]) -> Pose fails { RigError } {
+    // Clear what the frame replaces.
+    if bones.len() > MAX_BONES { fail invalid("A character can override at most $MAX_BONES bones") }
+    let out = pose.clone()
+    out.clip = .None
+    out.controls = [0.0; 16]
+    out.bones = []
+
+    // Take the bones of the frame.
+    for bone in bones { put_bone(mut out.bones, BonePose { key: bone.key, angles: clamped_angles(bone.angles)? }) }
+    out.checked()?
+}

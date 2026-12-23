@@ -1,0 +1,205 @@
+namespace dolly_anim.constraints
+
+/// CONSTRAINT_FIELDS lists the members a saved constraint may have.
+priv const CONSTRAINT_FIELDS: [str; 12] = [
+    "id", "slave_uid", "target_uid", "kind", "target_anchor", "target_bone", "influence", "maintain_offset", "offset_pos", "offset_rot", "muted", "influence_keys",
+]
+/// KEY_FIELDS lists the members a saved influence key may have.
+priv const KEY_FIELDS: [str; 3] = ["time_s", "influence", "easing"]
+
+/// from_json reads the constraints of a saved shot, where null means none.
+pub fn from_json(value: std.json.Value) -> Vec<Constraint> fails { ConstraintError } {
+    // Check the list.
+    if value is .Null { return [] }
+    let .List { items } = value else { fail invalid("Stage constraints must be a list") }
+    if value.len() > MAX_CONSTRAINTS { fail invalid("Stage constraints holds at most $MAX_CONSTRAINTS constraints") }
+
+    // Read each constraint before comparing them.
+    let out: Vec<Constraint> = []
+    for at in 0..value.len() { out.push(read_constraint(items[at], "Stage constraints[$at]")?) }
+    check_totals(out)?
+    out
+}
+
+/// check_members fails unless a value is an object with only known members.
+priv fn check_members(value: std.json.Value, known: [str], label: str) fails { ConstraintError } {
+    // Collect the unknown members in order.
+    let .Object { keys, .. } = value else { fail invalid("$label must be an object") }
+    let unknown: Vec<str> = []
+    for at in 0..value.len() {
+        let name: view str = std.buf.get(keys, at)
+        if !is_listed(known, name) && !is_listed(unknown, name) { unknown.push(name.to_owned()) }
+    }
+    unknown.sort()
+
+    // Name them all.
+    if unknown.len() > 0 { fail invalid("$label has unknown fields: [${std.text.join(["'$name'" for name in unknown], ", ")}]") }
+}
+
+/// is_listed reports whether a list holds a name.
+priv fn is_listed(names: [str], name: str) -> bool {
+    for known in names {
+        if known == name { return true }
+    }
+    false
+}
+
+/// read_uint returns a member's whole number, or a fallback when it is missing.
+priv fn read_uint(value: std.json.Value, key: str, low: i64, fallback: Option<u32>, label: str) -> u32 fails { ConstraintError } {
+    // A number with a fraction or exponent is not an integer.
+    let .Some(member) = value.get_view(key) else {
+        if fallback is .Some(number) { return number }
+        fail invalid("$label $key must be an integer")
+    }
+    let .Number { value: number } = member else { fail invalid("$label $key must be an integer") }
+    if number.text.contains(".") || number.text.contains("e") || number.text.contains("E") { fail invalid("$label $key must be an integer") }
+
+    // One too large for 64 bits is out of range too.
+    let whole = member.as_i64() ?? -1
+    if whole < low || whole > 0xFFFFFFFF { fail invalid("$label $key is out of range") }
+    whole.to_u32()
+}
+
+/// is_true reports whether a member counts as true: any value but null, false, zero and the empty ones.
+priv fn is_true(value: std.json.Value, key: str, fallback: bool) -> bool {
+    let .Some(member) = value.get_view(key) else { return fallback }
+    match member {
+        .Null => false,
+        .Bool { value: flag } => flag,
+        .Number { .. } => dolly_anim.loose_number(member) != 0.0,
+        .Str { value: text } => !text.is_empty(),
+        _ => member.len() > 0,
+    }
+}
+
+/// read_anchor returns the anchor and bone name. An anchor with any other name is the name of a bone.
+priv fn read_anchor(value: std.json.Value, label: str) -> (Anchor, str) fails { ConstraintError } {
+    // Read the name.
+    let name = "origin"
+    if value.get_view("target_anchor") is .Some(member) { name = (member.as_str() ?? "").trim() }
+    if name.is_empty() { fail invalid("$label target_anchor must be a non-empty string") }
+
+    // Only a bone needs the second name.
+    let .Some(anchor) = Anchor.from_name(name) else { return (.Bone, checked_bone(name, "$label target_bone")?) }
+    if anchor != .Bone { return (anchor, "") }
+    let bone = ""
+    if value.get_view("target_bone") is .Some(member) {
+        let .Str { value: text } = member else { fail invalid("$label target_bone must be text") }
+        bone = checked_bone(text, "$label target_bone")?
+    }
+    (.Bone, bone)
+}
+
+/// read_triple returns the three numbers of a member, or zeros when it is missing.
+priv fn read_triple(value: std.json.Value, key: str, label: str) -> [f64; 3] fails { ConstraintError } {
+    let .Some(member) = value.get_view(key) else { return [0.0; 3] }
+    let .Some(numbers) = dolly_anim.triple(member) else { fail invalid("$label $key must hold 3 numbers") }
+    numbers
+}
+
+/// member_number returns a member's number, a fallback when it is missing, or NaN for any other value.
+priv fn member_number(value: std.json.Value, key: str, fallback: f64) -> f64 {
+    if value.get_view(key) is .Some(member) { dolly_anim.loose_number(member) } else { fallback }
+}
+
+/// read_constraint reads one saved constraint. Members that are missing take their defaults.
+priv fn read_constraint(value: std.json.Value, label: str) -> Constraint fails { ConstraintError } {
+    // Read the objects and the kind.
+    check_members(value, CONSTRAINT_FIELDS, label)?
+    let id = read_uint(value, "id", 1, .None, label)?
+    let slave_uid = read_uint(value, "slave_uid", 1, .None, label)?
+    let target_uid = read_uint(value, "target_uid", 0, .Some(0), label)?
+    let kind = Kind.Parent
+    if value.get_view("kind") is .Some(member) {
+        let .Some(known) = Kind.from_name(member.as_str() ?? "") else {
+            fail invalid("$label kind must be one of ('parent', 'point', 'orient', 'aim')")
+        }
+        kind = known
+    }
+
+    // Read the anchor.
+    let (anchor, bone) = read_anchor(value, label)?
+    check_anchor(target_uid, anchor, bone, label)?
+
+    // Read the influence and offsets.
+    let influence = setting(member_number(value, "influence", 1.0), dolly_anim.UNIT, "$label influence")?
+    let offset_position = checked_position(read_triple(value, "offset_pos", label)?, label)?
+    let offset_rotation = checked_rotation(read_triple(value, "offset_rot", label)?, label)?
+    Constraint {
+        id, slave_uid, target_uid, kind, anchor, bone, influence, keeps_offset: is_true(value, "maintain_offset", true), offset_position, offset_rotation,
+        muted: is_true(value, "muted", false), keys: read_keys(value, label)?,
+    }
+}
+
+/// read_keys returns the influence keys of a saved constraint in order of time.
+priv fn read_keys(value: std.json.Value, label: str) -> Vec<InfluenceKey> fails { ConstraintError } {
+    // A missing list holds no keys.
+    let .Some(member) = value.get_view("influence_keys") else { return [] }
+    let .List { items } = member else { fail invalid("$label influence_keys must be a list") }
+
+    // Read each key.
+    let keys: Vec<InfluenceKey> = []
+    for at in 0..member.len() { keys.push(read_key(items[at], "$label influence_keys[$at]")?) }
+    sort_keys(mut keys, label)?
+    keys
+}
+
+/// read_key reads one saved influence key.
+priv fn read_key(value: std.json.Value, label: str) -> InfluenceKey fails { ConstraintError } {
+    // Read the numbers.
+    check_members(value, KEY_FIELDS, label)?
+    let key = checked_key(InfluenceKey { time: member_number(value, "time_s", std.f64.NAN), influence: member_number(value, "influence", std.f64.NAN) }, label)?
+
+    // Read the easing.
+    if value.get_view("easing") is .Some(member) {
+        let .Some(easing) = Easing.from_name(member.as_str() ?? "") else {
+            fail invalid("$label easing must be one of ('linear', 'smooth', 'step')")
+        }
+        key.easing = easing
+    }
+    key
+}
+
+/// to_json returns the saved form of a shot's constraints.
+pub fn to_json(constraints: [Constraint]) -> std.json.Value fails { ConstraintError } {
+    let items: buf<std.json.Value> = std.buf.new()
+    for item in checked(constraints)? { items.push(constraint_value(item)) }
+    std.json.Value.List { items: move items }
+}
+
+/// constraint_value returns the saved form of a constraint. An empty bone name and an empty list of keys are left out.
+priv fn constraint_value(item: Constraint) -> std.json.Value {
+    // Write the objects and the anchor.
+    let out = std.json.object()
+    out.push("id", std.json.Value.from_u64(item.id.to_u64()))
+    out.push("slave_uid", std.json.Value.from_u64(item.slave_uid.to_u64()))
+    out.push("target_uid", std.json.Value.from_u64(item.target_uid.to_u64()))
+    out.push("kind", dolly_anim.text_value(item.kind.name()))
+    out.push("target_anchor", dolly_anim.text_value(item.anchor.name()))
+
+    // Write the influence and offsets.
+    let (at, turn) = (item.offset_position, item.offset_rotation)
+    out.push("influence", std.json.Value.from_f64(item.influence))
+    out.push("maintain_offset", std.json.Value.Bool { value: item.keeps_offset })
+    out.push("offset_pos", dolly_anim.number_list([at.x, at.y, at.z]))
+    out.push("offset_rot", dolly_anim.number_list([turn.pitch, turn.yaw, turn.roll]))
+    out.push("muted", std.json.Value.Bool { value: item.muted })
+
+    // Write the parts that may be empty.
+    if !item.bone.is_empty() { out.push("target_bone", dolly_anim.text_value(item.bone)) }
+    if item.keys.len() > 0 { out.push("influence_keys", keys_value(item.keys)) }
+    std.json.ObjectBuilder.finish(move out)
+}
+
+/// keys_value returns the saved form of influence keys.
+priv fn keys_value(keys: [InfluenceKey]) -> std.json.Value {
+    let items: buf<std.json.Value> = std.buf.new()
+    for key in keys {
+        let out = std.json.object()
+        out.push("time_s", std.json.Value.from_f64(key.time))
+        out.push("influence", std.json.Value.from_f64(key.influence))
+        out.push("easing", dolly_anim.text_value(key.easing.name()))
+        items.push(std.json.ObjectBuilder.finish(move out))
+    }
+    std.json.Value.List { items: move items }
+}

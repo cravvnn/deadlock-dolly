@@ -1,0 +1,77 @@
+namespace dolly_anim.rig
+
+/// ROOT_POSITION is the range of each coordinate of the root offset in units.
+pub const ROOT_POSITION: dolly_anim.Range = dolly_anim.Range { low: -2048.0, high: 2048.0 }
+/// ROOT_ROTATION is the range of each angle of the root rotation in degrees.
+pub const ROOT_ROTATION: dolly_anim.Range = dolly_anim.Range { low: -180.0, high: 180.0 }
+
+/// Root moves the whole skeleton away from the placed object, which itself stays still.
+@derive(Copy, Eq)
+pub struct Root {
+    /// position is the offset in the character's own space.
+    pub position: dolly_anim.cinema.Vec3 = dolly_anim.cinema.Vec3 {},
+    /// rotation is the turn in degrees.
+    pub rotation: dolly_anim.cinema.Angles = dolly_anim.cinema.Angles {},
+}
+
+/// within_limits returns the root with every number moved into range and rounded to four decimals.
+pub fn Root.within_limits(root: Root) -> Root fails { RigError } {
+    let (at, turn) = (root.position, root.rotation)
+    let position = [clamped(at.x, ROOT_POSITION, "Root")?, clamped(at.y, ROOT_POSITION, "Root")?, clamped(at.z, ROOT_POSITION, "Root")?]
+    let rotation = [clamped(turn.pitch, ROOT_ROTATION, "Root")?, clamped(turn.yaw, ROOT_ROTATION, "Root")?, clamped(turn.roll, ROOT_ROTATION, "Root")?]
+    checked_root(position, rotation, "Root")?
+}
+
+/// checked_root returns the root with these numbers, which must be in range, rounded to four decimals.
+priv fn checked_root(position: [f64; 3], rotation: [f64; 3], label: str) -> Root fails { RigError } {
+    let at = root_numbers(position, ROOT_POSITION, "$label root_pos", "2048")?
+    let turn = root_numbers(rotation, ROOT_ROTATION, "$label root_rot", "180")?
+    Root { position: dolly_anim.cinema.Vec3 { x: at[0], y: at[1], z: at[2] }, rotation: dolly_anim.cinema.Angles { pitch: turn[0], yaw: turn[1], roll: turn[2] } }
+}
+
+/// root_numbers returns three numbers, which must lie within a limit of zero, rounded to four decimals.
+priv fn root_numbers(numbers: [f64; 3], range: dolly_anim.Range, label: str, limit: str) -> [f64; 3] fails { RigError } {
+    let out: [f64; 3] = [0.0; 3]
+    for at in 0..3 {
+        check_finite(numbers[at], label)?
+        if !range.contains(numbers[at]) { fail invalid("$label must be within +/-$limit") }
+        out[at] = dolly_anim.rounded(numbers[at], 4)
+    }
+    out
+}
+
+/// read_root reads the root members of a saved pose. A missing or null member is at rest.
+priv fn read_root(value: std.json.Value, label: str) -> Root fails { RigError } {
+    // Read and check the offset before the rotation.
+    let position: [f64; 3] = [0.0; 3]
+    if present(value, "root_pos") is .Some(member) {
+        let .Some(numbers) = dolly_anim.triple(member) else { fail invalid("$label root_pos must hold three numbers") }
+        position = numbers
+    }
+    let root = checked_root(position, [0.0; 3], label)?
+
+    // Read the rotation.
+    if present(value, "root_rot") is .Some(member) {
+        let .Some(numbers) = dolly_anim.triple(member) else { fail invalid("$label root_rot must hold three numbers") }
+        root.rotation = checked_root([0.0; 3], numbers, label)?.rotation
+    }
+    root
+}
+
+/// to_rows returns a row for the offset and a row for the rotation, without the ones at rest.
+pub fn Root.to_rows(root: Root) -> Vec<Row> {
+    // Leave out the parts at rest.
+    let rows: Vec<Row> = []
+    let (at, turn) = (root.position, root.rotation)
+    if at != (dolly_anim.cinema.Vec3 {}) { rows.push(Row { key: ROOT_POSITION_KEY, values: [at.x, at.y, at.z] }) }
+    if turn != (dolly_anim.cinema.Angles {}) { rows.push(Row { key: ROOT_ROTATION_KEY, values: [turn.pitch, turn.yaw, turn.roll] }) }
+    rows
+}
+
+/// mirrored returns the root with left and right exchanged.
+pub fn Root.mirrored(root: Root) -> Root {
+    Root {
+        position: dolly_anim.cinema.Vec3 { y: 0.0 - root.position.y, ..root.position },
+        rotation: dolly_anim.cinema.Angles { pitch: root.rotation.pitch, yaw: 0.0 - root.rotation.yaw, roll: 0.0 - root.rotation.roll },
+    }
+}

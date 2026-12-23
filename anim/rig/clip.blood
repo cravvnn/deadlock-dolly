@@ -1,0 +1,156 @@
+namespace dolly_anim.rig
+
+/// CLIP_SPEED is the range of the playback speed.
+pub const CLIP_SPEED: dolly_anim.Range = dolly_anim.Range { low: 0.25, high: 2.0 }
+/// CLIP_TIME is the range of the start time in seconds.
+pub const CLIP_TIME: dolly_anim.Range = dolly_anim.Range { low: 0.0, high: 3600.0 }
+/// CLIP_FIELDS lists the members a saved clip may have.
+priv const CLIP_FIELDS: [str; 7] = ["path", "clip_id", "time", "speed", "loop", "in_place", "paused"]
+/// CLIP_SUFFIX ends the path of every animation clip.
+priv const CLIP_SUFFIX: str = ".vnmclip_c"
+/// MAX_CLIP_PATH is the longest clip path in bytes.
+priv const MAX_CLIP_PATH: u64 = 255
+/// LOOPING is the clip flag for repeating.
+priv const LOOPING: u32 = 1
+/// IN_PLACE is the clip flag for holding the character in place.
+priv const IN_PLACE: u32 = 2
+/// PAUSED is the clip flag for holding one frame.
+priv const PAUSED: u32 = 4
+
+/// Clip is a stock animation that plays under the controls and bone overrides.
+@derive(Eq)
+pub struct Clip {
+    /// path is the path in the game files, or empty when only the id is known.
+    pub path: str = "",
+    /// id is the hash of the path, which the game looks the clip up by.
+    pub id: u32 = 0,
+    /// time is where the clip starts, or the frame it holds while paused, in seconds.
+    pub time: f64 = 0.0,
+    /// speed scales the playback.
+    pub speed: f64 = 1.0,
+    /// looping reports whether the clip repeats.
+    pub looping: bool = true,
+    /// in_place reports whether the clip leaves the character where it stands.
+    pub in_place: bool = true,
+    /// paused reports whether the clip holds one frame.
+    pub paused: bool = false,
+}
+
+/// clip_path returns the canonical form of a clip path: forward slashes in lower case.
+pub fn clip_path(path: str) -> str fails { RigError } {
+    let text = std.text.lower(path.replace("\\", "/").trim())
+    if !is_clip_path(text) { fail invalid("A clip must be a stock .vnmclip_c path") }
+    text
+}
+
+/// is_clip_path reports whether a text is a canonical clip path.
+priv fn is_clip_path(text: str) -> bool {
+    // Check the length and the places a path may not start from or climb to.
+    if text.len() > MAX_CLIP_PATH || text.len() <= CLIP_SUFFIX.len() || !text.ends_with(CLIP_SUFFIX) { return false }
+    if text.starts_with("/") || text.contains("..") { return false }
+
+    // Check every character.
+    for at in 0..text.len() {
+        let byte = text.byte(at)
+        let is_word = byte >= 'a' && byte <= 'z' || byte >= '0' && byte <= '9' || byte == '_'
+        if !is_word && byte != '.' && byte != '/' && byte != '+' && byte != '-' { return false }
+    }
+    true
+}
+
+/// clip_id returns the id of the clip with a canonical path.
+pub fn clip_id(path: str) -> u32 { hash_name(path) }
+
+/// checked_clip returns a clip with its path in canonical form, its id taken from the path, and its time and speed in range.
+priv fn checked_clip(clip: Clip, label: str) -> Clip fails { RigError } {
+    // Take the id from the path when there is one.
+    let out = clip.clone()
+    if !clip.path.is_empty() {
+        out.path = clip_path(clip.path)?
+        out.id = clip_id(out.path)
+    }
+    if out.id == 0 { fail invalid("$label needs a clip path or a 32-bit clip id") }
+
+    // Bring the numbers into range.
+    out.time = clamped(clip.time, CLIP_TIME, "$label time")?
+    out.speed = dolly_anim.rounded(clamped(clip.speed, CLIP_SPEED, "$label speed")?, 2)
+    out
+}
+
+/// from_json reads the saved form. The label names the clip in error messages.
+pub fn Clip.from_json(value: std.json.Value, label: str) -> Clip fails { RigError } {
+    // Check the shape and find out which clip it is.
+    if !value.is_object() || dolly_anim.first_unknown(value, CLIP_FIELDS) is .Some(_) {
+        fail invalid("$label must hold only ${dolly_anim.listed(CLIP_FIELDS)}")
+    }
+    let clip = Clip {}
+    if present(value, "path") is .Some(path) {
+        let .Str { value: text } = path else { fail invalid("A clip path must be text") }
+        clip.path = clip_path(text)?
+    } else if value.get_view("clip_id") is .Some(id) {
+        let number = id.as_u64() ?? 0
+        if number <= 0xFFFFFFFF { clip.id = number.to_u32() }
+    }
+
+    // Read the numbers, and check them before the flags.
+    if value.get_view("time") is .Some(time) { clip.time = dolly_anim.loose_number(time) }
+    if value.get_view("speed") is .Some(speed) { clip.speed = dolly_anim.loose_number(speed) }
+    let out = checked_clip(clip, label)?
+
+    // Read the flags.
+    out.looping = read_flag(value, "loop", true, "$label loop")?
+    out.in_place = read_flag(value, "in_place", true, "$label in place")?
+    out.paused = read_flag(value, "paused", false, "$label paused")?
+    out
+}
+
+/// to_json returns the saved form. The path is left out when only the id is known.
+pub fn Clip.to_json(clip: Clip) -> std.json.Value {
+    // Write which clip it is.
+    let out = std.json.object()
+    if !clip.path.is_empty() { out.push("path", dolly_anim.text_value(clip.path)) }
+    out.push("clip_id", std.json.Value.from_u64(clip.id.to_u64()))
+
+    // Write how it plays.
+    out.push("time", std.json.Value.from_f64(clip.time))
+    out.push("speed", std.json.Value.from_f64(clip.speed))
+    out.push("loop", std.json.Value.Bool { value: clip.looping })
+    out.push("in_place", std.json.Value.Bool { value: clip.in_place })
+    out.push("paused", std.json.Value.Bool { value: clip.paused })
+    std.json.ObjectBuilder.finish(move out)
+}
+
+/// to_row returns the clip's row. The id travels as two whole numbers, because its bits could spell a NaN in a float.
+pub fn Clip.to_row(clip: Clip) -> Row fails { RigError } {
+    // Collect the flags above the high half of the id.
+    let ready = checked_clip(clip, "Rig clip")?
+    let flags: u32 = 0
+    if ready.looping { flags |= LOOPING }
+    if ready.in_place { flags |= IN_PLACE }
+    if ready.paused { flags |= PAUSED }
+
+    // Put the speed in hundredths above the low half.
+    let hundredths = dolly_anim.rounded(ready.speed * 100.0, 0).to_u32()
+    Row { key: CLIP_KEY, values: [(ready.id >> 16 | flags << 16).to_f64(), (ready.id & 0xFFFF | hundredths << 16).to_f64(), ready.time] }
+}
+
+/// from_row reads a clip row. The path is not part of it.
+pub fn Clip.from_row(row: Row) -> Clip fails { RigError } {
+    // Check each value before splitting it.
+    for value in row.values {
+        if !value.is_finite() || value < 0.0 { fail invalid("Rig clip row is not finite") }
+    }
+    if !is_whole(row.values[0], 524288.0) || !is_whole(row.values[1], 16777216.0) || row.values[2] > CLIP_TIME.high {
+        fail invalid("Rig clip row is out of range")
+    }
+
+    // Split the halves of the id from the flags and the speed.
+    let (high, low) = (row.values[0].to_u32(), row.values[1].to_u32())
+    let (flags, hundredths) = (high >> 16, low >> 16)
+    let id = (high & 0xFFFF) << 16 | low & 0xFFFF
+    if id == 0 || hundredths < 25 || hundredths > 200 { fail invalid("Rig clip row is out of range") }
+    Clip {
+        id, time: row.values[2], speed: hundredths.to_f64() / 100.0,
+        looping: flags & LOOPING != 0, in_place: flags & IN_PLACE != 0, paused: flags & PAUSED != 0,
+    }
+}

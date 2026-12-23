@@ -16,14 +16,29 @@ pub fn Range.contains(range: Range, value: f64) -> bool { value >= range.low && 
 pub fn Range.text(range: Range) -> str {
     // Write both ends without trailing zeros.
     let out = "between "
-    std.text.push_f64_shortest_compact(mut out, range.low)
+    push_limit(mut out, range.low)
     out.push(" and ")
-    std.text.push_f64_shortest_compact(mut out, range.high)
+    push_limit(mut out, range.high)
     out
+}
+
+/// push_limit appends one end of a range. A million is written as 1e+06.
+priv fn push_limit(mut out: str, value: f64) {
+    if value.abs() >= 1000000.0 { out.push(std.text.fmt_f64_sci(value, 0)) } else { std.text.push_f64_shortest_compact(mut out, value) }
 }
 
 /// UNIT is the range from zero to one.
 pub const UNIT: Range = Range { low: 0.0, high: 1.0 }
+
+/// listed joins names with commas.
+pub fn listed(names: [str]) -> str {
+    let out = ""
+    for at in 0..names.len() {
+        if at > 0 { out.push(", ") }
+        out.push(names[at])
+    }
+    out
+}
 
 /// first_unknown returns the alphabetically first member of an object that is not in `known`.
 pub fn first_unknown(value: std.json.Value, known: [str]) -> Option<str> {
@@ -50,6 +65,22 @@ priv fn is_listed(names: [str], name: str) -> bool {
 pub fn number_of(value: std.json.Value) -> Option<f64> {
     let .Number { value: number } = value else { return .None }
     .Some(std.num.parse_f64(number.text) ?? std.f64.INFINITY)
+}
+
+/// loose_number returns the value of a JSON number, or NaN for any other value.
+pub fn loose_number(value: std.json.Value) -> f64 { number_of(value) ?? std.f64.NAN }
+
+/// triple returns the three numbers of a JSON list, with NaN for an element that is not a number, or none for any other value.
+pub fn triple(value: std.json.Value) -> Option<[f64; 3]> {
+    let .List { items } = value else { return .None }
+    if value.len() != 3 { return .None }
+    .Some([loose_number(items[0]), loose_number(items[1]), loose_number(items[2])])
+}
+
+/// rounded rounds a number to a count of decimals, resolving exact ties to the even digit. It never returns negative zero.
+pub fn rounded(value: f64, decimals: u64) -> f64 {
+    if !value.is_finite() { return value }
+    (std.num.parse_f64(std.text.fmt_f64_fixed_ties_even(value, decimals)) ?? value) + 0.0
 }
 
 /// is_triple reports whether a value is a JSON list of three elements.

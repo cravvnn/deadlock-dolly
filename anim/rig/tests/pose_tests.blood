@@ -1,0 +1,269 @@
+namespace dolly_anim.rig
+
+/// REFUSALS pairs saved poses with the reference's error text. The text after "Rig pose " is left out.
+priv const REFUSALS: [(str, str); 66] = [
+    ("[]", "FIELDS"),
+    ("{\"body\":{}}", "FIELDS"),
+    ("{\"preset\":\"tpose\"}", "Rig pose preset must be one of bind, idle"),
+    ("{\"preset\":null}", "Rig pose preset must be one of bind, idle"),
+    ("{\"controls\":null}", "Rig pose controls and bones must be objects"),
+    ("{\"controls\":{\"nose\":1}}", "Rig pose has an unknown control: nose"),
+    ("{\"controls\":{\"head_yaw\":81}}", "Rig pose head_yaw must be between -80 and 80"),
+    ("{\"controls\":{\"head_yaw\":true}}", "Rig pose head_yaw must be a finite number"),
+    ("{\"controls\":{\"spine_bend\":1e400}}", "Rig pose spine_bend must be a finite number"),
+    ("{\"bones\":{\"0a3c12ef\":[1,2,3]}}", "Rig pose has an invalid bone key"),
+    ("{\"bones\":{\"9A3C12EF\":[1,2,3]}}", "Rig pose has an invalid bone key"),
+    ("{\"bones\":{\"9a3c12ef\":[1,2]}}", "Rig pose bone 9a3c12ef must be pitch, yaw and roll"),
+    ("{\"bones\":{\"9a3c12ef\":[1,\"a\",3]}}", "Rig pose bone 9a3c12ef must be a finite number"),
+    ("{\"bones\":{\"9a3c12ef\":[1,2,181]}}", "Rig pose bone angles must be within +/-180"),
+    ("{\"clip\":[]}", "Rig pose clip must hold only path, clip_id, time, speed, loop, in_place, paused"),
+    ("{\"clip\":{\"path\":\"x/../y.vnmclip_c\"}}", "A clip must be a stock .vnmclip_c path"),
+    ("{\"clip\":{\"path\":\"/y.vnmclip_c\"}}", "A clip must be a stock .vnmclip_c path"),
+    ("{\"clip\":{\"path\":\".vnmclip_c\"}}", "A clip must be a stock .vnmclip_c path"),
+    ("{\"clip\":{\"path\":3}}", "A clip path must be text"),
+    ("{\"clip\":{\"clip_id\":0}}", "Rig pose clip needs a clip path or a 32-bit clip id"),
+    ("{\"clip\":{\"clip_id\":4294967296}}", "Rig pose clip needs a clip path or a 32-bit clip id"),
+    ("{\"clip\":{\"clip_id\":7.0}}", "Rig pose clip needs a clip path or a 32-bit clip id"),
+    ("{\"clip\":{\"clip_id\":7,\"time\":\"a\"}}", "Rig pose clip time must be a finite number"),
+    ("{\"clip\":{\"clip_id\":7,\"speed\":null}}", "Rig pose clip speed must be a finite number"),
+    ("{\"clip\":{\"clip_id\":7,\"loop\":1}}", "Rig pose clip loop must be true or false"),
+    ("{\"clip\":{\"clip_id\":7,\"name\":1}}", "Rig pose clip must hold only path, clip_id, time, speed, loop, in_place, paused"),
+    ("{\"cloth\":{\"enabled\":1}}", "Rig pose cloth enabled must be true or false"),
+    ("{\"cloth\":{\"wind\":\"a\"}}", "Rig pose cloth wind must be a finite number"),
+    ("{\"cloth\":{\"colour\":1}}", "Rig pose cloth must hold only enabled, freeze, tails, stiffness, damping, gravity, wind"),
+    ("{\"hands\":{\"curl_r\":101}}", "Rig pose curl_r must be a whole number between -30 and 100"),
+    ("{\"hands\":{\"curl_r\":2.5}}", "Rig pose curl_r must be a whole number between -30 and 100"),
+    ("{\"hands\":{\"preset_r\":\"wave\"}}", "Rig pose preset_r must be one of none, relax, fist, grip, point, open"),
+    ("{\"hands\":{\"smile\":10}}", "Rig pose hands must hold only preset_l, curl_l, spread_l, thumb_l, preset_r, curl_r, spread_r, thumb_r"),
+    ("{\"face\":{\"look_at\":2}}", "Rig pose look_at must be a whole number between 0 and 1"),
+    ("{\"face\":{\"blink\":true}}", "Rig pose blink must be a finite number"),
+    ("{\"extras\":[1]}", "Rig pose extras must hold only krill_yaw, krill_pitch, krill_arms, krill_bend, wing_flap, wing_fold, tail_curl, tail_sway"),
+    ("{\"face_expr\":{\"preset\":\"grin\"}}", "Rig pose preset must be one of none, happy, angry, sad, surprised, smirk, focused, shout, wink"),
+    ("{\"face_expr\":{\"preset\":9}}", "Rig pose preset must be a whole number between 0 and 8"),
+    ("{\"face_expr\":{\"preset\":true}}", "Rig pose preset must be a finite number"),
+    ("{\"face_lr\":{\"cheek_l\":-1}}", "Rig pose cheek_l must be a whole number between 0 and 100"),
+    ("{\"ik\":[1]}", "Rig pose IK must hold only arm_l, arm_r, leg_l, leg_r, pelvis_z, stretch"),
+    ("{\"ik\":{\"leg_x\":1}}", "Rig pose IK must hold only arm_l, arm_r, leg_l, leg_r, pelvis_z, stretch"),
+    ("{\"ik\":{\"arm_l\":{\"roll\":4}}}", "Rig pose IK arm_l must hold a target and a roll"),
+    ("{\"ik\":{\"arm_l\":5}}", "Rig pose IK arm_l must hold a target and a roll"),
+    ("{\"ik\":{\"arm_l\":{\"target\":[0,0]}}}", "Rig pose IK arm_l target must be x, y and z"),
+    ("{\"ik\":{\"arm_l\":{\"target\":[0,0,4097]}}}", "Rig pose IK arm_l target must be within +/-4096 units"),
+    ("{\"ik\":{\"arm_l\":{\"target\":[0,null,0]}}}", "Rig pose IK arm_l target must be a finite number"),
+    ("{\"ik\":{\"arm_l\":{\"target\":[0,0,0],\"roll\":\"a\"}}}", "Rig pose IK arm_l roll must be a finite number"),
+    ("{\"ik\":{\"pelvis_z\":true}}", "Rig pose IK pelvis height must be a finite number"),
+    ("{\"ik\":{\"stretch\":null}}", "Rig pose IK stretch must be true or false"),
+    ("{\"mesh_group_mask\":-1}", "Rig pose mesh_group_mask must be a whole number from 0 to 2^64-1"),
+    ("{\"mesh_group_mask\":18446744073709551616}", "Rig pose mesh_group_mask must be a whole number from 0 to 2^64-1"),
+    ("{\"mesh_group_mask\":1.0}", "Rig pose mesh_group_mask must be a whole number from 0 to 2^64-1"),
+    ("{\"look_target\":{\"mode\":\"sun\"}}", "Rig pose look target must be the camera, a placed object or a world point"),
+    ("{\"look_target\":\"camera\"}", "Rig pose look target must be the camera, a placed object or a world point"),
+    ("{\"look_target\":{\"mode\":\"camera\",\"uid\":1}}", "Rig pose look target camera mode takes no other fields"),
+    ("{\"look_target\":{\"mode\":\"object\"}}", "Rig pose look target object needs a placed object's uid"),
+    ("{\"look_target\":{\"mode\":\"object\",\"uid\":0}}", "Rig pose look target object needs a placed object's uid"),
+    ("{\"look_target\":{\"mode\":\"object\",\"uid\":1,\"pos\":2}}", "Rig pose look target object needs a placed object's uid"),
+    ("{\"look_target\":{\"mode\":\"point\",\"pos\":[1,2]}}", "Rig pose look target point needs x, y and z"),
+    ("{\"look_target\":{\"mode\":\"point\",\"pos\":[1,2,true]}}", "Rig pose look target point must be a finite number"),
+    ("{\"look_target\":{\"mode\":\"point\",\"pos\":[2e6,0,0]}}", "Rig pose look target point is outside the reviewed range"),
+    ("{\"root_pos\":\"up\"}", "Rig pose root_pos must hold three numbers"),
+    ("{\"root_pos\":[3000,0,0]}", "Rig pose root_pos must be within +/-2048"),
+    ("{\"root_rot\":[0,181,0]}", "Rig pose root_rot must be within +/-180"),
+    ("{\"root_rot\":[0,\"a\",0]}", "Rig pose root_rot must be a finite number"),
+]
+
+/// SMALL holds saved poses, the reference's saved form of each, and that form when the pose comes from an old shot.
+priv const SMALL: [(str, str, str); 12] = [
+    ("{}", "{}", "same"),
+    ("{\"preset\":\"bind\"}", "{}", "same"),
+    ("{\"preset\":\"bind\",\"mesh_group_mask\":0}", "{\"preset\":\"bind\",\"mesh_group_mask\":0}", "same"),
+    ("{\"preset\":\"bind\",\"controls\":{\"head_yaw\":0}}", "{}", "same"),
+    ("{\"clip\":{\"clip_id\":4294967295,\"time\":-3,\"speed\":9,\"loop\":null}}",
+     "{\"clip\":{\"clip_id\":4294967295,\"time\":0.0,\"speed\":2.0,\"loop\":true,\"in_place\":true,\"paused\":false}}",
+     "{\"preset\":\"idle\",\"clip\":{\"clip_id\":4294967295,\"time\":0.0,\"speed\":2.0,\"loop\":true,\"in_place\":true,\"paused\":false}}"),
+    ("{\"look_target\":{\"mode\":\"object\",\"uid\":74565}}",
+     "{\"look_target\":{\"mode\":\"object\",\"uid\":74565}}",
+     "{\"preset\":\"idle\",\"look_target\":{\"mode\":\"object\",\"uid\":74565}}"),
+    ("{\"look_target\":{\"mode\":\"camera\"}}", "{}", "same"),
+    ("{\"cloth\":{\"tails\":true}}",
+     "{\"cloth\":{\"enabled\":true,\"freeze\":false,\"tails\":true,\"stiffness\":0.45,\"damping\":0.65,\"gravity\":0.55,\"wind\":0.5}}",
+     "{\"preset\":\"idle\",\"cloth\":{\"enabled\":true,\"freeze\":false,\"tails\":true,\"stiffness\":0.45,\"damping\":0.65,\"gravity\":0.55,\"wind\":0.5}}"),
+    ("{\"ik\":{\"stretch\":false,\"arm_l\":null}}", "{}", "same"),
+    ("{\"ik\":{\"pelvis_z\":-8,\"stretch\":true}}",
+     "{\"ik\":{\"pelvis_z\":-8.0,\"stretch\":true}}",
+     "{\"preset\":\"idle\",\"ik\":{\"pelvis_z\":-8.0,\"stretch\":true}}"),
+    ("{\"face\":{\"look_at\":true},\"hands\":{},\"extras\":null}", "{\"face\":{\"look_at\":true}}", "{\"preset\":\"idle\",\"face\":{\"look_at\":true}}"),
+    ("{\"bones\":{\"b2694bc3\":[-0.0,1,0]}}", "{\"bones\":{\"b2694bc3\":[-0.0,1.0,0.0]}}", "{\"preset\":\"idle\",\"bones\":{\"b2694bc3\":[-0.0,1.0,0.0]}}"),
+]
+
+/// full_input returns a saved pose that uses every part, before it is brought into its saved form.
+priv fn full_input() -> str {
+    std.text.join([
+        "{\"preset\":\"idle\",\"clip\":{\"path\":\"models\\\\Heroes_WIP/abrams/clips/hideout_stand_idle.vnmclip_c\",\"time\":1.25,\"speed\":1.237,\"in_place\":fals",
+        "e},\"cloth\":{\"freeze\":true,\"stiffness\":0.805,\"wind\":9},\"hands\":{\"preset_l\":\"point\",\"curl_l\":100,\"thumb_l\":85,\"spread_r\":-30},\"face\":{",
+        "\"look_at\":1,\"head_follow\":60,\"eye_yaw\":-40,\"smile\":-100,\"jaw\":0},\"extras\":{\"krill_yaw\":-60,\"tail_sway\":25},\"face_expr\":{\"preset\":4,\"s",
+        "trength\":100,\"jaw_side\":-12},\"face_lr\":{\"blink_delta\":50,\"cheek_l\":70,\"cheek_r\":10},\"ik\":{\"pelvis_z\":-16.04,\"leg_r\":{\"target\":[1,-6,4.1",
+        "23456],\"roll\":12.345},\"arm_l\":{\"target\":[3,16,38]},\"stretch\":true},\"mesh_group_mask\":18446744073709551615,\"look_target\":{\"mode\":\"point\",\"",
+        "pos\":[5.5,-6,7]},\"root_pos\":[12.5,-3,4e-05],\"root_rot\":[0,90,-15.00005],\"controls\":{\"knee_l\":20,\"head_yaw\":25.5,\"arm_l_raise\":-30,\"head_roll",
+        "\":0},\"bones\":{\"d4b652a1\":[5,-10.5,20],\"b2694bc3\":[-180,0,0.25],\"80000001\":[0,0,0]}}",
+    ], "")
+}
+
+/// full_json returns the reference's saved form of the full pose.
+priv fn full_json() -> str {
+    std.text.join([
+        "{\"preset\":\"idle\",\"clip\":{\"path\":\"models/heroes_wip/abrams/clips/hideout_stand_idle.vnmclip_c\",\"clip_id\":2746886248,\"time\":1.25,\"speed\":1.2",
+        "4,\"loop\":true,\"in_place\":false,\"paused\":false},\"cloth\":{\"enabled\":true,\"freeze\":true,\"tails\":false,\"stiffness\":0.81,\"damping\":0.65,\"gra",
+        "vity\":0.55,\"wind\":2.0},\"hands\":{\"preset_l\":\"point\",\"curl_l\":100,\"thumb_l\":85,\"spread_r\":-30},\"face\":{\"look_at\":true,\"head_follow\":60,",
+        "\"eye_yaw\":-40,\"smile\":-100},\"extras\":{\"krill_yaw\":-60,\"tail_sway\":25},\"face_expr\":{\"preset\":\"surprised\",\"strength\":100,\"jaw_side\":-12}",
+        ",\"face_lr\":{\"blink_delta\":50,\"cheek_l\":70,\"cheek_r\":10},\"ik\":{\"arm_l\":{\"target\":[3.0,16.0,38.0],\"roll\":0.0},\"leg_r\":{\"target\":[1.0,-6.",
+        "0,4.1235],\"roll\":12.3},\"pelvis_z\":-16.0,\"stretch\":true},\"mesh_group_mask\":18446744073709551615,\"look_target\":{\"mode\":\"point\",\"pos\":[5.5,-6",
+        ".0,7.0]},\"root_pos\":[12.5,-3.0,0.0],\"root_rot\":[0.0,90.0,-15.0],\"controls\":{\"head_yaw\":25.5,\"arm_l_raise\":-30.0,\"knee_l\":20.0},\"bones\":{\"b2",
+        "694bc3\":[-180.0,0.0,0.25],\"d4b652a1\":[5.0,-10.5,20.0]}}",
+    ], "")
+}
+
+/// mirrored_json returns the reference's saved form of the mirrored full pose.
+priv fn mirrored_json() -> str {
+    std.text.join([
+        "{\"preset\":\"idle\",\"clip\":{\"path\":\"models/heroes_wip/abrams/clips/hideout_stand_idle.vnmclip_c\",\"clip_id\":2746886248,\"time\":1.25,\"speed\":1.2",
+        "4,\"loop\":true,\"in_place\":false,\"paused\":false},\"cloth\":{\"enabled\":true,\"freeze\":true,\"tails\":false,\"stiffness\":0.81,\"damping\":0.65,\"gra",
+        "vity\":0.55,\"wind\":2.0},\"hands\":{\"spread_l\":-30,\"preset_r\":\"point\",\"curl_r\":100,\"thumb_r\":85},\"face\":{\"look_at\":true,\"head_follow\":60,",
+        "\"eye_yaw\":40,\"smile\":-100},\"extras\":{\"krill_yaw\":60,\"tail_sway\":-25},\"face_expr\":{\"preset\":\"surprised\",\"strength\":100,\"jaw_side\":12},",
+        "\"face_lr\":{\"blink_delta\":-50,\"cheek_l\":10,\"cheek_r\":70},\"ik\":{\"arm_r\":{\"target\":[3.0,-16.0,38.0],\"roll\":0.0},\"leg_l\":{\"target\":[1.0,6.",
+        "0,4.1235],\"roll\":-12.3},\"pelvis_z\":-16.0,\"stretch\":true},\"mesh_group_mask\":18446744073709551615,\"look_target\":{\"mode\":\"point\",\"pos\":[5.5,-",
+        "6.0,7.0]},\"root_pos\":[12.5,3.0,0.0],\"root_rot\":[0.0,-90.0,15.0],\"controls\":{\"head_yaw\":-25.5,\"arm_r_raise\":-30.0,\"knee_r\":20.0},\"bones\":{\"b",
+        "2694bc3\":[-180.0,0.0,-0.25],\"beb62fff\":[5.0,10.5,-20.0]}}",
+    ], "")
+}
+
+/// frozen_json returns the reference's saved form of the full pose after freezing two bones.
+priv fn frozen_json() -> str {
+    std.text.join([
+        "{\"preset\":\"idle\",\"cloth\":{\"enabled\":true,\"freeze\":true,\"tails\":false,\"stiffness\":0.81,\"damping\":0.65,\"gravity\":0.55,\"wind\":2.0},\"hand",
+        "s\":{\"preset_l\":\"point\",\"curl_l\":100,\"thumb_l\":85,\"spread_r\":-30},\"face\":{\"look_at\":true,\"head_follow\":60,\"eye_yaw\":-40,\"smile\":-100},",
+        "\"extras\":{\"krill_yaw\":-60,\"tail_sway\":25},\"face_expr\":{\"preset\":\"surprised\",\"strength\":100,\"jaw_side\":-12},\"face_lr\":{\"blink_delta\":50",
+        ",\"cheek_l\":70,\"cheek_r\":10},\"ik\":{\"arm_l\":{\"target\":[3.0,16.0,38.0],\"roll\":0.0},\"leg_r\":{\"target\":[1.0,-6.0,4.1235],\"roll\":12.3},\"pelvi",
+        "s_z\":-16.0,\"stretch\":true},\"mesh_group_mask\":18446744073709551615,\"look_target\":{\"mode\":\"point\",\"pos\":[5.5,-6.0,7.0]},\"root_pos\":[12.5,-3.0",
+        ",0.0],\"root_rot\":[0.0,90.0,-15.0],\"bones\":{\"b2694bc3\":[5.0,180.0,0.0]}}",
+    ], "")
+}
+
+/// parsed reads a pose from JSON text.
+priv fn parsed(text: str) -> Pose fails { std.json.Bad, RigError } { Pose.from_json(std.json.Value.parse(text)?)? }
+
+/// saved returns the JSON text of a pose.
+priv fn saved(pose: Pose) -> str fails { RigError } { pose.to_json()?.encode() }
+
+/// refusal returns why a saved pose is refused, or nothing when it is accepted.
+priv fn refusal(text: str) -> str fails { std.json.Bad } {
+    let value = std.json.Value.parse(text)?
+    if (try Pose.from_json(value)) is .Err(e) { e.message.clone() } else { "" }
+}
+
+test "rig pose saves and loads as the reference does" {
+    std.r#test.assert_eq("full", saved(parsed(full_input())?)?, full_json())
+    std.r#test.assert_eq("again", saved(parsed(full_json())?)?, full_json())
+    for case in SMALL { std.r#test.assert_eq(case.0, saved(parsed(case.0)?)?, case.1) }
+    assert parsed("null")? == (Pose {})
+}
+
+test "rig pose refuses bad saved forms with the reference's text" {
+    let fields = "Rig pose ${POSE_REFUSAL}controls and bones"
+    for case in REFUSALS { std.r#test.assert_eq(case.0, refusal(case.0)?, if case.1 == "FIELDS" { fields } else { case.1 }) }
+}
+
+test "rig pose from an old shot is Posed once it holds an edit" {
+    for case in SMALL {
+        let pose = Pose.from_old_json(std.json.Value.parse(case.0)?)?
+        std.r#test.assert_eq(case.0, saved(pose)?, if case.2 == "same" { case.1 } else { case.2 })
+    }
+}
+
+test "rig pose mirrors as the reference does and mirrors back" {
+    let mirror = BoneMirror.of_skeleton([])
+    let pose = parsed(full_input())?
+    let other = pose.mirrored(mirror)?
+    std.r#test.assert_eq("mirrored", saved(other)?, mirrored_json())
+    std.r#test.assert_eq("back", saved(other.mirrored(mirror)?)?, full_json())
+}
+
+test "rig mirror finds the character's own bones" {
+    for pair in [("arm_upper_L", "arm_upper_R"), ("ARM_UPPER_R", "ARM_UPPER_L"), ("Left_hand", "Right_hand"), ("LEFT_x_right", "RIGHT_x_left"), 
+        ("spine_0", "spine_0"), ("l_eye_R", "r_eye_L"), ("hand__L", "hand__R"), ("lEft_a", "right_a"), ("_", "_")] {
+        std.r#test.assert_eq(pair.0, mirror_bone_name(pair.0), pair.1)
+    }
+    let (left, right) = (BoneKey.of_name("Breast_L_0")?, BoneKey.of_name("Breast_R_0")?)
+    assert BoneMirror.of_skeleton([]).partner(left) == left
+    let mirror = BoneMirror.of_skeleton(["Breast_L_0", "spine_0", "é_L"])
+    assert mirror.partner(left) == right && mirror.partner(right) == left
+}
+
+test "rig pose resets and freezes as the reference does" {
+    let pose = parsed(full_input())?
+    let kept = Pose { stated_mode: .Some(.Posed), cloth: pose.cloth, mesh_groups: pose.mesh_groups, look: pose.look }
+    assert pose.reset()? == kept
+    let bones = [
+        BonePose { key: BoneKey.of_name("head")?, angles: dolly_anim.cinema.Angles { pitch: 5.0, yaw: 200.0 } },
+        BonePose { key: BoneKey.of_name("arm_upper_L")?, angles: dolly_anim.cinema.Angles {} },
+    ]
+    std.r#test.assert_eq("frozen", saved(pose.frozen(bones)?)?, frozen_json())
+    let crowd: Vec<BonePose> = []
+    for at in 0u32..65 { crowd.push(BonePose { key: BoneKey.from_bits(BONE_KEY_BIT | at)?, angles: dolly_anim.cinema.Angles { pitch: 1.0 } }) }
+    assert (try pose.frozen(crowd)) is .Err(e) && e.message == "A character can override at most 64 bones"
+}
+
+test "rig pose edits clamp their values and drop zeros" {
+    let head = BoneKey.of_name("head")?
+    let pose = (Pose {}).with_mode(.Posed)?.with_control(.HeadYaw, 500.0)?.with_bone(head, dolly_anim.cinema.Angles { roll: -999.0 })?
+    std.r#test.assert_eq("clamped", saved(pose)?, "{\"preset\":\"idle\",\"controls\":{\"head_yaw\":80.0},\"bones\":{\"b2694bc3\":[0.0,0.0,-180.0]}}")
+    let bare = pose.with_control(.HeadYaw, -0.0)?.with_bone(head, dolly_anim.cinema.Angles {})?
+    std.r#test.assert_eq("bare", saved(bare)?, "{\"preset\":\"idle\"}")
+    assert (try pose.with_control(.HeadYaw, std.f64.NAN)) is .Err(e) && e.message == "Pose control must be a finite number"
+    let moved = pose.with_root(Root { position: dolly_anim.cinema.Vec3 { x: 5000.0 }, rotation: dolly_anim.cinema.Angles { yaw: -400.0 } })?
+    assert moved.root == (Root { position: dolly_anim.cinema.Vec3 { x: 2048.0 }, rotation: dolly_anim.cinema.Angles { yaw: -180.0 } })
+}
+
+test "rig bone limit counts only new bones" {
+    let pose = Pose {}
+    let angles = dolly_anim.cinema.Angles { pitch: 1.0 }
+    for at in 0u32..64 { pose.bones.push(BonePose { key: BoneKey.from_bits(BONE_KEY_BIT | at)?, angles }) }
+    assert pose.with_bone(BoneKey.from_bits(BONE_KEY_BIT | 3)?, angles)? == pose
+    assert (try pose.with_bone(BoneKey.from_bits(BONE_KEY_BIT | 64)?, angles)) is .Err(e) && e.message == "A character can override at most 64 bones"
+    pose.bones[1] = pose.bones[0]
+    assert (try pose.checked()) is .Err(e) && e.message == "Rig pose overrides bone 80000000 twice"
+}
+
+test "rig leg pins take the pelvis along unless an arm is pinned" {
+    let pin: Option<LimbPin> = .Some(LimbPin { target: dolly_anim.cinema.Vec3 { x: 1.0 }, roll: 500.0 })
+    let legs = (Pose {}).with_limb(.LegL, pin)?.with_pelvis(-99.0)?
+    assert legs.ik.pelvis == -40.0 && legs.ik.pin(.LegL) is .Some(at) && at.roll == 120.0
+    assert legs.without_leg_pins()? == (Pose {})
+    let armed = legs.with_limb(.ArmR, pin)?.without_leg_pins()?
+    assert armed.ik.pelvis == -40.0 && armed.ik.pin(.LegL) is .None && armed.ik.pin(.ArmR) is .Some(_)
+    assert armed.without_ik()? == (Pose {})
+    assert (Pose {}).with_pelvis(-8.0)?.without_leg_pins()?.ik.pelvis == -8.0
+}
+
+test "rig bind keeps every edit" {
+    let pose = parsed(full_input())?
+    let bind = pose.with_mode(.Bind)?
+    assert bind.mode().label() == "Bind" && bind.with_mode(.Posed)? == pose
+    assert (Pose {}).with_mode(.Bind)?.stated_mode is .None
+}
+
+test "rig new models start in the reference's pose" {
+    let cases = [
+        ("MODELS\\Heroes_WIP\\Abrams\\abrams.vmdl", "models/heroes_wip/abrams/abrams.vmdl", true, true),
+        ("models/dolly_stock/heroes_wip/abrams/abrams.vmdl_c", "models/heroes_wip/abrams/abrams.vmdl", true, true),
+        ("models/heroes_wip/abrams/abrams_alt.vmdl_c", "models/heroes_wip/abrams/abrams_alt.vmdl", false, true),
+        ("models/heroes_wip/nurse/nurse_ampoule.vmdl_c", "models/heroes_wip/nurse/nurse_ampoule.vmdl", false, false),
+        ("models/props_street/citi_crate_01.vmdl_c", "models/props_street/citi_crate_01.vmdl", false, false),
+        ("models/heroes/x/helper/a.vmdl", "models/heroes/x/helper/a.vmdl", false, false),
+        ("models/npc/a_hero_select.vmdl_c", "models/npc/a_hero_select.vmdl", false, false),
+        ("", "", false, false),
+    ]
+    for case in cases {
+        std.r#test.assert_eq(case.0, model_key(case.0), case.1)
+        assert has_idle(case.0) == case.2
+        assert (Pose.of_model(case.0).mode() == .Posed) == case.3
+    }
+}

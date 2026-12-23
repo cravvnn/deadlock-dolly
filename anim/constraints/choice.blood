@@ -1,0 +1,178 @@
+namespace dolly_anim.constraints
+
+/// KINDS lists the kinds in wire order. Append only.
+pub const KINDS: [Kind; 4] = [Kind.Parent, Kind.Point, Kind.Orient, Kind.Aim]
+/// ANCHORS lists the anchors in wire order. Append only.
+pub const ANCHORS: [Anchor; 8] = [
+    Anchor.Origin, Anchor.Pelvis, Anchor.Chest, Anchor.Head, Anchor.HandL, Anchor.HandR, Anchor.Muzzle, Anchor.Bone,
+]
+/// EASINGS lists the easings in wire order. Append only.
+pub const EASINGS: [Easing; 3] = [Easing.Linear, Easing.Smooth, Easing.Step]
+
+/// Kind says what a constraint takes from its target.
+@derive(Copy, Eq)
+pub enum Kind {
+    /// Parent follows the position and rotation of the target.
+    Parent,
+    /// Point follows the position.
+    Point,
+    /// Orient follows the rotation.
+    Orient,
+    /// Aim turns the front of the object toward the target.
+    Aim,
+}
+
+/// name returns the saved name.
+pub fn Kind.name(value: Kind) -> str {
+    match value {
+        .Parent => "parent",
+        .Point => "point",
+        .Orient => "orient",
+        .Aim => "aim",
+    }
+}
+
+/// label returns the name shown to the user.
+pub fn Kind.label(value: Kind) -> str {
+    match value {
+        .Parent => "Parent",
+        .Point => "Point",
+        .Orient => "Orient",
+        .Aim => "Aim",
+    }
+}
+
+/// index returns the wire number.
+pub fn Kind.index(value: Kind) -> u32 {
+    match value {
+        .Parent => 0,
+        .Point => 1,
+        .Orient => 2,
+        .Aim => 3,
+    }
+}
+
+/// from_name returns the value with a saved name.
+pub fn Kind.from_name(name: str) -> Option<Kind> {
+    for value in KINDS {
+        if value.name() == name { return .Some(value) }
+    }
+    .None
+}
+
+/// from_index returns the value with a wire number.
+pub fn Kind.from_index(index: u32) -> Option<Kind> { if index.to_u64() < KINDS.len() { .Some(KINDS[index.to_u64()]) } else { .None } }
+
+/// Anchor is the part of the target that a constraint follows.
+@derive(Copy, Eq)
+pub enum Anchor {
+    /// Origin is the object's own position.
+    Origin,
+    /// Pelvis is the pelvis.
+    Pelvis,
+    /// Chest is the chest.
+    Chest,
+    /// Head is the head.
+    Head,
+    /// HandL is the left hand.
+    HandL,
+    /// HandR is the right hand.
+    HandR,
+    /// Muzzle is the end of the weapon.
+    Muzzle,
+    /// Bone is a bone that the constraint names.
+    Bone,
+}
+
+/// name returns the saved name.
+pub fn Anchor.name(value: Anchor) -> str {
+    match value {
+        .Origin => "origin",
+        .Pelvis => "pelvis",
+        .Chest => "chest",
+        .Head => "head",
+        .HandL => "hand_l",
+        .HandR => "hand_r",
+        .Muzzle => "muzzle",
+        .Bone => "bone",
+    }
+}
+
+/// label returns the name shown to the user.
+pub fn Anchor.label(value: Anchor) -> str {
+    match value {
+        .Origin => "Origin",
+        .Pelvis => "Pelvis",
+        .Chest => "Chest",
+        .Head => "Head",
+        .HandL => "Hand L",
+        .HandR => "Hand R",
+        .Muzzle => "Muzzle",
+        .Bone => "Bone",
+    }
+}
+
+/// index returns the wire number.
+pub fn Anchor.index(value: Anchor) -> u32 {
+    match value {
+        .Origin => 0,
+        .Pelvis => 1,
+        .Chest => 2,
+        .Head => 3,
+        .HandL => 4,
+        .HandR => 5,
+        .Muzzle => 6,
+        .Bone => 7,
+    }
+}
+
+/// from_name returns the value with a saved name.
+pub fn Anchor.from_name(name: str) -> Option<Anchor> {
+    for value in ANCHORS {
+        if value.name() == name { return .Some(value) }
+    }
+    .None
+}
+
+/// from_index returns the value with a wire number.
+pub fn Anchor.from_index(index: u32) -> Option<Anchor> { if index.to_u64() < ANCHORS.len() { .Some(ANCHORS[index.to_u64()]) } else { .None } }
+
+/// Easing says how the influence moves from one key to the next.
+@derive(Copy, Eq)
+pub enum Easing {
+    /// Linear changes at a steady rate.
+    Linear,
+    /// Smooth starts and ends gently.
+    Smooth,
+    /// Step holds until the next key.
+    Step,
+}
+
+/// name returns the saved name.
+pub fn Easing.name(value: Easing) -> str {
+    match value {
+        .Linear => "linear",
+        .Smooth => "smooth",
+        .Step => "step",
+    }
+}
+
+/// index returns the wire number.
+pub fn Easing.index(value: Easing) -> u32 {
+    match value {
+        .Linear => 0,
+        .Smooth => 1,
+        .Step => 2,
+    }
+}
+
+/// from_name returns the value with a saved name.
+pub fn Easing.from_name(name: str) -> Option<Easing> {
+    for value in EASINGS {
+        if value.name() == name { return .Some(value) }
+    }
+    .None
+}
+
+/// from_index returns the value with a wire number.
+pub fn Easing.from_index(index: u32) -> Option<Easing> { if index.to_u64() < EASINGS.len() { .Some(EASINGS[index.to_u64()]) } else { .None } }

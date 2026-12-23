@@ -1,0 +1,46 @@
+namespace dolly_anim.constraints
+
+/// TIME is the range of a key's time in seconds.
+pub const TIME: dolly_anim.Range = dolly_anim.Range { low: 0.0, high: 300.0 }
+/// SAME_TIME is the difference in seconds below which two keys are at one time.
+pub const SAME_TIME: f64 = 1e-4
+
+/// InfluenceKey sets the influence of a constraint at one time.
+@derive(Copy, Eq)
+pub struct InfluenceKey {
+    /// time is the time in seconds.
+    pub time: f64,
+    /// influence is how strongly the constraint acts, from 0 to 1.
+    pub influence: f64,
+    /// easing says how the influence moves on to the next key.
+    pub easing: Easing = Easing.Linear,
+}
+
+/// checked_key returns a key whose numbers are in range and rounded to four decimals.
+priv fn checked_key(key: InfluenceKey, label: str) -> InfluenceKey fails { ConstraintError } {
+    InfluenceKey { time: setting(key.time, TIME, "$label time_s")?, influence: setting(key.influence, dolly_anim.UNIT, "$label influence")?, easing: key.easing }
+}
+
+/// sort_keys puts keys in order of time and fails when two are at one time.
+priv fn sort_keys(mut keys: Vec<InfluenceKey>, label: str) fails { ConstraintError } {
+    keys.sort_by_key { key => std.f64.floor(key.time * 10000.0 + 0.5).to_i64() }
+    for at in 1..std.num.max(1u64, keys.len()) {
+        if keys[at].time - keys[at - 1].time < SAME_TIME { fail invalid("$label holds two influence keys at the same time") }
+    }
+}
+
+/// eased returns the influence at a time between two keys.
+priv fn eased(before: InfluenceKey, after: InfluenceKey, t: f64) -> f64 {
+    // Keys at one time leave nothing to blend.
+    let span = after.time - before.time
+    if span <= 1e-9 { return after.influence }
+
+    // Shape the part of the way that has passed.
+    let u = std.num.clamp((t - before.time) / span, 0.0f64, 1.0)
+    let part = match before.easing {
+        .Linear => u,
+        .Smooth => u * u * (3.0 - 2.0 * u),
+        .Step => if u >= 1.0 { 1.0 } else { 0.0 },
+    }
+    before.influence + (after.influence - before.influence) * part
+}

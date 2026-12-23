@@ -1,0 +1,268 @@
+namespace dolly_anim.constraints
+
+/// REFUSALS pairs saved constraints with the reference's error text. The text after "Stage constraints" is left out.
+priv const REFUSALS: [(str, str); 37] = [
+    ("{\"a\":1}", " must be a list"),
+    ("[5]", "[0] must be an object"),
+    ("[{\"id\":1,\"slave_uid\":2,\"target_uid\":3,\"zeta\":1,\"alpha\":2}]", "[0] has unknown fields: ['alpha', 'zeta']"),
+    ("[{\"slave_uid\":1}]", "[0] id must be an integer"),
+    ("[{\"id\":0,\"slave_uid\":2,\"target_uid\":3}]", "[0] id is out of range"),
+    ("[{\"id\":1.0,\"slave_uid\":2,\"target_uid\":3}]", "[0] id must be an integer"),
+    ("[{\"id\":true,\"slave_uid\":2,\"target_uid\":3}]", "[0] id must be an integer"),
+    ("[{\"id\":4294967296,\"slave_uid\":2,\"target_uid\":3}]", "[0] id is out of range"),
+    ("[{\"id\":1000000000000000000000000000000,\"slave_uid\":2,\"target_uid\":3}]", "[0] id is out of range"),
+    ("[{\"id\":1,\"slave_uid\":0,\"target_uid\":3}]", "[0] slave_uid is out of range"),
+    ("[{\"id\":1,\"slave_uid\":2,\"target_uid\":null}]", "[0] target_uid must be an integer"),
+    ("[{\"id\":1,\"slave_uid\":2,\"target_uid\":-1}]", "[0] target_uid is out of range"),
+    ("[{\"id\":1,\"slave_uid\":2,\"target_uid\":3,\"kind\":\"x\"}]", "[0] kind must be one of ('parent', 'point', 'orient', 'aim')"),
+    ("[{\"id\":1,\"slave_uid\":2,\"target_uid\":3,\"kind\":null}]", "[0] kind must be one of ('parent', 'point', 'orient', 'aim')"),
+    ("[{\"id\":1,\"slave_uid\":2,\"target_uid\":3,\"target_anchor\":\"  \"}]", "[0] target_anchor must be a non-empty string"),
+    ("[{\"id\":1,\"slave_uid\":2,\"target_uid\":3,\"target_anchor\":4}]", "[0] target_anchor must be a non-empty string"),
+    ("[{\"id\":1,\"slave_uid\":2,\"target_uid\":3,\"target_anchor\":\"bone\"}]", "[0] target_bone is required when target_anchor is 'bone'"),
+    ("[{\"id\":1,\"slave_uid\":2,\"target_uid\":3,\"target_anchor\":\"bone\",\"target_bone\":5}]", "[0] target_bone must be text"),
+    ("[{\"id\":1,\"slave_uid\":2,\"target_uid\":3,\"target_anchor\":\"é\"}]", "[0] target_bone must be ASCII"),
+    ("[{\"id\":1,\"slave_uid\":2,\"target_uid\":3,\"target_anchor\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}]",
+     "[0] target_bone must be at most 47 bytes"),
+    ("[{\"id\":1,\"slave_uid\":2,\"target_uid\":3,\"target_anchor\":\"a\\u0001b\"}]", "[0] target_bone holds control characters"),
+    ("[{\"id\":1,\"slave_uid\":2,\"target_uid\":0,\"target_anchor\":\"head\"}]", "[0] world target (target_uid=0) must use target_anchor='origin'"),
+    ("[{\"id\":1,\"slave_uid\":2,\"target_uid\":3,\"influence\":1.5}]", "[0] influence must be between 0 and 1"),
+    ("[{\"id\":1,\"slave_uid\":2,\"target_uid\":3,\"influence\":\"a\"}]", "[0] influence must be a finite number"),
+    ("[{\"id\":1,\"slave_uid\":2,\"target_uid\":3,\"offset_pos\":[1,2]}]", "[0] offset_pos must hold 3 numbers"),
+    ("[{\"id\":1,\"slave_uid\":2,\"target_uid\":3,\"offset_pos\":[1,2000000,3]}]", "[0] offset_pos[1] must be between -1e+06 and 1e+06"),
+    ("[{\"id\":1,\"slave_uid\":2,\"target_uid\":3,\"offset_rot\":[1,2,3601]}]", "[0] offset_rot[2] must be between -3600 and 3600"),
+    ("[{\"id\":1,\"slave_uid\":2,\"target_uid\":3,\"offset_rot\":[null,2,3]}]", "[0] offset_rot[0] must be a finite number"),
+    ("[{\"id\":1,\"slave_uid\":2,\"target_uid\":3,\"influence_keys\":{}}]", "[0] influence_keys must be a list"),
+    ("[{\"id\":1,\"slave_uid\":2,\"target_uid\":3,\"influence_keys\":[1]}]", "[0] influence_keys[0] must be an object"),
+    ("[{\"id\":1,\"slave_uid\":2,\"target_uid\":3,\"influence_keys\":[{\"time_s\":1}]}]", "[0] influence_keys[0] influence must be a finite number"),
+    ("[{\"id\":1,\"slave_uid\":2,\"target_uid\":3,\"influence_keys\":[{\"influence\":1}]}]", "[0] influence_keys[0] time_s must be a finite number"),
+    ("[{\"id\":1,\"slave_uid\":2,\"target_uid\":3,\"influence_keys\":[{\"time_s\":301,\"influence\":1}]}]",
+     "[0] influence_keys[0] time_s must be between 0 and 300"),
+    ("[{\"id\":1,\"slave_uid\":2,\"target_uid\":3,\"influence_keys\":[{\"time_s\":1,\"influence\":1,\"easing\":\"bezier\"}]}]",
+     "[0] influence_keys[0] easing must be one of ('linear', 'smooth', 'step')"),
+    ("[{\"id\":1,\"slave_uid\":2,\"target_uid\":3,\"influence_keys\":[{\"time_s\":1,\"influence\":1},{\"time_s\":1.00004,\"influence\":0}]}]",
+     "[0] holds two influence keys at the same time"),
+    ("[{\"id\":1,\"slave_uid\":2,\"target_uid\":3,\"influence_keys\":[{\"time_s\":1,\"influence\":1,\"x\":0}]}]", "[0] influence_keys[0] has unknown fields: ['x']"),
+    ("[{\"id\":1,\"slave_uid\":2,\"target_uid\":3},{\"id\":1,\"slave_uid\":2,\"target_uid\":3}]", " holds duplicate constraint id 1"),
+]
+
+/// full_input returns saved constraints that use every part, before they are brought into their saved form.
+priv fn full_input() -> str {
+    std.text.join([
+        "[{\"id\":7,\"slave_uid\":20,\"target_uid\":10,\"target_anchor\":\" spine_2 \",\"influence\":0.12345,\"offset_pos\":[1,2.00005,-3],\"offset_rot\":[10,-20,3",
+        "0],\"influence_keys\":[{\"time_s\":2,\"influence\":1,\"easing\":\"smooth\"},{\"time_s\":0.5,\"influence\":0.25},{\"time_s\":4,\"influence\":0,\"easing\":",
+        "\"step\"}]},{\"id\":3,\"slave_uid\":30,\"kind\":\"aim\",\"maintain_offset\":0,\"muted\":\"yes\"},{\"id\":9,\"slave_uid\":30,\"target_uid\":20,\"kind\":\"p",
+        "oint\",\"target_anchor\":\"hand_r\",\"target_bone\":5,\"influence_keys\":[]},{\"id\":10,\"slave_uid\":40,\"target_uid\":20,\"kind\":\"orient\",\"target_an",
+        "chor\":\"bone\",\"target_bone\":\"weapon\"}]",
+    ], "")
+}
+
+/// full_json returns the reference's saved form of those constraints.
+priv fn full_json() -> str {
+    std.text.join([
+        "[{\"id\":7,\"slave_uid\":20,\"target_uid\":10,\"kind\":\"parent\",\"target_anchor\":\"bone\",\"influence\":0.1235,\"maintain_offset\":true,\"offset_pos\":",
+        "[1.0,2.0,-3.0],\"offset_rot\":[10.0,-20.0,30.0],\"muted\":false,\"target_bone\":\"spine_2\",\"influence_keys\":[{\"time_s\":0.5,\"influence\":0.25,\"easin",
+        "g\":\"linear\"},{\"time_s\":2.0,\"influence\":1.0,\"easing\":\"smooth\"},{\"time_s\":4.0,\"influence\":0.0,\"easing\":\"step\"}]},{\"id\":3,\"slave_uid\":",
+        "30,\"target_uid\":0,\"kind\":\"aim\",\"target_anchor\":\"origin\",\"influence\":1.0,\"maintain_offset\":false,\"offset_pos\":[0.0,0.0,0.0],\"offset_rot\":",
+        "[0.0,0.0,0.0],\"muted\":true},{\"id\":9,\"slave_uid\":30,\"target_uid\":20,\"kind\":\"point\",\"target_anchor\":\"hand_r\",\"influence\":1.0,\"maintain_of",
+        "fset\":true,\"offset_pos\":[0.0,0.0,0.0],\"offset_rot\":[0.0,0.0,0.0],\"muted\":false},{\"id\":10,\"slave_uid\":40,\"target_uid\":20,\"kind\":\"orient\",",
+        "\"target_anchor\":\"bone\",\"influence\":1.0,\"maintain_offset\":true,\"offset_pos\":[0.0,0.0,0.0],\"offset_rot\":[0.0,0.0,0.0],\"muted\":false,\"target_b",
+        "one\":\"weapon\"}]",
+    ], "")
+}
+
+/// full_head returns the reference's header and constraints for sequence 5.
+priv fn full_head() -> str {
+    std.text.join([
+        "444c59434f4e303105000000010000000000000004000000030000000000000007000000140000000a000000000000000700000001000000000000000300000091edfc3d0000803f000000",
+        "40000040c0000020410000a0c10000f0417370696e655f320000000000000000000000000000000000000000000000000000000000000000000000000000000000030000001e0000000000",
+        "000003000000000000000200000003000000000000000000803f00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+        "0000000000000000000000000000000000000000000000090000001e0000001400000001000000050000000100000003000000000000000000803f00000000000000000000000000000000",
+        "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000a000000280000001400000002000000070000",
+        "000100000003000000000000000000803f000000000000000000000000000000000000000000000000776561706f6e00000000000000000000000000000000000000000000000000000000",
+        "0000000000000000000000000000",
+    ], "")
+}
+
+/// full_keys returns the reference's influence keys.
+priv fn full_keys() -> str {
+    std.text.join([
+        "0000003f0000803e00000000000000400000803f01000000000080400000000002000000",
+    ], "")
+}
+
+/// parsed reads constraints from JSON text.
+priv fn parsed(text: str) -> Vec<Constraint> fails { std.json.Bad, ConstraintError } { from_json(std.json.Value.parse(text)?)? }
+
+/// refusal returns why saved constraints are refused, or nothing when they are accepted.
+priv fn refusal(text: str) -> str fails { std.json.Bad } {
+    let value = std.json.Value.parse(text)?
+    if (try from_json(value)) is .Err(e) { e.message.clone() } else { "" }
+}
+
+/// link returns a constraint between two objects.
+priv fn link(id: u32, slave_uid: u32, target_uid: u32) -> Constraint { Constraint { id, slave_uid, target_uid } }
+
+/// placed returns an object at a place on the X axis.
+priv fn placed(uid: u32, x: f64) -> Placement { Placement { uid, position: dolly_anim.cinema.Vec3 { x } } }
+
+/// x_after returns where an object is on the X axis at a time.
+priv fn x_after(constraints: [Constraint], placements: [Placement], uid: u32, t: f64) -> f64 fails { ConstraintError } {
+    let .Some(at) = placement_of(ConstraintOrder.of(constraints)?.solve(placements, t, OriginOnly {}), uid) else { return std.f64.NAN }
+    at.position.x
+}
+
+test "constraints save and load as the reference does" {
+    std.r#test.assert_eq("full", to_json(parsed(full_input())?)?.encode(), full_json())
+    std.r#test.assert_eq("again", to_json(parsed(full_json())?)?.encode(), full_json())
+    assert parsed("null")?.len() == 0 && parsed("[]")?.len() == 0
+}
+
+test "constraints refuse bad saved forms with the reference's text" {
+    for case in REFUSALS { std.r#test.assert_eq(case.0, refusal(case.0)?, "Stage constraints${case.1}") }
+}
+
+test "constraints refuse more than the block holds" {
+    let many: Vec<Constraint> = [link(id, 1, 0) for id in 1u32..66]
+    assert (try checked(many)) is .Err(e) && e.message == "Stage constraints holds at most 64 constraints"
+    let item = link(1, 1, 0)
+    for at in 0u64..513 { item.keys.push(InfluenceKey { time: at.to_f64() * 0.5, influence: 1.0 }) }
+    assert (try checked([item])) is .Err(e) && e.message == "Stage constraints holds at most 512 influence keys total"
+}
+
+test "constraint block matches the reference bytes and round trips" {
+    let items = parsed(full_input())?
+    let block = pack(5, items)?
+    let head = 32 + 4 * CONSTRAINT_BYTES
+    assert block.len() == BLOCK_BYTES && BLOCK_BYTES == KEYS_AT + MAX_KEYS * KEY_BYTES && KEYS_AT == HEADER_BYTES + MAX_CONSTRAINTS * CONSTRAINT_BYTES
+    std.r#test.assert_eq("head", std.enc.hex_str(block[0..head]), full_head())
+    std.r#test.assert_eq("keys", std.enc.hex_str(block[KEYS_AT..KEYS_AT + 36]), full_keys())
+    let sum: u64 = 0
+    for byte in block { sum += byte.to_u64() }
+    assert sum == 5383
+    let (sequence, back) = unpack(block)?
+    assert sequence == 5 && back == items
+    assert CONSTRAINTS_OFFSET % 4 == 0 && BLOCK_BYTES <= PAGE_BYTES
+}
+
+test "constraint block refuses damage" {
+    let cases: [(u64, u32, str); 11] = [
+        (0, 0, "Unexpected DLYCON01 magic"),
+        (12, 2, "Unsupported DLYCON01 ABI 2"),
+        (16, 1, "DLYCON01 header holds non-zero reserved/flags bits"),
+        (28, 1, "DLYCON01 header holds non-zero reserved/flags bits"),
+        (20, 65, "DLYCON01 constraint_count 65 exceeds 64"),
+        (24, 513, "DLYCON01 key_count 513 exceeds 512"),
+        (44, 4, "DLYCON01 constraint 0 kind 4 is out of range"),
+        (48, 8, "DLYCON01 constraint 0 anchor 8 is out of range"),
+        (56, 1, "DLYCON01 constraint 0 key slice out of bounds"),
+        (6952, 3, "DLYCON01 key 0 easing 3 is out of range"),
+        (64, 0x7FC00000, "Stage constraints[0] influence must be a finite number"),
+    ]
+    let block = pack(5, parsed(full_input())?)?
+    for case in cases {
+        let bad = block.clone()
+        bad.put_u32_le(case.0, case.1)
+        if (try unpack(bad)) is .Err(e) { std.r#test.assert_eq(case.2, e.message, case.2) } else { assert false }
+    }
+    assert (try unpack(block[0..BLOCK_BYTES - 1])) is .Err(e) && e.message == "DLYCON01 block requires at least 13088 bytes"
+}
+
+test "constraint order solves targets first and sets cycles aside" {
+    let chain = ConstraintOrder.of([link(20, 3, 2), link(30, 2, 1), link(10, 2, 1)])?
+    let ids: Vec<u32> = [item.id for item in chain.ordered]
+    assert ids == [10, 30, 20] && chain.rejected_ids.len() == 0
+    let cycle = ConstraintOrder.of([link(1, 10, 20), link(2, 20, 10), link(3, 5, 5), link(4, 30, 40), link(6, 50, 10)])?
+    assert cycle.ordered == [link(4, 30, 40)] && cycle.rejected_ids == [1, 2, 3, 6] && cycle.cycle_uids == [5, 10, 20, 50]
+    let muted = Constraint { muted: true, ..link(2, 20, 10) }
+    assert ConstraintOrder.of([link(1, 10, 20), muted])?.ordered.len() == 1
+}
+
+test "constraint add gives the next id and refuses a cycle" {
+    let items = add([link(4, 10, 20)], link(0, 30, 10))?
+    assert items[1].id == 5
+    assert (try add(items, link(0, 20, 30))) is .Err(e) && e.message == "Constraint 20 -> 30 would create a dependency cycle"
+    assert (try add([link(0xFFFFFFFF, 1, 2)], link(0, 3, 4))) is .Err(e) && e.message == "Stage constraints[1] id is out of range"
+}
+
+test "constraint influence eases between keys and holds beyond them" {
+    let item = Constraint { influence: 0.3, ..link(1, 1, 2) }
+    assert item.influence_at(5.0) == 0.3
+    item.keys = [InfluenceKey { time: 1.0, influence: 0.0 }, InfluenceKey { time: 2.0, influence: 1.0, easing: .Smooth },
+        InfluenceKey { time: 4.0, influence: 0.0, easing: .Step }, InfluenceKey { time: 5.0, influence: 0.5 }]
+    for case in [(0.0f64, 0.0f64), (1.25, 0.25), (2.0, 1.0), (2.5, 0.84375), (3.0, 0.5), (4.5, 0.0), (5.0, 0.5),
+        (9.0, 0.5)] { assert item.influence_at(case.0) == case.1 }
+    item.muted = true
+    assert item.influence_at(2.0) == 0.0
+}
+
+test "constraint key replaces the one at its time" {
+    let item = link(1, 1, 2).with_key(InfluenceKey { time: 2.0, influence: 1.0 })?.with_key(InfluenceKey { time: 1.0, influence: 0.5 })?
+    let next = item.with_key(InfluenceKey { time: 2.00004, influence: 0.25, easing: .Step })?
+    assert next.keys == [InfluenceKey { time: 1.0, influence: 0.5 }, InfluenceKey { time: 2.0, influence: 0.25, easing: .Step }]
+    assert (try item.with_key(InfluenceKey { time: 301.0, influence: 1.0 })) is .Err(e) && e.message == "Influence key time must be between 0 and 300"
+}
+
+test "constraint hand-off leaves the prop where it is" {
+    let placements = [placed(1, 0.0), placed(2, 200.0), placed(3, 100.0)]
+    let held = add([], link(0, 3, 1).keeping_place(placements, OriginOnly {}))?
+    let now = (HandOff { prop_uid: 3, target_uid: 2, time: 2.0, anchor: .Origin }).apply(held, placements, OriginOnly {})?
+    for t in [1.9f64, 2.0, 2.1] { assert std.f64.abs(x_after(now, placements, 3, t)? - 100.0) < 1e-3 }
+    let slow = (HandOff { prop_uid: 3, target_uid: 2, time: 2.0, transition: 1.0, anchor: .Origin }).apply(held, placements, OriginOnly {})?
+    for t in [1.9f64, 2.5, 3.0] { assert std.f64.abs(x_after(slow, placements, 3, t)? - 100.0) < 1e-3 }
+    let moved = [placed(1, 10.0), placed(2, 500.0), placed(3, 100.0)]
+    assert x_after(now, moved, 3, 1.0)? == 110.0 && x_after(now, moved, 3, 3.0)? == 400.0
+}
+
+test "constraint hand-off refuses what the scene lacks" {
+    let placements = [placed(1, 0.0), placed(3, 100.0)]
+    for case in [(3u32, 3u32, 1.0f64, "Cannot hand off a prop to itself"),
+        (4, 1, 1.0, "Prop uid 4 is missing from scene transforms"),
+        (3, 9, 1.0, "Target uid 9 is missing from scene transforms"), (0, 1, 1.0, "prop_uid is out of range"), (3, 1, 301.0,
+            "Hand-off time must be between 0 and 300")] {
+        let handoff = HandOff { prop_uid: case.0, target_uid: case.1, time: case.2 }
+        assert (try handoff.apply([], placements, OriginOnly {})) is .Err(e) && e.message == case.3
+    }
+}
+
+test "constraint retime and prune" {
+    let items = parsed(full_input())?
+    assert content_end(items) == 4.0 && content_end(retime(items, 0.5)?) == 2.0
+    assert (try retime(items, 100.0)) is .Err(e) && e.message == "Retimed constraint key 400.0 s is out of range"
+    assert (try retime(items, 0.0)) is .Err(e) && e.message == "Retime factor must be positive"
+    let left: Vec<u32> = [item.id for item in prune(items, [30, 20])?]
+    assert left == [3, 9]
+}
+
+test "constraint bake times match the reference" {
+    let cases: [(f64, f64, f64, u64, f64, f64, u64); 7] = [
+        (0.0, 2.0, 10.0, 0, 0.1, 2.0, 21),
+        (0.0, 300.0, 30.0, 0, 1.1765, 300.0, 256),
+        (1.0, 1.0, 30.0, 0, 1.0, 1.0, 1),
+        (0.0, 1.0, 240.0, 250, 0.2, 1.0, 6),
+        (0.12345, 0.5, 7.0, 0, 0.249, 0.5, 4),
+        (0.0, 0.002, 240.0, 0, 0.002, 0.002, 2),
+        (5.0, 5.0005, 30.0, 0, 5.0, 5.0, 1),
+    ]
+    for case in cases {
+        let times = bake_times(case.0, case.1, case.2, case.3)?
+        assert times.len() == case.6 && times[std.num.min(1u64, times.len() - 1)] == case.4 && times[times.len() - 1] == case.5
+    }
+    assert (try bake_times(2.0, 1.0, 30.0, 0)) is .Err(e) && e.message == "Bake end time must be >= start time"
+}
+
+test "constraint bake keeps the motion and retires the constraint" {
+    let items = add([link(1, 8, 2)], link(0, 3, 1).keeping_place([placed(1, 0.0), placed(3, 5.0)], OriginOnly {}))?
+    let frames: Vec<BakeFrame> = []
+    for time in bake_times(0.0, 2.0, 10.0, 0)? { frames.push(BakeFrame { time, placements: [placed(1, 10.0 * time), placed(3, 0.0)] }) }
+    let baked = bake(items, 3, frames, OriginOnly {}, false)?
+    assert baked.keys.len() == 21 && baked.keys[20].position.x == 25.0
+    assert !baked.constraints[0].muted && baked.constraints[1].muted
+    assert bake(items, 3, frames, OriginOnly {}, true)?.constraints == [link(1, 8, 2)]
+    assert bake(items, 9, frames, OriginOnly {}, true)?.keys.len() == 0
+}
+
+test "constraint choices keep their wire order" {
+    for at in 0..KINDS.len() { assert KINDS[at].index().to_u64() == at && Kind.from_name(KINDS[at].name()) == .Some(KINDS[at]) }
+    for at in 0..ANCHORS.len() { assert ANCHORS[at].index().to_u64() == at && Anchor.from_name(ANCHORS[at].name()) == .Some(ANCHORS[at]) }
+    for at in 0..EASINGS.len() { assert EASINGS[at].index().to_u64() == at && Easing.from_name(EASINGS[at].name()) == .Some(EASINGS[at]) }
+}

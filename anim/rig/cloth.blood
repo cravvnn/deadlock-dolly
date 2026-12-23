@@ -1,0 +1,113 @@
+namespace dolly_anim.rig
+
+/// CLOTH_FIELDS lists the members saved cloth settings may have.
+priv const CLOTH_FIELDS: [str; 7] = ["enabled", "freeze", "tails", "stiffness", "damping", "gravity", "wind"]
+/// CLOTH_FORCE is the range of the gravity and wind.
+pub const CLOTH_FORCE: dolly_anim.Range = dolly_anim.Range { low: 0.0, high: 2.0 }
+/// ENABLED is the cloth flag for simulating.
+priv const ENABLED: u32 = 1
+/// FROZEN is the cloth flag for holding the drape still.
+priv const FROZEN: u32 = 2
+/// TAILS is the cloth flag for simulating tails.
+priv const TAILS: u32 = 4
+
+/// Cloth tunes the secondary motion of coats, hair and chains.
+@derive(Copy, Eq)
+pub struct Cloth {
+    /// enabled reports whether the game simulates the cloth.
+    pub enabled: bool = true,
+    /// frozen reports whether the cloth holds its shape.
+    pub frozen: bool = false,
+    /// tails reports whether the tail of an animal moves with the cloth.
+    pub tails: bool = false,
+    /// stiffness is how strongly the cloth keeps its shape, from 0 to 1.
+    pub stiffness: f64 = 0.45,
+    /// damping is how quickly the cloth comes to rest, from 0 to 1.
+    pub damping: f64 = 0.65,
+    /// gravity scales the pull downward, from 0 to 2.
+    pub gravity: f64 = 0.55,
+    /// wind scales the wind, from 0 to 2.
+    pub wind: f64 = 0.5,
+}
+
+/// checked_cloth returns cloth settings in range and in steps of a hundredth.
+priv fn checked_cloth(cloth: Cloth, label: str) -> Cloth fails { RigError } {
+    // Clamp each number and then round it.
+    let out = cloth
+    out.stiffness = half_up(clamped(cloth.stiffness, dolly_anim.UNIT, "$label stiffness")?, 100.0)
+    out.damping = half_up(clamped(cloth.damping, dolly_anim.UNIT, "$label damping")?, 100.0)
+    out.gravity = half_up(clamped(cloth.gravity, CLOTH_FORCE, "$label gravity")?, 100.0)
+    out.wind = half_up(clamped(cloth.wind, CLOTH_FORCE, "$label wind")?, 100.0)
+    out
+}
+
+/// from_json reads the saved form. The label names the cloth in error messages.
+pub fn Cloth.from_json(value: std.json.Value, label: str) -> Cloth fails { RigError } {
+    // Null means the defaults.
+    if value is .Null { return Cloth {} }
+    if !value.is_object() || dolly_anim.first_unknown(value, CLOTH_FIELDS) is .Some(_) {
+        fail invalid("$label must hold only ${dolly_anim.listed(CLOTH_FIELDS)}")
+    }
+
+    // Read the flags.
+    let cloth = Cloth {}
+    cloth.enabled = read_flag(value, "enabled", true, "$label enabled")?
+    cloth.frozen = read_flag(value, "freeze", false, "$label freeze")?
+    cloth.tails = read_flag(value, "tails", false, "$label tails")?
+
+    // Read the numbers.
+    if value.get_view("stiffness") is .Some(number) { cloth.stiffness = dolly_anim.loose_number(number) }
+    if value.get_view("damping") is .Some(number) { cloth.damping = dolly_anim.loose_number(number) }
+    if value.get_view("gravity") is .Some(number) { cloth.gravity = dolly_anim.loose_number(number) }
+    if value.get_view("wind") is .Some(number) { cloth.wind = dolly_anim.loose_number(number) }
+    checked_cloth(cloth, label)?
+}
+
+/// to_json returns the saved form.
+pub fn Cloth.to_json(cloth: Cloth) -> std.json.Value {
+    // Write the flags.
+    let out = std.json.object()
+    out.push("enabled", std.json.Value.Bool { value: cloth.enabled })
+    out.push("freeze", std.json.Value.Bool { value: cloth.frozen })
+    out.push("tails", std.json.Value.Bool { value: cloth.tails })
+
+    // Write the numbers.
+    out.push("stiffness", std.json.Value.from_f64(cloth.stiffness))
+    out.push("damping", std.json.Value.from_f64(cloth.damping))
+    out.push("gravity", std.json.Value.from_f64(cloth.gravity))
+    out.push("wind", std.json.Value.from_f64(cloth.wind))
+    std.json.ObjectBuilder.finish(move out)
+}
+
+/// hundredths returns a value in whole hundredths.
+priv fn hundredths(value: f64) -> u32 { std.f64.floor(value * 100.0 + 0.5).to_u32() }
+
+/// to_row returns the cloth row, which holds only whole numbers.
+pub fn Cloth.to_row(cloth: Cloth) -> Row fails { RigError } {
+    // Collect the flags.
+    let ready = checked_cloth(cloth, "Rig cloth")?
+    let flags: u32 = 0
+    if ready.enabled { flags |= ENABLED }
+    if ready.frozen { flags |= FROZEN }
+    if ready.tails { flags |= TAILS }
+
+    // Pack two numbers into each value.
+    let shape = hundredths(ready.stiffness) | hundredths(ready.damping) << 8
+    let force = hundredths(ready.gravity) | hundredths(ready.wind) << 8
+    Row { key: CLOTH_KEY, values: [flags.to_f64(), shape.to_f64(), force.to_f64()] }
+}
+
+/// from_row reads a cloth row.
+pub fn Cloth.from_row(row: Row) -> Cloth fails { RigError } {
+    // Split the values into bytes.
+    if !are_whole(row.values, 65536.0) { fail invalid("Rig cloth row is out of range") }
+    let (flags, shape, force) = (row.values[0].to_u32(), row.values[1].to_u32(), row.values[2].to_u32())
+    let (stiffness, damping, gravity, wind) = (shape & 0xFF, shape >> 8, force & 0xFF, force >> 8)
+    if flags > 7 || stiffness > 100 || damping > 100 || gravity > 200 || wind > 200 { fail invalid("Rig cloth row is out of range") }
+
+    // Turn the hundredths back into numbers.
+    Cloth {
+        enabled: flags & ENABLED != 0, frozen: flags & FROZEN != 0, tails: flags & TAILS != 0,
+        stiffness: stiffness.to_f64() / 100.0, damping: damping.to_f64() / 100.0, gravity: gravity.to_f64() / 100.0, wind: wind.to_f64() / 100.0,
+    }
+}

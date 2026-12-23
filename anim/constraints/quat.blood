@@ -1,0 +1,106 @@
+namespace dolly_anim.constraints
+
+/// DEGREE is one degree in radians.
+priv const DEGREE: f64 = std.f64.PI / 180.0
+/// NEARLY_EQUAL is the cosine above which slerp blends in a straight line, because the arc is too short to divide by.
+priv const NEARLY_EQUAL: f64 = 0.9995
+
+/// Quat is a rotation as a unit quaternion.
+@derive(Copy, Eq)
+pub struct Quat {
+    /// x is the X part of the axis.
+    pub x: f64 = 0.0,
+    /// y is the Y part of the axis.
+    pub y: f64 = 0.0,
+    /// z is the Z part of the axis.
+    pub z: f64 = 0.0,
+    /// w is the cosine of half the angle.
+    pub w: f64 = 1.0,
+}
+
+/// normalized returns the quaternion with length one. A quaternion of length zero becomes no rotation.
+pub fn Quat.normalized(q: Quat) -> Quat {
+    let length = std.f64.sqrt(q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w)
+    if length <= 1e-12 { return Quat {} }
+    let scale = 1.0 / length
+    Quat { x: q.x * scale, y: q.y * scale, z: q.z * scale, w: q.w * scale }
+}
+
+/// inverse returns the opposite rotation.
+pub fn Quat.inverse(q: Quat) -> Quat { Quat { x: -q.x, y: -q.y, z: -q.z, w: q.w } }
+
+/// times returns the rotation that applies b and then a.
+pub fn Quat.times(a: Quat, b: Quat) -> Quat {
+    (Quat {
+        x: a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y,
+        y: a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
+        z: a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w,
+        w: a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z,
+    }).normalized()
+}
+
+/// from_angles returns the rotation that rolls, then pitches, then yaws.
+pub fn Quat.from_angles(angles: dolly_anim.cinema.Angles) -> Quat {
+    let (sp, cp) = std.f64.sin_cos(0.5 * (angles.pitch * DEGREE))
+    let (sy, cy) = std.f64.sin_cos(0.5 * (angles.yaw * DEGREE))
+    let (sr, cr) = std.f64.sin_cos(0.5 * (angles.roll * DEGREE))
+    (Quat { z: sy, w: cy }).times((Quat { y: sp, w: cp }).times(Quat { x: sr, w: cr }))
+}
+
+/// to_angles returns the rotation as angles in degrees.
+pub fn Quat.to_angles(rotation: Quat) -> dolly_anim.cinema.Angles {
+    let q = rotation.normalized()
+    dolly_anim.cinema.Angles {
+        pitch: std.f64.asin(std.num.clamp(2.0 * (q.w * q.y - q.z * q.x), -1.0, 1.0)) / DEGREE,
+        yaw: std.f64.atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z)) / DEGREE,
+        roll: std.f64.atan2(2.0 * (q.w * q.x + q.y * q.z), 1.0 - 2.0 * (q.x * q.x + q.y * q.y)) / DEGREE,
+    }
+}
+
+/// rotate turns a vector.
+pub fn Quat.rotate(rotation: Quat, v: dolly_anim.cinema.Vec3) -> dolly_anim.cinema.Vec3 {
+    // Take twice the cross product of the axis and the vector.
+    let q = rotation.normalized()
+    let tx = 2.0 * (q.y * v.z - q.z * v.y)
+    let ty = 2.0 * (q.z * v.x - q.x * v.z)
+    let tz = 2.0 * (q.x * v.y - q.y * v.x)
+
+    // Add it and its own cross product with the axis.
+    dolly_anim.cinema.Vec3 {
+        x: v.x + q.w * tx + (q.y * tz - q.z * ty),
+        y: v.y + q.w * ty + (q.z * tx - q.x * tz),
+        z: v.z + q.w * tz + (q.x * ty - q.y * tx),
+    }
+}
+
+/// weighted returns the normalized sum of two quaternions, each scaled by its own weight.
+priv fn weighted(a: Quat, wa: f64, b: Quat, wb: f64) -> Quat {
+    (Quat { x: wa * a.x + wb * b.x, y: wa * a.y + wb * b.y, z: wa * a.z + wb * b.z, w: wa * a.w + wb * b.w }).normalized()
+}
+
+/// slerp returns the rotation part of the way from a to b, the short way around.
+pub fn Quat.slerp(a: Quat, b: Quat, part: f64) -> Quat {
+    // Turn b so that both lie on the same side.
+    let u = std.num.clamp(part, 0.0f64, 1.0)
+    let (from, to) = (a.normalized(), b.normalized())
+    let dot = from.x * to.x + from.y * to.y + from.z * to.z + from.w * to.w
+    if dot < 0.0 {
+        to = Quat { x: -to.x, y: -to.y, z: -to.z, w: -to.w }
+        dot = -dot
+    }
+    if dot > NEARLY_EQUAL { return weighted(from, 1.0 - u, to, u) }
+
+    // Weigh both ends by their place on the arc.
+    let whole = std.f64.acos(std.num.clamp(dot, -1.0f64, 1.0))
+    let (sin_part, cos_part) = std.f64.sin_cos(whole * u)
+    let share = sin_part / std.f64.sin(whole)
+    weighted(from, cos_part - dot * share, to, share)
+}
+
+/// look_at returns the rotation without roll that points the front of an object at a target. A target at the object itself gives no rotation.
+pub fn look_at(from: dolly_anim.cinema.Vec3, target: dolly_anim.cinema.Vec3) -> Quat {
+    let to = target.minus(from)
+    let flat = std.f64.hypot(to.x, to.y)
+    if flat <= 1e-8 && std.f64.abs(to.z) <= 1e-8 { return Quat {} }
+    Quat.from_angles(dolly_anim.cinema.Angles { pitch: -std.f64.atan2(to.z, flat) / DEGREE, yaw: std.f64.atan2(to.y, to.x) / DEGREE })
+}

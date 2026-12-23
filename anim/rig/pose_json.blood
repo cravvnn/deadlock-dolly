@@ -1,0 +1,128 @@
+namespace dolly_anim.rig
+
+/// POSE_FIELDS lists the members a saved pose may have.
+priv const POSE_FIELDS: [str; 15] = [
+    "controls", "bones", "preset", "clip", "cloth", "ik", "mesh_group_mask", "look_target", "root_pos", "root_rot",
+    "hands", "face", "extras", "face_expr", "face_lr",
+]
+/// POSE_REFUSAL is most of the message for a saved pose with other members.
+priv const POSE_REFUSAL: str = "must hold only a preset, a clip, cloth, hands, face, extras, face_expr, ik, mesh_group_mask, look_target, root_pos, root_rot, "
+
+/// from_json reads the saved form. Members that are missing are at rest, and unknown members are refused.
+pub fn Pose.from_json(value: std.json.Value) -> Pose fails { RigError } {
+    // Null means an empty pose.
+    let pose = Pose {}
+    if value is .Null { return pose }
+    if !value.is_object() || dolly_anim.first_unknown(value, POSE_FIELDS) is .Some(_) { fail invalid("Rig pose ${POSE_REFUSAL}controls and bones") }
+
+    // Read the mode, controls and bones.
+    if value.get_view("preset") is .Some(member) {
+        let .Some(mode) = Mode.from_name(member.as_str() ?? "") else { fail invalid("Rig pose preset must be one of bind, idle") }
+        pose.stated_mode = .Some(mode)
+    }
+    if !is_missing_or_object(value, "controls") || !is_missing_or_object(value, "bones") { fail invalid("Rig pose controls and bones must be objects") }
+    if value.get_view("controls") is .Some(member) { pose.controls = read_controls(member)? }
+    if value.get_view("bones") is .Some(member) { pose.bones = read_bones(member)? }
+
+    // Read the clip, cloth and details.
+    if present(value, "clip") is .Some(member) { pose.clip = .Some(Clip.from_json(member, "Rig pose clip")?) }
+    if present(value, "cloth") is .Some(member) { pose.cloth = Cloth.from_json(member, "Rig pose cloth")? }
+    for group in DETAIL_GROUPS {
+        if present(value, group.name()) is .Some(member) { pose.details = read_group(pose.details, group, member, "Rig pose")? }
+    }
+
+    // Read the other parts.
+    if present(value, "ik") is .Some(member) { pose.ik = LimbIk.from_json(member, "Rig pose IK")? }
+    if present(value, "mesh_group_mask") is .Some(member) {
+        let .Some(mask) = member.as_u64() else { fail invalid("Rig pose mesh_group_mask must be a whole number from 0 to 2^64-1") }
+        pose.mesh_groups = .Some(mask)
+    }
+    if present(value, "look_target") is .Some(member) { pose.look = LookTarget.from_json(member, "Rig pose look target")? }
+    pose.root = read_root(value, "Rig pose")?
+    pose.checked()?
+}
+
+/// from_old_json reads the saved form and treats a pose with edits but no mode as Posed.
+/// Shots saved before the mode existed always showed their edits.
+pub fn Pose.from_old_json(value: std.json.Value) -> Pose fails { RigError } {
+    let pose = Pose.from_json(value)?
+    if pose.stated_mode is .None && pose.is_authored() { pose.stated_mode = .Some(.Posed) }
+    pose
+}
+
+/// is_missing_or_object reports whether a member is missing or an object.
+priv fn is_missing_or_object(value: std.json.Value, key: str) -> bool { if value.get_view(key) is .Some(member) { member.is_object() } else { true } }
+
+/// read_controls returns the quick controls of a saved pose in wire order.
+priv fn read_controls(value: std.json.Value) -> [f64; 16] fails { RigError } {
+    // Take the members in the order they were saved.
+    let out: [f64; 16] = [0.0; 16]
+    let .Object { keys, values } = value else { return out }
+    for at in 0..value.len() {
+        let name: view str = std.buf.get(keys, at)
+        let .Some(control) = Control.from_name(name) else { fail invalid("Rig pose has an unknown control: $name") }
+        out[control.index()] = checked_control(CONTROLS[control.index()], dolly_anim.loose_number(values[at]), "Rig pose")?
+    }
+    out
+}
+
+/// read_bones returns the bone overrides of a saved pose.
+priv fn read_bones(value: std.json.Value) -> Vec<BonePose> fails { RigError } {
+    // Check the count before the contents.
+    let out: Vec<BonePose> = []
+    let .Object { keys, values } = value else { return out }
+    if value.len() > MAX_BONES { fail invalid("Rig pose can override at most $MAX_BONES bones") }
+
+    // Read each bone's angles.
+    for at in 0..value.len() {
+        let text: view str = std.buf.get(keys, at)
+        let .Some(key) = BoneKey.parse(text) else { fail invalid("Rig pose has an invalid bone key") }
+        let .Some(numbers) = dolly_anim.triple(values[at]) else { fail invalid("Rig pose bone $text must be pitch, yaw and roll") }
+        check_bone_angles(numbers, "Rig pose", text)?
+        put_bone(mut out, BonePose { key, angles: dolly_anim.cinema.Angles { pitch: numbers[0], yaw: numbers[1], roll: numbers[2] } })
+    }
+    out
+}
+
+/// to_json returns the saved form without the parts at rest, so an untouched pose is an empty object.
+pub fn Pose.to_json(pose: Pose) -> std.json.Value fails { RigError } {
+    // Write the mode, clip and cloth.
+    let ready = pose.checked()?
+    let out = std.json.object()
+    if ready.stated_mode is .Some(mode) { out.push("preset", dolly_anim.text_value(mode.name())) }
+    if ready.clip is .Some(clip) { out.push("clip", clip.to_json()) }
+    if ready.cloth != (Cloth {}) { out.push("cloth", ready.cloth.to_json()) }
+
+    // Write the details, pins, mesh groups and look target.
+    for group in DETAIL_GROUPS {
+        if ready.details.has(group) { out.push(group.name(), ready.details.group_to_json(group)) }
+    }
+    if !ready.ik.is_empty() { out.push("ik", ready.ik.to_json()) }
+    if ready.mesh_groups is .Some(mask) { out.push("mesh_group_mask", std.json.Value.from_u64(mask)) }
+    if ready.look != .Camera { out.push("look_target", ready.look.to_json()) }
+
+    // Write the root, controls and bones.
+    let (at, turn) = (ready.root.position, ready.root.rotation)
+    if at != (dolly_anim.cinema.Vec3 {}) { out.push("root_pos", dolly_anim.number_list([at.x, at.y, at.z])) }
+    if turn != (dolly_anim.cinema.Angles {}) { out.push("root_rot", dolly_anim.number_list([turn.pitch, turn.yaw, turn.roll])) }
+    if controls_value(ready) is .Some(controls) { out.push("controls", controls) }
+    if ready.bones.len() > 0 { out.push("bones", bones_value(ready.bones)) }
+    std.json.ObjectBuilder.finish(move out)
+}
+
+/// controls_value returns the saved form of the controls away from rest, or none when there are none.
+priv fn controls_value(pose: Pose) -> Option<std.json.Value> {
+    if pose.controls == [0.0; 16] { return .None }
+    let out = std.json.object()
+    for info in CONTROLS {
+        if pose.control(info.control) != 0.0 { out.push(info.name, std.json.Value.from_f64(pose.control(info.control))) }
+    }
+    .Some(std.json.ObjectBuilder.finish(move out))
+}
+
+/// bones_value returns the saved form of the bone overrides.
+priv fn bones_value(bones: [BonePose]) -> std.json.Value {
+    let out = std.json.object()
+    for bone in bones { out.push(bone.key.text(), dolly_anim.number_list([bone.angles.pitch, bone.angles.yaw, bone.angles.roll])) }
+    std.json.ObjectBuilder.finish(move out)
+}

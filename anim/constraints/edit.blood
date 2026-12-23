@@ -1,0 +1,149 @@
+namespace dolly_anim.constraints
+
+/// TRANSITION is the range of the length of a hand-off in seconds.
+pub const TRANSITION: dolly_anim.Range = dolly_anim.Range { low: 0.0, high: 10.0 }
+
+/// next_id returns the id for a new constraint, or none when the largest id is taken.
+pub fn next_id(constraints: [Constraint]) -> Option<u32> {
+    let highest: u32 = 0
+    for item in constraints { highest = std.num.max(highest, item.id) }
+    if highest == 0xFFFFFFFF { .None } else { .Some(highest + 1) }
+}
+
+/// content_end returns the time of the last influence key, or zero without keys.
+pub fn content_end(constraints: [Constraint]) -> f64 {
+    let end = 0.0f64
+    for item in constraints {
+        for key in item.keys { end = std.num.max(end, key.time) }
+    }
+    end
+}
+
+/// retime returns the constraints with the time of every key multiplied by a factor.
+pub fn retime(constraints: [Constraint], factor: f64) -> Vec<Constraint> fails { ConstraintError } {
+    // Check the factor.
+    if !factor.is_finite() { fail invalid("Retime factor must be a finite number") }
+    if factor <= 0.0 { fail invalid("Retime factor must be positive") }
+
+    // Move every key.
+    let out = checked(constraints)?
+    for item in mut out {
+        for at in 0..item.keys.len() {
+            let time = dolly_anim.rounded(item.keys[at].time * factor, 4)
+            if !TIME.contains(time) { fail invalid("Retimed constraint key $time s is out of range") }
+            item.keys[at].time = time
+        }
+    }
+    checked(out)?
+}
+
+/// prune returns the constraints whose objects are all still in the scene.
+pub fn prune(constraints: [Constraint], uids: [u32]) -> Vec<Constraint> fails { ConstraintError } {
+    // Sort the uids for the lookups.
+    let live = uids.to_vec()
+    live.sort()
+    let out = checked(constraints)?
+    out.retain { item => holds_uid(live, item.slave_uid) && (item.target_uid == 0 || holds_uid(live, item.target_uid)) }
+    out
+}
+
+/// add returns the constraints with a new one at the end, which gets the next free id. One that would close a cycle is refused.
+pub fn add(constraints: [Constraint], item: Constraint) -> Vec<Constraint> fails { ConstraintError } {
+    // Give it an id.
+    let out = checked(constraints)?
+    let .Some(id) = next_id(out) else { fail invalid("Stage constraints[${out.len()}] id is out of range") }
+    let added = item.clone()
+    added.id = id
+    out.push(added)
+
+    // Refuse a cycle.
+    let ready = checked(out)?
+    if ConstraintOrder.of(ready)?.rejected_ids.contains(id) {
+        fail invalid("Constraint ${item.slave_uid} -> ${item.target_uid} would create a dependency cycle")
+    }
+    ready
+}
+
+/// HandOff passes a prop from whatever it follows now to a new target without moving it.
+@derive(Eq)
+pub struct HandOff {
+    /// prop_uid is the prop.
+    pub prop_uid: u32,
+    /// target_uid is the object that takes the prop, or zero to leave it in the world.
+    pub target_uid: u32,
+    /// time is when the hand-off starts, in seconds.
+    pub time: f64,
+    /// transition is how long the influence takes to move over, in seconds. Zero switches at once.
+    pub transition: f64 = 0.0,
+    /// anchor is the part of the target that takes the prop.
+    pub anchor: Anchor = Anchor.HandR,
+    /// bone names the bone when the anchor is a bone.
+    pub bone: str = "",
+    /// kind says what the prop takes from its target.
+    pub kind: Kind = Kind.Parent,
+}
+
+/// check fails unless the times are in range and the scene holds the prop and the target.
+priv fn HandOff.check(handoff: HandOff, placements: [Placement]) fails { ConstraintError } {
+    // Check the times.
+    check_between(handoff.time, TIME, "Hand-off time")?
+    check_between(handoff.transition, TRANSITION, "Hand-off transition")?
+
+    // Check the objects.
+    let (prop, target) = (handoff.prop_uid, handoff.target_uid)
+    if prop == 0 { fail invalid("prop_uid is out of range") }
+    if target == prop { fail invalid("Cannot hand off a prop to itself") }
+    if placement_of(placements, prop) is .None { fail invalid("Prop uid $prop is missing from scene transforms") }
+    if target != 0 && placement_of(placements, target) is .None { fail invalid("Target uid $target is missing from scene transforms") }
+}
+
+/// apply returns the constraints after the hand-off, with the new constraint last.
+/// The placements hold each object at the time of the hand-off before any constraint.
+pub fn HandOff.apply<R: AnchorResolver>(handoff: HandOff, constraints: [Constraint], placements: [Placement], resolver: R) -> Vec<Constraint> fails { ConstraintError } {
+    // Find out where the prop is when it changes hands.
+    handoff.check(placements)?
+    let time = dolly_anim.rounded(handoff.time, 4)
+    let solved = ConstraintOrder.of(constraints)?.solve(placements, time, resolver)
+
+    // End the influence of the old constraints.
+    let end = std.num.min(TIME.high, dolly_anim.rounded(time + handoff.transition, 4))
+    let is_instant = handoff.transition <= 1e-6
+    let released: Vec<Constraint> = []
+    for item in checked(constraints)? {
+        released.push(if item.slave_uid != handoff.prop_uid || item.muted { item.clone() } else if is_instant { item.dropped_at(time)? } else { item.faded(time, end)? })
+    }
+
+    // Start the influence of the new one.
+    let keys: Vec<InfluenceKey> = if time > SAME_TIME { [InfluenceKey { time: 0.0, influence: 0.0, easing: .Step }] } else { [] }
+    if is_instant {
+        keys.push(InfluenceKey { time, influence: 1.0, easing: .Step })
+    } else {
+        keys.push(InfluenceKey { time, influence: 0.0, easing: .Smooth })
+        keys.push(InfluenceKey { time: end, influence: 1.0, easing: .Smooth })
+    }
+    let anchor = if handoff.target_uid == 0 { Anchor.Origin } else { handoff.anchor }
+    let taken = Constraint {
+        slave_uid: handoff.prop_uid, target_uid: handoff.target_uid, kind: handoff.kind, anchor, bone: handoff.bone.clone(), keys: move keys,
+    }
+    add(released, taken.keeping_place(solved, resolver))?
+}
+
+/// dropped_at returns the constraint with its influence cut to zero at a time and unchanged before it.
+priv fn Constraint.dropped_at(item: Constraint, time: f64) -> Constraint fails { ConstraintError } {
+    // Hold the influence up to the cut.
+    let out = item.clone()
+    if time > SAME_TIME && item.keys.len() == 0 { out = out.with_key(InfluenceKey { time: 0.0, influence: item.influence_at(time), easing: .Step })? }
+    if time > SAME_TIME && item.keys.len() > 0 {
+        let before: Vec<u64> = [at for at in 0..item.keys.len() if item.keys[at].time < time - SAME_TIME]
+        if before.len() > 0 { out.keys[before.len() - 1].easing = .Step }
+    }
+
+    // Cut it.
+    out.with_key(InfluenceKey { time, influence: 0.0, easing: .Step })?
+}
+
+/// faded returns the constraint with its influence falling to zero between two times.
+priv fn Constraint.faded(item: Constraint, start: f64, end: f64) -> Constraint fails { ConstraintError } {
+    let out = item.with_key(InfluenceKey { time: start, influence: item.influence_at(start), easing: .Smooth })?
+    out.with_key(InfluenceKey { time: end, influence: 0.0, easing: .Smooth })?
+}

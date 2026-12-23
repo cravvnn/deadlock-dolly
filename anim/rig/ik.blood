@@ -1,0 +1,256 @@
+namespace dolly_anim.rig
+
+/// LIMBS lists the limbs in wire order. Append only.
+pub const LIMBS: [Limb; 4] = [Limb.ArmL, Limb.ArmR, Limb.LegL, Limb.LegR]
+/// LIMB_ROLL is the range of a limb's roll in degrees.
+pub const LIMB_ROLL: dolly_anim.Range = dolly_anim.Range { low: -120.0, high: 120.0 }
+/// PELVIS is the range of the pelvis offset in units.
+pub const PELVIS: dolly_anim.Range = dolly_anim.Range { low: -40.0, high: 40.0 }
+/// LIMB_TARGET is the range of each coordinate of a limb target in units.
+pub const LIMB_TARGET: dolly_anim.Range = dolly_anim.Range { low: -4096.0, high: 4096.0 }
+/// STRETCH_MAX is how far a stretched leg may lengthen.
+pub const STRETCH_MAX: f64 = 1.35
+/// PELVIS_PART is the part number of the row that holds the pelvis offset and the stretch flag.
+priv const PELVIS_PART: u32 = 4
+/// MAX_ROLL_TENTHS is the largest roll in a row key, counted in tenths of a degree from -120.
+priv const MAX_ROLL_TENTHS: u32 = 2400
+
+/// Limb is an arm or leg that can be pinned.
+@derive(Copy, Eq)
+pub enum Limb {
+    /// ArmL is the left arm.
+    ArmL,
+    /// ArmR is the right arm.
+    ArmR,
+    /// LegL is the left leg.
+    LegL,
+    /// LegR is the right leg.
+    LegR,
+}
+
+/// LimbPin holds the hand or ankle of a limb at one place.
+@derive(Copy, Eq)
+pub struct LimbPin {
+    /// target is the place in the character's own space at scale 1.
+    pub target: dolly_anim.cinema.Vec3,
+    /// roll turns the elbow or knee about the limb in degrees.
+    pub roll: f64 = 0.0,
+}
+
+/// LimbIk pins limbs in place and moves the pelvis.
+@derive(Eq)
+pub struct LimbIk {
+    /// pins holds the pin of each limb in wire order.
+    pub pins: [Option<LimbPin>; 4] = [.None, .None, .None, .None],
+    /// pelvis raises or lowers the pelvis in units.
+    pub pelvis: f64 = 0.0,
+    /// stretches reports whether a pinned leg may lengthen to reach its target.
+    pub stretches: bool = false,
+}
+
+/// index returns the wire number.
+pub fn Limb.index(limb: Limb) -> u64 {
+    match limb {
+        .ArmL => 0,
+        .ArmR => 1,
+        .LegL => 2,
+        .LegR => 3,
+    }
+}
+
+/// name returns the saved name.
+pub fn Limb.name(limb: Limb) -> str {
+    match limb {
+        .ArmL => "arm_l",
+        .ArmR => "arm_r",
+        .LegL => "leg_l",
+        .LegR => "leg_r",
+    }
+}
+
+/// label returns the name shown to the user.
+pub fn Limb.label(limb: Limb) -> str {
+    match limb {
+        .ArmL => "L Arm",
+        .ArmR => "R Arm",
+        .LegL => "L Leg",
+        .LegR => "R Leg",
+    }
+}
+
+/// partner returns the limb on the other side of the body.
+pub fn Limb.partner(limb: Limb) -> Limb {
+    match limb {
+        .ArmL => .ArmR,
+        .ArmR => .ArmL,
+        .LegL => .LegR,
+        .LegR => .LegL,
+    }
+}
+
+/// pin returns the pin of a limb.
+pub fn LimbIk.pin(ik: LimbIk, limb: Limb) -> Option<LimbPin> { ik.pins[limb.index()] }
+
+/// limb_roll returns a roll in range, in steps of a tenth of a degree.
+priv fn limb_roll(roll: f64, label: str) -> f64 fails { RigError } { half_up(clamped(roll, LIMB_ROLL, label)?, 10.0) }
+
+/// pelvis_offset returns a pelvis offset in range, in steps of a tenth of a unit.
+priv fn pelvis_offset(offset: f64, label: str) -> f64 fails { RigError } { half_up(clamped(offset, PELVIS, label)?, 10.0) }
+
+/// limb_coordinate returns one coordinate of a limb target, which must be in range, with four decimals.
+priv fn limb_coordinate(value: f64, label: str) -> f64 fails { RigError } {
+    check_finite(value, "$label target")?
+    if !LIMB_TARGET.contains(value) { fail invalid("$label target must be within +/-4096 units") }
+    dolly_anim.rounded(value, 4)
+}
+
+/// limb_target returns a limb target with every coordinate checked.
+priv fn limb_target(target: [f64; 3], label: str) -> dolly_anim.cinema.Vec3 fails { RigError } {
+    dolly_anim.cinema.Vec3 { x: limb_coordinate(target[0], label)?, y: limb_coordinate(target[1], label)?, z: limb_coordinate(target[2], label)? }
+}
+
+/// checked_ik returns limb pins whose numbers are in range and rounded to the saved steps.
+priv fn checked_ik(ik: LimbIk, label: str) -> LimbIk fails { RigError } {
+    // Check each pin.
+    let out = ik.clone()
+    for limb in LIMBS {
+        let .Some(pin) = ik.pin(limb) else { continue }
+        let name = "$label ${limb.name()}"
+        let target = limb_target([pin.target.x, pin.target.y, pin.target.z], name)?
+        out.pins[limb.index()] = .Some(LimbPin { target, roll: limb_roll(pin.roll, "$name roll")? })
+    }
+
+    // Check the pelvis.
+    out.pelvis = pelvis_offset(ik.pelvis, "$label pelvis height")?
+    out
+}
+
+/// is_empty reports whether no limb is pinned, the pelvis is at rest and the legs keep their length.
+pub fn LimbIk.is_empty(ik: LimbIk) -> bool { ik == (LimbIk {}) }
+
+/// read_pin reads the saved form of a pin.
+priv fn read_pin(value: std.json.Value, label: str) -> LimbPin fails { RigError } {
+    // Check the shape.
+    let target = value.get_view("target")
+    if !value.is_object() || dolly_anim.first_unknown(value, ["target", "roll"]) is .Some(_) { fail invalid("$label must hold a target and a roll") }
+    let .Some(place) = target else { fail invalid("$label must hold a target and a roll") }
+    let .Some(numbers) = dolly_anim.triple(place) else { fail invalid("$label target must be x, y and z") }
+
+    // Read the numbers.
+    let roll = if value.get_view("roll") is .Some(number) { dolly_anim.loose_number(number) } else { 0.0 }
+    LimbPin { target: limb_target(numbers, label)?, roll: limb_roll(roll, "$label roll")? }
+}
+
+/// from_json reads the saved form. The label names the block in error messages.
+pub fn LimbIk.from_json(value: std.json.Value, label: str) -> LimbIk fails { RigError } {
+    // Null means no pins.
+    let ik = LimbIk {}
+    if value is .Null { return ik }
+    let fields = ["arm_l", "arm_r", "leg_l", "leg_r", "pelvis_z", "stretch"]
+    if !value.is_object() || dolly_anim.first_unknown(value, fields) is .Some(_) { fail invalid("$label must hold only ${dolly_anim.listed(fields)}") }
+
+    // Read the pins and the pelvis.
+    for limb in LIMBS {
+        if present(value, limb.name()) is .Some(pin) { ik.pins[limb.index()] = .Some(read_pin(pin, "$label ${limb.name()}")?) }
+    }
+    if present(value, "pelvis_z") is .Some(offset) { ik.pelvis = pelvis_offset(dolly_anim.loose_number(offset), "$label pelvis height")? }
+
+    // Read the flag, which may not be null.
+    if value.get_view("stretch") is .Some(member) {
+        let .Bool { value: stretches } = member else { fail invalid("$label stretch must be true or false") }
+        ik.stretches = stretches
+    }
+    ik
+}
+
+/// to_json returns the saved form without the parts at rest.
+pub fn LimbIk.to_json(ik: LimbIk) -> std.json.Value {
+    // Write the pins.
+    let out = std.json.object()
+    for limb in LIMBS {
+        let .Some(pin) = ik.pin(limb) else { continue }
+        let member = std.json.object()
+        member.push("target", dolly_anim.number_list([pin.target.x, pin.target.y, pin.target.z]))
+        member.push("roll", std.json.Value.from_f64(pin.roll))
+        out.push(limb.name(), std.json.ObjectBuilder.finish(move member))
+    }
+
+    // Write the pelvis and the flag.
+    if ik.pelvis != 0.0 { out.push("pelvis_z", std.json.Value.from_f64(ik.pelvis)) }
+    if ik.stretches { out.push("stretch", std.json.Value.Bool { value: true }) }
+    std.json.ObjectBuilder.finish(move out)
+}
+
+/// to_rows returns one row for each pin, and one more when the pelvis moves or the legs may stretch.
+/// The key of a pin holds its limb and roll above the row kind.
+pub fn LimbIk.to_rows(ik: LimbIk) -> Vec<Row> fails { RigError } {
+    // Write the pins.
+    let ready = checked_ik(ik, "Rig IK")?
+    let rows: Vec<Row> = []
+    for limb in LIMBS {
+        let .Some(pin) = ready.pin(limb) else { continue }
+        let tenths = std.f64.floor((pin.roll - LIMB_ROLL.low) * 10.0 + 0.5).to_u32()
+        rows.push(Row { key: IK_KEY | limb.index().to_u32() << 16 | tenths << 19, values: [pin.target.x, pin.target.y, pin.target.z] })
+    }
+
+    // Write the pelvis and the flag.
+    if ready.pelvis != 0.0 || ready.stretches {
+        rows.push(Row { key: IK_KEY | PELVIS_PART << 16, values: [ready.pelvis, 0.0, if ready.stretches { 1.0 } else { 0.0 }] })
+    }
+    rows
+}
+
+/// is_ik_key reports whether a row key belongs to limb pins.
+pub fn is_ik_key(key: u32) -> bool { key & BONE_KEY_BIT == 0 && key & 0xFFFF == IK_KEY }
+
+/// with_row returns the pins with the contents of one row added. A part that is already set is refused.
+pub fn LimbIk.with_row(ik: LimbIk, row: Row) -> LimbIk fails { RigError } {
+    // Split the key.
+    if !is_ik_key(row.key) { fail invalid("Not a limb IK row") }
+    for value in row.values {
+        if !value.is_finite() { fail invalid("Rig IK row is not finite") }
+    }
+    let (part, tenths) = (row.key >> 16 & 7, row.key >> 19)
+    if part == PELVIS_PART { return with_pelvis_row(ik, row)? }
+
+    // Check the limb and the target.
+    if part > PELVIS_PART || tenths > MAX_ROLL_TENTHS || ik.pins[part.to_u64()] is .Some(_) {
+        fail invalid("Rig IK row names an unknown or repeated limb")
+    }
+    for value in row.values {
+        if !LIMB_TARGET.contains(value) { fail invalid("Rig IK target is out of range") }
+    }
+
+    // Add the pin.
+    let out = ik.clone()
+    out.pins[part.to_u64()] = .Some(LimbPin { target: limb_target(row.values, "Rig IK")?, roll: limb_roll(tenths.to_f64() / 10.0 + LIMB_ROLL.low, "Limb roll")? })
+    out
+}
+
+/// with_pelvis_row returns the pins with the pelvis offset and stretch flag of a row added.
+priv fn with_pelvis_row(ik: LimbIk, row: Row) -> LimbIk fails { RigError } {
+    // Refuse a repeated row and values that no pelvis row holds.
+    let (offset, spare, flag) = (row.values[0], row.values[1], row.values[2])
+    let is_repeated = ik.pelvis != 0.0 || ik.stretches
+    let is_known = row.key >> 19 == 0 && spare == 0.0 && (flag == 0.0 || flag == 1.0) && (offset != 0.0 || flag != 0.0)
+    if is_repeated || !is_known || !PELVIS.contains(offset) { fail invalid("Rig IK pelvis row is out of range") }
+
+    // The offset must already be in steps of a tenth.
+    let pelvis = pelvis_offset(offset, "Pelvis height")?
+    if pelvis != dolly_anim.rounded(offset, 4) { fail invalid("Rig IK pelvis row is out of range") }
+    let out = ik.clone()
+    out.pelvis = pelvis
+    out.stretches = flag != 0.0
+    out
+}
+
+/// mirrored returns the pins with left and right exchanged.
+pub fn LimbIk.mirrored(ik: LimbIk) -> LimbIk {
+    let out = ik.clone()
+    for limb in LIMBS {
+        out.pins[limb.index()] = if ik.pin(limb.partner()) is .Some(pin) {
+            .Some(LimbPin { target: dolly_anim.cinema.Vec3 { y: 0.0 - pin.target.y, ..pin.target }, roll: 0.0 - pin.roll })
+        } else { .None }
+    }
+    out
+}
