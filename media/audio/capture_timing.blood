@@ -1,0 +1,76 @@
+namespace dolly_media.audio
+
+/// SAMPLE_RATE is the rate of every recording and clip.
+pub const SAMPLE_RATE: u32 = 48000
+
+/// BLOCK_FRAMES is how many samples the recorder delivers at a time.
+priv const BLOCK_FRAMES: i64 = 1024
+
+/// VideoStatus is what the video recorder reports about a finished take.
+@derive(Copy, Eq)
+pub struct VideoStatus {
+    /// first_qpc is the clock count at the first frame.
+    pub first_qpc: i64,
+    /// qpc_frequency is the number of clock counts in a second.
+    pub qpc_frequency: i64,
+    /// duration is the length of the video in seconds.
+    pub duration: f64,
+}
+
+/// CaptureTiming places a video inside a recording. Its JSON form is the file the voice fitting reads.
+@derive(Copy, Eq, std.Json)
+pub struct CaptureTiming {
+    /// first_block_end_monotonic is when the recorder's first block ended, in clock seconds.
+    pub first_block_end_monotonic: f64,
+    /// loopback_block_frames is the number of samples in a block.
+    pub loopback_block_frames: i64,
+    /// video_first_qpc is the clock count at the first frame.
+    pub video_first_qpc: i64,
+    /// qpc_frequency is the number of clock counts in a second.
+    pub qpc_frequency: i64,
+    /// clip_offset_seconds is when the video starts inside the recording.
+    pub clip_offset_seconds: f64,
+    /// duration_seconds is the length of the video.
+    pub duration_seconds: f64,
+}
+
+/// new compares the video's clock with the recorder's clock file.
+pub fn CaptureTiming.new(status: VideoStatus, clock: str) -> CaptureTiming fails { AudioError } {
+    // The video must have reported its clock. NaN fails the comparison too.
+    if status.first_qpc <= 0 || status.qpc_frequency <= 0 || !(status.duration > 0.0) { fail AudioError.NoVideoClock }
+
+    // Both clocks count from the same moment.
+    let .Some(origin) = first_sample_seconds(clock) else { fail AudioError.NoCaptureClock }
+    CaptureTiming {
+        first_block_end_monotonic: origin + BLOCK_FRAMES.to_f64() / SAMPLE_RATE.to_f64(),
+        loopback_block_frames: BLOCK_FRAMES,
+        video_first_qpc: status.first_qpc,
+        qpc_frequency: status.qpc_frequency,
+        clip_offset_seconds: status.first_qpc.to_f64() / status.qpc_frequency.to_f64() - origin,
+        duration_seconds: status.duration,
+    }
+}
+
+/// window returns the samples that belong to the video.
+pub fn CaptureTiming.window(t: CaptureTiming, available: u64) -> SampleWindow fails { AudioError } {
+    SampleWindow.find(t.clip_offset_seconds, t.duration_seconds, available, SAMPLE_RATE)?
+}
+
+/// to_json returns the text of the timing file.
+pub fn CaptureTiming.to_json(t: CaptureTiming) -> str { "${std.json.encode_pretty(t)}\n" }
+
+/// replay_start returns the replay time at which a movie take starts. The movie's own clock comes first,
+/// because the shot's tick can differ from it. Only reconstruction needs a time.
+pub fn replay_start(reconstructed: bool, movie_seconds: Option<f64>, shot_seconds: Option<f64>) -> Option<f64> fails { AudioError } {
+    let start = if movie_seconds.is_some() { movie_seconds } else { shot_seconds }
+    if reconstructed && start.is_none() { fail AudioError.NoReplayClock }
+    start
+}
+
+/// first_sample_seconds reads when the recording started from the recorder's clock file.
+priv fn first_sample_seconds(clock: str) -> Option<f64> {
+    let parsed = try std.json.Value.parse(clock)
+    let .Ok(value) = parsed else { return .None }
+    let .Some(seconds) = value.get_view("first_sample_qpc_seconds") else { return .None }
+    seconds.as_f64()
+}

@@ -1,0 +1,45 @@
+namespace dolly_media.audio
+
+/// ClipRequest is what a take asks of its sound before recording starts.
+@derive(Eq)
+pub struct ClipRequest {
+    /// video is the file the sound is added to.
+    pub video: str,
+    /// game is the game's executable.
+    pub game: str,
+    /// game_pid is the process number of the running game, or zero.
+    pub game_pid: i64,
+    /// recorder is the program that records the game.
+    pub recorder: str,
+    /// reconstructed says whether voices are rebuilt from the game's sound files.
+    pub reconstructed: bool = false,
+    /// stage says whether the take records a stage instead of a replay.
+    pub stage: bool = false,
+    /// fixed_step says whether the engine writes the sound itself, without the recorder.
+    pub fixed_step: bool = false,
+}
+
+/// check refuses a take whose sound could not be finished, before anything is recorded.
+pub fn ClipRequest.check(r: ClipRequest) needs { std.sys.Fs } fails { AudioError } {
+    // Rebuilding voices needs a replay, the sound archive and a free folder.
+    if r.reconstructed {
+        if r.stage { fail AudioError.StageRecording }
+        let archive = sound_archive(r.game)
+        if !is_file(archive) { fail AudioError.NoArchive { path: archive } }
+        let folder = reconstruction_folder(r.video)
+        if std.sys.Fs.exists(folder) ?? true { fail AudioError.FolderExists { path: folder } }
+    }
+
+    // The engine writes the sound of a movie take; any other take needs the recorder and a running game.
+    if r.fixed_step { return }
+    if !is_file(r.recorder) { fail AudioError.NoRecorder { path: r.recorder.clone() } }
+    if r.game_pid <= 0 { fail AudioError.NotRunning }
+}
+
+/// is_file says whether a path leads to a plain file, following links.
+priv fn is_file(path: str) -> bool needs { std.sys.Fs } {
+    let resolved = try std.sys.Fs.resolve(path)
+    let .Ok(target) = resolved else { return false }
+    let found = try std.sys.Fs.stat(target)
+    if found is .Ok(stat) { stat.kind == .File } else { false }
+}

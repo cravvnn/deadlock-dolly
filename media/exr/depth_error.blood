@@ -1,0 +1,63 @@
+namespace dolly_media.exr
+
+/// DepthExrError says why a file is not a supported depth frame.
+@derive(Eq)
+pub enum DepthExrError {
+    /// Unreadable means the file could not be read.
+    Unreadable {
+        /// path is the file that was asked for.
+        path: str,
+    },
+    /// NotExr means the file does not start like an OpenEXR file.
+    NotExr,
+    /// Version means the file uses another EXR version or its optional features.
+    Version {
+        /// found is the version field of the file.
+        found: i32,
+    },
+    /// Truncated means the file ends inside the named part.
+    Truncated {
+        /// part names what was cut short.
+        part: str,
+    },
+    /// Attribute means a header attribute has another type or size.
+    Attribute {
+        /// name is the attribute.
+        name: str,
+    },
+    /// MissingAttribute means the header lacks its channels or its data window.
+    MissingAttribute,
+    /// Compression means the lines are stored in a way this reader does not know.
+    Compression,
+    /// LineOrder means the lines are not stored from top to bottom.
+    LineOrder,
+    /// Channels means the file holds something other than one FLOAT channel named Z.
+    Channels,
+    /// Dimensions means the frame is empty or too large.
+    Dimensions,
+    /// LineOffset means a line block lies outside the file or inside its header.
+    LineOffset,
+    /// LineShape means a line block has the wrong position or size.
+    LineShape,
+    /// Corrupt means a compressed line block does not decode.
+    Corrupt,
+}
+
+/// message returns the sentence shown to the user.
+pub fn DepthExrError.message(e: DepthExrError) -> str {
+    match e {
+        .Unreadable { path } => "depth frame could not be read: $path",
+        .NotExr => "not an OpenEXR file",
+        .Version { found } => "unsupported EXR version $found",
+        .Truncated { part } => "truncated $part",
+        .Attribute { name } => "unexpected $name attribute",
+        .MissingAttribute => "missing channels or dataWindow",
+        .Compression => "only uncompressed, ZIPS, and ZIP16 depth frames are supported",
+        .LineOrder => "only increasing line order is supported",
+        .Channels => "expected exactly one unsampled FLOAT Z channel",
+        .Dimensions => "unsupported frame dimensions",
+        .LineOffset => "scanline offset out of range",
+        .LineShape => "unexpected scanline shape",
+        .Corrupt => "corrupt EXR ZIP chunk",
+    }
+}

@@ -1,0 +1,81 @@
+namespace dolly_media.audio
+
+/// AudioError says why a clip's sound could not be prepared.
+@derive(Eq)
+pub enum AudioError {
+    /// Timing means the offset or the duration is not a usable number.
+    Timing,
+    /// Uncovered means the recording does not span the whole video.
+    Uncovered,
+    /// NoVideoClock means the video did not report its first frame clock and duration.
+    NoVideoClock,
+    /// NoVideoDuration means the video did not report how long it is.
+    NoVideoDuration,
+    /// NoCaptureClock means the recorder's clock file has no start time.
+    NoCaptureClock,
+    /// Layout means the recording is not 48 kHz stereo.
+    Layout,
+    /// Wave means the recording is not a WAV file of 32 bit floats.
+    Wave,
+    /// TooLong means the clip does not fit in a WAV file.
+    TooLong,
+    /// StageRecording means reconstruction was asked for without a replay.
+    StageRecording,
+    /// NoArchive means the game's sound archive is missing.
+    NoArchive {
+        /// path is where the archive should lie.
+        path: str,
+    },
+    /// FolderExists means an earlier reconstruction is in the way.
+    FolderExists {
+        /// path is the existing folder.
+        path: str,
+    },
+    /// NoRecorder means the audio recorder is missing.
+    NoRecorder {
+        /// path is where the recorder should lie.
+        path: str,
+    },
+    /// NotRunning means there is no game to record.
+    NotRunning,
+    /// NoReplayClock means a movie take has no replay time to rebuild voices from.
+    NoReplayClock,
+    /// MuxFailed means FFmpeg reported an error.
+    MuxFailed {
+        /// detail is the end of what FFmpeg printed.
+        detail: str,
+    },
+    /// MuxEmpty means FFmpeg finished without writing a clip.
+    MuxEmpty,
+    /// File means a file could not be read or written.
+    File {
+        /// path is the file.
+        path: str,
+    },
+}
+
+/// message returns the sentence shown to the user.
+pub fn AudioError.message(e: AudioError) -> str {
+    match e {
+        .Timing => "Video audio timing is invalid",
+        .Uncovered => "Game audio does not cover the complete video window; the silent video is kept",
+        .NoVideoClock => "Video did not report its first frame clock and duration",
+        .NoVideoDuration => "Video did not report a duration for its audio.",
+        .NoCaptureClock => "Game audio did not report its start time",
+        .Layout => "Game audio must be 48 kHz stereo",
+        .Wave => "Game audio must be a WAV file of 32 bit floats",
+        .TooLong => "The audio clip is too long for a WAV file",
+        .StageRecording => "Reconstructed audio needs a replay. Stage recordings capture game audio only.",
+        .NoArchive { path } => "Deadlock sound archive is missing: $path",
+        .FolderExists { path } => "Reconstructed audio folder already exists: $path",
+        .NoRecorder { path } => "Deadlock-only audio recorder is missing: $path",
+        .NotRunning => "Deadlock is not running",
+        .NoReplayClock => "Fixed-step reconstructed audio needs a camera path or POV shot.",
+        .MuxFailed { detail } => "FFmpeg could not add clip audio: $detail",
+        .MuxEmpty => "FFmpeg did not produce the audio clip",
+        .File { path } => "Clip audio file could not be read or written: $path",
+    }
+}
+
+/// file_error turns a failed file operation into an audio error.
+priv fn file_error(path: str) -> AudioError { AudioError.File { path: path.clone() } }
