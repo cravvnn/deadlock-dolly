@@ -1,0 +1,99 @@
+namespace dolly_replay.stream
+
+/// Record is a record for the client.
+@derive(Eq)
+pub struct Record {
+    /// kind says what the payload holds, such as dolly_replay.demofile.PACKET.
+    pub kind: u32,
+    /// server_tick is the server tick that the client holds after the record.
+    pub server_tick: u32,
+    /// replay_tick is the tick of the replay that it shows then.
+    pub replay_tick: u32,
+    /// payload is the content.
+    pub payload: Vec<u8>,
+    /// is_flush says that the record moves only server time, so that the client finishes removing old entities.
+    pub is_flush: bool = false,
+}
+
+/// MatchClock is the time on the match clock at a tick.
+@derive(Copy, Eq)
+pub struct MatchClock {
+    /// replay_tick is the tick.
+    pub replay_tick: u32,
+    /// seconds is the time on the clock.
+    pub seconds: f32,
+    /// is_paused says whether the match was paused.
+    pub is_paused: bool = false,
+    /// is_pre_game says whether the match had not started.
+    pub is_pre_game: bool = false,
+}
+
+/// Live makes the records that take a client through a replay. It remembers what the client holds after the last record.
+/// S is a snapshot of that, which lets the session take back records that the client never read.
+/// A seek or a rewind can need much work, so the session asks for the work first and discards records only afterwards.
+pub trait Live<S> {
+    /// last_tick returns the last tick of the replay.
+    fn last_tick(live: Self) -> u32
+
+    /// tick_interval returns the length of a tick in seconds.
+    fn tick_interval(live: Self) -> f32
+
+    /// replay_tick returns the tick of the replay that the client shows after the last record.
+    fn replay_tick(live: Self) -> u32
+
+    /// server_tick returns the server tick that the client holds after the last record.
+    fn server_tick(live: Self) -> u32
+
+    /// flushes returns how many flush records the source has made.
+    fn flushes(live: Self) -> u64
+
+    /// match_clock returns the match clock at the current tick, or none when the replay does not tell.
+    fn match_clock(mut live: Self) -> Option<MatchClock>
+
+    /// attach starts the stream for a client that holds a server tick of the stub.
+    fn attach(mut live: Self, server_tick: u32) fails { StreamError }
+
+    /// play makes the record for the next tick, or a flush record that must come before it. It returns none at the end.
+    fn play(mut live: Self) -> Option<Record> fails { StreamError }
+
+    /// idle makes a record that keeps the client at its tick.
+    fn idle(mut live: Self) -> Record fails { StreamError }
+
+    /// prepare_seek does the slow work for a seek to a tick and keeps the result until the seek. A rewind does not drop it.
+    fn prepare_seek(mut live: Self, tick: u32) fails { StreamError }
+
+    /// flush_before_seek makes the flush record that must come before the prepared seek, if any.
+    fn flush_before_seek(mut live: Self) -> Option<Record> fails { StreamError }
+
+    /// seek makes the record for the prepared seek. In a jump the client does not interpolate moves.
+    /// A full record does not depend on what the client holds.
+    fn seek(mut live: Self, is_jump: bool, is_full: bool) -> Record fails { StreamError }
+
+    /// flush_after_seek makes the flush record that should follow a seek back from a tick, if any.
+    fn flush_after_seek(mut live: Self, previous_tick: u32) -> Option<Record> fails { StreamError }
+
+    /// snapshot returns what the client holds after the last record.
+    fn snapshot(live: Self) -> S
+
+    /// prepare_rewind does the slow work for a rewind to a snapshot and keeps the result until the rewind.
+    /// It keeps nothing when the work fails, and the rewind then tries again and reports the error.
+    fn prepare_rewind(mut live: Self, snapshot: S)
+
+    /// rewind returns to a snapshot. It works without prepare_rewind too, and must check that a kept result fits the snapshot.
+    fn rewind(mut live: Self, snapshot: S) fails { StreamError }
+
+    /// hide_mask returns the kinds of entities that the client must not see.
+    fn hide_mask(live: Self) -> u8
+
+    /// set_hide_mask changes them from the next record on.
+    fn set_hide_mask(mut live: Self, mask: u8)
+
+    /// particles returns the particles of the replay.
+    fn particles(live: Self) -> view dolly_replay.particles.Index
+
+    /// fx_filter returns the particle systems that the client must not see.
+    fn fx_filter(live: Self) -> view dolly_replay.particles.Filter
+
+    /// set_fx_filter changes them from the next record on.
+    fn set_fx_filter(mut live: Self, move filter: dolly_replay.particles.Filter)
+}

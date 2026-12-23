@@ -44,10 +44,19 @@ pub struct Schema {
     /// serializers holds, for each serializer, the numbers of its fields.
     pub serializers: Vec<Vec<u64>> = [],
     /// classes maps the number of each class to the class.
-    pub classes: Map<u32, Class>,
-    /// class_bits is how many bits the game uses for the number of a class.
-    pub class_bits: u64,
+    pub classes: Map<u32, Class> = Map.new<u32, Class>(),
+    /// class_bits is how many bits the game uses for the number of a class, or zero while no message has said so.
+    pub class_bits: u64 = 0,
+    /// tick_interval is the length of a tick in seconds, or zero while no message has said so.
+    pub tick_interval: f32 = 0.0,
+    /// serializer_names maps a name to the number of the last serializer with that name.
+    pub serializer_names: Map<str, u64> = Map.new<str, u64>(),
+    /// class_names maps a name to the number of the last class with that name.
+    pub class_names: Map<str, u32> = Map.new<str, u32>(),
 }
+
+/// class_named returns the number of the class with a name, or none.
+pub fn Schema.class_named(schema: Schema, name: str) -> Option<u32> { schema.class_names.lookup(name) }
 
 /// Role says what a value means for the values below it.
 @derive(Copy, Eq)
@@ -61,7 +70,7 @@ pub enum Role {
 }
 
 /// Leaf is what a path leads to.
-@derive(Eq)
+@derive(Copy, Eq)
 pub struct Leaf {
     /// field is the number of the field.
     pub field: u64,

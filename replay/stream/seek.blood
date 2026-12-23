@@ -1,0 +1,82 @@
+namespace dolly_replay.stream
+
+/// seek writes the record that moves the client to a tick, with the flush records around it.
+/// It takes back the unread records first, except for a loop, where the client must see everything before the return.
+priv fn seek<S, L: Live<S>, R: Ring>(
+    mut s: Session<S, L, R>, tick: u32, is_jump: bool, is_full: bool, seq: u32, flags: u32,
+) -> SeekResult fails { StreamError } {
+    // Do the slow work while the client still has records to read.
+    let is_loop = flags & RECORD_LOOP != 0
+    if !is_loop { prepare_rewind(mut s) }
+    s.live.prepare_seek(tick)?
+    if !is_loop { take_back(mut s, seq)? }
+
+    // The client can need time to remove entities that the target has again.
+    let previous_tick = s.live.replay_tick()
+    let before = s.live.flush_before_seek()?
+    if before is .Some(record) { write(mut s, record, RECORD_IDLE)? }
+
+    // Write the seek.
+    let delta_from = s.live.server_tick()
+    let record = s.live.seek(is_jump, is_full)?
+    s.seek_seq = seq
+    publish_clock(mut s, true)
+    let demo_tick = s.next_demo_tick
+    write(mut s, record, flags)?
+
+    // After a seek back, the playback must not have to stop for a flush.
+    let after = s.live.flush_after_seek(previous_tick)?
+    if after is .Some(flush) { write(mut s, flush, RECORD_IDLE)? }
+
+    // A seek past the end of the loop leaves it.
+    if !is_loop { s.loop_range.is_armed = record.replay_tick < s.loop_range.end }
+    s.counters.seeks += 1
+    s.ring.clear_flags(AT_END)
+    SeekResult {
+        seq, replay_tick: record.replay_tick, server_tick: record.server_tick, delta_from, demo_tick, is_full,
+        was_flushed: before.is_some(), is_flushed_after: after.is_some(), size: record.payload.len(),
+    }
+}
+
+/// rewind takes back the records that the client has not claimed.
+priv fn rewind<S, L: Live<S>, R: Ring>(mut s: Session<S, L, R>, seq: u32) fails { StreamError } {
+    prepare_rewind(mut s)
+    take_back(mut s, seq)?
+}
+
+/// prepare_rewind lets the source work ahead for a rewind to the client's position.
+priv fn prepare_rewind<S, L: Live<S>, R: Ring>(mut s: Session<S, L, R>) {
+    collect(mut s)
+    if s.queue.is_empty() { return }
+    if s.handed is .Some(record) { s.live.prepare_rewind(record.snapshot) }
+}
+
+/// take_back discards the unread records and returns the source to the last record that the client claimed.
+priv fn take_back<S, L: Live<S>, R: Ring>(mut s: Session<S, L, R>, seq: u32) fails { StreamError } {
+    // The client can claim records until the moment of the discard.
+    if s.handed.is_some() { begin_seeking(mut s) }
+    let read_pos = s.ring.discard(seq)
+    hand_over(mut s, read_pos)
+    let dropped = s.queue.len()
+    s.queue.clear()
+    if dropped == 0 { return }
+    s.counters.discarded += dropped
+
+    // Go on after the client's position.
+    let .Some(record) = s.handed else { return }
+    s.next_demo_tick = std.num.max(record.demo_tick + 1, demo_tick_after(s.ring.state()))
+    s.live.rewind(record.snapshot)?
+}
+
+/// begin_seeking tells the client that an empty ring is no stall.
+priv fn begin_seeking<S, L: Live<S>, R: Ring>(mut s: Session<S, L, R>) {
+    s.is_seeking = true
+    s.ring.set_flags(SEEKING)
+}
+
+/// end_seeking takes that back.
+priv fn end_seeking<S, L: Live<S>, R: Ring>(mut s: Session<S, L, R>) {
+    if !s.is_seeking { return }
+    s.is_seeking = false
+    s.ring.clear_flags(SEEKING)
+}

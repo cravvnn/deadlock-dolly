@@ -1,0 +1,35 @@
+namespace dolly_replay.stream
+
+/// StreamError says why the stream could not do what a caller asked.
+@derive(Eq)
+pub enum StreamError {
+    /// BadOptions means the session could not keep enough records to rewind over its lead.
+    BadOptions,
+    /// StepTooLong means a request asks for more than MAX_STEP ticks.
+    StepTooLong,
+    /// NotAttached means the game has not joined the stream yet.
+    NotAttached,
+    /// BadLoop means a loop does not start before it ends, or ends after the replay.
+    BadLoop {
+        /// last is the last tick of the replay.
+        last: u32,
+    },
+    /// TooManyHidden means a request hides more than MAX_HIDDEN particle systems.
+    TooManyHidden,
+    /// Source means the replay source failed for the reason in the text.
+    Source(str),
+    /// Ring means the ring did not take a record for the reason in the text.
+    Ring(str),
+}
+
+/// message returns the text for the user.
+pub fn StreamError.message(e: StreamError) -> str {
+    match e {
+        .BadOptions => "stream: history must exceed the lead",
+        .StepTooLong => "step: count must be at most $MAX_STEP",
+        .NotAttached => "step: the stream is not attached",
+        .BadLoop { last } => "set_loop: want in < out <= $last",
+        .TooManyHidden => "set_fx_filter: at most ${dolly_replay.particles.MAX_HIDDEN} hidden systems",
+        .Source(text) | .Ring(text) => text.clone(),
+    }
+}

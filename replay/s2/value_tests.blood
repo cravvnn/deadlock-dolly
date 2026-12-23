@@ -68,6 +68,19 @@ test "rounding decides which special bits a quantized float has" {
     assert FloatDecoder.Quantized(Quantized.new(10, all, -100.0, 0.5)).zero_of() == Value { size: 1, word: 1 }
 }
 
+test "quantized floats read as numbers" {
+    // The first bit marks zero here. Without it a step of ten bits follows.
+    let w = dolly_replay.bitio.BitWriter.new()
+    w.write_bits64(1, 1)
+    w.write_bits64(0, 11)
+    w.write_bits64(0x7FE, 11)
+    let data = w.finish()
+    let r = dolly_replay.bitio.BitReader.new(data)
+    let marked = Quantized.new(10, ENCODE_ZERO, -100.0, 300.0)
+    assert marked.read(mut r)? == 0.0 && marked.read(mut r)? == -100.0
+    assert (marked.read(mut r)? - 300.0).abs() < 0.001 && r.pos() == 23
+}
+
 /// zero_of returns zero as a value.
 priv fn FloatDecoder.zero_of(d: FloatDecoder) -> Value { Decoder.Float(d).zero() }
 

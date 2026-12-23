@@ -1,0 +1,234 @@
+namespace dolly_replay.s2
+
+/// RawField is a field as the message stores it. Symbols are places in the message's list of texts, and -1 stands for none.
+@derive(Copy)
+priv struct RawField {
+    /// type_name is the symbol of the type.
+    priv type_name: i32 = -1,
+    /// name is the symbol of the name.
+    priv name: i32 = -1,
+    /// node is the symbol of the parts above the field.
+    priv node: i32 = -1,
+    /// serializer is the symbol of the serializer below the field.
+    priv serializer: i32 = -1,
+    /// encoder is the symbol of a special encoding.
+    priv encoder: i32 = -1,
+    /// bits is the number of bits, or none.
+    priv bits: Option<i32> = .None,
+    /// flags holds the options of a quantized float.
+    priv flags: i32 = 0,
+    /// low is the lowest value of a quantized float.
+    priv low: f32 = 0.0,
+    /// high is its highest value.
+    priv high: f32 = 1.0,
+}
+
+/// RawSerializer is a serializer as the message stores it.
+priv struct RawSerializer {
+    /// name is the symbol of the name.
+    priv name: i32 = -1,
+    /// fields holds the places of its fields in the message.
+    priv fields: Vec<i32> = [],
+}
+
+/// RawTables is a CSVCMsg_FlattenedSerializer.
+priv struct RawTables {
+    /// symbols holds the texts.
+    priv symbols: Vec<str> = [],
+    /// serializers holds the serializers.
+    priv serializers: Vec<RawSerializer> = [],
+    /// fields holds the fields. Several serializers can use the same one.
+    priv fields: Vec<RawField> = [],
+}
+
+/// read_server_info takes the length of a tick and the size of class numbers from a CSVCMsg_ServerInfo.
+pub fn Schema.read_server_info(mut s: Schema, data: [u8]) fails { dolly_replay.wire.WireError } {
+    // An error changes nothing.
+    let classes = dolly_replay.wire.low_i32(dolly_replay.wire.last_value(data, 11, .Varint)?)
+    let interval = std.f32.from_bits(dolly_replay.wire.last_value(data, 13, .Fixed32)?.to_u32())
+
+    // Keep what the message leaves out.
+    if interval > 0.0 { s.tick_interval = interval }
+    if classes > 0 { s.class_bits = bits_for(classes) }
+}
+
+/// read_class_info adds the classes of a CDemoClassInfo.
+pub fn Schema.read_class_info(mut s: Schema, data: [u8]) fails { dolly_replay.wire.WireError } {
+    // Read the whole message first, so that an error changes nothing.
+    let found: Vec<(i32, str)> = []
+    let at: u64 = 0
+    while at < data.len() {
+        let field = dolly_replay.wire.read_field(data, at)?
+        if field.number == 1 { found.push(read_class(bytes_of(data, field)?)?) }
+        at = field.end
+    }
+
+    // Add the classes.
+    let highest: i32 = 0
+    for (id, name) in found {
+        // A class whose number gets a new name no longer answers to the old one.
+        let number = id.cast_unsigned()
+        if s.classes.get_view(number) is .Some(old) && s.class_named(old.name) == .Some(number) { s.class_names.remove(old.name.clone()) }
+        s.classes.insert(number, Class { name: name.clone(), serializer: s.serializer_names.lookup(name) })
+        s.class_names.insert(name.clone(), number)
+        highest = std.num.max(highest, id)
+    }
+    if s.class_bits == 0 { s.class_bits = bits_for(highest) }
+}
+
+/// read_send_tables adds the serializers of a CDemoSendTables. The data is its content, a CSVCMsg_FlattenedSerializer that follows its size.
+/// A field refers to the last serializer of a name that comes before it. Without one, the type of the field says how it is stored.
+pub fn Schema.read_send_tables(mut s: Schema, data: [u8]) fails { dolly_replay.wire.WireError } {
+    // An error changes nothing.
+    let tables = read_sized(data)?
+    let numbers = Map.new<i32, u64>()
+    for raw in tables.serializers {
+        // Add the fields that no serializer of this message had before.
+        let list = Vec.with_capacity<u64>(raw.fields.len())
+        for place in raw.fields {
+            if place < 0 || place.to_u64() >= tables.fields.len() { continue }
+            if numbers.lookup(place).is_none() {
+                numbers.insert(place, s.fields.len())
+                s.fields.push(field_from(s, tables.symbols, tables.fields[place.to_u64()]))
+            }
+            if numbers.lookup(place) is .Some(number) { list.push(number) }
+        }
+
+        // The serializer replaces an older one for its class and for later fields.
+        let name = symbol(tables.symbols, raw.name)
+        let number = s.serializers.len()
+        s.serializers.push(list)
+        s.serializer_names.insert(name.clone(), number)
+        if s.class_named(name) is .Some(class) { s.classes.insert(class, Class { name, serializer: .Some(number) }) }
+    }
+}
+
+/// field_from returns a field of a message.
+priv fn field_from(s: Schema, symbols: [str], raw: RawField) -> Field {
+    // The game stores these times in its own way, whatever the message says.
+    let name = symbol(symbols, raw.name)
+    let encoder = match name {
+        "m_flSimulationTime" | "m_flAnimTime" => "simtime",
+        "m_flRuneTime" => "runetime",
+        _ => symbol(symbols, raw.encoder),
+    }
+    let below = symbol(symbols, raw.serializer)
+
+    // Work out the shape.
+    let (shape, time) = shape_and_time(FieldSettings {
+        type_name: symbol(symbols, raw.type_name), encoder, serializer: if below.is_empty() { .None } else { s.serializer_names.lookup(below) },
+        bits: if raw.bits is .Some(bits) { .Some(std.num.max(bits, 0i32).to_u64()) } else { .None },
+        flags: raw.flags.cast_unsigned(), low: raw.low, high: raw.high,
+    })
+    let node = symbol(symbols, raw.node)
+    Field { node: if node == "(root)" { "" } else { node }, name, shape, time }
+}
+
+/// symbol returns the text of a symbol, or no text when the message has none.
+priv fn symbol(symbols: [str], at: i32) -> str { if at >= 0 && at.to_u64() < symbols.len() { symbols[at.to_u64()].clone() } else { "" } }
+
+/// bits_for returns how many bits a number needs, at least one.
+priv fn bits_for(number: i32) -> u64 {
+    let bits: u64 = 1
+    while bits < 32 && (number.to_i64().cast_unsigned() >> bits) > 0 { bits += 1 }
+    bits
+}
+
+/// read_sized reads the message after its size. When that fails, the data can be the message itself.
+priv fn read_sized(data: [u8]) -> RawTables fails { dolly_replay.wire.WireError } {
+    let r = dolly_replay.bitio.BitReader.new(data)
+    if (try r.read_uvarint64()) is .Ok(size) {
+        let start = r.pos() / 8
+        if size <= data.len() - start && (try read_tables(data[start..start + size])) is .Ok(tables) { return tables }
+    }
+    read_tables(data)?
+}
+
+/// read_tables reads a CSVCMsg_FlattenedSerializer.
+priv fn read_tables(data: [u8]) -> RawTables fails { dolly_replay.wire.WireError } {
+    let tables = RawTables {}
+    let at: u64 = 0
+    while at < data.len() {
+        let field = dolly_replay.wire.read_field(data, at)?
+        match field.number {
+            1 => tables.serializers.push(read_serializer(bytes_of(data, field)?)?),
+            2 => tables.symbols.push(std.text.from_utf8_lossy(bytes_of(data, field)?)),
+            3 => tables.fields.push(read_raw_field(bytes_of(data, field)?)?),
+            _ => {},
+        }
+        at = field.end
+    }
+    tables
+}
+
+/// read_serializer reads a ProtoFlattenedSerializer_t.
+priv fn read_serializer(data: [u8]) -> RawSerializer fails { dolly_replay.wire.WireError } {
+    let raw = RawSerializer {}
+    let at: u64 = 0
+    while at < data.len() {
+        let field = dolly_replay.wire.read_field(data, at)?
+        at = field.end
+        if field.number == 1 { raw.name = number_of(field)? }
+        if field.number != 3 { continue }
+
+        // The list of fields can be packed.
+        if field.wire != .Bytes {
+            raw.fields.push(number_of(field)?)
+            continue
+        }
+        let r = dolly_replay.bitio.BitReader.new(bytes_of(data, field)?)
+        while r.remaining() > 0 {
+            let .Ok(place) = try r.read_uvarint64() else { fail dolly_replay.wire.WireError.Malformed }
+            raw.fields.push(dolly_replay.wire.low_i32(place))
+        }
+    }
+    raw
+}
+
+/// read_raw_field reads a ProtoFlattenedSerializerField_t.
+priv fn read_raw_field(data: [u8]) -> RawField fails { dolly_replay.wire.WireError } {
+    let raw = RawField {}
+    let at: u64 = 0
+    while at < data.len() {
+        let field = dolly_replay.wire.read_field(data, at)?
+        match field.number {
+            1 => raw.type_name = number_of(field)?,
+            2 => raw.name = number_of(field)?,
+            3 => raw.bits = .Some(number_of(field)?),
+            4 => raw.low = float_of(field)?,
+            5 => raw.high = float_of(field)?,
+            6 => raw.flags = number_of(field)?,
+            7 => raw.serializer = number_of(field)?,
+            9 => raw.node = number_of(field)?,
+            10 => raw.encoder = number_of(field)?,
+            _ => {},
+        }
+        at = field.end
+    }
+    raw
+}
+
+/// read_class reads the number and the name in a CDemoClassInfo.class_t.
+priv fn read_class(data: [u8]) -> (i32, str) fails { dolly_replay.wire.WireError } {
+    let id = dolly_replay.wire.low_i32(dolly_replay.wire.last_value(data, 1, .Varint)?)
+    let name = dolly_replay.wire.last_field(data, 2, .Bytes)?
+    (id, if name is .Some(field) { std.text.from_utf8_lossy(data[field.body..field.end]) } else { "" })
+}
+
+/// bytes_of returns the content of a field that holds bytes.
+priv fn bytes_of(data: [u8], field: dolly_replay.wire.Field) -> [u8] fails { dolly_replay.wire.WireError } {
+    if field.wire != .Bytes { fail dolly_replay.wire.WireError.Malformed }
+    data[field.body..field.end]
+}
+
+/// number_of returns the content of a field that holds an int32.
+priv fn number_of(field: dolly_replay.wire.Field) -> i32 fails { dolly_replay.wire.WireError } {
+    if field.wire != .Varint { fail dolly_replay.wire.WireError.Malformed }
+    dolly_replay.wire.low_i32(field.value)
+}
+
+/// float_of returns the content of a field that holds a float.
+priv fn float_of(field: dolly_replay.wire.Field) -> f32 fails { dolly_replay.wire.WireError } {
+    if field.wire != .Fixed32 { fail dolly_replay.wire.WireError.Malformed }
+    std.f32.from_bits(field.value.to_u32())
+}

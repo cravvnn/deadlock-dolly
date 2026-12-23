@@ -1,0 +1,127 @@
+namespace dolly_replay.stream
+
+/// SWAP is the demo tick at which the client of the tests leaves the stub.
+priv const SWAP: u32 = 100
+
+/// Client plays the stub and then the records of a session, as the game does.
+priv struct Client {
+    /// session is the session under test.
+    priv session: Session<FakeSnapshot, FakeLive, FakeRing>,
+    /// engine applies the packets.
+    priv engine: EngineModel = EngineModel {},
+    /// position is what the client shows.
+    priv position: Position,
+    /// demo_tick is the demo tick of the last record.
+    priv demo_tick: u32 = SWAP,
+    /// full counts the full packets from the ring.
+    priv full: u64 = 0,
+    /// flushes counts the flush records.
+    priv flushes: u64 = 0,
+    /// seq is the number of the last request.
+    priv seq: u32 = 0,
+}
+
+/// new_session returns a session whose client still plays the stub.
+priv fn new_session(move live: FakeLive) -> Session<FakeSnapshot, FakeLive, FakeRing> fails { StreamError } {
+    let marks: Vec<StubMark> = []
+    for tick in 0u32..321 { marks.push(StubMark { end: 1000 + tick.to_u64() * 10, tick, server_tick: BASE + tick }) }
+    Session.new(live, FakeRing {}, Stub { base: BASE, idle_ticks: 320, marks })?
+}
+
+/// attach_at tells a session that its client has switched to the ring.
+priv fn attach_at(mut session: Session<FakeSnapshot, FakeLive, FakeRing>, offset: u64, demo_tick: Option<u32>) {
+    session.ring.place = Attachment { offset, demo_tick }
+    session.ring.now.is_attached = true
+}
+
+/// new_client returns a client that has attached.
+priv fn new_client(can_flush: bool = true) -> Client fails { StreamError } {
+    // The client plays the stub up to the switch.
+    let client = Client { session: new_session(FakeLive { can_flush, ..new_live() })?, position: Position { server_tick: BASE + SWAP, replay_tick: 0 } }
+    let opening = Packet { server_tick: BASE + SWAP, delta_from: .None }
+    for actor in actors_at(0, 0) {
+        if !actor.is_active { continue }
+        opening.ops.push(dolly_replay.entity.Op { index: actor.index, action: .Create { class: 1, serial: actor.serial, extra: 0, changes: [] } })
+    }
+    play_packet(mut client.engine, opening)
+
+    // The source knows no dormant actors that the client lacks.
+    client.session.live.now.actors.retain { actor => actor.is_active }
+    attach_at(mut client.session, 1000 + SWAP.to_u64() * 10, .Some(SWAP))
+    let _ = client.session.pump()?
+    client
+}
+
+/// ask sends a request with the next number.
+priv fn ask(mut c: Client, move command: Command) -> Reply fails { StreamError } {
+    c.seq += 1
+    c.session.handle(Request { command, seq: c.seq })?
+}
+
+/// seek_to asks for a jump to a tick.
+priv fn seek_to(mut c: Client, tick: u32) -> SeekResult fails { StreamError } {
+    let reply = ask(mut c, .Seek { tick })?
+    let .Some(result) = reply.seek else { fail StreamError.Source("no seek") }
+    result
+}
+
+/// read claims up to some records and applies them. The session fills an empty ring.
+priv fn read(mut c: Client, count: u64) -> Vec<Envelope> fails { StreamError } {
+    let envelopes: Vec<Envelope> = []
+    while envelopes.len() < count {
+        // Records from the middle of a discard come first.
+        if !c.session.ring.raced.is_empty() {
+            for record in std.mem.replace(mut c.session.ring.raced, Vec.new<Claimed>()) { envelopes.push(take(mut c, record)) }
+            continue
+        }
+        if c.session.ring.slots.is_empty() { let _ = c.session.pump()? }
+        let claimed = claim(mut c.session.ring)
+        let .Some(record) = claimed else { break }
+        envelopes.push(take(mut c, record))
+    }
+    envelopes
+}
+
+/// take applies a record.
+priv fn take(mut c: Client, record: Claimed) -> Envelope {
+    // Every record follows the last one, except that a flush skips server ticks.
+    let envelope = record.envelope
+    let .Ok(packet) = try decode_packet(record.payload) else { return envelope }
+    if record.demo_tick <= c.demo_tick { c.engine.errors.push("demo tick ${record.demo_tick} after ${c.demo_tick}") }
+    if packet.server_tick != envelope.server_tick { c.engine.errors.push("the envelope says ${envelope.server_tick}, not ${packet.server_tick}") }
+    if packet.server_tick != c.position.server_tick + 1 {
+        c.flushes += 1
+        if envelope.flags != RECORD_IDLE || !packet.ops.is_empty() { c.engine.errors.push("a jump to ${packet.server_tick}") }
+    }
+
+    // Apply it.
+    if packet.delta_from.is_none() { c.full += 1 }
+    c.position = Position { server_tick: packet.server_tick, replay_tick: envelope.replay_tick }
+    c.demo_tick = record.demo_tick
+    play_packet(mut c.engine, packet)
+    envelope
+}
+
+/// problem describes the first thing that is wrong with the client, or returns no text.
+priv fn problem(c: Client) -> str {
+    if !c.engine.errors.is_empty() { return c.engine.errors[0].clone() }
+    if c.session.ring.bare > 0 { return "a discard without the flag" }
+    if c.session.ring.now.flags & SEEKING != 0 { return "the flag stays" }
+    difference(c.engine, actors_at(c.position.replay_tick, c.session.live.hidden))
+}
+
+/// loops_in counts the returns to the start of a loop.
+priv fn loops_in(envelopes: [Envelope], start: u32) -> u64 {
+    let count: u64 = 0
+    for envelope in envelopes {
+        if envelope.flags & RECORD_LOOP != 0 && envelope.flags & RECORD_SEEK != 0 && envelope.replay_tick == start { count += 1 }
+    }
+    count
+}
+
+/// highest returns the highest tick that some records show.
+priv fn highest(envelopes: [Envelope]) -> u32 {
+    let tick: u32 = 0
+    for envelope in envelopes { tick = std.num.max(tick, envelope.replay_tick) }
+    tick
+}

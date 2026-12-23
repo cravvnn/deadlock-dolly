@@ -1,0 +1,81 @@
+namespace dolly_replay.stream
+
+/// random_below returns a pseudorandom number below a limit.
+priv fn random_below(mut state: u32, limit: u32) -> u32 {
+    // This is xorshift32.
+    state = (state ^ (state << 13)) & 0xFFFFFFFF
+    state = state ^ (state >> 17)
+    state = state ^ (state << 5)
+    state % limit
+}
+
+/// scrub plays, then seeks far and back while the client reads three records after each seek.
+priv fn scrub(mut c: Client) fails { StreamError } {
+    let _ = seek_to(mut c, 1477)?
+    let _ = ask(mut c, .Play(.None))?
+    let _ = read(mut c, 140)?
+    for tick in [1700u32, 2900, 900, 1477, 1700] {
+        let _ = seek_to(mut c, tick)?
+        let _ = read(mut c, 3)?
+    }
+    let _ = read(mut c, 200)?
+}
+
+test "random requests keep the client in step with the match" {
+    // The client also claims records in the middle of some discards.
+    let c = new_client()?
+    let state: u32 = 21
+    for _ in 0..400 {
+        c.session.ring.race = if random_below(mut state, 3) == 0 { random_below(mut state, 6).to_u64() } else { 0 }
+        let count = random_below(mut state, 7).to_u64()
+        let command: Command = match random_below(mut state, 20) {
+            k if k < 10 => .Seek { tick: random_below(mut state, LAST), is_full: random_below(mut state, 8) == 0 },
+            10 | 11 | 12 => .Play(.None),
+            13 | 14 => .Pause,
+            15 | 16 => .Step(1 + random_below(mut state, 4)),
+            17 => .SetLoop { start: 1000, end: 1000 + 10 + random_below(mut state, 90) },
+            18 => .ClearLoop,
+            _ => .SetFilter(if c.session.live.hidden == 0 { 2 } else { 0 }),
+        }
+
+        // A new filter counts from its record on.
+        let is_filter = command is .SetFilter(_)
+        let _ = ask(mut c, command)?
+        let _ = read(mut c, if is_filter { 40 } else { count })?
+        let raced = std.mem.replace(mut c.session.ring.raced, Vec.new<Claimed>())
+        for record in raced { let _ = take(mut c, record) }
+        assert problem(c) == ""
+    }
+    assert c.flushes > 0 && c.engine.drained > 0 && c.engine.destroyed == 0
+}
+
+test "the model notices a source that does not flush" {
+    let c = new_client(false)?
+    scrub(mut c)?
+    assert c.engine.destroyed > 0 && c.flushes == 0
+}
+
+test "flushes let the client finish removing entities" {
+    let c = new_client()?
+    scrub(mut c)?
+    assert problem(c) == "" && c.flushes > 0 && c.engine.drained > 0
+}
+
+test "the playback after a seek back needs no flush" {
+    // The flush comes right after the seek.
+    let c = new_client()?
+    let _ = seek_to(mut c, 1600)?
+    let _ = read(mut c, 6)?
+    let result = seek_to(mut c, 1400)?
+    assert result.is_flushed_after || result.was_flushed
+    let _ = read(mut c, 6)?
+    assert problem(c) == "" && c.flushes == c.session.status().flushes
+
+    // The playback then moves both clocks by one tick for each record.
+    let before = c.position
+    let flushes = c.flushes
+    let _ = ask(mut c, .Play(.None))?
+    for envelope in read(mut c, 64)? { assert envelope.flags == 0 }
+    assert c.flushes == flushes && c.position == Position { server_tick: before.server_tick + 64, replay_tick: before.replay_tick + 64 }
+    assert problem(c) == ""
+}

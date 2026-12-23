@@ -4,8 +4,12 @@ namespace dolly_replay.wire
 @derive(Copy, Eq)
 pub enum WireError {
     /// Malformed means the message is cut short, corrupt or uses groups, which this package does not read.
+    /// A field with a number that Protobuf does not allow is corrupt too.
     Malformed,
 }
+
+/// MAX_NUMBER is the highest number that Protobuf allows for a field.
+priv const MAX_NUMBER: u64 = 0x1FFFFFFF
 
 /// WireType says how a field is stored.
 @derive(Copy, Eq)
@@ -44,6 +48,7 @@ pub fn read_field(data: [u8], start: u64) -> Field fails { WireError } {
     // The tag holds the number and the wire type.
     let (tag, tag_end) = read_uvarint(data, start)?
     let number = tag >> 3
+    if number == 0 || number > MAX_NUMBER { fail WireError.Malformed }
     let left = data.len() - tag_end
 
     // The wire type says where the content ends.

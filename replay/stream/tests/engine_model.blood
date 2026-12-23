@@ -1,0 +1,182 @@
+namespace dolly_replay.stream
+
+/// DESTROY_DELAY is how many ticks after a removal the client destroys an entity: one second.
+priv const DESTROY_DELAY: u32 = 64
+
+/// NO_ENTITY stands for the end of the entities in a frame.
+priv const NO_ENTITY: u32 = 0xFFFFFFFF
+
+/// EngineFrame holds the entities that the client got with a packet.
+priv struct EngineFrame {
+    /// shown holds the entities that the server sends.
+    priv shown: Set<u32> = Set.new<u32>(),
+    /// dormant holds the ones that the client keeps although the server does not send them.
+    priv dormant: Set<u32> = Set.new<u32>(),
+}
+
+/// Destroy is an entity that the client will destroy later.
+@derive(Copy)
+priv struct Destroy {
+    /// index is the number of the entity.
+    priv index: u32,
+    /// serial is its serial.
+    priv serial: u32,
+    /// tick is the server tick from which the client destroys it.
+    priv tick: u32,
+}
+
+/// EngineModel applies packets as the game's client does (CNetworkGameClient in engine2.dll), and notes everything that would go wrong there.
+///
+/// A packet changes the frame that it names, and the client drops the packet when it does not have that frame.
+/// The entries walk over the entities of the frame in order. The client keeps those between two entries, and an entry to leave or delete
+/// acts on the entity that the walk has reached, whatever index it names. The dormant entities stay until a packet says otherwise.
+/// Afterwards the client removes every entity that is neither shown nor dormant.
+/// It destroys a removed entity only DESTROY_DELAY ticks later, by index and serial, so an entity that came back in between dies too.
+priv struct EngineModel {
+    /// frames maps server ticks to frames.
+    priv frames: Map<u32, EngineFrame> = Map.new<u32, EngineFrame>(),
+    /// latest is the server tick of the newest frame.
+    priv latest: u32 = 0,
+    /// client maps the index of each entity that the client has to its serial.
+    priv client: Map<u32, u32> = Map.new<u32, u32>(),
+    /// destroys holds the entities to destroy, the oldest first.
+    priv destroys: Vec<Destroy> = [],
+    /// drained counts the entities whose time to destroy has come.
+    priv drained: u64 = 0,
+    /// destroyed counts those that had come back.
+    priv destroyed: u64 = 0,
+    /// errors describes what went wrong.
+    priv errors: Vec<str> = [],
+}
+
+/// Walk goes over the entities of an old frame.
+priv struct Walk {
+    /// entities holds them in order.
+    priv entities: Vec<u32>,
+    /// at is the place of the next one.
+    priv at: u64 = 0,
+}
+
+/// next_entity returns the entity that the walk has reached.
+priv fn next_entity(walk: Walk) -> u32 { if walk.at < walk.entities.len() { walk.entities[walk.at] } else { NO_ENTITY } }
+
+/// play_packet applies a packet.
+priv fn play_packet(mut m: EngineModel, packet: Packet) {
+    // Make the new frame.
+    let tick = packet.server_tick
+    let frame = EngineFrame {}
+    if packet.delta_from is .Some(from) {
+        if !m.frames.contains(from) {
+            m.errors.push("tick $tick: the client does not have the frame $from")
+            return
+        }
+        if from != m.latest { m.errors.push("tick $tick: starts from $from, but the newest frame is ${m.latest}") }
+        let old = m.frames.get_view(from) ?? EngineFrame {}
+        let walk = Walk { entities: sorted(old.shown) }
+        for index in sorted(old.dormant) { frame.dormant.insert(index) }
+        for op in packet.ops { play_op(mut m, mut frame, mut walk, op, tick) }
+        while next_entity(walk) != NO_ENTITY { preserve(mut m, mut frame, mut walk, tick) }
+    } else {
+        for op in packet.ops { if op.action is .Create { serial, .. } { create(mut m, mut frame, op.index, serial, tick) } }
+        if tick < m.latest { m.frames.clear() }
+    }
+
+    // Change the dormant entities, which must not be shown too.
+    for left in packet.left { if left.is_dormant { frame.dormant.insert(left.index) } else { frame.dormant.remove(left.index) } }
+    for index in sorted(frame.dormant) { if frame.shown.contains(index) { m.errors.push("tick $tick: $index is both shown and dormant") } }
+
+    // Remove the rest.
+    let had = m.client.keys()
+    for index in had { if !frame.shown.contains(index) && !frame.dormant.contains(index) { remove(mut m, index, tick) } }
+    m.frames.insert(tick, frame)
+    m.latest = tick
+    drain(mut m, tick)
+
+    // The client drops the frames before the one that it started from.
+    let first = packet.delta_from ?? 0
+    for old in m.frames.keys() { if old < first { m.frames.remove(old) } }
+}
+
+/// play_op applies an entry.
+priv fn play_op(mut m: EngineModel, mut frame: EngineFrame, mut walk: Walk, op: dolly_replay.entity.Op, tick: u32) {
+    // The client keeps the entities before it.
+    while next_entity(walk) < op.index { preserve(mut m, mut frame, mut walk, tick) }
+    let reached = next_entity(walk)
+    if op.action is .Create { serial, .. } {
+        if reached == op.index { walk.at += 1 }
+        create(mut m, mut frame, op.index, serial, tick)
+        return
+    }
+
+    // The other entries act on the entity that the walk has reached.
+    if reached != op.index { m.errors.push("tick $tick: an entry for ${op.index} acts on $reached") }
+    walk.at += 1
+    if op.action is .Update { .. } {
+        if !m.client.contains(op.index) { m.errors.push("tick $tick: CopyExistingEntity: missing client entity ${op.index}") }
+        frame.shown.insert(op.index)
+    }
+    if op.action is .Delete && reached != NO_ENTITY { remove(mut m, reached, tick) }
+}
+
+/// preserve keeps the entity that the walk has reached.
+priv fn preserve(mut m: EngineModel, mut frame: EngineFrame, mut walk: Walk, tick: u32) {
+    let index = next_entity(walk)
+    if !m.client.contains(index) { m.errors.push("tick $tick: OnPreserveEntity: missing client entity $index") }
+    frame.shown.insert(index)
+    walk.at += 1
+}
+
+/// create adds an entity, which can replace another one.
+priv fn create(mut m: EngineModel, mut frame: EngineFrame, index: u32, serial: u32, tick: u32) {
+    if m.client.lookup(index) is .Some(old) && old != serial { remove(mut m, index, tick) }
+    m.client.insert(index, serial)
+    let _ = frame.shown.insert(index)
+}
+
+/// remove takes an entity away and queues it for destruction.
+priv fn remove(mut m: EngineModel, index: u32, tick: u32) {
+    if m.client.remove(index) is .Some(serial) { m.destroys.push(Destroy { index, serial, tick: tick + DESTROY_DELAY }) }
+}
+
+/// drain destroys the entities whose time has come.
+priv fn drain(mut m: EngineModel, tick: u32) {
+    let left: Vec<Destroy> = []
+    for destroy in std.mem.replace(mut m.destroys, Vec.new<Destroy>()) {
+        if destroy.tick > tick {
+            left.push(destroy)
+            continue
+        }
+        m.drained += 1
+        if m.client.lookup(destroy.index) != .Some(destroy.serial) { continue }
+        m.destroyed += 1
+        m.client.remove(destroy.index)
+        m.errors.push("tick $tick: the client destroyed ${destroy.index}, which had come back")
+    }
+    m.destroys = left
+}
+
+/// difference describes how the client differs from the actors that it should have, or returns no text.
+/// It must show exactly the active ones. It can lack a dormant one, but not keep one that is gone.
+priv fn difference(m: EngineModel, actors: [Actor]) -> str {
+    // Count the active ones.
+    let .Some(frame) = m.frames.get_view(m.latest) else { return "no frame" }
+    let count: u64 = 0
+    for actor in actors {
+        if !actor.is_active { continue }
+        count += 1
+        if !frame.shown.contains(actor.index) || m.client.lookup(actor.index) != .Some(actor.serial) { return "${actor.index} is missing" }
+    }
+    if count != frame.shown.len() { return "the client shows ${frame.shown.len()} entities instead of $count" }
+    for index in sorted(frame.dormant) {
+        let is_known = if find_actor(actors, index) is .Some(actor) { !actor.is_active && m.client.lookup(index) == .Some(actor.serial) } else { false }
+        if !is_known { return "the client keeps $index" }
+    }
+    ""
+}
+
+/// sorted returns the members of a set in order.
+priv fn sorted(set: Set<u32>) -> Vec<u32> {
+    let members = set.items()
+    members.sort()
+    members
+}

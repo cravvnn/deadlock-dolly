@@ -12,17 +12,22 @@ pub const ENCODE_ZERO: u32 = 4
 /// ENCODE_INTEGERS makes the steps hit whole numbers.
 pub const ENCODE_INTEGERS: u32 = 8
 
-/// Quantized is the size of a float that the game stores as a step between two limits.
+/// Quantized says how the game stores a float as a step between two limits.
 @derive(Copy, Eq)
 pub struct Quantized {
-    /// marks is how many bits can come before the step. Each marks a special value, and the first one that is set ends the number.
-    priv marks: u64,
+    /// flags holds the options that apply. Each of the first three puts a bit in front of the step that marks a special value,
+    /// in the order of their numbers. The first of these bits that is set ends the number.
+    priv flags: u32,
     /// bits is the number of bits of the step.
-    priv bits: u64,
-    /// zero holds the bits that store zero.
-    priv zero: u64,
-    /// zero_size is the number of bits in zero.
-    priv zero_size: u64,
+    priv bits: u32,
+    /// low is the value of the first step.
+    priv low: f32,
+    /// high is the value of the last step.
+    priv high: f32,
+    /// step_size is one step as a part of the range.
+    priv step_size: f32,
+    /// zero is the step that stores zero, or the one next to it.
+    priv zero: u32,
 }
 
 /// Range holds the settings of a quantized float while Quantized.new works them out.
@@ -64,13 +69,30 @@ pub fn Quantized.new(bits: u64, flags: u32, low: f32, high: f32) -> Quantized {
 }
 
 /// skip moves a reader past a number.
-pub fn Quantized.skip(q: Quantized, mut r: dolly_replay.bitio.BitReader) fails { dolly_replay.bitio.BitError } {
-    for _ in 0..q.marks { if r.read_bool()? { return } }
-    r.skip(q.bits)?
+pub fn Quantized.skip(q: Quantized, mut r: dolly_replay.bitio.BitReader) fails { dolly_replay.bitio.BitError } { let _ = q.read(mut r)? }
+
+/// read reads a number and returns its value.
+pub fn Quantized.read(q: Quantized, mut r: dolly_replay.bitio.BitReader) -> f32 fails { dolly_replay.bitio.BitError } {
+    // A special value has no step.
+    if has(q.flags, ROUND_DOWN) && r.read_bool()? { return q.low }
+    if has(q.flags, ROUND_UP) && r.read_bool()? { return q.high }
+    if has(q.flags, ENCODE_ZERO) && r.read_bool()? { return 0.0 }
+
+    // Each operation rounds to 32 bits, as in the game.
+    q.low + (q.high - q.low) * r.read_bits(q.bits.to_u64())?.to_f32() * q.step_size
 }
 
 /// write_zero writes zero, or the value next to it.
-pub fn Quantized.write_zero(q: Quantized, mut w: dolly_replay.bitio.BitWriter) { w.write_bits64(q.zero, q.zero_size) }
+pub fn Quantized.write_zero(q: Quantized, mut w: dolly_replay.bitio.BitWriter) {
+    // Zero can be a special value itself, or the lower limit can be one.
+    if has(q.flags, ROUND_DOWN) && !has(q.flags, ENCODE_ZERO) && q.low == 0.0 {
+        w.write_bool(true)
+        return
+    }
+    if has(q.flags, ROUND_DOWN) { w.write_bool(false) }
+    if has(q.flags, ROUND_UP) { w.write_bool(false) }
+    if has(q.flags, ENCODE_ZERO) { w.write_bool(true) } else { w.write_bits64(q.zero.to_u64(), q.bits.to_u64()) }
+}
 
 /// has says whether an option is set.
 priv fn has(flags: u32, flag: u32) -> bool { flags & flag != 0 }
@@ -135,15 +157,9 @@ priv fn rounded(range: Range, value: f32) -> f32 {
     if read.abs().to_f64() < 1e-6 { 0.0 } else { read }
 }
 
-/// encoding_of returns the finished encoding with the bits that store zero.
+/// encoding_of returns the finished encoding.
 priv fn encoding_of(range: Range) -> Quantized {
-    // Count the bits before a step. The one for zero comes last.
-    let limits: u64 = (if has(range.flags, ROUND_DOWN) { 1 } else { 0 }) + (if has(range.flags, ROUND_UP) { 1 } else { 0 })
-    let bits = range.bits
-    if has(range.flags, ENCODE_ZERO) { return Quantized { marks: limits + 1, bits, zero: 1u64 << limits, zero_size: limits + 1 } }
-    if range.low == 0.0 && has(range.flags, ROUND_DOWN) { return Quantized { marks: limits, bits, zero: 1, zero_size: 1 } }
-
-    // Otherwise a step stores zero, or the lower limit does when zero lies outside.
-    let step = if range.low < 0.0 && range.high > 0.0 { step_for(range, -range.low) } else { 0 }
-    Quantized { marks: limits, bits, zero: (step & ((1u64 << bits) - 1)) << limits, zero_size: limits + bits }
+    let Range { flags, low, high, bits, step_size, .. } = range
+    let step = if low < 0.0 && high > 0.0 { step_for(range, -low) } else { 0 }
+    Quantized { flags, bits: bits.to_u32(), low, high, step_size, zero: (step & ((1u64 << bits) - 1)).to_u32() }
 }

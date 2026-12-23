@@ -1,0 +1,114 @@
+namespace dolly_replay.stream
+
+/// fill writes records until enough are ready, and returns their number: first the queued steps, then the playback.
+/// While paused or at the end it writes idle records.
+/// Requests that change the ring call it before they return, so that the client never finds the ring empty after one.
+priv fn fill<S, L: Live<S>, R: Ring>(mut s: Session<S, L, R>) -> u64 fails { StreamError } {
+    // Nobody reads the ring before the client attaches.
+    if s.handed.is_none() { return 0 }
+    collect(mut s)
+
+    // Write one record at a time.
+    let count: u64 = 0
+    while has_room(s) {
+        let is_step = s.step_queue > 0
+        let is_idle = !is_step && (!s.is_playing || s.live.replay_tick() >= s.live.last_tick())
+        if !is_step && (s.is_export || s.queue.len() >= lead_for(s.options, is_idle)) { break }
+        if is_idle {
+            // An idle record cannot come first, because the client does not show the replay yet.
+            if s.counters.records == 0 { break }
+            let record = s.live.idle()?
+            write(mut s, record, RECORD_IDLE)?
+        } else {
+            if !advance(mut s, is_step)? { break }
+            if is_step { s.step_queue -= 1 }
+        }
+        count += 1
+    }
+    count
+}
+
+/// lead_for returns how many records to keep ready.
+priv fn lead_for(options: Options, is_idle: bool) -> u64 {
+    if is_idle && options.idle_lead > 0 { std.num.min(options.idle_lead, options.lead) } else { options.lead }
+}
+
+/// has_room says whether another record fits. A quarter of the ring stays free for a large one.
+priv fn has_room<S, L: Live<S>, R: Ring>(s: Session<S, L, R>) -> bool {
+    let state = s.ring.state()
+    state.capacity - state.unread() > state.capacity / 4 && s.queue.len() < s.options.history
+}
+
+/// advance writes the record for the next tick. It returns false at the end of the replay.
+priv fn advance<S, L: Live<S>, R: Ring>(mut s: Session<S, L, R>, is_step: bool) -> bool fails { StreamError } {
+    // Playback returns to the start of the loop. Steps and an export go on past its end.
+    if !is_step && !s.is_export && s.loop_range.is_enabled && s.loop_range.is_armed && s.live.replay_tick() >= s.loop_range.end {
+        s.counters.loops += 1
+        let _ = seek(mut s, s.loop_range.start, true, false, s.seek_seq, RECORD_LOOP | RECORD_SEEK)?
+        return true
+    }
+
+    // A flush record can come before the tick.
+    let next = s.live.play()?
+    if next is .Some(flush) && flush.is_flush {
+        write(mut s, flush, RECORD_IDLE)?
+        next = s.live.play()?
+    }
+
+    // Write the tick.
+    let .Some(record) = next else {
+        s.ring.set_flags(AT_END)
+        s.step_queue = 0
+        return false
+    }
+    s.ring.clear_flags(AT_END)
+    publish_clock(mut s, false)
+    write(mut s, record, if is_step { RECORD_STEP } else { 0 })?
+    true
+}
+
+/// write adds a record to the ring and remembers what the client holds after it.
+priv fn write<S, L: Live<S>, R: Ring>(mut s: Session<S, L, R>, record: Record, flags: u32) fails { StreamError } {
+    // Send the record.
+    let demo_tick = s.next_demo_tick
+    let position = Position { server_tick: record.server_tick, replay_tick: record.replay_tick }
+    let time = (record.replay_tick.to_f64() * s.live.tick_interval().to_f64()).to_f32()
+    let envelope = Envelope {
+        server_tick: record.server_tick, replay_tick: record.replay_tick, replay_time: time, seek_seq: s.seek_seq, flags,
+    }
+    let end = s.ring.append(envelope, frame(record.kind, demo_tick, record.payload))?
+
+    // Remember it.
+    s.next_demo_tick += 1
+    s.queue.push(Queued { end, position, demo_tick, flags, snapshot: s.live.snapshot() })
+    s.counters.records += 1
+}
+
+/// publish_clock tells the client the match clock.
+priv fn publish_clock<S, L: Live<S>, R: Ring>(mut s: Session<S, L, R>, is_forced: bool) {
+    if s.live.match_clock() is .Some(clock) { s.ring.publish_clock(clock, is_forced) }
+}
+
+/// collect finds out which records the client has claimed.
+priv fn collect<S, L: Live<S>, R: Ring>(mut s: Session<S, L, R>) {
+    // The last one says where the client is.
+    let state = s.ring.state()
+    if !s.queue.is_empty() && s.queue[0].end <= state.read_pos { hand_over(mut s, state.read_pos) }
+
+    // The client's own count wins when it is ahead.
+    if s.queue.is_empty() { s.next_demo_tick = std.num.max(s.next_demo_tick, demo_tick_after(state)) }
+}
+
+/// hand_over moves the records that end at an offset or before it out of the queue.
+priv fn hand_over<S, L: Live<S>, R: Ring>(mut s: Session<S, L, R>, read_pos: u64) {
+    // The oldest records come off the end of the reversed queue.
+    s.queue.reverse()
+    while !s.queue.is_empty() && s.queue[s.queue.len() - 1].end <= read_pos {
+        let .Ok(record) = try s.queue.pop() else { break }
+        s.handed = .Some(record)
+    }
+    s.queue.reverse()
+}
+
+/// demo_tick_after returns the demo tick after the last record that the client claimed, or zero when it has claimed none.
+priv fn demo_tick_after(state: RingState) -> u32 { if state.demo_tick is .Some(tick) { tick + 1 } else { 0 } }
