@@ -49,6 +49,7 @@ COLLAB_LOCAL_ONLY_PROJECT_FIELDS = frozenset({
     "replay_moment",                # read-only local replay snapshot provenance
     "aov_profile",                  # local HDR EXR / AOV export pass selection
     "hud_presets",                  # local per-camera-kind HUD visibility preset
+    "optical_dof",                  # local scene-linear Optical DOF settings
 })
 
 # Project fields synced per-player under tl:<peer_id>:* (mirrored during True Follow).

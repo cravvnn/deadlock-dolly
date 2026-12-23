@@ -28,6 +28,7 @@ from .post_fx import POST_FX_DEFAULT, PostFx
 from .fx_filter import FX_FILTER_DEFAULT, FxFilter
 from .aov_profile import AOV_PROFILE_DEFAULT, AovProfile
 from .hud_presets import HUD_PRESETS_DEFAULT, HudPresets
+from .optical_dof import OPTICAL_DOF_DEFAULT, OpticalDof
 from .file_ops import replace_retrying
 
 
@@ -978,6 +979,7 @@ class Project:
     replay_moment: dict[str, Any] | None = None
     aov_profile: AovProfile = AOV_PROFILE_DEFAULT
     hud_presets: HudPresets = HUD_PRESETS_DEFAULT
+    optical_dof: OpticalDof = OPTICAL_DOF_DEFAULT
 
     def validate(self) -> None:
         if not isinstance(self.name, str) or len(self.name) > PROJECT_NAME_LIMIT:
@@ -1728,8 +1730,10 @@ class Project:
             replay_moment_data = validate_replay_moment_metadata(self.replay_moment)
         aov_profile_used = not self.aov_profile.is_default()
         hud_presets_used = not self.hud_presets.is_default()
+        optical_dof_used = not self.optical_dof.is_default()
         cinema_craft_used = (
             hud_presets_used
+            or optical_dof_used
             or not self.post_fx.optics_is_default
             or self.aov_profile.has_cinema_craft_fields()
             or any(
@@ -1796,6 +1800,7 @@ class Project:
             **({"replay_moment": replay_moment_data} if replay_moment_data else {}),
             **({"aov_profile": self.aov_profile.to_dict()} if aov_profile_used else {}),
             **({"hud_presets": self.hud_presets.to_dict()} if hud_presets_used else {}),
+            **({"optical_dof": self.optical_dof.to_dict()} if optical_dof_used else {}),
             **(self._multicam_dict() if multicam else {}),
             "start_tick": self.start_tick,
             "tick_rate": self.tick_rate,
@@ -1852,7 +1857,7 @@ class Project:
             (CAMERA_RIG_FORMAT_VERSION, ("camera_rigs",), False),
             (REPLAY_MOMENT_FORMAT_VERSION, ("replay_moment",), False),
             (AOV_PROFILE_FORMAT_VERSION, ("aov_profile",), False),
-            (CINEMA_CRAFT_FORMAT_VERSION, ("hud_presets",), False),
+            (CINEMA_CRAFT_FORMAT_VERSION, ("hud_presets", "optical_dof"), False),
         ):
             if version >= min_ver:
                 allowed.extend(fields)
@@ -1926,6 +1931,8 @@ class Project:
             project.aov_profile = AovProfile.from_dict(obj["aov_profile"])
         if "hud_presets" in obj and obj["hud_presets"] is not None:
             project.hud_presets = HudPresets.from_dict(obj["hud_presets"])
+        if "optical_dof" in obj and obj["optical_dof"] is not None:
+            project.optical_dof = OpticalDof.from_dict(obj["optical_dof"])
         active = obj.get("active_camera", 0)
         if cameras or cuts or "active_camera" in obj:
             project.cameras = cameras

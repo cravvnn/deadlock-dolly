@@ -3122,6 +3122,7 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
     }
     if (!rack_sampled)
         rack_focus.reset();
+    dolly::post_fx_runtime::publish_rack_focus(gEffects.focus_override, rack_sampled);
     player_capture::set_hidden_handles(hidden_current, hidden_arriving, 5);
     if (authored_lens > 0) {
         // Captured lens metadata survives replay restarts and game-camera

@@ -404,13 +404,48 @@ def publish_post_fx(app, bridge=None, *, force=False):
     state = (settings, post_fx_warp_hold(app))
     if (not force and getattr(app, "_native_post_fx_bridge", None) is bridge
             and getattr(app, "_native_post_fx_cache", None) == state):
-        return False
+        return publish_optical_dof(app, bridge=bridge, force=force)
     try:
         publish(settings, warp_hold=state[1])
     except Exception:  # noqa: BLE001 - a closed bridge must never break an edit
         LOG.debug("Post-FX publish deferred", exc_info=True)
         return False
     app._native_post_fx_bridge, app._native_post_fx_cache = bridge, state
+    publish_optical_dof(app, bridge=bridge, force=force)
+    return True
+
+
+def publish_optical_dof(app, bridge=None, *, force=False):
+    """Publish W3-2 Optical DOF (DLYODOF1) and sync engine DOF ConVar suppression."""
+    from . import optical_dof
+    if bridge is None:
+        try:
+            bridge = _bridge(app)
+        except Exception:  # noqa: BLE001 - no game, no block
+            return False
+    publish = getattr(bridge, "configure_optical_dof", None)
+    if not callable(publish):
+        return False
+    settings = getattr(getattr(app, "project", None), "optical_dof", optical_dof.OPTICAL_DOF_DEFAULT)
+    if not isinstance(settings, optical_dof.OpticalDof):
+        settings = optical_dof.OPTICAL_DOF_DEFAULT
+    settings = settings.normalized()
+    if (not force and getattr(app, "_native_optical_dof_bridge", None) is bridge
+            and getattr(app, "_native_optical_dof_cache", None) == settings):
+        return False
+    try:
+        publish(settings)
+    except Exception:  # noqa: BLE001 - a closed bridge must never break an edit
+        LOG.debug("Optical DOF publish deferred", exc_info=True)
+        return False
+    app._native_optical_dof_bridge, app._native_optical_dof_cache = bridge, settings
+    ctrl = getattr(app, "controller", None)
+    sync_fn = getattr(ctrl, "sync_optical_dof_suppression", None)
+    if callable(sync_fn):
+        try:
+            sync_fn(settings.enabled)
+        except Exception:  # noqa: BLE001 - never break UI publish
+            LOG.debug("Optical DOF ConVar suppression deferred", exc_info=True)
     return True
 
 

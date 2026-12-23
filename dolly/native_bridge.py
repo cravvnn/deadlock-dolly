@@ -1263,6 +1263,20 @@ class NativeBridge(MediaTransport):
                 post_fx.OPTICS_WIRE_OFFSET, "_post_fx_optics_sequence",
                 lambda odd: settings.pack_optics_wire(odd))
 
+    def configure_optical_dof(self, settings):
+        """Publish DLYODOF1 (W3-2 Pre-Tonemap 5-Stage 'True Lens Fill' Optical DOF)."""
+        from . import optical_dof
+        if not isinstance(settings, optical_dof.OpticalDof):
+            raise ValueError("Optical DOF settings are invalid")
+        normalized = settings.normalized()
+        with self._lock:
+            self._check_open()
+            if len(self._mapping) < optical_dof.WIRE_OFFSET + optical_dof.WIRE_STRUCT.size:
+                return 0
+            return self._publish_block(
+                optical_dof.WIRE_OFFSET, "_optical_dof_sequence",
+                lambda odd: normalized.pack_wire(odd))
+
     def configure_fx_filter(self, items, fx, *, available=True, stage=False, revision=0, tick=0,
                             key=0):
         """Live FX filter block (DLYFXF01) in its own appended 16 KiB page: the

@@ -3953,6 +3953,48 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
         if self._native_dof_unavailable:
             raise RuntimeError(self._native_dof_unavailable)
 
+    def sync_optical_dof_suppression(self, enabled):
+        """Suppress Deadlock's native/Citadel DOF ConVars while W3-2 Optical DOF is active.
+
+        Journals original values into ``_dof_shader_restore`` so Stop, disconnect, and
+        turning Optical DOF off restore the exact prior ConVar values cleanly.
+        """
+        from .optical_dof import SUPPRESS_ENGINE_DOF_CVARS
+
+        if not console_connected(self._console) or not self._alive():
+            return False
+        changed = False
+        if enabled:
+            for name in SUPPRESS_ENGINE_DOF_CVARS:
+                try:
+                    current = read_cvar_value(name, self._request(name, allow_error=True))
+                except (RuntimeError, ValueError, OSError):
+                    continue
+                if current is None:
+                    continue
+                if math.isclose(current, 0.0, rel_tol=1e-6, abs_tol=1e-6):
+                    continue
+                self._dof_shader_restore.setdefault(name, current)
+                try:
+                    self._request(name + " 0")
+                    changed = True
+                except (RuntimeError, ValueError, OSError):
+                    continue
+            return changed
+        for name in SUPPRESS_ENGINE_DOF_CVARS:
+            if name not in self._dof_shader_restore:
+                continue
+            original = self._dof_shader_restore[name]
+            try:
+                self._request(name + " " + numeric(original))
+                actual = read_cvar_value(name, self._request(name, allow_error=True))
+            except (RuntimeError, ValueError, OSError):
+                continue
+            if actual is None or math.isclose(actual, original, rel_tol=1e-6, abs_tol=1e-6):
+                self._dof_shader_restore.pop(name, None)
+                changed = True
+        return changed
+
     def _restore_dof_shader_settings(self):
         if not self._dof_shader_restore:
             return None

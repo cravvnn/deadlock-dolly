@@ -6139,6 +6139,58 @@ def _dispatch_wave2_action(app, action, event, bridge, publish):
                 cfg["pre_tonemap_post_fx"] = bool(pose[1] >= 0.5)
                 cfg["odt_mode"] = max(0, min(3, int(round(pose[2]))))
                 cfg["lut_shaper"] = max(0, min(2, int(round(pose[3]))))
+            elif op in (8, 9, 10, 11):
+                from . import optical_dof as odof_mod
+                proj = getattr(app, "project", None)
+                cur = getattr(proj, "optical_dof", odof_mod.OPTICAL_DOF_DEFAULT)
+                if not isinstance(cur, odof_mod.OpticalDof):
+                    cur = odof_mod.OPTICAL_DOF_DEFAULT
+                if op == 8:
+                    fl = int(round(pose[1])) & odof_mod.FLAG_MASK
+                    nxt = cur.updated(
+                        enabled=bool(fl & odof_mod.FLAG_ENABLED),
+                        rack_link=bool(fl & odof_mod.FLAG_RACK_LINK),
+                        catseye_enabled=bool(fl & odof_mod.FLAG_CATSEYE),
+                        autofocus_lock=bool(fl & odof_mod.FLAG_AUTOFOCUS_LOCK),
+                        blades=int(round(pose[2])),
+                        quality=odof_mod.QUALITY_FROM_CODE.get(int(round(pose[3])), "balanced"),
+                    )
+                elif op == 9:
+                    nxt = cur.updated(
+                        aperture_fstop=float(pose[1]),
+                        focal_length_mm=float(pose[2]),
+                        focus_distance=float(pose[3]),
+                        sensor_width_mm=float(pose[4]),
+                    )
+                elif op == 10:
+                    nxt = cur.updated(
+                        max_coc_px=float(pose[1]),
+                        blade_rotation=float(pose[2]),
+                        anamorphic_squeeze=float(pose[3]),
+                        catseye_strength=float(pose[4]),
+                    )
+                else:
+                    nxt = cur.updated(
+                        bokeh_highlight_boost=float(pose[1]),
+                        bokeh_threshold=float(pose[2]),
+                        near_bias=float(pose[3]),
+                        far_bias=float(pose[4]),
+                        pull_push_strength=float(pose[5]),
+                    )
+                if proj is not None:
+                    proj.optical_dof = nxt
+                pub_odof = getattr(bridge, "configure_optical_dof", None) if bridge is not None else None
+                if callable(pub_odof):
+                    pub_odof(nxt)
+                ctrl = getattr(app, "controller", None)
+                sync_fn = getattr(ctrl, "sync_optical_dof_suppression", None)
+                if callable(sync_fn):
+                    try:
+                        sync_fn(nxt.enabled)
+                    except Exception:  # noqa: BLE001 - never break dispatch
+                        pass
+                publish()
+                return
         else:
             attr, bridge_fn, default_fn = "_wave2_camera", "configure_wave2_camera", wave2_wire.default_camera_ext
             cfg = dict(getattr(app, attr, None) or default_fn())

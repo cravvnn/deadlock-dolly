@@ -754,6 +754,7 @@ struct RailDesignState {
     bool cam_guard_open = false, cam_mods_open = false, cam_cut_attach_open = false;
     bool cam_more_open = false, look_more_open = false;
     bool shader_curves_open = false;
+    bool optical_dof_open = false;
     int pose_lib_mask = 0;
     int cut_attach_role = 0;
     int cut_attach_point = 0;

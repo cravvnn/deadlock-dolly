@@ -363,7 +363,7 @@ if(WIN32)
     target_compile_definitions(dolly_overlay PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX
         IMGUI_IMPL_WIN32_DISABLE_GAMEPAD)
     target_link_libraries(dolly_overlay PUBLIC dolly_path dolly_depth_scene minhook d3d11 dxgi d3dcompiler dwmapi gdi32 mfuuid ole32 shell32 bcrypt
-        dolly_env_dx11 dolly_weather dolly_atmosphere_dx11 dolly_lens_rain_dx11 dolly_post_fx_dx11 dolly_shutter_dx11 dolly_linear_accum_dx11 dolly_camera_pip_dx11 dolly_sandbox_catalog dolly_sandbox_catalog_dx11 dolly_scene_sandbox)
+        dolly_env_dx11 dolly_weather dolly_atmosphere_dx11 dolly_lens_rain_dx11 dolly_post_fx_dx11 dolly_shutter_dx11 dolly_linear_accum_dx11 dolly_optical_dof_dx11 dolly_camera_pip_dx11 dolly_sandbox_catalog dolly_sandbox_catalog_dx11 dolly_scene_sandbox)
 
     add_library(DollyNative SHARED src/bridge_win.cpp src/dolly_editor_win.cpp
         src/dolly_confetti.cpp
@@ -1062,6 +1062,24 @@ if(WIN32)
         endif()
         add_test(NAME native_linear_accum_warp_tests COMMAND linear_accum_warp_tests)
         set_tests_properties(native_linear_accum_warp_tests PROPERTIES TIMEOUT 60)
+    endif()
+
+    # Unified Pre-Tonemap 5-Stage "True Lens Fill" Optical DOF (W3-2).
+    add_library(dolly_optical_dof_dx11 STATIC src/dolly_optical_dof_dx11.cpp)
+    target_include_directories(dolly_optical_dof_dx11 PUBLIC include src)
+    target_link_libraries(dolly_optical_dof_dx11 PUBLIC d3d11 d3dcompiler)
+    if(MSVC)
+        target_compile_options(dolly_optical_dof_dx11 PRIVATE /W4 /EHsc /permissive-)
+    endif()
+    if(BUILD_TESTING)
+        add_executable(optical_dof_warp_tests tests/optical_dof_warp_tests.cpp)
+        target_link_libraries(optical_dof_warp_tests PRIVATE dolly_optical_dof_dx11)
+        target_compile_definitions(optical_dof_warp_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+        if(MSVC)
+            target_compile_options(optical_dof_warp_tests PRIVATE /W4 /EHsc /permissive-)
+        endif()
+        add_test(NAME native_optical_dof_warp_tests COMMAND optical_dof_warp_tests)
+        set_tests_properties(native_optical_dof_warp_tests PROPERTIES TIMEOUT 60)
     endif()
 
     # Camera-preview PiP (B-16): the frozen-frame copy, restore and downsample

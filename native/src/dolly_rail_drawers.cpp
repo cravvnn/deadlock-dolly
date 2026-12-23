@@ -15,6 +15,7 @@
 #include "dolly_cube_lut.hpp"
 #include "dolly_post_fx_runtime.hpp"
 #include "dolly_post_fx_wire.hpp"
+#include "dolly_optical_dof_wire.hpp"
 #include "dolly_capture_estimate.hpp"
 #include "dolly_shutter.hpp"
 #include "dolly_lite.hpp"
@@ -5272,6 +5273,9 @@ std::string post_fx_summary(const post_fx::Settings& p) {
     add(p.on(post_fx::kToggleHalation), "Halation");
     const auto w2p_ptr = editor_wave2_post_fx();
     add(w2p_ptr && w2p_ptr->god_rays(), "God rays");
+    ::optical_dof::Settings odof_badge{};
+    post_fx_runtime::panel_optical_dof(odof_badge);
+    add(odof_badge.enabled(), "Optical DOF");
     add(p.on(post_fx::kToggleFlare), "Flare");
     add(p.warp == post_fx::kWarpFisheye, "Fisheye");
     add(p.warp == post_fx::kWarpPanini, "Panini");
@@ -5435,6 +5439,133 @@ void draw_post_fx(RailDesignState& d, const EditorSnapshot& s, bool locked) {
                 if (row_dropdown("LUT shaper", "##pfx-shaper", &sh, shaper_items, 3, locked,
                                  kPostFxIndent, 78))
                     send_w2p(7, 1.0, 3.0, double(std::clamp(sh, 0, 2)));
+            }
+        }
+        // W3-2: Unified Pre-Tonemap 5-Stage "True Lens Fill" Optical DOF
+        ::optical_dof::Settings odof{};
+        post_fx_runtime::panel_optical_dof(odof);
+        auto send_odof_flags = [&](std::uint32_t flags, std::uint32_t blades,
+                                   std::uint32_t quality) {
+            send_pose(d, EditorAction::SetWave2PostFx, 8.0, 8.0, double(flags), double(blades),
+                      double(quality));
+        };
+        auto send_odof_lens = [&](float fstop, float focal, float focus, float sensor) {
+            send_pose(d, EditorAction::SetWave2PostFx, 9.0, 9.0, double(fstop), double(focal),
+                      double(focus), double(sensor));
+        };
+        auto send_odof_shape = [&](float max_coc, float rot, float squeeze, float catseye) {
+            send_pose(d, EditorAction::SetWave2PostFx, 10.0, 10.0, double(max_coc), double(rot),
+                      double(squeeze), double(catseye));
+        };
+        auto send_odof_fill = [&](float boost, float thresh, float nb, float fb, float pp) {
+            send_pose(d, EditorAction::SetWave2PostFx, 11.0, 11.0, double(boost), double(thresh),
+                      double(nb), double(fb), double(pp));
+        };
+        char odof_badge_txt[32];
+        if (odof.enabled())
+            std::snprintf(odof_badge_txt, sizeof(odof_badge_txt), "f/%.1f", odof.aperture_fstop);
+        else
+            std::snprintf(odof_badge_txt, sizeof(odof_badge_txt), "Off");
+        k::VGap(kPostFxGap + 2);
+        disclosure_badge("Optical DOF (HDR)##pfx-odof-disc", &d.optical_dof_open, odof_badge_txt);
+        if (d.optical_dof_open) {
+            k::VGap(kPostFxGap);
+            k::BeginRow(18, 8);
+            bool odof_en = odof.enabled();
+            if (k::Checkbox("Enable Optical DOF##odof-en", &odof_en, locked)) {
+                const std::uint32_t nf =
+                    odof_en ? (odof.flags | ::optical_dof::kFlagEnabled)
+                            : (odof.flags & ~::optical_dof::kFlagEnabled);
+                send_odof_flags(nf, odof.blades, odof.quality);
+            }
+            k::ItemTooltip("Pre-tonemap 5-stage scene-linear Optical DOF with Pull-Push hole fill "
+                           "and polygonal HDR bokeh. Automatically suppresses engine DOF while active.");
+            k::EndRow();
+            if (odof_en) {
+                k::VGap(kPostFxGap);
+                k::BeginRow(18, 8);
+                bool rack = odof.rack_link();
+                if (k::Checkbox("Link Rack Focus##odof-rack", &rack, locked)) {
+                    const std::uint32_t nf =
+                        rack ? (odof.flags | ::optical_dof::kFlagRackLink)
+                             : (odof.flags & ~::optical_dof::kFlagRackLink);
+                    send_odof_flags(nf, odof.blades, odof.quality);
+                }
+                k::EndRow();
+                k::VGap(kPostFxGap);
+                release_slider(d, "Aperture (f/)###odof-fstop", odof.aperture_fstop, 1.2f, 22.f,
+                               "f/%.1f", kPostFxLabel, kPostFxIndent, f::Resets(2.8f, locked),
+                               [&](double v) {
+                                   send_odof_lens(float(v), odof.focal_length_mm,
+                                                  odof.focus_distance, odof.sensor_width_mm);
+                               });
+                k::VGap(kPostFxGap);
+                release_slider(d, "Focal length###odof-focal", odof.focal_length_mm, 14.f, 200.f,
+                               "%.0f mm", kPostFxLabel, kPostFxIndent, f::Resets(50.f, locked),
+                               [&](double v) {
+                                   send_odof_lens(odof.aperture_fstop, float(v),
+                                                  odof.focus_distance, odof.sensor_width_mm);
+                               });
+                k::VGap(kPostFxGap);
+                f::SliderOpts focus_opts = f::Resets(320.f, f::Map::Log1p);
+                focus_opts.disabled = locked;
+                release_slider(d, "Focus distance###odof-focus", odof.focus_distance, 10.f, 5000.f,
+                               "%.0f in", kPostFxLabel, kPostFxIndent, focus_opts, [&](double v) {
+                                   send_odof_lens(odof.aperture_fstop, odof.focal_length_mm,
+                                                  float(v), odof.sensor_width_mm);
+                               });
+                k::VGap(kPostFxGap);
+                release_slider(d, "Max blur (CoC)###odof-coc", odof.max_coc_px, 2.f, 64.f,
+                               "%.0f px", kPostFxLabel, kPostFxIndent, f::Resets(24.f, locked),
+                               [&](double v) {
+                                   send_odof_shape(float(v), odof.blade_rotation,
+                                                   odof.anamorphic_squeeze, odof.catseye_strength);
+                               });
+                k::VGap(kPostFxGap);
+                const char* blade_items[]{"Circle", "5 Blades", "6 Blades", "7 Blades", "8 Blades",
+                                          "9 Blades"};
+                int b_idx = (odof.blades == 0) ? 0 : std::clamp(int(odof.blades) - 4, 1, 5);
+                if (row_dropdown("Iris blades", "##odof-blades", &b_idx, blade_items, 6, locked,
+                                 kPostFxIndent, 78)) {
+                    const std::uint32_t nb = (b_idx == 0) ? 0u : std::uint32_t(b_idx + 4);
+                    send_odof_flags(odof.flags, nb, odof.quality);
+                }
+                k::VGap(kPostFxGap);
+                release_slider(d, "Anamorphic###odof-anam", odof.anamorphic_squeeze, 0.5f, 2.0f,
+                               "%.2fx", kPostFxLabel, kPostFxIndent, f::Resets(1.0f, locked),
+                               [&](double v) {
+                                   send_odof_shape(odof.max_coc_px, odof.blade_rotation, float(v),
+                                                   odof.catseye_strength);
+                               });
+                k::VGap(kPostFxGap);
+                release_slider(d, "Cat's-eye###odof-cats", odof.catseye_strength, 0.f, 1.f, "%.2f",
+                               kPostFxLabel, kPostFxIndent, f::Resets(0.35f, locked),
+                               [&](double v) {
+                                   send_odof_shape(odof.max_coc_px, odof.blade_rotation,
+                                                   odof.anamorphic_squeeze, float(v));
+                               });
+                k::VGap(kPostFxGap);
+                release_slider(d, "Bokeh boost###odof-boost", odof.bokeh_highlight_boost, 0.f, 4.f,
+                               "%.2f", kPostFxLabel, kPostFxIndent, f::Resets(1.0f, locked),
+                               [&](double v) {
+                                   send_odof_fill(float(v), odof.bokeh_threshold, odof.near_bias,
+                                                  odof.far_bias, odof.pull_push_strength);
+                               });
+                k::VGap(kPostFxGap);
+                release_slider(d, "Hole fill###odof-pp", odof.pull_push_strength, 0.f, 1.f, "%.2f",
+                               kPostFxLabel, kPostFxIndent, f::Resets(0.85f, locked),
+                               [&](double v) {
+                                   send_odof_fill(odof.bokeh_highlight_boost, odof.bokeh_threshold,
+                                                  odof.near_bias, odof.far_bias, float(v));
+                               });
+                k::VGap(kPostFxGap);
+                const char* qual_items[]{"Draft", "Balanced", "Cinema"};
+                int q_idx = int((std::min)(odof.quality, 2u));
+                if (row_dropdown("Quality", "##odof-qual", &q_idx, qual_items, 3, locked,
+                                 kPostFxIndent, 78)) {
+                    send_odof_flags(odof.flags, odof.blades,
+                                    std::uint32_t(std::clamp(q_idx, 0, 2)));
+                }
             }
         }
     }

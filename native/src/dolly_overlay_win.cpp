@@ -1070,7 +1070,8 @@ void render_overlay(IDXGISwapChain* chain) {
         const auto snapshot = video::status();
         const bool hdr_recording = video::wants_hdr_tap();
         const bool hdr_probing = hdr_tap::probe_armed();
-        const bool hdr_live_fx = post_fx_runtime::wants_pre_tonemap();
+        const bool optical_dof_on = post_fx_runtime::wants_optical_dof();
+        const bool hdr_live_fx = post_fx_runtime::wants_pre_tonemap() || optical_dof_on;
         hdr_tap::set_live_fx_armed(media_session_active() && hdr_live_fx);
         const bool crypto_recording = video::wants_crypto();
         const bool shutter_linear = video::shutter_linear_active();
@@ -1266,11 +1267,22 @@ void render_overlay(IDXGISwapChain* chain) {
         pip_scheduler.note_live_main_frame();
     const bool pip_skip_effects = pip_action.skip_effects && !pip_action.capture;
     const bool pip_capture = pip_action.capture;
-    // W3-1: Pre-Tonemap Post-FX + ODT runs on the pre-tonemap GPU HDR tap
-    // BEFORE weather_runtime::render() so weather particles are never clobbered.
+    // W3-2 + W3-1: Optical DOF (True Lens Fill) runs strictly in scene-linear HDR,
+    // followed by Pre-Tonemap Post-FX + ODT BEFORE weather_runtime::render() so
+    // weather particles are never clobbered and linear shutter captures Optical DOF.
+    ID3D11ShaderResourceView* dof_hdr_srv = nullptr;
+    if (!pip_skip_effects && post_fx_runtime::wants_optical_dof() && hdr_gpu.valid() &&
+        scene_sample) {
+        DeviceStateScope odof_scope;
+        dof_hdr_srv = post_fx_runtime::render_optical_dof(device, immediate, hdr_gpu.srv,
+                                                          hdr_gpu.width, hdr_gpu.height,
+                                                          scene_sample);
+        if (dof_hdr_srv)
+            hdr_gpu.srv = dof_hdr_srv;
+    }
     bool pre_tonemap_rendered = false;
-    if (!pip_skip_effects && post_fx_runtime::wants_pre_tonemap() && hdr_gpu.valid() &&
-        !video::shutter_linear_active()) {
+    if (!pip_skip_effects && (post_fx_runtime::wants_pre_tonemap() || dof_hdr_srv != nullptr) &&
+        hdr_gpu.valid() && !video::shutter_linear_active()) {
         const auto ed = editor_snapshot();
         const auto recording = video::current_state();
         const bool layered_export =
@@ -1284,7 +1296,8 @@ void render_overlay(IDXGISwapChain* chain) {
         pre_tonemap_rendered = post_fx_runtime::render_pre_tonemap(
             device, immediate, target, hdr_gpu.srv, hdr_gpu.width, hdr_gpu.height, layered_export,
             pip_capture,
-            pip_capture ? float(rendered_fov > 0.0 ? rendered_fov : pip_req.fov) : 0.0f);
+            pip_capture ? float(rendered_fov > 0.0 ? rendered_fov : pip_req.fov) : 0.0f,
+            dof_hdr_srv != nullptr);
     }
     if (!pip_skip_effects && weather_runtime::wants_scene_depth()) {
         const auto ed = editor_snapshot();
