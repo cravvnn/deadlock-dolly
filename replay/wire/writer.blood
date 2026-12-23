@@ -1,0 +1,43 @@
+namespace dolly_replay.wire
+
+/// push_uvarint appends a variable length number.
+pub fn push_uvarint(mut out: std.bytes.Bytes, value: u64) {
+    let rest = value
+    for _ in 0..9 {
+        if rest < 0x80 { break }
+        out.push_byte(((rest & 0x7F) | 0x80).to_u8())
+        rest = rest >> 7
+    }
+    out.push_byte(rest.to_u8())
+}
+
+/// push_varint_field appends a field that holds a variable length number.
+pub fn push_varint_field(mut out: std.bytes.Bytes, number: u64, value: u64) {
+    push_uvarint(mut out, number << 3)
+    push_uvarint(mut out, value)
+}
+
+/// push_fixed64_field appends a field that holds eight bytes.
+pub fn push_fixed64_field(mut out: std.bytes.Bytes, number: u64, value: u64) {
+    push_uvarint(mut out, (number << 3) | 1)
+    out.push_u64_le(value)
+}
+
+/// push_bytes_field appends a field that holds bytes, text or a message.
+pub fn push_bytes_field(mut out: std.bytes.Bytes, number: u64, value: [u8]) {
+    push_uvarint(mut out, (number << 3) | 2)
+    push_uvarint(mut out, value.len())
+    out.push_bytes(value)
+}
+
+/// push_f32_field appends a field that holds a float.
+pub fn push_f32_field(mut out: std.bytes.Bytes, number: u64, value: f32) {
+    push_uvarint(mut out, (number << 3) | 5)
+    out.push_u32_le(value.to_bits())
+}
+
+/// low_i32 returns the int32 that a varint field stores. Negative ones fill all ten bytes.
+pub fn low_i32(value: u64) -> i32 { (value & 0xFFFFFFFF).to_u32().cast_signed() }
+
+/// i32_varint returns the varint that stores an int32.
+pub fn i32_varint(value: i32) -> u64 { value.to_i64().cast_unsigned() }

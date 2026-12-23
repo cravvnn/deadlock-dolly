@@ -1,0 +1,95 @@
+namespace dolly_replay.rebase
+
+/// Kind says how a value that refers to match time is stored.
+@derive(Copy, Eq)
+pub enum Kind {
+    /// Time is a float in seconds.
+    Time,
+    /// Tick is an unsigned server tick.
+    Tick,
+    /// SignedTick is a signed server tick.
+    SignedTick,
+    /// SimTime is a simtime, which carries a server tick (64 per second in Deadlock).
+    SimTime,
+}
+
+/// Encoding says how an entity field is stored in the replay.
+@derive(Copy, Eq)
+pub enum Encoding {
+    /// Float32 is a plain 32 bit float.
+    Float32,
+    /// Uvarint is an unsigned variable length number.
+    Uvarint,
+    /// Varint is a signed variable length number.
+    Varint,
+    /// SimTime is the encoding that the game uses for simulation times.
+    SimTime,
+    /// Other is any encoding that never holds a time.
+    Other,
+}
+
+/// TimeType is the time type that the schema declares for a field.
+@derive(Copy, Eq)
+pub enum TimeType {
+    /// Untyped means the schema does not declare the field as a time.
+    Untyped,
+    /// GameTime is a GameTime_t.
+    GameTime,
+    /// GameTick is a GameTick_t.
+    GameTick,
+}
+
+/// UNTYPED_TICKS names the fields that hold a server tick although the schema does not say so.
+pub const UNTYPED_TICKS: [str; 8] = [
+    "m_nTickBase", "m_nLastGroundDashTick", "m_nMatchClockUpdateTick", "m_nFlashStartTick", "m_nFlashMaxStartTick",
+    "m_nFlashFadeStartTick", "m_nFlashEndTick", "m_nPauseStartTick",
+]
+
+/// UNTYPED_TIMES names the fields that hold a match time although the schema does not say so.
+pub const UNTYPED_TIMES: [str; 8] = [
+    "m_flGlowStartTime", "m_flStartTime", "m_flCreationTime", "m_fUnpauseRawTime", "m_tNextMidBossSpawnTime",
+    "m_vecNeutralCampNextSpawnTimes", "m_flCaptureTime", "m_flForceClientTime",
+]
+
+/// DURATIONS names the fields that hold a length of time. They never move, whatever type the schema declares.
+pub const DURATIONS: [str; 14] = [
+    "m_flMaxLifetime", "m_flHeldTime", "m_flChannelTime", "m_flLastRemainingChannelTime", "m_flAttackDelayPauseTotalTime",
+    "m_flBrewPausedTime", "m_flGlowTime", "m_flFadeTime", "m_flLifeTime", "m_nTotalPausedTicks", "m_flRandomTimePhase",
+    "m_flStreetBrawlTotalNonCombatTime", "m_flNextPrimaryAttackTickRatio", "m_flNextSecondaryAttackTickRatio",
+]
+
+/// kind_of returns how an entity field moves with match time, or none when it stays.
+/// The encoding of a variable length array is the encoding of its elements.
+pub fn kind_of(name: str, encoding: Encoding, declared: TimeType) -> Option<Kind> {
+    // The type decides for typed fields, even when the name speaks of a scale.
+    if is_named(DURATIONS, name) { return .None }
+    if encoding == .SimTime { return .Some(.SimTime) }
+    match declared {
+        .GameTime => return time_kind(encoding),
+        .GameTick => return tick_kind(encoding),
+        .Untyped => {},
+    }
+
+    // Only the name tells the other times apart.
+    if name.contains("Scale") { return .None }
+    if is_named(UNTYPED_TIMES, name) { return time_kind(encoding) }
+    if is_named(UNTYPED_TICKS, name) { tick_kind(encoding) } else { .None }
+}
+
+/// time_kind returns the kind of a match time.
+priv fn time_kind(encoding: Encoding) -> Option<Kind> { if encoding == .Float32 { .Some(.Time) } else { .None } }
+
+/// tick_kind returns the kind of a server tick.
+priv fn tick_kind(encoding: Encoding) -> Option<Kind> {
+    match encoding {
+        .Uvarint => .Some(.Tick),
+        .Varint => .Some(.SignedTick),
+        _ => .None,
+    }
+}
+
+/// is_named says whether a list holds a name.
+priv fn is_named(names: [str], name: str) -> bool {
+    for candidate in names { if candidate == name { return true } }
+    false
+}

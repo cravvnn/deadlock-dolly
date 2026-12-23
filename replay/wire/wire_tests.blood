@@ -1,0 +1,45 @@
+namespace dolly_replay.wire
+
+test "fields are read back in order" {
+    // Write one field of each wire type.
+    let out = std.bytes.Bytes.new()
+    push_varint_field(mut out, 1, i32_varint(-2))
+    push_fixed64_field(mut out, 2, 0x82C84E544B1AB301)
+    push_bytes_field(mut out, 3, [1, 2, 3])
+    push_f32_field(mut out, 300, 1.5)
+    let data = std.bytes.Bytes.into_vec(move out)
+
+    // Each field starts where the last one ends.
+    let first = read_field(data, 0)?
+    let second = read_field(data, first.end)?
+    let third = read_field(data, second.end)?
+    let fourth = read_field(data, third.end)?
+    assert first.number == 1 && first.wire == .Varint && low_i32(first.value) == -2 && first.end == 11
+    assert second.number == 2 && second.wire == .Fixed64 && second.value == 0x82C84E544B1AB301
+    assert third.number == 3 && third.wire == .Bytes && data[third.body..third.end].to_vec() == [1u8, 2, 3]
+    assert fourth.number == 300 && fourth.value == 1.5f32.to_bits().to_u64() && fourth.end == data.len()
+}
+
+test "the last of several equal fields counts" {
+    let data: Vec<u8> = [0x08, 0x05, 0x08, 0x07]
+    assert last_value(data, 1, .Varint)? == 7
+    assert last_value(data, 2, .Varint)? == 0
+    assert first_varint(data, 1) == .Some(5)
+    assert first_varint(data, 2) == .None
+}
+
+test "malformed fields are refused" {
+    // A tag without content, a cut varint, an overlong varint, short fixed numbers, a length past the end and a group.
+    let cases: Vec<Vec<u8>> = [
+        [0x08], [0x08, 0x80], [0x08, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x02],
+        [0x09, 1, 2, 3, 4, 5, 6, 7], [0x0D, 1, 2, 3], [0x0A, 2, 1], [0x0B, 0x0C],
+    ]
+    for data in cases {
+        assert (try read_field(data, 0)).err() == .Some(WireError.Malformed)
+        assert (try last_field(data, 9, .Varint)).err() == .Some(WireError.Malformed)
+        assert first_varint(data, 1) == .None
+    }
+
+    // The wanted field must have the wanted wire type.
+    assert (try last_field([0x08, 0x05], 1, .Fixed32)).err() == .Some(WireError.Malformed)
+}

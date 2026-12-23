@@ -1,0 +1,102 @@
+namespace dolly_replay.sounds
+
+/// plain returns a message about one event.
+priv fn plain(guid: i32) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    dolly_replay.wire.push_varint_field(mut out, 1, dolly_replay.wire.i32_varint(guid))
+    dolly_replay.wire.push_bytes_field(mut out, 5, [9, 9])
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// wrapped returns a message about one event for some players.
+priv fn wrapped(guid: i32) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    dolly_replay.wire.push_bytes_field(mut out, 1, plain(guid))
+    dolly_replay.wire.push_varint_field(mut out, 2, 4)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// started returns a client that has started events in order.
+priv fn started(capacity: u64, guids: [i32]) -> Client fails { dolly_replay.wire.WireError } {
+    let client = Client.new(capacity)
+    for i in 0..guids.len() { client.accept(START, plain(guids[i]))? }
+    client
+}
+
+/// stopped returns the guids that STOP messages name.
+priv fn stopped(messages: Vec<Vec<u8>>) -> Vec<i32> fails { dolly_replay.wire.WireError } {
+    let guids: Vec<i32> = []
+    for i in 0..messages.len() { guids.push(read_guid(STOP, messages[i])?) }
+    guids
+}
+
+test "starts and stops are followed" {
+    // Guid 0 passes and is not tracked.
+    let client = started(0, [5, 9, 0])?
+    assert client.accept(PARTICIPANT_START, wrapped(12))?
+    assert client.active() == [5i32, 9, 12]
+    assert client.accept(SET_PARAMS, plain(0))?
+
+    // Changes and stops of live events pass, and a stop ends the tracking.
+    assert client.accept(SET_PARAMS, plain(9))?
+    assert client.accept(STOP, plain(9))?
+    assert !client.has(9) && client.len() == 2
+
+    // The client never started these.
+    assert !client.accept(STOP, plain(2))?
+    assert !client.accept(SET_PARAMS, plain(41))?
+    assert !client.accept(PARTICIPANT_STOP, wrapped(1))?
+    assert client.dropped == 3
+
+    // A guid among the started ones passes even when the event has ended.
+    assert client.known(9) && !client.known(41)
+    assert client.accept(STOP, plain(9))?
+    assert client.accept(PARTICIPANT_STOP, wrapped(12))? && !client.has(12)
+}
+
+test "other messages pass and malformed ones change nothing" {
+    // Message 212 stops sounds by the hash of their name.
+    let client = started(0, [-7])?
+    assert !handles(212) && client.accept(212, [0xFF])?
+    for kind in [START, STOP, SET_PARAMS, PARTICIPANT_START, PARTICIPANT_STOP, PARTICIPANT_SET_PARAMS] {
+        assert handles(kind)
+        assert (try client.accept(kind, [0xFF])).err() == .Some(dolly_replay.wire.WireError.Malformed)
+    }
+    assert (try client.accept(PARTICIPANT_STOP, [0x0A, 1, 0x08])).err() == .Some(dolly_replay.wire.WireError.Malformed)
+    assert client.active() == [-7i32] && client.dropped == 0
+}
+
+test "a teardown stops every live event" {
+    // An event that starts again moves to the end.
+    let client = started(0, [30, 10, -20, 30])?
+    assert stopped(client.teardown())? == [10i32, -20, 30]
+    assert client.len() == 0 && client.teardown().is_empty()
+
+    // The client no longer knows the old events.
+    assert !client.accept(STOP, plain(10))?
+    assert !client.accept(SET_PARAMS, plain(-20))?
+}
+
+test "a full client forgets the event that changed longest ago" {
+    // A change keeps a long sound from being forgotten.
+    let client = started(3, [1, 2, 3])?
+    client.accept(SET_PARAMS, plain(1))?
+    client.accept(START, plain(4))?
+    client.accept(START, plain(5))?
+    assert client.active() == [1i32, 4, 5]
+
+    // The game client still plays the forgotten events, so their messages pass.
+    assert client.accept(SET_PARAMS, plain(2))?
+    assert client.accept(STOP, plain(3))?
+    assert client.active() == [4i32, 5, 2]
+}
+
+test "a copy is independent" {
+    let client = started(0, [1, 2])?
+    let copy = client.clone()
+    client.teardown()
+    client.accept(START, plain(3))?
+    assert copy.active() == [1i32, 2]
+    assert stopped(copy.teardown())? == [1i32, 2]
+    assert client.active() == [3i32]
+}

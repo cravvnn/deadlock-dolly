@@ -1,0 +1,168 @@
+namespace dolly_replay.particles
+
+/// MAX_FADING is how many released particles a client remembers.
+priv const MAX_FADING: u64 = 2048
+
+/// MAX_SKIP is how many seconds plan_seek moves a controlled particle ahead at most.
+priv const MAX_SKIP: f32 = 5.0
+
+/// Client gives the particles of a replay new indexes in a game client.
+/// It never reuses an index, so the events of an old particle cannot reach a new one after a seek.
+pub struct Client {
+    /// next is the index for the next particle.
+    priv next: u32,
+    /// by_replay maps each index in the replay to the index in the client.
+    priv by_replay: Map<u32, u32>,
+    /// live maps the client's index of each particle that is not released to its system.
+    priv live: std.BTreeMap<u32, u64>,
+    /// fading maps the client's index of each released particle to its system. These particles may still show.
+    priv fading: std.BTreeMap<u32, u64>,
+}
+
+/// new returns a client without particles that gives out indexes from a first one.
+pub fn Client.new(first: u32) -> Client {
+    Client { next: first, by_replay: Map.new<u32, u32>(), live: std.BTreeMap.new<u32, u64>(), fading: std.BTreeMap.new<u32, u64>() }
+}
+
+/// adopt takes over a particle that the client already holds under its index in the replay.
+pub fn Client.adopt(mut c: Client, index: u32, system: u64) {
+    c.by_replay.insert(index, index)
+    c.live.insert(index, system)
+    if index >= c.next { c.next = index.wrapping_add(1) }
+}
+
+/// create returns a new index for a particle. An earlier particle with the same index in the replay is forgotten.
+pub fn Client.create(mut c: Client, index: u32, system: u64) -> u32 {
+    // Give out the next index.
+    forget(mut c, index)
+    let given = c.next
+    c.next = given.wrapping_add(1)
+
+    // Remember which particle has it.
+    c.by_replay.insert(index, given)
+    c.live.insert(given, system)
+    given
+}
+
+/// lookup returns the client's index for an index in the replay, or none when the client does not hold the particle.
+pub fn Client.lookup(c: Client, index: u32) -> Option<u32> { c.by_replay.lookup(index) }
+
+/// len returns the number of particles that are not released.
+pub fn Client.len(c: Client) -> u64 { c.live.len() }
+
+/// next_index returns the index for the next particle.
+pub fn Client.next_index(c: Client) -> u32 { c.next }
+
+/// release records that the server gave up an index. The client remembers the particle, which may still show.
+pub fn Client.release(mut c: Client, index: u32) {
+    let .Some(given) = c.by_replay.remove(index) else { return }
+    if c.live.remove(given) is .Some(system) { c.fading.insert(given, system) }
+    if c.fading.len() > MAX_FADING { let _ = c.fading.pop_first() }
+}
+
+/// purge returns the messages that remove the released particles that a filter hides.
+pub fn Client.purge(mut c: Client, filter: Filter) -> Vec<Vec<u8>> {
+    let messages: Vec<Vec<u8>> = []
+    for (given, system) in c.fading.entries_cloned() {
+        if !filter.hides(system) { continue }
+        c.fading.remove(given)
+        messages.push(destroy_message(given, true))
+    }
+    messages
+}
+
+/// translate returns a message with the client's particle index.
+/// It returns none for a particle that the filter hides or that the client does not hold.
+pub fn Client.translate(mut c: Client, data: [u8], filter: Filter) -> Option<Vec<u8>> fails { dolly_replay.wire.WireError } {
+    // A new particle gets a new index. A hidden one also replaces the earlier particle.
+    let (event_type, index) = type_and_index(data)
+    match event_type {
+        CREATE => {
+            let system = read_message(data)?.system
+            if filter.hides(system) {
+                forget(mut c, index)
+                return .None
+            }
+            return .Some(with_index(data, c.create(index, system))?)
+        },
+        DESTROY_INVOLVING | DESTROY_NAMED | FREEZE_INVOLVING => return .Some(data.to_vec()),
+        _ => {},
+    }
+
+    // Other events go to a particle that the client holds.
+    let .Some(given) = c.lookup(index) else { return .None }
+    if event_type == RELEASE { c.release(index) }
+    .Some(with_index(data, given)?)
+}
+
+/// plan_seek replaces the client's particles by those that show at a tick, except the ones that a filter hides.
+/// It moves released particles ahead to their age, and controlled ones too so they do not burst again.
+pub fn Client.plan_seek(mut c: Client, ix: Index, tick: u32, tick_rate: f32, filter: Filter) -> Plan fails { dolly_replay.wire.WireError } {
+    // Create released particles first, starting with the newest.
+    let plan = Plan { teardown: tear_down(mut c) }
+    let places = ix.active(tick)
+    places.retain { at => !filter.hides(ix.records[at].system) }
+    plan.count = places.len()
+    for i in 0..places.len() {
+        let record: view Record = ix.records[places[places.len() - 1 - i]]
+        if record.is_controlled(tick) { continue }
+        let given = c.create(record.index, record.system)
+        push_history(mut plan.released, record, given, tick)?
+        plan.released.push(skip_message(given, age(record, tick, tick_rate)))
+        plan.released.push(release_message(given))
+        c.release(record.index)
+    }
+
+    // Then create the ones that the server still changes. Particles from before the match start over.
+    for at in places {
+        let record: view Record = ix.records[at]
+        if !record.is_controlled(tick) { continue }
+        let given = c.create(record.index, record.system)
+        push_history(mut plan.controlled, record, given, tick)?
+        if record.signon || tick == record.create || !(tick_rate > 0.0) { continue }
+        plan.controlled.push(skip_message(given, std.num.min(age(record, tick, tick_rate), MAX_SKIP)))
+    }
+    plan
+}
+
+/// age returns how many seconds before a tick a particle was created.
+priv fn age(record: Record, tick: u32, tick_rate: f32) -> f32 { (tick - record.create).to_f32() / tick_rate }
+
+/// forget drops the particle with an index in the replay. The game client replaces it by itself.
+priv fn forget(mut c: Client, index: u32) { if c.by_replay.remove(index) is .Some(given) { let _ = c.live.remove(given) } }
+
+/// tear_down forgets every particle and returns the messages that remove them.
+priv fn tear_down(mut c: Client) -> Vec<Vec<u8>> {
+    // Only particles that are not released have an index to give up.
+    let messages: Vec<Vec<u8>> = []
+    for given in c.live.keys_cloned() {
+        messages.push(destroy_message(given, true))
+        messages.push(release_message(given))
+    }
+    for given in c.fading.keys_cloned() { messages.push(destroy_message(given, true)) }
+
+    // Forget them.
+    c.live.clear()
+    c.fading.clear()
+    c.by_replay.clear()
+    messages
+}
+
+/// push_history appends the messages that create a particle and bring it to a tick.
+/// Among events that replace each other it sends the latest only.
+priv fn push_history(mut messages: Vec<Vec<u8>>, record: Record, given: u32, tick: u32) fails { dolly_replay.wire.WireError } {
+    // Find the latest event for each key.
+    messages.push(with_index(record.data, given)?)
+    let latest = Map.new<u64, u64>()
+    let count: u64 = 0
+    while count < record.events.len() && record.events[count].tick <= tick {
+        latest.insert(record.events[count].key, count)
+        count += 1
+    }
+
+    // Send the events that still matter in their order.
+    for i in 0..count {
+        let event: view Event = record.events[i]
+        if is_cumulative(event.event_type) || latest.lookup(event.key) == .Some(i) { messages.push(with_index(event.data, given)?) }
+    }
+}
