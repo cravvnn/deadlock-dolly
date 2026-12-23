@@ -1,0 +1,5 @@
+Package {
+    name: "dolly"
+    entry: "dolly.main"
+    caps: [.Env, .Fs, .Stdio]
+}

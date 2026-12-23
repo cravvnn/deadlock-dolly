@@ -1,0 +1,10 @@
+namespace dolly
+
+/// main runs the Dolly command-line application.
+pub fn main() -> i64 {
+    0i64
+}
+
+test "dolly cli placeholder" {
+    std.r#test.assert_eq("ok", main(), 0i64)
+}
