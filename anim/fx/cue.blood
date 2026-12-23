@@ -1,0 +1,170 @@
+namespace dolly_anim.fx
+
+/// MAX_CUES is the most cues that a shot may hold.
+pub const MAX_CUES: u64 = 32
+/// START is the range of a time in seconds.
+pub const START: dolly_anim.Range = dolly_anim.Range { low: 0.0, high: 300.0 }
+/// DURATION is the range of the length of a cue in seconds.
+pub const DURATION: dolly_anim.Range = dolly_anim.Range { low: 0.1, high: 300.0 }
+/// SCALE is the range of the size.
+pub const SCALE: dolly_anim.Range = dolly_anim.Range { low: 0.1, high: 10.0 }
+/// AREA_RADIUS is the range of the radius that the cue sends to control point 1, in units.
+pub const AREA_RADIUS: dolly_anim.Range = dolly_anim.Range { low: 0.0, high: 2000.0 }
+/// WORLD_POSITION is the range of each coordinate of a cue in the world.
+pub const WORLD_POSITION: dolly_anim.Range = dolly_anim.Range { low: -1000000.0, high: 1000000.0 }
+/// OFFSET is the range of each coordinate of a cue that rides on an object.
+pub const OFFSET: dolly_anim.Range = dolly_anim.Range { low: -1000.0, high: 1000.0 }
+/// ANGLE is the range of each angle in degrees.
+pub const ANGLE: dolly_anim.Range = dolly_anim.Range { low: -3600.0, high: 3600.0 }
+/// MAX_TRACK is the number of the last row in which the editor shows a cue.
+pub const MAX_TRACK: u32 = 7
+/// MAX_PATH is the longest effect path in bytes.
+priv const MAX_PATH: u64 = 183
+/// MAX_NAME is the longest name in characters.
+priv const MAX_NAME: u64 = 64
+/// CAPITALIZED lists the words that a name writes in capitals.
+priv const CAPITALIZED: [str; 8] = ["fx", "vfx", "ui", "hud", "aoe", "npc", "cp", "lod"]
+
+/// Cue plays one of the game's particle effects for a span of the shot.
+@derive(Eq)
+pub struct Cue {
+    /// id identifies the cue in its shot and is never zero.
+    pub id: u32,
+    /// path is the effect's path in the game files.
+    pub path: str,
+    /// name is shown to the user. An empty name is replaced by one made from the path.
+    pub name: str = "",
+    /// start is when the effect starts, in seconds.
+    pub start: f64 = 0.0,
+    /// duration is how long it plays, in seconds.
+    pub duration: f64 = 3.0,
+    /// uid is the object that the effect rides on, or zero to place it in the world.
+    pub uid: u32 = 0,
+    /// anchor is the part of the object that the effect rides on.
+    pub anchor: Anchor = Anchor.Origin,
+    /// position is a world position, or an offset along the axes of the anchor.
+    pub position: dolly_anim.cinema.Vec3 = dolly_anim.cinema.Vec3 {},
+    /// angles is the rotation in degrees, relative to the anchor when there is one.
+    pub angles: dolly_anim.cinema.Angles = dolly_anim.cinema.Angles {},
+    /// scale is the size, where 1 is the effect's own.
+    pub scale: f64 = 1.0,
+    /// area_radius goes to control point 1 when it is above zero. Most area effects read their radius there.
+    pub area_radius: f64 = 0.0,
+    /// track is the row in which the editor shows the cue.
+    pub track: u32 = 0,
+    /// points holds the tracks of the control points, or none for a control point without one.
+    pub points: [Option<PointTrack>; 4] = [.None, .None, .None, .None],
+}
+
+/// end returns when the effect stops, in seconds.
+pub fn Cue.end(cue: Cue) -> f64 { cue.start + cue.duration }
+
+/// effect_path returns the path of an effect source. The path of a compiled effect is accepted too.
+pub fn effect_path(path: str) -> str fails { CueError } {
+    // Drop the end of a compiled path.
+    let text = if path.ends_with(".vpcf_c") { path[0..path.len() - 2].clone() } else { path.clone() }
+    let is_placed = text.starts_with("particles/") && text.ends_with(".vpcf") && !text.ends_with("/.vpcf")
+    if !is_placed || text.len() > MAX_PATH || text.contains("..") || text.contains("//") { fail invalid("Choose a stock particle effect (particles/...vpcf)") }
+
+    // Check every character.
+    for at in 0..text.len() {
+        let byte = text.byte(at)
+        let is_word = byte >= 'a' && byte <= 'z' || byte >= 'A' && byte <= 'Z' || byte >= '0' && byte <= '9'
+        if !is_word && byte != '_' && byte != '.' && byte != '/' && byte != '-' { fail invalid("Choose a stock particle effect (particles/...vpcf)") }
+    }
+    text
+}
+
+/// display_name returns a name made from the file name of an effect, as in "Dynamo Singularity".
+pub fn display_name(path: str) -> str {
+    // Split the file name into words.
+    let file = ""
+    for part in path.split("/") { file = part.clone() }
+    let stem = if file.ends_with(".vpcf") { file[0..file.len() - 5].clone() } else { file }
+    let words: Vec<str> = []
+    for word in stem.replace("-", "_").split("_") {
+        if !word.is_empty() { words.push(capitalized(word)) }
+    }
+
+    // Keep the file name when it holds no word.
+    let name = if words.is_empty() { stem } else { std.text.join(words, " ") }
+    if name.len() > MAX_NAME { name[0..MAX_NAME].clone() } else { name }
+}
+
+/// capitalized returns a word with a capital first letter, or all in capitals when it is an abbreviation.
+priv fn capitalized(word: str) -> str {
+    let low = std.text.lower(word)
+    for known in CAPITALIZED {
+        if known == low { return std.text.upper(word) }
+    }
+    "${std.text.upper(word[0..1])}${low[1..]}"
+}
+
+/// checked_name returns the name of a cue, made from its path when it is empty.
+priv fn checked_name(name: str, path: str, label: str) -> str fails { CueError } {
+    // Count the characters, which are the bytes that do not continue one.
+    if name.is_empty() { return display_name(path) }
+    let count: u64 = 0
+    let is_printable = !name.trim().is_empty()
+    for at in 0..name.len() {
+        let byte = name.byte(at)
+        if byte & 0xC0 != 0x80 { count += 1 }
+        if byte < 0x20 || byte == 0x7F { is_printable = false }
+    }
+
+    // Refuse one that the editor cannot show.
+    if !is_printable || count > MAX_NAME { fail invalid("$label name must be 1 to $MAX_NAME printable characters") }
+    name.clone()
+}
+
+/// checked_cue returns a cue in its saved form. It fails when a part is out of range.
+priv fn checked_cue(cue: Cue, label: str) -> Cue fails { CueError } {
+    // Check what plays and where it rides.
+    let out = cue.clone()
+    out.path = effect_path(cue.path)?
+    if cue.uid == 0 { out.anchor = .Origin }
+    if cue.track > MAX_TRACK { fail invalid("$label track must be a whole number from 0 to $MAX_TRACK") }
+    for at in 0..POINT_TRACKS {
+        let .Some(track) = cue.points[at] else { continue }
+        let ready = checked_track(track, "$label cp_tracks CP$at")?
+        out.points[at] = if ready.is_empty() { .None } else { .Some(ready) }
+    }
+    if cue.id == 0 { fail invalid("$label id must be a whole number from 1 to 4294967295") }
+    out.name = checked_name(cue.name, out.path, label)?
+
+    // Check the numbers.
+    out.start = setting(cue.start, START, "$label start")?
+    out.duration = setting(cue.duration, DURATION, "$label duration")?
+    let (place, turn) = (cue.position, cue.angles)
+    let is_riding = cue.uid != 0
+    let at = settings([place.x, place.y, place.z], if is_riding { OFFSET } else { WORLD_POSITION }, if is_riding { "$label offset" } else { "$label position" })?
+    let angles = settings([turn.pitch, turn.yaw, turn.roll], ANGLE, "$label angles")?
+    out.position = dolly_anim.cinema.Vec3 { x: at[0], y: at[1], z: at[2] }
+    out.angles = dolly_anim.cinema.Angles { pitch: angles[0], yaw: angles[1], roll: angles[2] }
+
+    // Check the look.
+    out.scale = setting(cue.scale, SCALE, "$label scale")?
+    out.area_radius = setting(cue.area_radius, AREA_RADIUS, "$label CP1 radius")?
+    out
+}
+
+/// checked returns the cues of a shot in their saved form. It fails when one is out of range, two share an id, or there are too many.
+pub fn checked(cues: [Cue]) -> Vec<Cue> fails { CueError } {
+    // Check each cue before comparing them.
+    if cues.len() > MAX_CUES { fail invalid("Stage FX holds at most $MAX_CUES effects") }
+    let out: Vec<Cue> = []
+    for at in 0..cues.len() { out.push(checked_cue(cues[at], "Stage FX cue $at")?) }
+    let keys: u64 = 0
+    for at in 0..out.len() {
+        for earlier in 0..at {
+            if out[earlier].id == out[at].id { fail invalid("Stage FX holds two cues with one id") }
+        }
+        for track in out[at].points {
+            if track is .Some(found) { keys += found.keys.len() }
+        }
+    }
+
+    // Four tracks on each of 32 cues always fit, so only the keys can be too many.
+    if keys > MAX_POINT_KEYS { fail invalid("Stage FX holds at most $MAX_POINT_KEYS CP keys") }
+    out
+}

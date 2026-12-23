@@ -1,0 +1,91 @@
+namespace dolly_anim.timeline
+
+/// with_duration returns the timeline with another length in seconds. Content past the end stays, but does not play.
+pub fn Timeline.with_duration(timeline: Timeline, seconds: f64) -> Timeline fails { TimelineError } {
+    (Timeline { duration: setting(seconds, DURATION, "Timeline duration")?, ..timeline.clone() }).checked()?
+}
+
+/// with_loops returns the timeline with looping switched on or off.
+pub fn Timeline.with_loops(timeline: Timeline, loops: bool) -> Timeline fails { TimelineError } { (Timeline { loops, ..timeline.clone() }).checked()? }
+
+/// with_cues returns the timeline with its effects replaced. The duration grows to hold them.
+pub fn Timeline.with_cues(timeline: Timeline, cues: [dolly_anim.fx.Cue]) -> Timeline fails { TimelineError } {
+    let ready = checked_cues(cues)?
+    let duration = grown(timeline.duration, dolly_anim.fx.content_end(ready))
+    (Timeline { cues: move ready, duration, ..timeline.clone() }).checked()?
+}
+
+/// with_constraints returns the timeline with its constraints replaced. The duration grows to hold their keys.
+pub fn Timeline.with_constraints(timeline: Timeline, items: [dolly_anim.constraints.Constraint]) -> Timeline fails { TimelineError } {
+    let ready = checked_constraints(items)?
+    let duration = grown(timeline.duration, dolly_anim.constraints.content_end(ready))
+    (Timeline { constraints: move ready, duration, ..timeline.clone() }).checked()?
+}
+
+/// scaled_time returns a time multiplied by a factor, which must stay in a range.
+priv fn scaled_time(time: f64, factor: f64, range: dolly_anim.Range, what: str) -> f64 fails { TimelineError } {
+    let out = dolly_anim.rounded(time * factor, 4)
+    if !range.contains(out) { fail invalid("Retiming would put the animation timeline's $what at $out s, outside ${range.low} .. ${range.high} s.") }
+    out
+}
+
+/// retimed returns the timeline with every time multiplied by a factor. The clips keep their speed.
+pub fn Timeline.retimed(timeline: Timeline, factor: f64) -> Timeline fails { TimelineError } {
+    // Check the factor.
+    if !factor.is_finite() { fail invalid("Retime factor must be a finite number") }
+    if factor <= 0.0 { fail invalid("Retime factor must be positive") }
+    let out = timeline.checked()?
+    if out.is_empty() { return out }
+
+    // Move the strips and keys.
+    out.duration = scaled_time(out.duration, factor, DURATION, "duration")?
+    for strip in mut out.strips {
+        strip.start = scaled_time(strip.start, factor, TIME, "clip start")?
+        strip.duration = scaled_time(strip.duration, factor, STRIP_DURATION, "clip length")?
+    }
+    for key in mut out.poses { key.time = scaled_time(key.time, factor, TIME, "key time")? }
+    for key in mut out.moves { key.time = scaled_time(key.time, factor, TIME, "key time")? }
+
+    // Move the cues and constraints.
+    try {
+        out.cues = dolly_anim.fx.retime(out.cues, factor)?
+        out.constraints = dolly_anim.constraints.retime(out.constraints, factor)?
+        out.checked()?
+    } catch {
+        dolly_anim.fx.CueError { message } => fail invalid("Retiming would break the animation timeline: $message"),
+        dolly_anim.constraints.ConstraintError { message } => fail invalid("Retiming would break the animation timeline: $message"),
+        TimelineError { message } => fail invalid("Retiming would break the animation timeline: $message"),
+    }
+}
+
+/// pruned returns the timeline without the parts whose object is gone. Strips and pose keys also need their object to be a character.
+pub fn Timeline.pruned(timeline: Timeline, objects: [StageObject]) -> Timeline fails { TimelineError } {
+    // Drop the strips and keys.
+    let out = timeline.checked()?
+    let uids: Vec<u32> = [object.uid for object in objects]
+    let characters: Vec<u32> = [object.uid for object in objects if object.is_character]
+    out.strips.retain { strip => holds(characters, strip.uid) }
+    out.poses.retain { key => holds(characters, key.uid) }
+    out.moves.retain { key => holds(uids, key.uid) }
+
+    // Drop the cues and constraints.
+    try {
+        out.cues = dolly_anim.fx.prune(out.cues, uids, characters)?
+        out.constraints = dolly_anim.constraints.prune(out.constraints, uids)?
+    } catch {
+        dolly_anim.fx.CueError { message } => fail invalid(message),
+        dolly_anim.constraints.ConstraintError { message } => fail invalid(message),
+    }
+    out.checked()?
+}
+
+/// without returns a list without the element at one position.
+priv fn without<T: std.Clone>(items: [T], at: u64) -> Vec<T> { [items[index].clone() for index in 0..items.len() if index != at] }
+
+/// holds reports whether a list holds a uid.
+priv fn holds(uids: [u32], uid: u32) -> bool {
+    for known in uids {
+        if known == uid { return true }
+    }
+    false
+}

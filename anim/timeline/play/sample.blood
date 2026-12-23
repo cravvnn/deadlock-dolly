@@ -1,0 +1,153 @@
+namespace dolly_anim.timeline
+
+/// Around holds the keys of an object on both sides of a time.
+@derive(Copy)
+priv struct Around {
+    /// before is the position of the last key at or before the time.
+    before: Option<u64>,
+    /// after is the position of the first key after it.
+    after: Option<u64>,
+}
+
+/// ClothKey is the cloth of a pose key.
+priv struct ClothKey {
+    /// uid is the character.
+    uid: u32,
+    /// time is the time in seconds.
+    time: f64,
+    /// ease says how the cloth moves on to the next key.
+    ease: Ease,
+    /// cloth holds the settings.
+    cloth: dolly_anim.rig.Cloth,
+}
+
+impl Keyed for ClothKey {
+    /// owner returns the character.
+    fn owner(key: ClothKey) -> u32 { key.uid }
+    /// seconds returns the time.
+    fn seconds(key: ClothKey) -> f64 { key.time }
+}
+
+/// around returns the keys of an object on both sides of a time.
+priv fn around<K: Keyed>(keys: [K], uid: u32, t: f64) -> Around {
+    let out = Around { before: .None, after: .None }
+    for at in 0..keys.len() {
+        if keys[at].owner() != uid { continue }
+        let time = keys[at].seconds()
+        if time <= t {
+            if out.before is .Some(best) && time < keys[best].seconds() { continue }
+            out.before = .Some(at)
+        } else {
+            if out.after is .Some(best) && time >= keys[best].seconds() { continue }
+            out.after = .Some(at)
+        }
+    }
+    out
+}
+
+/// either returns the first value, or the second one when the first is missing.
+priv fn either<T: std.Clone>(first: Option<T>, second: Option<T>) -> Option<T> { if first is .Some(value) { .Some(value.clone()) } else { second.clone() } }
+
+/// eased_part returns how much of the movement between two keys is done at a time.
+priv fn eased_part(ease: Ease, from: f64, to: f64, t: f64) -> f64 { if to > from { ease.at((t - from) / (to - from)) } else { 1.0 } }
+
+/// mixed returns the value part of the way from one to another.
+priv fn mixed(a: f64, b: f64, u: f64) -> f64 { a + (b - a) * u }
+
+/// mixed_place returns the position part of the way from one to another.
+priv fn mixed_place(a: dolly_anim.cinema.Vec3, b: dolly_anim.cinema.Vec3, u: f64) -> dolly_anim.cinema.Vec3 {
+    dolly_anim.cinema.Vec3 { x: mixed(a.x, b.x, u), y: mixed(a.y, b.y, u), z: mixed(a.z, b.z, u) }
+}
+
+/// mixed_degrees returns the angle part of the way from one to another, the short way around. The result may lie outside -180 to 180.
+priv fn mixed_degrees(a: f64, b: f64, u: f64) -> f64 {
+    let turn = (b - a) % 360.0
+    if turn > 180.0 { turn -= 360.0 } else if turn < -180.0 { turn += 360.0 }
+    a + turn * u
+}
+
+/// look_at returns where an object is and how it looks at a time, or none when it has no move key. The first and last keys hold.
+pub fn Timeline.look_at(timeline: Timeline, uid: u32, t: f64) -> Option<Look> {
+    // Find the keys around the time.
+    let near = around(timeline.moves, uid, t)
+    let .Some(from) = either(near.before, near.after) else { return .None }
+    let to = near.after ?? from
+    let (a, b) = (timeline.moves[from].clone(), timeline.moves[to].clone())
+
+    // Blend them.
+    let u = if from == to { 0.0 } else { eased_part(a.ease, a.time, b.time, t) }
+    .Some(blended_look(a.look, b.look, u))
+}
+
+/// blended_look returns the look part of the way from one to another. An overshooting ease gives a part below 0 or above 1.
+priv fn blended_look(a: Look, b: Look, u: f64) -> Look {
+    // Blend where the object is.
+    let angles = dolly_anim.cinema.Angles {
+        pitch: mixed_degrees(a.angles.pitch, b.angles.pitch, u), yaw: mixed_degrees(a.angles.yaw, b.angles.yaw, u), roll: mixed_degrees(a.angles.roll, b.angles.roll, u),
+    }
+    let out = Look { position: mixed_place(a.position, b.position, u), angles, scale: mixed(a.scale, b.scale, u) }
+
+    // Switch whether it shows in the middle. A key that does not say shows the object.
+    if a.visible is .Some(_) || b.visible is .Some(_) { out.visible = .Some((if u < 0.5 { a.visible } else { b.visible }) ?? true) }
+
+    // Blend the light. A key without one counts as white at brightness 1.
+    if a.light is .Some(_) || b.light is .Some(_) { out.light = .Some(blended_light(a.light ?? Light {}, b.light ?? Light {}, u)) }
+    out
+}
+
+/// blended_light returns the light part of the way from one to another. A shape or softness that only one key has holds for both.
+priv fn blended_light(a: Light, b: Light, u: f64) -> Light {
+    // Blend the brightness and color.
+    let color = [mixed(a.color[0], b.color[0], u), mixed(a.color[1], b.color[1], u), mixed(a.color[2], b.color[2], u)]
+    let out = Light { intensity: mixed(a.intensity, b.intensity, u), color }
+
+    // Blend the shape and softness.
+    if either(a.shape, b.shape) is .Some(from) {
+        let to = b.shape ?? from
+        let (inner_cone, outer_cone) = (mixed(from.inner_cone, to.inner_cone, u), mixed(from.outer_cone, to.outer_cone, u))
+        out.shape = .Some(LightShape { radius: mixed(from.radius, to.radius, u), inner_cone, outer_cone })
+    }
+    if either(a.softness, b.softness) is .Some(from) { out.softness = .Some(mixed(from, b.softness ?? from, u)) }
+    out
+}
+
+/// cloth_at returns the cloth settings of a character at a time, or none when no key holds any. The first and last keys hold.
+pub fn Timeline.cloth_at(timeline: Timeline, uid: u32, t: f64) -> Option<dolly_anim.rig.Cloth> {
+    // Collect the keys that hold cloth.
+    let keys: Vec<ClothKey> = []
+    for key in timeline.poses {
+        if key.uid == uid && key.cloth is .Some(cloth) { keys.push(ClothKey { uid, time: key.time, ease: key.ease, cloth }) }
+    }
+
+    // Blend the ones around the time.
+    let near = around(keys, uid, t)
+    let .Some(from) = either(near.before, near.after) else { return .None }
+    let to = near.after ?? from
+    if from == to { return .Some(keys[from].cloth) }
+    .Some(blended_cloth(keys[from].cloth, keys[to].cloth, eased_part(keys[from].ease, keys[from].time, keys[to].time, t)))
+}
+
+/// blended_cloth returns the cloth settings part of the way from one to another. The switches change in the middle.
+priv fn blended_cloth(a: dolly_anim.rig.Cloth, b: dolly_anim.rig.Cloth, u: f64) -> dolly_anim.rig.Cloth {
+    if !(u > 0.0) { return a }
+    if u >= 1.0 { return b }
+    dolly_anim.rig.Cloth {
+        stiffness: mixed(a.stiffness, b.stiffness, u), damping: mixed(a.damping, b.damping, u), gravity: mixed(a.gravity, b.gravity, u),
+        wind: mixed(a.wind, b.wind, u), ..(if u < 0.5 { a } else { b })
+    }
+}
+
+/// pose_at returns the pose of a character at a time, or none when it has no pose key. The first and last keys hold.
+pub fn Timeline.pose_at(timeline: Timeline, uid: u32, t: f64) -> Option<dolly_anim.rig.Pose> fails { TimelineError } {
+    // Find the keys around the time.
+    let near = around(timeline.poses, uid, t)
+    let .Some(from) = either(near.before, near.after) else { return .None }
+    let to = near.after ?? from
+    if from == to { return .Some(timeline.poses[from].pose.clone()) }
+
+    // Blend them. An overshooting ease stops at the key.
+    let u = eased_part(timeline.poses[from].ease, timeline.poses[from].time, timeline.poses[to].time, t)
+    if u <= 0.0 { return .Some(timeline.poses[from].pose.clone()) }
+    if u >= 1.0 { return .Some(timeline.poses[to].pose.clone()) }
+    .Some(blended_pose(timeline.poses[from].pose, timeline.poses[to].pose, u)?)
+}

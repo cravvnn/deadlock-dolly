@@ -1,0 +1,103 @@
+namespace dolly_anim.timeline
+
+/// MAX_LAYERS is the most strips that act on a character at one time.
+pub const MAX_LAYERS: u64 = 6
+
+/// Layer is a strip that acts on a character at one time.
+@derive(Copy, Eq)
+pub struct Layer {
+    /// at is the position of the strip in the timeline.
+    pub at: u64,
+    /// clip_time is the time inside the clip in seconds.
+    pub clip_time: f64,
+    /// weight is the strip's share of a crossfade from 0 to 1. The strip's own weight is not part of it.
+    pub weight: f64,
+}
+
+/// crossfade returns how far a crossfade has come at a time. It runs from the start of the second strip to the end of the overlap.
+priv fn crossfade(before: Strip, after: Strip, t: f64) -> f64 {
+    let end = std.num.min(before.end(), after.end())
+    if end > after.start { SMOOTH.at((t - after.start) / (end - after.start)) } else { 1.0 }
+}
+
+/// layers_at returns the strips that act on a character at a time, in order of their starts. When none plays, the strip that ended last
+/// holds its last frame.
+pub fn Timeline.layers_at(timeline: Timeline, uid: u32, t: f64) -> Vec<Layer> {
+    // Find the strips that play, and the one that ended last.
+    let (active, ended): (Vec<u64>, Option<u64>) = ([], .None)
+    for at in 0..timeline.strips.len() {
+        let strip = timeline.strips[at]
+        if strip.uid != uid || t < strip.start { continue }
+        if t < strip.end() {
+            active.push(at)
+        } else if ended is .None || ended is .Some(best) && ends_after(strip, timeline.strips[best]) {
+            ended = .Some(at)
+        }
+    }
+    if active.is_empty() { return if ended is .Some(at) { [Layer { at, clip_time: timeline.strips[at].held_time(), weight: 1.0 }] } else { [] } }
+
+    // Keep the ones that started last.
+    let ordered = by_start(timeline.strips, active)
+    let first = if ordered.len() > MAX_LAYERS { ordered.len() - MAX_LAYERS } else { 0 }
+    let out: Vec<Layer> = [Layer { at, clip_time: timeline.strips[at].clip_time(t), weight: 1.0 } for at in ordered[first..]]
+    share_weights(mut out, timeline.strips, t)
+    out
+}
+
+/// ends_after reports whether a strip ends after another, or ends with it and does not start earlier.
+priv fn ends_after(strip: Strip, other: Strip) -> bool { strip.end() > other.end() || strip.end() == other.end() && strip.start >= other.start }
+
+/// by_start returns positions sorted by the start of their strips. Strips that start together keep their order.
+priv fn by_start(strips: [Strip], positions: [u64]) -> Vec<u64> {
+    let out = positions.to_vec()
+    out.sort_by_key { at => (std.f64.floor(strips[at].start * 10000.0 + 0.5).to_i64(), at) }
+    out
+}
+
+/// share_weights divides the weight between strips that overlap. Two strips always fade into each other. Among more, only those on the
+/// whole body do.
+priv fn share_weights(mut layers: Vec<Layer>, strips: [Strip], t: f64) {
+    // Fade between two.
+    if layers.len() == 2 {
+        let part = crossfade(strips[layers[0].at], strips[layers[1].at], t)
+        layers[0].weight = 1.0 - part
+        layers[1].weight = part
+        return
+    }
+
+    // Fade each strip in over the nearest one below it that blends.
+    let below: Option<u64> = .None
+    for index in 0..layers.len() {
+        let strip = strips[layers[index].at]
+        if !strip.blends() { continue }
+        if below is .Some(other) {
+            let part = crossfade(strips[layers[other].at], strip, t)
+            layers[other].weight *= 1.0 - part
+            layers[index].weight = part
+        }
+        below = .Some(index)
+    }
+}
+
+/// chain_offset returns the movement that a strip starts from. A strip that travels starts where the one before it is when it takes over.
+/// Strips that play in place add nothing until one has travelled.
+pub fn Timeline.chain_offset<M: RootMotion>(timeline: Timeline, at: u64, motion: M) -> Ground {
+    // Put the character's strips in order.
+    let out = Ground {}
+    if at >= timeline.strips.len() { return out }
+    let uid = timeline.strips[at].uid
+    let own: Vec<u64> = [index for index in 0..timeline.strips.len() if timeline.strips[index].uid == uid]
+    let order = by_start(timeline.strips, own)
+
+    // Add the movement of each strip up to this one.
+    let has_travelled = false
+    for index in 1..order.len() {
+        if order[index - 1] == at { break }
+        let (before, strip) = (timeline.strips[order[index - 1]].clone(), timeline.strips[order[index]].clone())
+        if !has_travelled && before.in_place && strip.in_place { continue }
+        has_travelled = true
+        let left = if strip.start < before.end() { before.clip_time(strip.start) } else { before.held_time() }
+        out = out.then(motion.moved(before, left)).then(motion.moved(strip, strip.clip_time(strip.start)).inverse())
+    }
+    out
+}

@@ -1,0 +1,153 @@
+namespace dolly_anim.timeline
+
+/// CURVES holds handles, their place on the grid, their easing word, and the reference's values at 0.1, 0.25, 0.5, 0.75 and 0.9.
+priv const CURVES: [([f64; 4], [f64; 4], u32, [f64; 5]); 5] = [
+    ([0.42, 0.0, 0.58, 1.0], [0.4173, 0.0, 0.5827, 1.0], 0xAFE52035, [0.01992963, 0.129978785, 0.5, 0.870021215, 0.98007037]),
+    ([0.1, 0.9, 0.2, 1.0], [0.1024, 0.8976, 0.1969, 1.0], 0xAFCCD90D, [0.582632112, 0.848939452, 0.966083494, 0.994887977, 0.999373469]),
+    ([0.3, -0.4, 0.7, 1.4], [0.2992, -0.4016, 0.7008, 1.4016], 0xBCAC86A6, [-0.058536315, 0.055668827, 0.5, 0.944331173, 1.058536315]),
+    ([0.0, 0.0, 1.0, 1.0], [0.0, 0.0, 1.0, 1.0], 0xAFFFA000, [0.1, 0.25, 0.5, 0.75, 0.9]),
+    ([1.0, 0.0, 0.0, 1.0], [1.0, 0.0, 0.0, 1.0], 0xAFC0207F, [0.003761675, 0.029724606, 0.5, 0.970275394, 0.996238325]),
+]
+/// DAMAGE holds a position in the header and the word that makes the block invalid there.
+priv const DAMAGE: [(u64, u32); 12] = [
+    (0, 0), (8, 3), (12, 1), (12, 5), (16, 4), (20, 65), (24, 129), (28, 257), (32, 2049), (40, 0x3F000000), (44, 0x7FC00000), (44, 0x43960000),
+]
+
+/// refused_block returns the message of a refused block, or an empty text.
+priv fn refused_block(block: [u8]) -> str {
+    try {
+        let _ = unpack(block)?
+        ""
+    } catch { TimelineError { message } => message }
+}
+
+/// with_word returns a block with one word replaced.
+priv fn with_word(block: [u8], at: u64, word: u32) -> Vec<u8> {
+    let out = block.to_vec()
+    for byte in 0..4 { out[at + byte] = (word >> (8 * byte).to_u32() & 0xFF).to_u8() }
+    out
+}
+
+/// scene returns a small timeline with a custom curve on both kinds of key.
+priv fn scene() -> Timeline fails { TimelineError } {
+    // Give the pose a part of every kind of row.
+    let curve = Ease.Custom { curve: Bezier.of([0.3, -0.4, 0.7, 1.4])? }
+    let pose = dolly_anim.rig.Pose { ik: dolly_anim.rig.LimbIk { pelvis: -4.0, stretches: true } }
+    pose.controls[2] = 12.5
+    pose.root = dolly_anim.rig.Root { position: dolly_anim.cinema.Vec3 { x: 1.0, y: 2.0, z: 3.0 }, rotation: dolly_anim.cinema.Angles { yaw: 90.0 } }
+
+    // Add a strip and a light.
+    let strip = Strip { uid: 7, clip_id: 9, mask: .Upper, additive: .Some(Reference.Identity), weight: 0.75 }
+    let first = MoveKey { uid: 9, time: 0.5, ease: curve, look: Look { light: .Some(Light { intensity: 4.0 }) } }
+    Timeline {
+        strips: [strip], poses: [PoseKey { uid: 7, time: 1.0, ease: curve, pose, cloth: .Some(dolly_anim.rig.Cloth { tails: true }) }],
+        moves: [first, MoveKey { uid: 9, time: 2.0, look: Look {} }],
+    }
+}
+
+/// placed returns the character and light of the scene.
+priv fn placed() -> Vec<StageObject> {
+    let light = Light { softness: .Some(0.5), shape: .Some(LightShape { radius: 100.0 }) }
+    [StageObject { uid: 7, is_character: true }, StageObject { uid: 9, look: Look { visible: .Some(false), light: .Some(light) } }]
+}
+
+test "custom curves match the game" {
+    for (handles, grid, word, values) in CURVES {
+        // Check the grid and the word.
+        let curve = Bezier.of(handles)?
+        assert curve.handles() == grid
+        assert Bezier.of(grid)? == curve
+        assert (Ease.Custom { curve }).to_word() == word
+        assert Ease.from_word(word) == .Some(.Custom { curve })
+
+        // Check the values.
+        let parts: [f64; 5] = [0.1, 0.25, 0.5, 0.75, 0.9]
+        for at in 0..5 { assert (curve.at(parts[at]) - values[at]).abs() < 1e-6 }
+    }
+}
+
+test "handles move into range and unknown words are refused" {
+    assert (Bezier.of([-3.0, -9.0, 4.0, 9.0])?).handles() == [0.0, -0.4961, 1.0, 1.4961]
+    for word in [3u32, 0x40000000, 0xC0000000] { assert Ease.from_word(word) is .None }
+    assert (Bezier.of([0.42, 0.0, 0.58, 1.0])?).at(7.0) == 1.0
+    assert (Bezier.of([0.42, 0.0, 0.58, 1.0])?).at(std.f64.NAN) == 0.0
+    assert STEP.at(0.99) == 0.0
+    assert STEP.at(1.0) == 1.0
+}
+
+test "a block comes back with every part" {
+    // Check what the block holds.
+    let timeline = scene()?.checked()?
+    let block = timeline.pack(placed(), Playback { sequence: 6, playhead: 99.0, epoch: 5, keys_edits: true })?
+    assert block.len() == BLOCK_BYTES
+    let .Some(found) = unpack(block)? else { fail invalid("blank block") }
+    assert found.1 == Playback { sequence: 6, playhead: 15.0, epoch: 5, keys_edits: true }
+    assert found.0.strips == timeline.strips
+    assert found.0.poses == timeline.poses
+
+    // The older light key takes the rest from the light.
+    let .Some(light) = found.0.moves[0].look.light else { fail invalid("no light") }
+    assert found.0.moves[0].look.visible == .Some(false)
+    assert light.shape == .Some(LightShape { radius: 100.0 })
+    assert light.softness == .Some(0.5)
+}
+
+test "keys of a gone object or a former light are packed as such" {
+    // Without the character only the move keys are left.
+    let still = Playback { sequence: 2 }
+    let .Some(alone) = unpack(scene()?.pack([placed()[1]], still)?)? else { fail invalid("blank block") }
+    assert alone.0.strips.len() + alone.0.poses.len() == 0
+    assert alone.0.moves.len() == 2
+
+    // A prop does not get the light's values.
+    let .Some(changed) = unpack(scene()?.pack([prop(9)], still)?)? else { fail invalid("blank block") }
+    assert changed.0.moves[0].look.light is .None
+}
+
+test "a light that is not a number does not reach the block" {
+    let broken = StageObject { uid: 9, look: Look { light: .Some(Light { softness: .Some(std.f64.NAN) }) } }
+    assert (try scene()?.pack([broken], Playback { sequence: 2 })) == .Err(invalid("Placed light softness must be a finite number"))
+}
+
+test "an empty timeline still sends its settings" {
+    let block = (Timeline { duration: 20.0, loops: false }).pack([], Playback { sequence: 2, playhead: 18.0 })?
+    assert dolly_anim.load_f32(block, 40) == 20.0
+    assert dolly_anim.load_f32(block, 44) == 18.0
+    let nothing: Vec<u8> = []
+    nothing.resize_u8(BLOCK_BYTES, 0)
+    assert unpack(nothing)? is .None
+}
+
+test "a damaged header is refused" {
+    let block = scene()?.pack(placed(), Playback { sequence: 2 })?
+    assert refused_block(block) == ""
+    for (at, word) in DAMAGE { assert refused_block(with_word(block, at, word)) == "Anim timeline block does not match this build" }
+    assert refused_block(block[0..100]) == "Anim timeline block returned the wrong size"
+}
+
+test "damaged keys are refused" {
+    // Point a pose key at rows that are not there, and past the largest number.
+    let block = scene()?.pack(placed(), Playback { sequence: 2 })?
+    for (at, word) in [(1848u64, 5u32), (1848, 0xFFFFFFFF), (1852, 513), (1852, 0xFFFFFFFF)] {
+        assert refused_block(with_word(block, at, word)) == "Anim timeline pose key is out of range"
+    }
+    assert refused_block(with_word(block, 4408, 4)) == "Anim timeline move key is out of range"
+
+    // Flags that no strip has, a number that is not one, and a row that no key holds.
+    assert refused_block(with_word(block, 56, 0x40)) == "The clip strip additive_ref is invalid"
+    assert refused_block(with_word(block, 56, 0x10000)) == "The clip strip flags are invalid"
+    assert refused_block(with_word(block, 23860, 0x7FC00000)) == "Rig pose row holds a non-finite value"
+    assert refused_block(with_word(block, 23856, 0x100)) == "Anim timeline pose key holds a row that no key can hold"
+}
+
+test "a block from before custom curves is still read" {
+    // It may not hold a custom curve.
+    let still = Playback { sequence: 2 }
+    let old = with_word(scene()?.pack(placed(), still)?, 12, 3)
+    assert refused_block(old) == "Anim timeline pose key is out of range"
+
+    // Without one it reads the same.
+    let plain = scene()?.with_ease([KeyRef { track: .Poses, at: 0 }, KeyRef { track: .Moves, at: 0 }], SMOOTH)?
+    let block = plain.pack(placed(), still)?
+    assert unpack(with_word(block, 12, 3))? == unpack(block)?
+}

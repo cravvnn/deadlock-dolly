@@ -1,0 +1,283 @@
+namespace dolly_anim.timeline
+
+/// TIMELINE_OFFSET is the block's position in the shared mapping.
+pub const TIMELINE_OFFSET: u64 = 2203648
+/// PAGE_BYTES is the size of the page that holds the block.
+pub const PAGE_BYTES: u64 = 65536
+/// BLOCK_BYTES is the size of the block, which has room for every strip, key and row.
+pub const BLOCK_BYTES: u64 = 56624
+/// ABI is the layout version.
+priv const ABI: u32 = 4
+/// OLD_ABI is the version before custom curves, which is otherwise the same.
+priv const OLD_ABI: u32 = 3
+/// HEADER_BYTES is the size of the block before its first strip.
+priv const HEADER_BYTES: u64 = 48
+/// STRIP_BYTES is the size of one strip.
+priv const STRIP_BYTES: u64 = 28
+/// POSES_AT is the position of the first pose key.
+priv const POSES_AT: u64 = 1840
+/// POSE_KEY_BYTES is the size of one pose key.
+priv const POSE_KEY_BYTES: u64 = 20
+/// MOVES_AT is the position of the first move key.
+priv const MOVES_AT: u64 = 4400
+/// MOVE_KEY_BYTES is the size of one move key.
+priv const MOVE_KEY_BYTES: u64 = 76
+/// ROWS_AT is the position of the first pose row.
+priv const ROWS_AT: u64 = 23856
+/// ROW_BYTES is the size of one pose row.
+priv const ROW_BYTES: u64 = 16
+/// LOOPS is the timeline flag for starting over at the end.
+priv const LOOPS: u32 = 1
+/// AUTO_KEY is the timeline flag for keying every edit.
+priv const AUTO_KEY: u32 = 2
+/// LIGHT is the move key flag for a light.
+priv const LIGHT: u32 = 1
+/// HIDDEN is the move key flag for an object that does not show.
+priv const HIDDEN: u32 = 2
+
+/// Playback is the state of the editor that travels with the timeline.
+@derive(Copy, Eq)
+pub struct Playback {
+    /// sequence is even in a finished block.
+    pub sequence: u32,
+    /// playhead is the time that the editor shows, in seconds.
+    pub playhead: f64 = 0.0,
+    /// epoch changes whenever the user moves the playhead, so that the game also follows a move to the time it already had.
+    pub epoch: u32 = 0,
+    /// keys_edits reports whether every edit of an object sets a key.
+    pub keys_edits: bool = false,
+}
+
+/// pack returns the 56,624-byte block that sends the timeline to the game. Strips and keys of objects that are gone are left out.
+/// What an older move key does not say is taken from the object as it is now. An empty timeline keeps its duration and looping.
+pub fn Timeline.pack(timeline: Timeline, objects: [StageObject], playback: Playback) -> Vec<u8> fails { TimelineError } {
+    // Leave out what has no object.
+    if !playback.playhead.is_finite() { fail invalid("Playhead must be a finite number") }
+    let duration = setting(timeline.duration, DURATION, "Timeline duration")?
+    let ready = timeline.checked()?
+    ready.strips.retain { strip => position_of(objects, strip.uid) is .Some(_) }
+    ready.poses.retain { key => position_of(objects, key.uid) is .Some(_) }
+    ready.moves.retain { key => position_of(objects, key.uid) is .Some(_) }
+
+    // Collect the rows, which every pose key takes a run of.
+    let (rows, runs): (Vec<dolly_anim.rig.Row>, Vec<u64>) = ([], [])
+    for key in ready.poses {
+        let own = pose_key_rows(key)?
+        runs.push(own.len())
+        rows.append_move(own)
+    }
+
+    // Write the header.
+    let block = std.bytes.Bytes.with_capacity(BLOCK_BYTES)
+    let flags = (if timeline.loops { LOOPS } else { 0 }) | (if playback.keys_edits { AUTO_KEY } else { 0 })
+    block.push_str("DLYANM01")
+    for field in [playback.sequence, ABI, flags] { block.push_u32_le(field) }
+    for count in [ready.strips.len(), ready.poses.len(), ready.moves.len(), rows.len()] { block.push_u32_le(count.to_u32()) }
+    block.push_u32_le(playback.epoch)
+    dolly_anim.push_f32(mut block, duration)
+    dolly_anim.push_f32(mut block, std.num.clamp(playback.playhead, 0.0f64, duration))
+
+    // Write each list at its place.
+    for strip in ready.strips { push_strip(mut block, strip) }
+    let out = std.bytes.Bytes.into_vec(move block)
+    append_at(mut out, POSES_AT, pose_key_bytes(ready.poses, runs))
+    append_at(mut out, MOVES_AT, move_key_bytes(ready.moves, objects)?)
+    append_at(mut out, ROWS_AT, row_bytes(rows))
+    append_at(mut out, BLOCK_BYTES, [])
+    out
+}
+
+/// append_at fills a block with zeros up to a position and appends a list there.
+priv fn append_at(mut out: Vec<u8>, at: u64, move bytes: Vec<u8>) {
+    out.resize_u8(at, 0)
+    out.append_move(bytes)
+}
+
+/// push_strip appends one strip.
+priv fn push_strip(mut block: std.bytes.Bytes, strip: Strip) {
+    for field in [strip.uid, strip.clip_id, strip.flags()] { block.push_u32_le(field) }
+    for number in [strip.start, strip.duration, strip.trim_in, strip.speed] { dolly_anim.push_f32(mut block, number) }
+}
+
+/// pose_key_bytes returns pose keys as the block holds them, given the number of rows of each.
+priv fn pose_key_bytes(keys: [PoseKey], runs: [u64]) -> Vec<u8> {
+    let block = std.bytes.Bytes.new()
+    let first: u64 = 0
+    for at in 0..keys.len() {
+        for field in [keys[at].uid, keys[at].ease.to_word(), first.to_u32(), runs[at].to_u32()] { block.push_u32_le(field) }
+        dolly_anim.push_f32(mut block, keys[at].time)
+        first += runs[at]
+    }
+    std.bytes.Bytes.into_vec(move block)
+}
+
+/// row_bytes returns pose rows as the block holds them.
+priv fn row_bytes(rows: [dolly_anim.rig.Row]) -> Vec<u8> {
+    let block = std.bytes.Bytes.new()
+    for row in rows {
+        block.push_u32_le(row.key)
+        for value in row.values { dolly_anim.push_f32(mut block, value) }
+    }
+    std.bytes.Bytes.into_vec(move block)
+}
+
+/// move_key_bytes returns move keys as the block holds them. Only an object that is still a light gets the values of one.
+priv fn move_key_bytes(keys: [MoveKey], objects: [StageObject]) -> Vec<u8> fails { TimelineError } {
+    let block = std.bytes.Bytes.new()
+    for key in keys {
+        // Fill in what the key does not say.
+        let now = if position_of(objects, key.uid) is .Some(at) { objects[at].look.clone() } else { Look {} }
+        let is_visible = key.look.visible ?? now.visible ?? true
+        let (numbers, is_light) = ([1.0f64, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0], false)
+        if key.look.light is .Some(own) && now.light is .Some(current) {
+            numbers = light_numbers(own, current)?
+            is_light = true
+        }
+
+        // Write it.
+        let (at, turn) = (key.look.position, key.look.angles)
+        for field in [key.uid, key.ease.to_word(), (if is_light { LIGHT } else { 0 }) | (if is_visible { 0 } else { HIDDEN })] { block.push_u32_le(field) }
+        for number in [key.time, at.x, at.y, at.z, turn.pitch, turn.yaw, turn.roll, key.look.scale] { dolly_anim.push_f32(mut block, number) }
+        for number in numbers { dolly_anim.push_f32(mut block, number) }
+    }
+    std.bytes.Bytes.into_vec(move block)
+}
+
+/// light_numbers returns the numbers of a light in block order. What the key does not say is taken from the light as it is now.
+priv fn light_numbers(own: Light, current: Light) -> [f64; 8] fails { TimelineError } {
+    let shape = own.shape ?? current.shape ?? LightShape {}
+    let softness = own.softness ?? current.softness ?? 0.0
+    let _ = checked_light(Light { shape: .Some(shape), softness: .Some(softness), ..own.clone() }, "Placed light")?
+    [own.intensity, own.color[0], own.color[1], own.color[2], shape.radius, shape.inner_cone, shape.outer_cone, softness]
+}
+
+/// unpack returns the timeline and playback state in a block, or none when nothing has been published yet. Clips come back without paths.
+/// The cues and constraints are in blocks of their own.
+pub fn unpack(data: [u8]) -> Option<(Timeline, Playback)> fails { TimelineError } {
+    // Check the size and header.
+    if data.len() != BLOCK_BYTES { fail invalid("Anim timeline block returned the wrong size") }
+    if is_blank(data) { return .None }
+    let fields: Vec<u32> = [std.bytes.load_u32_le(data, 8 + at * 4) for at in 0..8]
+    let (sequence, abi, flags) = (fields[0], fields[1], fields[2])
+    let (strips, poses, moves, rows) = (fields[3].to_u64(), fields[4].to_u64(), fields[5].to_u64(), fields[6].to_u64())
+    let (duration, playhead) = (dolly_anim.load_f32(data, 40), dolly_anim.load_f32(data, 44))
+    let is_known = data[0..8].starts_with("DLYANM01") && (abi == ABI || abi == OLD_ABI) && sequence & 1 == 0 && flags <= LOOPS | AUTO_KEY
+
+    // Check the counts and times.
+    let is_within = strips <= MAX_STRIPS && poses <= MAX_POSE_KEYS && moves <= MAX_MOVE_KEYS && rows <= MAX_POSE_ROWS
+    if !is_known || !is_within || !DURATION.contains(duration) || !(playhead >= 0.0 && playhead <= duration) {
+        fail invalid("Anim timeline block does not match this build")
+    }
+
+    // Read each list.
+    let out = Timeline { duration: dolly_anim.rounded(duration, 4), loops: flags & LOOPS != 0 }
+    for at in 0..strips { out.strips.push(load_strip(data, HEADER_BYTES + at * STRIP_BYTES)?) }
+    for at in 0..poses { out.poses.push(load_pose_key(data, POSES_AT + at * POSE_KEY_BYTES, abi, rows)?) }
+    for at in 0..moves { out.moves.push(load_move_key(data, MOVES_AT + at * MOVE_KEY_BYTES, abi)?) }
+    .Some((out.checked()?, Playback { sequence, playhead, epoch: fields[7], keys_edits: flags & AUTO_KEY != 0 }))
+}
+
+/// is_blank reports whether every byte is zero.
+priv fn is_blank(data: [u8]) -> bool {
+    for byte in data {
+        if byte != 0 { return false }
+    }
+    true
+}
+
+/// load_number reads a single-precision number and rounds it to the four decimals that are saved.
+priv fn load_number(data: [u8], at: u64) -> f64 { dolly_anim.rounded(dolly_anim.load_f32(data, at), 4) }
+
+/// load_strip reads one strip.
+priv fn load_strip(data: [u8], at: u64) -> Strip fails { TimelineError } {
+    let speed = dolly_anim.rounded(dolly_anim.load_f32(data, at + 24), 2)
+    let strip = Strip {
+        uid: std.bytes.load_u32_le(data, at), clip_id: std.bytes.load_u32_le(data, at + 4), start: load_number(data, at + 12), duration: load_number(data, at + 16),
+        trim_in: load_number(data, at + 20), speed,
+    }
+    strip.with_flags(std.bytes.load_u32_le(data, at + 8))?
+}
+
+/// load_ease reads an easing word. A block from before custom curves may not hold one.
+priv fn load_ease(data: [u8], at: u64, abi: u32, what: str) -> Ease fails { TimelineError } {
+    let .Some(ease) = Ease.from_word(std.bytes.load_u32_le(data, at)) else { fail invalid("Anim timeline $what key is out of range") }
+    if abi == OLD_ABI && ease is .Custom { .. } { fail invalid("Anim timeline $what key is out of range") }
+    ease
+}
+
+/// load_pose_key reads one pose key and its run of rows.
+priv fn load_pose_key(data: [u8], at: u64, abi: u32, rows: u64) -> PoseKey fails { TimelineError } {
+    // Find the rows.
+    let ease = load_ease(data, at + 4, abi, "pose")?
+    let (first, count) = (std.bytes.load_u32_le(data, at + 8).to_u64(), std.bytes.load_u32_le(data, at + 12).to_u64())
+    if first + count > rows || count > dolly_anim.rig.MAX_ROWS { fail invalid("Anim timeline pose key is out of range") }
+
+    // Read each row.
+    let out = PoseKey { uid: std.bytes.load_u32_le(data, at), time: load_number(data, at + 16), ease, pose: dolly_anim.rig.Pose {} }
+    for index in first..first + count {
+        let place = ROWS_AT + index * ROW_BYTES
+        let values = [dolly_anim.load_f32(data, place + 4), dolly_anim.load_f32(data, place + 8), dolly_anim.load_f32(data, place + 12)]
+        out = with_row(out, dolly_anim.rig.Row { key: std.bytes.load_u32_le(data, place), values })?
+    }
+    out
+}
+
+/// with_row returns a pose key with the contents of one row added. A part that is already set, or that a key cannot hold, is refused.
+priv fn with_row(key: PoseKey, row: dolly_anim.rig.Row) -> PoseKey fails { TimelineError } {
+    // Refuse numbers that no row holds.
+    for value in row.values {
+        if !value.is_finite() { fail invalid("Rig pose row holds a non-finite value") }
+    }
+    let out = key.clone()
+    let turn = dolly_anim.cinema.Angles { pitch: row.values[0], yaw: row.values[1], roll: row.values[2] }
+    try {
+        if row.key & dolly_anim.rig.BONE_KEY_BIT != 0 {
+            out.pose.bones.push(dolly_anim.rig.BonePose { key: dolly_anim.rig.BoneKey.from_bits(row.key)?, angles: turn })
+        } else if row.key == dolly_anim.rig.CLOTH_KEY {
+            if key.cloth is .Some(_) { fail invalid("Anim timeline pose key holds two cloth rows") }
+            out.cloth = .Some(dolly_anim.rig.Cloth.from_row(row)?)
+        } else if row.key == dolly_anim.rig.DETAIL_KEY {
+            let (details, group) = key.pose.details.with_row(row)?
+            if key.pose.details.has(group) { fail invalid("Rig pose block holds two ${group.name()} rows for one character") }
+            out.pose.details = details
+        } else if dolly_anim.rig.is_ik_key(row.key) {
+            out.pose.ik = key.pose.ik.with_row(row)?
+        } else if row.key == dolly_anim.rig.ROOT_POSITION_KEY {
+            out.pose.root.position = dolly_anim.cinema.Vec3 { x: row.values[0], y: row.values[1], z: row.values[2] }
+        } else if row.key == dolly_anim.rig.ROOT_ROTATION_KEY {
+            out.pose.root.rotation = turn
+        } else {
+            out.pose.controls[control_of(key, row)?] = row.values[0]
+        }
+        out
+    } catch {
+        dolly_anim.rig.RigError { message } => fail invalid(message),
+        TimelineError { message } => fail invalid(message),
+    }
+}
+
+/// control_of returns the number of the quick control that a row sets.
+priv fn control_of(key: PoseKey, row: dolly_anim.rig.Row) -> u64 fails { TimelineError } {
+    if row.key.to_u64() >= dolly_anim.rig.CONTROLS.len() { fail invalid("Anim timeline pose key holds a row that no key can hold") }
+    if row.values[1] != 0.0 || row.values[2] != 0.0 { fail invalid("Rig pose control row carries trailing values") }
+    if key.pose.controls[row.key.to_u64()] != 0.0 { fail invalid("Rig pose block holds two rows for one control") }
+    row.key.to_u64()
+}
+
+/// load_move_key reads one move key.
+priv fn load_move_key(data: [u8], at: u64, abi: u32) -> MoveKey fails { TimelineError } {
+    // Read when, how and where.
+    let (ease, flags) = (load_ease(data, at + 4, abi, "move")?, std.bytes.load_u32_le(data, at + 8))
+    if flags > LIGHT | HIDDEN { fail invalid("Anim timeline move key is out of range") }
+    let numbers: Vec<f64> = [load_number(data, at + 12 + index * 4) for index in 0..16]
+    let position = dolly_anim.cinema.Vec3 { x: numbers[1], y: numbers[2], z: numbers[3] }
+    let angles = dolly_anim.cinema.Angles { pitch: numbers[4], yaw: numbers[5], roll: numbers[6] }
+    let look = Look { position, angles, scale: numbers[7], visible: .Some(flags & HIDDEN == 0) }
+
+    // Read the light.
+    if flags & LIGHT != 0 {
+        let shape = LightShape { radius: numbers[12], inner_cone: numbers[13], outer_cone: numbers[14] }
+        look.light = .Some(Light { intensity: numbers[8], color: [numbers[9], numbers[10], numbers[11]], shape: .Some(shape), softness: .Some(numbers[15]) })
+    }
+    MoveKey { uid: std.bytes.load_u32_le(data, at), time: numbers[0], ease, look }
+}
