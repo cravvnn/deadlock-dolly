@@ -1,0 +1,66 @@
+namespace dolly_anim.ragdoll
+
+/// Contact is the result of placing a ball on a surface.
+@derive(Copy, Eq)
+pub struct Contact {
+    /// position is where the center of the ball comes to lie. It is unchanged when nothing touches the ball.
+    pub position: dolly_anim.cinema.Vec3,
+    /// touches is whether the surface moved the ball.
+    pub touches: bool,
+    /// normal is the direction that the surface faces.
+    pub normal: dolly_anim.cinema.Vec3 = dolly_anim.cinema.Vec3 { x: 0.0, y: 0.0, z: 1.0 },
+}
+
+/// Surface is anything that a body can land on.
+pub trait Surface {
+    /// contact returns the place where a ball no longer sinks into the surface.
+    fn contact(surface: Self, center: dolly_anim.cinema.Vec3, radius: f64) -> Contact
+}
+
+/// Ground is one of the built-in surfaces, for a list that mixes several kinds.
+pub enum Ground {
+    /// Floor is level ground.
+    Floor {
+        /// floor is the surface.
+        floor: Floor,
+    },
+    /// Plane is a ramp or a wall.
+    Plane {
+        /// plane is the surface.
+        plane: Plane,
+    },
+    /// Stairs is a set of solid steps.
+    Stairs {
+        /// stairs is the surface.
+        stairs: Stairs,
+    },
+    /// Map is the floor and walls of a map.
+    Map {
+        /// map is the surface.
+        map: MapSurface,
+    },
+}
+
+impl Surface for Ground {
+    /// contact asks the surface inside.
+    fn contact(surface: Ground, center: dolly_anim.cinema.Vec3, radius: f64) -> Contact {
+        match surface {
+            .Floor { floor } => floor.contact(center, radius),
+            .Plane { plane } => plane.contact(center, radius),
+            .Stairs { stairs } => stairs.contact(center, radius),
+            .Map { map } => map.contact(center, radius),
+        }
+    }
+}
+
+impl Surface for Vec<Ground> {
+    /// contact asks each surface in turn, starting from where the one before left the ball. The normal is that of the last surface touched.
+    fn contact(surface: Vec<Ground>, center: dolly_anim.cinema.Vec3, radius: f64) -> Contact {
+        let out = Contact { position: center, touches: false }
+        for part in surface {
+            let contact = part.contact(out.position, radius)
+            if contact.touches { out = contact }
+        }
+        out
+    }
+}

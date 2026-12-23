@@ -1,0 +1,207 @@
+namespace dolly_anim.ragdoll
+
+/// JOINT_COUNT is the number of joints in the body.
+pub const JOINT_COUNT: u64 = 17
+
+/// Joint is one ball of the ragdoll. Every joint but the pelvis hangs from an earlier one.
+@derive(Copy, Eq)
+pub enum Joint {
+    /// Pelvis is the hips and the root of the body.
+    Pelvis,
+    /// Spine is the lower back.
+    Spine,
+    /// Chest is the upper back.
+    Chest,
+    /// Neck is the base of the neck.
+    Neck,
+    /// Head is the middle of the head.
+    Head,
+    /// ShoulderL is the left shoulder.
+    ShoulderL,
+    /// ElbowL is the left elbow.
+    ElbowL,
+    /// HandL is the left hand.
+    HandL,
+    /// ShoulderR is the right shoulder.
+    ShoulderR,
+    /// ElbowR is the right elbow.
+    ElbowR,
+    /// HandR is the right hand.
+    HandR,
+    /// HipL is the left hip.
+    HipL,
+    /// KneeL is the left knee.
+    KneeL,
+    /// FootL is the left ankle.
+    FootL,
+    /// HipR is the right hip.
+    HipR,
+    /// KneeR is the right knee.
+    KneeR,
+    /// FootR is the right ankle.
+    FootR,
+}
+
+/// Limit says how far a bone may turn.
+@derive(Copy, Eq)
+priv enum Limit {
+    /// Free leaves the bone to the braces.
+    Free,
+    /// Cone keeps the bone within an angle of its resting direction.
+    Cone {
+        /// degrees is that angle.
+        degrees: f64,
+    },
+    /// Hinge lets the bone bend one way only, starting in line with the bone above it.
+    Hinge {
+        /// degrees is the largest bend.
+        degrees: f64,
+    },
+}
+
+/// JointInfo describes a joint of the standing body.
+priv struct JointInfo {
+    /// joint is the joint described.
+    priv joint: Joint,
+    /// name is the joint's name in Dolly.
+    priv name: str,
+    /// parent is the joint above it. The pelvis names itself.
+    priv parent: Joint,
+    /// rest is its position in a standing body, in units from the point between the feet.
+    priv rest: dolly_anim.cinema.Vec3,
+    /// radius is the size of its ball in units.
+    priv radius: f64,
+    /// mass is its weight compared with the other joints.
+    priv mass: f64,
+    /// bone is the bone of the model that the joint turns.
+    priv bone: str,
+    /// limit restricts the bone that ends at the joint.
+    priv limit: Limit,
+}
+
+/// JOINTS describes the joints in order.
+priv const JOINTS: [JointInfo; 17] = [
+    JointInfo {
+        joint: Joint.Pelvis, name: "pelvis", parent: Joint.Pelvis, rest: dolly_anim.cinema.Vec3 { x: 0.0, y: 0.0, z: 38.0 },
+        radius: 6.5, mass: 14.0, bone: "pelvis", limit: Limit.Free,
+    },
+    JointInfo {
+        joint: Joint.Spine, name: "spine", parent: Joint.Pelvis, rest: dolly_anim.cinema.Vec3 { x: 0.0, y: 0.0, z: 46.5 },
+        radius: 6.0, mass: 10.0, bone: "spine_1", limit: Limit.Cone { degrees: 35.0 },
+    },
+    JointInfo {
+        joint: Joint.Chest, name: "chest", parent: Joint.Spine, rest: dolly_anim.cinema.Vec3 { x: 0.0, y: 0.0, z: 55.5 },
+        radius: 6.5, mass: 12.0, bone: "spine_2", limit: Limit.Cone { degrees: 35.0 },
+    },
+    JointInfo {
+        joint: Joint.Neck, name: "neck", parent: Joint.Chest, rest: dolly_anim.cinema.Vec3 { x: 0.0, y: 0.0, z: 62.5 },
+        radius: 3.2, mass: 2.5, bone: "neck_0", limit: Limit.Cone { degrees: 42.0 },
+    },
+    JointInfo {
+        joint: Joint.Head, name: "head", parent: Joint.Neck, rest: dolly_anim.cinema.Vec3 { x: 0.0, y: 0.0, z: 68.5 },
+        radius: 4.8, mass: 5.0, bone: "head", limit: Limit.Cone { degrees: 48.0 },
+    },
+    JointInfo {
+        joint: Joint.ShoulderL, name: "upper_arm_l", parent: Joint.Chest, rest: dolly_anim.cinema.Vec3 { x: 0.0, y: 8.5, z: 55.0 },
+        radius: 3.8, mass: 3.0, bone: "arm_upper_L", limit: Limit.Free,
+    },
+    JointInfo {
+        joint: Joint.ElbowL, name: "forearm_l", parent: Joint.ShoulderL, rest: dolly_anim.cinema.Vec3 { x: 0.0, y: 11.0, z: 43.0 },
+        radius: 3.0, mass: 2.2, bone: "arm_lower_L", limit: Limit.Cone { degrees: 105.0 },
+    },
+    JointInfo {
+        joint: Joint.HandL, name: "hand_l", parent: Joint.ElbowL, rest: dolly_anim.cinema.Vec3 { x: 1.0, y: 11.5, z: 32.0 },
+        radius: 2.4, mass: 1.2, bone: "hand_L", limit: Limit.Hinge { degrees: 140.0 },
+    },
+    JointInfo {
+        joint: Joint.ShoulderR, name: "upper_arm_r", parent: Joint.Chest, rest: dolly_anim.cinema.Vec3 { x: 0.0, y: -8.5, z: 55.0 },
+        radius: 3.8, mass: 3.0, bone: "arm_upper_R", limit: Limit.Free,
+    },
+    JointInfo {
+        joint: Joint.ElbowR, name: "forearm_r", parent: Joint.ShoulderR, rest: dolly_anim.cinema.Vec3 { x: 0.0, y: -11.0, z: 43.0 },
+        radius: 3.0, mass: 2.2, bone: "arm_lower_R", limit: Limit.Cone { degrees: 105.0 },
+    },
+    JointInfo {
+        joint: Joint.HandR, name: "hand_r", parent: Joint.ElbowR, rest: dolly_anim.cinema.Vec3 { x: 1.0, y: -11.5, z: 32.0 },
+        radius: 2.4, mass: 1.2, bone: "hand_R", limit: Limit.Hinge { degrees: 140.0 },
+    },
+    JointInfo {
+        joint: Joint.HipL, name: "thigh_l", parent: Joint.Pelvis, rest: dolly_anim.cinema.Vec3 { x: 0.0, y: 5.0, z: 36.0 },
+        radius: 4.5, mass: 6.5, bone: "leg_upper_L", limit: Limit.Free,
+    },
+    JointInfo {
+        joint: Joint.KneeL, name: "calf_l", parent: Joint.HipL, rest: dolly_anim.cinema.Vec3 { x: 0.0, y: 5.5, z: 20.0 },
+        radius: 3.6, mass: 4.5, bone: "leg_lower_L", limit: Limit.Cone { degrees: 95.0 },
+    },
+    JointInfo {
+        joint: Joint.FootL, name: "foot_l", parent: Joint.KneeL, rest: dolly_anim.cinema.Vec3 { x: 0.5, y: 5.5, z: 4.0 },
+        radius: 3.2, mass: 2.0, bone: "ankle_L", limit: Limit.Hinge { degrees: 140.0 },
+    },
+    JointInfo {
+        joint: Joint.HipR, name: "thigh_r", parent: Joint.Pelvis, rest: dolly_anim.cinema.Vec3 { x: 0.0, y: -5.0, z: 36.0 },
+        radius: 4.5, mass: 6.5, bone: "leg_upper_R", limit: Limit.Free,
+    },
+    JointInfo {
+        joint: Joint.KneeR, name: "calf_r", parent: Joint.HipR, rest: dolly_anim.cinema.Vec3 { x: 0.0, y: -5.5, z: 20.0 },
+        radius: 3.6, mass: 4.5, bone: "leg_lower_R", limit: Limit.Cone { degrees: 95.0 },
+    },
+    JointInfo {
+        joint: Joint.FootR, name: "foot_r", parent: Joint.KneeR, rest: dolly_anim.cinema.Vec3 { x: 0.5, y: -5.5, z: 4.0 },
+        radius: 3.2, mass: 2.0, bone: "ankle_R", limit: Limit.Hinge { degrees: 140.0 },
+    },
+]
+
+/// BRACES lists the pairs of joints that keep their distance although no bone joins them. They hold the torso in shape.
+priv const BRACES: [(Joint, Joint); 7] = [
+    (Joint.ShoulderL, Joint.ShoulderR),
+    (Joint.ShoulderL, Joint.Spine),
+    (Joint.ShoulderR, Joint.Spine),
+    (Joint.HipL, Joint.HipR),
+    (Joint.HipL, Joint.Spine),
+    (Joint.HipR, Joint.Spine),
+    (Joint.Pelvis, Joint.Chest),
+]
+
+/// all returns every joint in order.
+pub fn Joint.all() -> Vec<Joint> { [info.joint for info in JOINTS] }
+
+/// index returns the position of the joint in every list of joints.
+pub fn Joint.index(joint: Joint) -> u64 {
+    match joint {
+        .Pelvis => 0,
+        .Spine => 1,
+        .Chest => 2,
+        .Neck => 3,
+        .Head => 4,
+        .ShoulderL => 5,
+        .ElbowL => 6,
+        .HandL => 7,
+        .ShoulderR => 8,
+        .ElbowR => 9,
+        .HandR => 10,
+        .HipL => 11,
+        .KneeL => 12,
+        .FootL => 13,
+        .HipR => 14,
+        .KneeR => 15,
+        .FootR => 16,
+    }
+}
+
+/// name returns the joint's name in Dolly.
+pub fn Joint.name(joint: Joint) -> str { JOINTS[joint.index()].name.clone() }
+
+/// parent returns the joint that this one hangs from. The pelvis hangs from nothing.
+pub fn Joint.parent(joint: Joint) -> Option<Joint> { if joint == .Pelvis { .None } else { .Some(JOINTS[joint.index()].parent) } }
+
+/// radius returns the size of the joint's ball in units, for a body of scale one.
+pub fn Joint.radius(joint: Joint) -> f64 { JOINTS[joint.index()].radius }
+
+/// rest returns the joint's position in a standing body, in units from the point between the feet.
+pub fn Joint.rest(joint: Joint) -> dolly_anim.cinema.Vec3 { JOINTS[joint.index()].rest }
+
+/// follows_chest reports whether the bone that ends at the joint hangs from the chest. The others hang from the pelvis.
+priv fn follows_chest(joint: Joint) -> bool { joint.index() >= Joint.Neck.index() && joint.index() <= Joint.HandR.index() }
+
+/// rest_offset returns the vector from the first joint to the second in a standing body.
+priv fn rest_offset(from: Joint, to: Joint) -> dolly_anim.cinema.Vec3 { to.rest().minus(from.rest()) }

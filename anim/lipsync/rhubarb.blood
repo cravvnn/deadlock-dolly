@@ -1,0 +1,81 @@
+namespace dolly_anim.lipsync
+
+/// MAX_OUTPUT_BYTES is the largest output that is read.
+pub const MAX_OUTPUT_BYTES: u64 = 16777216
+
+/// CueList is what Rhubarb Lip Sync heard in a recording.
+@derive(Eq)
+pub struct CueList {
+    /// seconds is the length of the recording, rounded to four decimals.
+    pub seconds: f64,
+    /// cues holds the cues in order of time.
+    pub cues: Vec<VisemeCue>,
+}
+
+/// parse reads the JSON output of Rhubarb Lip Sync. A shape that Dolly does not know becomes a resting mouth.
+pub fn CueList.parse(text: str) -> CueList fails { LipSyncError } {
+    // Read the list of cues.
+    if text.len() > MAX_OUTPUT_BYTES { fail invalid("Rhubarb output is empty or exceeds the size limit.") }
+    let value = try { std.json.Value.parse(text)? } catch { std.json.Bad => fail invalid("Rhubarb produced invalid JSON.") }
+    let .Some(list) = value.get_view("mouthCues") else { fail invalid("Rhubarb output is missing mouthCues.") }
+    let .List { items } = list else { fail invalid("Rhubarb output is missing mouthCues.") }
+    let cues: Vec<VisemeCue> = []
+    for at in 0..list.len() { cues.push(read_cue(items[at], at)?) }
+    sort_cues(mut cues)
+
+    // Without a stated length, the last cue ends the recording.
+    let last = if cues.is_empty() { 0.0 } else { cues[cues.len() - 1].end }
+    let seconds = stated_seconds(value) ?? last
+    if seconds > MAX_SECONDS.to_f64() { fail invalid("Audio is longer than ${MAX_SECONDS / 60} minutes.") }
+    CueList { seconds: dolly_anim.rounded(seconds, 4), cues: move cues }
+}
+
+/// stated_seconds returns the length in the metadata, or none when it is not a usable number.
+priv fn stated_seconds(value: std.json.Value) -> Option<f64> {
+    let .Some(meta) = value.get_view("metadata") else { return .None }
+    let .Some(stated) = meta.get_view("duration") else { return .None }
+    let seconds = dolly_anim.loose_number(stated)
+    if seconds.is_finite() && seconds >= 0.0 { .Some(seconds) } else { .None }
+}
+
+/// read_cue reads one cue of the list.
+priv fn read_cue(value: std.json.Value, at: u64) -> VisemeCue fails { LipSyncError } {
+    // Check the times.
+    if !(value is .Object { .. }) { fail invalid("Rhubarb cue $at is malformed.") }
+    let start = if value.get_view("start") is .Some(found) { dolly_anim.loose_number(found) } else { std.f64.NAN }
+    let end = if value.get_view("end") is .Some(found) { dolly_anim.loose_number(found) } else { std.f64.NAN }
+    if !start.is_finite() || !end.is_finite() || start < 0.0 || end < start { fail invalid("Rhubarb cue $at has invalid timestamps.") }
+
+    // Read the shape.
+    let name = if value.get_view("value") is .Some(found) { found.as_str() ?? "" } else { "" }
+    VisemeCue { start: dolly_anim.rounded(start, 4), end: dolly_anim.rounded(end, 4), viseme: Viseme.from_name(name.trim()) ?? .X }
+}
+
+/// sort_cues sorts cues by their start and then by their end. Equal ones keep their order.
+priv fn sort_cues(mut cues: Vec<VisemeCue>) { cues.sort_by_key { cue => (cue.start, cue.end) } }
+
+/// from_cues moves a face along with cues. The seconds, rate and peaks describe the recording they were heard in.
+pub fn LipSync.from_cues(cues: [VisemeCue], seconds: f64, rate: u32, peaks: [f64], settings: LipSyncSettings) -> LipSync fails { LipSyncError } {
+    // Put the cues in order.
+    if rate == 0 { fail invalid("Invalid sample rate.") }
+    let length = if seconds.is_finite() { bounded(seconds, 0.0, MAX_SECONDS.to_f64()) } else { 0.0 }
+    let ready = checked_settings(settings)
+    let ordered = cues.to_vec()
+    sort_cues(mut ordered)
+
+    // Hold each cue until it ends, and rest the mouth between cues.
+    let animator = animator_for(CUE_STYLE, ready, length)
+    let frames: Vec<FaceFrame> = []
+    let next = 0u64
+    for frame in 0..frame_count(length, ready.fps) {
+        let time = dolly_anim.rounded(frame.to_f64() / ready.fps, 4)
+        while next < ordered.len() && ordered[next].end <= time + 1e-6 { next += 1 }
+        let viseme = if next < ordered.len() && ordered[next].start <= time + 1e-6 { ordered[next].viseme } else { Viseme.X }
+        let info = VISEMES[viseme_index(viseme)]
+        frames.push(FaceFrame { time, patch: next_patch(mut animator, time, info.mouth, info.activity) })
+    }
+    LipSync { seconds: dolly_anim.rounded(length, 4), rate, peaks: peaks.to_vec(), frames: move frames, cues: move ordered }
+}
+
+/// frame_count returns the number of frames in a clip, or zero when it has no length.
+priv fn frame_count(seconds: f64, fps: f64) -> u64 { if seconds > 0.0 { std.f64.floor(seconds * fps).to_u64() + 1 } else { 0 } }

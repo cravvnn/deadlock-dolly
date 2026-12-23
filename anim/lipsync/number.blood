@@ -1,0 +1,20 @@
+namespace dolly_anim.lipsync
+
+/// bounded returns a value moved into a range. A value that is not a number stays.
+priv fn bounded(value: f64, low: f64, high: f64) -> f64 { if value < low { low } else if value > high { high } else { value } }
+
+/// setting returns a setting moved into its range. One that is not a number becomes the default.
+priv fn setting(value: f64, range: dolly_anim.Range, fallback: f64) -> f64 { if value.is_nan() { fallback } else { bounded(value, range.low, range.high) } }
+
+/// round_even returns the nearest whole number, or the even one of two that are equally near.
+priv fn round_even(value: f64) -> f64 {
+    let below = std.f64.floor(value)
+    let part = value - below
+    if part > 0.5 || part == 0.5 && below % 2.0 != 0.0 { below + 1.0 } else { below }
+}
+
+/// detail_value returns a value as the whole number nearest to it in a detail's range.
+priv fn detail_value(detail: dolly_anim.rig.Detail, value: f64) -> i32 {
+    let info = dolly_anim.rig.DETAILS[detail.index()]
+    round_even(bounded(value, info.low.to_f64(), info.high.to_f64())).to_i32()
+}

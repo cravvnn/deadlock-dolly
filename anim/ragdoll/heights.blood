@@ -1,0 +1,37 @@
+namespace dolly_anim.ragdoll
+
+/// HeightField gives the height of the ground, for surfaces that this package does not know.
+pub trait HeightField {
+    /// height returns the height of the ground at x and y for something at height z.
+    fn height(field: Self, x: f64, y: f64, z: f64) -> f64
+}
+
+/// HeightSurface is ground with the shape of a height field.
+@derive(Copy)
+pub struct HeightSurface<H: HeightField> {
+    /// field gives the heights. One that is not finite counts as zero.
+    pub field: H,
+    /// spacing is the distance over which the slope is measured, at least a quarter unit.
+    pub spacing: f64 = 2.0,
+}
+
+impl<H: HeightField> Surface for HeightSurface<H> {
+    /// contact lifts the ball straight up onto the ground.
+    fn contact(surface: HeightSurface<H>, center: dolly_anim.cinema.Vec3, radius: f64) -> Contact {
+        // Compare the ball with the ground below it.
+        let ground = finite_or(surface.field.height(center.x, center.y, center.z), 0.0)
+        if !(center.z < ground + radius) { return Contact { position: center, touches: false } }
+
+        // Measure the slope from two points beside it.
+        let step = std.num.max(0.25f64, finite_or(surface.spacing, 2.0))
+        let ahead = finite_or(surface.field.height(center.x + step, center.y, center.z), ground)
+        let beside = finite_or(surface.field.height(center.x, center.y + step, center.z), ground)
+        let normal = slope_normal(ahead - ground, beside - ground, step)
+        Contact { position: dolly_anim.cinema.Vec3 { x: center.x, y: center.y, z: ground + radius }, touches: true, normal }
+    }
+}
+
+/// slope_normal returns the normal of ground that rises by two heights over a step along X and along Y.
+priv fn slope_normal(rise_x: f64, rise_y: f64, step: f64) -> dolly_anim.cinema.Vec3 {
+    (dolly_anim.cinema.Vec3 { x: -rise_x / step, y: -rise_y / step, z: 1.0 }).unit(UP)
+}

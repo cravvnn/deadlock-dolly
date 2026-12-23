@@ -1,0 +1,171 @@
+namespace dolly_anim.lipsync
+
+/// Mouth is a shape of the mouth before it is smoothed. Every value is a percentage.
+@derive(Copy)
+priv struct Mouth {
+    /// jaw opens the mouth.
+    priv jaw: f64 = 0.0,
+    /// smile widens or narrows the mouth.
+    priv smile: f64 = 0.0,
+    /// pucker rounds or stretches the lips.
+    priv pucker: f64 = 0.0,
+    /// sneer wrinkles the nose.
+    priv sneer: f64 = 0.0,
+    /// tongue moves the tongue out.
+    priv tongue: f64 = 0.0,
+    /// upper_lip raises or presses the upper lip.
+    priv upper_lip: f64 = 0.0,
+    /// lower_lip lowers or presses the lower lip.
+    priv lower_lip: f64 = 0.0,
+}
+
+/// Style is how one kind of source moves the face.
+priv struct Style {
+    /// cutoff is the filter cutoff in hertz without smoothing.
+    priv cutoff: f64,
+    /// cutoff_drop is how much full smoothing takes from the cutoff.
+    priv cutoff_drop: f64,
+    /// beta is how much a fast movement raises the cutoff.
+    priv beta: f64,
+    /// scales multiplies the cutoff of each filter, in the order of Filters.
+    priv scales: [f64; 11],
+    /// quiet is the activity below which nothing is stressed.
+    priv quiet: f64,
+    /// stress turns a rise in activity into stress.
+    priv stress: f64,
+    /// brows is how far full stress raises the brows.
+    priv brows: f64,
+    /// squint is how far full stress narrows the eyes.
+    priv squint: f64,
+    /// liveliness turns the average activity into movement of the head.
+    priv liveliness: f64,
+    /// nod is how far full stress pitches the head in degrees.
+    priv nod: f64,
+    /// lift is how far a lively voice pitches the head in degrees.
+    priv lift: f64,
+    /// sway is how far a lively voice turns the head in degrees.
+    priv sway: f64,
+    /// moves_lips is whether the source knows the tongue and the lips.
+    priv moves_lips: bool,
+}
+
+/// SOUND_STYLE moves the face to a recording.
+priv const SOUND_STYLE: Style = Style {
+    cutoff: 4.0, cutoff_drop: 3.55, beta: 0.25, scales: [1.6, 1.0, 1.0, 1.2, 1.0, 1.0, 1.0, 0.6, 0.7, 0.5, 0.35],
+    quiet: 0.02, stress: 2.6, brows: 32.0, squint: 18.0, liveliness: 1.6, nod: 3.2, lift: 0.6, sway: 2.2, moves_lips: false,
+}
+/// CUE_STYLE moves the face to cues.
+priv const CUE_STYLE: Style = Style {
+    cutoff: 5.5, cutoff_drop: 4.5, beta: 0.35, scales: [1.8, 1.1, 1.2, 1.2, 1.2, 1.4, 1.4, 0.6, 0.7, 0.5, 0.35],
+    quiet: 0.05, stress: 2.2, brows: 28.0, squint: 16.0, liveliness: 1.4, nod: 3.0, lift: 0.5, sway: 2.0, moves_lips: true,
+}
+
+/// Filters holds the filter of each moving part.
+priv struct Filters {
+    /// jaw smooths the jaw.
+    priv jaw: OneEuro,
+    /// smile smooths the width of the mouth.
+    priv smile: OneEuro,
+    /// pucker smooths the rounding of the lips.
+    priv pucker: OneEuro,
+    /// sneer smooths the nose.
+    priv sneer: OneEuro,
+    /// tongue smooths the tongue.
+    priv tongue: OneEuro,
+    /// upper_lip smooths the upper lip.
+    priv upper_lip: OneEuro,
+    /// lower_lip smooths the lower lip.
+    priv lower_lip: OneEuro,
+    /// brows smooths the brows.
+    priv brows: OneEuro,
+    /// squint smooths the eyelids.
+    priv squint: OneEuro,
+    /// pitch smooths the nods.
+    priv pitch: OneEuro,
+    /// yaw smooths the turns of the head.
+    priv yaw: OneEuro,
+}
+
+/// Animator turns the shapes of a mouth over time into face patches.
+priv struct Animator {
+    /// style is the kind of movement.
+    priv style: Style,
+    /// settings holds the checked settings.
+    priv settings: LipSyncSettings,
+    /// filters smooths the movement.
+    priv filters: Filters,
+    /// onsets holds when the blinks begin.
+    priv onsets: Vec<f64>,
+    /// average is the activity of the last half second.
+    priv average: f64 = 0.0,
+    /// phase is where the head begins to sway in radians.
+    priv phase: f64,
+}
+
+/// animator_for creates an animator for a clip of a length in seconds. The settings must be checked.
+priv fn animator_for(style: Style, settings: LipSyncSettings, seconds: f64) -> Animator {
+    // Create a filter for each part.
+    let cutoff = style.cutoff - settings.smoothing * style.cutoff_drop
+    let at = [OneEuro { cutoff: std.num.max(0.05f64, cutoff * scale), beta: style.beta } for scale in style.scales]
+    let filters = Filters {
+        jaw: at[0], smile: at[1], pucker: at[2], sneer: at[3], tongue: at[4], upper_lip: at[5], lower_lip: at[6],
+        brows: at[7], squint: at[8], pitch: at[9], yaw: at[10],
+    }
+
+    // Plan the blinks.
+    let onsets: Vec<f64> = if settings.blinks { blink_times(seconds) } else { [] }
+    Animator { style: style.clone(), settings, filters, onsets, phase: seconds * 7.31 % (2.0 * std.f64.PI) }
+}
+
+/// next_patch returns the patch for the next frame, given the shape of the mouth and how active the voice is from 0 to 1.
+priv fn next_patch(mut animator: Animator, time: f64, mouth: Mouth, activity: f64) -> FacePatch {
+    // Find how much louder the voice is than its average.
+    let style = animator.style
+    animator.average += (1.0 - std.f64.exp(-1.0 / (animator.settings.fps * 0.45))) * (activity - animator.average)
+    let stress = if activity > style.quiet { bounded((activity - animator.average) * style.stress, 0.0, 1.0) } else { 0.0 }
+
+    // Move the face and head.
+    let morphs = next_morphs(mut animator, time, mouth, stress)
+    let head: Option<HeadTurn> = if animator.settings.head { .Some(next_head(mut animator, time, stress)) } else { .None }
+    FacePatch { head, morphs: .Some(morphs) }
+}
+
+/// next_morphs returns the smoothed face.
+priv fn next_morphs(mut animator: Animator, time: f64, mouth: Mouth, stress: f64) -> Morphs {
+    // Shape the mouth and the parts that follow the stress.
+    let gain = animator.settings.gain
+    let out = Morphs {
+        jaw: detail_value(.Jaw, filtered(mut animator.filters.jaw, mouth.jaw, time) * gain),
+        smile: detail_value(.Smile, filtered(mut animator.filters.smile, mouth.smile, time) * gain),
+        brows: detail_value(.Brows, filtered(mut animator.filters.brows, stress * animator.style.brows, time) * gain),
+        blink: detail_value(.Blink, blink_at(time, animator.onsets)),
+        pucker: detail_value(.Pucker, filtered(mut animator.filters.pucker, mouth.pucker, time) * gain),
+        squint: detail_value(.Squint, filtered(mut animator.filters.squint, stress * animator.style.squint, time) * gain),
+        sneer: detail_value(.Sneer, filtered(mut animator.filters.sneer, mouth.sneer, time) * gain),
+    }
+
+    // Shape the tongue and lips when the source knows them.
+    if !animator.style.moves_lips { return out }
+    out.lips = .Some(Lips {
+        tongue: detail_value(.Tongue, filtered(mut animator.filters.tongue, mouth.tongue, time) * gain),
+        upper_lip: detail_value(.UpperLip, filtered(mut animator.filters.upper_lip, mouth.upper_lip, time) * gain),
+        lower_lip: detail_value(.LowerLip, filtered(mut animator.filters.lower_lip, mouth.lower_lip, time) * gain),
+    })
+    out
+}
+
+/// next_head returns the smoothed head, which nods with the stress and sways slowly while the voice is active.
+priv fn next_head(mut animator: Animator, time: f64, stress: f64) -> HeadTurn {
+    // Follow how lively the voice is.
+    let style = animator.style.clone()
+    let lively = bounded(animator.average * style.liveliness, 0.0, 1.0)
+    let pitch = filtered(mut animator.filters.pitch, stress * style.nod + lively * style.lift, time)
+    let yaw = filtered(mut animator.filters.yaw, std.f64.sin(2.0 * std.f64.PI * time / 5.3 + animator.phase) * style.sway * lively, time)
+    HeadTurn { pitch: control_value(.HeadPitch, pitch), yaw: control_value(.HeadYaw, yaw) }
+}
+
+/// control_value returns an angle moved into a control's range and rounded to two decimals.
+priv fn control_value(control: dolly_anim.rig.Control, degrees: f64) -> f64 {
+    let range = control.range()
+    dolly_anim.rounded(bounded(degrees, range.low, range.high), 2)
+}

@@ -1,0 +1,116 @@
+namespace dolly_anim.lipsync
+
+/// HeadTurn is the angle of the head in degrees.
+@derive(Copy, Eq)
+pub struct HeadTurn {
+    /// pitch is the value of the head pitch control.
+    pub pitch: f64,
+    /// yaw is the value of the head yaw control.
+    pub yaw: f64,
+}
+
+/// Lips holds the parts of the mouth that only cues move.
+@derive(Copy, Eq)
+pub struct Lips {
+    /// tongue is how far the tongue is out.
+    pub tongue: i32,
+    /// upper_lip raises or presses the upper lip.
+    pub upper_lip: i32,
+    /// lower_lip lowers or presses the lower lip.
+    pub lower_lip: i32,
+}
+
+/// Morphs holds the values of the face details that speech moves.
+@derive(Copy, Eq)
+pub struct Morphs {
+    /// jaw opens the mouth.
+    pub jaw: i32 = 0,
+    /// smile widens or narrows the mouth.
+    pub smile: i32 = 0,
+    /// brows raises the brows.
+    pub brows: i32 = 0,
+    /// blink closes the eyes.
+    pub blink: i32 = 0,
+    /// pucker rounds or stretches the lips.
+    pub pucker: i32 = 0,
+    /// squint narrows the eyes.
+    pub squint: i32 = 0,
+    /// sneer wrinkles the nose.
+    pub sneer: i32 = 0,
+    /// lips holds the tongue and lips, or none when the source does not know them.
+    pub lips: Option<Lips> = .None,
+}
+
+/// FacePatch is what one frame of speech changes in a pose. A part that is none leaves the pose as it is.
+@derive(Eq)
+pub struct FacePatch {
+    /// head turns the head.
+    pub head: Option<HeadTurn> = .None,
+    /// morphs moves the face.
+    pub morphs: Option<Morphs> = .None,
+}
+
+/// Parts says which parts of a character speech moves.
+@derive(Copy, Eq)
+pub enum Parts {
+    /// Both moves the head and the face.
+    Both,
+    /// Head moves the head alone.
+    Head,
+    /// Face moves the face alone.
+    Face,
+}
+
+/// only returns the patch with nothing but the given parts.
+pub fn FacePatch.only(patch: FacePatch, parts: Parts) -> FacePatch {
+    FacePatch { head: if parts == .Face { .None } else { patch.head }, morphs: if parts == .Head { .None } else { patch.morphs } }
+}
+
+/// onto returns a pose with the patch applied. A facial expression of the pose is removed, because it would add to the spoken shapes.
+pub fn FacePatch.onto(patch: FacePatch, base: dolly_anim.rig.Pose) -> dolly_anim.rig.Pose fails { dolly_anim.rig.RigError } {
+    // Turn the head.
+    let out = base.clone()
+    if patch.head is .Some(head) {
+        out.controls[dolly_anim.rig.Control.HeadPitch.index()] = head.pitch
+        out.controls[dolly_anim.rig.Control.HeadYaw.index()] = head.yaw
+    }
+
+    // Move the face.
+    if patch.morphs is .Some(morphs) {
+        out.details = out.details.with(.Preset, 0)?.with(.Strength, 0)?
+        for (detail, value) in morph_values(morphs) { out.details = out.details.with(detail, value)? }
+        if morphs.lips is .Some(lips) { out.details = out.details.with(.Tongue, lips.tongue)?.with(.UpperLip, lips.upper_lip)?.with(.LowerLip, lips.lower_lip)? }
+    }
+    out.checked()?
+}
+
+/// morph_values pairs each value that every source knows with its detail.
+priv fn morph_values(morphs: Morphs) -> [(dolly_anim.rig.Detail, i32); 7] {
+    [
+        (.Jaw, morphs.jaw), (.Smile, morphs.smile), (.Brows, morphs.brows), (.Blink, morphs.blink),
+        (.Pucker, morphs.pucker), (.Squint, morphs.squint), (.Sneer, morphs.sneer),
+    ]
+}
+
+/// channels_of returns every number of the patch. A missing part counts as zero.
+priv fn channels_of(patch: FacePatch) -> [f64; 12] {
+    // Fill in the missing parts.
+    let head = patch.head ?? HeadTurn { pitch: 0.0, yaw: 0.0 }
+    let morphs = patch.morphs ?? Morphs {}
+    let lips = morphs.lips ?? Lips { tongue: 0, upper_lip: 0, lower_lip: 0 }
+
+    // List the face, the lips and the head.
+    let face = morph_values(morphs)
+    [
+        face[0].1.to_f64(), face[1].1.to_f64(), face[2].1.to_f64(), face[3].1.to_f64(), face[4].1.to_f64(), face[5].1.to_f64(), face[6].1.to_f64(),
+        lips.tongue.to_f64(), lips.upper_lip.to_f64(), lips.lower_lip.to_f64(), head.pitch, head.yaw,
+    ]
+}
+
+/// patch_distance returns the largest difference between a patch and the point part of the way from a to b.
+priv fn patch_distance(patch: FacePatch, a: FacePatch, b: FacePatch, part: f64) -> f64 {
+    let (now, from, to) = (channels_of(patch), channels_of(a), channels_of(b))
+    let worst: f64 = 0.0
+    for at in 0..12 { worst = std.num.max(worst, (now[at] - (from[at] + (to[at] - from[at]) * part)).abs()) }
+    worst
+}

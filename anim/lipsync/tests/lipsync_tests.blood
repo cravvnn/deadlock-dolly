@@ -1,0 +1,160 @@
+namespace dolly_anim.lipsync
+
+/// WAVES pairs WAV files of several layouts with the samples that the reference reads from them. All have 8000 samples in a second.
+priv const WAVES: [(str, [f64; 2]); 5] = [
+    ("524946462a00000057415645666d74201000000001000100401f0000401f000001000800646174610600000080c040ff0190", [0.0, 0.5]),
+    ("524946463000000057415645666d74201000000001000200401f0000007d000004001000646174610c0000000000004000c0ff7f0180be0f", [0.25, 0.2499847412109375]),
+    ("524946463600000057415645666d74201000000001000200401f000080bb00000600180064617461120000000000000000400000c0ffff7f01008077be0f", [0.25, 0.24999994039535522]),
+    ("524946463c00000057415645666d74201000000001000100401f0000007d00000400200064617461180000000000000000000040000000c0ffffff7f01000080c976be0f", [0.0, 0.5]),
+    ("524946462a00000057415645666d74201000000001000300401f0000c05d000003000800646174610600000080c040ff0190", [0.0, 0.041666666666666664]),
+]
+
+/// REFUSALS pairs outputs of Rhubarb with the reference's error text.
+priv const REFUSALS: [(str, str); 11] = [
+    ("not json", "Rhubarb produced invalid JSON."),
+    ("{}", "Rhubarb output is missing mouthCues."),
+    ("[]", "Rhubarb output is missing mouthCues."),
+    ("{\"mouthCues\":{}}", "Rhubarb output is missing mouthCues."),
+    ("{\"mouthCues\":[5]}", "Rhubarb cue 0 is malformed."),
+    ("{\"mouthCues\":[{\"start\":1.0,\"end\":0.5,\"value\":\"A\"}]}", "Rhubarb cue 0 has invalid timestamps."),
+    ("{\"mouthCues\":[{\"start\":-0.1,\"end\":0.5}]}", "Rhubarb cue 0 has invalid timestamps."),
+    ("{\"mouthCues\":[{\"start\":true,\"end\":2}]}", "Rhubarb cue 0 has invalid timestamps."),
+    ("{\"mouthCues\":[{\"start\":0,\"end\":1},{\"start\":0}]}", "Rhubarb cue 1 has invalid timestamps."),
+    ("{\"metadata\":{\"duration\":900.5},\"mouthCues\":[]}", "Audio is longer than 15 minutes."),
+    ("{\"mouthCues\":[{\"start\":0,\"end\":901}]}", "Audio is longer than 15 minutes."),
+]
+
+/// speech returns a test voice: silence, a vowel, a hiss and silence again.
+priv fn speech(volume: f64) -> Recording {
+    let hush = 0.001 * volume
+    test_recording(22050, [[0.6, hush, 220.0, 1.0], [0.9, 0.55 * volume, 220.0, 0.0], [0.6, 0.3 * volume, 4500.0, 0.1], [1.4, hush, 220.0, 1.0]])
+}
+
+/// morphs_between returns the faces between two times.
+priv fn morphs_between(sync: LipSync, from: f64, to: f64) -> Vec<Morphs> {
+    [frame.patch.morphs ?? Morphs {} for frame in sync.frames if frame.time >= from && frame.time <= to]
+}
+
+/// refusal returns the error text for an output of Rhubarb.
+priv fn refusal(text: str) -> str {
+    try {
+        let _ = CueList.parse(text)?
+        ""
+    } catch { LipSyncError { message } => message }
+}
+
+/// wave_error returns the error text for a WAV file.
+priv fn wave_error(data: [u8]) -> str {
+    try {
+        let _ = Recording.from_wav(data)?
+        ""
+    } catch { LipSyncError { message } => message }
+}
+
+test "lip-sync follows a recording as the reference does" { std.r#test.assert_eq("sound", difference(std.json.Value.parse(sound_scene())?)?, "") }
+
+test "lip-sync follows cues as the reference does" { std.r#test.assert_eq("cues", difference(std.json.Value.parse(cue_scene())?)?, "") }
+
+test "lip-sync opens the jaw for vowels and narrows it for a hiss" {
+    let sync = LipSync.from_recording(speech(1.0), LipSyncSettings {})?
+    assert sync.frames.len() == 105
+    for face in morphs_between(sync, 0.0, 0.55) { assert face.jaw == 0 }
+    for face in morphs_between(sync, 0.75, 1.4) { assert face.jaw >= 60 }
+    for face in morphs_between(sync, 1.7, 2.05) { assert face.jaw < 30 && face.sneer > 10 && face.pucker < 0 }
+    for face in morphs_between(sync, 2.6, 4.0) { assert face.jaw == 0 }
+}
+
+test "lip-sync moves as much for a quiet recording and not at all for silence" {
+    let loud = LipSync.from_recording(speech(1.0), LipSyncSettings {})?
+    let quiet = LipSync.from_recording(speech(0.05), LipSyncSettings {})?
+    let (most, least) = (0i32, 0i32)
+    for face in morphs_between(loud, 0.0, 4.0) { most = std.num.max(most, face.jaw) }
+    for face in morphs_between(quiet, 0.0, 4.0) { least = std.num.max(least, face.jaw) }
+    assert least * 10 >= most * 8
+    let nothing: Vec<f64> = [0.0 for _ in 0..22050]
+    let silent = LipSync.from_recording(Recording { samples: move nothing, rate: 22050 }, LipSyncSettings { blinks: false })?
+    for face in morphs_between(silent, 0.0, 1.0) { assert face == (Morphs {}) }
+    for peak in silent.peaks { assert peak == 0.0 }
+}
+
+test "lip-sync refuses a rate of zero and accepts an empty recording" {
+    let message = try {
+        let _ = LipSync.from_recording(Recording { samples: [0.5], rate: 0 }, LipSyncSettings {})?
+        ""
+    } catch { LipSyncError { message } => message }
+    std.r#test.assert_eq("rate", message, "Invalid sample rate.")
+    let empty = LipSync.from_recording(Recording { samples: [], rate: 16000 }, LipSyncSettings {})?
+    assert empty.frames.is_empty() && empty.peaks.len() == WAVEFORM_BARS && empty.patch_at(1.0) == (FacePatch {}) && empty.to_keys(KeySettings {}).is_empty()
+}
+
+test "blinks come at the reference's times" {
+    assert blink_times(0.5).is_empty()
+    assert list_gap(blink_times(2.5), [1.5571]) < 1e-9
+    assert list_gap(blink_times(14.2357), [1.784, 5.6935, 9.2279, 12.5239]) < 1e-9
+    assert blink_at(1.0, [1.0]) == 0.0 && blink_at(1.06, [1.0]) == 100.0 && blink_at(1.2, [1.0]) == 0.0
+}
+
+test "wav files of every width read as the reference reads them" {
+    for case in WAVES {
+        let file = std.bytes.Bytes.with_capacity(64)
+        let _ = file.push_hex_decoded(case.0)?
+        let recording = Recording.from_wav(file)?
+        assert recording.rate == 8000 && (recording.samples[0] - case.1[0]).abs() < 1e-12 && (recording.samples[1] - case.1[1]).abs() < 1e-12
+    }
+}
+
+test "wav writer matches the reference and cuts off loud samples" {
+    let recording = Recording { samples: [0.0, 0.25, -0.25, 2.0, -2.0, 0.00001525925], rate: 16000 }
+    let want = "524946463000000057415645666d74201000000001000100803e0000007d000002001000646174610c0000000000002000e0ff7f01800000"
+    std.r#test.assert_eq("bytes", std.enc.hex_str(recording.to_wav()?), want)
+}
+
+test "wav reader refuses damage and other formats" {
+    // Cut the file short and change its format.
+    let whole = Recording { samples: [0.5, 0.25, 0.125], rate: 8000 }.to_wav()?
+    std.r#test.assert_eq("empty", wave_error(b""), "file does not start with RIFF id")
+    std.r#test.assert_eq("no type", wave_error(whole[0..10]), "not a WAVE file")
+    std.r#test.assert_eq("no chunks", wave_error(whole[0..12]), "fmt chunk and/or data chunk missing")
+    std.r#test.assert_eq("half a format", wave_error(whole[0..30]), "the fmt chunk is cut short")
+    let float = whole.clone()
+    float[20] = 3
+    std.r#test.assert_eq("float", wave_error(float), "unknown format: 3")
+
+    // A sample that is not a number becomes silence.
+    let odd = Recording { samples: [std.f64.NAN], rate: 8000 }
+    assert Recording.from_wav(odd.to_wav()?)?.samples[0] == 0.0
+
+    // A file that ends early keeps its whole samples.
+    assert Recording.from_wav(whole[0..47])?.samples.len() == 1
+}
+
+test "rhubarb output parses with the reference's rules" {
+    for case in REFUSALS { std.r#test.assert_eq(case.0, refusal(case.0), case.1) }
+    let list = CueList.parse(cue_output())?
+    let shown = ""
+    for cue in list.cues { shown.push("${cue.start} ${cue.end} ${cue.viseme.name()};") }
+    std.r#test.assert_eq("cues", shown, "0.0 0.4 A;0.4 0.9 D;0.9 1.0 X;0.9 1.3 F;1.3 1.6 X;")
+    assert list.seconds == 1.6
+    let unstated = CueList.parse("{\"metadata\":{\"duration\":true},\"mouthCues\":[{\"start\":0,\"end\":2.5,\"value\":5}]}")?
+    assert unstated.seconds == 2.5 && unstated.cues[0].viseme == .X
+}
+
+test "visemes drive the reference's facial controllers" {
+    let table = std.json.Value.parse(facs_table())?
+    let .List { items } = table else { fail invalid("no table") }
+    let visemes: [Viseme; 9] = [.X, .A, .B, .C, .D, .E, .F, .G, .H]
+    for at in 0..9 { assert list_gap(visemes[at].facs(), numbers(items[at])) < 1e-12 }
+}
+
+test "lip-sync keys leave out the parts that are not wanted" {
+    let sync = LipSync.from_recording(speech(1.0), LipSyncSettings {})?
+    let keys = sync.to_keys(KeySettings { start: 1.5, parts: .Head })
+    assert keys.len() >= 2 && keys[0].time == 1.5
+    for key in keys { assert key.patch.morphs is .None && key.patch.head is .Some(_) }
+
+    // A negative start cuts off the beginning, and the longest shot cuts off the end.
+    let cut = sync.to_keys(KeySettings { start: -0.5, tolerance: 2.0 })
+    assert cut[0].time == 0.0 && cut[cut.len() - 1].time <= sync.seconds - 0.4
+    let late = sync.to_keys(KeySettings { start: 299.0 })
+    assert late[late.len() - 1].time <= 300.0
+}

@@ -1,0 +1,115 @@
+namespace dolly_anim.lipsync
+
+/// Bandpass is a filter that lets one band through.
+@derive(Copy)
+priv struct Bandpass {
+    /// gain weighs the newest input against the one before last.
+    priv gain: f64,
+    /// a1 weighs the last output.
+    priv a1: f64,
+    /// a2 weighs the output before it.
+    priv a2: f64,
+}
+
+/// listen measures the sound of every frame. Each frame reaches half a frame to both sides of its time.
+priv fn listen(recording: Recording, fps: f64, count: u64) -> Vec<FrameSound> {
+    // Reduce the rate to what the bands need.
+    let factor = std.num.max(1u64, round_even(recording.rate.to_f64() / ANALYSIS_RATE).to_u64())
+    let samples = averaged(recording.samples, factor)
+    let rate = recording.rate.to_u64() / factor
+
+    // Find where the frames meet.
+    let total = samples.len().to_f64()
+    let edges = [bounded(round_even((at.to_f64() - 0.5) / fps * rate.to_f64()), 0.0, total).to_u64() for at in 0..count + 1]
+    let out = [measure(samples[edges[at]..edges[at + 1]]) for at in 0..count]
+    for band in 0..3 {
+        let energies = band_energies(samples, edges, BANDS[band], rate.to_f64())
+        for at in 0..count { out[at].bands[band] = energies[at] }
+    }
+
+    // Turn the energies into shares. A silent frame has none.
+    for at in 0..count {
+        let (low, middle, high) = (out[at].bands[0], out[at].bands[1], out[at].bands[2])
+        let sum = low + middle + high
+        let is_silent = out[at].loudness < -100.0 || sum <= 1e-12
+        out[at].bands = if is_silent { [0.0; 3] } else { [low / sum, middle / sum, high / sum] }
+    }
+    out
+}
+
+/// averaged returns the average of every group of `factor` samples. An incomplete last group is left out.
+priv fn averaged(samples: [f64], factor: u64) -> Vec<f64> {
+    // A rate that is low enough stays.
+    if factor == 1 { return samples.to_vec() }
+
+    // Average each group.
+    let share = 1.0 / factor.to_f64()
+    let out: Vec<f64> = Vec.with_capacity(samples.len() / factor)
+    for group in 0..samples.len() / factor {
+        let sum: f64 = 0.0
+        for at in group * factor..(group + 1) * factor { sum += samples[at] }
+        out.push(sum * share)
+    }
+    out
+}
+
+/// measure returns the loudness and the sign changes of a frame around its mean. The bands stay empty.
+priv fn measure(samples: [f64]) -> FrameSound {
+    // Find the mean.
+    let count = samples.len()
+    if count <= 1 { return FrameSound {} }
+    let sum: f64 = 0.0
+    for sample in samples { sum += sample }
+    let mean = sum / count.to_f64()
+
+    // Measure the distance from it.
+    let energy: f64 = 0.0
+    let changes: u64 = 0
+    for at in 0..count {
+        energy += (samples[at] - mean) * (samples[at] - mean)
+        if at > 0 && (samples[at - 1] < mean) != (samples[at] < mean) { changes += 1 }
+    }
+    let level = std.f64.sqrt(energy / count.to_f64())
+    FrameSound { loudness: 20.0 * std.f64.log10(std.num.max(level, 1e-6)), crossings: changes.to_f64() / (count - 1).to_f64() }
+}
+
+/// bandpass creates the filter for a band at a sample rate, or none when the rate is too low for it.
+priv fn bandpass(band: (f64, f64), rate: f64) -> Option<Bandpass> {
+    // Leave out what the rate cannot hold.
+    let low = band.0
+    let high = std.num.min(band.1, rate * 0.45)
+    if high <= low * 1.05 { return .None }
+
+    // Center the filter on the band.
+    let center = std.f64.sqrt(low * high)
+    let (sin, cos) = std.f64.sin_cos(2.0 * std.f64.PI * center / rate)
+    let alpha = sin / (2.0 * (center / (high - low)))
+    let whole = 1.0 + alpha
+    .Some(Bandpass { gain: alpha / whole, a1: -2.0 * cos / whole, a2: (1.0 - alpha) / whole })
+}
+
+/// band_energies returns the average energy of a band in each frame.
+priv fn band_energies(samples: [f64], edges: [u64], band: (f64, f64), rate: f64) -> Vec<f64> {
+    // Start with a silent filter.
+    let out: Vec<f64> = []
+    let filter = bandpass(band, rate)
+    let (x1, x2, y1, y2) = (0.0f64, 0.0f64, 0.0f64, 0.0f64)
+
+    // Run it through all frames without a break.
+    for frame in 0..edges.len() - 1 {
+        let energy: f64 = 0.0
+        if filter is .Some(f) {
+            for at in edges[frame]..edges[frame + 1] {
+                let x = samples[at]
+                let y = f.gain * x - f.gain * x2 - f.a1 * y1 - f.a2 * y2
+                x2 = x1
+                x1 = x
+                y2 = y1
+                y1 = y
+                energy += y * y
+            }
+        }
+        out.push(energy / std.num.max(1u64, edges[frame + 1] - edges[frame]).to_f64())
+    }
+    out
+}

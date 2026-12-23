@@ -1,0 +1,148 @@
+namespace dolly_anim.ragdoll
+
+/// NOTICEABLE is the smallest angle in degrees that is saved.
+priv const NOTICEABLE: f64 = 0.05
+/// DOWN is the direction that a limb without a length counts as.
+priv const DOWN: dolly_anim.cinema.Vec3 = dolly_anim.cinema.Vec3 { x: 0.0, y: 0.0, z: -1.0 }
+
+/// Side holds the joints and controls of one half of the body.
+@derive(Copy)
+priv struct Side {
+    /// sign is 1 for the left side and -1 for the right.
+    priv sign: f64,
+    /// arm lists the joints of the arm from the shoulder down.
+    priv arm: [Joint; 3],
+    /// leg lists the joints of the leg from the hip down.
+    priv leg: [Joint; 3],
+    /// raise is the control that lifts the arm sideways.
+    priv raise: dolly_anim.rig.Control,
+    /// swing is the control that lifts the arm forward.
+    priv swing: dolly_anim.rig.Control,
+    /// elbow is the control that bends the elbow.
+    priv elbow: dolly_anim.rig.Control,
+    /// stride is the control that lifts the leg forward.
+    priv stride: dolly_anim.rig.Control,
+    /// knee is the control that bends the knee.
+    priv knee: dolly_anim.rig.Control,
+}
+
+/// SIDES lists the left and the right half.
+priv const SIDES: [Side; 2] = [
+    Side {
+        sign: 1.0, arm: [Joint.ShoulderL, Joint.ElbowL, Joint.HandL], leg: [Joint.HipL, Joint.KneeL, Joint.FootL],
+        raise: dolly_anim.rig.Control.ArmLRaise, swing: dolly_anim.rig.Control.ArmLSwing, elbow: dolly_anim.rig.Control.ElbowL,
+        stride: dolly_anim.rig.Control.LegLStride, knee: dolly_anim.rig.Control.KneeL,
+    },
+    Side {
+        sign: -1.0, arm: [Joint.ShoulderR, Joint.ElbowR, Joint.HandR], leg: [Joint.HipR, Joint.KneeR, Joint.FootR],
+        raise: dolly_anim.rig.Control.ArmRRaise, swing: dolly_anim.rig.Control.ArmRSwing, elbow: dolly_anim.rig.Control.ElbowR,
+        stride: dolly_anim.rig.Control.LegRStride, knee: dolly_anim.rig.Control.KneeR,
+    },
+]
+
+/// facing returns the yaw of a body in degrees. One that lies on its front or back faces the way its head points.
+priv fn facing(pelvis: Frame) -> f64 {
+    let ahead = dolly_anim.cinema.Vec3 { x: pelvis.forward.x, y: pelvis.forward.y }
+    if ahead.dot(ahead) < 1e-4 { ahead = dolly_anim.cinema.Vec3 { x: pelvis.up.x, y: pelvis.up.y } }
+    if ahead.dot(ahead) < 1e-4 { ahead = dolly_anim.cinema.Vec3 { x: 1.0 } }
+    dolly_anim.rounded(wrap_degrees(std.f64.atan2(ahead.y, ahead.x) * RADIAN), 2)
+}
+
+/// pose_of returns the pose of a character that faces along a yaw angle and has its joints at these places.
+priv fn pose_of(at: [dolly_anim.cinema.Vec3; 17], yaw: f64) -> dolly_anim.rig.Pose fails { dolly_anim.rig.RigError } {
+    // Turn the bones, starting with the tilt of the pelvis.
+    let (pelvis, chest) = (pelvis_frame(at), chest_frame(at))
+    let bones: Vec<dolly_anim.rig.BonePose> = []
+    push_bone(mut bones, .Pelvis, tilt(pelvis.up, yaw))?
+    for i in 1..JOINT_COUNT {
+        let (joint, parent) = (JOINTS[i].joint, JOINTS[i].parent)
+        let frame = if follows_chest(joint) { chest } else { pelvis }
+        push_bone(mut bones, joint, turn_between(rest_offset(parent, joint), between(at, parent, joint), frame))?
+    }
+
+    // Set the quick controls of the trunk and the limbs.
+    let pose = dolly_anim.rig.Pose { stated_mode: .Some(.Posed), bones: move bones }
+    set_trunk(mut pose, at, pelvis, chest)
+    for side in SIDES { set_limbs(mut pose, at, side, pelvis, chest) }
+    pose.checked()?
+}
+
+/// push_bone adds the rotation of a joint's bone when it is large enough to notice.
+priv fn push_bone(mut bones: Vec<dolly_anim.rig.BonePose>, joint: Joint, angles: dolly_anim.cinema.Angles) fails { dolly_anim.rig.RigError } {
+    let largest = std.num.max(angles.pitch.abs(), std.num.max(angles.yaw.abs(), angles.roll.abs()))
+    if largest >= NOTICEABLE { bones.push(dolly_anim.rig.BonePose { key: dolly_anim.rig.BoneKey.of_name(JOINTS[joint.index()].bone)?, angles }) }
+}
+
+/// tilt returns the rotation that leans an upright character until its spine points along a direction.
+priv fn tilt(up: dolly_anim.cinema.Vec3, yaw: f64) -> dolly_anim.cinema.Angles {
+    let ahead = turned(dolly_anim.cinema.Vec3 { x: 1.0 }, yaw)
+    let left = turned(dolly_anim.cinema.Vec3 { y: 1.0 }, yaw)
+    dolly_anim.cinema.Angles { pitch: bone_angle(std.f64.atan2(up.dot(ahead), up.dot(UP))), roll: bone_angle(std.f64.atan2(-up.dot(left), up.dot(UP))) }
+}
+
+/// bone_angle converts an angle from radians to the degrees of a bone, rounded to two decimals.
+priv fn bone_angle(radians: f64) -> f64 { dolly_anim.rounded(bounded(radians * RADIAN, dolly_anim.rig.BONE_ANGLE.low, dolly_anim.rig.BONE_ANGLE.high), 2) }
+
+/// turn_between returns the shortest rotation from a bone's resting direction to its present one, as seen from a frame.
+priv fn turn_between(rest: dolly_anim.cinema.Vec3, now: dolly_anim.cinema.Vec3, frame: Frame) -> dolly_anim.cinema.Angles {
+    // Bring both directions into the frame.
+    let world = now.unit(frame.up)
+    let to = (dolly_anim.cinema.Vec3 { x: world.dot(frame.forward), y: world.dot(frame.left), z: world.dot(frame.up) }).unit(rest)
+    let from = rest.unit(UP)
+    let angle = std.f64.acos(bounded(from.dot(to), -1.0, 1.0))
+    if angle < 1e-5 { return dolly_anim.cinema.Angles {} }
+
+    // Turn about the axis across them. Opposite directions have none, so the bone turns about its left.
+    let axis = from.cross(to)
+    axis = if axis.dot(axis) < 1e-10 { dolly_anim.cinema.Vec3 { y: 1.0 } } else { axis.unit(UP) }
+    let (sin, w) = std.f64.sin_cos(0.5 * angle)
+    let (x, y, z) = (axis.x * sin, axis.y * sin, axis.z * sin)
+    dolly_anim.cinema.Angles {
+        pitch: bone_angle(std.f64.asin(bounded(2.0 * (w * y - z * x), -1.0, 1.0))),
+        yaw: bone_angle(std.f64.atan2(2.0 * (w * z + x * y), 1.0 - 2.0 * (y * y + z * z))),
+        roll: bone_angle(std.f64.atan2(2.0 * (w * x + y * z), 1.0 - 2.0 * (x * x + y * y))),
+    }
+}
+
+/// set_control sets a quick control to an angle in radians, moved into its range and rounded to two decimals.
+priv fn set_control(mut pose: dolly_anim.rig.Pose, control: dolly_anim.rig.Control, radians: f64) {
+    let range = control.range()
+    let degrees = dolly_anim.rounded(std.num.clamp(finite_or(radians * RADIAN, 0.0), range.low, range.high), 2)
+    pose.controls[control.index()] = if degrees.abs() >= NOTICEABLE { degrees } else { 0.0 }
+}
+
+/// lean returns the angle in radians between a direction and an axis, toward a second axis. It stays below a right angle.
+priv fn lean(direction: dolly_anim.cinema.Vec3, toward: dolly_anim.cinema.Vec3, axis: dolly_anim.cinema.Vec3) -> f64 {
+    std.f64.atan2(direction.dot(toward), std.num.max(1e-4f64, direction.dot(axis)))
+}
+
+/// set_trunk sets the controls of the spine and head.
+priv fn set_trunk(mut pose: dolly_anim.rig.Pose, at: [dolly_anim.cinema.Vec3; 17], pelvis: Frame, chest: Frame) {
+    // Bend the spine.
+    let spine = between(at, .Pelvis, .Chest).unit(pelvis.up)
+    set_control(mut pose, .SpineBend, lean(spine, pelvis.forward, pelvis.up))
+    set_control(mut pose, .SpineLean, lean(spine, pelvis.left, pelvis.up))
+    set_control(mut pose, .SpineTwist, lean(chest.forward, pelvis.left, pelvis.forward))
+
+    // Turn the head.
+    let head = between(at, .Chest, .Head).unit(chest.up)
+    set_control(mut pose, .HeadPitch, lean(head, chest.forward, chest.up))
+    set_control(mut pose, .HeadRoll, lean(head, chest.left, chest.up))
+}
+
+/// set_limbs sets the controls of one arm and one leg.
+priv fn set_limbs(mut pose: dolly_anim.rig.Pose, at: [dolly_anim.cinema.Vec3; 17], side: Side, pelvis: Frame, chest: Frame) {
+    // Lift the arm from hanging down, and bend it at the elbow.
+    let upper_arm = between(at, side.arm[0], side.arm[1]).unit(DOWN)
+    set_control(mut pose, side.raise, lean(upper_arm, chest.left.scaled(side.sign), chest.up.scaled(-1.0)))
+    set_control(mut pose, side.swing, lean(upper_arm, chest.forward, chest.up.scaled(-1.0)))
+    set_control(mut pose, side.elbow, bend(upper_arm, between(at, side.arm[1], side.arm[2]).unit(DOWN)))
+
+    // Do the same for the leg.
+    let thigh = between(at, side.leg[0], side.leg[1]).unit(DOWN)
+    set_control(mut pose, side.stride, lean(thigh, pelvis.forward, pelvis.up.scaled(-1.0)))
+    set_control(mut pose, side.knee, bend(thigh, between(at, side.leg[1], side.leg[2]).unit(DOWN)))
+}
+
+/// bend returns the angle in radians between two unit vectors.
+priv fn bend(a: dolly_anim.cinema.Vec3, b: dolly_anim.cinema.Vec3) -> f64 { std.f64.acos(bounded(a.dot(b), -1.0, 1.0)) }
