@@ -145,15 +145,19 @@ class ExportPageLayoutTests(unittest.TestCase):
         app.video_shutter_samples.set("32×")
         self.assertTrue(view.video_blur_limit.visible)
         self.assertEqual(view.video_blur_limit_text.get(), "Limited to 8× at 120 FPS, 0.5× speed")
-        # Inert without Fixed-step or with the Players layer, with the reason beside it.
+        # Inert without Fixed-step; with the Players layer, shows the honest 600 Hz cap.
         app.video_fixed_step.set(False)
         self.assertEqual(str(app.video_blur_combo.cget("state")), "disabled")
         self.assertEqual(view.video_blur_note_text.get(), export_page.BLUR_NEEDS_FIXED)
         self.assertFalse(view.video_blur_limit.visible)
         app.video_fixed_step.set(True)
+        app.video_fps.set("60")
+        app.video_export_speed.set("1")
+        app.video_shutter_samples.set("8×")
         app.video_layer_players.set(True)
-        self.assertEqual(view.video_blur_note_text.get(), export_page.BLUR_NO_PLAYERS)
-        self.assertEqual(str(app.video_shutter_combo.cget("state")), "disabled")
+        self.assertEqual(view.video_blur_note_text.get(), "")
+        self.assertEqual(str(app.video_shutter_combo.cget("state")), "readonly")
+        self.assertIn("Players 600 Hz cap", view.video_blur_limit_text.get())
         app.video_layer_players.set(False)
         self.assertEqual(view.video_blur_note_text.get(), "")
 

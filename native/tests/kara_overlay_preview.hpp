@@ -1679,6 +1679,11 @@ static void install_kara_preview_handlers(dolly::OverlayPanel& panel) {
             case dolly::kEditorAovFieldCryptoHero: snapshot.video_aov_crypto_hero = (val != 0); break;
             case dolly::kEditorAovFieldCryptoObject: snapshot.video_aov_crypto_object = (val != 0); break;
             case dolly::kEditorAovFieldCryptoMaterial: snapshot.video_aov_crypto_material = (val != 0); break;
+            case dolly::kEditorAovFieldShutterProfile: snapshot.video_shutter_profile = val <= 2 ? val : 0; break;
+            case dolly::kEditorAovFieldShutterCentered: snapshot.video_shutter_centered = (val != 0); break;
+            case dolly::kEditorAovFieldShutterLinear: snapshot.video_shutter_linear = (val != 0); break;
+            case dolly::kEditorAovFieldOdtMode: snapshot.video_odt_mode = val <= 3 ? val : 0; break;
+            default: break;
             default: break;
             }
             if (snapshot.video_aov_players_hdr || snapshot.video_aov_emission ||

@@ -603,6 +603,11 @@ def configure(app):
     from . import curve_preview, shutter
     values["video_shutter_samples"] = shutter.parse_samples(_value(app, "video_shutter_samples", "Off"))
     values["video_shutter_angle"] = shutter.parse_angle(_value(app, "video_shutter_angle", "180°"))
+    values["video_shutter_profile"] = shutter.parse_profile(_value(app, "video_shutter_profile", "Box"))
+    values["video_shutter_centered"] = bool(_value(app, "video_shutter_centered", False))
+    values["video_shutter_linear"] = bool(_value(app, "video_shutter_linear", False))
+    _odt_labels = {"Deadlock": "deadlock", "AgX": "agx", "ACES": "aces", "Custom LUT": "custom_lut"}
+    values["video_odt_mode"] = _odt_labels.get(str(_value(app, "video_odt_mode", "Deadlock")), "deadlock")
     _aov_norm_labels = {
         "Off": "off",
         "World Normals (mat_debug)": "normal_ws",

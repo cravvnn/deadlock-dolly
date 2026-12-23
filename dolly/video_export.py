@@ -424,7 +424,12 @@ class VideoOptions:
 
     @property
     def shutter_plan(self) -> shutter.Plan:
-        return shutter.plan(self.shutter_samples, self.shutter_angle)
+        return shutter.plan(
+            self.shutter_samples,
+            self.shutter_angle,
+            self.aov_profile.shutter_profile,
+            self.aov_profile.shutter_centered,
+        )
 
     def _validated_shutter(self, speed: float) -> None:
         if type(self.shutter_samples) is not int or self.shutter_samples not in shutter.SAMPLES:
@@ -441,14 +446,13 @@ class VideoOptions:
             raise ValueError("Motion blur requires fixed-step export.")
         if self.camera_only:
             raise ValueError("Motion blur does not apply to a camera-only export.")
-        if "players" in self.layers:
-            raise ValueError("Motion blur cannot be combined with the Players layer. "
-                             "Turn one of them off.")
-        if self.aov_profile.needs_hdr_tap():
-            raise ValueError("Motion blur cannot be combined with HDR EXR AOVs yet. "
-                             "Turn one of them off.")
         plan = self.shutter_plan
         engine = shutter.engine_fps(self.fps, minimum or speed, plan.sub_steps)
+        uses_players = "players" in self.layers or self.aov_profile.players_hdr
+        if uses_players and engine > player_layer.MAX_ENGINE_FPS + 1e-6:
+            raise ValueError(
+                shutter.PLAYERS_RATE_MESSAGE % (round(engine), int(player_layer.MAX_ENGINE_FPS))
+            )
         if engine > shutter.MAX_ENGINE_FPS + 1e-6:
             raise ValueError(shutter.RATE_MESSAGE % (round(engine), shutter.MAX_ENGINE_FPS))
         movie_fps = float(self.fps) * float(plan.sub_steps)
@@ -1049,6 +1053,11 @@ class VideoExport:
         if options.shutter_samples > 1 and project is not None and not pov:
             slowest = shutter.min_speed(project, options.speed)
             engine = shutter.engine_fps(options.fps, slowest, options.shutter_plan.sub_steps)
+            uses_players = "players" in options.layers or options.aov_profile.players_hdr
+            if uses_players and engine > player_layer.MAX_ENGINE_FPS + 1e-6:
+                raise ValueError(
+                    shutter.PLAYERS_RATE_MESSAGE % (round(engine), int(player_layer.MAX_ENGINE_FPS))
+                )
             if engine > shutter.MAX_ENGINE_FPS + 1e-6:
                 raise ValueError(shutter.RATE_MESSAGE % (round(engine), shutter.MAX_ENGINE_FPS))
             if getattr(project, "speed_keys", None):
@@ -1083,7 +1092,10 @@ class VideoExport:
                 frames = (math.ceil(speed_map.out_duration * options.fps - 1e-6) + 2
                           if speed_map is not None else
                           math.ceil(project.duration * options.fps / options.speed - 1e-6) + 2)
-            player_layer.check_capture_space(options.players_scratch or deployment, *dimensions, frames)
+            player_layer.check_capture_space(
+                options.players_scratch or deployment, *dimensions,
+                frames * (plan.sub_steps if plan.active else 1),
+            )
         prepare = getattr(self.controller, "prepare_native_recording", None)
         self._pov = bool(pov)
         if pov:
@@ -1194,6 +1206,14 @@ class VideoExport:
                 aov_root = Path(aov_root)
                 aov_root.mkdir(parents=True, exist_ok=True)
                 limited["aov"] = options.aov_profile.media_aov_dict(aov_pass, aov_root)
+            elif plan.active and (
+                options.aov_profile.shutter_linear
+                or options.aov_profile.shutter_profile != "box"
+                or options.aov_profile.shutter_centered
+                or options.aov_profile.odt_mode != "deadlock"
+                or options.aov_profile.lut_shaper != "srgb"
+            ):
+                limited["aov"] = options.aov_profile.shutter_aov_dict()
             multi_pass_aov = bool(
                 options.aov_pass
                 or options.aov_profile.normal_mode != "off"

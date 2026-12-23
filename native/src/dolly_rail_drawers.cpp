@@ -522,16 +522,14 @@ double export_min_speed(const EditorSnapshot& s) noexcept {
     }
     return speed;
 }
-bool export_aov_blocks_blur(const EditorSnapshot& s) noexcept {
-    return s.video_aov_beauty_hdr || s.video_aov_players_hdr || s.video_aov_emission ||
-           s.video_aov_shadows || s.video_aov_normal_mode == 1;
-}
 std::uint32_t export_shutter_samples(const EditorSnapshot& s) noexcept {
-    if (!s.video_fixed_step || s.video_layer_players || export_aov_blocks_blur(s) ||
-        s.video_shutter_samples <= 1)
+    if (!s.video_fixed_step || s.video_shutter_samples <= 1)
         return 1;
+    const bool players_cap = s.video_layer_players || s.video_aov_players_hdr;
     return shutter::limit_samples(s.video_fps, export_min_speed(s), s.video_shutter_samples,
-                                  s.video_shutter_angle);
+                                  s.video_shutter_angle,
+                                  players_cap ? shutter::kMaxPlayersEngineFps
+                                              : shutter::kMaxEngineFps);
 }
 std::uint32_t export_shutter_sub_steps(const EditorSnapshot& s) noexcept {
     return shutter::plan(export_shutter_samples(s), s.video_shutter_angle).sub_steps;
@@ -5414,6 +5412,30 @@ void draw_post_fx(RailDesignState& d, const EditorSnapshot& s, bool locked) {
                            kPostFxLabel, kPostFxIndent, f::Resets(0.35f, locked), [&](double v) {
                                send_w2p(1, double(w2p.god_rays_intensity), double(w2p.god_rays_decay), v);
                            });
+        }
+        k::VGap(kPostFxGap);
+        k::BeginRow(18, 8);
+        bool pre_tm = w2p.pre_tonemap_post_fx();
+        if (k::Checkbox("Pre-tonemap HDR Post-FX##pfx-pre-tm", &pre_tm, locked))
+            send_w2p(7, pre_tm ? 1.0 : 0.0, double(w2p.odt_mode()), double(w2p.lut_shaper()));
+        k::ItemTooltip("Run bloom, flare, halation, vignette, and display ODT directly in "
+                       "scene-linear HDR before Deadlock's tonemapper.");
+        k::EndRow();
+        if (pre_tm) {
+            k::VGap(kPostFxGap);
+            const char* odt_items[]{"Deadlock", "AgX", "ACES", "Custom LUT"};
+            int odt = int((std::min)(w2p.odt_mode(), 3u));
+            if (row_dropdown("Display ODT", "##pfx-odt", &odt, odt_items, 4, locked, kPostFxIndent,
+                             78))
+                send_w2p(7, 1.0, double(std::clamp(odt, 0, 3)), double(w2p.lut_shaper()));
+            if (odt == 3) {
+                k::VGap(kPostFxGap);
+                const char* shaper_items[]{"sRGB", "AgX Log", "ACEScct"};
+                int sh = int((std::min)(w2p.lut_shaper(), 2u));
+                if (row_dropdown("LUT shaper", "##pfx-shaper", &sh, shaper_items, 3, locked,
+                                 kPostFxIndent, 78))
+                    send_w2p(7, 1.0, 3.0, double(std::clamp(sh, 0, 2)));
+            }
         }
     }
     {
@@ -10606,12 +10628,8 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                 const std::uint32_t blur_values[]{1, 4, 8, 16, 32};
                 const char* angle_labels[]{"90\xC2\xB0", "180\xC2\xB0", "360\xC2\xB0"};
                 const std::uint32_t angle_values[]{90, 180, 360};
-                const bool aov_no_blur = export_aov_blocks_blur(s);
-                const bool off = !s.video_fixed_step || s.video_layer_players || aov_no_blur;
-                const char* why = !s.video_fixed_step      ? "Requires Fixed-step export"
-                                  : s.video_layer_players  ? "Not available with the Players layer"
-                                  : aov_no_blur            ? "Not available with HDR EXR AOVs"
-                                                           : nullptr;
+                const bool off = !s.video_fixed_step;
+                const char* why = !s.video_fixed_step ? "Requires Fixed-step export" : nullptr;
                 int blur = 0;
                 for (int i = 0; i < 5; ++i)
                     if (s.video_shutter_samples == blur_values[i])
@@ -10650,17 +10668,56 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                 k::EndRow();
                 k::VGap(10);
                 if (angled) {
+                    auto send_shutter_aov = [&](unsigned field, unsigned val) {
+                        d.send(EditorAction::SetVideoAov, double(field * 256u + val));
+                    };
+                    const char* prof_labels[]{"Box", "Trapezoid", "Bell"};
+                    int prof = int((std::min)(s.video_shutter_profile, 2u));
+                    const char* odt_labels[]{"Deadlock", "AgX", "ACES", "LUT"};
+                    int odt = int((std::min)(s.video_odt_mode, 3u));
+                    k::BeginRow(30, 8);
+                    k::Label("Weight");
+                    if (k::Dropdown("##shutter-weight", &prof, prof_labels, 3, 86))
+                        send_shutter_aov(kEditorAovFieldShutterProfile,
+                                         unsigned(std::clamp(prof, 0, 2)));
+                    tooltip("Sub-frame weighting kernel: Box (uniform), Trapezoid (rotary "
+                            "shutter ramp), or Bell (smooth Hann tails).");
+                    bool centered = s.video_shutter_centered;
+                    if (k::Checkbox("Centered##shutter-ctr", &centered))
+                        send_shutter_aov(kEditorAovFieldShutterCentered, centered ? 1u : 0u);
+                    tooltip("Center the shutter blend window around the middle of each frame.");
+                    k::EndRow();
+                    k::VGap(8);
+                    k::BeginRow(30, 8);
+                    bool lin_shutter = s.video_shutter_linear;
+                    if (k::Checkbox("Scene-linear HDR##shutter-lin", &lin_shutter))
+                        send_shutter_aov(kEditorAovFieldShutterLinear, lin_shutter ? 1u : 0u);
+                    tooltip("Accumulate pre-tonemap HDR radiance in float32 before ODT so "
+                            "glowing trails keep >1.0 brightness.");
+                    if (lin_shutter || s.video_aov_beauty_hdr) {
+                        k::Spring(k::TextWidth("ODT") + 6.0f + 86.0f);
+                        k::Label("ODT");
+                        if (k::Dropdown("##shutter-odt", &odt, odt_labels, 4, 86))
+                            send_shutter_aov(kEditorAovFieldOdtMode,
+                                             unsigned(std::clamp(odt, 0, 3)));
+                        tooltip("Output Display Transform applied after linear HDR shutter resolve.");
+                    }
+                    k::EndRow();
+                    k::VGap(10);
                     const auto effective = export_shutter_samples(s);
                     if (effective != blur_values[blur]) {
-                        char line[96];
+                        char line[112];
                         const double speed = export_min_speed(s);
+                        const bool players_cap = s.video_layer_players || s.video_aov_players_hdr;
                         if (effective > 1)
                             std::snprintf(line, sizeof(line),
-                                          "Limited to %u\xC3\x97 at %u FPS, %g\xC3\x97 speed",
+                                          players_cap ? "Limited to %u\xC3\x97 at %u FPS, %g\xC3\x97 (Players 600 Hz cap)"
+                                                      : "Limited to %u\xC3\x97 at %u FPS, %g\xC3\x97 speed",
                                           effective, s.video_fps, speed);
                         else
                             std::snprintf(line, sizeof(line),
-                                          "Not available at %u FPS, %g\xC3\x97 speed",
+                                          players_cap ? "Exceeds Players 600 Hz cap at %u FPS, %g\xC3\x97"
+                                                      : "Not available at %u FPS, %g\xC3\x97 speed",
                                           s.video_fps, speed);
                         k::Text(line, t::text_muted);
                         k::VGap(10);

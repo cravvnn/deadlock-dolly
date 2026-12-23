@@ -37,7 +37,10 @@ constexpr std::uint32_t kFlagWriteExposureMeta = 1u << 1;
 constexpr std::uint32_t kFlagTiledExr = 1u << 2;
 constexpr std::uint32_t kFlagDecodeNormalWs = 1u << 3;
 constexpr std::uint32_t kFlagProbeOnly = 1u << 4;
-constexpr std::uint32_t kFlagAllValid = 0x1Fu;
+constexpr std::uint32_t kFlagLinearShutter = 1u << 5;
+constexpr std::uint32_t kFlagCenteredShutter = 1u << 6;
+constexpr std::uint32_t kFlagPreTonemapPostFx = 1u << 7;
+constexpr std::uint32_t kFlagAllValid = 0xFFu;
 
 constexpr std::uint32_t kTapModeAuto = 0;          // Prefer Tap B (post-TAA), fallback Tap A
 constexpr std::uint32_t kTapModeTapAOnly = 1;      // Pre-post scene linear before TAA/upscaling

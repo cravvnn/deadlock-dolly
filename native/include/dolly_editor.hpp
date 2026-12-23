@@ -585,7 +585,10 @@ constexpr unsigned kEditorAovFieldBeautyHdr = 0, kEditorAovFieldPlayersHdr = 1,
                    kEditorAovFieldNormalMode = 6, kEditorAovFieldCompression = 7,
                    kEditorAovFieldCryptoHero = 8, kEditorAovFieldCryptoObject = 9,
                    kEditorAovFieldCryptoMaterial = 10,
-                   kEditorAovFieldCount = 11;
+                   kEditorAovFieldShutterProfile = 11, kEditorAovFieldShutterCentered = 12,
+                   kEditorAovFieldShutterLinear = 13, kEditorAovFieldOdtMode = 14,
+                   kEditorAovFieldLutShaper = 15,
+                   kEditorAovFieldCount = 16;
 constexpr bool editor_aov_action_valid(double value) noexcept {
     if (!(value >= 0.0 && value < double(kEditorAovFieldCount * 256u)))
         return false;
@@ -595,8 +598,11 @@ constexpr bool editor_aov_action_valid(double value) noexcept {
     const std::uint32_t field = code / 256u;
     const std::uint32_t val = code % 256u;
     if (field <= kEditorAovFieldMultipart ||
-        (field >= kEditorAovFieldCryptoHero && field <= kEditorAovFieldCryptoMaterial))
+        (field >= kEditorAovFieldCryptoHero && field <= kEditorAovFieldCryptoMaterial) ||
+        field == kEditorAovFieldShutterCentered || field == kEditorAovFieldShutterLinear)
         return val <= 1u;
+    if (field == kEditorAovFieldOdtMode)
+        return val <= 3u;
     return val <= 2u;
 }
 static_assert(editor_aov_action_valid(0.0) && editor_aov_action_valid(1.0) &&
@@ -607,6 +613,13 @@ static_assert(editor_aov_action_valid(0.0) && editor_aov_action_valid(1.0) &&
                   editor_aov_action_valid(double(kEditorAovFieldCryptoHero * 256u + 1u)) &&
                   !editor_aov_action_valid(double(kEditorAovFieldCryptoHero * 256u + 2u)) &&
                   editor_aov_action_valid(double(kEditorAovFieldCryptoMaterial * 256u + 1u)) &&
+                  editor_aov_action_valid(double(kEditorAovFieldShutterProfile * 256u + 2u)) &&
+                  !editor_aov_action_valid(double(kEditorAovFieldShutterProfile * 256u + 3u)) &&
+                  editor_aov_action_valid(double(kEditorAovFieldShutterCentered * 256u + 1u)) &&
+                  editor_aov_action_valid(double(kEditorAovFieldShutterLinear * 256u + 1u)) &&
+                  editor_aov_action_valid(double(kEditorAovFieldOdtMode * 256u + 3u)) &&
+                  !editor_aov_action_valid(double(kEditorAovFieldOdtMode * 256u + 4u)) &&
+                  editor_aov_action_valid(double(kEditorAovFieldLutShaper * 256u + 2u)) &&
                   !editor_aov_action_valid(double(kEditorAovFieldCount * 256u)),
               "EditorAction::SetVideoAov encoding");
 constexpr std::uint32_t kConstraintOpAdd = 0, kConstraintOpHandoff = 1,
@@ -1017,15 +1030,20 @@ constexpr std::uint32_t editor_stage_step_bits(std::uint32_t fps) noexcept {
 }
 constexpr unsigned kEditorConfigShutterSamplesShift = 8;
 constexpr unsigned kEditorConfigShutterAngleShift = 11;
-constexpr std::uint32_t kEditorConfigShutterMask = 31u << kEditorConfigShutterSamplesShift;
-// Bits 16..25 carry the Cinema HDR EXR & AOV export toggles and modes so the
-// in-game Export drawer stays in live sync with the desktop Export tab without
-// growing EditorConfig: 16 beauty_hdr, 17 players_hdr, 18 emission, 19 shadows,
-// 20 shadow_ao, 21 multipart, 22..23 normal_mode (0..2), 24..25 compression (0..2).
+constexpr unsigned kEditorConfigShutterProfileShift = 13;
+constexpr unsigned kEditorConfigShutterCenteredShift = 15;
+constexpr std::uint32_t kEditorConfigShutterMask = 0xFFu << kEditorConfigShutterSamplesShift;
+// Bits 16..31 carry the Cinema HDR EXR, Cryptomatte, linear shutter, and ODT
+// export toggles and modes without growing EditorConfig:
+//   16 beauty_hdr, 17 players_hdr, 18 emission, 19 shadows, 20 shadow_ao,
+//   21 multipart, 22..23 normal_mode (0..2), 24..25 compression (0..2),
+//   26 crypto_hero, 27 crypto_object, 28 crypto_material,
+//   29 shutter_linear, 30..31 odt_mode (0..3).
 constexpr unsigned kEditorConfigAovShift = 16;
-constexpr std::uint32_t kEditorConfigAovMask = 0x3FFu << kEditorConfigAovShift;
+constexpr std::uint32_t kEditorConfigAovMask = 0xFFFFu << kEditorConfigAovShift;
 constexpr bool editor_config_flags_valid(std::uint32_t flags) noexcept {
     return (flags & ~(1u | kEditorConfigShutterMask | kEditorConfigAovMask)) == 0 &&
+           ((flags >> kEditorConfigShutterProfileShift) & 3u) <= 2u &&
            ((flags >> 22) & 3u) <= 2u && ((flags >> 24) & 3u) <= 2u;
 }
 constexpr std::uint32_t editor_shutter_samples(std::uint32_t flags) noexcept {
@@ -1044,14 +1062,24 @@ constexpr std::uint32_t editor_shutter_angle(std::uint32_t flags) noexcept {
     default: return 180;
     }
 }
+constexpr std::uint32_t editor_shutter_profile(std::uint32_t flags) noexcept {
+    const auto p = (flags >> kEditorConfigShutterProfileShift) & 3u;
+    return p <= 2u ? p : 0u;
+}
+constexpr bool editor_shutter_centered(std::uint32_t flags) noexcept {
+    return ((flags >> kEditorConfigShutterCenteredShift) & 1u) != 0;
+}
 static_assert(editor_shutter_samples(0) == 1 && editor_shutter_angle(0) == 180 &&
                   editor_shutter_samples(2u << 8) == 8 && editor_shutter_angle(2u << 11) == 360 &&
                   editor_shutter_samples(7u << 8) == 1 && editor_shutter_angle(3u << 11) == 180 &&
-                  editor_config_flags_valid(1u | kEditorConfigShutterMask) &&
-                  editor_config_flags_valid((0x3Fu << 16) | (2u << 22) | (2u << 24)) &&
+                  editor_shutter_profile(1u << 13) == 1u && editor_shutter_centered(1u << 15) &&
+                  editor_config_flags_valid(1u | (0x1Fu << 8) | (2u << 13) | (1u << 15)) &&
+                  editor_config_flags_valid((0x3Fu << 16) | (2u << 22) | (2u << 24) |
+                                            (0x3Fu << 26)) &&
+                  !editor_config_flags_valid(3u << 13) &&
                   !editor_config_flags_valid(3u << 22) && !editor_config_flags_valid(3u << 24) &&
-                  !editor_config_flags_valid(2u) && !editor_config_flags_valid(1u << 13),
-              "EditorConfig.flags motion-blur and AOV bits");
+                  !editor_config_flags_valid(2u),
+              "EditorConfig.flags motion-blur, AOV, Cryptomatte, and ODT bits");
 constexpr std::uint32_t kEditorStatusStage = 128u;
 struct EditorEvent {
     std::uint32_t sequence, action;
@@ -1767,6 +1795,10 @@ struct EditorSnapshot {
     std::uint32_t video_aov_compression = 0;
     std::uint32_t video_shutter_samples = 1;
     std::uint32_t video_shutter_angle = 180;
+    std::uint32_t video_shutter_profile = 0;
+    bool video_shutter_centered = false;
+    bool video_shutter_linear = false;
+    std::uint32_t video_odt_mode = 0;
     double video_speed = 1;
     double horizontal_fov = 0;
     std::uint32_t view_width = 0, view_height = 0;

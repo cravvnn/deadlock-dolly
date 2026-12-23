@@ -32,7 +32,12 @@ PFX2_GOD_RAYS = 1 << 0
 PFX2_GOD_RAYS_AUTO_SUN = 1 << 1
 PFX2_FOCUS_PEAKING = 1 << 2
 PFX2_ZEBRAS = 1 << 3
-PFX2_FLAG_MASK = 0xF
+PFX2_PRE_TONEMAP_POST_FX = 1 << 4
+PFX2_ODT_SHIFT = 5
+PFX2_ODT_MASK = 3 << PFX2_ODT_SHIFT
+PFX2_LUT_SHAPER_SHIFT = 7
+PFX2_LUT_SHAPER_MASK = 3 << PFX2_LUT_SHAPER_SHIFT
+PFX2_FLAG_MASK = 0x1FF
 PEAKING_COLORS = ("cyan", "red", "green", "amber")
 
 
@@ -42,6 +47,9 @@ def default_post_fx_ext() -> dict[str, Any]:
         "god_rays_auto_sun": True,
         "focus_peaking": False,
         "zebras": False,
+        "pre_tonemap_post_fx": False,
+        "odt_mode": 0,
+        "lut_shaper": 0,
         "peaking_color": 0,
         "god_rays_intensity": 0.55,
         "god_rays_decay": 0.94,
@@ -78,6 +86,11 @@ def pack_post_fx_ext(settings: Mapping[str, Any] | None = None, *, sequence: int
         flags |= PFX2_FOCUS_PEAKING
     if s.get("zebras"):
         flags |= PFX2_ZEBRAS
+    if s.get("pre_tonemap_post_fx"):
+        flags |= PFX2_PRE_TONEMAP_POST_FX
+    odt_mode = max(0, min(3, int(s.get("odt_mode", 0) or 0)))
+    lut_shaper = max(0, min(2, int(s.get("lut_shaper", 0) or 0)))
+    flags |= (odt_mode << PFX2_ODT_SHIFT) | (lut_shaper << PFX2_LUT_SHAPER_SHIFT)
     color = max(0, min(3, int(s.get("peaking_color", 0) or 0)))
     return POST_FX_EXT_STRUCT.pack(
         POST_FX_EXT_MAGIC,
@@ -111,6 +124,9 @@ def unpack_post_fx_ext(raw: bytes) -> dict[str, Any]:
         "god_rays_auto_sun": bool(flags & PFX2_GOD_RAYS_AUTO_SUN),
         "focus_peaking": bool(flags & PFX2_FOCUS_PEAKING),
         "zebras": bool(flags & PFX2_ZEBRAS),
+        "pre_tonemap_post_fx": bool(flags & PFX2_PRE_TONEMAP_POST_FX),
+        "odt_mode": (flags & PFX2_ODT_MASK) >> PFX2_ODT_SHIFT,
+        "lut_shaper": min(2, (flags & PFX2_LUT_SHAPER_MASK) >> PFX2_LUT_SHAPER_SHIFT),
         "peaking_color": vals[4],
         "god_rays_intensity": vals[5],
         "god_rays_decay": vals[6],
@@ -625,7 +641,9 @@ __all__ = [
     "CUT_ATTACH_ABI", "CUT_ATTACH_BYTES", "CUT_ATTACH_MAGIC", "CUT_ATTACH_OFFSET", "CUT_ATTACH_ROLES",
     "MAX_CAMERA_MODS", "MAX_CUT_ATTACH_SLOTS", "MAX_SHADER_CURVES", "MAX_SHADER_CURVE_KEYS",
     "MOD_KINDS", "MOD_KIND_NAMES", "PEAKING_COLORS",
-    "PFX2_FOCUS_PEAKING", "PFX2_GOD_RAYS", "PFX2_GOD_RAYS_AUTO_SUN", "PFX2_ZEBRAS",
+    "PFX2_FOCUS_PEAKING", "PFX2_GOD_RAYS", "PFX2_GOD_RAYS_AUTO_SUN", "PFX2_LUT_SHAPER_MASK",
+    "PFX2_LUT_SHAPER_SHIFT", "PFX2_ODT_MASK", "PFX2_ODT_SHIFT", "PFX2_PRE_TONEMAP_POST_FX",
+    "PFX2_ZEBRAS",
     "POST_FX_EXT_ABI", "POST_FX_EXT_MAGIC", "POST_FX_EXT_OFFSET", "POST_FX_EXT_STRUCT",
     "SHADER_CURVES_ABI", "SHADER_CURVES_BYTES", "SHADER_CURVES_MAGIC", "SHADER_CURVES_OFFSET",
     "apply_camera_collision_guard_py", "apply_camera_modifiers_py", "default_camera_ext",

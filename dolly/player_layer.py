@@ -164,13 +164,20 @@ def reference_frame_count(color_path: Path, fps: int) -> int:
                            "Record a new color take before exporting Players.") from exc
 
 
-def validate_engine_rate(fps: int, speed: float) -> float:
+def validate_engine_rate(fps: int, speed: float, sub_steps: int = 1) -> float:
     if type(fps) is not int or fps not in (30, 60, 120, 300, 600):
         raise RuntimeError("The Players layer needs a supported video FPS.")
     if not math.isfinite(speed) or not .05 <= speed <= 4:
         raise RuntimeError("The Players layer needs a valid export speed.")
-    rate = fps / speed
-    if rate > MAX_ENGINE_FPS:
+    steps = max(1, int(sub_steps or 1))
+    rate = float(fps) * float(steps) / float(speed)
+    if rate > MAX_ENGINE_FPS + 1e-6:
+        if steps > 1:
+            raise RuntimeError(
+                "The Players layer with motion blur cannot run this fixed-step clock: "
+                "%d FPS x %d sub-steps at %.2gx asks the engine for %.0f frames/s (limit %.0f). "
+                "Lower motion blur samples, shutter angle, or Video FPS."
+                % (fps, steps, speed, rate, MAX_ENGINE_FPS))
         raise RuntimeError(
             "The Players layer cannot run this fixed-step clock: %d FPS at %.2gx asks "
             "the engine for %.0f frames/s (limit %.0f). Lower Video FPS or raise Export "
@@ -379,9 +386,85 @@ def validate_linear_rgba16f(width: int, height: int, pixels: bytes):
     return clean.view("<f2")
 
 
+def _plan_from_option(shutter_plan):
+    from . import shutter
+    if shutter_plan is None:
+        return shutter.OFF
+    if isinstance(shutter_plan, shutter.Plan):
+        return shutter_plan
+    if isinstance(shutter_plan, dict):
+        return shutter.plan(
+            int(shutter_plan.get("samples", 1)),
+            int(shutter_plan.get("angle", shutter.DEFAULT_ANGLE)),
+            str(shutter_plan.get("profile", shutter.DEFAULT_PROFILE)),
+            bool(shutter_plan.get("centered", False)),
+        )
+    return shutter.OFF
+
+
+def fold_shutter_frames(frames_iter, shutter_plan):
+    """Fold ``plan.sub_steps`` premultiplied linear RGBA16F frames per output frame.
+
+    Accumulates ``plan.samples`` frames in ``[win_start, win_start + samples)``
+    in float32 premultiplied linear radiance with exact normalized shutter
+    weights (Box / Trapezoid / Bell), preserving >1.0 HDR highlights and exact
+    premultiplied alpha motion streaks.
+    """
+    from . import shutter
+    import numpy as np
+
+    plan = _plan_from_option(shutter_plan)
+    if not plan.active:
+        yield from frames_iter
+        return
+    w_list = shutter.weights(plan.profile, plan.samples)
+    step = 0
+    accum = None
+    weight_sum = 0.0
+    width = height = 0
+    try:
+        for w, h, pixels in frames_iter:
+            if step == 0:
+                width, height = w, h
+                accum = None
+                weight_sum = 0.0
+            elif (w, h) != (width, height):
+                raise RuntimeError("Player layer dimensions changed during shutter capture.")
+            if plan.win_start <= step < plan.win_start + plan.samples:
+                sample_idx = step - plan.win_start
+                wk = float(w_list[sample_idx])
+                rgba16 = validate_linear_rgba16f(w, h, pixels)
+                rgba32 = rgba16.astype(np.float32)
+                if accum is None:
+                    accum = rgba32 * np.float32(wk)
+                else:
+                    accum += rgba32 * np.float32(wk)
+                weight_sum += wk
+            step += 1
+            if step == plan.sub_steps:
+                if accum is not None and weight_sum > 0.0:
+                    resolved = accum * np.float32(1.0 / weight_sum)
+                    resolved[:, :, :3] = np.maximum(resolved[:, :, :3], np.float32(0.0))
+                    resolved[:, :, 3] = np.clip(resolved[:, :, 3], np.float32(0.0), np.float32(1.0))
+                    out_f16 = resolved.astype("<f2")
+                    yield width, height, out_f16.tobytes()
+                step = 0
+                accum = None
+                weight_sum = 0.0
+        if step > 0 and accum is not None and weight_sum > 0.0:
+            resolved = accum * np.float32(1.0 / weight_sum)
+            resolved[:, :, :3] = np.maximum(resolved[:, :, :3], np.float32(0.0))
+            resolved[:, :, 3] = np.clip(resolved[:, :, 3], np.float32(0.0), np.float32(1.0))
+            yield width, height, resolved.astype("<f2").tobytes()
+    finally:
+        raw_close = getattr(frames_iter, "close", None)
+        if callable(raw_close):
+            raw_close()
+
+
 def encode_bundle_exr(bundle: Path, output_dir: Path, *, fps: int = 60,
                       compression: str = "zip", cancelled=lambda: False,
-                      progress=lambda count: None) -> dict:
+                      progress=lambda count: None, shutter_plan=None) -> dict:
     """Write a scene-linear premultiplied RGBA HALF EXR sequence directly from a Players bundle.
 
     Bypasses ``player_pixels.convert_rgba``'s Reinhard 8-bit sRGB crush so all
@@ -394,7 +477,8 @@ def encode_bundle_exr(bundle: Path, output_dir: Path, *, fps: int = 60,
 
     out_dir = Path(output_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    frames_iter = iter(iter_frames(bundle))
+    raw_iter = iter(iter_frames(bundle))
+    frames_iter = iter(fold_shutter_frames(raw_iter, shutter_plan))
     first = next(frames_iter, None)
     if first is None:
         raise RuntimeError("The player layer captured no frames.")
@@ -471,14 +555,15 @@ def encode_bundle_exr(bundle: Path, output_dir: Path, *, fps: int = 60,
 
 def encode_bundle(ffmpeg: Path, bundle: Path, output: Path, *, fps: int = 60,
                   resource_mode="Balanced", cancelled=lambda: False, progress=lambda count: None,
-                  partial_path=None) -> Path:
+                  partial_path=None, shutter_plan=None) -> Path:
     """Stream one frame at a time to an atomic alpha MOV; no PNG/MP4 intermediates."""
     if fps not in (30, 60, 120, 300, 600):
         raise ValueError("Unsupported player layer FPS.")
     from .player_encode import resource_policy
     from .player_pixels import convert_rgba
     threads, priority = resource_policy(resource_mode)
-    frames = iter(iter_frames(bundle))
+    raw_frames = iter(iter_frames(bundle))
+    frames = iter(fold_shutter_frames(raw_frames, shutter_plan))
     first = next(frames, None)
     if first is None:
         raise RuntimeError("The player layer captured no frames.")

@@ -413,12 +413,18 @@ bool wants_scene_depth() noexcept {
     return w2 && (w2->god_rays() || w2->peaking());
 }
 
+bool wants_pre_tonemap() noexcept {
+    const auto w2 = editor_wave2_post_fx();
+    return w2 && w2->pre_tonemap_post_fx();
+}
+
 bool wants_render() noexcept {
     const auto settings = current();
     const auto optics = current_optics();
     const auto w2 = editor_wave2_post_fx();
     const bool rays = w2 && w2->god_rays();
-    if ((settings && settings->any_active()) || optics.any_active() || rays) {
+    const bool pre_tm = w2 && w2->pre_tonemap_post_fx();
+    if ((settings && settings->any_active()) || optics.any_active() || rays || pre_tm) {
         if (!video::shutter_accumulating())
             gResolveRenderer.note_idle_frame();
         return true;
@@ -431,15 +437,71 @@ bool wants_render() noexcept {
     return false;
 }
 
+bool render_pre_tonemap(ID3D11Device* device, ID3D11DeviceContext* context,
+                        ID3D11RenderTargetView* target,
+                        ID3D11ShaderResourceView* linear_hdr_srv,
+                        std::uint32_t hdr_w, std::uint32_t hdr_h,
+                        bool layered_export, bool is_pip_capture,
+                        float fov_override) noexcept {
+    try {
+        const auto w2 = editor_wave2_post_fx();
+        if (!w2 || !w2->pre_tonemap_post_fx() || !linear_hdr_srv || !device || !context || !target)
+            return false;
+        if (!video::post_fx_allowed())
+            return false;
+        Microsoft::WRL::ComPtr<ID3D11Resource> resource;
+        target->GetResource(&resource);
+        Microsoft::WRL::ComPtr<ID3D11Texture2D> back_buffer;
+        if (!resource || FAILED(resource.As(&back_buffer)))
+            return false;
+        const auto settings_opt = current();
+        const auto optics = current_optics();
+        pfx::Settings settings = settings_opt ? *settings_opt : pfx::Settings{};
+        if (video::shutter_accumulating())
+            settings.flags &= ~pfx::kFlagGrain;
+        View view;
+        {
+            std::lock_guard<std::mutex> lock(gViewMutex);
+            view = gView;
+        }
+        pfx::FrameInputs frame;
+        frame.horizontal_fov_deg = view.valid ? view.fov : 0.0f;
+        if (is_pip_capture && std::isfinite(fov_override) && fov_override > 1.0f)
+            frame.horizontal_fov_deg = fov_override;
+        frame.grain_frame = grain_frame(view, !is_pip_capture);
+        const bool still_color_override =
+            optics.still_warp() && video::current_plate() == video::Plate::Color &&
+            (settings.flags & pfx::kFlagWarpHold) == 0;
+        frame.allow_warp =
+            (!layered_export || still_color_override) &&
+            (settings.flags & pfx::kFlagWarpHold) == 0;
+        frame.linear_hdr_srv = linear_hdr_srv;
+        frame.linear_hdr_w = hdr_w;
+        frame.linear_hdr_h = hdr_h;
+        frame.odt_mode = w2->odt_mode();
+        frame.lut_shaper = w2->lut_shaper();
+        std::shared_ptr<const pfx::LutTexels> lut;
+        if (settings.on(pfx::kToggleLut)) {
+            const auto state = std::atomic_load(&gLut);
+            if (state && state->key == lut_key(settings))
+                lut = state->texels;
+        }
+        return gRenderer.render(device, context, back_buffer.Get(), settings, frame, lut, optics);
+    } catch (...) {
+        return false;
+    }
+}
+
 void render(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11RenderTargetView* target,
             bool layered_export, bool is_pip_capture, float fov_override,
-            const depth::SceneFrame* scene_sample) noexcept {
+            const depth::SceneFrame* scene_sample, bool skip_composite) noexcept {
     try {
         auto settings_opt = current();
         const auto optics = current_optics();
         const auto w2 = editor_wave2_post_fx();
         const bool rays = w2 && w2->god_rays();
-        const bool pfx_on = (settings_opt && settings_opt->any_active()) || optics.any_active();
+        const bool pfx_on = !skip_composite &&
+                            ((settings_opt && settings_opt->any_active()) || optics.any_active());
         if ((!pfx_on && !rays) || !device || !context || !target)
             return;
         if (!video::post_fx_allowed())

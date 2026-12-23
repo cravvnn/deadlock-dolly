@@ -3758,10 +3758,14 @@ void editor_framing_checks() {
                         editor_enqueue(EditorAction::SetVideoAov, double(6u * 256u + 1u)) &&
                         editor_enqueue(EditorAction::SetVideoAov, double(8u * 256u + 1u)) &&
                         editor_enqueue(EditorAction::SetVideoAov, double(10u * 256u + 1u)) &&
+                        editor_enqueue(EditorAction::SetVideoAov, double(11u * 256u + 2u)) &&
+                        editor_enqueue(EditorAction::SetVideoAov, double(14u * 256u + 3u)) &&
+                        editor_enqueue(EditorAction::SetVideoAov, double(15u * 256u + 2u)) &&
                         !editor_enqueue(EditorAction::SetVideoAov, 2.0) &&
                         !editor_enqueue(EditorAction::SetVideoAov, double(6u * 256u + 3u)) &&
                         !editor_enqueue(EditorAction::SetVideoAov, double(8u * 256u + 2u)) &&
-                        !editor_enqueue(EditorAction::SetVideoAov, double(11u * 256u)),
+                        !editor_enqueue(EditorAction::SetVideoAov, double(11u * 256u + 3u)) &&
+                        !editor_enqueue(EditorAction::SetVideoAov, double(16u * 256u)),
                     "SetVideoAov validation did not enforce field and value bounds");
             // Camera-preview PiP edits: malformed payloads never enter the ring.
             dolly::gAcknowledged = dolly::gLastEvent;

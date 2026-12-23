@@ -466,12 +466,12 @@ class SchemaV29AndVideoOptionsTests(unittest.TestCase):
                     Path(td) / deep_name, codec="builtin", fixed_step=True, aov_profile=prof_beauty
                 ).validated()
 
-            # Motion blur cannot be combined with HDR EXR AOVs.
-            with self.assertRaises(ValueError):
-                video_export.VideoOptions(
-                    out_mp4, codec="builtin", fixed_step=True,
-                    shutter_samples=4, shutter_angle=180, aov_profile=prof_beauty
-                ).validated()
+            # Motion blur can now be combined with HDR EXR AOVs (W3-1 linear shutter).
+            opts_blur_hdr = video_export.VideoOptions(
+                out_mp4, codec="builtin", fixed_step=True,
+                shutter_samples=4, shutter_angle=180, aov_profile=prof_beauty
+            ).validated()
+            self.assertEqual(opts_blur_hdr.shutter_samples, 4)
 
             # PIZ compression is rejected when Python EXR passes are enabled.
             prof_piz_mp = aov_profile.AovProfile(beauty_hdr=True, multipart=True, compression="piz")
@@ -669,9 +669,9 @@ class SchemaV29AndVideoOptionsTests(unittest.TestCase):
             app, {"action": "set_video_aov", "value": 0 * 256 + 1, "pose": [0.0] * 7}, None, publish=pub))
         self.assertTrue(store["video_aov_beauty_hdr"])
         self.assertFalse(store["video_fixed_step"])  # beauty_hdr alone does not force fixed_step
-        # HDR tap disables motion blur in export_shutter().
+        # W3-1 lifted the HDR+shutter ban: beauty_hdr keeps the configured shutter count.
         store["video_fixed_step"] = True
-        self.assertEqual(export_shutter(app, 60, 1.0)[0], 1)
+        self.assertEqual(export_shutter(app, 60, 1.0)[0], 8)
 
         # Shadows + AO enable, then disabling Shadows clears AO automatically.
         store["video_fixed_step"] = False
@@ -698,7 +698,7 @@ class SchemaV29AndVideoOptionsTests(unittest.TestCase):
         self.assertIn("blur", synced)
         self.assertEqual(len(pubs), 6)
 
-        for bad_val in (-1.0, 2.0, 6 * 256 + 3, 8 * 256 + 2, 11 * 256, float("nan")):
+        for bad_val in (-1.0, 2.0, 6 * 256 + 3, 8 * 256 + 2, 11 * 256 + 3, 14 * 256 + 4, 16 * 256, float("nan")):
             with self.assertRaises(ValueError):
                 editor_dispatch.dispatch(
                     app, {"action": "set_video_aov", "value": bad_val, "pose": [0.0] * 7}, None, publish=pub)

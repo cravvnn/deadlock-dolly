@@ -363,7 +363,7 @@ if(WIN32)
     target_compile_definitions(dolly_overlay PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX
         IMGUI_IMPL_WIN32_DISABLE_GAMEPAD)
     target_link_libraries(dolly_overlay PUBLIC dolly_path dolly_depth_scene minhook d3d11 dxgi d3dcompiler dwmapi gdi32 mfuuid ole32 shell32 bcrypt
-        dolly_env_dx11 dolly_weather dolly_atmosphere_dx11 dolly_lens_rain_dx11 dolly_post_fx_dx11 dolly_shutter_dx11 dolly_camera_pip_dx11 dolly_sandbox_catalog dolly_sandbox_catalog_dx11 dolly_scene_sandbox)
+        dolly_env_dx11 dolly_weather dolly_atmosphere_dx11 dolly_lens_rain_dx11 dolly_post_fx_dx11 dolly_shutter_dx11 dolly_linear_accum_dx11 dolly_camera_pip_dx11 dolly_sandbox_catalog dolly_sandbox_catalog_dx11 dolly_scene_sandbox)
 
     add_library(DollyNative SHARED src/bridge_win.cpp src/dolly_editor_win.cpp
         src/dolly_confetti.cpp
@@ -1044,6 +1044,24 @@ if(WIN32)
         endif()
         add_test(NAME native_motion_blur_tests COMMAND motion_blur_tests)
         set_tests_properties(native_motion_blur_tests PROPERTIES TIMEOUT 120)
+    endif()
+
+    # Scene-linear RGBA32F GPU shutter accumulator + ODT (W3-1).
+    add_library(dolly_linear_accum_dx11 STATIC src/dolly_linear_accum_dx11.cpp)
+    target_include_directories(dolly_linear_accum_dx11 PUBLIC include src)
+    target_link_libraries(dolly_linear_accum_dx11 PUBLIC d3d11 d3dcompiler dolly_depth_scene)
+    if(MSVC)
+        target_compile_options(dolly_linear_accum_dx11 PRIVATE /W4 /EHsc /permissive-)
+    endif()
+    if(BUILD_TESTING)
+        add_executable(linear_accum_warp_tests tests/linear_accum_warp_tests.cpp)
+        target_link_libraries(linear_accum_warp_tests PRIVATE dolly_linear_accum_dx11 dolly_shutter_dx11 dolly_post_fx_dx11)
+        target_compile_definitions(linear_accum_warp_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+        if(MSVC)
+            target_compile_options(linear_accum_warp_tests PRIVATE /W4 /EHsc /permissive-)
+        endif()
+        add_test(NAME native_linear_accum_warp_tests COMMAND linear_accum_warp_tests)
+        set_tests_properties(native_linear_accum_warp_tests PROPERTIES TIMEOUT 60)
     endif()
 
     # Camera-preview PiP (B-16): the frozen-frame copy, restore and downsample

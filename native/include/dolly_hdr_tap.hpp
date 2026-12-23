@@ -8,6 +8,8 @@
 
 struct ID3D11Device;
 struct ID3D11DeviceContext;
+struct ID3D11Texture2D;
+struct ID3D11ShaderResourceView;
 struct ID3D11RenderTargetView;
 struct ID3D11DepthStencilView;
 
@@ -43,6 +45,15 @@ struct CapturedFrame {
     std::vector<std::uint16_t> rgba16f;  // Tightly packed width * height * 4 binary16 values.
 };
 
+struct GpuTapView {
+    ID3D11Texture2D* tex = nullptr;
+    ID3D11ShaderResourceView* srv = nullptr;
+    std::uint32_t width = 0;
+    std::uint32_t height = 0;
+    TapPoint tap_point = TapPoint::None;
+    bool valid() const noexcept { return tex != nullptr && srv != nullptr && width > 0 && height > 0; }
+};
+
 struct StatusSnapshot {
     std::uint32_t tap_state = 0;  // dolly::aov::kTapState*
     std::uint32_t tap_width = 0;
@@ -68,8 +79,10 @@ bool install_hooks(ID3D11Device* device, ID3D11DeviceContext* immediate) noexcep
 // Fast-path relaxed atomic check (~1 ns when unarmed).
 bool is_armed() noexcept;
 
-// Arming controls: recording session arming vs standalone diagnostic probe.
+// Arming controls: recording session arming, standalone diagnostic probe, and
+// live GPU pre-tonemap effects (Pre-Tonemap Post-FX / Optical DOF).
 void set_recording_armed(bool armed) noexcept;
+void set_live_fx_armed(bool armed) noexcept;
 void set_probe_armed(bool armed, std::uint32_t tap_mode = 0, bool require_hdr_proof = true) noexcept;
 bool probe_armed() noexcept;
 std::uint32_t probe_tap_mode() noexcept;
@@ -80,14 +93,37 @@ bool probe_require_hdr_proof() noexcept;
 void observe_scene_draw(ID3D11DeviceContext* context) noexcept;
 void observe_clear_rt(ID3D11DeviceContext* context, ID3D11RenderTargetView* view) noexcept;
 
+// Zero-copy GPU view of this frame's pre-tonemap RGBA16F HDR tap (valid on the
+// Present thread until end_frame() or begin_resize()). Does NOT clear gFrame,
+// so multiple Present consumers (Optical DOF, Pre-Tonemap Post-FX, linear
+// shutter accumulation, EXR readback) can share the same tapped frame.
+bool acquire_gpu_tap(ID3D11Device* device,
+                     ID3D11DeviceContext* immediate,
+                     std::uint32_t tap_mode,
+                     GpuTapView& out) noexcept;
+
+// Clears per-frame tap latches once at the end of Present.
+void end_frame() noexcept;
+
+// Update diagnostic status from an externally resolved HDR frame (e.g. linear
+// shutter accumulation) so DLYAOS01 reflects proven_hdr and luminance stats.
+void record_resolved_proof(std::uint32_t width,
+                           std::uint32_t height,
+                           TapPoint tap_point,
+                           const ProofStats& proof) noexcept;
+
+// Returns whether the current session has already proven >1.0 HDR radiance.
+bool session_proven_hdr() noexcept;
+
 // Consume the current frame's captured pre-tonemap HDR tap at Present boundary.
-// Always resets per-frame latches. Returns false (fail-closed) if no valid
-// pre-tonemap RGBA16F tap occurred or if require_hdr_proof fails.
+// Resets per-frame latches when reset_frame is true. Returns false (fail-closed)
+// if no valid pre-tonemap RGBA16F tap occurred or if require_hdr_proof fails.
 bool consume_frame(ID3D11Device* device,
                    ID3D11DeviceContext* immediate,
                    std::uint32_t tap_mode,
                    bool require_hdr_proof,
-                   CapturedFrame& out) noexcept;
+                   CapturedFrame& out,
+                   bool reset_frame = true) noexcept;
 
 // Release ALL held COM texture references synchronously before ResizeBuffers,
 // DeviceRemoved, or shutdown (NoDanglingTextureRef invariant).

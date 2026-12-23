@@ -5368,7 +5368,7 @@ def _dispatch(app, event, bridge, *, publish):
     elif action == "set_video_aov":
         raw = event["value"]
         if (isinstance(raw, bool) or not isinstance(raw, (int, float))
-                or not math.isfinite(raw) or raw != int(raw) or raw < 0 or raw >= 11 * 256):
+                or not math.isfinite(raw) or raw != int(raw) or raw < 0 or raw >= 16 * 256):
             raise ValueError("Invalid Cinema HDR AOV setting.")
         field, val = divmod(int(raw), 256)
         bool_fields = {
@@ -5381,6 +5381,8 @@ def _dispatch(app, event, bridge, *, publish):
             8: "video_aov_crypto_hero",
             9: "video_aov_crypto_object",
             10: "video_aov_crypto_material",
+            12: "video_shutter_centered",
+            13: "video_shutter_linear",
         }
         if field in bool_fields:
             if val not in (0, 1):
@@ -5404,6 +5406,27 @@ def _dispatch(app, event, bridge, *, publish):
             if not 0 <= val < len(labels):
                 raise ValueError("Invalid AOV EXR compression.")
             var = getattr(app, "video_aov_compression", None)
+            if var is not None:
+                var.set(labels[val])
+        elif field == 11:
+            labels = shutter.PROFILE_LABELS
+            if not 0 <= val < len(labels):
+                raise ValueError("Invalid shutter weight profile.")
+            var = getattr(app, "video_shutter_profile", None)
+            if var is not None:
+                var.set(labels[val])
+        elif field == 14:
+            labels = shutter.ODT_LABELS
+            if not 0 <= val < len(labels):
+                raise ValueError("Invalid ODT display transform.")
+            var = getattr(app, "video_odt_mode", None)
+            if var is not None:
+                var.set(labels[val])
+        elif field == 15:
+            labels = shutter.LUT_SHAPER_LABELS
+            if not 0 <= val < len(labels):
+                raise ValueError("Invalid LUT shaper.")
+            var = getattr(app, "video_lut_shaper", None)
             if var is not None:
                 var.set(labels[val])
         else:
@@ -6112,6 +6135,10 @@ def _dispatch_wave2_action(app, action, event, bridge, publish):
                 cfg.update(focus_distance=float(pose[1]), focus_band=float(pose[2]), peaking_strength=float(pose[3]))
             elif op == 6:
                 cfg["zebra_threshold"] = float(pose[1])
+            elif op == 7:
+                cfg["pre_tonemap_post_fx"] = bool(pose[1] >= 0.5)
+                cfg["odt_mode"] = max(0, min(3, int(round(pose[2]))))
+                cfg["lut_shaper"] = max(0, min(2, int(round(pose[3]))))
         else:
             attr, bridge_fn, default_fn = "_wave2_camera", "configure_wave2_camera", wave2_wire.default_camera_ext
             cfg = dict(getattr(app, attr, None) or default_fn())

@@ -1,5 +1,6 @@
 #include "dolly_post_fx_dx11.hpp"
 #include "dolly_dx11_state_scope.hpp"
+#include "dolly_odt_hlsl.hpp"
 
 #include <d3dcompiler.h>
 
@@ -34,7 +35,7 @@ cbuffer Params : register(b0) {
     float4 g_w2_d;    // vp_min, vp_max, reversed_z (1/0), has_projection (1/0)
     float4 g_optics_a;// moustache_on (0/1), k1, k2, auto_zoom_scale
     float4 g_optics_b;// glass_on (0/1), edge_ca, edge_softness, glass_rim
-    float4 g_optics_c;// barrel_ring, 0, 0, 0
+    float4 g_optics_c;// barrel_ring, hdr_input_on (0/1), odt_mode (0..3), lut_shaper (0..2)
 };
 Texture2D t0 : register(t0);
 Texture2D t1 : register(t1);
@@ -67,7 +68,7 @@ float3 to_display(float3 c) {
     return c <= 0.0031308 ? c * 12.92 : 1.055 * pow(c, 1.0 / 2.4) - 0.055;
 }
 float3 decode(float3 c) {
-    return g_src.w > 0.5 ? max(c, 0.0) : to_linear(c);
+    return (g_src.w > 0.5 || g_optics_c.y > 0.5) ? odt_sanitize_linear(c) : to_linear(c);
 }
 float3 tap(float2 uv) {
     return t0.SampleLevel(linear_clamp, uv, 0.0).rgb;
@@ -273,12 +274,29 @@ float4 ps_composite(VOut i) : SV_Target {
         float3 tint = lerp(float3(1.0, 0.18, 0.06), float3(1.0, 0.45, 0.12), g_hal.z);
         lin += max(h, 0.0) * tint * g_hal.y * 4.0 * pow(1.0 - saturate(lin), 0.6);
     }
-    float3 c = to_display(lin);
-    // 5: 3D LUT with the texel-centre correction.
-    if (g_lut.x > 0.5) {
-        float n = g_lut.z;
-        float3 uvw = saturate((c - g_lut_min.xyz) * g_lut_inv.xyz) * ((n - 1.0) / n) + 0.5 / n;
-        c = lerp(c, lut3.SampleLevel(linear_clamp, uvw, 0.0).rgb, g_lut.y);
+    float3 c;
+    if (g_optics_c.y > 0.5) {
+        if (g_optics_c.z > 2.5 && g_lut.x > 0.5) {
+            float3 shaped = odt_shape_for_lut(lin, g_optics_c.w);
+            float n = g_lut.z;
+            float3 uvw = saturate((shaped - g_lut_min.xyz) * g_lut_inv.xyz) * ((n - 1.0) / n) + 0.5 / n;
+            c = lerp(odt_deadlock(lin), lut3.SampleLevel(linear_clamp, uvw, 0.0).rgb, g_lut.y);
+        } else {
+            c = odt_apply(lin, g_optics_c.z);
+            if (g_lut.x > 0.5) {
+                float n = g_lut.z;
+                float3 uvw = saturate((c - g_lut_min.xyz) * g_lut_inv.xyz) * ((n - 1.0) / n) + 0.5 / n;
+                c = lerp(c, lut3.SampleLevel(linear_clamp, uvw, 0.0).rgb, g_lut.y);
+            }
+        }
+    } else {
+        c = to_display(lin);
+        // 5: 3D LUT with the texel-centre correction.
+        if (g_lut.x > 0.5) {
+            float n = g_lut.z;
+            float3 uvw = saturate((c - g_lut_min.xyz) * g_lut_inv.xyz) * ((n - 1.0) / n) + 0.5 / n;
+            c = lerp(c, lut3.SampleLevel(linear_clamp, uvw, 0.0).rgb, g_lut.y);
+        }
     }
     // 6: grain, last so the LUT never tints it.
     if (g_grain.x > 0.5) {
@@ -495,7 +513,8 @@ std::size_t texel_bytes(DXGI_FORMAT format) {
 bool compile(const char* entry, const char* target, Ptr<ID3DBlob>& code) {
     Ptr<ID3DBlob> errors;
     std::string src;
-    src.reserve(sizeof(kShadersA) + sizeof(kShadersB));
+    src.reserve(sizeof(odt_hlsl::kOdtHelpers) + sizeof(kShadersA) + sizeof(kShadersB));
+    src.append(odt_hlsl::kOdtHelpers, sizeof(odt_hlsl::kOdtHelpers) - 1);
     src.append(kShadersA, sizeof(kShadersA) - 1);
     src.append(kShadersB, sizeof(kShadersB) - 1);
     return SUCCEEDED(D3DCompile(src.data(), src.size(), "post_fx", nullptr, nullptr, entry,
@@ -864,7 +883,8 @@ bool Renderer::render(ID3D11Device* device, ID3D11DeviceContext* context,
                       const FrameInputs& frame, const std::shared_ptr<const LutTexels>& lut,
                       const OpticsSettings& optics) {
     error_ = "";
-    if (!settings.any_active() && !optics.any_active())
+    const bool hdr_in = frame.linear_hdr_srv != nullptr;
+    if (!hdr_in && !settings.any_active() && !optics.any_active())
         return false;
     if (!device || !context || !back_buffer)
         return fail("post-fx: missing device or back buffer");
@@ -890,7 +910,7 @@ bool Renderer::render(ID3D11Device* device, ID3D11DeviceContext* context,
     const bool vignette = settings.on(kToggleVignette) && settings.value(kVignetteAmount) > 0.0f;
     const bool bloom = halation || flare;
 
-    if (!ensure_shaders(device) || !ensure_scene(device, desc) ||
+    if (!ensure_shaders(device) || (!hdr_in && !ensure_scene(device, desc)) ||
         (bloom && !ensure_bloom(device, desc.Width, desc.Height)) || (dirt && !ensure_dirt(device)))
         return false;
     bool lut_ready = false;
@@ -899,7 +919,8 @@ bool Renderer::render(ID3D11Device* device, ID3D11DeviceContext* context,
         if (!lut_ready && *error_)
             return false;
     }
-    if (!(lut_ready || halation || flare || grain || vignette || warp || moustache || glass_edge))
+    if (!(hdr_in || lut_ready || halation || flare || grain || vignette || warp || moustache ||
+          glass_edge))
         return false;
 
     Ptr<ID3D11RenderTargetView> back_target;
@@ -910,11 +931,18 @@ bool Renderer::render(ID3D11Device* device, ID3D11DeviceContext* context,
         return fail("post-fx: back-buffer view");
 
     StateScope scope(context);
-    context->CopySubresourceRegion(scene_.Get(), 0, 0, 0, 0, back_buffer, 0, nullptr);
+    ID3D11ShaderResourceView* src_srv = hdr_in ? frame.linear_hdr_srv : scene_view_.Get();
+    const std::uint32_t src_w = hdr_in && frame.linear_hdr_w ? frame.linear_hdr_w : desc.Width;
+    const std::uint32_t src_h = hdr_in && frame.linear_hdr_h ? frame.linear_hdr_h : desc.Height;
+    if (!hdr_in)
+        context->CopySubresourceRegion(scene_.Get(), 0, 0, 0, 0, back_buffer, 0, nullptr);
 
     Constants k{};
     const float width = float(desc.Width), height = float(desc.Height);
     k.src[3] = linear_view(format) ? 1.0f : 0.0f;
+    k.optics_c[1] = hdr_in ? 1.0f : 0.0f;
+    k.optics_c[2] = float((std::min)(frame.odt_mode, odt_hlsl::kOdtMax));
+    k.optics_c[3] = float((std::min)(frame.lut_shaper, odt_hlsl::kShaperMax));
     k.view[0] = width;
     k.view[1] = height;
     k.view[2] = width / height;
@@ -1031,10 +1059,10 @@ bool Renderer::render(ID3D11Device* device, ID3D11DeviceContext* context,
         k.bright[1] = 0.12f;
         k.gain[2] = flare ? (std::max)(0.0f, settings.value(kFlareThreshold) - 0.1f - threshold)
                           : 0.0f;
-        texel(desc.Width, desc.Height);
+        texel(src_w, src_h);
         k.src[2] = 1.0f;
         ok = ok && pass(prefilter_ps_.Get(), down_[0].rtv.Get(), down_[0].width, down_[0].height,
-                        scene_view_.Get(), nullptr);
+                        src_srv, nullptr);
         const float spread = halation ? settings.value(kHalationSpread) : 1.0f;
         for (std::uint32_t level = 1; ok && level < kBloomLevels; ++level) {
             texel(down_[level - 1].width, down_[level - 1].height);
@@ -1057,7 +1085,7 @@ bool Renderer::render(ID3D11Device* device, ID3D11DeviceContext* context,
             k.bright[2] = settings.value(kFlareThreshold);
             k.bright[3] = 0.04f;
             ok = pass(prefilter_ps_.Get(), streak_[1].rtv.Get(), streak_[1].width,
-                      streak_[1].height, scene_view_.Get(), nullptr);
+                      streak_[1].height, src_srv, nullptr);
             k.bright[2] = 0.0f;
             texel(streak_[0].width, streak_[0].height);
             k.src[2] = base;
@@ -1086,7 +1114,7 @@ bool Renderer::render(ID3D11Device* device, ID3D11DeviceContext* context,
         const D3D11_VIEWPORT viewport{0.0f, 0.0f, width, height, 0.0f, 1.0f};
         context->RSSetViewports(1, &viewport);
         ID3D11ShaderResourceView* views[kSrvSlots] = {
-            scene_view_.Get(),
+            src_srv,
             bloom ? up_[0].srv.Get() : nullptr,
             bloom ? up_[1].srv.Get() : nullptr,
             bloom ? up_[2].srv.Get() : nullptr,

@@ -1731,7 +1731,7 @@ class Project:
         cinema_craft_used = (
             hud_presets_used
             or not self.post_fx.optics_is_default
-            or self.aov_profile.any_crypto()
+            or self.aov_profile.has_cinema_craft_fields()
             or any(
                 key.attach is not None and (
                     key.attach.orientation_mode == "free"

@@ -40,7 +40,7 @@ def _write_progress(folder, count):
 
 
 def encode_in_worker(ffmpeg, bundle, output, *, fps=60, resource_mode='Background',
-                     cancel=None, progress=lambda count: None):
+                     cancel=None, progress=lambda count: None, shutter_plan=None):
     from .runtime import is_frozen
     _, priority = resource_policy(resource_mode)
     output = Path(output).resolve()
@@ -52,8 +52,19 @@ def encode_in_worker(ffmpeg, bundle, output, *, fps=60, resource_mode='Backgroun
     with tempfile.TemporaryDirectory(prefix='dolly-players-') as folder:
         folder = Path(folder)
         request = folder/'request.json'
-        _write_json(request, dict(ffmpeg=str(Path(ffmpeg).resolve()), bundle=str(Path(bundle).resolve()),
-                   output=str(staged), partial=str(partial), fps=fps, resource_mode=resource_mode))
+        payload = dict(ffmpeg=str(Path(ffmpeg).resolve()), bundle=str(Path(bundle).resolve()),
+                       output=str(staged), partial=str(partial), fps=fps, resource_mode=resource_mode)
+        if shutter_plan is not None:
+            if hasattr(shutter_plan, "active") and shutter_plan.active:
+                payload["shutter_plan"] = {
+                    "samples": int(shutter_plan.samples),
+                    "angle": int(shutter_plan.angle),
+                    "profile": str(shutter_plan.profile),
+                    "centered": bool(shutter_plan.centered),
+                }
+            elif isinstance(shutter_plan, dict) and int(shutter_plan.get("samples", 1)) > 1:
+                payload["shutter_plan"] = dict(shutter_plan)
+        _write_json(request, payload)
         command = ([sys.executable, '--player-encode-worker', str(request)] if is_frozen()
                    else [sys.executable, '-m', 'dolly.player_encode', str(request)])
         environment = dict(os.environ)
@@ -124,7 +135,8 @@ def worker_main(request):
         encode_bundle(Path(options['ffmpeg']), Path(options['bundle']), Path(options['output']),
             fps=options['fps'], resource_mode=options['resource_mode'],
             partial_path=Path(options['partial']), cancelled=lambda: (folder/'cancel').exists(),
-            progress=lambda count: _write_progress(folder, count))
+            progress=lambda count: _write_progress(folder, count),
+            shutter_plan=options.get('shutter_plan'))
         _write_json(folder/'result.json', dict(ok=True))
         return 0
     except Exception as exc:

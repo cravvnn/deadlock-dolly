@@ -14,6 +14,7 @@
 struct ID3D11Device;
 struct ID3D11DeviceContext;
 struct ID3D11RenderTargetView;
+struct ID3D11ShaderResourceView;
 struct ID3D11Texture2D;
 
 namespace post_fx {
@@ -33,7 +34,19 @@ void publish_view(float horizontal_fov_deg, double shot_phase, bool paused,
                   double replay_time = -1.0) noexcept;
 
 bool wants_render() noexcept;
+bool wants_pre_tonemap() noexcept;
 bool wants_scene_depth() noexcept;
+
+// Present thread, inside a device-state scope BEFORE weather_runtime::render()
+// when Pre-Tonemap Post-FX (or Optical DOF) is active. Returns true if the
+// linear HDR pass rendered and replaced the backbuffer so the post-weather SDR
+// pass should not run a second time.
+bool render_pre_tonemap(ID3D11Device* device, ID3D11DeviceContext* context,
+                        ID3D11RenderTargetView* target,
+                        ID3D11ShaderResourceView* linear_hdr_srv,
+                        std::uint32_t hdr_w, std::uint32_t hdr_h,
+                        bool layered_export = false, bool is_pip_capture = false,
+                        float fov_override = 0.0f) noexcept;
 
 // Present thread, inside a device-state scope after lens rain and before
 // ReShade and capture. Draws only where video::post_fx_allowed() (the live
@@ -45,7 +58,7 @@ bool wants_scene_depth() noexcept;
 // the preview camera's horizontal FOV for the lens warp.
 void render(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11RenderTargetView* target,
             bool layered_export = false, bool is_pip_capture = false, float fov_override = 0.0f,
-            const depth::SceneFrame* scene_sample = nullptr) noexcept;
+            const depth::SceneFrame* scene_sample = nullptr, bool skip_composite = false) noexcept;
 
 void render_viewfinder(ID3D11Device* device, ID3D11DeviceContext* context,
                        ID3D11RenderTargetView* target,

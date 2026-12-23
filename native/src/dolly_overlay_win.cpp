@@ -399,6 +399,7 @@ void release_device() noexcept {
     sandbox_catalog::textures::release_device_resources();
     reset_depth_lifecycle();
     hdr_tap::set_probe_armed(false, 0, true);
+    hdr_tap::set_live_fx_armed(false);
     hdr_tap::reset_resources();
     player_capture::crypto_reset_resources();
     video::reset_resources();
@@ -957,6 +958,7 @@ void suspend_media(IDXGISwapChain* chain) {
         return;
     reset_depth_lifecycle();
     hdr_tap::set_probe_armed(false, 0, true);
+    hdr_tap::set_live_fx_armed(false);
     hdr_tap::reset_resources();
     player_capture::crypto_reset_resources();
     video::reset_resources();
@@ -1053,6 +1055,14 @@ void render_overlay(IDXGISwapChain* chain) {
     const depth::SceneFrame* scene_sample = nullptr;
     hdr_tap::CapturedFrame hdr_frame{};
     hdr_tap::CapturedFrame* hdr_sample = nullptr;
+    hdr_tap::GpuTapView hdr_gpu{};
+    bool hdr_frame_latched = false;
+    struct HdrTapFrameGuard {
+        bool& latched;
+        ~HdrTapFrameGuard() {
+            if (latched) hdr_tap::end_frame();
+        }
+    } hdr_frame_guard{hdr_frame_latched};
     crypto::CapturedFrame crypto_frame{};
     crypto::CapturedFrame* crypto_sample = nullptr;
     {
@@ -1060,22 +1070,34 @@ void render_overlay(IDXGISwapChain* chain) {
         const auto snapshot = video::status();
         const bool hdr_recording = video::wants_hdr_tap();
         const bool hdr_probing = hdr_tap::probe_armed();
+        const bool hdr_live_fx = post_fx_runtime::wants_pre_tonemap();
+        hdr_tap::set_live_fx_armed(media_session_active() && hdr_live_fx);
         const bool crypto_recording = video::wants_crypto();
-        if (media_session_active() && (hdr_recording || hdr_probing || crypto_recording)) {
+        const bool shutter_linear = video::shutter_linear_active();
+        const bool shutter_active = video::shutter_accumulating();
+        if (media_session_active() &&
+            (hdr_recording || hdr_probing || hdr_live_fx || crypto_recording)) {
             depth::install_scene_hooks(device, immediate);
             if (hdr_tap::install_hooks(device, immediate)) {
                 const bool should_consume =
                     hdr_probing || video::present_should_capture(snapshot.state, editor.focused);
-                if (should_consume && (hdr_recording || hdr_probing)) {
-                    const std::uint32_t tap_mode =
-                        hdr_recording ? video::hdr_tap_mode() : hdr_tap::probe_tap_mode();
+                const std::uint32_t tap_mode =
+                    hdr_recording ? video::hdr_tap_mode()
+                                  : (hdr_probing ? hdr_tap::probe_tap_mode() : aov::kTapModeAuto);
+                if (hdr_recording || hdr_probing || hdr_live_fx) {
+                    hdr_frame_latched = true;
+                    hdr_tap::acquire_gpu_tap(device, immediate, tap_mode, hdr_gpu);
+                }
+                if (should_consume && ((hdr_recording && !shutter_linear) || hdr_probing)) {
                     const bool req_proof = hdr_recording ? video::hdr_tap_require_proof()
                                                          : hdr_tap::probe_require_hdr_proof();
-                    if (hdr_tap::consume_frame(device, immediate, tap_mode, req_proof, hdr_frame)) {
+                    if (hdr_tap::consume_frame(device, immediate, tap_mode, req_proof, hdr_frame,
+                                               false)) {
                         hdr_sample = &hdr_frame;
                     }
                 }
-                if (crypto_recording && video::present_should_capture(snapshot.state, editor.focused)) {
+                if (crypto_recording && !shutter_active &&
+                    video::present_should_capture(snapshot.state, editor.focused)) {
                     if (player_capture::crypto_deposit_sample(device, immediate, 1.0f, true) &&
                         player_capture::crypto_resolve_frame(device, immediate, video::crypto_mask(),
                                                              1.0f, crypto_frame)) {
@@ -1141,6 +1163,7 @@ void render_overlay(IDXGISwapChain* chain) {
     struct CleanUser {
         const depth::SceneFrame* sample = nullptr;
         hdr_tap::CapturedFrame* hdr = nullptr;
+        const hdr_tap::GpuTapView* hdr_gpu = nullptr;
         crypto::CapturedFrame* crypto = nullptr;
         bool pip = false, pip_done = false, skip_video = false;
         float pip_width = 0;
@@ -1171,13 +1194,14 @@ void render_overlay(IDXGISwapChain* chain) {
             return;
         const auto* sample = clean ? clean->sample : nullptr;
         auto* hdr = clean ? clean->hdr : nullptr;
+        const auto* hdr_gpu_view = clean ? clean->hdr_gpu : nullptr;
         auto* crypto = clean ? clean->crypto : nullptr;
         double replay_time = -1.0;
         const bool native_clock = video::path_replay_time(replay_time);
         if (!native_clock)
             replay_time = editor.playing ? editor.phase : -1.0;
         video::capture(capture_chain, capture_device, capture_context, sample, replay_time,
-                       native_clock, hdr, crypto);
+                       native_clock, hdr, crypto, hdr_gpu_view);
     };
     const auto pip_req = panel_ui.pip_request();
     const bool pip_fresh = pip_drawn;
@@ -1242,6 +1266,26 @@ void render_overlay(IDXGISwapChain* chain) {
         pip_scheduler.note_live_main_frame();
     const bool pip_skip_effects = pip_action.skip_effects && !pip_action.capture;
     const bool pip_capture = pip_action.capture;
+    // W3-1: Pre-Tonemap Post-FX + ODT runs on the pre-tonemap GPU HDR tap
+    // BEFORE weather_runtime::render() so weather particles are never clobbered.
+    bool pre_tonemap_rendered = false;
+    if (!pip_skip_effects && post_fx_runtime::wants_pre_tonemap() && hdr_gpu.valid() &&
+        !video::shutter_linear_active()) {
+        const auto ed = editor_snapshot();
+        const auto recording = video::current_state();
+        const bool layered_export =
+            (recording == video::State::starting || recording == video::State::recording) &&
+            (ed.video_layer_world || ed.video_layer_players || ed.video_layer_effects ||
+             ed.video_layer_sky || ed.video_depth || video::wants_depth() ||
+             ed.video_aov_beauty_hdr || ed.video_aov_players_hdr || ed.video_aov_emission ||
+             ed.video_aov_shadows || ed.video_aov_normal_mode != 0);
+        DeviceStateScope pre_tm_scope;
+        const double rendered_fov = camera_pip::rendered_fov();
+        pre_tonemap_rendered = post_fx_runtime::render_pre_tonemap(
+            device, immediate, target, hdr_gpu.srv, hdr_gpu.width, hdr_gpu.height, layered_export,
+            pip_capture,
+            pip_capture ? float(rendered_fov > 0.0 ? rendered_fov : pip_req.fov) : 0.0f);
+    }
     if (!pip_skip_effects && weather_runtime::wants_scene_depth()) {
         const auto ed = editor_snapshot();
         if (ed.citadel_dof_available && ed.citadel_dof_enabled && ed.citadel_dof_focus > 10.0) {
@@ -1274,11 +1318,12 @@ void render_overlay(IDXGISwapChain* chain) {
         post_fx_runtime::render(device, immediate, target, layered_export, pip_capture,
                                 pip_capture ? float(rendered_fov > 0.0 ? rendered_fov : pip_req.fov)
                                             : 0.0f,
-                                scene_sample);
+                                scene_sample, pre_tonemap_rendered);
     }
     CleanUser clean_user{};
     clean_user.sample = scene_sample;
     clean_user.hdr = hdr_sample;
+    clean_user.hdr_gpu = hdr_gpu.valid() ? &hdr_gpu : nullptr;
     clean_user.crypto = crypto_sample;
     clean_user.pip = pip_capture || pip_mirror;
     clean_user.skip_video = pip_action.restore_main;

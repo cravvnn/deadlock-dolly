@@ -184,23 +184,17 @@ def export_shutter(app, fps, speed, *, pov=False):
     angle = shutter.parse_angle(getattr(app, "video_shutter_angle", None).get()
                                 if getattr(app, "video_shutter_angle", None) is not None else 180)
     players = getattr(app, "video_layer_players", None)
+    players_hdr = getattr(app, "video_aov_players_hdr", None)
     frozen = getattr(app, "frozen", None)
-    aov_norm = getattr(app, "video_aov_normal_mode", None)
-    aov_blocks_blur = (
-        bool(getattr(app, "video_aov_beauty_hdr", None) and app.video_aov_beauty_hdr.get())
-        or bool(getattr(app, "video_aov_players_hdr", None) and app.video_aov_players_hdr.get())
-        or bool(getattr(app, "video_aov_emission", None) and app.video_aov_emission.get())
-        or bool(getattr(app, "video_aov_shadows", None) and app.video_aov_shadows.get())
-        or (aov_norm is not None and aov_norm.get() == "World Normals (mat_debug)")
-    )
     if (requested == 1 or not bool(app.video_fixed_step.get())
-            or (players is not None and players.get())
-            or aov_blocks_blur
             or (not pov and frozen is not None and frozen.get())):
         return 1, angle, 0.0
     project = None if pov else getattr(app, "project", None)
     slowest = shutter.min_speed(project, speed)
-    return shutter.limit_samples(fps, slowest, requested, angle), angle, slowest
+    uses_players = bool((players is not None and players.get())
+                        or (players_hdr is not None and players_hdr.get()))
+    max_fps = shutter.MAX_PLAYERS_ENGINE_FPS if uses_players else shutter.MAX_ENGINE_FPS
+    return shutter.limit_samples(fps, slowest, requested, angle, max_engine_fps=max_fps), angle, slowest
 
 
 def take_estimate_text(app):
@@ -587,6 +581,8 @@ class DollyApp:
             "video_format": dict(CONTAINER_CHOICES)[DEFAULT_CONTAINER],
             "player_processing": "Background", "players_scratch": "",
             "video_fixed_step": True, "video_shutter_samples": "Off", "video_shutter_angle": "180°",
+            "video_shutter_profile": "Box", "video_shutter_centered": False,
+            "video_shutter_linear": False, "video_odt_mode": "Deadlock", "video_lut_shaper": "sRGB",
             "video_depth": False, "video_depth_exr": False,
             "video_layer_world": False, "video_clean_world_plate": False,
             "video_layer_players": False, "video_layer_effects": False, "video_layer_sky": False,
@@ -2822,8 +2818,16 @@ class DollyApp:
             return bool(var.get()) if var is not None else False
         norm_var = getattr(self, "video_aov_normal_mode", None)
         comp_var = getattr(self, "video_aov_compression", None)
+        prof_var = getattr(self, "video_shutter_profile", None)
+        odt_var = getattr(self, "video_odt_mode", None)
+        shaper_var = getattr(self, "video_lut_shaper", None)
         normal_mode = normal_map.get(norm_var.get() if norm_var is not None else "Off", "off")
         compression = comp_map.get(comp_var.get() if comp_var is not None else "ZIP16", "zip")
+        odt_map = {"Deadlock": "deadlock", "AgX": "agx", "ACES": "aces", "Custom LUT": "custom_lut"}
+        shaper_map = {"sRGB": "srgb", "AgX Log": "agx_log", "ACEScct": "acescct"}
+        shutter_profile = shutter_module.parse_profile(prof_var.get() if prof_var is not None else "Box")
+        odt_mode = odt_map.get(odt_var.get() if odt_var is not None else "Deadlock", "deadlock")
+        lut_shaper = shaper_map.get(shaper_var.get() if shaper_var is not None else "sRGB", "srgb")
         profile = AovProfile(
             beauty_hdr=_flag("video_aov_beauty_hdr"),
             players_hdr=_flag("video_aov_players_hdr"),
@@ -2836,6 +2840,11 @@ class DollyApp:
             crypto_hero=_flag("video_aov_crypto_hero"),
             crypto_object=_flag("video_aov_crypto_object"),
             crypto_material=_flag("video_aov_crypto_material"),
+            shutter_linear=_flag("video_shutter_linear"),
+            shutter_profile=shutter_profile,
+            shutter_centered=_flag("video_shutter_centered"),
+            odt_mode=odt_mode,
+            lut_shaper=lut_shaper,
         )
         return AOV_PROFILE_DEFAULT if profile.is_default() else profile.validate()
 
@@ -2964,8 +2973,16 @@ class DollyApp:
             requested = shutter.parse_samples(self.video_shutter_samples.get())
             angle = shutter.parse_angle(self.video_shutter_angle.get())
             slowest = shutter.min_speed(None if pov else getattr(self, "project", None), speed)
-            return shutter.limit_text(fps, slowest, requested,
-                                      shutter.limit_samples(fps, slowest, requested, angle))
+            uses_players = bool(
+                (getattr(self, "video_layer_players", None) and self.video_layer_players.get())
+                or (getattr(self, "video_aov_players_hdr", None) and self.video_aov_players_hdr.get())
+            )
+            max_fps = shutter.MAX_PLAYERS_ENGINE_FPS if uses_players else shutter.MAX_ENGINE_FPS
+            return shutter.limit_text(
+                fps, slowest, requested,
+                shutter.limit_samples(fps, slowest, requested, angle, max_engine_fps=max_fps),
+                players_cap=uses_players,
+            )
         except (AttributeError, ValueError, TypeError, tk.TclError):
             return ""
 
@@ -3042,9 +3059,13 @@ class DollyApp:
 
     def _start_player_capture(self, layer):
         base = self._base_capture
+        plan = getattr(base, "shutter_plan", shutter_module.OFF)
+        sub_steps = plan.sub_steps if plan.active else 1
         player_layer.validate_engine_rate(
-            base.fps, self._players_engine_speed(base, getattr(self, "_pov_project", None)
-                                                 or self.project))
+            base.fps,
+            self._players_engine_speed(base, getattr(self, "_pov_project", None) or self.project),
+            sub_steps=sub_steps,
+        )
         deployment = self.controller.deployment_directory()
         if deployment is None:
             raise RuntimeError("Launch the game through Dolly before recording the players layer.")
@@ -3057,12 +3078,13 @@ class DollyApp:
         entity_layout = self.controller._request(
             "schema_detailed_class_layout " + player_layer.ENTITY_LAYOUT_CLASS, timeout=5)
         back_offset = player_layer.parse_scene_node_offset(str(entity_layout))
-        frames = player_layer.reference_frame_count(
+        out_frames = player_layer.reference_frame_count(
             base.path.with_suffix("") / base.path.name, base.fps)
+        frames = out_frames * sub_steps
         dimensions = self.video_export.status()
         required_bytes = player_layer.check_capture_space(
             base.players_scratch or deployment, dimensions.get("width"), dimensions.get("height"), frames)
-        LOG.info("Players capture raw storage estimate: %d bytes", required_bytes)
+        LOG.info("Players capture raw storage estimate: %d bytes (%d sub-frames)", required_bytes, frames)
         def arm_capture():
             player_layer.begin_capture(deployment, owner_offset, frames, back_offset, fps=base.fps, speed=base.speed,
                                        scratch_root=base.players_scratch,
@@ -3120,11 +3142,13 @@ class DollyApp:
         self._player_encode_cancel = threading.Event()
         self._player_encode_progress = 0
         try:
+            plan = getattr(base, "shutter_plan", shutter_module.OFF)
             master = encode_in_worker(Path(ffmpeg), data_dir / player_layer.BUNDLE_NAME,
                 layer_dir / (layer + ".mov"), fps=base.fps,
                 resource_mode=getattr(self, '_player_resource_mode', 'Background'),
                 cancel=self._player_encode_cancel,
-                progress=lambda count: setattr(self, '_player_encode_progress', count))
+                progress=lambda count: setattr(self, '_player_encode_progress', count),
+                shutter_plan=plan if plan.active else None)
             if getattr(base, "aov_profile", None) is not None and base.aov_profile.players_hdr:
                 exr_dir = base.path.with_suffix("") / "aov" / "players_hdr"
                 player_layer.encode_bundle_exr(
@@ -3133,6 +3157,7 @@ class DollyApp:
                     fps=base.fps,
                     compression=base.aov_profile.compression,
                     cancelled=lambda: bool(self._player_encode_cancel and self._player_encode_cancel.is_set()),
+                    shutter_plan=plan if plan.active else None,
                 )
                 LOG.info("Players linear HDR EXR sequence saved to %s", exr_dir)
         except InterruptedError:
@@ -7794,6 +7819,19 @@ class DollyApp:
                         self.video_aov_crypto_object.set(bool(prof.crypto_object))
                     if hasattr(self, "video_aov_crypto_material"):
                         self.video_aov_crypto_material.set(bool(prof.crypto_material))
+                    if hasattr(self, "video_shutter_linear"):
+                        self.video_shutter_linear.set(bool(prof.shutter_linear))
+                    if hasattr(self, "video_shutter_profile"):
+                        self.video_shutter_profile.set(shutter_module.profile_label(prof.shutter_profile))
+                    if hasattr(self, "video_shutter_centered"):
+                        self.video_shutter_centered.set(bool(prof.shutter_centered))
+                    if hasattr(self, "video_odt_mode"):
+                        odt_labels = {"deadlock": "Deadlock", "agx": "AgX", "aces": "ACES",
+                                      "custom_lut": "Custom LUT"}
+                        self.video_odt_mode.set(odt_labels.get(prof.odt_mode, "Deadlock"))
+                    if hasattr(self, "video_lut_shaper"):
+                        shaper_labels = {"srgb": "sRGB", "agx_log": "AgX Log", "acescct": "ACEScct"}
+                        self.video_lut_shaper.set(shaper_labels.get(prof.lut_shaper, "sRGB"))
                 finally:
                     self._refreshing_aov = False
         self._refresh_weather()

@@ -369,9 +369,12 @@ EXTRA_ACTIONS += CINEMA_CRAFT_ACTIONS
 LAST_ACTION = 261
 CONFIG_SHUTTER_SAMPLES_SHIFT = 8
 CONFIG_SHUTTER_ANGLE_SHIFT = 11
+CONFIG_SHUTTER_PROFILE_SHIFT = 13
+CONFIG_SHUTTER_CENTERED_SHIFT = 15
 CONFIG_AOV_SHIFT = 16
 AOV_NORMAL_TO_CODE = {"off": 0, "normal_ws": 1, "depth_geometric": 2}
 AOV_COMPRESSION_TO_CODE = {"zip": 0, "zips": 1, "none": 2}
+ODT_MODE_TO_CODE = {"deadlock": 0, "agx": 1, "aces": 2, "custom_lut": 3}
 
 CINEMATIC_OFFSET = 2 * 1024 * 1024 + 60000
 CINEMATIC_STATUS = struct.Struct("<8s5I")
@@ -1159,6 +1162,16 @@ def pack_config(sequence, owner_sequence, ack_event, values):
     shutter_angle = values.get("video_shutter_angle", shutter.DEFAULT_ANGLE)
     if not shutter.valid_angle(shutter_angle):
         raise ValueError("Shutter angle must be 90, 180 or 360 degrees")
+    shutter_profile = values.get("video_shutter_profile", shutter.DEFAULT_PROFILE)
+    if isinstance(shutter_profile, str) and shutter.valid_profile(shutter_profile):
+        shutter_profile_code = shutter.profile_code(shutter_profile)
+    elif type(shutter_profile) is int and 0 <= shutter_profile <= 2:
+        shutter_profile_code = shutter_profile
+    else:
+        raise ValueError("Invalid shutter profile")
+    shutter_centered = values.get("video_shutter_centered", False)
+    if type(shutter_centered) is not bool:
+        raise ValueError("Centered shutter must be a boolean")
     aov_bools = (
         ("video_aov_beauty_hdr", 0),
         ("video_aov_players_hdr", 1),
@@ -1169,6 +1182,7 @@ def pack_config(sequence, owner_sequence, ack_event, values):
         ("video_aov_crypto_hero", 10),
         ("video_aov_crypto_object", 11),
         ("video_aov_crypto_material", 12),
+        ("video_shutter_linear", 13),
     )
     aov_bits = 0
     for key, bit in aov_bools:
@@ -1191,10 +1205,21 @@ def pack_config(sequence, owner_sequence, ack_event, values):
         aov_comp_code = aov_comp
     else:
         raise ValueError("Invalid AOV EXR compression")
-    aov_bits |= (aov_norm_code << (CONFIG_AOV_SHIFT + 6)) | (aov_comp_code << (CONFIG_AOV_SHIFT + 8))
+    odt_raw = values.get("video_odt_mode", "deadlock")
+    if isinstance(odt_raw, str) and odt_raw in ODT_MODE_TO_CODE:
+        odt_code = ODT_MODE_TO_CODE[odt_raw]
+    elif type(odt_raw) is int and 0 <= odt_raw <= 3:
+        odt_code = odt_raw
+    else:
+        raise ValueError("Invalid ODT mode")
+    aov_bits |= ((aov_norm_code << (CONFIG_AOV_SHIFT + 6))
+                 | (aov_comp_code << (CONFIG_AOV_SHIFT + 8))
+                 | (odt_code << (CONFIG_AOV_SHIFT + 14)))
     config_flags = (int(bool(values.get("invert_y", False)))
                     | shutter.samples_code(shutter_samples) << CONFIG_SHUTTER_SAMPLES_SHIFT
                     | shutter.angle_code(shutter_angle) << CONFIG_SHUTTER_ANGLE_SHIFT
+                    | shutter_profile_code << CONFIG_SHUTTER_PROFILE_SHIFT
+                    | int(shutter_centered) << CONFIG_SHUTTER_CENTERED_SHIFT
                     | aov_bits)
     confetti_enabled = values.get("confetti_enabled", False)
     confetti_despawn = values.get("confetti_despawn_on_ground", False)

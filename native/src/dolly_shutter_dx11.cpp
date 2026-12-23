@@ -265,7 +265,8 @@ bool Accumulator::draw(ID3D11DeviceContext* context, ID3D11PixelShader* shader,
     return true;
 }
 
-bool Accumulator::add(ID3D11DeviceContext* context, ID3D11Texture2D* back_buffer, bool first) {
+bool Accumulator::add(ID3D11DeviceContext* context, ID3D11Texture2D* back_buffer, bool first,
+                      float weight) {
     error_ = "";
     if (!resolved_ || !context || !back_buffer)
         return fail("motion blur: not prepared");
@@ -286,18 +287,20 @@ bool Accumulator::add(ID3D11DeviceContext* context, ID3D11Texture2D* back_buffer
         const float zero[4] = {0, 0, 0, 0};
         context->ClearRenderTargetView(sum_target_.Get(), zero);
     }
+    const float gain = weight > 0.0f ? weight : (1.0f / float(samples_));
     return draw(context, add_ps_.Get(), source_view_.Get(), sum_target_.Get(), add_blend_.Get(),
-                1.0f / float(samples_));
+                gain);
 }
 
-bool Accumulator::resolve(ID3D11DeviceContext* context, std::uint32_t count) {
+bool Accumulator::resolve(ID3D11DeviceContext* context, std::uint32_t count, float total_weight) {
     error_ = "";
     if (!resolved_ || !context)
         return fail("motion blur: not prepared");
     if (!count || count > samples_)
         return fail("motion blur: nothing to resolve");
+    const float gain = total_weight > 0.0f ? (1.0f / total_weight) : (float(samples_) / float(count));
     return draw(context, resolve_ps_.Get(), sum_view_.Get(), resolved_target_.Get(),
-                opaque_blend_.Get(), float(samples_) / float(count));
+                opaque_blend_.Get(), gain);
 }
 
 }

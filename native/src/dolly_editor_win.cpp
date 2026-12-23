@@ -1071,8 +1071,12 @@ EditorSnapshot editor_snapshot() noexcept {
         result.video_aov_crypto_hero = (c->flags & (1u << 26)) != 0;
         result.video_aov_crypto_object = (c->flags & (1u << 27)) != 0;
         result.video_aov_crypto_material = (c->flags & (1u << 28)) != 0;
+        result.video_shutter_linear = (c->flags & (1u << 29)) != 0;
+        result.video_odt_mode = (c->flags >> 30) & 3u;
         result.video_shutter_samples = editor_shutter_samples(c->flags);
         result.video_shutter_angle = editor_shutter_angle(c->flags);
+        result.video_shutter_profile = editor_shutter_profile(c->flags);
+        result.video_shutter_centered = editor_shutter_centered(c->flags);
         const auto confetti = c->reserved;
         result.stage = (confetti & kEditorConfigStage) != 0 && gConnected.load();
         const auto confetti_height = confetti & 0xffffu;

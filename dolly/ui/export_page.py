@@ -63,6 +63,8 @@ SPEED_CHOICES = ("0.05", "0.1", "0.25", "0.5", "1", "2", "4")
 CLEAN_PLATE_INFO = "Records the World layer without Lens Rain or ReShade."
 BLUR_CHOICES = ("Off", "4×", "8×", "16×", "32×")
 SHUTTER_CHOICES = ("90°", "180°", "360°")
+SHUTTER_PROFILE_CHOICES = ("Box", "Trapezoid", "Bell")
+ODT_CHOICES = ("Deadlock", "AgX", "ACES", "Custom LUT")
 MOTION_BLUR_INFO = ("Blends several game frames into each video frame. The game renders more "
                     "frames per video frame, so the take takes longer to record.")
 BLUR_NEEDS_FIXED = "Requires Fixed-step export"
@@ -122,6 +124,10 @@ class ExportState:
     # () -> the muted limit line ("" when the choice fits).
     video_shutter_samples: "tk.Variable | None" = None
     video_shutter_angle: "tk.Variable | None" = None
+    video_shutter_profile: "tk.Variable | None" = None
+    video_shutter_centered: "tk.Variable | None" = None
+    video_shutter_linear: "tk.Variable | None" = None
+    video_odt_mode: "tk.Variable | None" = None
     motion_blur_limit: "Callable[[], str] | None" = None
     video_output_template: "tk.Variable | None" = None
     output_template_choices: tuple[str, ...] = ()
@@ -282,7 +288,8 @@ class ExportPage:
 
     def _build_motion_blur(self, card, state):
         self.video_blur_combo = self.video_shutter_combo = None
-        self.video_blur_row = self.video_blur_limit = None
+        self.video_shutter_profile_combo = self.video_odt_combo = None
+        self.video_blur_row = self.video_blur_opts_row = self.video_blur_limit = None
         if state.video_shutter_samples is None or state.video_shutter_angle is None:
             return
         self._blur_state = state
@@ -295,13 +302,31 @@ class ExportPage:
         row.gap(10)
         self.video_blur_note_text = tk.StringVar(master=self.page)
         row.label(textvariable=self.video_blur_note_text)
+        if state.video_shutter_profile is not None or state.video_shutter_linear is not None:
+            opt = self.video_blur_opts_row = card.row(top=6)
+            opt.gap(LABEL_WIDTH + 10)
+            if state.video_shutter_profile is not None:
+                self.video_shutter_profile_combo = opt.combo(
+                    state.video_shutter_profile, SHUTTER_PROFILE_CHOICES, width=96)
+                opt.gap(10)
+            if state.video_shutter_centered is not None:
+                opt.check("Centered", state.video_shutter_centered)
+                opt.gap(10)
+            if state.video_shutter_linear is not None:
+                opt.check("Scene-linear HDR", state.video_shutter_linear)
+                opt.gap(10)
+            if state.video_odt_mode is not None:
+                self.video_odt_combo = opt.combo(state.video_odt_mode, ODT_CHOICES, width=102)
+            opt.set_visible(False)
         self.video_blur_limit_text = tk.StringVar(master=self.page)
         self.video_blur_limit = card.text(textvariable=self.video_blur_limit_text, top=6)
         self.video_blur_limit.set_visible(False)
         for variable in (state.video_shutter_samples, state.video_shutter_angle, state.video_fixed_step,
                          state.video_layer_players, state.video_fps, state.video_export_speed,
                          state.video_source, state.video_aov_beauty_hdr, state.video_aov_players_hdr,
-                         state.video_aov_emission, state.video_aov_shadows, state.video_aov_normal_mode):
+                         state.video_aov_emission, state.video_aov_shadows, state.video_aov_normal_mode,
+                         state.video_shutter_profile, state.video_shutter_centered,
+                         state.video_shutter_linear, state.video_odt_mode):
             if variable is not None:
                 self._trace(variable, lambda *_args: self.sync_motion_blur())
         self.page.bind("<Map>", lambda _event: self.sync_motion_blur(), add="+")
@@ -313,21 +338,13 @@ class ExportPage:
         if state is None or self.video_blur_combo is None:
             return
         try:
-            aov_blocks = (
-                bool(state.video_aov_beauty_hdr is not None and state.video_aov_beauty_hdr.get())
-                or bool(state.video_aov_players_hdr is not None and state.video_aov_players_hdr.get())
-                or bool(state.video_aov_emission is not None and state.video_aov_emission.get())
-                or bool(state.video_aov_shadows is not None and state.video_aov_shadows.get())
-                or (state.video_aov_normal_mode is not None
-                    and state.video_aov_normal_mode.get() == "World Normals (mat_debug)")
-            )
-            reason = (("" if state.video_fixed_step.get() else BLUR_NEEDS_FIXED)
-                      or (BLUR_NO_PLAYERS if state.video_layer_players.get() else "")
-                      or (BLUR_NO_HDR_AOV if aov_blocks else ""))
+            reason = "" if state.video_fixed_step.get() else BLUR_NEEDS_FIXED
             on = state.video_shutter_samples.get() not in ("", "Off")
             self.video_blur_combo.configure(state="disabled" if reason else "readonly")
             self.video_shutter_combo.configure(
                 state="readonly" if on and not reason else "disabled")
+            if self.video_blur_opts_row is not None:
+                self.video_blur_opts_row.set_visible(bool(on and not reason))
             self.video_blur_note_text.set(reason)
             limit = ""
             if not reason and on and callable(state.motion_blur_limit):
