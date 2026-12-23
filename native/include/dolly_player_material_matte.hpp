@@ -58,6 +58,55 @@ inline std::vector<unsigned char> material_white(const void* data,std::size_t si
     const auto total=static_cast<std::uint32_t>(out.size());std::memcpy(out.data()+24,&total,4);const auto newhash=dxbc_hash(out.data(),out.size());std::memcpy(out.data()+4,newhash.data(),16);return out;
 }
 
+// Return true when an SM5 pixel shader executes discard/clip (D3D10_SB_OPCODE_DISCARD = 13)
+// or writes SV_Depth (oDepth = 12, oDepthGE = 38, oDepthLE = 39). Purely opaque shaders
+// without discard or custom depth produce identical Cryptomatte coverage using the tiny
+// solid_ps_ shader while skipping full PBR math and avoiding PS UAV side effects.
+inline bool dxbc_ps_needs_custom_ps(const void* data, std::size_t size) noexcept {
+    if (!data || size < 36u || size > 1024u * 1024u)
+        return false;
+    const auto* b = static_cast<const unsigned char*>(data);
+    if (std::memcmp(b, "DXBC", 4) != 0 || word(b + 24u) != size)
+        return false;
+    const auto count = word(b + 28u);
+    if (!count || count > 64u || 32u + count * 4u > size)
+        return false;
+    for (unsigned i = 0u; i < count; ++i) {
+        const auto off = word(b + 32u + 4u * i);
+        if (off < 32u + count * 4u || off > size - 8u)
+            return false;
+        const auto len = word(b + off + 4u);
+        if (len > size - off - 8u)
+            return false;
+        if (!std::memcmp(b + off, "SHEX", 4) || !std::memcmp(b + off, "SHDR", 4)) {
+            if (len < 12u || (len % 4u) != 0u || word(b + off + 8u) != 0x50u ||
+                word(b + off + 12u) != len / 4u)
+                return false;
+            const std::size_t ntok = len / 4u;
+            for (std::size_t j = 2u; j < ntok;) {
+                const auto tok = word(b + off + 8u + j * 4u);
+                const auto op = tok & 0x7FFu;
+                if (op == 53u && j + 1u >= ntok)
+                    return false;
+                const auto length =
+                    op == 53u ? word(b + off + 8u + (j + 1u) * 4u) : ((tok >> 24) & 0x7Fu);
+                if (!length || length > ntok - j)
+                    return false;
+                if (op == 13u)
+                    return true;
+                if (op == 101u && length >= 2u && j + 1u < ntok) {
+                    const auto op_type = (word(b + off + 8u + (j + 1u) * 4u) >> 12) & 0xFFu;
+                    if (op_type == 12u || op_type == 38u || op_type == 39u)
+                        return true;
+                }
+                j += length;
+            }
+            return false;
+        }
+    }
+    return false;
+}
+
 // Patch a SM5 pixel shader to preserve every original clip/discard instruction
 // while writing `cb<out_cb_slot>[0].xyzw` directly to `o0` so one cached PS
 // serves all 65,536 Cryptomatte UIDs without per-draw shader creation.

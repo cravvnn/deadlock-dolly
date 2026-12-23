@@ -127,7 +127,12 @@ void test_warp_multisample_and_exr() {
     CHECK(SUCCEEDED(dev->CreatePixelShader(cutout_ps_blob->GetBufferPointer(),
                                            cutout_ps_blob->GetBufferSize(), nullptr, &cutout_ps)));
 
-    // Verify DXBC patcher produces valid bytecode for both opaque & discard PSs.
+    // Verify DXBC classifier & patcher: pure opaque PS skips custom patching on hot path,
+    // while alpha-cutout discard PS requires patching to preserve sub-pixel silhouettes.
+    CHECK(!dolly::player_capture::dxbc_ps_needs_custom_ps(opaque_ps_blob->GetBufferPointer(),
+                                                          opaque_ps_blob->GetBufferSize()));
+    CHECK(dolly::player_capture::dxbc_ps_needs_custom_ps(cutout_ps_blob->GetBufferPointer(),
+                                                         cutout_ps_blob->GetBufferSize()));
     unsigned slot_a = 99, slot_b = 99;
     const auto patched_a = dolly::player_capture::material_crypto_id(
         opaque_ps_blob->GetBufferPointer(), opaque_ps_blob->GetBufferSize(), slot_a);
@@ -239,6 +244,129 @@ void test_warp_multisample_and_exr() {
     CHECK(!found_body_right);
     CHECK(found_abrams_right && std::fabs(abrams_right_cov - (3.0f / 16.0f)) < 1e-4f);
     CHECK(sum_cov <= 1.0f + 1e-5f);
+
+    // Verify fullscreen blended or depth-disabled post passes are rejected by bind_draw
+    // and never wipe underlying opaque 3D Cryptomatte IDs.
+    {
+        D3D11_TEXTURE2D_DESC dsv_td{};
+        dsv_td.Width = W;
+        dsv_td.Height = H;
+        dsv_td.MipLevels = 1;
+        dsv_td.ArraySize = 1;
+        dsv_td.Format = DXGI_FORMAT_D32_FLOAT;
+        dsv_td.SampleDesc = {1, 0};
+        dsv_td.Usage = D3D11_USAGE_DEFAULT;
+        dsv_td.BindFlags = D3D11_BIND_DEPTH_STENCIL;
+        ComPtr<ID3D11Texture2D> dsv_tex;
+        ComPtr<ID3D11DepthStencilView> dsv;
+        CHECK(SUCCEEDED(dev->CreateTexture2D(&dsv_td, nullptr, &dsv_tex)));
+        CHECK(SUCCEEDED(dev->CreateDepthStencilView(dsv_tex.Get(), nullptr, &dsv)));
+        ctx->ClearDepthStencilView(dsv.Get(), D3D11_CLEAR_DEPTH, 0.5f, 0);
+
+        D3D11_TEXTURE2D_DESC rtv_td = dsv_td;
+        rtv_td.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+        rtv_td.BindFlags = D3D11_BIND_RENDER_TARGET;
+        ComPtr<ID3D11Texture2D> hdr_tex;
+        ComPtr<ID3D11RenderTargetView> hdr_rtv;
+        CHECK(SUCCEEDED(dev->CreateTexture2D(&rtv_td, nullptr, &hdr_tex)));
+        CHECK(SUCCEEDED(dev->CreateRenderTargetView(hdr_tex.Get(), nullptr, &hdr_rtv)));
+        ID3D11RenderTargetView* rtvs[1] = {hdr_rtv.Get()};
+        ctx->OMSetRenderTargets(1, rtvs, dsv.Get());
+
+        D3D11_DEPTH_STENCIL_DESC ds_off{};
+        ds_off.DepthEnable = FALSE;
+        ds_off.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO;
+        ds_off.DepthFunc = D3D11_COMPARISON_ALWAYS;
+        ComPtr<ID3D11DepthStencilState> ds_disabled_state;
+        CHECK(SUCCEEDED(dev->CreateDepthStencilState(&ds_off, &ds_disabled_state)));
+
+        D3D11_BLEND_DESC blend_add{};
+        blend_add.RenderTarget[0].BlendEnable = TRUE;
+        blend_add.RenderTarget[0].SrcBlend = D3D11_BLEND_ONE;
+        blend_add.RenderTarget[0].DestBlend = D3D11_BLEND_ONE;
+        blend_add.RenderTarget[0].BlendOp = D3D11_BLEND_OP_ADD;
+        blend_add.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ONE;
+        blend_add.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_ZERO;
+        blend_add.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD;
+        blend_add.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+        ComPtr<ID3D11BlendState> blend_add_state;
+        CHECK(SUCCEEDED(dev->CreateBlendState(&blend_add, &blend_add_state)));
+
+        // Depth-disabled fullscreen pass must be rejected.
+        ctx->OMSetDepthStencilState(ds_disabled_state.Get(), 0);
+        dolly::crypto_dx11::DrawStateGuard g_no_depth;
+        CHECK(!acc.bind_draw(dev.Get(), ctx.Get(), uids[7], 1.0f, opaque_ps.Get(),
+                             opaque_ps_blob->GetBufferPointer(), opaque_ps_blob->GetBufferSize(),
+                             g_no_depth));
+
+        // Additive blended pass must be rejected even with default depth enabled.
+        ctx->OMSetDepthStencilState(nullptr, 0);
+        const float bf[4] = {0, 0, 0, 0};
+        ctx->OMSetBlendState(blend_add_state.Get(), bf, 0xFFFFFFFFu);
+        dolly::crypto_dx11::DrawStateGuard g_blended;
+        CHECK(!acc.bind_draw(dev.Get(), ctx.Get(), uids[7], 1.0f, opaque_ps.Get(),
+                             opaque_ps_blob->GetBufferPointer(), opaque_ps_blob->GetBufferSize(),
+                             g_blended));
+
+        // Source 2 Z-prepass opaque premultiplied-over (`ONE, INV_SRC_ALPHA` + `EQUAL`)
+        // must be accepted, while non-writing `GREATER_EQUAL` translucent must be rejected.
+        D3D11_BLEND_DESC blend_over = blend_add;
+        blend_over.RenderTarget[0].SrcBlend = D3D11_BLEND_ONE;
+        blend_over.RenderTarget[0].DestBlend = D3D11_BLEND_INV_SRC_ALPHA;
+        ComPtr<ID3D11BlendState> blend_over_state;
+        CHECK(SUCCEEDED(dev->CreateBlendState(&blend_over, &blend_over_state)));
+
+        D3D11_DEPTH_STENCIL_DESC ds_eq{};
+        ds_eq.DepthEnable = TRUE;
+        ds_eq.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO;
+        ds_eq.DepthFunc = D3D11_COMPARISON_EQUAL;
+        ComPtr<ID3D11DepthStencilState> ds_eq_state;
+        CHECK(SUCCEEDED(dev->CreateDepthStencilState(&ds_eq, &ds_eq_state)));
+
+        D3D11_DEPTH_STENCIL_DESC ds_ge = ds_eq;
+        ds_ge.DepthFunc = D3D11_COMPARISON_GREATER_EQUAL;
+        ComPtr<ID3D11DepthStencilState> ds_ge_state;
+        CHECK(SUCCEEDED(dev->CreateDepthStencilState(&ds_ge, &ds_ge_state)));
+
+        ctx->OMSetBlendState(blend_over_state.Get(), bf, 0xFFFFFFFFu);
+        ctx->OMSetDepthStencilState(ds_ge_state.Get(), 0);
+        dolly::crypto_dx11::DrawStateGuard g_translucent;
+        CHECK(!acc.bind_draw(dev.Get(), ctx.Get(), uids[7], 1.0f, opaque_ps.Get(),
+                             opaque_ps_blob->GetBufferPointer(), opaque_ps_blob->GetBufferSize(),
+                             g_translucent));
+
+        ctx->OMSetDepthStencilState(ds_eq_state.Get(), 0);
+        dolly::crypto_dx11::DrawStateGuard g_zprepass;
+        CHECK(acc.bind_draw(dev.Get(), ctx.Get(), uids[7], 1.0f, opaque_ps.Get(),
+                            opaque_ps_blob->GetBufferPointer(), opaque_ps_blob->GetBufferSize(),
+                            g_zprepass));
+        g_zprepass.restore();
+
+        // Depth-read-only GREATER_EQUAL opaque pass (skybox) must be rejected so sky
+        // remains clean background ID=0, while depth-writing G-buffer cutout passes
+        // (`DepthWriteMask=ALL, DepthFunc=GREATER_EQUAL`) must be accepted.
+        ctx->OMSetBlendState(nullptr, bf, 0xFFFFFFFFu);
+        ctx->OMSetDepthStencilState(ds_ge_state.Get(), 0);
+        dolly::crypto_dx11::DrawStateGuard g_skybox;
+        CHECK(!acc.bind_draw(dev.Get(), ctx.Get(), uids[7], 1.0f, opaque_ps.Get(),
+                             opaque_ps_blob->GetBufferPointer(), opaque_ps_blob->GetBufferSize(),
+                             g_skybox));
+
+        D3D11_DEPTH_STENCIL_DESC ds_ge_write = ds_ge;
+        ds_ge_write.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ALL;
+        ComPtr<ID3D11DepthStencilState> ds_ge_write_state;
+        CHECK(SUCCEEDED(dev->CreateDepthStencilState(&ds_ge_write, &ds_ge_write_state)));
+        ctx->OMSetDepthStencilState(ds_ge_write_state.Get(), 0);
+        dolly::crypto_dx11::DrawStateGuard g_gbuf_write;
+        CHECK(acc.bind_draw(dev.Get(), ctx.Get(), uids[7], 1.0f, cutout_ps.Get(),
+                            cutout_ps_blob->GetBufferPointer(), cutout_ps_blob->GetBufferSize(),
+                            g_gbuf_write));
+        g_gbuf_write.restore();
+
+        ctx->OMSetDepthStencilState(nullptr, 0);
+        ctx->OMSetBlendState(nullptr, bf, 0xFFFFFFFFu);
+        ctx->OMSetRenderTargets(0, nullptr, nullptr);
+    }
 
     // Write multi-part FLOAT32 ZIP16 OpenEXR and verify lossless round-trip.
     const auto tmp_path =

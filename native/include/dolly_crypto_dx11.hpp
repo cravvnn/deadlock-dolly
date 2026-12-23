@@ -34,6 +34,9 @@ namespace dolly::crypto_dx11 {
 struct DrawStateGuard {
     ID3D11DeviceContext* ctx = nullptr;
     ID3D11RenderTargetView* prev_rtvs[8]{};
+    ID3D11UnorderedAccessView* prev_uavs[8]{};
+    unsigned uav_start = 8;
+    bool has_om_uav = false;
     ID3D11DepthStencilView* prev_dsv = nullptr;
     ID3D11DepthStencilState* prev_ds = nullptr;
     unsigned prev_stencil_ref = 0;
@@ -147,6 +150,7 @@ class Accumulator {
     ID3D11BlendState* opaque_blend_ = nullptr;
     ID3D11DepthStencilState* ds_greater_eq_ = nullptr;
     ID3D11DepthStencilState* ds_less_eq_ = nullptr;
+    ID3D11DepthStencilState* ds_equal_ = nullptr;
     ID3D11DepthStencilState* ds_disabled_ = nullptr;
 
     static constexpr std::size_t kPsCacheLimit = 512u;

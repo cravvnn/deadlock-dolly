@@ -92,7 +92,7 @@ std::atomic<ID3D11DeviceContext*> gCryptoImmediate{nullptr};
 std::mutex gCryptoMutex;
 crypto_dx11::Accumulator gCryptoAccum;
 crypto::IdRegistry gCryptoRegistry;
-ID3D11RenderTargetView* gCryptoSceneRtv = nullptr;
+ID3D11Texture2D* gCryptoSceneDsvTex = nullptr;
 std::uint32_t gCryptoSceneW = 0;
 std::uint32_t gCryptoSceneH = 0;
 bool gCryptoOnSceneTarget = false;
@@ -3716,7 +3716,7 @@ void crypto_set_armed(bool enable, std::uint32_t layer_mask) noexcept {
         {
             std::lock_guard<std::mutex> lock(gCryptoMutex);
             gCryptoRegistry.reset_session();
-            gCryptoSceneRtv = nullptr;
+            gCryptoSceneDsvTex = nullptr;
             gCryptoSceneW = 0;
             gCryptoSceneH = 0;
             gCryptoOnSceneTarget = false;
@@ -3740,7 +3740,7 @@ void crypto_set_armed(bool enable, std::uint32_t layer_mask) noexcept {
         std::lock_guard<std::mutex> lock(gCryptoMutex);
         gCryptoAccum.release();
         gCryptoRegistry.reset_session();
-        gCryptoSceneRtv = nullptr;
+        gCryptoSceneDsvTex = nullptr;
         gCryptoSceneW = 0;
         gCryptoSceneH = 0;
         gCryptoOnSceneTarget = false;
@@ -3758,10 +3758,21 @@ void crypto_observe_om(ID3D11DeviceContext* ctx,
     if (ctx->GetType() != D3D11_DEVICE_CONTEXT_IMMEDIATE)
         return;
     gCryptoImmediate.store(ctx, std::memory_order_relaxed);
+    if (num_views == D3D11_KEEP_RENDER_TARGETS_AND_DEPTH_STENCIL)
+        return;
 
     bool is_scene = false;
     std::uint32_t w = 0, h = 0;
+    ID3D11Texture2D* matched_dsv_tex = nullptr;
     ID3D11RenderTargetView* rtv0 = (rtvs && num_views > 0u) ? rtvs[0] : nullptr;
+    unsigned active_rtvs = 0u;
+    if (rtvs) {
+        const unsigned limit = num_views > 8u ? 8u : num_views;
+        for (unsigned i = 0u; i < limit; ++i) {
+            if (rtvs[i])
+                ++active_rtvs;
+        }
+    }
 
     if (rtv0 && dsv) {
         ID3D11Resource* res = nullptr;
@@ -3773,11 +3784,19 @@ void crypto_observe_om(ID3D11DeviceContext* ctx,
                 tex) {
                 D3D11_TEXTURE2D_DESC td{};
                 tex->GetDesc(&td);
+                // Source 2 renders Deadlock with hybrid deferred + forward passes sharing
+                // the same main scene depth target (`scratchrendertarget_..._<W>x<H>_....vtex`):
+                //  - Deferred G-buffer static world: 3-4 MRTs (e.g. R10G10B10A2_TYPELESS).
+                //  - Forward opaque dynamic objects / heroes: 1 HDR RTV (R16G16B16A16 / R11G11B10).
+                // Depth-only Z-prepass (0 RTVs) and single-RTV non-HDR prepass (1 RTV, fmt=23)
+                // are excluded so Z-prepass shaders never overwrite or double-draw real materials.
                 const bool hdr_fmt =
                     td.Format == DXGI_FORMAT_R16G16B16A16_FLOAT ||
                     td.Format == DXGI_FORMAT_R16G16B16A16_TYPELESS ||
                     td.Format == DXGI_FORMAT_R11G11B10_FLOAT;
-                if (hdr_fmt && td.SampleDesc.Count == 1u && td.Width >= 320u && td.Height >= 180u) {
+                const bool gbuffer_mrt = (active_rtvs >= 3u);
+                if ((hdr_fmt || gbuffer_mrt) && td.SampleDesc.Count == 1u && td.Width >= 320u &&
+                    td.Height >= 180u) {
                     ID3D11Resource* dres = nullptr;
                     dsv->GetResource(&dres);
                     if (dres) {
@@ -3787,10 +3806,32 @@ void crypto_observe_om(ID3D11DeviceContext* ctx,
                             dtex) {
                             D3D11_TEXTURE2D_DESC dd{};
                             dtex->GetDesc(&dd);
-                            if (dd.Width == td.Width && dd.Height == td.Height) {
+                            // Match Source 2's verified main scene depth target name
+                            // (`scratchrendertarget_..._<W>x<H>_....vtex`) just like hdr_tap,
+                            // rejecting unnamed post-FX / UI / volumetric DSVs.
+                            char dname[160]{};
+                            UINT dsz = sizeof(dname) - 1;
+                            bool dsv_is_scene = false;
+                            if (dd.Width == td.Width && dd.Height == td.Height &&
+                                SUCCEEDED(dtex->GetPrivateData(WKPDID_D3DDebugObjectName, &dsz,
+                                                               dname))) {
+                                dname[sizeof(dname) - 1] = '\0';
+                                constexpr char kPrefix[] = "scratchrendertarget_";
+                                const std::size_t nlen = std::strlen(dname);
+                                const std::size_t plen = sizeof(kPrefix) - 1;
+                                if (nlen > plen + 5 && std::strncmp(dname, kPrefix, plen) == 0 &&
+                                    std::strcmp(dname + nlen - 5, ".vtex") == 0) {
+                                    char res_tag[48]{};
+                                    std::snprintf(res_tag, sizeof(res_tag), "_%ux%u_", dd.Width,
+                                                  dd.Height);
+                                    dsv_is_scene = std::strstr(dname, res_tag) != nullptr;
+                                }
+                            }
+                            if (dsv_is_scene) {
                                 is_scene = true;
                                 w = td.Width;
                                 h = td.Height;
+                                matched_dsv_tex = dtex;
                             }
                             dtex->Release();
                         }
@@ -3803,14 +3844,16 @@ void crypto_observe_om(ID3D11DeviceContext* ctx,
         }
     }
 
-    std::lock_guard<std::mutex> lock(gCryptoMutex);
+    std::unique_lock<std::mutex> lock(gCryptoMutex, std::try_to_lock);
+    if (!lock.owns_lock())
+        return;
     if (is_scene) {
-        if (gCryptoSceneRtv == nullptr || (w >= gCryptoSceneW && h >= gCryptoSceneH)) {
-            gCryptoSceneRtv = rtv0;
+        if (gCryptoSceneDsvTex == nullptr || (w >= gCryptoSceneW && h >= gCryptoSceneH)) {
+            gCryptoSceneDsvTex = matched_dsv_tex;
             gCryptoSceneW = w;
             gCryptoSceneH = h;
         }
-        gCryptoOnSceneTarget = (rtv0 == gCryptoSceneRtv);
+        gCryptoOnSceneTarget = (matched_dsv_tex == gCryptoSceneDsvTex);
     } else {
         gCryptoOnSceneTarget = false;
     }
@@ -3913,8 +3956,18 @@ bool resolve_crypto_identity(ID3D11DeviceContext* c,
         // entity slot has a new serial -> bumps `_gN` cleanly.
         const std::uint32_t ent_idx = owner & 0x3FFFu;
         const std::uint64_t identity_fp = static_cast<std::uint64_t>(owner);
-        if (owner == kPlayerParticleOwner || owner == scene_sandbox::kSandboxPlayersOwner ||
-            owner_is_player(owner, scene_obj)) {
+        bool is_hero =
+            (owner == kPlayerParticleOwner || owner == scene_sandbox::kSandboxPlayersOwner ||
+             owner_is_player(owner, scene_obj));
+        if (!is_hero) {
+            if (const auto resolver = entityHandleResolverFn.load(std::memory_order_acquire)) {
+                const std::uintptr_t ent = resolver(owner);
+                if (ent >= 0x10000 && class_name_contains(ent, "CitadelPlayerPawn")) {
+                    is_hero = true;
+                }
+            }
+        }
+        if (is_hero) {
             const std::string base = "Hero/Player#" + std::to_string(ent_idx);
             const std::string qualified =
                 gCryptoRegistry.handles().qualify_name(base, ent_idx, identity_fp);
@@ -3928,6 +3981,59 @@ bool resolve_crypto_identity(ID3D11DeviceContext* c,
     } catch (...) {
         return false;
     }
+}
+
+struct CryptoReentrancyGuard {
+    bool prev;
+    CryptoReentrancyGuard() noexcept : prev(gCryptoInDraw) { gCryptoInDraw = true; }
+    ~CryptoReentrancyGuard() noexcept { gCryptoInDraw = prev; }
+};
+
+bool is_opaque_depth_tested_draw(ID3D11DeviceContext* c) noexcept {
+    // Source 2's main opaque 3D pass draws onto the HDR scene target using Z-prepass
+    // depth EQUAL (`DepthEnable=1, DepthFunc=EQUAL`) with premultiplied-over blend
+    // (`BlendEnable=1, Src=ONE, Dst=INV_SRC_ALPHA`); skybox uses `BlendEnable=0` with
+    // `GREATER_EQUAL`. Reject darken decals (`ZERO, SRC_COLOR`), additive glows,
+    // translucent non-writing passes (`GREATER_EQUAL` + `dwr=0` + `BlendEnable=1`),
+    // and depth-disabled fullscreen passes so they never pollute manifests or wipe id_rtv_.
+    ID3D11DepthStencilState* ds = nullptr;
+    UINT sref = 0;
+    c->OMGetDepthStencilState(&ds, &sref);
+    bool depth_ok = true;
+    bool depth_exact_or_write = true;
+    if (ds) {
+        D3D11_DEPTH_STENCIL_DESC dsd{};
+        ds->GetDesc(&dsd);
+        depth_ok = dsd.DepthEnable != FALSE &&
+                   dsd.DepthFunc != D3D11_COMPARISON_ALWAYS &&
+                   dsd.DepthFunc != D3D11_COMPARISON_NEVER;
+        depth_exact_or_write =
+            (dsd.DepthFunc == D3D11_COMPARISON_EQUAL) ||
+            (dsd.DepthWriteMask == D3D11_DEPTH_WRITE_MASK_ALL);
+        ds->Release();
+    }
+    if (!depth_ok || !depth_exact_or_write)
+        return false;
+
+    ID3D11BlendState* blend = nullptr;
+    float bf[4]{};
+    UINT sm = 0;
+    c->OMGetBlendState(&blend, bf, &sm);
+    bool blend_ok = true;
+    if (blend) {
+        D3D11_BLEND_DESC bd{};
+        blend->GetDesc(&bd);
+        const auto& rt0 = bd.RenderTarget[0];
+        if (rt0.BlendEnable != FALSE) {
+            const bool premul_over =
+                rt0.SrcBlend == D3D11_BLEND_ONE &&
+                rt0.DestBlend == D3D11_BLEND_INV_SRC_ALPHA &&
+                rt0.BlendOp == D3D11_BLEND_OP_ADD;
+            blend_ok = premul_over;
+        }
+        blend->Release();
+    }
+    return blend_ok;
 }
 
 template <class Fn>
@@ -3946,104 +4052,102 @@ void crypto_emit_draw_impl(ID3D11DeviceContext* c,
     if (gCryptoRegistry.overflow())
         return;
 
+    CryptoReentrancyGuard reentrancy_guard;
+    if (!is_opaque_depth_tested_draw(c))
+        return;
     ID3D11Device* device = nullptr;
     c->GetDevice(&device);
     if (!device)
         return;
 
-    if (!gCryptoAccum.ready() || gCryptoAccum.width() != gCryptoSceneW ||
-        gCryptoAccum.height() != gCryptoSceneH) {
-        if (!gCryptoAccum.prepare(device, gCryptoSceneW, gCryptoSceneH)) {
-            device->Release();
-            return;
-        }
-        gCryptoSampleBegun = false;
-    }
-
-    // C5 & H5: Only clear per-sample id_tex_ during draws; clear u_accum on Present
-    // inside crypto_deposit_sample(first_sample=true) so CS never runs mid-scene draw.
-    if (!gCryptoSampleBegun) {
-        gCryptoAccum.begin_sample(c);
-        gCryptoSampleBegun = true;
-    }
-
     ID3D11PixelShader* ps = nullptr;
-    c->PSGetShader(&ps, nullptr, nullptr);
-
-    // M1: Cache material hash & content tag as 16-byte PrivateData on the PS object
-    // once so steady-state draws perform zero heap allocations and zero DXBC re-hashing.
-    static constexpr GUID CryptoPsMetaKey = {
-        0x91e4c2a7u, 0x6b3du, 0x4f08u, {0xa2, 0x51, 0x7c, 0x90, 0x3e, 0x11, 0xd4, 0x6b}};
-    struct CryptoPsMeta {
-        std::uint32_t material_hash;
-        std::uint32_t has_dxbc;
-        std::uint64_t content_tag;
-    };
-    CryptoPsMeta ps_meta{};
-    bool have_meta = false;
-    if (ps) {
-        UINT msz = sizeof(ps_meta);
-        if (SUCCEEDED(ps->GetPrivateData(CryptoPsMetaKey, &msz, &ps_meta)) &&
-            msz == sizeof(ps_meta)) {
-            have_meta = true;
-        }
-    }
-    std::vector<unsigned char> ps_bytes;
-    if (ps && (!have_meta || !gCryptoAccum.has_cached_ps(ps, ps_meta.content_tag))) {
-        UINT sz = 0;
-        if (SUCCEEDED(ps->GetPrivateData(PixelBytesKey, &sz, nullptr)) && sz >= 36u &&
-            sz <= 1024u * 1024u) {
-            ps_bytes.resize(sz);
-            if (FAILED(ps->GetPrivateData(PixelBytesKey, &sz, ps_bytes.data())))
-                ps_bytes.clear();
-        }
-        if (!have_meta) {
-            if (!ps_bytes.empty()) {
-                ps_meta.material_hash = crypto::murmur3_32(ps_bytes.data(), ps_bytes.size(), 0u);
-                ps_meta.has_dxbc = 1u;
-                ps_meta.content_tag =
-                    (static_cast<std::uint64_t>(ps_meta.material_hash) << 32) |
-                    static_cast<std::uint64_t>(ps_bytes.size());
-            } else {
-                ps_meta.material_hash = static_cast<std::uint32_t>(
-                    reinterpret_cast<std::uintptr_t>(ps) & 0xFFFFFFFFu);
-                ps_meta.has_dxbc = 0u;
-                ps_meta.content_tag = reinterpret_cast<std::uintptr_t>(ps);
+    try {
+        if (!gCryptoAccum.ready() || gCryptoAccum.width() != gCryptoSceneW ||
+            gCryptoAccum.height() != gCryptoSceneH) {
+            if (!gCryptoAccum.prepare(device, gCryptoSceneW, gCryptoSceneH)) {
+                device->Release();
+                return;
             }
-            ps->SetPrivateData(CryptoPsMetaKey, sizeof(ps_meta), &ps_meta);
-            have_meta = true;
+            gCryptoSampleBegun = false;
         }
-    }
 
-    std::string hero_name, object_name, material_name;
-    resolve_crypto_identity(c, instances, first, ps, ps_bytes, hero_name, object_name,
-                            material_name);
-    if (have_meta) {
-        material_name = (ps_meta.has_dxbc ? "Mat/" : "Mat/ps_") +
-                        crypto::format_hash_8hex(ps_meta.material_hash);
-    }
-
-    const std::uint32_t uid =
-        gCryptoRegistry.register_triple(hero_name, object_name, material_name);
-    gCryptoUniqueIds.store(gCryptoRegistry.unique_count(), std::memory_order_relaxed);
-    if (gCryptoRegistry.overflow()) {
-        gCryptoOverflow.store(true, std::memory_order_release);
-        if (ps)
-            ps->Release();
-        device->Release();
-        return;
-    }
-
-    if (uid != 0u) {
-        crypto_dx11::DrawStateGuard guard;
-        gCryptoInDraw = true;
-        if (gCryptoAccum.bind_draw(device, c, uid, 1.0f, ps,
-                                   ps_bytes.empty() ? nullptr : ps_bytes.data(),
-                                   ps_bytes.size(), guard, ps_meta.content_tag)) {
-            reissue_draw();
+        // C5 & H5: Only clear per-sample id_tex_ during draws; clear u_accum on Present
+        // inside crypto_deposit_sample(first_sample=true) so CS never runs mid-scene draw.
+        if (!gCryptoSampleBegun) {
+            gCryptoAccum.begin_sample(c);
+            gCryptoSampleBegun = true;
         }
-        guard.restore();
-        gCryptoInDraw = false;
+
+        c->PSGetShader(&ps, nullptr, nullptr);
+
+        // M1: Cache material hash & content tag as 16-byte PrivateData on the PS object
+        // once so steady-state draws perform zero heap allocations and zero DXBC re-hashing.
+        static constexpr GUID CryptoPsMetaKey = {
+            0x91e4c2a7u, 0x6b3du, 0x4f08u, {0xa2, 0x51, 0x7c, 0x90, 0x3e, 0x11, 0xd4, 0x6b}};
+        struct CryptoPsMeta {
+            std::uint32_t material_hash;
+            std::uint32_t has_dxbc;
+            std::uint64_t content_tag;
+        };
+        CryptoPsMeta ps_meta{};
+        bool have_meta = false;
+        if (ps) {
+            UINT msz = sizeof(ps_meta);
+            if (SUCCEEDED(ps->GetPrivateData(CryptoPsMetaKey, &msz, &ps_meta)) &&
+                msz == sizeof(ps_meta)) {
+                have_meta = true;
+            }
+        }
+        std::vector<unsigned char> ps_bytes;
+        if (ps && (!have_meta || !gCryptoAccum.has_cached_ps(ps, ps_meta.content_tag))) {
+            UINT sz = 0;
+            if (SUCCEEDED(ps->GetPrivateData(PixelBytesKey, &sz, nullptr)) && sz >= 36u &&
+                sz <= 1024u * 1024u) {
+                ps_bytes.resize(sz);
+                if (FAILED(ps->GetPrivateData(PixelBytesKey, &sz, ps_bytes.data())))
+                    ps_bytes.clear();
+            }
+            if (!have_meta) {
+                if (!ps_bytes.empty()) {
+                    ps_meta.material_hash = crypto::murmur3_32(ps_bytes.data(), ps_bytes.size(), 0u);
+                    ps_meta.has_dxbc = 1u;
+                    ps_meta.content_tag =
+                        (static_cast<std::uint64_t>(ps_meta.material_hash) << 32) |
+                        static_cast<std::uint64_t>(ps_bytes.size());
+                } else {
+                    ps_meta.material_hash = static_cast<std::uint32_t>(
+                        reinterpret_cast<std::uintptr_t>(ps) & 0xFFFFFFFFu);
+                    ps_meta.has_dxbc = 0u;
+                    ps_meta.content_tag = reinterpret_cast<std::uintptr_t>(ps);
+                }
+                ps->SetPrivateData(CryptoPsMetaKey, sizeof(ps_meta), &ps_meta);
+                have_meta = true;
+            }
+        }
+
+        std::string hero_name, object_name, material_name;
+        resolve_crypto_identity(c, instances, first, ps, ps_bytes, hero_name, object_name,
+                                material_name);
+        if (have_meta) {
+            material_name = (ps_meta.has_dxbc ? "Mat/" : "Mat/ps_") +
+                            crypto::format_hash_8hex(ps_meta.material_hash);
+        }
+
+        const std::uint32_t uid =
+            gCryptoRegistry.register_triple(hero_name, object_name, material_name);
+        gCryptoUniqueIds.store(gCryptoRegistry.unique_count(), std::memory_order_relaxed);
+        if (gCryptoRegistry.overflow()) {
+            gCryptoOverflow.store(true, std::memory_order_release);
+        } else if (uid != 0u) {
+            crypto_dx11::DrawStateGuard guard;
+            if (gCryptoAccum.bind_draw(device, c, uid, 1.0f, ps,
+                                       ps_bytes.empty() ? nullptr : ps_bytes.data(),
+                                       ps_bytes.size(), guard, ps_meta.content_tag)) {
+                reissue_draw();
+            }
+            guard.restore();
+        }
+    } catch (...) {
     }
 
     if (ps)
@@ -4076,17 +4180,27 @@ void crypto_after_draw_instanced(ID3D11DeviceContext* c, unsigned n, unsigned in
     crypto_emit_draw_impl(c, instances, first, [&] { orig(c, n, instances, start, first); });
 }
 
+void crypto_after_draw_indirect(ID3D11DeviceContext* c, CryptoReissueFn reissue,
+                                void* user) noexcept {
+    if (!reissue)
+        return;
+    crypto_emit_draw_impl(c, 0u, 0u, [&] { reissue(user); });
+}
+
 bool crypto_deposit_sample(ID3D11Device* device, ID3D11DeviceContext* immediate,
                            float sample_weight, bool first_sample) noexcept {
     if (!gCryptoArmed.load(std::memory_order_acquire) || !device || !immediate)
         return false;
     std::lock_guard<std::mutex> lock(gCryptoMutex);
-    gCryptoSceneRtv = nullptr;
+    // Suppress OMSetRenderTargets hook re-entry into crypto_observe_om while we hold
+    // gCryptoMutex and unbind/restore render targets inside CsStateGuard.
+    CryptoReentrancyGuard reentrancy_guard;
+    gCryptoSceneDsvTex = nullptr;
     gCryptoOnSceneTarget = false;
     if (first_sample) {
         gCryptoSamplesDeposited = 0u;
     }
-    if (!gCryptoAccum.ready() || !gCryptoSampleBegun) {
+    if (!gCryptoAccum.ready()) {
         gCryptoSampleBegun = false;
         return false;
     }
@@ -4098,6 +4212,11 @@ bool crypto_deposit_sample(ID3D11Device* device, ID3D11DeviceContext* immediate,
             return false;
         }
     }
+    if (!gCryptoSampleBegun) {
+        // Valid all-sky / zero-draw sub-sample: contributes 0 ID coverage.
+        ++gCryptoSamplesDeposited;
+        return true;
+    }
     const bool ok = gCryptoAccum.deposit_sample(immediate, sample_weight);
     gCryptoSampleBegun = false;
     if (ok)
@@ -4108,7 +4227,7 @@ bool crypto_deposit_sample(ID3D11Device* device, ID3D11DeviceContext* immediate,
 void crypto_end_frame() noexcept {
     std::lock_guard<std::mutex> lock(gCryptoMutex);
     gCryptoSampleBegun = false;
-    gCryptoSceneRtv = nullptr;
+    gCryptoSceneDsvTex = nullptr;
     gCryptoOnSceneTarget = false;
 }
 
@@ -4119,6 +4238,7 @@ bool crypto_resolve_frame(ID3D11Device* device, ID3D11DeviceContext* immediate,
     if (!gCryptoArmed.load(std::memory_order_acquire) || !device || !immediate)
         return false;
     std::lock_guard<std::mutex> lock(gCryptoMutex);
+    CryptoReentrancyGuard reentrancy_guard;
     out.width = gCryptoAccum.width();
     out.height = gCryptoAccum.height();
     out.unique_ids = gCryptoRegistry.unique_count();
@@ -4128,39 +4248,43 @@ bool crypto_resolve_frame(ID3D11Device* device, ID3D11DeviceContext* immediate,
     gCryptoOverflow.store(out.overflow, std::memory_order_release);
 
     bool ok = false;
-    if (!out.overflow && gCryptoAccum.ready() && gCryptoSamplesDeposited > 0u) {
-        struct LayerReq {
-            std::uint32_t bit;
-            crypto::LayerKind kind;
-        };
-        const LayerReq reqs[3] = {
-            {aov::kMaskCryptoHero, crypto::LayerKind::Hero},
-            {aov::kMaskCryptoObject, crypto::LayerKind::Object},
-            {aov::kMaskCryptoMaterial, crypto::LayerKind::Material},
-        };
-        ok = true;
-        for (const auto& req : reqs) {
-            if ((layer_mask & req.bit) == 0u)
-                continue;
-            crypto::LayerFrame lf{};
-            const auto lut = gCryptoRegistry.build_uid_lut(req.kind);
-            if (!gCryptoAccum.resolve_layer(immediate, req.kind, lut, total_weight, lf)) {
-                ok = false;
-                break;
+    try {
+        if (!out.overflow && gCryptoAccum.ready() && gCryptoSamplesDeposited > 0u) {
+            struct LayerReq {
+                std::uint32_t bit;
+                crypto::LayerKind kind;
+            };
+            const LayerReq reqs[3] = {
+                {aov::kMaskCryptoHero, crypto::LayerKind::Hero},
+                {aov::kMaskCryptoObject, crypto::LayerKind::Object},
+                {aov::kMaskCryptoMaterial, crypto::LayerKind::Material},
+            };
+            ok = true;
+            for (const auto& req : reqs) {
+                if ((layer_mask & req.bit) == 0u)
+                    continue;
+                crypto::LayerFrame lf{};
+                const auto lut = gCryptoRegistry.build_uid_lut(req.kind);
+                if (!gCryptoAccum.resolve_layer(immediate, req.kind, lut, total_weight, lf)) {
+                    ok = false;
+                    break;
+                }
+                lf.manifest_json = gCryptoRegistry.build_manifest_json(req.kind);
+                lf.metadata = gCryptoRegistry.build_exr_metadata(req.kind);
+                out.layers.push_back(std::move(lf));
             }
-            lf.manifest_json = gCryptoRegistry.build_manifest_json(req.kind);
-            lf.metadata = gCryptoRegistry.build_exr_metadata(req.kind);
-            out.layers.push_back(std::move(lf));
+            if (out.layers.empty())
+                ok = false;
         }
-        if (out.layers.empty())
-            ok = false;
+    } catch (...) {
+        ok = false;
     }
 
     // Reset per-frame registry & accumulator counters (keeps session HandleGenerationTracker!).
     gCryptoRegistry.reset_frame();
     gCryptoSamplesDeposited = 0u;
     gCryptoSampleBegun = false;
-    gCryptoSceneRtv = nullptr;
+    gCryptoSceneDsvTex = nullptr;
     gCryptoOnSceneTarget = false;
     return ok && !out.overflow;
 }
@@ -4168,7 +4292,7 @@ bool crypto_resolve_frame(ID3D11Device* device, ID3D11DeviceContext* immediate,
 void crypto_reset_resources() noexcept {
     std::lock_guard<std::mutex> lock(gCryptoMutex);
     gCryptoAccum.release();
-    gCryptoSceneRtv = nullptr;
+    gCryptoSceneDsvTex = nullptr;
     gCryptoSceneW = 0;
     gCryptoSceneH = 0;
     gCryptoOnSceneTarget = false;

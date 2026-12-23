@@ -494,6 +494,83 @@ int main() {
     CHECK(hidingActive.load() && hidden_handle() == 0x55);
     set_hidden_handle(0, 4);
     CHECK(!hidingActive.load());
+    // Regression test for live build 6947 0xC0000409 crash: OMSetRenderTargets hook
+    // re-entering crypto_observe_om while gCryptoMutex is held on the same thread
+    // (for example during crypto_deposit_sample's CsStateGuard OM unbind/restore)
+    // must never deadlock or throw std::system_error out of noexcept.
+    {
+        D3D11_TEXTURE2D_DESC hdr_desc{};
+        hdr_desc.Width = 320;
+        hdr_desc.Height = 180;
+        hdr_desc.MipLevels = 1;
+        hdr_desc.ArraySize = 1;
+        hdr_desc.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+        hdr_desc.SampleDesc = {1, 0};
+        hdr_desc.Usage = D3D11_USAGE_DEFAULT;
+        hdr_desc.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+        Microsoft::WRL::ComPtr<ID3D11Texture2D> hdr_tex;
+        Microsoft::WRL::ComPtr<ID3D11RenderTargetView> hdr_rtv;
+        CHECK(SUCCEEDED(device->CreateTexture2D(&hdr_desc, nullptr, &hdr_tex)));
+        CHECK(SUCCEEDED(device->CreateRenderTargetView(hdr_tex.Get(), nullptr, &hdr_rtv)));
+
+        D3D11_TEXTURE2D_DESC dsv_desc = hdr_desc;
+        dsv_desc.Format = DXGI_FORMAT_D32_FLOAT;
+        dsv_desc.BindFlags = D3D11_BIND_DEPTH_STENCIL;
+        Microsoft::WRL::ComPtr<ID3D11Texture2D> dsv_tex;
+        Microsoft::WRL::ComPtr<ID3D11DepthStencilView> dsv_view;
+        CHECK(SUCCEEDED(device->CreateTexture2D(&dsv_desc, nullptr, &dsv_tex)));
+        constexpr char kSceneDsvName[] = "scratchrendertarget_1_320x180_14_1.vtex";
+        CHECK(SUCCEEDED(dsv_tex->SetPrivateData(WKPDID_D3DDebugObjectName,
+                                                sizeof(kSceneDsvName) - 1, kSceneDsvName)));
+        CHECK(SUCCEEDED(device->CreateDepthStencilView(dsv_tex.Get(), nullptr, &dsv_view)));
+
+        crypto_set_armed(true, dolly::aov::kMaskCryptoAny);
+        ID3D11RenderTargetView* rtvs[1] = {hdr_rtv.Get()};
+        crypto_observe_om(context.Get(), 1u, rtvs, dsv_view.Get());
+        CHECK(gCryptoOnSceneTarget);
+
+        // Source 2 hybrid deferred + forward regression: 3-4 MRT G-buffer
+        // (R10G10B10A2_TYPELESS) sharing the verified scene DSV must activate
+        // Cryptomatte, while 1-RTV non-HDR Z-prepass on the same DSV must not.
+        D3D11_TEXTURE2D_DESC gb_desc = hdr_desc;
+        gb_desc.Format = DXGI_FORMAT_R10G10B10A2_TYPELESS;
+        D3D11_RENDER_TARGET_VIEW_DESC gb_rtv_desc{};
+        gb_rtv_desc.Format = DXGI_FORMAT_R10G10B10A2_UNORM;
+        gb_rtv_desc.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D;
+        Microsoft::WRL::ComPtr<ID3D11Texture2D> gb_tex[4];
+        Microsoft::WRL::ComPtr<ID3D11RenderTargetView> gb_rtv[4];
+        ID3D11RenderTargetView* gb_ptrs[4]{};
+        for (int g = 0; g < 4; ++g) {
+            CHECK(SUCCEEDED(device->CreateTexture2D(&gb_desc, nullptr, &gb_tex[g])));
+            CHECK(SUCCEEDED(device->CreateRenderTargetView(gb_tex[g].Get(), &gb_rtv_desc, &gb_rtv[g])));
+            gb_ptrs[g] = gb_rtv[g].Get();
+        }
+        crypto_observe_om(context.Get(), 1u, gb_ptrs, dsv_view.Get());
+        CHECK(!gCryptoOnSceneTarget);
+        crypto_observe_om(context.Get(), 4u, gb_ptrs, dsv_view.Get());
+        CHECK(gCryptoOnSceneTarget);
+        crypto_observe_om(context.Get(), 1u, rtvs, dsv_view.Get());
+        CHECK(gCryptoOnSceneTarget);
+        // OMSetRenderTargetsAndUnorderedAccessViews with KEEP_RENDER_TARGETS_AND_DEPTH_STENCIL
+        // must preserve the active scene target state instead of disabling Cryptomatte mid-pass.
+        crypto_observe_om(context.Get(), D3D11_KEEP_RENDER_TARGETS_AND_DEPTH_STENCIL, nullptr,
+                          nullptr);
+        CHECK(gCryptoOnSceneTarget);
+        {
+            // Simulate OMSetRenderTargets hook re-entering while gCryptoMutex is held.
+            std::lock_guard<std::mutex> lock(gCryptoMutex);
+            crypto_observe_om(context.Get(), 0u, nullptr, nullptr);
+            crypto_observe_om(context.Get(), 1u, rtvs, dsv_view.Get());
+        }
+        // Exercise full draw -> deposit (including empty sub-sample) -> resolve cycle.
+        CHECK(gCryptoAccum.prepare(device.Get(), 320u, 180u));
+        CHECK(crypto_deposit_sample(device.Get(), context.Get(), 1.0f, true));
+        dolly::crypto::CapturedFrame cf{};
+        CHECK(crypto_resolve_frame(device.Get(), context.Get(),
+                                   dolly::aov::kMaskCryptoObject, 1.0f, cf));
+        CHECK(cf.valid() && cf.layers.size() == 1u);
+        crypto_set_armed(false, 0u);
+    }
     armed=false;
     std::puts("PASS actual capture owner: 1024 draws/128 proof slots, exact GPU verification, redirect barrier, mismatch retained, pool released.");
 }

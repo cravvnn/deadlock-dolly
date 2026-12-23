@@ -10344,7 +10344,7 @@
     },
     {
       "path": "native/include/dolly_crypto_dx11.hpp",
-      "sha256": "a05256443ce23c5b12d35002c369036d7e65d9993deb3b4feafe484ec2f972c9",
+      "sha256": "99e01c2db5c2d62ce1bddca3a1a57de3dd3fd54b398e23e3510bd2b965ed6456",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L02",
       "disposition": "native owner/delegated contract open",
@@ -11245,7 +11245,7 @@
     },
     {
       "path": "native/include/dolly_player_capture.hpp",
-      "sha256": "8099cb9ea0f52aad46ce36a369af95ea7bcea04d9bbc12d387acb7ae9d354dfd",
+      "sha256": "9c7499af2dc64fe7ec316677a9e8a91e162b00428104c968cc5c362920c20ec7",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L02",
       "disposition": "native owner/delegated contract open",
@@ -11295,7 +11295,7 @@
     },
     {
       "path": "native/include/dolly_player_material_matte.hpp",
-      "sha256": "7de9534c38848373e87771814d15ae5236f5cc0b7686ceb5916e69497ffbdb18",
+      "sha256": "581955ece0537137f732a8f67bbaba54d7f7d4553628f4fcf6c60d5522251e72",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L02",
       "disposition": "native owner/delegated contract open",
@@ -14913,7 +14913,7 @@
     },
     {
       "path": "native/src/dolly_crypto_dx11.cpp",
-      "sha256": "efdfd69e5bda2dab21efa28079018ab2d1bb3a98bfdc3dc0cf5a22cca615360e",
+      "sha256": "8c0293a06697209e4f5f79da143866957fa80ee57c5f485a8d2c0682ebd97c57",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L02",
       "disposition": "native owner/delegated contract open",
@@ -15095,7 +15095,7 @@
     },
     {
       "path": "native/src/dolly_depth_hooks_win.cpp",
-      "sha256": "1f6bca5ad75a6723a3f71b37c2bc659234360541fe122d5e25299a04da82f60f",
+      "sha256": "8d8ae22cded47acf63823818ff27e2036c0086bff78b7c0ee601bd9d0a02e876",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L02",
       "disposition": "native owner/delegated contract open",
@@ -16042,7 +16042,7 @@
     },
     {
       "path": "native/src/dolly_player_capture.cpp",
-      "sha256": "81e6d55ebff87edc5ba244ffb9a39e9924146b9449b6a01701a9f0c6d0dcc964",
+      "sha256": "817b7e7cd5bad355826dd1de30b89ec2df02021ca4f455ff2e35bb32fa347b96",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L02",
       "disposition": "native owner/delegated contract open",
@@ -20751,7 +20751,7 @@
         "native/src/CaptureFailure.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "81e6d55ebff87edc5ba244ffb9a39e9924146b9449b6a01701a9f0c6d0dcc964"
+      "owner_utf8_lf_sha256": "817b7e7cd5bad355826dd1de30b89ec2df02021ca4f455ff2e35bb32fa347b96"
     },
     "native/src/CryptomatteIdMap.tla": {
       "path": "native/src/dolly_crypto_dx11.cpp",
@@ -20760,7 +20760,7 @@
         "native/src/CryptomatteIdMap.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "efdfd69e5bda2dab21efa28079018ab2d1bb3a98bfdc3dc0cf5a22cca615360e"
+      "owner_utf8_lf_sha256": "8c0293a06697209e4f5f79da143866957fa80ee57c5f485a8d2c0682ebd97c57"
     },
     "native/src/DrawProof.tla": {
       "path": "native/src/dolly_player_capture.cpp",
@@ -20769,7 +20769,7 @@
         "native/src/DrawProof.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "81e6d55ebff87edc5ba244ffb9a39e9924146b9449b6a01701a9f0c6d0dcc964"
+      "owner_utf8_lf_sha256": "817b7e7cd5bad355826dd1de30b89ec2df02021ca4f455ff2e35bb32fa347b96"
     },
     "native/src/HdrTapLifecycle.tla": {
       "path": "native/src/dolly_hdr_tap_win.cpp",
@@ -20806,7 +20806,7 @@
         "native/src/PlayerCaptureRingCadence.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "81e6d55ebff87edc5ba244ffb9a39e9924146b9449b6a01701a9f0c6d0dcc964"
+      "owner_utf8_lf_sha256": "817b7e7cd5bad355826dd1de30b89ec2df02021ca4f455ff2e35bb32fa347b96"
     },
     "native/src/VideoCompleteness.tla": {
       "path": "native/src/dolly_video_win.cpp",

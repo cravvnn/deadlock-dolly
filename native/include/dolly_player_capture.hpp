@@ -110,6 +110,9 @@ void crypto_after_draw_indexed_instanced(ID3D11DeviceContext* c, unsigned n, uns
                                          IndexedOriginal orig) noexcept;
 void crypto_after_draw_instanced(ID3D11DeviceContext* c, unsigned n, unsigned instances,
                                  unsigned start, unsigned first, DrawInstancedOrig orig) noexcept;
+using CryptoReissueFn = void (*)(void* user) noexcept;
+void crypto_after_draw_indirect(ID3D11DeviceContext* c, CryptoReissueFn reissue,
+                                void* user) noexcept;
 bool crypto_deposit_sample(ID3D11Device* device, ID3D11DeviceContext* immediate,
                            float sample_weight, bool first_sample) noexcept;
 bool crypto_resolve_frame(ID3D11Device* device, ID3D11DeviceContext* immediate,

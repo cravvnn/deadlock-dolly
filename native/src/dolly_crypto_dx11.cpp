@@ -260,7 +260,15 @@ float4 CryptoSolidPS() : SV_Target0 {
 void DrawStateGuard::restore() noexcept {
     if (!active || !ctx)
         return;
-    ctx->OMSetRenderTargets(8u, prev_rtvs, prev_dsv);
+    if (has_om_uav && uav_start < 8u) {
+        UINT keep_counts[8] = {UINT(-1), UINT(-1), UINT(-1), UINT(-1),
+                               UINT(-1), UINT(-1), UINT(-1), UINT(-1)};
+        ctx->OMSetRenderTargetsAndUnorderedAccessViews(
+            uav_start, prev_rtvs, prev_dsv, uav_start, 8u - uav_start, &prev_uavs[uav_start],
+            keep_counts);
+    } else {
+        ctx->OMSetRenderTargets(8u, prev_rtvs, prev_dsv);
+    }
     ctx->OMSetDepthStencilState(prev_ds, prev_stencil_ref);
     ctx->OMSetBlendState(prev_blend, prev_blend_factor, prev_sample_mask);
     ctx->PSSetShader(prev_ps, nullptr, 0u);
@@ -268,12 +276,16 @@ void DrawStateGuard::restore() noexcept {
 
     for (auto*& rtv : prev_rtvs)
         safe_release(rtv);
+    for (auto*& uav : prev_uavs)
+        safe_release(uav);
     safe_release(prev_dsv);
     safe_release(prev_ds);
     safe_release(prev_blend);
     safe_release(prev_ps);
     safe_release(prev_cb);
     ctx = nullptr;
+    uav_start = 8u;
+    has_om_uav = false;
     active = false;
 }
 
@@ -494,6 +506,7 @@ bool Accumulator::prepare(ID3D11Device* device,
     };
     if (!make_ds(true, D3D11_COMPARISON_GREATER_EQUAL, &ds_greater_eq_) ||
         !make_ds(true, D3D11_COMPARISON_LESS_EQUAL, &ds_less_eq_) ||
+        !make_ds(true, D3D11_COMPARISON_EQUAL, &ds_equal_) ||
         !make_ds(false, D3D11_COMPARISON_ALWAYS, &ds_disabled_)) {
         set_error("Failed creating Cryptomatte depth-stencil states");
         release();
@@ -515,6 +528,7 @@ void Accumulator::release() noexcept {
     ps_cache_.clear();
 
     safe_release(ds_disabled_);
+    safe_release(ds_equal_);
     safe_release(ds_less_eq_);
     safe_release(ds_greater_eq_);
     safe_release(opaque_blend_);
@@ -617,6 +631,14 @@ ID3D11PixelShader* Accumulator::resolve_patched_ps(ID3D11Device* device,
         ps_cache_.erase(victim);
     }
 
+    if (!player_capture::dxbc_ps_needs_custom_ps(ps_bytes, ps_size)) {
+        CachedPs entry{};
+        entry.tag = ps_tag;
+        entry.valid = false;
+        ps_cache_.emplace(key, entry);
+        return solid_ps_;
+    }
+
     UINT chosen_slot = 0u;
     const auto patched = player_capture::material_crypto_id(ps_bytes, ps_size, chosen_slot);
     CachedPs entry{};
@@ -650,25 +672,96 @@ bool Accumulator::bind_draw(ID3D11Device* device,
     if (!ready_ || !device || !ctx || uid == 0u || uid > crypto::kMaxUniqueIds)
         return false;
 
-    // H5: Never clobber OM-bound UAVs from compute/OIT passes.
-    ID3D11UnorderedAccessView* om_uavs[8]{};
-    ctx->OMGetRenderTargetsAndUnorderedAccessViews(0u, nullptr, nullptr, 0u, 8u, om_uavs);
-    bool has_om_uav = false;
-    for (auto*& u : om_uavs) {
-        if (u) {
-            has_om_uav = true;
-            u->Release();
-            u = nullptr;
+    guard.ctx = ctx;
+    guard.has_om_uav = false;
+    guard.uav_start = 8u;
+    ctx->OMGetRenderTargetsAndUnorderedAccessViews(8u, guard.prev_rtvs, &guard.prev_dsv, 0u, 8u,
+                                                   guard.prev_uavs);
+    unsigned highest_rtv = 0u;
+    for (unsigned i = 0u; i < 8u; ++i) {
+        if (guard.prev_rtvs[i])
+            highest_rtv = i + 1u;
+        if (guard.prev_uavs[i]) {
+            if (!guard.has_om_uav) {
+                guard.has_om_uav = true;
+                guard.uav_start = i;
+            }
         }
     }
-    if (has_om_uav)
-        return false;
-
-    guard.ctx = ctx;
-    ctx->OMGetRenderTargets(8u, guard.prev_rtvs, &guard.prev_dsv);
+    if (guard.has_om_uav && guard.uav_start < highest_rtv) {
+        guard.uav_start = highest_rtv;
+    }
     ctx->OMGetDepthStencilState(&guard.prev_ds, &guard.prev_stencil_ref);
     ctx->OMGetBlendState(&guard.prev_blend, guard.prev_blend_factor, &guard.prev_sample_mask);
     ctx->PSGetShader(&guard.prev_ps, nullptr, nullptr);
+
+    auto release_unmodified = [&]() noexcept {
+        for (auto*& rtv : guard.prev_rtvs)
+            safe_release(rtv);
+        for (auto*& uav : guard.prev_uavs)
+            safe_release(uav);
+        safe_release(guard.prev_dsv);
+        safe_release(guard.prev_ds);
+        safe_release(guard.prev_blend);
+        safe_release(guard.prev_ps);
+        safe_release(guard.prev_cb);
+        guard.ctx = nullptr;
+        guard.uav_start = 8u;
+        guard.has_om_uav = false;
+        guard.active = false;
+    };
+
+    // Match the game's active depth test direction (reversed-Z, Z-prepass EQUAL, or standard-Z)
+    // while strictly disabling depth writes so game depth is never mutated.
+    ID3D11DepthStencilState* use_ds = ds_greater_eq_;
+    bool depth_exact_or_write = true;
+    if (!guard.prev_dsv) {
+        use_ds = ds_disabled_;
+    } else if (guard.prev_ds) {
+        D3D11_DEPTH_STENCIL_DESC dsd{};
+        guard.prev_ds->GetDesc(&dsd);
+        if (!dsd.DepthEnable || dsd.DepthFunc == D3D11_COMPARISON_ALWAYS ||
+            dsd.DepthFunc == D3D11_COMPARISON_NEVER) {
+            release_unmodified();
+            return false;
+        }
+        depth_exact_or_write =
+            (dsd.DepthFunc == D3D11_COMPARISON_EQUAL) ||
+            (dsd.DepthWriteMask == D3D11_DEPTH_WRITE_MASK_ALL);
+        if (!depth_exact_or_write) {
+            // Skip depth-read-only non-EQUAL draws (e.g. skybox GREATER_EQUAL + dwr=0)
+            // so sky remains clean background ID=0 while opaque G-buffer (dwr=1) and
+            // Z-prepass-matched (EQUAL) geometry both rasterize into id_rtv_.
+            release_unmodified();
+            return false;
+        }
+        if (dsd.DepthFunc == D3D11_COMPARISON_EQUAL) {
+            use_ds = ds_equal_;
+        } else if (dsd.DepthFunc == D3D11_COMPARISON_LESS ||
+                   dsd.DepthFunc == D3D11_COMPARISON_LESS_EQUAL) {
+            use_ds = ds_less_eq_;
+        } else {
+            use_ds = ds_greater_eq_;
+        }
+    }
+
+    // Reject darken decals, additive VFX, and non-Z-prepass translucent passes while
+    // accepting Source 2's Z-prepass opaque premultiplied-over (`ONE, INV_SRC_ALPHA`).
+    if (guard.prev_blend) {
+        D3D11_BLEND_DESC bd{};
+        guard.prev_blend->GetDesc(&bd);
+        const auto& rt0 = bd.RenderTarget[0];
+        if (rt0.BlendEnable != FALSE) {
+            const bool premul_over =
+                rt0.SrcBlend == D3D11_BLEND_ONE &&
+                rt0.DestBlend == D3D11_BLEND_INV_SRC_ALPHA &&
+                rt0.BlendOp == D3D11_BLEND_OP_ADD;
+            if (!premul_over) {
+                release_unmodified();
+                return false;
+            }
+        }
+    }
 
     UINT cb_slot = 0u;
     ID3D11PixelShader* use_ps =
@@ -687,24 +780,6 @@ bool Accumulator::bind_draw(ID3D11Device* device,
     cb.weight = std::isfinite(weight) && weight > 0.0f ? weight : 1.0f;
     std::memcpy(mapped.pData, &cb, sizeof(cb));
     ctx->Unmap(draw_cb_, 0);
-
-    // Match the game's active depth test direction (reversed-Z vs standard-Z)
-    // while strictly disabling depth writes so game depth is never mutated.
-    ID3D11DepthStencilState* use_ds = ds_greater_eq_;
-    if (!guard.prev_dsv) {
-        use_ds = ds_disabled_;
-    } else if (guard.prev_ds) {
-        D3D11_DEPTH_STENCIL_DESC dsd{};
-        guard.prev_ds->GetDesc(&dsd);
-        if (!dsd.DepthEnable) {
-            use_ds = ds_disabled_;
-        } else if (dsd.DepthFunc == D3D11_COMPARISON_LESS ||
-                   dsd.DepthFunc == D3D11_COMPARISON_LESS_EQUAL) {
-            use_ds = ds_less_eq_;
-        } else {
-            use_ds = ds_greater_eq_;
-        }
-    }
 
     ID3D11RenderTargetView* rtv = id_rtv_;
     ctx->OMSetRenderTargets(1u, &rtv, guard.prev_dsv);
