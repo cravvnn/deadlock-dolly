@@ -1,0 +1,193 @@
+namespace dolly_core.speed
+
+/// SMOOTH_STEPS is how many straight pieces a smooth segment is drawn and timed with.
+priv const SMOOTH_STEPS: u64 = 16
+
+/// AddedKey says where add_key put a speed.
+@derive(Copy, Eq)
+pub struct AddedKey {
+    /// index is the key's position in the list.
+    pub index: u64,
+    /// changed is false when the key already had that speed.
+    pub changed: bool,
+}
+
+/// SpeedCurve is a shot's speed over time. Its keys are always valid, and no keys means normal speed.
+/// A failed edit leaves the curve as it was.
+@derive(Eq)
+pub struct SpeedCurve {
+    /// keys holds the speed keys in time order.
+    priv keys: Vec<SpeedKey>,
+}
+
+/// new returns a curve without keys.
+pub fn SpeedCurve.new() -> SpeedCurve { SpeedCurve { keys: [] } }
+
+/// from_keys checks the keys and returns their curve.
+pub fn SpeedCurve.from_keys(move keys: Vec<SpeedKey>) -> SpeedCurve fails { SpeedError } {
+    check_keys(keys)?
+    SpeedCurve { keys: move keys }
+}
+
+/// keys_view returns the speed keys in time order.
+pub fn SpeedCurve.keys_view(c: SpeedCurve) -> [SpeedKey] { c.keys.view_of() }
+
+/// points returns the (time, speed) corners of the curve from the shot's start to at least `duration`.
+pub fn SpeedCurve.points(c: SpeedCurve, duration: f64) -> Vec<(f64, f64)> {
+    // Without keys the shot plays at normal speed.
+    if c.keys.len() == 0 { return [(0.0, 1.0), (duration, 1.0)] }
+
+    // The first key's speed also covers the time before it.
+    let points: Vec<(f64, f64)> = []
+    if c.keys[0].time_s > 0.0 { points.push((0.0, c.keys[0].speed)) }
+    for i in 1..c.keys.len() { push_segment(mut points, c.keys[i - 1], c.keys[i]) }
+
+    // The last key's speed covers the rest.
+    let last = c.keys[c.keys.len() - 1]
+    points.push((last.time_s, last.speed))
+    if last.time_s < duration { points.push((duration, last.speed)) }
+    points
+}
+
+/// compile returns the time map for a shot length and a global speed.
+/// A length that is not a positive number falls back to the last key's time.
+pub fn SpeedCurve.compile(c: SpeedCurve, duration: f64, gain: f64 = 1.0) -> SpeedMap fails { SpeedError } {
+    check_gain(gain)?
+    let length = if std.f64.is_finite(duration) && duration > 0.0 { duration } else { dolly_core.greater(KEY_GAP, c.last_time()) }
+    build_map(c.points(length), length, gain)
+}
+
+/// out_duration returns the length of the rendered video in seconds.
+pub fn SpeedCurve.out_duration(c: SpeedCurve, duration: f64, gain: f64 = 1.0) -> f64 fails { SpeedError } {
+    check_gain(gain)?
+    if c.keys.len() == 0 { duration / gain } else { c.compile(duration, gain)?.out_seconds() }
+}
+
+/// window_seconds returns the output time between two shot times.
+pub fn SpeedCurve.window_seconds(c: SpeedCurve, duration: f64, t0: f64, t1: f64, gain: f64 = 1.0) -> f64 fails { SpeedError } {
+    check_gain(gain)?
+    if c.keys.len() == 0 { return (t1 - t0) / gain }
+    let map = c.compile(duration, gain)?
+    map.out_time(t1) - map.out_time(t0)
+}
+
+/// value_at returns the authored speed at a shot time.
+pub fn SpeedCurve.value_at(c: SpeedCurve, duration: f64, time_s: f64) -> f64 {
+    if c.keys.len() == 0 { return 1.0 }
+    let length = dolly_core.greater(dolly_core.greater(dolly_core.greater(duration, time_s), c.last_time()), KEY_GAP)
+    build_map(c.points(length), length, 1.0).speed_at(time_s)
+}
+
+/// add_key sets the speed at a time, or keeps the curve's own speed there when `speed` is none.
+/// A key already at that time takes the speed and keeps its ease.
+pub fn SpeedCurve.add_key(
+    mut c: SpeedCurve, duration: f64, time_s: f64, speed: Option<f64> = .None, ease: SpeedEase = .Smooth,
+) -> AddedKey fails { SpeedError } {
+    // Round and limit the new key.
+    let time = authored_time(time_s)?
+    let value = authored_speed(speed ?? c.value_at(duration, time))?
+    let index: u64 = 0
+
+    // Change a key that is already there.
+    for i in 0..c.keys.len() {
+        let key = c.keys[i]
+        if std.f64.abs(key.time_s - time) < KEY_GAP - SLACK {
+            if key.speed == value { return AddedKey { index: i, changed: false } }
+            c.replace_key(i, SpeedKey { speed: value, ..key })?
+            return AddedKey { index: i, changed: true }
+        }
+        if key.time_s <= time { index = i + 1 }
+    }
+
+    // Otherwise put a new key in time order.
+    let keys = c.keys.view_of()[..index].to_vec()
+    keys.push(SpeedKey { time_s: time, speed: value, ease })
+    for key in c.keys.view_of()[index..] { keys.push(key) }
+    check_keys(keys)?
+    c.keys = move keys
+    AddedKey { index, changed: true }
+}
+
+/// edit_key moves a key without passing its neighbours and says whether it changed.
+pub fn SpeedCurve.edit_key(mut c: SpeedCurve, index: u64, time_s: f64, speed: f64) -> bool fails { SpeedError } {
+    // Find the room between the neighbours.
+    let key = c.key_at(index)?
+    let low = if index > 0 { c.keys[index - 1].time_s + KEY_GAP } else { 0.0 }
+    let high = if index + 1 < c.keys.len() { c.keys[index + 1].time_s - KEY_GAP } else { TIME_LIMIT }
+
+    // Move the key within it.
+    let time = round_to_4(dolly_core.bound(authored_time(time_s)?, low, high))
+    let moved = SpeedKey { time_s: time, speed: authored_speed(speed)?, ease: key.ease }
+    if moved == key { return false }
+    c.replace_key(index, moved)?
+    true
+}
+
+/// set_ease changes how the speed leaves a key and says whether it changed.
+pub fn SpeedCurve.set_ease(mut c: SpeedCurve, index: u64, ease: SpeedEase) -> bool fails { SpeedError } {
+    let key = c.key_at(index)?
+    if key.ease == ease { return false }
+    c.replace_key(index, SpeedKey { ease, ..key })?
+    true
+}
+
+/// delete_key removes a key.
+pub fn SpeedCurve.delete_key(mut c: SpeedCurve, index: u64) fails { SpeedError } {
+    let _ = c.keys.try_remove(index) ?? { fail SpeedError.NoSuchKey }
+}
+
+/// reset removes every key and says whether there were any.
+pub fn SpeedCurve.reset(mut c: SpeedCurve) -> bool {
+    let changed = c.keys.len() > 0
+    c.keys.clear()
+    changed
+}
+
+/// last_time returns the last key's time, or 0 without keys.
+priv fn SpeedCurve.last_time(c: SpeedCurve) -> f64 { if c.keys.len() == 0 { 0.0 } else { c.keys[c.keys.len() - 1].time_s } }
+
+/// key_at returns a key and fails when the index names none.
+priv fn SpeedCurve.key_at(c: SpeedCurve, index: u64) -> SpeedKey fails { SpeedError } {
+    if index >= c.keys.len() { fail SpeedError.NoSuchKey }
+    c.keys[index]
+}
+
+/// replace_key swaps in a new key when the curve stays valid with it.
+priv fn SpeedCurve.replace_key(mut c: SpeedCurve, index: u64, key: SpeedKey) fails { SpeedError } {
+    let keys = c.keys.clone()
+    keys[index] = key
+    check_keys(keys)?
+    c.keys = move keys
+}
+
+/// check_gain fails unless the global speed is a positive number.
+priv fn check_gain(gain: f64) fails { SpeedError } {
+    if !std.f64.is_finite(gain) || gain <= 0.0 { fail SpeedError.InvalidGain }
+}
+
+/// push_segment appends the corners from key `a` up to but not including key `b`.
+priv fn push_segment(mut points: Vec<(f64, f64)>, a: SpeedKey, b: SpeedKey) {
+    points.push((a.time_s, a.speed))
+    match a.ease {
+        .Linear => {},
+        .Step => { points.push((b.time_s, a.speed)) },
+        .Smooth => {
+            for j in 1..SMOOTH_STEPS {
+                let u = j.to_f64() / SMOOTH_STEPS.to_f64()
+                points.push((a.time_s + (b.time_s - a.time_s) * u, a.speed + (b.speed - a.speed) * (u * u * (3.0 - 2.0 * u))))
+            }
+        },
+    }
+}
+
+/// format_seconds writes a video length such as "17.8 s", or "2:05" from 100 seconds up.
+pub fn format_seconds(seconds: f64) -> str {
+    // Short lengths keep a decimal.
+    if seconds < 100.0 { return "${std.text.fmt_f64_fixed_ties_even(seconds, 1)} s" }
+
+    // Longer ones read as minutes and seconds.
+    let whole = std.f64.round_ties_even(seconds).to_u64()
+    let rest = whole % 60
+    let pad = if rest < 10 { "0" } else { "" }
+    "${whole / 60}:$pad$rest"
+}

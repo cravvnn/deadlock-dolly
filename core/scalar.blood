@@ -1,16 +1,16 @@
 namespace dolly_core
 
 /// greater returns the larger value, keeping `a` on a tie or when either is NaN.
-priv fn greater(a: f64, b: f64) -> f64 { if b > a { b } else { a } }
+pub fn greater(a: f64, b: f64) -> f64 { if b > a { b } else { a } }
 
 /// lesser returns the smaller value, keeping `a` on a tie or when either is NaN.
-priv fn lesser(a: f64, b: f64) -> f64 { if b < a { b } else { a } }
+pub fn lesser(a: f64, b: f64) -> f64 { if b < a { b } else { a } }
 
 /// bound raises `value` to `lo`, then lowers it to `hi`, so `hi` wins when the limits cross.
-priv fn bound(value: f64, lo: f64, hi: f64) -> f64 { lesser(greater(value, lo), hi) }
+pub fn bound(value: f64, lo: f64, hi: f64) -> f64 { lesser(greater(value, lo), hi) }
 
 /// divide fails on a zero divisor instead of returning infinity or NaN.
-priv fn divide(a: f64, b: f64) -> f64 fails { std.DivByZero } {
+pub fn divide(a: f64, b: f64) -> f64 fails { std.DivByZero } {
     if b == 0.0 { fail std.DivByZero {} }
     a / b
 }

@@ -1,0 +1,81 @@
+namespace dolly_core.aov
+
+/// load reads a saved profile from JSON text.
+priv fn load(text: str) -> AovProfile fails { ProfileError, std.json.Bad } { profile_from_json(std.json.Value.parse(text)?)? }
+
+/// refusal returns why a saved profile is refused, or an empty string when it is accepted.
+priv fn refusal(text: str) -> str {
+    let value = std.json.Value.parse(text) ?? std.json.Value.Null
+    let loaded = try profile_from_json(value)
+    match loaded {
+        .Ok(_) => "",
+        .Err(e) => e.message(),
+    }
+}
+
+/// full_profile turns every option on.
+priv fn full_profile() -> AovProfile {
+    AovProfile {
+        beauty_hdr: true, players_hdr: true, normal_mode: .DepthGeometric, emission: true, shadows: true, include_ao_in_shadows: true, compression: .Piz,
+        multipart: true, tap_mode: .TapB,
+    }
+}
+
+test "the default profile writes nothing" {
+    let p = AovProfile {}
+    assert p.is_default() && !p.any_enabled() && !p.needs_hdr_tap() && !p.needs_exr_processing()
+    assert p.effective_passes().len() == 0
+    assert !AovProfile { multipart: true }.any_enabled()
+    assert AovProfile { multipart: true }.needs_exr_processing()
+}
+
+test "profile passes come in order" {
+    let names: Vec<str> = [pass.name() for pass in full_profile().effective_passes()]
+    assert names == ["beauty_hdr", "players_hdr", "normal_depth", "emission", "shadows"]
+    assert AovProfile { shadows: true, normal_mode: .WorldSpace }.effective_passes() == [AovPass.BeautyHdr, AovPass.NormalWs, AovPass.Shadows]
+}
+
+test "profile needs follow its options" {
+    let world = AovProfile { normal_mode: .WorldSpace }
+    assert world.needs_hdr_tap() && !world.needs_depth_exr() && !world.needs_exr_processing()
+    let depth = AovProfile { normal_mode: .DepthGeometric }
+    assert !depth.needs_hdr_tap() && depth.needs_depth_exr() && depth.needs_exr_processing()
+    let players = AovProfile { players_hdr: true }
+    assert !players.needs_hdr_tap() && players.needs_players_capture() && players.needs_exr_processing()
+}
+
+test "saved profiles round trip" {
+    assert load(profile_to_json(full_profile()))? == full_profile()
+    assert load(profile_to_json(AovProfile {}))? == AovProfile {}
+    let saved = std.json.Value.parse(profile_to_json(AovProfile {}))?
+    assert saved.len() == 9
+    assert saved.get("compression")?.as_str() == .Some("zip")
+    assert saved.get("beauty_hdr")?.as_bool() == .Some(false)
+}
+
+test "saved profiles accept loose values" {
+    assert load("null")? == AovProfile {}
+    assert load("{}")? == AovProfile {}
+    assert load(r#"{"beauty_hdr":1,"shadows":"yes","emission":0,"players_hdr":"","multipart":[],"compression":"ZIPS","tap_mode":"Tap_A"}"#)?
+        == AovProfile { beauty_hdr: true, shadows: true, compression: .Zips, tap_mode: .TapA }
+}
+
+test "bad saved profiles are refused" {
+    assert refusal("[]") == "aov_profile must be a JSON object"
+    assert refusal(r#"{"zeta":1,"alpha":2,"shadows":true}"#) == "Unknown aov_profile fields: alpha, zeta"
+    assert refusal(r#"{"normal_mode":"OFF"}"#) == "Unsupported normal_mode: 'OFF'"
+    assert refusal(r#"{"compression":"dwaa"}"#) == "Unsupported EXR compression: 'dwaa'"
+    assert refusal(r#"{"tap_mode":7}"#) == "Unsupported HDR tap_mode: '7'"
+}
+
+test "native commands use the recorder's codes" {
+    let p = AovProfile { compression: .Zips, tap_mode: .TapA }
+    let beauty = native_command(p, .BeautyHdr, "/takes/a", 2.0, 64)
+    assert beauty == AovCommand { mask: 1, flags: 3, tap_mode: .TapA, compression: .Zips, exposure_scale: 2.0, tile_size: 64, dir: "/takes/a" }
+    let codes: Vec<(str, u32, u32)> = [("normal_ws", 4, 8), ("emission", 16, 2), ("unshadowed", 32, 3)]
+    for case in codes {
+        let command = native_command(p, NativePass.from_name(case.0) ?? .BeautyHdr, "/t")
+        assert command.mask == case.1 && command.flags == case.2
+    }
+    assert NativePass.from_name("shadows") == .None
+}

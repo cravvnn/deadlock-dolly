@@ -1,0 +1,60 @@
+namespace dolly_core.aov
+
+/// MIN_SCALE is the smallest projection scale that can be inverted.
+priv const MIN_SCALE: f64 = 1.0e-6
+
+/// ViewRays describes the direction each pixel of a camera looks in, with +X forward, +Y left and +Z up at zero angles.
+@derive(Eq)
+pub struct ViewRays {
+    /// forward is the camera's axis.
+    pub forward: dolly_core.Vec3,
+    /// right points to the picture's right edge.
+    pub right: dolly_core.Vec3,
+    /// up points to the picture's top edge.
+    pub up: dolly_core.Vec3,
+    /// tan_x is the tangent of half the horizontal field of view.
+    pub tan_x: f64,
+    /// tan_y is the tangent of half the vertical field of view.
+    pub tan_y: f64,
+}
+
+/// from_angles returns the rays for camera angles and a field of view in degrees. `aspect` is width over height.
+pub fn ViewRays.from_angles(pitch: f64, yaw: f64, roll: f64, horizontal_fov: f64, aspect: f64) -> ViewRays fails { NormalsError } {
+    // Check the field of view.
+    if !(horizontal_fov > 1.0 && horizontal_fov < 179.0) { fail NormalsError.InvalidFov }
+    let tan_x = std.f64.tan(radians(horizontal_fov) * 0.5)
+
+    // Turn the angles into axes.
+    let (sp, cp): (f64, f64) = std.f64.sin_cos(radians(pitch))
+    let (sy, cy): (f64, f64) = std.f64.sin_cos(radians(yaw))
+    let (sr, cr): (f64, f64) = std.f64.sin_cos(radians(roll))
+    ViewRays {
+        forward: dolly_core.Vec3 { x: cp * cy, y: cp * sy, z: -sp },
+        right: dolly_core.Vec3 { x: -sr * sp * cy + cr * sy, y: -sr * sp * sy - cr * cy, z: -sr * cp },
+        up: dolly_core.Vec3 { x: cr * sp * cy + sr * sy, y: cr * sp * sy - sr * cy, z: cr * cp },
+        tan_x,
+        tan_y: tan_x / aspect,
+    }
+}
+
+/// from_projection returns the rays for a recorded camera: its axes and its projection matrix in recorded order.
+pub fn ViewRays.from_projection(forward: dolly_core.Vec3, up: dolly_core.Vec3, projection: [f64]) -> ViewRays fails { NormalsError } {
+    // Read the horizontal and vertical scales.
+    if projection.len() < 6 { fail NormalsError.InvalidProjection }
+    let scale_x = std.f64.abs(projection[0])
+    let scale_y = std.f64.abs(projection[5])
+    if !(scale_x > MIN_SCALE) || !(scale_y > MIN_SCALE) { fail NormalsError.InvalidProjection }
+
+    // The depth term scales both; a missing or unusable one counts as 1.
+    let depth = if projection.len() > 14 { std.f64.abs(projection[14]) } else { 1.0 }
+    let w = if std.f64.is_finite(depth) && depth > MIN_SCALE { depth } else { 1.0 }
+    let right = dolly_core.Vec3 {
+        x: forward.y * up.z - forward.z * up.y,
+        y: forward.z * up.x - forward.x * up.z,
+        z: forward.x * up.y - forward.y * up.x,
+    }
+    ViewRays { forward, right, up, tan_x: w / scale_x, tan_y: w / scale_y }
+}
+
+/// radians converts degrees to radians.
+priv fn radians(degrees: f64) -> f64 { degrees * (std.f64.PI / 180.0) }

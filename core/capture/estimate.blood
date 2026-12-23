@@ -1,0 +1,92 @@
+namespace dolly_core.capture
+
+/// MIN_RATE_SECONDS is how long a take must run before its rate is trusted.
+priv const MIN_RATE_SECONDS: f64 = 5.0
+/// MIN_RATE_FRAMES is how many frames a take must write before its rate is trusted.
+priv const MIN_RATE_FRAMES: u64 = 30
+/// ALMOST_DONE_SECONDS is the time left below which no number is shown.
+priv const ALMOST_DONE_SECONDS: f64 = 5.0
+
+/// take_frames returns how many frames a take renders, or none when a setting is not a positive number.
+/// Speed counts only in fixed-step export. `out_seconds` is the length from a speed curve and replaces duration and speed.
+pub fn take_frames(duration: f64, fps: f64, speed: f64, fixed_step: bool, out_seconds: Option<f64> = .None) -> Option<u64> {
+    let length = out_seconds ?? duration
+    let divisor = if fixed_step && out_seconds.is_none() { speed } else { 1.0 }
+    if !is_positive(length) || !is_positive(fps) || !is_positive(divisor) { return .None }
+    .Some(std.num.max(1, std.f64.ceil(length * fps / divisor - 1e-6).to_u64()))
+}
+
+/// video_seconds returns the finished video's length and fails on a fixed-step speed of zero.
+pub fn video_seconds(duration: f64, speed: f64, fixed_step: bool, out_seconds: Option<f64> = .None) -> f64 fails { std.DivByZero } {
+    if out_seconds is .Some(seconds) { return seconds }
+    if fixed_step { dolly_core.divide(duration, speed)? } else { duration }
+}
+
+/// format_duration writes a rough length: steps of 5 seconds, then minutes, then hours and minutes.
+pub fn format_duration(seconds: f64) -> str {
+    // Short times round to 5 seconds and never reach zero.
+    let left = dolly_core.greater(0.0, seconds)
+    if left < 55.0 { return "${std.num.max(5u64, std.f64.floor(left / 5.0 + 0.5).to_u64() * 5)} s" }
+
+    // Longer times round to a minute.
+    let minutes = std.num.max(1, std.f64.floor(left / 60.0 + 0.5).to_u64())
+    if minutes < 60 { return "$minutes min" }
+    if minutes % 60 == 0 { "${minutes / 60} h" } else { "${minutes / 60} h ${minutes % 60} min" }
+}
+
+/// estimate_line describes a take before it starts, with the time to record it when a rate is known.
+/// `per_pass` marks a layered export, whose passes take different times.
+pub fn estimate_line(frames: u64, video: f64, rate: Option<f64>, per_pass: bool = false) -> str {
+    let kind = if per_pass { "frames per pass" } else { "frames" }
+    let text = "${grouped(frames)} $kind · ${std.text.fmt_f64_fixed_ties_even(video, 1)} s of video"
+    let known = rate ?? 0.0
+    if per_pass || !(known > 0.0) { text } else { "$text · about ${format_duration(frames.to_f64() / known)} to record" }
+}
+
+/// progress_line describes a take while it records.
+pub fn progress_line(written: u64, total: Option<u64>, left: Option<f64>) -> str {
+    let .Some(expected) = total else { return "${grouped(written)} frames" }
+    let text = "${grouped(written)} / ${grouped(std.num.max(expected, written))} frames"
+    let .Some(seconds) = left else { return "$text · estimating time left" }
+    if seconds < ALMOST_DONE_SECONDS { "$text · almost done" } else { "$text · about ${format_duration(seconds)} left" }
+}
+
+/// capture_rate returns frames per second once a take has run long enough to trust.
+pub fn capture_rate(frames: u64, elapsed: f64) -> Option<f64> {
+    if frames < MIN_RATE_FRAMES || !(elapsed >= MIN_RATE_SECONDS) { .None } else { .Some(frames.to_f64() / elapsed) }
+}
+
+/// seconds_left returns the time to write the remaining frames at a known rate.
+pub fn seconds_left(written: u64, total: u64, rate: Option<f64>) -> Option<f64> {
+    let .Some(r) = rate else { return .None }
+    if !(r > 0.0) { return .None }
+    .Some((if total > written { total - written } else { 0 }).to_f64() / r)
+}
+
+/// scaled_rate turns engine frames per second into output frames per second for motion blur sub-steps.
+pub fn scaled_rate(engine_rate: Option<f64>, sub_steps: u64 = 1) -> Option<f64> {
+    let .Some(rate) = engine_rate else { return .None }
+    if is_positive(rate) { .Some(rate / std.num.max(1u64, sub_steps).to_f64()) } else { .None }
+}
+
+/// elapsed_since returns the seconds between the first frame's counter value and `now` on the same clock.
+/// It returns none before the first frame or when the clock has not moved on.
+pub fn elapsed_since(first_qpc: u64, frequency: u64, now: f64) -> Option<f64> {
+    if first_qpc == 0 || frequency == 0 { return .None }
+    let elapsed = now - first_qpc.to_f64() / frequency.to_f64()
+    if elapsed > 0.0 { .Some(elapsed) } else { .None }
+}
+
+/// is_positive says whether `x` is a finite number above zero.
+priv fn is_positive(x: f64) -> bool { std.f64.is_finite(x) && x > 0.0 }
+
+/// grouped writes a count with a comma between thousands.
+priv fn grouped(count: u64) -> str {
+    let digits = "$count"
+    let out: str = ""
+    for i in 0..digits.len() {
+        if i > 0 && (digits.len() - i) % 3 == 0 { out.push(",") }
+        out.push(digits[i..i + 1])
+    }
+    out
+}

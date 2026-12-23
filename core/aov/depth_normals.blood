@@ -1,0 +1,128 @@
+namespace dolly_core.aov
+
+/// ONE_SIDED is added to the error of a side with only one usable pixel, so a full side wins.
+priv const ONE_SIDED: f32 = 1.0e3
+/// NO_SIDE is the error of a side without usable pixels.
+priv const NO_SIDE: f32 = 1.0e30
+/// MIN_AREA is the smallest cross product that still gives a direction.
+priv const MIN_AREA: f32 = 1.0e-8
+
+/// RayGrid holds the camera's axes and tangents in the precision the pixels use.
+@derive(Copy)
+priv struct RayGrid {
+    /// forward is the camera's axis.
+    forward: (f32, f32, f32),
+    /// right points to the picture's right edge.
+    right: (f32, f32, f32),
+    /// up points to the picture's top edge.
+    up: (f32, f32, f32),
+    /// tan_x is the tangent of half the horizontal field of view.
+    tan_x: f32,
+    /// tan_y is the tangent of half the vertical field of view.
+    tan_y: f32,
+    /// width is the picture's width in pixels.
+    width: f32,
+    /// height is the picture's height in pixels.
+    height: f32,
+    /// sky_depth is the distance from which a pixel counts as sky.
+    sky_depth: f32,
+}
+
+/// normals_from_depth rebuilds world-space normals that face the camera. Sky pixels get none.
+/// Each pixel compares itself with the neighbours that continue its surface best, so edges stay sharp.
+pub fn normals_from_depth(depth: DepthMap, rays: ViewRays, sky_depth: f64 = DEFAULT_SKY_DEPTH) -> NormalMap fails { NormalsError } {
+    // Check the picture and the projection.
+    let width = depth.columns()
+    let height = depth.rows()
+    if width < 3 || height < 3 { fail NormalsError.TooSmall }
+    if !is_tangent(rays.tan_x) || !is_tangent(rays.tan_y) { fail NormalsError.InvalidProjection }
+
+    // Work in single precision, like the shaders.
+    let grid = RayGrid {
+        forward: single(rays.forward), right: single(rays.right), up: single(rays.up), tan_x: rays.tan_x.to_f32(), tan_y: rays.tan_y.to_f32(),
+        width: width.to_f32(), height: height.to_f32(), sky_depth: sky_depth.to_f32(),
+    }
+
+    // Rebuild each pixel.
+    let values: Vec<f32> = Vec.with_capacity(width * height * CHANNELS)
+    for row in 0..height {
+        for column in 0..width { push_normal(mut values, normal_at(depth, grid, column.to_i64(), row.to_i64())) }
+    }
+    NormalMap.new(width, height, move values)?
+}
+
+/// normal_at returns one pixel's normal, or none when it is sky or has no neighbour on an axis.
+priv fn normal_at(depth: DepthMap, grid: RayGrid, column: i64, row: i64) -> (f32, f32, f32) {
+    // Take the surface direction along each axis.
+    let z = depth.surface_at(column, row, grid.sky_depth)
+    if z == 0.0 { return NO_NORMAL }
+    let .Some(across) = tangent(depth, grid, column, row, 1, 0) else { return NO_NORMAL }
+    let .Some(down) = tangent(depth, grid, column, row, 0, 1) else { return NO_NORMAL }
+
+    // Their cross product is the normal; turn it to face the camera.
+    let n = cross(down, across)
+    let area = length_of(n)
+    if !(area > MIN_AREA) { return NO_NORMAL }
+    let unit: (f32, f32, f32) = (n.0 / area, n.1 / area, n.2 / area)
+    let ray = ray_at(grid, column, row)
+    let facing = unit.0 * -ray.0 + unit.1 * -ray.1 + unit.2 * -ray.2
+    if facing < 0.0 { (-unit.0, -unit.1, -unit.2) } else { unit }
+}
+
+/// tangent returns the surface direction along one image axis from the side that continues the surface best.
+/// It returns none when neither neighbour has a surface.
+priv fn tangent(depth: DepthMap, grid: RayGrid, column: i64, row: i64, dx: i64, dy: i64) -> Option<(f32, f32, f32)> {
+    // Compare how well each side predicts this pixel's depth.
+    let z = depth.surface_at(column, row, grid.sky_depth)
+    let before = depth.surface_at(column - dx, row - dy, grid.sky_depth)
+    let after = depth.surface_at(column + dx, row + dy, grid.sky_depth)
+    if before == 0.0 && after == 0.0 { return .None }
+    let before_error = side_error(z, before, depth.surface_at(column - 2 * dx, row - 2 * dy, grid.sky_depth))
+    let after_error = side_error(z, after, depth.surface_at(column + 2 * dx, row + 2 * dy, grid.sky_depth))
+
+    // Step from the earlier pixel to the later one.
+    let here = position(grid, column, row, z)
+    if before_error < after_error && before != 0.0 {
+        .Some(minus(here, position(grid, column - dx, row - dy, before)))
+    } else {
+        .Some(minus(position(grid, column + dx, row + dy, after), here))
+    }
+}
+
+/// side_error returns how far `z` is from the line through a side's near and far pixels.
+priv fn side_error(z: f32, near: f32, far: f32) -> f32 {
+    if near == 0.0 { return NO_SIDE }
+    if far == 0.0 { std.f32.abs(near - z) + ONE_SIDED } else { std.f32.abs(2.0 * near - far - z) }
+}
+
+/// ray_at returns the direction through a pixel's centre, one unit deep.
+priv fn ray_at(grid: RayGrid, column: i64, row: i64) -> (f32, f32, f32) {
+    // Find the pixel's place in the picture, from -1 to 1 on each axis.
+    let x = ((column.to_f32() + 0.5) / grid.width * 2.0 - 1.0) * grid.tan_x
+    let y = (1.0 - (row.to_f32() + 0.5) / grid.height * 2.0) * grid.tan_y
+
+    // Lean the camera's axis towards it.
+    let f = grid.forward
+    let r = grid.right
+    (f.0 + x * r.0 + y * grid.up.0, f.1 + x * r.1 + y * grid.up.1, f.2 + x * r.2 + y * grid.up.2)
+}
+
+/// position returns the point at depth `z` through a pixel, relative to the camera.
+priv fn position(grid: RayGrid, column: i64, row: i64, z: f32) -> (f32, f32, f32) {
+    let ray = ray_at(grid, column, row)
+    (ray.0 * z, ray.1 * z, ray.2 * z)
+}
+
+/// minus returns the vector from `b` to `a`.
+priv fn minus(a: (f32, f32, f32), b: (f32, f32, f32)) -> (f32, f32, f32) { (a.0 - b.0, a.1 - b.1, a.2 - b.2) }
+
+/// cross returns the vector at right angles to both.
+priv fn cross(a: (f32, f32, f32), b: (f32, f32, f32)) -> (f32, f32, f32) {
+    (a.1 * b.2 - a.2 * b.1, a.2 * b.0 - a.0 * b.2, a.0 * b.1 - a.1 * b.0)
+}
+
+/// single rounds a vector to single precision.
+priv fn single(v: dolly_core.Vec3) -> (f32, f32, f32) { (v.x.to_f32(), v.y.to_f32(), v.z.to_f32()) }
+
+/// is_tangent says whether half a field of view can have this tangent.
+priv fn is_tangent(t: f64) -> bool { std.f64.is_finite(t) && t > 0.0 }

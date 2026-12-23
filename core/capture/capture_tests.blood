@@ -1,0 +1,116 @@
+namespace dolly_core.capture
+
+/// recording returns a report from a recorder whose clock started at one second.
+priv fn recording(frames_written: u64) -> CaptureStatus { .Recording { frames_written, video_first_qpc: 10_000_000, qpc_frequency: 10_000_000 } }
+
+test "take_frames matches the shared cases" {
+    assert take_frames(6.55, 600.0, 0.25, true) == .Some(15720)
+    assert take_frames(6.55, 600.0, 0.25, false) == .Some(3930)
+    assert take_frames(6.55, 600.0, 1.0, true) == .Some(3930)
+    assert take_frames(10.0, 60.0, 1.0, true) == .Some(600)
+    assert take_frames(1.0 / 3.0, 30.0, 1.0, true) == .Some(10)
+    assert take_frames(0.0, 60.0, 1.0, true) == .None
+    assert take_frames(5.0, 0.0, 1.0, true) == .None
+    assert take_frames(5.0, 60.0, 0.0, true) == .None
+    assert take_frames(5.0, 60.0, 0.0, false) == .Some(300)
+    assert take_frames(std.f64.NAN, 60.0, 1.0, true) == .None
+}
+
+test "speed curve length replaces duration and speed" {
+    assert take_frames(10.0, 60.0, 1.0, true, .Some(17.818311486793093)) == .Some(1070)
+    assert take_frames(10.0, 60.0, 0.25, true, .Some(12.0)) == .Some(720)
+    assert take_frames(10.0, 60.0, 1.0, false, .Some(1.0 / 60.0)) == .Some(1)
+    assert take_frames(10.0, 60.0, 1.0, true, .Some(0.0)) == .None
+    assert video_seconds(10.0, 0.25, true, .Some(17.5))? == 17.5
+    assert video_seconds(10.0, 0.25, true)? == 40.0
+    assert video_seconds(10.0, 0.25, false)? == 10.0
+    let zero = try video_seconds(10.0, 0.0, true)
+    assert zero.is_err()
+}
+
+test "format_duration matches the shared cases" {
+    let cases: Vec<(f64, str)> = [
+        (-1.0, "5 s"), (0.0, "5 s"), (3.0, "5 s"), (42.0, "40 s"), (42.5, "45 s"), (54.0, "55 s"), (55.0, "1 min"), (90.0, "2 min"), (1441.0, "24 min"),
+        (3570.0, "1 h"), (3600.0, "1 h"), (3900.0, "1 h 5 min"),
+    ]
+    for case in cases { std.r#test.assert_eq_str(case.1, format_duration(case.0), case.1) }
+}
+
+test "estimate_line matches the shared cases" {
+    assert estimate_line(15720, 26.2, .None) == "15,720 frames · 26.2 s of video"
+    assert estimate_line(15720, 26.2, .Some(11.0)) == "15,720 frames · 26.2 s of video · about 24 min to record"
+    assert estimate_line(600, 10.0, .Some(120.0)) == "600 frames · 10.0 s of video · about 5 s to record"
+    assert estimate_line(15720, 26.2, .Some(11.0), true) == "15,720 frames per pass · 26.2 s of video"
+    assert estimate_line(1572, 26.2, scaled_rate(.Some(120.0), 16)) == "1,572 frames · 26.2 s of video · about 3 min to record"
+    assert estimate_line(1234567, 1.0, .Some(0.0)) == "1,234,567 frames · 1.0 s of video"
+}
+
+test "progress_line matches the shared cases" {
+    assert progress_line(1810, .Some(15720), .Some(1264.5)) == "1,810 / 15,720 frames · about 21 min left"
+    assert progress_line(1810, .Some(15720), .None) == "1,810 / 15,720 frames · estimating time left"
+    assert progress_line(15725, .Some(15720), .Some(0.0)) == "15,725 / 15,725 frames · almost done"
+    assert progress_line(15000, .Some(15720), .Some(4.9)) == "15,000 / 15,720 frames · almost done"
+    assert progress_line(15000, .Some(15720), .Some(5.0)) == "15,000 / 15,720 frames · about 5 s left"
+    assert progress_line(1810, .None, .None) == "1,810 frames"
+}
+
+test "a rate needs enough of the take" {
+    assert capture_rate(29, 100.0) == .None
+    assert capture_rate(1000, 4.9) == .None
+    assert capture_rate(55, 5.0) == .Some(11.0)
+    assert seconds_left(10, 100, .None) == .None
+    assert seconds_left(10, 100, .Some(9.0)) == .Some(10.0)
+    assert seconds_left(200, 100, .Some(9.0)) == .Some(0.0)
+    assert scaled_rate(.Some(120.0), 16) == .Some(7.5)
+    assert scaled_rate(.Some(120.0), 0) == .Some(120.0)
+    assert scaled_rate(.None, 16) == .None
+}
+
+test "elapsed time uses the recorder clock" {
+    assert elapsed_since(0, 10_000_000, 5.0) == .None
+    assert elapsed_since(10, 0, 5.0) == .None
+    assert elapsed_since(20_000_000, 10_000_000, 12.5) == .Some(10.5)
+    assert elapsed_since(200_000_000, 10_000_000, 12.5) == .None
+}
+
+test "a finished take teaches its rate" {
+    let memory = RateMemory.new()
+    let take = TakeProgress.begin(.Some(15720), .Depth, true)
+    assert take.update(mut memory, recording(10), 2.0) == .Some("10 / 15,720 frames · estimating time left")
+    assert take.update(mut memory, recording(1100), 101.0) == .Some("1,100 / 15,720 frames · about 22 min left")
+    assert take.update(mut memory, .Saved, 102.0) == .None
+    assert memory.rate(.Depth) == .Some(11.0)
+    assert memory.rate(.Color) == .None
+    assert memory.rate(.DepthExr) == .None
+}
+
+test "a layer pass keeps the length and teaches nothing" {
+    let memory = RateMemory.new()
+    let take = TakeProgress.begin(.Some(15720), .Color, true)
+    take.layer_pass()
+    assert take.total_frames() == .Some(15720)
+    let _ = take.update(mut memory, recording(550), 51.0)
+    let _ = take.update(mut memory, .Saved, 52.0)
+    assert memory.rate(.Color) == .None
+}
+
+test "stopped and real time takes teach nothing" {
+    let memory = RateMemory.new()
+    let failed = TakeProgress.begin(.Some(600), .Color, true)
+    let _ = failed.update(mut memory, recording(550), 51.0)
+    let _ = failed.update(mut memory, .Stopped, 52.0)
+    let _ = failed.update(mut memory, .Saved, 53.0)
+    let live = TakeProgress.begin(.Some(600), .Color, false)
+    let _ = live.update(mut memory, recording(550), 51.0)
+    let _ = live.update(mut memory, .Saved, 52.0)
+    assert memory == RateMemory.new()
+}
+
+test "the learned rate counts engine frames" {
+    let memory = RateMemory.new()
+    memory.remember(.Color, 4.0, 16)
+    memory.remember(.Color, std.f64.NAN)
+    assert memory.rate(.Color) == .Some(64.0)
+    assert memory.rate(.Color, 16) == .Some(4.0)
+    assert memory.rate(.Color, 32) == .Some(2.0)
+}
