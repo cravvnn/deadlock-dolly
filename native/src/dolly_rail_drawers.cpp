@@ -10766,7 +10766,8 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                                "from Deadlock DX11 for Nuke, Blender, After Effects, and Resolve.");
                 const bool any_aov = s.video_aov_beauty_hdr || s.video_aov_players_hdr ||
                                      s.video_aov_emission || s.video_aov_shadows ||
-                                     s.video_aov_normal_mode != 0;
+                                     s.video_aov_normal_mode != 0 || s.video_aov_crypto_hero ||
+                                     s.video_aov_crypto_object || s.video_aov_crypto_material;
                 if (!d.hdr_aovs && any_aov) {
                     std::string active;
                     auto add_tag = [&](const char* tag) {
@@ -10786,6 +10787,9 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                         add_tag("World normals");
                     else if (s.video_aov_normal_mode == 2)
                         add_tag("Depth normals");
+                    if (s.video_aov_crypto_hero || s.video_aov_crypto_object ||
+                        s.video_aov_crypto_material)
+                        add_tag("Cryptomatte");
                     k::VGap(6);
                     k::Text(active.c_str(), t::text_muted, k::Role::Small, 16);
                 }
@@ -10831,6 +10835,19 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                     if (row_dropdown("EXR", "##aov-comp", &comp, comp_items, 3, false, 0, 56))
                         aov_send(kEditorAovFieldCompression, unsigned(std::clamp(comp, 0, 2)));
                     k::ItemTooltip("Lossless OpenEXR scanline compression (ZIP16 recommended).");
+                    k::VGap(12);
+                    k::Text("Cryptomatte v1.2.0 (32-bit float)", t::text_dim);
+                    k::VGap(8);
+                    aov_check("Crypto Hero", s.video_aov_crypto_hero, kEditorAovFieldCryptoHero,
+                              "Per-hero and Stage character Cryptomatte IDs (Rank 6, float32 EXR).");
+                    k::VGap(8);
+                    aov_check("Crypto Object", s.video_aov_crypto_object,
+                              kEditorAovFieldCryptoObject,
+                              "Per-entity, Stage prop, NPC, and World Cryptomatte IDs.");
+                    k::VGap(8);
+                    aov_check("Crypto Material", s.video_aov_crypto_material,
+                              kEditorAovFieldCryptoMaterial,
+                              "Per-shader material Cryptomatte IDs (works on every DX11 build).");
                     k::VGap(12);
                     aov_check("Pack into Multi-Part EXR", s.video_aov_multipart,
                               kEditorAovFieldMultipart,

@@ -698,7 +698,7 @@ class SchemaV29AndVideoOptionsTests(unittest.TestCase):
         self.assertIn("blur", synced)
         self.assertEqual(len(pubs), 6)
 
-        for bad_val in (-1.0, 2.0, 6 * 256 + 3, 8 * 256, float("nan")):
+        for bad_val in (-1.0, 2.0, 6 * 256 + 3, 8 * 256 + 2, 11 * 256, float("nan")):
             with self.assertRaises(ValueError):
                 editor_dispatch.dispatch(
                     app, {"action": "set_video_aov", "value": bad_val, "pose": [0.0] * 7}, None, publish=pub)

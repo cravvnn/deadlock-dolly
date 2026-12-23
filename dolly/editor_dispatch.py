@@ -5368,18 +5368,21 @@ def _dispatch(app, event, bridge, *, publish):
     elif action == "set_video_aov":
         raw = event["value"]
         if (isinstance(raw, bool) or not isinstance(raw, (int, float))
-                or not math.isfinite(raw) or raw != int(raw) or raw < 0 or raw >= 8 * 256):
+                or not math.isfinite(raw) or raw != int(raw) or raw < 0 or raw >= 11 * 256):
             raise ValueError("Invalid Cinema HDR AOV setting.")
         field, val = divmod(int(raw), 256)
-        bool_fields = (
-            "video_aov_beauty_hdr",
-            "video_aov_players_hdr",
-            "video_aov_emission",
-            "video_aov_shadows",
-            "video_aov_shadow_ao",
-            "video_aov_multipart",
-        )
-        if field < len(bool_fields):
+        bool_fields = {
+            0: "video_aov_beauty_hdr",
+            1: "video_aov_players_hdr",
+            2: "video_aov_emission",
+            3: "video_aov_shadows",
+            4: "video_aov_shadow_ao",
+            5: "video_aov_multipart",
+            8: "video_aov_crypto_hero",
+            9: "video_aov_crypto_object",
+            10: "video_aov_crypto_material",
+        }
+        if field in bool_fields:
             if val not in (0, 1):
                 raise ValueError("AOV switch must be on or off.")
             var = getattr(app, bool_fields[field], None)

@@ -57,4 +57,125 @@ inline std::vector<unsigned char> material_white(const void* data,std::size_t si
     std::vector<unsigned char> out(b,b+32+count*4);for(unsigned i=0;i<count;++i){const auto off=static_cast<std::uint32_t>(out.size());std::memcpy(out.data()+32+4*i,&off,4);out.insert(out.end(),chunks[i].begin(),chunks[i].end());}
     const auto total=static_cast<std::uint32_t>(out.size());std::memcpy(out.data()+24,&total,4);const auto newhash=dxbc_hash(out.data(),out.size());std::memcpy(out.data()+4,newhash.data(),16);return out;
 }
+
+// Patch a SM5 pixel shader to preserve every original clip/discard instruction
+// while writing `cb<out_cb_slot>[0].xyzw` directly to `o0` so one cached PS
+// serves all 65,536 Cryptomatte UIDs without per-draw shader creation.
+inline std::vector<unsigned char> material_crypto_id(const void* data,
+                                                     std::size_t size,
+                                                     unsigned& out_cb_slot) {
+    out_cb_slot = 0u;
+    if (!data || size < 36u || size > 1024u * 1024u)
+        return {};
+    const auto* b = static_cast<const unsigned char*>(data);
+    if (std::memcmp(b, "DXBC", 4) || word(b + 24) != size)
+        return {};
+    const auto hash = dxbc_hash(b, size);
+    if (std::memcmp(hash.data(), b + 4, 16))
+        return {};
+    const auto count = word(b + 28);
+    if (!count || count > 64u || 32u + count * 4u > size)
+        return {};
+
+    std::vector<std::vector<unsigned char>> chunks;
+    unsigned patched = 0u;
+    unsigned chosen_slot = 13u;
+
+    for (unsigned i = 0; i < count; ++i) {
+        const auto off = word(b + 32u + 4u * i);
+        if (off < 32u + count * 4u || off > size - 8u)
+            return {};
+        const auto len = word(b + off + 4u);
+        if (len > size - off - 8u)
+            return {};
+        std::vector<unsigned char> chunk(b + off, b + off + 8u + len);
+        if (!std::memcmp(b + off, "SHEX", 4) || !std::memcmp(b + off, "SHDR", 4)) {
+            if (len < 12u || (len % 4u) != 0u || word(b + off + 8u) != 0x50u ||
+                word(b + off + 12u) != len / 4u)
+                return {};
+            std::vector<std::uint32_t> tokens(len / 4u);
+            std::memcpy(tokens.data(), b + off + 8u, len);
+
+            std::uint32_t used_cb_mask = 0u;
+            std::size_t dcl_insert_pos = 2u;
+            bool has_o0 = false;
+            unsigned returns = 0u;
+
+            for (std::size_t j = 2u; j < tokens.size();) {
+                const auto op = tokens[j] & 0x7FFu;
+                if (op == 53u && j + 1u >= tokens.size())
+                    return {};
+                const auto length = op == 53u ? tokens[j + 1u] : ((tokens[j] >> 24) & 0x7Fu);
+                if (!length || length > tokens.size() - j)
+                    return {};
+                if (op == 106u && j == 2u) {
+                    // Keep dcl_globalFlags as the very first declaration.
+                    dcl_insert_pos = j + length;
+                } else if (op == 89u && length >= 4u && j + 2u < tokens.size()) {
+                    // dcl_constantbuffer cb<slot>[size]
+                    const std::uint32_t slot = tokens[j + 2u];
+                    if (slot < 14u)
+                        used_cb_mask |= (1u << slot);
+                } else if (op == 101u && length >= 3u && j + 2u < tokens.size()) {
+                    // dcl_output o0.*
+                    const std::uint32_t op_type = (tokens[j + 1u] >> 12) & 0xFFu;
+                    if (op_type == 2u && tokens[j + 2u] == 0u)
+                        has_o0 = true;
+                } else if (op == 62u || op == 63u) {
+                    if (j != tokens.size() - 1u || tokens[j] != ((1u << 24) | 62u))
+                        return {};
+                    ++returns;
+                }
+                j += length;
+            }
+            if (returns != 1u || !has_o0)
+                return {};
+
+            bool found_slot = false;
+            for (int s = 13; s >= 0; --s) {
+                if ((used_cb_mask & (1u << s)) == 0u) {
+                    chosen_slot = static_cast<unsigned>(s);
+                    found_slot = true;
+                    break;
+                }
+            }
+            if (!found_slot)
+                return {};
+
+            // dcl_constantbuffer cb<chosen_slot>[1], immediateIndexed
+            const std::uint32_t dcl_cb[4] = {
+                0x04000059u, 0x00208e46u, static_cast<std::uint32_t>(chosen_slot), 1u};
+            // mov o0.xyzw, cb<chosen_slot>[0].xyzw
+            const std::uint32_t mov_o0[6] = {
+                0x06000036u, 0x001020f2u, 0u, 0x00208e46u, static_cast<std::uint32_t>(chosen_slot), 0u};
+
+            tokens.insert(tokens.begin() + static_cast<std::ptrdiff_t>(dcl_insert_pos),
+                          std::begin(dcl_cb), std::end(dcl_cb));
+            tokens.insert(tokens.end() - 1, std::begin(mov_o0), std::end(mov_o0));
+            tokens[1] = static_cast<std::uint32_t>(tokens.size());
+
+            const auto newlen = static_cast<std::uint32_t>(tokens.size() * 4u);
+            chunk.resize(8u + newlen);
+            std::memcpy(chunk.data() + 4u, &newlen, 4u);
+            std::memcpy(chunk.data() + 8u, tokens.data(), newlen);
+            ++patched;
+        }
+        chunks.push_back(std::move(chunk));
+    }
+    if (patched != 1u)
+        return {};
+
+    std::vector<unsigned char> out(b, b + 32u + count * 4u);
+    for (unsigned i = 0; i < count; ++i) {
+        const auto off = static_cast<std::uint32_t>(out.size());
+        std::memcpy(out.data() + 32u + 4u * i, &off, 4u);
+        out.insert(out.end(), chunks[i].begin(), chunks[i].end());
+    }
+    const auto total = static_cast<std::uint32_t>(out.size());
+    std::memcpy(out.data() + 24u, &total, 4u);
+    const auto newhash = dxbc_hash(out.data(), out.size());
+    std::memcpy(out.data() + 4u, newhash.data(), 16u);
+    out_cb_slot = chosen_slot;
+    return out;
+}
 }

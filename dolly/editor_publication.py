@@ -615,6 +615,9 @@ def configure(app):
     values["video_aov_shadows"] = bool(_value(app, "video_aov_shadows", False))
     values["video_aov_shadow_ao"] = bool(_value(app, "video_aov_shadow_ao", False))
     values["video_aov_multipart"] = bool(_value(app, "video_aov_multipart", False))
+    values["video_aov_crypto_hero"] = bool(_value(app, "video_aov_crypto_hero", False))
+    values["video_aov_crypto_object"] = bool(_value(app, "video_aov_crypto_object", False))
+    values["video_aov_crypto_material"] = bool(_value(app, "video_aov_crypto_material", False))
     values["video_aov_normal_mode"] = _aov_norm_labels.get(
         str(_value(app, "video_aov_normal_mode", "Off")), "off")
     values["video_aov_compression"] = _aov_comp_labels.get(

@@ -97,6 +97,7 @@ def check(root=ROOT):
         root / "native" / "src" / "ViewportSubrectContract.cfg",
         root / "native" / "src" / "HdrTapLifecycle.cfg",
         root / "native" / "src" / "ViewportPickTransaction.cfg",
+        root / "native" / "src" / "CryptomatteIdMap.cfg",
     ]
     jobs = int(os.environ.get("DOLLY_TLA_JOBS", os.environ.get("DOLLY_TEST_JOBS", "1")))
     if not 1 <= jobs <= 32:

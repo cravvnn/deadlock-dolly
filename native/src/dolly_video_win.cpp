@@ -32,8 +32,10 @@
 #include "dolly_depth_scene.hpp"
 #include "dolly_depth_sequence.hpp"
 #include "dolly_exr_writer.hpp"
+#include "dolly_cryptomatte.hpp"
 #include "dolly_hdr_tap.hpp"
 #include "dolly_media.hpp"
+#include "dolly_player_capture.hpp"
 #include "dolly_sound_capture.hpp"
 #include "dolly_shutter.hpp"
 #include "dolly_shutter_dx11.hpp"
@@ -125,6 +127,7 @@ struct CpuFrame {
     std::uint64_t pts = 0;
     depth::RawFrame depth;
     hdr_tap::CapturedFrame hdr;
+    crypto::CapturedFrame crypto;
 };
 struct Session {
     std::wstring path;
@@ -145,15 +148,25 @@ struct Session {
     std::uint32_t aov_tile_size = 0;
     float aov_exposure_scale = 0.0f;
     std::wstring aov_dir;
+    std::wstring crypto_dir;
     std::atomic<std::uint64_t> aov_written{0}, aov_failed{0};
+    std::atomic<std::uint64_t> crypto_written{0}, crypto_failed{0};
     std::uint32_t aov_width = 0, aov_height = 0, aov_last_tap = 0;
+    std::uint32_t crypto_width = 0, crypto_height = 0, crypto_max_ids = 0;
     float aov_max_lum = 0.0f, aov_max_frac_gt1 = 0.0f;
     bool aov_proven_hdr = false;
     bool aov_dir_ready = false;
+    bool crypto_dir_ready = false;
     bool aov_needs_hdr_tap() const noexcept {
         return (aov_mask &
                 (aov::kMaskBeautyHdr | aov::kMaskNormalWs | aov::kMaskEmission |
                  aov::kMaskShadows)) != 0;
+    }
+    bool aov_needs_crypto() const noexcept {
+        return (aov_mask & aov::kMaskCryptoAny) != 0;
+    }
+    bool aov_needs_any_exr() const noexcept {
+        return aov_needs_hdr_tap() || aov_needs_crypto();
     }
     bool shot_only = false;
     bool white_clear = false;
@@ -209,6 +222,7 @@ struct GpuSlot {
     depth::RawFrame depth;
     bool depth_ready = false;
     hdr_tap::CapturedFrame hdr;
+    crypto::CapturedFrame crypto;
 };
 // One open motion-blur output frame (B-18). Present/Resize lock only.
 struct SubFrame {
@@ -236,6 +250,7 @@ struct RenderResources {
             slot.depth = {};
             slot.depth_ready = false;
             slot.hdr = {};
+            slot.crypto = {};
         }
         depth_queue.reset();
         resolved.reset();
@@ -265,6 +280,7 @@ struct CachedStatus {
     std::atomic<bool> hdr_tap{false};
     std::atomic<std::uint32_t> hdr_tap_mode{0};
     std::atomic<bool> hdr_tap_require_proof{true};
+    std::atomic<std::uint32_t> crypto_mask{0};
     std::atomic<bool> white_clear{false};
     std::atomic<bool> shot_only{false};
     std::atomic<bool> fixed_step{false};
@@ -287,6 +303,8 @@ void clear_cached_plate(const Session* finished) noexcept {
     cached.fixed_step.store(false, std::memory_order_release);
     cached.hdr_tap.store(false, std::memory_order_release);
     hdr_tap::set_recording_armed(false);
+    cached.crypto_mask.store(0u, std::memory_order_release);
+    player_capture::crypto_set_armed(false, 0u);
     cached.fps.store(0, std::memory_order_release);
     cached.shutter_samples.store(1, std::memory_order_release);
     cached.shutter_sub_steps.store(1, std::memory_order_release);
@@ -944,7 +962,129 @@ bool write_aov_exr_frame(Session& s, const CpuFrame& frame) noexcept {
     }
 }
 
+bool write_crypto_exr_frame(Session& s, const CpuFrame& frame) noexcept {
+    if (!s.aov_needs_crypto()) return true;
+    try {
+        if (frame.crypto.overflow || !frame.crypto.valid()) {
+            s.crypto_failed.fetch_add(1, std::memory_order_relaxed);
+            gAovExrFailed.fetch_add(1, std::memory_order_relaxed);
+            return false;
+        }
+        if (!s.crypto_dir_ready) {
+            std::error_code ec;
+            std::filesystem::create_directories(std::filesystem::path(s.crypto_dir), ec);
+            if (ec) {
+                s.crypto_failed.fetch_add(1, std::memory_order_relaxed);
+                gAovExrFailed.fetch_add(1, std::memory_order_relaxed);
+                return false;
+            }
+            s.crypto_dir_ready = true;
+        }
+        const std::uint64_t idx = s.crypto_written.load(std::memory_order_relaxed) + 1;
+        wchar_t fname[64]{};
+        std::swprintf(fname, 64, L"frame_%06llu.exr", static_cast<unsigned long long>(idx));
+        const std::string full_utf8 = wide_to_utf8(s.crypto_dir + L"\\" + fname);
+
+        const auto comp = aov_exr_compression(s.aov_compression);
+        std::vector<exr::PartSpec> parts;
+        parts.reserve(frame.crypto.layers.size());
+        for (const auto& layer : frame.crypto.layers) {
+            exr::PartSpec part;
+            const std::string lname = crypto::layer_name(layer.kind);
+            part.name = lname;
+            part.width = layer.width;
+            part.height = layer.height;
+            part.compression = comp;
+            part.write_rec709_chromaticities = false;
+            part.string_attrs = layer.metadata;
+            part.string_attrs.emplace_back("dollyAovKind", "cryptomatte");
+            part.string_attrs.emplace_back("dollyColorSpace", "data_linear");
+
+            const std::size_t row_bytes = static_cast<std::size_t>(layer.width) * 16u;
+            const char* suffixes[3] = {"00", "01", "02"};
+            for (std::uint32_t p = 0; p < crypto::kRankPairs; ++p) {
+                const auto* base = reinterpret_cast<const std::uint8_t*>(layer.planes[p].data());
+                const std::string prefix = lname + suffixes[p];
+                part.channels.push_back(
+                    {prefix + ".R", exr::PixelType::Float, base + 0, 16u, row_bytes, true});
+                part.channels.push_back(
+                    {prefix + ".G", exr::PixelType::Float, base + 4, 16u, row_bytes, true});
+                part.channels.push_back(
+                    {prefix + ".B", exr::PixelType::Float, base + 8, 16u, row_bytes, true});
+                part.channels.push_back(
+                    {prefix + ".A", exr::PixelType::Float, base + 12, 16u, row_bytes, true});
+            }
+            parts.push_back(std::move(part));
+        }
+
+        std::string err;
+        if (!exr::write_exr_file(full_utf8, parts, &err)) {
+            s.crypto_failed.fetch_add(1, std::memory_order_relaxed);
+            gAovExrFailed.fetch_add(1, std::memory_order_relaxed);
+            return false;
+        }
+        s.crypto_written.store(idx, std::memory_order_release);
+        gAovExrWritten.fetch_add(1, std::memory_order_relaxed);
+        s.crypto_width = frame.crypto.width;
+        s.crypto_height = frame.crypto.height;
+        if (frame.crypto.unique_ids > s.crypto_max_ids)
+            s.crypto_max_ids = frame.crypto.unique_ids;
+        return true;
+    } catch (...) {
+        s.crypto_failed.fetch_add(1, std::memory_order_relaxed);
+        gAovExrFailed.fetch_add(1, std::memory_order_relaxed);
+        return false;
+    }
+}
+
+void cleanup_partial_crypto_exrs(const Session& s) noexcept {
+    if (!s.aov_needs_crypto() || s.crypto_dir.empty())
+        return;
+    const std::uint64_t n = s.crypto_written.load(std::memory_order_relaxed);
+    for (std::uint64_t i = 1; i <= n; ++i) {
+        wchar_t fname[64]{};
+        std::swprintf(fname, 64, L"frame_%06llu.exr", static_cast<unsigned long long>(i));
+        DeleteFileW((s.crypto_dir + L"\\" + fname).c_str());
+    }
+    DeleteFileW((s.crypto_dir + L"\\aov_manifest.json").c_str());
+}
+
 void write_aov_manifest(const Session& s) noexcept {
+    if (s.aov_needs_crypto() && !s.crypto_dir.empty() && s.crypto_written.load() > 0) {
+        try {
+            const std::wstring manifest_w = s.crypto_dir + L"\\aov_manifest.json";
+            const std::wstring tmp_w = manifest_w + L".tmp";
+            char buf[768]{};
+            std::snprintf(
+                buf, sizeof(buf),
+                "{\n"
+                "  \"schema\": 1,\n"
+                "  \"pass\": \"cryptomatte\",\n"
+                "  \"spec\": \"Cryptomatte v1.2.0\",\n"
+                "  \"frames\": %llu,\n"
+                "  \"width\": %u,\n"
+                "  \"height\": %u,\n"
+                "  \"aov_mask\": %u,\n"
+                "  \"ranks\": 6,\n"
+                "  \"max_unique_ids\": %u,\n"
+                "  \"compression\": \"%s\",\n"
+                "  \"pixel_type\": \"float32\"\n"
+                "}\n",
+                static_cast<unsigned long long>(s.crypto_written.load()), s.crypto_width,
+                s.crypto_height, s.aov_mask & aov::kMaskCryptoAny, s.crypto_max_ids,
+                aov_compression_name(s.aov_compression));
+            std::ofstream out(std::filesystem::path(tmp_w), std::ios::binary | std::ios::trunc);
+            if (out) {
+                out.write(buf, static_cast<std::streamsize>(std::strlen(buf)));
+                out.close();
+                if (out)
+                    MoveFileExW(tmp_w.c_str(), manifest_w.c_str(), MOVEFILE_REPLACE_EXISTING);
+                else
+                    DeleteFileW(tmp_w.c_str());
+            }
+        } catch (...) {
+        }
+    }
     if (!s.aov_needs_hdr_tap() || s.aov_dir.empty() || s.aov_written.load() == 0) return;
     try {
         const std::wstring manifest_w = s.aov_dir + L"\\aov_manifest.json";
@@ -1000,6 +1140,13 @@ HRESULT consume_frame(MediaApi& api, Session& s, IMFSinkWriter* writer, DWORD st
     if (SUCCEEDED(hr) && s.aov_needs_hdr_tap() && !write_aov_exr_frame(s, frame)) {
         hr = E_FAIL;
         fail(s, hr, L"Scene-linear HDR EXR frame could not be written; recording stopped.");
+    }
+    if (SUCCEEDED(hr) && s.aov_needs_crypto() && !write_crypto_exr_frame(s, frame)) {
+        hr = E_FAIL;
+        fail(s, hr,
+             frame.crypto.overflow
+                 ? L"Cryptomatte ID limit (65,536) exceeded; recording stopped fail-closed."
+                 : L"Cryptomatte EXR frame could not be written; recording stopped.");
     }
     const auto pts = frame.pts;
     const auto stamp = frame.stamp;
@@ -1531,6 +1678,13 @@ void encode_ffmpeg(std::shared_ptr<Session> s) noexcept {
                 fail(*s, E_FAIL, L"Scene-linear HDR EXR frame could not be written; recording stopped.");
                 return E_FAIL;
             }
+            if (s->aov_needs_crypto() && !write_crypto_exr_frame(*s, frame)) {
+                fail(*s, E_FAIL,
+                     frame.crypto.overflow
+                         ? L"Cryptomatte ID limit (65,536) exceeded; recording stopped fail-closed."
+                         : L"Cryptomatte EXR frame could not be written; recording stopped.");
+                return E_FAIL;
+            }
             return S_OK;
         };
         const auto write_next = [&](const wchar_t* color_failed,
@@ -1693,6 +1847,8 @@ void encode_ffmpeg(std::shared_ptr<Session> s) noexcept {
         }
         DeleteFileW((s->aov_dir + L"\\aov_manifest.json").c_str());
     }
+    if ((!finalized || cancelled) && !keep_unfinished)
+        cleanup_partial_crypto_exrs(*s);
     if (created && finalized && !cancelled && SUCCEEDED(s->error.load()))
         publish_take(*s);
     if (finalized && !cancelled && SUCCEEDED(s->error.load())) {
@@ -1911,6 +2067,8 @@ void encode(std::shared_ptr<Session> s) noexcept {
         }
         DeleteFileW((s->aov_dir + L"\\aov_manifest.json").c_str());
     }
+    if (!finalized || cancelled)
+        cleanup_partial_crypto_exrs(*s);
     if (created && finalized && !cancelled && SUCCEEDED(s->error.load()))
         publish_take(*s);
     if (finalized && !cancelled && SUCCEEDED(s->error.load())) {
@@ -2101,11 +2259,19 @@ bool start(const Options& options) noexcept {
                 return false;
             next->aov_dir = options.aov_dir;
         }
-        if (next->aov_needs_hdr_tap() && next->aov_dir.empty())
+        if (next->aov_needs_any_exr() && next->aov_dir.empty())
             return false;
-        if (next->aov_needs_hdr_tap() &&
+        if (next->aov_needs_any_exr() &&
             (next->aov_tile_size != 0 || (next->aov_flags & aov::kFlagTiledExr) != 0))
             return false;
+        if (next->aov_needs_crypto()) {
+            if (next->aov_needs_hdr_tap()) {
+                next->crypto_dir =
+                    (std::filesystem::path(next->aov_dir).parent_path() / L"cryptomatte").wstring();
+            } else {
+                next->crypto_dir = next->aov_dir;
+            }
+        }
         next->shot_only = options.shot_only;
         next->white_clear = options.white_clear;
         next->camera_enabled = options.camera_track;
@@ -2135,13 +2301,16 @@ bool start(const Options& options) noexcept {
         *encoder_thread = std::thread(encode, next);
         cached.depth.store(options.depth, std::memory_order_release);
         const bool needs_hdr = next->aov_needs_hdr_tap();
+        const std::uint32_t needs_crypto = next->aov_mask & aov::kMaskCryptoAny;
         cached.hdr_tap.store(needs_hdr, std::memory_order_release);
         cached.hdr_tap_mode.store(next->aov_tap_mode, std::memory_order_release);
         cached.hdr_tap_require_proof.store((next->aov_flags & aov::kFlagRequireHdrProof) != 0,
                                            std::memory_order_release);
+        cached.crypto_mask.store(needs_crypto, std::memory_order_release);
         gAovExrWritten.store(0, std::memory_order_relaxed);
         gAovExrFailed.store(0, std::memory_order_relaxed);
         hdr_tap::set_recording_armed(needs_hdr);
+        player_capture::crypto_set_armed(needs_crypto != 0u, needs_crypto);
         // A lock-free status() reader must see this take, never the previous
         // take's terminal state or counters.
         cached.width.store(0);
@@ -2265,6 +2434,12 @@ std::uint32_t hdr_tap_mode() noexcept {
 }
 bool hdr_tap_require_proof() noexcept {
     return cached.hdr_tap_require_proof.load(std::memory_order_acquire);
+}
+bool wants_crypto() noexcept {
+    return cached.crypto_mask.load(std::memory_order_acquire) != 0u;
+}
+std::uint32_t crypto_mask() noexcept {
+    return cached.crypto_mask.load(std::memory_order_acquire);
 }
 void aov_exr_counts(std::uint64_t& written, std::uint64_t& failed) noexcept {
     written = gAovExrWritten.load(std::memory_order_relaxed);
@@ -2585,7 +2760,7 @@ void capture_sub_frame(Session& s, ID3D11Device* device, ID3D11DeviceContext* co
 }
 void capture(IDXGISwapChain* swapchain, ID3D11Device* device, ID3D11DeviceContext* context,
              const depth::SceneFrame* scene, double replay_time, bool native_clock,
-             hdr_tap::CapturedFrame* hdr) noexcept {
+             hdr_tap::CapturedFrame* hdr, crypto::CapturedFrame* crypto_frame) noexcept {
     gCaptureAttempts.fetch_add(1, std::memory_order_relaxed);
     if (!swapchain || !device || !context)
         return;
@@ -2845,6 +3020,10 @@ void capture(IDXGISwapChain* swapchain, ID3D11Device* device, ID3D11DeviceContex
             frame.hdr = std::move(slot.hdr);
             slot.hdr = {};
         }
+        if (s.aov_needs_crypto()) {
+            frame.crypto = std::move(slot.crypto);
+            slot.crypto = {};
+        }
         s.produced.store(write + 1, std::memory_order_release);
         s.capture_produced.fetch_add(1, std::memory_order_relaxed);
         ++gpu.drained;
@@ -2947,6 +3126,16 @@ void capture(IDXGISwapChain* swapchain, ID3D11Device* device, ID3D11DeviceContex
             return;
         }
         slot.hdr = std::move(*hdr);
+    }
+    if (s.aov_needs_crypto()) {
+        if (!crypto_frame || crypto_frame->overflow || !crypto_frame->valid()) {
+            fail(s, E_FAIL,
+                 (crypto_frame && crypto_frame->overflow)
+                     ? L"Cryptomatte ID limit (65,536) exceeded; recording stopped fail-closed."
+                     : L"Cryptomatte frame was not produced; recording stopped rather than writing blank IDs.");
+            return;
+        }
+        slot.crypto = std::move(*crypto_frame);
     }
     copy_backbuffer(context, slot, backbuffer.p, desc);
     if (timing)

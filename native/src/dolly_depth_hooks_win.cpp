@@ -171,6 +171,9 @@ void STDMETHODCALLTYPE indexed(ID3D11DeviceContext* c, UINT n, UINT start, INT b
     if (!keep)
         return;
     reinterpret_cast<Fn>(originals[I][0])(c, n, start, base);
+    if (n && player_capture::crypto_is_armed())
+        player_capture::crypto_after_draw_indexed(c, n, start, base,
+                                                  reinterpret_cast<Fn>(originals[I][0]));
     if (n)
         observe_draw(c);
 }
@@ -184,6 +187,8 @@ template <unsigned I> void STDMETHODCALLTYPE draw(ID3D11DeviceContext* c, UINT n
     if (!keep)
         return;
     reinterpret_cast<Fn>(originals[I][1])(c, n, start);
+    if (n && player_capture::crypto_is_armed())
+        player_capture::crypto_after_draw(c, n, start, reinterpret_cast<Fn>(originals[I][1]));
     if (n)
         observe_draw(c);
 }
@@ -200,6 +205,9 @@ void STDMETHODCALLTYPE indexed_instanced(ID3D11DeviceContext* c, UINT n, UINT in
         classify::draw(c, 2);
     player_capture::redirect_indexed(c, n, instances, start, base, first,
                                      reinterpret_cast<Fn>(originals[I][2]));
+    if (n && instances && player_capture::crypto_is_armed())
+        player_capture::crypto_after_draw_indexed_instanced(
+            c, n, instances, start, base, first, reinterpret_cast<Fn>(originals[I][2]));
     if (n && instances)
         observe_draw(c);
 }
@@ -215,6 +223,9 @@ void STDMETHODCALLTYPE instanced(ID3D11DeviceContext* c, UINT n, UINT instances,
     if (!keep)
         return;
     reinterpret_cast<Fn>(originals[I][3])(c, n, instances, start, first);
+    if (n && instances && player_capture::crypto_is_armed())
+        player_capture::crypto_after_draw_instanced(c, n, instances, start, first,
+                                                    reinterpret_cast<Fn>(originals[I][3]));
     if (n && instances)
         observe_draw(c);
 }

@@ -23,10 +23,14 @@ class AovProfile:
     compression: str = "zip"
     multipart: bool = False
     tap_mode: str = "auto"
+    crypto_hero: bool = False
+    crypto_object: bool = False
+    crypto_material: bool = False
 
     def validate(self) -> AovProfile:
         for field_name in ("beauty_hdr", "players_hdr", "emission", "shadows",
-                           "include_ao_in_shadows", "multipart"):
+                           "include_ao_in_shadows", "multipart",
+                           "crypto_hero", "crypto_object", "crypto_material"):
             if type(getattr(self, field_name)) is not bool:
                 raise ValueError(f"AOV option {field_name} must be a boolean")
         if self.normal_mode not in NORMAL_MODES:
@@ -40,6 +44,19 @@ class AovProfile:
     def is_default(self) -> bool:
         return self == AOV_PROFILE_DEFAULT
 
+    def any_crypto(self) -> bool:
+        return self.crypto_hero or self.crypto_object or self.crypto_material
+
+    def crypto_mask(self) -> int:
+        mask = 0
+        if self.crypto_hero:
+            mask |= wire.AOV_CRYPTO_HERO
+        if self.crypto_object:
+            mask |= wire.AOV_CRYPTO_OBJECT
+        if self.crypto_material:
+            mask |= wire.AOV_CRYPTO_MATERIAL
+        return mask
+
     def any_enabled(self) -> bool:
         return (
             self.beauty_hdr
@@ -47,6 +64,7 @@ class AovProfile:
             or self.normal_mode != "off"
             or self.emission
             or self.shadows
+            or self.any_crypto()
         )
 
     def needs_hdr_tap(self) -> bool:
@@ -88,11 +106,13 @@ class AovProfile:
             passes.append("emission")
         if self.shadows:
             passes.append("shadows")
+        if self.any_crypto():
+            passes.append("cryptomatte")
         return tuple(passes)
 
     def to_dict(self) -> dict[str, Any]:
         self.validate()
-        return {
+        out = {
             "beauty_hdr": self.beauty_hdr,
             "players_hdr": self.players_hdr,
             "normal_mode": self.normal_mode,
@@ -103,6 +123,13 @@ class AovProfile:
             "multipart": self.multipart,
             "tap_mode": self.tap_mode,
         }
+        if self.crypto_hero:
+            out["crypto_hero"] = True
+        if self.crypto_object:
+            out["crypto_object"] = True
+        if self.crypto_material:
+            out["crypto_material"] = True
+        return out
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any] | None) -> AovProfile:
@@ -113,6 +140,7 @@ class AovProfile:
         allowed = {
             "beauty_hdr", "players_hdr", "normal_mode", "emission", "shadows",
             "include_ao_in_shadows", "compression", "multipart", "tap_mode",
+            "crypto_hero", "crypto_object", "crypto_material",
         }
         extra = sorted(set(data.keys()) - allowed)
         if extra:
@@ -127,6 +155,9 @@ class AovProfile:
             compression=str(data.get("compression", "zip")).lower(),
             multipart=bool(data.get("multipart", False)),
             tap_mode=str(data.get("tap_mode", "auto")).lower(),
+            crypto_hero=bool(data.get("crypto_hero", False)),
+            crypto_object=bool(data.get("crypto_object", False)),
+            crypto_material=bool(data.get("crypto_material", False)),
         ).validate()
 
     def media_aov_dict(
@@ -139,9 +170,17 @@ class AovProfile:
     ) -> dict[str, Any]:
         """Build the DLYAOV01 wire dictionary for a single native capture pass."""
         self.validate()
+        crypto_ranks = 0
         if pass_kind == "beauty_hdr":
-            mask = wire.AOV_BEAUTY_HDR
+            mask = wire.AOV_BEAUTY_HDR | self.crypto_mask()
             flags = wire.AOV_FLAG_REQUIRE_HDR_PROOF | wire.AOV_FLAG_WRITE_EXPOSURE_META
+            crypto_ranks = 6 if self.any_crypto() else 0
+        elif pass_kind == "cryptomatte":
+            mask = self.crypto_mask()
+            if not mask:
+                raise ValueError("Cryptomatte pass requires at least one Cryptomatte layer")
+            flags = 0
+            crypto_ranks = 6
         elif pass_kind == "normal_ws":
             mask = wire.AOV_NORMAL_WS
             flags = wire.AOV_FLAG_DECODE_NORMAL_WS
@@ -160,6 +199,7 @@ class AovProfile:
             "compression": self.compression,
             "exposure_scale": float(exposure_scale),
             "tile_size": int(tile_size),
+            "crypto_ranks": crypto_ranks,
             "aov_dir": str(Path(aov_dir).resolve()),
         }
 

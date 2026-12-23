@@ -26,7 +26,11 @@ constexpr std::uint32_t kMaskEmission = 1u << 4;
 constexpr std::uint32_t kMaskShadows = 1u << 5;
 constexpr std::uint32_t kMaskDepthExrZip = 1u << 6;
 constexpr std::uint32_t kMaskMultiPart = 1u << 7;
-constexpr std::uint32_t kMaskAllValid = 0xFFu;
+constexpr std::uint32_t kMaskCryptoHero = 1u << 8;
+constexpr std::uint32_t kMaskCryptoObject = 1u << 9;
+constexpr std::uint32_t kMaskCryptoMaterial = 1u << 10;
+constexpr std::uint32_t kMaskCryptoAny = kMaskCryptoHero | kMaskCryptoObject | kMaskCryptoMaterial;
+constexpr std::uint32_t kMaskAllValid = 0x7FFu;
 
 constexpr std::uint32_t kFlagRequireHdrProof = 1u << 0;
 constexpr std::uint32_t kFlagWriteExposureMeta = 1u << 1;
@@ -75,6 +79,7 @@ struct MediaAovCommand {
     std::uint32_t compression; // 0=None, 1=Zip, 2=Zips, 3=Piz
     float exposure_scale;   // Pinned mat_tonemap_force_scale (0 if unpinned)
     std::uint32_t tile_size;// 0=scanline, else EXR tile size (e.g. 64 or 128)
+    // reserved[0]=shutter_profile, [1]=odt_mode, [2]=lut_shaper, [3]=crypto_ranks (0 or 6)
     std::uint32_t reserved[8];
     char16_t aov_dir[476];  // Absolute Windows directory for EXR AOV output
 };
@@ -106,6 +111,7 @@ struct MediaAovStatus {
     std::uint64_t exr_frames_failed;
     float max_luminance;
     float fraction_gt_one;
+    // reserved[0]=crypto_unique_ids, [1]=crypto_overflow, [2]=shutter_linear_active
     std::uint32_t reserved[8];
     char16_t status_message[192];
 };

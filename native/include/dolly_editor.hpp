@@ -583,7 +583,9 @@ constexpr unsigned kEditorAovFieldBeautyHdr = 0, kEditorAovFieldPlayersHdr = 1,
                    kEditorAovFieldEmission = 2, kEditorAovFieldShadows = 3,
                    kEditorAovFieldShadowAo = 4, kEditorAovFieldMultipart = 5,
                    kEditorAovFieldNormalMode = 6, kEditorAovFieldCompression = 7,
-                   kEditorAovFieldCount = 8;
+                   kEditorAovFieldCryptoHero = 8, kEditorAovFieldCryptoObject = 9,
+                   kEditorAovFieldCryptoMaterial = 10,
+                   kEditorAovFieldCount = 11;
 constexpr bool editor_aov_action_valid(double value) noexcept {
     if (!(value >= 0.0 && value < double(kEditorAovFieldCount * 256u)))
         return false;
@@ -592,13 +594,19 @@ constexpr bool editor_aov_action_valid(double value) noexcept {
         return false;
     const std::uint32_t field = code / 256u;
     const std::uint32_t val = code % 256u;
-    return field <= kEditorAovFieldMultipart ? (val <= 1u) : (val <= 2u);
+    if (field <= kEditorAovFieldMultipart ||
+        (field >= kEditorAovFieldCryptoHero && field <= kEditorAovFieldCryptoMaterial))
+        return val <= 1u;
+    return val <= 2u;
 }
 static_assert(editor_aov_action_valid(0.0) && editor_aov_action_valid(1.0) &&
                   !editor_aov_action_valid(2.0) &&
                   editor_aov_action_valid(double(kEditorAovFieldNormalMode * 256u + 2u)) &&
                   !editor_aov_action_valid(double(kEditorAovFieldNormalMode * 256u + 3u)) &&
                   editor_aov_action_valid(double(kEditorAovFieldCompression * 256u + 2u)) &&
+                  editor_aov_action_valid(double(kEditorAovFieldCryptoHero * 256u + 1u)) &&
+                  !editor_aov_action_valid(double(kEditorAovFieldCryptoHero * 256u + 2u)) &&
+                  editor_aov_action_valid(double(kEditorAovFieldCryptoMaterial * 256u + 1u)) &&
                   !editor_aov_action_valid(double(kEditorAovFieldCount * 256u)),
               "EditorAction::SetVideoAov encoding");
 constexpr std::uint32_t kConstraintOpAdd = 0, kConstraintOpHandoff = 1,
@@ -1752,6 +1760,9 @@ struct EditorSnapshot {
     bool video_aov_shadows = false;
     bool video_aov_shadow_ao = false;
     bool video_aov_multipart = false;
+    bool video_aov_crypto_hero = false;
+    bool video_aov_crypto_object = false;
+    bool video_aov_crypto_material = false;
     std::uint32_t video_aov_normal_mode = 0;
     std::uint32_t video_aov_compression = 0;
     std::uint32_t video_shutter_samples = 1;

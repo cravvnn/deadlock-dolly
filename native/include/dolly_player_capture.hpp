@@ -7,7 +7,12 @@ struct ID3D11DeviceContext;
 struct ID3D11CommandList;
 struct ID3D11Resource;
 struct ID3D11Buffer;
+struct ID3D11RenderTargetView;
+struct ID3D11DepthStencilView;
 struct D3D11_BOX;
+namespace dolly::crypto {
+struct CapturedFrame;
+}
 namespace dolly::player_capture {
 using Producer = int(__fastcall*)(std::uintptr_t, void*, void*, void*, void*, std::uint32_t,
                                   unsigned char*, std::uint32_t*, std::uint32_t*);
@@ -75,4 +80,41 @@ void update(ID3D11DeviceContext*, ID3D11Resource*, unsigned, const D3D11_BOX*, c
             unsigned, unsigned, UpdateOriginal) noexcept;
 void publish_replay_time(double seconds, bool completed = false) noexcept;
 double current_replay_time() noexcept;
+
+// Stage sandbox CSceneObject* -> {uid, display_name, is_character, is_prop} map
+// published by dolly_scene_sandbox_runtime_win.cpp for Cryptomatte classification.
+struct StageObjectTag {
+    std::uintptr_t scene_object = 0;
+    std::uint32_t uid = 0;
+    bool is_character = false;
+    bool is_prop = false;
+    char name[64]{};
+};
+void publish_stage_object_map(const StageObjectTag* items, std::size_t count) noexcept;
+
+// Draw-level multi-sample Cryptomatte v1.2.0 capture hooks (Hero/Object/Material).
+bool crypto_is_armed() noexcept;
+void crypto_set_armed(bool armed, std::uint32_t layer_mask) noexcept;
+void crypto_observe_om(ID3D11DeviceContext* ctx,
+                       unsigned num_views,
+                       ID3D11RenderTargetView* const* rtvs,
+                       ID3D11DepthStencilView* dsv) noexcept;
+using DrawIndexedOrig = void(__stdcall*)(ID3D11DeviceContext*, unsigned, unsigned, int);
+using DrawOrig = void(__stdcall*)(ID3D11DeviceContext*, unsigned, unsigned);
+using DrawInstancedOrig = void(__stdcall*)(ID3D11DeviceContext*, unsigned, unsigned, unsigned, unsigned);
+void crypto_after_draw_indexed(ID3D11DeviceContext* c, unsigned n, unsigned start, int base,
+                               DrawIndexedOrig orig) noexcept;
+void crypto_after_draw(ID3D11DeviceContext* c, unsigned n, unsigned start, DrawOrig orig) noexcept;
+void crypto_after_draw_indexed_instanced(ID3D11DeviceContext* c, unsigned n, unsigned instances,
+                                         unsigned start, int base, unsigned first,
+                                         IndexedOriginal orig) noexcept;
+void crypto_after_draw_instanced(ID3D11DeviceContext* c, unsigned n, unsigned instances,
+                                 unsigned start, unsigned first, DrawInstancedOrig orig) noexcept;
+bool crypto_deposit_sample(ID3D11Device* device, ID3D11DeviceContext* immediate,
+                           float sample_weight, bool first_sample) noexcept;
+bool crypto_resolve_frame(ID3D11Device* device, ID3D11DeviceContext* immediate,
+                          std::uint32_t layer_mask, float total_weight,
+                          crypto::CapturedFrame& out) noexcept;
+void crypto_reset_resources() noexcept;
+void crypto_status(std::uint32_t& unique_ids, bool& overflow) noexcept;
 }

@@ -9,8 +9,17 @@
 struct ID3D11Device;
 struct ID3D11DeviceContext;
 struct ID3D11RenderTargetView;
+struct ID3D11DepthStencilView;
 
 namespace dolly::hdr_tap {
+
+// Lightweight OMSetRenderTargets observer dispatched from hdr_tap's existing
+// slots 33/34 MinHook detours (avoids duplicate MinHook on OMSetRenderTargets).
+using OmObserver = void (*)(ID3D11DeviceContext* ctx,
+                            unsigned num_views,
+                            ID3D11RenderTargetView* const* rtvs,
+                            ID3D11DepthStencilView* dsv) noexcept;
+void set_om_observer(OmObserver observer) noexcept;
 
 enum class TapPoint : std::uint32_t {
     None = 0,

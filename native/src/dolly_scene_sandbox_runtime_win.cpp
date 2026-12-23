@@ -1230,6 +1230,36 @@ Owned* find_owned(std::uint32_t uid, std::size_t* index = nullptr) noexcept {
     return nullptr;
 }
 
+void publish_stage_crypto_tags() noexcept {
+    player_capture::StageObjectTag tags[64]{};
+    std::size_t count = 0;
+    for (std::size_t i = 0; i < gLiveCount && count < 64u; ++i) {
+        const auto& owned = gLive[i];
+        if (!owned.object || owned.state.is_light)
+            continue;
+        auto& tag = tags[count++];
+        tag.scene_object = reinterpret_cast<std::uintptr_t>(owned.object);
+        tag.uid = owned.state.uid;
+        tag.is_character = owned.rig != nullptr;
+        tag.is_prop = !tag.is_character;
+        const char* src = owned.state.model;
+        if (src && *src) {
+            const char* slash = std::strrchr(src, '/');
+            const char* bslash = std::strrchr(src, '\\');
+            if (bslash && (!slash || bslash > slash))
+                slash = bslash;
+            const char* base = slash ? slash + 1 : src;
+            std::size_t len = 0;
+            while (base[len] && base[len] != '.' && len < sizeof(tag.name) - 1u) {
+                tag.name[len] = base[len];
+                ++len;
+            }
+            tag.name[len] = '\0';
+        }
+    }
+    player_capture::publish_stage_object_map(tags, count);
+}
+
 void remove_owned(std::size_t index) noexcept {
     if (index >= gLiveCount)
         return;
@@ -1238,6 +1268,7 @@ void remove_owned(std::size_t index) noexcept {
     for (std::size_t position = index; position + 1 < gLiveCount; ++position)
         gLive[position] = gLive[position + 1];
     gLive[--gLiveCount] = Owned{};
+    publish_stage_crypto_tags();
 }
 
 void add_owned(void* object, const Item& item, LiveState state,
@@ -1268,6 +1299,7 @@ void add_owned(void* object, const Item& item, LiveState state,
     owned.state.is_light = item.is_light;
     owned.state.state = state;
     gLive[gLiveCount++] = owned;
+    publish_stage_crypto_tags();
 }
 
 void drop_all(bool objects_invalid) noexcept {
@@ -1277,6 +1309,7 @@ void drop_all(bool objects_invalid) noexcept {
         gLive[index] = Owned{};
     }
     gLiveCount = 0;
+    publish_stage_crypto_tags();
     clear_rig_infos();
     {
         std::lock_guard<std::mutex> lock(gClipMutex);

@@ -135,6 +135,9 @@ class ExportState:
     video_aov_shadow_ao: "tk.Variable | None" = None
     video_aov_compression: "tk.Variable | None" = None
     video_aov_multipart: "tk.Variable | None" = None
+    video_aov_crypto_hero: "tk.Variable | None" = None
+    video_aov_crypto_object: "tk.Variable | None" = None
+    video_aov_crypto_material: "tk.Variable | None" = None
 
 
 @dataclass(frozen=True)
@@ -439,6 +442,19 @@ class ExportPage:
             if state.video_aov_compression is not None:
                 aov.body.row(height=18, top=8).label("EXR compression")
                 aov.body.row(top=4).combo(state.video_aov_compression, AOV_COMPRESSION_CHOICES)
+            if (state.video_aov_crypto_hero is not None
+                    or state.video_aov_crypto_object is not None
+                    or state.video_aov_crypto_material is not None):
+                aov.body.row(height=18, top=8).label("Cryptomatte v1.2.0 (float32)")
+                if state.video_aov_crypto_hero is not None:
+                    aov.body.row(height=18).check(
+                        "Crypto Hero", state.video_aov_crypto_hero, commands.layer_toggled)
+                if state.video_aov_crypto_object is not None:
+                    aov.body.row(height=18).check(
+                        "Crypto Object", state.video_aov_crypto_object, commands.layer_toggled)
+                if state.video_aov_crypto_material is not None:
+                    aov.body.row(height=18).check(
+                        "Crypto Material", state.video_aov_crypto_material, commands.layer_toggled)
             if state.video_aov_multipart is not None:
                 aov.body.row(height=18, top=8).check(
                     "Pack into Multi-Part EXR", state.video_aov_multipart)

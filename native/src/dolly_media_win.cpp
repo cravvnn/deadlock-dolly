@@ -10,6 +10,7 @@
 #include "dolly_media.hpp"
 #include "dolly_editor.hpp"
 #include "dolly_hdr_tap.hpp"
+#include "dolly_player_capture.hpp"
 #include "dolly_video.hpp"
 #include "dolly_reshade.hpp"
 #include "dolly_sound_capture.hpp"
@@ -95,11 +96,12 @@ bool validate_paired_aov(const MediaAovCommand& candidate, std::uint32_t expecte
                             candidate.tile_size == 256;
     const bool valid_exposure =
         std::isfinite(candidate.exposure_scale) && candidate.exposure_scale >= 0.0f;
+    const bool valid_crypto_ranks = candidate.reserved[3] == 0u || candidate.reserved[3] == 6u;
     if (std::memcmp(candidate.magic, "DLYAOV01", 8) != 0 || candidate.abi != kMediaAovAbi ||
         candidate.sequence != expected_sequence || (candidate.aov_mask & ~aov::kMaskAllValid) != 0 ||
         (candidate.flags & ~aov::kFlagAllValid) != 0 || candidate.tap_mode > aov::kTapModeMax ||
         candidate.compression > aov::kCompressionMax || !valid_tile || !valid_exposure ||
-        !terminated_n(candidate.aov_dir)) {
+        !valid_crypto_ranks || !terminated_n(candidate.aov_dir)) {
         invalid = true;
         return false;
     }
@@ -183,6 +185,7 @@ void consume() noexcept {
             options.aov_compression = aov_cmd.compression;
             options.aov_exposure_scale = aov_cmd.exposure_scale;
             options.aov_tile_size = aov_cmd.tile_size;
+            options.aov_crypto_ranks = aov_cmd.reserved[3];
             options.aov_dir = reinterpret_cast<const wchar_t*>(aov_cmd.aov_dir);
         }
         if (!video::start(options)) {
@@ -298,6 +301,11 @@ void publish() noexcept {
     aov_status.exr_frames_failed = exr_failed;
     aov_status.max_luminance = tap.max_luminance;
     aov_status.fraction_gt_one = tap.fraction_gt_one;
+    std::uint32_t crypto_ids = 0;
+    bool crypto_overflow = false;
+    player_capture::crypto_status(crypto_ids, crypto_overflow);
+    aov_status.reserved[0] = crypto_ids;
+    aov_status.reserved[1] = crypto_overflow ? 1u : 0u;
     wchar_t aov_msg[192]{};
     MultiByteToWideChar(CP_UTF8, 0, tap.message, -1, aov_msg, 191);
     copy_text(aov_status.status_message, aov_msg);

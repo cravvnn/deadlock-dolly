@@ -11,6 +11,9 @@ struct SceneFrame;
 namespace dolly::hdr_tap {
 struct CapturedFrame;
 }
+namespace dolly::crypto {
+struct CapturedFrame;
+}
 
 namespace dolly::video {
 enum class State : std::uint32_t {
@@ -79,6 +82,7 @@ struct Options {
     std::uint32_t aov_compression = 1;
     float aov_exposure_scale = 0.0f;
     std::uint32_t aov_tile_size = 0;
+    std::uint32_t aov_crypto_ranks = 0;
     const wchar_t* aov_dir = nullptr;
 };
 struct Status {
@@ -99,6 +103,8 @@ bool wants_depth() noexcept;
 bool wants_hdr_tap() noexcept;
 std::uint32_t hdr_tap_mode() noexcept;
 bool hdr_tap_require_proof() noexcept;
+bool wants_crypto() noexcept;
+std::uint32_t crypto_mask() noexcept;
 void aov_exr_counts(std::uint64_t& written, std::uint64_t& failed) noexcept;
 bool wants_white_clear() noexcept;
 bool wants_shot_only() noexcept;
@@ -123,7 +129,8 @@ bool post_fx_allowed() noexcept;
 
 void capture(IDXGISwapChain* swapchain, ID3D11Device* device, ID3D11DeviceContext* context,
              const depth::SceneFrame* scene = nullptr, double replay_time = -1,
-             bool native_clock = false, hdr_tap::CapturedFrame* hdr = nullptr) noexcept;
+             bool native_clock = false, hdr_tap::CapturedFrame* hdr = nullptr,
+             crypto::CapturedFrame* crypto = nullptr) noexcept;
 bool present_should_capture(State state, bool editor_focused) noexcept;
 struct CameraSample {
     double position[3]{}, angles[3]{};

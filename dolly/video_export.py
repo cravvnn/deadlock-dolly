@@ -365,6 +365,8 @@ def take_folder_entries(folder: Path, name: str, options: "VideoOptions") -> lis
             (aov_root / "normal_depth" / ".frame_000001.exr.000000000000.dolly_tmp", False),
             (aov_root / "unshadowed", True),
             (aov_root / "unshadowed" / ("unshadowed" + suffix + ".shot.json"), False),
+            (aov_root / "cryptomatte", True),
+            (aov_root / "cryptomatte" / "frame_000001.exr.dolly_tmp", False),
             (aov_root / "aov_multipart", True),
             (aov_root / "aov_multipart" / ".frame_000001.exr.000000000000.dolly_tmp", False),
         ]
@@ -515,7 +517,7 @@ class VideoOptions:
         if not isinstance(self.aov_profile, AovProfile):
             raise ValueError("AOV export profile is invalid.")
         self.aov_profile.validate()
-        if self.aov_pass not in ("", "beauty_hdr", "normal_ws", "emission", "unshadowed"):
+        if self.aov_pass not in ("", "beauty_hdr", "cryptomatte", "normal_ws", "emission", "unshadowed"):
             raise ValueError(f"Unknown AOV pass: {self.aov_pass!r}")
         if self.aov_profile.compression == "piz" and self.aov_profile.needs_python_exr():
             raise ValueError(
@@ -1182,8 +1184,11 @@ class VideoExport:
                 limited["shutter_samples"] = plan.samples
                 limited["shutter_angle_deg"] = float(options.shutter_angle)
             aov_pass = options.aov_pass
-            if not aov_pass and (options.aov_profile.beauty_hdr or options.aov_profile.shadows):
-                aov_pass = "beauty_hdr"
+            if not aov_pass:
+                if options.aov_profile.beauty_hdr or options.aov_profile.shadows:
+                    aov_pass = "beauty_hdr"
+                elif options.aov_profile.any_crypto():
+                    aov_pass = "cryptomatte"
             if aov_pass:
                 aov_root = options.aov_dir or ((folder or color_path.parent) / "aov" / aov_pass)
                 aov_root = Path(aov_root)

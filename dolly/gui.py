@@ -601,6 +601,8 @@ class DollyApp:
             "video_aov_normal_mode": "Off", "video_aov_emission": False,
             "video_aov_shadows": False, "video_aov_shadow_ao": False,
             "video_aov_compression": "ZIP16", "video_aov_multipart": False,
+            "video_aov_crypto_hero": False, "video_aov_crypto_object": False,
+            "video_aov_crypto_material": False,
             "reshade_runtime_path": getattr(self.app_settings, "reshade_runtime_path", ""),
             "reshade_status_text": "Choose the ReShade runtime to enable its in-game menu.",
             "replay_folder": self.app_settings.replay_folder,
@@ -2831,6 +2833,9 @@ class DollyApp:
             include_ao_in_shadows=_flag("video_aov_shadow_ao"),
             compression=compression,
             multipart=_flag("video_aov_multipart"),
+            crypto_hero=_flag("video_aov_crypto_hero"),
+            crypto_object=_flag("video_aov_crypto_object"),
+            crypto_material=_flag("video_aov_crypto_material"),
         )
         return AOV_PROFILE_DEFAULT if profile.is_default() else profile.validate()
 
@@ -7783,6 +7788,12 @@ class DollyApp:
                         self.video_aov_compression.set(comp_labels.get(prof.compression, "ZIP16"))
                     if hasattr(self, "video_aov_multipart"):
                         self.video_aov_multipart.set(bool(prof.multipart))
+                    if hasattr(self, "video_aov_crypto_hero"):
+                        self.video_aov_crypto_hero.set(bool(prof.crypto_hero))
+                    if hasattr(self, "video_aov_crypto_object"):
+                        self.video_aov_crypto_object.set(bool(prof.crypto_object))
+                    if hasattr(self, "video_aov_crypto_material"):
+                        self.video_aov_crypto_material.set(bool(prof.crypto_material))
                 finally:
                     self._refreshing_aov = False
         self._refresh_weather()

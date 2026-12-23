@@ -338,12 +338,14 @@ def assemble_multipart_exr_sequence(
                 raise RuntimeError(
                     f"Missing aligned AOV frame {anchor_file.name} in pass {pname!r} ({pdir})"
                 )
-            part = exr_io.read_exr(fpath)
-            part.name = pname
-            part.compression = compression
-            parts.append(part)
-            if width == 0:
-                width, height = part.width, part.height
+            file_parts = exr_io.read_exr_parts(fpath)
+            for part in file_parts:
+                if len(file_parts) == 1:
+                    part.name = pname
+                part.compression = compression
+                parts.append(part)
+                if width == 0:
+                    width, height = part.width, part.height
 
         if d_dir is not None:
             df = d_dir / f"{depth_index:08d}.exr"
@@ -689,6 +691,7 @@ def finalize_take_aovs(
             ("normal", aov_root / ("normal_ws" if profile.normal_mode == "normal_ws" else "normal_depth")),
             ("emission", aov_root / "emission"),
             ("shadows", aov_root / "shadows"),
+            ("cryptomatte", aov_root / "cryptomatte"),
         ):
             if subdir.is_dir() and any(subdir.glob("frame_*.exr")):
                 part_map[pname] = subdir

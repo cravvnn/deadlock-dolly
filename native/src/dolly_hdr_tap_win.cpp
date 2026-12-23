@@ -54,6 +54,7 @@ bool gHooksInstalled = false;
 std::array<std::array<void*, 5>, 2> gOriginals{};
 std::array<std::array<void*, 5>, 2> gTargets{};
 std::atomic<ID3D11DeviceContext*> gImmediateCtx{nullptr};
+std::atomic<OmObserver> gOmObserver{nullptr};
 
 std::atomic<bool> gRecordingArmed{false};
 std::atomic<bool> gProbeArmed{false};
@@ -737,6 +738,8 @@ void STDMETHODCALLTYPE hook_om_set_rts(ID3D11DeviceContext* c,
     using Fn = void(STDMETHODCALLTYPE*)(ID3D11DeviceContext*, UINT,
                                         ID3D11RenderTargetView* const*, ID3D11DepthStencilView*);
     reinterpret_cast<Fn>(gOriginals[I][1])(c, num_views, rtvs, dsv);
+    if (auto obs = gOmObserver.load(std::memory_order_acquire))
+        obs(c, num_views, rtvs, dsv);
     inspect_om_bind_for_tap(c, num_views, rtvs, dsv, 0, nullptr);
 }
 
@@ -754,6 +757,8 @@ void STDMETHODCALLTYPE hook_om_set_rts_uavs(ID3D11DeviceContext* c,
                                         UINT, UINT, ID3D11UnorderedAccessView* const*, const UINT*);
     reinterpret_cast<Fn>(gOriginals[I][2])(c, num_rtvs, rtvs, dsv, uav_start, num_uavs, uavs,
                                            initial_counts);
+    if (auto obs = gOmObserver.load(std::memory_order_acquire))
+        obs(c, num_rtvs, rtvs, dsv);
     inspect_om_bind_for_tap(c, num_rtvs, rtvs, dsv, num_uavs, uavs);
 }
 
@@ -810,6 +815,10 @@ template <unsigned I> std::array<void*, 5> tap_detours() {
 }
 
 }  // namespace
+
+void set_om_observer(OmObserver observer) noexcept {
+    gOmObserver.store(observer, std::memory_order_release);
+}
 
 bool install_hooks(ID3D11Device* device, ID3D11DeviceContext* immediate) noexcept {
     if (!device || !immediate || immediate->GetType() != D3D11_DEVICE_CONTEXT_IMMEDIATE) {

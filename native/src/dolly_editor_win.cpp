@@ -1068,6 +1068,9 @@ EditorSnapshot editor_snapshot() noexcept {
         result.video_aov_multipart = (c->flags & (1u << 21)) != 0;
         result.video_aov_normal_mode = (c->flags >> 22) & 3u;
         result.video_aov_compression = (c->flags >> 24) & 3u;
+        result.video_aov_crypto_hero = (c->flags & (1u << 26)) != 0;
+        result.video_aov_crypto_object = (c->flags & (1u << 27)) != 0;
+        result.video_aov_crypto_material = (c->flags & (1u << 28)) != 0;
         result.video_shutter_samples = editor_shutter_samples(c->flags);
         result.video_shutter_angle = editor_shutter_angle(c->flags);
         const auto confetti = c->reserved;

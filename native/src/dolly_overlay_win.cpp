@@ -10,6 +10,7 @@
 #include "dolly_depth_live.hpp"
 #include "dolly_depth_scene.hpp"
 #include "dolly_hdr_tap.hpp"
+#include "dolly_cryptomatte.hpp"
 #include "dolly_render_class.hpp"
 #include "dolly_player_capture.hpp"
 #include "dolly_media.hpp"
@@ -369,6 +370,7 @@ void reset_depth_lifecycle() noexcept {
     depth::set_scene_tracker(nullptr);
     depth::set_white_clear(false);
     hdr_tap::reset_resources();
+    player_capture::crypto_reset_resources();
     classify::probe(false);
     depth_live.clear_device();
 }
@@ -398,6 +400,7 @@ void release_device() noexcept {
     reset_depth_lifecycle();
     hdr_tap::set_probe_armed(false, 0, true);
     hdr_tap::reset_resources();
+    player_capture::crypto_reset_resources();
     video::reset_resources();
     reshade_release_device();
     weather_runtime::release();
@@ -955,6 +958,7 @@ void suspend_media(IDXGISwapChain* chain) {
     reset_depth_lifecycle();
     hdr_tap::set_probe_armed(false, 0, true);
     hdr_tap::reset_resources();
+    player_capture::crypto_reset_resources();
     video::reset_resources();
     pip_abort_burst(true);
     panel_ui.set_pip_frame(0, 0, 0, false, 0);
@@ -1049,23 +1053,35 @@ void render_overlay(IDXGISwapChain* chain) {
     const depth::SceneFrame* scene_sample = nullptr;
     hdr_tap::CapturedFrame hdr_frame{};
     hdr_tap::CapturedFrame* hdr_sample = nullptr;
+    crypto::CapturedFrame crypto_frame{};
+    crypto::CapturedFrame* crypto_sample = nullptr;
     {
         const auto editor = editor_snapshot();
         const auto snapshot = video::status();
         const bool hdr_recording = video::wants_hdr_tap();
         const bool hdr_probing = hdr_tap::probe_armed();
-        if (media_session_active() && (hdr_recording || hdr_probing)) {
+        const bool crypto_recording = video::wants_crypto();
+        if (media_session_active() && (hdr_recording || hdr_probing || crypto_recording)) {
             depth::install_scene_hooks(device, immediate);
             if (hdr_tap::install_hooks(device, immediate)) {
                 const bool should_consume =
                     hdr_probing || video::present_should_capture(snapshot.state, editor.focused);
-                if (should_consume) {
+                if (should_consume && (hdr_recording || hdr_probing)) {
                     const std::uint32_t tap_mode =
                         hdr_recording ? video::hdr_tap_mode() : hdr_tap::probe_tap_mode();
                     const bool req_proof = hdr_recording ? video::hdr_tap_require_proof()
                                                          : hdr_tap::probe_require_hdr_proof();
                     if (hdr_tap::consume_frame(device, immediate, tap_mode, req_proof, hdr_frame)) {
                         hdr_sample = &hdr_frame;
+                    }
+                }
+                if (crypto_recording && video::present_should_capture(snapshot.state, editor.focused)) {
+                    if (player_capture::crypto_deposit_sample(device, immediate, 1.0f, true) &&
+                        player_capture::crypto_resolve_frame(device, immediate, video::crypto_mask(),
+                                                             1.0f, crypto_frame)) {
+                        crypto_sample = &crypto_frame;
+                    } else if (crypto_frame.overflow) {
+                        crypto_sample = &crypto_frame;
                     }
                 }
             }
@@ -1125,6 +1141,7 @@ void render_overlay(IDXGISwapChain* chain) {
     struct CleanUser {
         const depth::SceneFrame* sample = nullptr;
         hdr_tap::CapturedFrame* hdr = nullptr;
+        crypto::CapturedFrame* crypto = nullptr;
         bool pip = false, pip_done = false, skip_video = false;
         float pip_width = 0;
     };
@@ -1154,12 +1171,13 @@ void render_overlay(IDXGISwapChain* chain) {
             return;
         const auto* sample = clean ? clean->sample : nullptr;
         auto* hdr = clean ? clean->hdr : nullptr;
+        auto* crypto = clean ? clean->crypto : nullptr;
         double replay_time = -1.0;
         const bool native_clock = video::path_replay_time(replay_time);
         if (!native_clock)
             replay_time = editor.playing ? editor.phase : -1.0;
         video::capture(capture_chain, capture_device, capture_context, sample, replay_time,
-                       native_clock, hdr);
+                       native_clock, hdr, crypto);
     };
     const auto pip_req = panel_ui.pip_request();
     const bool pip_fresh = pip_drawn;
@@ -1261,6 +1279,7 @@ void render_overlay(IDXGISwapChain* chain) {
     CleanUser clean_user{};
     clean_user.sample = scene_sample;
     clean_user.hdr = hdr_sample;
+    clean_user.crypto = crypto_sample;
     clean_user.pip = pip_capture || pip_mirror;
     clean_user.skip_video = pip_action.restore_main;
     clean_user.pip_width = pip_req.image_width;
@@ -1553,6 +1572,7 @@ HRESULT STDMETHODCALLTYPE resize_hook(IDXGISwapChain* chain, UINT count, UINT wi
             game_resize = true;
             resizing = true;
             hdr_tap::begin_resize();
+            player_capture::crypto_reset_resources();
             reset_depth_lifecycle();
             video::reset_resources();
             reshade_release_device();

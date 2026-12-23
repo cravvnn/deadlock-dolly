@@ -37,7 +37,11 @@ AOV_EMISSION = 1 << 4
 AOV_SHADOWS = 1 << 5
 AOV_DEPTH_EXR_ZIP = 1 << 6
 AOV_MULTIPART = 1 << 7
-AOV_MASK_ALL = 0xFF
+AOV_CRYPTO_HERO = 1 << 8
+AOV_CRYPTO_OBJECT = 1 << 9
+AOV_CRYPTO_MATERIAL = 1 << 10
+AOV_CRYPTO_ANY = AOV_CRYPTO_HERO | AOV_CRYPTO_OBJECT | AOV_CRYPTO_MATERIAL
+AOV_MASK_ALL = 0x7FF
 
 AOV_FLAG_REQUIRE_HDR_PROOF = 1 << 0
 AOV_FLAG_WRITE_EXPOSURE_META = 1 << 1
@@ -146,7 +150,7 @@ def pack_command(sequence, command, *, path="", config_path="", fps=60, bitrate=
 
 def pack_aov_command(sequence, *, aov_mask=0, flags=AOV_FLAG_REQUIRE_HDR_PROOF,
                      tap_mode="auto", compression="zip", exposure_scale=0.0,
-                     tile_size=0, aov_dir=""):
+                     tile_size=0, crypto_ranks=0, aov_dir=""):
     if type(sequence) is not int or not 0 < sequence <= 0xfffffffe or sequence & 1:
         raise ValueError("Invalid AOV command sequence")
     if type(aov_mask) is not int or aov_mask < 0 or (aov_mask & ~AOV_MASK_ALL):
@@ -173,11 +177,13 @@ def pack_aov_command(sequence, *, aov_mask=0, flags=AOV_FLAG_REQUIRE_HDR_PROOF,
         raise ValueError("Exposure scale must be a non-negative finite number")
     if type(tile_size) is not int or tile_size not in (0, 32, 64, 128, 256):
         raise ValueError("EXR tile size must be 0, 32, 64, 128 or 256")
+    if type(crypto_ranks) is not int or crypto_ranks not in (0, 6):
+        raise ValueError("Cryptomatte ranks must be 0 or 6")
     needs_dir = bool(aov_mask) and not bool(flags & AOV_FLAG_PROBE_ONLY)
     return AOV_COMMAND.pack(
         b"DLYAOV01", sequence, AOV_ABI, aov_mask, flags, tap_code, comp_code,
         float(exposure_scale), tile_size,
-        0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, crypto_ranks, 0, 0, 0, 0,
         _path(str(aov_dir) if aov_dir else "", required=needs_dir, max_bytes=952),
     )
 
@@ -243,5 +249,7 @@ def unpack_aov_status(data):
         "exr_frames_failed": exr_failed,
         "max_luminance": max_lum,
         "fraction_gt_one": frac_gt1,
+        "crypto_unique_ids": int(rest[0]),
+        "crypto_overflow": bool(rest[1]),
         "message": _text(message),
     }

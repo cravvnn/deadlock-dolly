@@ -1166,6 +1166,9 @@ def pack_config(sequence, owner_sequence, ack_event, values):
         ("video_aov_shadows", 3),
         ("video_aov_shadow_ao", 4),
         ("video_aov_multipart", 5),
+        ("video_aov_crypto_hero", 10),
+        ("video_aov_crypto_object", 11),
+        ("video_aov_crypto_material", 12),
     )
     aov_bits = 0
     for key, bit in aov_bools:
