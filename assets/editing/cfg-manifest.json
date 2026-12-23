@@ -142,10 +142,10 @@
       "depot_sha1": "7688b786c2c520817f52876b6e45a08955f14cf2"
     },
     "steam_input_manifest.vdf": {
-      "sha256": "14b86846124c08f7a13204324f64fcc066c7f3d2ce2e99245ca14e51f3003011",
+      "sha256": "a8342b5d394ac959de102e8c037f3dd2b9ed90b8d182e0e7084859e18249390d",
       "stock_path": "game/citadel/cfg/steam_input_manifest.vdf",
-      "depot": "1422456_3910018851167511568",
-      "depot_sha1": "56813fe55b9b085b9364b60f13eae14c6c13fa7c"
+      "depot": "1422456_4981386795756741727",
+      "depot_sha1": "d8c561f8dbe891885c4a155152ceaf65040c30bf"
     },
     "steamdeck_mapping.vdf": {
       "sha256": "71b2bc17bfd5e4751e70834948e6168f19ab1cdf5eec432cd2893d22299b18dd",

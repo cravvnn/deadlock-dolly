@@ -8,7 +8,7 @@
     "citadel/bin/win64/client.dll": {
       "role": "client",
       "reviewed_utc": "2026-12-22",
-      "latest_timestamp": 1797984275,
+      "latest_timestamp": 1798000029,
       "accepted": [
         "79958cfe648bf4d5babdc6edcbc43a222e44b70a0c62824b0f5e4635d06daa87",
         "c0e68c05a4270f2dc35127465f9a45b508a9687a80c2872066a508a01c3f6380",
@@ -19,11 +19,12 @@
         "aec678c43835313cc048d4079173c580f358b3ec5449745ec44c7a4a8d71c4a3",
         "d51d3ae1b8959c2fd33b28d0b86743b98ea71265b2b4c75f352fc2bdb5604443",
         "ef72c5bc46958671e8c7d60aab4e62131f676071167db64aa2cbca6ed71ca7cc",
-        "6e6ebc465ca36057ff7e45504c7c263bcd7447b9cf26903c5df4b2f4900d09ec"
+        "6e6ebc465ca36057ff7e45504c7c263bcd7447b9cf26903c5df4b2f4900d09ec",
+        "1a023557740453fe734dab1779e4058b6333615966ed059d0ddb2eb050459322"
       ],
       "feature_pins": {
         "automatic preload": [
-          "6e6ebc465ca36057ff7e45504c7c263bcd7447b9cf26903c5df4b2f4900d09ec"
+          "1a023557740453fe734dab1779e4058b6333615966ed059d0ddb2eb050459322"
         ]
       },
       "review_basis": " Build6861: complete/scoped camera consumers, named observer/schema and indexed global/minimap references; changed stock call slots reviewed separately."
@@ -113,6 +114,7 @@
     "deadlock-2026-12-22-6938-complete.json",
     "deadlock-2026-12-22-6940-complete.json",
     "deadlock-2026-12-22-6942-complete.json",
-    "soundsystem-2026-12-22-6942.json"
+    "soundsystem-2026-12-22-6942.json",
+    "deadlock-2026-12-22-6947-complete.json"
   ]
 }

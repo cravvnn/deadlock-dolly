@@ -1,5 +1,18 @@
 # Bundled cvar unlocker modifications
 
+- `unlocker-build-6947.patch` (apply after 6942): adds the exact reviewed 6947
+  server (`70984c5e...`) paired with the unchanged reviewed 6938/6940/6942 Tier0
+  binary (`f5567818...`) and its relocated Config001 secondary table and
+  methods (`0x2d15248`; slots `0xa91324`/`0xa91330`/`0xa8c9c0`, all three
+  complete method bodies `0xa87570`/`0xa875f0`/`0xa8c9c0` masked-equal to
+  6915). The Tier0 `CCvar` table (`0x313208`), all 14 adapter slots
+  (`cvar_slots_6938.inc`), and `DollySafeGetConVarData` slot-43 bounds checking
+  remain unchanged from 6938/6940/6942. Earlier accepted pairs, secure-mode
+  rejection, and owned-command shutdown behavior remain intact. Three compiled
+  CTest suites (`shutdown_lifecycle_tests`, `cvar_adapter_tests`, `pair_tests`
+  against the real 6947/6915 binaries), 6942 predecessor mutant rejection, and
+  the static-CRT/export/18-symbol Tier0 import audit pass.
+
 - `unlocker-build-6942.patch` (apply after 6940): adds the exact reviewed 6942
   server (`c8f5dd38...`) paired with the unchanged reviewed 6938/6940 Tier0
   binary (`f5567818...`) and its relocated Config001 secondary table and

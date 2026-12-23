@@ -214,6 +214,12 @@ struct ClientNormalizer {
     std::uintptr_t drop_destroy;
 };
 constexpr ClientNormalizer kClientNormalizers[] = {
+    // Build 6947: CLightObjectDesc::Normalize (+0x7F0 from 6942, +0xA2C30 from
+    // 6915, exact masked whole-function match) and drop-shadow pair (+0xD0
+    // from 6942, exact masked .pdata-function matches; prologues and offsets
+    // unchanged).
+    {"1a023557740453fe734dab1779e4058b6333615966ed059d0ddb2eb050459322", 0x04655000, 0x23A1520,
+     0x6F1320, 0x6F0B40},
     // Build 6942: CLightObjectDesc::Normalize (+0x70 from 6940, +0xA2440 from
     // 6915, exact masked whole-function match) and drop-shadow pair (unchanged
     // RVAs from 6938/6940, exact masked .pdata-function matches; prologues and

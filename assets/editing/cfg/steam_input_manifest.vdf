@@ -117,6 +117,7 @@
 				"Item2"						"#Item2"
 				"Item3"						"#Item3"
 				"Item4"						"#Item4"
+				"Item5"						"#Item5"
 
 				"Mantle"					"#JumpMantle"
 
@@ -417,6 +418,7 @@
 			"Item2"								"Item 2"
 			"Item3"								"Item 3"
 			"Item4"								"Item 4"
+			"Item5"								"Item 5"
 			"JumpMantle"						"Jump/Mantle"
 			"Zipline"							"Zipline (Hold)"
 			"Interact"							"Use"

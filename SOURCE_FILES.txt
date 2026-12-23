@@ -317,6 +317,10 @@ docs/RELEASE_NOTES_0.8.8-beta.md
 docs/RELEASE_NOTES_0.8.9-beta.md
 docs/RELEASE_NOTES_0.9.0-beta.md
 docs/RELEASE_NOTES_0.9.1-beta.md
+docs/RELEASE_NOTES_0.9.10-beta.md
+docs/RELEASE_NOTES_0.9.11-beta.md
+docs/RELEASE_NOTES_0.9.12-beta.md
+docs/RELEASE_NOTES_0.9.13-beta.md
 docs/RELEASE_NOTES_0.9.2-beta.md
 docs/RELEASE_NOTES_0.9.3-beta.md
 docs/RELEASE_NOTES_0.9.4-beta.md
@@ -325,9 +329,6 @@ docs/RELEASE_NOTES_0.9.6-beta.md
 docs/RELEASE_NOTES_0.9.7-beta.md
 docs/RELEASE_NOTES_0.9.8-beta.md
 docs/RELEASE_NOTES_0.9.9-beta.md
-docs/RELEASE_NOTES_0.9.10-beta.md
-docs/RELEASE_NOTES_0.9.11-beta.md
-docs/RELEASE_NOTES_0.9.12-beta.md
 docs/SCREENSHOTS.md
 docs/SUPPORTED_CAMERA_CVARS.json
 docs/SUPPORTED_CAMERA_CVARS.md
@@ -1067,6 +1068,7 @@ native/profiles/deadlock-2026-12-19-6915-complete.json
 native/profiles/deadlock-2026-12-22-6938-complete.json
 native/profiles/deadlock-2026-12-22-6940-complete.json
 native/profiles/deadlock-2026-12-22-6942-complete.json
+native/profiles/deadlock-2026-12-22-6947-complete.json
 native/profiles/manifest.json
 native/profiles/runtime-contracts.json
 native/profiles/scenesystem-2026-12-06-6899.json
@@ -1707,6 +1709,7 @@ third_party/cvar_unlocker/unlocker-build-6915.patch
 third_party/cvar_unlocker/unlocker-build-6938.patch
 third_party/cvar_unlocker/unlocker-build-6940.patch
 third_party/cvar_unlocker/unlocker-build-6942.patch
+third_party/cvar_unlocker/unlocker-build-6947.patch
 third_party/cvar_unlocker/unlocker-shutdown.patch
 third_party/libdeflate/LICENSE.txt
 third_party/libdeflate/THIRD_PARTY.json
