@@ -1,0 +1,274 @@
+namespace dolly_bridge
+
+/// GAME_ROOT is where a pretend Steam library keeps the game.
+priv const GAME_ROOT: str = "D:\\Steam\\steamapps\\common\\Deadlock"
+/// GAMEINFO_SHA1 is the hash of a pretend `gameinfo.gi`.
+priv const GAMEINFO_SHA1: str = "abababababababababababababababababababab"
+/// INSTALLED is the pretend installed version.
+priv const INSTALLED: DepotVersion = DepotVersion { depot: 1422451, manifest: 77 }
+
+/// inventory_text returns an inventory with one file. It was reviewed with this file list.
+priv fn inventory_text(manifest: str) -> str {
+    let video: Vec<str> = ["\"${name}\": \"${std.enc.hex_32(std.crypto.sha256(std.bytes.of_str(name)))}\"" for name in VIDEO_FILES]
+    let files = "\"files\": {\"game/citadel/gameinfo.gi\": {\"bytes\": 9, \"sha1\": \"${GAMEINFO_SHA1}\"}}"
+    let reviewed = "\"reviewed_depots\": [{\"1422451\": \"${manifest}\"}]"
+    "{\"format\": 1, ${files}, ${reviewed}, \"video_resources\": {${std.text.join(video, ", ")}}}"
+}
+
+/// read_inventory reads an inventory whose hash is the expected one.
+priv fn read_inventory(text: str) -> StockInventory fails { BridgeError } {
+    let data = std.bytes.of_str(text)
+    parse_stock_inventory(data, std.enc.hex_32(std.crypto.sha256(data)), GAMEINFO_SHA1)?
+}
+
+test "an inventory must be the one of the release" {
+    // Any change to the file changes its hash.
+    let text = inventory_text("77")
+    assert read_inventory(text)?.is_reviewed([INSTALLED])
+    assert !read_inventory(text)?.is_reviewed([DepotVersion { depot: 1422451, manifest: 78 }])
+    assert refusal(try parse_stock_inventory(std.bytes.of_str(text), fake_hash("a"), GAMEINFO_SHA1)) == "Stock provenance asset failed its integrity check"
+
+    // Check the content.
+    assert refusal(try read_inventory(text.replace("\"format\": 1", "\"format\": 1, \"format\": 1"))) == "Duplicate stock provenance JSON key"
+    assert refusal(try read_inventory(text.replace("game/citadel/gameinfo.gi", "game/../gameinfo.gi"))) == "Unsafe stock content path"
+    assert refusal(try read_inventory(text.replace("abab", "cdcd"))) == "Stock GameInfo identity disagrees with editing profile"
+    assert refusal(try read_inventory(text.replace("video_version", "video_other"))) == "Invalid pinned stock video inventory"
+    assert refusal(try read_inventory(inventory_text("077"))) == "Invalid reviewed Steam depot identity"
+}
+
+/// steam_text returns Steam's record of the game with this state and these depots.
+priv fn steam_text(flags: str, depots: str) -> str {
+    "\"AppState\"\n{\n\t\"appid\" \"1422450\"\n\t\"stateflags\" \"${flags}\"\n\t\"installdir\" \"Deadlock\"\n\t\"InstalledDepots\" { ${depots} }\n}\n"
+}
+
+/// steam_refusal returns why Steam's record is refused for a game folder.
+priv fn steam_refusal(text: str, root: str) -> str { refusal(try parse_steam_install(std.bytes.of_str(text), root)) }
+
+test "Steam's record names the installed versions" {
+    let depot = "\"1422451\" { \"manifest\" \"77\" \"size\" \"9\" }"
+    assert parse_steam_install(std.bytes.of_str(steam_text("4", depot)), GAME_ROOT)? == [INSTALLED]
+    assert INSTALLED.file_name() == "1422451_77.manifest"
+
+    // Steam must have finished, and the record must belong to this folder.
+    assert steam_refusal(steam_text("1026", depot), GAME_ROOT) == "Steam has not completed this Deadlock installation/update"
+    assert steam_refusal(steam_text("4", depot), "D:/Steam/steamapps/common/Other") == "Steam appmanifest belongs to a different installation"
+    assert steam_refusal(steam_text("4", depot), "D:/Games/Deadlock") == "Steam appmanifest belongs to a different installation"
+
+    // Each depot appears once.
+    assert steam_refusal(steam_text("4", "${depot} ${depot}"), GAME_ROOT) == "Invalid or duplicate Steam depot identity"
+    assert steam_refusal(steam_text("4", ""), GAME_ROOT) == "Invalid Steam depot count"
+}
+
+/// key_value_refusal returns why a KeyValues file is refused.
+priv fn key_value_refusal(text: str) -> str { refusal(try parse_key_values(text)) }
+
+test "KeyValues files may have comments, conditions, and escapes" {
+    // The conditions and the comments disappear.
+    let entries = parse_key_values("// first\n\"a \\\"b\\\"\" one [$$X360] /* two */ c { d/e \"\" }")?
+    assert entries.len() == 2
+    assert entries[0].key == "a \"b\""
+    assert entry_text(entries, "a \"b\"")? == "one"
+    let .Block(inner) = entries[1].content else { fail refused("not a block") }
+    assert entry_text(inner, "D/E")? == ""
+
+    // Every sign needs its partner.
+    assert key_value_refusal("a {") == "gameinfo.gi has an unclosed block."
+    assert key_value_refusal("}") == "gameinfo.gi has an unmatched closing brace."
+    assert key_value_refusal("a") == "gameinfo.gi ends before a key's value."
+    assert key_value_refusal("a \"b") == "gameinfo.gi contains an unterminated quoted value."
+    assert key_value_refusal("a { ".repeat(300)) == "Configuration nesting exceeds the parser capacity."
+}
+
+/// push_varint appends a number in groups of seven bits.
+priv fn push_varint(mut out: Vec<u8>, value: u64) {
+    let rest = value
+    while rest > 127 {
+        out.push((rest & 127 | 128).to_u8())
+        rest = rest >> 7
+    }
+    out.push(rest.to_u8())
+}
+
+/// push_message appends a field that holds bytes.
+priv fn push_message(mut out: Vec<u8>, number: u64, bytes: [u8]) {
+    push_varint(mut out, number << 3 | 2)
+    push_varint(mut out, bytes.len())
+    out.push_bytes(bytes)
+}
+
+/// push_number_field appends a field that holds a number.
+priv fn push_number_field(mut out: Vec<u8>, number: u64, value: u64) {
+    push_varint(mut out, number << 3)
+    push_varint(mut out, value)
+}
+
+/// push_row appends a file to a file list.
+priv fn push_row(mut out: Vec<u8>, path: str, size: u64, sha1: str) {
+    let row: Vec<u8> = []
+    push_message(mut row, 1, std.bytes.of_str(path))
+    push_number_field(mut row, 2, size)
+    push_message(mut row, 5, std.text.from_hex(sha1) ?? [])
+    push_message(mut out, 1, row)
+}
+
+/// file_list returns Steam's file list for the pretend version with these rows.
+priv fn file_list(rows: [u8]) -> Vec<u8> {
+    // Describe the version. The names are not encrypted.
+    let metadata: Vec<u8> = []
+    push_number_field(mut metadata, 1, INSTALLED.depot)
+    push_number_field(mut metadata, 2, INSTALLED.manifest)
+    push_number_field(mut metadata, 4, 0)
+
+    // Write the sections.
+    let out = new_block("")
+    out.words([0x71f6_17d0, rows.len().to_u32()])
+    out.raw(rows)
+    out.words([0x1f48_12be, metadata.len().to_u32()])
+    out.raw(metadata)
+    out.words([0x1b81_b817, 0, 0x32c4_15ab])
+    out.finish()
+}
+
+/// stock_rows returns the rows of the game's normal content.
+priv fn stock_rows() -> Vec<u8> {
+    let rows: Vec<u8> = []
+    push_row(mut rows, "game\\bin\\win64\\client.dll", 9000000, GAMEINFO_SHA1)
+    push_row(mut rows, "game\\citadel\\gameinfo.gi", 9, GAMEINFO_SHA1)
+    rows
+}
+
+/// checked_stock compares a file list with an inventory that was reviewed with another version.
+priv fn checked_stock(rows: [u8], published: Map<str, Vec<StockFile>>) -> StockReceipt fails { BridgeError } {
+    check_stock(read_inventory(inventory_text("76"))?, [INSTALLED], [CachedManifest { version: INSTALLED, copies: [file_list(rows)] }], published)?
+}
+
+test "a new version is accepted when its configuration did not change" {
+    // Dolly keeps the hash of the list that it compared.
+    let receipt = checked_stock(stock_rows(), Map.new())?
+    assert receipt.basis == .CachedManifests && !receipt.had_published
+    assert receipt.depots == [DepotReceipt { version: INSTALLED, sha256: .Some(std.enc.hex_32(std.crypto.sha256(file_list(stock_rows())))) }]
+
+    // A reviewed version needs no list.
+    let reviewed = read_inventory(inventory_text("77"))?
+    assert check_stock(reviewed, [INSTALLED], [], Map.new())?.basis == .ReviewedVersions
+}
+
+test "changed configuration is refused unless it was published" {
+    // Change the file's size.
+    let changed = "Current stock GameInfo/cfg changed; update Dolly before launching"
+    let rows: Vec<u8> = []
+    push_row(mut rows, "game/citadel/gameinfo.gi", 10, GAMEINFO_SHA1)
+    assert refusal(try checked_stock(rows, Map.new())) == changed
+
+    // Accept it after a review.
+    let published: Map<str, Vec<StockFile>> = Map.new()
+    published.insert("game/citadel/gameinfo.gi", [StockFile { bytes: 10, sha1: GAMEINFO_SHA1 }])
+    assert checked_stock(rows, published)?.had_published
+
+    // A new file or a missing one is a change too.
+    let more = stock_rows()
+    push_row(mut more, "game/core/cfg/new.cfg", 1, GAMEINFO_SHA1)
+    assert refusal(try checked_stock(more, published)) == changed
+    assert refusal(try checked_stock([], Map.new())) == changed
+
+    // A published review cannot add files.
+    published.insert("game/core/cfg/new.cfg", [StockFile { bytes: 1, sha1: GAMEINFO_SHA1 }])
+    assert refusal(try checked_stock(more, published)) == "Published stock inventory describes an unreviewed path"
+}
+
+/// list_refusal returns why Steam's file list is refused.
+priv fn list_refusal(data: [u8]) -> str { refusal(try parse_depot_manifest(data, INSTALLED)) }
+
+test "a damaged file list is refused" {
+    // Names that differ only in case are the same file.
+    let rows = stock_rows()
+    push_row(mut rows, "GAME/citadel/gameinfo.gi", 9, GAMEINFO_SHA1)
+    assert list_refusal(file_list(rows)) == "Duplicate depot content path"
+
+    // A path must stay in the game folder.
+    let escape: Vec<u8> = []
+    push_row(mut escape, "game/../../a", 9, GAMEINFO_SHA1)
+    assert list_refusal(file_list(escape)) == "Unsafe stock content path"
+
+    // The list must be complete and belong to the installed version.
+    let list = file_list(stock_rows())
+    assert list_refusal(list[0..list.len() - 1]) == "Invalid depot end marker"
+    assert list_refusal(list[1..list.len()]) == "Invalid depot framing"
+    let other = DepotVersion { depot: 1422451, manifest: 78 }
+    assert refusal(try parse_depot_manifest(list, other)) == "Depot metadata identity or plaintext-name mode mismatch"
+
+    // Copies in two libraries must be equal.
+    let copies = CachedManifest { version: INSTALLED, copies: [list.clone(), file_list([])] }
+    let inventory = read_inventory(inventory_text("76"))?
+    assert refusal(try check_stock(inventory, [INSTALLED], [copies], Map.new())) == "Ambiguous current Steam depot manifests"
+    assert refusal(try check_stock(inventory, [INSTALLED], [], Map.new())) == "Current Steam depot manifest is missing; verify Deadlock in Steam"
+}
+
+test "numbers in a file list have at most 64 bits" {
+    // The largest number needs ten bytes.
+    let largest: Vec<u8> = [255, 255, 255, 255, 255, 255, 255, 255, 255, 1]
+    let at: u64 = 0
+    assert read_varint(largest, mut at)? == 0xffff_ffff_ffff_ffff
+    assert at == 10
+    largest[9] = 2
+    at = 0
+    assert refusal(try read_varint(largest, mut at)) == "Overflowing depot varint"
+}
+
+/// video_index returns an archive index with the default video settings, each of which contains its own name.
+/// The index holds the first three bytes and the archive part 7 the rest.
+priv fn video_index() -> Vec<u8> {
+    // Write the list.
+    let tree = new_block("txt")
+    tree.byte(0)
+    tree.raw(std.bytes.of_str("cfg\0"))
+    for name in VIDEO_FILES {
+        let content = std.bytes.of_str(name)
+        tree.raw(std.bytes.of_str(name[4..name.len() - 4]))
+        tree.byte(0)
+        tree.word(std.hash.crc32(content))
+        tree.half(3)
+        tree.half(7)
+        tree.words([100, content.len().to_u32() - 3])
+        tree.half(0xffff)
+        tree.raw(content[0..3])
+    }
+
+    // End the folder, the extension, and the list.
+    tree.raw([0, 0, 0])
+    let bytes = tree.finish()
+    let out = new_block("")
+    out.words([0x55aa_1234, 1, bytes.len().to_u32()])
+    out.raw(bytes)
+    out.finish()
+}
+
+test "the default video settings are found and compared" {
+    // Check where each file is.
+    let inventory = read_inventory(inventory_text("77"))?
+    let files = find_video_files(video_index())?
+    assert files.len() == 5
+    assert files[4].name == "cfg/video_version.txt" && files[4].archive == .Some(7) && files[4].start == 100
+    assert vpk_part_name(7) == "pak01_007.vpk"
+    for file in files { check_video_file(inventory, file, std.bytes.of_str(file.name).view_of()[3..file.name.len()])? }
+
+    // Wrong content is refused.
+    let rest = std.bytes.of_str(files[0].name).view_of()[3..files[0].name.len()].to_vec()
+    assert refusal(try check_video_file(inventory, files[0], rest.view_of()[1..rest.len()])) == "Truncated VPK resource payload."
+    rest[0] = 'x'
+    assert refusal(try check_video_file(inventory, files[0], rest)) == "VPK payload CRC mismatch."
+
+    // A changed file with a correct checksum is refused too.
+    let content = files[0].preload.clone()
+    content.push_bytes(rest)
+    let changed = VpkEntry { crc: std.hash.crc32(content), ..files[0].clone() }
+    assert refusal(try check_video_file(inventory, changed, rest)) == "Current stock video defaults changed; update Dolly before launching"
+}
+
+test "a damaged archive index is refused" {
+    let index = video_index()
+    assert refusal(try find_video_files(index.view_of()[0..index.len() - 1])) == "Truncated VPK directory tree."
+    assert refusal(try find_video_files(index.view_of()[0..11])) == "Truncated VPK header."
+    index[4] = 3
+    assert refusal(try find_video_files(index)) == "Unsupported or invalid VPK header."
+}

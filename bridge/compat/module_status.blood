@@ -1,0 +1,48 @@
+namespace dolly_bridge
+
+/// InstalledModule is what the caller read from an installed module.
+@derive(Eq)
+pub struct InstalledModule {
+    /// sha256 is the file's SHA-256 hash in lowercase hexadecimal.
+    pub sha256: str,
+    /// timestamp is the link time that `pe_timestamp` found.
+    pub timestamp: Option<u32>,
+}
+
+/// ModuleStatus compares one installed module with its review.
+@derive(Eq)
+pub struct ModuleStatus {
+    /// review lists the builds that Dolly can drive.
+    pub review: ModuleReview,
+    /// installed is the module in the game folder, if it is there.
+    pub installed: Option<InstalledModule>,
+    /// is_matched is true when the installed build was reviewed.
+    pub is_matched: bool,
+    /// unreviewed_features lists the features that were not reviewed with this build.
+    pub unreviewed_features: Vec<str>,
+}
+
+/// name returns the module's file name.
+pub fn ModuleStatus.name(module: ModuleStatus) -> str { file_name(module.review.relative) }
+
+/// link_time returns when the installed build was linked in Unix seconds, if that is known.
+priv fn link_time(module: ModuleStatus) -> Option<i64> {
+    let .Some(installed) = module.installed else { return .None }
+    if installed.timestamp is .Some(seconds) { .Some(seconds.to_i64()) } else { .None }
+}
+
+/// is_newer reports whether the installed build was linked after the newest reviewed one.
+pub fn ModuleStatus.is_newer(module: ModuleStatus) -> bool {
+    if link_time(module) is .Some(seconds) { seconds > module.review.latest_timestamp } else { false }
+}
+
+/// feature returns what stops working without the module.
+priv fn feature(module: ModuleStatus) -> str {
+    match module.name() {
+        "scenesystem.dll" => "Players layer",
+        "soundsystem.dll" => "clip audio (native signature check may enable it)",
+        "resourcesystem.dll" => "automatic preload",
+        "rendersystemdx11.dll" => "renderer diagnostics",
+        _ => module.review.role.clone(),
+    }
+}

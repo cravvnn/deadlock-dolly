@@ -1,0 +1,154 @@
+namespace dolly_bridge
+
+/// DEMO_WORKSPACE_OFFSET is where the replay's loop and bookmarks start in the shared memory.
+pub const DEMO_WORKSPACE_OFFSET: u64 = 2294784
+/// DEMO_WORKSPACE_BYTES is the size of their message.
+pub const DEMO_WORKSPACE_BYTES: u64 = 1360
+/// BOOKMARK_ROWS is the number of bookmarks that the game can show.
+pub const BOOKMARK_ROWS: u64 = 32
+/// BOOKMARK_LABEL_BYTES is the longest bookmark name in UTF-8.
+pub const BOOKMARK_LABEL_BYTES: u64 = 32
+/// BOOKMARK_COLORS is the number of colors that a bookmark can have.
+pub const BOOKMARK_COLORS: u32 = 8
+/// DEMO_KEY_ACTIONS lists the actions whose keys the message holds, in order.
+pub const DEMO_KEY_ACTIONS: [str; 5] = ["set_loop_in", "set_loop_out", "toggle_loop_region", "clear_loop_region", "add_demo_marker"]
+
+/// DemoBookmark is a named moment of a replay.
+@derive(Eq)
+pub struct DemoBookmark {
+    /// tick is the replay tick, up to 2147483647.
+    pub tick: u32,
+    /// color is the color's number, from 0 to 7.
+    pub color: u32 = 0,
+    /// label is the name, of which 32 bytes are sent.
+    pub label: str,
+}
+
+/// DemoWorkspace is what the game shows about the open replay's loop and bookmarks.
+pub struct DemoWorkspace {
+    /// is_available is true when a replay is open. Otherwise only the revision and the keys are sent.
+    pub is_available: bool = true,
+    /// is_loop_on is true when the replay repeats the loop.
+    pub is_loop_on: bool = false,
+    /// is_loop_held is true while Dolly keeps the loop from repeating.
+    pub is_loop_held: bool = false,
+    /// is_seamless is true when the loop repeats without a visible jump.
+    pub is_seamless: bool = false,
+    /// is_range_on is true when an export covers only the loop.
+    pub is_range_on: bool = false,
+    /// range_ticks is the length of the loop when it can be exported.
+    pub range_ticks: Option<u32> = .None,
+    /// is_read_only is true when Dolly cannot save changes.
+    pub is_read_only: bool = false,
+    /// revision grows with every change.
+    pub revision: u32 = 0,
+    /// loop_in is the tick at which the loop starts.
+    pub loop_in: Option<u32> = .None,
+    /// loop_out is the tick at which the loop ends, which must come after its start.
+    pub loop_out: Option<u32> = .None,
+    /// resume_tick is where the person stopped watching.
+    pub resume_tick: Option<u32> = .None,
+    /// chords lists the keys of `DEMO_KEY_ACTIONS`.
+    pub chords: [Option<KeyChord>; 5] = [.None, .None, .None, .None, .None],
+    /// bookmarks lists the bookmarks by increasing tick.
+    pub bookmarks: Vec<DemoBookmark> = [],
+}
+
+/// check_workspace fails when the game could not show the loop or the bookmarks.
+priv fn check_workspace(workspace: DemoWorkspace) fails { BridgeError } {
+    // Check the bookmarks.
+    if workspace.bookmarks.len() > BOOKMARK_ROWS { fail refused("At most 32 bookmarks are published.") }
+    for index in 0..workspace.bookmarks.len() {
+        let bookmark = workspace.bookmarks[index].clone()
+        let is_later = index == 0 || bookmark.tick > workspace.bookmarks[index - 1].tick
+        if bookmark.tick > 0x7fff_ffff || !is_later { fail refused("Bookmarks must be published in ascending tick order.") }
+        if bookmark.color >= BOOKMARK_COLORS { fail refused("Bookmark colour is out of range.") }
+    }
+
+    // Check the loop, which only counts for an open replay.
+    if !workspace.is_available { return }
+    if workspace.loop_in is .Some(start) {
+        if workspace.loop_out is .Some(end) { if end <= start { fail refused("Loop Out must come after In.") } }
+    }
+}
+
+/// pack returns the message with the loop and the bookmarks.
+pub fn DemoWorkspace.pack(workspace: DemoWorkspace, sequence: u32) -> Vec<u8> fails { BridgeError } {
+    // Without a replay, everything but the revision and the keys is zero.
+    check_workspace(workspace)?
+    let is_open = workspace.is_available
+    let loop_flags = flag(workspace.loop_in.is_some(), 2) | flag(workspace.loop_out.is_some(), 4) | flag(workspace.is_loop_on, 8)
+    let play_flags = flag(workspace.is_loop_held, 16) | flag(workspace.is_seamless, 32) | flag(workspace.resume_tick.is_some(), 64)
+    let range_flags = flag(workspace.is_range_on, 128) | flag(workspace.range_ticks.is_some(), 256) | flag(workspace.is_read_only, 512)
+    let count = if is_open { workspace.bookmarks.len() } else { 0 }
+
+    // Write the ticks.
+    let out = new_block("DLYDWS01")
+    out.words([sequence, 1, if is_open { 1 | loop_flags | play_flags | range_flags } else { 0 }, workspace.revision])
+    for tick in [workspace.loop_in, workspace.loop_out, workspace.resume_tick] { out.word(if is_open { tick ?? 0 } else { 0 }) }
+    out.word(count.to_u32())
+
+    // Write the keys. The last three places are not used yet.
+    for chord in workspace.chords { out.word(chord_word(chord)) }
+    out.words([0, 0, 0, if is_open { workspace.range_ticks ?? 0 } else { 0 }, 0])
+
+    // Write the bookmarks.
+    for index in 0..count {
+        out.words([workspace.bookmarks[index].tick, workspace.bookmarks[index].color])
+        out.field(std.bytes.of_str(text_prefix(workspace.bookmarks[index].label, BOOKMARK_LABEL_BYTES)), BOOKMARK_LABEL_BYTES)
+    }
+    out.fill(DEMO_WORKSPACE_BYTES)
+    out.finish()
+}
+
+/// DemoWorkspaceReport is the content of a message with a loop and bookmarks, for tests and diagnostics.
+@derive(Eq)
+pub struct DemoWorkspaceReport {
+    /// sequence is the message's sequence.
+    pub sequence: u32,
+    /// flags holds the switches as bits.
+    pub flags: u32,
+    /// revision grows with every change.
+    pub revision: u32,
+    /// loop_in is the tick at which the loop starts.
+    pub loop_in: Option<u32>,
+    /// loop_out is the tick at which the loop ends.
+    pub loop_out: Option<u32>,
+    /// resume_tick is where the person stopped watching.
+    pub resume_tick: Option<u32>,
+    /// keys lists the keys as words with the modifiers in the upper half.
+    pub keys: Vec<u32>,
+    /// range_ticks is the length of the loop when it can be exported, or zero.
+    pub range_ticks: u32,
+    /// bookmarks lists the bookmarks.
+    pub bookmarks: Vec<DemoBookmark>,
+}
+
+/// parse_demo_workspace reads a message with a loop and bookmarks, or returns nothing when Dolly has not written one.
+pub fn parse_demo_workspace(data: [u8]) -> Option<DemoWorkspaceReport> fails { BridgeError } {
+    // Zeros mean that Dolly has not started.
+    if data.len() != DEMO_WORKSPACE_BYTES { fail refused("Demo workspace block returned the wrong size") }
+    if data.all({ byte => byte == 0 }) { return .None }
+
+    // Check that this version knows the format and that Dolly is not writing.
+    let sequence = word_at(data, 8)
+    let flags = word_at(data, 16)
+    let count = word_at(data, 36).to_u64()
+    let is_known = has_magic(data, "DLYDWS01") && word_at(data, 12) == 1 && sequence & 1 == 0 && flags <= 0x3ff
+    if !is_known || count > BOOKMARK_ROWS || word_at(data, 76) != 0 { fail refused("Demo workspace block does not match this build") }
+
+    // Read the rows in use.
+    let bookmarks: Vec<DemoBookmark> = []
+    for row in 0..count {
+        let at = 80 + row * 40
+        bookmarks.push(DemoBookmark { tick: word_at(data, at), color: data[at + 4].to_u32(), label: text_at(data, at + 8, BOOKMARK_LABEL_BYTES) })
+    }
+
+    // The flags tell which ticks are set.
+    let keys: Vec<u32> = [word_at(data, 40 + index * 4) for index in 0..8]
+    .Some(DemoWorkspaceReport {
+        sequence, flags, revision: word_at(data, 20), loop_in: if flags & 2 != 0 { .Some(word_at(data, 24)) } else { .None },
+        loop_out: if flags & 4 != 0 { .Some(word_at(data, 28)) } else { .None },
+        resume_tick: if flags & 64 != 0 { .Some(word_at(data, 32)) } else { .None }, keys, range_ticks: word_at(data, 72), bookmarks,
+    })
+}

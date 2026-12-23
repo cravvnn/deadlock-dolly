@@ -1,0 +1,157 @@
+namespace dolly_bridge
+
+/// KEY_VALUE_DEPTH is how many blocks may be nested in each other.
+priv const KEY_VALUE_DEPTH: u64 = 256
+
+/// KeyValueContent is what follows a key.
+pub enum KeyValueContent {
+    /// Text is a single value.
+    Text(str),
+    /// Block is a list of keys in braces.
+    Block(Vec<KeyValue>),
+}
+
+/// KeyValue is one entry of a file in Valve's KeyValues format.
+pub struct KeyValue {
+    /// key is the entry's name.
+    pub key: str,
+    /// content is its value.
+    pub content: KeyValueContent,
+}
+
+/// KeyValueToken is one word or sign of a file.
+@derive(Eq)
+priv enum KeyValueToken {
+    /// Text is a key or a value.
+    Text(str),
+    /// Open is an opening brace.
+    Open,
+    /// Close is a closing brace.
+    Close,
+    /// Condition is a platform condition in square brackets, which Dolly ignores.
+    Condition,
+}
+
+/// is_key_value_space reports whether a character only separates words. Files may start with a byte order mark.
+priv fn is_key_value_space(c: u32) -> bool { c == 0xfeff || c >= 28 && c <= 31 || std.text.is_whitespace(std.text.Char(c)) }
+
+/// skip_past moves after the next occurrence of a sign, or fails when there is none.
+priv fn skip_past(text: str, mut at: u64, sign: str, problem: str) fails { BridgeError } {
+    let end = text.find_from(sign, at) ?? text.len()
+    if end == text.len() { fail refused(problem) }
+    at = end + sign.len()
+}
+
+/// quoted_text reads the rest of a quoted word. A backslash keeps a quote or another backslash.
+priv fn quoted_text(text: str, mut at: u64) -> str fails { BridgeError } {
+    // Collect the parts between backslashes.
+    let out = ""
+    let kept = at
+    while at < text.len() && text.byte(at) != '"' {
+        if text.byte(at) == 92 && at + 1 < text.len() && (text.byte(at + 1) == 92 || text.byte(at + 1) == '"') {
+            out.push(text[kept..at])
+            kept = at + 1
+            at += 1
+        }
+        at += 1
+    }
+
+    // The word must end.
+    if at >= text.len() { fail refused("gameinfo.gi contains an unterminated quoted value.") }
+    out.push(text[kept..at])
+    at += 1
+    out
+}
+
+/// plain_text reads a word without quotes. It ends before a space, a brace, a quote, or a comment.
+priv fn plain_text(text: str, mut at: u64) -> str {
+    let start = at
+    while at < text.len() {
+        let next = std.text.decode_char(text, at)
+        let is_end = next.c == '{' || next.c == '}' || next.c == '"' || std.text.matches_at(text, at, "//") || std.text.matches_at(text, at, "/*")
+        if is_end || next.c != 0xfeff && is_key_value_space(next.c) { break }
+        at += next.len
+    }
+    text[start..at].clone()
+}
+
+/// skip_blank moves past a space or a comment and reports whether there was one.
+priv fn skip_blank(text: str, mut at: u64) -> bool fails { BridgeError } {
+    // A line comment ends with its line.
+    if std.text.matches_at(text, at, "//") {
+        at = text.find_from("\n", at) ?? text.len()
+        return true
+    }
+
+    // A block comment must be closed.
+    if std.text.matches_at(text, at, "/*") {
+        at += 2
+        skip_past(text, mut at, "*/", "gameinfo.gi contains an unterminated block comment.")?
+        return true
+    }
+    let next = std.text.decode_char(text, at)
+    if !is_key_value_space(next.c) { return false }
+    at += next.len
+    true
+}
+
+/// read_token reads the word or sign at `at` and moves past it.
+priv fn read_token(text: str, mut at: u64) -> KeyValueToken fails { BridgeError } {
+    // Plain words include their first character.
+    let first = text.byte(at)
+    if !(first == '{' || first == '}' || first == '"' || first == '[') { return KeyValueToken.Text(plain_text(text, mut at)) }
+
+    // The others start with a sign.
+    at += 1
+    if first == '{' { return KeyValueToken.Open }
+    if first == '}' { return KeyValueToken.Close }
+    if first == '"' { return KeyValueToken.Text(quoted_text(text, mut at)?) }
+    skip_past(text, mut at, "]", "gameinfo.gi contains an unterminated condition.")?
+    KeyValueToken.Condition
+}
+
+/// read_tokens splits a file into words and signs.
+priv fn read_tokens(text: str) -> Vec<KeyValueToken> fails { BridgeError } {
+    let tokens: Vec<KeyValueToken> = []
+    let at: u64 = 0
+    while at < text.len() { if !skip_blank(text, mut at)? { tokens.push(read_token(text, mut at)?) } }
+    tokens
+}
+
+/// read_block reads entries up to the closing brace, or up to the end of the file when `depth` is zero.
+priv fn read_block(tokens: [KeyValueToken], mut at: u64, depth: u64) -> Vec<KeyValue> fails { BridgeError } {
+    // Limit the nesting.
+    if depth > KEY_VALUE_DEPTH { fail refused("Configuration nesting exceeds the parser capacity.") }
+    let entries: Vec<KeyValue> = []
+    while at < tokens.len() {
+        // A closing brace ends the block.
+        if tokens[at] == .Close {
+            if depth == 0 { fail refused("gameinfo.gi has an unmatched closing brace.") }
+            at += 1
+            return entries
+        }
+
+        // An entry is a key and its value.
+        let .Text(key) = tokens[at] else { fail refused("Unsupported gameinfo.gi key syntax.") }
+        if at + 1 >= tokens.len() { fail refused("gameinfo.gi ends before a key's value.") }
+        at += 2
+        let content = match tokens[at - 1] {
+            .Text(value) => KeyValueContent.Text(value.clone()),
+            .Open => KeyValueContent.Block(read_block(tokens, mut at, depth + 1)?),
+            _ => { fail refused("Unsupported gameinfo.gi value syntax.") },
+        }
+        entries.push(KeyValue { key: key.clone(), content: move content })
+
+        // Conditions may follow it.
+        while at < tokens.len() && tokens[at] == .Condition { at += 1 }
+    }
+    if depth > 0 { fail refused("gameinfo.gi has an unclosed block.") }
+    entries
+}
+
+/// parse_key_values reads the entries of a file in Valve's KeyValues format.
+pub fn parse_key_values(text: str) -> Vec<KeyValue> fails { BridgeError } {
+    let tokens = read_tokens(text)?
+    let at: u64 = 0
+    read_block(tokens, mut at, 0)?
+}

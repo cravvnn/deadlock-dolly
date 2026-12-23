@@ -1,0 +1,87 @@
+namespace dolly_bridge
+
+/// FOG_VOLUME_FIELDS names the fields of a fog volume that Dolly sets in the game.
+pub const FOG_VOLUME_FIELDS: [str; 11] = [
+    "m_bActive", "m_vBoxMins", "m_vBoxMaxs", "m_flFogStrength", "m_flFalloffExponent", "m_flHeightFogDepth", "m_fHeightFogEdgeWidth",
+    "m_nFalloffShape", "m_bOverrideTintColor", "m_fIndirectLightStrength", "m_fSunLightStrength",
+]
+/// FOG_ENTITY_CLASS is the game's name for a fog volume on a map.
+priv const FOG_ENTITY_CLASS: str = "env_volumetric_fog_volume"
+/// FOG_CLIENT_CLASS is the name of its class in the game's code.
+priv const FOG_CLIENT_CLASS: str = "C_EnvVolumetricFogVolume"
+
+/// FogVolumeProfile is a build of the game that has the fog volumes that Dolly uses.
+@derive(Eq)
+pub struct FogVolumeProfile {
+    /// build is the game's build number.
+    pub build: u32,
+    /// client_sha256 is the SHA-256 hash of `client.dll`.
+    pub client_sha256: str,
+    /// scenesystem_sha256 is the SHA-256 hash of `scenesystem.dll`.
+    pub scenesystem_sha256: str,
+    /// entity_class is the game's name for a fog volume.
+    pub entity_class: str,
+    /// client_class is the name of its class.
+    pub client_class: str,
+    /// is_live_verified is true when somebody created and changed a fog volume in this build. Until then, Dolly draws the fog itself.
+    pub is_live_verified: bool,
+}
+
+/// RELEASE_FOG_SCENE is the hash of `scenesystem.dll` in every build of `RELEASE_FOG_BUILDS`.
+priv const RELEASE_FOG_SCENE: str = "b52a47c7a3184b7b614944390631bae4c8cbea468900472d07356cdbd837e769"
+
+/// RELEASE_FOG_BUILDS lists the builds that come with this release and the hashes of their `client.dll`.
+/// The files contain the class and its fields, but nobody has tried them in the running game.
+priv const RELEASE_FOG_BUILDS: [(u32, str); 6] = [
+    (6947, "1a023557740453fe734dab1779e4058b6333615966ed059d0ddb2eb050459322"),
+    (6942, "6e6ebc465ca36057ff7e45504c7c263bcd7447b9cf26903c5df4b2f4900d09ec"),
+    (6940, "ef72c5bc46958671e8c7d60aab4e62131f676071167db64aa2cbca6ed71ca7cc"),
+    (6938, "d51d3ae1b8959c2fd33b28d0b86743b98ea71265b2b4c75f352fc2bdb5604443"),
+    (6915, "aec678c43835313cc048d4079173c580f358b3ec5449745ec44c7a4a8d71c4a3"),
+    (6913, "64f021e1dbead528f175ee20504493d6788c31566e536c9e2df93ef4942a940d"),
+]
+
+/// release_fog_profiles returns the builds that come with this release.
+pub fn release_fog_profiles() -> Vec<FogVolumeProfile> {
+    let profiles: Vec<FogVolumeProfile> = []
+    for (build, client) in RELEASE_FOG_BUILDS {
+        profiles.push(FogVolumeProfile {
+            build, client_sha256: client.clone(), scenesystem_sha256: RELEASE_FOG_SCENE, entity_class: FOG_ENTITY_CLASS, client_class: FOG_CLIENT_CLASS,
+            is_live_verified: false,
+        })
+    }
+    profiles
+}
+
+/// parse_fog_profile reads one published build with fog volumes.
+priv fn parse_fog_profile(data: std.json.Value, field: str) -> FogVolumeProfile fails { BridgeError } {
+    // Check the names.
+    if !data.is_object() { fail bad_definitions("${field} must be an object") }
+    let is_known = has_only(data, ["build", "client_sha256", "scenesystem_sha256", "entity_class", "client_class", "live_verified"])
+    if !is_known || !has_all(data, ["build", "client_sha256", "scenesystem_sha256"]) { fail bad_definitions("${field} has unexpected fields") }
+
+    // Read the classes, which rarely differ.
+    let entity_class = if data.get_view("entity_class") is .Some(name) { definition_text(name, "${field}.entity_class", 64)? } else { FOG_ENTITY_CLASS }
+    let client_class = if data.get_view("client_class") is .Some(name) { definition_text(name, "${field}.client_class", 64)? } else { FOG_CLIENT_CLASS }
+    FogVolumeProfile {
+        build: definition_member(data, "build", field, 999999)?, client_sha256: definition_hash(data, "client_sha256", field)?,
+        scenesystem_sha256: definition_hash(data, "scenesystem_sha256", field)?, entity_class, client_class,
+        is_live_verified: if data.get_view("live_verified").is_some() { definition_switch(data, "live_verified", field)? } else { false },
+    }
+}
+
+/// find_fog_profile returns the fog volumes of the installed build, or nothing when nobody reviewed it.
+/// A published profile comes before one of the release. Without `scenesystem`, only `client.dll` must match.
+pub fn find_fog_profile(definitions: Definitions, client: str, scenesystem: Option<str>) -> Option<FogVolumeProfile> {
+    // Hashes may have uppercase letters.
+    let client_hash = std.text.ascii_lower_str(client)
+    let scene_hash = std.text.ascii_lower_str(scenesystem ?? "")
+
+    // Take the first match.
+    let profiles = definitions.fog_profiles.clone()
+    for profile in release_fog_profiles() { profiles.push(profile.clone()) }
+    let .Some(index) = profiles.find_index({ profile =>
+        profile.client_sha256 == client_hash && (scene_hash.is_empty() || profile.scenesystem_sha256 == scene_hash)
+    }) else { return .None }
+    .Some(profiles[index].clone())
+}

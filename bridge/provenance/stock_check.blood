@@ -1,0 +1,103 @@
+namespace dolly_bridge
+
+/// DEPOT_MANIFESTS_BYTES is the largest total size of the file lists that Dolly reads.
+pub const DEPOT_MANIFESTS_BYTES: u64 = 67108864
+
+/// CachedManifest is Steam's file list for one installed version.
+pub struct CachedManifest {
+    /// version identifies the list.
+    pub version: DepotVersion,
+    /// copies lists the content of the list in each Steam library that has it.
+    pub copies: Vec<Vec<u8>>,
+}
+
+/// StockBasis is how Dolly knows that the game's configuration is unmodified by an update.
+@derive(Copy, Eq)
+pub enum StockBasis {
+    /// ReviewedVersions means that the installed versions were reviewed.
+    ReviewedVersions,
+    /// CachedManifests means that Steam's file lists name the reviewed files.
+    CachedManifests,
+}
+
+/// DepotReceipt records how one installed version was checked.
+@derive(Eq)
+pub struct DepotReceipt {
+    /// version identifies the version.
+    pub version: DepotVersion,
+    /// sha256 is the hash of the file list, if Dolly read it.
+    pub sha256: Option<str>,
+}
+
+/// StockReceipt records how the game's configuration was checked.
+@derive(Eq)
+pub struct StockReceipt {
+    /// basis is what Dolly compared.
+    pub basis: StockBasis,
+    /// depots lists the installed versions.
+    pub depots: Vec<DepotReceipt>,
+    /// had_published is true when published definitions could allow more files.
+    pub had_published: bool,
+}
+
+/// cached_copy returns the content of an installed version's file list. All copies must be equal.
+priv fn cached_copy(version: DepotVersion, cached: [CachedManifest]) -> Vec<u8> fails { BridgeError } {
+    for entry in cached {
+        if entry.version != version || entry.copies.is_empty() { continue }
+        if !entry.copies.all({ copy => copy == entry.copies[0] }) { fail refused("Ambiguous current Steam depot manifests") }
+        return entry.copies[0].clone()
+    }
+    fail refused("Current Steam depot manifest is missing; verify Deadlock in Steam")
+}
+
+/// check_stock_files fails when an update changed, added, or removed a configuration file.
+/// `published` lists more versions of the inventory's files that Dolly accepts.
+priv fn check_stock_files(expected: Map<str, StockFile>, actual: Map<str, StockFile>, published: Map<str, Vec<StockFile>>) fails { BridgeError } {
+    // The reviewed files need no published ones.
+    let names = actual.keys()
+    let is_complete = names.len() == expected.len() && names.all({ name => expected.contains(name) })
+    if is_complete && names.all({ name => actual.lookup(name) == expected.lookup(name) }) { return }
+    for name in published.keys() {
+        if !expected.contains(name) { fail refused("Published stock inventory describes an unreviewed path") }
+    }
+
+    // Each file must be the reviewed one or a published one.
+    let is_allowed = actual.entries().all({ entry =>
+        expected.lookup(entry.0) == .Some(entry.1.clone()) || (published.lookup(entry.0) ?? []).any({ file => file == entry.1 })
+    })
+    if !is_complete || !is_allowed { fail refused("Current stock GameInfo/cfg changed; update Dolly before launching") }
+}
+
+/// check_stock compares the game's configuration in the installed versions with a release's inventory.
+/// It reads Steam's records only, never the files in the game folder, because the person may have changed those.
+/// `cached` may be empty when `StockInventory.is_reviewed` is true for `versions`.
+pub fn check_stock(
+    inventory: StockInventory, versions: [DepotVersion], cached: [CachedManifest], published: Map<str, Vec<StockFile>>,
+) -> StockReceipt fails { BridgeError } {
+    // A reviewed version needs no comparison.
+    let depots: Vec<DepotReceipt> = []
+    if inventory.is_reviewed(versions) {
+        for version in versions { depots.push(DepotReceipt { version, sha256: .None }) }
+        return StockReceipt { basis: .ReviewedVersions, depots, had_published: false }
+    }
+
+    // Limit the work.
+    let total: u64 = 0
+    for entry in cached { for copy in entry.copies { total += copy.len() } }
+    if total > DEPOT_MANIFESTS_BYTES { fail refused("Oversized or non-file stock provenance input") }
+
+    // Collect the files of every depot.
+    let actual: Map<str, StockFile> = Map.new()
+    for version in versions {
+        let data = cached_copy(version, cached)?
+        for (name, file) in parse_depot_manifest(data, version)?.into_entries() {
+            if actual.contains(name) { fail refused("Ambiguous stock paths across Steam depots") }
+            actual.insert(name.clone(), file.clone())
+        }
+        depots.push(DepotReceipt { version, sha256: .Some(std.enc.hex_32(std.crypto.sha256(data))) })
+    }
+
+    // Compare them.
+    check_stock_files(inventory.files, actual, published)?
+    StockReceipt { basis: .CachedManifests, depots, had_published: !published.is_empty() }
+}

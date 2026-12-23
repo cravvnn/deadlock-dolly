@@ -1,0 +1,77 @@
+namespace dolly_bridge
+
+/// DEPOT_MANIFEST_BYTES is the largest file list that Dolly reads.
+pub const DEPOT_MANIFEST_BYTES: u64 = 16777216
+/// DEPOT_ROWS is the number of files that a list may have.
+priv const DEPOT_ROWS: u64 = 200000
+
+/// read_section returns the content of the section at `at`, which starts with a number and its size, and moves past it.
+priv fn read_section(data: [u8], mut at: u64, magic: u32) -> [u8] from { data } fails { BridgeError } {
+    // The size must stay inside the list.
+    if data.len() - at < 8 { fail refused("Truncated depot framing") }
+    let size = word_at(data, at + 4).to_u64()
+    if word_at(data, at) != magic || size > data.len() - at - 8 { fail refused("Invalid depot framing") }
+    at += 8 + size
+    data[at - size..at]
+}
+
+/// parse_stock_row reads the size and the hash of a configuration file.
+priv fn parse_stock_row(row: [u8], fields: [DepotField]) -> StockFile fails { BridgeError } {
+    // Links and special files are never configuration.
+    let is_plain = find_field(fields, 7).is_none() && (if find_field(fields, 3) is .Some(kind) { kind.value == 0 } else { true })
+    let bytes = if find_field(fields, 2) is .Some(size) { size.value } else { STOCK_FILE_BYTES + 1 }
+    let hash = if find_field(fields, 5) is .Some(field) { row[field.start..field.end].to_vec() } else { [] }
+    if !is_plain || bytes > STOCK_FILE_BYTES || hash.len() != 20 { fail refused("Unsupported stock cfg mapping") }
+    StockFile { bytes, sha1: std.text.to_hex(hash) }
+}
+
+/// parse_depot_manifest returns the configuration files in one of Steam's cached file lists, by their path in the game folder.
+/// The list must belong to `version`. Dolly does not check Steam's signature, so the result does not prove who wrote the list.
+pub fn parse_depot_manifest(data: [u8], version: DepotVersion) -> Map<str, StockFile> fails { BridgeError } {
+    // Read the sections in their fixed order.
+    if data.len() > DEPOT_MANIFEST_BYTES { fail refused("Oversized or non-file stock provenance input") }
+    let at: u64 = 0
+    let payload = read_section(data, mut at, 0x71f6_17d0)?
+    let metadata = read_known_fields(read_section(data, mut at, 0x1f48_12be)?, [1, 2, 4], [0, 0, 0])?
+    let _ = read_section(data, mut at, 0x1b81_b817)?
+    if data.len() - at != 4 || word_at(data, at) != 0x32c4_15ab { fail refused("Invalid depot end marker") }
+
+    // Check that the list is the installed one and that its names are not encrypted.
+    let is_same = field_value(metadata, 1) == .Some(version.depot) && field_value(metadata, 2) == .Some(version.manifest)
+    if !is_same || field_value(metadata, 4) != .Some(0) { fail refused("Depot metadata identity or plaintext-name mode mismatch") }
+    parse_depot_rows(payload)?
+}
+
+/// field_value returns the number in a field, if the message has it.
+priv fn field_value(fields: [DepotField], number: u64) -> Option<u64> { if find_field(fields, number) is .Some(field) { .Some(field.value) } else { .None } }
+
+/// parse_depot_rows returns the configuration files among the rows of a list.
+priv fn parse_depot_rows(payload: [u8]) -> Map<str, StockFile> fails { BridgeError } {
+    // Remember every path to find repeated ones.
+    let found: Map<str, StockFile> = Map.new()
+    let seen: Set<str> = Set.new()
+    let at: u64 = 0
+    let count: u64 = 0
+    while at < payload.len() {
+        // Every field is a row.
+        count += 1
+        let field = read_depot_field(payload, mut at)?
+        if field.number != 1 || field.wire != 2 || count > DEPOT_ROWS { fail refused("Invalid or oversized depot mapping") }
+        let row = payload[field.start..field.end]
+        let fields = read_known_fields(row, [1, 2, 3, 5, 7], [2, 0, 0, 2, 2])?
+
+        // Read the path, which Windows compares without case.
+        let .Some(path) = find_field(fields, 1) else { fail refused("Depot mapping has no path") }
+        let text = try { std.text.from_utf8_slice(row[path.start..path.end])? } catch {
+            std.Malformed { .. } => { fail refused("Unsafe stock content path") },
+        }
+        let name = check_content_path(text)?
+        let key = std.text.lower(name)
+        let is_stock = is_stock_path(key)
+        if !seen.insert(key) { fail refused("Duplicate depot content path") }
+
+        // Keep only the configuration files.
+        if is_stock { found.insert(name, parse_stock_row(row, fields)?) }
+    }
+    found
+}
