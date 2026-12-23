@@ -25,6 +25,81 @@ new `native/profiles/deadlock-*-complete.json`, re-run
 `tools/generate_compatibility.py`, and confirm `check_game_update.py` returns
 `0` before building a release.
 
+## December 23 build 6950 review
+
+Build 6950 (VersionDate Dec 23 2026 07:04:47, SourceRevision 11365336, Steam
+buildid 27627554) updates two reviewed binaries — `client.dll` (`d6d5642f...`,
+`SizeOfImage` grew `+0x3000` from `0x4655000` to `0x4658000`, file size
+`62413976`) and `server.dll` (`1853e339...`, `SizeOfImage` grew `+0x6000` from
+`0x4c0c000` to `0x4c12000`) — and the Steam depot manifests
+(`1422451: 2917669648512753126`, `1422452: 1997301396755930637`,
+`1422456: 4952442153760487652`). `engine2.dll` (`fd3cca1b...`), `tier0.dll`
+(`f5567818...`), `soundsystem.dll` (`b456ff18...`), `scenesystem.dll`,
+`resourcesystem.dll`, `rendersystemdx11.dll`, `meshsystem.dll`,
+`filesystem_stdio.dll`, all stock cfg/gameinfo files (including `gameinfo.gi`
+and `steam_input_manifest.vdf`), `cfg/video_defaults_0..3.txt` +
+`cfg/video_version.txt`, and Stock Panorama UI (`pak01_dir.vpk`) are
+byte-identical to build 6947.
+
+The 6950 `client.dll` was relocated directly against the retained 6915 image by
+aligned `.pdata` function mapping with masked whole-span verification: camera
+wrapper `0x1ae1780`, matrix `0x1adb180` (call site `0x1adb19e`), producer
+`0x68d3c0`, aspect helper `0x239acf0` (`original_call_rva` `0x68d64b`,
+`aspect_source_call_rva` `0x68d627`, `aspect_source_interface_pointer_rva`
+`0x40cb910`, `scale_constant_rva` `0x275f6f0`), globals pointer `0x35f6990`
+(via `CSource2Client` vtable `0x2d8e8c8` slot 11 `SetGlobals` `0x1a4ace0`), and
+the unique named `m_pObserverServices` record (`0x3553870`; getters
+`0x8c5dd0`/`0x8c5df0`, still `0xe98`) were verified.
+`ReplayCamera.HUD_TAKEOVER_COUNT` remains `0x29c` across all four HUD spans.
+All 17 named RTTI vtables, `Preload.MANAGER` (`0x34f0800`),
+`Preload.INTRO_GLOBAL` (`0x40ec730`), Follow ConVar refs (`ENABLED_REF`
+`0x3a5c090`, `REFS` `0x3a5c0a0..0x3a5c1a0`, `FOLLOW_AIM_REF` `0x3a5bde0`),
+`OWN_HEALTH_REF` (`0x40ec478` via `citadel_hud_hide_own_health`), and all 10
+Follow anchor spans (`composition` `0x69dc10`, `blend` `0x6b4b20`,
+`blend_caller` `0x69de3c`, `PLAYER_PAWN_VTABLE` `0x28de7c0`) were verified.
+Minimap contracts (`MINIMAP_UPDATE` `0x1f73940` len `6420`,
+`MINIMAP_RANGE_READ` `0x1f73bb3`, `MINIMAP_CALLERS`
+`0x1f5a4a0`/`0x1f5a548`/`0x1f5aba4`), `AttachRuntime.INITIALIZER` (`0x22572a0`,
+`ENTITY_GLOBAL` `0x420be68`), gameplay-effects filter (`0x350fe10`, `0x954ae0`,
+`0x9641d5`, `0x671f00`, `0x6d9a3f`), confetti particle table (manager
+`0x18a55c0`, create `0xce6d10`, release `0xd1efd0`, destroy `0xd1f170`,
+set_control_point `0xce7670`, set_color `0xd10160`), Scene Sandbox light/shadow
+normalizers (`0x23A2AE0`, `0x6F28A0`, `0x6F20C0`), and the fog volume profile
+pin were relocated and verified.
+
+The 6950 `server.dll` (`0x4c12000`) relocated its unique RTTI
+`CCitadelGameConfiguration` secondary (+8) vtable to `0x2d18b08` with slots
+`0xa92e24`/`0xa92e30`/`0xa8e4c0` and all three complete `.pdata` method bodies
+(`0xa89070` len 59, `0xa890f0` len 56, `0xa8e4c0` len 298) masked-equal against
+6915. The static-CRT cvar unlocker (`server.dll` sha256 `fb48af2d...`, `320000`
+bytes) was rebuilt for exact build 6950 `server.dll` + unchanged 6938–6947
+`tier0.dll` (preserving builds 6938/6940/6942/6947 alongside 6950,
+`kSlots6938`, and `DollySafeGetConVarData` slot-43 bounds checking) and passed
+all 3 unlocker CTest suites, 6947 predecessor-mutant rejection, and PE
+export/import/Tier0 audits. `assets/editing/stock-provenance.json` (`54/64`
+reviewed depots) and `assets/editing/profile.json` were synced to build 6950.
+
+Verification on Deadlock build 6950:
+- `tools/generate_compatibility.py --write --verify-game-dir` and
+  `tools/check_game_update.py` passed (`0` changed/stale/error across all
+  reviewed modules, unlocker target, confetti table, native feature pins, and
+  stock Panorama UI).
+- `tools/build_native.py` (`89/89` CTests), `tools/check_tla.py`, and Python
+  regression suites (`test_reviewed_runtime`, `test_reviewed_owners`,
+  `test_fast_replay`, `test_fog_volumes`, `test_stage_mode`,
+  `test_hud_ownership`, `test_core_native`, `test_core_install`) passed.
+- Live Stage Midtown (`dl_midtown`): `unlocker_ready=True`, hidden cvars
+  accessible (`citadel_hud_visible`, `sv_cheats`), native frames advancing,
+  `camera_core`/`camera_effects`/`follow_anchor`/`confetti` all `ready`,
+  `pcm-sample-map-v1` movie-audio marker present, Scene Sandbox
+  `world_ready=True` (`last_error=0`), Native Camera arm/release and HDR EXR
+  tap armed cleanly, clean exit, exact `gameinfo.gi` restoration, zero leftover
+  processes.
+- Live Fast Replay (`155670384.dem`): `unlocker_ready=True`, `fast=True`,
+  12-player roster loaded, Apply Follow succeeded, unpause (`687 -> 783`),
+  re-pause, and exact timeline scrub (`784 -> 1424`) succeeded, clean exit,
+  exact `gameinfo.gi` restoration, zero leftover processes.
+
 ## December 22 build 6947 review
 
 Build 6947 (VersionDate Dec 22 2026 20:33:17, SourceRevision 11365052, Steam
