@@ -57,7 +57,7 @@ EDITING_ROOT = resource_root(Path(__file__).resolve().parent.parent) / "assets" 
 CONFETTI_PACK = NATIVE_ROOT / "assets" / "confetti" / "pak01_dir.vpk"
 CONFETTI_PACK_SHA256 = "99c0325fe333bfa12c3f23a2808767c2fd27b49fe0e5abe4531fa472519f8ae6"
 UI_OVERRIDE_PACK = NATIVE_ROOT / "assets" / "ui" / "pak02_dir.vpk"
-UI_OVERRIDE_PACK_SHA256 = "5c6d63922379baf8f1a442d17bd4b195a556933b603f9e261eb387b494df114e"
+UI_OVERRIDE_PACK_SHA256 = "d5a08fcd9b2cd0ac14c2034f0b985e9f9448fdbca66b4a89fc5ddcf3f37df175"
 UNLOCKER_SHA256 = _Unlocker.SHA256
 try:
     NATIVE_GAME_SHA256 = accepted_pins()

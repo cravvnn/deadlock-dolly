@@ -37,8 +37,9 @@ SIGNATURE = 0x55AA1234
 VERSION = 2
 INLINE_ARCHIVE = 0x7FFF
 ENTRY_TERMINATOR = 0xFFFF
-EXPECTED_RULES = ("ClientServerDebugStats", "GameLogoIcon", "DollyLoadingProbeV2",
-                  "DollyFamiliarBoil", "DollyChalk")
+EXPECTED_RULES = ("ClientServerDebugStats", "GameLogoIcon", "VersionStatus",
+                  "ConnectionStatus", "HideoutConnectionStatus",
+                  "DollyLoadingProbeV2", "DollyFamiliarBoil", "DollyChalk")
 EXPECTED_SOURCES = {
     "panorama/styles/citadel_client_status.css": ".vcss_c",
     "panorama/styles/citadel_hud_and_db_overlay.css": ".vcss_c",

@@ -141,3 +141,26 @@ CitadelClientStatus
 	visibility: collapse;
 }
 
+/* Dolly: hide live client-status banners (UPDATE AVAILABLE / DOWNLOAD ON STEAM,
+   GC/Steam connection, hideout connection, and matchmaking notices) so they
+   never render over Replay or Stage captures regardless of citadel_hud_visible. */
+#VersionStatus,
+#VersionStatus.ShowStatus,
+#ConnectionStatus,
+#ConnectionStatus.ShowStatus,
+#HideoutConnectionStatus,
+#HideoutConnectionStatus.ShowStatus,
+#MatchInProgressStatus,
+#MatchInProgressStatus.ShowStatus,
+#MatchmakingStatus,
+#MatchmakingStatus.ShowStatus,
+#WaitingForPlayersStatus,
+#WaitingForPlayersStatus.ShowStatus,
+#WaitingForMapStatus,
+#WaitingForMapStatus.ShowStatus
+{
+	visibility: collapse;
+	opacity: 0.0;
+	transition-duration: 0.0s;
+}
+

@@ -255,6 +255,26 @@ class StartupAuditBoundaries(unittest.TestCase):
             self.assertFalse(rejected['ok'])
             self.assertIn('color: missing or unreadable shot.json', rejected['findings'])
 
+    def test_ui_override_pack_collapses_client_status_banners(self):
+        from dolly import launcher, panorama_assets
+
+        pack = launcher._verified_ui_override_pack()
+        css = panorama_assets.read_vpk_entry(
+            pack, 'panorama/styles/citadel_client_status.vcss_c'
+        )
+        for selector in (
+            b'#DefaultStatus .GameLogoIcon',
+            b'#VersionStatus',
+            b'#ConnectionStatus',
+            b'#HideoutConnectionStatus',
+            b'#MatchInProgressStatus',
+            b'#MatchmakingStatus',
+            b'#WaitingForPlayersStatus',
+            b'#WaitingForMapStatus',
+        ):
+            self.assertIn(selector, css)
+        self.assertIn(b'visibility:collapse', css.replace(b' ', b''))
+
 
 class ConsoleSocketRetirement(unittest.TestCase):
     def connected(self, on_send=None):
