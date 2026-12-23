@@ -1,0 +1,82 @@
+namespace dolly_ui
+
+/// ROUNDED_TAG is the corner radius of a tag.
+pub const ROUNDED_TAG: u32 = 3
+
+/// ROUNDED_CONTROL is the corner radius of a button or a field.
+pub const ROUNDED_CONTROL: u32 = 4
+
+/// ROUNDED_POPUP is the corner radius of a menu.
+pub const ROUNDED_POPUP: u32 = 6
+
+/// ROUNDED_CARD is the corner radius of a card.
+pub const ROUNDED_CARD: u32 = 6
+
+/// ROUNDED_BUBBLE is the corner radius of an info bubble.
+pub const ROUNDED_BUBBLE: u32 = 7
+
+/// ROUNDED_MODAL is the corner radius of the help card and the command palette in the overlay.
+pub const ROUNDED_MODAL: u32 = 10
+
+/// ROUNDED_RAIL_TAB is the bottom corner radius of a tab on the rail.
+pub const ROUNDED_RAIL_TAB: u32 = 31
+
+/// SPACE_TIGHT is the gap between a label and its control.
+pub const SPACE_TIGHT: u32 = 5
+
+/// SPACE_ROW is the gap between rows.
+pub const SPACE_ROW: u32 = 10
+
+/// SPACE_CARD_GAP is the gap between cards.
+pub const SPACE_CARD_GAP: u32 = 15
+
+/// SPACE_COLUMN_GAP is the gap between the two columns.
+pub const SPACE_COLUMN_GAP: u32 = 20
+
+/// SPACE_CARD_PAD is the space inside a card.
+pub const SPACE_CARD_PAD: u32 = 20
+
+/// SPACE_PAGE is the page margin.
+pub const SPACE_PAGE: u32 = 40
+
+/// SPACE_PAGE_NARROW is the page margin when the page area is narrow.
+pub const SPACE_PAGE_NARROW: u32 = 24
+
+/// SIZE_WINDOW_WIDTH is the width of the window when it first opens.
+pub const SIZE_WINDOW_WIDTH: u32 = 1200
+
+/// SIZE_WINDOW_HEIGHT is the height of the window when it first opens.
+pub const SIZE_WINDOW_HEIGHT: u32 = 810
+
+/// SIZE_CONTROL is the height of a control.
+pub const SIZE_CONTROL: u32 = 30
+
+/// SIZE_CONTROL_OVERLAY is the height of a control in the overlay.
+pub const SIZE_CONTROL_OVERLAY: u32 = 34
+
+/// SIZE_TABLE_ROW is the height of a table row.
+pub const SIZE_TABLE_ROW: u32 = 36
+
+/// SIZE_MENU_ROW is the height of a menu row.
+pub const SIZE_MENU_ROW: u32 = 28
+
+/// SIZE_SIDEBAR is the width of the sidebar.
+pub const SIZE_SIDEBAR: u32 = 190
+
+/// SIZE_NAV_ROW is the height of a sidebar entry.
+pub const SIZE_NAV_ROW: u32 = 40
+
+/// SIZE_WINDOW_BAR is the height of the title bar and the link bar.
+pub const SIZE_WINDOW_BAR: u32 = 29
+
+/// SIZE_MAIN_COLUMN is the width of the main column.
+pub const SIZE_MAIN_COLUMN: u32 = 613
+
+/// SIZE_SIDE_COLUMN is the width of the side column.
+pub const SIZE_SIDE_COLUMN: u32 = 297
+
+/// WIDE_PAGE is the least width of a page area with the full margin.
+priv const WIDE_PAGE: f64 = 940.0
+
+/// page_margin returns the page margin for a page area. Both are in design pixels.
+pub fn page_margin(area_width: f64) -> u32 { if area_width >= WIDE_PAGE { SPACE_PAGE } else { SPACE_PAGE_NARROW } }

@@ -1,0 +1,229 @@
+namespace dolly_ui
+
+/// at returns a frame of a 60 Hz monitor.
+priv fn at(now_ms: f64) -> MotionFrame { MotionFrame { now_ms, frame_ms: 16.0, is_smooth: true } }
+
+/// still returns a frame with motion turned off.
+priv fn still(now_ms: f64) -> MotionFrame { MotionFrame { now_ms, frame_ms: 16.0, is_smooth: false } }
+
+/// close reports whether two numbers are equal to six places.
+priv fn close(value: f64, expected: f64) -> bool { (value - expected).abs() < 0.000001 }
+
+/// LONG_PAGE has room to scroll both ways.
+priv const LONG_PAGE: ScrollRoom = ScrollRoom { back: 1000, ahead: 1000 }
+
+test "a display scale is found by its id or label" {
+    assert find_scale(" 1.25 ") == 4 && find_scale("150%") == 5 && find_scale("AUTO (windows dpi)") == 0
+    for text in ["", "1", "1.00", "3.0", "auto", "big"] { assert find_scale(text) == 0 }
+    for choice in SCALE_CHOICES { if choice.factor is .Some(factor) { assert ui_scale(choice.id, .Some(192)) == factor } }
+}
+
+test "the automatic scale follows the monitor" {
+    assert ui_scale("auto", .Some(144)) == 1.5 && ui_scale("auto", .Some(96)) == 1.0 && ui_scale("auto", .Some(80)) == 1.0
+    assert ui_scale("auto", .Some(288)) == 2.0 && ui_scale("auto", .Some(71)) == 1.0 && ui_scale("auto", .None) == 1.0
+}
+
+test "design pixels become device pixels" {
+    assert px(1.5, 5.0) == 8 && even_px(1.5, 5.0) == 8 && px(1.5, 3.0) == 5 && even_px(1.5, 3.0) == 4
+    assert px(1.0, -2.5) == -2 && px(0.85, 30.0) == 26 && even_px(0.85, 30.0) == 26
+    assert hairline(0.85) == 1 && hairline(1.75) == 1 && hairline(2.0) == 2
+    assert [artwork_scale(scale) for scale in [0.85f64, 1.25, 1.49, 1.5, 1.75, 2.0]] == [1.0, 1.0, 1.5, 1.5, 1.5, 2.0]
+}
+
+test "easing starts fast and stays between its ends" {
+    assert ease_out(-1.0) == 0.0 && ease_out(0.0) == 0.0 && ease_out(1.0) == 1.0 && ease_out(9.0) == 1.0
+    assert close(ease_out(0.25), 0.578125) && close(ease_out(0.5), 0.875) && close(ease_out(0.75), 0.984375)
+    assert smoothstep(-1.0) == 0.0 && smoothstep(0.25) == 0.15625 && smoothstep(0.5) == 0.5 && smoothstep(2.0) == 1.0
+}
+
+test "the frame time follows the monitor" {
+    assert frame_ms(.None) == 16.0 && frame_ms(.Some(60)) == 16.0 && frame_ms(.Some(144)) == 6.0 && frame_ms(.Some(240)) == 4.0
+    assert frame_ms(.Some(30)) == 16.0 && frame_ms(.Some(360)) == 16.0 && frame_ms(.Some(0)) == 16.0
+}
+
+test "durations match DESIGN.md" {
+    assert [HOVER_IN_MS, HOVER_OUT_MS, PRESS_MS, SLIDE_MS, WHEEL_MS, FADE_MS] == [120.0, 180.0, 120.0, 200.0, 140.0, 150.0]
+    assert [NOTICE_IN_MS, BOIL_MS, RESIZE_SETTLE_MS] == [220.0, 500.0, 250.0]
+}
+
+test "a motion shows its first step at once and skips late frames" {
+    let motion = Motion.at_rest(0.0)
+    motion.move_to(1.0, 200.0, at(1000.0))
+    assert motion.is_moving() && close(motion.value, ease_out(0.08))
+    motion.tick(1084.0)
+    assert close(motion.value, 0.875)
+    motion.tick(1183.9)
+    assert motion.is_moving() && motion.value < 1.0
+    motion.tick(1184.0)
+    assert !motion.is_moving() && motion.value == 1.0
+    motion.tick(9000.0)
+    assert motion == .at_rest(1.0)
+}
+
+test "a new target starts from where the motion is" {
+    let motion = Motion.at_rest(0.0)
+    motion.move_to(1.0, 200.0, at(1000.0))
+    motion.move_to(0.0, 200.0, at(1084.0))
+    assert close(motion.value, 0.875 * (1.0 - ease_out(0.08))) && motion.target == 0.0
+    motion.tick(1268.0)
+    assert motion == .at_rest(0.0)
+}
+
+test "a motion without smooth frames ends at once" {
+    let motion = Motion.at_rest(0.0)
+    motion.move_to(1.0, 200.0, still(0.0))
+    assert motion == .at_rest(1.0)
+    motion.move_to(3.0, 16.0, at(0.0))
+    assert motion == .at_rest(3.0)
+    motion.move_to(3.0, 200.0, at(0.0))
+    assert !motion.is_moving()
+}
+
+test "a button fades between its colors" {
+    // Enter and leave.
+    let ramp = ColorRamp.at_rest(RampColors { rest: DESKTOP.accent, hover: DESKTOP.accent_hover, pressed: .Some(DESKTOP.accent_active) })
+    ramp.enter(at(0.0))
+    assert ramp.color.text() == "#3462bd" && ramp.is_moving()
+    ramp.enter(at(50.0))
+    ramp.tick(60.0)
+    assert ramp.color.text() == "#3c6bc8"
+    ramp.tick(104.0)
+    assert ramp.color == DESKTOP.accent_hover && !ramp.is_moving()
+
+    // Press and release.
+    ramp.press(still(200.0))
+    assert ramp.color == DESKTOP.accent_active
+    ramp.release(at(300.0))
+    ramp.finish()
+    assert ramp.color == DESKTOP.accent_hover
+    ramp.leave(at(400.0))
+    ramp.tick(563.0)
+    assert ramp.is_moving()
+    ramp.tick(564.0)
+    assert ramp.color == DESKTOP.accent && !ramp.is_moving()
+}
+
+test "a control without a pressed color shows hover during a press" {
+    let ramp = ColorRamp.at_rest(RampColors { rest: DESKTOP.button, hover: DESKTOP.button_hover, pressed: .None })
+    ramp.press(still(0.0))
+    assert ramp.color == DESKTOP.button_hover
+    ramp.jump(DESKTOP.danger)
+    assert ramp.color == DESKTOP.danger
+    ramp.finish()
+    ramp.tick(5.0)
+    ramp.leave(still(6.0))
+    assert ramp.color == DESKTOP.danger
+    ramp.enter(still(7.0))
+    assert ramp.color == DESKTOP.button_hover
+    ramp.jump(DESKTOP.button)
+    ramp.enter(still(8.0))
+    assert ramp.color == DESKTOP.button_hover
+}
+
+test "a page glides after the wheel" {
+    let scroll = WheelScroll.new(1.0)
+    assert scroll.add(120.0, at(0.0), LONG_PAGE) == 0 && scroll.is_moving()
+    assert [scroll.tick(at(16.0), LONG_PAGE), scroll.tick(at(24.0), LONG_PAGE), scroll.tick(at(70.0), LONG_PAGE)] == [37, 0, 68]
+    assert scroll.remaining() == 15.0
+    assert scroll.tick(at(140.0), LONG_PAGE) == 15 && !scroll.is_moving()
+}
+
+test "turning the wheel again extends or reverses the glide" {
+    let further = WheelScroll.new(1.0)
+    let _ = further.add(120.0, at(0.0), LONG_PAGE)
+    assert further.tick(at(70.0), LONG_PAGE) == 105
+    let back = further.clone()
+    let _ = further.add(120.0, at(70.0), LONG_PAGE)
+    assert further.remaining() == 135.0 && further.tick(at(210.0), LONG_PAGE) == 135
+    let _ = back.add(-120.0, at(70.0), LONG_PAGE)
+    assert back.remaining() == -120.0 && back.tick(at(210.0), LONG_PAGE) == -120
+}
+
+test "a glide ends at the end of the page" {
+    let scroll = WheelScroll.new(1.0)
+    let _ = scroll.add(120.0, at(0.0), LONG_PAGE)
+    assert scroll.tick(at(70.0), ScrollRoom { back: 0, ahead: 30 }) == 30 && !scroll.is_moving() && scroll.remaining() == 0.0
+    let _ = scroll.add(-120.0, at(100.0), LONG_PAGE)
+    assert scroll.finish(ScrollRoom { back: 7, ahead: 0 }) == -7 && !scroll.is_moving()
+}
+
+test "a table keeps the distance that is less than a row" {
+    // Glide by whole rows.
+    let scroll = WheelScroll.new(36.0)
+    let _ = scroll.add(50.0, at(0.0), LONG_PAGE)
+    assert scroll.tick(at(140.0), LONG_PAGE) == 1 && scroll.carry == 14.0
+    let _ = scroll.add(22.0, at(200.0), LONG_PAGE)
+    assert scroll.finish(LONG_PAGE) == 1 && scroll.carry == 0.0
+
+    // Drop the rest when the wheel turns back or the page scrolls for another reason.
+    assert scroll.add(50.0, still(300.0), LONG_PAGE) == 1 && scroll.carry == 14.0
+    assert scroll.add(-36.0, still(301.0), LONG_PAGE) == -1 && scroll.carry == 0.0
+    assert scroll.add(30.0, still(302.0), LONG_PAGE) == 0 && scroll.add(6.0, still(303.0), LONG_PAGE) == 1
+    let _ = scroll.add(20.0, still(304.0), LONG_PAGE)
+    scroll.stop()
+    assert scroll.carry == 0.0
+}
+
+test "a slow page gets fewer steps or none" {
+    let scroll = WheelScroll.new(1.0)
+    scroll.record_cost(20.0)
+    let _ = scroll.add(120.0, at(0.0), LONG_PAGE)
+    assert scroll.tick(at(16.0), LONG_PAGE) > 0 && scroll.tick(at(54.0), LONG_PAGE) == 0 && scroll.tick(at(55.0), LONG_PAGE) > 0
+    scroll.record_cost(40.0)
+    assert scroll.cost_ms == 27.0 && scroll.add(10.0, at(60.0), LONG_PAGE) == 10 && !scroll.is_moving()
+}
+
+test "a hidden page finishes its glide" {
+    let scroll = WheelScroll.new(1.0)
+    let _ = scroll.add(50.0, at(0.0), LONG_PAGE)
+    assert scroll.tick(still(16.0), LONG_PAGE) == 50 && !scroll.is_moving()
+}
+
+test "a fade band covers only the cards behind it" {
+    let cards = [FadeRect { left: 10, top: 0, right: 50, bottom: 100 }, FadeRect { left: 60, top: 130, right: 90, bottom: 300 }]
+    assert fade_cards(cards, 80, 40) == [FadeRect { left: 10, top: 0, right: 50, bottom: 20 }]
+    assert fade_cards(cards, 110, 40) == [FadeRect { left: 60, top: 20, right: 90, bottom: 40 }]
+    assert fade_cards(cards, 100, 30).len() == 0
+    assert fade_height(1.5, 900) == 60 && fade_height(1.0, 90) == 30 && fade_height(1.0, 0) == 0
+}
+
+test "a fade band is solid at the cut edge" {
+    assert [fade_alpha(.Top, row, 5) for row in [0i64, 1, 2, 3, 4]] == [255, 215, 128, 40, 0]
+    assert [fade_alpha(.Bottom, row, 5) for row in [0i64, 1, 2, 3, 4]] == [0, 40, 128, 215, 255]
+    assert fade_alpha(.Top, 0, 1) == 255
+}
+
+test "fade pixels are premultiplied and clear between the cards" {
+    let cards = [FadeRect { left: 1, top: 0, right: 2, bottom: 3 }]
+    assert std.text.to_hex(fade_rows(3, 3, cards, DESKTOP.backdrop, .Top)) == "000000000b0908ff00000000000000000605048000000000000000000000000000000000"
+    let outside = [FadeRect { left: -5, top: 0, right: 9, bottom: 1 }, FadeRect { left: 0, top: 0, right: 1, bottom: 1 }]
+    assert std.text.to_hex(fade_rows(2, 1, outside, DESKTOP.text, .Bottom)) == "ffffffffffffffff"
+    assert fade_rows(0, 5, cards, DESKTOP.text, .Top).len() == 0 && fade_rows(-1, -1, cards, DESKTOP.text, .Top).len() == 0
+}
+
+test "bands fade in only where the page continues" {
+    let view = FadeView { has_more_above: false, has_more_below: true, is_visible: true }
+    let fade = ScrollFade.new()
+    fade.update(view, at(0.0))
+    assert fade.alpha(.Top) == 0 && fade.alpha(.Bottom) == 73 && fade.is_moving()
+    fade.tick(134.0)
+    assert fade.alpha(.Bottom) == 255 && !fade.is_moving()
+    fade.update(FadeView { has_more_above: true, has_more_below: false, ..view }, at(200.0))
+    fade.tick(400.0)
+    assert fade.alpha(.Top) == 255 && fade.alpha(.Bottom) == 0
+    fade.update(FadeView { is_visible: false, ..view }, at(500.0))
+    assert fade.alpha(.Top) == 0 && fade.alpha(.Bottom) == 0 && !fade.is_moving()
+}
+
+test "bands stay hidden until the window is still" {
+    let view = FadeView { has_more_above: true, has_more_below: true, is_visible: true }
+    let fade = ScrollFade.new()
+    fade.update(view, still(0.0))
+    fade.window_moved(100.0)
+    fade.window_moved(200.0)
+    assert fade.alpha(.Top) == 0 && fade.next_update_ms() == .Some(450.0)
+    fade.update(view, still(449.0))
+    assert fade.alpha(.Top) == 0
+    fade.update(view, still(450.0))
+    assert fade.alpha(.Top) == 255 && fade.alpha(.Bottom) == 255 && fade.next_update_ms() == .None
+}

@@ -1,0 +1,64 @@
+namespace dolly_ui
+
+/// SurfaceStep is where the setup of a drawing surface is.
+@derive(Copy, Eq)
+pub enum SurfaceStep {
+    /// Context asks the system for a drawing context.
+    Context,
+    /// Bitmap asks the system for a bitmap.
+    Bitmap,
+    /// Pixels asks for the memory of the bitmap.
+    Pixels,
+    /// Selection asks the context to draw on the bitmap.
+    Selection,
+    /// Ready means that the app can draw on the surface.
+    Ready,
+    /// Closed means that the surface holds nothing.
+    Closed,
+}
+
+/// SurfaceRelease is something to give back to the system.
+@derive(Copy, Eq)
+pub enum SurfaceRelease {
+    /// Selection makes the context draw on its old bitmap again.
+    Selection,
+    /// Context deletes the drawing context.
+    Context,
+    /// Bitmap deletes the bitmap.
+    Bitmap,
+}
+
+/// FadeSurface sets up the surface that a fade band draws on. When a step fails, it gives back everything that the earlier steps got.
+@derive(Copy, Eq)
+pub struct FadeSurface {
+    /// step is the step to take next.
+    pub step: SurfaceStep = .Context,
+}
+
+/// new returns a surface that needs its first step.
+pub fn FadeSurface.new() -> FadeSurface { FadeSurface {} }
+
+/// step_done takes the result of the current step. It returns what to release, in order.
+pub fn FadeSurface.step_done(mut surface: FadeSurface, is_ok: bool) -> Vec<SurfaceRelease> {
+    if !is_ok && surface.step != .Ready { return surface.free() }
+    surface.step = match surface.step {
+        .Context => .Bitmap,
+        .Bitmap => .Pixels,
+        .Pixels => .Selection,
+        .Selection | .Ready => .Ready,
+        .Closed => .Closed,
+    }
+    []
+}
+
+/// free closes the surface. It returns what to release, in order.
+pub fn FadeSurface.free(mut surface: FadeSurface) -> Vec<SurfaceRelease> {
+    let held: Vec<SurfaceRelease> = match surface.step {
+        .Context | .Closed => [],
+        .Bitmap => [.Context],
+        .Pixels | .Selection => [.Bitmap, .Context],
+        .Ready => [.Selection, .Context, .Bitmap],
+    }
+    surface.step = .Closed
+    held
+}

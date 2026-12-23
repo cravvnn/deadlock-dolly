@@ -1,5 +1,23 @@
 namespace dolly_ui
 
-test "dolly_ui placeholder" {
-    std.r#test.assert_eq("ok", 1i64, 1i64)
+test "a page that is slow to draw stops gliding" {
+    // Measure a slow step.
+    let scroll = WheelScroll.new(1.0)
+    let probe = ScrollProbe.new()
+    let room = ScrollRoom { back: 0, ahead: 500 }
+    let frame = MotionFrame { now_ms: 0.0, frame_ms: frame_ms(.Some(144)), is_smooth: true }
+    assert scroll.add(120.0, frame, room) == 0 && probe.begin(0.0) == .Some(1)
+    assert probe.fired(1, 20.0) == .Wait(2)
+    if probe.fired(2, 30.0) is .Measured(cost) { scroll.record_cost(cost) }
+
+    // The next turn of the wheel moves the page at once.
+    assert scroll.add(120.0, MotionFrame { now_ms: 40.0, ..frame }, room) == 120 && !scroll.is_moving()
+}
+
+test "a fade band blends the backdrop over a card" {
+    let height = fade_height(ui_scale("150%", .None), 600)
+    let cards = fade_cards([FadeRect { left: 0, top: 0, right: 1, bottom: 600 }], 0, height)
+    let pixels = fade_rows(1, height, cards, DESKTOP.backdrop, .Top)
+    assert height == 60 && pixels[0..4].to_vec() == [DESKTOP.backdrop.blue, DESKTOP.backdrop.green, DESKTOP.backdrop.red, 255]
+    assert pixels[236..240].to_vec() == [0, 0, 0, 0]
 }

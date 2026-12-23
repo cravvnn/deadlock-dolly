@@ -1,0 +1,258 @@
+namespace dolly_ui
+
+/// reach returns every state that a sequence of events can lead to. Each test limits its events so that the number of states is finite.
+priv fn reach<S: std.Clone + std.Eq, E: std.Clone>(first: S, events: [E], step: |S, E| -> S) -> Vec<S> {
+    let seen: Vec<S> = [first.clone()]
+    let at: u64 = 0
+    while at < seen.len() {
+        for event in events {
+            let next = step(seen[at].clone(), event.clone())
+            if !seen.any({ old => old == next }) { seen.push(next) }
+        }
+        at += 1
+    }
+    seen
+}
+
+/// QueueEvent is something that can happen to the job queue.
+@derive(Copy, Eq)
+priv enum QueueEvent { Submit, SubmitPicking, Announced, AnnounceFailed, Finished, Close }
+
+/// QueueRun is a queue with what the rest of the app knows about it.
+@derive(Eq)
+priv struct QueueRun { queue: JobQueue, held: Option<u64>, sent: Vec<u64>, failed: Vec<u64> }
+
+/// queue_step applies an event and checks what the queue returns.
+priv fn queue_step(before: QueueRun, event: QueueEvent) -> QueueRun {
+    let run = before.clone()
+    let id = run.queue.last_id
+    match event {
+        .Submit | .SubmitPicking => {
+            if id >= 3 { return run }
+            match run.queue.submit(event == .SubmitPicking) {
+                .Ok(next) => {
+                    assert before.held.is_none() && event == .Submit && next == id + 1
+                    run.held = .Some(next)
+                },
+                .Err(refusal) => {
+                    assert run.queue == before.queue
+                    assert refusal != .Busy || before.held.is_some()
+                },
+            }
+        },
+        .Announced => { if run.queue.announced(id) { run.sent.push(id) } else if !run.sent.contains(id) { run.held = .None } },
+        .AnnounceFailed => {
+            run.queue.announce_failed(id)
+            if before.queue.phase == .Announcing(id) {
+                run.held = .None
+                run.failed.push(id)
+            }
+        },
+        .Finished => {
+            run.queue.finished(id)
+            if before.queue.phase == .Running(id) { run.held = .None }
+        },
+        .Close => { run.queue.close() },
+    }
+    run
+}
+
+test "the job queue holds one job at a time" {
+    let events: [QueueEvent; 6] = [.Submit, .SubmitPicking, .Announced, .AnnounceFailed, .Finished, .Close]
+    let runs = reach(QueueRun { queue: .new(), held: .None, sent: [], failed: [] }, events, { run, event => queue_step(run, event) })
+    assert runs.len() > 40
+    for run in runs {
+        assert run.queue.is_busy() == run.held.is_some()
+        for id in run.failed { assert !run.sent.contains(id) }
+        for at in 1..run.sent.len() { assert run.sent[at] > run.sent[at - 1] }
+
+        // The queue frees up from every state.
+        let id = run.queue.last_id
+        let queue = run.queue
+        queue.announce_failed(id)
+        queue.finished(id)
+        assert !queue.is_busy()
+    }
+}
+
+test "the job queue explains a refusal" {
+    let queue = JobQueue.new()
+    assert queue.submit(true) == .Err(.PickingBone)
+    assert queue.submit(false) == .Ok(1) && queue.submit(false) == .Err(.Busy)
+    queue.close()
+    assert queue.submit(false) == .Err(.Closed) && !queue.announced(1) && !queue.is_busy()
+    assert JobRefusal.Busy.message() == .Some("Please wait for the current operation to finish.") && JobRefusal.Closed.message() == .None
+    assert JobRefusal.PickingBone.message() == .Some("Finish or cancel Bone Picker before starting another operation.")
+}
+
+/// ShotEvent is a change to a shot, which these tests keep as a list of key times.
+@derive(Copy, Eq)
+priv enum ShotEvent { Add, Move, Clear, Revert }
+
+/// edit_step applies a change to the draft.
+priv fn edit_step(before: CameraEdit<Vec<i64>>, event: ShotEvent) -> CameraEdit<Vec<i64>> {
+    let edit = before.clone()
+    match event {
+        .Add => { if edit.draft.len() < 4 { edit.draft.push(9) } },
+        .Move => { if edit.draft.len() > 0 { edit.draft[0] = (edit.draft[0] + 1) % 5 } },
+        .Clear => { edit.draft = [] },
+        .Revert => {
+            edit.revert()
+            assert !edit.has_changed()
+        },
+    }
+    edit
+}
+
+test "an edit never changes the original shot" {
+    let shot: Vec<i64> = [1, 2]
+    let events: [ShotEvent; 4] = [.Add, .Move, .Clear, .Revert]
+    let edits = reach(CameraEdit.begin(shot), events, { edit, event => edit_step(edit, event) })
+    assert edits.len() > 20
+    for edit in edits { assert edit.original() == shot && edit.has_changed() == (edit.draft != shot) }
+    assert shot == [1, 2]
+}
+
+/// SurfaceEvent is something that can happen to a drawing surface.
+@derive(Copy, Eq)
+priv enum SurfaceEvent { Works, Fails, Free }
+
+/// SurfaceRun is a surface with what the system has given out for it.
+@derive(Eq)
+priv struct SurfaceRun { surface: FadeSurface, held: Vec<SurfaceRelease> }
+
+/// surface_step applies an event and checks that the surface releases only what it holds.
+priv fn surface_step(before: SurfaceRun, event: SurfaceEvent) -> SurfaceRun {
+    // Apply the event.
+    let run = before.clone()
+    let released = if event == .Free { run.surface.free() } else { run.surface.step_done(event == .Works) }
+    if event == .Works {
+        if before.surface.step == .Context { run.held.push(.Context) }
+        if before.surface.step == .Bitmap { run.held.push(.Bitmap) }
+        if before.surface.step == .Selection { run.held.push(.Selection) }
+    }
+
+    // Take back what the surface releases. The system refuses to delete a bitmap that a context still draws on.
+    for item in released {
+        assert run.held.contains(item)
+        assert item != .Bitmap || !run.held.contains(.Selection)
+        run.held = [kept for kept in run.held if kept != item]
+    }
+    run
+}
+
+test "a drawing surface leaks nothing" {
+    let events: [SurfaceEvent; 3] = [.Works, .Fails, .Free]
+    let runs = reach(SurfaceRun { surface: .new(), held: [] }, events, { run, event => surface_step(run, event) })
+    assert runs.len() == 6
+    for run in runs {
+        if run.surface.step == .Closed { assert run.held.len() == 0 }
+        if run.surface.step == .Ready { assert run.held.contains(.Selection) && run.held.len() == 3 }
+    }
+}
+
+/// ListEvent is something that can happen to a dropdown.
+@derive(Copy, Eq)
+priv enum ListEvent { Open, MarkFirst, MarkSecond, Choose, Close, Refresh(u64), Enable, Disable }
+
+/// ListRun is a dropdown with the options that the person saw when the list opened.
+@derive(Eq)
+priv struct ListRun { dropdown: Dropdown, seen: Vec<str> }
+
+/// list_step applies an event and checks the choice.
+priv fn list_step(before: ListRun, event: ListEvent) -> ListRun {
+    let lists: [Vec<str>; 4] = [["A", "B"], ["B", "A"], ["B", "C"], []]
+    let run = before.clone()
+    match event {
+        .Open => {
+            run.dropdown.open()
+            if run.dropdown.is_open() { run.seen = run.dropdown.options.clone() }
+        },
+        .MarkFirst => { run.dropdown.mark(0) },
+        .MarkSecond => { run.dropdown.mark(1) },
+        .Close => { run.dropdown.close() },
+        .Refresh(at) => { if run.dropdown.revision < 3 { run.dropdown.set_options(lists[at].clone()) } },
+        .Enable => { run.dropdown.set_enabled(true) },
+        .Disable => { run.dropdown.set_enabled(false) },
+        .Choose => {
+            let is_chosen = run.dropdown.choose()
+            assert !run.dropdown.is_open()
+            if is_chosen {
+                assert before.dropdown.is_enabled && before.dropdown.options == before.seen
+                assert run.dropdown.value() == .Some(before.seen[before.dropdown.row() ?? 9].clone())
+            } else { assert run.dropdown.value() == before.dropdown.value() }
+        },
+    }
+    run
+}
+
+test "a dropdown selects only what the person saw" {
+    let events: [ListEvent; 11] = [
+        .Open, .MarkFirst, .MarkSecond, .Choose, .Close, .Refresh(0), .Refresh(1), .Refresh(2), .Refresh(3), .Enable, .Disable,
+    ]
+    let runs = reach(ListRun { dropdown: .new(["A", "B"]), seen: [] }, events, { run, event => list_step(run, event) })
+    assert runs.len() > 100
+    for run in runs { if run.dropdown.selected is .Some(row) { assert row < run.dropdown.options.len() } }
+}
+
+test "a dropdown keeps the choice when its options move" {
+    let dropdown = Dropdown.new(["A", "B"])
+    dropdown.open()
+    dropdown.mark(1)
+    dropdown.mark(2)
+    dropdown.set_options(["A", "B"])
+    assert dropdown.row() == .Some(1) && dropdown.choose() && dropdown.value() == .Some("B")
+    dropdown.set_options(["B", "A"])
+    assert dropdown.value() == .Some("B") && !dropdown.choose()
+    dropdown.set_options(["C"])
+    assert dropdown.value() == .None
+    dropdown.set_options([])
+    dropdown.open()
+    assert !dropdown.is_open()
+}
+
+/// ProbeEvent is something that can happen to a scroll probe.
+@derive(Copy, Eq)
+priv enum ProbeEvent { Begin, Fire(u64), Remove }
+
+/// ProbeRun is a probe with the timers that the system runs for it.
+@derive(Eq)
+priv struct ProbeRun { probe: ScrollProbe, timers: Vec<u64> }
+
+/// probe_step applies an event and keeps the timers.
+priv fn probe_step(before: ProbeRun, event: ProbeEvent) -> ProbeRun {
+    let run = before.clone()
+    match event {
+        .Begin => { if run.probe.last_timer < 4 { if run.probe.begin(0.0) is .Some(timer) { run.timers.push(timer) } } },
+        .Fire(timer) => {
+            run.timers = [other for other in run.timers if other != timer]
+            match run.probe.fired(timer, 5.0) {
+                .Wait(next) => { run.timers.push(next) },
+                .Measured(cost) => { assert cost == 5.0 && before.probe.timer() == .Some(timer) },
+                .Ignore => { assert run.probe == before.probe && before.probe.timer() != .Some(timer) },
+            }
+        },
+        .Remove => { if run.probe.remove() is .Some(timer) { run.timers = [other for other in run.timers if other != timer] } },
+    }
+    run
+}
+
+test "a scroll probe leaves no timer behind" {
+    let events: [ProbeEvent; 7] = [.Begin, .Fire(1), .Fire(2), .Fire(3), .Fire(4), .Fire(5), .Remove]
+    let runs = reach(ProbeRun { probe: .new(), timers: [] }, events, { run, event => probe_step(run, event) })
+    assert runs.len() > 10
+    for run in runs {
+        assert run.timers.len() <= 1
+        assert run.probe.timer().is_some() == (run.timers.len() == 1)
+        if run.probe.timer() is .Some(timer) { assert run.timers[0] == timer }
+        if run.probe.is_removed { assert run.timers.len() == 0 && run.probe.timer().is_none() }
+    }
+}
+
+test "a scroll probe measures over two idle rounds" {
+    let probe = ScrollProbe.new()
+    assert probe.begin(10.0) == .Some(1) && probe.begin(11.0) == .None
+    assert probe.fired(1, 14.0) == .Wait(2) && probe.fired(1, 15.0) == .Ignore
+    assert probe.fired(2, 17.5) == .Measured(7.5) && probe.fired(2, 18.0) == .Ignore
+    assert probe.begin(20.0) == .Some(3) && probe.remove() == .Some(3) && probe.remove() == .None && probe.begin(30.0) == .None
+}

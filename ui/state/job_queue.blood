@@ -1,0 +1,81 @@
+namespace dolly_ui
+
+/// JobRefusal is why the queue turned a job down.
+@derive(Copy, Eq)
+pub enum JobRefusal {
+    /// Closed means that the app is shutting down.
+    Closed,
+    /// PickingBone means that the person is choosing a bone in the game.
+    PickingBone,
+    /// Busy means that another job has not finished.
+    Busy,
+}
+
+/// JobPhase is where the current job is.
+@derive(Copy, Eq)
+pub enum JobPhase {
+    /// Idle means that the queue can take a job.
+    Idle,
+    /// Announcing holds the job that the screen is about to show.
+    Announcing(u64),
+    /// Running holds the job that the worker has, or may have.
+    Running(u64),
+}
+
+/// JobQueue runs one job at a time. It reserves its place before the screen shows the job, so nothing can slip in between.
+///
+/// After `submit`, show the job and call `announced` or `announce_failed`. Give the job to the worker only when `announced` returns true.
+@derive(Copy, Eq)
+pub struct JobQueue {
+    /// phase is where the current job is.
+    pub phase: JobPhase = .Idle,
+    /// is_closed is whether the app is shutting down.
+    is_closed: bool = false,
+    /// last_id is the number of the latest job.
+    last_id: u64 = 0,
+}
+
+/// message returns the text to show for a refusal. An app that is shutting down shows nothing.
+pub fn JobRefusal.message(refusal: JobRefusal) -> Option<str> {
+    match refusal {
+        .Closed => .None,
+        .PickingBone => .Some("Finish or cancel Bone Picker before starting another operation."),
+        .Busy => .Some("Please wait for the current operation to finish."),
+    }
+}
+
+/// new returns an idle queue.
+pub fn JobQueue.new() -> JobQueue { JobQueue {} }
+
+/// is_busy reports whether a job holds the queue.
+pub fn JobQueue.is_busy(queue: JobQueue) -> bool { queue.phase != .Idle }
+
+/// submit reserves the queue for a job and returns the job's number.
+pub fn JobQueue.submit(mut queue: JobQueue, is_picking_bone: bool) -> Result<u64, JobRefusal> {
+    // Turn the job down if it cannot start.
+    if queue.is_closed { return .Err(.Closed) }
+    if is_picking_bone { return .Err(.PickingBone) }
+    if queue.is_busy() { return .Err(.Busy) }
+
+    // Reserve the queue.
+    queue.last_id += 1
+    queue.phase = .Announcing(queue.last_id)
+    .Ok(queue.last_id)
+}
+
+/// announced takes the news that the screen shows a job. It returns whether to give the job to the worker.
+/// If the worker then fails to take the job, leave the queue as it is, because the worker may have it.
+pub fn JobQueue.announced(mut queue: JobQueue, id: u64) -> bool {
+    if queue.phase != .Announcing(id) { return false }
+    queue.phase = if queue.is_closed { .Idle } else { .Running(id) }
+    !queue.is_closed
+}
+
+/// announce_failed takes the news that the screen could not show a job. The worker never gets it.
+pub fn JobQueue.announce_failed(mut queue: JobQueue, id: u64) { if queue.phase == .Announcing(id) { queue.phase = .Idle } }
+
+/// finished takes the news that the worker is done with a job, whether or not the job succeeded.
+pub fn JobQueue.finished(mut queue: JobQueue, id: u64) { if queue.phase == .Running(id) { queue.phase = .Idle } }
+
+/// close stops the queue from taking jobs. A running job can still finish.
+pub fn JobQueue.close(mut queue: JobQueue) { queue.is_closed = true }
