@@ -37,3 +37,6 @@ Desktop.ini
 
 # Locally staged FFmpeg runtime (tools/fetch_ffmpeg.py); never committed.
 /third_party/ffmpeg/
+
+# Blood compiler cache
+.blood/
