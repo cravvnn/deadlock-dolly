@@ -1,0 +1,117 @@
+namespace dolly_replay.entity
+
+/// FRAME is the place of the pawn's interpolation frame.
+priv const FRAME: u64 = 0
+
+/// CELL is the place of its cell in the world.
+priv const CELL: u64 = 1
+
+/// RECIPE is the place of its pose recipe.
+priv const RECIPE: u64 = 2
+
+/// ANIM_SERIAL is the place of the counter for its animation.
+priv const ANIM_SERIAL: u64 = 3
+
+/// ROOT_SERIAL is the place of the counter for its root bone.
+priv const ROOT_SERIAL: u64 = 4
+
+/// HEALTH is the place of a value that nothing treats in a special way.
+priv const HEALTH: u64 = 5
+
+/// START_TIME is the place of a match time.
+priv const START_TIME: u64 = 6
+
+/// ITEMS is the place of a table with variable length. Each element has a number and a list of numbers.
+priv const ITEMS: u64 = 7
+
+/// PART is the place of a part that may be missing. It has the same fields as an element of ITEMS.
+priv const PART: u64 = 8
+
+/// pawn_model returns a model whose class 1 is a pawn. Class 2 has no fields.
+priv fn pawn_model() -> Model {
+    // The names are those of the game, because the model looks for them.
+    let state = "CBodyComponent.m_skeletonInstance.m_modelState"
+    let classes = Map.new<u32, dolly_replay.s2.Class>()
+    classes.insert(1, dolly_replay.s2.Class { name: "Pawn", serializer: .Some(0) })
+    classes.insert(2, dolly_replay.s2.Class { name: "Empty", serializer: .None })
+    Model.new(dolly_replay.s2.Schema {
+        fields: [
+            dolly_replay.s2.Field { name: "m_ubInterpolationFrame", shape: .Simple(.Fixed8) },
+            dolly_replay.s2.Field { node: "CBodyComponent.m_vecOrigin", name: "m_cellX", shape: .Simple(.Uvarint32) },
+            dolly_replay.s2.Field {
+                node: "CBodyComponent.m_animationController", name: "m_SerializePoseRecipeAG2Dynamic", shape: .VariableArray(.Fixed8),
+            },
+            dolly_replay.s2.Field { node: state.clone(), name: "m_nAnimStateNoInterpSerialNumber", shape: .Simple(.Fixed8) },
+            dolly_replay.s2.Field { node: state.clone(), name: "m_nRootBoneOffsetResetSerialNumber", shape: .Simple(.Fixed8) },
+            dolly_replay.s2.Field { name: "m_iHealth", shape: .Simple(.Uvarint32) },
+            dolly_replay.s2.Field { name: "m_flStartTime", shape: .Simple(.Float(.Float32)) },
+            dolly_replay.s2.Field { name: "m_vecItems", shape: .VariableTable(1) },
+            dolly_replay.s2.Field { name: "m_pPart", shape: .FixedTable(1) },
+            dolly_replay.s2.Field { name: "m_nKind", shape: .Simple(.Varint32) },
+            dolly_replay.s2.Field { name: "m_vecNumbers", shape: .VariableArray(.Uvarint32) },
+        ],
+        serializers: [[0, 1, 2, 3, 4, 5, 6, 7, 8], [9, 10]],
+        classes,
+        class_bits: 4,
+    })
+}
+
+/// at returns the path with some parts.
+priv fn at(parts: [u64]) -> dolly_replay.s2.Path { dolly_replay.s2.Path.of(parts) }
+
+/// number returns a number with variable length.
+priv fn number(value: u64) -> dolly_replay.s2.Value { dolly_replay.s2.Value.of_uvarint(value) }
+
+/// byte returns a value of eight bits.
+priv fn byte(value: u64) -> dolly_replay.s2.Value { dolly_replay.s2.Value.of_byte(value) }
+
+/// word_at returns the bits of a value, or none when it is missing.
+priv fn word_at(fields: Fields, path: [u64]) -> Option<u64> { if fields.get(at(path)) is .Some(value) { .Some(value.word) } else { .None } }
+
+/// set_recipe stores a pose recipe of some bytes whose first four hold a tick.
+priv fn set_recipe(mut fields: Fields, tick: u64, count: u64) {
+    fields.set(at([RECIPE]), number(count), .Length)
+    for i in 0..count { fields.set(at([RECIPE, i]), byte(if i < 4 { tick >> (i * 8) } else { 0x40 + i }), .Value) }
+}
+
+/// pawn returns the values of a pawn.
+priv fn pawn(tick: u64, cell: u64) -> Fields {
+    // The counters are close to their highest values.
+    let fields = Fields.new()
+    fields.set(at([FRAME]), byte(3), .Value)
+    fields.set(at([CELL]), number(cell), .Value)
+    set_recipe(mut fields, tick, 8)
+    fields.set(at([ANIM_SERIAL]), byte(255), .Value)
+    fields.set(at([ROOT_SERIAL]), byte(7), .Value)
+    fields.set(at([HEALTH]), number(100), .Value)
+    fields
+}
+
+/// state_with returns a state with one pawn.
+priv fn state_with(index: u64, move fields: Fields) -> State {
+    let state = State.new()
+    state.entities[index] = .Some(Entity { class: 1, serial: 1, content: .Loaded(fields) })
+    state
+}
+
+/// values_at returns a copy of the values of an entity, or no values when there is none.
+priv fn values_at(state: State, index: u64) -> Fields {
+    if state.entities[index] is .Some(entity) && entity.content is .Loaded(fields) { fields.clone() } else { Fields.new() }
+}
+
+/// send writes entries and applies them to a client, as the game does.
+priv fn send(model: Model, mut client: State, baselines: Map<u32, Fields>, ops: [Op], shift: Option<dolly_replay.rebase.Shift>) fails { EntityError } {
+    let parsed = parse(model, client, encode(model, ops, shift).data, ops.len())?
+    client.apply(model, baselines, parsed.ops)?
+}
+
+/// ticks returns a shift by some ticks at 64 ticks per second.
+priv fn ticks(count: i32) -> dolly_replay.rebase.Shift { dolly_replay.rebase.Shift { ticks: count, interval: 0.015625 } }
+
+/// changes_of returns the changes of an entry.
+priv fn changes_of(op: Op) -> Vec<Change> {
+    match op.action {
+        .Update { changes, .. } | .Create { changes, .. } => changes.clone(),
+        _ => Vec.new<Change>(),
+    }
+}

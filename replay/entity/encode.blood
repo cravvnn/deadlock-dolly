@@ -1,0 +1,81 @@
+namespace dolly_replay.entity
+
+/// Encoded is the entity data of a message.
+@derive(Eq)
+pub struct Encoded {
+    /// data holds the entries.
+    pub data: Vec<u8>,
+    /// sizes holds the number of bits of each list of fields.
+    pub sizes: Vec<u32>,
+}
+
+/// encode writes entries, which must be in the order of their entities. A shift moves the match times in them, but not in the ops.
+/// The ops can come from parse, a diff or a full frame.
+pub fn encode(model: Model, ops: [Op], shift: Option<dolly_replay.rebase.Shift>) -> Encoded {
+    // Each entry names its entity relative to the one before.
+    let w = dolly_replay.bitio.BitWriter.new()
+    let sizes: Vec<u32> = []
+    let next: u32 = 0
+    for op in ops {
+        // An entry starts with the distance from the last entity.
+        w.write_ubitvar(op.index - next)
+        next = op.index + 1
+        match op.action {
+            .Update { changes, .. } => {
+                w.write_bits(0, 2)
+                sizes.push(write_changes(mut w, model, changes, shift))
+            },
+            .Leave => w.write_bits(1, 2),
+            .Create { class, serial, extra, changes } => {
+                w.write_bits(2, 2)
+                w.write_bits(class, model.schema.class_bits)
+                w.write_bits(serial, SERIAL_BITS)
+                w.write_uvarint(extra.to_u64())
+                sizes.push(write_changes(mut w, model, changes, shift))
+            },
+            .Delete => w.write_bits(3, 2),
+        }
+    }
+    Encoded { data: w.finish(), sizes }
+}
+
+/// serialized_entities returns the sizes as the message stores them.
+pub fn Encoded.serialized_entities(e: Encoded) -> Vec<u8> { serialize_sizes(e.sizes) }
+
+/// serialize_sizes returns the sizes of lists of fields as a message stores them.
+pub fn serialize_sizes(sizes: [u32]) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(sizes.len() * 2)
+    for size in sizes { dolly_replay.wire.push_uvarint(mut out, size.to_u64()) }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// pack writes the fields on their own, as in a baseline. The function decode_fields reads them.
+pub fn Fields.pack(f: Fields) -> Vec<u8> {
+    // Write all paths, then all values.
+    let w = dolly_replay.bitio.BitWriter.new()
+    let paths = Vec.with_capacity<dolly_replay.s2.Path>(f.entries.len())
+    for entry in f.entries { paths.push(entry.path) }
+    dolly_replay.s2.write_paths(mut w, paths)
+    for entry in f.entries { entry.value.write(mut w) }
+    w.finish()
+}
+
+/// write_changes writes a list of fields and returns its size in bits.
+priv fn write_changes(mut w: dolly_replay.bitio.BitWriter, model: Model, changes: [Change], shift: Option<dolly_replay.rebase.Shift>) -> u32 {
+    // Write all paths, then all values.
+    let start = w.len()
+    let paths = Vec.with_capacity<dolly_replay.s2.Path>(changes.len())
+    for change in changes { paths.push(change.path) }
+    dolly_replay.s2.write_paths(mut w, paths)
+    for change in changes {
+        if shift is .Some(by) && kind_at(model, change) is .Some(kind) { moved(change.value, kind, by).write(mut w) } else { change.value.write(mut w) }
+    }
+    (w.len() - start).to_u32()
+}
+
+/// moved returns a value at its new match time.
+priv fn moved(value: dolly_replay.s2.Value, kind: dolly_replay.rebase.Kind, by: dolly_replay.rebase.Shift) -> dolly_replay.s2.Value {
+    if by.ticks == 0 { return value.clone() }
+    if kind == .Time { return dolly_replay.s2.Value { size: 32, word: by.value(kind, value.word) } }
+    if value.uvarint() is .Some(number) { dolly_replay.s2.Value.of_uvarint(by.value(kind, number)) } else { value.clone() }
+}

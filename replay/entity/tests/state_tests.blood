@@ -1,0 +1,218 @@
+namespace dolly_replay.entity
+
+/// next returns the next number of a linear congruential generator below a limit.
+priv fn next(mut state: u32, limit: u32) -> u64 {
+    state = state.wrapping_mul(1664525).wrapping_add(1013904223)
+    ((state >> 12) % limit).to_u64()
+}
+
+/// scramble changes some values of a pawn at random. Lengths and presence bits always fit the values below them.
+priv fn scramble(mut state: u32, mut fields: Fields) {
+    for _ in 0..next(mut state, 12) {
+        match next(mut state, 6) {
+            0 => fields.set(at([CELL]), number(next(mut state, 40)), .Value),
+            1 => fields.set(at([START_TIME]), dolly_replay.s2.Value { size: 32, word: next(mut state, 100000) }, .Value),
+            2 => set_recipe(mut fields, next(mut state, 1000000), next(mut state, 9)),
+            3 => {
+                let count = next(mut state, 5)
+                fields.set(at([ITEMS]), number(count), .Length)
+                for i in 0..count { set_item(mut state, mut fields, at([ITEMS, i])) }
+            },
+            4 => {
+                let is_present = next(mut state, 2)
+                fields.set(at([PART]), dolly_replay.s2.Value { size: 1, word: is_present }, .Presence)
+                if is_present == 1 { set_item(mut state, mut fields, at([PART])) }
+            },
+            _ => fields.set(at([HEALTH]), number(next(mut state, 300)), .Value),
+        }
+    }
+}
+
+/// set_item stores a number and a list of numbers below a path.
+priv fn set_item(mut state: u32, mut fields: Fields, path: dolly_replay.s2.Path) {
+    let count = next(mut state, 4)
+    fields.set(path.child(0), number(next(mut state, 50)), .Value)
+    fields.set(path.child(1), number(count), .Length)
+    for i in 0..count { fields.set(path.child(1).child(i), number(next(mut state, 200)), .Value) }
+}
+
+/// is_equal says whether a client sees the same as a state shows. A missing value equals zero.
+priv fn is_equal(model: Model, client: State, state: State) -> bool {
+    let .Some(layout) = model.layouts.get_view(1) else { return false }
+    for i in 0..state.entities.len() {
+        if is_awake(client, i) != is_awake(state, i) { return false }
+        if !is_awake(state, i) { continue }
+        if !is_same_entity(client, state, i) { return false }
+        let (left, right) = (values_at(client, i), values_at(state, i))
+        for (one, other) in [(left.clone(), right.clone()), (right, left)] {
+            for entry in one.entries {
+                if other.get(entry.path) is .Some(value) {
+                    if value != entry.value { return false }
+                } else if leaf_at(model, layout, entry.path) is .Some(leaf) && leaf.decoder.zero() != entry.value { return false }
+            }
+        }
+    }
+    true
+}
+
+/// random_state returns a state that follows from another one. Entities come, go, sleep and change.
+priv fn random_state(mut state: u32, before: State) -> State {
+    let after = before.clone()
+    for _ in 0..12 {
+        let index = next(mut state, 40) * 13
+        match next(mut state, 5) {
+            0 => after.entities[index] = .None,
+            1 => set_dormant(mut after, index),
+            2 => {
+                let fields = pawn(next(mut state, 100000), next(mut state, 40))
+                let serial = next(mut state, 4).to_u32()
+                after.entities[index] = .Some(Entity { class: 1, serial, extra: 9, content: .Loaded(fields) })
+            },
+            _ => {
+                let taken = std.Option.take(mut after.entities[index])
+                if taken is .Some(entity) && entity.content is .Loaded(held) {
+                    let fields = held.clone()
+                    scramble(mut state, mut fields)
+                    after.entities[index] = .Some(Entity { is_active: true, content: .Loaded(fields), ..entity })
+                }
+            },
+        }
+    }
+    after
+}
+
+test "a value removes what depends on it" {
+    // An array of four and a part with one value.
+    let fields = Fields.new()
+    fields.set(at([3]), number(4), .Length)
+    for i in 0u64..4 { fields.set(at([3, i]), number(10 + i), .Value) }
+    fields.set(at([5]), dolly_replay.s2.Value { size: 1, word: 1 }, .Presence)
+    fields.set(at([5, 0]), number(7), .Value)
+    assert fields.len() == 7 && fields.has_below(at([3])) && !fields.has_below(at([3, 1]))
+
+    // A shorter length keeps the first elements.
+    fields.set(at([3]), number(2), .Length)
+    assert word_at(fields, [3, 1]) == .Some(11) && word_at(fields, [3, 2]) == .None
+    fields.set(at([5]), dolly_replay.s2.Value { size: 1, word: 0 }, .Presence)
+    assert word_at(fields, [5, 0]) == .None && word_at(fields, [5]) == .Some(0) && fields.len() == 4
+
+    // A value without bits counts as missing, and a copy is independent.
+    let copy = fields.clone()
+    copy.set(at([3, 0]), dolly_replay.s2.Value {}, .Value)
+    assert copy.len() == 3 && word_at(fields, [3, 0]) == .Some(10)
+}
+
+test "a diff brings a client to any other state" {
+    // The baseline has values that some pawns do not have.
+    let model = pawn_model()
+    let state: u32 = 8
+    let baselines = Map.new<u32, Fields>()
+    let baseline = pawn(5000, 7)
+    scramble(mut state, mut baseline)
+    baseline.set(at([PART]), dolly_replay.s2.Value { size: 1, word: 1 }, .Presence)
+    baseline.set(at([PART, 0]), number(4), .Value)
+    baselines.insert(1, baseline)
+
+    // The client follows from state to state, and full frames bring a new client to the same place.
+    let target = State.new()
+    let client = State.new()
+    for _ in 0..25 {
+        target = random_state(mut state, target)
+        let found = diff(model, client, target, baselines, Rules {}, Held.new())?
+        let mirrored = found.mirror(model, target, Rules {})?
+        send(model, mut client, baselines, found.ops, .None)?
+        assert is_equal(model, client, target) && is_equal(model, client, mirrored)
+
+        // The full frame removes what the client had.
+        let ops = full_frame(model, target, baselines, Rules {})?
+        let fresh = State.new()
+        fresh.entities[1] = .Some(Entity { class: 1, serial: 0, content: .Loaded(Fields.new()) })
+        assert fresh.apply_full(model, baselines, parse(model, fresh, encode(model, ops, .None).data, ops.len())?.ops)? == [1u32]
+        assert is_equal(model, fresh, target)
+    }
+}
+
+test "packed entities behave like loaded ones" {
+    let model = pawn_model()
+    let baselines = Map.new<u32, Fields>()
+    let loaded = state_with(4, pawn(900, 5))
+    let packed = State.new()
+    packed.entities[4] = .Some(Entity { class: 1, serial: 1, is_active: false, content: .Packed(pawn(900, 5).pack()) })
+
+    // Loading keeps a dormant entity dormant, and a change wakes it.
+    let copy = packed.clone()
+    copy.load(model, 4)?
+    copy.load(model, 5)?
+    assert values_at(copy, 4) == pawn(900, 5) && !is_awake(copy, 4)
+    packed.apply(model, baselines, [Op { index: 4, action: .Update { class: 1, changes: [] } }])?
+    assert packed == loaded
+
+    // A diff reads packed values, and finds nothing between equal ones.
+    let other = State.new()
+    other.entities[4] = .Some(Entity { class: 1, serial: 1, content: .Packed(pawn(900, 6).pack()) })
+    assert diff(model, other, other, baselines, Rules {}, Held.new())?.ops.is_empty()
+    let ops = diff(model, loaded, other, baselines, Rules {}, Held.new())?.ops
+    assert ops.len() == 1 && changes_of(ops[0]) == [Change { path: at([CELL]), value: number(6), field: .Some(1) }]
+}
+
+test "hidden classes never reach the client" {
+    let model = pawn_model()
+    let baselines = Map.new<u32, Fields>()
+    let state = state_with(4, pawn(900, 5))
+    let hidden = Set.new<u32>()
+    hidden.insert(1)
+    assert full_frame(model, state, baselines, Rules { hidden: hidden.clone() })?.is_empty()
+
+    // Hiding a class deletes its entities, and showing it creates them.
+    let hide = diff(model, state, state, baselines, Rules { hidden: hidden.clone() }, Held.new())?
+    assert hide.ops == [Op { index: 4, action: .Delete }]
+    let show = diff(model, state, state, baselines, Rules { was_hidden: hidden }, Held.new())?
+    assert show.ops.len() == 1 && show.ops[0].action is .Create { .. }
+}
+
+test "match times move only in the message" {
+    // The replay holds 100 seconds, and the client gets 110.
+    let model = pawn_model()
+    let baselines = Map.new<u32, Fields>()
+    let fields = pawn(900, 5)
+    fields.set(at([START_TIME]), dolly_replay.s2.Value { size: 32, word: 100.0f32.to_bits().to_u64() }, .Value)
+    baselines.insert(1, fields.clone())
+    let state = state_with(4, move fields)
+
+    // Values that equal the baseline are sent only when the times are resent.
+    assert changes_of(full_frame(model, state, baselines, Rules {})?[0]).is_empty()
+    let ops = full_frame(model, state, baselines, Rules { resend_times: true })?
+    let client = State.new()
+    send(model, mut client, baselines, ops, .Some(ticks(640)))?
+    assert word_at(values_at(client, 4), [START_TIME]) == .Some(110.0f32.to_bits().to_u64())
+    assert word_at(values_at(state, 4), [START_TIME]) == .Some(100.0f32.to_bits().to_u64())
+}
+
+test "malformed messages are refused" {
+    // The entry names an entity that does not exist, a class without fields, or an index that is too high.
+    let model = pawn_model()
+    let state = State.new()
+    let update = encode(model, [Op { index: 3, action: .Update { class: 1, changes: [] } }], .None)
+    assert (try parse(model, state, update.data, 1)).err() == .Some(EntityError { reason: .UnknownEntity, index: .Some(3) })
+    let empty = encode(model, [Op { index: 3, action: .Create { class: 2, serial: 1, extra: 0, changes: [] } }], .None)
+    assert (try parse(model, state, empty.data, 1)).err() == .Some(EntityError { reason: .UnknownClass, index: .Some(3), class: .Some(2) })
+    let high = encode(model, [Op { index: 16384, action: .Leave }], .None)
+    assert (try parse(model, state, high.data, 1)).err() == .Some(EntityError { reason: .BadIndex })
+
+    // The data ends too early, or a path leads to no field.
+    assert (try parse(model, state, [], 1)).err() == .Some(EntityError { reason: .CutShort })
+    let path = at([12])
+    let wrong = encode(model, [Op { index: 3, action: .Create { class: 1, serial: 1, extra: 0, changes: [Change { path, value: number(1) }] } }], .None)
+    let error = EntityError { reason: .BadPath, index: .Some(3), class: .Some(1), path: .Some(path) }
+    assert (try parse(model, state, wrong.data, 1)).err() == .Some(error)
+    let missing = Op { index: 3, action: .Update { class: 1, changes: [] } }
+    assert (try state.apply(model, Map.new<u32, Fields>(), [missing])).err() == .Some(EntityError { reason: .UnknownEntity, index: .Some(3) })
+}
+
+test "the sizes of the field lists are kept" {
+    let model = pawn_model()
+    let ops = full_frame(model, state_with(4, pawn(900, 5)), Map.new<u32, Fields>(), Rules {})?
+    let encoded = encode(model, ops, .None)
+    assert parse(model, State.new(), encoded.data, 1)?.sizes == encoded.sizes
+    assert serialize_sizes([5, 300]) == [5u8, 0xAC, 0x02] && encoded.serialized_entities() == serialize_sizes(encoded.sizes)
+}

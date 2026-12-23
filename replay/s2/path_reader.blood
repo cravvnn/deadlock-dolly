@@ -1,0 +1,151 @@
+namespace dolly_replay.s2
+
+/// Cursor is the path between two steps. Its parts can lie outside the range of a path until the step ends.
+priv struct Cursor {
+    /// parts holds the parts. Those from depth on are zero.
+    priv parts: [i64; 8] = [-1, 0, 0, 0, 0, 0, 0, 0],
+    /// depth is the number of parts, at least one.
+    priv depth: u64 = 1,
+}
+
+/// read_paths reads a list of paths.
+pub fn read_paths(mut r: dolly_replay.bitio.BitReader) -> Vec<Path> fails { dolly_replay.bitio.BitError, FieldError } {
+    let paths: Vec<Path> = []
+    let cursor = Cursor {}
+    while true {
+        let op = read_op(mut r)?
+        if op == .Finish { break }
+        apply(mut cursor, op, mut r)?
+        paths.push(path_at(cursor)?)
+    }
+    paths
+}
+
+/// read_op reads the code of a step.
+priv fn read_op(mut r: dolly_replay.bitio.BitReader) -> PathOp fails { dolly_replay.bitio.BitError } {
+    // Look at the bits without moving.
+    let ahead = r
+    let count = std.num.min(r.remaining(), MAX_CODE_BITS)
+    let word = ahead.read_bits64(count)?
+
+    // No code starts another one, so the first match is the only one.
+    for op in OPS {
+        let code = code_for(op)
+        if code.length <= count && word & ((1u64 << code.length) - 1) == code.bits {
+            r.skip(code.length)?
+            return op
+        }
+    }
+    fail dolly_replay.bitio.BitError.Overflow
+}
+
+/// path_at returns the path at a cursor.
+priv fn path_at(c: Cursor) -> Path fails { FieldError } {
+    let path = Path {}
+    for i in 0..c.depth {
+        if c.parts[i] < 0 || c.parts[i] > 0xFFFF { fail FieldError.BadPath }
+        path = path.child(c.parts[i].to_u64())
+    }
+    path
+}
+
+/// apply takes one step and reads its numbers.
+priv fn apply(mut c: Cursor, op: PathOp, mut r: dolly_replay.bitio.BitReader) fails { dolly_replay.bitio.BitError, FieldError } {
+    match op {
+        .Step(size) => add(mut c, size.to_i64()),
+        .StepMore => add(mut c, small(mut r)? + 5),
+        .PushZero(lead) => {
+            add(mut c, lead.to_i64())
+            push(mut c, 0)?
+        },
+        .PushOne(lead) => {
+            add(mut c, lead.to_i64())
+            push(mut c, small(mut r)?)?
+        },
+        .PushZeroAfter => {
+            add(mut c, small(mut r)?)
+            push(mut c, 0)?
+        },
+        .PushOneAfter => {
+            add(mut c, small(mut r)? + 2)
+            push(mut c, small(mut r)? + 1)?
+        },
+        .PushPacked(bits) => {
+            add(mut c, r.read_bits(bits)?.to_i64() + 2)
+            push(mut c, r.read_bits(bits)?.to_i64() + 1)?
+        },
+        .PushMany { count, lead, is_packed } => {
+            add(mut c, if lead == 2 { large(mut r)? + 2 } else { lead.to_i64() })
+            for _ in 0..count { push(mut c, if is_packed { r.read_bits(5)?.to_i64() } else { small(mut r)? })? }
+        },
+        .PushAny => {
+            let count = r.read_ubitvar()?
+            add(mut c, large(mut r)?)
+            for _ in 0..count { push(mut c, small(mut r)?)? }
+        },
+        .PushAnyAndMove => {
+            for i in 0..c.depth { if r.read_bool()? { c.parts[i] += r.read_varint32()?.to_i64() + 1 } }
+            for _ in 0..r.read_ubitvar()? { push(mut c, small(mut r)?)? }
+        },
+        .PopOneStep => {
+            pop(mut c, 1)
+            add(mut c, 1)
+        },
+        .PopOneMore => {
+            pop(mut c, 1)
+            add(mut c, small(mut r)? + 1)
+        },
+        .PopAllStep => {
+            pop(mut c, MAX_DEPTH)
+            add(mut c, 1)
+        },
+        .PopAllMore => {
+            pop(mut c, MAX_DEPTH)
+            add(mut c, small(mut r)? + 1)
+        },
+        .PopAllPacked(bits) => {
+            pop(mut c, MAX_DEPTH)
+            add(mut c, r.read_bits(bits)?.to_i64() + 1)
+        },
+        .PopStep => {
+            pop(mut c, small(mut r)?.to_u64())
+            add(mut c, 1)
+        },
+        .PopMove => {
+            pop(mut c, small(mut r)?.to_u64())
+            add(mut c, r.read_varint32()?.to_i64())
+        },
+        .PopAndMove => {
+            pop(mut c, small(mut r)?.to_u64())
+            for i in 0..c.depth { if r.read_bool()? { c.parts[i] += r.read_varint32()?.to_i64() } }
+        },
+        .Move => { for i in 0..c.depth { if r.read_bool()? { c.parts[i] += r.read_varint32()?.to_i64() } } },
+        .StepParent => c.parts[if c.depth == 1 { 0 } else { c.depth - 2 }] += 1,
+        .MovePacked => { for i in 0..c.depth { if r.read_bool()? { c.parts[i] += r.read_bits(4)?.to_i64() - 7 } } },
+        .Finish => {},
+    }
+}
+
+/// add adds to the last part.
+priv fn add(mut c: Cursor, amount: i64) { c.parts[c.depth - 1] += amount }
+
+/// push appends a part.
+priv fn push(mut c: Cursor, part: i64) fails { FieldError } {
+    if c.depth == MAX_DEPTH { fail FieldError.BadPath }
+    c.parts[c.depth] = part
+    c.depth += 1
+}
+
+/// pop removes the last parts, but never the first one.
+priv fn pop(mut c: Cursor, count: u64) {
+    for _ in 0..std.num.min(count, c.depth - 1) {
+        c.depth -= 1
+        c.parts[c.depth] = 0
+    }
+}
+
+/// small reads a number in the encoding for paths.
+priv fn small(mut r: dolly_replay.bitio.BitReader) -> i64 fails { dolly_replay.bitio.BitError } { r.read_ubitvar_fp()?.to_i64() }
+
+/// large reads a number in the general encoding, which the game takes as signed.
+priv fn large(mut r: dolly_replay.bitio.BitReader) -> i64 fails { dolly_replay.bitio.BitError } { r.read_ubitvar()?.cast_signed().to_i64() }

@@ -1,0 +1,80 @@
+namespace dolly_replay.s2
+
+/// decoders returns a decoder of every kind, and quantized floats with every set of options.
+priv fn decoders() -> Vec<Decoder> {
+    // List the kinds without settings.
+    let all: Vec<Decoder> = [
+        .Bool, .Component, .Fixed8, .SignedFixed8, .Uvarint32, .Varint32, .AbilitySlot, .Uvarint64, .Fixed64, .Float(.Float32),
+        .Float(.Coord), .Float(.SimTime), .Float(.RuneTime), .Normal, .PreciseAngles, .FloatAngles, .CoordAngles, .Text, .Block,
+        .PitchYaw(8), .PitchYaw(16), .Angles(10), .Angles(32), .Vector { count: 2, part: .Float32 },
+        .Vector { count: 3, part: .Coord }, .Vector { count: 4, part: .Float32 },
+    ]
+
+    // Add quantized floats.
+    for bits in [1u64, 8, 10, 15, 18, 20, 31] {
+        for flags in 0u32..16 { all.push(.Float(.Quantized(Quantized.new(bits, flags, -4096.0, 4096.0)))) }
+    }
+    all.push(.Vector { count: 3, part: .Quantized(Quantized.new(12, ENCODE_INTEGERS, 0.0, 1024.0)) })
+    all
+}
+
+/// is_same_after says whether a value reads back the same after writing it at an offset in bits.
+priv fn is_same_after(value: Value, decoder: Decoder, offset: u64) -> bool fails { dolly_replay.bitio.BitError } {
+    let w = dolly_replay.bitio.BitWriter.new()
+    w.write_bits64(0, offset)
+    value.write(mut w)
+    let size = w.len()
+    let data = w.finish()
+    let r = dolly_replay.bitio.BitReader.new(data)
+    r.seek(offset)?
+    size == offset + value.size && Value.read(mut r, decoder)? == value
+}
+
+test "every kind of value keeps its bits" {
+    // Random bits need not form a value, because a text or a number can lack its end.
+    let state: u32 = 5
+    for decoder in decoders() {
+        let count: u64 = 0
+        for round in 0u64..100 {
+            let data: Vec<u8> = []
+            for _ in 0..96 { data.push(next(mut state, 256).to_u8()) }
+            if decoder == .Block { data[0] = (next(mut state, 16) * 2).to_u8() }
+            let r = dolly_replay.bitio.BitReader.new(data)
+            if decoder != .Block { r.seek(round % 8)? }
+            let .Ok(value) = try Value.read(mut r, decoder) else { continue }
+            assert is_same_after(value, decoder, round % 8)?
+            count += 1
+        }
+        assert count > 0
+        assert is_same_after(decoder.zero(), decoder, 3)?
+    }
+}
+
+test "quantized floats store zero as the game does" {
+    // Without options zero is the step in the middle. With them it can have a bit of its own.
+    assert FloatDecoder.Quantized(Quantized.new(8, 0, -100.0, 300.0)).zero_of() == Value { size: 8, word: 63 }
+    assert FloatDecoder.Quantized(Quantized.new(8, ENCODE_ZERO, -100.0, 300.0)).zero_of() == Value { size: 1, word: 1 }
+
+    // Whole numbers up to 1024 need one more bit than the field asks for.
+    assert FloatDecoder.Quantized(Quantized.new(10, ENCODE_INTEGERS, 0.0, 1024.0)).zero_of() == Value { size: 11, word: 0 }
+}
+
+test "rounding decides which special bits a quantized float has" {
+    // With 32 bit rounding after each operation, steps hit the limit and zero exactly. A fused multiply and add would keep a bit.
+    assert FloatDecoder.Quantized(Quantized.new(23, ROUND_UP | ENCODE_ZERO, -4096.0, 0.5)).zero_of() == Value { size: 23, word: 8387583 }
+
+    // Here zero keeps its bit and the limits lose theirs.
+    let all = ROUND_DOWN | ROUND_UP | ENCODE_ZERO
+    assert FloatDecoder.Quantized(Quantized.new(10, all, -100.0, 0.5)).zero_of() == Value { size: 1, word: 1 }
+}
+
+/// zero_of returns zero as a value.
+priv fn FloatDecoder.zero_of(d: FloatDecoder) -> Value { Decoder.Float(d).zero() }
+
+test "numbers with variable length are read from their bits" {
+    for number in [0u64, 1, 127, 128, 0xFFFFFFFF, 0xFFFFFFFFFFFFFF, 0x100000000000000, std.u64.MAX] {
+        assert Value.of_uvarint(number).uvarint() == .Some(number)
+    }
+    assert Value.of_byte(0x80).uvarint() == .None && Value {}.uvarint() == .None
+    assert Value.of_uvarint(std.u64.MAX).size == 80
+}

@@ -1,0 +1,237 @@
+namespace dolly_replay.s2
+
+/// Choice is the shortest step found so far.
+@derive(Copy)
+priv struct Choice {
+    /// op is the step.
+    priv op: PathOp = .Finish,
+    /// size is the number of bits of its code and its numbers.
+    priv size: u64 = 0xFFFFFFFF,
+}
+
+/// write_paths writes a list of paths, each as the shortest step from the one before.
+pub fn write_paths(mut w: dolly_replay.bitio.BitWriter, paths: [Path]) {
+    // Choose and write a step for each path.
+    let cursor = Cursor {}
+    for path in paths {
+        let op = choose(cursor, path)
+        write_op(mut w, op)
+        write_numbers(mut w, cursor, path, op)
+        cursor.depth = path.depth
+        for i in 0..MAX_DEPTH { cursor.parts[i] = path.part(i).to_i64() }
+    }
+
+    // End the list.
+    write_op(mut w, .Finish)
+}
+
+/// write_op writes the code of a step.
+priv fn write_op(mut w: dolly_replay.bitio.BitWriter, op: PathOp) {
+    let code = code_for(op)
+    w.write_bits64(code.bits, code.length)
+}
+
+/// choose returns the shortest step from a cursor to a path.
+priv fn choose(from: Cursor, to: Path) -> PathOp {
+    if to.depth == from.depth { return choose_move(from, to) }
+    if to.depth > from.depth { choose_push(from, to) } else { choose_pop(from, to) }
+}
+
+/// offer keeps a step if it is shorter than the best one. Size is the number of bits of its numbers.
+priv fn offer(mut best: Choice, op: PathOp, size: u64) {
+    let total = code_for(op).length + size
+    if total < best.size { best = Choice { op, size: total } }
+}
+
+/// choose_move returns the shortest step between paths of equal depth.
+priv fn choose_move(from: Cursor, to: Path) -> PathOp {
+    // Most steps only raise the last part.
+    let best = Choice {}
+    let last = from.depth - 1
+    let step = delta(from, to, last)
+    if step > 0 && is_same(from, to, last) {
+        if step <= 4 { offer(mut best, .Step(step.to_u64()), 0) } else { offer(mut best, .StepMore, small_bits(step - 5)) }
+    }
+
+    // Others raise the part before it, or change any part.
+    if last > 0 && step == 0 && delta(from, to, last - 1) == 1 && is_same(from, to, last - 1) { offer(mut best, .StepParent, 0) }
+    offer(mut best, .Move, move_bits(from, to, from.depth, 0))
+    let is_packable = true
+    let size = from.depth
+    for i in 0..from.depth {
+        let change = delta(from, to, i)
+        if change != 0 { size += 4 }
+        if change < -7 || change > 8 { is_packable = false }
+    }
+    if is_packable { offer(mut best, .MovePacked, size) }
+    best.op
+}
+
+/// choose_push returns the shortest step to a deeper path.
+priv fn choose_push(from: Cursor, to: Path) -> PathOp {
+    // Add up the size of the new parts.
+    let best = Choice {}
+    let last = from.depth - 1
+    let step = delta(from, to, last)
+    let count = to.depth - from.depth
+    let size: u64 = 0
+    let is_packable = true
+    for i in from.depth..to.depth {
+        size += small_bits(to.part(i).to_i64())
+        if to.part(i) >= 32 { is_packable = false }
+    }
+
+    // Short steps need the earlier parts to stay and the last one not to fall.
+    if step >= 0 && count <= 3 && is_same(from, to, last) {
+        if count == 1 { offer_push_one(mut best, step, to.part(from.depth).to_i64()) } else {
+            let lead = std.num.min(step, 2i64).to_u64()
+            let lead_size = if step >= 2 { large_bits(step - 2) } else { 0 }
+            offer(mut best, .PushMany { count, lead, is_packed: false }, lead_size + size)
+            if is_packable { offer(mut best, .PushMany { count, lead, is_packed: true }, lead_size + 5 * count) }
+        }
+        offer(mut best, .PushAny, large_bits(count.to_i64()) + large_bits(step) + size)
+    }
+    offer(mut best, .PushAnyAndMove, large_bits(count.to_i64()) + move_bits(from, to, from.depth, 1) + size)
+    best.op
+}
+
+/// offer_push_one offers the steps that raise the last part and append one part.
+priv fn offer_push_one(mut best: Choice, step: i64, part: i64) {
+    // Steps for a last part that rises by 0 or 1.
+    if step <= 1 {
+        if part == 0 { offer(mut best, .PushZero(step.to_u64()), 0) }
+        if part > 0 || step == 1 { offer(mut best, .PushOne(step.to_u64()), small_bits(part)) }
+    }
+
+    // Steps for any rise.
+    if part == 0 { offer(mut best, .PushZeroAfter, small_bits(step)) }
+    if step < 2 || part < 1 { return }
+    offer(mut best, .PushOneAfter, small_bits(step - 2) + small_bits(part - 1))
+    for bits in [3u64, 4] {
+        let limit = (1u64 << bits).to_i64()
+        if step - 2 < limit && part <= limit { offer(mut best, .PushPacked(bits), 2 * bits) }
+    }
+}
+
+/// choose_pop returns the shortest step to a path with fewer parts.
+priv fn choose_pop(from: Cursor, to: Path) -> PathOp {
+    // Short steps need the earlier parts to stay.
+    let best = Choice {}
+    let last = to.depth - 1
+    let step = delta(from, to, last)
+    let count = (from.depth - to.depth).to_i64()
+    if is_same(from, to, last) {
+        if step >= 1 {
+            if count == 1 && step == 1 { offer(mut best, .PopOneStep, 0) }
+            if count == 1 { offer(mut best, .PopOneMore, small_bits(step - 1)) }
+            if last == 0 { offer_pop_all(mut best, step) }
+            if step == 1 { offer(mut best, .PopStep, small_bits(count)) }
+        }
+        offer(mut best, .PopMove, small_bits(count) + signed_bits(step))
+    }
+
+    // Any other change names each part.
+    offer(mut best, .PopAndMove, small_bits(count) + move_bits(from, to, to.depth, 0))
+    best.op
+}
+
+/// offer_pop_all offers the steps that keep only the first part and raise it.
+priv fn offer_pop_all(mut best: Choice, step: i64) {
+    if step == 1 { offer(mut best, .PopAllStep, 0) }
+    offer(mut best, .PopAllMore, small_bits(step - 1))
+    for bits in [3u64, 6] { if step <= (1u64 << bits).to_i64() { offer(mut best, .PopAllPacked(bits), bits) } }
+}
+
+/// write_numbers writes the numbers that follow the code of a step.
+priv fn write_numbers(mut w: dolly_replay.bitio.BitWriter, from: Cursor, to: Path, op: PathOp) {
+    let kept = std.num.min(from.depth, to.depth)
+    let step = delta(from, to, kept - 1)
+    let removed = from.depth - kept
+    match op {
+        .Step(_) | .PushZero(_) | .PopOneStep | .PopAllStep | .StepParent | .Finish => {},
+        .StepMore => write_small(mut w, step - 5),
+        .PushOne(_) => write_small(mut w, to.part(kept).to_i64()),
+        .PushZeroAfter => write_small(mut w, step),
+        .PushOneAfter => {
+            write_small(mut w, step - 2)
+            write_small(mut w, to.part(kept).to_i64() - 1)
+        },
+        .PushPacked(bits) => {
+            w.write_bits64((step - 2).to_u64(), bits)
+            w.write_bits64(to.part(kept) - 1, bits)
+        },
+        .PushMany { lead, is_packed, .. } => {
+            if lead == 2 { w.write_ubitvar((step - 2).to_u32()) }
+            for i in kept..to.depth { if is_packed { w.write_bits64(to.part(i), 5) } else { write_small(mut w, to.part(i).to_i64()) } }
+        },
+        .PushAny => {
+            w.write_ubitvar((to.depth - kept).to_u32())
+            w.write_ubitvar(step.to_u32())
+            for i in kept..to.depth { write_small(mut w, to.part(i).to_i64()) }
+        },
+        .PushAnyAndMove => {
+            write_moves(mut w, from, to, kept, 1)
+            w.write_ubitvar((to.depth - kept).to_u32())
+            for i in kept..to.depth { write_small(mut w, to.part(i).to_i64()) }
+        },
+        .PopOneMore | .PopAllMore => write_small(mut w, step - 1),
+        .PopAllPacked(bits) => w.write_bits64((step - 1).to_u64(), bits),
+        .PopStep => write_small(mut w, removed.to_i64()),
+        .PopMove => {
+            write_small(mut w, removed.to_i64())
+            w.write_varint(step)
+        },
+        .PopAndMove => {
+            write_small(mut w, removed.to_i64())
+            write_moves(mut w, from, to, kept, 0)
+        },
+        .Move => write_moves(mut w, from, to, kept, 0),
+        .MovePacked => {
+            for i in 0..kept {
+                let change = delta(from, to, i)
+                w.write_bool(change != 0)
+                if change != 0 { w.write_bits64((change + 7).to_u64(), 4) }
+            }
+        },
+    }
+}
+
+/// write_moves writes the change of each of the first parts. The step adds the bias itself.
+priv fn write_moves(mut w: dolly_replay.bitio.BitWriter, from: Cursor, to: Path, count: u64, bias: i64) {
+    for i in 0..count {
+        let change = delta(from, to, i)
+        w.write_bool(change != 0)
+        if change != 0 { w.write_varint(change - bias) }
+    }
+}
+
+/// move_bits returns how many bits write_moves uses.
+priv fn move_bits(from: Cursor, to: Path, count: u64, bias: i64) -> u64 {
+    let size = count
+    for i in 0..count {
+        let change = delta(from, to, i)
+        if change != 0 { size += signed_bits(change - bias) }
+    }
+    size
+}
+
+/// write_small writes a number in the encoding for paths.
+priv fn write_small(mut w: dolly_replay.bitio.BitWriter, value: i64) { w.write_ubitvar_fp(value.to_u32()) }
+
+/// delta returns how much one part rises.
+priv fn delta(from: Cursor, to: Path, at: u64) -> i64 { to.part(at).to_i64() - from.parts[at] }
+
+/// is_same says whether the first parts are equal.
+priv fn is_same(from: Cursor, to: Path, count: u64) -> bool {
+    for i in 0..count { if delta(from, to, i) != 0 { return false } }
+    true
+}
+
+/// small_bits returns how many bits write_small uses.
+priv fn small_bits(value: i64) -> u64 { dolly_replay.bitio.ubitvar_fp_bits(value.to_u32()) }
+
+/// large_bits returns how many bits a number has in the general encoding.
+priv fn large_bits(value: i64) -> u64 { dolly_replay.bitio.ubitvar_bits(value.to_u32()) }
+
+/// signed_bits returns how many bits a signed number has.
+priv fn signed_bits(value: i64) -> u64 { dolly_replay.bitio.uvarint_bits(dolly_replay.bitio.zigzag64(value)) }

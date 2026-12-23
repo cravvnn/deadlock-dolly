@@ -1,0 +1,190 @@
+namespace dolly_replay.entity
+
+/// Rules says what a client gets to see and how.
+pub struct Rules {
+    /// hidden holds the classes that the client must not have.
+    pub hidden: Set<u32> = Set.new<u32>(),
+    /// was_hidden holds the classes that the client did not have before.
+    pub was_hidden: Set<u32> = Set.new<u32>(),
+    /// resend_times says whether to send every value that holds a match time. A new shift requires it.
+    pub resend_times: bool = false,
+    /// pose moves the ticks in pose recipes, or leaves them alone when it is none.
+    pub pose: Option<dolly_replay.rebase.Shift> = .None,
+    /// resend_pose says whether to send the tick of every pose recipe. A new shift requires it.
+    pub resend_pose: bool = false,
+    /// is_jump says whether the client must not interpolate the moves.
+    pub is_jump: bool = false,
+}
+
+/// Raised is a counter that a jump raises.
+@derive(Eq)
+priv struct Raised {
+    /// index is the number of the entity.
+    priv index: u32,
+    /// change is the new value.
+    priv change: Change,
+}
+
+/// Diff holds the entries that bring a client from one state to another.
+@derive(Eq)
+pub struct Diff {
+    /// ops holds the entries in the order of their entities.
+    pub ops: Vec<Op> = [],
+    /// raised holds the counters that the target state does not have.
+    priv raised: Vec<Raised> = [],
+}
+
+/// diff returns the entries that bring a client from one state to another.
+/// It reads each value of the entities that both states have, except packed ones with equal bytes.
+pub fn diff(
+    model: Model, from: State, to: State, baselines: Map<u32, Fields>, rules: Rules, held: Held,
+) -> Diff fails { EntityError } {
+    let out = Diff {}
+    for at in 0..to.entities.len() {
+        // Find out what the client has and what it should have.
+        let index = at.to_u32()
+        let was_shown = is_shown(from, at, rules.was_hidden)
+        let is_target = is_shown(to, at, rules.hidden)
+        if !was_shown && !is_target { continue }
+        if !is_target {
+            out.ops.push(Op { index, action: if is_same_entity(from, to, at) && !is_awake(to, at) { .Leave } else { .Delete } })
+            continue
+        }
+
+        // Create the entity, or change the one that the client has.
+        if was_shown && is_same_entity(from, to, at) {
+            if from.entities[at] is .Some(old) && to.entities[at] is .Some(new) { diff_entity(model, index, old, new, rules, held, mut out)? }
+        } else if to.entities[at] is .Some(new) {
+            out.ops.push(create_op(model, index, new, baselines, rules)?)
+        }
+    }
+    out
+}
+
+/// mirror returns the state of the client after the entries. To is the state that the diff leads to.
+pub fn Diff.mirror(d: Diff, model: Model, to: State, rules: Rules) -> State fails { EntityError } {
+    // Copy what the client sees.
+    let state = State.new()
+    for at in 0..to.entities.len() { if is_shown(to, at, rules.hidden) { state.entities[at] = to.entities[at].clone() } }
+
+    // Raise the counters.
+    for raised in d.raised { update(mut state, model, raised.index, [raised.change.clone()])? }
+    state
+}
+
+/// create_op returns the entry that creates an entity as it is now.
+/// Values that equal the baseline are left out, but the tick of a pose recipe is always written when the rules move it.
+pub fn create_op(
+    model: Model, index: u32, entity: Entity, baselines: Map<u32, Fields>, rules: Rules,
+) -> Op fails { EntityError } {
+    // Compare the values with the baseline.
+    let class = entity.class
+    let .Some(layout) = model.layouts.get_view(class) else {
+        fail EntityError { reason: .UnknownClass, index: .Some(index), class: .Some(class) }
+    }
+    let unpacked = unpack(model, index, entity)?
+    let fields = values_of(entity, unpacked)
+    let empty = Fields.new()
+    let baseline: view Fields = if baselines.get_view(class) is .Some(found) { found } else { empty }
+    let changes = compare_to_baseline(model, layout, baseline, fields, rules.resend_times)
+
+    // Move the tick of the pose.
+    if rules.pose is .Some(shift) { rebase_pose(model, class, fields, mut changes, shift, true) }
+    Op { index, action: .Create { class, serial: entity.serial, extra: entity.extra, changes } }
+}
+
+/// full_frame returns the entries that create every entity that the client sees.
+pub fn full_frame(model: Model, to: State, baselines: Map<u32, Fields>, rules: Rules) -> Vec<Op> fails { EntityError } {
+    let ops: Vec<Op> = []
+    for at in 0..to.entities.len() {
+        if !is_shown(to, at, rules.hidden) { continue }
+        if to.entities[at] is .Some(entity) { ops.push(create_op(model, at.to_u32(), entity, baselines, rules)?) }
+    }
+    ops
+}
+
+/// full_frame_after returns the entries of a full frame for a client that already has a state.
+/// In a jump it raises the counters of entities that moved, and it sets held to the counters that the client has afterwards.
+pub fn full_frame_after(
+    model: Model, from: State, to: State, baselines: Map<u32, Fields>, rules: Rules, mut held: Held,
+) -> Vec<Op> fails { EntityError } {
+    // Without a jump the client gets the values of the replay.
+    let ops = full_frame(model, to, baselines, rules)?
+    if !rules.is_jump {
+        held.clear()
+        return ops
+    }
+
+    // Raise the counters of the entities that the client had before.
+    let next = Held.new()
+    for op in mut ops {
+        let at = op.index.to_u64()
+        if !is_shown(from, at, rules.was_hidden) || !is_same_entity(from, to, at) { continue }
+        if from.entities[at] is .Some(old) && to.entities[at] is .Some(new) { raise_in_frame(model, old, new, held, mut op, mut next)? }
+    }
+    held = next
+    ops
+}
+
+/// raise_in_frame raises the counters of an entity that moved in the entry that creates it.
+priv fn raise_in_frame(model: Model, old: Entity, new: Entity, held: Held, mut op: Op, mut next: Held) fails { EntityError } {
+    // Most classes have no counters.
+    let index = op.index
+    let .Some(layout) = model.layouts.get_view(new.class) else { return }
+    if layout.counters.is_empty() { return }
+    let old_unpacked = unpack(model, index, old)?
+    let new_unpacked = unpack(model, index, new)?
+    let old_values = values_of(old, old_unpacked)
+    let new_values = values_of(new, new_unpacked)
+    if !has_moved(layout, old_values, new_values) { return }
+
+    // The client takes the counters of the entry, whatever it had before. Take the changes out, add to them and put them back.
+    let action = std.mem.replace(mut op.action, .Leave)
+    let .Create { class, serial, extra, changes } = action else { return }
+    for counter in layout.counters {
+        let .Some(value) = raised(counter, index, old_values, new_values, held) else { continue }
+        put_change(mut changes, change_to(model, layout, counter.path, dolly_replay.s2.Value.of_byte(value)))
+        set_held(mut next, index, counter.path, value)
+    }
+    op.action = .Create { class, serial, extra, changes }
+}
+
+/// diff_entity adds the entry that changes the values of an entity, if any differ.
+priv fn diff_entity(
+    model: Model, index: u32, old: Entity, new: Entity, rules: Rules, held: Held, mut out: Diff,
+) fails { EntityError } {
+    // Packed values with equal bytes are equal, so nothing changes unless the rules send equal values too.
+    let class = new.class
+    let .Some(layout) = model.layouts.get_view(class) else {
+        fail EntityError { reason: .UnknownClass, index: .Some(index), class: .Some(class) }
+    }
+    let is_forced = rules.resend_times || rules.pose.is_some() && rules.resend_pose && layout.pose.is_some()
+    if !is_forced && old.content is .Packed(before) && new.content is .Packed(after) && before == after { return }
+
+    // Compare the values.
+    let old_unpacked = unpack(model, index, old)?
+    let new_unpacked = unpack(model, index, new)?
+    let old_values = values_of(old, old_unpacked)
+    let new_values = values_of(new, new_unpacked)
+    let changes = compare(model, layout, old_values, new_values, rules.resend_times)
+    if rules.pose is .Some(shift) { rebase_pose(model, class, new_values, mut changes, shift, rules.resend_pose) }
+
+    // Tell the client not to interpolate a jump.
+    if rules.is_jump {
+        for change in move raise_counters(model, layout, index, old_values, new_values, held, mut changes) { out.raised.push(Raised { index, change }) }
+    }
+    if !changes.is_empty() { out.ops.push(Op { index, action: .Update { class, changes } }) }
+}
+
+/// is_awake says whether a state has an entity that is not dormant.
+priv fn is_awake(state: State, at: u64) -> bool { if state.entities[at] is .Some(entity) { entity.is_active } else { false } }
+
+/// is_shown says whether a client sees an entity of a state.
+priv fn is_shown(state: State, at: u64, hidden: Set<u32>) -> bool {
+    if state.entities[at] is .Some(entity) { entity.is_active && !hidden.contains(entity.class) } else { false }
+}
+
+/// is_same_entity says whether two states have the same entity at an index, dormant or not.
+priv fn is_same_entity(from: State, to: State, at: u64) -> bool {
+    if from.entities[at] is .Some(old) && to.entities[at] is .Some(new) { old.class == new.class && old.serial == new.serial } else { false }
+}

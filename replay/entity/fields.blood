@@ -1,0 +1,94 @@
+namespace dolly_replay.entity
+
+/// Entry is a value with its place.
+@derive(Eq)
+priv struct Entry {
+    /// path is the place of the value.
+    priv path: dolly_replay.s2.Path,
+    /// value is the value.
+    priv value: dolly_replay.s2.Value,
+}
+
+/// Fields holds the values of an entity.
+@derive(Eq)
+pub struct Fields {
+    /// entries holds the values in the order of their paths, so two entities can be compared in one pass.
+    priv entries: Vec<Entry>,
+}
+
+/// new returns fields without values.
+pub fn Fields.new() -> Fields { Fields { entries: Vec.new<Entry>() } }
+
+/// len returns the number of values.
+pub fn Fields.len(f: Fields) -> u64 { f.entries.len() }
+
+/// get returns the value at a path, or none.
+pub fn Fields.get(f: Fields, path: dolly_replay.s2.Path) -> Option<view dolly_replay.s2.Value> {
+    let at = place_of(f, path)
+    if at < f.entries.len() && f.entries[at].path == path { .Some(f.entries[at].value) } else { .None }
+}
+
+/// has_below says whether there are values below a path.
+pub fn Fields.has_below(f: Fields, path: dolly_replay.s2.Path) -> bool {
+    let at = place_of(f, path)
+    if at < f.entries.len() && f.entries[at].path == path { at += 1 }
+    at < f.entries.len() && path.contains(f.entries[at].path)
+}
+
+/// set stores a value. A length also removes the elements after it, and a presence bit of zero removes the part.
+/// A new value in the middle moves the values after it.
+pub fn Fields.set(mut f: Fields, path: dolly_replay.s2.Path, move value: dolly_replay.s2.Value, role: dolly_replay.s2.Role) {
+    // Find out how many elements stay below the path.
+    let kept: Option<u64> = match role {
+        .Value => .None,
+        .Length => value.uvarint(),
+        .Presence => if value.word == 0 { .Some(0) } else { .None },
+    }
+
+    // Store the value. One without bits counts as missing.
+    let at = place_of(f, path)
+    let is_found = at < f.entries.len() && f.entries[at].path == path
+    if value.size == 0 {
+        if is_found { remove_range(mut f, at, at + 1) }
+    } else if is_found {
+        f.entries[at].value = value
+    } else {
+        f.entries.insert(at, Entry { path, value }) ?? ()
+    }
+    if kept is .Some(count) { remove_below(mut f, path, count) }
+}
+
+/// apply stores the values of some changes in order.
+pub fn Fields.apply(mut f: Fields, changes: [Change]) { for change in changes { f.set(change.path, change.value.clone(), change.role) } }
+
+/// place_of returns the place of the first entry that does not come before a path.
+priv fn place_of(f: Fields, path: dolly_replay.s2.Path) -> u64 {
+    // Entries often arrive in order, so look at the end first.
+    let high = f.entries.len()
+    if high > 0 && f.entries[high - 1].path.is_before(path) { return high }
+
+    // Halve the range until one place is left.
+    let low: u64 = 0
+    while low < high {
+        let middle = low + (high - low) / 2
+        if f.entries[middle].path.is_before(path) { low = middle + 1 } else { high = middle }
+    }
+    low
+}
+
+/// remove_below removes the elements below a path, except the first ones.
+priv fn remove_below(mut f: Fields, path: dolly_replay.s2.Path, kept: u64) {
+    // The elements lie next to each other.
+    if kept > 0xFFFF || path.depth >= dolly_replay.s2.MAX_DEPTH { return }
+    let start = place_of(f, path.child(kept))
+    let end = start
+    while end < f.entries.len() && path.contains(f.entries[end].path) { end += 1 }
+    remove_range(mut f, start, end)
+}
+
+/// remove_range removes the entries from one place up to another.
+priv fn remove_range(mut f: Fields, start: u64, end: u64) {
+    if start == end { return }
+    for at in end..f.entries.len() { f.entries.swap(start + at - end, at) }
+    f.entries.truncate(f.entries.len() - (end - start))
+}

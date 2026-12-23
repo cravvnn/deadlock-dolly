@@ -1,0 +1,149 @@
+namespace dolly_replay.s2
+
+/// ROUND_DOWN marks the lowest value with a bit of its own.
+pub const ROUND_DOWN: u32 = 1
+
+/// ROUND_UP marks the highest value with a bit of its own.
+pub const ROUND_UP: u32 = 2
+
+/// ENCODE_ZERO marks zero with a bit of its own.
+pub const ENCODE_ZERO: u32 = 4
+
+/// ENCODE_INTEGERS makes the steps hit whole numbers.
+pub const ENCODE_INTEGERS: u32 = 8
+
+/// Quantized is the size of a float that the game stores as a step between two limits.
+@derive(Copy, Eq)
+pub struct Quantized {
+    /// marks is how many bits can come before the step. Each marks a special value, and the first one that is set ends the number.
+    priv marks: u64,
+    /// bits is the number of bits of the step.
+    priv bits: u64,
+    /// zero holds the bits that store zero.
+    priv zero: u64,
+    /// zero_size is the number of bits in zero.
+    priv zero_size: u64,
+}
+
+/// Range holds the settings of a quantized float while Quantized.new works them out.
+@derive(Copy)
+priv struct Range {
+    /// flags holds the options that still apply.
+    priv flags: u32,
+    /// low is the lowest value.
+    priv low: f32,
+    /// high is the highest value.
+    priv high: f32,
+    /// bits is the number of bits of a step.
+    priv bits: u64,
+    /// scale turns a distance from low into steps.
+    priv scale: f32 = 0.0,
+    /// step_size is one step as a part of the range.
+    priv step_size: f32 = 0.0,
+}
+
+/// new returns the encoding that the game uses for the settings of a field. A step must have 1 to 31 bits.
+/// Like the game, it drops options that make no difference and adds bits until whole numbers fit.
+pub fn Quantized.new(bits: u64, flags: u32, low: f32, high: f32) -> Quantized {
+    // Take one step off the limit that has a bit of its own.
+    let range = Range { flags: usable_flags(flags, low, high), low, high, bits }
+    let steps = (1u64 << bits).to_f32()
+    if has(range.flags, ROUND_DOWN) {
+        range.high -= (range.high - range.low) / steps
+    } else if has(range.flags, ROUND_UP) {
+        range.low += (range.high - range.low) / steps
+    }
+    if has(range.flags, ENCODE_INTEGERS) { fit_integers(mut range) }
+    set_scale(mut range)
+
+    // Drop the bits for values that a step hits exactly.
+    if has(range.flags, ROUND_DOWN) && rounded(range, range.low) == range.low { range.flags = without(range.flags, ROUND_DOWN) }
+    if has(range.flags, ROUND_UP) && rounded(range, range.high) == range.high { range.flags = without(range.flags, ROUND_UP) }
+    if has(range.flags, ENCODE_ZERO) && rounded(range, 0.0) == 0.0 { range.flags = without(range.flags, ENCODE_ZERO) }
+    encoding_of(range)
+}
+
+/// skip moves a reader past a number.
+pub fn Quantized.skip(q: Quantized, mut r: dolly_replay.bitio.BitReader) fails { dolly_replay.bitio.BitError } {
+    for _ in 0..q.marks { if r.read_bool()? { return } }
+    r.skip(q.bits)?
+}
+
+/// write_zero writes zero, or the value next to it.
+pub fn Quantized.write_zero(q: Quantized, mut w: dolly_replay.bitio.BitWriter) { w.write_bits64(q.zero, q.zero_size) }
+
+/// has says whether an option is set.
+priv fn has(flags: u32, flag: u32) -> bool { flags & flag != 0 }
+
+/// without returns the options with some of them cleared.
+priv fn without(flags: u32, cleared: u32) -> u32 { flags & (0xFFFFFFFF ^ cleared) }
+
+/// usable_flags drops the options that the limits rule out.
+priv fn usable_flags(flags: u32, low: f32, high: f32) -> u32 {
+    // A limit at zero needs no bit for zero besides its own.
+    let used = flags
+    if low == 0.0 && has(used, ROUND_DOWN) || high == 0.0 && has(used, ROUND_UP) { used = without(used, ENCODE_ZERO) }
+    if low == 0.0 && has(used, ENCODE_ZERO) { used = without(used, ENCODE_ZERO) | ROUND_UP }
+    if high == 0.0 && has(used, ENCODE_ZERO) { used = without(used, ENCODE_ZERO) | ROUND_DOWN }
+
+    // Zero can lie outside the limits, and whole numbers need no special values.
+    if low > 0.0 || high < 0.0 { used = without(used, ENCODE_ZERO) }
+    if has(used, ENCODE_INTEGERS) { without(used, ROUND_DOWN | ROUND_UP | ENCODE_ZERO) } else { used }
+}
+
+/// fit_integers adds bits and moves the upper limit so that steps hit whole numbers.
+priv fn fit_integers(mut range: Range) {
+    // Round the span up to a power of two. The game's 32 bit number holds no power above 31.
+    let span = std.num.max(range.high + range.low, 1.0f32).to_f64()
+    let power = span.log2().ceil()
+    let whole: u64 = if power < 32.0 { 1u64 << power.to_u64() } else { 0 }
+
+    // Add bits until there are more steps than whole numbers.
+    for _ in 0..32 { if 1u64 << range.bits <= whole { range.bits += 1 } }
+    range.high = range.low + whole.to_f32() - whole.to_f32() / (1u64 << range.bits).to_f32()
+}
+
+/// set_scale works out the factors between values and steps.
+priv fn set_scale(mut range: Range) {
+    // The highest step must not round to a value above the upper limit.
+    let span = range.high - range.low
+    let top = (if range.bits == 32 { 0xFFFFFFFEu64 } else { (1u64 << range.bits) - 1 }).to_f32()
+    range.scale = if span == 0.0 { top } else { top / span }
+    if range.scale * span > top {
+        for factor in [0.9999f32, 0.99, 0.9, 0.8, 0.7] {
+            range.scale = top / span * factor
+            if range.scale * span <= top { break }
+        }
+    }
+
+    // The last step is one below the number of steps.
+    range.step_size = 1.0f32 / ((1u64 << range.bits) - 1).to_f32()
+}
+
+/// step_for returns the step for a distance from the lower limit.
+priv fn step_for(range: Range, distance: f32) -> u64 {
+    let step = (distance * range.scale).to_f64()
+    if step > 0.0 { std.f64.min(step, 4294967295.0).to_u64() } else { 0 }
+}
+
+/// rounded returns the value that the game reads back for a value.
+/// Each operation must round to 32 bits. A fused multiply and add can make Quantized.new keep an option that the game drops.
+priv fn rounded(range: Range, value: f32) -> f32 {
+    if value < range.low { return range.low }
+    if value > range.high { return range.high }
+    let read = range.low + (range.high - range.low) * step_for(range, value - range.low).to_f32() * range.step_size
+    if read.abs().to_f64() < 1e-6 { 0.0 } else { read }
+}
+
+/// encoding_of returns the finished encoding with the bits that store zero.
+priv fn encoding_of(range: Range) -> Quantized {
+    // Count the bits before a step. The one for zero comes last.
+    let limits: u64 = (if has(range.flags, ROUND_DOWN) { 1 } else { 0 }) + (if has(range.flags, ROUND_UP) { 1 } else { 0 })
+    let bits = range.bits
+    if has(range.flags, ENCODE_ZERO) { return Quantized { marks: limits + 1, bits, zero: 1u64 << limits, zero_size: limits + 1 } }
+    if range.low == 0.0 && has(range.flags, ROUND_DOWN) { return Quantized { marks: limits, bits, zero: 1, zero_size: 1 } }
+
+    // Otherwise a step stores zero, or the lower limit does when zero lies outside.
+    let step = if range.low < 0.0 && range.high > 0.0 { step_for(range, -range.low) } else { 0 }
+    Quantized { marks: limits, bits, zero: (step & ((1u64 << bits) - 1)) << limits, zero_size: limits + bits }
+}
