@@ -7,6 +7,7 @@
 #include "dolly_sandbox_catalog.hpp"
 #include "dolly_sound_catalog.hpp"
 #include "dolly_scene_sandbox_runtime.hpp"
+#include "dolly_viewport_pick.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -612,9 +613,11 @@ struct SandboxUiState {
         flags_pending_until = now + 0.8;
     }
 
+    ViewportPickSession viewport_pick;
+
     bool busy() const noexcept {
         return drag_active || gizmo.active || ring.active || ik_drag.active || fly.active ||
-               bone_modal.active;
+               bone_modal.active || viewport_pick.active();
     }
 };
 template <class Edit>

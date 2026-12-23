@@ -1478,7 +1478,8 @@ static void publish_weather_clock(const DemoState& demo, const confetti::Camera&
     std::uint32_t slots[kEditorRosterPlayers];
     std::uint32_t count = 0;
     const auto w2c_heroes = editor_wave2_camera();
-    if (weather_runtime::wants_heroes() || (w2c_heroes && w2c_heroes->collision_guard())) {
+    if (weather_runtime::wants_heroes() || weather_runtime::hero_pick_active() ||
+        (w2c_heroes && w2c_heroes->collision_guard())) {
         if (const auto nodes = std::atomic_load(&gHeroNodes)) {
             for (std::uint32_t i = 0; i < nodes->count; ++i) {
                 const auto& hero = nodes->heroes[i];

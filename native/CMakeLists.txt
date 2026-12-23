@@ -15,7 +15,7 @@ endif()
 
 add_library(dolly_path STATIC src/dolly_path.cpp src/dolly_effects.cpp src/dolly_attach.cpp
     src/dolly_visualization.cpp src/dolly_bone_picker.cpp src/dolly_hero_portrait.cpp
-    src/dolly_object_picker.cpp src/dolly_cinema.cpp)
+    src/dolly_object_picker.cpp src/dolly_viewport_pick.cpp src/dolly_cinema.cpp)
 target_include_directories(dolly_path PUBLIC include)
 if(WIN32)
     target_link_libraries(dolly_path PUBLIC windowscodecs ole32)
@@ -1009,6 +1009,15 @@ if(WIN32)
         endif()
         add_test(NAME native_dead_eyes_attach_tests COMMAND dead_eyes_attach_tests)
         set_tests_properties(native_dead_eyes_attach_tests PROPERTIES TIMEOUT 30)
+
+        add_executable(viewport_pick_tests tests/viewport_pick_tests.cpp)
+        target_include_directories(viewport_pick_tests PRIVATE include src)
+        target_link_libraries(viewport_pick_tests PRIVATE dolly_path)
+        if(MSVC)
+            target_compile_options(viewport_pick_tests PRIVATE /W4 /EHsc /permissive-)
+        endif()
+        add_test(NAME native_viewport_pick_tests COMMAND viewport_pick_tests)
+        set_tests_properties(native_viewport_pick_tests PROPERTIES TIMEOUT 30)
     endif()
 
     # Motion-blur sub-frame accumulation (B-18); the test runs the real shaders on WARP.

@@ -4771,14 +4771,21 @@ void draw_camera_cinema(RailDesignState& d, const EditorSnapshot& snap, bool loc
         return;
     k::VGap(10);
     int look_index = look.index;
-    k::BeginRow(30, 10);
+    const float look_pick_w = std::ceil(k::TextWidth("Pick") + 18.0f);
+    k::BeginRow(30, 8);
     k::Label("Look-At target", 90);
-    if (k::Dropdown("##cam-look-at", &look_index, look.items.data(), int(look.items.size()), 0,
-                    locked)) {
+    if (k::Dropdown("##cam-look-at", &look_index, look.items.data(), int(look.items.size()),
+                    -(look_pick_w + 8.0f), locked)) {
         auto next = c;
         next.look_at_uid = look.uids[std::size_t(look_index)];
         send_look_at(d, next);
     }
+    if (k::Button("Pick##pick-look-at", look_pick_w, k::Btn::Quiet, locked)) {
+        d.sandbox.viewport_pick.begin(PickIntent::CinemaLookAt,
+                                      kPickReplayHeroes | kPickStageCharacters | kPickStageProps,
+                                      0u, 0u);
+    }
+    k::ItemTooltip("Click any hero or object directly in the 3D viewport.");
     k::EndRow();
     if (look_active) {
         f::Greyed off(locked);
@@ -5181,13 +5188,22 @@ void draw_focus_target(RailDesignState& d) {
     k::VGap(10);
     auto list = cinema_targets("Manual", c.focus_uid);
     int index = list.index;
-    k::BeginRow(30, 10);
+    const float dof_pick_w = std::ceil(k::TextWidth("Pick") + 18.0f);
+    k::BeginRow(30, 8);
     k::Label("Focus target", 90);
-    if (k::Dropdown("##dof-focus-target", &index, list.items.data(), int(list.items.size()))) {
+    if (k::Dropdown("##dof-focus-target", &index, list.items.data(), int(list.items.size()),
+                    -(dof_pick_w + 8.0f))) {
         auto next = c;
         next.focus_uid = list.uids[std::size_t(index)];
         send_focus(d, next);
     }
+    if (k::Button("Pick##pick-dof-focus", dof_pick_w, k::Btn::Quiet)) {
+        d.sandbox.viewport_pick.begin(PickIntent::DofFocusTarget,
+                                      kPickReplayHeroes | kPickStageCharacters | kPickStageProps |
+                                          kPickWorldSurfaceDepth,
+                                      0u, 0u);
+    }
+    k::ItemTooltip("Click any hero, object, or world surface in the 3D viewport to focus on it.");
     k::EndRow();
     if (list.index <= 0)
         return;
@@ -6019,14 +6035,20 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                 k::VGap(10);
             }
             {
+                const float pick_w = std::ceil(k::TextWidth("Pick") + 18.0f);
                 const float rst_w = std::ceil(k::TextWidth("Reset rig") + 32.0f);
-                k::BeginRow(34, 10);
+                k::BeginRow(34, 8);
                 k::Label("Replay hero", 74);
                 int chosen = f::Combo("##follow-hero", index, items.data(), int(items.size()),
                                       index >= 0 ? items[index] : "Select a hero...",
-                                      -(rst_w + 10.0f), off, "Waiting for replay players...");
+                                      -(pick_w + rst_w + 16.0f), off, "Waiting for replay players...");
                 if (chosen >= 0)
                     d.follow_handle = roster.players[chosen].handle;
+                if (k::Button("Pick##pick-follow-hero", pick_w, k::Btn::Quiet, off)) {
+                    d.sandbox.viewport_pick.begin(PickIntent::FollowHero, kPickReplayHeroes, 0u,
+                                                  roster.sequence);
+                }
+                k::ItemTooltip("Click a hero directly in the 3D viewport to follow them.");
                 if (kara_icon_btn("Reset rig", "Reset rig", 0, rst_w, k::Btn::Quiet,
                                   s.stage || !s.follow_pending))
                     d.send(EditorAction::StopGameFollow);

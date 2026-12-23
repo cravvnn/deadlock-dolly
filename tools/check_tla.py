@@ -96,6 +96,7 @@ def check(root=ROOT):
         root / "native" / "src" / "PlayerCaptureRingCadence.cfg",
         root / "native" / "src" / "ViewportSubrectContract.cfg",
         root / "native" / "src" / "HdrTapLifecycle.cfg",
+        root / "native" / "src" / "ViewportPickTransaction.cfg",
     ]
     jobs = int(os.environ.get("DOLLY_TLA_JOBS", os.environ.get("DOLLY_TEST_JOBS", "1")))
     if not 1 <= jobs <= 32:
@@ -158,7 +159,7 @@ REQUIRED.update({"ReplayToStageTransition.cfg", "MultiLayerMatteRecovery.cfg", "
 REQUIRED.update({'LayerAdmission.cfg', 'ScratchCreate.cfg', 'UpdateStart.cfg', 'HistoryShare.cfg', 'ReaderStart.cfg', 'ReshadeResult.cfg'})
 
 
-REQUIRED.update({"HotkeyStart.cfg", "MovieEnvironment.cfg", "FadeSurface.cfg", "CrashZipBudget.cfg", "ViewportSubrectContract.cfg"})
+REQUIRED.update({"HotkeyStart.cfg", "MovieEnvironment.cfg", "FadeSurface.cfg", "CrashZipBudget.cfg", "ViewportSubrectContract.cfg", "ViewportPickTransaction.cfg"})
 
 REQUIRED.update({"AssetEnvironment.cfg", "AssetFailure.cfg", "WindowCreate.cfg"})
 REQUIRED.update({"ArchiveCreate.cfg", "SaveCleanup.cfg", "SavedSnapshot.cfg",

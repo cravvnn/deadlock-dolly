@@ -91,6 +91,7 @@ bool store_matches(const TrackStore& t) {
 std::mutex gTrailsMutex;
 TrackStore gTracks;
 std::atomic<bool> gTracksOn{false};
+std::atomic<bool> gHeroPickActive{false};
 
 std::atomic<double> gReplayTime{-1.0};
 std::atomic<double> gTickInterval{1.0 / 64.0};
@@ -100,6 +101,7 @@ struct Heroes {
     double time = -1.0;
     uint32_t count = 0;
     float origin[env::kMaxFluidBodies][3]{};
+    uint32_t slot[env::kMaxFluidBodies]{};
 };
 std::mutex gHeroesMutex;
 Heroes gHeroes;
@@ -1216,6 +1218,7 @@ void publish_clock(double replay_time, double tick_interval, bool playing, bool 
             const float* o = heroes[i];
             if (std::isfinite(o[0]) && std::isfinite(o[1]) && std::isfinite(o[2]) &&
                 std::abs(o[0]) < 1e6f && std::abs(o[1]) < 1e6f && std::abs(o[2]) < 1e6f) {
+                next.slot[next.count] = slots ? slots[i] : 0u;
                 std::memcpy(next.origin[next.count++], o, sizeof(float) * 3);
             }
         }
@@ -1239,6 +1242,27 @@ std::uint32_t live_hero_origins(float (*out)[3], std::uint32_t max_count) noexce
     for (std::uint32_t i = 0; i < n; ++i)
         std::memcpy(out[i], gHeroes.origin[i], sizeof(float) * 3);
     return n;
+}
+
+std::uint32_t live_hero_poses(float (*out_origins)[3], std::uint32_t* out_slots,
+                              std::uint32_t max_count) noexcept {
+    if (!out_origins || !out_slots || max_count == 0)
+        return 0;
+    std::lock_guard<std::mutex> lock(gHeroesMutex);
+    const std::uint32_t n = (std::min)(gHeroes.count, max_count);
+    for (std::uint32_t i = 0; i < n; ++i) {
+        std::memcpy(out_origins[i], gHeroes.origin[i], sizeof(float) * 3);
+        out_slots[i] = gHeroes.slot[i];
+    }
+    return n;
+}
+
+void set_hero_pick_active(bool active) noexcept {
+    gHeroPickActive.store(active, std::memory_order_relaxed);
+}
+
+bool hero_pick_active() noexcept {
+    return gHeroPickActive.load(std::memory_order_relaxed);
 }
 
 LensInputs lens_inputs(const float camera[3]) noexcept {

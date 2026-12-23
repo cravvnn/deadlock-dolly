@@ -1,0 +1,52 @@
+[
+  {
+    "name": "M1: cancel on Esc emits a spurious action",
+    "replace": [
+      [
+        "CancelPick ==\n    /\\ state = \"picking\"\n    /\\ state' = \"cancelled\"\n    /\\ UNCHANGED <<gizmoActive, playing, focused, rosterGen, latchedGen, actionsEmitted, committedGen>>",
+        "CancelPick ==\n    /\\ state = \"picking\"\n    /\\ state' = \"cancelled\"\n    /\\ actionsEmitted' = actionsEmitted + 1\n    /\\ UNCHANGED <<gizmoActive, playing, focused, rosterGen, latchedGen, committedGen>>"
+      ]
+    ],
+    "expect": "CancelZeroSideEffects"
+  },
+  {
+    "name": "M2: held click double-commits pick action",
+    "replace": [
+      [
+        "    /\\ state = \"picking\"\n    /\\ ~playing /\\ focused /\\ ~gizmoActive\n    /\\ latchedGen = rosterGen\n    /\\ actionsEmitted = 0",
+        "    /\\ state \\in {\"picking\", \"committed\"}\n    /\\ ~playing /\\ focused /\\ ~gizmoActive\n    /\\ latchedGen = rosterGen\n    /\\ actionsEmitted < 2"
+      ]
+    ],
+    "expect": "SingleActionOnCommit"
+  },
+  {
+    "name": "M3: gizmo drag starts while viewport picking is active",
+    "replace": [
+      [
+        "BeginGizmo ==\n    /\\ state # \"picking\" /\\ ~playing /\\ focused /\\ ~gizmoActive",
+        "BeginGizmo ==\n    /\\ ~playing /\\ focused /\\ ~gizmoActive"
+      ]
+    ],
+    "expect": "GizmoAndPickMutuallyExclusive"
+  },
+  {
+    "name": "M4: playback start leaves viewport pick active",
+    "replace": [
+      [
+        "    /\\ playing' = TRUE\n    /\\ state' = IF state = \"picking\" THEN \"cancelled\" ELSE state",
+        "    /\\ playing' = TRUE\n    /\\ state' = state"
+      ]
+    ],
+    "expect": "PlaybackAbortsPickCleanly"
+  },
+  {
+    "name": "M5: commit succeeds against stale roster generation",
+    "replace": [
+      [
+        "    /\\ latchedGen = rosterGen\n    /\\ actionsEmitted = 0\n    /\\ state' = \"committed\"\n    /\\ actionsEmitted' = actionsEmitted + 1\n    /\\ committedGen' = latchedGen",
+        "    /\\ actionsEmitted = 0\n    /\\ state' = \"committed\"\n    /\\ actionsEmitted' = actionsEmitted + 1\n    /\\ committedGen' = rosterGen"
+      ]
+    ],
+    "expect": "StaleGenerationNeverCommits"
+  }
+]

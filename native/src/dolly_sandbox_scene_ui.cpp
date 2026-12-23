@@ -10,6 +10,7 @@
 #include "dolly_scrub_math.hpp"
 #include "dolly_flight.hpp"
 #include "dolly_source_axes.hpp"
+#include "dolly_viewport_pick.hpp"
 #include "dolly_weather_runtime.hpp"
 #include "imgui_internal.h"
 #include <algorithm>
@@ -1588,6 +1589,181 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
 
     update_viewport_fly(state, !in_scene, cancel_requested);
     update_viewport_orbit(state, !in_scene);
+
+    // Universal Click-Hero-in-Viewport Picking (W1-10): mutually exclusive with
+    // gizmo/rig drags, zero per-frame allocations, auto-cancels on Esc / RMB /
+    // playback / focus loss, emits at most one ViewportPickCommit per session.
+    weather_runtime::set_hero_pick_active(sandbox.viewport_pick.active());
+    if (sandbox.viewport_pick.active()) {
+        reset_sandbox_gizmo_and_rig_drags(sandbox, false, true);
+        const bool abort_pick = cancel_requested || state.playing ||
+                                state.owner != EditorOwner::Panel ||
+                                (!io.WantTextInput && ImGui::IsKeyPressed(ImGuiKey_Escape, false)) ||
+                                ImGui::IsMouseClicked(ImGuiMouseButton_Right);
+        if (abort_pick) {
+            sandbox.viewport_pick.cancel();
+            weather_runtime::set_hero_pick_active(false);
+            weather_runtime::clear_surface_probe();
+        } else {
+            sandbox_pointer_consumed_ = true;
+            EditorRoster roster{};
+            const bool have_roster = editor_roster_snapshot(roster);
+            if (have_roster && sandbox.viewport_pick.roster_sequence == 0)
+                sandbox.viewport_pick.roster_sequence = roster.sequence;
+            VisualizationView pview{};
+            pview.width = double(display_w);
+            pview.height = double(display_h);
+            for (int ax = 0; ax < 7; ++ax)
+                pview.pose[ax] = state.pose[ax];
+            PickHit hit{};
+            if (in_scene && display_w > 1.0f && display_h > 1.0f) {
+                std::array<double, 3> ray_dir{};
+                if (object_screen_ray(pview, double(io.MousePos.x), double(io.MousePos.y), ray_dir)) {
+                    PickCandidate cands[kPickMaxCandidates]{};
+                    std::size_t cand_n = 0;
+                    if ((sandbox.viewport_pick.filter & kPickReplayHeroes) && have_roster) {
+                        float h_origins[kEditorRosterPlayers][3]{};
+                        std::uint32_t h_slots[kEditorRosterPlayers]{};
+                        const std::uint32_t hn = weather_runtime::live_hero_poses(
+                            h_origins, h_slots, kEditorRosterPlayers);
+                        for (std::uint32_t hi = 0; hi < hn && cand_n < kPickMaxCandidates; ++hi) {
+                            for (std::uint32_t ri = 0; ri < roster.count; ++ri) {
+                                const auto& rp = roster.players[ri];
+                                if (rp.entity_index != h_slots[hi])
+                                    continue;
+                                auto& c = cands[cand_n++];
+                                c.kind = PickTargetKind::ReplayHero;
+                                c.uid = kPickReplayUidBit | rp.entity_index;
+                                c.roster_index = ri;
+                                c.handle = rp.handle;
+                                c.entity_index = rp.entity_index;
+                                c.model = rp.model;
+                                c.capsule_bottom[0] = double(h_origins[hi][0]);
+                                c.capsule_bottom[1] = double(h_origins[hi][1]);
+                                c.capsule_bottom[2] = double(h_origins[hi][2]);
+                                c.capsule_top[0] = c.capsule_bottom[0];
+                                c.capsule_top[1] = c.capsule_bottom[1];
+                                c.capsule_top[2] = c.capsule_bottom[2] + 78.0;
+                                c.radius = 24.0;
+                                const char* hname = attach_hero_name(rp.model_path);
+                                std::snprintf(c.label, sizeof(c.label), "%s",
+                                              hname ? hname : "Hero");
+                                std::snprintf(c.model_path, sizeof(c.model_path), "%s",
+                                              rp.model_path);
+                                break;
+                            }
+                        }
+                    }
+                    for (unsigned si = 0; si < scene_count && cand_n < kPickMaxCandidates; ++si) {
+                        const auto& item = scene.items[si];
+                        if (!item.visible())
+                            continue;
+                        PickTargetKind tk = PickTargetKind::None;
+                        if (item.is_light && (sandbox.viewport_pick.filter & kPickStageLights))
+                            tk = PickTargetKind::StageLight;
+                        else if (item.rig() && (sandbox.viewport_pick.filter & kPickStageCharacters))
+                            tk = PickTargetKind::StageCharacter;
+                        else if (!item.is_light && !item.rig() &&
+                                 (sandbox.viewport_pick.filter & kPickStageProps))
+                            tk = PickTargetKind::StageProp;
+                        if (tk == PickTargetKind::None)
+                            continue;
+                        auto& c = cands[cand_n++];
+                        c.kind = tk;
+                        c.uid = item.uid;
+                        c.capsule_bottom[0] = double(item.position[0]);
+                        c.capsule_bottom[1] = double(item.position[1]);
+                        c.capsule_bottom[2] = double(item.position[2]);
+                        c.capsule_top[0] = c.capsule_bottom[0];
+                        c.capsule_top[1] = c.capsule_bottom[1];
+                        const double sc = std::clamp(double(item.scale), 0.1, 20.0);
+                        c.capsule_top[2] =
+                            c.capsule_bottom[2] + (tk == PickTargetKind::StageCharacter ? 76.0 * sc : 0.0);
+                        c.radius = std::max(18.0, 24.0 * sc);
+                        std::snprintf(c.label, sizeof(c.label), "%s",
+                                      item.name[0] ? item.name : "Object");
+                    }
+                    const double ray_o[3]{state.pose[0], state.pose[1], state.pose[2]};
+                    if (!pick_nearest_candidate(ray_o, ray_dir.data(), cands, cand_n, hit) &&
+                        (sandbox.viewport_pick.filter & kPickWorldSurfaceDepth)) {
+                        weather_runtime::request_surface_probe(io.MousePos.x, io.MousePos.y,
+                                                               display_w, display_h);
+                        const auto sp = weather_runtime::surface_probe_result();
+                        if (sp.valid)
+                            pick_world_surface_hit(ray_o, sp.world_pos, hit);
+                    }
+                }
+            }
+            sandbox.viewport_pick.hovered = hit;
+            if (hit.valid) {
+                VisualizationPoint sp_pt{};
+                const std::array<double, 3> world_pt{hit.hit_world[0], hit.hit_world[1],
+                                                     hit.hit_world[2]};
+                if (project_visualization_point(pview, world_pt, sp_pt)) {
+                    auto* fg = ImGui::GetForegroundDrawList();
+                    const float cx = float(sp_pt.x), cy = float(sp_pt.y), r = 18.0f * scale;
+                    const ImU32 gold = IM_COL32(246, 201, 96, 235);
+                    fg->AddCircle(ImVec2(cx, cy), r, gold, 24, 2.0f * scale);
+                    char tip[128];
+                    if (hit.kind == PickTargetKind::WorldSurface)
+                        std::snprintf(tip, sizeof(tip), "Surface \xC2\xB7 %.0f u", hit.distance);
+                    else
+                        std::snprintf(tip, sizeof(tip), "%s \xC2\xB7 %s \xC2\xB7 %.0f u", hit.label,
+                                      pick_anchor_label(hit.anchor), hit.distance);
+                    const ImVec2 tsz = ImGui::CalcTextSize(tip);
+                    const ImVec2 p0(cx + r + 8.0f * scale, cy - tsz.y * 0.5f - 4.0f * scale);
+                    const ImVec2 p1(p0.x + tsz.x + 12.0f * scale, p0.y + tsz.y + 8.0f * scale);
+                    fg->AddRectFilled(p0, p1, IM_COL32(16, 18, 22, 220), 6.0f * scale);
+                    fg->AddRect(p0, p1, gold, 6.0f * scale, 0, 1.0f);
+                    fg->AddText(ImVec2(p0.x + 6.0f * scale, p0.y + 4.0f * scale),
+                                IM_COL32(245, 245, 248, 255), tip);
+                }
+            }
+            char banner[160];
+            std::snprintf(banner, sizeof(banner),
+                          "Click a target to %s \xC2\xB7 Esc or Right-click to cancel",
+                          pick_intent_label(sandbox.viewport_pick.intent));
+            ImGui::SetNextWindowPos(ImVec2(display_w * 0.5f, top + 14.0f * scale),
+                                    ImGuiCond_Always, ImVec2(0.5f, 0.0f));
+            ImGui::SetNextWindowBgAlpha(0.90f);
+            ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 8.0f * scale);
+            ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,
+                                ImVec2(12.0f * scale, 6.0f * scale));
+            bool cancel_btn = false;
+            if (ImGui::Begin("##viewport-pick-hud", nullptr,
+                             ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
+                                 ImGuiWindowFlags_NoMove | ImGuiWindowFlags_AlwaysAutoResize |
+                                 ImGuiWindowFlags_NoSavedSettings)) {
+                ImGui::AlignTextToFramePadding();
+                ImGui::TextUnformatted(banner);
+                ImGui::SameLine(0.0f, 10.0f * scale);
+                if (ImGui::SmallButton("Cancel"))
+                    cancel_btn = true;
+            }
+            ImGui::End();
+            ImGui::PopStyleVar(2);
+            if (cancel_btn) {
+                sandbox.viewport_pick.cancel();
+                weather_runtime::set_hero_pick_active(false);
+                weather_runtime::clear_surface_probe();
+            } else if (in_scene && !io.WantCaptureMouse &&
+                       ImGui::IsMouseClicked(ImGuiMouseButton_Left) && hit.valid) {
+                double packed = 0.0;
+                CameraPose commit_pose{};
+                if (pack_pick_commit(sandbox.viewport_pick.intent, hit,
+                                     sandbox.viewport_pick.context_uid,
+                                     have_roster ? roster.sequence
+                                                 : sandbox.viewport_pick.roster_sequence,
+                                     packed, commit_pose)) {
+                    d.send(EditorAction::ViewportPickCommit, packed, &commit_pose);
+                }
+                sandbox.viewport_pick.cancel();
+                weather_runtime::set_hero_pick_active(false);
+                weather_runtime::clear_surface_probe();
+            }
+            return;
+        }
+    }
     // Pilot a Light (B-05): while active, stream the live camera pose into the
     // piloted light's drag override at frame rate and commit in one Undo step on exit.
     if (sandbox.pilot_light_uid != 0) {
