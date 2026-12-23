@@ -1,0 +1,210 @@
+namespace dolly_camera
+
+/// CameraReading holds the lens settings that a printed camera position leaves out.
+@derive(Copy)
+pub struct CameraReading {
+    /// fov is the field of view in degrees.
+    pub fov: f64 = 90.0,
+    /// roll is the tilt in degrees for a command that does not print one.
+    pub roll: f64 = 0.0,
+    /// aspect_ratio is the framing width divided by its height.
+    pub aspect_ratio: f64 = STANDARD_ASPECT,
+}
+
+/// is_blank_char reports whether a character separates fields on one line.
+priv fn is_blank_char(c: u32) -> bool { c == ' ' || c == '\t' }
+
+/// skip_chars advances past the characters that `matches` accepts and reports whether there were any.
+priv fn skip_chars(text: str, mut at: u64, matches: (u32) -> bool) -> bool {
+    // Decode one character at a time.
+    let from = at
+    while at < text.len() {
+        let next = std.text.decode_char(text, at)
+        if !matches(next.c) { break }
+        at += next.len
+    }
+    at > from
+}
+
+/// skip_text advances past an exact word and reports whether it was there.
+priv fn skip_text(text: str, mut at: u64, word: str) -> bool {
+    if !std.text.matches_at(text, at, word) { return false }
+    at += word.len()
+    true
+}
+
+/// skip_number advances past the longest decimal number and reports whether there was one.
+/// A number may omit the digits on one side of its point.
+priv fn skip_number(text: str, mut at: u64) -> bool {
+    // Read the sign and the digits around the point.
+    let start = if at < text.len() && (text.byte(at) == '-' || text.byte(at) == '+') { at + 1 } else { at }
+    let end = skip_digits(text, start)
+    let digits = end - start
+    if end < text.len() && text.byte(end) == '.' {
+        let tail = skip_digits(text, end + 1)
+        digits += tail - end - 1
+        end = tail
+    }
+    if digits == 0 { return false }
+
+    // An exponent counts only when it has digits.
+    if end < text.len() && (text.byte(end) == 'e' || text.byte(end) == 'E') {
+        let signed = end + 1 < text.len() && (text.byte(end + 1) == '-' || text.byte(end + 1) == '+')
+        let from = if signed { end + 2 } else { end + 1 }
+        let tail = skip_digits(text, from)
+        if tail > from { end = tail }
+    }
+    at = end
+    true
+}
+
+/// take_numbers reads `count` numbers that each follow a separator, or returns nothing.
+priv fn take_numbers(text: str, mut at: u64, count: u64, separates: (u32) -> bool) -> Option<Vec<f64>> {
+    // Read each separator and its number.
+    let numbers: Vec<f64> = []
+    for _ in 0..count {
+        if !skip_chars(text, mut at, { c => separates(c) }) { return .None }
+        let from = at
+        if !skip_number(text, mut at) { return .None }
+        numbers.push(std.num.parse_f64(text[from..at]) ?? std.f64.NAN)
+    }
+    .Some(move numbers)
+}
+
+/// starts_word reports whether the character before `at` cannot belong to the same word.
+priv fn starts_word(text: str, at: u64) -> bool {
+    if at == 0 { return true }
+    let before = std.text.decode_char(text, text.floor_char_boundary(at - 1)).c
+    !(before == '_' || before >= '0' && before <= '9' || std.text.is_alphabetic(std.text.Char(before)))
+}
+
+/// take_goto reads the five numbers of a "spec_goto" command at `from`.
+priv fn take_goto(text: str, from: u64) -> Option<Vec<f64>> {
+    let at = from
+    if !skip_text(text, mut at, "spec_goto") { return .None }
+    take_numbers(text, mut at, 5, { c => is_space(c) })
+}
+
+/// take_setpos reads the six numbers of a "setpos" and "setang" command pair at `from`.
+priv fn take_setpos(text: str, from: u64) -> Option<Vec<f64>> {
+    // Read the position and the separator.
+    let at = from
+    if !skip_text(text, mut at, "setpos") { return .None }
+    let _ = skip_text(text, mut at, "_exact")
+    let .Some(numbers) = take_numbers(text, mut at, 3, { c => is_space(c) }) else { return .None }
+    let _ = skip_chars(text, mut at, { c => is_space(c) })
+    if !skip_text(text, mut at, ";") { return .None }
+
+    // Read the angles.
+    let _ = skip_chars(text, mut at, { c => is_space(c) })
+    if !skip_text(text, mut at, "setang") { return .None }
+    let _ = skip_text(text, mut at, "_exact")
+    let .Some(angles) = take_numbers(text, mut at, 3, { c => is_space(c) }) else { return .None }
+    for angle in angles { numbers.push(angle) }
+    .Some(move numbers)
+}
+
+/// find_command returns the numbers of the first complete command that starts with `word`.
+priv fn find_command(text: str, word: str, take: (str, u64) -> Option<Vec<f64>>) -> Option<Vec<f64>> {
+    let at = text.find(word) ?? text.len()
+    while at < text.len() {
+        if starts_word(text, at) {
+            if take(text, at) is .Some(numbers) { return .Some(numbers.clone()) }
+        }
+        at = text.find_from(word, at + 1) ?? text.len()
+    }
+    .None
+}
+
+/// new_reading creates a validated keyframe at time zero from a position, pitch, yaw, and roll.
+priv fn new_reading(numbers: [f64], roll: f64, reading: CameraReading) -> Keyframe fails { CameraError } {
+    // Build the key from the printed numbers.
+    let key = Keyframe {
+        time: 0.0, x: numbers[0], y: numbers[1], z: numbers[2], pitch: numbers[3], yaw: numbers[4], roll,
+        fov: reading.fov, aspect_ratio: reading.aspect_ratio,
+    }
+
+    // Refuse numbers that a shot cannot hold.
+    key.validate(0)?
+    key
+}
+
+/// parse_camera reads the camera from console output that prints a "spec_goto" or a "setpos" and "setang" command.
+/// The first "spec_goto" wins, and its roll comes from `reading`.
+pub fn parse_camera(output: str, reading: CameraReading) -> Keyframe fails { CameraError } {
+    if find_command(output, "spec_goto", { (text: str, at: u64) -> Option<Vec<f64>> => take_goto(text, at) }) is .Some(numbers) {
+        return new_reading(numbers, reading.roll, reading)?
+    }
+    if find_command(output, "setpos", { (text: str, at: u64) -> Option<Vec<f64>> => take_setpos(text, at) }) is .Some(numbers) {
+        return new_reading(numbers, numbers[5], reading)?
+    }
+    fail invalid("The spectator camera position could not be read. Enter replay freecam, then export diagnostics if Capture still fails.")
+}
+
+/// strip_colors removes terminal control sequences such as color changes from console output.
+priv fn strip_colors(text: str) -> str {
+    // Keep the text between sequences.
+    let out: str = ""
+    let kept: u64 = 0
+    let at: u64 = 0
+    while at < text.len() {
+        let end = skip_sequence(text, at)
+        if end == at {
+            at += 1
+            continue
+        }
+        out.push(text[kept..at])
+        kept = end
+        at = end
+    }
+
+    // Keep the rest.
+    out.push(text[kept..text.len()])
+    out
+}
+
+/// skip_sequence returns the end of the control sequence at `from`, or `from` when there is none.
+priv fn skip_sequence(text: str, from: u64) -> u64 {
+    // A sequence starts with escape and a bracket.
+    if from + 1 >= text.len() || text.byte(from) != 27 || text.byte(from + 1) != '[' { return from }
+
+    // Its parameters and intermediate bytes precede one final byte.
+    let at = from + 2
+    while at < text.len() && text.byte(at) >= 48 && text.byte(at) <= 63 { at += 1 }
+    while at < text.len() && text.byte(at) >= 32 && text.byte(at) <= 47 { at += 1 }
+    if at < text.len() && text.byte(at) >= 64 && text.byte(at) <= 126 { at + 1 } else { from }
+}
+
+/// take_printed_goto reads the numbers from a line that holds only log tags in brackets and a "spec_goto" command.
+priv fn take_printed_goto(line: str) -> Option<Vec<f64>> {
+    // Skip the tags.
+    let at: u64 = 0
+    let _ = skip_chars(line, mut at, { c => is_blank_char(c) })
+    while skip_text(line, mut at, "[") {
+        let _ = skip_chars(line, mut at, { c => c != ']' && c != '\r' })
+        if !skip_text(line, mut at, "]") { return .None }
+        let _ = skip_chars(line, mut at, { c => is_blank_char(c) })
+    }
+
+    // Only blanks may follow the command.
+    if !skip_text(line, mut at, "spec_goto") { return .None }
+    let .Some(numbers) = take_numbers(line, mut at, 5, { c => is_blank_char(c) }) else { return .None }
+    let _ = skip_chars(line, mut at, { c => is_blank_char(c) || c == '\r' })
+    if at == line.len() { .Some(move numbers) } else { .None }
+}
+
+/// parse_camera_readback reads the last camera position that the console printed on a line of its own.
+/// It ignores a "spec_goto" inside other text, such as an echoed command.
+pub fn parse_camera_readback(output: str, roll: f64, aspect_ratio: f64) -> Keyframe fails { CameraError } {
+    // Keep the last line that prints a position.
+    let last: Option<Vec<f64>> = .None
+    for line in strip_colors(output).split("\n") {
+        if take_printed_goto(line) is .Some(numbers) { last = .Some(numbers.clone()) }
+    }
+
+    // Combine it with the known lens.
+    let .Some(numbers) = last else {
+        fail invalid("The camera readback did not contain a printed spec_pos position. Movement stopped; export diagnostics.")
+    }
+    new_reading(numbers, roll, CameraReading { aspect_ratio })?
+}

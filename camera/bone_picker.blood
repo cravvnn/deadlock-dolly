@@ -1,0 +1,380 @@
+namespace dolly_camera
+
+/// FINISH_WAIT_SECONDS is how long the picker waits for the game to finish a selection.
+pub const FINISH_WAIT_SECONDS: f64 = 5.0
+
+/// PickerHost is what the editor reports when it sends the picker an event.
+@derive(Copy)
+pub struct PickerHost {
+    /// busy reports whether another operation is running.
+    pub busy: bool = false,
+    /// playing reports whether the shot is playing.
+    pub playing: bool = false,
+    /// bridge identifies the connected game; each connection has its own number.
+    pub bridge: Option<u64> = .None,
+    /// can_attach reports whether the game supports attached cameras.
+    pub can_attach: bool = false,
+    /// is_following reports whether the game camera follows a player.
+    pub is_following: bool = false,
+    /// selected is the camera row that is highlighted, if any.
+    pub selected: Option<u64> = .None,
+    /// ready reports whether the in-game editor accepts commands.
+    pub ready: bool = false,
+    /// is_flying reports whether the in-game free camera is active.
+    pub is_flying: bool = false,
+    /// paused reports whether the replay is paused.
+    pub paused: bool = false,
+}
+
+/// PickerResult is the game's answer to a finished selection.
+@derive(Eq)
+pub struct PickerResult {
+    /// request is the publication that opened the picker the answer belongs to.
+    pub request: u64,
+    /// finishing reports whether the person has confirmed the selection.
+    pub finishing: bool,
+    /// ready reports whether the player's bones are available.
+    pub ready: bool,
+    /// selected is the index of the chosen bone.
+    pub selected: u64,
+    /// name is the chosen bone.
+    pub name: str,
+    /// handle is the player's entity handle.
+    pub handle: u32,
+    /// entity_id is the player's entity index.
+    pub entity_id: u32,
+    /// model is the `model_token` of the player's model.
+    pub model: u64,
+}
+
+/// PickerRead is the outcome of reading the game's answer.
+pub enum PickerRead {
+    /// Pending means that there is no answer yet, or that the game is still writing it.
+    Pending,
+    /// Failed means that the answer cannot be read, with the reason.
+    Failed(str),
+    /// Answer is what the game wrote.
+    Answer(PickerResult),
+}
+
+/// PickerEvent is something that happened to the picker.
+pub enum PickerEvent {
+    /// Open asks for the picker on the selected camera.
+    Open,
+    /// Start begins the queued opening operation.
+    Start {
+        /// is_recording reports whether a recording is running.
+        is_recording: bool,
+    },
+    /// StartFailed ends an opening operation that the game refused.
+    StartFailed,
+    /// Started completes the opening operation.
+    Started,
+    /// Configure precedes each publication of the editor's state to the game.
+    Configure {
+        /// is_active reports whether the in-game editor is still connected.
+        is_active: bool,
+    },
+    /// Published reports the sequence of a publication that showed the picker.
+    Published {
+        /// sequence is the publication's number.
+        sequence: u64,
+    },
+    /// Cancel closes the picker without changing the camera.
+    Cancel {
+        /// resumes lets the replay continue if opening the picker paused it.
+        resumes: bool,
+    },
+    /// Finish applies the bone that was confirmed in the game.
+    Finish {
+        /// request is the picker session that the confirmation names.
+        request: Option<u64>,
+        /// selected is the index of the confirmed bone.
+        selected: u64,
+        /// read is the game's answer.
+        read: PickerRead,
+    },
+}
+
+/// PickerEffect is work for the editor to carry out, in order.
+@derive(Eq)
+pub enum PickerEffect {
+    /// SelectCamera highlights a camera row.
+    SelectCamera(u64),
+    /// SubmitStart runs the opening operation, which sends `Start` and then `Started` or `StartFailed`.
+    SubmitStart,
+    /// EnterFlight switches the game to its free camera for the panel.
+    EnterFlight,
+    /// ToggleReplay pauses or resumes the replay.
+    ToggleReplay,
+    /// ShowPanel gives the panel control of the in-game editor.
+    ShowPanel,
+    /// Publish sends the editor's state to the game.
+    Publish,
+    /// CommitCamera stores the edited keys as one undo step.
+    CommitCamera {
+        /// keys replaces the shot's keys.
+        keys: Vec<Keyframe>,
+        /// time selects the edited key.
+        time: f64,
+    },
+}
+
+/// PickerContext is what an open picker needs to finish.
+priv struct PickerContext {
+    /// index is the camera key being attached.
+    index: u64,
+    /// key is the camera key as it was when the picker opened.
+    key: Keyframe,
+    /// bridge identifies the game connection that shows the picker.
+    bridge: u64,
+    /// preview is whether the attached view was on before.
+    preview: bool,
+    /// resume reports whether opening the picker pauses the replay.
+    resume: bool,
+    /// leaves_follow reports whether opening the picker ends following a player.
+    leaves_follow: bool,
+    /// request is the first publication that showed the picker, which the game answers.
+    request: Option<u64> = .None,
+    /// waiting_since is when the picker began to wait for the game's answer.
+    waiting_since: Option<f64> = .None,
+}
+
+/// PickerPhase is the picker's place in its lifecycle.
+priv enum PickerPhase {
+    /// Closed has no session.
+    Closed,
+    /// Opening waits for the opening operation.
+    Opening(PickerContext),
+    /// Open is shown in the game.
+    Open(PickerContext),
+}
+
+/// BonePicker is the state of the in-game bone picker.
+/// It changes through `apply`, which queues its effects for the editor to carry out.
+pub struct BonePicker {
+    /// preview_attach reports whether the game shows the attached view.
+    pub preview_attach: bool = false,
+    /// status is the latest message for the person editing.
+    pub status: str = "",
+    /// effects holds the work to carry out, in order, even after a failed event.
+    pub effects: Vec<PickerEffect> = [],
+    /// phase is the current session.
+    priv phase: PickerPhase = PickerPhase.Closed,
+}
+
+/// new creates a closed picker.
+pub fn BonePicker.new() -> BonePicker { BonePicker {} }
+
+/// model_token returns the 64-bit FNV-1a hash of a model path, which identifies the model to the game.
+pub fn model_token(model: str) -> u64 {
+    let token: u64 = 14695981039346656037
+    for byte in std.bytes.of_str(model) { token = (token ^ byte.to_u64()).wrapping_mul(1099511628211) }
+    token
+}
+
+/// is_open reports whether the picker is shown, so that publications must include it.
+pub fn BonePicker.is_open(picker: BonePicker) -> bool { picker.phase is .Open(_) }
+
+/// request returns the session that the game answers, once a publication has shown the picker.
+pub fn BonePicker.request(picker: BonePicker) -> Option<u64> { if picker.phase is .Open(context) { context.request } else { .None } }
+
+/// next_deadline returns when to retry a finish that is waiting for the game.
+pub fn BonePicker.next_deadline(picker: BonePicker) -> Option<f64> {
+    if waiting_since(picker) is .Some(since) { .Some(since + FINISH_WAIT_SECONDS) } else { .None }
+}
+
+/// waiting_since returns when an open session began to wait for the game.
+priv fn waiting_since(picker: BonePicker) -> Option<f64> { if picker.phase is .Open(context) { context.waiting_since } else { .None } }
+
+/// take_effects returns the queued effects and empties the queue.
+pub fn BonePicker.take_effects(mut picker: BonePicker) -> Vec<PickerEffect> { std.mem.take(mut picker.effects) }
+
+/// apply handles one event for the shot's `keys` at `now`, in seconds from any fixed start.
+/// It returns false only while a finish still waits for the game, so the same event must be sent again.
+pub fn BonePicker.apply(mut picker: BonePicker, event: PickerEvent, keys: [Keyframe], host: PickerHost, now: f64) -> bool fails { CameraError } {
+    match event {
+        .Open => open_picker(mut picker, keys, host)?,
+        .Start { is_recording } => start_picker(mut picker, is_recording)?,
+        .StartFailed => {
+            if picker.phase is .Opening(_) { picker.phase = .Closed }
+        },
+        .Started => show_picker(mut picker, keys, host)?,
+        .Configure { is_active } => configure_picker(mut picker, is_active, keys, host),
+        .Published { sequence } => {
+            if picker.request().is_none() { set_progress(mut picker, .Some(sequence), .None) }
+        },
+        .Cancel { resumes } => cancel_picker(mut picker, resumes, keys, host),
+        .Finish { request, selected, read } => { return finish_picker(mut picker, request, selected, read, keys, host, now)? },
+    }
+    true
+}
+
+/// set_progress records the open session's request and when it began to wait.
+priv fn set_progress(mut picker: BonePicker, request: Option<u64>, waiting_since: Option<f64>) {
+    if !picker.is_open() { return }
+    let .Open(context) = std.mem.replace(mut picker.phase, .Closed) else { return }
+    picker.phase = .Open(PickerContext { request, waiting_since, ..context })
+}
+
+/// still_current reports whether the session's camera is unchanged, selected, and in the same game.
+/// Without a highlighted row, the first camera counts as selected.
+priv fn still_current(context: PickerContext, keys: [Keyframe], host: PickerHost) -> bool {
+    if host.bridge != .Some(context.bridge) || context.index >= keys.len() { return false }
+    (host.selected ?? 0) == context.index && keys[context.index] == context.key
+}
+
+/// open_picker checks that the selected camera is attached and queues the opening operation.
+priv fn open_picker(mut picker: BonePicker, keys: [Keyframe], host: PickerHost) fails { CameraError } {
+    // Only one operation runs at a time, and an open picker stays as it is.
+    if host.busy || host.playing || picker.phase is .Opening(_) { fail invalid("Finish the current operation before opening Bone Picker.") }
+    if picker.is_open() { return }
+    let .Some(bridge) = host.bridge else { fail invalid("Bone Picker requires a connected Native replay and a selected player.") }
+    if !host.can_attach { fail invalid("Bone Picker requires a connected Native replay and a selected player.") }
+
+    // Fall back to the first camera when no row is highlighted.
+    if keys.is_empty() { fail invalid("Select a camera and a player before opening Bone Picker.") }
+    let index = host.selected ?? keys.len()
+    if index >= keys.len() {
+        index = 0
+        picker.effects.push(PickerEffect.SelectCamera(0))
+    }
+    if keys[index].source is .Free { fail invalid("Choose an attached player before opening Bone Picker.") }
+    if !host.ready || !host.is_flying && !host.is_following { fail invalid("Enter the Native camera editor before opening Bone Picker.") }
+
+    // Remember what the session started from.
+    picker.phase = .Opening(PickerContext {
+        index, key: keys[index].clone(), bridge, preview: picker.preview_attach, resume: !host.paused, leaves_follow: host.is_following,
+    })
+    picker.effects.push(PickerEffect.SubmitStart)
+}
+
+/// start_picker queues the game commands of the opening operation.
+priv fn start_picker(mut picker: BonePicker, is_recording: bool) fails { CameraError } {
+    // A recording must not be disturbed.
+    let .Opening(context) = picker.phase else { return }
+    let resume = context.resume
+    let leaves_follow = context.leaves_follow
+    if is_recording {
+        picker.phase = .Closed
+        fail invalid("Finish recording before opening Bone Picker.")
+    }
+
+    // Free the camera, hold the replay, and take control.
+    if leaves_follow { picker.effects.push(PickerEffect.EnterFlight) }
+    if resume { picker.effects.push(PickerEffect.ToggleReplay) }
+    picker.effects.push(PickerEffect.ShowPanel)
+}
+
+/// show_picker opens the session unless the camera changed during the opening operation.
+priv fn show_picker(mut picker: BonePicker, keys: [Keyframe], host: PickerHost) fails { CameraError } {
+    // Take the session out of its opening phase.
+    if !(picker.phase is .Opening(_)) { return }
+    let .Opening(context) = std.mem.replace(mut picker.phase, .Closed) else { return }
+    if !still_current(context, keys, host) {
+        if context.resume { picker.effects.push(PickerEffect.ToggleReplay) }
+        fail invalid("The selected camera changed while opening Bone Picker.")
+    }
+
+    // Show it with the next publication.
+    picker.phase = .Open(move context)
+    picker.status = "Bone Picker is open in the game. Choose a joint, then preview its attached view."
+    picker.effects.push(PickerEffect.Publish)
+}
+
+/// configure_picker ends a session that the game can no longer finish or whose camera changed.
+priv fn configure_picker(mut picker: BonePicker, is_active: bool, keys: [Keyframe], host: PickerHost) {
+    // A lost editor cancels the session.
+    if !is_active {
+        discard_picker(mut picker, keys, host)
+        return
+    }
+
+    // A changed camera drops it without a message.
+    let stale = if picker.phase is .Open(context) { !still_current(context, keys, host) } else { false }
+    if stale {
+        picker.phase = .Closed
+        picker.preview_attach = false
+    }
+}
+
+/// discard_picker ends an open session, restores the preview, and returns whether the session had paused the replay.
+priv fn discard_picker(mut picker: BonePicker, keys: [Keyframe], host: PickerHost) -> bool {
+    // Leave a session that is still opening to its own completion.
+    if !picker.is_open() { return false }
+    let .Open(context) = std.mem.replace(mut picker.phase, .Closed) else { return false }
+
+    // The old preview only makes sense for the same camera.
+    picker.preview_attach = context.preview && still_current(context, keys, host)
+    picker.status = "Bone Picker cancelled. Your saved camera is unchanged."
+    context.resume
+}
+
+/// cancel_picker closes an open session without changing the camera.
+priv fn cancel_picker(mut picker: BonePicker, resumes: bool, keys: [Keyframe], host: PickerHost) {
+    if !picker.is_open() { return }
+    let paused = discard_picker(mut picker, keys, host)
+    picker.effects.push(PickerEffect.Publish)
+    if paused && resumes { picker.effects.push(PickerEffect.ToggleReplay) }
+}
+
+/// finish_picker applies a confirmed bone, or returns false while the game has yet to answer.
+priv fn finish_picker(
+    mut picker: BonePicker, request: Option<u64>, selected: u64, read: PickerRead, keys: [Keyframe], host: PickerHost, now: f64,
+) -> bool fails { CameraError } {
+    // An unreadable answer ends the session.
+    if !picker.is_open() { fail invalid("This Bone Picker session has already ended.") }
+    if read is .Failed(message) {
+        cancel_picker(mut picker, false, keys, host)
+        fail invalid(message)
+    }
+
+    // The confirmation must belong to this session.
+    if request.is_none() || request != picker.request() { fail invalid("This bone selection belongs to an older picker session.") }
+    if read is .Answer(answer) && request == .Some(answer.request) && answer.finishing {
+        if answer.selected != selected { fail invalid("The Bone Picker selection changed before it was applied.") }
+        try { commit_bone(mut picker, answer, keys, host)? } catch {
+            CameraError { message } => {
+                cancel_picker(mut picker, false, keys, host)
+                fail invalid(message)
+            },
+        }
+        return true
+    }
+
+    // Wait a limited time for the game to answer.
+    let since = waiting_since(picker) ?? now
+    set_progress(mut picker, request, .Some(since))
+    if now - since > FINISH_WAIT_SECONDS {
+        cancel_picker(mut picker, false, keys, host)
+        fail invalid("Bone Picker did not finish responding. Reopen it and try again.")
+    }
+    false
+}
+
+/// commit_bone attaches the session's camera to the chosen bone and closes the session.
+/// It changes nothing when the answer does not fit the camera.
+priv fn commit_bone(mut picker: BonePicker, answer: PickerResult, keys: [Keyframe], host: PickerHost) fails { CameraError } {
+    // The camera and the player must be the ones the picker opened with.
+    let .Open(context) = picker.phase else { return }
+    if !still_current(context, keys, host) { fail invalid("The selected camera changed; this bone selection was discarded.") }
+    let .Attach(target) = context.key.source else { return }
+    let matches = answer.handle == target.handle && answer.entity_id == target.entity_id && answer.model == model_token(target.model)
+    if !answer.ready || answer.name.is_empty() || !matches { fail invalid("The selected player's bone data changed; reopen Bone Picker.") }
+
+    // Attach a copy of the camera to the bone.
+    let edited = keys.to_vec()
+    let index = context.index
+    let resume = context.resume
+    edited[index].source = CameraSource.Attach(AttachKey { point: AttachPoint.Bone(answer.name.clone()), ..target.clone() })
+    validate_keyframes(edited)?
+
+    // Close the session and preview the result.
+    let time = edited[index].time
+    picker.phase = .Closed
+    picker.preview_attach = true
+    picker.status = "Attached preview: ${answer.name}. Reopen Bone Picker to change it."
+    picker.effects.push(PickerEffect.CommitCamera { keys: move edited, time })
+    picker.effects.push(PickerEffect.Publish)
+    if resume { picker.effects.push(PickerEffect.ToggleReplay) }
+}

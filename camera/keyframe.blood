@@ -1,0 +1,225 @@
+namespace dolly_camera
+
+/// STANDARD_ASPECT is the aspect ratio of a camera without an authored one.
+pub const STANDARD_ASPECT: f64 = 16.0 / 9.0
+/// ASPECT_MIN is the narrowest aspect ratio a camera may use.
+pub const ASPECT_MIN: f64 = 0.5
+/// ASPECT_MAX is the widest aspect ratio a camera may use.
+pub const ASPECT_MAX: f64 = 4.0
+/// MAX_KEYS is the most keys one camera may hold.
+pub const MAX_KEYS: u64 = 100000
+/// ATTACH_BONE_LIMIT is the length limit of a bone name.
+pub const ATTACH_BONE_LIMIT: u64 = 64
+/// ATTACH_MODEL_LIMIT is the length limit of a model path in characters.
+pub const ATTACH_MODEL_LIMIT: u64 = 260
+/// ATTACH_OFFSET_LIMIT bounds each component of an attach offset.
+pub const ATTACH_OFFSET_LIMIT: f64 = 10000.0
+/// ATTACH_SMOOTHING_MAX is the longest attach smoothing in seconds.
+pub const ATTACH_SMOOTHING_MAX: f64 = 5.0
+
+/// AttachPoint is the part of a player that a camera follows.
+@derive(Eq)
+pub enum AttachPoint {
+    /// Eyes follows the view position.
+    Eyes,
+    /// Weapon follows the held weapon.
+    Weapon,
+    /// Bone follows the named joint.
+    Bone(str),
+}
+
+/// ClearanceMode decides whether the camera may move away from nearby surfaces.
+@derive(Copy, Eq)
+pub enum ClearanceMode {
+    /// Exact keeps the authored offset.
+    Exact,
+    /// Auto backs the camera out of geometry.
+    Auto,
+}
+
+/// OrientationMode selects how the target's rotation reaches the camera.
+@derive(Copy, Eq)
+pub enum OrientationMode {
+    /// Legacy adds the target's angles to the offset angles.
+    Legacy,
+    /// Rigid rotates the offset with the target.
+    Rigid,
+}
+
+/// AttachKey is the player that one camera keyframe follows.
+@derive(Eq)
+pub struct AttachKey {
+    /// handle is the live entity handle, or zero when only the model is known.
+    pub handle: u32 = 0,
+    /// entity_id is the entity index.
+    pub entity_id: u32 = 0,
+    /// model is the model path captured when the camera was attached.
+    pub model: str = "",
+    /// point is the part of the target to follow.
+    pub point: AttachPoint = AttachPoint.Eyes,
+    /// offset is X, Y, Z, pitch, yaw and roll in the target's own frame.
+    pub offset: Vec<f64> = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+    /// smoothing is the follow delay in seconds.
+    pub smoothing: f64 = 0.0,
+    /// hide_body hides the target's body from its own camera.
+    pub hide_body: bool = true,
+    /// clearance_mode decides whether the camera avoids geometry.
+    pub clearance_mode: ClearanceMode = ClearanceMode.Exact,
+    /// orientation_mode selects how the target's rotation applies.
+    pub orientation_mode: OrientationMode = OrientationMode.Legacy,
+    /// lock_vertical_aim ignores the target's pitch.
+    pub lock_vertical_aim: bool = false,
+}
+
+/// CameraSource is what places a camera keyframe.
+@derive(Eq)
+pub enum CameraSource {
+    /// Free uses the keyframe's own position.
+    Free,
+    /// Attach follows a player.
+    Attach(AttachKey),
+}
+
+/// Keyframe is one camera pose at a shot time.
+@derive(Eq)
+pub struct Keyframe {
+    /// time is the shot time in seconds.
+    pub time: f64,
+    /// x is the world X position.
+    pub x: f64,
+    /// y is the world Y position.
+    pub y: f64,
+    /// z is the world Z position.
+    pub z: f64,
+    /// pitch is the vertical angle in degrees.
+    pub pitch: f64,
+    /// yaw is the horizontal angle in degrees.
+    pub yaw: f64,
+    /// roll is the tilt in degrees.
+    pub roll: f64,
+    /// fov is the field of view in degrees.
+    pub fov: f64 = 90.0,
+    /// aspect_ratio is the framing width divided by its height.
+    pub aspect_ratio: f64 = STANDARD_ASPECT,
+    /// source is what places the camera.
+    pub source: CameraSource = CameraSource.Free,
+    /// source_blend is the time in seconds to blend from the previous source.
+    pub source_blend: f64 = 0.0,
+    /// lens_scale is the authored lens scale, if any.
+    pub lens_scale: Option<f64> = .None,
+}
+
+/// is_bone_name reports whether text is a joint name such as "clavicle_R" or a cloth joint such as "$$cloth_m0p12".
+priv fn is_bone_name(name: str) -> bool {
+    if name.starts_with("$$cloth_m") {
+        let middle = skip_digits(name, 8)
+        if middle == 8 || middle >= name.len() || name.byte(middle) != 'p' { return false }
+        return middle + 1 < name.len() && skip_digits(name, middle + 1) == name.len()
+    }
+    if name.is_empty() || !(is_letter(name.byte(0)) || name.byte(0) == '_') { return false }
+    for byte in std.bytes.of_str(name) {
+        if !(is_letter(byte) || is_digit(byte) || byte == '_' || byte == '.') { return false }
+    }
+    true
+}
+
+/// is_letter reports whether a byte is an ASCII letter.
+priv fn is_letter(byte: u8) -> bool { byte >= 'a' && byte <= 'z' || byte >= 'A' && byte <= 'Z' }
+
+/// is_digit reports whether a byte is an ASCII digit.
+priv fn is_digit(byte: u8) -> bool { byte >= '0' && byte <= '9' }
+
+/// skip_digits returns the position after the digits that start at `from`.
+priv fn skip_digits(text: str, from: u64) -> u64 {
+    let at = from
+    while at < text.len() && is_digit(text.byte(at)) { at += 1 }
+    at
+}
+
+/// is_blank reports whether text is empty or holds only whitespace.
+priv fn is_blank(text: str) -> bool {
+    for c in text.chars() {
+        if !is_space(c) { return false }
+    }
+    true
+}
+
+/// is_space reports whether a character is whitespace, counting the ASCII separators 28 to 31.
+priv fn is_space(c: u32) -> bool { c >= 28 && c <= 31 || std.text.is_whitespace(std.text.Char(c)) }
+
+/// validate_attach fails when an attach target cannot be stored or sent to the game.
+priv fn validate_attach(attach: AttachKey, label: str) fails { CameraError } {
+    // The model must be readable text, and something must identify the target.
+    let length: u64 = 0
+    let readable = true
+    for c in attach.model.chars() {
+        length += 1
+        if c < 32 { readable = false }
+    }
+    if length > ATTACH_MODEL_LIMIT || !readable {
+        fail invalid("${label}.model must be readable text no longer than ${ATTACH_MODEL_LIMIT} characters")
+    }
+    if attach.handle == 0 && is_blank(attach.model) { fail invalid("${label} needs a handle or a model identity") }
+
+    // Every offset component and the smoothing must be in range.
+    if attach.offset.len() != 6 { fail invalid("${label}.offset needs six numbers (xyz and pitch/yaw/roll)") }
+    for index in 0..attach.offset.len() {
+        check_finite(attach.offset[index], "${label}.offset[${index}]")?
+        if attach.offset[index].abs() > ATTACH_OFFSET_LIMIT { fail invalid("${label}.offset[${index}] is outside the supported range") }
+    }
+    check_finite(attach.smoothing, "${label}.smoothing")?
+    if attach.smoothing < 0.0 || attach.smoothing > ATTACH_SMOOTHING_MAX { fail invalid("${label}.smoothing must be between 0 and 5 seconds") }
+
+    // A bone target needs a valid joint name.
+    if attach.point is .Bone(name) {
+        if name.len() > ATTACH_BONE_LIMIT || !is_bone_name(name) {
+            fail invalid("${label}.bone must be a bone name no longer than ${ATTACH_BONE_LIMIT} characters")
+        }
+    }
+}
+
+/// validate checks one keyframe apart from its time; `index` names it in the error.
+pub fn Keyframe.validate(key: Keyframe, index: u64) fails { CameraError } {
+    // Every number must be finite.
+    let label = "Camera keyframe ${index}"
+    check_finite(key.x, "${label}.x")?
+    check_finite(key.y, "${label}.y")?
+    check_finite(key.z, "${label}.z")?
+    check_finite(key.pitch, "${label}.pitch")?
+    check_finite(key.yaw, "${label}.yaw")?
+    check_finite(key.roll, "${label}.roll")?
+
+    // The lens must be one the game can show.
+    check_finite(key.fov, "${label}.fov")?
+    check_finite(key.aspect_ratio, "${label}.aspect_ratio")?
+    if key.fov < 1.0 || key.fov > 179.0 { fail invalid("${label}.fov must be between 1 and 179 degrees") }
+    if key.lens_scale is .Some(scale) {
+        check_finite(scale, "Camera lens scale")?
+        if scale < 0.001 || scale > 100.0 { fail invalid("Camera lens scale must be between 0.001 and 100") }
+    }
+    if key.aspect_ratio < ASPECT_MIN || key.aspect_ratio > ASPECT_MAX {
+        fail invalid("${label}.aspect_ratio must be between 0.5 and 4; use the shot's standard aspect ratio instead of automatic 0")
+    }
+
+    // The source and its blend must be usable.
+    check_finite(key.source_blend, "${label} source blend")?
+    if key.source_blend < 0.0 || key.source_blend > 10.0 { fail invalid("Source blend must be between 0 and 10 seconds") }
+    if key.source is .Attach(attach) { validate_attach(attach, label)? }
+}
+
+/// validate_keyframes checks one camera's keys and that their times increase from zero or later.
+pub fn validate_keyframes(keys: [Keyframe]) fails { CameraError } {
+    // Check each key on its own.
+    if keys.len() > MAX_KEYS { fail invalid("Camera keyframes exceeds the 100,000 key limit") }
+    for index in 0..keys.len() { keys[index].validate(index)? }
+
+    // Then check the order of their times.
+    let previous = -1.0
+    for index in 0..keys.len() {
+        let time = keys[index].time
+        check_finite(time, "Camera keyframes[${index}].time")?
+        if time < 0.0 { fail invalid("Camera keyframes timestamps must be nonnegative") }
+        if time <= previous { fail invalid("Camera keyframes timestamps must be strictly increasing; duplicates are not allowed") }
+        previous = time
+    }
+}

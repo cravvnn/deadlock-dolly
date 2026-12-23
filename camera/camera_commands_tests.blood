@@ -1,0 +1,105 @@
+namespace dolly_camera
+
+/// frame_with creates a frame at the origin with these settings.
+priv fn frame_with(move cvars: Map<str, CvarValue>) -> CameraFrame {
+    CameraFrame { x: 0.0, y: 0.0, z: 0.0, pitch: 0.0, yaw: 0.0, roll: 0.0, aspect_ratio: 2.0, cvars: move cvars }
+}
+
+/// frame_with_scalar creates a frame at the origin with one numeric setting.
+priv fn frame_with_scalar(name: str, value: f64) -> CameraFrame {
+    let cvars: Map<str, CvarValue> = Map.new()
+    cvars.insert(name.clone(), CvarValue.Scalar(value))
+    frame_with(move cvars)
+}
+
+/// pose_of returns a key's position, angles, field of view, and aspect ratio.
+priv fn pose_of(key: Keyframe) -> Vec<f64> { [key.x, key.y, key.z, key.pitch, key.yaw, key.roll, key.fov, key.aspect_ratio] }
+
+test "numbers print with nine significant digits" {
+    let cases: Vec<(f64, str)> = [
+        (0.0, "0"), (-0.0, "-0"), (1.0, "1"), (90.0, "90"), (-12.5, "-12.5"), (1.23456789012, "1.23456789"), (0.1, "0.1"), (0.0001, "0.0001"),
+        (0.00001, "1e-05"), (1e9, "1e+09"), (123456789.5, "123456790"), (123456788.5, "123456788"), (999999999.5, "1e+09"), (100000000.0, "100000000"),
+        (0.0825195312500, "0.0825195312"), (0.00006103515625, "6.10351562e-05"), (1.7976931348623157e308, "1.79769313e+308"), (5e-324, "4.94065646e-324"),
+    ]
+    for case in cases { assert numeric(case.0)? == case.1 }
+    assert refusal(try numeric(std.f64.INFINITY)) == "A camera value is not finite."
+}
+
+test "tick rates match within half a tick or the tolerance" {
+    assert tick_rates_match(64.0, 64.0, 0.02)
+    assert tick_rates_match(64.0, 65.2, 0.02)
+    assert tick_rates_match(10.0, 10.5, 0.02)
+    assert !tick_rates_match(32.0, 64.0, 0.02)
+    assert !tick_rates_match(0.0, 0.0, 0.02)
+    assert !tick_rates_match(std.f64.NAN, 64.0, 0.02)
+    assert !tick_rates_match(64.0, std.f64.INFINITY, 0.02)
+}
+
+test "tick rate advice names both rates" {
+    let advice = tick_rate_advice(64.0, 32.05)
+    assert advice.starts_with("This replay runs at 64 ticks/second, but the shot uses 32. Replay-timed cameras would arrive")
+    assert advice.ends_with("set Ticks/second to match before adding or replacing cameras.")
+}
+
+test "a printed spec_goto becomes a camera" {
+    let reading = CameraReading { fov: 75.0, roll: 5.0, aspect_ratio: 2.0 }
+    let key = parse_camera("noise spec_goto 1 -2.5 +3e1\t.5\n6. trailing", reading)?
+    assert pose_of(key) == [1.0, -2.5, 30.0, 0.5, 6.0, 5.0, 75.0, 2.0]
+    assert key.time == 0.0
+    let second = parse_camera("xspec_goto 9 9 9 9 9 spec_goto 1 2 spec_goto 1 2 3 4 5e", CameraReading {})?
+    assert pose_of(second) == [1.0, 2.0, 3.0, 4.0, 5.0, 0.0, 90.0, STANDARD_ASPECT]
+}
+
+test "a printed setpos pair becomes a camera" {
+    let exact = parse_camera("setpos_exact 1 2 3;setang_exact 4 5 6", CameraReading { roll: 9.0 })?
+    assert pose_of(exact) == [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 90.0, STANDARD_ASPECT]
+    let spaced = parse_camera("setpos 1 2 3 ; setang 4 5 6", CameraReading {})?
+    assert spaced.roll == 6.0
+}
+
+test "unreadable camera output is refused" {
+    let unread = "The spectator camera position could not be read. Enter replay freecam, then export diagnostics if Capture still fails."
+    for output in ["", "spec_goto 1 2 3 4", "spec_goto 1 2 3 4 x", "setpos 1 2 3 setang 4 5 6", "setpos 1 2 3; setang 4 5", "my_spec_goto 1 2 3 4 5"] {
+        assert refusal(try parse_camera(output, CameraReading {})) == unread
+    }
+    assert refusal(try parse_camera("spec_goto 1e999 2 3 4 5", CameraReading {})) == "Camera keyframe 0.x must be a finite number"
+    assert refusal(try parse_camera("spec_goto 1 2 3 4 5", CameraReading { fov: 0.0 })) == "Camera keyframe 0.fov must be between 1 and 179 degrees"
+}
+
+test "a readback uses the last position printed on its own line" {
+    let output = "] spec_pos\nspec_goto 1 2 3 4 5\r\n\x1b[31m[Client] [x] spec_goto 6 7 8 9 10 \x1b[0m\necho spec_goto 0 0 0 0 0\nspec_goto 1 2 3 4 5 6"
+    let key = parse_camera_readback(output, 3.0, 2.0)?
+    assert pose_of(key) == [6.0, 7.0, 8.0, 9.0, 10.0, 3.0, 90.0, 2.0]
+    let missing = "The camera readback did not contain a printed spec_pos position. Movement stopped; export diagnostics."
+    assert refusal(try parse_camera_readback("echo spec_goto 1 2 3 4 5", 0.0, 2.0)) == missing
+    assert refusal(try parse_camera_readback("spec_goto 1 2 3\n4 5", 0.0, 2.0)) == missing
+}
+
+test "a frame becomes one command line" {
+    let cvars: Map<str, CvarValue> = Map.new()
+    cvars.insert("r_dof_override", CvarValue.Scalar(0.0))
+    cvars.insert("r_dof_override_ranges", CvarValue.Vector([1.0, 2.0, 3.0, 4.0]))
+    cvars.insert("fov", CvarValue.Scalar(90.0))
+    let frame = CameraFrame { x: 1.23456789012, y: -0.0, z: 1e-5, pitch: 1e9, yaw: 123456789.5, roll: 0.1, aspect_ratio: STANDARD_ASPECT, cvars: move cvars }
+    let pose = "spec_goto 1.23456789 -0 1e-05 1e+09 123456790; cl_citadel_forceangles 1e+09 123456790 0.1; r_aspectratio 1.77777778"
+    assert frame_commands(frame)? == "${pose}; fov 90; r_dof_override 0; r_dof_override_ranges 1 2 3 4"
+    frame.cvars.insert("r_citadel_depthoffield_enable", CvarValue.Scalar(1.0))
+    assert frame_commands(frame)? == "${pose}; fov 90; r_citadel_depthoffield_enable 1; r_dof_override 0; r_dof_override_ranges 0 0 0 0"
+}
+
+test "a frame refuses settings the game would misread" {
+    let curve = "Use the Framing curve for aspect ratio. Legacy FOV and duplicate aspect tracks are disabled."
+    let cases: Vec<(str, f64, str)> = [
+        ("r_aspectratio", 1.0, curve.clone()), ("citadel_camera_fov", 90.0, curve.clone()), ("citadel_camera_spectator_fov", 90.0, curve),
+        ("r_citadel_depthoffield_sensor_size", 0.4, "r_citadel_depthoffield_sensor_size must be between 0.5 and 3."),
+        ("r_citadel_depthoffield_focus_distance", 10001.0, "r_citadel_depthoffield_focus_distance must be between 0 and 10000."),
+        ("r_dof_override", 0.5, "r_dof_override needs whole-number values and a Step track."),
+        ("cl_lock_camera", 1.0, "Not an allowed camera cvar: cl_lock_camera"),
+        ("quit; fov", 1.0, "Camera cvar names must be lowercase identifiers without spaces or punctuation"),
+        ("r_dof_override_ranges", 1.0, "r_dof_override_ranges needs 4 numbers separated by spaces"),
+        ("fov", std.f64.NAN, "Camera value must be a finite number"),
+    ]
+    for case in cases { assert refusal(try frame_commands(frame_with_scalar(case.0, case.1))) == case.2 }
+    let wide = CameraFrame { aspect_ratio: 4.5, ..frame_with(Map.new()) }
+    assert refusal(try frame_commands(wide)) == "Aspect ratio must be between 0.5 and 4. These are the editor's framing limits."
+}

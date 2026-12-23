@@ -1,0 +1,129 @@
+namespace dolly_camera
+
+/// ASPECT_CVAR is the console variable that sets the framing.
+pub const ASPECT_CVAR: str = "r_aspectratio"
+
+/// CameraFrame is the evaluated camera at one moment of a shot.
+pub struct CameraFrame {
+    /// x is the world X position.
+    pub x: f64,
+    /// y is the world Y position.
+    pub y: f64,
+    /// z is the world Z position.
+    pub z: f64,
+    /// pitch is the vertical angle in degrees.
+    pub pitch: f64,
+    /// yaw is the horizontal angle in degrees.
+    pub yaw: f64,
+    /// roll is the tilt in degrees.
+    pub roll: f64,
+    /// aspect_ratio is the framing width divided by its height.
+    pub aspect_ratio: f64,
+    /// cvars holds the other camera settings by name.
+    pub cvars: Map<str, CvarValue> = Map.new(),
+}
+
+/// numeric writes a finite number as console text with nine significant digits.
+pub fn numeric(value: f64) -> str fails { CameraError } {
+    if !value.is_finite() { fail invalid("A camera value is not finite.") }
+    format_significant(value, 9)
+}
+
+/// numeric_list writes numbers separated by spaces.
+priv fn numeric_list(values: [f64]) -> str fails { CameraError } {
+    let parts: Vec<str> = []
+    for value in values { parts.push(numeric(value)?) }
+    std.text.join(parts, " ")
+}
+
+/// tick_rates_match reports whether two replay tick rates describe the same clock.
+/// Rates within half a tick, or within `tolerance` of the larger one, match; 0.02 absorbs the rounding in engine status text.
+pub fn tick_rates_match(left: f64, right: f64, tolerance: f64) -> bool {
+    if !left.is_finite() || !right.is_finite() || left <= 0.0 || right <= 0.0 { return false }
+    (left - right).abs() <= (tolerance * left.max(right)).max(0.5)
+}
+
+/// tick_rate_advice explains how to resolve a shot whose tick rate differs from the replay's.
+pub fn tick_rate_advice(replay_rate: f64, shot_rate: f64) -> str {
+    let clocks = "This replay runs at ${format_significant(replay_rate, 3)} ticks/second, but the shot uses ${format_significant(shot_rate, 3)}."
+    let effect = "Replay-timed cameras would arrive at the wrong replay moments."
+    "${clocks} ${effect} Retime the shot to this replay (Shot settings) or set Ticks/second to match before adding or replacing cameras."
+}
+
+/// is_nonzero reports whether a setting is present and not a zero.
+priv fn is_nonzero(frame: CameraFrame, name: str) -> bool {
+    match frame.cvars.get_view(name) {
+        .Some(.Scalar(number)) => number != 0.0,
+        .Some(.Vector(numbers)) => !numbers.is_empty(),
+        .None => false,
+    }
+}
+
+/// is_zero reports whether a setting is present and zero.
+priv fn is_zero(frame: CameraFrame, name: str) -> bool {
+    match frame.cvars.get_view(name) {
+        .Some(.Scalar(number)) => number == 0.0,
+        .Some(.Vector(_)) | .None => false,
+    }
+}
+
+/// depth_of_field_range returns the limits of a depth of field setting that the game would otherwise clamp.
+priv fn depth_of_field_range(name: str) -> Option<(f64, f64)> {
+    match name {
+        "r_citadel_depthoffield_enable" => .Some((0.0, 1.0)),
+        "r_citadel_depthoffield_aperture_diameter" => .Some((0.0, 3.0)),
+        "r_citadel_depthoffield_focus_distance" => .Some((0.0, 10000.0)),
+        "r_citadel_depthoffield_mode" => .Some((0.0, 2.0)),
+        "r_citadel_depthoffield_sensor_size" => .Some((0.5, 3.0)),
+        _ => .None,
+    }
+}
+
+/// is_discrete reports whether a setting only takes whole numbers.
+priv fn is_discrete(name: str) -> bool {
+    match name {
+        "r_citadel_depthoffield_enable" | "r_citadel_depthoffield_mode" | "r_depth_of_field" | "r_dof_override" | "cl_lock_camera" => true,
+        _ => false,
+    }
+}
+
+/// check_setting fails when a setting duplicates the framing or its number is out of range.
+priv fn check_setting(name: str, value: CvarValue) fails { CameraError } {
+    // Only the framing curve may set the lens.
+    validate_cvar_value(name, value)?
+    if name == ASPECT_CVAR || name == "citadel_camera_fov" || name == "citadel_camera_spectator_fov" {
+        fail invalid("Use the Framing curve for aspect ratio. Legacy FOV and duplicate aspect tracks are disabled.")
+    }
+
+    // Single numbers may have limits.
+    let .Scalar(number) = value else { return }
+    if depth_of_field_range(name) is .Some((low, high)) && (number < low || number > high) {
+        fail invalid("${name} must be between ${format_significant(low, 6)} and ${format_significant(high, 6)}.")
+    }
+    if is_discrete(name) && number != number.trunc() { fail invalid("${name} needs whole-number values and a Step track.") }
+}
+
+/// frame_commands writes the console command line that puts the game's camera on a frame.
+/// Settings follow the pose in name order.
+pub fn frame_commands(frame: CameraFrame) -> str fails { CameraError } {
+    // Write the pose and framing.
+    let aspect = frame.aspect_ratio
+    if !(aspect >= ASPECT_MIN && aspect <= ASPECT_MAX) {
+        fail invalid("Aspect ratio must be between 0.5 and 4. These are the editor's framing limits.")
+    }
+    let position = numeric_list([frame.x, frame.y, frame.z, frame.pitch, frame.yaw])?
+    let angles = numeric_list([frame.pitch, frame.yaw, frame.roll])?
+    let commands: Vec<str> = ["spec_goto ${position}", "cl_citadel_forceangles ${angles}", "${ASPECT_CVAR} ${numeric(aspect)?}"]
+
+    // Clear the override ranges while depth of field is on without the override.
+    let clears_ranges = is_nonzero(frame, "r_citadel_depthoffield_enable") && is_zero(frame, "r_dof_override")
+    let names: Vec<str> = [name.clone() for name in frame.cvars.keys_view()]
+    names.sort()
+    for name in names {
+        let .Some(value) = frame.cvars.get_view(name) else { continue }
+        check_setting(name, value)?
+        let text = if name == RANGES_CVAR && clears_ranges { "0 0 0 0" } else { format_cvar_value(value)? }
+        commands.push("${name} ${text}")
+    }
+    std.text.join(commands, "; ")
+}

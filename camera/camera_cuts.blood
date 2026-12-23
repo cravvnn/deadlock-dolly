@@ -1,0 +1,204 @@
+namespace dolly_camera
+
+/// check_known fails when the shot does not hold this camera.
+priv fn check_known(shot: Shot, cam_id: u64) fails { CameraError } {
+    if !shot.has_camera(cam_id) { fail invalid("Choose a camera of this shot") }
+}
+
+/// check_cut returns a cut strip, or fails when the index names none.
+priv fn check_cut(shot: Shot, index: u64) -> CameraCut fails { CameraError } {
+    if index >= shot.camera_cuts.len() { fail invalid("Choose a cut strip on the Camera lane first") }
+    shot.camera_cuts[index]
+}
+
+/// with_listed_cameras returns a copy of the shot that lists Cam A even when it is the only camera.
+priv fn with_listed_cameras(shot: Shot) -> Shot {
+    let next = shot.clone()
+    if next.cameras.is_empty() { next.cameras.push(ShotCamera { id: 0, name: default_camera_name(0) }) }
+    next
+}
+
+/// normalized validates an edited shot and stores one with only a default Cam A as a single-camera shot.
+priv fn normalized(move shot: Shot) -> Shot fails { CameraError } {
+    if shot.cameras.len() == 1 && !shot.is_multicam() && shot.active_camera_id == 0 { shot.cameras = [] }
+    shot.validate()?
+    shot
+}
+
+/// select_camera returns the shot with another camera's keys open for editing.
+pub fn select_camera(shot: Shot, cam_id: u64) -> Shot fails { CameraError } {
+    check_known(shot, cam_id)?
+    normalized(shot.with_active_camera(cam_id)?)?
+}
+
+/// add_camera adds an empty camera under the lowest free id and opens it for editing.
+/// It returns the shot and the new id; without a name the camera gets its default one.
+pub fn add_camera(shot: Shot, name: Option<str>) -> (Shot, u64) fails { CameraError } {
+    // Take the lowest free id; the ids ascend, so it is the first gap.
+    let next = with_listed_cameras(shot)
+    if next.cameras.len() >= MAX_CAMERAS { fail invalid("A shot holds at most ${MAX_CAMERAS} cameras") }
+    let cam_id: u64 = 0
+    while cam_id < next.cameras.len() && next.cameras[cam_id].id == cam_id { cam_id += 1 }
+
+    // Insert it in id order and start editing it.
+    let chosen = if name is .Some(given) { given.clone() } else { default_camera_name(cam_id) }
+    validate_camera_name(chosen)?
+    next.cameras.push(ShotCamera { id: cam_id, name: move chosen })
+    next.cameras.sort_by({ (a: ShotCamera, b: ShotCamera) -> std.Ordering => a.id.cmp(b.id) })
+    (normalized(next.with_active_camera(cam_id)?)?, cam_id)
+}
+
+/// rename_camera returns the shot with one camera renamed.
+pub fn rename_camera(shot: Shot, cam_id: u64, name: str) -> Shot fails { CameraError } {
+    // Check both arguments before copying the shot.
+    check_known(shot, cam_id)?
+    validate_camera_name(name)?
+
+    // Rename the camera.
+    let next = with_listed_cameras(shot)
+    for camera in mut next.cameras {
+        if camera.id == cam_id { camera.name = name.clone() }
+    }
+    normalized(move next)?
+}
+
+/// delete_camera returns the shot without a camera and its cut strips; Cam A cannot be deleted.
+pub fn delete_camera(shot: Shot, cam_id: u64) -> Shot fails { CameraError } {
+    // Cam A must stay.
+    check_known(shot, cam_id)?
+    if cam_id == 0 { fail invalid("Cam A is the shot's primary camera and cannot be deleted") }
+
+    // Return to Cam A when the deleted camera was being edited.
+    let next = if shot.active_camera_id == cam_id { shot.with_active_camera(0)? } else { shot.clone() }
+    next.cameras.retain({ camera => camera.id != cam_id })
+    next.camera_cuts.retain({ cut => cut.cam_id != cam_id })
+    normalized(move next)?
+}
+
+/// sort_cuts puts strips in time order.
+priv fn sort_cuts(mut cuts: Vec<CameraCut>) { cuts.sort_by({ (a: CameraCut, b: CameraCut) -> std.Ordering => a.start_s.cmp(b.start_s) }) }
+
+/// free_end returns the time at which the free gap around `start` ends, or fails when a strip covers it.
+priv fn free_end(cuts: [CameraCut], start: f64) -> f64 fails { CameraError } {
+    let end = CUT_TIME_LIMIT
+    for cut in cuts {
+        if cut.end_s() <= start + TIME_SLACK { continue }
+        if cut.start_s < start - TIME_SLACK { fail invalid("Another cut strip already covers that time") }
+        end = end.min(cut.start_s)
+    }
+    end
+}
+
+/// fit_blend limits a blend to its strip and returns it with its ease; an instant cut always has the default ease.
+priv fn fit_blend(blend_s: f64, ease: BlendEase, length: f64) -> (f64, BlendEase) fails { CameraError } {
+    check_finite(blend_s, "Cut blend")?
+    let blend = round_cut_time(blend_s.max(0.0).min(BLEND_MAX).min(length))
+    if blend > 0.0 { (blend, ease) } else { (0.0, BlendEase.Smooth) }
+}
+
+/// add_cut adds a strip that shows `cut.cam_id`, shortened to the free gap it starts in.
+/// It returns the shot and the strip's index.
+pub fn add_cut(shot: Shot, cut: CameraCut) -> (Shot, u64) fails { CameraError } {
+    // Fit the strip into the gap at its start.
+    check_known(shot, cut.cam_id)?
+    if shot.camera_cuts.len() >= MAX_CAMERA_CUTS { fail invalid("A shot holds at most ${MAX_CAMERA_CUTS} cut strips") }
+    check_finite(cut.start_s, "Cut start")?
+    check_finite(cut.duration_s, "Cut length")?
+    let start = round_cut_time(cut.start_s.max(0.0))
+    let end = free_end(shot.camera_cuts, start)?
+    let length = round_cut_time(cut.duration_s.min(end - start))
+    if length < CUT_MIN - TIME_SLACK { fail invalid("There is no room for a cut strip there") }
+
+    // Insert it in time order.
+    let (blend, ease) = fit_blend(cut.blend_s, cut.blend_ease, length)?
+    let next = with_listed_cameras(shot)
+    let index: u64 = 0
+    while index < next.camera_cuts.len() && next.camera_cuts[index].start_s <= start { index += 1 }
+    next.camera_cuts.push(CameraCut { cam_id: cut.cam_id, start_s: start, duration_s: length, blend_s: blend, blend_ease: ease })
+    sort_cuts(mut next.camera_cuts)
+    (normalized(move next)?, index)
+}
+
+/// paste_cuts adds copies of strips shifted by `offset` seconds, each shortened to the free gap it lands in.
+/// It fails when one has no room or names a camera the shot does not hold, and when the offset is not finite.
+pub fn paste_cuts(shot: Shot, cuts: [CameraCut], offset: f64) -> Shot fails { CameraError } {
+    let next = shot.clone()
+    for cut in cuts {
+        let (pasted, _) = add_cut(next, CameraCut { start_s: cut.start_s + offset, ..cut })?
+        next = move pasted
+    }
+    next
+}
+
+/// edit_cut moves and trims a strip, keeping it between its neighbours.
+pub fn edit_cut(shot: Shot, index: u64, start_s: f64, duration_s: f64) -> Shot fails { CameraError } {
+    // Clamp the strip between its neighbours.
+    let cut = check_cut(shot, index)?
+    check_finite(start_s, "Cut start")?
+    check_finite(duration_s, "Cut length")?
+    let previous_end = if index > 0 { shot.camera_cuts[index - 1].end_s() } else { 0.0 }
+    let next_start = if index + 1 < shot.camera_cuts.len() { shot.camera_cuts[index + 1].start_s } else { CUT_TIME_LIMIT }
+    let start = round_cut_time(start_s.max(0.0)).max(round_cut_time(previous_end))
+    let length = round_cut_time(round_cut_time(duration_s).min(next_start - start))
+    if length < CUT_MIN - TIME_SLACK { fail invalid("A cut strip lasts at least 0.05 s") }
+
+    // Shorten its blend with it.
+    let (blend, ease) = fit_blend(cut.blend_s, cut.blend_ease, length)?
+    if start == cut.start_s && length == cut.duration_s && blend == cut.blend_s { return shot.clone() }
+    replace_cut(shot, index, CameraCut { cam_id: cut.cam_id, start_s: start, duration_s: length, blend_s: blend, blend_ease: ease })?
+}
+
+/// replace_cut returns the shot with one strip replaced.
+priv fn replace_cut(shot: Shot, index: u64, cut: CameraCut) -> Shot fails { CameraError } {
+    let next = shot.clone()
+    next.camera_cuts[index] = cut
+    normalized(move next)?
+}
+
+/// switch_cut makes a strip show another camera.
+pub fn switch_cut(shot: Shot, index: u64, cam_id: u64) -> Shot fails { CameraError } {
+    let cut = check_cut(shot, index)?
+    check_known(shot, cam_id)?
+    if cut.cam_id == cam_id { return shot.clone() }
+    replace_cut(shot, index, CameraCut { cam_id, ..cut })?
+}
+
+/// split_cut divides a strip at a shot time and returns the shot with the index of the second half.
+/// The second half shows `cam_id`, or the same camera when none is given.
+pub fn split_cut(shot: Shot, index: u64, time_s: f64, cam_id: Option<u64>) -> (Shot, u64) fails { CameraError } {
+    // Both halves must be long enough.
+    let cut = check_cut(shot, index)?
+    let second = cam_id ?? cut.cam_id
+    check_known(shot, second)?
+    if shot.camera_cuts.len() >= MAX_CAMERA_CUTS { fail invalid("A shot holds at most ${MAX_CAMERA_CUTS} cut strips") }
+    check_finite(time_s, "Split time")?
+    let at = round_cut_time(time_s)
+    if at < cut.start_s + CUT_MIN - TIME_SLACK || at > cut.end_s() - CUT_MIN + TIME_SLACK {
+        fail invalid("Split a cut strip inside it, at least 0.05 s from either end")
+    }
+
+    // The first half keeps the blend; the second cuts in instantly.
+    let first = round_cut_time(at - cut.start_s)
+    let (blend, ease) = fit_blend(cut.blend_s, cut.blend_ease, first)?
+    let next = shot.clone()
+    next.camera_cuts[index] = CameraCut { cam_id: cut.cam_id, start_s: cut.start_s, duration_s: first, blend_s: blend, blend_ease: ease }
+    next.camera_cuts.push(CameraCut { cam_id: second, start_s: at, duration_s: round_cut_time(cut.end_s() - at) })
+    sort_cuts(mut next.camera_cuts)
+    (normalized(move next)?, index + 1)
+}
+
+/// set_cut_blend changes how a strip blends in, keeping its ease when none is given.
+pub fn set_cut_blend(shot: Shot, index: u64, blend_s: f64, ease: Option<BlendEase>) -> Shot fails { CameraError } {
+    let cut = check_cut(shot, index)?
+    let (blend, shape) = fit_blend(blend_s, ease ?? cut.blend_ease, cut.duration_s)?
+    if blend == cut.blend_s && shape == cut.blend_ease { return shot.clone() }
+    replace_cut(shot, index, CameraCut { blend_s: blend, blend_ease: shape, ..cut })?
+}
+
+/// delete_cut returns the shot without one strip.
+pub fn delete_cut(shot: Shot, index: u64) -> Shot fails { CameraError } {
+    check_cut(shot, index)?
+    let next = shot.clone()
+    next.camera_cuts = [shot.camera_cuts[at] for at in 0..shot.camera_cuts.len() if at != index]
+    normalized(move next)?
+}

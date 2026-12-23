@@ -1,5 +1,285 @@
 namespace dolly_camera
 
-test "dolly_camera workspace placeholder" {
-    std.r#test.assert_eq("ok", 1i64, 1i64)
+/// key_at creates a level camera key at a time and X position.
+priv fn key_at(time: f64, x: f64, yaw: f64) -> Keyframe { Keyframe { time, x, y: 0.0, z: 64.0, pitch: 0.0, yaw, roll: 0.0 } }
+
+/// single_camera creates a shot whose only camera moves along X from 0 to 40.
+priv fn single_camera() -> Shot { Shot { keyframes: [key_at(0.0, 0.0, 0.0), key_at(2.0, 20.0, 0.0), key_at(4.0, 40.0, 0.0)] } }
+
+/// two_cameras adds Cam B far away with a strip from 2 to 3 seconds, and leaves Cam A active.
+priv fn two_cameras() -> Shot fails { CameraError } {
+    let (shot, cam_b) = add_camera(single_camera(), .None)?
+    shot.keyframes = [key_at(0.0, 1000.0, 90.0), key_at(4.0, 1040.0, 90.0)]
+    let (cut, _) = add_cut(shot, CameraCut { cam_id: cam_b, start_s: 2.0, duration_s: 1.0 })?
+    select_camera(cut, 0)?
+}
+
+/// refusal returns the message of a refused edit, or empty text when the edit was accepted.
+priv fn refusal<T>(result: Result<T, CameraError>) -> str {
+    match result {
+        .Ok(_) => "",
+        .Err(error) => error.message.clone(),
+    }
+}
+
+/// spans returns the start and end of every strip.
+priv fn spans(shot: Shot) -> Vec<(f64, f64)> { [(cut.start_s, cut.end_s()) for cut in shot.camera_cuts] }
+
+/// x_positions returns the X position of every key.
+priv fn x_positions(keys: [Keyframe]) -> Vec<f64> { [key.x for key in keys] }
+
+/// cut_action checks a cut action with this value and pose.
+priv fn cut_action(value: f64, pose: [f64]) -> bool { is_valid_action(ActionKind.Cut, value, pose) }
+
+/// camera_action checks a camera action with this value and pose.
+priv fn camera_action(value: f64, pose: [f64]) -> bool { is_valid_action(ActionKind.Camera, value, pose) }
+
+test "a single camera shot stays a single camera shot" {
+    let shot = single_camera()
+    assert !shot.is_multicam()
+    assert shot.camera_ids() == [0]
+    assert select_camera(shot, 0)? == shot
+    assert rename_camera(shot, 0, "Cam A")? == shot
+    assert rename_camera(shot, 0, "Master")?.is_multicam()
+}
+
+test "adding and selecting cameras swaps their keys" {
+    let shot = two_cameras()?
+    assert shot.is_multicam()
+    assert shot.camera_ids() == [0, 1]
+    assert shot.camera_name(1) == "Cam B"
+    assert shot.active_camera_id == 0
+    assert shot.camera_keys(1)?.len() == 2
+    let editing = select_camera(shot, 1)?
+    assert x_positions(editing.keyframes) == [1000.0, 1040.0]
+    assert x_positions(editing.camera_keys(0)?) == [0.0, 20.0, 40.0]
+    assert editing.cameras[1].keyframes.is_empty()
+    assert select_camera(editing, 0)? == shot
+    assert refusal(try select_camera(shot, 2)) == "Choose a camera of this shot"
+    assert refusal(try shot.camera_keys(2)) == "That camera is not in the shot"
+}
+
+test "a new camera takes the lowest free id until the shot is full" {
+    let shot = single_camera()
+    for expected in 1..8 {
+        let (next, cam_id) = add_camera(shot, .None)?
+        assert cam_id == expected
+        assert next.keyframes.is_empty()
+        shot = move next
+    }
+    assert refusal(try add_camera(shot, .None)) == "A shot holds at most 8 cameras"
+    let (refilled, cam_id) = add_camera(delete_camera(shot, 3)?, .Some("Crane"))?
+    assert cam_id == 3
+    assert refilled.camera_name(3) == "Crane"
+    assert refilled.camera_ids() == [0, 1, 2, 3, 4, 5, 6, 7]
+}
+
+test "two strips of one camera fit back to back" {
+    let (shot, cam_b) = add_camera(single_camera(), .None)?
+    let (first, _) = add_cut(shot, CameraCut { cam_id: cam_b, start_s: 0.0, duration_s: 2.12 })?
+    let (second, index) = add_cut(first, CameraCut { cam_id: cam_b, start_s: 2.12, duration_s: 2.98 })?
+    assert index == 1
+    assert spans(second) == [(0.0, 2.12), (2.12, 5.1)]
+}
+
+test "cut edits clamp between neighbours" {
+    let (shot, index) = add_cut(two_cameras()?, CameraCut { cam_id: 0, start_s: 0.5, duration_s: 5.0 })?
+    assert index == 0
+    assert spans(shot) == [(0.5, 2.0), (2.0, 3.0)]
+    let moved = edit_cut(shot, 1, 0.0, 1.0)?
+    assert moved.camera_cuts[1].start_s == 2.0
+    let (split, right) = split_cut(shot, 1, 2.5, .None)?
+    assert right == 2
+    assert spans(split) == [(0.5, 2.0), (2.0, 2.5), (2.5, 3.0)]
+    assert switch_cut(split, 2, 0)?.camera_cuts[2].cam_id == 0
+    assert refusal(try switch_cut(split, 2, 5)) == "Choose a camera of this shot"
+    assert refusal(try split_cut(shot, 1, 2.01, .None)) == "Split a cut strip inside it, at least 0.05 s from either end"
+    let (recut, second) = split_cut(shot, 1, 2.5, .Some(0))?
+    assert [cut.cam_id for cut in recut.camera_cuts] == [0, 1, 0]
+    assert recut.camera_cuts[second].start_s == 2.5
+    assert refusal(try split_cut(shot, 1, 2.5, .Some(5))) == "Choose a camera of this shot"
+}
+
+test "cut edits refuse impossible strips" {
+    let shot = two_cameras()?
+    assert refusal(try add_cut(shot, CameraCut { cam_id: 1, start_s: 2.5, duration_s: 1.0 })) == "Another cut strip already covers that time"
+    assert refusal(try add_cut(shot, CameraCut { cam_id: 1, start_s: 1.98, duration_s: 1.0 })) == "There is no room for a cut strip there"
+    assert refusal(try add_cut(shot, CameraCut { cam_id: 4, start_s: 5.0, duration_s: 1.0 })) == "Choose a camera of this shot"
+    assert refusal(try add_cut(shot, CameraCut { cam_id: 1, start_s: std.f64.NAN, duration_s: 1.0 })) == "Cut start must be a finite number"
+    assert refusal(try edit_cut(shot, 0, 2.0, 0.01)) == "A cut strip lasts at least 0.05 s"
+    assert refusal(try edit_cut(shot, 1, 2.0, 1.0)) == "Choose a cut strip on the Camera lane first"
+    assert refusal(try delete_cut(shot, 1)) == "Choose a cut strip on the Camera lane first"
+    assert delete_cut(shot, 0)?.camera_cuts.is_empty()
+}
+
+test "a shot holds at most 32 strips" {
+    let shot = single_camera()
+    for at in 0..32 {
+        let (next, _) = add_cut(shot, CameraCut { cam_id: 0, start_s: at.to_f64(), duration_s: 1.0 })?
+        shot = move next
+    }
+    assert refusal(try add_cut(shot, CameraCut { cam_id: 0, start_s: 40.0, duration_s: 1.0 })) == "A shot holds at most 32 cut strips"
+    assert refusal(try split_cut(shot, 0, 0.5, .None)) == "A shot holds at most 32 cut strips"
+}
+
+test "blends fit their strip and follow its edits" {
+    let shot = set_cut_blend(two_cameras()?, 0, 9.0, .Some(BlendEase.EaseIn))?
+    assert shot.camera_cuts[0].blend_s == 1.0
+    assert edit_cut(shot, 0, 2.0, 0.4)?.camera_cuts[0].blend_s == 0.4
+    let (split, _) = split_cut(shot, 0, 2.25, .None)?
+    assert split.camera_cuts[0].blend_s == 0.25
+    assert split.camera_cuts[0].blend_ease == BlendEase.EaseIn
+    assert split.camera_cuts[1].blend_s == 0.0
+    let instant = set_cut_blend(shot, 0, -1.0, .None)?
+    assert instant == two_cameras()?
+    assert BlendEase.from_wire(3) == .Some(BlendEase.EaseOut)
+    assert BlendEase.from_wire(4) == .None
+}
+
+test "pasting strips shifts them and refuses covered time" {
+    let shot = two_cameras()?
+    let pasted = paste_cuts(shot, shot.camera_cuts, 1.5)?
+    assert spans(pasted) == [(2.0, 3.0), (3.5, 4.5)]
+    assert spans(paste_cuts(shot, shot.camera_cuts, -9.0)?) == [(0.0, 1.0), (2.0, 3.0)]
+    assert refusal(try paste_cuts(shot, shot.camera_cuts, 0.5)) == "Another cut strip already covers that time"
+    assert refusal(try paste_cuts(shot, shot.camera_cuts, std.f64.NAN)) == "Cut start must be a finite number"
+}
+
+test "deleting a camera prunes its strips" {
+    let shot = two_cameras()?
+    assert refusal(try delete_camera(shot, 0)) == "Cam A is the shot's primary camera and cannot be deleted"
+    assert delete_camera(shot, 1)? == single_camera()
+    assert delete_camera(select_camera(shot, 1)?, 1)? == single_camera()
+}
+
+test "renaming keeps the keys and refuses unusable names" {
+    let shot = rename_camera(two_cameras()?, 1, "Close-up")?
+    assert shot.camera_name(1) == "Close-up"
+    assert shot.camera_keys(1)?.len() == 2
+    assert refusal(try rename_camera(shot, 5, "Ghost")) == "Choose a camera of this shot"
+    assert refusal(try rename_camera(shot, 1, "\u{3000}")) == "Camera names must be nonempty text"
+}
+
+test "validation refuses malformed shots" {
+    let shot = two_cameras()?
+    let doubled = shot.clone()
+    doubled.cameras[0].keyframes = [key_at(0.0, 0.0, 0.0)]
+    assert refusal(try doubled.validate()) == "The active camera keeps its keys in the shot's keyframes"
+    let unordered = shot.clone()
+    unordered.cameras[1].keyframes[1].time = 0.0
+    let order = "Cam B: Camera keyframes timestamps must be strictly increasing; duplicates are not allowed"
+    assert refusal(try unordered.validate()) == order
+    let overlapping = shot.clone()
+    overlapping.camera_cuts.push(CameraCut { cam_id: 0, start_s: 2.5, duration_s: 1.0 })
+    assert refusal(try overlapping.validate()) == "Camera cuts must be sorted and must not overlap"
+    let unknown = shot.clone()
+    unknown.camera_cuts[0].cam_id = 3
+    assert refusal(try unknown.validate()) == "Camera cut 0 names a camera that is not in the shot"
+}
+
+test "cut times round as Python's round does" {
+    assert round_cut_time(0.03125) == 0.0312
+    assert round_cut_time(0.09375) == 0.0938
+    assert round_cut_time(2.67495) == 2.6749
+    assert round_cut_time(1.00005) == 1.0001
+    assert round_cut_time(-0.00001).to_bits() == 0
+    assert round_cut_time(1e300) == 1e300
+}
+
+test "the block has its fixed layout" {
+    assert BLOCK_BYTES == STRIPS_OFFSET + MAX_CAMERA_CUTS * STRIP_BYTES
+    assert NAMES_OFFSET + MAX_CAMERAS * CAMERA_NAME_BYTES == STRIPS_OFFSET
+    assert CUTS_OFFSET == 2203648 + PAGE_OFFSET
+    assert PAGE_OFFSET >= 56624
+    assert PAGE_OFFSET + BLOCK_BYTES <= 57344
+}
+
+test "packing and unpacking keep the cameras and strips" {
+    let shot = rename_camera(two_cameras()?, 1, "Wide")?
+    let data = pack_cuts(6, shot)?
+    assert data.len() == BLOCK_BYTES
+    assert data.view_of()[0..32] == b"DLYCUT01\x06\0\0\0\x01\0\0\0\0\0\0\0\x03\0\0\0\x01\0\0\0\0\0\0\0"
+    assert unpack_cuts(data).is_some()
+    let .Some(block) = unpack_cuts(data) else { return }
+    assert block.cameras == [BlockCamera { id: 0, name: "Cam A", keys: 3 }, BlockCamera { id: 1, name: "Wide", keys: 2 }]
+    assert block.cuts == [BlockCut { cam_id: 1, start_s: 2.0, duration_s: 1.0 }]
+    assert block.sequence == 6
+}
+
+test "an empty shot publishes the default camera" {
+    let block = unpack_cuts(pack_cuts(2, Shot {})?)
+    assert block == .Some(CutBlock { sequence: 2, active: 0, cameras: [BlockCamera { id: 0, name: "Cam A", keys: 0 }] })
+}
+
+test "unpacking refuses malformed blocks" {
+    let good = pack_cuts(6, two_cameras()?)?
+    assert unpack_cuts(good).is_some()
+    assert unpack_cuts(good.view_of()[0..639]).is_none()
+    // Each pair is a byte to overwrite and its bad value: magic, sequence, version, active, mask, count, flags, name, and strip camera.
+    let faults: Vec<(u64, u8)> = [(7, '2'), (8, 7), (12, 2), (16, 2), (20, 2), (21, 1), (24, 33), (28, 1), (64, 255), (256, 2)]
+    for fault in faults {
+        let bad = good.clone()
+        bad[fault.0] = fault.1
+        assert unpack_cuts(bad).is_none()
+    }
+}
+
+test "camera actions accept only well formed poses" {
+    assert camera_action(3.0, [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+    assert !camera_action(8.0, [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+    assert !camera_action(1.0, [0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+    let rename: Vec<f64> = [3.0]
+    for word in encode_name("Wide")? { rename.push(word) }
+    assert camera_action(1.0, rename)
+    assert !camera_action(1.0, [3.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+    assert !camera_action(1.0, [4.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+}
+
+test "cut actions accept only well formed poses" {
+    assert cut_action(1.0, [0.0, 1.25, 2.0, 0.0, 0.0, 0.0, 0.0])
+    assert !cut_action(1.0, [0.0, 1.25, 0.01, 0.0, 0.0, 0.0, 0.0])
+    assert !cut_action(1.0, [0.0, 1.25, 2.0, 0.0, 0.0, 0.0, 1.0])
+    assert cut_action(0.0, [1.0, 1.25, 2.0, 0.0, 0.0, 0.0, 1.0])
+    assert !cut_action(0.0, [2.0, 8.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+    assert cut_action(31.0, [4.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+    assert !cut_action(32.0, [4.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+    assert !cut_action(0.0, [6.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+    assert !cut_action(0.5, [4.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+    assert !cut_action(0.0, [4.0, std.f64.NAN, 0.0, 0.0, 0.0, 0.0, 0.0])
+}
+
+test "blend and split actions accept only well formed poses" {
+    assert cut_action(0.0, [5.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+    assert cut_action(31.0, [5.0, 0.5, 1.0, 0.0, 0.0, 0.0, 0.0])
+    assert cut_action(0.0, [5.0, 5.0, 3.0, 0.0, 0.0, 0.0, 1.0])
+    assert !cut_action(0.0, [5.0, 5.01, 1.0, 0.0, 0.0, 0.0, 0.0])
+    assert !cut_action(0.0, [5.0, -0.1, 1.0, 0.0, 0.0, 0.0, 0.0])
+    assert !cut_action(0.0, [5.0, 0.5, 4.0, 0.0, 0.0, 0.0, 0.0])
+    assert !cut_action(0.0, [5.0, 0.5, 1.5, 0.0, 0.0, 0.0, 0.0])
+    assert !cut_action(0.0, [5.0, 0.5, 1.0, 1.0, 0.0, 0.0, 0.0])
+    assert !cut_action(0.0, [5.0, 0.5, 1.0, 0.0, 0.0, 0.0, 2.0])
+    assert cut_action(0.0, [3.0, 2.5, 0.0, 0.0, 0.0, 0.0, 0.0])
+    assert cut_action(0.0, [3.0, 2.5, 2.0, 0.0, 0.0, 0.0, 0.0])
+    assert !cut_action(0.0, [3.0, 2.5, 9.0, 0.0, 0.0, 0.0, 0.0])
+    assert !cut_action(0.0, [3.0, 2.5, 1.5, 0.0, 0.0, 0.0, 0.0])
+    assert !cut_action(0.0, [3.0, 2.5, 1.0, 1.0, 0.0, 0.0, 0.0])
+}
+
+test "names survive the trip through action words" {
+    assert encode_name("Wide")? == [1701079383.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    for name in ["Wide", "ABCDEFGHIJKLMNOPQRSTUVW", "Cam \u{e9}"] {
+        assert decode_name(encode_name(name)?)? == name
+    }
+    for bad in ["", "   ", "ABCDEFGHIJKLMNOPQRSTUVWX", "Tab\tName", "Del\u{7f}"] {
+        assert refusal(try encode_name(bad)) != ""
+    }
+}
+
+test "malformed name words are refused" {
+    assert refusal(try decode_name([4294967296.0, 0.0, 0.0, 0.0, 0.0, 0.0])) == "A camera name word must be a whole 32-bit number"
+    assert refusal(try decode_name([65.5, 0.0, 0.0, 0.0, 0.0, 0.0])) == "A camera name word must be a whole 32-bit number"
+    assert refusal(try decode_name([4259905.0, 0.0, 0.0, 0.0, 0.0, 0.0])) == "A camera name is at most 23 bytes with no NUL inside"
+    assert refusal(try decode_name([0.0, 0.0, 0.0, 0.0, 0.0, 0.0])) == "Camera names must be nonempty text"
+    assert refusal(try decode_name([195.0, 0.0, 0.0, 0.0, 0.0, 0.0])) == "A camera name must be UTF-8 text"
+    assert refusal(try decode_name([1.0, 2.0, 3.0])) == "A camera name is six words"
 }

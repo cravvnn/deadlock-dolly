@@ -1,0 +1,75 @@
+namespace dolly_camera
+
+/// RANGES_CVAR is the only camera cvar that holds more than one number.
+priv const RANGES_CVAR: str = "r_dof_override_ranges"
+/// RANGES_COMPONENTS is how many numbers RANGES_CVAR holds.
+priv const RANGES_COMPONENTS: u64 = 4
+
+/// CvarValue is the numeric value of a console variable.
+@derive(Eq)
+pub enum CvarValue {
+    /// Scalar is a single number.
+    Scalar(f64),
+    /// Vector is several numbers separated by spaces.
+    Vector(Vec<f64>),
+}
+
+/// is_allowed_cvar reports whether a well-formed name belongs to a camera setting.
+priv fn is_allowed_cvar(name: str) -> bool {
+    // Some settings are listed one by one.
+    let names = [
+        "r_dof", "r_depth_of_field", "mat_dof_enabled", "fov", "fov_cs_debug", "default_fov", "spec_fov", "r_aspectratio", "r_drawviewmodel",
+        "cl_drawhud", "citadel_hud_visible", "mat_depth_blur_focal_distance", "mat_depth_blur_strength",
+    ]
+    for allowed in names {
+        if name == allowed { return true }
+    }
+
+    // The rest share a prefix.
+    let prefixes = ["r_dof_", "mat_dof_", "dof_", "citadel_camera_", "cam_", "r_camera_", "cl_camera_", "fov_", "r_citadel_depthoffield_"]
+    for prefix in prefixes {
+        if name.starts_with(prefix) { return true }
+    }
+    false
+}
+
+/// validate_cvar_name fails unless a name is a lowercase identifier of a camera setting, which also keeps commands out.
+pub fn validate_cvar_name(name: str) fails { CameraError } {
+    // Accept a letter followed by up to 95 letters, digits, and underscores.
+    let shaped = !name.is_empty() && name.len() <= 96 && name.byte(0) >= 'a' && name.byte(0) <= 'z'
+    for byte in std.bytes.of_str(name) {
+        if !(byte >= 'a' && byte <= 'z' || is_digit(byte) || byte == '_') { shaped = false }
+    }
+
+    // Refuse other names and other settings.
+    if !shaped { fail invalid("Camera cvar names must be lowercase identifiers without spaces or punctuation") }
+    if !is_allowed_cvar(name) { fail invalid("Not an allowed camera cvar: ${name}") }
+}
+
+/// validate_cvar_value fails unless the name is allowed and the value holds as many finite numbers as it takes.
+pub fn validate_cvar_value(name: str, value: CvarValue) fails { CameraError } {
+    validate_cvar_name(name)?
+    match value {
+        .Scalar(number) => {
+            if name == RANGES_CVAR { fail invalid("${name} needs ${RANGES_COMPONENTS} numbers separated by spaces") }
+            check_finite(number, "Camera value")?
+        },
+        .Vector(numbers) => {
+            if name != RANGES_CVAR { fail invalid("Camera value must be a finite number") }
+            if numbers.len() != RANGES_COMPONENTS { fail invalid("${name} needs ${RANGES_COMPONENTS} numbers separated by spaces") }
+            for at in 0..numbers.len() { check_finite(numbers[at], "Camera value component ${at + 1}")? }
+        },
+    }
+}
+
+/// format_cvar_value writes a value as console text with nine significant digits.
+pub fn format_cvar_value(value: CvarValue) -> str fails { CameraError } {
+    match value {
+        .Scalar(number) => numeric(number)?,
+        .Vector(numbers) => {
+            let parts: Vec<str> = []
+            for number in numbers { parts.push(numeric(number)?) }
+            std.text.join(parts, " ")
+        },
+    }
+}

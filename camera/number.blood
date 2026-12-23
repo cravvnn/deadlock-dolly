@@ -1,0 +1,90 @@
+namespace dolly_camera
+
+/// CameraError is a refused camera edit or reading, worded for the person making it.
+@derive(Eq)
+pub struct CameraError {
+    /// message says what is wrong and, where possible, what to do.
+    pub message: str,
+}
+
+/// invalid creates a camera error with this message.
+priv fn invalid(message: str) -> CameraError { CameraError { message: message.clone() } }
+
+/// check_finite fails when a value is infinite or not a number.
+priv fn check_finite(value: f64, label: str) fails { CameraError } {
+    if !value.is_finite() { fail invalid("${label} must be a finite number") }
+}
+
+/// round_cut_time rounds seconds to 0.1 ms, resolving exact ties to the even digit, and never returns negative zero.
+pub fn round_cut_time(value: f64) -> f64 { (std.num.parse_f64(std.text.fmt_f64_fixed_ties_even(value, 4)) ?? value) + 0.0 }
+
+/// significant_digits returns a finite value's magnitude as `digits` decimal digits and the exponent of the first one.
+/// Exact ties round to the even digit.
+priv fn significant_digits(value: f64, digits: u64) -> (Vec<u8>, i64) {
+    // Split the scientific form, which rounds exact ties away from zero.
+    let text = std.text.fmt_f64_sci(value.abs(), digits - 1)
+    let mark = text.find("e") ?? text.len()
+    let power = std.num.parse_i64(text[mark + 2..text.len()]) ?? 0
+    let exponent = if text.byte(mark + 1) == '-' { -power } else { power }
+    let mantissa: Vec<u8> = [byte for byte in std.bytes.of_str(text[0..mark]) if byte != '.']
+
+    // An odd last digit after an exact tie was rounded up from the even one.
+    if mantissa[digits - 1] % 2 == 1 && is_tie(value, digits) { mantissa[digits - 1] -= 1 }
+    (mantissa, exponent)
+}
+
+/// is_tie reports whether a value lies exactly between two decimals of `digits` significant digits.
+/// No binary64 value comes within 60 digits of such a midpoint without equaling it.
+priv fn is_tie(value: f64, digits: u64) -> bool {
+    // Find the digits after the ones that are kept.
+    let text = std.text.fmt_f64_sci(value.abs(), 60)
+    let mark = text.find("e") ?? text.len()
+
+    // A midpoint continues with a five and then only zeros.
+    if text.byte(digits + 1) != '5' { return false }
+    for at in digits + 2..mark {
+        if text.byte(at) != '0' { return false }
+    }
+    true
+}
+
+/// format_significant writes a finite value with at most `digits` significant digits and no trailing zeros.
+/// It uses an exponent below 0.0001 and from ten to the power of `digits`, as C's %g does.
+pub fn format_significant(value: f64, digits: u64) -> str {
+    // Drop the zeros that end the digits.
+    let (kept, exponent) = significant_digits(value, digits)
+    while kept.len() > 1 && kept[kept.len() - 1] == '0' { kept.truncate(kept.len() - 1) }
+
+    // Start with the sign, which negative zero keeps.
+    let out: str = ""
+    if value.to_bits() >> 63 == 1 { out.push("-") }
+
+    // Place the point after the first digit when the value needs an exponent.
+    if exponent < -4 || exponent >= digits.to_i64() {
+        push_digits(mut out, kept, 1)
+        let size = if exponent < 0 { -exponent } else { exponent }
+        out.push(if exponent < 0 { "e-" } else { "e+" })
+        if size < 10 { out.push("0") }
+        out.push("${size}")
+        return out
+    }
+
+    // Otherwise pad with zeros up to the point.
+    if exponent < 0 {
+        out.push("0.")
+        out.push("0".repeat((-exponent - 1).to_u64()))
+        push_digits(mut out, kept, kept.len())
+    } else {
+        push_digits(mut out, kept, (exponent + 1).to_u64())
+    }
+    out
+}
+
+/// push_digits appends digits with the decimal point after the first `whole` of them, adding zeros to reach it.
+priv fn push_digits(mut out: str, digits: [u8], whole: u64) {
+    for at in 0..digits.len() {
+        if at == whole { out.push(".") }
+        out.push_byte(digits[at] & 127)
+    }
+    for _ in digits.len()..std.num.max(whole, digits.len()) { out.push("0") }
+}
