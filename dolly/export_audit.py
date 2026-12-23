@@ -29,16 +29,19 @@ from dolly.camera_bundle import (
 
 SIDECAR_FORMAT = "deadlock-dolly-shot"
 SIDECAR_VERSION = 1
+# Shared 40 MiB ceiling matching kCameraFrameLimit = 262144 in native/src/dolly_video_win.cpp
+# (a 1-hour 60 FPS take with 216,000 frames writes ~12 MiB of shot.json).
+MAX_SHOT_SIDECAR_BYTES = 40 * 1024 * 1024
 _LAYERS = ("depth", "world", "players", "effects", "sky")
 
 
-def _load(path: Path):
+def _load(path: Path, max_bytes: int = MAX_SHOT_SIDECAR_BYTES):
     try:
-        if not path.is_file() or not 0 < path.stat().st_size <= 1024 * 1024:
+        if not path.is_file() or not 0 < path.stat().st_size <= max_bytes:
             return None
         with path.open("rb") as stream:
-            raw = stream.read(1024 * 1024 + 1)
-        if len(raw) > 1024 * 1024:
+            raw = stream.read(max_bytes + 1)
+        if len(raw) > max_bytes:
             return None
         return json.loads(raw.decode("utf-8"))
     except (OSError, ValueError, RecursionError):

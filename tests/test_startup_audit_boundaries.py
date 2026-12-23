@@ -8,6 +8,7 @@ import socket
 import stat
 import tempfile
 import threading
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -193,21 +194,66 @@ class StartupAuditBoundaries(unittest.TestCase):
             self.assertEqual(target.read_bytes(), raw)
             target.write_bytes(b'{}')
             opened = Path.open
-            oversized = b'{}' + b' ' * (1024 * 1024 + 32)
             reads = []
             class GrowingStream(io.BytesIO):
                 def read(self, count=-1):
                     reads.append(count)
-                    return super().read(count)
+                    return b' ' * count if count > 0 else b' ' * (export_audit.MAX_SHOT_SIDECAR_BYTES + 32)
             def growing(path, *args, **kwargs):
                 if path == target:
                     if args and args[0] == 'rb':
-                        return GrowingStream(oversized)
-                    return io.StringIO(oversized.decode())
+                        return GrowingStream()
+                    return io.StringIO('{}')
                 return opened(path, *args, **kwargs)
             with patch.object(Path, 'open', growing):
                 self.assertIsNone(export_audit._load(target))
-            self.assertEqual(reads, [1024 * 1024 + 1])
+            self.assertEqual(reads, [export_audit.MAX_SHOT_SIDECAR_BYTES + 1])
+
+    def test_audit_accepts_long_take_shot_json_over_1mib_and_rejects_over_40mib(self):
+        from dolly import movie_audio, player_layer
+
+        self.assertEqual(export_audit.MAX_SHOT_SIDECAR_BYTES, 40 * 1024 * 1024)
+        self.assertEqual(movie_audio.MAX_SHOT_SIDECAR_BYTES, export_audit.MAX_SHOT_SIDECAR_BYTES)
+        self.assertEqual(player_layer.MAX_SHOT_SIDECAR_BYTES, export_audit.MAX_SHOT_SIDECAR_BYTES)
+
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            (folder / 'color.mp4').write_bytes(b'inert fixture; no decoder invoked')
+            # Simulate a long fixed-step take whose shot.json exceeds the old 1 MiB cap.
+            frames = 30000
+            rows = [[1, i * 735, (i + 1) * 735, i, 44100] for i in range(frames)]
+            sidecar = folder / 'shot.json'
+            payload = json.dumps(dict(
+                format=export_audit.SIDECAR_FORMAT,
+                version=export_audit.SIDECAR_VERSION,
+                fixed_step=True,
+                fps=60,
+                frames_written=frames,
+                first_frame=0,
+                last_frame=frames - 1,
+                video_file='color.mp4',
+                movie_audio=dict(version=1, complete=True, frames=rows),
+            )).encode('utf-8')
+            self.assertGreater(len(payload), 1024 * 1024)
+            self.assertLess(len(payload), export_audit.MAX_SHOT_SIDECAR_BYTES)
+            sidecar.write_bytes(payload)
+
+            report = export_audit.audit_take(folder)
+            self.assertTrue(report['ok'], report)
+            self.assertEqual(report['findings'], [])
+            self.assertEqual(report['takes']['color']['frames_written'], frames)
+
+            # A shot.json larger than the 40 MiB ceiling must still be rejected cleanly.
+            real_stat = Path.stat
+            def oversized_stat(path, *args, **kwargs):
+                st = real_stat(path, *args, **kwargs)
+                if path == sidecar:
+                    return SimpleNamespace(st_size=export_audit.MAX_SHOT_SIDECAR_BYTES + 1, st_mode=st.st_mode)
+                return st
+            with patch.object(Path, 'stat', oversized_stat):
+                rejected = export_audit.audit_take(folder)
+            self.assertFalse(rejected['ok'])
+            self.assertIn('color: missing or unreadable shot.json', rejected['findings'])
 
 
 class ConsoleSocketRetirement(unittest.TestCase):

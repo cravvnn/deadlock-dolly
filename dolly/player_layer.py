@@ -29,6 +29,7 @@ import tempfile
 import threading
 from pathlib import Path
 
+from .export_audit import MAX_SHOT_SIDECAR_BYTES
 from .ffmpeg_color import REC709_FILTER, REC709_OUTPUT_ARGS
 from .runtime import external_program_environment
 
@@ -141,11 +142,11 @@ def reference_frame_count(color_path: Path, fps: int) -> int:
     color_path = Path(color_path)
     sidecar = color_path.parent / "shot.json"
     try:
-        if not color_path.is_file() or not 0 < sidecar.stat().st_size <= 40 * 1024 * 1024:
+        if not color_path.is_file() or not 0 < sidecar.stat().st_size <= MAX_SHOT_SIDECAR_BYTES:
             raise ValueError("missing color take or invalid metadata size")
         with sidecar.open("rb") as source:
-            payload = source.read(40 * 1024 * 1024 + 1)
-        if len(payload) > 40 * 1024 * 1024:
+            payload = source.read(MAX_SHOT_SIDECAR_BYTES + 1)
+        if len(payload) > MAX_SHOT_SIDECAR_BYTES:
             raise ValueError("color metadata exceeds the read budget")
         data = json.loads(payload.decode("utf-8"))
         if not isinstance(data, dict):

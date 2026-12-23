@@ -19,6 +19,7 @@ import tempfile
 from typing import Callable, Mapping, Sequence
 import uuid
 
+from .export_audit import MAX_SHOT_SIDECAR_BYTES
 from .ffmpeg_run import run_ffmpeg, scaled_timeout
 from .file_ops import _atomic_write, _plain_path, replace_retrying
 
@@ -30,11 +31,11 @@ def _movie_sample_windows(video: Path, status: dict, name: str) -> tuple[int, li
     sidecar = video.parent / 'shot.json'
     error = 'Movie audio sample alignment is unavailable; the silent video and source WAV were kept.'
     try:
-        if not _plain_path(sidecar) or sidecar.stat().st_size > 40 * 1024 * 1024:
+        if not _plain_path(sidecar) or sidecar.stat().st_size > MAX_SHOT_SIDECAR_BYTES:
             raise ValueError('unsafe or oversized sample map')
         with sidecar.open('rb') as stream:
-            raw = stream.read(40 * 1024 * 1024 + 1)
-        if len(raw) > 40 * 1024 * 1024:
+            raw = stream.read(MAX_SHOT_SIDECAR_BYTES + 1)
+        if len(raw) > MAX_SHOT_SIDECAR_BYTES:
             raise ValueError('sample map exceeds the read budget')
         data = json.loads(raw.decode('utf-8'))
         frames = status.get('frames_written')
