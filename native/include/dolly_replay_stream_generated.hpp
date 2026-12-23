@@ -39,6 +39,7 @@ inline const EngineProfile kEngineProfiles[] = {
     {"3047f41bf4b2a6b4428f2e2404944f754b6825ecce161c5ed05e216029011b61", 0x907000, 0x4d9ed8, 0x20, 0x28, 0x5281f8, 0x528278, 0x8, 0x10, 0x1f8, 0x224, 0x2c950, 0x30, kEngineProof0, sizeof(kEngineProof0)},
     {"065580e4769a54051e00f078954a6add25a8061ba382eb6151392bc79eda240a", 0x907000, 0x4d9ed8, 0x20, 0x28, 0x528238, 0x5282b8, 0x8, 0x10, 0x1f8, 0x224, 0x2c950, 0x30, kEngineProof0, sizeof(kEngineProof0)},
     {"065580e4769a54051e00f078954a6add25a8061ba382eb6151392bc79eda240a", 0x907000, 0x4d9ed8, 0x20, 0x28, 0x528238, 0x5282b8, 0x8, 0x10, 0x1f8, 0x224, 0x2c950, 0x30, kEngineProof0, sizeof(kEngineProof0)},
+    {"fd3cca1b1a057f4768180e3a338a7f333c23473260c440c56f797d73310dbc04", 0x907000, 0x4d9ed8, 0x20, 0x28, 0x528238, 0x5282b8, 0x8, 0x10, 0x1f8, 0x224, 0x2c950, 0x30, kEngineProof0, sizeof(kEngineProof0)},
 };
-inline constexpr std::size_t kEngineProfileCount = 9;
+inline constexpr std::size_t kEngineProfileCount = 10;
 } // namespace dolly::replay_stream

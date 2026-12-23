@@ -3,14 +3,14 @@
   "reviewed": "2026-12-22",
   "modules": {
     "client": {
-      "profile": "deadlock-2026-12-22-6940-complete.json",
+      "profile": "deadlock-2026-12-22-6942-complete.json",
       "section": "client",
       "hash_key": "client_sha256",
       "size_key": "size_of_image",
       "path": "citadel/bin/win64/client.dll"
     },
     "tier0": {
-      "profile": "deadlock-2026-12-22-6940-complete.json",
+      "profile": "deadlock-2026-12-22-6942-complete.json",
       "section": "tier0",
       "hash_key": "sha256",
       "size_key": "size_of_image",
@@ -67,8 +67,8 @@
         "kind": "rva",
         "value": "0x40e92b0",
         "rip_reference": {
-          "rva": "0x1cd38b3",
-          "bytes": "488935f6594102"
+          "rva": "0x1cd3923",
+          "bytes": "48893586594102"
         }
       },
       "INTRO_VTABLE": {
@@ -91,14 +91,14 @@
             "sha256": "c6ec5248e3bc366a5827675b6f62e01fce0ee97f0ed0bfd67e581501275c90f5"
           },
           {
-            "rva": "0x1f1f520",
+            "rva": "0x1f1f590",
             "size": 266,
-            "sha256": "f0ef795a6c5e7c8f70cf030b26b1086d3e085ffb674b04de3430919595f26745"
+            "sha256": "b77fa61111b30cf5d2ae8a4ec38579fd5b2ed9cd502f61bb6013a5daa05084bf"
           },
           {
             "rva": "0x6634ee",
             "size": 51,
-            "sha256": "0151f4b0d75b34a361d0d742b466d173f9cc3a6c74b74bcd9fbddb99ea803110"
+            "sha256": "1a5ed3c57990bf56cd07f0c3472ed4d41145d54df4d9453fd373b0d2ba7ab98f"
           },
           {
             "rva": "0x67a870",
@@ -111,34 +111,34 @@
             "sha256": "3b799ffd9ac2664a311f70c1f8c3a522e941d16d7b00a343525b44c843b45a12"
           },
           {
-            "rva": "0x1cd3855",
+            "rva": "0x1cd38c5",
             "size": 101,
-            "sha256": "f014303901a99072fbcf512313f3fac041149ea602e97e3ed3e260867de3d56d"
+            "sha256": "a64b7c3ce66c64cb44ba13627143db4824f53be8d43a63d195228fc956d26db3"
           },
           {
-            "rva": "0x1cf1120",
+            "rva": "0x1cf1190",
             "size": 230,
-            "sha256": "2dfd5b692b4b70baee9de6b2dfa80420501beb9d9ae16bccd89759f785cffda6"
+            "sha256": "9c93cdf279371832e763a86e100a959ca270a3493bf8e99671bc28e5e674b328"
           },
           {
-            "rva": "0x1d1840e",
+            "rva": "0x1d1847e",
             "size": 465,
-            "sha256": "cb90b7775f6fc321d65676374fb739f0f48719324e6c4e0522ad689d2bb35efc"
+            "sha256": "bdade21dd3849cb0246d28763f1fcff6d12e8646c9425d85bed6775709b39dfe"
           },
           {
-            "rva": "0x1d00040",
+            "rva": "0x1d000b0",
             "size": 66,
             "sha256": "7cdeb61d37feca0a9ba3cb7d59313901e0d0871670a39ce8b917b9b9a9f02f73"
           },
           {
-            "rva": "0x1cdbdc0",
+            "rva": "0x1cdbe30",
             "size": 554,
-            "sha256": "00b9cc106097a69276aeff1fbf0edfb928849b1826ff0c7fca2bdb4a456b9b8f"
+            "sha256": "0ca53eaddf946401a45a7d4d769e1b96fb0323efdfa420f4254467b4362c6e4d"
           },
           {
-            "rva": "0x1d11182",
+            "rva": "0x1d111f2",
             "size": 12,
-            "sha256": "4b81ff3965b564a821635307b6de5fef98e7cbaa2206f3953a63d48b9d4a0c53"
+            "sha256": "3f4ea9183d2ab553f36a5b38291c34ede7b29a8ef97da9b065053d929184b4de"
           }
         ]
       },
@@ -234,57 +234,57 @@
           {
             "rva": "0x68bd70",
             "size": 685,
-            "sha256": "44f645b73297d13afb55bcd851618dc9be56d1d79a0e584a796f12cb02af65ad"
+            "sha256": "0d0c1132483b84c4900f36f1c1a3ce9daed4d6750c23d5c823da1e7a15d43c68"
           },
           {
             "rva": "0x663d70",
             "size": 181,
-            "sha256": "407f08f439da65fdc5fe7f26d4703fb81abd61ddf215b301c6d9dd4c87093eda"
+            "sha256": "d84cc4f1503bbfb4b8db752a12661227ce029463362890a2a71cfb661448b328"
           },
           {
-            "rva": "0x1a266a0",
+            "rva": "0x1a26710",
             "size": 261,
             "sha256": "8cf35733f23987bae0ebb26f0c19ff26e8078831bfa157a58c5d5e52d515216f"
           },
           {
-            "rva": "0x1a3b6c0",
+            "rva": "0x1a3b730",
             "size": 5,
             "sha256": "65040a475cbc284b30a6717ac7b2100df0a76073a263841fe754d2e27c2de90f"
           },
           {
-            "rva": "0x1a3f7e0",
+            "rva": "0x1a3f850",
             "size": 6,
             "sha256": "227707a7be321c721db4b8a5f987779e948f14b9d2ca4874596398e76ef852d6"
           },
           {
-            "rva": "0x1d323f0",
+            "rva": "0x1d32460",
             "size": 1642,
-            "sha256": "72f0ae73a12f83351d1dc5da76099f84bb04bb0f6d3120f1ca077ed9691921a8"
+            "sha256": "2b20ab674a61d7507df6673313bda712575030f1c57aafa05915a47fc6608b00"
           },
           {
-            "rva": "0x1acaa50",
+            "rva": "0x1acaac0",
             "size": 88,
             "sha256": "ab72639d18a9838c2721bda5ce47534e953ee71d6c8096dbc7bec3f24142c0df"
           },
           {
-            "rva": "0x1cddc70",
+            "rva": "0x1cddce0",
             "size": 17,
             "sha256": "657baaded36fede444f2469581ab84e85e5c4b449d93828323dc479b091763b7"
           },
           {
-            "rva": "0x1d11a67",
+            "rva": "0x1d11ad7",
             "size": 112,
-            "sha256": "626e364c39d976b0e171ed90241d361264fc387bb1f81ae35194c3c414d8fbd6"
+            "sha256": "efbc6a3cd72cbe27d5d683537c12dd410742e643fb3b3ce2969840c0062fc631"
           },
           {
-            "rva": "0x1cda3d0",
+            "rva": "0x1cda440",
             "size": 91,
-            "sha256": "56bcb03612abca7663584c2e8d279d6413c035d3e8c55e5bcaf9c9f2be40ca44"
+            "sha256": "904a3408334b3a3bbbe18810c85d375efe079813318188e5dd155318848d80ad"
           },
           {
-            "rva": "0x1cebb50",
+            "rva": "0x1cebbc0",
             "size": 118,
-            "sha256": "c9ac6b7e1f73f9b08388edc4c9a6672e7773f7e4abb4fc9fe7b83673a0453542"
+            "sha256": "3c188d29ab3089a0e37d4f775f6ec786b4f365203501890b49a50839dc2af757"
           }
         ]
       },
@@ -335,15 +335,15 @@
       "MINIMAP_UPDATE": {
         "module": "client",
         "kind": "rva",
-        "value": "0x1f71b20"
+        "value": "0x1f71b90"
       },
       "MINIMAP_CALLERS": {
         "module": "client",
         "kind": "rvas",
         "value": [
-          "0x1f58680",
-          "0x1f58728",
-          "0x1f58d84"
+          "0x1f586f0",
+          "0x1f58798",
+          "0x1f58df4"
         ]
       },
       "MINIMAP_VTABLE": {
@@ -364,13 +364,13 @@
       "MINIMAP_UPDATE_PREFIX": {
         "module": "client",
         "kind": "bytes",
-        "value": "488bc45553564154415541564157488d68a84881ec20010000448b0530c03102",
+        "value": "488bc45553564154415541564157488d68a84881ec20010000448b05c0bf3102",
         "at": "MINIMAP_UPDATE"
       },
       "MINIMAP_RANGE_READ": {
         "module": "client",
         "kind": "rva",
-        "value": "0x1f71d93"
+        "value": "0x1f71e03"
       },
       "MINIMAP_RANGE_READ_BYTES": {
         "module": "client",
@@ -383,22 +383,22 @@
         "kind": "spans",
         "value": [
           {
-            "rva": "0x1f71b20",
+            "rva": "0x1f71b90",
             "size": 6420,
-            "sha256": "8801fcc492e62623aa552201081c920c171f65d02f685f30f967c67644aada86"
+            "sha256": "4cd8a7837c671352f9b28d5f066f0f281ad22dab357c6a5e6edb8b5940be6ac0"
           },
           {
-            "rva": "0x1f5b9e0",
+            "rva": "0x1f5ba50",
             "size": 6381,
-            "sha256": "38aa5a89c1fcf38e6ad8715ef8cd67939d6db9a82e24f32adcb257acb7243f46"
+            "sha256": "4adda0f5d7032f5f857a834ad5aefcb2e1a1ce3e559ef29f0e1bfe6e5b52e214"
           },
           {
-            "rva": "0x1f585f0",
+            "rva": "0x1f58660",
             "size": 312,
             "sha256": "89a85c01ba10840c5e6c6cab5527d4c05cf3c6057116baca8da559f472f66b05"
           },
           {
-            "rva": "0x1f58cd0",
+            "rva": "0x1f58d40",
             "size": 227,
             "sha256": "d737e27526aa321bf4c7470d44c033e93000f909a372a0fb66d9ed8c88e4c0b9"
           }
@@ -417,22 +417,22 @@
           {
             "rva": "0x9ee20",
             "size": 3430,
-            "sha256": "f02daf6960d8c9ca21acb1deb972143d761812bfee90968472718aa206c75fd2"
+            "sha256": "43333af65a4642da65391f751c18148d4d09f7c5f2103a69ab3aad07a3224210"
           },
           {
             "rva": "0xa06f0",
             "size": 166,
-            "sha256": "3107f59c870d13d58f92585f90f8c3b94e3a6dc73e486be91e946d24c684edd7"
+            "sha256": "2c1683193287d4ccfa18a50108eeb4b4c534b9547fcd70e771e7401c096bf6dc"
           },
           {
             "rva": "0x263110",
             "size": 115,
-            "sha256": "0b1d5c6d0453a08d14f0e5a554e27304c5b5c8d1e599fc97f64e35c0d3e87a89"
+            "sha256": "7254408267f491b7fb4ca4acb4a191d64661ab971834b76492a52bef1d1ff132"
           },
           {
-            "rva": "0x260bf10",
+            "rva": "0x260bf80",
             "size": 129,
-            "sha256": "750f016aceee9f1c16b88bf6350a7e0da9435667cc75f81b87dde5ee41308594"
+            "sha256": "42d14c8aa75727746d38cc2972d800faa84e4800ba53654cbe99fb8dafb904e9"
           },
           {
             "rva": "0x286770",
@@ -487,17 +487,17 @@
           {
             "rva": "0x1cd4d0",
             "size": 174,
-            "sha256": "d324ca981a954473009880586480a63cef9e17424b7be17ff9af1e658d49649e"
+            "sha256": "432c45749b6f611733e6a3fd010d9faf1677b239dde6cc3ca9051d8f0d683dfa"
           },
           {
-            "rva": "0x1d1d100",
+            "rva": "0x1d1d170",
             "size": 803,
-            "sha256": "3bace7d3adf317f0a708daf58429f1eae89335e6449b48706f890c9090cf206f"
+            "sha256": "74cbc974ff3d99af65641f79d14e6e922237ebd12f9a5c59428e1d286ba8792f"
           },
           {
-            "rva": "0x1cfdba0",
+            "rva": "0x1cfdc10",
             "size": 47,
-            "sha256": "55c0781896d9495103fc495e0705521425b789de506f165de4512af56842c0cd"
+            "sha256": "eb87a4a4a49e2377d741c442a1b1ae05f8d6dbd2e21382131ed135c7506c86b4"
           }
         ]
       },
@@ -556,9 +556,9 @@
         "kind": "spans",
         "value": [
           {
-            "rva": "0x1834d20",
+            "rva": "0x1834d90",
             "size": 121,
-            "sha256": "13de58472e01c02fb670f83dcd1e40884021c3ad4813de11d2312051bafa03a8"
+            "sha256": "350323ac33076c0d598d72573c1722b075380112fb7999395f2676a6702145da"
           },
           {
             "rva": "0x913f20",
@@ -594,17 +594,17 @@
           {
             "rva": "0xa24980",
             "size": 33,
-            "sha256": "8515c166826b1444dd9a5e36d5a424e9211dc3dcc91f412b0149925d312e2b15"
+            "sha256": "8801ed0a514379c3d50045f07ed04fa4ba231fd3238797f7b2ae6b8ba5191b2a"
           },
           {
-            "rva": "0x1834d00",
+            "rva": "0x1834d70",
             "size": 23,
-            "sha256": "70ec3dbe09dc1e6bfd7bd9ed864a74d3ba6d47019e158e499e5622589e448053"
+            "sha256": "f72e279fad3e7a859ad95a65e310f77712165c7aeeb09ef4b090712f4a1904a0"
           },
           {
             "rva": "0x6309b0",
             "size": 252,
-            "sha256": "996fdd7720b208f61958e2fd4dd992287cf99aa700ac5f66e01255020159bf35"
+            "sha256": "a92c5836dab15d9a5a51bc98e5f77c9eed89e57477c41d60e4ec7a8a14282405"
           },
           {
             "rva": "0x8c46e0",
@@ -622,12 +622,12 @@
             "sha256": "e20f34af14ca08b3832563ebb1aa9e7458d3cd68ce80475141a8dfe4bb582dcd"
           },
           {
-            "rva": "0x1d6edd0",
+            "rva": "0x1d6ee40",
             "size": 297,
-            "sha256": "00899621939f984c8831d710af596fbad6bd2ad268cc50542111e0c2c37d4551"
+            "sha256": "d6c61d5287ed669a62cf87f006e608f3c78ac70fff14f03637b3b148e22a6a0d"
           },
           {
-            "rva": "0x1d6f420",
+            "rva": "0x1d6f490",
             "size": 65,
             "sha256": "df410f2d99b103f8361eed5acaa5be48b48d8794bc7602a507e1b03efd0eee28"
           },
@@ -647,7 +647,7 @@
             "sha256": "e18aacce29affcdddaa5f641ac1ec12552e0fe9d066e6408941b1792818b8619"
           },
           {
-            "rva": "0x161d626",
+            "rva": "0x161d696",
             "size": 3,
             "sha256": "e18aacce29affcdddaa5f641ac1ec12552e0fe9d066e6408941b1792818b8619"
           },
@@ -664,7 +664,7 @@
           {
             "rva": "0x902270",
             "size": 381,
-            "sha256": "4c26efe9612c77b3963826721d42f877650c72c20509dc10422203194ce81f3a"
+            "sha256": "089fd8abcabb99c772f1fbe9be1997a4bfdcad8f2c904cd9ef09a649d0db825f"
           }
         ]
       },
@@ -734,7 +734,7 @@
       "PLAYER_PREDICATE": {
         "kind": "rva",
         "module": "client",
-        "value": "0x180e480"
+        "value": "0x180e4f0"
       },
       "PLAYER_DATA_PREDICATE": {
         "kind": "rva",
@@ -834,7 +834,7 @@
       "INITIALIZER": {
         "kind": "rva",
         "module": "client",
-        "value": "0x2255480"
+        "value": "0x22554f0"
       },
       "ENTITY_VTABLE": {
         "kind": "rva",
@@ -872,7 +872,7 @@
           "bytes": "488b89980e0000488b0148ffa000010000"
         }
       ],
-      "evidence": "6940 unique named m_pObserverServices record (0x3550890) and both unchanged typed getters (0x8c46e0/0x8c4700) independently retain 0xe98."
+      "evidence": "6942 unique named m_pObserverServices record (0x3550890) and both unchanged typed getters (0x8c46e0/0x8c4700) independently retain 0xe98."
     }
   },
   "attach_fields": [
@@ -1665,6 +1665,83 @@
           "rva": "0x65c780",
           "t": 9,
           "p": "b:c23c 11:9bf028 27:25f228 3a:32f93d"
+        }
+      ]
+    },
+    {
+      "build": "6942",
+      "profile": "deadlock-2026-12-22-6942-complete.json",
+      "values": {
+        "image_size": "0x4654000",
+        "rig": "0x3a58ba0",
+        "manager": "0x3a57170",
+        "manager_table": "0x28eb830",
+        "camera_table": "0x28f31c8",
+        "controller_table": "0x2951a10",
+        "entity_list": "0x37c1828",
+        "observer_table": "0x28ced40",
+        "services_table": "0x2953820",
+        "pawn_table": "0x28db980",
+        "observer_services_offset": "0xe98",
+        "controller": "0x4081948",
+        "observer_base": "0x2d623d8",
+        "composition": "0x69c5c0",
+        "blend": "0x6b34d0",
+        "blend_caller": "0x69c7ec",
+        "local_player_table": "0x28db980"
+      },
+      "schema_field": "C_BasePlayerPawn.m_pObserverServices",
+      "evidence": "6942 reviewed complete/scoped Follow composition, blend, helper, manager and named registration consumers. Named RTTI/global mappings and unchanged typed observer-services getters agree.",
+      "spans": [
+        {
+          "rva": "0x69c5c0",
+          "t": 1,
+          "p": "72:9ae1be 7f:7dfdbe b9:635e4b c2:6e100c 101:03110c 10c:50c13b 111:9ba0be 124:f8d8ce 148:74c3 167:55c3 174:50f00a 17e:4ef00a 194:c0ef0a 1ba:a2ef0a 1fb:c1c2 20e:aec2 228:e46c 276:966c 2ea:12fca2 2f6:06553d 311:4b7d 31d:dfc33b 341:6bd5d7 3dd:5fc7 3f9:03c33b 40e:9ed4d7 43b:c1c23b 446:66d4d7 482:27 48e:8e5a4b 4a4:600d0c 4b7:d50c0c 4c6:56d5ce 522:ea69 566:d6a525 57d:6f5b2b 58c:f0c42a 59d:670c0c 5b1:6bd4ce 601:270b0c 614:f868"
+        },
+        {
+          "rva": "0x6a8a80",
+          "t": 2,
+          "p": "1e:06013b 3a:12dc2d 45:c7f9a1 58:be37 68:a4c218 8c:a0003b 91:5bdcbd 98:a4003b a3:49dcbd aa:a2003b b5:37dcbd bc:a8003b d5:9f003b e6:9e003b 114:a0003b 120:84003b 12c:68003b 143:a1003b 14f:85003b 15b:69003b 172:b2003b 18f:158c11 24c:c826 265:c7534a 2a2:b72b 2d1:ab94 309:c30f 339:930f 377:750f 37f:fa3a 394:e893 3e7:054a0b 445:2b480b 45f:11480b 479:d3a5 488:c4b0 49e:9e98 4b1:9bb0"
+        },
+        {
+          "rva": "0x69cc30",
+          "t": 3,
+          "p": "49:138119 71:3b7a22 80:dc8019 bf:ed7922 c8:f8090c e9:ab0a0c f5:270a0c 103:a9d2ce 115:5fc33a 122:0ae6f3 13f:9d0ac3 157:3d0a0c 163:b9090c 16e:3ed2ce 19d:3fba3b 1c1:7b99be 1f4:a866"
+        },
+        {
+          "rva": "0x6b34d0",
+          "t": 0,
+          "p": "1f:958209 3a:0a8209 53:698209 6a:b6a10a 78:d48109 8d:9f21 95:1f8209 a0:1c8209 b5:8f8109 be:8e8109 e2:4a21 ea:ca8109 f5:c78109 10c:388109 116:368109 141:8b24 1b4:78f1cc 1c6:66f1cc 1d6:56f1cc 1e9:f350bb 1fb:4186bb 20b:9186bb"
+        },
+        {
+          "rva": "0x6b5700",
+          "t": 4,
+          "p": "21:eb65bb"
+        },
+        {
+          "rva": "0x695aa0",
+          "t": 5,
+          "p": "21:ab62bd"
+        },
+        {
+          "rva": "0x6a73e0",
+          "t": 6,
+          "p": "13:61430a 22:da133b 28:54430a 41:63430a 4d:5f430a 60:2cf3bd 72:da73 84:c873 8b:21153b 90:fcf2bd 97:05153b 9f:edf2bd a6:e6143b ae:def2bd c0:8c73 c7:65133b cc:c0f2bd 102:42a311 197:356b4a 1a1:2b6b4a 1aa:fa410a 1d4:70a211 254:f855 260:e4a111 2ef:5d45 2fb:49a111 36f:0d42 3e7:c540"
+        },
+        {
+          "rva": "0x6c3db0",
+          "t": 7,
+          "p": "e:cefbf2 7c:f8d90f f7:e50e17 11b:c10e17 140:5c8330 14a:82de13 159:73de13 163:79faf2 16a:c505 1a6:769709 1b2:3a 1c4:b8d3 1d6:a6d3 1e8:94d3 1ef:d54b39 201:0bd7fd 20d:ffd6fd 219:f3d6fd 227:cdd505 294:88efb9 29b:c954a0 2a7:1527bc 2bf:9d10 2c7:9d7608 2d4:007708 2dd:ff7608 2f0:7c7608 31b:1133 328:149f 333:d93e 33b:c13d 358:e480bc 370:ac42 378:14"
+        },
+        {
+          "rva": "0x663d70",
+          "t": 8,
+          "p": "16:e6333f 1d:70 23:d99dc2 30:44343f 3e:de46a6 81:f3333f 86:1e45ff 8c:e7333f 97:7589 9e:ce0806 a3:fd48ff aa:ca333f af:8944ff"
+        },
+        {
+          "rva": "0x65c780",
+          "t": 9,
+          "p": "a:b2c23c 11:9bf028 27:25f228 3a:a2f93d"
         }
       ]
     }

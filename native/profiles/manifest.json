@@ -8,7 +8,7 @@
     "citadel/bin/win64/client.dll": {
       "role": "client",
       "reviewed_utc": "2026-12-22",
-      "latest_timestamp": 1797979897,
+      "latest_timestamp": 1797984275,
       "accepted": [
         "79958cfe648bf4d5babdc6edcbc43a222e44b70a0c62824b0f5e4635d06daa87",
         "c0e68c05a4270f2dc35127465f9a45b508a9687a80c2872066a508a01c3f6380",
@@ -18,11 +18,12 @@
         "64f021e1dbead528f175ee20504493d6788c31566e536c9e2df93ef4942a940d",
         "aec678c43835313cc048d4079173c580f358b3ec5449745ec44c7a4a8d71c4a3",
         "d51d3ae1b8959c2fd33b28d0b86743b98ea71265b2b4c75f352fc2bdb5604443",
-        "ef72c5bc46958671e8c7d60aab4e62131f676071167db64aa2cbca6ed71ca7cc"
+        "ef72c5bc46958671e8c7d60aab4e62131f676071167db64aa2cbca6ed71ca7cc",
+        "6e6ebc465ca36057ff7e45504c7c263bcd7447b9cf26903c5df4b2f4900d09ec"
       ],
       "feature_pins": {
         "automatic preload": [
-          "ef72c5bc46958671e8c7d60aab4e62131f676071167db64aa2cbca6ed71ca7cc"
+          "6e6ebc465ca36057ff7e45504c7c263bcd7447b9cf26903c5df4b2f4900d09ec"
         ]
       },
       "review_basis": " Build6861: complete/scoped camera consumers, named observer/schema and indexed global/minimap references; changed stock call slots reviewed separately."
@@ -30,14 +31,15 @@
     "bin/win64/engine2.dll": {
       "role": "engine",
       "reviewed_utc": "2026-12-22",
-      "latest_timestamp": 1797857839,
+      "latest_timestamp": 1797983143,
       "accepted": [
         "b229deb4240fe5cf5ea5a21fc00e462b9a848bf0c7052e078c9a2bf9f4ce6b9b",
         "529f1916552d1b8d608a49f48beed6c14dcd7097306e4c1909e9c7cdcf83fc62",
         "eabdb5ddfd809a772ef5623247780eba87ccbaca52c94ede56903759832f8790",
         "35d9a994855149d0803cd7b382ab34d3cb4b0a443a799ebf0dcc602bb5d4fd9d",
         "3047f41bf4b2a6b4428f2e2404944f754b6825ecce161c5ed05e216029011b61",
-        "065580e4769a54051e00f078954a6add25a8061ba382eb6151392bc79eda240a"
+        "065580e4769a54051e00f078954a6add25a8061ba382eb6151392bc79eda240a",
+        "fd3cca1b1a057f4768180e3a338a7f333c23473260c440c56f797d73310dbc04"
       ],
       "review_basis": " Build6861: named getters, objects and movie-recorder layouts reviewed independently."
     },
@@ -62,13 +64,14 @@
     },
     "bin/win64/soundsystem.dll": {
       "role": "soundsystem",
-      "reviewed_utc": "2026-12-10",
-      "latest_timestamp": 1796918471,
+      "reviewed_utc": "2026-12-22",
+      "latest_timestamp": 1797983112,
       "accepted": [
         "5f01b91485f67c980235054c8e1e517b04e34fb53491f26100c8e1c743dd0ba0",
         "4b21d619383dc1e6220bce245861de4f54c2902987d4096074c6cca36cb8801d",
         "a1a516ce5bb50167a7f259589eea5c6f824de5688e86433a9c170af5f691a488",
-        "ee98438bc7bd0b4a0e0a8789b4a21c565211240e0dde9e851da6d668303d399a"
+        "ee98438bc7bd0b4a0e0a8789b4a21c565211240e0dde9e851da6d668303d399a",
+        "b456ff18c41517798e3f5e5c4f0928a67ec70fff3a89861ed2cd94afd469d0e5"
       ]
     },
     "bin/win64/resourcesystem.dll": {
@@ -108,6 +111,8 @@
     "deadlock-2026-12-11-6913-complete.json",
     "deadlock-2026-12-19-6915-complete.json",
     "deadlock-2026-12-22-6938-complete.json",
-    "deadlock-2026-12-22-6940-complete.json"
+    "deadlock-2026-12-22-6940-complete.json",
+    "deadlock-2026-12-22-6942-complete.json",
+    "soundsystem-2026-12-22-6942.json"
   ]
 }

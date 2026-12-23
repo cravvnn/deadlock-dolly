@@ -25,6 +25,92 @@ new `native/profiles/deadlock-*-complete.json`, re-run
 `tools/generate_compatibility.py`, and confirm `check_game_update.py` returns
 `0` before building a release.
 
+## December 22 build 6942 review
+
+Build 6942 (VersionDate Dec 22 2026 16:10:08, SourceRevision 11364592, Steam
+buildid 27611886) updates four reviewed binaries: `client.dll` (`6e6ebc46...`,
+same `SizeOfImage` `0x4654000`, file size `62400152`), `engine2.dll`
+(`fd3cca1b...`, same `SizeOfImage` `0x907000`), `soundsystem.dll` (`b456ff18...`,
+`SizeOfImage` grew from `0x6c0000` to `0x6c1000`, first audio update since build
+6905), `server.dll` (`c8f5dd38...`, same `SizeOfImage` `0x4c0c000`), and Steam
+depot manifests (`1422451: 852884229411860437`,
+`1422452: 8919382337987260665`, `1422456: 2299950959433328922`). `tier0.dll`
+(`f5567818...`), `scenesystem.dll`, `resourcesystem.dll`, `rendersystemdx11.dll`,
+`meshsystem.dll`, `filesystem_stdio.dll`, stock `gameinfo.gi` (`sha1
+4035ec91...`), `cfg/video_defaults_0..3.txt` + `cfg/video_version.txt`, and
+Stock Panorama UI (`pak01_dir.vpk`) are byte-identical to builds 6938/6940.
+
+The 6942 `client.dll` was relocated directly against the retained 6915 image by
+aligned `.pdata` function mapping with masked whole-span verification: every
+reviewed `.text` function below `~0xf00000` kept its build 6940 RVA while every
+reviewed `.text` function above `~0x1000000` shifted uniformly `+0x70`. Camera
+wrapper `0x1adfa70`, matrix `0x1ad9470`, producer `0x68bd70`, globals pointer
+`0x35f3990`, and the unique named `m_pObserverServices` record (`0x3550890`;
+getters `0x8c46e0`/`0x8c4700`, still `0xe98`) were verified.
+`ReplayCamera.HUD_TAKEOVER_COUNT` remains `0x29c` across all four HUD spans
+(`0x1cddce0`, `0x1d11ad7`, `0x1cda440`, `0x1cebbc0`). All 17 named RTTI vtables,
+`Preload.MANAGER` (`0x34ed870`), Follow ConVar refs (`ENABLED_REF` `0x3a58ba0`,
+`REFS` `0x3a58bb0..0x3a58cb0`, `FOLLOW_AIM_REF` `0x3a588f0`), `OWN_HEALTH_REF`
+(`0x40e8ff8`), and all 10 Follow anchor spans (`0x69c5c0`, `0x6a8a80`, ...,
+`PLAYER_PAWN_VTABLE` `0x28db980`) kept their 6940 RVAs and were verified.
+Minimap contracts (`MINIMAP_UPDATE` `0x1f71b90` len `6420`, `MINIMAP_RANGE_READ`
+`0x1f71e03`, `MINIMAP_CALLERS` `0x1f586f0`/`0x1f58798`/`0x1f58df4`,
+`MINIMAP_INIT` `0x1f5ba50`), `AttachRuntime.INITIALIZER` (`0x22554f0`),
+gameplay-effects filter (`0x350ce40`, `0x953400`, `0x962af5`, `0x6708b0`,
+`0x6d83ef`), confetti particle table (manager `0x18a38b0`, create `0xce5040`,
+release `0xd1d300`, destroy `0xd1d4a0`, set_control_point `0xce59a0`, set_color
+`0xd0e490`), Scene Sandbox light/shadow normalizers (`0x23A0D30`, `0x6F1250`,
+`0x6F0A70`), and the fog volume profile pin were relocated and verified.
+
+The 6942 `engine2.dll` (`0x907000`) retains every reviewed primary RTTI vtable
+(`CEngineClient` `0x4e4820`, `CDemoPlayer` `0x4d9ed8`, `CDemoFile` `0x4da030`,
+`CNetworkClientService` `0x521de8`), all 12 accessors, globals, `EngineLayout`
+(`kEngine6938Layout`), `engine.replay_stream` (`CDiskDemoBuffer` `0x528238`,
+`CRealMemoryDemoBuffer` `0x5282b8`, `read_header_fn` `0x2c950` 1604-byte
+masked-equal body and 89 proof bytes, `CDemoPlayer` slot 24 `0x2c790`),
+`CMovieRecorder` tables/getters (`0x4f8bd0`/`0x4f8c60`, `host_framerate`
+`0x8b5fc8`, `recorder` `0x5bb750`, `float_accessor` `0x3b8f0`, getters
+`0xfdac0`/`0xfdad0`/`0xff8cc`), and dynamic `ApplyClockDrift` (`0x67010`) at
+their exact build 6938 RVAs.
+
+The 6942 `soundsystem.dll` (`0x6c1000`) was audited against the retained
+6905/6915 binary: all five audio owners (`voice_start` `0x96180`, `voice_stop`
+`0x98370`, `voice_map_remove` `0x7bc40`, `vmix_start` `0x1a58a0` `+0x700`,
+`event_name` `0x1bdbc0` `+0x6e0`) passed unique full `.pdata` masked-equality
+checks, and all five RIP-relative voice-table loads agree 5/5 on `0x658fc0`
+(`+0x40` from 6905's `0x658f80`). `soundsystem-2026-12-22-6942.json`,
+`dolly_sound_compat_generated.hpp`, and `bridge_win.cpp` (`exact_sound_profile`
+and `install_movie_audio`) were updated and verified offline by running
+`sound_compat_tests` directly against the real 6942 `soundsystem.dll` `.text`
+section in both exact and fallback modes.
+
+The 6942 `server.dll` (`0x4c0c000`) relocated its unique RTTI
+`CCitadelGameConfiguration` secondary (+8) vtable to `0x2d15288` with slots
+`0xa911b4`/`0xa911c0`/`0xa8c850` and all three complete `.pdata` method bodies
+(`0xa87400` len 59, `0xa87480` len 56, `0xa8c850` len 298) masked-equal against
+6915. The static-CRT cvar unlocker (`server.dll` sha256 `8e4e91aa...`, `320000`
+bytes) was rebuilt for exact build 6942 `server.dll` + unchanged 6938/6940
+`tier0.dll` (keeping builds 6938 and 6940 accepted alongside 6942, `kSlots6938`,
+and `DollySafeGetConVarData` bounds checking) and passed all 3 unlocker CTest
+suites, 6940 predecessor-mutant rejection, and PE export/import/Tier0 audits.
+
+Offline and live verification on build 6942 passed: `generate_compatibility.py
+--verify-game-dir` and `check_game_update.py` exit `0`; `DollyNative.dll`
+rebuilt with 89/89 native CTests passing (plus real 6942 `soundsystem.dll`
+snapshot verification in `sound_compat_tests`); targeted Python suites and TLA+
+checks passed; live Stage Midtown verified `unlocker_ready=True`, hidden CVar
+queries via `cvar_unhide`, advancing frames (`5550 -> 5701`),
+`camera_core`/`camera_effects`/`follow_anchor`/`confetti` ready,
+`movie_audio_marker='pcm-sample-map-v1'` confirming the new build 6942
+`engine2.dll` + `soundsystem.dll` audio pairing, Scene Sandbox
+`world_ready=True` (`last_error=0`, `ticks=5700`), Native Camera arm/release,
+DX11 HDR tap probe, clean quit (`code 0`), and byte-exact `gameinfo.gi`
+restoration; live Fast Replay (`155670384.dem`) verified `unlocker_ready=True`,
+`fast=True`, `movie_audio_marker='pcm-sample-map-v1'`, attach schema offsets,
+12-player roster, Apply Follow (`id=1`), unpause (`tick 706 -> 799`), pause,
+exact timeline scrub (`799 -> 1439`), byte-exact `gameinfo.gi` restoration, and
+zero leftover processes or overlays.
+
 ## December 22 build 6940 review
 
 Build 6940 (VersionDate Dec 22 2026 14:56:05, SourceRevision 11364394, Steam

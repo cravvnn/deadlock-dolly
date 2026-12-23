@@ -13,17 +13,17 @@ import re
 from generate_profile import Image, ProfileError, ROOT, build_signature, resolve_game_dir
 
 LEGACY_PROFILE = ROOT / "native/profiles/soundsystem-2026-09-09.json"
-PROFILE = ROOT / "native/profiles/soundsystem-2026-12-10-6905.json"
+PROFILE = ROOT / "native/profiles/soundsystem-2026-12-22-6942.json"
 RECENT_PROFILE = ROOT / "native/profiles/soundsystem-2026-11-05-6853.json"
 PREVIOUS_PROFILE = ROOT / "native/profiles/soundsystem-2026-10-20-6801.json"
 HEADER = ROOT / "native/src/dolly_sound_compat_generated.hpp"
-REVIEWED_HASH = "ee98438bc7bd0b4a0e0a8789b4a21c565211240e0dde9e851da6d668303d399a"
-REVIEWED_VOICE_TABLE = 0x658f80
-ANCHORS = (('voice_start', 614784, 283, 14), ('voice_stop', 623472, 285, 13), ('voice_map_remove', 506944, 286, 20), ('vmix_start', 1724832, 288, 14), ('event_name', 1823968, 91, 6))
+REVIEWED_HASH = "b456ff18c41517798e3f5e5c4f0928a67ec70fff3a89861ed2cd94afd469d0e5"
+REVIEWED_VOICE_TABLE = 0x658fc0
+ANCHORS = (('voice_start', 614784, 283, 14), ('voice_stop', 623472, 285, 13), ('voice_map_remove', 506944, 286, 20), ('vmix_start', 1726624, 288, 14), ('event_name', 1825728, 91, 6))
 
 
 def build_sound_profile(image):
-    if image.sha256 != REVIEWED_HASH or image.image_size != 0x6c0000:
+    if image.sha256 != REVIEWED_HASH or image.image_size != 0x6c1000:
         raise ProfileError("Audio signatures require the exact reviewed soundsystem.dll; re-review changed code first")
     import capstone
     md = capstone.Cs(capstone.CS_ARCH_X86, capstone.CS_MODE_64)
@@ -52,9 +52,9 @@ def build_sound_profile(image):
     return dict(sha256=image.sha256, image_size=image.image_size, voice_table=REVIEWED_VOICE_TABLE,
                 voice_map_offset=0x100, parameter_volume_offset=0x20, parameter_rate_offset=0x2c,
                 symbols=symbols, table_references=references,
-                validation=("6801 offline: complete voice start/stop/map, VMix, event-name and release bodies "
-                            "are relocation-equivalent to reviewed snapshots, including chained unwind ranges; "
-                            "voice table relocated to 0x658e00. Live audio acceptance is separate."))
+                validation=("6942 offline: five complete audio owner comparisons, exact masked comparisons "
+                            "against retained 6905/6915 soundsystem.dll, and five independent voice-table "
+                            "references agreeing on 0x658fc0 (SizeOfImage 0x6c1000). Live audio acceptance is separate."))
 
 
 def _emit_profile(profile, sig_pool, mask_pool):
