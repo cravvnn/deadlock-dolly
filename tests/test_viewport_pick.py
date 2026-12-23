@@ -56,6 +56,40 @@ class ViewportPickTests(unittest.TestCase):
         self.assertTrue(ok_s)
         self.assertAlmostEqual(res_s["distance"], 412.5)
 
+    def test_stale_roster_sequence_and_optical_dof_surface_pick(self):
+        from dolly import optical_dof, path
+
+        model = 0x1122334455667788
+        code = vp.INTENT_FOLLOW_HERO | (vp.KIND_REPLAY_HERO << 8)
+        ev = {
+            "value": float(code),
+            "pose": [float(vp.REPLAY_UID_BIT | 5), 777.0, 5.0,
+                     float(model & 0xFFFFFFFF), float(model >> 32), 0.0, 42.0],
+        }
+        commit = vp.decode_pick_commit(ev)
+        # H7: mismatched roster sequence rejects stale click even if player still exists
+        roster = {"sequence": 44, "players": [{"handle": 777, "entity_index": 5, "model": model}]}
+        ok, err, _ = vp.validate_pick_commit(commit, roster, ())
+        self.assertFalse(ok)
+        self.assertIn("changed while picking", err)
+
+        # M3: WorldSurface pick updates active Optical DOF focus distance directly
+        published = []
+        status = []
+        app = SimpleNamespace(
+            project=path.Project(optical_dof=optical_dof.OpticalDof(enabled=True, focus_distance=320.0)),
+            attach_roster=None,
+            status_text=SimpleNamespace(set=status.append),
+            _mark_dirty=lambda: None,
+        )
+        bridge = SimpleNamespace(configure_optical_dof=published.append)
+        surf_code = vp.INTENT_WORLD_FOCUS_POINT | (vp.KIND_WORLD_SURFACE << 8)
+        surf_ev = {"value": float(surf_code), "pose": [10.0, 20.0, 30.0, 625.0, 0.0, 0.0, 0.0]}
+        vp.handle_pick_commit(app, surf_ev, bridge, lambda: None)
+        self.assertAlmostEqual(app.project.optical_dof.focus_distance, 625.0)
+        self.assertEqual(len(published), 1)
+        self.assertAlmostEqual(published[0].focus_distance, 625.0)
+
 
 if __name__ == "__main__":
     unittest.main()

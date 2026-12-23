@@ -1789,7 +1789,7 @@ class LimbIkTests(unittest.TestCase):
         # softness (184), the filmmaker pack (185..187) and the cinematography
         # pack (188..191), Stage FX (192, 193), prop attachment (194), the
         # camera cut switcher (195, 196) and the Stage settings (197, 198) follow.
-        self.assertEqual(editor_wire.EXTRA_ACTIONS[-81], "scene_sandbox_rig_ik")
+        self.assertEqual(editor_wire.EXTRA_ACTIONS[-85], "scene_sandbox_rig_ik")
         pose_header = (ROOT / "native" / "include" / "dolly_rig_pose.hpp").read_text(
             encoding="utf-8")
         self.assertIn('{"L Arm", "R Arm", "L Leg", "R Leg"}', pose_header)

@@ -37,6 +37,7 @@
 #include "dolly_linear_accum_dx11.hpp"
 #include "dolly_media.hpp"
 #include "dolly_odt_hlsl.hpp"
+#include "dolly_odt_hlsl.hpp"
 #include "dolly_player_capture.hpp"
 #include "dolly_sound_capture.hpp"
 #include "dolly_shutter.hpp"
@@ -328,6 +329,7 @@ void clear_cached_plate(const Session* finished) noexcept {
 }
 RenderResources gpu;
 std::atomic<ResolveHook> gResolveHook{nullptr};
+std::atomic<LutProviderHook> gLutProviderHook{nullptr};
 // Published by the bridge for every successful Mode::Play path evaluation.
 // The recorder pairs frames with the native authored path directly instead of
 // the editor config round trip, which keeps separate layer takes aligned.
@@ -2572,6 +2574,9 @@ bool shutter_linear_active() noexcept {
 void set_resolve_hook(ResolveHook hook) noexcept {
     gResolveHook.store(hook, std::memory_order_release);
 }
+void set_lut_provider_hook(LutProviderHook hook) noexcept {
+    gLutProviderHook.store(hook, std::memory_order_release);
+}
 Plate current_plate() noexcept {
     std::unique_lock<std::mutex> lock(control_mutex, std::try_to_lock);
     if (lock.owns_lock()) {
@@ -2711,8 +2716,16 @@ void submit_frame(Session& s, GpuSlot& slot, std::uint64_t pts) noexcept {
 bool resolve_sub_frames(Session& s, ID3D11Device* device, ID3D11DeviceContext* context,
                         GpuSlot& slot) noexcept {
     if (s.shutter_uses_linear()) {
-        if (!gpu.linear_accumulator.resolve(context, gpu.sub.weight_sum, s.odt_mode,
-                                            s.lut_shaper)) {
+        ID3D11ShaderResourceView* lut_srv = nullptr;
+        std::uint32_t lut_size = 0;
+        float lut_min[3]{0.0f, 0.0f, 0.0f};
+        float lut_max[3]{1.0f, 1.0f, 1.0f};
+        if (s.odt_mode == ::odt_hlsl::kOdtCustomLut) {
+            if (const auto lut_hook = gLutProviderHook.load(std::memory_order_acquire))
+                lut_hook(device, lut_srv, lut_size, lut_min, lut_max);
+        }
+        if (!gpu.linear_accumulator.resolve(context, gpu.sub.weight_sum, s.odt_mode, s.lut_shaper,
+                                            lut_srv, lut_size, lut_min, lut_max)) {
             fail(s, E_FAIL, L"Scene-linear motion blur resolve failed; recording stopped.");
             return false;
         }
@@ -3262,6 +3275,12 @@ void capture(IDXGISwapChain* swapchain, ID3D11Device* device, ID3D11DeviceContex
         slot.hdr = std::move(*hdr);
     }
     if (s.aov_needs_crypto()) {
+        // M1: On non-shot_only live recordings, Frame 0's Present is where hooks are
+        // first armed, so skip submitting Frame 0 cleanly instead of failing closed.
+        if (gpu.submitted == 0 && !s.shot_only &&
+            (!crypto_frame || (!crypto_frame->overflow && !crypto_frame->valid()))) {
+            return;
+        }
         if (!crypto_frame || crypto_frame->overflow || !crypto_frame->valid()) {
             fail(s, E_FAIL,
                  (crypto_frame && crypto_frame->overflow)

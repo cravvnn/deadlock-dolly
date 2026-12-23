@@ -104,25 +104,33 @@ int main() {
         if (!st.apply(seg, true, 0u, 1.0 / 60.0, s) || st.latched)
             return fail("Alive frame should not latch Dead-Eyes");
 
+        // H6: Alive hero blink / teleporter > 300u must NOT freeze the camera!
+        dolly::AttachSample blink = s;
+        blink.origin = {600.0, 200.0, 64.0};
+        if (!st.apply(seg, true, 0u, 1.0 / 60.0, blink) || st.latched ||
+            std::fabs(blink.origin[0] - 600.0) > 1e-6)
+            return fail("Alive teleport incorrectly latched Dead-Eyes");
+        s = blink;
+
         // Target dies (m_lifeState == 2) and moves away -> holds pre-death pose.
         dolly::AttachSample dead = s;
-        dead.origin = {120.0, 210.0, 30.0};
+        dead.origin = {620.0, 210.0, 30.0};
         if (!st.apply(seg, true, 2u, 1.0 / 60.0, dead) || !st.latched)
             return fail("Death did not latch Dead-Eyes Hold");
-        if (std::fabs(dead.origin[0] - 100.0) > 1e-6)
+        if (std::fabs(dead.origin[0] - 600.0) > 1e-6)
             return fail("Dead-Eyes Hold did not freeze origin on death");
 
         // Respawn teleport > 300 u away -> stays latched, never whips to spawn!
         dolly::AttachSample respawn = s;
         respawn.origin = {5000.0, 5000.0, 64.0};
         if (!st.apply(seg, true, 0u, 1.0 / 60.0, respawn) || !st.latched ||
-            std::fabs(respawn.origin[0] - 100.0) > 1e-6)
+            std::fabs(respawn.origin[0] - 600.0) > 1e-6)
             return fail("Dead-Eyes Hold failed to block respawn teleport");
 
         // Sample disappearance mid-shot -> still succeeds using latched pose.
         dolly::AttachSample gone{};
         if (!st.apply(seg, false, 2u, 1.0 / 60.0, gone) || !gone.valid ||
-            std::fabs(gone.origin[0] - 100.0) > 1e-6)
+            std::fabs(gone.origin[0] - 600.0) > 1e-6)
             return fail("Dead-Eyes Hold failed when pawn disappeared");
     }
 

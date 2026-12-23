@@ -214,7 +214,13 @@ def query_field_offsets(controller) -> dict[str, int]:
     offsets = parse_fields(texts)
     offsets["scene_node"] = player_layer.parse_scene_node_offset(texts["C_BaseEntity"])
     offsets["owner"] = player_layer.parse_owner_offset(texts["CGameSceneNode"])
+    life_found = _find_field(texts["C_BaseEntity"], "m_lifeState")
+    if life_found is not None and _MIN_OFFSET <= life_found[0] <= _MAX_OFFSET:
+        offsets["life_state"] = life_found[0]
     missing = [name for name in RUNTIME_FIELD_ORDER if name not in offsets]
     if missing:
         raise RuntimeError("The live schema did not report: " + ", ".join(missing))
-    return {name: offsets[name] for name in RUNTIME_FIELD_ORDER}
+    result = {name: offsets[name] for name in RUNTIME_FIELD_ORDER}
+    if "life_state" in offsets:
+        result["life_state"] = offsets["life_state"]
+    return result

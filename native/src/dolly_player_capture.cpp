@@ -3906,19 +3906,23 @@ bool resolve_crypto_identity(ID3D11DeviceContext* c,
             object_name = "World/Map";
             return true;
         }
-        const std::uint64_t identity_fp =
-            scene_obj ? value<std::uintptr_t>(scene_obj) : static_cast<std::uint64_t>(owner);
+        // C4: Key HandleGenerationTracker by 14-bit entity slot (ent_idx) and use
+        // full 32-bit CHandle `owner` (slot + Source 2 serial) as the stable
+        // identity fingerprint. Multiple CSceneObjects belonging to the same hero
+        // (body, weapon, cosmetics) share `owner` -> single stable ID; a recycled
+        // entity slot has a new serial -> bumps `_gN` cleanly.
         const std::uint32_t ent_idx = owner & 0x3FFFu;
+        const std::uint64_t identity_fp = static_cast<std::uint64_t>(owner);
         if (owner == kPlayerParticleOwner || owner == scene_sandbox::kSandboxPlayersOwner ||
             owner_is_player(owner, scene_obj)) {
             const std::string base = "Hero/Player#" + std::to_string(ent_idx);
             const std::string qualified =
-                gCryptoRegistry.handles().qualify_name(base, owner, identity_fp);
+                gCryptoRegistry.handles().qualify_name(base, ent_idx, identity_fp);
             hero_name = qualified;
             object_name = qualified;
         } else {
             const std::string base = "NPC/Entity#" + std::to_string(ent_idx);
-            object_name = gCryptoRegistry.handles().qualify_name(base, owner, identity_fp);
+            object_name = gCryptoRegistry.handles().qualify_name(base, ent_idx, identity_fp);
         }
         return true;
     } catch (...) {
@@ -3956,17 +3960,36 @@ void crypto_emit_draw_impl(ID3D11DeviceContext* c,
         gCryptoSampleBegun = false;
     }
 
+    // C5 & H5: Only clear per-sample id_tex_ during draws; clear u_accum on Present
+    // inside crypto_deposit_sample(first_sample=true) so CS never runs mid-scene draw.
     if (!gCryptoSampleBegun) {
-        if (gCryptoSamplesDeposited == 0u)
-            gCryptoAccum.begin_frame(c);
         gCryptoAccum.begin_sample(c);
         gCryptoSampleBegun = true;
     }
 
     ID3D11PixelShader* ps = nullptr;
     c->PSGetShader(&ps, nullptr, nullptr);
-    std::vector<unsigned char> ps_bytes;
+
+    // M1: Cache material hash & content tag as 16-byte PrivateData on the PS object
+    // once so steady-state draws perform zero heap allocations and zero DXBC re-hashing.
+    static constexpr GUID CryptoPsMetaKey = {
+        0x91e4c2a7u, 0x6b3du, 0x4f08u, {0xa2, 0x51, 0x7c, 0x90, 0x3e, 0x11, 0xd4, 0x6b}};
+    struct CryptoPsMeta {
+        std::uint32_t material_hash;
+        std::uint32_t has_dxbc;
+        std::uint64_t content_tag;
+    };
+    CryptoPsMeta ps_meta{};
+    bool have_meta = false;
     if (ps) {
+        UINT msz = sizeof(ps_meta);
+        if (SUCCEEDED(ps->GetPrivateData(CryptoPsMetaKey, &msz, &ps_meta)) &&
+            msz == sizeof(ps_meta)) {
+            have_meta = true;
+        }
+    }
+    std::vector<unsigned char> ps_bytes;
+    if (ps && (!have_meta || !gCryptoAccum.has_cached_ps(ps, ps_meta.content_tag))) {
         UINT sz = 0;
         if (SUCCEEDED(ps->GetPrivateData(PixelBytesKey, &sz, nullptr)) && sz >= 36u &&
             sz <= 1024u * 1024u) {
@@ -3974,11 +3997,31 @@ void crypto_emit_draw_impl(ID3D11DeviceContext* c,
             if (FAILED(ps->GetPrivateData(PixelBytesKey, &sz, ps_bytes.data())))
                 ps_bytes.clear();
         }
+        if (!have_meta) {
+            if (!ps_bytes.empty()) {
+                ps_meta.material_hash = crypto::murmur3_32(ps_bytes.data(), ps_bytes.size(), 0u);
+                ps_meta.has_dxbc = 1u;
+                ps_meta.content_tag =
+                    (static_cast<std::uint64_t>(ps_meta.material_hash) << 32) |
+                    static_cast<std::uint64_t>(ps_bytes.size());
+            } else {
+                ps_meta.material_hash = static_cast<std::uint32_t>(
+                    reinterpret_cast<std::uintptr_t>(ps) & 0xFFFFFFFFu);
+                ps_meta.has_dxbc = 0u;
+                ps_meta.content_tag = reinterpret_cast<std::uintptr_t>(ps);
+            }
+            ps->SetPrivateData(CryptoPsMetaKey, sizeof(ps_meta), &ps_meta);
+            have_meta = true;
+        }
     }
 
     std::string hero_name, object_name, material_name;
     resolve_crypto_identity(c, instances, first, ps, ps_bytes, hero_name, object_name,
                             material_name);
+    if (have_meta) {
+        material_name = (ps_meta.has_dxbc ? "Mat/" : "Mat/ps_") +
+                        crypto::format_hash_8hex(ps_meta.material_hash);
+    }
 
     const std::uint32_t uid =
         gCryptoRegistry.register_triple(hero_name, object_name, material_name);
@@ -3996,7 +4039,7 @@ void crypto_emit_draw_impl(ID3D11DeviceContext* c,
         gCryptoInDraw = true;
         if (gCryptoAccum.bind_draw(device, c, uid, 1.0f, ps,
                                    ps_bytes.empty() ? nullptr : ps_bytes.data(),
-                                   ps_bytes.size(), guard)) {
+                                   ps_bytes.size(), guard, ps_meta.content_tag)) {
             reissue_draw();
         }
         guard.restore();
@@ -4047,11 +4090,26 @@ bool crypto_deposit_sample(ID3D11Device* device, ID3D11DeviceContext* immediate,
         gCryptoSampleBegun = false;
         return false;
     }
+    // C5: Clear the Rank-6 GPU accumulator on first_sample here at Present so
+    // closed-shutter/pre-play draws or voided frames never leak into sample 0.
+    if (first_sample) {
+        if (!gCryptoAccum.begin_frame(immediate)) {
+            gCryptoSampleBegun = false;
+            return false;
+        }
+    }
     const bool ok = gCryptoAccum.deposit_sample(immediate, sample_weight);
     gCryptoSampleBegun = false;
     if (ok)
         ++gCryptoSamplesDeposited;
     return ok;
+}
+
+void crypto_end_frame() noexcept {
+    std::lock_guard<std::mutex> lock(gCryptoMutex);
+    gCryptoSampleBegun = false;
+    gCryptoSceneRtv = nullptr;
+    gCryptoOnSceneTarget = false;
 }
 
 bool crypto_resolve_frame(ID3D11Device* device, ID3D11DeviceContext* immediate,

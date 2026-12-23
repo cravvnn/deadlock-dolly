@@ -83,7 +83,7 @@
     "name": "W1-8 M4: preset switch runs while gameUi owns HUD",
     "replace": [
       [
-        "/\\ pc \\in {\"shot\", \"follow\", \"pov\"} /\\ ~uiShown",
+        "/\\ ((pc \\in {\"shot\", \"follow\"} /\\ ~uiShown) \\/ (pc = \"pov\" /\\ pov))",
         "/\\ pc \\in {\"shot\", \"follow\", \"pov\", \"gameUi\"}"
       ]
     ],

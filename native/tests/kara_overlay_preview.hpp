@@ -1684,7 +1684,6 @@ static void install_kara_preview_handlers(dolly::OverlayPanel& panel) {
             case dolly::kEditorAovFieldShutterLinear: snapshot.video_shutter_linear = (val != 0); break;
             case dolly::kEditorAovFieldOdtMode: snapshot.video_odt_mode = val <= 3 ? val : 0; break;
             default: break;
-            default: break;
             }
             if (snapshot.video_aov_players_hdr || snapshot.video_aov_emission ||
                 snapshot.video_aov_shadows || snapshot.video_aov_normal_mode != 0)

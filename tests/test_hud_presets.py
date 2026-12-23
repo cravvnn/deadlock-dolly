@@ -124,6 +124,27 @@ class DeadEyesAttachTests(unittest.TestCase):
         self.assertEqual(abi, 7)
         self.assertEqual(ls_off, 0x328)
 
+    def test_still_warp_hold_honors_still_run_with_layer_queue(self):
+        from types import SimpleNamespace
+        from dolly import editor_publication, post_fx
+
+        app = SimpleNamespace(
+            _still_run=object(),
+            _base_capture=object(),
+            _layer_queue=[("players", "capture")],
+            _active_layer_take=None,
+            project=Project(post_fx=post_fx.PostFx(still_warp=True)),
+        )
+        # C6: Color pass during high-res still keeps warp when still_warp=True
+        self.assertFalse(editor_publication.post_fx_warp_hold(app))
+        # Players pass during high-res still holds warp off so matte aligns
+        app._active_layer_take = ("players", "capture")
+        self.assertTrue(editor_publication.post_fx_warp_hold(app))
+        # Disabling still_warp holds warp off on Color still too
+        app._active_layer_take = None
+        app.project = Project(post_fx=post_fx.PostFx(still_warp=False))
+        self.assertTrue(editor_publication.post_fx_warp_hold(app))
+
 
 if __name__ == "__main__":
     unittest.main()

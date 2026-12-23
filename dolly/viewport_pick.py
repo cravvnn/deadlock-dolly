@@ -93,6 +93,11 @@ def validate_pick_commit(commit: PickCommit, roster: dict[str, Any] | None,
         return True, "", {"world_pos": commit.world_pos, "distance": commit.distance}
 
     if commit.kind == KIND_REPLAY_HERO:
+        if isinstance(roster, dict):
+            live_seq = roster.get("sequence")
+            if (commit.roster_sequence != 0 and live_seq is not None
+                    and int(live_seq) != commit.roster_sequence):
+                return False, "The player list changed while picking; pick again.", {}
         players = roster.get("players", []) if isinstance(roster, dict) else []
         matched_idx = None
         matched_player = None
@@ -133,18 +138,41 @@ def handle_pick_commit(app, event: dict[str, Any], bridge, publish) -> None:
 
     anchor_name = ANCHOR_NAMES[commit.anchor]
     if commit.intent == INTENT_FOLLOW_HERO and commit.kind == KIND_REPLAY_HERO:
+        from . import editor_dispatch
+        from .follow_camera import FollowSettings
         ctrl = getattr(app, "controller", None)
-        if ctrl is not None and hasattr(ctrl, "start_selected_game_follow"):
-            ctrl.start_selected_game_follow(commit.handle)
-        app.status_text.set("Following picked hero.")
-        publish()
+        prev = getattr(ctrl, "_follow_settings", None)
+        settings = prev if isinstance(prev, FollowSettings) else FollowSettings()
+        if bridge is not None and hasattr(bridge, "editor_roster"):
+            editor_dispatch.dispatch(
+                app,
+                {
+                    "action": "start_game_follow",
+                    "value": float(settings.distance),
+                    "pose": [
+                        float(settings.shoulder),
+                        float(settings.height),
+                        float(resolved["roster_index"]),
+                        float(commit.handle),
+                        float(commit.entity_index),
+                        float(commit.model & 0xFFFFFFFF),
+                        float((commit.model >> 32) & 0xFFFFFFFF),
+                    ],
+                },
+                bridge,
+                publish=publish,
+            )
+        elif ctrl is not None and hasattr(ctrl, "start_selected_game_follow"):
+            ctrl.start_selected_game_follow(settings, dict(resolved["player"]), _from_panel=True)
+            app.status_text.set("Following picked hero.")
+            publish()
         return
 
     if commit.intent == INTENT_ATTACH_BONE_HERO and commit.kind == KIND_REPLAY_HERO:
         from . import editor_dispatch
         editor_dispatch.dispatch(app, {"action": "set_attach_target",
                                        "value": resolved["roster_index"], "pose": [0.0] * 7},
-                                 bridge, publish)
+                                 bridge, publish=publish)
         return
 
     if commit.intent == INTENT_CINEMA_LOOK_AT and commit.kind != KIND_WORLD_SURFACE:
@@ -153,7 +181,7 @@ def handle_pick_commit(app, event: dict[str, Any], bridge, publish) -> None:
             app,
             {"action": "set_camera_look_at", "value": float(resolved["uid"]),
              "pose": [float(commit.anchor), 1.0, 0.0, 0.0, 0.0, 0.0, 0.0]},
-            bridge, publish,
+            bridge, publish=publish,
         )
         app.status_text.set(f"Look-At locked to picked target ({anchor_name}).")
         return
@@ -161,11 +189,26 @@ def handle_pick_commit(app, event: dict[str, Any], bridge, publish) -> None:
     if commit.intent in (INTENT_DOF_FOCUS_TARGET, INTENT_WORLD_FOCUS_POINT):
         from . import editor_dispatch
         if commit.kind == KIND_WORLD_SURFACE:
+            proj = getattr(app, "project", None)
+            odof = getattr(proj, "optical_dof", None) if proj is not None else None
+            if odof is not None and getattr(odof, "enabled", False):
+                nxt = odof.updated(focus_distance=commit.distance)
+                proj.optical_dof = nxt
+                pub_odof = getattr(bridge, "configure_optical_dof", None) if bridge is not None else None
+                if callable(pub_odof):
+                    pub_odof(nxt)
+                mark = getattr(app, "_mark_dirty", None)
+                if callable(mark):
+                    mark()
+                app.status_text.set(
+                    f"Optical DOF focus distance set to picked surface ({commit.distance:.0f} u).")
+                publish()
+                return
             editor_dispatch.dispatch(
                 app,
                 {"action": "set_citadel_dof_focus_distance", "value": commit.distance,
                  "pose": [0.0] * 7},
-                bridge, publish,
+                bridge, publish=publish,
             )
             app.status_text.set(f"Focus distance set to picked surface ({commit.distance:.0f} u).")
         else:
@@ -173,7 +216,7 @@ def handle_pick_commit(app, event: dict[str, Any], bridge, publish) -> None:
                 app,
                 {"action": "set_camera_focus_target", "value": float(resolved["uid"]),
                  "pose": [float(commit.anchor), 0.0, 0.25, 0.0, 0.0, 0.0, 0.0]},
-                bridge, publish,
+                bridge, publish=publish,
             )
             app.status_text.set(f"DOF focus locked to picked target ({anchor_name}).")
         return

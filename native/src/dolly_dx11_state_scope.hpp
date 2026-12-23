@@ -7,6 +7,7 @@
 namespace dx11_state {
 
 constexpr UINT kStateScopeSrvSlots = 8;
+constexpr UINT kStateScopeSamplerSlots = 4;
 
 class StateScope {
 public:
@@ -23,7 +24,7 @@ public:
         context->PSGetShader(&ps_, nullptr, nullptr);
         context->PSGetConstantBuffers(0, 1, &ps_cb_);
         context->PSGetShaderResources(0, kStateScopeSrvSlots, ps_srv_);
-        context->PSGetSamplers(0, 1, &ps_sampler_);
+        context->PSGetSamplers(0, kStateScopeSamplerSlots, ps_samplers_);
         context->RSGetState(&raster_);
         viewport_count_ = D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE;
         context->RSGetViewports(&viewport_count_, viewports_);
@@ -48,14 +49,16 @@ public:
         c->PSSetConstantBuffers(0, 1, &ps_cb_);
         c->OMSetRenderTargets(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT, rtvs_, dsv_);
         c->PSSetShaderResources(0, kStateScopeSrvSlots, ps_srv_);
-        c->PSSetSamplers(0, 1, &ps_sampler_);
+        c->PSSetSamplers(0, kStateScopeSamplerSlots, ps_samplers_);
         c->RSSetState(raster_);
         c->RSSetViewports(viewport_count_, viewports_);
         c->RSSetScissorRects(scissor_count_, scissors_);
         c->OMSetBlendState(blend_, blend_factor_, sample_mask_);
         c->OMSetDepthStencilState(depth_, stencil_ref_);
-        release(layout_, vb_, ib_, vs_, vs_cb_, gs_, hs_, ds_, ps_, ps_cb_, ps_sampler_, raster_,
-                dsv_, blend_, depth_);
+        release(layout_, vb_, ib_, vs_, vs_cb_, gs_, hs_, ds_, ps_, ps_cb_, raster_, dsv_, blend_,
+                depth_);
+        for (auto*& samp : ps_samplers_)
+            release(samp);
         for (auto*& srv : ps_srv_)
             release(srv);
         for (auto*& rtv : rtvs_)
@@ -85,7 +88,7 @@ private:
     ID3D11PixelShader* ps_ = nullptr;
     ID3D11Buffer* ps_cb_ = nullptr;
     ID3D11ShaderResourceView* ps_srv_[kStateScopeSrvSlots] = {};
-    ID3D11SamplerState* ps_sampler_ = nullptr;
+    ID3D11SamplerState* ps_samplers_[kStateScopeSamplerSlots] = {};
     ID3D11RasterizerState* raster_ = nullptr;
     UINT viewport_count_ = 0, scissor_count_ = 0;
     D3D11_VIEWPORT viewports_[D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE]{};

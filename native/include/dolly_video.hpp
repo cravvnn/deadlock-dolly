@@ -5,6 +5,7 @@ struct IDXGISwapChain;
 struct ID3D11Device;
 struct ID3D11DeviceContext;
 struct ID3D11Texture2D;
+struct ID3D11ShaderResourceView;
 namespace dolly::depth {
 struct SceneFrame;
 }
@@ -125,6 +126,10 @@ bool shutter_linear_active() noexcept;
 using ResolveHook = void (*)(ID3D11Device* device, ID3D11DeviceContext* context,
                              ID3D11Texture2D* resolved, double phase, std::uint64_t output_frame);
 void set_resolve_hook(ResolveHook hook) noexcept;
+using LutProviderHook = bool (*)(ID3D11Device* device, ID3D11ShaderResourceView*& out_srv,
+                                 std::uint32_t& out_size, float out_min[3],
+                                 float out_max[3]) noexcept;
+void set_lut_provider_hook(LutProviderHook hook) noexcept;
 double learned_capture_rate(bool depth, bool depth_exr) noexcept;
 Plate current_plate() noexcept;
 bool clean_world_plate() noexcept;

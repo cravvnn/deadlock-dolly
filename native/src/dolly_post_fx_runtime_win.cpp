@@ -694,6 +694,25 @@ void render_resolved(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11T
     }
 }
 
+bool active_lut_srv(ID3D11Device* device, ID3D11ShaderResourceView*& out_srv,
+                    std::uint32_t& out_size, float out_min[3], float out_max[3]) noexcept {
+    out_srv = nullptr;
+    out_size = 0;
+    try {
+        if (!device)
+            return false;
+        const auto state = std::atomic_load(&gLut);
+        if (!state || !state->texels)
+            return false;
+        out_srv = gResolveRenderer.ensure_lut_srv(device, state->texels, out_size, out_min, out_max);
+        return out_srv != nullptr;
+    } catch (...) {
+        out_srv = nullptr;
+        out_size = 0;
+        return false;
+    }
+}
+
 void release() noexcept {
     gOpticalDof.release();
     gDepth.reset();

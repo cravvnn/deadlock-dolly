@@ -59,7 +59,7 @@ Play == /\ pc \in {"idle", "stopped"} /\ Clean /\ ~worker
 \* journal; never exposes own-health HUD without a verified hero context;
 \* when a shot has hide=TRUE, only clean presets may run (ShotHidesHud).
 SwitchCameraKindPreset ==
-        /\ pc \in {"shot", "follow", "pov"} /\ ~uiShown
+        /\ ((pc \in {"shot", "follow"} /\ ~uiShown) \/ (pc = "pov" /\ pov))
         /\ \E k \in Kinds, p \in Presets, hv \in BOOLEAN :
              /\ (pc = "shot" /\ hide => p \in {"clean", "clean_killfeed"})
              /\ (k # "pov" => ~hv)

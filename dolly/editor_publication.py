@@ -372,6 +372,15 @@ def post_fx_warp_hold(app) -> bool:
     Color plate keeps lens warp when opted in (default True).
     """
     from . import post_fx
+    if getattr(app, "_still_run", None) is not None:
+        active_take = getattr(app, "_active_layer_take", None)
+        if active_take is not None:
+            layer = active_take[0] if isinstance(active_take, (tuple, list)) and active_take else active_take
+            if str(layer or "").lower() not in ("", "color"):
+                return True
+        settings = getattr(getattr(app, "project", None), "post_fx", post_fx.POST_FX_DEFAULT)
+        still_warp = getattr(settings, "still_warp", True) if isinstance(settings, post_fx.PostFx) else True
+        return not bool(still_warp)
     non_still_layered = bool(
         getattr(app, "_base_capture", None) is not None
         or getattr(app, "_layer_queue", None)
@@ -379,10 +388,6 @@ def post_fx_warp_hold(app) -> bool:
     )
     if non_still_layered:
         return True
-    if getattr(app, "_still_run", None) is not None:
-        settings = getattr(getattr(app, "project", None), "post_fx", post_fx.POST_FX_DEFAULT)
-        still_warp = getattr(settings, "still_warp", True) if isinstance(settings, post_fx.PostFx) else True
-        return not bool(still_warp)
     return False
 
 

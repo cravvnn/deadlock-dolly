@@ -935,14 +935,20 @@ constexpr bool editor_action_accepts_pose(EditorAction a) noexcept {
     case A::SetShaderCurve:
     case A::SetCutAttach:
     case A::ScenePoseLibraryV2:
+    case A::SetPostFxOptics:
+    case A::SetAttachDeadEyes:
+    case A::ViewportPickCommit:
         return true;
     default:
         return false;
     }
 }
 static_assert(editor_action_accepts_pose(EditorAction::SetCameraEase) &&
-                  editor_action_accepts_pose(EditorAction::SceneAnimClipboard),
-              "Camera ease and the Anim clipboard carry a pose");
+                  editor_action_accepts_pose(EditorAction::SceneAnimClipboard) &&
+                  editor_action_accepts_pose(EditorAction::SetPostFxOptics) &&
+                  editor_action_accepts_pose(EditorAction::SetAttachDeadEyes) &&
+                  editor_action_accepts_pose(EditorAction::ViewportPickCommit),
+              "Pose-carrying editor actions must be accepted by editor_enqueue");
 constexpr std::uint32_t kThreePointRigPresets = 3;
 constexpr std::uint32_t kPoseLibOps = 3;
 constexpr std::uint32_t kPoseLibMaxId = 65535;

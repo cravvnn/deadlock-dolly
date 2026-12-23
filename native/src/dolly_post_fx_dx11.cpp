@@ -878,6 +878,20 @@ bool Renderer::ensure_lut(ID3D11Device* device, const std::shared_ptr<const LutT
     return true;
 }
 
+ID3D11ShaderResourceView* Renderer::ensure_lut_srv(ID3D11Device* device,
+                                                   const std::shared_ptr<const LutTexels>& lut,
+                                                   std::uint32_t& out_size, float out_min[3],
+                                                   float out_max[3]) {
+    if (!device || !lut || !ensure_lut(device, lut) || !lut_view_ || lut_size_ < 2)
+        return nullptr;
+    out_size = static_cast<std::uint32_t>(lut_size_);
+    for (int i = 0; i < 3; ++i) {
+        out_min[i] = lut_domain_min_[i];
+        out_max[i] = lut_domain_max_[i];
+    }
+    return lut_view_.Get();
+}
+
 bool Renderer::render(ID3D11Device* device, ID3D11DeviceContext* context,
                       ID3D11Texture2D* back_buffer, const Settings& settings,
                       const FrameInputs& frame, const std::shared_ptr<const LutTexels>& lut,

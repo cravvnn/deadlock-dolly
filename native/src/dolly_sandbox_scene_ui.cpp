@@ -991,6 +991,8 @@ void OverlayPanel::cancel_sandbox_interaction() noexcept {
         scene_sandbox_runtime::clear_anim_scrub();
     }
     cancel_position_graph();
+    sandbox.viewport_pick.cancel();
+    weather_runtime::set_hero_pick_active(false);
     clip_browser_frame(*rail_design_, true);
     weather_runtime::clear_surface_probe();
     weather_runtime::clear_surface_snapshot();
@@ -1613,6 +1615,8 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
             VisualizationView pview{};
             pview.width = double(display_w);
             pview.height = double(display_h);
+            pview.horizontal_fov = state.horizontal_fov;
+            pview.near_plane = 1.0;
             for (int ax = 0; ax < 7; ++ax)
                 pview.pose[ax] = state.pose[ax];
             PickHit hit{};
@@ -1748,14 +1752,19 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
                 weather_runtime::clear_surface_probe();
             } else if (in_scene && !io.WantCaptureMouse &&
                        ImGui::IsMouseClicked(ImGuiMouseButton_Left) && hit.valid) {
-                double packed = 0.0;
-                CameraPose commit_pose{};
-                if (pack_pick_commit(sandbox.viewport_pick.intent, hit,
-                                     sandbox.viewport_pick.context_uid,
-                                     have_roster ? roster.sequence
-                                                 : sandbox.viewport_pick.roster_sequence,
-                                     packed, commit_pose)) {
-                    d.send(EditorAction::ViewportPickCommit, packed, &commit_pose);
+                const bool roster_stale =
+                    hit.kind == PickTargetKind::ReplayHero && have_roster &&
+                    sandbox.viewport_pick.roster_sequence != 0 &&
+                    roster.sequence != sandbox.viewport_pick.roster_sequence;
+                if (!roster_stale) {
+                    double packed = 0.0;
+                    CameraPose commit_pose{};
+                    if (pack_pick_commit(sandbox.viewport_pick.intent, hit,
+                                         sandbox.viewport_pick.context_uid,
+                                         sandbox.viewport_pick.roster_sequence, packed,
+                                         commit_pose)) {
+                        d.send(EditorAction::ViewportPickCommit, packed, &commit_pose);
+                    }
                 }
                 sandbox.viewport_pick.cancel();
                 weather_runtime::set_hero_pick_active(false);

@@ -117,9 +117,10 @@ inline std::vector<unsigned char> material_crypto_id(const void* data,
                     if (slot < 14u)
                         used_cb_mask |= (1u << slot);
                 } else if (op == 101u && length >= 3u && j + 2u < tokens.size()) {
-                    // dcl_output o0.*
+                    // dcl_output o0.* — require at least .xy declared (mask bits 0 and 1).
                     const std::uint32_t op_type = (tokens[j + 1u] >> 12) & 0xFFu;
-                    if (op_type == 2u && tokens[j + 2u] == 0u)
+                    const std::uint32_t mask = (tokens[j + 1u] >> 4) & 0xFu;
+                    if (op_type == 2u && tokens[j + 2u] == 0u && (mask & 0x3u) == 0x3u)
                         has_o0 = true;
                 } else if (op == 62u || op == 63u) {
                     if (j != tokens.size() - 1u || tokens[j] != ((1u << 24) | 62u))
@@ -145,9 +146,9 @@ inline std::vector<unsigned char> material_crypto_id(const void* data,
             // dcl_constantbuffer cb<chosen_slot>[1], immediateIndexed
             const std::uint32_t dcl_cb[4] = {
                 0x04000059u, 0x00208e46u, static_cast<std::uint32_t>(chosen_slot), 1u};
-            // mov o0.xyzw, cb<chosen_slot>[0].xyzw
+            // mov o0.xy, cb<chosen_slot>[0].xyzw (write mask .xy = 0x3 works on 2/3/4-ch o0)
             const std::uint32_t mov_o0[6] = {
-                0x06000036u, 0x001020f2u, 0u, 0x00208e46u, static_cast<std::uint32_t>(chosen_slot), 0u};
+                0x06000036u, 0x00102032u, 0u, 0x00208e46u, static_cast<std::uint32_t>(chosen_slot), 0u};
 
             tokens.insert(tokens.begin() + static_cast<std::ptrdiff_t>(dcl_insert_pos),
                           std::begin(dcl_cb), std::end(dcl_cb));

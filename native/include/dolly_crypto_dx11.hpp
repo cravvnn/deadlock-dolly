@@ -75,6 +75,7 @@ class Accumulator {
 
     // Bind id_tex + read-only matching DepthStencilState + opaque BlendState +
     // patched alpha-test-preserving PS (or solid fallback) for one re-issued draw.
+    bool has_cached_ps(ID3D11PixelShader* original_ps, std::uint64_t ps_tag) const noexcept;
     bool bind_draw(ID3D11Device* device,
                    ID3D11DeviceContext* ctx,
                    std::uint32_t uid,
@@ -82,7 +83,8 @@ class Accumulator {
                    ID3D11PixelShader* original_ps,
                    const void* ps_bytes,
                    std::size_t ps_size,
-                   DrawStateGuard& guard) noexcept;
+                   DrawStateGuard& guard,
+                   std::uint64_t ps_tag = 0u) noexcept;
 
     // Deposit the completed R32G32_FLOAT ID sample into the Rank-6 accumulator.
     bool deposit_sample(ID3D11DeviceContext* ctx, float sample_weight = 1.0f) noexcept;
@@ -100,6 +102,7 @@ class Accumulator {
   private:
     struct CachedPs {
         ID3D11PixelShader* ps = nullptr;
+        std::uint64_t tag = 0;
         unsigned cb_slot = 0;
         bool valid = false;
     };
@@ -109,6 +112,7 @@ class Accumulator {
                                           ID3D11PixelShader* original_ps,
                                           const void* ps_bytes,
                                           std::size_t ps_size,
+                                          std::uint64_t ps_tag,
                                           unsigned& out_cb_slot) noexcept;
     void set_error(const char* msg) noexcept;
 

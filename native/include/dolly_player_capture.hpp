@@ -115,6 +115,7 @@ bool crypto_deposit_sample(ID3D11Device* device, ID3D11DeviceContext* immediate,
 bool crypto_resolve_frame(ID3D11Device* device, ID3D11DeviceContext* immediate,
                           std::uint32_t layer_mask, float total_weight,
                           crypto::CapturedFrame& out) noexcept;
+void crypto_end_frame() noexcept;
 void crypto_reset_resources() noexcept;
 void crypto_status(std::uint32_t& unique_ids, bool& overflow) noexcept;
 }

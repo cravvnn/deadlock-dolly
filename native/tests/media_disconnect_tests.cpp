@@ -52,6 +52,13 @@ void aov_exr_counts(std::uint64_t& written, std::uint64_t& failed) noexcept {
     written = 0;
     failed = 0;
 }
+bool shutter_linear_active() noexcept { return false; }
+}
+namespace player_capture {
+void crypto_status(std::uint32_t& id_count, bool& overflow) noexcept {
+    id_count = 0;
+    overflow = false;
+}
 }
 namespace hdr_tap {
 void set_probe_armed(bool, std::uint32_t, bool) noexcept {}

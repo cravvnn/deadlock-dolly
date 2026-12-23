@@ -1,6 +1,9 @@
 // Exercise the actual private capture owner, not a parallel queue implementation.
 // No configure(), hooks, game, scene memory or installed DLL is used.
 #include "../src/dolly_player_capture.cpp"
+namespace dolly::hdr_tap {
+void set_om_observer(OmObserver) noexcept {}
+}
 #include <d3d11sdklayers.h>
 #include <chrono>
 #include <thread>

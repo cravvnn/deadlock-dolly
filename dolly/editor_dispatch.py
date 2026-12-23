@@ -6178,7 +6178,13 @@ def _dispatch_wave2_action(app, action, event, bridge, publish):
                         pull_push_strength=float(pose[5]),
                     )
                 if proj is not None:
+                    record = getattr(app, "_record_undo", None)
+                    if callable(record) and cur != nxt:
+                        record()
                     proj.optical_dof = nxt
+                    mark = getattr(app, "_mark_dirty", None)
+                    if callable(mark) and cur != nxt:
+                        mark()
                 pub_odof = getattr(bridge, "configure_optical_dof", None) if bridge is not None else None
                 if callable(pub_odof):
                     pub_odof(nxt)

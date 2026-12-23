@@ -1072,6 +1072,12 @@ class Project:
         if not isinstance(self.aov_profile, AovProfile):
             raise ValueError("AOV export profile is invalid")
         self.aov_profile.validate()
+        if not isinstance(self.hud_presets, HudPresets):
+            raise ValueError("HUD presets are invalid")
+        self.hud_presets.validate()
+        if not isinstance(self.optical_dof, OpticalDof):
+            raise ValueError("Optical DOF settings are invalid")
+        self.optical_dof.normalized()
 
     def _validate_camera_rigs(self) -> None:
         if not isinstance(self.camera_rigs, list) or len(self.camera_rigs) > camera_rigs.MAX_CAMERA_RIGS:

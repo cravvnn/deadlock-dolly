@@ -195,13 +195,16 @@ float4 ps_bg_gather(VsOut i) : SV_Target {
     }
     if (sum_w <= 1e-5)
         return float4(0.0, 0.0, 0.0, 0.0);
+    // H3: Output premultiplied (rgb * alpha, alpha) so Pull-Push bilinear filtering
+    // never darkens disoccluded holes adjacent to foreground silhouettes.
     float alpha = saturate(sum_w / max(active_taps, 1.0));
-    return float4(sum_rgb / sum_w, alpha);
+    float3 avg_rgb = sum_rgb / sum_w;
+    return float4(avg_rgb * alpha, alpha);
 }
 )HLSL";
 
 constexpr char kShaderStages45[] = R"HLSL(
-// Stage 3B Pull: 2x2 alpha-weighted downsample to propagate valid BG radiance into holes.
+// Stage 3B Pull: 2x2 premultiplied alpha-weighted downsample to propagate valid BG radiance.
 float4 ps_pull(VsOut i) : SV_Target {
     float2 step_uv = g_pass.xy;
     float2 o = step_uv * 0.5;
@@ -209,27 +212,32 @@ float4 ps_pull(VsOut i) : SV_Target {
     float4 c1 = t0.SampleLevel(s_pt, clamp(i.uv + float2( o.x, -o.y), 0.0, 1.0), 0);
     float4 c2 = t0.SampleLevel(s_pt, clamp(i.uv + float2(-o.x,  o.y), 0.0, 1.0), 0);
     float4 c3 = t0.SampleLevel(s_pt, clamp(i.uv + float2( o.x,  o.y), 0.0, 1.0), 0);
-    float3 sum_rgb = c0.rgb * c0.a + c1.rgb * c1.a + c2.rgb * c2.a + c3.rgb * c3.a;
+    float3 sum_rgb = c0.rgb + c1.rgb + c2.rgb + c3.rgb;
     float sum_a = c0.a + c1.a + c2.a + c3.a;
     if (sum_a <= 1e-5)
         return float4(0.0, 0.0, 0.0, 0.0);
-    float out_a = 1.0 - (1.0 - c0.a) * (1.0 - c1.a) * (1.0 - c2.a) * (1.0 - c3.a);
-    return float4(sum_rgb / sum_a, saturate(out_a));
+    float out_a = saturate(1.0 - (1.0 - c0.a) * (1.0 - c1.a) * (1.0 - c2.a) * (1.0 - c3.a));
+    float3 avg_rgb = sum_rgb / sum_a;
+    return float4(avg_rgb * out_a, out_a);
 }
 
-// Stage 3B Push: Upsample coarse Pull-Push level underneath fine level to fill holes.
-// t0 = fine, t1 = coarse.
+// Stage 3B Push: Upsample premultiplied coarse Pull-Push level underneath fine level.
+// t0 = fine (premultiplied), t1 = coarse (premultiplied).
 float4 ps_push(VsOut i) : SV_Target {
     float4 fine = t0.SampleLevel(s_pt, i.uv, 0);
     float4 coarse = t1.SampleLevel(s_lin, i.uv, 0);
-    float3 filled_rgb = (coarse.a > 1e-5) ? lerp(coarse.rgb, fine.rgb, fine.a) : fine.rgb;
-    float filled_a = fine.a + (1.0 - fine.a) * coarse.a;
+    float3 fine_rgb = (fine.a > 1e-5) ? (fine.rgb / fine.a) : float3(0.0, 0.0, 0.0);
+    float3 coarse_rgb = (coarse.a > 1e-5) ? (coarse.rgb / coarse.a) : fine_rgb;
+    float3 filled_rgb = (coarse.a > 1e-5) ? lerp(coarse_rgb, fine_rgb, fine.a) : fine_rgb;
+    float filled_a = saturate(fine.a + (1.0 - fine.a) * coarse.a);
     if (g_pass.z > 0.5) {
-        // Final full-res push honors pull_push_strength.
+        // Final full-res push outputs straight RGB + coverage alpha honoring pull_push_strength.
         float s = g_bokeh.w;
-        return float4(lerp(fine.rgb, filled_rgb, s), lerp(fine.a, saturate(filled_a), s));
+        float out_a = lerp(fine.a, filled_a, s);
+        float3 out_rgb = lerp(fine_rgb, filled_rgb, s);
+        return float4(out_rgb, out_a);
     }
-    return float4(filled_rgb, saturate(filled_a));
+    return float4(filled_rgb * filled_a, filled_a);
 }
 
 // Stage 4: Foreground scatter-as-gather driven by dilated tile min_coc.
@@ -290,7 +298,7 @@ float4 ps_composite(VsOut i) : SV_Target {
         base = lerp(sharp, bg.rgb, bg_t);
     } else if (coc < -0.25 && bg.a > 1e-4) {
         // Under blurred foreground silhouette edges, reveal Pull-Push filled background.
-        float under_t = smoothstep(-0.25, -1.5, coc) * g_bokeh.w;
+        float under_t = smoothstep(-0.25, -1.5, coc) * g_bokeh.w * saturate(bg.a);
         base = lerp(sharp, bg.rgb, under_t);
     }
     float3 out_rgb = fg.rgb + base * (1.0 - saturate(fg.a));
@@ -505,6 +513,9 @@ ID3D11ShaderResourceView* Engine::render(ID3D11Device* device, ID3D11DeviceConte
     StateScope scope(context);
     context->IASetInputLayout(nullptr);
     context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    context->GSSetShader(nullptr, nullptr, 0);
+    context->HSSetShader(nullptr, nullptr, 0);
+    context->DSSetShader(nullptr, nullptr, 0);
     context->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFFu);
     context->OMSetDepthStencilState(nullptr, 0);
     context->RSSetState(nullptr);

@@ -1065,6 +1065,13 @@ void render_overlay(IDXGISwapChain* chain) {
     } hdr_frame_guard{hdr_frame_latched};
     crypto::CapturedFrame crypto_frame{};
     crypto::CapturedFrame* crypto_sample = nullptr;
+    bool crypto_frame_latched = false;
+    struct CryptoFrameGuard {
+        bool& latched;
+        ~CryptoFrameGuard() {
+            if (latched) player_capture::crypto_end_frame();
+        }
+    } crypto_frame_guard{crypto_frame_latched};
     {
         const auto editor = editor_snapshot();
         const auto snapshot = video::status();
@@ -1074,6 +1081,8 @@ void render_overlay(IDXGISwapChain* chain) {
         const bool hdr_live_fx = post_fx_runtime::wants_pre_tonemap() || optical_dof_on;
         hdr_tap::set_live_fx_armed(media_session_active() && hdr_live_fx);
         const bool crypto_recording = video::wants_crypto();
+        if (crypto_recording)
+            crypto_frame_latched = true;
         const bool shutter_linear = video::shutter_linear_active();
         const bool shutter_active = video::shutter_accumulating();
         if (media_session_active() &&
@@ -1270,9 +1279,15 @@ void render_overlay(IDXGISwapChain* chain) {
     // W3-2 + W3-1: Optical DOF (True Lens Fill) runs strictly in scene-linear HDR,
     // followed by Pre-Tonemap Post-FX + ODT BEFORE weather_runtime::render() so
     // weather particles are never clobbered and linear shutter captures Optical DOF.
+    // H4: Never overwrite Deadlock's Game UI / ESC menu / live replay HUD on Present.
+    const auto rec_now = video::current_state();
+    const bool recording_now =
+        (rec_now == video::State::starting || rec_now == video::State::recording);
+    const bool suppress_pre_tm_for_ui =
+        !recording_now && (state.owner == EditorOwner::GameUI || state.replay_show_hud);
     ID3D11ShaderResourceView* dof_hdr_srv = nullptr;
-    if (!pip_skip_effects && post_fx_runtime::wants_optical_dof() && hdr_gpu.valid() &&
-        scene_sample) {
+    if (!pip_skip_effects && !suppress_pre_tm_for_ui && post_fx_runtime::wants_optical_dof() &&
+        hdr_gpu.valid() && scene_sample) {
         DeviceStateScope odof_scope;
         dof_hdr_srv = post_fx_runtime::render_optical_dof(device, immediate, hdr_gpu.srv,
                                                           hdr_gpu.width, hdr_gpu.height,
@@ -1281,16 +1296,18 @@ void render_overlay(IDXGISwapChain* chain) {
             hdr_gpu.srv = dof_hdr_srv;
     }
     bool pre_tonemap_rendered = false;
-    if (!pip_skip_effects && (post_fx_runtime::wants_pre_tonemap() || dof_hdr_srv != nullptr) &&
-        hdr_gpu.valid() && !video::shutter_linear_active()) {
+    if (!pip_skip_effects && !suppress_pre_tm_for_ui &&
+        (post_fx_runtime::wants_pre_tonemap() || dof_hdr_srv != nullptr) && hdr_gpu.valid() &&
+        !video::shutter_linear_active()) {
         const auto ed = editor_snapshot();
-        const auto recording = video::current_state();
         const bool layered_export =
-            (recording == video::State::starting || recording == video::State::recording) &&
+            recording_now &&
             (ed.video_layer_world || ed.video_layer_players || ed.video_layer_effects ||
              ed.video_layer_sky || ed.video_depth || video::wants_depth() ||
              ed.video_aov_beauty_hdr || ed.video_aov_players_hdr || ed.video_aov_emission ||
-             ed.video_aov_shadows || ed.video_aov_normal_mode != 0);
+             ed.video_aov_shadows || ed.video_aov_normal_mode != 0 ||
+             ed.video_aov_crypto_hero || ed.video_aov_crypto_object ||
+             ed.video_aov_crypto_material);
         DeviceStateScope pre_tm_scope;
         const double rendered_fov = camera_pip::rendered_fov();
         pre_tonemap_rendered = post_fx_runtime::render_pre_tonemap(
@@ -1325,13 +1342,16 @@ void render_overlay(IDXGISwapChain* chain) {
             (ed.video_layer_world || ed.video_layer_players || ed.video_layer_effects ||
              ed.video_layer_sky || ed.video_depth || video::wants_depth() ||
              ed.video_aov_beauty_hdr || ed.video_aov_players_hdr || ed.video_aov_emission ||
-             ed.video_aov_shadows || ed.video_aov_normal_mode != 0);
+             ed.video_aov_shadows || ed.video_aov_normal_mode != 0 ||
+             ed.video_aov_crypto_hero || ed.video_aov_crypto_object ||
+             ed.video_aov_crypto_material);
         DeviceStateScope post_fx_scope;
         const double rendered_fov = camera_pip::rendered_fov();
         post_fx_runtime::render(device, immediate, target, layered_export, pip_capture,
                                 pip_capture ? float(rendered_fov > 0.0 ? rendered_fov : pip_req.fov)
                                             : 0.0f,
-                                scene_sample, pre_tonemap_rendered);
+                                scene_sample,
+                                pre_tonemap_rendered || video::shutter_linear_active());
     }
     CleanUser clean_user{};
     clean_user.sample = scene_sample;
@@ -1780,6 +1800,7 @@ bool discover_swapchain_methods(void*& present, void*& resize, void*& release_fn
 
 bool install_overlay_hooks() noexcept {
     video::set_resolve_hook(&post_fx_runtime::render_resolved);
+    video::set_lut_provider_hook(&post_fx_runtime::active_lut_srv);
     if (installed.load(std::memory_order_acquire)) {
         enabled = true;
         return true;

@@ -2999,6 +2999,18 @@ class DollyApp:
     @staticmethod
     def _pass_options(base, target, *, layers=(), white_clear=False, shot_only=False,
                       plate="color", clean_world_plate=False):
+        from . import aov_profile
+        base_aov = getattr(base, "aov_profile", aov_profile.AOV_PROFILE_DEFAULT)
+        # H2: Forward shutter weighting, centering, scene-linear mode, and ODT to
+        # auxiliary passes (with EXR pass toggles off) so World/Effects/Sky stay
+        # 100% phase-locked and tonemapped identically to Color.
+        pass_aov = aov_profile.AovProfile(
+            shutter_linear=base_aov.shutter_linear,
+            shutter_profile=base_aov.shutter_profile,
+            shutter_centered=base_aov.shutter_centered,
+            odt_mode=base_aov.odt_mode,
+            lut_shaper=base_aov.lut_shaper,
+        )
         return VideoOptions(target, fps=base.fps, bitrate=base.bitrate, codec=base.codec,
                             quality=base.quality, preset=base.preset, ffmpeg_path=base.ffmpeg_path,
                             fixed_step=True, speed=base.speed, layers=layers,
@@ -3007,7 +3019,8 @@ class DollyApp:
                             auto_codec=base.auto_codec, plate=plate,
                             clean_world_plate=clean_world_plate,
                             shutter_samples=base.shutter_samples, shutter_angle=base.shutter_angle,
-                            shutter_min_speed=base.shutter_min_speed).validated()
+                            shutter_min_speed=base.shutter_min_speed,
+                            aov_profile=pass_aov).validated()
 
     def _start_pass(self, layer, pass_name, options, before_record, **start_options):
         self._active_layer_take = (layer, pass_name)

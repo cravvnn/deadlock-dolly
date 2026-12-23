@@ -35,12 +35,57 @@ struct ParamsCB {
 static_assert(sizeof(ParamsCB) == 32, "16-byte aligned CB");
 
 struct DrawCB {
-    std::uint32_t uid;
+    float uid_f;
     float weight;
     float pad0;
     float pad1;
 };
 static_assert(sizeof(DrawCB) == 16, "16-byte aligned DrawCB");
+
+struct CsStateGuard {
+    ID3D11DeviceContext* ctx = nullptr;
+    ID3D11ComputeShader* cs = nullptr;
+    ID3D11Buffer* cb0 = nullptr;
+    ID3D11ShaderResourceView* srvs[2]{};
+    ID3D11UnorderedAccessView* uavs[4]{};
+    ID3D11RenderTargetView* rtvs[8]{};
+    ID3D11DepthStencilView* dsv = nullptr;
+    bool restore_om = false;
+
+    CsStateGuard(ID3D11DeviceContext* c, bool save_om) noexcept : ctx(c), restore_om(save_om) {
+        if (!ctx)
+            return;
+        ctx->CSGetShader(&cs, nullptr, nullptr);
+        ctx->CSGetConstantBuffers(0, 1, &cb0);
+        ctx->CSGetShaderResources(0, 2, srvs);
+        ctx->CSGetUnorderedAccessViews(0, 4, uavs);
+        if (restore_om)
+            ctx->OMGetRenderTargets(8, rtvs, &dsv);
+    }
+    ~CsStateGuard() noexcept {
+        if (!ctx)
+            return;
+        ID3D11ShaderResourceView* null_srvs[2]{};
+        ID3D11UnorderedAccessView* null_uavs[4]{};
+        ctx->CSSetShaderResources(0, 2, null_srvs);
+        ctx->CSSetUnorderedAccessViews(0, 4, null_uavs, nullptr);
+        ctx->CSSetShader(cs, nullptr, 0);
+        ctx->CSSetConstantBuffers(0, 1, &cb0);
+        ctx->CSSetShaderResources(0, 2, srvs);
+        ctx->CSSetUnorderedAccessViews(0, 4, uavs, nullptr);
+        if (restore_om)
+            ctx->OMSetRenderTargets(8, rtvs, dsv);
+        safe_release(cs);
+        safe_release(cb0);
+        for (auto*& s : srvs)
+            safe_release(s);
+        for (auto*& u : uavs)
+            safe_release(u);
+        for (auto*& r : rtvs)
+            safe_release(r);
+        safe_release(dsv);
+    }
+};
 
 // Keep HLSL literals comfortably below MSVC's 16,380-byte C2026 limit.
 const char* kCryptoShaderPartA = R"HLSL(
@@ -84,7 +129,9 @@ void CryptoClearCS(uint3 dtid : SV_DispatchThreadID) {
 void CryptoDepositCS(uint3 dtid : SV_DispatchThreadID) {
     if (dtid.x >= c_width || dtid.y >= c_height) return;
     float2 sample_val = t_id.Load(int3(dtid.xy, 0));
-    uint uid = asuint(sample_val.x);
+    // C3: uid is stored as an exact normal float32 (1..65536 < 2^24) so real GPU
+    // ROP flush-to-zero (FTZ) on subnormals never zeroes Cryptomatte IDs.
+    uint uid = (sample_val.x >= 0.5f && sample_val.x <= 65536.5f) ? (uint)round(sample_val.x) : 0u;
     float w = sample_val.y * c_sample_weight;
     if (uid == 0u || !(w > 0.0f) || isnan(w) || isinf(w)) return;
 
@@ -502,6 +549,7 @@ void Accumulator::release() noexcept {
 bool Accumulator::begin_frame(ID3D11DeviceContext* ctx) noexcept {
     if (!ready_ || !ctx)
         return false;
+    CsStateGuard cs_guard(ctx, false);
     D3D11_MAPPED_SUBRESOURCE mapped{};
     if (FAILED(ctx->Map(params_cb_, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped)))
         return false;
@@ -516,10 +564,6 @@ bool Accumulator::begin_frame(ID3D11DeviceContext* ctx) noexcept {
     ctx->CSSetConstantBuffers(0, 1, &params_cb_);
     ctx->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
     ctx->Dispatch((width_ + 7u) / 8u, (height_ + 7u) / 8u, 1u);
-
-    ID3D11UnorderedAccessView* null_uav = nullptr;
-    ctx->CSSetUnorderedAccessViews(0, 1, &null_uav, nullptr);
-    ctx->CSSetShader(nullptr, nullptr, 0);
     return true;
 }
 
@@ -531,23 +575,41 @@ bool Accumulator::begin_sample(ID3D11DeviceContext* ctx) noexcept {
     return true;
 }
 
+bool Accumulator::has_cached_ps(ID3D11PixelShader* original_ps,
+                                std::uint64_t ps_tag) const noexcept {
+    if (!original_ps)
+        return true;
+    const auto key = reinterpret_cast<std::uintptr_t>(original_ps);
+    const auto it = ps_cache_.find(key);
+    return it != ps_cache_.end() && it->second.tag == ps_tag;
+}
+
 ID3D11PixelShader* Accumulator::resolve_patched_ps(ID3D11Device* device,
                                                    ID3D11PixelShader* original_ps,
                                                    const void* ps_bytes,
                                                    std::size_t ps_size,
+                                                   std::uint64_t ps_tag,
                                                    UINT& out_cb_slot) noexcept {
     out_cb_slot = 0u;
-    if (!device || !original_ps || !ps_bytes || ps_size < 36u)
+    if (!device || !original_ps)
         return solid_ps_;
 
     const auto key = reinterpret_cast<std::uintptr_t>(original_ps);
     if (auto it = ps_cache_.find(key); it != ps_cache_.end()) {
-        if (it->second.valid && it->second.ps) {
-            out_cb_slot = it->second.cb_slot;
-            return it->second.ps;
+        if (it->second.tag == ps_tag) {
+            if (it->second.valid && it->second.ps) {
+                out_cb_slot = it->second.cb_slot;
+                return it->second.ps;
+            }
+            return solid_ps_;
         }
-        return solid_ps_;
+        // COM pointer recycled with different content tag: evict stale entry.
+        safe_release(it->second.ps);
+        ps_cache_.erase(it);
     }
+
+    if (!ps_bytes || ps_size < 36u)
+        return solid_ps_;
 
     if (ps_cache_.size() >= kPsCacheLimit) {
         auto victim = ps_cache_.begin();
@@ -558,6 +620,7 @@ ID3D11PixelShader* Accumulator::resolve_patched_ps(ID3D11Device* device,
     UINT chosen_slot = 0u;
     const auto patched = player_capture::material_crypto_id(ps_bytes, ps_size, chosen_slot);
     CachedPs entry{};
+    entry.tag = ps_tag;
     if (!patched.empty()) {
         ID3D11PixelShader* created = nullptr;
         if (SUCCEEDED(device->CreatePixelShader(patched.data(), patched.size(), nullptr, &created)) &&
@@ -582,8 +645,23 @@ bool Accumulator::bind_draw(ID3D11Device* device,
                             ID3D11PixelShader* original_ps,
                             const void* ps_bytes,
                             std::size_t ps_size,
-                            DrawStateGuard& guard) noexcept {
-    if (!ready_ || !device || !ctx || uid == 0u)
+                            DrawStateGuard& guard,
+                            std::uint64_t ps_tag) noexcept {
+    if (!ready_ || !device || !ctx || uid == 0u || uid > crypto::kMaxUniqueIds)
+        return false;
+
+    // H5: Never clobber OM-bound UAVs from compute/OIT passes.
+    ID3D11UnorderedAccessView* om_uavs[8]{};
+    ctx->OMGetRenderTargetsAndUnorderedAccessViews(0u, nullptr, nullptr, 0u, 8u, om_uavs);
+    bool has_om_uav = false;
+    for (auto*& u : om_uavs) {
+        if (u) {
+            has_om_uav = true;
+            u->Release();
+            u = nullptr;
+        }
+    }
+    if (has_om_uav)
         return false;
 
     guard.ctx = ctx;
@@ -594,7 +672,7 @@ bool Accumulator::bind_draw(ID3D11Device* device,
 
     UINT cb_slot = 0u;
     ID3D11PixelShader* use_ps =
-        resolve_patched_ps(device, original_ps, ps_bytes, ps_size, cb_slot);
+        resolve_patched_ps(device, original_ps, ps_bytes, ps_size, ps_tag, cb_slot);
     guard.cb_slot = cb_slot;
     ctx->PSGetConstantBuffers(cb_slot, 1u, &guard.prev_cb);
     guard.active = true;
@@ -605,7 +683,7 @@ bool Accumulator::bind_draw(ID3D11Device* device,
         return false;
     }
     DrawCB cb{};
-    cb.uid = uid;
+    cb.uid_f = static_cast<float>(uid);
     cb.weight = std::isfinite(weight) && weight > 0.0f ? weight : 1.0f;
     std::memcpy(mapped.pData, &cb, sizeof(cb));
     ctx->Unmap(draw_cb_, 0);
@@ -644,9 +722,11 @@ bool Accumulator::deposit_sample(ID3D11DeviceContext* ctx, float sample_weight) 
     if (!std::isfinite(sample_weight) || sample_weight <= 0.0f)
         sample_weight = 1.0f;
 
+    CsStateGuard cs_guard(ctx, true);
+
     // Ensure id_rtv_ is not bound as RTV before reading id_srv_ in CS.
-    ID3D11RenderTargetView* null_rtv[1] = {nullptr};
-    ctx->OMSetRenderTargets(1u, null_rtv, nullptr);
+    ID3D11RenderTargetView* null_rtv[8]{};
+    ctx->OMSetRenderTargets(8u, null_rtv, nullptr);
 
     D3D11_MAPPED_SUBRESOURCE mapped{};
     if (FAILED(ctx->Map(params_cb_, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped)))
@@ -663,12 +743,6 @@ bool Accumulator::deposit_sample(ID3D11DeviceContext* ctx, float sample_weight) 
     ctx->CSSetShaderResources(0, 1, &id_srv_);
     ctx->CSSetUnorderedAccessViews(0, 1, &accum_uav_, nullptr);
     ctx->Dispatch((width_ + 7u) / 8u, (height_ + 7u) / 8u, 1u);
-
-    ID3D11ShaderResourceView* null_srv = nullptr;
-    ID3D11UnorderedAccessView* null_uav = nullptr;
-    ctx->CSSetShaderResources(0, 1, &null_srv);
-    ctx->CSSetUnorderedAccessViews(0, 1, &null_uav, nullptr);
-    ctx->CSSetShader(nullptr, nullptr, 0);
     return true;
 }
 
@@ -685,40 +759,37 @@ bool Accumulator::resolve_layer(ID3D11DeviceContext* ctx,
     const std::uint32_t lut_count = static_cast<std::uint32_t>(
         std::min<std::size_t>(uid_to_hash.size(), crypto::kMaxUniqueIds + 1u));
 
-    D3D11_MAPPED_SUBRESOURCE mapped{};
-    if (FAILED(ctx->Map(lut_buf_, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped)))
-        return false;
-    if (lut_count > 0u) {
-        std::memcpy(mapped.pData, uid_to_hash.data(), lut_count * sizeof(std::uint32_t));
-    } else {
-        std::uint32_t zero = 0u;
-        std::memcpy(mapped.pData, &zero, sizeof(zero));
+    {
+        CsStateGuard cs_guard(ctx, false);
+        D3D11_MAPPED_SUBRESOURCE mapped{};
+        if (FAILED(ctx->Map(lut_buf_, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped)))
+            return false;
+        if (lut_count > 0u) {
+            std::memcpy(mapped.pData, uid_to_hash.data(), lut_count * sizeof(std::uint32_t));
+        } else {
+            std::uint32_t zero = 0u;
+            std::memcpy(mapped.pData, &zero, sizeof(zero));
+        }
+        ctx->Unmap(lut_buf_, 0);
+
+        if (FAILED(ctx->Map(params_cb_, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped)))
+            return false;
+        ParamsCB cb{};
+        cb.width = width_;
+        cb.height = height_;
+        cb.lut_count = lut_count;
+        cb.total_weight = total_weight;
+        std::memcpy(mapped.pData, &cb, sizeof(cb));
+        ctx->Unmap(params_cb_, 0);
+
+        ID3D11ShaderResourceView* srvs[2] = {nullptr, lut_srv_};
+        ID3D11UnorderedAccessView* uavs[4] = {accum_uav_, out_uav_[0], out_uav_[1], out_uav_[2]};
+        ctx->CSSetShader(resolve_cs_, nullptr, 0);
+        ctx->CSSetConstantBuffers(0, 1, &params_cb_);
+        ctx->CSSetShaderResources(0, 2, srvs);
+        ctx->CSSetUnorderedAccessViews(0, 4, uavs, nullptr);
+        ctx->Dispatch((width_ + 7u) / 8u, (height_ + 7u) / 8u, 1u);
     }
-    ctx->Unmap(lut_buf_, 0);
-
-    if (FAILED(ctx->Map(params_cb_, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped)))
-        return false;
-    ParamsCB cb{};
-    cb.width = width_;
-    cb.height = height_;
-    cb.lut_count = lut_count;
-    cb.total_weight = total_weight;
-    std::memcpy(mapped.pData, &cb, sizeof(cb));
-    ctx->Unmap(params_cb_, 0);
-
-    ID3D11ShaderResourceView* srvs[2] = {nullptr, lut_srv_};
-    ID3D11UnorderedAccessView* uavs[4] = {accum_uav_, out_uav_[0], out_uav_[1], out_uav_[2]};
-    ctx->CSSetShader(resolve_cs_, nullptr, 0);
-    ctx->CSSetConstantBuffers(0, 1, &params_cb_);
-    ctx->CSSetShaderResources(0, 2, srvs);
-    ctx->CSSetUnorderedAccessViews(0, 4, uavs, nullptr);
-    ctx->Dispatch((width_ + 7u) / 8u, (height_ + 7u) / 8u, 1u);
-
-    ID3D11ShaderResourceView* null_srvs[2] = {nullptr, nullptr};
-    ID3D11UnorderedAccessView* null_uavs[4] = {nullptr, nullptr, nullptr, nullptr};
-    ctx->CSSetShaderResources(0, 2, null_srvs);
-    ctx->CSSetUnorderedAccessViews(0, 4, null_uavs, nullptr);
-    ctx->CSSetShader(nullptr, nullptr, 0);
 
     try {
         out.kind = kind;

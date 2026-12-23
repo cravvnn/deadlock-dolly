@@ -89,6 +89,10 @@ std::uint32_t settings_generation() noexcept;
 void render_resolved(ID3D11Device* device, ID3D11DeviceContext* context,
                      ID3D11Texture2D* resolved, double phase, std::uint64_t output_frame) noexcept;
 
+// Present thread: upload/return the active 3D LUT SRV + domain for CustomLut ODT resolve.
+bool active_lut_srv(ID3D11Device* device, ID3D11ShaderResourceView*& out_srv,
+                    std::uint32_t& out_size, float out_min[3], float out_max[3]) noexcept;
+
 bool panel_settings(::post_fx::Settings& out) noexcept;
 bool panel_optics(::post_fx::OpticsSettings& out) noexcept;
 bool panel_optical_dof(::optical_dof::Settings& out) noexcept;

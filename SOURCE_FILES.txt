@@ -775,6 +775,7 @@ dolly/gui_theme.py
 dolly/hero_props.py
 dolly/hero_take_recorder.py
 dolly/hotkey.py
+dolly/hud_presets.py
 dolly/input_diagnostics.py
 dolly/keyvalues.py
 dolly/launch_errors.py
@@ -797,6 +798,7 @@ dolly/object_library.py
 dolly/object_model.py
 dolly/object_picker.py
 dolly/object_wire.py
+dolly/optical_dof.py
 dolly/pacing.py
 dolly/panorama_assets.py
 dolly/particles.py
@@ -934,6 +936,7 @@ dolly/update_ui.py
 dolly/update_worker.py
 dolly/updater.py
 dolly/video_export.py
+dolly/viewport_pick.py
 dolly/visualization_preview_wire.py
 dolly/visualization_wire.py
 dolly/vpk_clip_events.py
@@ -972,6 +975,8 @@ native/include/dolly_clip_browse.hpp
 native/include/dolly_clip_service.hpp
 native/include/dolly_collab_wire.hpp
 native/include/dolly_confetti.hpp
+native/include/dolly_crypto_dx11.hpp
+native/include/dolly_cryptomatte.hpp
 native/include/dolly_demo_workspace_wire.hpp
 native/include/dolly_depth.hpp
 native/include/dolly_depth_live.hpp
@@ -995,12 +1000,16 @@ native/include/dolly_lens_rain.hpp
 native/include/dolly_lens_rain_dx11.hpp
 native/include/dolly_lens_rain_runtime.hpp
 native/include/dolly_lens_rain_wire.hpp
+native/include/dolly_linear_accum_dx11.hpp
 native/include/dolly_lite.hpp
 native/include/dolly_map_grid.hpp
 native/include/dolly_media.hpp
 native/include/dolly_minimap_guard.hpp
 native/include/dolly_module_residency.hpp
 native/include/dolly_object_picker.hpp
+native/include/dolly_odt_hlsl.hpp
+native/include/dolly_optical_dof_dx11.hpp
+native/include/dolly_optical_dof_wire.hpp
 native/include/dolly_optional_hooks.hpp
 native/include/dolly_overlay.hpp
 native/include/dolly_path.hpp
@@ -1053,6 +1062,7 @@ native/include/dolly_stage_fx.hpp
 native/include/dolly_stage_fx_meta.hpp
 native/include/dolly_video.hpp
 native/include/dolly_video_math.hpp
+native/include/dolly_viewport_pick.hpp
 native/include/dolly_visualization.hpp
 native/include/dolly_visualization_runtime.hpp
 native/include/dolly_vmdl_thumb.hpp
@@ -1177,6 +1187,9 @@ native/src/CameraOnlyCapture.tla
 native/src/CaptureFailure.cfg
 native/src/CaptureFailure.mutants.json
 native/src/CaptureFailure.tla
+native/src/CryptomatteIdMap.cfg
+native/src/CryptomatteIdMap.mutants.json
+native/src/CryptomatteIdMap.tla
 native/src/DrawProof.cfg
 native/src/DrawProof.mutants.json
 native/src/DrawProof.tla
@@ -1196,6 +1209,9 @@ native/src/PlayerCaptureRingCadence.tla
 native/src/VideoCompleteness.cfg
 native/src/VideoCompleteness.mutants.json
 native/src/VideoCompleteness.tla
+native/src/ViewportPickTransaction.cfg
+native/src/ViewportPickTransaction.mutants.json
+native/src/ViewportPickTransaction.tla
 native/src/ViewportSubrectContract.cfg
 native/src/ViewportSubrectContract.mutants.json
 native/src/ViewportSubrectContract.tla
@@ -1222,6 +1238,7 @@ native/src/dolly_collab_ui.cpp
 native/src/dolly_compat_generated.hpp
 native/src/dolly_compat_runtime.hpp
 native/src/dolly_confetti.cpp
+native/src/dolly_crypto_dx11.cpp
 native/src/dolly_cube_lut.cpp
 native/src/dolly_cube_lut.hpp
 native/src/dolly_curve_panel.cpp
@@ -1245,10 +1262,12 @@ native/src/dolly_hero_portrait.cpp
 native/src/dolly_lens_rain.cpp
 native/src/dolly_lens_rain_dx11.cpp
 native/src/dolly_lens_rain_runtime_win.cpp
+native/src/dolly_linear_accum_dx11.cpp
 native/src/dolly_lite_panel.cpp
 native/src/dolly_map_grid.cpp
 native/src/dolly_media_win.cpp
 native/src/dolly_object_picker.cpp
+native/src/dolly_optical_dof_dx11.cpp
 native/src/dolly_overlay_assets.cpp
 native/src/dolly_overlay_assets.hpp
 native/src/dolly_overlay_assets.rc.in
@@ -1315,6 +1334,7 @@ native/src/dolly_ui_storage.cpp
 native/src/dolly_ui_storage.hpp
 native/src/dolly_ui_tokens_generated.hpp
 native/src/dolly_video_win.cpp
+native/src/dolly_viewport_pick.cpp
 native/src/dolly_visualization.cpp
 native/src/dolly_visualization_runtime_win.cpp
 native/src/dolly_vmdl_thumb.cpp
@@ -1350,6 +1370,8 @@ native/tests/clip_service_tests.cpp
 native/tests/collab_ui_regressions.hpp
 native/tests/collab_wire_tests.cpp
 native/tests/compat_locator_tests.cpp
+native/tests/cryptomatte_warp_tests.cpp
+native/tests/dead_eyes_attach_tests.cpp
 native/tests/definitions_tests.cpp
 native/tests/demo_workspace_wire_tests.cpp
 native/tests/depth_live_tests.cpp
@@ -1371,6 +1393,7 @@ native/tests/kara_overlay_preview.hpp
 native/tests/kara_overlay_regressions.hpp
 native/tests/lens_rain_tests.cpp
 native/tests/lens_rain_warp_tests.cpp
+native/tests/linear_accum_warp_tests.cpp
 native/tests/lite_policy_tests.cpp
 native/tests/map_grid_cli.cpp
 native/tests/media_disconnect_tests.cpp
@@ -1378,6 +1401,7 @@ native/tests/module_residency_fixture.cpp
 native/tests/module_residency_tests.cpp
 native/tests/motion_blur_tests.cpp
 native/tests/object_picker_tests.cpp
+native/tests/optical_dof_warp_tests.cpp
 native/tests/overlay_smoke.cpp
 native/tests/path_tests.cpp
 native/tests/pattern_tests.cpp
@@ -1388,6 +1412,7 @@ native/tests/player_matte_pass_tests.cpp
 native/tests/player_producer_tests.cpp
 native/tests/player_scratch_tests.cpp
 native/tests/player_vertex_guard_tests.cpp
+native/tests/post_fx_lens_warp_tests.cpp
 native/tests/post_fx_tests.cpp
 native/tests/rail_regressions.hpp
 native/tests/relief_cvar_tests.cpp
@@ -1422,6 +1447,7 @@ native/tests/video_late_fault_smoke.cpp
 native/tests/video_math_tests.cpp
 native/tests/video_smoke.cpp
 native/tests/video_stalled_encoder_smoke.cpp
+native/tests/viewport_pick_tests.cpp
 native/tests/visualization_tests.cpp
 native/tests/vmdl_thumb_tests.cpp
 native/tests/vnmclip_tests.cpp
@@ -1535,6 +1561,7 @@ tests/test_controls_scene_builder.py
 tests/test_core_install.py
 tests/test_core_native.py
 tests/test_core_workflows.py
+tests/test_cryptomatte_manifest.py
 tests/test_debug_view.py
 tests/test_demo_loop.py
 tests/test_demo_workspace.py
@@ -1554,10 +1581,12 @@ tests/test_fx_filter.py
 tests/test_graphics_session_profiles.py
 tests/test_hero_take_recorder.py
 tests/test_hud_ownership.py
+tests/test_hud_presets.py
 tests/test_ingame_audio_bus.py
 tests/test_layer_modes.py
 tests/test_lens_rain.py
 tests/test_light_softness.py
+tests/test_linear_shutter_odt.py
 tests/test_media_aov_wire.py
 tests/test_metadata_boundaries.py
 tests/test_mocap_retarget.py
@@ -1565,6 +1594,7 @@ tests/test_motion_blur.py
 tests/test_native_dof_support.py
 tests/test_next_ten.py
 tests/test_numeric_boundaries.py
+tests/test_optical_dof.py
 tests/test_output_ownership.py
 tests/test_output_templates.py
 tests/test_player_and_layer_hardening.py
@@ -1618,6 +1648,7 @@ tests/test_tls.py
 tests/test_track_path.py
 tests/test_ui_scaling_and_search.py
 tests/test_update_handoff_process.py
+tests/test_viewport_pick.py
 tests/test_visual_regressions.py
 tests/test_vpk_clip_events.py
 tests/test_vpk_models.py

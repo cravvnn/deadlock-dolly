@@ -3242,12 +3242,10 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                                    plate="color", hero_verified=False):
         from .hud_presets import HudPresets
         if isinstance(hud_presets, HudPresets) and hud_presets.follows_camera_kind:
-            if not hide_hud or str(plate or "color").lower() != "color":
-                self.apply_camera_kind_hud(camera_kind, hud_presets, plate=plate,
-                                           hero_verified=hero_verified)
-            else:
-                self.apply_camera_kind_hud(camera_kind, hud_presets, plate="world",
-                                           hero_verified=False)
+            # H1: When per-camera-kind HUD presets are enabled, apply the resolved
+            # preset directly (non-Color auxiliary plates still force "clean").
+            self.apply_camera_kind_hud(camera_kind, hud_presets, plate=plate,
+                                       hero_verified=hero_verified)
         elif hide_hud:
             read_cvar_value("citadel_hud_visible", self._request("citadel_hud_visible"))
             self._playback_restore["citadel_hud_visible"] = 1.0
@@ -3961,39 +3959,49 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
         """
         from .optical_dof import SUPPRESS_ENGINE_DOF_CVARS
 
-        if not console_connected(self._console) or not self._alive():
-            return False
-        changed = False
-        if enabled:
+        lock = getattr(self, "_op_lock", None)
+        acquired = False
+        if lock is not None:
+            acquired = lock.acquire(timeout=0.05)
+            if not acquired:
+                return False
+        try:
+            if not console_connected(self._console) or not self._alive():
+                return False
+            changed = False
+            if enabled:
+                for name in SUPPRESS_ENGINE_DOF_CVARS:
+                    try:
+                        current = read_cvar_value(name, self._request(name, allow_error=True))
+                    except (RuntimeError, ValueError, OSError):
+                        continue
+                    if current is None:
+                        continue
+                    if math.isclose(current, 0.0, rel_tol=1e-6, abs_tol=1e-6):
+                        continue
+                    self._dof_shader_restore.setdefault(name, current)
+                    try:
+                        self._request(name + " 0")
+                        changed = True
+                    except (RuntimeError, ValueError, OSError):
+                        continue
+                return changed
             for name in SUPPRESS_ENGINE_DOF_CVARS:
+                if name not in self._dof_shader_restore:
+                    continue
+                original = self._dof_shader_restore[name]
                 try:
-                    current = read_cvar_value(name, self._request(name, allow_error=True))
+                    self._request(name + " " + numeric(original))
+                    actual = read_cvar_value(name, self._request(name, allow_error=True))
                 except (RuntimeError, ValueError, OSError):
                     continue
-                if current is None:
-                    continue
-                if math.isclose(current, 0.0, rel_tol=1e-6, abs_tol=1e-6):
-                    continue
-                self._dof_shader_restore.setdefault(name, current)
-                try:
-                    self._request(name + " 0")
+                if actual is not None and math.isclose(actual, original, rel_tol=1e-6, abs_tol=1e-6):
+                    self._dof_shader_restore.pop(name, None)
                     changed = True
-                except (RuntimeError, ValueError, OSError):
-                    continue
             return changed
-        for name in SUPPRESS_ENGINE_DOF_CVARS:
-            if name not in self._dof_shader_restore:
-                continue
-            original = self._dof_shader_restore[name]
-            try:
-                self._request(name + " " + numeric(original))
-                actual = read_cvar_value(name, self._request(name, allow_error=True))
-            except (RuntimeError, ValueError, OSError):
-                continue
-            if actual is None or math.isclose(actual, original, rel_tol=1e-6, abs_tol=1e-6):
-                self._dof_shader_restore.pop(name, None)
-                changed = True
-        return changed
+        finally:
+            if acquired:
+                lock.release()
 
     def _restore_dof_shader_settings(self):
         if not self._dof_shader_restore:
@@ -5652,7 +5660,17 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                                       "achieved_updates_per_second": 0}
             self._playback_samples.clear()
             try:
-                self._prepare_playback_settings(hide_hud)
+                shot_kind = (
+                    "follow" if any(k.attach is not None for k in project.all_camera_keys()) else "path"
+                )
+                active_plate = "world" if getattr(self, "_layer_hidden", None) else "color"
+                self._prepare_playback_settings(
+                    hide_hud,
+                    hud_presets=getattr(project, "hud_presets", None),
+                    camera_kind=shot_kind,
+                    plate=active_plate,
+                    hero_verified=False,
+                )
                 if not frozen:
                     view_before = int(native.status().get("frame_count", 0)) if native is not None else 0
                     direct_warmed = None

@@ -86,6 +86,10 @@ public:
     bool render_viewfinder(ID3D11Device* device, ID3D11DeviceContext* context,
                            ID3D11Texture2D* back_buffer, ID3D11ShaderResourceView* depth_srv,
                            const wave2::PostFxExt& ext, const DepthParams& depth = {});
+    ID3D11ShaderResourceView* ensure_lut_srv(ID3D11Device* device,
+                                             const std::shared_ptr<const LutTexels>& lut,
+                                             std::uint32_t& out_size, float out_min[3],
+                                             float out_max[3]);
     bool note_idle_frame();
     void release_resources();
     void release();

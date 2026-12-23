@@ -160,7 +160,7 @@ REQUIRED.update({"ReplayToStageTransition.cfg", "MultiLayerMatteRecovery.cfg", "
 REQUIRED.update({'LayerAdmission.cfg', 'ScratchCreate.cfg', 'UpdateStart.cfg', 'HistoryShare.cfg', 'ReaderStart.cfg', 'ReshadeResult.cfg'})
 
 
-REQUIRED.update({"HotkeyStart.cfg", "MovieEnvironment.cfg", "FadeSurface.cfg", "CrashZipBudget.cfg", "ViewportSubrectContract.cfg", "ViewportPickTransaction.cfg"})
+REQUIRED.update({"HotkeyStart.cfg", "MovieEnvironment.cfg", "FadeSurface.cfg", "CrashZipBudget.cfg", "ViewportSubrectContract.cfg", "ViewportPickTransaction.cfg", "CryptomatteIdMap.cfg"})
 
 REQUIRED.update({"AssetEnvironment.cfg", "AssetFailure.cfg", "WindowCreate.cfg"})
 REQUIRED.update({"ArchiveCreate.cfg", "SaveCleanup.cfg", "SavedSnapshot.cfg",

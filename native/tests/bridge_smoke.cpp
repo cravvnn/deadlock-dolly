@@ -3767,6 +3767,16 @@ void editor_framing_checks() {
                         !editor_enqueue(EditorAction::SetVideoAov, double(11u * 256u + 3u)) &&
                         !editor_enqueue(EditorAction::SetVideoAov, double(16u * 256u)),
                     "SetVideoAov validation did not enforce field and value bounds");
+            // C1 regression guard: pose-carrying Cinema Craft actions must enqueue with a pose.
+            dolly::gAcknowledged = dolly::gLastEvent;
+            const CameraPose optics_pose{1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+            const CameraPose dead_eyes_pose{1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+            const CameraPose pick_pose{100.0, 200.0, 50.0, 250.0, 0.0, 0.0, 0.0};
+            const double pick_code = double(8u | (5u << 8));
+            require(editor_enqueue(EditorAction::SetPostFxOptics, 0.0, &optics_pose) &&
+                        editor_enqueue(EditorAction::SetAttachDeadEyes, 1.0, &dead_eyes_pose) &&
+                        editor_enqueue(EditorAction::ViewportPickCommit, pick_code, &pick_pose),
+                    "Pose-carrying Cinema Craft actions were dropped by editor_enqueue");
             // Camera-preview PiP edits: malformed payloads never enter the ring.
             dolly::gAcknowledged = dolly::gLastEvent;
             const CameraPose pip_noop{0, 2, 0, 0, 0, 0, 2.0};

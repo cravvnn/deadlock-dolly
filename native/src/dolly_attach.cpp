@@ -710,8 +710,11 @@ bool AttachDeadEyesState::apply(const AttachSegment& segment, bool sample_ok,
     if (!hold_mode && !ragdoll_mode)
         return sample_ok;
     const double step = (std::isfinite(dt) && dt > 0.0) ? std::min(dt, 0.1) : (1.0 / 60.0);
-    if (sample_ok && sample.valid && last_valid.valid && last_handle != 0 &&
-        sample.target.handle == last_handle) {
+    const bool dying_or_dead = (life_state != 0);
+    // H6: Only treat a >300u jump as a respawn fountain teleport when the target
+    // is already latched or dying/dead; alive blinks/teleporters must never freeze.
+    if ((latched || dying_or_dead) && sample_ok && sample.valid && last_valid.valid &&
+        last_handle != 0 && sample.target.handle == last_handle) {
         const double dx = sample.origin[0] - last_valid.origin[0];
         const double dy = sample.origin[1] - last_valid.origin[1];
         const double dz = sample.origin[2] - last_valid.origin[2];
@@ -725,7 +728,6 @@ bool AttachDeadEyesState::apply(const AttachSegment& segment, bool sample_ok,
             return true;
         }
     }
-    const bool dying_or_dead = (life_state != 0);
     if (!sample_ok || !sample.valid) {
         if (!last_valid.valid)
             return false;
