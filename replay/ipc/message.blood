@@ -1,0 +1,133 @@
+namespace dolly_replay.ipc
+
+/// Message is a request line. A part that the line leaves out, or sets to null, is none.
+@derive(Eq)
+pub struct Message {
+    /// op names the command.
+    pub op: str = "",
+    /// seq is the number of the request, or zero.
+    pub seq: u32 = 0,
+    /// epoch grows when another user takes control.
+    pub epoch: u32 = 0,
+    /// digest is the SHA-256 of the replay that the client expects, or no text.
+    pub digest: str = "",
+    /// tick is the tick for seek and fx_list.
+    pub tick: Option<u32> = .None,
+    /// is_jump is for seek.
+    pub is_jump: Option<bool> = .None,
+    /// is_full is for seek.
+    pub is_full: Option<bool> = .None,
+    /// rate is for play.
+    pub rate: Option<f64> = .None,
+    /// count is for step.
+    pub count: Option<u32> = .None,
+    /// loop_start is for set_loop.
+    pub loop_start: Option<u32> = .None,
+    /// loop_end is for set_loop.
+    pub loop_end: Option<u32> = .None,
+    /// is_enabled is for set_loop and set_export.
+    pub is_enabled: Option<bool> = .None,
+    /// hide_mask is for set_filter.
+    pub hide_mask: Option<u32> = .None,
+    /// hide_all is for set_fx_filter.
+    pub hide_all: Option<bool> = .None,
+    /// hidden is for set_fx_filter.
+    pub hidden: Vec<u64> = [],
+    /// solo is for set_fx_filter. Zero stands for none.
+    pub solo: Option<u64> = .None,
+}
+
+/// CommandError says why a request does not name a command.
+@derive(Eq)
+pub enum CommandError {
+    /// UnknownOp means that there is no command with the name.
+    UnknownOp(str),
+    /// NoTick means that a seek does not say where to.
+    NoTick,
+    /// BadMask means that a hide mask is missing or does not fit eight bits.
+    BadMask,
+}
+
+/// message returns the text for the user.
+pub fn CommandError.message(e: CommandError) -> str {
+    match e {
+        .UnknownOp(op) => "unknown op ${std.text.fmt_quoted(op)}",
+        .NoTick => "seek: replay_tick is required",
+        .BadMask => "set_filter: hide_mask must be 0..255",
+    }
+}
+
+/// read_message reads a request line, which holds a JSON object. It ignores parts that it does not know.
+pub fn read_message(line: [u8]) -> Message fails { RequestError } {
+    let read = try read_object(line)
+    match read {
+        .Ok(message) => message,
+        .Err(error) => fail RequestError.BadJson(error.format()),
+    }
+}
+
+/// command returns the stream command of a message. Open asks for the status, and the reply also describes the replay.
+pub fn Message.command(m: Message) -> dolly_replay.stream.Command fails { CommandError } {
+    match m.op {
+        "open" | "status" => .Status,
+        "close" => .Close,
+        "seek" => {
+            let .Some(tick) = m.tick else { fail CommandError.NoTick }
+            .Seek { tick, is_jump: m.is_jump ?? true, is_full: m.is_full ?? false }
+        },
+        "play" => .Play(m.rate),
+        "pause" => .Pause,
+        "step" => .Step(m.count ?? 0),
+        "set_loop" => if m.is_enabled ?? true { .SetLoop { start: m.loop_start ?? 0, end: m.loop_end ?? 0 } } else { .ClearLoop },
+        "set_filter" => {
+            let mask = m.hide_mask ?? 0x100
+            if mask > 0xFF { fail CommandError.BadMask }
+            .SetFilter(mask.to_u8())
+        },
+        "set_fx_filter" => {
+            let filter = dolly_replay.particles.Filter.hiding(m.hidden)
+            filter.hide_all = m.hide_all ?? false
+            if m.solo is .Some(system) && system != 0 { filter.solo = .Some(system) }
+            .SetFxFilter(filter)
+        },
+        "fx_list" => .ListFx(m.tick),
+        "set_export" => .SetExport(m.is_enabled ?? false),
+        _ => fail CommandError.UnknownOp(m.op.clone()),
+    }
+}
+
+/// read_object reads the parts of a message.
+priv fn read_object(line: [u8]) -> Message fails { std.json.Bad } {
+    // The last of two parts with the same name counts.
+    let message = Message {}
+    let cursor = std.json.Cursor.new(line)
+    while cursor.next_field()? is .Some(field) {
+        let value = field.value
+        if value.kind()? == .Null { continue }
+        match field.key_str()? {
+            "op" => message.op = value.as_str()?,
+            "seq" => message.seq = value.decode<u32>()?,
+            "epoch" => message.epoch = value.decode<u32>()?,
+            "replay_sha256" => message.digest = value.as_str()?,
+            "replay_tick" => message.tick = .Some(value.decode<u32>()?),
+            "snap" => message.is_jump = .Some(value.as_bool()?),
+            "full" => message.is_full = .Some(value.as_bool()?),
+            "rate" => message.rate = .Some(value.as_f64()?),
+            "count" => message.count = .Some(value.decode<u32>()?),
+            "in_tick" => message.loop_start = .Some(value.decode<u32>()?),
+            "out_tick" => message.loop_end = .Some(value.decode<u32>()?),
+            "enabled" => message.is_enabled = .Some(value.as_bool()?),
+            "hide_mask" => message.hide_mask = .Some(value.decode<u32>()?),
+            "hide_all" => message.hide_all = .Some(value.as_bool()?),
+            "hidden" => message.hidden = value.decode<Vec<u64>>()?,
+            "solo" => message.solo = .Some(value.as_u64()?),
+            _ => {},
+        }
+    }
+
+    // Nothing may follow the object.
+    let check = std.json.Cursor.new(line)
+    check.skip_value()?
+    if !check.at_end() { fail std.json.Bad { at: check.offset(), expected: "the end of the line", found: .Other } }
+    message
+}

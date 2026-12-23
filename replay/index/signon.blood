@@ -1,0 +1,99 @@
+namespace dolly_replay.index
+
+/// Signon is what a replay holds before the match starts. The caller must release it.
+pub linear struct Signon {
+    /// model describes the entities.
+    pub model: dolly_replay.entity.Model,
+    /// tables holds the string tables at the start.
+    pub tables: dolly_replay.tables.StringTables,
+    /// records holds the records themselves, the last one included, which is a SYNC_TICK.
+    pub records: Vec<dolly_replay.demofile.Record>,
+    /// server_info is the last CSVCMsg_ServerInfo, or none.
+    pub server_info: Option<Vec<u8>>,
+    /// end is the offset of the first record of the match.
+    pub end: u64,
+}
+
+/// Opening collects what the records before the match say, except for the string tables.
+priv struct Opening {
+    /// schema describes the entities.
+    priv schema: dolly_replay.s2.Schema = dolly_replay.s2.Schema {},
+    /// records holds the records.
+    priv records: Vec<dolly_replay.demofile.Record> = [],
+    /// server_info is the last CSVCMsg_ServerInfo.
+    priv server_info: Option<Vec<u8>> = .None,
+}
+
+/// release frees the signon.
+pub fn Signon.release(move s: Signon) {
+    let Signon { tables, .. } = move s
+    tables.release()
+}
+
+/// read_signon reads a replay up to the start of the match.
+pub fn read_signon<F: ReplayFile>(mut file: F) -> Signon fails { IndexError } {
+    // Check that the file is a replay.
+    let size = file.file_size()
+    if size < dolly_replay.demofile.HEADER_SIZE { fail IndexError { cause: .NotAReplay } }
+    let header = file.read_at(0, dolly_replay.demofile.HEADER_SIZE)?
+    if dolly_replay.demofile.DemoHeader.parse(header).is_none() { fail IndexError { cause: .NotAReplay } }
+
+    // Read the records.
+    let stream = RecordStream.new(dolly_replay.demofile.HEADER_SIZE, size)
+    let opening = Opening {}
+    let tables = dolly_replay.tables.StringTables.new()
+    let read = try read_opening(mut opening, mut tables, mut stream, mut file)
+    if read is .Err(error) {
+        tables.release()
+        fail error.clone()
+    }
+    let Opening { schema, records, server_info } = opening
+    Signon { model: dolly_replay.entity.Model.new(schema), tables, records, server_info, end: stream.offset() }
+}
+
+/// read_opening reads records up to the SYNC_TICK.
+priv fn read_opening<F: ReplayFile>(
+    mut o: Opening, mut tables: dolly_replay.tables.StringTables, mut stream: RecordStream, mut file: F,
+) fails { IndexError } {
+    while stream.next(mut file)? is .Some(record) {
+        let kind = record.info.kind
+        read_layout(mut o, record) catch { error => fail wire_error(error, record.info.tick) }
+        if kind == dolly_replay.demofile.STRING_TABLES {
+            tables.apply_demo(read_demo_tables(record.payload) catch { error => fail wire_error(error, record.info.tick) })
+        }
+        for message in read_packet(record)?.messages { read_opening_message(mut o, mut tables, message, record.info.tick)? }
+        o.records.push(record)
+        if kind == dolly_replay.demofile.SYNC_TICK { return }
+    }
+    fail IndexError { cause: .NoSignonEnd }
+}
+
+/// read_layout takes over a record that describes the entities.
+priv fn read_layout(mut o: Opening, record: dolly_replay.demofile.Record) fails { dolly_replay.wire.WireError } {
+    match record.info.kind {
+        dolly_replay.demofile.SEND_TABLES => o.schema.read_send_tables(bytes_in(record.payload, 1)?)?,
+        dolly_replay.demofile.CLASS_INFO => o.schema.read_class_info(record.payload)?,
+        _ => {},
+    }
+}
+
+/// read_opening_message takes over a message about the server or the string tables.
+priv fn read_opening_message(
+    mut o: Opening, mut tables: dolly_replay.tables.StringTables, message: dolly_replay.demofile.Message, tick: u32,
+) fails { IndexError } {
+    match message.kind {
+        SERVER_INFO => {
+            o.schema.read_server_info(message.data) catch { error => fail wire_error(error, tick) }
+            o.server_info = .Some(message.data.clone())
+        },
+        CREATE_STRING_TABLE => {
+            let create = read_create_table(message.data) catch { error => fail wire_error(error, tick) }
+            let _ = tables.apply_create(create) catch { error => fail table_error(error, tick) }
+        },
+        UPDATE_STRING_TABLE => {
+            let update = read_update_table(message.data) catch { error => fail wire_error(error, tick) }
+            let _ = tables.apply_update(update) catch { error => fail table_error(error, tick) }
+        },
+        _ => {},
+    }
+}

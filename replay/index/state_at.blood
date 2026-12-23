@@ -1,0 +1,71 @@
+namespace dolly_replay.index
+
+/// state_at returns the match at a tick, after every record of the tick. A tick outside the match stands for its first or last one.
+/// It starts from the keyframe of the stride and follows the packets after it, so it decodes at most one stride of packets.
+/// It reads the file for them unless the index keeps the changes. The caller must release the result.
+pub fn Index.state_at<F: ReplayFile>(ix: Index, mut file: F, mut cache: Cache, tick: u32) -> Moment fails { IndexError } {
+    // Start from the keyframe.
+    let wanted = std.num.min(std.num.max(tick, ix.first_tick), ix.last_tick)
+    let slot = (wanted / ix.stride).to_u64()
+    let .Some(number) = ix.slots[slot] else { fail IndexError { cause: .NoKeyframe, tick: .Some(wanted) } }
+    let moment = restore(ix, mut cache, number.to_u64())?
+
+    // Follow the match from there.
+    let followed: std.Result<(), IndexError> = .Ok(())
+    if wanted > moment.tick {
+        if ix.keeps_changes { followed = try replay_changes(ix, mut cache, mut moment, slot, wanted) } else {
+            followed = try replay_packets(ix, mut file, mut cache, mut moment, wanted)
+        }
+    }
+    if followed is .Err(error) {
+        moment.release()
+        fail error.clone()
+    }
+    moment.tick = wanted
+    moment
+}
+
+/// restore returns the match at a keyframe. It copies the packed values of every entity, but does not decode them.
+priv fn restore(ix: Index, mut cache: Cache, at: u64) -> Moment fails { IndexError } {
+    // The blobs are in the order of their chunks.
+    let keyframe: view Keyframe = ix.keyframes.view_linear()[at]
+    let state = dolly_replay.entity.State.new()
+    for number in keyframe.blobs {
+        let blob = ix.blobs[number.to_u64()]
+        load_chunk(mut cache, ix, blob.chunk)?
+        let .Some(chunk) = cache.chunks.get_view(blob.chunk) else { fail IndexError { cause: .Damaged } }
+        let packed = chunk.view_of()[blob.start.to_u64()..blob.end.to_u64()].to_vec()
+        state.entities[blob.index.to_u64()] = .Some(dolly_replay.entity.Entity {
+            class: blob.class, serial: blob.serial, extra: blob.extra, is_active: blob.is_active, content: .Packed(packed),
+        })
+    }
+    Moment { tick: keyframe.tick, server_tick: keyframe.server_tick, state, tables: keyframe.tables.snapshot() }
+}
+
+/// replay_changes applies the messages that the index keeps for a stride, up to a tick.
+priv fn replay_changes(ix: Index, mut cache: Cache, mut moment: Moment, slot: u64, until: u32) fails { IndexError } {
+    // The keyframe can be for the first tick, which comes after the start of its stride.
+    let start = moment.tick
+    for block in ix.changes[slot] {
+        for dated in read_log(block)? {
+            if dated.tick <= start { continue }
+            if dated.tick > until { return }
+            moment.tick = dated.tick
+            let _ = moment.apply(ix.signon.model, mut cache.baselines, dated.message)?
+        }
+    }
+}
+
+/// replay_packets applies the packets in the file after the moment's tick, up to another tick. It skips full packets, which repeat the others.
+priv fn replay_packets<F: ReplayFile>(ix: Index, mut file: F, mut cache: Cache, mut moment: Moment, until: u32) fails { IndexError } {
+    // The records of the ticks lie together.
+    let from = moment.tick.to_u64() + 1
+    if from >= ix.offsets.len() { return }
+    let next = until.to_u64() + 1
+    let end = if next < ix.offsets.len() { ix.offsets[next] } else { ix.segments[ix.segments.len() - 1].end }
+    let stream = RecordStream.new(ix.offsets[from], end)
+    while stream.next(mut file)? is .Some(record) {
+        if record.info.tick > until || record.info.kind != dolly_replay.demofile.PACKET { continue }
+        moment.apply_packet(ix.signon.model, mut cache.baselines, record.info.tick, read_packet(record)?)?
+    }
+}

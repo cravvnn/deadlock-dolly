@@ -1,0 +1,35 @@
+namespace dolly_replay.index
+
+/// TICK is net_Tick, which starts each packet.
+pub const TICK: u32 = 4
+
+/// SPAWN_GROUP_LOAD is net_SpawnGroup_Load.
+pub const SPAWN_GROUP_LOAD: u32 = 8
+
+/// SPAWN_GROUP_MANIFEST_UPDATE is net_SpawnGroup_ManifestUpdate.
+pub const SPAWN_GROUP_MANIFEST_UPDATE: u32 = 9
+
+/// SPAWN_GROUP_SET_CREATION is net_SpawnGroup_SetCreationTick.
+pub const SPAWN_GROUP_SET_CREATION: u32 = 11
+
+/// SPAWN_GROUP_UNLOAD is net_SpawnGroup_Unload.
+pub const SPAWN_GROUP_UNLOAD: u32 = 12
+
+/// SERVER_INFO is svc_ServerInfo.
+pub const SERVER_INFO: u32 = 40
+
+/// CREATE_STRING_TABLE is svc_CreateStringTable.
+pub const CREATE_STRING_TABLE: u32 = 44
+
+/// UPDATE_STRING_TABLE is svc_UpdateStringTable.
+pub const UPDATE_STRING_TABLE: u32 = 45
+
+/// PACKET_ENTITIES is svc_PacketEntities.
+pub const PACKET_ENTITIES: u32 = 55
+
+/// is_stripped says whether a client that watches a replay does better without messages of a kind.
+/// These are the players' inputs and two user messages.
+pub fn is_stripped(kind: u32) -> bool { kind is dolly_replay.stream.STRIPPED_MESSAGE | 326 | 345 }
+
+/// is_change says whether messages of a kind change entities or string tables.
+pub fn is_change(kind: u32) -> bool { kind is CREATE_STRING_TABLE | UPDATE_STRING_TABLE | PACKET_ENTITIES }

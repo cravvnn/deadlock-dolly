@@ -1,0 +1,73 @@
+namespace dolly_replay.ipc
+
+/// MAX_REQUEST_BYTES is the longest request line.
+pub const MAX_REQUEST_BYTES: u64 = 65536
+
+/// RequestError says why the server cannot read requests from a connection any more.
+/// The server answers with the reason and closes the connection.
+@derive(Eq)
+pub enum RequestError {
+    /// TooLong means a line has more than MAX_REQUEST_BYTES.
+    TooLong,
+    /// BadJson means a line is not a request, for the reason in the text.
+    BadJson(str),
+}
+
+/// message returns the text for the user.
+pub fn RequestError.message(e: RequestError) -> str {
+    match e {
+        .TooLong => "ipc: request too long",
+        .BadJson(reason) => "ipc: $reason",
+    }
+}
+
+/// LineBuffer splits the bytes from a connection into lines. A line ends with a line feed, which can follow a carriage return.
+pub struct LineBuffer {
+    /// bytes holds what no line has taken yet.
+    priv bytes: Vec<u8> = [],
+    /// searched is the number of bytes at the start that hold no line feed.
+    priv searched: u64 = 0,
+}
+
+/// push adds bytes from the connection.
+pub fn LineBuffer.push(mut b: LineBuffer, bytes: [u8]) { b.bytes.push_bytes(bytes) }
+
+/// take_line returns the next complete line without its end, or none when more bytes must arrive first.
+pub fn LineBuffer.take_line(mut b: LineBuffer) -> Option<Vec<u8>> fails { RequestError } {
+    // Look only at bytes that are new.
+    let end = b.searched
+    while end < b.bytes.len() && b.bytes[end] != 0x0A { end += 1 }
+    b.searched = end
+    if end == b.bytes.len() {
+        // The last byte can be the carriage return of the line's end.
+        if end > MAX_REQUEST_BYTES + 1 { fail RequestError.TooLong }
+        return .None
+    }
+
+    // Take the line out.
+    let line = without_return(b.bytes.view_of()[..end])
+    if line.len() > MAX_REQUEST_BYTES { fail RequestError.TooLong }
+    b.bytes = b.bytes.view_of()[end + 1..].to_vec()
+    b.searched = 0
+    .Some(line)
+}
+
+/// take_rest returns the last line of a closed connection, which can lack its end, or none when nothing is left.
+pub fn LineBuffer.take_rest(mut b: LineBuffer) -> Option<Vec<u8>> fails { RequestError } {
+    // Complete lines come first.
+    if b.take_line()? is .Some(line) { return .Some(line) }
+    if b.bytes.is_empty() { return .None }
+
+    // The rest is a line without an end.
+    let rest = std.mem.replace(mut b.bytes, Vec.new<u8>())
+    b.searched = 0
+    if rest.len() > MAX_REQUEST_BYTES { fail RequestError.TooLong }
+    .Some(rest)
+}
+
+/// without_return returns a line without a carriage return at its end.
+priv fn without_return(line: [u8]) -> Vec<u8> {
+    let end = line.len()
+    if end > 0 && line[end - 1] == 0x0D { end -= 1 }
+    line[..end].to_vec()
+}

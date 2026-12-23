@@ -1,0 +1,81 @@
+namespace dolly_replay.ipc
+
+/// Memory is the bytes that the server and the client share. A build maps them into both processes.
+/// Each offset is a multiple of the size of the number there, and all numbers are little endian.
+/// A load must see everything that the other side wrote before it stored the number (acquire and release order).
+pub trait Memory {
+    /// byte_count returns the number of bytes.
+    fn byte_count(memory: Self) -> u64
+
+    /// load_u32 returns a number of four bytes.
+    fn load_u32(memory: Self, offset: u64) -> u32
+
+    /// load_u64 returns a number of eight bytes.
+    fn load_u64(memory: Self, offset: u64) -> u64
+
+    /// store_u32 stores a number of four bytes.
+    fn store_u32(mut memory: Self, offset: u64, value: u32)
+
+    /// store_u64 stores a number of eight bytes.
+    fn store_u64(mut memory: Self, offset: u64, value: u64)
+
+    /// swap_u64 stores a number if the memory still holds an expected one, in one atomic step. It says whether it did.
+    fn swap_u64(mut memory: Self, offset: u64, expected: u64, value: u64) -> bool
+
+    /// set_bits sets bits of a number of four bytes in one atomic step.
+    fn set_bits(mut memory: Self, offset: u64, bits: u32)
+
+    /// clear_bits clears bits of a number of four bytes in one atomic step.
+    fn clear_bits(mut memory: Self, offset: u64, bits: u32)
+
+    /// load_bytes returns a copy of some bytes.
+    fn load_bytes(memory: Self, offset: u64, count: u64) -> Vec<u8>
+
+    /// store_bytes stores some bytes.
+    fn store_bytes(mut memory: Self, offset: u64, bytes: [u8])
+}
+
+/// PlainMemory is memory that only one thread uses, for tests and for a client in the same program.
+pub struct PlainMemory {
+    /// bytes holds the memory.
+    pub bytes: Vec<u8>,
+}
+
+/// new returns zeroed memory.
+pub fn PlainMemory.new(size: u64) -> PlainMemory { PlainMemory { bytes: Vec.zeroed_u8(size) } }
+
+impl Memory for PlainMemory {
+    /// byte_count returns the number of bytes.
+    fn byte_count(memory: PlainMemory) -> u64 { memory.bytes.len() }
+
+    /// load_u32 returns a number of four bytes.
+    fn load_u32(memory: PlainMemory, offset: u64) -> u32 { std.bytes.load_u32_le(memory.bytes, offset) }
+
+    /// load_u64 returns a number of eight bytes.
+    fn load_u64(memory: PlainMemory, offset: u64) -> u64 { std.bytes.load_u64_le(memory.bytes, offset) }
+
+    /// store_u32 stores a number of four bytes.
+    fn store_u32(mut memory: PlainMemory, offset: u64, value: u32) { std.bytes.store_u32_le_slice(mut memory.bytes, offset, value) }
+
+    /// store_u64 stores a number of eight bytes.
+    fn store_u64(mut memory: PlainMemory, offset: u64, value: u64) { std.bytes.store_u64_le_slice(mut memory.bytes, offset, value) }
+
+    /// swap_u64 stores a number if the memory still holds an expected one.
+    fn swap_u64(mut memory: PlainMemory, offset: u64, expected: u64, value: u64) -> bool {
+        if memory.load_u64(offset) != expected { return false }
+        memory.store_u64(offset, value)
+        true
+    }
+
+    /// set_bits sets bits of a number.
+    fn set_bits(mut memory: PlainMemory, offset: u64, bits: u32) { memory.store_u32(offset, memory.load_u32(offset) | bits) }
+
+    /// clear_bits clears bits of a number.
+    fn clear_bits(mut memory: PlainMemory, offset: u64, bits: u32) { memory.store_u32(offset, memory.load_u32(offset) & (0xFFFFFFFF ^ bits)) }
+
+    /// load_bytes returns a copy of some bytes.
+    fn load_bytes(memory: PlainMemory, offset: u64, count: u64) -> Vec<u8> { memory.bytes.view_of()[offset..offset + count].to_vec() }
+
+    /// store_bytes stores some bytes.
+    fn store_bytes(mut memory: PlainMemory, offset: u64, bytes: [u8]) { memory.bytes.copy_from_slice(offset, bytes, 0, bytes.len()) }
+}

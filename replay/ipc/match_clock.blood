@@ -1,0 +1,118 @@
+namespace dolly_replay.ipc
+
+/// CLOCK_VALID marks a slot that holds a clock mark.
+priv const CLOCK_VALID: u32 = 1
+
+/// CLOCK_PAUSED marks a clock that stands still because the match was paused.
+priv const CLOCK_PAUSED: u32 = 2
+
+/// CLOCK_PRE_GAME marks a clock from before the start of the match.
+priv const CLOCK_PRE_GAME: u32 = 4
+
+/// CLOCK_TOLERANCE is how many seconds the client may be wrong before the server sends a new mark.
+priv const CLOCK_TOLERANCE: f64 = 0.002
+
+/// CLOCK_TRIES is how often a reader tries again when the server writes at the same time.
+priv const CLOCK_TRIES: u64 = 8
+
+/// ClockMark is a clock mark as the ring stores it.
+@derive(Copy)
+priv struct ClockMark {
+    /// tick is the tick of the replay.
+    priv tick: u32,
+    /// seconds is the time on the clock then.
+    priv seconds: f32,
+    /// flags holds the CLOCK bits.
+    priv flags: u32,
+}
+
+/// clock_marks returns the clock marks in the ring, or none of them while the server keeps writing.
+/// The clock runs on from each mark, except from one that is paused or before the game.
+pub fn SharedRing.clock_marks<M: Memory>(ring: SharedRing<M>) -> Vec<dolly_replay.stream.MatchClock> {
+    for _ in 0..CLOCK_TRIES {
+        // An odd number means that the server writes now.
+        let seq = ring.memory.load_u32(AT_CLOCK_SEQ)
+        if seq == 0 || seq & 1 != 0 { continue }
+        let marks: Vec<dolly_replay.stream.MatchClock> = []
+        for slot in 0..mark_count(ring) {
+            let mark = mark_at(ring, slot)
+            marks.push(dolly_replay.stream.MatchClock {
+                replay_tick: mark.tick, seconds: mark.seconds, is_paused: mark.flags & CLOCK_PAUSED != 0, is_pre_game: mark.flags & CLOCK_PRE_GAME != 0,
+            })
+        }
+
+        // The marks count only if the server has not written in between.
+        if ring.memory.load_u32(AT_CLOCK_SEQ) == seq { return marks }
+    }
+    []
+}
+
+/// publish_mark writes a clock mark over an earlier one for the same tick, or else over the oldest one.
+/// Unless is_forced is set, it writes nothing when the client can work out the time from the last mark before the tick.
+priv fn publish_mark<M: Memory>(mut ring: SharedRing<M>, clock: dolly_replay.stream.MatchClock, is_forced: bool) {
+    // Look for the mark of this tick and for the last one before it.
+    if !clock.seconds.is_finite() { return }
+    let paused = if clock.is_paused { CLOCK_PAUSED } else { 0 }
+    let pre_game = if clock.is_pre_game { CLOCK_PRE_GAME } else { 0 }
+    let mark = ClockMark { tick: clock.replay_tick, seconds: clock.seconds, flags: CLOCK_VALID | paused | pre_game }
+    let count = mark_count(ring)
+    let same: Option<u64> = .None
+    let before: Option<ClockMark> = .None
+    for slot in 0..count {
+        let other = mark_at(ring, slot)
+        if other.flags & CLOCK_VALID == 0 || other.tick > mark.tick { continue }
+        if other.tick == mark.tick { same = .Some(slot) }
+        if before is .Some(best) && other.tick < best.tick { continue }
+        before = .Some(other)
+    }
+
+    // Leave out what the client knows.
+    if same is .Some(slot) {
+        let old = mark_at(ring, slot)
+        if old.seconds.to_bits() == mark.seconds.to_bits() && old.flags == mark.flags { return }
+    } else if !is_forced && before is .Some(best) && best.flags == mark.flags && is_expected(ring, best, mark) { return }
+
+    // The number in front of the marks is odd while they change.
+    let slot = same ?? take_slot(mut ring)
+    let place = AT_CLOCK_MARKS + slot * CLOCK_SLOT_BYTES
+    let seq = ring.memory.load_u32(AT_CLOCK_SEQ)
+    ring.memory.store_u32(AT_CLOCK_SEQ, seq.wrapping_add(1))
+
+    // Write the mark.
+    ring.memory.store_u32(place, mark.tick)
+    ring.memory.store_u32(place + 4, mark.seconds.to_bits())
+    ring.memory.store_u32(place + 8, mark.flags)
+    ring.memory.store_u32(place + 12, 0)
+    ring.memory.store_u32(AT_CLOCK_COUNT, std.num.max(count, slot + 1).to_u32())
+    ring.memory.store_u32(AT_CLOCK_SEQ, seq.wrapping_add(2))
+}
+
+/// is_expected says whether the client gets the time of a mark right from an earlier mark with the same flags.
+priv fn is_expected<M: Memory>(ring: SharedRing<M>, earlier: ClockMark, mark: ClockMark) -> bool {
+    // A clock that stands still has the same time.
+    let time = earlier.seconds.to_f64()
+    if mark.flags & (CLOCK_PAUSED | CLOCK_PRE_GAME) == 0 {
+        // The others need a believable length of a tick.
+        let interval = std.f32.from_bits(ring.memory.load_u32(AT_TICK_INTERVAL)).to_f64()
+        if !(interval > 0.001 && interval < 0.2) { return false }
+        time += (mark.tick - earlier.tick).to_f64() * interval
+    }
+    (mark.seconds.to_f64() - time).abs() < CLOCK_TOLERANCE
+}
+
+/// take_slot returns the slot for a new mark. The slots fill up one after the other and then start over.
+priv fn take_slot<M: Memory>(mut ring: SharedRing<M>) -> u64 {
+    let slot = ring.next_mark
+    ring.next_mark = (slot + 1) % CLOCK_SLOTS
+    slot
+}
+
+/// mark_count returns the number of slots with marks.
+priv fn mark_count<M: Memory>(ring: SharedRing<M>) -> u64 { std.num.min(ring.memory.load_u32(AT_CLOCK_COUNT).to_u64(), CLOCK_SLOTS) }
+
+/// mark_at returns the mark in a slot.
+priv fn mark_at<M: Memory>(ring: SharedRing<M>, slot: u64) -> ClockMark {
+    let place = AT_CLOCK_MARKS + slot * CLOCK_SLOT_BYTES
+    let seconds = std.f32.from_bits(ring.memory.load_u32(place + 4))
+    ClockMark { tick: ring.memory.load_u32(place), seconds, flags: ring.memory.load_u32(place + 8) }
+}

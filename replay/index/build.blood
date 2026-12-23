@@ -1,0 +1,223 @@
+namespace dolly_replay.index
+
+/// Work is the match while the index follows a segment.
+priv linear struct Work {
+    /// moment holds the match after the last record.
+    priv moment: Moment,
+    /// previous holds, for each entity, the blob that the last keyframe of the segment has, or none.
+    priv previous: Vec<Option<u32>>,
+    /// is_changed says, for each entity, whether a message has named it since then.
+    priv is_changed: Vec<bool>,
+    /// next_slot is the stride whose keyframe comes next.
+    priv next_slot: u64,
+    /// until is the tick at which the next segment starts, or the one after the last tick.
+    priv until: u32,
+    /// log holds the messages for the current stride.
+    priv log: LogWriter,
+    /// log_slot is that stride.
+    priv log_slot: u64 = 0,
+}
+
+/// Collector gathers what one build shares between its segments.
+priv struct Collector {
+    /// baselines holds the first values of entities.
+    priv baselines: Baselines = Baselines {},
+    /// particles follows the particles.
+    priv particles: dolly_replay.particles.Builder,
+}
+
+/// build reads a replay and returns its index. The caller can run it in the background, because it only reads the file.
+/// It reads the file twice and decodes every packet once.
+pub fn build<F: ReplayFile>(mut file: F, options: Options = Options {}) -> Index fails { IndexError } {
+    // An index that is not complete goes away.
+    let ix = new_index(read_signon(mut file)?, options)
+    let filled = try fill(mut ix, mut file)
+    if filled is .Err(error) {
+        ix.release()
+        fail error.clone()
+    }
+    ix
+}
+
+/// fill follows the whole replay.
+priv fn fill<F: ReplayFile>(mut ix: Index, mut file: F) fails { IndexError } {
+    // Make room for every stride.
+    scan(mut ix, mut file)?
+    let count = (ix.last_tick / ix.stride).to_u64() + 1
+    ix.slots = Vec.filled<Option<u32>>(count, .None)
+    ix.changes = Vec.filled<Vec<Vec<u8>>>(count, [])
+
+    // Follow the segments. The string tables of the full packets build on each other.
+    let collector = Collector { particles: dolly_replay.particles.Builder.new() }
+    let seed = ix.signon.tables.snapshot()
+    let followed = try follow_segments(mut ix, mut file, mut seed, mut collector)
+    seed.release()
+    if followed is .Err(error) { fail error.clone() }
+
+    // Put the lists in order.
+    let Collector { particles, .. } = collector
+    ix.particles = particles.build()
+    ix.spawn_groups.sort_by({ (a: Dated, b: Dated) -> std.Ordering => a.tick.cmp(b.tick) })
+    ix.stats.keyframes = ix.keyframes.len_linear()
+    fill_slots(mut ix)?
+}
+
+/// fill_slots lets the strides before the match use its first keyframe, and checks that no other stride lacks one.
+priv fn fill_slots(mut ix: Index) fails { IndexError } {
+    let first = (ix.first_tick / ix.stride).to_u64()
+    for slot in 0..ix.slots.len() {
+        if slot < first { ix.slots[slot] = ix.slots[first] }
+        if ix.slots[slot].is_none() { fail IndexError { cause: .NoKeyframe, tick: .Some(slot_tick(ix, slot)) } }
+    }
+}
+
+/// follow_segments follows each segment on its own. Seed holds the string tables of the full packets so far.
+priv fn follow_segments<F: ReplayFile>(
+    mut ix: Index, mut file: F, mut seed: dolly_replay.tables.StringTables, mut collector: Collector,
+) fails { IndexError } {
+    for at in 0..ix.segments.len() {
+        // Start with the string tables of the segment.
+        let segment = ix.segments[at]
+        if at > 0 {
+            let stream = RecordStream.new(segment.start, segment.end)
+            let first = stream.next(mut file)?
+            if first is .Some(record) { seed.apply_demo(read_packet(record)?.tables) }
+        }
+
+        // The first keyframe is for the first stride that starts in the segment.
+        let slot = (segment.tick / ix.stride).to_u64()
+        if slot_tick(ix, slot) < segment.tick { slot += 1 }
+        let count = dolly_replay.entity.MAX_ENTITIES
+        let work = Work {
+            moment: Moment.start(seed), previous: Vec.filled<Option<u32>>(count, .None), is_changed: Vec.filled<bool>(count, false),
+            next_slot: slot, until: if at + 1 < ix.segments.len() { ix.segments[at + 1].tick } else { ix.last_tick + 1 }, log: LogWriter.new(),
+        }
+        work.moment.tick = segment.tick
+
+        // Follow its records.
+        let followed = try follow_segment(mut ix, mut file, segment, mut work, mut collector)
+        let Work { moment, .. } = move work
+        moment.release()
+        if followed is .Err(error) { fail error.clone() }
+    }
+}
+
+/// follow_segment follows the records of a segment and adds the keyframes that it reaches.
+priv fn follow_segment<F: ReplayFile>(
+    mut ix: Index, mut file: F, segment: Segment, mut work: Work, mut collector: Collector,
+) fails { IndexError } {
+    // A record without a tick belongs to the last one.
+    let stream = RecordStream.new(segment.start, segment.end)
+    while stream.next(mut file)? is .Some(record) {
+        let tick = if record.info.tick == dolly_replay.demofile.SIGNON_TICK { work.moment.tick } else { record.info.tick }
+        if tick != work.moment.tick { add_keyframes(mut ix, mut work, tick) }
+        work.moment.tick = tick
+
+        // Replace the string tables, then follow the messages.
+        let packet = read_packet(record)?
+        work.moment.tables.apply_demo(packet.tables)
+        for message in packet.messages {
+            ix.stats.messages += 1
+            if !packet.is_full { note_message(mut ix, mut work, mut collector, message)? }
+            mark_changed(mut work, work.moment.apply(ix.signon.model, mut collector.baselines, message)?)
+        }
+    }
+
+    // The last keyframes come after the last record.
+    let until = work.until
+    add_keyframes(mut ix, mut work, until)
+    flush_log(mut ix, mut work)
+}
+
+/// mark_changed remembers which entities a message has named.
+priv fn mark_changed(mut work: Work, effect: Effect) {
+    let .Entities { ops, removed } = effect else { return }
+    for op in ops { work.is_changed[op.index.to_u64()] = true }
+    for index in removed { work.is_changed[index.to_u64()] = true }
+}
+
+/// note_message keeps a message that the index needs. The messages of a full packet only repeat others.
+priv fn note_message(
+    mut ix: Index, mut work: Work, mut collector: Collector, message: dolly_replay.demofile.Message,
+) fails { IndexError } {
+    // Spawn groups and particles have lists of their own.
+    let tick = work.moment.tick
+    if message.kind is SPAWN_GROUP_LOAD | SPAWN_GROUP_MANIFEST_UPDATE | SPAWN_GROUP_SET_CREATION {
+        if message.kind == SPAWN_GROUP_LOAD { ix.stats.spawn_group_loads += 1 }
+        ix.spawn_groups.push(Dated { tick, message: message.clone() })
+    }
+    if message.kind == dolly_replay.particles.KIND {
+        ix.stats.particle_messages += 1
+        collector.particles.add(tick, message.data, false) catch { error => fail wire_error(error, tick) }
+    }
+
+    // Changes belong to the last stride that starts before their tick.
+    if !ix.keeps_changes || tick == 0 || !is_change(message.kind) { return }
+    let slot = ((tick - 1) / ix.stride).to_u64()
+    if slot != work.log_slot { flush_log(mut ix, mut work) }
+    work.log_slot = slot
+    work.log.add(tick, message)
+}
+
+/// flush_log adds the messages of a stride to the index. A stride that spans two segments gets two blocks.
+priv fn flush_log(mut ix: Index, mut work: Work) {
+    if work.log.is_empty() { return }
+    let block = work.log.finish()
+    ix.stats.change_bytes += block.len()
+    ix.changes[work.log_slot].push(block)
+}
+
+/// add_keyframes adds a keyframe for each stride that starts after the last record and before a tick.
+priv fn add_keyframes(mut ix: Index, mut work: Work, before: u32) {
+    while work.next_slot < ix.slots.len() && slot_tick(ix, work.next_slot) < std.num.min(before, work.until) {
+        let number = ix.keyframes.len_linear().to_u32()
+        ix.slots[work.next_slot] = .Some(number)
+        work.next_slot += 1
+        add_keyframe(mut ix, mut work)
+    }
+}
+
+/// add_keyframe adds the current match as a keyframe. Entities that no message has named since the last one share its blobs.
+priv fn add_keyframe(mut ix: Index, mut work: Work) {
+    // Pack the entities that changed.
+    let blobs: Vec<u32> = []
+    let bytes: Vec<u8> = []
+    for at in 0..work.previous.len() {
+        let is_changed = std.mem.replace(mut work.is_changed[at], false)
+        let .Some(entity) = work.moment.state.entities[at] else {
+            work.previous[at] = .None
+            continue
+        }
+        if !is_changed && work.previous[at] is .Some(blob) {
+            blobs.push(blob)
+            continue
+        }
+
+        // The next chunk holds them all.
+        let start = bytes.len().to_u32()
+        match entity.content {
+            .Loaded(fields) => bytes.append_move(fields.pack()),
+            .Packed(packed) => bytes.push_bytes(packed),
+        }
+        let number = ix.blobs.len().to_u32()
+        ix.blobs.push(Blob {
+            index: at.to_u32(), class: entity.class, serial: entity.serial, extra: entity.extra, is_active: entity.is_active,
+            chunk: ix.chunks.len().to_u32(), start, end: bytes.len().to_u32(),
+        })
+        work.previous[at] = .Some(number)
+        blobs.push(number)
+    }
+
+    // Compress them together.
+    if !bytes.is_empty() {
+        let chunk = dolly_replay.snappy.encode(bytes)
+        ix.stats.chunk_bytes += chunk.len()
+        ix.chunks.push(chunk)
+    }
+
+    // Later blobs are in later chunks, so a reader needs each chunk once.
+    blobs.sort()
+    ix.stats.blobs = ix.blobs.len()
+    ix.stats.blob_bytes += bytes.len()
+    ix.keyframes.push_linear(Keyframe { tick: work.moment.tick, server_tick: work.moment.server_tick, blobs, tables: work.moment.tables.snapshot() })
+}

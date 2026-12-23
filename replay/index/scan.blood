@@ -1,0 +1,57 @@
+namespace dolly_replay.index
+
+/// MAX_TICK is the highest tick that an index accepts, which is three days at 64 ticks per second.
+/// Without a limit, one damaged record could make the index use all memory.
+pub const MAX_TICK: u32 = 0xFFFFFF
+
+/// scan finds the segments of a replay, the offset of each tick and the records after the match.
+/// It reads the whole file once, a window at a time, but decompresses only the records after the match.
+priv fn scan<F: ReplayFile>(mut ix: Index, mut file: F) fails { IndexError } {
+    // Every full packet after the first tick starts a segment.
+    let start = ix.signon.end
+    let stream = RecordStream.new(start, file.file_size())
+    ix.segments.push(Segment { start })
+    let has_first = false
+    while stream.next_info(mut file)? is .Some(record) {
+        // Records without a tick of the match belong to no segment of their own.
+        ix.stats.records += 1
+        if record.tick == dolly_replay.demofile.SIGNON_TICK { continue }
+        if record.tick > MAX_TICK { fail IndexError { cause: .BadTick, tick: .Some(record.tick) } }
+        ix.last_tick = std.num.max(ix.last_tick, record.tick)
+        if record.kind == dolly_replay.demofile.STOP {
+            end_segment(mut ix, record.offset)
+            read_tail(mut ix, mut file, record.offset)
+            return
+        }
+
+        // The first record sets the start.
+        if !has_first {
+            has_first = true
+            ix.first_tick = record.tick
+            ix.segments[0].tick = record.tick
+        }
+        while ix.offsets.len() <= record.tick.to_u64() { ix.offsets.push(record.offset) }
+        if record.kind == dolly_replay.demofile.FULL_PACKET && record.tick > ix.first_tick {
+            end_segment(mut ix, record.offset)
+            ix.segments.push(Segment { start: record.offset, tick: record.tick })
+        }
+    }
+    fail IndexError { cause: .NoStop }
+}
+
+/// end_segment ends the last segment at an offset.
+priv fn end_segment(mut ix: Index, end: u64) {
+    let last = ix.segments.len() - 1
+    ix.segments[last].end = end
+}
+
+/// read_tail reads the record that ends the match and the ones after it. Nothing depends on them, so a damaged one only ends the list.
+priv fn read_tail<F: ReplayFile>(mut ix: Index, mut file: F, start: u64) {
+    let stream = RecordStream.new(start, file.file_size())
+    while true {
+        let read = try stream.next(mut file)
+        let .Ok(found) = read else { return }
+        let .Some(record) = found else { return }
+        ix.tail.push(record)
+    }
+}

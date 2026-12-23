@@ -1,0 +1,220 @@
+namespace dolly_replay.ipc
+
+/// RingError says why memory cannot serve as a ring.
+@derive(Copy, Eq)
+pub enum RingError {
+    /// BadCapacity means the size of the ring is not a power of two of at least MIN_CAPACITY.
+    BadCapacity,
+    /// TooSmall means the memory has no room for the ring.
+    TooSmall,
+    /// NameTooLong means a file name does not fit the header.
+    NameTooLong,
+    /// NotARing means the memory does not start like a ring.
+    NotARing,
+    /// BadVersion means another version of the server wrote the header.
+    BadVersion,
+}
+
+/// message returns a sentence for logs.
+pub fn RingError.message(e: RingError) -> str {
+    match e {
+        .BadCapacity => "ipc: ring capacity must be a power of two of at least $MIN_CAPACITY",
+        .TooSmall => "ipc: mapping too small",
+        .NameTooLong => "ipc: file name too long",
+        .NotARing => "ipc: not a replay ring",
+        .BadVersion => "ipc: unsupported ring version",
+    }
+}
+
+/// RingInfo is what a server tells the client in the header.
+@derive(Eq)
+pub struct RingInfo {
+    /// tick_interval is the length of a tick in seconds.
+    pub tick_interval: f32,
+    /// total_ticks is the last tick of the replay.
+    pub total_ticks: u32,
+    /// server_pid is the number of the server's process.
+    pub server_pid: u32,
+    /// stub_base is the server tick at demo tick zero of the stub.
+    pub stub_base: u32,
+    /// stub_name is the file name of the stub.
+    pub stub_name: str,
+    /// replay_name is the file name of the replay.
+    pub replay_name: str,
+}
+
+/// SharedRing holds records in shared memory. One server writes them and one client claims them in order.
+///
+/// Write and read positions only grow. The byte at a position lies at the position modulo the capacity.
+/// A record is an envelope of six numbers and a frame, and the next one starts at a multiple of eight bytes.
+/// The client copies a record and then moves the read position past it with swap_u64. The server discards records in the same way.
+/// So a swap that fails tells the client that the server discarded the record, and no record is both claimed and discarded.
+pub struct SharedRing<M: Memory + std.Discard> {
+    /// memory holds the header and the records.
+    pub memory: M,
+    /// capacity is the size of the part for the records.
+    priv capacity: u64,
+    /// next_mark is the slot for the next clock mark.
+    priv next_mark: u64 = 0,
+}
+
+/// size_for returns how much memory a ring needs.
+pub fn size_for(capacity: u64) -> u64 { HEADER_BYTES + capacity }
+
+/// create writes the header of an empty ring.
+pub fn SharedRing.create<M: Memory>(move memory: M, capacity: u64, info: RingInfo) -> SharedRing<M> fails { RingError } {
+    // An error changes nothing.
+    if !is_capacity(capacity) { fail RingError.BadCapacity }
+    if memory.byte_count() < HEADER_BYTES || memory.byte_count() - HEADER_BYTES < capacity { fail RingError.TooSmall }
+    if info.stub_name.len() >= NAME_BYTES || info.replay_name.len() >= NAME_BYTES { fail RingError.NameTooLong }
+
+    // Describe the ring.
+    memory.store_bytes(0, Vec.zeroed_u8(HEADER_BYTES))
+    memory.store_u32(AT_VERSION, VERSION)
+    memory.store_u32(AT_HEADER_BYTES, HEADER_BYTES.to_u32())
+    memory.store_u64(AT_CAPACITY, capacity)
+    memory.store_u64(AT_RING_OFFSET, HEADER_BYTES)
+
+    // Describe the replay.
+    memory.store_u32(AT_TICK_INTERVAL, info.tick_interval.to_bits())
+    memory.store_u32(AT_TOTAL_TICKS, info.total_ticks)
+    memory.store_u32(AT_SERVER_PID, info.server_pid)
+    memory.store_u32(AT_STUB_BASE, info.stub_base)
+    memory.store_bytes(AT_STUB_NAME, std.bytes.of_str(info.stub_name))
+    memory.store_bytes(AT_REPLAY_NAME, std.bytes.of_str(info.replay_name))
+
+    // The client has no ticks yet.
+    for place in [AT_HANDED_SERVER_TICK, AT_ACTIVE_REPLAY_TICK, AT_HANDED_DEMO_TICK, AT_ATTACH_DEMO_TICK, AT_EXECUTED_DEMO_TICK, AT_EXECUTED_SERVER_TICK] {
+        memory.store_u32(place, NO_TICK)
+    }
+
+    // The first eight bytes come last, because a client looks at them first.
+    memory.store_u64(0, std.bytes.load_u64_le(MAGIC, 0))
+    SharedRing { memory, capacity }
+}
+
+/// open returns the ring that a server has created.
+pub fn SharedRing.open<M: Memory>(move memory: M) -> SharedRing<M> fails { RingError } {
+    // Check that the server has finished the header.
+    if memory.byte_count() < HEADER_BYTES || memory.load_u64(0) != std.bytes.load_u64_le(MAGIC, 0) { fail RingError.NotARing }
+    let is_known = memory.load_u32(AT_VERSION) == VERSION && memory.load_u32(AT_HEADER_BYTES).to_u64() == HEADER_BYTES
+    if !is_known || memory.load_u64(AT_RING_OFFSET) != HEADER_BYTES { fail RingError.BadVersion }
+
+    // Check that all of the ring is there.
+    let capacity = memory.load_u64(AT_CAPACITY)
+    if !is_capacity(capacity) { fail RingError.BadCapacity }
+    if memory.byte_count() - HEADER_BYTES < capacity { fail RingError.TooSmall }
+    SharedRing { memory, capacity }
+}
+
+/// executed_ticks returns the demo tick and the server tick that the game has executed, or none before the first ones.
+pub fn SharedRing.executed_ticks<M: Memory>(ring: SharedRing<M>) -> (Option<u32>, Option<u32>) {
+    (tick_at(ring.memory, AT_EXECUTED_DEMO_TICK), tick_at(ring.memory, AT_EXECUTED_SERVER_TICK))
+}
+
+/// client_status returns the client's result of the switch from the stub.
+pub fn SharedRing.client_status<M: Memory>(ring: SharedRing<M>) -> u32 { ring.memory.load_u32(AT_CLIENT_STATUS) }
+
+impl<M: Memory> dolly_replay.stream.Ring for SharedRing<M> {
+    /// state returns what the ring holds now.
+    fn state(ring: SharedRing<M>) -> dolly_replay.stream.RingState {
+        let flags = ring.memory.load_u32(AT_FLAGS)
+        let (read_pos, write_pos) = positions(ring)
+        dolly_replay.stream.RingState {
+            capacity: ring.capacity, read_pos, write_pos, generation: ring.memory.load_u64(AT_GENERATION), flags,
+            is_attached: flags & STREAM_ATTACHED != 0, demo_tick: tick_at(ring.memory, AT_HANDED_DEMO_TICK), stalls: ring.memory.load_u32(AT_STALLS),
+            short_reads: ring.memory.load_u32(AT_SHORT_READS), refused_seeks: ring.memory.load_u32(AT_REFUSED_SEEKS),
+            unexpected_calls: ring.memory.load_u32(AT_UNEXPECTED_CALLS),
+        }
+    }
+
+    /// attachment returns where the client switched to the ring.
+    fn attachment(ring: SharedRing<M>) -> dolly_replay.stream.Attachment {
+        dolly_replay.stream.Attachment { offset: ring.memory.load_u64(AT_ATTACH_OFFSET), demo_tick: tick_at(ring.memory, AT_ATTACH_DEMO_TICK) }
+    }
+
+    /// set_flags sets some of the ring flags.
+    fn set_flags(mut ring: SharedRing<M>, flags: u32) { ring.memory.set_bits(AT_FLAGS, flags) }
+
+    /// clear_flags clears some of the ring flags.
+    fn clear_flags(mut ring: SharedRing<M>, flags: u32) { ring.memory.clear_bits(AT_FLAGS, flags) }
+
+    /// append adds a record and returns the offset after it.
+    fn append(mut ring: SharedRing<M>, envelope: dolly_replay.stream.Envelope, frame: [u8]) -> u64 fails { dolly_replay.stream.StreamError } {
+        // Wait for room rather than overwrite a record that the client has not claimed.
+        let size = record_size(frame.len())
+        if size > ring.capacity { fail dolly_replay.stream.StreamError.Ring("ipc: record larger than the ring") }
+        let (read_pos, write_pos) = positions(ring)
+        if size > ring.capacity - (write_pos - read_pos) { fail dolly_replay.stream.StreamError.Ring("ipc: ring full") }
+
+        // Describe the record.
+        let head = std.bytes.Bytes.with_capacity(ENVELOPE_BYTES)
+        head.push_u32_le((ENVELOPE_BYTES + frame.len()).to_u32())
+        head.push_u32_le(envelope.server_tick)
+        head.push_u32_le(envelope.replay_tick)
+        head.push_u32_le(envelope.replay_time.to_bits())
+        head.push_u32_le(envelope.seek_seq)
+        head.push_u32_le(envelope.flags)
+
+        // The client sees the record once the write position has moved.
+        put(mut ring, write_pos, std.bytes.Bytes.into_vec(move head))
+        put(mut ring, write_pos + ENVELOPE_BYTES, frame)
+        ring.memory.store_u64(AT_WRITE_POS, write_pos + size)
+        write_pos + size
+    }
+
+    /// discard drops the records that the client has not claimed.
+    fn discard(mut ring: SharedRing<M>, seq: u32) -> u64 {
+        // Only the server moves the write position. The client can claim a record in between, and then the swap fails.
+        let write_pos = ring.memory.load_u64(AT_WRITE_POS)
+        while true {
+            let read_pos = ring.memory.load_u64(AT_READ_POS)
+            if read_pos == write_pos { return read_pos }
+            if !ring.memory.swap_u64(AT_READ_POS, read_pos, write_pos) { continue }
+            ring.memory.store_u64(AT_CANCEL, seq.to_u64())
+            ring.memory.store_u64(AT_GENERATION, ring.memory.load_u64(AT_GENERATION) + 1)
+            return read_pos
+        }
+        write_pos
+    }
+
+    /// publish_clock tells the client the match clock. Unless is_forced is set, it leaves out what the earlier marks already say.
+    fn publish_clock(mut ring: SharedRing<M>, clock: dolly_replay.stream.MatchClock, is_forced: bool) { publish_mark(mut ring, clock, is_forced) }
+}
+
+/// is_capacity says whether a ring can have a size.
+priv fn is_capacity(capacity: u64) -> bool { capacity >= MIN_CAPACITY && capacity & (capacity - 1) == 0 }
+
+/// tick_at returns the tick at a place, or none when nobody has written it.
+priv fn tick_at<M: Memory>(memory: M, place: u64) -> Option<u32> {
+    let tick = memory.load_u32(place)
+    if tick == NO_TICK { .None } else { .Some(tick) }
+}
+
+/// positions returns the read and the write position. A damaged read position after the write position counts as an empty ring.
+priv fn positions<M: Memory>(ring: SharedRing<M>) -> (u64, u64) {
+    let read_pos = ring.memory.load_u64(AT_READ_POS)
+    let write_pos = ring.memory.load_u64(AT_WRITE_POS)
+    (std.num.min(read_pos, write_pos), write_pos)
+}
+
+/// record_size returns how much of the ring a record with a frame of some bytes takes.
+priv fn record_size(frame: u64) -> u64 { (ENVELOPE_BYTES + frame + 7) / 8 * 8 }
+
+/// put writes bytes at a position, which can wrap around the end of the ring.
+priv fn put<M: Memory>(mut ring: SharedRing<M>, position: u64, bytes: [u8]) {
+    let at = position & (ring.capacity - 1)
+    let first = std.num.min(bytes.len(), ring.capacity - at)
+    ring.memory.store_bytes(HEADER_BYTES + at, bytes[..first])
+    if first < bytes.len() { ring.memory.store_bytes(HEADER_BYTES, bytes[first..]) }
+}
+
+/// get returns bytes from a position, which can wrap around the end of the ring.
+priv fn get<M: Memory>(ring: SharedRing<M>, position: u64, count: u64) -> Vec<u8> {
+    // Read up to the end of the ring, and the rest from its start.
+    let at = position & (ring.capacity - 1)
+    let first = std.num.min(count, ring.capacity - at)
+    let bytes = ring.memory.load_bytes(HEADER_BYTES + at, first)
+    if first < count { bytes.append_move(ring.memory.load_bytes(HEADER_BYTES, count - first)) }
+    bytes
+}

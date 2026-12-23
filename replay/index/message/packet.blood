@@ -1,0 +1,62 @@
+namespace dolly_replay.index
+
+/// Packet is what a record of the demo file does to a match.
+@derive(Eq)
+pub struct Packet {
+    /// tables holds the string tables that replace the current ones before the messages. Only a full packet has them.
+    pub tables: Vec<dolly_replay.tables.DemoTable> = [],
+    /// messages holds the network messages in order.
+    pub messages: Vec<dolly_replay.demofile.Message> = [],
+    /// is_full says whether the record repeats the whole match so that a player can start there.
+    pub is_full: bool = false,
+}
+
+/// EntitiesMessage is the part of a CSVCMsg_PacketEntities that changes the entities.
+@derive(Eq)
+pub struct EntitiesMessage {
+    /// count is the number of entries.
+    pub count: u64,
+    /// is_delta says whether the message changes the current entities. Otherwise it lists all of them.
+    pub is_delta: bool,
+    /// server_tick is the server tick after the message.
+    pub server_tick: u32,
+    /// data holds the entries for dolly_replay.entity.parse.
+    pub data: Vec<u8>,
+}
+
+/// read_packet reads the payload of a record. A record that is no packet does nothing.
+pub fn read_packet(record: dolly_replay.demofile.Record) -> Packet fails { IndexError } {
+    // A full packet wraps the tables and a plain packet.
+    let payload: [u8] = record.payload
+    match record.info.kind {
+        dolly_replay.demofile.PACKET | dolly_replay.demofile.SIGNON_PACKET => {
+            Packet { messages: read_messages(payload, record.info.tick)? }
+        },
+        dolly_replay.demofile.FULL_PACKET => {
+            let tables = read_full_tables(payload) catch { error => fail wire_error(error, record.info.tick) }
+            let inner = bytes_in(payload, 2) catch { error => fail wire_error(error, record.info.tick) }
+            Packet { tables, messages: read_messages(inner, record.info.tick)?, is_full: true }
+        },
+        _ => Packet {},
+    }
+}
+
+/// read_entities reads a CSVCMsg_PacketEntities.
+pub fn read_entities(message: [u8]) -> EntitiesMessage fails { dolly_replay.wire.WireError } {
+    // Some versions of the game store the entries in another field.
+    let data = bytes_in(message, 7)?
+    if data.is_empty() { data = bytes_in(message, 13)? }
+    EntitiesMessage {
+        count: std.num.max(number_in(message, 2)?, 0i32).to_u64(), is_delta: number_in(message, 3)? != 0,
+        server_tick: number_in(message, 12)?.cast_unsigned(), data: data.to_vec(),
+    }
+}
+
+/// read_full_tables reads the string tables of a CDemoFullPacket.
+priv fn read_full_tables(payload: [u8]) -> Vec<dolly_replay.tables.DemoTable> fails { dolly_replay.wire.WireError } { read_demo_tables(bytes_in(payload, 1)?)? }
+
+/// read_messages reads the messages of a CDemoPacket.
+priv fn read_messages(payload: [u8], tick: u32) -> Vec<dolly_replay.demofile.Message> fails { IndexError } {
+    let data = bytes_in(payload, 3) catch { error => fail wire_error(error, tick) }
+    dolly_replay.demofile.read_messages(data) catch { error => fail IndexError { cause: .Packet(error), tick: .Some(tick) } }
+}
