@@ -1,0 +1,5 @@
+namespace dolly_collab
+
+test "dolly_collab workspace placeholder" {
+    std.r#test.assert_eq("ok", 1i64, 1i64)
+}
