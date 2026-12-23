@@ -1,0 +1,54 @@
+namespace dolly_replay.microdemo
+
+/// DemoError says why a demo or a record for the client could not be made.
+@derive(Eq)
+pub enum DemoError {
+    /// PastEnd means that the start lies after the last tick of the replay.
+    PastEnd,
+    /// BadBase means that the server tick at the start would be this number, which the game does not accept.
+    BadBase(i64),
+    /// NoRoom means that the server ticks would become too high for the game.
+    NoRoom,
+    /// FullFrame means that a packet lists every entity where only changes can be.
+    FullFrame,
+    /// NoStub means that the client has no stub yet.
+    NoStub,
+    /// OutsideStub means that the client holds a server tick that the stub does not have.
+    OutsideStub(u32),
+    /// NoTarget means that a seek has no prepared target.
+    NoTarget,
+    /// Forgotten means that a snapshot is too old, or from records that a rewind has taken back.
+    Forgotten,
+    /// Index means that the replay could not be read.
+    Index(dolly_replay.index.IndexError),
+}
+
+/// message returns the text for the user.
+pub fn DemoError.message(e: DemoError) -> str {
+    match e {
+        .PastEnd => "microdemo: start is past the end of the replay",
+        .BadBase(tick) => "microdemo: invalid server tick $tick at the start",
+        .NoRoom => "live: no server ticks left",
+        .FullFrame => "microdemo: unexpected full frame inside the window",
+        .NoStub => "live: no stub written",
+        .OutsideStub(tick) => "live: server tick $tick is outside the stub",
+        .NoTarget => "live: seek target missing or already used",
+        .Forgotten => "live: the snapshot is no longer available",
+        .Index(error) => error.message(),
+    }
+}
+
+/// wire_fault returns the error for a damaged message at a tick.
+priv fn wire_fault(error: dolly_replay.wire.WireError, tick: u32) -> DemoError {
+    DemoError.Index(dolly_replay.index.IndexError { cause: .Message(error), tick: .Some(tick) })
+}
+
+/// table_fault returns the error for a damaged change to a string table at a tick.
+priv fn table_fault(error: dolly_replay.tables.TableError, tick: u32) -> DemoError {
+    DemoError.Index(dolly_replay.index.IndexError { cause: .Table(error), tick: .Some(tick) })
+}
+
+/// entity_fault returns the error for a damaged change to an entity at a tick.
+priv fn entity_fault(error: dolly_replay.entity.EntityError, tick: u32) -> DemoError {
+    DemoError.Index(dolly_replay.index.IndexError { cause: .Entity(error), tick: .Some(tick) })
+}

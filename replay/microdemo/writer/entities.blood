@@ -1,0 +1,184 @@
+namespace dolly_replay.microdemo
+
+/// send_entities passes an entity message of the replay on.
+/// The match follows the original entries. The client gets them without hidden entities, with its own baselines and with moved times.
+priv fn send_entities(mut w: Writer, output_tick: u32, shift: dolly_replay.rebase.Shift, message: [u8]) fails { DemoError } {
+    // Read the message.
+    let tick = w.now.tick
+    let entities = dolly_replay.index.read_entities(message) catch { error => fail wire_fault(error, tick) }
+    if !entities.is_delta { fail DemoError.FullFrame }
+    let parsed = dolly_replay.entity.parse(w.ix.signon.model, w.now.state, entities.data, entities.count) catch { error => fail entity_fault(error, tick) }
+    w.raised.follow(parsed.ops)
+    w.template = template_of(message) catch { error => fail wire_fault(error, tick) }
+
+    // Find out what the client sees before the match changes.
+    let ops = visible_ops(mut w, parsed.ops)
+    let sleeps = visible_list(w, message) catch { error => fail wire_fault(error, tick) }
+    note_removed(mut w, output_tick, parsed.ops)
+
+    // Change the match.
+    w.now.server_tick = entities.server_tick
+    apply_ops(mut w, parsed.ops) catch { error => fail entity_fault(error, tick) }
+    if !w.options.omits_sleeps && sleeps is .Some(list) {
+        let server_tick = server_tick_at(w, output_tick)
+        for (index, serial) in follow_sleeps(mut w.dormants, list, w.now.state) { note_gone(mut w.gone, index, serial, server_tick) }
+    }
+
+    // Send the entries.
+    let sent = client_ops(mut w, ops, shift) catch { error => fail entity_fault(error, tick) }
+    if shift.ticks != w.shift_ticks {
+        sent = add_times(w, sent, shift)?
+        w.shift_ticks = shift.ticks
+    }
+    let frame = new_frame(mut w, output_tick, sent, shift, true)
+    let edited = changed_entities(message, frame, sleep_edit(w, sleeps)) catch { error => fail wire_fault(error, tick) }
+    w.packet.add(dolly_replay.index.PACKET_ENTITIES, edited)
+}
+
+/// visible_ops returns the entries that the client may see. It must run before the match changes.
+priv fn visible_ops(mut w: Writer, ops: [dolly_replay.entity.Op]) -> Vec<dolly_replay.entity.Op> {
+    if w.hidden.is_empty() { return ops.to_vec() }
+    let visible: Vec<dolly_replay.entity.Op> = []
+    for op in ops {
+        // An entry without a class is about the current entity.
+        let current = w.now.state.entities[op.index.to_u64()]
+        let held: Option<u32> = if current is .Some(entity) { .Some(entity.class) } else { .None }
+        let class: Option<u32> = match op.action {
+            .Update { class, .. } | .Create { class, .. } => .Some(class),
+            .Leave | .Delete => held,
+        }
+        if class is .Some(number) && w.hidden.contains(number) {
+            // A hidden entity that replaces a visible one removes it.
+            w.counts.stripped += 1
+            let is_shown = if current is .Some(entity) { entity.is_active && !w.hidden.contains(entity.class) } else { false }
+            if op.action is .Create { .. } && is_shown { visible.push(dolly_replay.entity.Op { index: op.index, action: .Delete }) }
+            continue
+        }
+        visible.push(op.clone())
+    }
+    visible
+}
+
+/// visible_list returns the message's list of dormant entities without the hidden ones, or none when the message has no list.
+priv fn visible_list(w: Writer, message: [u8]) -> Option<Vec<Sleep>> fails { dolly_replay.wire.WireError } {
+    // Read the list.
+    let .Some(field) = dolly_replay.wire.last_field(message, 19, .Bytes)? else { return .None }
+    let list = read_sleeps(message[field.body..field.end])?
+
+    // An entity that the match does not have cannot be hidden.
+    let visible: Vec<Sleep> = []
+    for entry in list {
+        let at = entry.index.to_u64()
+        if at < w.now.state.entities.len() && w.now.state.entities[at] is .Some(entity) && w.hidden.contains(entity.class) { continue }
+        visible.push(entry)
+    }
+    .Some(visible)
+}
+
+/// sleep_edit returns the edit for the list of dormant entities, or none when the message keeps its own.
+priv fn sleep_edit(w: Writer, sleeps: Option<Vec<Sleep>>) -> Option<Edit> {
+    if w.options.omits_sleeps { return .Some(Edit { number: 19 }) }
+    if w.hidden.is_empty() { return .None }
+    if sleeps is .Some(list) { .Some(set_bytes(19, encode_sleeps(list))) } else { .None }
+}
+
+/// note_removed remembers the entities that some entries remove. It must run before the match changes.
+priv fn note_removed(mut w: Writer, output_tick: u32, ops: [dolly_replay.entity.Op]) {
+    let server_tick = server_tick_at(w, output_tick)
+    for op in ops {
+        let .Some(entity) = w.now.state.entities[op.index.to_u64()] else { continue }
+        let is_removed = match op.action {
+            .Delete => true,
+            .Create { serial, .. } => serial != entity.serial,
+            .Update { .. } | .Leave => false,
+        }
+        if is_removed { note_gone(mut w.gone, op.index, entity.serial, server_tick) }
+    }
+}
+
+/// apply_ops changes the match.
+priv fn apply_ops(mut w: Writer, ops: [dolly_replay.entity.Op]) fails { dolly_replay.entity.EntityError } {
+    prepare_baselines(mut w.baselines, w.ix.signon.model, w.now.set, created_classes(ops))?
+    w.now.state.apply(w.ix.signon.model, w.baselines.fields, ops)?
+}
+
+/// client_ops returns the entries as the client needs them. New entities start from the client's baselines, and pose recipes move with the match times.
+priv fn client_ops(
+    mut w: Writer, ops: [dolly_replay.entity.Op], shift: dolly_replay.rebase.Shift,
+) -> Vec<dolly_replay.entity.Op> fails { dolly_replay.entity.EntityError } {
+    // Prepare what every entry needs.
+    prepare_baselines(mut w.baselines, w.ix.signon.model, w.client.set, created_classes(ops))?
+    let model: view dolly_replay.entity.Model = w.ix.signon.model
+    let rules = client_rules(w, shift)
+    let sent: Vec<dolly_replay.entity.Op> = []
+
+    // A new shift sends every pose recipe later anyway.
+    let moves_pose = shift.ticks != 0 && shift.ticks == w.shift_ticks
+    for op in ops {
+        let .Some(entity) = w.now.state.entities[op.index.to_u64()] else {
+            sent.push(op.clone())
+            continue
+        }
+        match op.action {
+            .Create { .. } => sent.push(dolly_replay.entity.create_op(model, op.index, entity, w.baselines.fields, rules)?),
+            .Update { class, changes } => {
+                let moved = changes.clone()
+                if moves_pose && entity.content is .Loaded(fields) { dolly_replay.entity.rebase_pose(model, class, fields, mut moved, shift, false) }
+                sent.push(dolly_replay.entity.Op { index: op.index, action: .Update { class, changes: moved } })
+            },
+            .Leave | .Delete => sent.push(op.clone()),
+        }
+    }
+    sent
+}
+
+/// add_times adds every match time of the entities that the client has to some entries. A new shift needs this. It reads every value of these entities.
+priv fn add_times(
+    w: Writer, ops: [dolly_replay.entity.Op], shift: dolly_replay.rebase.Shift,
+) -> Vec<dolly_replay.entity.Op> fails { DemoError } {
+    // Comparing the match with itself leaves only the times.
+    let rules = dolly_replay.entity.Rules {
+        hidden: w.hidden.clone(), was_hidden: w.hidden.clone(), resend_times: true, pose: .Some(shift), resend_pose: true,
+    }
+    let state: view dolly_replay.entity.State = w.now.state
+    let times = dolly_replay.entity.diff(w.ix.signon.model, state, state, w.baselines.fields, rules, dolly_replay.entity.Held.new()) catch {
+        error => fail entity_fault(error, w.now.tick)
+    }
+
+    // Both lists are in the order of the entities.
+    let merged: Vec<dolly_replay.entity.Op> = []
+    let next: u64 = 0
+    for op in ops {
+        while next < times.ops.len() && times.ops[next].index < op.index {
+            merged.push(times.ops[next].clone())
+            next += 1
+        }
+        if next < times.ops.len() && times.ops[next].index == op.index {
+            merged.push(merge_op(op, times.ops[next]))
+            next += 1
+        } else { merged.push(op.clone()) }
+    }
+    for at in next..times.ops.len() { merged.push(times.ops[at].clone()) }
+    merged
+}
+
+/// merge_op returns an entry with the changes of another one for the same entity. Only an update can take them, because the others already have the new times.
+priv fn merge_op(op: dolly_replay.entity.Op, times: dolly_replay.entity.Op) -> dolly_replay.entity.Op {
+    // Only two updates can merge.
+    let .Update { class, changes } = op.action else { return op.clone() }
+    let .Update { changes: added, .. } = times.action else { return op.clone() }
+
+    // Both lists are in the order of their paths. The added value wins.
+    let merged: Vec<dolly_replay.entity.Change> = []
+    let next: u64 = 0
+    for change in changes {
+        while next < added.len() && added[next].path.is_before(change.path) {
+            merged.push(added[next].clone())
+            next += 1
+        }
+        if next < added.len() && added[next].path == change.path { continue }
+        merged.push(change.clone())
+    }
+    for at in next..added.len() { merged.push(added[at].clone()) }
+    dolly_replay.entity.Op { index: op.index, action: .Update { class, changes: merged } }
+}

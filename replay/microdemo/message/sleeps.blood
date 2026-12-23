@@ -1,0 +1,50 @@
+namespace dolly_replay.microdemo
+
+/// Sleep says whether an entity is dormant in the client.
+@derive(Copy, Eq)
+priv struct Sleep {
+    /// index is the number of the entity.
+    priv index: u32,
+    /// is_asleep says whether it is dormant.
+    priv is_asleep: bool,
+}
+
+/// read_sleeps reads the list of dormant entities in a CSVCMsg_PacketEntities.
+priv fn read_sleeps(message: [u8]) -> Vec<Sleep> fails { dolly_replay.wire.WireError } {
+    // The entries are in a bit stream of their own.
+    let count = dolly_replay.wire.low_i32(dolly_replay.wire.last_value(message, 1, .Varint)?)
+    if count < 0 { fail dolly_replay.wire.WireError.Malformed }
+    let found = dolly_replay.wire.last_field(message, 2, .Bytes)?
+    let data: [u8] = if found is .Some(field) { message[field.body..field.end] } else { message[..0] }
+    let reader = dolly_replay.bitio.BitReader.new(data)
+
+    // Each entry starts with the distance from the last entity.
+    let list: Vec<Sleep> = []
+    let next: u64 = 0
+    for _ in 0..count {
+        let index = next + (reader.read_ubitvar() catch { _ => fail dolly_replay.wire.WireError.Malformed }).to_u64()
+        if index >= dolly_replay.entity.MAX_ENTITIES { fail dolly_replay.wire.WireError.Malformed }
+        let is_asleep = reader.read_bool() catch { _ => fail dolly_replay.wire.WireError.Malformed }
+        list.push(Sleep { index: index.to_u32(), is_asleep })
+        next = index + 1
+    }
+    list
+}
+
+/// encode_sleeps returns the list as the message stores it. The entries must be in the order of their entities.
+priv fn encode_sleeps(list: [Sleep]) -> Vec<u8> {
+    // Pack the entries.
+    let writer = dolly_replay.bitio.BitWriter.new()
+    let next: u32 = 0
+    for entry in list {
+        writer.write_ubitvar(entry.index - next)
+        writer.write_bool(entry.is_asleep)
+        next = entry.index + 1
+    }
+
+    // An empty list has no data.
+    let out = std.bytes.Bytes.new()
+    dolly_replay.wire.push_varint_field(mut out, 1, list.len())
+    if !list.is_empty() { dolly_replay.wire.push_bytes_field(mut out, 2, writer.finish()) }
+    std.bytes.Bytes.into_vec(move out)
+}

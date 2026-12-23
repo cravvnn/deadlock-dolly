@@ -1,0 +1,177 @@
+namespace dolly_replay.microdemo
+
+/// load_group returns a spawn group load message.
+priv fn load_group(group: u64, sequence: u64, tick: u64, world: str, manifest: [u8]) -> dolly_replay.demofile.Message {
+    // Write the map name when there is one.
+    let out = std.bytes.Bytes.new()
+    if world.len() > 0 {
+        dolly_replay.wire.push_bytes_field(mut out, 1, std.bytes.of_str(world))
+    }
+
+    // Write the manifest, the group, the sequence and the tick.
+    dolly_replay.wire.push_bytes_field(mut out, 3, manifest)
+    dolly_replay.wire.push_varint_field(mut out, 4, group)
+    dolly_replay.wire.push_varint_field(mut out, 5, sequence)
+    dolly_replay.wire.push_varint_field(mut out, 10, tick)
+    dolly_replay.demofile.Message { kind: dolly_replay.index.SPAWN_GROUP_LOAD, data: std.bytes.Bytes.into_vec(move out) }
+}
+
+/// change_manifest returns a spawn group manifest update message.
+priv fn change_manifest(group: u64, manifest: [u8]) -> dolly_replay.demofile.Message {
+    let out = std.bytes.Bytes.new()
+    dolly_replay.wire.push_varint_field(mut out, 1, group)
+    dolly_replay.wire.push_bytes_field(mut out, 2, manifest)
+    dolly_replay.demofile.Message { kind: dolly_replay.index.SPAWN_GROUP_MANIFEST_UPDATE, data: std.bytes.Bytes.into_vec(move out) }
+}
+
+/// set_creation returns a spawn group set creation message.
+priv fn set_creation(group: u64, sequence: u64, tick: u64) -> dolly_replay.demofile.Message {
+    // Write the group, the tick and the sequence.
+    let out = std.bytes.Bytes.new()
+    dolly_replay.wire.push_varint_field(mut out, 1, group)
+    dolly_replay.wire.push_varint_field(mut out, 2, tick)
+    dolly_replay.wire.push_varint_field(mut out, 3, sequence)
+
+    // Its number stands in the message kind.
+    dolly_replay.demofile.Message { kind: dolly_replay.index.SPAWN_GROUP_SET_CREATION, data: std.bytes.Bytes.into_vec(move out) }
+}
+
+/// unload_group returns a spawn group unload message.
+priv fn unload_group(group: u64, tick: u64) -> dolly_replay.demofile.Message {
+    let out = std.bytes.Bytes.new()
+    dolly_replay.wire.push_varint_field(mut out, 1, group)
+    dolly_replay.wire.push_varint_field(mut out, 3, tick)
+    dolly_replay.demofile.Message { kind: dolly_replay.index.SPAWN_GROUP_UNLOAD, data: std.bytes.Bytes.into_vec(move out) }
+}
+
+/// sample_groups returns the spawn group messages of a small replay.
+priv fn sample_groups() -> Vec<dolly_replay.index.Dated> {
+    [
+        dolly_replay.index.Dated { tick: 0, message: load_group(1, 1, 64, "dl_midtown", [1, 2]) },
+        dolly_replay.index.Dated { tick: 24000, message: load_group(6, 6, 24000, "", [6, 6, 6]) },
+        dolly_replay.index.Dated { tick: 24500, message: change_manifest(6, [6, 7]) },
+        dolly_replay.index.Dated { tick: 25000, message: set_creation(6, 9, 25000) },
+        dolly_replay.index.Dated { tick: 30000, message: load_group(7, 11, 30000, "dl_sublump", [7]) },
+        dolly_replay.index.Dated { tick: 30500, message: change_manifest(7, [7, 8]) },
+        dolly_replay.index.Dated { tick: 32000, message: load_group(8, 14, 32000, "", [8, 1]) },
+        dolly_replay.index.Dated { tick: 36000, message: load_group(8, 15, 36000, "", [8, 2]) },
+    ]
+}
+
+test "a client loads the groups without a map at the start" {
+    // Open the sample groups for a client that starts at tick zero.
+    let groups = sample_groups()
+    let g = SpawnGroups {}
+    let messages = open_groups(mut g, groups, 0, 1000)
+
+    // The client gets four messages about the groups that have no map.
+    assert messages.len() == 4
+    assert messages[0] == groups[0].message
+    assert messages[1].kind == dolly_replay.index.SPAWN_GROUP_LOAD
+    assert dolly_replay.wire.last_value(messages[1].data, 4, .Varint)? == 6
+    assert dolly_replay.wire.last_value(messages[1].data, 10, .Varint)? == 1000
+    assert messages[2] == groups[2].message
+    assert messages[3].kind == dolly_replay.index.SPAWN_GROUP_SET_CREATION
+    assert dolly_replay.wire.last_value(messages[3].data, 2, .Varint)? == 1000
+    assert dolly_replay.wire.last_value(messages[3].data, 3, .Varint)? == 9
+
+    // The sent list and the kept groups match what the client was told.
+    let sent: Vec<bool> = [true, true, true, true, false, false, false, false]
+    assert g.sent == sent
+    assert g.early.len() == 1
+    assert g.kept.contains(6)
+    assert !g.kept.contains(1)
+    assert !g.kept.contains(7)
+    assert !g.kept.contains(8)
+}
+
+test "a seek loads the groups that were skipped once" {
+    // Start a client that already saw the messages at the start.
+    let groups = sample_groups()
+    let g = SpawnGroups {}
+    let _ = open_groups(mut g, groups, 0, 1000)
+
+    // Seeking to tick 31000 returns only the two messages that were skipped.
+    let messages = groups_through(mut g, groups, 31000, 40000)
+    let want: Vec<dolly_replay.demofile.Message> = [groups[4].message.clone(), groups[5].message.clone()]
+    assert messages == want
+
+    // The same seek gains nothing the second time.
+    let again = groups_through(mut g, groups, 31000, 40000)
+    assert again.is_empty()
+}
+
+test "playback does not load a group twice" {
+    // Start a client that already saw the messages at the start.
+    let groups = sample_groups()
+    let g = SpawnGroups {}
+    let _ = open_groups(mut g, groups, 0, 1000)
+
+    // The message at tick 24000 was sent at the start.
+    assert !is_new_group(mut g, groups, 24000, groups[1].message)
+
+    // The message at tick 30000 is new the first time only.
+    assert is_new_group(mut g, groups, 30000, groups[4].message)
+    assert !is_new_group(mut g, groups, 30000, groups[4].message)
+
+    // A message that the replay does not have at that tick is new.
+    let other = load_group(99, 1, 1, "x", [1])
+    assert is_new_group(mut g, groups, 30000, other)
+}
+
+test "a kept group stays loaded" {
+    // Start a client that already saw the messages at the start.
+    let groups = sample_groups()
+    let g = SpawnGroups {}
+    let _ = open_groups(mut g, groups, 0, 1000)
+
+    // Only group 6 is kept, and a damaged message names no group.
+    assert keeps_group(g, unload_group(6, 26000).data)
+    assert !keeps_group(g, unload_group(8, 34000).data)
+    let damaged: Vec<u8> = [0xFF]
+    assert !keeps_group(g, damaged)
+}
+
+test "the end of the file names the groups from the start" {
+    // Open the sample groups and build a payload that names group 1.
+    let groups = sample_groups()
+    let g = SpawnGroups {}
+    let _ = open_groups(mut g, groups, 0, 1000)
+    let packet = dolly_replay.demofile.PacketWriter.new()
+    packet.add(dolly_replay.index.SPAWN_GROUP_LOAD, groups[0].message.data)
+    let out = std.bytes.Bytes.new()
+    dolly_replay.wire.push_bytes_field(mut out, 3, packet.finish())
+    let payload = std.bytes.Bytes.into_vec(move out)
+
+    // The early group follows the payload as one packet.
+    let result = add_early_groups(g, payload)?
+    let second = dolly_replay.demofile.PacketWriter.new()
+    second.add(dolly_replay.index.SPAWN_GROUP_LOAD, g.early[0])
+    let expected = std.bytes.Bytes.new()
+    expected.push_bytes(payload)
+    dolly_replay.wire.push_bytes_field(mut expected, 3, second.finish())
+    assert result == std.bytes.Bytes.into_vec(move expected)
+
+    // Nothing is added twice, and without early groups the payload stays as it is.
+    assert add_early_groups(g, result)? == result
+    assert add_early_groups(SpawnGroups {}, payload)? == payload
+}
+
+test "a tick in the future moves back" {
+    // An unload message in the future gets the server tick.
+    let moved = group_message(dolly_replay.index.SPAWN_GROUP_UNLOAD, unload_group(8, 34000).data, 500)
+    assert moved.kind == dolly_replay.index.SPAWN_GROUP_UNLOAD
+    assert dolly_replay.wire.last_value(moved.data, 3, .Varint)? == 500
+
+    // A message that is not in the future stays as it is.
+    let kept = group_message(dolly_replay.index.SPAWN_GROUP_UNLOAD, unload_group(8, 34000).data, 40000)
+    assert kept.data == unload_group(8, 34000).data
+
+    // The other kinds and damaged data stay as they are.
+    let changed = change_manifest(6, [6, 7])
+    let same = group_message(dolly_replay.index.SPAWN_GROUP_MANIFEST_UPDATE, changed.data, 500)
+    assert same.data == changed.data
+    let damaged: Vec<u8> = [0xFF]
+    let bad = group_message(dolly_replay.index.SPAWN_GROUP_UNLOAD, damaged, 500)
+    assert bad.data == damaged
+}

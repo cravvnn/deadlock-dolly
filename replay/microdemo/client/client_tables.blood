@@ -1,0 +1,121 @@
+namespace dolly_replay.microdemo
+
+/// MAX_UNDO is how many changes to string tables a rewind can take back. A tick makes a few and a seek at most one for each table,
+/// so this covers far more records than a session keeps.
+priv const MAX_UNDO: u64 = 4096
+
+/// Undo takes back one change to a string table.
+priv struct Undo {
+    /// serial is the number of the change. Numbers always grow, also after a rewind.
+    priv serial: u64,
+    /// table is the number of the table.
+    priv table: u64,
+    /// format is the format before the change, or none when the change made the table.
+    priv format: Option<dolly_replay.tables.TableFormat>,
+    /// size is the number of entries before the change.
+    priv size: u64,
+    /// entries holds the entries that the change replaced, with their indexes.
+    priv entries: Vec<(u64, Option<dolly_replay.tables.TableEntry>)>,
+}
+
+/// ClientTables holds the string tables of the client and what it needs to return to an earlier position.
+/// A session wants a snapshot after each record. A position is one number, so a snapshot copies no tables.
+priv struct ClientTables {
+    /// set holds the tables.
+    priv set: TableSet,
+    /// undo holds the latest changes, the oldest first.
+    priv undo: Vec<Undo> = [],
+    /// floor is the serial of the last change that cannot be taken back.
+    priv floor: u64 = 0,
+    /// serial is the number of the last change that was ever made.
+    priv serial: u64 = 0,
+}
+
+/// table_position returns the current position for a later rewind.
+priv fn table_position(c: ClientTables) -> u64 { if c.undo.is_empty() { c.floor } else { c.undo[c.undo.len() - 1].serial } }
+
+/// create_client_table adds or changes a table.
+priv fn create_client_table(mut c: ClientTables, table: NewTable) {
+    // Remember the table before the change.
+    if table_number(c.set, table.name) is .Some(number) { remember(mut c, number, table.items) } else {
+        c.serial += 1
+        c.undo.push(Undo { serial: c.serial, table: c.set.tables.len(), format: .None, size: 0, entries: [] })
+    }
+    let _ = create_table(mut c.set, table)
+}
+
+/// update_client_table changes the entries of a table.
+priv fn update_client_table(mut c: ClientTables, change: dolly_replay.tables.TableUpdate) fails { dolly_replay.tables.TableError } {
+    if change.table >= c.set.tables.len() { fail dolly_replay.tables.TableError.UnknownTable }
+    remember(mut c, change.table, change.items)
+    c.set.tables[change.table].merge(change.items)
+}
+
+/// load_client_tables takes the tables that the demo file stores. No rewind can go back before it.
+priv fn load_client_tables(mut c: ClientTables, tables: [dolly_replay.tables.DemoTable]) {
+    load_tables(mut c.set, tables)
+    c.undo.clear()
+    c.serial += 1
+    c.floor = c.serial
+}
+
+/// can_rewind_tables says whether the tables can return to a position. They cannot when it is too old or a rewind has gone back before it.
+priv fn can_rewind_tables(c: ClientTables, position: u64) -> bool { place_after(c, position).is_some() }
+
+/// rewind_tables returns to a position, or changes nothing and returns false when that is not possible.
+priv fn rewind_tables(mut c: ClientTables, position: u64) -> bool {
+    // Take the changes back, the last one first.
+    let .Some(kept) = place_after(c, position) else { return false }
+    while c.undo.len() > kept {
+        let .Ok(change) = try c.undo.pop() else { return false }
+        take_back(mut c.set, change)
+    }
+    true
+}
+
+/// place_after returns how many changes stay when the tables return to a position, or none when they cannot.
+priv fn place_after(c: ClientTables, position: u64) -> Option<u64> {
+    // Serials grow, so halve the range until one place is left.
+    if position == c.floor { return .Some(0) }
+    let low: u64 = 0
+    let high = c.undo.len()
+    while low < high {
+        let middle = low + (high - low) / 2
+        if c.undo[middle].serial < position { low = middle + 1 } else { high = middle }
+    }
+    if low < c.undo.len() && c.undo[low].serial == position { .Some(low + 1) } else { .None }
+}
+
+/// remember stores what a change to a table will replace.
+priv fn remember(mut c: ClientTables, number: u64, items: [dolly_replay.tables.TableItem]) {
+    // Drop the oldest half at once, so that a change costs little on average.
+    if c.undo.len() >= MAX_UNDO * 2 {
+        c.floor = c.undo[MAX_UNDO - 1].serial
+        for i in MAX_UNDO..c.undo.len() { c.undo.swap(i - MAX_UNDO, i) }
+        c.undo.truncate(c.undo.len() - MAX_UNDO)
+    }
+
+    // Copy the entries.
+    let table: view dolly_replay.tables.StringTable = c.set.tables[number]
+    let size = table.entries.len()
+    let entries: Vec<(u64, Option<dolly_replay.tables.TableEntry>)> = []
+    for item in items { if item.index < size { entries.push((item.index, table.entries[item.index].clone())) } }
+    let format = table.format
+    c.serial += 1
+    c.undo.push(Undo { serial: c.serial, table: number, format: .Some(format), size, entries })
+}
+
+/// take_back undoes the last change to the tables.
+priv fn take_back(mut set: TableSet, move change: Undo) {
+    // Remove a table that the change made.
+    let Undo { table, format, size, entries, .. } = change
+    let .Some(before) = format else {
+        set.tables.truncate(table)
+        return
+    }
+
+    // Restore the entries. An index appears twice when the change named it twice, and both have the same entry.
+    set.tables[table].format = before
+    set.tables[table].entries.truncate(size)
+    for (index, entry) in move entries { set.tables[table].entries[index] = entry }
+}

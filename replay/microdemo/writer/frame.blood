@@ -1,0 +1,169 @@
+namespace dolly_replay.microdemo
+
+/// frame_message returns an entity message with new entries, and records that the client holds its server tick afterwards.
+/// Without is_delta the entries must create every entity that the client sees.
+priv fn frame_message(
+    mut w: Writer, output_tick: u32, ops: [dolly_replay.entity.Op], shift: dolly_replay.rebase.Shift, is_delta: bool, sleeps: Vec<Sleep>,
+) -> Vec<u8> fails { DemoError } {
+    let frame = new_frame(mut w, output_tick, ops, shift, is_delta)
+    new_entities(w.template, frame, if w.options.omits_sleeps { .None } else { .Some(sleeps.clone()) }) catch { error => fail wire_fault(error, w.now.tick) }
+}
+
+/// new_frame encodes entries for the client's next server tick.
+priv fn new_frame(mut w: Writer, output_tick: u32, ops: [dolly_replay.entity.Op], shift: dolly_replay.rebase.Shift, is_delta: bool) -> Frame {
+    // The times move while the entries are encoded.
+    let encoded = dolly_replay.entity.encode(w.ix.signon.model, ops, moving(shift))
+    let server_tick = server_tick_at(w, output_tick)
+    w.counts.entity_ops += ops.len()
+
+    // The next message starts from this one.
+    let delta_from: Option<u32> = if is_delta { .Some(w.last_server) } else { .None }
+    w.last_server = server_tick
+    Frame { count: ops.len(), encoded, server_tick, delta_from }
+}
+
+/// client_rules returns the rules for entries that show the match with moved times.
+priv fn client_rules(w: Writer, shift: dolly_replay.rebase.Shift) -> dolly_replay.entity.Rules {
+    dolly_replay.entity.Rules { hidden: w.hidden.clone(), was_hidden: w.client_hidden.clone(), resend_times: shift.ticks != 0, pose: moving(shift) }
+}
+
+/// prepare_client makes the client's baselines ready for the entities that it sees in a state.
+/// If is_new is set, the entities that it already has in the current state do not count.
+priv fn prepare_client(mut w: Writer, state: dolly_replay.entity.State, is_new: bool) fails { dolly_replay.entity.EntityError } {
+    let classes = Set.new<u32>()
+    for at in 0..state.entities.len() {
+        let .Some(entity) = state.entities[at] else { continue }
+        if !entity.is_active || w.hidden.contains(entity.class) { continue }
+        if is_new && w.now.state.entities[at] is .Some(old) && old.is_active && old.class == entity.class && old.serial == entity.serial {
+            if !w.client_hidden.contains(old.class) { continue }
+        }
+        classes.insert(entity.class)
+    }
+    prepare_baselines(mut w.baselines, w.ix.signon.model, w.client.set, classes)?
+}
+
+/// visible_sleeps returns the list of the dormant entities in a state that the client may see.
+priv fn visible_sleeps(state: dolly_replay.entity.State, hidden: Set<u32>) -> Vec<Sleep> {
+    let sleeps: Vec<Sleep> = []
+    for at in 0..state.entities.len() {
+        if state.entities[at] is .Some(entity) && !entity.is_active && !hidden.contains(entity.class) {
+            sleeps.push(Sleep { index: at.to_u32(), is_asleep: true })
+        }
+    }
+    sleeps
+}
+
+/// full_frame_message returns the message that creates every entity of the current match.
+priv fn full_frame_message(mut w: Writer, output_tick: u32, shift: dolly_replay.rebase.Shift) -> Vec<u8> fails { DemoError } {
+    // Create the entities with the counters of the replay.
+    let tick = w.now.tick
+    let state = std.mem.replace(mut w.now.state, dolly_replay.entity.State { entities: [] })
+    let prepared = try prepare_client(mut w, state, false)
+    w.now.state = state
+    if prepared is .Err(error) { fail entity_fault(error, tick) }
+    let ops = dolly_replay.entity.full_frame(w.ix.signon.model, w.now.state, w.baselines.fields, client_rules(w, shift)) catch {
+        error => fail entity_fault(error, tick)
+    }
+    w.raised.clear()
+
+    // List the dormant ones.
+    let sleeps = visible_sleeps(w.now.state, w.hidden)
+    if !w.options.omits_sleeps { follow_full(mut w.dormants, sleeps) }
+    frame_message(mut w, output_tick, ops, shift, false, sleeps)?
+}
+
+/// opening_packet returns the first packet of the client, at output tick zero. It needs nothing but the signon.
+priv fn opening_packet(mut w: Writer) -> Vec<u8> fails { DemoError } {
+    // The client loads the spawn groups before the entities that need them.
+    let shift = shift_at(w, 0, w.now.tick)
+    let server_tick = server_tick_at(w, 0)
+    for message in open_groups(mut w.groups, w.ix.spawn_groups, w.now.tick, server_tick) { w.packet.add(message.kind, message.data) }
+    w.packet.add(dolly_replay.index.TICK, tick_message(w, 0, true))
+
+    // Then it gets the string tables and all entities.
+    let tables = table_messages(w, w.now.set, shift) catch { error => fail wire_fault(error, w.now.tick) }
+    send_tables(mut w, tables)?
+    w.shift_ticks = shift.ticks
+    let message = full_frame_message(mut w, 0, shift)?
+    w.packet.add(dolly_replay.index.PACKET_ENTITIES, message)
+    finish_packet(mut w)
+}
+
+/// plan_particles lets the next packet create the particles that show at the current tick.
+priv fn plan_particles(mut w: Writer) fails { DemoError } {
+    let plan = w.particles.plan_seek(w.ix.particles, w.now.tick, tick_rate(w), w.fx_filter) catch { error => fail wire_fault(error, w.now.tick) }
+    w.pending = plan.messages()
+}
+
+/// full_packet returns a CDemoFullPacket with the current match, from which the game can start in the middle of a file.
+priv fn full_packet(mut w: Writer, output_tick: u32) -> Vec<u8> fails { DemoError } {
+    // The string tables hold match times too.
+    let shift = shift_at(w, output_tick, w.now.tick)
+    let tables = tables_to_demo(w.now.set)
+    for number in 0..tables.len() {
+        if tables[number].name != MODIFIERS { continue }
+        for at in 0..tables[number].items.len() {
+            let moved = moved_modifier(tables[number].items[at].value, shift) catch { error => fail wire_fault(error, w.now.tick) }
+            if moved.is_some() { tables[number].items[at].value = moved }
+        }
+    }
+
+    // The packet inside has all entities.
+    let packet = dolly_replay.demofile.PacketWriter.new()
+    packet.add(dolly_replay.index.TICK, tick_message(w, output_tick, false))
+    packet.add(dolly_replay.index.PACKET_ENTITIES, full_frame_message(mut w, output_tick, shift)?)
+    load_client_tables(mut w.client, tables)
+    let inner = std.bytes.Bytes.new()
+    dolly_replay.wire.push_bytes_field(mut inner, 3, packet.finish())
+
+    // Join both.
+    let out = std.bytes.Bytes.new()
+    dolly_replay.wire.push_bytes_field(mut out, 1, encode_demo_tables(tables))
+    dolly_replay.wire.push_bytes_field(mut out, 2, inner)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// encode_demo_tables returns a CDemoStringTables.
+priv fn encode_demo_tables(tables: [dolly_replay.tables.DemoTable]) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    for table in tables {
+        let raw = std.bytes.Bytes.new()
+        dolly_replay.wire.push_bytes_field(mut raw, 1, std.bytes.of_str(table.name))
+        push_demo_items(mut raw, 2, table.items)
+        push_demo_items(mut raw, 3, table.clientside)
+        if table.flags is .Some(flags) { dolly_replay.wire.push_varint_field(mut raw, 4, dolly_replay.wire.i32_varint(flags)) }
+        dolly_replay.wire.push_bytes_field(mut out, 1, raw)
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// push_demo_items appends the entries of a table as a field each.
+priv fn push_demo_items(mut out: std.bytes.Bytes, number: u64, items: [dolly_replay.tables.DemoItem]) {
+    for item in items {
+        let entry = std.bytes.Bytes.new()
+        if item.key is .Some(key) { dolly_replay.wire.push_bytes_field(mut entry, 1, key) }
+        if item.value is .Some(value) { dolly_replay.wire.push_bytes_field(mut entry, 2, value) }
+        dolly_replay.wire.push_bytes_field(mut out, number, entry)
+    }
+}
+
+/// idle_packet returns a packet that moves server time but keeps the match at its tick.
+/// With is_moving it also moves the match times to the new server tick.
+priv fn idle_packet(mut w: Writer, output_tick: u32, is_moving: bool) -> Vec<u8> fails { DemoError } {
+    // Start with the time.
+    let shift = shift_at(w, output_tick, w.now.tick)
+    let ops: Vec<dolly_replay.entity.Op> = []
+    send_pending(mut w)
+    w.packet.add(dolly_replay.index.TICK, tick_message(w, output_tick, true))
+
+    // Move the match times.
+    if is_moving && shift.ticks != w.shift_ticks {
+        let tables = table_messages(w, w.now.set, shift) catch { error => fail wire_fault(error, w.now.tick) }
+        send_tables(mut w, tables)?
+        ops = add_times(w, ops, shift)?
+        w.shift_ticks = shift.ticks
+    }
+    let message = frame_message(mut w, output_tick, ops, shift, true, [])?
+    w.packet.add(dolly_replay.index.PACKET_ENTITIES, message)
+    finish_packet(mut w)
+}

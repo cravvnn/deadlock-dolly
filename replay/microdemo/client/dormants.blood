@@ -1,0 +1,87 @@
+namespace dolly_replay.microdemo
+
+/// Sleeper names an entity that the client keeps while it is dormant.
+@derive(Copy, Eq)
+priv struct Sleeper {
+    /// serial tells entities apart that use the same index.
+    priv serial: u32,
+    /// class is the number of its class.
+    priv class: u32,
+}
+
+/// Dormants follows which entities the client counts as dormant.
+@derive(Eq)
+priv struct Dormants {
+    /// held maps each dormant index to the entity that the client keeps there, or to none when it has no entity there.
+    priv held: Map<u32, Option<Sleeper>> = Map.new<u32, Option<Sleeper>>(),
+}
+
+/// sleeper_at returns the entity at an index, dormant or not, or none.
+priv fn sleeper_at(state: dolly_replay.entity.State, index: u32) -> Option<Sleeper> {
+    if state.entities[index.to_u64()] is .Some(entity) { .Some(Sleeper { serial: entity.serial, class: entity.class }) } else { .None }
+}
+
+/// follow_full takes over the list of a message that lists every entity. Entities that the client already keeps stay known.
+priv fn follow_full(mut d: Dormants, list: [Sleep]) {
+    let next = Map.new<u32, Option<Sleeper>>()
+    for entry in list { if entry.is_asleep { next.insert(entry.index, d.held.lookup(entry.index) ?? .None) } }
+    d.held = next
+}
+
+/// follow_sleeps takes over the list of a tick of the replay, whose entities are in a state.
+/// It returns the index and serial of each entity that the client loses because the list no longer names it.
+priv fn follow_sleeps(mut d: Dormants, list: [Sleep], state: dolly_replay.entity.State) -> Vec<(u32, u32)> {
+    let lost: Vec<(u32, u32)> = []
+    for entry in list {
+        if entry.is_asleep {
+            d.held.insert(entry.index, sleeper_at(state, entry.index))
+            continue
+        }
+        let kept = d.held.remove(entry.index) ?? .None
+        if kept is .Some(sleeper) && !is_awake_with(state, entry.index, sleeper.serial) { lost.push((entry.index, sleeper.serial)) }
+    }
+    lost
+}
+
+/// is_awake_with says whether a state has an entity with a serial at an index that is not dormant.
+priv fn is_awake_with(state: dolly_replay.entity.State, index: u32, serial: u32) -> bool {
+    if state.entities[index.to_u64()] is .Some(entity) { entity.is_active && entity.serial == serial } else { false }
+}
+
+/// follow_seek takes over the entries of a seek between two states and returns the list to send with them.
+/// Hidden holds the classes that the client must not have.
+priv fn follow_seek(
+    mut d: Dormants, ops: [dolly_replay.entity.Op], from: dolly_replay.entity.State, to: dolly_replay.entity.State, hidden: Set<u32>,
+) -> Vec<Sleep> {
+    // The entries decide about their own entities.
+    let list: Vec<Sleep> = []
+    let touched = Set.new<u32>()
+    for op in ops {
+        touched.insert(op.index)
+        match op.action {
+            .Leave => {
+                d.held.insert(op.index, sleeper_at(from, op.index))
+                list.push(Sleep { index: op.index, is_asleep: true })
+            },
+            .Create { .. } | .Delete => if d.held.remove(op.index).is_some() { list.push(Sleep { index: op.index, is_asleep: false }) },
+            .Update { .. } => {},
+        }
+    }
+
+    // The others stay only while the target has the same entity asleep.
+    for index in d.held.keys() {
+        if touched.contains(index) || stays_asleep(d, index, to, hidden) { continue }
+        d.held.remove(index)
+        list.push(Sleep { index, is_asleep: false })
+    }
+    list.sort_by({ (a: Sleep, b: Sleep) -> std.Ordering => a.index.cmp(b.index) })
+    list
+}
+
+/// stays_asleep says whether a held index stays dormant in a state.
+priv fn stays_asleep(d: Dormants, index: u32, to: dolly_replay.entity.State, hidden: Set<u32>) -> bool {
+    let .Some(entity) = to.entities[index.to_u64()] else { return false }
+    if entity.is_active || hidden.contains(entity.class) { return false }
+    let kept = d.held.lookup(index) ?? .None
+    if kept is .Some(sleeper) { sleeper.class == entity.class && sleeper.serial == entity.serial } else { true }
+}

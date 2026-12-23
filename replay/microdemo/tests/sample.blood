@@ -1,0 +1,167 @@
+namespace dolly_replay.microdemo
+
+/// FIRST is the first tick of the sample replay.
+priv const FIRST: u32 = 10
+
+/// LAST is the tick of its last packet. The recording ends a tick later.
+priv const LAST: u32 = 400
+
+/// LEAD is how far the server ticks are ahead of the ticks.
+priv const LEAD: u32 = 1000
+
+/// PLAYER is the class of the players.
+priv const PLAYER: u32 = 1
+
+/// TRIGGER is a class that a viewer does not need.
+priv const TRIGGER: u32 = 2
+
+/// TROOPER is the class of the troopers.
+priv const TROOPER: u32 = 3
+
+/// RULES is the class with the rules of the match.
+priv const RULES: u32 = 4
+
+/// CLASSES holds the names of the classes, from number 1 on.
+priv const CLASSES: [str; 4] = ["CCitadelPlayerPawn", "CTriggerMultiple", "CNPC_Trooper", RULES_CLASS]
+
+/// FIELDS holds the node, the type, the name and the encoder of each field. Every class has all of them.
+priv const FIELDS: [(str, str, str, str); 10] = [
+    ("", "uint32", "m_iHealth", ""), ("", "GameTime_t", "m_flStartTime", ""), ("", "uint8", "m_ubInterpolationFrame", "fixed8"),
+    ("CBodyComponent.m_vecOrigin", "uint32", "m_cellX", ""),
+    ("CBodyComponent.m_animationController", "CNetworkUtlVectorBase< uint8 >", "m_SerializePoseRecipeAG2Dynamic", "fixed8"),
+    ("", "uint32", "m_eGameState", ""), ("", "GameTime_t", "m_flGameStartTime", ""), ("", "int32", "m_nTotalPausedTicks", ""),
+    ("", "bool", "m_bGamePaused", ""), ("", "int32", "m_nPauseStartTick", ""),
+]
+
+/// HEALTH is the place of a plain number.
+priv const HEALTH: u64 = 0
+
+/// START_TIME is the place of a match time.
+priv const START_TIME: u64 = 1
+
+/// CELL is the place of a number that says where an entity stands.
+priv const CELL: u64 = 3
+
+/// POSE is the place of the pose recipe.
+priv const POSE: u64 = 4
+
+/// message_with returns a message of a number of fields that hold varints.
+priv fn message_with(fields: [(u64, u64)]) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    for (number, value) in fields { dolly_replay.wire.push_varint_field(mut out, number, value) }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// push_text adds a field that holds text.
+priv fn push_text(mut out: std.bytes.Bytes, number: u64, text: str) { dolly_replay.wire.push_bytes_field(mut out, number, std.bytes.of_str(text)) }
+
+/// send_classes returns a CDemoSendTables with FIELDS for every class.
+priv fn send_classes() -> Vec<u8> {
+    // Each field has four symbols, and the names of the classes follow them.
+    let inner = std.bytes.Bytes.new()
+    for class in 0..CLASSES.len() {
+        let places: Vec<(u64, u64)> = [(1, FIELDS.len() * 4 + class)]
+        for place in 0..FIELDS.len() { places.push((3, place)) }
+        dolly_replay.wire.push_bytes_field(mut inner, 1, message_with(places))
+    }
+    for (node, type_name, name, encoder) in FIELDS {
+        push_text(mut inner, 2, node)
+        push_text(mut inner, 2, type_name)
+        push_text(mut inner, 2, name)
+        push_text(mut inner, 2, encoder)
+    }
+    for name in CLASSES { push_text(mut inner, 2, name) }
+    for place in 0..FIELDS.len() {
+        let field: Vec<(u64, u64)> = [(1, place * 4 + 1), (2, place * 4 + 2), (9, place * 4), (10, place * 4 + 3)]
+        dolly_replay.wire.push_bytes_field(mut inner, 3, message_with(field))
+    }
+
+    // The size comes first.
+    let sized = std.bytes.Bytes.new()
+    dolly_replay.wire.push_uvarint(mut sized, inner.len())
+    sized.push_bytes(inner)
+    let out = std.bytes.Bytes.new()
+    dolly_replay.wire.push_bytes_field(mut out, 1, sized)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// class_info returns a CDemoClassInfo.
+priv fn class_info() -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    for at in 0..CLASSES.len() {
+        let class = std.bytes.Bytes.new()
+        dolly_replay.wire.push_varint_field(mut class, 1, at + 1)
+        push_text(mut class, 2, CLASSES[at])
+        dolly_replay.wire.push_bytes_field(mut out, 1, class)
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// file_header returns a CDemoFileHeader.
+priv fn file_header() -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    push_text(mut out, 1, "PBDEMS2")
+    dolly_replay.wire.push_varint_field(mut out, 2, 3)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// message_of returns a network message.
+priv fn message_of(kind: u32, move data: Vec<u8>) -> dolly_replay.demofile.Message { dolly_replay.demofile.Message { kind, data } }
+
+/// packet_of returns a CDemoPacket.
+priv fn packet_of(messages: [dolly_replay.demofile.Message]) -> Vec<u8> {
+    // Join the messages.
+    let writer = dolly_replay.demofile.PacketWriter.new()
+    for message in messages { writer.add(message.kind, message.data) }
+    let out = std.bytes.Bytes.new()
+    dolly_replay.wire.push_bytes_field(mut out, 3, writer.finish())
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// table_of returns the message that makes a string table.
+priv fn table_of(name: str, items: [dolly_replay.tables.TableItem]) -> dolly_replay.demofile.Message {
+    // Encode the fields in order.
+    let out = std.bytes.Bytes.new()
+    push_text(mut out, 1, name)
+    dolly_replay.wire.push_varint_field(mut out, 2, items.len())
+    dolly_replay.wire.push_bytes_field(mut out, 7, dolly_replay.tables.TableFormat {}.encode(items))
+    message_of(dolly_replay.index.CREATE_STRING_TABLE, std.bytes.Bytes.into_vec(move out))
+}
+
+/// table_change returns the message that sets an entry of a string table.
+priv fn table_change(table: u64, index: u64, key: str, move value: Vec<u8>) -> dolly_replay.demofile.Message {
+    // Encode the fields in order.
+    let items: Vec<dolly_replay.tables.TableItem> = [dolly_replay.tables.TableItem { index, key: .Some(std.bytes.of_str(key)), value: .Some(value) }]
+    let out = std.bytes.Bytes.new()
+    dolly_replay.wire.push_varint_field(mut out, 1, table)
+    dolly_replay.wire.push_varint_field(mut out, 2, 1)
+    dolly_replay.wire.push_bytes_field(mut out, 3, dolly_replay.tables.TableFormat {}.encode(items))
+    message_of(dolly_replay.index.UPDATE_STRING_TABLE, std.bytes.Bytes.into_vec(move out))
+}
+
+/// modifier_at returns an entry of the MODIFIERS table with a match time.
+priv fn modifier_at(tick: u32) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    dolly_replay.wire.push_varint_field(mut out, 1, 77)
+    dolly_replay.wire.push_f32_field(mut out, 7, time_at(tick))
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// time_at returns the match time at a tick.
+priv fn time_at(tick: u32) -> f32 { (tick + LEAD).to_f32() * 0.015625 }
+
+/// particle_of returns the message that creates a particle.
+priv fn particle_of(index: u64, system: u64) -> dolly_replay.demofile.Message {
+    // The system and the entity are in a part of their own.
+    let part = std.bytes.Bytes.new()
+    dolly_replay.wire.push_fixed64_field(mut part, 1, system)
+    dolly_replay.wire.push_varint_field(mut part, 3, dolly_replay.particles.NO_ENTITY.to_u64())
+    let out = std.bytes.Bytes.new()
+    dolly_replay.wire.push_varint_field(mut out, 1, 0)
+    dolly_replay.wire.push_varint_field(mut out, 2, index)
+    dolly_replay.wire.push_bytes_field(mut out, 4, part)
+    message_of(dolly_replay.particles.KIND, std.bytes.Bytes.into_vec(move out))
+}
+
+/// sound_of returns a message about a sound event.
+priv fn sound_of(kind: u32, guid: u64) -> dolly_replay.demofile.Message { message_of(kind, message_with([(1, guid)])) }

@@ -1,0 +1,91 @@
+namespace dolly_replay.microdemo
+
+/// LiveClient applies the records of a stream as the game does and notes everything that is wrong.
+priv struct LiveClient {
+    /// player holds the match as the client has it.
+    priv player: Player,
+    /// check holds the mismatches.
+    priv check: Check = Check {},
+    /// base is the server tick at the start of the stub.
+    priv base: u32,
+    /// cache helps to load the match at any tick.
+    priv cache: dolly_replay.index.Cache,
+}
+
+/// record_from returns a record of a demo file with a payload.
+priv fn record_from(tick: u32, payload: [u8]) -> dolly_replay.demofile.Record {
+    let info = dolly_replay.demofile.RecordInfo { kind: dolly_replay.demofile.PACKET, compressed: false, tick, offset: 0, size: payload.len() }
+    dolly_replay.demofile.Record { info, payload: payload.to_vec() }
+}
+
+/// messages_in returns the messages of a record.
+priv fn messages_in(record: dolly_replay.stream.Record) -> Vec<dolly_replay.demofile.Message> fails { dolly_replay.index.IndexError } {
+    dolly_replay.index.read_packet(record_from(0, record.payload))?.messages
+}
+
+/// play_stub returns a client that has played a stub up to an idle tick.
+priv fn play_stub(ix: dolly_replay.index.Index, file: StubFile, until: u32) -> LiveClient fails { DemoError, dolly_replay.demofile.RecordError } {
+    // The records before the match are those of the replay.
+    let now = Target { tick: 0, server_tick: 0, state: dolly_replay.entity.State.new(), set: copy_tables(ix.signon.tables) }
+    let client = LiveClient { player: Player { now }, base: file.stub.base, cache: dolly_replay.index.Cache.new() }
+    let start = dolly_replay.demofile.HEADER_SIZE
+    let reader = dolly_replay.demofile.RecordReader.new(file.bytes[start..], start)
+    while reader.next()? is .Some(record) {
+        let is_packet = record.info.kind == dolly_replay.demofile.PACKET || record.info.kind == dolly_replay.demofile.FULL_PACKET
+        if is_packet && record.info.tick <= until { play_record(mut client.check, mut client.player, ix.signon.model, record, client.base.to_i64())? }
+    }
+    client
+}
+
+/// follow applies a record and compares the client with the replay at the tick that the record shows.
+priv fn follow(
+    mut c: LiveClient, live: Live<dolly_replay.index.ReplayBytes>, mut file: dolly_replay.index.ReplayBytes, record: dolly_replay.stream.Record,
+) fails { DemoError, dolly_replay.entity.EntityError, dolly_replay.wire.WireError } {
+    // Apply it. A flush skips server ticks.
+    let model: view dolly_replay.entity.Model = live.ix.signon.model
+    let tick = record.server_tick - c.base
+    play_record(mut c.check, mut c.player, model, record_from(tick, record.payload), c.base.to_i64())?
+
+    // The match times are where the stream left them.
+    let wanted = load_target(live.ix, mut file, mut c.cache, record.replay_tick)?
+    let shift = dolly_replay.rebase.Shift { ticks: live.writer.shift_ticks, interval: model.schema.tick_interval.to_f64() }
+    compare_states(mut c.check, model, c.player.now.state, wanted, live.writer.client_hidden, shift, tick, true)?
+    compare_tables(mut c.check, c.player.now.set, wanted.set, shift, tick)?
+}
+
+/// Move is a step of a test.
+@derive(Copy)
+priv enum Move {
+    /// Play plays some ticks.
+    Play(u32),
+    /// Idle makes some records without a new tick.
+    Idle(u32),
+    /// Seek moves to a tick. The flags say whether it is a jump and whether it is full.
+    Seek(u32, bool, bool),
+    /// Hide sets the kinds of hidden entities.
+    Hide(u8),
+}
+
+/// make returns the records of a step, with the flush records that belong to it.
+priv fn make(mut live: Live<dolly_replay.index.ReplayBytes>, step: Move) -> Vec<dolly_replay.stream.Record> fails { dolly_replay.stream.StreamError } {
+    let records: Vec<dolly_replay.stream.Record> = []
+    match step {
+        .Play(count) => { for _ in 0..count { if live.play()? is .Some(record) { records.push(record) } } },
+        .Idle(count) => { for _ in 0..count { records.push(live.idle()?) } },
+        .Seek(tick, is_jump, is_full) => {
+            let previous = live.replay_tick()
+            live.prepare_seek(tick)?
+            if live.flush_before_seek()? is .Some(record) { records.push(record) }
+            records.push(live.seek(is_jump, is_full)?)
+            if live.flush_after_seek(previous)? is .Some(record) { records.push(record) }
+        },
+        .Hide(mask) => live.set_hide_mask(mask),
+    }
+    records
+}
+
+/// seek_record returns the record of a step that moves the client.
+priv fn seek_record(mut live: Live<dolly_replay.index.ReplayBytes>, tick: u32) -> dolly_replay.stream.Record fails { dolly_replay.stream.StreamError } {
+    for record in make(mut live, .Seek(tick, true, false))? { if !record.is_flush { return record.clone() } }
+    fail dolly_replay.stream.StreamError.Source("no seek")
+}

@@ -1,0 +1,103 @@
+namespace dolly_replay.microdemo
+
+/// stream_error returns the error for a session.
+priv fn stream_error(error: DemoError) -> dolly_replay.stream.StreamError { dolly_replay.stream.StreamError.Source(error.message()) }
+
+impl<F: dolly_replay.index.ReplayFile> dolly_replay.stream.Live<Snapshot> for Live<F> {
+    /// last_tick returns the last tick of the replay.
+    fn last_tick(live: Live<F>) -> u32 { live.ix.last_tick }
+
+    /// tick_interval returns the length of a tick in seconds.
+    fn tick_interval(live: Live<F>) -> f32 { live.ix.signon.model.schema.tick_interval }
+
+    /// replay_tick returns the tick of the replay that the client shows after the last record.
+    fn replay_tick(live: Live<F>) -> u32 { live.writer.now.tick }
+
+    /// server_tick returns the server tick that the client holds after the last record.
+    fn server_tick(live: Live<F>) -> u32 { server_tick_at(live.writer, live.output_tick) }
+
+    /// flushes returns how many flush records the stream has made.
+    fn flushes(live: Live<F>) -> u64 { live.flush_count }
+
+    /// match_clock returns the match clock at the current tick, or none when the replay does not tell.
+    fn match_clock(mut live: Live<F>) -> Option<dolly_replay.stream.MatchClock> { read_clock(mut live) }
+
+    /// attach starts the stream for a client that holds a server tick of the stub.
+    fn attach(mut live: Live<F>, server_tick: u32) fails { dolly_replay.stream.StreamError } {
+        attach_at(mut live, server_tick) catch { error => fail stream_error(error) }
+    }
+
+    /// play makes the record for the next tick, or a flush record that must come before it. It returns none at the end.
+    fn play(mut live: Live<F>) -> Option<dolly_replay.stream.Record> fails { dolly_replay.stream.StreamError } {
+        play_next(mut live) catch { error => fail stream_error(error) }
+    }
+
+    /// idle makes a record that keeps the client at its tick.
+    fn idle(mut live: Live<F>) -> dolly_replay.stream.Record fails { dolly_replay.stream.StreamError } {
+        idle_next(mut live) catch { error => fail stream_error(error) }
+    }
+
+    /// prepare_seek loads the match at a tick and keeps it until the seek.
+    fn prepare_seek(mut live: Live<F>, tick: u32) fails { dolly_replay.stream.StreamError } {
+        live.target = .None
+        live.target = .Some(prepare_target(live.ix, mut live.file, mut live.cache, tick) catch { error => fail stream_error(error) })
+    }
+
+    /// flush_before_seek makes the flush record that must come before the prepared seek, if any.
+    fn flush_before_seek(mut live: Live<F>) -> Option<dolly_replay.stream.Record> fails { dolly_replay.stream.StreamError } {
+        flush_for_seek(mut live) catch { error => fail stream_error(error) }
+    }
+
+    /// seek makes the record for the prepared seek.
+    fn seek(mut live: Live<F>, is_jump: bool, is_full: bool) -> dolly_replay.stream.Record fails { dolly_replay.stream.StreamError } {
+        let target = std.Option.take(mut live.target)
+        let .Some(prepared) = target else { fail stream_error(DemoError.NoTarget) }
+        seek_to(mut live, prepared, is_jump, is_full) catch { error => fail stream_error(error) }
+    }
+
+    /// flush_after_seek makes the flush record that should follow a seek back from a tick, if any.
+    fn flush_after_seek(mut live: Live<F>, previous_tick: u32) -> Option<dolly_replay.stream.Record> fails { dolly_replay.stream.StreamError } {
+        if live.options.skips_flushes || live.writer.now.tick >= previous_tick || live.writer.gone.removed.is_empty() { return .None }
+        let record = flush(mut live) catch { error => fail stream_error(error) }
+        live.sync.is_after_flush = true
+        .Some(record)
+    }
+
+    /// snapshot returns what the client holds after the last record. It copies no entities and no string tables.
+    fn snapshot(live: Live<F>) -> Snapshot { take_snapshot(live.writer, live.output_tick, live.sync, live.lineage) }
+
+    /// prepare_rewind loads the match at the tick of a snapshot and keeps it until the rewind.
+    fn prepare_rewind(mut live: Live<F>, snapshot: Snapshot) {
+        let loaded = try load_target(live.ix, mut live.file, mut live.cache, snapshot.tick)
+        live.base = match move loaded {
+            .Ok(target) => .Some(RewindBase { lineage: snapshot.lineage, target }),
+            .Err(_) => .None,
+        }
+    }
+
+    /// rewind returns to a snapshot.
+    fn rewind(mut live: Live<F>, snapshot: Snapshot) fails { dolly_replay.stream.StreamError } {
+        rewind_to(mut live, snapshot) catch { error => fail stream_error(error) }
+    }
+
+    /// hide_mask returns the kinds of entities that the client must not see.
+    fn hide_mask(live: Live<F>) -> u8 { live.writer.hide_mask }
+
+    /// set_hide_mask changes them from the next record on.
+    fn set_hide_mask(mut live: Live<F>, mask: u8) {
+        live.writer.hide_mask = mask
+        live.writer.hidden = dolly_replay.index.hidden_classes(live.ix.signon.model.schema, mask)
+    }
+
+    /// particles returns the particles of the replay.
+    fn particles(live: Live<F>) -> view dolly_replay.particles.Index { live.ix.particles }
+
+    /// fx_filter returns the particle systems that the client must not see.
+    fn fx_filter(live: Live<F>) -> view dolly_replay.particles.Filter { live.writer.fx_filter }
+
+    /// set_fx_filter changes them from the next record on.
+    fn set_fx_filter(mut live: Live<F>, move filter: dolly_replay.particles.Filter) {
+        live.writer.fx_filter = filter
+        live.writer.purges_fx = true
+    }
+}

@@ -1,0 +1,98 @@
+namespace dolly_replay.microdemo
+
+/// RULES_CLASS is the class of the entity that holds the rules of the match.
+priv const RULES_CLASS: str = "CCitadelGameRulesProxy"
+
+/// IN_PROGRESS is the first state of the game in which the match clock runs.
+priv const IN_PROGRESS: i32 = 6
+
+/// ClockField is the place of a number that the match clock depends on.
+priv struct ClockField {
+    /// path is the place in the entity.
+    priv path: dolly_replay.s2.Path,
+    /// decoder says how the number is stored.
+    priv decoder: dolly_replay.s2.Decoder,
+}
+
+/// ClockFields holds everything that the match clock depends on.
+priv struct ClockFields {
+    /// class is the number of RULES_CLASS.
+    priv class: u32,
+    /// state is the state of the game.
+    priv state: ClockField,
+    /// start is the time at which the match started.
+    priv start: ClockField,
+    /// total_paused is how many ticks the match has been paused, without the current pause.
+    priv total_paused: Option<ClockField>,
+    /// is_paused says whether the match is paused.
+    priv is_paused: Option<ClockField>,
+    /// pause_start is the server tick at which the current pause started.
+    priv pause_start: Option<ClockField>,
+}
+
+/// find_clock_fields returns the places for a schema, or none when the replay does not tell the match clock.
+priv fn find_clock_fields(schema: dolly_replay.s2.Schema) -> Option<ClockFields> {
+    // Find the class.
+    let .Some(class) = schema.class_named(RULES_CLASS) else { return .None }
+    let .Some(rules) = schema.classes.get_view(class) else { return .None }
+    let .Some(serializer) = rules.serializer else { return .None }
+
+    // The clock can do without the pauses.
+    let .Some(state) = find_clock_field(schema, serializer, "m_eGameState") else { return .None }
+    let .Some(start) = find_clock_field(schema, serializer, "m_flGameStartTime") else { return .None }
+    .Some(ClockFields {
+        class, state, start, total_paused: find_clock_field(schema, serializer, "m_nTotalPausedTicks"),
+        is_paused: find_clock_field(schema, serializer, "m_bGamePaused"), pause_start: find_clock_field(schema, serializer, "m_nPauseStartTick"),
+    })
+}
+
+/// find_clock_field returns the place of a field, which can be in a part of the entity or in the entity itself.
+priv fn find_clock_field(schema: dolly_replay.s2.Schema, serializer: u64, name: str) -> Option<ClockField> {
+    for full in ["m_pGameRules.$name", "$name"] {
+        let .Some(path) = schema.find(serializer, full) else { continue }
+        if schema.resolve(serializer, path) is .Some(leaf) { return .Some(ClockField { path, decoder: leaf.decoder }) }
+    }
+    .None
+}
+
+/// number_at returns the number at a place, or zero when there is none.
+priv fn number_at(fields: dolly_replay.entity.Fields, place: Option<ClockField>) -> i32 {
+    let .Some(field) = place else { return 0 }
+    let .Some(value) = fields.get(field.path) else { return 0 }
+    let byte = (value.word & 0xFF).to_i32()
+    match field.decoder {
+        .Varint32 => dolly_replay.bitio.unzigzag64((value.uvarint() ?? 0) & 0xFFFFFFFF).to_i32(),
+        .Uvarint32 | .AbilitySlot | .Float(.SimTime) => dolly_replay.wire.low_i32(value.uvarint() ?? 0),
+        .SignedFixed8 => if byte >= 128 { byte - 256 } else { byte },
+        .Fixed8 => byte,
+        _ => 0,
+    }
+}
+
+/// is_set says whether the value at a place exists and is not zero.
+priv fn is_set(fields: dolly_replay.entity.Fields, place: Option<ClockField>) -> bool {
+    let .Some(field) = place else { return false }
+    if fields.get(field.path) is .Some(value) { value.word != 0 } else { false }
+}
+
+/// clock_at returns the match clock at a tick of the replay, or none when the rules hold no useful start.
+/// The server tick of the recording is the tick plus an offset.
+priv fn clock_at(places: ClockFields, fields: dolly_replay.entity.Fields, interval: f64, tick: u32, offset: i64) -> Option<dolly_replay.stream.MatchClock> {
+    // The clock stands still before the match.
+    if number_at(fields, .Some(places.state.clone())) < IN_PROGRESS {
+        return .Some(dolly_replay.stream.MatchClock { replay_tick: tick, seconds: 0.0, is_pre_game: true })
+    }
+    let .Some(value) = fields.get(places.start.path) else { return .None }
+    let start = std.f32.from_bits((value.word & 0xFFFFFFFF).to_u32()).to_f64()
+
+    // It also stands still during a pause.
+    let server_tick = tick.to_i64() + offset
+    let pause_start = number_at(fields, places.pause_start).to_i64()
+    let is_paused = is_set(fields, places.is_paused) && pause_start > 0 && pause_start <= server_tick
+    let shown = if is_paused { pause_start } else { server_tick }
+
+    // Infinity and NaN differ from themselves here.
+    let seconds = (shown - number_at(fields, places.total_paused).to_i64()).to_f64() * interval - start
+    if seconds - seconds != 0.0 { return .None }
+    .Some(dolly_replay.stream.MatchClock { replay_tick: tick, seconds: seconds.to_f32(), is_paused })
+}

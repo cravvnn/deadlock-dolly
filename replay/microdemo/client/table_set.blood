@@ -1,0 +1,106 @@
+namespace dolly_replay.microdemo
+
+/// MODIFIERS is the string table whose entries hold match times.
+priv const MODIFIERS: str = "ActiveModifiers"
+
+/// MAX_TABLE_DATA is the largest decompressed content of a create message.
+priv const MAX_TABLE_DATA: u64 = 0x1000000
+
+/// TableSet holds string tables by number. Unlike dolly_replay.tables.StringTables it needs no release,
+/// so a source of a stream session can own one.
+priv struct TableSet {
+    /// tables holds the tables in the order of creation.
+    priv tables: Vec<dolly_replay.tables.StringTable> = [],
+}
+
+/// NewTable is what a create message says about a table.
+priv struct NewTable {
+    /// name is the name of the table.
+    priv name: str,
+    /// format says how updates to the table are encoded.
+    priv format: dolly_replay.tables.TableFormat,
+    /// items holds its entries.
+    priv items: Vec<dolly_replay.tables.TableItem>,
+}
+
+/// copy_tables returns a copy of string tables. It copies every entry.
+priv fn copy_tables(source: dolly_replay.tables.StringTables) -> TableSet {
+    let set = TableSet {}
+    for i in 0..source.len() {
+        let copied = source.with(i) { table => table.clone() }
+        if copied is .Some(table) { set.tables.push(table) }
+    }
+    set
+}
+
+/// table_number returns the number of the table with a name, or none.
+priv fn table_number(s: TableSet, name: str) -> Option<u64> {
+    for i in 0..s.tables.len() { if s.tables[i].name == name { return .Some(i) } }
+    .None
+}
+
+/// read_create decodes a create message.
+priv fn read_create(message: dolly_replay.tables.CreateMessage) -> NewTable fails { dolly_replay.tables.TableError } {
+    // Read the settings.
+    let bits: Option<u64> = .None
+    if message.fixed_size {
+        if message.fixed_bits < 0 { fail dolly_replay.tables.TableError.BadData }
+        bits = .Some(message.fixed_bits.to_u64())
+    }
+    let format = dolly_replay.tables.TableFormat { flags: message.flags, fixed_bits: bits, varint_sizes: message.varint_sizes }
+
+    // Decode the items.
+    if !message.compressed { return NewTable { name: message.name.clone(), format, items: format.decode(message.data, message.count)? } }
+    let data = dolly_replay.snappy.decode(message.data, MAX_TABLE_DATA) catch { _ => fail dolly_replay.tables.TableError.BadData }
+    NewTable { name: message.name.clone(), format, items: format.decode(data, message.count)? }
+}
+
+/// read_update decodes an update message for a table of the set.
+priv fn read_update(s: TableSet, message: dolly_replay.tables.UpdateMessage) -> dolly_replay.tables.TableUpdate
+    fails { dolly_replay.tables.TableError } {
+    if message.table < 0 || message.table.to_u64() >= s.tables.len() { fail dolly_replay.tables.TableError.UnknownTable }
+    let table = message.table.to_u64()
+    dolly_replay.tables.TableUpdate { table, items: s.tables[table].format.decode(message.data, message.count)? }
+}
+
+/// create_table adds a table, or changes the one with the same name, and returns its number.
+priv fn create_table(mut s: TableSet, table: NewTable) -> u64 {
+    let number = number_or_add(mut s, table.name)
+    s.tables[number].format = table.format
+    s.tables[number].merge(table.items)
+    number
+}
+
+/// number_or_add returns the number of the table with a name, and adds an empty table when there is none.
+priv fn number_or_add(mut s: TableSet, name: str) -> u64 {
+    if table_number(s, name) is .Some(number) { return number }
+    s.tables.push(dolly_replay.tables.StringTable { name: name.clone() })
+    s.tables.len() - 1
+}
+
+/// load_tables takes the tables that the demo file stores.
+priv fn load_tables(mut s: TableSet, tables: [dolly_replay.tables.DemoTable]) {
+    for source in tables {
+        let number = number_or_add(mut s, source.name)
+        s.tables[number].load(source)
+    }
+}
+
+/// tables_to_demo returns all tables as the demo file stores them.
+priv fn tables_to_demo(s: TableSet) -> Vec<dolly_replay.tables.DemoTable> {
+    let tables: Vec<dolly_replay.tables.DemoTable> = []
+    for table in s.tables { tables.push(table.to_demo()) }
+    tables
+}
+
+/// table_changes returns the updates that bring a client from other tables to these. A table named in resend is sent whole.
+/// It compares every entry of every table.
+priv fn table_changes(s: TableSet, earlier: TableSet, resend: Option<str>) -> Vec<dolly_replay.tables.TableUpdate> {
+    let updates: Vec<dolly_replay.tables.TableUpdate> = []
+    for i in 0..std.num.min(s.tables.len(), earlier.tables.len()) {
+        if s.tables[i].name != earlier.tables[i].name { continue }
+        let items = s.tables[i].changes_from(earlier.tables[i], resend is .Some(name) && name == s.tables[i].name)
+        if !items.is_empty() { updates.push(dolly_replay.tables.TableUpdate { table: i, items }) }
+    }
+    updates
+}

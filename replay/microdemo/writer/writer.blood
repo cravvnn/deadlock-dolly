@@ -1,0 +1,220 @@
+namespace dolly_replay.microdemo
+
+/// WriterOptions says what a writer leaves out.
+@derive(Copy)
+priv struct WriterOptions {
+    /// hide_mask holds the kinds of entities that the client must not see.
+    priv hide_mask: u8 = 0,
+    /// strips_messages leaves out the messages that a viewer does not need.
+    priv strips_messages: bool = false,
+    /// omits_sleeps leaves out the lists of dormant entities.
+    priv omits_sleeps: bool = false,
+}
+
+/// Counts counts what a writer has sent.
+@derive(Copy, Eq)
+priv struct Counts {
+    /// entity_ops counts the entries for entities.
+    priv entity_ops: u64 = 0,
+    /// stripped counts the entries for hidden entities.
+    priv stripped: u64 = 0,
+    /// particles_dropped counts the particle messages that the client does not get.
+    priv particles_dropped: u64 = 0,
+    /// sounds_dropped counts the sound messages that it does not get.
+    priv sounds_dropped: u64 = 0,
+    /// jump_ops is the number of entries in the last seek.
+    priv jump_ops: u64 = 0,
+    /// jump_particles is the number of particles that it created.
+    priv jump_particles: u64 = 0,
+    /// jump_sounds is the number of sounds that it stopped.
+    priv jump_sounds: u64 = 0,
+}
+
+/// Writer makes the packets that take a client through a replay, and remembers what the client holds.
+/// An output tick counts the packets of the client from the opening packet on, whatever tick of the replay each one shows.
+priv struct Writer {
+    /// ix is the index of the replay.
+    priv ix: view dolly_replay.index.Index,
+    /// options says what to leave out.
+    priv options: WriterOptions,
+    /// base is the client's server tick at output tick zero.
+    priv base: u32,
+    /// offset is how far the server ticks of the recording are ahead of the ticks of the replay.
+    priv offset: i64,
+    /// now is the match at the tick that the client shows.
+    priv now: Target,
+    /// client holds the client's string tables. They can differ from those of the match, because nothing removes an entry.
+    priv client: ClientTables,
+    /// baselines holds the first values of entities.
+    priv baselines: BaselineSet = BaselineSet {},
+    /// particles gives the particles their indexes in the client.
+    priv particles: dolly_replay.particles.Client,
+    /// sounds follows the client's sound events.
+    priv sounds: dolly_replay.sounds.Client,
+    /// raised holds the counters that jumps have raised in the client.
+    priv raised: dolly_replay.entity.Held,
+    /// dormants holds the entities that the client counts as dormant.
+    priv dormants: Dormants = Dormants {},
+    /// gone holds the entities that the client may still destroy.
+    priv gone: Gone = Gone {},
+    /// hide_mask is what the client must not see from the next record on.
+    priv hide_mask: u8,
+    /// hidden holds the classes of hide_mask.
+    priv hidden: Set<u32>,
+    /// client_mask is what the client does not have now.
+    priv client_mask: u8,
+    /// client_hidden holds the classes of client_mask.
+    priv client_hidden: Set<u32>,
+    /// fx_filter holds the particle systems that the client must not see.
+    priv fx_filter: dolly_replay.particles.Filter = dolly_replay.particles.Filter {},
+    /// purges_fx says whether fx_filter has changed since the last seek.
+    priv purges_fx: bool = false,
+    /// last_server is the server tick that the client holds.
+    priv last_server: u32 = 0,
+    /// shift_ticks is how far the match times in the client are from those of the recording.
+    priv shift_ticks: i32 = 0,
+    /// pending holds particle messages for the next packet.
+    priv pending: Vec<Vec<u8>> = [],
+    /// packet collects the messages of the current packet.
+    priv packet: dolly_replay.demofile.PacketWriter,
+    /// template holds the fields that a new entity message takes from the replay.
+    priv template: Vec<u8>,
+    /// groups follows the spawn groups.
+    priv groups: SpawnGroups = SpawnGroups {},
+    /// counts counts what the writer has sent.
+    priv counts: Counts = Counts {},
+}
+
+/// new_writer returns a writer whose client has only the signon and will show a tick first.
+priv fn new_writer<F: dolly_replay.index.ReplayFile>(
+    ix: dolly_replay.index.Index, mut file: F, mut cache: dolly_replay.index.Cache, base: u32, tick: u32, options: WriterOptions,
+) -> Writer fails { DemoError } {
+    // Particles from before the match keep their indexes.
+    let particles = dolly_replay.particles.Client.new(0)
+    for record in ix.particles.records { if record.signon { particles.adopt(record.index, record.system) } }
+
+    // Find the match at the first tick.
+    let offset = server_offset(ix, mut file, mut cache)?
+    let now = load_target(ix, mut file, mut cache, tick)?
+    let template = template_at(ix, mut file, now.tick)? ?? default_template(now.state.count())
+    let hidden = dolly_replay.index.hidden_classes(ix.signon.model.schema, options.hide_mask)
+    Writer {
+        ix, options, base, offset, now, client: ClientTables { set: copy_tables(ix.signon.tables) }, particles, sounds: dolly_replay.sounds.Client.new(0),
+        raised: dolly_replay.entity.Held.new(), hide_mask: options.hide_mask, hidden: hidden.clone(), client_mask: options.hide_mask, client_hidden: hidden,
+        packet: dolly_replay.demofile.PacketWriter.new(), template,
+    }
+}
+
+/// server_offset returns how far the server ticks of a recording are ahead of the ticks of its replay.
+priv fn server_offset<F: dolly_replay.index.ReplayFile>(
+    ix: dolly_replay.index.Index, mut file: F, mut cache: dolly_replay.index.Cache,
+) -> i64 fails { DemoError } {
+    let first = load_target(ix, mut file, mut cache, ix.first_tick)?
+    first.server_tick.to_i64() - first.tick.to_i64()
+}
+
+/// template_at returns the template from the packets at a tick, or none when they have no entity message.
+priv fn template_at<F: dolly_replay.index.ReplayFile>(ix: dolly_replay.index.Index, mut file: F, tick: u32) -> Option<Vec<u8>> fails { DemoError } {
+    let source = open_source(ix, tick)
+    for messages in read_tick(mut source, mut file, tick)? {
+        for message in messages {
+            if message.kind != dolly_replay.index.PACKET_ENTITIES { continue }
+            return .Some(template_of(message.data) catch { error => fail wire_fault(error, tick) })
+        }
+    }
+    .None
+}
+
+/// server_tick_at returns the client's server tick at an output tick.
+priv fn server_tick_at(w: Writer, output_tick: u32) -> u32 { w.base + output_tick }
+
+/// shift_at returns how far the match times move when an output tick shows a tick of the replay.
+priv fn shift_at(w: Writer, output_tick: u32, tick: u32) -> dolly_replay.rebase.Shift {
+    let ticks = server_tick_at(w, output_tick).to_i64() - (tick.to_i64() + w.offset)
+    dolly_replay.rebase.Shift { ticks: ticks.to_i32(), interval: w.ix.signon.model.schema.tick_interval.to_f64() }
+}
+
+/// moving returns a shift, or none when it moves nothing.
+priv fn moving(shift: dolly_replay.rebase.Shift) -> Option<dolly_replay.rebase.Shift> { if shift.ticks == 0 { .None } else { .Some(shift) } }
+
+/// tick_rate returns the number of ticks per second.
+priv fn tick_rate(w: Writer) -> f32 {
+    let interval = w.ix.signon.model.schema.tick_interval
+    if interval > 0.0 { 1.0 / interval } else { 64.0 }
+}
+
+/// tick_message returns a CNETMsg_Tick. Frame_time says whether it holds the length of a frame.
+priv fn tick_message(w: Writer, output_tick: u32, frame_time: bool) -> Vec<u8> {
+    // The fields go out in the order of their numbers.
+    let out = std.bytes.Bytes.new()
+    dolly_replay.wire.push_varint_field(mut out, 1, server_tick_at(w, output_tick).to_u64())
+    let micros = w.ix.signon.model.schema.tick_interval.to_f64() * 1e6
+    if frame_time { dolly_replay.wire.push_varint_field(mut out, 8, (micros + 0.5).floor().to_u64()) }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// finish_packet returns the messages so far as a CDemoPacket and starts the next one.
+priv fn finish_packet(mut w: Writer) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    dolly_replay.wire.push_bytes_field(mut out, 3, w.packet.finish())
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// send_pending adds the particle messages that wait for a packet.
+priv fn send_pending(mut w: Writer) {
+    let messages = std.mem.replace(mut w.pending, Vec.new<Vec<u8>>())
+    for message in messages { w.packet.add(dolly_replay.particles.KIND, message) }
+}
+
+/// TableMessage is an update of a string table for the client.
+priv struct TableMessage {
+    /// change holds the changed entries.
+    priv change: dolly_replay.tables.TableUpdate,
+    /// data is the encoded CSVCMsg_UpdateStringTable.
+    priv data: Vec<u8>,
+}
+
+/// table_messages returns the updates that bring the client's string tables to others.
+/// It compares every entry of every table. A new shift sends all modifiers again, because they hold match times.
+priv fn table_messages(w: Writer, set: TableSet, shift: dolly_replay.rebase.Shift) -> Vec<TableMessage> fails { dolly_replay.wire.WireError } {
+    let messages: Vec<TableMessage> = []
+    let resend: Option<str> = if shift.ticks == w.shift_ticks { .None } else { .Some(MODIFIERS.clone()) }
+    for change in move table_changes(set, w.client.set, resend) {
+        let table: view dolly_replay.tables.StringTable = set.tables[change.table]
+        if table.name == MODIFIERS { move_modifiers(mut change.items, shift)? }
+        let data = update_message(change.message(table.format))
+        messages.push(TableMessage { change, data })
+    }
+    messages
+}
+
+/// send_tables sends updates of string tables.
+priv fn send_tables(mut w: Writer, messages: [TableMessage]) fails { DemoError } {
+    for message in messages {
+        update_client_table(mut w.client, message.change) catch { error => fail table_fault(error, w.now.tick) }
+        w.packet.add(dolly_replay.index.UPDATE_STRING_TABLE, message.data)
+    }
+}
+
+/// update_message encodes a CSVCMsg_UpdateStringTable.
+priv fn update_message(message: dolly_replay.tables.UpdateMessage) -> Vec<u8> {
+    // The fields go out in the order of their numbers.
+    let out = std.bytes.Bytes.with_capacity(message.data.len() + 16)
+    dolly_replay.wire.push_varint_field(mut out, 1, dolly_replay.wire.i32_varint(message.table))
+    dolly_replay.wire.push_varint_field(mut out, 2, dolly_replay.wire.i32_varint(message.count))
+    dolly_replay.wire.push_bytes_field(mut out, 3, message.data)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// move_modifiers moves the match times in entries of the MODIFIERS table.
+priv fn move_modifiers(mut items: Vec<dolly_replay.tables.TableItem>, shift: dolly_replay.rebase.Shift) fails { dolly_replay.wire.WireError } {
+    for at in 0..items.len() {
+        let moved = moved_modifier(items[at].value, shift)?
+        if moved.is_some() { items[at].value = moved }
+    }
+}
+
+/// moved_modifier returns an entry of the MODIFIERS table with its match time moved, or none when it stays as it is.
+priv fn moved_modifier(entry: Option<Vec<u8>>, shift: dolly_replay.rebase.Shift) -> Option<Vec<u8>> fails { dolly_replay.wire.WireError } {
+    if entry is .Some(value) && !value.is_empty() { shift.modifier(value)? } else { .None }
+}
