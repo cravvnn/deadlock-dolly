@@ -1,0 +1,101 @@
+namespace dolly_core
+
+test "timeline zoom keeps the anchor in place" {
+    let view = TimelineView {}
+    view.zoom(0.5, 1.0, 4.0)
+    assert view.window(4.0) == (0.5, 2.5)
+}
+
+test "timeline pan stops at both ends of the shot" {
+    let view = TimelineView { start: 0.5, end: 2.5 }
+    view.pan(10.0, 4.0)
+    assert view == TimelineView { start: 2.0, end: 4.0 }
+    view.pan(-10.0, 4.0)
+    assert view == TimelineView { start: 0.0, end: 2.0 }
+}
+
+test "timeline zoom stops at its limits" {
+    let view = TimelineView { start: 0.0, end: 2.0 }
+    view.zoom(1e-9, 1.0, 4.0)
+    assert view == TimelineView { start: 0.996, end: 1.004 }
+    view.zoom(1e9, 1.0, 4.0)
+    assert view == TimelineView { start: 0.0, end: 4.0 }
+    view.reset()
+    assert view == TimelineView {}
+}
+
+test "timeline window stays inside the shot" {
+    assert TimelineView {}.window(0.0) == (0.0, 0.001)
+    assert TimelineView { start: 5.0, end: 9.0 }.window(4.0) == (4.0, 4.0)
+    assert TimelineView { start: 3.9999, end: 3.99995 }.window(4.0) == (3.9999, 4.0)
+}
+
+test "plot bounds map both ways" {
+    let bounds = PlotBounds { left: 10.0, top: 20.0, right: 110.0, bottom: 220.0, start: 1.0, end: 3.0, low: -5.0, high: 5.0 }
+    assert bounds.duration() == 2.0
+    assert bounds.point(2.0, 0.0)? == (60.0, 120.0)
+    assert bounds.time_at(60.0) == 2.0
+    assert bounds.value_at(120.0)? == 0.0
+}
+
+test "plot bounds accept an empty time range and refuse an empty value range" {
+    let bounds = PlotBounds { left: 10.0, top: 20.0, right: 10.0, bottom: 220.0, start: 3.0, end: 3.0, low: -5.0, high: 5.0 }
+    assert bounds.point(4.0, 5.0)? == (10.0, 20.0)
+    assert bounds.time_at(12.0) == 3.0
+    let flat = PlotBounds { high: -5.0, bottom: 20.0, ..bounds }
+    let point = try flat.point(4.0, 5.0)
+    assert point.is_err()
+    let value = try flat.value_at(5.0)
+    assert value.is_err()
+}
+
+test "position bounds survive the widest range" {
+    let plot = PlotBounds { left: 0.0, top: 0.0, right: 100.0, bottom: 100.0, start: 0.0, end: 2.0, low: -1e300, high: 1e300 }
+    let bounds = PositionBounds { plot }
+    assert bounds.point(1.0, 5e299)? == (50.0, 25.0)
+    assert std.f64.abs(bounds.value_at(25.0)? / 5e299 - 1.0) < 1e-12
+    let widest = PositionBounds { plot: PlotBounds { low: -std.f64.MAX, high: std.f64.MAX, ..plot } }
+    assert widest.point(1.0, 0.0)? == (50.0, 50.0)
+}
+
+test "hit_key picks the nearest point within reach" {
+    assert hit_key([(0.0, 0.0), (10.0, 10.0)], 9.0, 9.0) == .Some(1)
+    assert hit_key([(0.0, 0.0)], 50.0, 50.0) == .None
+    assert hit_key([(0.0, 0.0)], 12.0, 0.0) == .Some(0)
+    assert hit_key([(0.0, 0.0), (2.0, 0.0)], 1.0, 0.0) == .Some(0)
+    let empty: Vec<(f64, f64)> = []
+    assert hit_key(empty, 0.0, 0.0) == .None
+}
+
+test "sample_channel samples evenly between keys" {
+    let keys = [ChannelKey { time: 0.0, holds: false }, ChannelKey { time: 2.0, holds: false }]
+    let points = sample_channel(keys, false, 0.0, 0.0, 2.0, { t => 5.0 * t }, 3)
+    assert points == [(0.0, 0.0), (1.0, 5.0), (2.0, 10.0)]
+}
+
+test "sample_channel draws a jump after a held key" {
+    let keys = [ChannelKey { time: 0.0, holds: false }, ChannelKey { time: 1.0, holds: true }, ChannelKey { time: 2.0, holds: false }]
+    let points = sample_channel(keys, false, 0.0, 0.0, 2.0, { t => if t < 1.0 { 0.0 } else if t < 2.0 { 5.0 } else { 10.0 } }, 3)
+    assert points == [(0.0, 0.0), (1.0, 5.0), (1.9999999999999998, 5.0), (2.0, 10.0)]
+}
+
+test "sample_channel draws every jump of a stepped channel" {
+    let keys = [ChannelKey { time: 0.0, holds: false }, ChannelKey { time: 0.7, holds: false }, ChannelKey { time: 2.0, holds: false }]
+    let points = sample_channel(keys, true, 0.0, 0.0, 2.0, { t => if t < 0.7 { 1.0 } else if t < 2.0 { 2.0 } else { 3.0 } }, 3)
+    assert points == [(0.0, 1.0), (0.6999999999999998, 1.0), (0.7, 2.0), (1.0, 2.0), (1.9999999999999998, 2.0), (2.0, 3.0)]
+    assert sample_channel(keys, true, 0.0, 0.0, 2.0, { t => t }, 1).len() == 5
+    assert sample_channel(keys, true, 0.0, 0.0, 2.0, { t => t }, 999).len() == 259
+    assert sample_channel(keys, true, 0.0, 0.0, 2.0, { t => t }).len() == 163
+}
+
+test "sample_channel is flat without keys" {
+    let keys: Vec<ChannelKey> = []
+    assert sample_channel(keys, false, 1.5, 2.0, 1.0, { t => t }) == [(2.0, 1.5), (3.0, 1.5)]
+}
+
+test "next_down steps to the neighbouring float" {
+    assert next_down(1.0) == 0.9999999999999999
+    assert next_down(0.0) < 0.0
+    assert next_down(-1.0) == -1.0000000000000002
+    assert next_down(std.f64.NEG_INFINITY) == std.f64.NEG_INFINITY
+}

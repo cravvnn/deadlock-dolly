@@ -1,0 +1,193 @@
+namespace dolly_core
+
+/// RANGES_CVAR is the one camera cvar that holds several numbers.
+priv const RANGES_CVAR: str = "r_dof_override_ranges"
+/// RANGES_COUNT is how many numbers that cvar holds.
+priv const RANGES_COUNT: u64 = 4
+
+/// CvarValue is a cvar's current value. Every number in it is finite.
+@derive(Eq)
+pub enum CvarValue {
+    /// Scalar holds a single number, with true as 1 and false as 0.
+    Scalar(f64),
+    /// Components holds the numbers of a cvar with several.
+    Components(Vec<f64>),
+}
+
+/// UnreadableCvar means the console text held no usable value for a cvar.
+@derive(Eq)
+pub struct UnreadableCvar {
+    /// name is the cvar that was asked for.
+    pub name: str,
+}
+
+/// message returns the text shown to the user.
+pub fn UnreadableCvar.message(e: UnreadableCvar) -> str { "Could not read the current value of ${e.name}. Export diagnostics." }
+
+/// read_cvar_value finds a cvar's value in console text such as `"fov" = "90" ( def. "60" )`.
+/// The name matches in any case, and the first line with a usable value wins.
+pub fn read_cvar_value(name: str, output: str) -> CvarValue fails { UnreadableCvar } {
+    // An empty name would match anywhere.
+    if name.is_empty() { fail UnreadableCvar { name: "" } }
+
+    // Try each line in turn.
+    let start: u64 = 0
+    while start < output.len() {
+        let end = skip_chars(output, start) { c => !is_line_break(c) }
+        let line: view str = output[start..end]
+        if name == RANGES_CVAR {
+            if read_components(line, name, RANGES_COUNT) is .Some(numbers) { return .Components(numbers) }
+        } else if read_scalar(line, name) is .Some(number) {
+            return .Scalar(number)
+        }
+        start = if end < output.len() { end + std.text.decode_char(output, end).len } else { end }
+    }
+    fail UnreadableCvar { name: name.clone() }
+}
+
+/// read_scalar returns the first number or true or false assigned to the name on a line.
+priv fn read_scalar(line: str, name: str) -> Option<f64> {
+    let from: u64 = 0
+    while next_assignment(line, name, from) is .Some(found) {
+        let at = if byte_is(line, found.value, '"') { found.value + 1 } else { found.value }
+        let end = number_end(line, at)
+        if end > at && ends_value(line, end) { return finite_number(line[at..end]) }
+        if matches_at(line, at, "true") && ends_value(line, at + 4) { return .Some(1.0) }
+        if matches_at(line, at, "false") && ends_value(line, at + 5) { return .Some(0.0) }
+        from = found.name + 1
+    }
+    .None
+}
+
+/// read_components returns exactly `count` numbers assigned to the name on a line.
+priv fn read_components(line: str, name: str, count: u64) -> Option<Vec<f64>> {
+    // Take the quoted text, or everything before a bracket or comment.
+    let .Some(found) = next_assignment(line, name, 0) else { return .None }
+    let quoted = byte_is(line, found.value, '"')
+    let at = if quoted { found.value + 1 } else { found.value }
+    let end = at
+    while end < line.len() && !(if quoted { line.byte(end) == '"' } else { starts_note(line, end) }) { end += 1 }
+    if quoted && end == line.len() { return .None }
+
+    // Read the words as numbers and refuse anything else.
+    let numbers: Vec<f64> = []
+    let raw: view str = line[at..end]
+    let next = skip_chars(raw, 0) { c => is_space(c) }
+    while next < raw.len() {
+        let stop = skip_chars(raw, next) { c => !is_space(c) }
+        if number_end(raw, next) != stop { return .None }
+        let .Some(number) = finite_number(raw[next..stop]) else { return .None }
+        numbers.push(number)
+        next = skip_chars(raw, stop) { c => is_space(c) }
+    }
+    if numbers.len() == count { .Some(numbers) } else { .None }
+}
+
+/// Assignment locates a name and the value assigned to it on a line.
+@derive(Copy)
+priv struct Assignment {
+    /// name is the byte offset of the name.
+    name: u64,
+    /// value is the byte offset just past the separator and its spaces.
+    value: u64,
+}
+
+/// next_assignment finds the name as a whole word followed by "=" or ":", at or after byte `from`.
+priv fn next_assignment(line: str, name: str, from: u64) -> Option<Assignment> {
+    let at = from
+    while at + name.len() <= line.len() {
+        if matches_at(line, at, name) && !follows_word(line, at) {
+            let end = at + name.len()
+            if byte_is(line, end, '"') { end += 1 }
+            end = skip_chars(line, end) { c => is_space(c) }
+            if byte_is(line, end, '=') || byte_is(line, end, ':') {
+                return .Some(Assignment { name: at, value: skip_chars(line, end + 1) { c => is_space(c) } })
+            }
+        }
+        at += 1
+    }
+    .None
+}
+
+/// number_end returns the end of the decimal number starting at `at`, or `at` when there is none.
+priv fn number_end(text: str, at: u64) -> u64 {
+    // Read the sign, the whole digits and the fraction.
+    let digits = if byte_is(text, at, '-') || byte_is(text, at, '+') { at + 1 } else { at }
+    let end = skip_digits(text, digits)
+    let count = end - digits
+    if byte_is(text, end, '.') {
+        let fraction = skip_digits(text, end + 1)
+        count += fraction - end - 1
+        end = fraction
+    }
+    if count == 0 { return at }
+
+    // An exponent counts only when it has digits.
+    if !byte_is(text, end, 'e') && !byte_is(text, end, 'E') { return end }
+    let power = if byte_is(text, end + 1, '-') || byte_is(text, end + 1, '+') { end + 2 } else { end + 1 }
+    let stop = skip_digits(text, power)
+    if stop > power { stop } else { end }
+}
+
+/// finite_number parses a decimal number and returns none when it is too large.
+priv fn finite_number(text: str) -> Option<f64> {
+    let number = try { std.num.parse_f64(text)? } catch { std.Malformed { .. } => std.f64.NAN }
+    if std.f64.is_finite(number) { .Some(number) } else { .None }
+}
+
+/// ends_value says whether a value can stop at byte `at`: at the line's end, a space, a quote, a comma or a closing bracket.
+priv fn ends_value(line: str, at: u64) -> bool {
+    if at >= line.len() { return at == line.len() }
+    let c = std.text.decode_char(line, at).c
+    is_space(c) || c == 0x22 || c == 0x2C || c == 0x29 || c == 0x5D
+}
+
+/// starts_note says whether a bracket or a "//" comment starts at byte `at`.
+priv fn starts_note(line: str, at: u64) -> bool {
+    byte_is(line, at, '(') || byte_is(line, at, '[') || (byte_is(line, at, '/') && byte_is(line, at + 1, '/'))
+}
+
+/// matches_at says whether `word` appears at byte `at`, ignoring ASCII case.
+priv fn matches_at(line: str, at: u64, word: str) -> bool {
+    if at + word.len() > line.len() { return false }
+    for i in 0..word.len() {
+        if std.text.ascii_lower(line.byte(at + i)) != std.text.ascii_lower(word.byte(i)) { return false }
+    }
+    true
+}
+
+/// follows_word says whether the character before byte `at` is a letter, a digit or an underscore.
+priv fn follows_word(line: str, at: u64) -> bool {
+    if at == 0 { return false }
+    let c = std.text.decode_char(line, std.text.char_start_before(line, at)).c
+    c == 0x5F || std.text.is_alphanumeric(c)
+}
+
+/// byte_is says whether byte `at` exists and equals `want`.
+priv fn byte_is(text: str, at: u64, want: u8) -> bool { at < text.len() && text.byte(at) == want }
+
+/// skip_digits returns the offset after a run of ASCII digits.
+priv fn skip_digits(text: str, at: u64) -> u64 {
+    let end = at
+    while end < text.len() && std.text.is_ascii_digit(text.byte(end)) { end += 1 }
+    end
+}
+
+/// skip_chars returns the offset after a run of characters that pass `keep`.
+priv fn skip_chars(text: str, at: u64, keep: std.text.Char -> bool) -> u64 {
+    let end = at
+    while end < text.len() {
+        let next = std.text.decode_char(text, end)
+        if !keep(next.c) { break }
+        end += next.len
+    }
+    end
+}
+
+/// is_space says whether a character is Unicode white space or an ASCII separator control.
+priv fn is_space(c: std.text.Char) -> bool { std.text.is_whitespace(c) || (c >= 0x1C && c <= 0x1F) }
+
+/// is_line_break says whether a character ends a line of console text.
+priv fn is_line_break(c: std.text.Char) -> bool {
+    (c >= 0x0A && c <= 0x0D) || (c >= 0x1C && c <= 0x1E) || c == 0x85 || c == 0x2028 || c == 0x2029
+}

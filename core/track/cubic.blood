@@ -1,0 +1,74 @@
+namespace dolly_core
+
+/// CubicWeights holds how much each end of a cubic Hermite piece counts at one fraction of it.
+@derive(Copy)
+priv struct CubicWeights {
+    /// left weighs the value at the start.
+    left: f64,
+    /// depart weighs the derivative at the start.
+    depart: f64,
+    /// right weighs the value at the end.
+    right: f64,
+    /// arrive weighs the derivative at the end.
+    arrive: f64,
+}
+
+/// value_weights returns the weights for the piece's value at fraction `u`.
+priv fn value_weights(u: f64) -> CubicWeights {
+    let u2 = u * u
+    let u3 = u * u * u
+    CubicWeights { left: 2.0 * u3 - 3.0 * u2 + 1.0, depart: u3 - 2.0 * u2 + u, right: -2.0 * u3 + 3.0 * u2, arrive: u3 - u2 }
+}
+
+/// slope_weights returns the weights for the piece's derivative by `u`.
+priv fn slope_weights(u: f64) -> CubicWeights {
+    let u2 = u * u
+    CubicWeights { left: 6.0 * u2 - 6.0 * u, depart: 3.0 * u2 - 4.0 * u + 1.0, right: -6.0 * u2 + 6.0 * u, arrive: 3.0 * u2 - 2.0 * u }
+}
+
+/// blend applies the weights to end values and derivatives over a piece `span` long.
+priv fn blend(w: CubicWeights, v0: f64, v1: f64, d0: f64, d1: f64, span: f64) -> f64 {
+    w.left * v0 + w.depart * span * d0 + w.right * v1 + w.arrive * span * d1
+}
+
+/// blend_points applies the weights to end points and derivatives over a piece `span` long.
+priv fn blend_points(w: CubicWeights, p0: Vec3, p1: Vec3, d0: Vec3, d1: Vec3, span: f64) -> Vec3 {
+    Vec3 {
+        x: blend(w, p0.x, p1.x, d0.x, d1.x, span),
+        y: blend(w, p0.y, p1.y, d0.y, d1.y, span),
+        z: blend(w, p0.z, p1.z, d0.z, d1.z, span),
+    }
+}
+
+/// spline_tangents returns the key derivatives of the natural C2 cubic spline through the values.
+/// It needs three or more keys and fails when two key times coincide.
+priv fn spline_tangents(times: [f64], values: [f64]) -> Vec<f64> fails { std.DivByZero } requires times.len() > 2 && values.len() == times.len() {
+    // Measure the intervals.
+    let last = times.len() - 1
+    let spacing: Vec<f64> = [times[i + 1] - times[i] for i in 0..last]
+    let slopes: Vec<f64> = []
+    for i in 0..last { slopes.push(divide(values[i + 1] - values[i], spacing[i])?) }
+
+    // Eliminate the lower diagonal of the second-derivative system; both ends are zero.
+    let diagonal: Vec<f64> = [1.0]
+    let rhs: Vec<f64> = [0.0]
+    for i in 1..last {
+        let factor = divide(spacing[i - 1], diagonal[i - 1])?
+        let above = if i == 1 { 0.0 } else { spacing[i - 1] }
+        diagonal.push(2.0 * (spacing[i - 1] + spacing[i]) - factor * above)
+        rhs.push(6.0 * (slopes[i] - slopes[i - 1]) - factor * rhs[i - 1])
+    }
+
+    // Substitute back from the last interior key.
+    let second: Vec<f64> = [0.0 for _ in 0..=last]
+    let i = last - 1
+    while i > 0 {
+        second[i] = divide(rhs[i] - spacing[i] * second[i + 1], diagonal[i])?
+        i -= 1
+    }
+
+    // Turn second derivatives into first derivatives at the keys.
+    let tangents: Vec<f64> = [slopes[k] - spacing[k] * (2.0 * second[k] + second[k + 1]) / 6.0 for k in 0..last]
+    tangents.push(slopes[last - 1] + spacing[last - 1] * (second[last - 1] + 2.0 * second[last]) / 6.0)
+    tangents
+}
