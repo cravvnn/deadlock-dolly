@@ -1,0 +1,21 @@
+namespace dolly_replay.bitio
+
+/// BitError says why a value could not be read from a bit stream.
+@derive(Copy, Eq)
+pub enum BitError {
+    /// Overflow means the stream ends before the value does.
+    Overflow,
+    /// Varint means a variable length number is longer than its type allows.
+    Varint,
+    /// TextTooLong means a text has more bytes than the caller accepts.
+    TextTooLong,
+}
+
+/// message returns a sentence for logs.
+pub fn BitError.message(e: BitError) -> str {
+    match e {
+        .Overflow => "read past the end of the data",
+        .Varint => "malformed variable length number",
+        .TextTooLong => "text is longer than the limit",
+    }
+}

@@ -1,0 +1,18 @@
+namespace dolly_replay.tables
+
+/// TableError says why a string table message could not be applied.
+@derive(Copy, Eq)
+pub enum TableError {
+    /// UnknownTable means an update names a table that was never created.
+    UnknownTable,
+    /// BadData means the message is cut short, corrupt or beyond the format's limits.
+    BadData,
+}
+
+/// message returns a sentence for logs.
+pub fn TableError.message(e: TableError) -> str {
+    match e {
+        .UnknownTable => "unknown string table",
+        .BadData => "malformed string table data",
+    }
+}

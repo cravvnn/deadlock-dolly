@@ -1,0 +1,63 @@
+namespace dolly_replay.demofile
+
+/// MIN_COMPRESSED is the smallest payload the writer compresses.
+pub const MIN_COMPRESSED: u64 = 256
+
+/// RecordWriter builds a replay file. The caller writes the finished bytes to disk, in as many parts as it likes.
+pub struct RecordWriter {
+    /// out holds the bytes that the caller has not taken yet.
+    priv out: std.bytes.Bytes,
+    /// taken is how many bytes the caller has taken.
+    priv taken: u64,
+    /// compress says whether larger payloads are compressed.
+    priv compress: bool,
+}
+
+/// new returns a writer that has written an empty header.
+/// After the last record, the caller replaces the first HEADER_SIZE bytes of the file with the real header.
+pub fn RecordWriter.new(compress: bool = true) -> RecordWriter {
+    RecordWriter { out: std.bytes.Bytes.from_vec(DemoHeader {}.encode()), taken: 0, compress }
+}
+
+/// offset returns the offset of the next record in the file.
+pub fn RecordWriter.offset(w: RecordWriter) -> u64 { w.taken + w.out.len() }
+
+/// write appends a record and returns its offset in the file.
+/// It never compresses STOP, FILE_HEADER and FILE_INFO records.
+pub fn RecordWriter.write(mut w: RecordWriter, kind: u32, tick: u32, payload: [u8]) -> u64 {
+    // Write a small or special record as it is.
+    let offset = w.offset()
+    let is_plain = kind is STOP | FILE_HEADER | FILE_INFO
+    if !w.compress || is_plain || payload.len() < MIN_COMPRESSED {
+        push_record(mut w.out, kind, tick, payload)
+        return offset
+    }
+
+    // Compress the others.
+    push_record(mut w.out, kind | COMPRESSED, tick, dolly_replay.snappy.encode(payload))
+    offset
+}
+
+/// take_bytes returns the bytes written since the last call and frees them.
+pub fn RecordWriter.take_bytes(mut w: RecordWriter) -> Vec<u8> {
+    w.taken += w.out.len()
+    std.bytes.Bytes.into_vec(std.mem.replace(mut w.out, std.bytes.Bytes.new()))
+}
+
+/// push_record appends the numbers in front of a payload and the payload.
+priv fn push_record(mut out: std.bytes.Bytes, command: u32, tick: u32, payload: [u8]) {
+    push_number(mut out, command.to_u64())
+    push_number(mut out, tick.to_u64())
+    push_number(mut out, payload.len())
+    out.push_bytes(payload)
+}
+
+/// push_number appends a number in groups of seven bits.
+priv fn push_number(mut out: std.bytes.Bytes, value: u64) {
+    let rest = value
+    while rest >= 0x80 {
+        out.push_byte(((rest & 0x7F) | 0x80).to_u8())
+        rest = rest >> 7
+    }
+    out.push_byte(rest.to_u8())
+}

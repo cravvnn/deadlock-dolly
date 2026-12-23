@@ -1,0 +1,164 @@
+namespace dolly_replay.tables
+
+/// KEY_HISTORY is how many recent keys an item can borrow the start of its key from.
+priv const KEY_HISTORY: u64 = 32
+
+/// MAX_INDEX is the last index an entry can have.
+priv const MAX_INDEX: u64 = 0xFFFFF
+
+/// MAX_KEY is the longest key in bytes.
+priv const MAX_KEY: u64 = 1024
+
+/// MAX_VALUE is the longest stored value in bytes.
+priv const MAX_VALUE: u64 = 0x1FFFF
+
+/// MAX_UNPACKED is the longest value after decompression in bytes.
+priv const MAX_UNPACKED: u64 = 0x100000
+
+/// COMPRESSED_VALUES is the flag of tables whose values can be Snappy blocks.
+priv const COMPRESSED_VALUES: i32 = 1
+
+/// TableItem is a change to one entry. A part that is none stays as it was.
+@derive(Eq)
+pub struct TableItem {
+    /// index is the index of the entry.
+    pub index: u64,
+    /// key is the entry's new name. Names need not be valid UTF-8.
+    pub key: Option<Vec<u8>> = .None,
+    /// value is the entry's new data.
+    pub value: Option<Vec<u8>> = .None,
+}
+
+/// TableFormat says how the items of a table are encoded.
+@derive(Copy, Eq)
+pub struct TableFormat {
+    /// flags holds the table's option bits.
+    pub flags: i32 = 0,
+    /// fixed_bits is the size of every value in bits, or none when each value has its own size.
+    pub fixed_bits: Option<u64> = .None,
+    /// varint_sizes says whether value sizes have variable length instead of 17 bits.
+    pub varint_sizes: bool = false,
+}
+
+/// decode reads a number of items.
+pub fn TableFormat.decode(f: TableFormat, data: [u8], count: i32) -> Vec<TableItem> fails { TableError } {
+    // An item needs at least one bit, so the count cannot make a small message use much memory.
+    if count < 0 || count.to_u64() > MAX_INDEX + 1 || count.to_u64() > data.len() * 8 { fail TableError.BadData }
+    let items: Vec<TableItem> = []
+    let keys: Vec<Vec<u8>> = []
+    let reader = dolly_replay.bitio.BitReader.new(data)
+
+    // Each item starts from the index after the last one.
+    let next: u64 = 0
+    for _ in 0..count {
+        let item = try { read_item(mut reader, f, next, mut keys)? } catch {
+            dolly_replay.bitio.BitError.Overflow => fail TableError.BadData,
+            dolly_replay.bitio.BitError.Varint => fail TableError.BadData,
+            dolly_replay.bitio.BitError.TextTooLong => fail TableError.BadData,
+            TableError.BadData => fail TableError.BadData,
+            TableError.UnknownTable => fail TableError.UnknownTable,
+        }
+        next = item.index + 1
+        items.push(item)
+    }
+    items
+}
+
+/// encode writes items, which must be in increasing index order. It writes whole keys and does not compress values.
+pub fn TableFormat.encode(f: TableFormat, items: [TableItem]) -> Vec<u8> {
+    let writer = dolly_replay.bitio.BitWriter.new()
+    let next: u64 = 0
+    for item in items {
+        write_index(mut writer, item.index, next)
+        write_key(mut writer, item.key)
+        write_value(mut writer, f, item.value)
+        next = item.index + 1
+    }
+    writer.finish()
+}
+
+/// read_item reads one item, whose index is at least next.
+priv fn read_item(mut r: dolly_replay.bitio.BitReader, f: TableFormat, next: u64, mut keys: Vec<Vec<u8>>) -> TableItem
+    fails { dolly_replay.bitio.BitError, TableError } {
+    // One bit says that no index is skipped.
+    let index = next
+    if !r.read_bool()? { index = next + r.read_uvarint32()?.to_u64() + 1 }
+    if index > MAX_INDEX { fail TableError.BadData }
+
+    // One bit each says whether a key and a value follow.
+    let key: Option<Vec<u8>> = if r.read_bool()? { .Some(read_key(mut r, mut keys)?) } else { .None }
+    let value: Option<Vec<u8>> = if r.read_bool()? { .Some(read_value(mut r, f)?) } else { .None }
+    TableItem { index, key, value }
+}
+
+/// read_key reads a key and remembers it for later items.
+priv fn read_key(mut r: dolly_replay.bitio.BitReader, mut keys: Vec<Vec<u8>>) -> Vec<u8> fails { dolly_replay.bitio.BitError } {
+    // The start can come from an earlier key. A position without a key gives an empty start.
+    let key: Vec<u8> = []
+    if r.read_bool()? {
+        let from = r.read_bits(5)?.to_u64()
+        let size = r.read_bits(5)?.to_u64()
+        if from < keys.len() { key = keys[from].view_of()[..std.num.min(size, keys[from].len())].to_vec() }
+    }
+
+    // The rest is stored as text.
+    for byte in r.read_text(MAX_KEY - key.len())? { key.push(byte) }
+
+    // Forget the oldest key once the history is full.
+    if keys.len() == KEY_HISTORY {
+        for i in 1..KEY_HISTORY { keys.swap(i - 1, i) }
+        keys.truncate(KEY_HISTORY - 1)
+    }
+    keys.push(key.clone())
+    key
+}
+
+/// read_value reads a value.
+priv fn read_value(mut r: dolly_replay.bitio.BitReader, f: TableFormat) -> Vec<u8> fails { dolly_replay.bitio.BitError, TableError } {
+    // Fixed values have no size and are never compressed.
+    if f.fixed_bits is .Some(bits) {
+        if bits > MAX_VALUE * 8 { fail TableError.BadData }
+        return r.read_bit_string(bits)?
+    }
+
+    // Other values say their size and whether they are compressed.
+    let compressed = if f.flags & COMPRESSED_VALUES != 0 { r.read_bool()? } else { false }
+    let size = if f.varint_sizes { r.read_ubitvar()? } else { r.read_bits(17)? }
+    if size.to_u64() > MAX_VALUE { fail TableError.BadData }
+    let stored = r.read_bytes(size.to_u64())?
+    if !compressed { return stored }
+    let unpacked = try dolly_replay.snappy.decode(stored, MAX_UNPACKED)
+    let .Ok(value) = unpacked else { fail TableError.BadData }
+    value
+}
+
+/// write_index writes an index as the distance from the next expected one.
+priv fn write_index(mut w: dolly_replay.bitio.BitWriter, index: u64, next: u64) {
+    w.write_bool(index == next)
+    if index != next { w.write_uvarint(index - next - 1) }
+}
+
+/// write_key writes a whole key.
+priv fn write_key(mut w: dolly_replay.bitio.BitWriter, key: Option<Vec<u8>>) {
+    w.write_bool(key.is_some())
+    if key is .Some(text) {
+        w.write_bool(false)
+        w.write_text(text)
+    }
+}
+
+/// write_value writes a value. A fixed value must have as many bytes as its size needs.
+priv fn write_value(mut w: dolly_replay.bitio.BitWriter, f: TableFormat, value: Option<Vec<u8>>) {
+    // Fixed values have no size.
+    w.write_bool(value.is_some())
+    let .Some(bytes) = value else { return }
+    if f.fixed_bits is .Some(bits) {
+        w.copy_bits(bytes, 0, bits)
+        return
+    }
+
+    // Other values say that they are not compressed, and their size.
+    if f.flags & COMPRESSED_VALUES != 0 { w.write_bool(false) }
+    if f.varint_sizes { w.write_ubitvar(bytes.len().to_u32()) } else { w.write_bits(bytes.len().to_u32(), 17) }
+    w.write_bytes(bytes)
+}

@@ -1,0 +1,46 @@
+namespace dolly_replay.bitio
+
+/// Coord is a map coordinate as stored. Keeping the parts lets a coordinate be written back bit for bit.
+@derive(Copy, Eq)
+pub struct Coord {
+    /// whole is the whole part minus one, in 14 bits, or none when it is zero.
+    pub whole: Option<u32>,
+    /// fraction counts steps of 1/32, in 5 bits, or none when it is zero.
+    pub fraction: Option<u32>,
+    /// negative is the sign. It is stored only when there is a whole part or a fraction.
+    pub negative: bool,
+}
+
+/// read reads a coordinate.
+pub fn Coord.read(mut r: BitReader) -> Coord fails { BitError } {
+    // Two bits say which parts follow.
+    let has_whole = r.read_bool()?
+    let has_fraction = r.read_bool()?
+    if !has_whole && !has_fraction { return Coord { whole: .None, fraction: .None, negative: false } }
+
+    // Read the sign and the parts.
+    let negative = r.read_bool()?
+    let whole: Option<u32> = if has_whole { .Some(r.read_bits(14)?) } else { .None }
+    let fraction: Option<u32> = if has_fraction { .Some(r.read_bits(5)?) } else { .None }
+    Coord { whole, fraction, negative }
+}
+
+/// write writes the coordinate.
+pub fn Coord.write(c: Coord, mut w: BitWriter) {
+    // Say which parts follow.
+    w.write_bool(c.whole.is_some())
+    w.write_bool(c.fraction.is_some())
+    if c.whole.is_none() && c.fraction.is_none() { return }
+
+    // Write the sign and the parts.
+    w.write_bool(c.negative)
+    if c.whole is .Some(whole) { w.write_bits(whole, 14) }
+    if c.fraction is .Some(fraction) { w.write_bits(fraction, 5) }
+}
+
+/// value returns the coordinate as a number.
+pub fn Coord.value(c: Coord) -> f32 {
+    let whole = if c.whole is .Some(stored) { (stored + 1).to_f32() } else { 0.0f32 }
+    let size = whole + (c.fraction ?? 0).to_f32() / 32.0f32
+    if c.negative { -size } else { size }
+}

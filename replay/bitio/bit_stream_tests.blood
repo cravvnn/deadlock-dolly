@@ -1,0 +1,300 @@
+namespace dolly_replay.bitio
+
+/// Step is a value written to a stream and read back.
+@derive(Eq)
+priv enum Step {
+    /// Bits is a number with its size.
+    Bits {
+        /// value is the number.
+        value: u64,
+        /// count is the size in bits.
+        count: u64,
+    },
+    /// Bool is one bit.
+    Bool {
+        /// value is the bit.
+        value: bool,
+    },
+    /// Unsigned is a variable length number of up to 64 bits.
+    Unsigned {
+        /// value is the number.
+        value: u64,
+    },
+    /// Signed is a zigzag number of up to 64 bits.
+    Signed {
+        /// value is the number.
+        value: i64,
+    },
+    /// Small is a number stored in three ways that take up to 31 bits.
+    Small {
+        /// value is the number.
+        value: u32,
+    },
+    /// Text is text without zero bytes.
+    Text {
+        /// value is the text.
+        value: Vec<u8>,
+    },
+    /// Raw is any bytes.
+    Raw {
+        /// value is the bytes.
+        value: Vec<u8>,
+    },
+    /// Position is a coordinate.
+    Position {
+        /// value is the coordinate.
+        value: Coord,
+    },
+    /// Direction is a part of a direction.
+    Direction {
+        /// value is the part.
+        value: Normal,
+    },
+    /// Turn is three angles.
+    Turn {
+        /// value is the angles.
+        value: PreciseAngles,
+    },
+}
+
+/// Dice makes repeatable random numbers.
+@derive(Copy)
+priv struct Dice {
+    /// state is the last number of the generator.
+    priv state: u64,
+}
+
+/// roll returns 64 random bits.
+priv fn roll(mut d: Dice) -> u64 {
+    d.state = d.state ^ (d.state << 13)
+    d.state = d.state ^ (d.state >> 7)
+    d.state = d.state ^ (d.state << 17)
+    d.state
+}
+
+/// roll_sized returns a number of a random size, so that every length occurs.
+priv fn roll_sized(mut d: Dice, bits: u64) -> u64 {
+    let size = roll(mut d) % (bits + 1)
+    if size == 0 { 0 } else { roll(mut d) >> (64 - size) }
+}
+
+/// roll_part returns a number of an exact size, or none half of the time.
+priv fn roll_part(mut d: Dice, bits: u64) -> Option<u32> { if roll(mut d) % 2 == 0 { .None } else { .Some((roll(mut d) >> (64 - bits)).to_u32()) } }
+
+/// roll_step returns a random step.
+priv fn roll_step(mut d: Dice) -> Step {
+    match roll(mut d) % 10 {
+        0 => {
+            let count = roll(mut d) % 64 + 1
+            Step.Bits { value: roll(mut d) >> (64 - count), count }
+        },
+        1 => Step.Bool { value: roll(mut d) % 2 == 0 },
+        2 => Step.Unsigned { value: roll_sized(mut d, 64) },
+        3 => Step.Signed { value: unzigzag64(roll_sized(mut d, 64)) },
+        4 => Step.Small { value: roll_sized(mut d, 31).to_u32() },
+        5 => {
+            let value: Vec<u8> = []
+            for _ in 0..roll(mut d) % 20 { value.push((roll(mut d) % 255 + 1).to_u8()) }
+            Step.Text { value }
+        },
+        6 => {
+            let value: Vec<u8> = []
+            for _ in 0..roll(mut d) % 40 { value.push((roll(mut d) % 256).to_u8()) }
+            Step.Raw { value }
+        },
+        7 => {
+            let whole = roll_part(mut d, 14)
+            let fraction = roll_part(mut d, 5)
+            let negative = (whole.is_some() || fraction.is_some()) && roll(mut d) % 2 == 0
+            Step.Position { value: Coord { whole, fraction, negative } }
+        },
+        8 => Step.Direction { value: Normal { negative: roll(mut d) % 2 == 0, steps: (roll(mut d) >> 53).to_u32() } },
+        _ => {
+            let pitch = roll_part(mut d, 20)
+            let yaw = roll_part(mut d, 20)
+            Step.Turn { value: PreciseAngles { pitch, yaw, roll: roll_part(mut d, 20) } }
+        },
+    }
+}
+
+/// write_step writes a value and checks its announced size.
+priv fn write_step(mut w: BitWriter, step: Step) needs { std.r#test.Asserts } {
+    let start = w.len()
+    match step {
+        .Bits { value, count } => w.write_bits64(value, count),
+        .Bool { value } => w.write_bool(value),
+        .Unsigned { value } => {
+            w.write_uvarint(value)
+            assert w.len() - start == uvarint_bits(value)
+        },
+        .Signed { value } => w.write_varint(value),
+        .Small { value } => {
+            w.write_ubitvar(value)
+            assert w.len() - start == ubitvar_bits(value)
+            w.write_ubitvar_fp(value)
+            assert w.len() - start == ubitvar_bits(value) + ubitvar_fp_bits(value)
+            w.write_uvarint(value.to_u64())
+        },
+        .Text { value } => w.write_text(value),
+        .Raw { value } => w.write_bytes(value),
+        .Position { value } => value.write(mut w),
+        .Direction { value } => value.write(mut w),
+        .Turn { value } => value.write(mut w),
+    }
+}
+
+/// check_step reads a value back and returns the position after it.
+priv fn check_step(bytes: [u8], at: u64, step: Step) -> u64 needs { std.r#test.Asserts } fails { BitError } {
+    let r = BitReader.new(bytes)
+    r.seek(at)?
+    match step {
+        .Bits { value, count } => { assert r.read_bits64(count)? == value },
+        .Bool { value } => { assert r.read_bool()? == value },
+        .Unsigned { value } => { assert r.read_uvarint64()? == value },
+        .Signed { value } => { assert r.read_varint64()? == value },
+        .Small { value } => {
+            assert r.read_ubitvar()? == value
+            assert r.read_ubitvar_fp()? == value
+            assert r.read_uvarint32()? == value
+        },
+        .Text { value } => { assert r.read_text(100)? == value },
+        .Raw { value } => { assert r.read_bytes(value.len())? == value },
+        .Position { value } => { assert Coord.read(mut r)? == value },
+        .Direction { value } => { assert Normal.read(mut r)? == value },
+        .Turn { value } => { assert PreciseAngles.read(mut r)? == value },
+    }
+    r.pos()
+}
+
+/// check_steps reads all values back and checks that nothing but padding is left.
+priv fn check_steps(bytes: [u8], offset: u64, steps: [Step], end: u64) needs { std.r#test.Asserts } fails { BitError } {
+    let at = offset
+    for step in steps { at = check_step(bytes, at, step)? }
+    assert at == end
+    assert bytes.len() * 8 - at < 8
+}
+
+test "random values survive a round trip from every bit offset" {
+    let dice = Dice { state: 0x9E3779B97F4A7C15 }
+    for offset in 0u64..8 {
+        for _ in 0..100 {
+            // Write some values after a few stray bits.
+            let writer = BitWriter.new()
+            writer.write_bits64(roll(mut dice), offset)
+            let steps: Vec<Step> = [roll_step(mut dice) for _ in 0u64..40]
+            for step in steps { write_step(mut writer, step) }
+            let end = writer.len()
+
+            // Read them back.
+            check_steps(writer.finish(), offset, steps, end)?
+        }
+    }
+}
+
+test "bits are copied between any offsets" {
+    let dice = Dice { state: 77 }
+    let source: Vec<u8> = [(roll(mut dice) % 256).to_u8() for _ in 0u64..64]
+    for _ in 0..500 {
+        // Copy a range directly and through a bit string.
+        let pos = roll(mut dice) % 200
+        let count = roll(mut dice) % (512 - pos)
+        let offset = roll(mut dice) % 8
+        let reader = BitReader.new(source)
+        reader.skip(pos)?
+        let middle = reader.read_bit_string(count)?
+        assert middle.len() == (count + 7) / 8
+        let writer = BitWriter.new()
+        writer.write_bits64(0, offset)
+        writer.copy_bits(source, pos, count)
+        writer.copy_bits(middle, 0, count)
+
+        // Compare both copies bit by bit.
+        let copied = writer.finish()
+        for i in 0..count {
+            let expected = bits_at(source, pos + i, 1)
+            assert bits_at(copied, offset + i, 1) == expected
+            assert bits_at(copied, offset + count + i, 1) == expected
+        }
+    }
+}
+
+test "the size of a number is known before it is written" {
+    for value in [0u64, 1, 127, 128, 16383, 16384, 0xFFFFFFFF, 0xFFFFFFFFFFFFFFFF] {
+        let writer = BitWriter.new()
+        writer.write_uvarint(value)
+        assert writer.len() == uvarint_bits(value)
+    }
+}
+
+test "zigzag keeps the extremes" {
+    for value in [0i64, -1, 1, -2, 0x7FFFFFFF, -0x80000000, std.i64.MAX, std.i64.MIN] { assert unzigzag64(zigzag64(value)) == value }
+    assert zigzag64(-1) == 1
+    assert zigzag64(1) == 2
+    let writer = BitWriter.new()
+    writer.write_varint(-0x80000000)
+    writer.write_varint(0x7FFFFFFF)
+    let bytes = writer.finish()
+    let reader = BitReader.new(bytes)
+    assert reader.read_varint32()? == -0x80000000
+    assert reader.read_varint32()? == 0x7FFFFFFF
+}
+
+test "reads past the end fail" {
+    let reader = BitReader.new([0xFFu8])
+    assert (try reader.read_bits(9)) == .Err(BitError.Overflow)
+    assert (try reader.read_bits(33)) == .Err(BitError.Overflow)
+    assert (try reader.read_bits64(65)) == .Err(BitError.Overflow)
+    assert (try reader.read_bytes(2)) == .Err(BitError.Overflow)
+    assert (try reader.read_bytes(0xFFFFFFFFFFFFFFFF)) == .Err(BitError.Overflow)
+    assert (try reader.read_bit_string(9)) == .Err(BitError.Overflow)
+    assert (try reader.skip(9)).is_err()
+    assert (try reader.seek(9)).is_err()
+    assert reader.pos() == 0
+    assert (try reader.read_uvarint32()) == .Err(BitError.Overflow)
+    let empty = BitReader.new([])
+    assert (try empty.read_bool()) == .Err(BitError.Overflow)
+}
+
+test "overlong numbers are refused" {
+    // The last group may only hold the bits that are left.
+    let most = BitReader.new([0xFFu8, 0xFF, 0xFF, 0xFF, 0x0F])
+    assert most.read_uvarint32()? == 0xFFFFFFFF
+    let above = BitReader.new([0xFFu8, 0xFF, 0xFF, 0xFF, 0x1F])
+    assert (try above.read_uvarint32()) == .Err(BitError.Varint)
+
+    // A number must end within its largest size.
+    let endless: Vec<u8> = [0x80u8 for _ in 0u64..12]
+    let short = BitReader.new(endless)
+    assert (try short.read_uvarint32()) == .Err(BitError.Varint)
+    let long = BitReader.new(endless)
+    assert (try long.read_uvarint64()) == .Err(BitError.Varint)
+    let wide = BitReader.new([0xFFu8, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x02])
+    assert (try wide.read_uvarint64()) == .Err(BitError.Varint)
+}
+
+test "text stops at the limit" {
+    let fits = BitReader.new(b"abc\0")
+    assert fits.read_text(3)? == b"abc".to_vec()
+    let long = BitReader.new(b"abc\0")
+    assert (try long.read_text(2)) == .Err(BitError.TextTooLong)
+    let open = BitReader.new(b"abc")
+    assert (try open.read_text(9)) == .Err(BitError.Overflow)
+}
+
+test "a finished writer starts again" {
+    let writer = BitWriter.new()
+    writer.write_bits(5, 3)
+    assert writer.finish() == [5u8]
+    assert writer.len() == 0
+    writer.write_byte(9)
+    assert writer.finish() == [9u8]
+}
+
+test "stored parts become numbers" {
+    assert Coord { whole: .Some(4), fraction: .Some(16), negative: true }.value() == -5.5f32
+    assert Coord { whole: .None, fraction: .Some(1), negative: false }.value() == 0.03125f32
+    assert Coord { whole: .None, fraction: .None, negative: false }.value() == 0.0f32
+    assert Normal { negative: true, steps: 2047 }.value() == -1.0f32
+    assert angle_degrees(1, 1) == 180.0f32
+    assert angle_degrees(0x80000, 20) == 180.0f32
+}

@@ -1,0 +1,55 @@
+namespace dolly_replay.tables
+
+/// CreateMessage is a CSVCMsg_CreateStringTable.
+@derive(Eq)
+pub struct CreateMessage {
+    /// name is the name of the table.
+    pub name: str,
+    /// count is the number of items in data.
+    pub count: i32,
+    /// fixed_size says whether every value has fixed_bits bits.
+    pub fixed_size: bool = false,
+    /// fixed_bits is the size of a value when fixed_size is set.
+    pub fixed_bits: i32 = 0,
+    /// flags holds the table's option bits.
+    pub flags: i32 = 0,
+    /// data holds the encoded items.
+    pub data: Vec<u8>,
+    /// compressed says whether data is a Snappy block.
+    pub compressed: bool = false,
+    /// varint_sizes says whether value sizes have variable length.
+    pub varint_sizes: bool = false,
+}
+
+/// UpdateMessage is a CSVCMsg_UpdateStringTable.
+@derive(Eq)
+pub struct UpdateMessage {
+    /// table is the number of the table, counted in the order of creation.
+    pub table: i32,
+    /// count is the number of items in data.
+    pub count: i32,
+    /// data holds the encoded items.
+    pub data: Vec<u8>,
+}
+
+/// DemoItem is an entry of a DemoTable. An item with neither part stands for an index without an entry.
+@derive(Eq)
+pub struct DemoItem {
+    /// key is the entry's name.
+    pub key: Option<Vec<u8>> = .None,
+    /// value is the entry's data.
+    pub value: Option<Vec<u8>> = .None,
+}
+
+/// DemoTable is a table of a CDemoStringTables.
+@derive(Eq)
+pub struct DemoTable {
+    /// name is the name of the table.
+    pub name: str,
+    /// flags holds the table's option bits, if the message has them.
+    pub flags: Option<i32> = .None,
+    /// items holds the entries by index.
+    pub items: Vec<DemoItem> = [],
+    /// clientside holds the entries that only the recording client had.
+    pub clientside: Vec<DemoItem> = [],
+}
