@@ -33,8 +33,6 @@ priv struct Counts {
 /// Writer makes the packets that take a client through a replay, and remembers what the client holds.
 /// An output tick counts the packets of the client from the opening packet on, whatever tick of the replay each one shows.
 priv struct Writer {
-    /// ix is the index of the replay.
-    priv ix: view dolly_replay.index.Index,
     /// options says what to leave out.
     priv options: WriterOptions,
     /// base is the client's server tick at output tick zero.
@@ -99,7 +97,7 @@ priv fn new_writer<F: dolly_replay.index.ReplayFile>(
     let template = template_at(ix, mut file, now.tick)? ?? default_template(now.state.count())
     let hidden = dolly_replay.index.hidden_classes(ix.signon.model.schema, options.hide_mask)
     Writer {
-        ix, options, base, offset, now, client: ClientTables { set: copy_tables(ix.signon.tables) }, particles, sounds: dolly_replay.sounds.Client.new(0),
+        options, base, offset, now, client: ClientTables { set: copy_frozen(ix.signon.tables) }, particles, sounds: dolly_replay.sounds.Client.new(0),
         raised: dolly_replay.entity.Held.new(), hide_mask: options.hide_mask, hidden: hidden.clone(), client_mask: options.hide_mask, client_hidden: hidden,
         packet: dolly_replay.demofile.PacketWriter.new(), template,
     }
@@ -129,26 +127,26 @@ priv fn template_at<F: dolly_replay.index.ReplayFile>(ix: dolly_replay.index.Ind
 priv fn server_tick_at(w: Writer, output_tick: u32) -> u32 { w.base + output_tick }
 
 /// shift_at returns how far the match times move when an output tick shows a tick of the replay.
-priv fn shift_at(w: Writer, output_tick: u32, tick: u32) -> dolly_replay.rebase.Shift {
+priv fn shift_at(w: Writer, ix: dolly_replay.index.Index, output_tick: u32, tick: u32) -> dolly_replay.rebase.Shift {
     let ticks = server_tick_at(w, output_tick).to_i64() - (tick.to_i64() + w.offset)
-    dolly_replay.rebase.Shift { ticks: ticks.to_i32(), interval: w.ix.signon.model.schema.tick_interval.to_f64() }
+    dolly_replay.rebase.Shift { ticks: ticks.to_i32(), interval: ix.signon.model.schema.tick_interval.to_f64() }
 }
 
 /// moving returns a shift, or none when it moves nothing.
 priv fn moving(shift: dolly_replay.rebase.Shift) -> Option<dolly_replay.rebase.Shift> { if shift.ticks == 0 { .None } else { .Some(shift) } }
 
 /// tick_rate returns the number of ticks per second.
-priv fn tick_rate(w: Writer) -> f32 {
-    let interval = w.ix.signon.model.schema.tick_interval
+priv fn tick_rate(w: Writer, ix: dolly_replay.index.Index) -> f32 {
+    let interval = ix.signon.model.schema.tick_interval
     if interval > 0.0 { 1.0 / interval } else { 64.0 }
 }
 
 /// tick_message returns a CNETMsg_Tick. Frame_time says whether it holds the length of a frame.
-priv fn tick_message(w: Writer, output_tick: u32, frame_time: bool) -> Vec<u8> {
+priv fn tick_message(w: Writer, ix: dolly_replay.index.Index, output_tick: u32, frame_time: bool) -> Vec<u8> {
     // The fields go out in the order of their numbers.
     let out = std.bytes.Bytes.new()
     dolly_replay.wire.push_varint_field(mut out, 1, server_tick_at(w, output_tick).to_u64())
-    let micros = w.ix.signon.model.schema.tick_interval.to_f64() * 1e6
+    let micros = ix.signon.model.schema.tick_interval.to_f64() * 1e6
     if frame_time { dolly_replay.wire.push_varint_field(mut out, 8, (micros + 0.5).floor().to_u64()) }
     std.bytes.Bytes.into_vec(move out)
 }

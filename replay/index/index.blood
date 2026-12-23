@@ -35,7 +35,7 @@ priv struct Blob {
 }
 
 /// Keyframe is a match at the start of a stride.
-priv linear struct Keyframe {
+priv struct Keyframe {
     /// tick is the last tick with a record at or before the start of the stride.
     priv tick: u32,
     /// server_tick is the server tick then.
@@ -43,7 +43,7 @@ priv linear struct Keyframe {
     /// blobs holds the numbers of the entities' blobs in ascending order.
     priv blobs: Vec<u32>,
     /// tables holds the string tables. Keyframes share the tables that do not change.
-    priv tables: dolly_replay.tables.StringTables,
+    priv tables: FrozenTables,
 }
 
 /// Segment is a part of the file that a player can start from. Each one but the first starts with a full packet.
@@ -80,8 +80,9 @@ pub struct Stats {
     pub spawn_group_loads: u64 = 0,
 }
 
-/// Index finds the state of a match at any tick. It never changes after build, so many readers can share it. The caller must release it.
-pub linear struct Index {
+/// Index finds the state of a match at any tick. It never changes after build, so many readers can share it.
+/// The caller must release it, or put it into a Shared and release every share with release_shared.
+pub struct Index {
     /// signon is what the replay holds before the match.
     pub signon: Signon,
     /// stride is the distance between keyframes in ticks.
@@ -125,6 +126,9 @@ pub fn Index.release(move ix: Index) {
         tables.release()
     }
 }
+
+/// release_shared gives up a share of an index. The last one frees it.
+pub fn release_shared(move index: Shared<Index>) { index.release_with { move ix => ix.release() } }
 
 /// new_index returns an index that knows only the signon.
 priv fn new_index(move signon: Signon, options: Options) -> Index {

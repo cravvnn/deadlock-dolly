@@ -3,7 +3,7 @@ namespace dolly_replay.stream
 /// fill writes records until enough are ready, and returns their number: first the queued steps, then the playback.
 /// While paused or at the end it writes idle records.
 /// Requests that change the ring call it before they return, so that the client never finds the ring empty after one.
-priv fn fill<S, L: Live<S>, R: Ring>(mut s: Session<S, L, R>) -> u64 fails { StreamError } {
+priv fn fill<S, L: Live<S> + ?Discard, R: Ring>(mut s: Session<S, L, R>) -> u64 fails { StreamError } {
     // Nobody reads the ring before the client attaches.
     if s.handed.is_none() { return 0 }
     collect(mut s)
@@ -34,13 +34,13 @@ priv fn lead_for(options: Options, is_idle: bool) -> u64 {
 }
 
 /// has_room says whether another record fits. A quarter of the ring stays free for a large one.
-priv fn has_room<S, L: Live<S>, R: Ring>(s: Session<S, L, R>) -> bool {
+priv fn has_room<S, L: Live<S> + ?Discard, R: Ring>(s: Session<S, L, R>) -> bool {
     let state = s.ring.state()
     state.capacity - state.unread() > state.capacity / 4 && s.queue.len() < s.options.history
 }
 
 /// advance writes the record for the next tick. It returns false at the end of the replay.
-priv fn advance<S, L: Live<S>, R: Ring>(mut s: Session<S, L, R>, is_step: bool) -> bool fails { StreamError } {
+priv fn advance<S, L: Live<S> + ?Discard, R: Ring>(mut s: Session<S, L, R>, is_step: bool) -> bool fails { StreamError } {
     // Playback returns to the start of the loop. Steps and an export go on past its end.
     if !is_step && !s.is_export && s.loop_range.is_enabled && s.loop_range.is_armed && s.live.replay_tick() >= s.loop_range.end {
         s.counters.loops += 1
@@ -68,7 +68,7 @@ priv fn advance<S, L: Live<S>, R: Ring>(mut s: Session<S, L, R>, is_step: bool) 
 }
 
 /// write adds a record to the ring and remembers what the client holds after it.
-priv fn write<S, L: Live<S>, R: Ring>(mut s: Session<S, L, R>, record: Record, flags: u32) fails { StreamError } {
+priv fn write<S, L: Live<S> + ?Discard, R: Ring>(mut s: Session<S, L, R>, record: Record, flags: u32) fails { StreamError } {
     // Send the record.
     let demo_tick = s.next_demo_tick
     let position = Position { server_tick: record.server_tick, replay_tick: record.replay_tick }
@@ -85,12 +85,12 @@ priv fn write<S, L: Live<S>, R: Ring>(mut s: Session<S, L, R>, record: Record, f
 }
 
 /// publish_clock tells the client the match clock.
-priv fn publish_clock<S, L: Live<S>, R: Ring>(mut s: Session<S, L, R>, is_forced: bool) {
+priv fn publish_clock<S, L: Live<S> + ?Discard, R: Ring>(mut s: Session<S, L, R>, is_forced: bool) {
     if s.live.match_clock() is .Some(clock) { s.ring.publish_clock(clock, is_forced) }
 }
 
 /// collect finds out which records the client has claimed.
-priv fn collect<S, L: Live<S>, R: Ring>(mut s: Session<S, L, R>) {
+priv fn collect<S, L: Live<S> + ?Discard, R: Ring>(mut s: Session<S, L, R>) {
     // The last one says where the client is.
     let state = s.ring.state()
     if !s.queue.is_empty() && s.queue[0].end <= state.read_pos { hand_over(mut s, state.read_pos) }
@@ -100,7 +100,7 @@ priv fn collect<S, L: Live<S>, R: Ring>(mut s: Session<S, L, R>) {
 }
 
 /// hand_over moves the records that end at an offset or before it out of the queue.
-priv fn hand_over<S, L: Live<S>, R: Ring>(mut s: Session<S, L, R>, read_pos: u64) {
+priv fn hand_over<S, L: Live<S> + ?Discard, R: Ring>(mut s: Session<S, L, R>, read_pos: u64) {
     // The oldest records come off the end of the reversed queue.
     s.queue.reverse()
     while !s.queue.is_empty() && s.queue[s.queue.len() - 1].end <= read_pos {

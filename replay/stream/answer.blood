@@ -13,7 +13,7 @@ priv struct Outcome {
 }
 
 /// answer carries out a request.
-priv fn answer<S, L: Live<S>, R: Ring>(mut s: Session<S, L, R>, request: Request) -> Reply fails { StreamError } {
+priv fn answer<S, L: Live<S> + ?Discard, R: Ring>(mut s: Session<S, L, R>, request: Request) -> Reply fails { StreamError } {
     // Ignore a request that a newer one has overtaken.
     if is_ordered(request) && !take_turn(mut s, request) { return Reply { is_stale: true, status: s.status() } }
     try_attach(mut s)?
@@ -27,7 +27,7 @@ priv fn answer<S, L: Live<S>, R: Ring>(mut s: Session<S, L, R>, request: Request
 }
 
 /// take_turn says whether a request comes after the last one, and remembers it then.
-priv fn take_turn<S, L: Live<S>, R: Ring>(mut s: Session<S, L, R>, request: Request) -> bool {
+priv fn take_turn<S, L: Live<S> + ?Discard, R: Ring>(mut s: Session<S, L, R>, request: Request) -> bool {
     // A request without numbers stands outside the order.
     if request.seq == 0 && request.epoch == 0 { return true }
     if request.epoch < s.epoch || request.epoch == s.epoch && request.seq != 0 && request.seq <= s.seq { return false }
@@ -39,7 +39,7 @@ priv fn take_turn<S, L: Live<S>, R: Ring>(mut s: Session<S, L, R>, request: Requ
 }
 
 /// run carries out a command.
-priv fn run<S, L: Live<S>, R: Ring>(mut s: Session<S, L, R>, command: Command, seq: u32) -> Outcome fails { StreamError } {
+priv fn run<S, L: Live<S> + ?Discard, R: Ring>(mut s: Session<S, L, R>, command: Command, seq: u32) -> Outcome fails { StreamError } {
     match command {
         .Status => Outcome {},
         .Close => {
@@ -66,12 +66,12 @@ priv fn run<S, L: Live<S>, R: Ring>(mut s: Session<S, L, R>, command: Command, s
 }
 
 /// shown_tick returns the tick of the replay that the client shows, as far as the session knows.
-priv fn shown_tick<S, L: Live<S>, R: Ring>(s: Session<S, L, R>) -> u32 {
+priv fn shown_tick<S, L: Live<S> + ?Discard, R: Ring>(s: Session<S, L, R>) -> u32 {
     if s.handed is .Some(record) && !s.queue.is_empty() { record.position.replay_tick } else { s.live.replay_tick() }
 }
 
 /// run_seek seeks, or keeps the seek until the client attaches.
-priv fn run_seek<S, L: Live<S>, R: Ring>(
+priv fn run_seek<S, L: Live<S> + ?Discard, R: Ring>(
     mut s: Session<S, L, R>, wanted: u32, is_jump: bool, is_full: bool, seq: u32,
 ) -> Outcome fails { StreamError } {
     let tick = std.num.min(wanted, s.live.last_tick())
@@ -83,7 +83,7 @@ priv fn run_seek<S, L: Live<S>, R: Ring>(
 }
 
 /// run_play starts the playback.
-priv fn run_play<S, L: Live<S>, R: Ring>(mut s: Session<S, L, R>, rate: Option<f64>, seq: u32) -> Outcome fails { StreamError } {
+priv fn run_play<S, L: Live<S> + ?Discard, R: Ring>(mut s: Session<S, L, R>, rate: Option<f64>, seq: u32) -> Outcome fails { StreamError } {
     // Remember the wish.
     let was_playing = s.is_playing
     s.is_playing = true
@@ -96,7 +96,7 @@ priv fn run_play<S, L: Live<S>, R: Ring>(mut s: Session<S, L, R>, rate: Option<f
 }
 
 /// run_pause stops the playback where the client is.
-priv fn run_pause<S, L: Live<S>, R: Ring>(mut s: Session<S, L, R>, seq: u32) -> Outcome fails { StreamError } {
+priv fn run_pause<S, L: Live<S> + ?Discard, R: Ring>(mut s: Session<S, L, R>, seq: u32) -> Outcome fails { StreamError } {
     // The unread records can hold ticks after the client's position.
     s.is_playing = false
     s.step_queue = 0
@@ -106,7 +106,7 @@ priv fn run_pause<S, L: Live<S>, R: Ring>(mut s: Session<S, L, R>, seq: u32) -> 
 }
 
 /// run_step queues steps.
-priv fn run_step<S, L: Live<S>, R: Ring>(mut s: Session<S, L, R>, count: u32, seq: u32) -> Outcome fails { StreamError } {
+priv fn run_step<S, L: Live<S> + ?Discard, R: Ring>(mut s: Session<S, L, R>, count: u32, seq: u32) -> Outcome fails { StreamError } {
     // Without a client there is nothing to step from.
     if count > MAX_STEP { fail StreamError.StepTooLong }
     if s.handed.is_none() { fail StreamError.NotAttached }
@@ -118,7 +118,7 @@ priv fn run_step<S, L: Live<S>, R: Ring>(mut s: Session<S, L, R>, count: u32, se
 }
 
 /// run_set_loop starts to repeat a part of the replay.
-priv fn run_set_loop<S, L: Live<S>, R: Ring>(
+priv fn run_set_loop<S, L: Live<S> + ?Discard, R: Ring>(
     mut s: Session<S, L, R>, start: u32, end: u32, seq: u32,
 ) -> Outcome fails { StreamError } {
     // A client past the end plays on without the loop.
@@ -135,7 +135,7 @@ priv fn run_set_loop<S, L: Live<S>, R: Ring>(
 }
 
 /// run_set_filter hides kinds of entities.
-priv fn run_set_filter<S, L: Live<S>, R: Ring>(mut s: Session<S, L, R>, wanted: u8, seq: u32) -> Outcome fails { StreamError } {
+priv fn run_set_filter<S, L: Live<S> + ?Discard, R: Ring>(mut s: Session<S, L, R>, wanted: u8, seq: u32) -> Outcome fails { StreamError } {
     let mask = wanted & (0xFF ^ PRESERVED)
     if mask == s.live.hide_mask() { return Outcome {} }
     s.live.set_hide_mask(mask)
@@ -143,7 +143,7 @@ priv fn run_set_filter<S, L: Live<S>, R: Ring>(mut s: Session<S, L, R>, wanted: 
 }
 
 /// run_set_fx_filter hides particle systems.
-priv fn run_set_fx_filter<S, L: Live<S>, R: Ring>(
+priv fn run_set_fx_filter<S, L: Live<S> + ?Discard, R: Ring>(
     mut s: Session<S, L, R>, filter: dolly_replay.particles.Filter, seq: u32,
 ) -> Outcome fails { StreamError } {
     if filter.hidden.len() > dolly_replay.particles.MAX_HIDDEN { fail StreamError.TooManyHidden }
@@ -153,14 +153,14 @@ priv fn run_set_fx_filter<S, L: Live<S>, R: Ring>(
 }
 
 /// show_filter sends the client's tick again with a new filter. A client that attaches later gets the filter with its first record.
-priv fn show_filter<S, L: Live<S>, R: Ring>(mut s: Session<S, L, R>, seq: u32) -> Outcome fails { StreamError } {
+priv fn show_filter<S, L: Live<S> + ?Discard, R: Ring>(mut s: Session<S, L, R>, seq: u32) -> Outcome fails { StreamError } {
     if s.handed.is_none() { return Outcome {} }
     let tick = shown_tick(s)
     Outcome { seek: .Some(seek(mut s, tick, false, false, seq, RECORD_SEEK | RECORD_FILTER)?), must_fill: true }
 }
 
 /// run_set_export starts or ends an export. During one, the client gets exactly the ticks that the steps ask for.
-priv fn run_set_export<S, L: Live<S>, R: Ring>(mut s: Session<S, L, R>, is_export: bool, seq: u32) -> Outcome fails { StreamError } {
+priv fn run_set_export<S, L: Live<S> + ?Discard, R: Ring>(mut s: Session<S, L, R>, is_export: bool, seq: u32) -> Outcome fails { StreamError } {
     // The unread records do not come from steps.
     s.is_export = is_export
     if !is_export {
@@ -173,20 +173,20 @@ priv fn run_set_export<S, L: Live<S>, R: Ring>(mut s: Session<S, L, R>, is_expor
 }
 
 /// list_fx returns the particle systems around a tick.
-priv fn list_fx<S, L: Live<S>, R: Ring>(s: Session<S, L, R>, tick: u32) -> FxList {
+priv fn list_fx<S, L: Live<S> + ?Discard, R: Ring>(s: Session<S, L, R>, tick: u32) -> FxList {
     let filter = s.live.fx_filter()
-    let items = s.live.particles().catalog(tick, dolly_replay.particles.LINGER, s.names, filter)
+    let items = s.live.list_fx(tick, s.names)
     FxList { tick, hide_all: filter.hide_all, solo: filter.solo, hidden: filter.hidden_list(), items }
 }
 
 /// is_only_idle says whether the client has idle records to read and no others.
-priv fn is_only_idle<S, L: Live<S>, R: Ring>(s: Session<S, L, R>) -> bool {
+priv fn is_only_idle<S, L: Live<S> + ?Discard, R: Ring>(s: Session<S, L, R>) -> bool {
     for i in 0..s.queue.len() { if s.queue[i].flags & RECORD_IDLE == 0 { return false } }
     !s.queue.is_empty()
 }
 
 /// has_loop_record says whether an unread record returns to the start of a loop.
-priv fn has_loop_record<S, L: Live<S>, R: Ring>(s: Session<S, L, R>) -> bool {
+priv fn has_loop_record<S, L: Live<S> + ?Discard, R: Ring>(s: Session<S, L, R>) -> bool {
     for i in 0..s.queue.len() { if s.queue[i].flags & RECORD_LOOP != 0 { return true } }
     false
 }

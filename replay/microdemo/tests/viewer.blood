@@ -1,0 +1,160 @@
+namespace dolly_replay.microdemo
+
+/// RING_BYTES is the size of the ring of a viewer. It is small, so records wrap around often.
+priv const RING_BYTES: u64 = 65536
+
+/// SWAP is the tick of the stub at which a viewer switches to the ring.
+priv const SWAP: u32 = 3
+
+/// Viewer is a client with its session. It claims records from a shared ring and compares what it holds with the replay.
+/// The caller must release it.
+priv struct Viewer {
+    /// session is the session under test.
+    priv session: dolly_replay.stream.Session<Snapshot, Live<dolly_replay.index.ReplayBytes>, dolly_replay.ipc.SharedRing<dolly_replay.ipc.PlainMemory>>,
+    /// file is the replay to compare with.
+    priv file: dolly_replay.index.ReplayBytes,
+    /// client holds the match as the client has it.
+    priv client: LiveClient,
+    /// marks holds the end of each packet of the stub.
+    priv marks: Vec<dolly_replay.stream.StubMark>,
+    /// shown describes what the client shows.
+    priv shown: Shown,
+}
+
+/// Shown is what the client of a viewer shows after its last record.
+priv struct Shown {
+    /// server_tick is the server tick.
+    priv server_tick: u32,
+    /// replay_tick is the tick of the replay.
+    priv replay_tick: u32,
+    /// demo_tick is the demo tick of the record.
+    priv demo_tick: u32,
+    /// shift is how far the match times have moved.
+    priv shift: dolly_replay.rebase.Shift,
+    /// hidden holds the classes that the client does not have.
+    priv hidden: Set<u32>,
+    /// has_sought says whether the record was a seek.
+    priv has_sought: bool = false,
+    /// must_move says whether the next idle record moves the match times, because a flush came after a seek.
+    priv must_move: bool = false,
+    /// flushes counts the flush records.
+    priv flushes: u64 = 0,
+}
+
+/// open_viewer returns a client that still plays the stub. It has its own share of the index.
+priv fn open_viewer(
+    index: Shared<dolly_replay.index.Index>, file: dolly_replay.index.ReplayBytes, options: LiveOptions,
+) -> Viewer fails { DemoError, dolly_replay.ipc.RingError, dolly_replay.stream.StreamError } {
+    // Make the ring and the stub.
+    let info = dolly_replay.ipc.RingInfo { tick_interval: 0.015625, total_ticks: LAST, server_pid: 1, stub_base: 64000, stub_name: "a", replay_name: "b" }
+    let memory = dolly_replay.ipc.PlainMemory.new(dolly_replay.ipc.size_for(RING_BYTES))
+    let ring = dolly_replay.ipc.SharedRing.create(memory, RING_BYTES, info)?
+    let live = Live.new(index, file.clone(), options)?
+    let opened = try play_opening(index, mut live)
+    let (stub, client) = match move opened {
+        .Ok(parts) => parts,
+        .Err(error) => {
+            live.release()
+            fail error
+        },
+    }
+
+    // The client has not switched yet.
+    let writer: view Writer = live.state.writer
+    let shift = index.with { ix => dolly_replay.rebase.Shift { ticks: writer.shift_ticks, interval: ix.signon.model.schema.tick_interval.to_f64() } }
+    let shown = Shown { server_tick: stub.base + SWAP, replay_tick: writer.now.tick, demo_tick: SWAP, shift, hidden: writer.client_hidden.clone() }
+    let marks = stub.marks.clone()
+    Viewer { session: dolly_replay.stream.Session.new(move live, ring, stub)?, file: file.clone(), client, marks, shown }
+}
+
+/// play_opening writes the stub of a stream and plays it up to SWAP.
+priv fn play_opening(
+    index: Shared<dolly_replay.index.Index>, mut live: Live<dolly_replay.index.ReplayBytes>,
+) -> (dolly_replay.stream.Stub, LiveClient) fails { DemoError } {
+    let made = live.write_stub()?
+    let client = play_stub(index, made, SWAP)?
+    (made.stub.clone(), client)
+}
+
+/// close_viewer ends the session of a viewer.
+priv fn close_viewer(move v: Viewer) {
+    let Viewer { session, .. } = move v
+    session.release()
+}
+
+/// attach switches the client from the stub to the ring.
+priv fn attach(mut v: Viewer) fails { dolly_replay.stream.StreamError } {
+    v.session.ring.attach(v.marks[SWAP.to_u64()].end, .Some(SWAP))
+    let _ = v.session.pump()?
+}
+
+/// ask sends a command with the next number in the order.
+priv fn ask(mut v: Viewer, move command: dolly_replay.stream.Command) -> dolly_replay.stream.Reply fails { dolly_replay.stream.StreamError } {
+    let seq = v.session.status().seq + 1
+    v.session.handle(dolly_replay.stream.Request { command, seq })?
+}
+
+/// watch claims up to some records and compares the client with the replay after each one. The session fills an empty ring.
+priv fn watch(mut v: Viewer, count: u64) -> Vec<dolly_replay.stream.Envelope> fails { DemoError, dolly_replay.stream.StreamError } {
+    let envelopes: Vec<dolly_replay.stream.Envelope> = []
+    while envelopes.len() < count {
+        if v.session.ring.state().unread() == 0 { let _ = v.session.pump()? }
+        let claimed = v.session.ring.claim()
+        let .Some(record) = claimed else { break }
+        show_with(v.session.live.index, v.session.live.state.writer, mut v.client, mut v.shown, mut v.file, record)?
+        envelopes.push(record.envelope)
+    }
+    envelopes
+}
+
+/// show_with applies a claimed record with the index of a stream.
+priv fn show_with(
+    index: Shared<dolly_replay.index.Index>, w: Writer, mut c: LiveClient, mut s: Shown, mut file: dolly_replay.index.ReplayBytes, record: dolly_replay.ipc.Claimed,
+) fails { DemoError } {
+    let shown = index.with { ix => try show(ix, w, mut c, mut s, mut file, record) }
+    shown?
+}
+
+/// show applies a claimed record and compares the client with the replay at the tick that it shows.
+/// The writer can be ahead of the client, so only its base, its offset and its filter count here.
+priv fn show(
+    ix: dolly_replay.index.Index, w: Writer, mut c: LiveClient, mut s: Shown, mut file: dolly_replay.index.ReplayBytes, record: dolly_replay.ipc.Claimed,
+) fails { DemoError } {
+    // The demo ticks grow, and only a flush skips server ticks.
+    let envelope = record.envelope
+    let tick = envelope.server_tick - c.base
+    let .Some(header) = dolly_replay.ipc.read_header(record.frame) else {
+        note_mismatch(mut c.check, "tick $tick: the frame is damaged")
+        return
+    }
+    if header.demo_tick <= s.demo_tick { note_mismatch(mut c.check, "tick $tick: the demo tick is ${header.demo_tick} after ${s.demo_tick}") }
+    let is_flush = envelope.server_tick != s.server_tick + 1
+    if is_flush && (envelope.flags != dolly_replay.stream.RECORD_IDLE || envelope.server_tick < s.server_tick) {
+        note_mismatch(mut c.check, "tick $tick: the server tick was ${s.server_tick - c.base}")
+    }
+
+    // Work out what the record does to the match times and the filter.
+    let is_idle = envelope.flags & dolly_replay.stream.RECORD_IDLE != 0
+    let is_seek = envelope.flags & dolly_replay.stream.RECORD_SEEK != 0
+    if !is_idle || s.must_move && !is_flush { s.shift = shift_at(w, ix, tick, envelope.replay_tick) }
+    if is_seek { s.hidden = w.hidden.clone() }
+    s.must_move = is_flush && s.has_sought
+    s.has_sought = is_seek
+    if is_flush { s.flushes += 1 }
+
+    // Remember what the client shows.
+    s.demo_tick = header.demo_tick
+    s.server_tick = envelope.server_tick
+    s.replay_tick = envelope.replay_tick
+
+    // Apply it and compare everything.
+    let payload = record.frame.view_of()[header.payload..]
+    play_record(mut c.check, mut c.player, ix.signon.model, record_from(tick, payload), c.base.to_i64())?
+    let wanted = load_target(ix, mut file, mut c.cache, envelope.replay_tick)?
+    compare_states(mut c.check, ix.signon.model, c.player.now.state, wanted, s.hidden, s.shift, tick, true) catch { error => fail entity_fault(error, tick) }
+    compare_tables(mut c.check, c.player.now.set, wanted.set, s.shift, tick) catch { error => fail wire_fault(error, tick) }
+    c.check.checked += 1
+}
+
+/// problem describes everything that is wrong with the client, or returns no text.
+priv fn problem(v: Viewer) -> str { std.text.join(v.client.check.mismatches, "; ") }

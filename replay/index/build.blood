@@ -219,5 +219,5 @@ priv fn add_keyframe(mut ix: Index, mut work: Work) {
     blobs.sort()
     ix.stats.blobs = ix.blobs.len()
     ix.stats.blob_bytes += bytes.len()
-    ix.keyframes.push_linear(Keyframe { tick: work.moment.tick, server_tick: work.moment.server_tick, blobs, tables: work.moment.tables.snapshot() })
+    ix.keyframes.push_linear(Keyframe { tick: work.moment.tick, server_tick: work.moment.server_tick, blobs, tables: FrozenTables.new(work.moment.tables.snapshot()) })
 }

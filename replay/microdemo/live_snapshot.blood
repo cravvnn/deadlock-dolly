@@ -59,7 +59,7 @@ priv fn take_snapshot(w: Writer, output_tick: u32, sync: Sync, lineage: u64) -> 
 
 /// restore_snapshot returns a writer to a snapshot. Target is the match at the tick of the snapshot.
 /// It changes nothing when the string tables cannot return.
-priv fn restore_snapshot(mut w: Writer, snapshot: Snapshot, move target: Target) fails { DemoError } {
+priv fn restore_snapshot(mut w: Writer, ix: dolly_replay.index.Index, snapshot: Snapshot, move target: Target) fails { DemoError } {
     // The match comes from the replay.
     if !rewind_tables(mut w.client, snapshot.tables) { fail DemoError.Forgotten }
     w.now = target
@@ -77,7 +77,7 @@ priv fn restore_snapshot(mut w: Writer, snapshot: Snapshot, move target: Target)
     // Start a new packet.
     w.groups.sent = snapshot.sent.clone()
     w.client_mask = snapshot.client_mask
-    w.client_hidden = dolly_replay.index.hidden_classes(w.ix.signon.model.schema, snapshot.client_mask)
+    w.client_hidden = dolly_replay.index.hidden_classes(ix.signon.model.schema, snapshot.client_mask)
     w.pending = snapshot.pending.clone()
     w.packet = dolly_replay.demofile.PacketWriter.new()
 }

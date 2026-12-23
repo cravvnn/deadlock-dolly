@@ -244,12 +244,17 @@ impl Live<FakeSnapshot> for FakeLive {
     /// set_hide_mask changes them.
     fn set_hide_mask(mut live: FakeLive, mask: u8) { live.hidden = mask }
 
-    /// particles returns the particles.
-    fn particles(live: FakeLive) -> view dolly_replay.particles.Index { live.index }
+    /// list_fx returns the particle systems around a tick.
+    fn list_fx(live: FakeLive, tick: u32, names: dolly_replay.particles.Names) -> Vec<dolly_replay.particles.CatalogItem> {
+        live.index.catalog(tick, dolly_replay.particles.LINGER, names, live.filter)
+    }
 
     /// fx_filter returns the filter.
     fn fx_filter(live: FakeLive) -> view dolly_replay.particles.Filter { live.filter }
 
     /// set_fx_filter changes it.
     fn set_fx_filter(mut live: FakeLive, move filter: dolly_replay.particles.Filter) { live.filter = filter }
+
+    /// release has nothing to free.
+    fn release(move live: FakeLive) {}
 }

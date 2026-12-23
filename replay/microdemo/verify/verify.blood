@@ -44,7 +44,7 @@ pub fn verify_demo<F: dolly_replay.index.ReplayFile>(
     let at = signon.end
     c.records = signon.records.len()
     compare_signon(mut c, signon.records, ix.signon.records, base)
-    let now = Target { tick: 0, server_tick: 0, state: dolly_replay.entity.State.new(), set: copy_tables(signon.tables) }
+    let now = Target { tick: 0, server_tick: 0, state: dolly_replay.entity.State.new(), set: copy_frozen(signon.tables) }
     signon.release()
 
     // Play the match.

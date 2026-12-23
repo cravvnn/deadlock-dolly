@@ -2,10 +2,10 @@ namespace dolly_replay.microdemo
 
 /// tick_packet returns the packet that shows the next tick of the replay. Packets holds the messages of each packet at that tick.
 priv fn tick_packet(
-    mut w: Writer, output_tick: u32, tick: u32, packets: [Vec<dolly_replay.demofile.Message>],
+    mut w: Writer, ix: dolly_replay.index.Index, output_tick: u32, tick: u32, packets: [Vec<dolly_replay.demofile.Message>],
 ) -> Vec<u8> fails { DemoError } {
     // A new shift moves the string tables first.
-    let shift = shift_at(w, output_tick, tick)
+    let shift = shift_at(w, ix, output_tick, tick)
     w.now.tick = tick
     send_pending(mut w)
     if shift.ticks != w.shift_ticks {
@@ -14,13 +14,13 @@ priv fn tick_packet(
     }
 
     // Pass the messages on. Every packet needs a server tick.
-    for messages in packets { for message in messages { send_message(mut w, output_tick, shift, message)? } }
-    if packets.is_empty() { w.packet.add(dolly_replay.index.TICK, tick_message(w, output_tick, true)) }
+    for messages in packets { for message in messages { send_message(mut w, ix, output_tick, shift, message)? } }
+    if packets.is_empty() { w.packet.add(dolly_replay.index.TICK, tick_message(w, ix, output_tick, true)) }
 
     // Without an entity message the entities still have the old times.
     if shift.ticks != w.shift_ticks {
-        let ops = add_times(w, [], shift)?
-        let message = frame_message(mut w, output_tick, ops, shift, true, [])?
+        let ops = add_times(w, ix, [], shift)?
+        let message = frame_message(mut w, ix, output_tick, ops, shift, true, [])?
         w.packet.add(dolly_replay.index.PACKET_ENTITIES, message)
         w.shift_ticks = shift.ticks
     }
@@ -28,13 +28,15 @@ priv fn tick_packet(
 }
 
 /// send_message passes a message of the replay on in the form that the client needs.
-priv fn send_message(mut w: Writer, output_tick: u32, shift: dolly_replay.rebase.Shift, message: dolly_replay.demofile.Message) fails { DemoError } {
+priv fn send_message(
+    mut w: Writer, ix: dolly_replay.index.Index, output_tick: u32, shift: dolly_replay.rebase.Shift, message: dolly_replay.demofile.Message,
+) fails { DemoError } {
     let kind = message.kind
     let server_tick = server_tick_at(w, output_tick)
     if w.options.strips_messages && dolly_replay.index.is_stripped(kind) { return }
     match kind {
         dolly_replay.index.SPAWN_GROUP_LOAD | dolly_replay.index.SPAWN_GROUP_MANIFEST_UPDATE | dolly_replay.index.SPAWN_GROUP_SET_CREATION => {
-            if is_new_group(mut w.groups, w.ix.spawn_groups, w.now.tick, message) { w.packet.add(kind, group_message(kind, message.data, server_tick).data) }
+            if is_new_group(mut w.groups, ix.spawn_groups, w.now.tick, message) { w.packet.add(kind, group_message(kind, message.data, server_tick).data) }
         },
         dolly_replay.index.SPAWN_GROUP_UNLOAD => {
             if !keeps_group(w.groups, message.data) { w.packet.add(kind, group_message(kind, message.data, server_tick).data) }
@@ -43,8 +45,8 @@ priv fn send_message(mut w: Writer, output_tick: u32, shift: dolly_replay.rebase
             let edits = [set_number(1, server_tick.to_u64())]
             w.packet.add(kind, edit_message(message.data, edits) catch { error => fail wire_fault(error, w.now.tick) })
         },
-        dolly_replay.index.PACKET_ENTITIES => send_entities(mut w, output_tick, shift, message.data)?,
-        dolly_replay.index.CREATE_STRING_TABLE | dolly_replay.index.UPDATE_STRING_TABLE => send_table_change(mut w, shift, message)?,
+        dolly_replay.index.PACKET_ENTITIES => send_entities(mut w, ix, output_tick, shift, message.data)?,
+        dolly_replay.index.CREATE_STRING_TABLE | dolly_replay.index.UPDATE_STRING_TABLE => send_table_change(mut w, ix, shift, message)?,
         dolly_replay.particles.KIND => {
             let sent = w.particles.translate(message.data, w.fx_filter) catch { error => fail wire_fault(error, w.now.tick) }
             if sent is .Some(data) { w.packet.add(kind, data) } else { w.counts.particles_dropped += 1 }
@@ -54,10 +56,10 @@ priv fn send_message(mut w: Writer, output_tick: u32, shift: dolly_replay.rebase
 }
 
 /// send_table_change passes a change to a string table on.
-priv fn send_table_change(mut w: Writer, shift: dolly_replay.rebase.Shift, message: dolly_replay.demofile.Message) fails { DemoError } {
+priv fn send_table_change(mut w: Writer, ix: dolly_replay.index.Index, shift: dolly_replay.rebase.Shift, message: dolly_replay.demofile.Message) fails { DemoError } {
     // The match keeps its own times.
     let tick = w.now.tick
-    let applied = apply_message(mut w.now, w.ix.signon.model, mut w.baselines, message)?
+    let applied = apply_message(mut w.now, ix.signon.model, mut w.baselines, message)?
     match move applied {
         .Created(table) => {
             create_client_table(mut w.client, table)

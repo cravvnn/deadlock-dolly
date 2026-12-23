@@ -3,17 +3,18 @@ namespace dolly_replay.microdemo
 test "every record of a stream shows the same match as the replay" {
     // The steps cover seeks in both directions, flush records, filters and pauses.
     let file = sample()?
-    let ix = dolly_replay.index.build(mut file)?
-    defer ix.release()
+    let index = index_of(mut file)?
+    defer dolly_replay.index.release_shared(move index)
     let steps: [Move; 18] = [
         .Play(25), .Seek(250, true, false), .Play(3), .Seek(45, true, false), .Play(12), .Idle(2), .Play(20), .Seek(165, false, false), .Play(30),
         .Seek(75, true, true), .Idle(1), .Play(8), .Hide(15), .Play(6), .Hide(0), .Play(4), .Seek(330, true, false), .Play(20),
     ]
     for options in [LiveOptions { idle_ticks: 4 }, LiveOptions { start: 50, idle_ticks: 4, hide_mask: 1, attaches_by_change: true }] {
         // The client leaves the stub in the middle.
-        let live = Live.new(ix, file.clone(), options)?
+        let live = Live.new(index, file.clone(), options)?
+        defer live.release()
         let stub = live.write_stub()?
-        let client = play_stub(ix, stub, 3)?
+        let client = play_stub(index, stub, 3)?
         live.attach(stub.stub.base + 3)?
         for step in steps { for record in make(mut live, step)? { follow(mut client, live, mut file, record)? } }
         assert std.text.join(client.check.mismatches, "; ") == ""
@@ -24,9 +25,10 @@ test "every record of a stream shows the same match as the replay" {
 test "a rewind returns to the same records" {
     // Remember the records after a snapshot.
     let file = sample()?
-    let ix = dolly_replay.index.build(mut file)?
-    defer ix.release()
-    let live = Live.new(ix, file.clone(), LiveOptions { idle_ticks: 4 })?
+    let index = index_of(mut file)?
+    defer dolly_replay.index.release_shared(move index)
+    let live = Live.new(index, file.clone(), LiveOptions { idle_ticks: 4 })?
+    defer live.release()
     let stub = live.write_stub()?
     live.attach(stub.stub.base)?
     let _ = make(mut live, .Play(70))?
@@ -56,9 +58,10 @@ test "a rewind returns to the same records" {
 test "a rewind can start from the match a little before the snapshot" {
     // The snapshots lie on one line of ticks.
     let file = sample()?
-    let ix = dolly_replay.index.build(mut file)?
-    defer ix.release()
-    let live = Live.new(ix, file.clone(), LiveOptions { idle_ticks: 4 })?
+    let index = index_of(mut file)?
+    defer dolly_replay.index.release_shared(move index)
+    let live = Live.new(index, file.clone(), LiveOptions { idle_ticks: 4 })?
+    defer live.release()
     let stub = live.write_stub()?
     live.attach(stub.stub.base)?
     let _ = make(mut live, .Play(60))?
@@ -80,9 +83,10 @@ test "a rewind can start from the match a little before the snapshot" {
 test "a flush comes before entities that the client still has to destroy" {
     // The trooper at index 9 is gone at tick 310.
     let file = sample()?
-    let ix = dolly_replay.index.build(mut file)?
-    defer ix.release()
-    let live = Live.new(ix, file.clone(), LiveOptions { start: 200, idle_ticks: 4 })?
+    let index = index_of(mut file)?
+    defer dolly_replay.index.release_shared(move index)
+    let live = Live.new(index, file.clone(), LiveOptions { start: 200, idle_ticks: 4 })?
+    defer live.release()
     let stub = live.write_stub()?
     live.attach(stub.stub.base)?
     let _ = make(mut live, .Play(1))?
@@ -120,9 +124,10 @@ test "a flush comes before entities that the client still has to destroy" {
 test "a seek stops the sounds and later messages about them are left out" {
     // The sound with guid 500 plays from tick 100 to 180.
     let file = sample()?
-    let ix = dolly_replay.index.build(mut file)?
-    defer ix.release()
-    let live = Live.new(ix, file.clone(), LiveOptions { start: 90, idle_ticks: 4 })?
+    let index = index_of(mut file)?
+    defer dolly_replay.index.release_shared(move index)
+    let live = Live.new(index, file.clone(), LiveOptions { start: 90, idle_ticks: 4 })?
+    defer live.release()
     let stub = live.write_stub()?
     live.attach(stub.stub.base)?
     let _ = make(mut live, .Play(20))?
@@ -132,7 +137,7 @@ test "a seek stops the sounds and later messages about them are left out" {
     // The seek stops it instead.
     live.rewind(snapshot)?
     assert sound_stops([seek_record(mut live, 170)?])? == 1
-    assert sound_stops(make(mut live, .Play(20))?)? == 0 && live.writer.counts.sounds_dropped == 1
+    assert sound_stops(make(mut live, .Play(20))?)? == 0 && live.state.writer.counts.sounds_dropped == 1
 }
 
 /// sound_stops counts the messages that stop the sound 500.
@@ -145,12 +150,13 @@ priv fn sound_stops(records: [dolly_replay.stream.Record]) -> u64 fails { dolly_
 test "a seek loads the spawn groups on its way once" {
     // Group 60 has no map, so the stub has it. Group 61 waits for tick 140.
     let file = sample()?
-    let ix = dolly_replay.index.build(mut file)?
-    defer ix.release()
-    let live = Live.new(ix, file.clone(), LiveOptions { idle_ticks: 4 })?
+    let index = index_of(mut file)?
+    defer dolly_replay.index.release_shared(move index)
+    let live = Live.new(index, file.clone(), LiveOptions { idle_ticks: 4 })?
+    defer live.release()
     let stub = live.write_stub()?
     live.attach(stub.stub.base)?
-    assert live.writer.groups.early.len() == 1
+    assert live.state.writer.groups.early.len() == 1
     let snapshot = live.snapshot()
     assert group_places(seek_record(mut live, 200)?)? == [61]
     assert group_places(seek_record(mut live, 220)?)? == [] && group_places(seek_record(mut live, 20)?)? == []
@@ -174,9 +180,10 @@ priv fn group_places(record: dolly_replay.stream.Record) -> Vec<u32> fails { dol
 test "the match clock stands still before the match and in a pause" {
     // The match starts at tick 60 and pauses for 40 ticks at tick 200.
     let file = sample()?
-    let ix = dolly_replay.index.build(mut file)?
-    defer ix.release()
-    let live = Live.new(ix, file.clone(), LiveOptions { idle_ticks: 4 })?
+    let index = index_of(mut file)?
+    defer dolly_replay.index.release_shared(move index)
+    let live = Live.new(index, file.clone(), LiveOptions { idle_ticks: 4 })?
+    defer live.release()
     let stub = live.write_stub()?
     live.attach(stub.stub.base)?
     assert live.match_clock() == .Some(dolly_replay.stream.MatchClock { replay_tick: 10, seconds: 0.0, is_pre_game: true })
@@ -189,9 +196,10 @@ test "the match clock stands still before the match and in a pause" {
 test "a stream needs a stub and a seek needs a target" {
     // Nothing works before the client has the stub.
     let file = sample()?
-    let ix = dolly_replay.index.build(mut file)?
-    defer ix.release()
-    let live = Live.new(ix, file.clone(), LiveOptions { idle_ticks: 4 })?
+    let index = index_of(mut file)?
+    defer dolly_replay.index.release_shared(move index)
+    let live = Live.new(index, file.clone(), LiveOptions { idle_ticks: 4 })?
+    defer live.release()
     assert (try live.attach(64000)) is .Err(error) && error == stream_error(DemoError.NoStub)
     assert (try live.play()) == .Err(stream_error(DemoError.NoStub)) && (try live.idle()) == .Err(stream_error(DemoError.NoStub))
 
@@ -210,6 +218,19 @@ test "a stream needs a stub and a seek needs a target" {
     assert (try live.seek(true, false)) == .Err(stream_error(DemoError.NoTarget))
 
     // A start or a length that does not fit fails at once.
-    assert (try Live.new(ix, file.clone(), LiveOptions { start: ix.last_tick + 1, idle_ticks: 4 })).is_err()
-    assert (try Live.new(ix, file.clone(), LiveOptions { idle_ticks: 2147483647 })).is_err()
+    let last = live.last_tick()
+    for options in [LiveOptions { start: last + 1, idle_ticks: 4 }, LiveOptions { idle_ticks: 2147483647 }] { assert !can_open(index, file, options) }
+    assert index.strong_count() == 2
+}
+
+/// can_open says whether a stream starts with some options.
+priv fn can_open(index: Shared<dolly_replay.index.Index>, file: dolly_replay.index.ReplayBytes, options: LiveOptions) -> bool {
+    let opened = try Live.new(index, file.clone(), options)
+    match move opened {
+        .Ok(live) => {
+            live.release()
+            true
+        },
+        .Err(_) => false,
+    }
 }

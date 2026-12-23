@@ -88,12 +88,15 @@ pub trait Live<S> {
     /// set_hide_mask changes them from the next record on.
     fn set_hide_mask(mut live: Self, mask: u8)
 
-    /// particles returns the particles of the replay.
-    fn particles(live: Self) -> view dolly_replay.particles.Index
+    /// list_fx returns the particle systems that show at a tick or did so shortly before, and those that the filter names.
+    fn list_fx(live: Self, tick: u32, names: dolly_replay.particles.Names) -> Vec<dolly_replay.particles.CatalogItem>
 
     /// fx_filter returns the particle systems that the client must not see.
     fn fx_filter(live: Self) -> view dolly_replay.particles.Filter
 
     /// set_fx_filter changes them from the next record on.
     fn set_fx_filter(mut live: Self, move filter: dolly_replay.particles.Filter)
+
+    /// release frees what the source holds. The session calls it once, at its own release or when it cannot start.
+    fn release(move live: Self)
 }

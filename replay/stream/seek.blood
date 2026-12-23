@@ -2,7 +2,7 @@ namespace dolly_replay.stream
 
 /// seek writes the record that moves the client to a tick, with the flush records around it.
 /// It takes back the unread records first, except for a loop, where the client must see everything before the return.
-priv fn seek<S, L: Live<S>, R: Ring>(
+priv fn seek<S, L: Live<S> + ?Discard, R: Ring>(
     mut s: Session<S, L, R>, tick: u32, is_jump: bool, is_full: bool, seq: u32, flags: u32,
 ) -> SeekResult fails { StreamError } {
     // Do the slow work while the client still has records to read.
@@ -39,20 +39,20 @@ priv fn seek<S, L: Live<S>, R: Ring>(
 }
 
 /// rewind takes back the records that the client has not claimed.
-priv fn rewind<S, L: Live<S>, R: Ring>(mut s: Session<S, L, R>, seq: u32) fails { StreamError } {
+priv fn rewind<S, L: Live<S> + ?Discard, R: Ring>(mut s: Session<S, L, R>, seq: u32) fails { StreamError } {
     prepare_rewind(mut s)
     take_back(mut s, seq)?
 }
 
 /// prepare_rewind lets the source work ahead for a rewind to the client's position.
-priv fn prepare_rewind<S, L: Live<S>, R: Ring>(mut s: Session<S, L, R>) {
+priv fn prepare_rewind<S, L: Live<S> + ?Discard, R: Ring>(mut s: Session<S, L, R>) {
     collect(mut s)
     if s.queue.is_empty() { return }
     if s.handed is .Some(record) { s.live.prepare_rewind(record.snapshot) }
 }
 
 /// take_back discards the unread records and returns the source to the last record that the client claimed.
-priv fn take_back<S, L: Live<S>, R: Ring>(mut s: Session<S, L, R>, seq: u32) fails { StreamError } {
+priv fn take_back<S, L: Live<S> + ?Discard, R: Ring>(mut s: Session<S, L, R>, seq: u32) fails { StreamError } {
     // The client can claim records until the moment of the discard.
     if s.handed.is_some() { begin_seeking(mut s) }
     let read_pos = s.ring.discard(seq)
@@ -69,13 +69,13 @@ priv fn take_back<S, L: Live<S>, R: Ring>(mut s: Session<S, L, R>, seq: u32) fai
 }
 
 /// begin_seeking tells the client that an empty ring is no stall.
-priv fn begin_seeking<S, L: Live<S>, R: Ring>(mut s: Session<S, L, R>) {
+priv fn begin_seeking<S, L: Live<S> + ?Discard, R: Ring>(mut s: Session<S, L, R>) {
     s.is_seeking = true
     s.ring.set_flags(SEEKING)
 }
 
 /// end_seeking takes that back.
-priv fn end_seeking<S, L: Live<S>, R: Ring>(mut s: Session<S, L, R>) {
+priv fn end_seeking<S, L: Live<S> + ?Discard, R: Ring>(mut s: Session<S, L, R>) {
     if !s.is_seeking { return }
     s.is_seeking = false
     s.ring.clear_flags(SEEKING)

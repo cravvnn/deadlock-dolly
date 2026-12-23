@@ -13,10 +13,10 @@ priv struct Output {
 }
 
 /// open_output returns a file with the signon and the opening packet. The signon keeps its bytes, except for the server tick in its header.
-priv fn open_output(mut w: Writer) -> Output fails { DemoError } {
+priv fn open_output(mut w: Writer, ix: dolly_replay.index.Index) -> Output fails { DemoError } {
     // Copy the records before the match.
     let out = Output { records: dolly_replay.demofile.RecordWriter.new(), base: w.base }
-    for record in w.ix.signon.records {
+    for record in ix.signon.records {
         let payload = record.payload.clone()
         if record.info.kind == dolly_replay.demofile.FILE_HEADER {
             let edits = [set_number(15, dolly_replay.wire.i32_varint(w.base.cast_signed()))]
@@ -26,10 +26,10 @@ priv fn open_output(mut w: Writer) -> Output fails { DemoError } {
     }
 
     // Open the match. The particles follow in the next packet.
-    let packet = opening_packet(mut w)?
+    let packet = opening_packet(mut w, ix)?
     write_packet(mut out, 0, packet)
-    write_full_packet(mut out, mut w, 0)?
-    plan_particles(mut w)?
+    write_full_packet(mut out, mut w, ix, 0)?
+    plan_particles(mut w, ix)?
     out
 }
 
@@ -40,14 +40,14 @@ priv fn write_packet(mut out: Output, output_tick: u32, payload: [u8]) {
 }
 
 /// write_full_packet appends a packet from which the game can start.
-priv fn write_full_packet(mut out: Output, mut w: Writer, output_tick: u32) fails { DemoError } {
-    let payload = full_packet(mut w, output_tick)?
+priv fn write_full_packet(mut out: Output, mut w: Writer, ix: dolly_replay.index.Index, output_tick: u32) fails { DemoError } {
+    let payload = full_packet(mut w, ix, output_tick)?
     let _ = out.records.write(dolly_replay.demofile.FULL_PACKET, output_tick, payload)
     out.full_packets += 1
 }
 
 /// close_output ends the file after a tick and returns its bytes. The file claims to have at least a number of declared ticks.
-priv fn close_output(move out: Output, w: Writer, last: u32, declared: u32) -> Vec<u8> fails { DemoError } {
+priv fn close_output(move out: Output, w: Writer, ix: dolly_replay.index.Index, last: u32, declared: u32) -> Vec<u8> fails { DemoError } {
     // End the match.
     let length = std.num.max(last, declared)
     let header = dolly_replay.demofile.DemoHeader {}
@@ -56,7 +56,7 @@ priv fn close_output(move out: Output, w: Writer, last: u32, declared: u32) -> V
     let _ = out.records.write(dolly_replay.demofile.STOP, length, [])
 
     // Name the spawn groups that the client loads at the start.
-    for record in w.ix.tail {
+    for record in ix.tail {
         if record.info.kind == dolly_replay.demofile.FILE_INFO { info = record.payload.clone() }
         if record.info.kind != dolly_replay.demofile.SPAWN_GROUPS { continue }
         has_groups = true
@@ -65,7 +65,7 @@ priv fn close_output(move out: Output, w: Writer, last: u32, declared: u32) -> V
     if !has_groups && !w.groups.early.is_empty() { header.spawn_groups = write_groups(mut out, w, length, [])? }
 
     // Describe the playback.
-    let seconds = length.to_f64() * w.ix.signon.model.schema.tick_interval.to_f64()
+    let seconds = length.to_f64() * ix.signon.model.schema.tick_interval.to_f64()
     let edits = [
         set_f32(1, ((seconds * 1e6 + 0.5).floor() / 1e6).to_f32()), set_number(2, dolly_replay.wire.i32_varint(length.cast_signed())),
         set_number(3, dolly_replay.wire.i32_varint((length + 1).cast_signed())),

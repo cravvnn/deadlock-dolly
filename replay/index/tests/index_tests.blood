@@ -26,7 +26,9 @@ priv fn tables_at(source: ReplayBytes, tick: u32) -> Vec<dolly_replay.tables.Dem
     let file = ReplayBytes { bytes: source.bytes.clone() }
     let signon = read_signon(mut file)?
     defer signon.release()
-    let moment = Moment.start(signon.tables)
+    let tables = signon.tables.snapshot()
+    defer tables.release()
+    let moment = Moment.start(tables)
     defer moment.release()
 
     // Play each packet. Full packets only repeat them.

@@ -1,0 +1,23 @@
+namespace dolly_replay.index
+
+/// FrozenTables holds string tables that never change, so that an Index can be shared. The caller must release it.
+/// Blood 0.0.19 does not let a type declared linear, such as StringTables, into a Shared, but it takes one behind a Mutex.
+/// The lock lasts only for a snapshot, which copies no entries.
+pub struct FrozenTables {
+    /// tables holds the tables.
+    priv tables: Shared<Mutex<dolly_replay.tables.StringTables>>,
+}
+
+/// new takes over string tables.
+pub fn FrozenTables.new(move tables: dolly_replay.tables.StringTables) -> FrozenTables {
+    FrozenTables { tables: Shared.new_mutex<dolly_replay.tables.StringTables>(move tables) }
+}
+
+/// snapshot returns a set with the same tables. The caller must release it.
+pub fn FrozenTables.snapshot(ft: FrozenTables) -> dolly_replay.tables.StringTables { ft.tables.with_mutex { tables => tables.snapshot() } }
+
+/// release frees the tables. Those that a snapshot still holds stay alive.
+pub fn FrozenTables.release(move ft: FrozenTables) {
+    let FrozenTables { tables } = move ft
+    tables.release_mutex_with { move held => held.release() }
+}

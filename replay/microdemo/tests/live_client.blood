@@ -12,6 +12,11 @@ priv struct LiveClient {
     priv cache: dolly_replay.index.Cache,
 }
 
+/// index_of returns the shared index of a replay. The caller must release it.
+priv fn index_of(mut file: dolly_replay.index.ReplayBytes) -> Shared<dolly_replay.index.Index> fails { dolly_replay.index.IndexError } {
+    Shared.new<dolly_replay.index.Index>(dolly_replay.index.build(mut file)?)
+}
+
 /// record_from returns a record of a demo file with a payload.
 priv fn record_from(tick: u32, payload: [u8]) -> dolly_replay.demofile.Record {
     let info = dolly_replay.demofile.RecordInfo { kind: dolly_replay.demofile.PACKET, compressed: false, tick, offset: 0, size: payload.len() }
@@ -24,15 +29,21 @@ priv fn messages_in(record: dolly_replay.stream.Record) -> Vec<dolly_replay.demo
 }
 
 /// play_stub returns a client that has played a stub up to an idle tick.
-priv fn play_stub(ix: dolly_replay.index.Index, file: StubFile, until: u32) -> LiveClient fails { DemoError, dolly_replay.demofile.RecordError } {
+priv fn play_stub(
+    index: Shared<dolly_replay.index.Index>, file: StubFile, until: u32,
+) -> LiveClient fails { DemoError } {
     // The records before the match are those of the replay.
-    let now = Target { tick: 0, server_tick: 0, state: dolly_replay.entity.State.new(), set: copy_tables(ix.signon.tables) }
+    let now = Target { tick: 0, server_tick: 0, state: dolly_replay.entity.State.new(), set: index.with { ix => copy_frozen(ix.signon.tables) } }
     let client = LiveClient { player: Player { now }, base: file.stub.base, cache: dolly_replay.index.Cache.new() }
     let start = dolly_replay.demofile.HEADER_SIZE
     let reader = dolly_replay.demofile.RecordReader.new(file.bytes[start..], start)
-    while reader.next()? is .Some(record) {
+    while true {
+        let read = reader.next() catch { error => fail DemoError.Index(dolly_replay.index.IndexError { cause: .Record(error) }) }
+        let .Some(record) = read else { break }
         let is_packet = record.info.kind == dolly_replay.demofile.PACKET || record.info.kind == dolly_replay.demofile.FULL_PACKET
-        if is_packet && record.info.tick <= until { play_record(mut client.check, mut client.player, ix.signon.model, record, client.base.to_i64())? }
+        if !is_packet || record.info.tick > until { continue }
+        let played = index.with { ix => try play_record(mut client.check, mut client.player, ix.signon.model, record, file.stub.base.to_i64()) }
+        played?
     }
     client
 }
@@ -40,17 +51,25 @@ priv fn play_stub(ix: dolly_replay.index.Index, file: StubFile, until: u32) -> L
 /// follow applies a record and compares the client with the replay at the tick that the record shows.
 priv fn follow(
     mut c: LiveClient, live: Live<dolly_replay.index.ReplayBytes>, mut file: dolly_replay.index.ReplayBytes, record: dolly_replay.stream.Record,
-) fails { DemoError, dolly_replay.entity.EntityError, dolly_replay.wire.WireError } {
+) fails { DemoError } {
+    let followed = live.index.with { ix => try follow_with(mut c, ix, live.state.writer, mut file, record) }
+    followed?
+}
+
+/// follow_with does the work of follow with the index and the writer of the stream.
+priv fn follow_with(
+    mut c: LiveClient, ix: dolly_replay.index.Index, w: Writer, mut file: dolly_replay.index.ReplayBytes, record: dolly_replay.stream.Record,
+) fails { DemoError } {
     // Apply it. A flush skips server ticks.
-    let model: view dolly_replay.entity.Model = live.ix.signon.model
+    let model: view dolly_replay.entity.Model = ix.signon.model
     let tick = record.server_tick - c.base
     play_record(mut c.check, mut c.player, model, record_from(tick, record.payload), c.base.to_i64())?
 
     // The match times are where the stream left them.
-    let wanted = load_target(live.ix, mut file, mut c.cache, record.replay_tick)?
-    let shift = dolly_replay.rebase.Shift { ticks: live.writer.shift_ticks, interval: model.schema.tick_interval.to_f64() }
-    compare_states(mut c.check, model, c.player.now.state, wanted, live.writer.client_hidden, shift, tick, true)?
-    compare_tables(mut c.check, c.player.now.set, wanted.set, shift, tick)?
+    let wanted = load_target(ix, mut file, mut c.cache, record.replay_tick)?
+    let shift = dolly_replay.rebase.Shift { ticks: w.shift_ticks, interval: model.schema.tick_interval.to_f64() }
+    compare_states(mut c.check, model, c.player.now.state, wanted, w.client_hidden, shift, tick, true) catch { error => fail entity_fault(error, tick) }
+    compare_tables(mut c.check, c.player.now.set, wanted.set, shift, tick) catch { error => fail wire_fault(error, tick) }
 }
 
 /// Move is a step of a test.

@@ -40,7 +40,7 @@ priv struct PendingSeek {
 
 /// Session streams a replay to a client under the control of requests. It keeps the ring filled ahead of the client.
 /// A request that changes what comes next takes back the unread records, so it takes effect at the client's next record.
-/// The caller must not use a session from two threads at a time.
+/// The caller must not use a session from two threads at a time, and must release it when the source holds something.
 pub struct Session<S: Discard, L: Live<S>, R: Ring> {
     /// live makes the records.
     pub live: L,
@@ -84,19 +84,28 @@ pub struct Session<S: Discard, L: Live<S>, R: Ring> {
     priv last_error: Option<StreamError> = .None,
 }
 
-/// new returns a session for a client that plays a stub from the same source.
-pub fn Session.new<S, L: Live<S>, R: Ring>(
+/// new returns a session for a client that plays a stub from the same source. It releases the source when the options are wrong.
+pub fn Session.new<S, L: Live<S> + ?Discard, R: Ring>(
     move live: L, move ring: R, move stub: Stub, options: Options = Options {},
 ) -> Session<S, L, R> fails { StreamError } {
-    if options.lead == 0 || options.history <= options.lead { fail StreamError.BadOptions }
-    let session = Session { live, ring, names: dolly_replay.particles.Names.new(), stub, options }
+    if options.lead == 0 || options.history <= options.lead {
+        live.release()
+        fail StreamError.BadOptions
+    }
+    let session = Session { live: move live, ring, names: dolly_replay.particles.Names.new(), stub, options }
     publish_clock(mut session, true)
     session
 }
 
+/// release ends the session and releases its source. The ring keeps its records, so the client can still read them.
+pub fn Session.release<S, L: Live<S> + ?Discard, R: Ring>(move s: Session<S, L, R>) {
+    let Session { live, .. } = move s
+    live.release()
+}
+
 /// pump attaches the client once it has switched to the ring, and fills the ring. It returns the number of new records.
 /// The caller runs it whenever the client can have claimed records.
-pub fn Session.pump<S, L: Live<S>, R: Ring>(mut s: Session<S, L, R>) -> u64 fails { StreamError } {
+pub fn Session.pump<S, L: Live<S> + ?Discard, R: Ring>(mut s: Session<S, L, R>) -> u64 fails { StreamError } {
     let filled = try attach_and_fill(mut s)
     end_seeking(mut s)
     match filled {
@@ -109,7 +118,7 @@ pub fn Session.pump<S, L: Live<S>, R: Ring>(mut s: Session<S, L, R>) -> u64 fail
 }
 
 /// handle carries out a request. After an error the session goes on, and its status holds the error.
-pub fn Session.handle<S, L: Live<S>, R: Ring>(mut s: Session<S, L, R>, request: Request) -> Reply fails { StreamError } {
+pub fn Session.handle<S, L: Live<S> + ?Discard, R: Ring>(mut s: Session<S, L, R>, request: Request) -> Reply fails { StreamError } {
     let answered = try answer(mut s, request)
     end_seeking(mut s)
     match answered {
@@ -122,7 +131,7 @@ pub fn Session.handle<S, L: Live<S>, R: Ring>(mut s: Session<S, L, R>, request: 
 }
 
 /// status returns the status now.
-pub fn Session.status<S, L: Live<S>, R: Ring>(mut s: Session<S, L, R>) -> Status {
+pub fn Session.status<S, L: Live<S> + ?Discard, R: Ring>(mut s: Session<S, L, R>) -> Status {
     // Before the client attaches, no positions count.
     if s.handed.is_some() { collect(mut s) }
     let handed: Option<Position> = if s.handed is .Some(record) { .Some(record.position) } else { .None }
@@ -139,18 +148,18 @@ pub fn Session.status<S, L: Live<S>, R: Ring>(mut s: Session<S, L, R>) -> Status
 }
 
 /// position_of returns where the client is after the last record that the session wrote.
-priv fn position_of<S, L: Live<S>, R: Ring>(s: Session<S, L, R>) -> Position {
+priv fn position_of<S, L: Live<S> + ?Discard, R: Ring>(s: Session<S, L, R>) -> Position {
     Position { server_tick: s.live.server_tick(), replay_tick: s.live.replay_tick() }
 }
 
 /// attach_and_fill attaches the client if it is ready and fills the ring.
-priv fn attach_and_fill<S, L: Live<S>, R: Ring>(mut s: Session<S, L, R>) -> u64 fails { StreamError } {
+priv fn attach_and_fill<S, L: Live<S> + ?Discard, R: Ring>(mut s: Session<S, L, R>) -> u64 fails { StreamError } {
     try_attach(mut s)?
     fill(mut s)?
 }
 
 /// try_attach takes over a client that has switched from the stub to the ring.
-priv fn try_attach<S, L: Live<S>, R: Ring>(mut s: Session<S, L, R>) fails { StreamError } {
+priv fn try_attach<S, L: Live<S> + ?Discard, R: Ring>(mut s: Session<S, L, R>) fails { StreamError } {
     // The position in the file says best what the client has read. Its demo tick can help, and the start of the stub is the last resort.
     if s.handed.is_some() || !s.ring.state().is_attached { return }
     let place = s.ring.attachment()

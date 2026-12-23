@@ -33,6 +33,14 @@ priv fn copy_tables(source: dolly_replay.tables.StringTables) -> TableSet {
     set
 }
 
+/// copy_frozen returns a copy of the string tables of an index.
+priv fn copy_frozen(source: dolly_replay.index.FrozenTables) -> TableSet {
+    let tables = source.snapshot()
+    let set = copy_tables(tables)
+    tables.release()
+    set
+}
+
 /// table_number returns the number of the table with a name, or none.
 priv fn table_number(s: TableSet, name: str) -> Option<u64> {
     for i in 0..s.tables.len() { if s.tables[i].name == name { return .Some(i) } }

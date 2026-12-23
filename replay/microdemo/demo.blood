@@ -81,21 +81,21 @@ pub fn write_demo<F: dolly_replay.index.ReplayFile>(ix: dolly_replay.index.Index
     let mask = if options.is_stripped { dolly_replay.index.STRIP } else { 0 }
     let kept = WriterOptions { hide_mask: mask, strips_messages: options.is_stripped, omits_sleeps: options.omits_dormant }
     let w = new_writer(ix, mut file, mut cache, base.to_u32(), start, kept)?
-    let out = open_output(mut w)?
+    let out = open_output(mut w, ix)?
     let source = open_source(ix, start + 1)
 
     // Play it.
     for tick in 1..ticks + 1 {
         if options.jump is .Some(jump) && jump.at == tick {
             let prepared = prepare_target(ix, mut file, mut cache, jump.to)?
-            write_packet(mut out, tick, seek_packet(mut w, tick, prepared, true, jump.is_full)?)
+            write_packet(mut out, tick, seek_packet(mut w, ix, tick, prepared, true, jump.is_full)?)
             source = open_source(ix, w.now.tick + 1)
         } else {
             let next = w.now.tick + 1
             let packets = read_tick(mut source, mut file, next)?
-            write_packet(mut out, tick, tick_packet(mut w, tick, next, packets)?)
+            write_packet(mut out, tick, tick_packet(mut w, ix, tick, next, packets)?)
         }
-        if options.keyframe_every > 0 && tick % options.keyframe_every == 0 { write_full_packet(mut out, mut w, tick)? }
+        if options.keyframe_every > 0 && tick % options.keyframe_every == 0 { write_full_packet(mut out, mut w, ix, tick)? }
     }
 
     // Close the file.
@@ -105,5 +105,5 @@ pub fn write_demo<F: dolly_replay.index.ReplayFile>(ix: dolly_replay.index.Index
         particles_dropped: counts.particles_dropped, sounds_dropped: counts.sounds_dropped, jump_ops: counts.jump_ops,
         jump_particles: counts.jump_particles, jump_sounds: counts.jump_sounds,
     }
-    Demo { bytes: close_output(out, w, ticks, options.declared_ticks)?, report }
+    Demo { bytes: close_output(out, w, ix, ticks, options.declared_ticks)?, report }
 }

@@ -1,11 +1,11 @@
 namespace dolly_replay.index
 
 /// Signon is what a replay holds before the match starts. The caller must release it.
-pub linear struct Signon {
+pub struct Signon {
     /// model describes the entities.
     pub model: dolly_replay.entity.Model,
     /// tables holds the string tables at the start.
-    pub tables: dolly_replay.tables.StringTables,
+    pub tables: FrozenTables,
     /// records holds the records themselves, the last one included, which is a SYNC_TICK.
     pub records: Vec<dolly_replay.demofile.Record>,
     /// server_info is the last CSVCMsg_ServerInfo, or none.
@@ -48,7 +48,7 @@ pub fn read_signon<F: ReplayFile>(mut file: F) -> Signon fails { IndexError } {
         fail error.clone()
     }
     let Opening { schema, records, server_info } = opening
-    Signon { model: dolly_replay.entity.Model.new(schema), tables, records, server_info, end: stream.offset() }
+    Signon { model: dolly_replay.entity.Model.new(schema), tables: FrozenTables.new(move tables), records, server_info, end: stream.offset() }
 }
 
 /// read_opening reads records up to the SYNC_TICK.

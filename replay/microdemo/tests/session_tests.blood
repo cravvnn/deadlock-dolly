@@ -1,0 +1,214 @@
+namespace dolly_replay.microdemo
+
+test "a session over a real ring keeps the client on the replay" {
+    // Every command takes back the records that the client has not read.
+    let file = sample()?
+    let index = index_of(mut file)?
+    defer dolly_replay.index.release_shared(move index)
+    let viewer = open_viewer(index, file, LiveOptions { idle_ticks: 8 })?
+    defer close_viewer(move viewer)
+    attach(mut viewer)?
+    let commands: Vec<dolly_replay.stream.Command> = [
+        .Play(.None), .Seek { tick: 250 }, .SetFilter(15), .Seek { tick: 45 }, .Pause, .Step(3), .Play(.None), .SetFilter(0),
+        .Seek { tick: 60, is_full: true }, .SetLoop { start: 60, end: 90 },
+    ]
+    for command in move commands {
+        let _ = ask(mut viewer, command)?
+        assert watch(mut viewer, 40)?.len() == 40
+        assert problem(viewer) == ""
+    }
+    assert viewer.client.check.checked == 400 && viewer.client.check.moved > 0
+}
+
+test "a seek before the client attaches waits for it" {
+    // Open the sample and a viewer with its own share of the index.
+    let file = sample()?
+    let index = index_of(mut file)?
+    defer dolly_replay.index.release_shared(move index)
+    let viewer = open_viewer(index, file, LiveOptions { idle_ticks: 8 })?
+    defer close_viewer(move viewer)
+
+    // A seek before the attach waits, and the attach then shows its tick.
+    let reply = ask(mut viewer, .Seek { tick: 200 })?
+    assert reply.is_pending
+    attach(mut viewer)?
+    let _ = watch(mut viewer, 8)?
+    assert viewer.shown.replay_tick == 200
+    assert problem(viewer) == ""
+}
+
+/// count_of returns how many records have a flag.
+priv fn count_of(records: [dolly_replay.stream.Envelope], flag: u32) -> u64 {
+    let count: u64 = 0
+    for record in records { if record.flags & flag != 0 { count += 1 } }
+    count
+}
+
+test "a pause and steps move the client by exact ticks" {
+    // Open a viewer, attach it and start playback.
+    let file = sample()?
+    let index = index_of(mut file)?
+    defer dolly_replay.index.release_shared(move index)
+    let viewer = open_viewer(index, file, LiveOptions { idle_ticks: 8 })?
+    defer close_viewer(move viewer)
+    attach(mut viewer)?
+    let _ = ask(mut viewer, .Play(.None))?
+    let _ = watch(mut viewer, 30)?
+
+    // A pause takes back unread records and keeps the client on the same tick.
+    let tick = viewer.shown.replay_tick
+    let paused = ask(mut viewer, .Pause)?
+    assert paused.status.counters.discarded > 0
+    let _ = watch(mut viewer, 5)?
+    assert viewer.shown.replay_tick == tick
+
+    // Four steps move the client forward by exactly four ticks.
+    let _ = ask(mut viewer, .Step(4))?
+    let records = watch(mut viewer, 10)?
+    assert count_of(records, dolly_replay.stream.RECORD_STEP) == 4 && viewer.shown.replay_tick == tick + 4
+    assert problem(viewer) == ""
+}
+
+test "seeks back and forth end at the tick asked for" {
+    // Open a viewer, attach it and start playback.
+    let file = sample()?
+    let index = index_of(mut file)?
+    defer dolly_replay.index.release_shared(move index)
+    let viewer = open_viewer(index, file, LiveOptions { idle_ticks: 8 })?
+    defer close_viewer(move viewer)
+    attach(mut viewer)?
+    let _ = ask(mut viewer, .Play(.None))?
+    let _ = watch(mut viewer, 20)?
+
+    // The reply and the record name the tick.
+    for tick in [300u32, 20, 310, 200, 401, 100, 101, 100] {
+        let reply = ask(mut viewer, .Seek { tick })?
+        assert reply.seek is .Some(result) && result.replay_tick == tick
+        let records = watch(mut viewer, 20)?
+        assert count_of(records, dolly_replay.stream.RECORD_SEEK) == 1
+        for record in records { if record.flags & dolly_replay.stream.RECORD_SEEK != 0 { assert record.replay_tick == tick } }
+        assert problem(viewer) == ""
+    }
+
+    // Some of them had to flush.
+    assert viewer.shown.flushes > 0
+}
+
+test "sessions with one index do not disturb each other" {
+    // Each one starts in its own way.
+    let file = sample()?
+    let index = index_of(mut file)?
+    defer dolly_replay.index.release_shared(move index)
+    let one = open_viewer(index, file, LiveOptions { idle_ticks: 8 })?
+    defer close_viewer(move one)
+    let two = open_viewer(index, file, LiveOptions { start: 50, idle_ticks: 8 })?
+    defer close_viewer(move two)
+    let three = open_viewer(index, file, LiveOptions { idle_ticks: 8, attaches_by_change: true })?
+    defer close_viewer(move three)
+    assert index.strong_count() == 4
+
+    // They take turns, and each one is somewhere else.
+    attach(mut one)?
+    attach(mut two)?
+    attach(mut three)?
+    for round in 0u32..12 {
+        take_turn(mut one, round)?
+        take_turn(mut two, round + 2)?
+        take_turn(mut three, round + 5)?
+        assert problem(one) == "" && problem(two) == "" && problem(three) == ""
+    }
+    for checked in [one.client.check.checked, two.client.check.checked, three.client.check.checked] { assert checked == 180 }
+}
+
+/// take_turn sends the command of a round and watches some records.
+priv fn take_turn(mut v: Viewer, round: u32) fails { DemoError, dolly_replay.stream.StreamError } {
+    let command: dolly_replay.stream.Command = match round % 6 {
+        0 => .Play(.None),
+        1 => .Seek { tick: 40 + round * 23 },
+        2 => .SetFilter(15),
+        3 => .Seek { tick: 20 + round * 9, is_full: true },
+        4 => .SetFilter(0),
+        _ => .Seek { tick: 390 - round * 20, is_jump: false },
+    }
+    let _ = ask(mut v, command)?
+    let _ = watch(mut v, 15)?
+}
+
+test "a session leaves the index to the others when it ends" {
+    // Both play.
+    let file = sample()?
+    let index = index_of(mut file)?
+    defer dolly_replay.index.release_shared(move index)
+    let second = open_viewer(index, file, LiveOptions { idle_ticks: 8 })?
+    defer close_viewer(move second)
+    attach(mut second)?
+    take_turn(mut second, 0)?
+
+    // The first one ends in the middle of the match.
+    let first = open_viewer(index, file, LiveOptions { idle_ticks: 8 })?
+    let found = play_some(mut first)
+    close_viewer(move first)
+    assert found == "" && index.strong_count() == 2
+
+    // The other one goes on.
+    for round in 1u32..6 { take_turn(mut second, round)? }
+    assert problem(second) == "" && second.client.check.checked == 90
+}
+
+/// play_some lets a viewer play and seek, and describes what went wrong, or returns no text.
+priv fn play_some(mut v: Viewer) -> str {
+    let done: Option<()> = try play_rounds(mut v)
+    if done.is_none() { "an error" } else { problem(v) }
+}
+
+/// play_rounds attaches a viewer and lets it take some turns.
+priv fn play_rounds(mut v: Viewer) fails { DemoError, dolly_replay.stream.StreamError } {
+    attach(mut v)?
+    for round in 0u32..4 { take_turn(mut v, round)? }
+}
+
+test "a session keeps the index when the caller gives it up" {
+    // The session has the only share.
+    let file = sample()?
+    let index = index_of(mut file)?
+    let opened: Option<Viewer> = try open_viewer(index, file, LiveOptions { idle_ticks: 8 })
+    dolly_replay.index.release_shared(move index)
+    let .Some(viewer) = opened else { fail DemoError.NoStub }
+    defer close_viewer(move viewer)
+    assert viewer.session.live.index.strong_count() == 1
+
+    // It plays as before.
+    assert play_some(mut viewer) == "" && viewer.client.check.checked == 60
+}
+
+test "a session that cannot start gives up its share" {
+    // The history must exceed the lead.
+    let file = sample()?
+    let index = index_of(mut file)?
+    defer dolly_replay.index.release_shared(move index)
+    let options = dolly_replay.stream.Options { lead: 8, history: 8 }
+    let info = dolly_replay.ipc.RingInfo { tick_interval: 0.015625, total_ticks: LAST, server_pid: 1, stub_base: 64000, stub_name: "a", replay_name: "b" }
+    let ring = dolly_replay.ipc.SharedRing.create(dolly_replay.ipc.PlainMemory.new(dolly_replay.ipc.size_for(4096)), 4096, info)?
+    let stub = dolly_replay.stream.Stub { base: 64000, idle_ticks: 8 }
+    let live = Live.new(index, file.clone(), LiveOptions { idle_ticks: 8 })?
+    let started = try start(move live, ring, stub, options)
+
+    // The source is gone with it.
+    let is_refused = match move started {
+        .Ok(session) => {
+            session.release()
+            false
+        },
+        .Err(error) => error == dolly_replay.stream.StreamError.BadOptions,
+    }
+    assert is_refused && index.strong_count() == 1
+}
+
+/// start returns a session for a stream of the sample.
+priv fn start(
+    move live: Live<dolly_replay.index.ReplayBytes>, move ring: dolly_replay.ipc.SharedRing<dolly_replay.ipc.PlainMemory>, move stub: dolly_replay.stream.Stub,
+    options: dolly_replay.stream.Options,
+) -> dolly_replay.stream.Session<Snapshot, Live<dolly_replay.index.ReplayBytes>, dolly_replay.ipc.SharedRing<dolly_replay.ipc.PlainMemory>>
+    fails { dolly_replay.stream.StreamError } {
+    dolly_replay.stream.Session.new(move live, ring, stub, options)?
+}
