@@ -331,7 +331,7 @@ save_preview (exr_context_t ctxt, const exr_attribute_t* a)
 
     sizes[0] = a->preview->width;
     sizes[1] = a->preview->height;
-    prevsize = 4 * sizes[0] * sizes[1];
+    prevsize = (size_t) 4 * (size_t) sizes[0] * (size_t) sizes[1];
 
     rv = save_attr_sz (ctxt, sizeof (uint32_t) * 2 + prevsize);
 

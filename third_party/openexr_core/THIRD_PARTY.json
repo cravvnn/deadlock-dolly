@@ -5,5 +5,8 @@
   "source_url": "https://github.com/AcademySoftwareFoundation/openexr",
   "release_url": "https://github.com/AcademySoftwareFoundation/openexr/releases/tag/v3.3.17",
   "source_checkout_commit": "2cdbd334eb3ba03a4062315ab4ff33e3dbdc0efb",
-  "notes": "Unmodified pure-C OpenEXRCore v3.3.17 sources vendored with minimal static config headers for scene-linear HDR, multi-part AOV, ZIP16/PIZ, and tiled EXR output."
+  "notes": "Pure-C OpenEXRCore v3.3.17 sources vendored with minimal static config headers for scene-linear HDR, multi-part AOV, ZIP16/PIZ, and tiled EXR output.",
+  "local_patches": [
+    "src/preview.c:65, src/write_header.c:334, src/parse_header.c:822,852: widen 32-bit preview byte-count multiplications to 64-bit size_t/uint64_t before widening assignment (clears CodeQL cpp/integer-multiplication-cast-to-long alerts #31-#34)."
+  ]
 }

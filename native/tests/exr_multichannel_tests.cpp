@@ -224,7 +224,7 @@ int test_tiled_streaming_exr(const fs::path& dir) {
             const std::uint32_t y0 = ty * TH;
             const std::uint32_t cw = std::min(TW, W - x0);
             const std::uint32_t ch = std::min(TH, H - y0);
-            std::vector<std::uint16_t> buf(cw * ch * 3);
+            std::vector<std::uint16_t> buf(static_cast<std::size_t>(cw) * ch * 3u);
             for (std::uint32_t ly = 0; ly < ch; ++ly) {
                 for (std::uint32_t lx = 0; lx < cw; ++lx) {
                     const std::size_t idx = (static_cast<std::size_t>(ly) * cw + lx) * 3;
