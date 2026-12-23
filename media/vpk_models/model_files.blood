@@ -1,0 +1,56 @@
+namespace dolly_media.vpk_models
+
+/// MODS_FILE is the name of the file that says which mods the saved list describes.
+pub const MODS_FILE: str = ".mods_sig"
+
+/// saved_text reads a text file from a folder. A missing file counts as empty.
+priv fn saved_text(folder: str, name: str) -> str needs { std.sys.Fs } {
+    let text: Option<str> = try std.sys.Fs.read_text(std.path.join(folder, name))
+    text ?? ""
+}
+
+/// read_model_index reads the saved list from a folder. It returns none if there is no usable one.
+pub fn read_model_index(folder: str) -> Option<ModelCatalog> needs { std.sys.Fs } { ModelCatalog.from_index(saved_text(folder, MODEL_INDEX)) }
+
+/// read_model_favorites reads the person's changes from a folder. A missing file counts as no changes.
+pub fn read_model_favorites(folder: str) -> ModelFavorites needs { std.sys.Fs } { ModelFavorites.from_json(saved_text(folder, FAVORITE_FILE)) }
+
+/// load_models returns the models of the game and its mods. It reads the archives only if the game or a mod changed since the list
+/// in `folder` was saved, or if `is_forced` is true. It saves the list again when it changes.
+pub fn load_models(
+    archive: dolly_media.vpk_particles.StockArchive, mods: GameMods, folder: str, is_forced: bool,
+) -> ModelCatalog needs { std.sys.Fs } fails { dolly_media.vpk_particles.CatalogError } {
+    // Use the saved list if nothing has changed.
+    let favorites = read_model_favorites(folder)
+    let is_known = std.text.trim(saved_text(folder, MODS_FILE)) == mods.signature
+    if !is_forced && is_known {
+        if read_model_index(folder) is .Some(saved) {
+            if saved.archive.is_same(archive) {
+                if favorites.mark(mut saved) { dolly_media.vpk_particles.save_list(folder, MODEL_INDEX, saved.to_index())? }
+                return saved
+            }
+        }
+    }
+
+    // Make a new one. The mods are saved last, so a failure before that leads to another new list.
+    let catalog = ModelCatalog.scan(archive, mods)?
+    let _ = favorites.mark(mut catalog)
+    dolly_media.vpk_particles.save_list(folder, MODEL_INDEX, catalog.to_index())?
+    if !is_known { dolly_media.vpk_particles.save_list(folder, MODS_FILE, mods.signature)? }
+    catalog
+}
+
+/// toggle_model_favorite gives a model a star or takes it away, and returns whether it has one now.
+/// It changes two files, so call it for one model at a time.
+pub fn toggle_model_favorite(folder: str, path: str) -> bool needs { std.sys.Fs } fails { ModelError, dolly_media.vpk_particles.CatalogError } {
+    // Find the model.
+    let .Some(catalog) = read_model_index(folder) else { fail ModelError.NoList }
+    if !catalog.rows.any({ row => row.path == path }) { fail ModelError.UnknownModel }
+
+    // Save the change first, because the list can be made again from it.
+    let favorites = read_model_favorites(folder)
+    let is_favorite = favorites.toggle(path)
+    dolly_media.vpk_particles.save_list(folder, FAVORITE_FILE, favorites.to_json())?
+    if favorites.mark(mut catalog) { dolly_media.vpk_particles.save_list(folder, MODEL_INDEX, catalog.to_index())? }
+    is_favorite
+}

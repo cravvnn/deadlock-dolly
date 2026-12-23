@@ -1,0 +1,108 @@
+namespace dolly_media.blender
+
+/// MAX_OUTPUT_CHARACTERS is how much of Blender's output an error shows.
+priv const MAX_OUTPUT_CHARACTERS: u64 = 2500
+
+/// BlenderJob is one run of Dolly's script in Blender. The caller starts Blender with the arguments and waits for it.
+@derive(Eq)
+pub struct BlenderJob {
+    /// folder is an empty folder for the files of this run. The caller removes it after the run.
+    pub folder: str,
+    /// output is the Blender scene to write.
+    pub output: str,
+}
+
+/// BlenderResult is what Blender made.
+@derive(Eq)
+pub struct BlenderResult {
+    /// output is the Blender scene.
+    pub output: str,
+    /// version is the version of Blender that wrote it.
+    pub version: BlenderVersion,
+    /// engine is the engine that the script set, in Blender's words.
+    pub engine: str,
+    /// heroes is the number of characters.
+    pub heroes: i64,
+    /// props is the number of things.
+    pub props: i64,
+    /// lights is the number of lamps.
+    pub lights: i64,
+    /// map_objects is the number of map pieces that the camera sees.
+    pub map_objects: i64,
+    /// shell_objects is the number of map pieces around them.
+    pub shell_objects: i64,
+    /// copied_files is the number of map files that the script copied.
+    pub copied_files: i64,
+    /// frame_start is the first frame.
+    pub frame_start: i64,
+    /// frame_end is the last frame.
+    pub frame_end: i64,
+    /// seconds is how long the script ran.
+    pub seconds: f64,
+    /// audit holds the script's checks of the scene against the game.
+    pub audit: std.json.Value,
+}
+
+/// manifest_path returns the file that the script reads.
+priv fn BlenderJob.manifest_path(job: BlenderJob) -> str { std.path.join(job.folder, "scene_manifest.json") }
+
+/// report_path returns the file that the script writes.
+priv fn BlenderJob.report_path(job: BlenderJob) -> str { std.path.join(job.folder, "scene_report.json") }
+
+/// prepare writes the file that the script reads and creates the folder of the scene. `files` maps each model to its GLB file.
+pub fn BlenderJob.prepare(
+    job: BlenderJob, scene: BlenderScene, map: MapScene, files: Map<str, str>,
+) needs { std.sys.Fs } fails { BlenderError } {
+    let manifest = scene.to_json(map, files, job.output, job.report_path())
+    try {
+        std.sys.Fs.make_dir_all(std.path.parent(job.output) ?? ".")?
+        std.sys.Fs.write(job.manifest_path(), std.bytes.of_str(std.json.encode(manifest)))?
+    } catch { std.sys.IoError { .. } => fail BlenderError.File { path: job.manifest_path() } }
+}
+
+/// arguments returns the arguments for Blender, given the path of Dolly's script.
+pub fn BlenderJob.arguments(job: BlenderJob, script: str) -> Vec<str> {
+    ["--background", "--factory-startup", "--python-exit-code", "1", "--python", script.clone(), "--", job.manifest_path()]
+}
+
+/// finish reads what Blender made. `errors` and `output` are the two streams that Blender wrote.
+pub fn BlenderJob.finish(
+    job: BlenderJob, version: BlenderVersion, exit_code: i64, errors: str, output: str,
+) -> BlenderResult needs { std.sys.Fs } fails { BlenderError } {
+    // The script writes the report last.
+    let report: Option<str> = try std.sys.Fs.read_text(job.report_path())
+    let parsed: Option<std.json.Value> = try std.json.Value.parse(report ?? "")
+    let has_scene = dolly_media.vpk_particles.file_stat(job.output).is_some()
+    let .Some(value) = parsed else { fail BlenderError.Failed { exit_code, output: last_characters("$errors\n$output") } }
+    if exit_code != 0 || !has_scene { fail BlenderError.Failed { exit_code, output: last_characters("$errors\n$output") } }
+
+    // Read the numbers.
+    let written: Vec<f64> = if value.get_view("blender_version") is .Some(member) { numbers_at(member) ?? [] } else { [] }
+    let used = if written.len() < 3 { version } else {
+        BlenderVersion { major: written[0].to_u32(), minor: written[1].to_u32(), patch: written[2].to_u32() }
+    }
+    let engine = if value.get_view("render_engine") is .Some(member) { member.as_str() ?? "" } else { "" }
+    let audit = value.get("parity_audit") ?? std.json.Value.Null
+    BlenderResult {
+        output: job.output.clone(), version: used, engine, heroes: count_at(value, "heroes"), props: count_at(value, "props"),
+        lights: count_at(value, "lights"), map_objects: count_at(value, "map_ring1_objects"),
+        shell_objects: count_at(value, "map_ring2_shadow_shell_objects"), copied_files: count_at(value, "copied_map_assets"),
+        frame_start: count_at(value, "frame_start"), frame_end: count_at(value, "frame_end"), seconds: number_at(value, "seconds"), audit,
+    }
+}
+
+/// number_at returns a member that holds a number, or zero.
+priv fn number_at(value: std.json.Value, name: str) -> f64 { if value.get_view(name) is .Some(member) { member.as_f64() ?? 0.0 } else { 0.0 } }
+
+/// count_at returns a member that holds a whole number, or zero.
+priv fn count_at(value: std.json.Value, name: str) -> i64 { number_at(value, name).to_i64() }
+
+/// last_characters returns the end of a program's output.
+priv fn last_characters(text: str) -> str {
+    let start = text.len()
+    for _ in 0..MAX_OUTPUT_CHARACTERS {
+        if start == 0 { break }
+        start = text.floor_char_boundary(start - 1)
+    }
+    std.text.trim(text[start..])
+}

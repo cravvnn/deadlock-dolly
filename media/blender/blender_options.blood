@@ -1,0 +1,93 @@
+namespace dolly_media.blender
+
+/// RenderEngine is the part of Blender that draws the scene.
+@derive(Copy, Eq)
+pub enum RenderEngine {
+    /// Eevee draws fast.
+    Eevee,
+    /// Cycles follows the light and draws slowly.
+    Cycles,
+}
+
+/// MapMode says how much of the map to export.
+@derive(Copy, Eq)
+pub enum MapMode {
+    /// StrictFrustum exports the triangles that the camera sees.
+    StrictFrustum,
+    /// FullWithShell exports the pieces that the camera sees and, for shadows, those around it.
+    FullWithShell,
+    /// VisibleOnly exports the pieces that the camera sees.
+    VisibleOnly,
+    /// FullUnsliced exports the whole map.
+    FullUnsliced,
+    /// NoMap exports no map.
+    NoMap,
+}
+
+/// MapVariant is the version of the map to export.
+@derive(Copy, Eq)
+pub enum MapVariant {
+    /// Current is the map in the game.
+    Current,
+    /// Classic is the map before the winter, without snow.
+    Classic,
+}
+
+/// BlenderOptions are the choices in the Export to Blender dialog.
+@derive(Eq)
+pub struct BlenderOptions {
+    /// engine draws the scene.
+    pub engine: RenderEngine = .Eevee,
+    /// map_mode says how much of the map to export.
+    pub map_mode: MapMode = .StrictFrustum,
+    /// map_variant is the version of the map.
+    pub map_variant: MapVariant = .Current,
+    /// map_name is the name of the map. Empty text means Midtown.
+    pub map_name: str = "",
+    /// lightmap_max_size is the largest side of a light texture in pixels. Zero keeps the size.
+    pub lightmap_max_size: u32 = 0,
+    /// texture_max_size is the largest side of a map texture in pixels. Zero keeps the size.
+    pub texture_max_size: u32 = 1024,
+    /// fps is the number of frames in a second.
+    pub fps: f64 = 60.0,
+    /// width is the width of the picture in pixels.
+    pub width: u32 = 1920,
+    /// height is the height of the picture in pixels.
+    pub height: u32 = 1080,
+    /// preview_path is where Blender also writes a test picture. Empty text means no picture.
+    pub preview_path: str = "",
+    /// preview_samples is how many light paths each pixel of the test picture gets.
+    pub preview_samples: u32 = 32,
+}
+
+/// id returns the name of an engine for Dolly's script.
+pub fn RenderEngine.id(engine: RenderEngine) -> str { if engine == .Eevee { "eevee" } else { "cycles" } }
+
+/// id returns the name of a map's version in file names.
+pub fn MapVariant.id(variant: MapVariant) -> str { if variant == .Current { "current" } else { "classic_no_snow" } }
+
+/// file_stem returns the file name in a path, without the text after its last dot.
+priv fn file_stem(path: str) -> str {
+    // Take the last part of the path.
+    let parts: Vec<str> = [part.clone() for part in std.text.split(path.replace("\\", "/"), "/") if !part.is_empty() && part != "."]
+    if parts.is_empty() { return "" }
+    let name = parts[parts.len() - 1].clone()
+    let dot = std.text.rfind(name, ".") ?? 0
+    if dot > 0 { name[..dot].clone() } else { name }
+}
+
+/// map_slug returns the name of the exported map.
+pub fn BlenderOptions.map_slug(options: BlenderOptions) -> str {
+    let stem = file_stem(options.map_name)
+    if stem.is_empty() { "dl_midtown" } else { stem }
+}
+
+/// scene_path returns a path with the ending of a Blender scene.
+pub fn scene_path(path: str) -> str {
+    // Keep a name that already ends right.
+    let name = std.path.file_name(path) ?? ""
+    if std.text.lower(name).ends_with(".blend") && name.len() > 6 { return path.clone() }
+    let dot = std.text.rfind(name, ".") ?? 0
+    let kept = if dot > 0 { path.len() - name.len() + dot } else { path.len() }
+    "${path[..kept]}.blend"
+}

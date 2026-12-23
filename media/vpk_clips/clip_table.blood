@@ -1,0 +1,43 @@
+namespace dolly_media.vpk_clips
+
+/// VARIANT_MARK marks a clip that the game made from another clip.
+priv const VARIANT_MARK: str = ".vnmclip+non_additive"
+
+/// CLIP_ENDING ends the path of a compiled clip.
+priv const CLIP_ENDING: str = ".vnmclip_c"
+
+/// MAX_CLIPS is the largest number of clips in the game's archive.
+priv const MAX_CLIPS: u64 = 1000000
+
+/// clip_id returns the number that the game uses for a clip, given its path in plain letters. Case does not matter.
+pub fn clip_id(path: str) -> u32 { std.hash.fnv1a32(std.bytes.of_str(std.text.lower(path))) }
+
+/// clip_table maps the number of each clip to its path in lower case. A clip made from another one counts only if that one is missing.
+pub fn clip_table(paths: [str]) -> Map<u32, str> {
+    // List the other clips first. The first clip with a number counts.
+    let table: Map<u32, str> = Map.new<u32, str>()
+    let known: Set<str> = Set.new<str>()
+    let variants: Vec<str> = []
+    for path in paths {
+        let name = std.text.lower(path)
+        if !name.ends_with(CLIP_ENDING) || name.len() != std.text.skip_bytes(name, 0, { b => b < 0x80 }) { continue }
+        if name.contains(VARIANT_MARK) { variants.push(name) } else if !table.contains(clip_id(name)) {
+            let _ = known.insert(name.clone())
+            table.insert(clip_id(name), name)
+        }
+    }
+
+    // Add what is missing.
+    for name in variants {
+        let base = "${name[..name.find(VARIANT_MARK) ?? 0]}${CLIP_ENDING}"
+        if !known.contains(base) && !table.contains(clip_id(name)) { table.insert(clip_id(name), name.clone()) }
+    }
+    table
+}
+
+/// read_clip_table lists the clips in the game's archive.
+pub fn read_clip_table(
+    archive: dolly_media.vpk_particles.StockArchive,
+) -> Map<u32, str> needs { std.sys.Fs } fails { dolly_media.vpk_particles.CatalogError } {
+    clip_table(archive.list(dolly_media.vpk_particles.NameFilter { folders: [""], extensions: ["vnmclip_c"], limit: MAX_CLIPS })?)
+}

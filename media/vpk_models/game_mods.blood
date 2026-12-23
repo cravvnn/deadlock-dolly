@@ -1,0 +1,256 @@
+namespace dolly_media.vpk_models
+
+/// SESSION_START starts the name of a folder that Dolly itself adds to the game while it runs.
+priv const SESSION_START: str = "citadel_dolly_"
+
+/// MAX_LABEL_BYTES is the longest name of a mod.
+priv const MAX_LABEL_BYTES: u64 = 64
+
+/// ModChoice says which mods count.
+@derive(Eq)
+pub enum ModChoice {
+    /// Off uses only the game's own files.
+    Off,
+    /// Installed uses the mods that the game loads.
+    Installed,
+    /// Folders uses only the mods in some folders, given as the game's settings name them.
+    Folders(Vec<str>),
+}
+
+/// LooseFile is a file that a mod does not keep in an archive.
+@derive(Eq)
+pub struct LooseFile {
+    /// path is where the game finds it.
+    pub path: str,
+    /// file is where it lies on disk.
+    pub file: str,
+    /// folder is the folder of the mod.
+    pub folder: str,
+}
+
+/// GameMods are the mods of a game at one moment.
+@derive(Eq)
+pub struct GameMods {
+    /// folders are the folders with mods. The game prefers the last one.
+    pub folders: Vec<str> = [],
+    /// archives are the archives of the mods. The game prefers the last one.
+    pub archives: Vec<str> = [],
+    /// models are the models that are not in an archive.
+    pub models: Vec<LooseFile> = [],
+    /// signature changes when a mod is added, changed or removed. Without mods it is empty.
+    pub signature: str = "",
+}
+
+/// find looks for the mods of a game, given its archive.
+pub fn GameMods.find(archive: str, choice: ModChoice) -> GameMods needs { std.sys.Fs } {
+    // The game prefers the first folder in its settings.
+    if choice is .Off { return GameMods { signature: "vanilla|shadow2" } }
+    let folders = mod_folders(archive, choice)
+    folders.reverse()
+    let mods = GameMods { folders }
+    for folder in mods.folders {
+        for path in mod_archives(folder) { if !mods.archives.contains(path) { mods.archives.push(path.clone()) } }
+        for path in files_below(folder, "models", [".vmdl_c"]) {
+            if mods.models.len() == MAX_MODELS { break }
+            if !is_short(path) || is_stock_copy(path) { continue }
+            mods.models.push(LooseFile { file: std.path.join(folder, path), path: path.clone(), folder: folder.clone() })
+        }
+    }
+
+    // Describe every file.
+    if mods.archives.is_empty() && mods.models.is_empty() { return mods }
+    let text = ""
+    for path in mods.archives { text.push(file_line("vpk", path)) }
+    for model in mods.models { text.push(file_line("loose|${model.path}", model.file)) }
+    mods.signature = "${std.enc.hex_str(std.crypto.sha1(std.bytes.of_str(text)))[..16]}|shadow2"
+    mods
+}
+
+/// file_line describes the state of a file. It returns empty text if the file is gone.
+priv fn file_line(kind: str, path: str) -> str needs { std.sys.Fs } {
+    let .Some(stat) = dolly_media.vpk_particles.file_stat(path) else { return "" }
+    "$kind|${resolved(path) ?? path}|${stat.len}|${stat.modified.ns}\n"
+}
+
+/// resolved returns a path without links, or none if the path cannot exist.
+priv fn resolved(path: str) -> Option<str> needs { std.sys.Fs } { (try std.sys.Fs.resolve(path)).ok() }
+
+/// kind_of returns what lies at a path. It does not follow a link.
+priv fn kind_of(path: str) -> Option<std.sys.FileKind> needs { std.sys.Fs } {
+    let stat = try std.sys.Fs.stat(path)
+    if stat is .Ok(found) { .Some(found.kind) } else { .None }
+}
+
+/// mod_folders returns the folders with mods. The game prefers the first one.
+priv fn mod_folders(archive: str, choice: ModChoice) -> Vec<str> needs { std.sys.Fs } {
+    // The names count from the folder of the game or from the folder of the archive.
+    let own = std.path.parent(archive) ?? "."
+    let game = std.path.parent(own) ?? "."
+    let settings = try std.sys.Fs.read(std.path.join(own, "gameinfo.gi"))
+    let names: Vec<str> = match choice {
+        .Folders(folders) => folders.clone(),
+        _ => if settings is .Ok(bytes) { search_paths(std.text.from_utf8_lossy(bytes)) } else { ["|gameinfo_path|addons"] },
+    }
+
+    // Leave out the game itself, Dolly's own folders and repeats.
+    let folders: Vec<str> = []
+    let own_folder = resolved(own) ?? own
+    let game_folder = resolved(game) ?? game
+    for name in names {
+        let .Some(place) = mod_place(name, own, game) else { continue }
+        let .Some(folder) = resolved(place) else { continue }
+        let is_session = has_start(folder, "${if game_folder == "/" { "" } else { game_folder }}/${SESSION_START}")
+        let is_known = folders.any({ known => std.text.lower(known) == std.text.lower(folder) })
+        if folder != own_folder && !is_session && !is_known && kind_of(folder) == .Some(.Dir) { folders.push(folder) }
+    }
+    folders
+}
+
+/// mod_place returns where a folder in the game's settings lies. It returns none for the game's own folders and those of Dolly.
+priv fn mod_place(name: str, own: str, game: str) -> Option<str> {
+    // Skip the known folders.
+    let path = std.text.trim(name).replace("\\", "/")
+    let key = std.text.trim_bytes(std.text.lower(path), { b => b == '/' })
+    if path.is_empty() || path.contains("*") || key.starts_with(SESSION_START) { return .None }
+    if ["citadel", "citadel_lv", "core", "|gameinfo_path|."].any({ known => known == key }) { return .None }
+
+    // A mark stands for the folder with the settings.
+    let mark = "|gameinfo_path|"
+    if !key.starts_with(mark) { return .Some(std.path.join(game, path)) }
+    if !has_start(path, mark) { return .None }
+    let below = path[std.text.skip_bytes(path, mark.len(), { b => b == '/' })..].clone()
+    if below.is_empty() || below == "." { .None } else { .Some(std.path.join(own, below)) }
+}
+
+/// search_paths returns the folders in the "SearchPaths" part of the game's settings.
+priv fn search_paths(text: str) -> Vec<str> {
+    let found: Vec<str> = []
+    let is_inside = false
+    for line in std.text.split(text.replace("\r", "\n"), "\n") {
+        // Find the part and its end.
+        let words = std.text.trim(line)
+        if !is_inside {
+            is_inside = has_start(words, "searchpaths")
+            continue
+        }
+        if words.starts_with("}") { break }
+        if words.starts_with("//") { continue }
+
+        // Read a line such as: Game "citadel/addons" // comment
+        let start: u64 = if has_start(words, "game") { 4 } else if has_start(words, "mod") { 3 } else { continue }
+        if search_path(words[start..]) is .Some(path) { found.push(path) }
+    }
+    found
+}
+
+/// search_path returns the folder in the part of a line after "Game" or "Mod". Spaces separate them, and quotes can surround the folder.
+priv fn search_path(text: str) -> Option<str> {
+    // Find the first character.
+    let start = std.text.skip_bytes(text, 0, { b => b == ' ' || (b >= 0x09 && b <= 0x0D) })
+    if start == 0 || start == text.len() { return .None }
+    if text.byte(start) == '"' { start += 1 }
+    let first = if start < text.len() { text.byte(start) } else { ' ' }
+    if first == '"' || first == '/' || first == ' ' || (first >= 0x09 && first <= 0x0D) { return .None }
+
+    // The folder ends where only a quote, spaces and a comment follow.
+    for end in start + 1..text.len() + 1 {
+        if !text.is_char_boundary(end) { continue }
+        let has_quote = end < text.len() && text.byte(end) == '"'
+        let rest = std.text.trim(text[if has_quote { end + 1 } else { end }..])
+        if rest.is_empty() || rest.starts_with("//") { return .Some(text[start..end].clone()) }
+        if has_quote { return .None }
+    }
+    .None
+}
+
+/// mod_archives returns the archives in a folder. The game prefers the last one. Numbers in the names count by their value.
+priv fn mod_archives(folder: str) -> Vec<str> needs { std.sys.Fs } {
+    // The parts of a larger archive end with three digits.
+    let entries = try std.sys.Fs.list(folder)
+    let .Ok(files) = entries else { return [] }
+    let names: Vec<str> = []
+    for entry in files {
+        let name = std.text.lower(entry.name)
+        if !name.ends_with(".vpk") || (is_archive_part(name) && !name.ends_with("_dir.vpk")) { continue }
+        if dolly_media.vpk_particles.file_stat(std.path.join(folder, entry.name)).is_some() { names.push(entry.name.clone()) }
+    }
+    names.sort_by({ a, b => compare_names(std.text.lower(a), std.text.lower(b)).then(a.cmp(b)) })
+    [std.path.join(folder, name) for name in names]
+}
+
+/// has_list says whether an archive has a list of files. Dolly cannot read the others, but notices when they change.
+priv fn has_list(path: str) -> bool { has_end(path, "_dir.vpk") }
+
+/// is_archive_part says whether a name ends like "_012.vpk".
+priv fn is_archive_part(name: str) -> bool {
+    if name.len() < 8 { return false }
+    let start = name.len() - 8
+    name.byte(start) == '_' && std.text.skip_bytes(name, start + 1, { b => std.text.is_ascii_digit(b) }) == name.len() - 4
+}
+
+/// compare_names orders two names by turns of text and whole numbers.
+priv fn compare_names(a: str, b: str) -> Ordering {
+    let (at_a, at_b, is_number) = (0u64, 0u64, false)
+    while at_a < a.len() || at_b < b.len() {
+        // Take the next text or number of each name.
+        let end_a = run_end(a, at_a, is_number)
+        let end_b = run_end(b, at_b, is_number)
+        let (from_a, from_b) = (at_a, at_b)
+        if is_number {
+            from_a = std.text.skip_bytes(a[..end_a], at_a, { c => c == '0' })
+            from_b = std.text.skip_bytes(b[..end_b], at_b, { c => c == '0' })
+        }
+
+        // A number with more digits is larger. A name that ends before a number comes first.
+        let order = if is_number && (end_a == at_a) != (end_b == at_b) { end_a.cmp(at_a).then(at_b.cmp(end_b)) } else if is_number {
+            (end_a - from_a).cmp(end_b - from_b)
+        } else { Ordering.Equal }
+        order = order.then(a[from_a..end_a].cmp(b[from_b..end_b]))
+        if order != .Equal { return order }
+        at_a = end_a
+        at_b = end_b
+        is_number = !is_number
+    }
+    .Equal
+}
+
+/// run_end returns where the digits, or the characters without digits, that start at a place end.
+priv fn run_end(text: str, start: u64, is_number: bool) -> u64 { std.text.skip_bytes(text, start, { b => std.text.is_ascii_digit(b) == is_number }) }
+
+/// files_below returns the files with one of some endings below a folder of a mod, relative to the mod and sorted in any case.
+/// It does not follow links.
+priv fn files_below(mod_folder: str, folder: str, endings: [str]) -> Vec<str> needs { std.sys.Fs } {
+    // Look into one folder after another.
+    let found: Vec<str> = []
+    let open: Vec<str> = [folder.clone()]
+    if kind_of(std.path.join(mod_folder, folder)) != .Some(.Dir) { return found }
+    while (try open.pop()).ok() is .Some(next) {
+        let entries = try std.sys.Fs.list(std.path.join(mod_folder, next))
+        let .Ok(files) = entries else { continue }
+        for entry in files {
+            let path = "$next/${entry.name}"
+            if entry.kind == .Dir { open.push(path) } else if entry.kind == .File && endings.any({ ending => has_end(path, ending) }) { found.push(path) }
+        }
+    }
+    found.sort_by({ a, b => std.text.lower(a).cmp(std.text.lower(b)).then(a.cmp(b)) })
+    found
+}
+
+/// mod_label returns the name to show for a mod, given its folder. A folder named only "addons" gives the other name.
+priv fn mod_label(folder: str, other: str) -> str {
+    // The rest of the name follows "addons_".
+    let name = std.text.trim(std.path.file_name(folder) ?? "")
+    if (has_start(name, "addons_") || has_start(name, "addons-")) && name.len() > 7 { name = name[7..].clone() }
+    if name.is_empty() || std.text.eq_ignore_ascii_case(name, "addons") { name = other.clone() }
+
+    // Shorten it.
+    if name.len() <= MAX_LABEL_BYTES { name } else { std.text.trim_end(name[..name.floor_char_boundary(MAX_LABEL_BYTES)]) }
+}
+
+/// archive_label returns the name to show for a mod, given its archive.
+priv fn archive_label(path: str) -> str {
+    let name = std.path.file_name(path) ?? ""
+    let stem = name[..name.len() - std.num.min(name.len(), 4)].clone()
+    if has_end(stem, "_dir") { stem = stem[..stem.len() - 4].clone() }
+    mod_label(std.path.parent(path) ?? "", if stem.is_empty() || std.text.eq_ignore_ascii_case(stem, "pak01") { "addons" } else { stem })
+}

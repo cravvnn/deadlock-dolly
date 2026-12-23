@@ -3,7 +3,7 @@ namespace dolly_media.vpk_sounds
 /// scan lists the sounds in the game's archive, with what the heroes say.
 pub fn SoundCatalog.scan(archive: dolly_media.vpk_particles.StockArchive) -> SoundCatalog needs { std.sys.Fs } fails { dolly_media.vpk_particles.CatalogError } {
     let folders: Vec<str> = [folder.clone() for folder in SOUND_FOLDERS]
-    let paths = archive.list(dolly_media.vpk_particles.NameFilter { folders, extension: "vsnd_c", limit: MAX_SOUNDS })?
+    let paths = archive.list(dolly_media.vpk_particles.NameFilter { folders, extensions: ["vsnd_c"], limit: MAX_SOUNDS })?
     SoundCatalog.from_paths(archive, paths, Transcripts.load(archive.path))
 }
 

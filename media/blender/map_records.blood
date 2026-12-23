@@ -1,0 +1,186 @@
+namespace dolly_media.blender
+
+/// MapLight is a lamp of the map.
+@derive(Eq)
+pub struct MapLight {
+    /// classname is the kind of the lamp in the map's files, such as "light_omni2".
+    pub classname: str,
+    /// origin is its place.
+    pub origin: [f64; 3],
+    /// angles are its pitch, yaw and roll in degrees.
+    pub angles: [f64; 3],
+    /// color holds red, green and blue from 0 to 1.
+    pub color: [f64; 3],
+    /// brightness is the strength in the map's files.
+    pub brightness: f64,
+    /// lumens is the amount of light.
+    pub lumens: f64,
+    /// range_u is how far it shines, in the game's units.
+    pub range_u: f64,
+    /// outer_angle is the width of its cone in degrees.
+    pub outer_angle: f64,
+    /// casts_shadows says whether things block its light.
+    pub casts_shadows: bool,
+    /// spot_blend is how soft the edge of the cone is, from 0 to 1.
+    pub spot_blend: f64 = 0.45,
+    /// size_m is the width and the height in meters.
+    pub size_m: [f64; 2] = [0.5, 0.5],
+    /// area_shape is the number of its shape in the map's files.
+    pub area_shape: i64 = 0,
+    /// direct_light is how the game adds its light: 1 for baked light and 3 for a lamp that stays on.
+    pub direct_light: i64 = 1,
+    /// fog_mode says how it lights the fog. 2 makes a visible beam.
+    pub fog_mode: i64 = 0,
+    /// fog_strength is how strongly it lights the fog.
+    pub fog_strength: f64 = 0.0,
+}
+
+/// MapFog is a box with fog in the map.
+@derive(Eq)
+pub struct MapFog {
+    /// name is its name in the map's files.
+    pub name: str,
+    /// origin is its place.
+    pub origin: [f64; 3],
+    /// angles are its pitch, yaw and roll in degrees.
+    pub angles: [f64; 3],
+    /// box_mins is the lowest corner, counted from its place.
+    pub box_mins: [f64; 3],
+    /// box_maxs is the highest corner, counted from its place.
+    pub box_maxs: [f64; 3],
+    /// strength is how thick the fog is.
+    pub strength: f64 = 0.1,
+    /// tint holds red, green and blue from 0 to 1.
+    pub tint: [f64; 3] = [1.0, 1.0, 1.0],
+    /// has_tint says whether the color counts.
+    pub has_tint: bool = false,
+    /// shape is 1 for a ball and 0 for a box.
+    pub shape: i64 = 0,
+    /// falloff is how fast the fog thins out toward the edge.
+    pub falloff: f64 = 1.0,
+}
+
+/// MapGlow is a glowing picture around a lamp.
+@derive(Eq)
+pub struct MapGlow {
+    /// effect is the file name of the effect.
+    pub effect: str,
+    /// origin is its place.
+    pub origin: [f64; 3],
+    /// tint holds red, green and blue.
+    pub tint: [f64; 3],
+    /// is_beam says whether it is a beam.
+    pub is_beam: bool = false,
+}
+
+/// MapProbe is a place whose surroundings the map's files store as a picture, for reflections.
+@derive(Eq)
+pub struct MapProbe {
+    /// index is its number in the map's files.
+    pub index: i64,
+    /// origin is its place.
+    pub origin: [f64; 3],
+    /// indoor_level is above zero inside a building.
+    pub indoor_level: i64 = 0,
+    /// picture_path is the EXR file with the picture.
+    pub picture_path: str = "",
+    /// box_mins is the lowest corner of the part of the map that uses it, counted from its place.
+    pub box_mins: [f64; 3] = [-256.0, -256.0, -256.0],
+    /// box_maxs is the highest corner of that part.
+    pub box_maxs: [f64; 3] = [256.0, 256.0, 256.0],
+    /// edge_fades are the distances over which it fades at the edges.
+    pub edge_fades: [f64; 3] = [0.0, 0.0, 0.0],
+    /// angles are the pitch, yaw and roll of the box in degrees.
+    pub angles: [f64; 3] = [0.0, 0.0, 0.0],
+}
+
+/// text_json returns a JSON string.
+priv fn text_json(text: str) -> std.json.Value { std.json.Value.Str { value: text.clone() } }
+
+/// number_json returns a JSON number.
+priv fn number_json(number: f64) -> std.json.Value { std.json.Value.from_f64(number) }
+
+/// whole_json returns a JSON number without a fraction.
+priv fn whole_json(number: i64) -> std.json.Value { std.json.Value.from_i64(number) }
+
+/// flag_json returns a JSON truth value.
+priv fn flag_json(flag: bool) -> std.json.Value { std.json.Value.Bool { value: flag } }
+
+/// list_json returns a JSON list.
+priv fn list_json(move values: Vec<std.json.Value>) -> std.json.Value { std.json.Value.List { items: values.items } }
+
+/// numbers_json returns a JSON list of numbers.
+priv fn numbers_json(numbers: [f64]) -> std.json.Value { list_json([number_json(number) for number in numbers]) }
+
+/// light_json returns a lamp for Dolly's script.
+priv fn light_json(light: MapLight) -> std.json.Value {
+    // The place, the color and the strength.
+    let out = std.json.object()
+    out.push("classname", text_json(light.classname))
+    out.push("origin", numbers_json(light.origin))
+    out.push("angles", numbers_json(light.angles))
+    out.push("color", numbers_json(light.color))
+    out.push("brightness", number_json(light.brightness))
+    out.push("lumens", number_json(light.lumens))
+    out.push("range_u", number_json(light.range_u))
+
+    // The shape.
+    out.push("outer_angle", number_json(light.outer_angle))
+    out.push("cast_shadows", flag_json(light.casts_shadows))
+    out.push("spot_blend", number_json(light.spot_blend))
+    out.push("size_m", numbers_json(light.size_m))
+    out.push("area_shape", whole_json(light.area_shape))
+
+    // The light in the fog.
+    out.push("directlight", whole_json(light.direct_light))
+    out.push("fog_mode", whole_json(light.fog_mode))
+    out.push("fog_strength", number_json(light.fog_strength))
+    out.finish()
+}
+
+/// fog_json returns a box with fog for Dolly's script.
+priv fn fog_json(fog: MapFog) -> std.json.Value {
+    // The box.
+    let out = std.json.object()
+    out.push("name", text_json(fog.name))
+    out.push("origin", numbers_json(fog.origin))
+    out.push("angles", numbers_json(fog.angles))
+    out.push("box_mins", numbers_json(fog.box_mins))
+    out.push("box_maxs", numbers_json(fog.box_maxs))
+
+    // The look.
+    out.push("fog_strength", number_json(fog.strength))
+    out.push("tint_color", numbers_json(fog.tint))
+    out.push("override_tint", flag_json(fog.has_tint))
+    out.push("shape", whole_json(fog.shape))
+    out.push("falloff_exponent", number_json(fog.falloff))
+    out.finish()
+}
+
+/// glow_json returns a glowing picture for Dolly's script.
+priv fn glow_json(glow: MapGlow) -> std.json.Value {
+    // The names are those of the map's files.
+    let out = std.json.object()
+    out.push("effect", text_json(glow.effect))
+    out.push("origin", numbers_json(glow.origin))
+    out.push("tint_color", numbers_json(glow.tint))
+    out.push("is_beam", flag_json(glow.is_beam))
+    out.finish()
+}
+
+/// probe_json returns a place with a picture for Dolly's script.
+priv fn probe_json(probe: MapProbe) -> std.json.Value {
+    // The picture.
+    let out = std.json.object()
+    out.push("array_index", whole_json(probe.index))
+    out.push("origin", numbers_json(probe.origin))
+    out.push("indoor_level", whole_json(probe.indoor_level))
+    out.push("exr_path", text_json(probe.picture_path))
+
+    // The part of the map that uses it.
+    out.push("box_mins", numbers_json(probe.box_mins))
+    out.push("box_maxs", numbers_json(probe.box_maxs))
+    out.push("edge_fade_dists", numbers_json(probe.edge_fades))
+    out.push("angles", numbers_json(probe.angles))
+    out.finish()
+}

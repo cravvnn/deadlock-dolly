@@ -113,6 +113,15 @@ test "a model gets its own muzzle flash or the generic one" {
     }
 }
 
+test "each clip has its number" {
+    let clip = "models/haze/clips/Run.vnmclip_c"
+    let variant = "models/haze/clips/run.vnmclip+non_additive_1.vnmclip_c"
+    assert clip_id("a") == 0xE40C292C && clip_id("A") == clip_id("a")
+    let table = clip_table([variant.clone(), clip.clone(), "models/é.vnmclip_c", "models/a.vmdl_c"])
+    assert table.len() == 1 && table.lookup(clip_id(clip)) == .Some(std.text.lower(clip))
+    assert clip_table([variant.clone()]).lookup(clip_id(variant)) == .Some(variant)
+}
+
 test "a path tells whether an effect belongs at the muzzle" {
     for path in [GENERIC_FLASH, "${GENERIC_FLASH}_c", "particles\\weapon_fx\\haze\\haze_muzzle_flash.vpcf", "particles/abilities/haze/haze_shoot_glow.vpcf"] {
         assert is_muzzle_flash(path)

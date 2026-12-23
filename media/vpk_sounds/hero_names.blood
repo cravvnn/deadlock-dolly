@@ -1,7 +1,7 @@
 namespace dolly_media.vpk_sounds
 
-/// HERO_NAMES maps the names of the game's folders to the names to show.
-priv const HERO_NAMES: [(str, str); 71] = [
+/// HERO_NAMES maps the names that the game's files use for the heroes to the names to show.
+pub const HERO_NAMES: [(str, str); 63] = [
     ("abrams", "Abrams"), ("archer", "Grey Talon"), ("astro", "Holliday"), ("bebop", "Bebop"), ("bookworm", "Paige"), ("chrono", "Paradox"),
     ("digger", "Mo & Krill"), ("doorman", "The Doorman"), ("drifter", "Drifter"), ("dynamo", "Dynamo"), ("familiar", "Rem"),
     ("familiar_wip", "Rem (WIP)"), ("fencer", "Apollo"), ("frank", "Victor"), ("geist", "Lady Geist"), ("gigawatt", "Seven"),
@@ -13,9 +13,13 @@ priv const HERO_NAMES: [(str, str); 71] = [
     ("atlas_detective", "Abrams Detective"), ("baba", "Baba"), ("chessmaster", "Solomon"), ("deadpack", "Deadman Danny"), ("engineer", "McGinnis"),
     ("forge", "McGinnis"), ("frank_basebody", "Victor Basebody"), ("ghost", "Lady Geist"), ("krill", "Mo & Krill"), ("nurse", "Nurse Harrow"),
     ("operative", "Raven"), ("orion", "Grey Talon"), ("prof_dynamo", "Prof. Dynamo"), ("ratking", "Rat King"), ("slork", "Fathom"),
-    ("synth", "Pocket"), ("tengu", "Ivy"), ("wrecker", "Wrecker"), ("yakuza", "The Boss"), ("announcer", "Announcer"),
-    ("female_patron", "Sapphire Patron"), ("male_patron", "Amber Patron"), ("patron", "Patron"), ("shopkeeper", "Curiosity Shop"),
-    ("mokrill", "Mo & Krill"), ("neutral_gremlin", "Neutral Gremlin"), ("skyrunner", "Skyrunner"),
+    ("synth", "Pocket"), ("tengu", "Ivy"), ("wrecker", "Wrecker"), ("yakuza", "The Boss"),
+]
+
+/// OTHER_NAMES maps the other folders of the game's sounds to the names to show.
+priv const OTHER_NAMES: [(str, str); 8] = [
+    ("announcer", "Announcer"), ("female_patron", "Sapphire Patron"), ("male_patron", "Amber Patron"), ("patron", "Patron"),
+    ("shopkeeper", "Curiosity Shop"), ("mokrill", "Mo & Krill"), ("neutral_gremlin", "Neutral Gremlin"), ("skyrunner", "Skyrunner"),
 ]
 
 /// hero_name returns the name to show for a folder of the game's sounds.
@@ -24,6 +28,7 @@ pub fn hero_name(key: str) -> str {
     let folder = std.text.lower(std.text.trim(key))
     if folder.is_empty() { return "General" }
     for (known, name) in HERO_NAMES { if known == folder { return name.clone() } }
+    for (known, name) in OTHER_NAMES { if known == folder { return name.clone() } }
 
     // Turn any other folder into words.
     title_text(folder.replace("_", " "))

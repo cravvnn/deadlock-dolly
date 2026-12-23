@@ -1,0 +1,115 @@
+namespace dolly_media.blender
+
+/// SceneLamp is a lamp that the person placed on the stage.
+@derive(Copy, Eq)
+pub enum SceneLamp {
+    /// Omni shines in every direction.
+    Omni,
+    /// Spot shines in a cone.
+    Spot,
+    /// Directional shines in one direction from far away.
+    Directional,
+    /// Ortho shines in one direction through a box.
+    Ortho,
+    /// Barn shines from a surface.
+    Barn,
+}
+
+/// SceneKind says what an object on the stage is.
+@derive(Copy, Eq)
+pub enum SceneKind {
+    /// Model is a character or a thing.
+    Model,
+    /// Lamp shines.
+    Lamp {
+        /// kind is the kind of the lamp.
+        kind: SceneLamp,
+        /// color holds red, green and blue from 0 to 1.
+        color: [f64; 3],
+        /// intensity is its strength.
+        intensity: f64,
+        /// outer_cone is the half angle at which a cone ends, in degrees.
+        outer_cone: f64,
+    },
+    /// Smoke is smoke or fog. The export leaves it out.
+    Smoke,
+}
+
+/// SceneObject is an object on the stage.
+@derive(Eq)
+pub struct SceneObject {
+    /// uid is its number, which the timeline uses.
+    pub uid: u64,
+    /// name is the name that the person gave it, or empty text.
+    pub name: str = "",
+    /// model is where the game finds its model.
+    pub model: str = "",
+    /// position is its place.
+    pub position: [f64; 3] = [0.0, 0.0, 0.0],
+    /// angles are its pitch, yaw and roll in degrees.
+    pub angles: [f64; 3] = [0.0, 0.0, 0.0],
+    /// scale is its size.
+    pub scale: f64 = 1.0,
+    /// kind says what it is.
+    pub kind: SceneKind = .Model,
+    /// pose is its own pose as the stage stores it.
+    pub pose: std.json.Value = .Null,
+}
+
+/// size_of returns the size of an object. Zero counts as one.
+priv fn size_of(object: SceneObject) -> f64 { if object.scale == 0.0 { 1.0 } else { object.scale } }
+
+/// label returns the name for Blender: the object's own name, the file name of its model or its number.
+priv fn SceneObject.label(object: SceneObject) -> str {
+    let stem = if object.kind == .Model { file_stem(object.model) } else { "" }
+    if !object.name.is_empty() { object.name.clone() } else if !stem.is_empty() { stem } else { "${object.uid}" }
+}
+
+/// lamp_json returns a lamp for Dolly's script, or none for another object.
+priv fn lamp_json(object: SceneObject) -> Option<std.json.Value> {
+    // Blender has fewer kinds.
+    let .Lamp { kind, color, intensity, outer_cone } = object.kind else { return .None }
+    let blender_kind = match kind {
+        .Omni => "POINT",
+        .Spot => "SPOT",
+        .Directional => "SUN",
+        .Ortho => "SUN",
+        .Barn => "AREA",
+    }
+
+    // The place.
+    let out = std.json.object()
+    out.push("name", text_json(object.label()))
+    out.push("kind", text_json(blender_kind))
+    out.push("position", numbers_json(object.position))
+    out.push("pitch", number_json(object.angles[0]))
+    out.push("yaw", number_json(object.angles[1]))
+    out.push("roll", number_json(object.angles[2]))
+
+    // The light. A strength or a cone of zero counts as the usual one.
+    out.push("color", numbers_json(color))
+    out.push("energy", number_json((if intensity == 0.0 { 100.0 } else { intensity }) * 100.0))
+    out.push("spot_angle_deg", number_json((if outer_cone == 0.0 { 42.0 } else { outer_cone }) * 2.0))
+    .Some(out.finish())
+}
+
+/// model_json returns a character or a thing for Dolly's script. Only a character has a motion.
+priv fn model_json(object: SceneObject, motion: Option<ObjectMotion>, file: str) -> std.json.Value {
+    // The model and its place.
+    let out = std.json.object()
+    out.push("name", text_json(object.label()))
+    out.push("model", text_json(std.text.trim(object.model)))
+    out.push("position", numbers_json(object.position))
+    out.push("angles", numbers_json(object.angles))
+    out.push("scale", numbers_json([size_of(object), size_of(object), size_of(object)]))
+    out.push("glb_path", text_json(file))
+
+    // The movement.
+    if motion is .Some(moves) {
+        let bones = std.json.object()
+        for name in moves.bones.keys_view() { bones.push(name, list_json([bone_json(key) for key in moves.bones.lookup(name) ?? []])) }
+        out.push("root_keyframes", list_json([root_json(root) for root in moves.roots]))
+        out.push("bone_keyframes", bones.finish())
+    }
+    out.finish()
+}

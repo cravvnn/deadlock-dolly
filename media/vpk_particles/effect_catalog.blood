@@ -57,7 +57,7 @@ pub fn EffectCatalog.from_paths(archive: StockArchive, paths: [str]) -> EffectCa
 
 /// scan lists the effects in the game's archive.
 pub fn EffectCatalog.scan(archive: StockArchive) -> EffectCatalog needs { std.sys.Fs } fails { CatalogError } {
-    let files = archive.list(NameFilter { folders: ["particles/"], extension: "vpcf_c", limit: MAX_EFFECTS })?
+    let files = archive.list(NameFilter { folders: ["particles/"], extensions: ["vpcf_c"], limit: MAX_EFFECTS })?
     let paths: Vec<str> = [file[..file.len() - 2].clone() for file in files]
     EffectCatalog.from_paths(archive, paths)
 }

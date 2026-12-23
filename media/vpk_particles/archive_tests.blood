@@ -51,7 +51,7 @@ pub fn sample_archive(extension: str, files: [SampleFile]) -> Vec<u8> {
 }
 
 /// filter accepts effects.
-priv fn filter() -> NameFilter { NameFilter { folders: ["particles/"], extension: "vpcf_c", limit: 3 } }
+priv fn filter() -> NameFilter { NameFilter { folders: ["particles/"], extensions: ["vpcf_c"], limit: 3 } }
 
 /// problem returns what is wrong with a list of files.
 priv fn problem(tree: [u8]) -> str {
@@ -71,7 +71,7 @@ test "files are listed by folder and extension" {
     assert list_names(sample_tree("vmdl_c", files), filter())?.is_empty()
     let held = SampleFile { folder: "particles", name: "held", length: 0, held: 3 }
     assert list_names(sample_tree("vpcf_c", [held, SampleFile { folder: "particles", name: "next" }]), filter())? == ["particles/held.vpcf_c", "particles/next.vpcf_c"]
-    let every = NameFilter { folders: [""], extension: "vpcf_c", limit: 9 }
+    let every = NameFilter { folders: [""], extensions: ["vpcf_c"], limit: 9 }
     assert list_names(sample_tree("vpcf_c", files), every)?.contains("top.vpcf_c")
 }
 
