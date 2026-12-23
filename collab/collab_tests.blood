@@ -1,5 +1,172 @@
 namespace dolly_collab
 
-test "dolly_collab workspace placeholder" {
-    std.r#test.assert_eq("ok", 1i64, 1i64)
+/// SAMPLE_STAGE is a stage state with items in most domains.
+priv const SAMPLE_STAGE: str = r#"{
+    "scene": {
+        "l1": {"uid": "l1", "kind": "light", "name": "Key l1", "position": [1.0, 2.0, 3.0], "intensity": 2.5, "parent_uid": null},
+        "p1": {"uid": "p1", "kind": "prop", "model_path": "models/a.vmdl", "position": [0, 0, 0], "scale": 1.0}
+    },
+    "rigs": {"r1": {"pose": {"spine": [0, 1, 0]}, "morphs": {"smile": 0.5}, "cloth": true, "props": []}},
+    "anim_strips": {"s1": {"start": 0, "end": 120}},
+    "anim_meta": {"duration": 10.0, "loop": false, "audio": null},
+    "cameras": {"k1": {"t": 0.0, "pos": [0, 0, 64], "ang": [0, 0, 0], "fov": 70}},
+    "weather": {"preset": "rain", "intensity": 0.7},
+    "atmosphere": {"fog_color": [128, 140, 160], "fog_opacity": 0.4, "sky_kind": "hdr"},
+    "stage": {"map_name": "street_test", "map_events_paused": true, "warmup_seconds": 0},
+    "anim_poses": {}, "anim_moves": {}, "anim_fx": {}, "anim_constraints": {}, "anim_cuts": {}, "anim_markers": {}, "post_fx": {}, "fx_filter": {},
+    "timelines": {"2:strip:s": {"start": 1}}, "anim_speed": {}, "timeline_push": {}
+}"#
+
+/// flatten parses and flattens a stage state.
+priv fn flatten(text: str) -> FlatState fails { ProtocolError } { flatten_stage_state(parse_json(text)?)? }
+
+/// describe_changes lists the keys of operations and marks deletions with a minus sign.
+priv fn describe_changes(ops: [CrdtOp]) -> str {
+    let out = ""
+    for op in ops { out.push("${if op.deleted { "-" } else { "+" }}${op.key} ") }
+    out
+}
+
+/// foreign_document returns a document that holds the sample stage and keys of a newer client.
+priv fn foreign_document() -> CollabDocument fails { ProtocolError, NoClock } {
+    let doc = CollabDocument.with_clock(HybridClock.new(1))
+    let _ = doc.local_update(flatten(SAMPLE_STAGE)?, 1000)?
+    for key in ["future_ns:9", "weather:new_field", "nocolon", "scene:"] {
+        let _ = doc.apply_op(CrdtOp.set(key, Hlc { ts_ms: 5, counter: 0, peer_id: 2 }, json_from_uint(3))?, 1000)
+    }
+    doc
+}
+
+test "stage: flattening and grouping are inverse" {
+    let state = parse_json(SAMPLE_STAGE)?
+    let flat = flatten_stage_state(state)?
+    assert flat.keys() == [
+        "anim_meta", "anim_strip:s1", "atmo:fog_color", "atmo:fog_opacity", "atmo:sky_kind", "cam:k1", "rig:r1", "scene:l1", "scene:p1", "stage:meta",
+        "tl:2:strip:s", "weather:intensity", "weather:preset",
+    ]
+    assert group_flat_state(flat) == canonical_json(state)?
+    assert is_stage_state(state) && !is_stage_state(parse_json(flat.to_json())?)
+    assert is_stage_state(parse_json(group_flat_state(FlatState.new()))?)
+    let homeless = FlatState.new()
+    for key in ["anim_cinema", "future_ns:1"] { homeless.set(key, json_from_uint(1))? }
+    assert group_flat_state(homeless) == group_flat_state(FlatState.new())
+    for bad in ["{\"bogus\":{}}", "{\"weather\":{\"not_a_field\":1}}", "{\"timelines\":{\"x\":1}}", "{\"scene\":5}", "[]"] { assert (try flatten(bad)).is_err() }
+    assert flatten("{\"stage\":{},\"anim_meta\":0,\"scene\":{}}")? == FlatState.new()
+}
+
+test "stage: a diff is minimal, ordered and applies" {
+    let before = flatten(SAMPLE_STAGE)?
+    let clock = HybridClock.new(1)
+    let doc = CollabDocument.new()
+    let _ = doc.apply_ops(diff_states(FlatState.new(), before, mut clock, 1000), 1000)
+    assert doc.flat_state() == before
+
+    let after = flatten(SAMPLE_STAGE
+        .replace("\"intensity\": 2.5", "\"intensity\": 4.0")
+        .replace("\"p1\": {\"uid\": \"p1\"", "\"n1\": {\"uid\": \"n1\"")
+        .replace("\"rain\"", "\"snow\"")
+        .replace(", \"sky_kind\": \"hdr\"", "")
+        .replace("0.5", "0.9")
+        .replace("\"warmup_seconds\": 0", "\"warmup_seconds\": 3"))?
+    let ops = diff_states(before, after, mut clock, 1000)
+    assert describe_changes(ops) == "-atmo:sky_kind +rig:r1 +scene:l1 +scene:n1 -scene:p1 +stage:meta +weather:preset "
+    for index in 1..ops.len() { assert ops[index - 1].hlc < ops[index].hlc }
+    assert diff_states(after, after, mut clock, 1000).is_empty()
+
+    let _ = doc.apply_ops(ops, 1000)
+    assert doc.stage_state() == group_flat_state(after)
+}
+
+test "stage: export and import round trip" {
+    let doc = CollabDocument.with_clock(HybridClock.new(1))
+    let _ = doc.local_update(flatten(SAMPLE_STAGE)?, 1000)?
+    let _ = doc.local_delete("scene:p1", 1000)?
+    let state = parse_json(doc.export_state())?
+    let copy = CollabDocument.new()
+    assert copy.import_state(state, 0)?.len() == doc.entries().len()
+    assert copy.export_state() == doc.export_state()
+    assert copy.import_state(state, 0)?.is_empty()
+    assert copy.entry("scene:p1").is_some() && !copy.contains("scene:p1")
+}
+
+test "stage: edits on two replicas converge" {
+    let a = CollabDocument.with_clock(HybridClock.new(1))
+    let b = CollabDocument.with_clock(HybridClock.new(2))
+    let _ = b.apply_ops(a.local_update(flatten(SAMPLE_STAGE)?, 1000)?, 1000)
+    let edit_b = flatten(SAMPLE_STAGE.replace("Key l1", "Fill"))?
+    edit_b.set("cam:k2", parse_json("{\"t\":1.0}")?)?
+    let ops_a = a.local_update(flatten(SAMPLE_STAGE.replace("Key l1", "Rim"))?, 1005)?
+    let ops_b = b.local_update(edit_b, 1005)?
+    let _ = a.apply_ops(ops_b, 1005)
+    let _ = b.apply_ops(ops_a, 1005)
+    assert a.export_state() == b.export_state()
+    let light = a.get("scene:l1") ?? ""
+    assert light.contains("\"name\":\"Fill\"") && a.contains("cam:k2")
+}
+
+test "stage: keys of a newer client stay out of the stage and are never deleted" {
+    let doc = foreign_document()?
+    assert doc.stage_state() == canonical_json(parse_json(SAMPLE_STAGE)?)?
+    let edited = flatten(SAMPLE_STAGE.replace("\"intensity\": 2.5", "\"intensity\": 9.0"))?
+    assert describe_changes(doc.local_update(edited, 1000)?) == "+scene:l1 "
+    assert doc.get("future_ns:9") == .Some("3") && doc.get("weather:new_field") == .Some("3")
+
+    let flat = doc.flat_state()
+    flat.set("other:1", json_from_uint(5))?
+    assert flat.remove("future_ns:9") && !flat.remove("future_ns:9") && flat.get("other:1") == .Some("5")
+    assert doc.local_update(flat, 1000)?.is_empty()
+    assert doc.contains("future_ns:9") && !doc.contains("other:1")
+}
+
+test "locks: acquire, renew and release" {
+    let locks = SoftLockTable.new(LOCK_TTL_MS)
+    assert locks.acquire(lock_uid("scene:7")?, 1, .Refused, 0)?
+    assert locks.acquire(7, 1, .Refused, 0)?
+    assert !locks.acquire(lock_uid("rig:7:ik")?, 2, .Refused, 0)?
+    assert locks.owner(7, 0) == .Some(1)
+    assert locks.is_locked_by_other(7, 2, 0) && !locks.is_locked_by_other(7, 1, 0) && !locks.is_locked_by_other(8, 1, 0)
+    assert !locks.release(7, 2, .Refused, 0) && !locks.renew(7, 2, 0)
+    assert locks.release(7, 1, .Refused, 0)
+    assert locks.owner(7, 0).is_none() && !locks.release(7, 1, .Refused, 0)
+    assert (try locks.acquire(0, 1, .Refused, 0)).is_err() && (try locks.acquire(MAX_SAFE_INT + 1, 1, .Allowed, 0)).is_err()
+}
+
+test "locks: they expire unless renewed" {
+    let locks = SoftLockTable.new(LOCK_TTL_MS)
+    assert locks.acquire(9, 1, .Refused, 0)?
+    assert locks.renew(9, 1, LOCK_TTL_MS - 1)
+    assert locks.owner(9, 2 * LOCK_TTL_MS - 2) == .Some(1)
+    assert locks.expire(2 * LOCK_TTL_MS) == [9]
+    assert locks.owner(9, 2 * LOCK_TTL_MS).is_none()
+    assert locks.acquire(9, 2, .Refused, 2 * LOCK_TTL_MS)?
+}
+
+test "locks: the host overrides and a leaving peer releases" {
+    let locks = SoftLockTable.new(LOCK_TTL_MS)
+    for pair in [(1u64, 5u64), (2, 5), (3, 6)] { assert locks.acquire(pair.0, pair.1, .Refused, 0)? }
+    assert !locks.acquire(1, 9, .Refused, 0)?
+    assert locks.acquire(1, 9, .Allowed, 0)?
+    assert locks.owner(1, 0) == .Some(9)
+    assert locks.release(3, 9, .Allowed, 0)
+    assert locks.held_by(5, 0) == [2]
+    assert locks.release_all_for_peer(5, 0) == [2]
+    assert locks.held_by(5, 0).is_empty()
+
+    let map = locks.to_json(0) { peer => .Some(LockLabel { name: "P$peer", color: 7 }) }
+    assert encode_json(map, .Inserted)? == "{\"1\":{\"peer_id\":9,\"name\":\"P9\",\"color\":7,\"expires_at\":15000}}"
+    assert locks.release_all_for_peer(9, LOCK_TTL_MS).is_empty()
+}
+
+test "locks: a mirror skips malformed rows" {
+    let mirror = SoftLockTable.new(LOCK_TTL_MS)
+    let rows: Vec<str> = [
+        "\"1\":{\"peer_id\":9,\"name\":\"P9\",\"expires_at\":15000}", "\"x\":{\"peer_id\":1,\"expires_at\":5}", "\"4\":{\"peer_id\":\"?\",\"expires_at\":5}", "\"5\":7",
+        "\"6\":{\"peer_id\":1,\"expires_at\":true}", "\"7\":{\"peer_id\":\"2\",\"expires_at\":1.55e4}", "\"8\":{\"peer_id\":2,\"expires_at\":-5}",
+    ]
+    mirror.load(parse_json("{${std.text.join(rows, ",")}}")?)
+    let map = mirror.to_json(0) { _ => Option<LockLabel>.None }
+    assert encode_json(map, .Inserted)? == "{\"1\":{\"peer_id\":9,\"expires_at\":15000},\"7\":{\"peer_id\":2,\"expires_at\":15500}}"
+    assert mirror.len(0) == 2
+    mirror.load(.Null)
+    assert mirror.len(0) == 0
 }

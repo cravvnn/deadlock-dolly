@@ -1,0 +1,208 @@
+namespace dolly_collab
+
+/// ID_NAMESPACES lists the namespaces whose keys carry an identifier.
+priv const ID_NAMESPACES: [str; 14] = [
+    "scene", "rig", "anim_strip", "anim_pose", "anim_move", "anim_fx", "anim_con", "anim_cut", "anim_marker", "cam", "weather", "atmo", "post_fx",
+    "fx_filter",
+]
+
+/// EXACT_KEYS lists the keys that stand for one value each.
+priv const EXACT_KEYS: [str; 5] = ["anim_meta", "anim_cinema", "anim_speed", "stage:meta", "stage:timeline_push"]
+
+/// WEATHER_FIELDS lists the identifiers of the weather namespace.
+priv const WEATHER_FIELDS: [str; 7] = ["preset", "quality", "intensity", "wind", "precip", "ground", "lens"]
+
+/// ATMO_FIELDS lists the identifiers of the atmosphere namespace.
+priv const ATMO_FIELDS: [str; 11] = [
+    "fog_color", "fog_opacity", "fog_start", "fog_end", "fog_clear_indoors", "sky_kind", "sky_index", "sky_path", "sky_yaw", "sky_exposure", "sky_tint",
+]
+
+/// POST_FX_FIELDS lists the identifiers of the post effects namespace.
+priv const POST_FX_FIELDS: [str; 6] = ["lut", "halation", "flare", "warp", "grain", "vignette"]
+
+/// FX_FILTER_FIELDS lists the identifiers of the effect filter namespace.
+priv const FX_FILTER_FIELDS: [str; 2] = ["hide_all", "hidden"]
+
+/// STAGE_META_FIELDS lists the members of the stage:meta value.
+pub const STAGE_META_FIELDS: [str; 3] = ["map_name", "map_events_paused", "warmup_seconds"]
+
+/// RESERVED_KEYS lists the keys that a JavaScript room cannot store safely.
+pub const RESERVED_KEYS: [str; 3] = ["__proto__", "constructor", "prototype"]
+
+/// TIMELINE_PREFIX starts the keys of a peer's own timeline.
+priv const TIMELINE_PREFIX: str = "tl:"
+
+/// TIMELINE_KINDS pairs each kind of timeline key that has an identifier with the namespace it mirrors.
+priv const TIMELINE_KINDS: [(str, str); 7] = [
+    ("strip", "anim_strip"), ("pose", "anim_pose"), ("move", "anim_move"), ("fx", "anim_fx"), ("con", "anim_con"), ("cam", "cam"), ("cut", "anim_cut"),
+]
+
+/// TIMELINE_SINGLES pairs each kind of timeline key without an identifier with the exact key it mirrors.
+priv const TIMELINE_SINGLES: [(str, str); 3] = [("meta", "anim_meta"), ("cinema", "anim_cinema"), ("speed", "anim_speed")]
+
+/// MAX_OWNER_DIGITS is the number of digits in MAX_SAFE_INT.
+priv const MAX_OWNER_DIGITS: u64 = 16
+
+/// TimelineKey is a timeline key split into its owner and the key it mirrors.
+@derive(Eq, Show)
+pub struct TimelineKey {
+    /// owner is the peer ID of the timeline's owner.
+    pub owner: u64,
+    /// key is the key without an owner, such as anim_strip:3 or anim_meta.
+    pub key: str,
+}
+
+/// parse_uid reads a positive object or peer ID from decimal digits.
+pub fn parse_uid(text: str) -> Option<u64> {
+    // A number parser may accept a sign, which IDs never have.
+    if text.is_empty() { return .None }
+    for index in 0..text.len() {
+        if !std.text.is_ascii_digit(text.byte(index)) { return .None }
+    }
+
+    let uid = std.num.parse_u64(text) ?? 0
+    if is_uid(uid) { .Some(uid) } else { .None }
+}
+
+/// is_uid reports whether a number is a possible object or peer ID.
+pub fn is_uid(number: u64) -> bool { number > 0 && number <= MAX_SAFE_INT }
+
+/// uid_from_json reads an ID from an integer or a string of digits.
+pub fn uid_from_json(value: std.json.Value) -> Option<u64> {
+    if value is .Str { value: text } { return parse_uid(text) }
+    let number = json_uint(value).unwrap_or(0)
+    if is_uid(number) { .Some(number) } else { .None }
+}
+
+/// is_wire_key reports whether a room accepts the key, which includes keys of newer clients.
+pub fn is_wire_key(key: str) -> bool {
+    !key.is_empty() && std.text.char_count(key) <= MAX_KEY_CHARS && !RESERVED_KEYS.any { reserved => reserved == key }
+}
+
+/// is_valid_key reports whether this version writes the key.
+pub fn is_valid_key(key: str) -> bool {
+    // Timeline keys have a grammar of their own.
+    if !is_wire_key(key) { return false }
+    if EXACT_KEYS.any({ exact => exact == key }) { return true }
+    if key.starts_with(TIMELINE_PREFIX) { return split_timeline_key(key).is_some() }
+
+    // Other keys are a namespace and an identifier.
+    let colon = key.find(":") ?? key.len()
+    if colon == key.len() { return false }
+    let space: view str = key[..colon]
+    let ident: view str = key[colon + 1..]
+    if !is_ident(ident) { return false }
+
+    // Some namespaces have a fixed set of identifiers.
+    match space {
+        "weather" => WEATHER_FIELDS.any { field => field == ident },
+        "atmo" => ATMO_FIELDS.any { field => field == ident },
+        "post_fx" => POST_FX_FIELDS.any { field => field == ident },
+        "fx_filter" => FX_FILTER_FIELDS.any { field => field == ident },
+        _ => ID_NAMESPACES.any { known => known == space },
+    }
+}
+
+/// is_ident reports whether text can identify an item: it is not empty and has no control characters.
+priv fn is_ident(text: str) -> bool {
+    for index in 0..text.len() {
+        if text.byte(index) < 0x20 { return false }
+    }
+    !text.is_empty()
+}
+
+/// validate_wire_key fails unless a room accepts the key.
+pub fn validate_wire_key(key: str) fails { ProtocolError } {
+    if !is_wire_key(key) { fail bad_request("bad key: ${std.text.fmt_quoted(key)}") }
+}
+
+/// validate_key fails unless this version writes the key.
+pub fn validate_key(key: str) fails { ProtocolError } {
+    if !is_valid_key(key) { fail bad_request("bad key: ${std.text.fmt_quoted(key)}") }
+}
+
+/// key_namespace returns the part of a key before its first colon, or the whole of an exact key.
+pub fn key_namespace(key: str) -> str {
+    if EXACT_KEYS.any({ exact => exact == key }) { return key.clone() }
+    key[..(key.find(":") ?? key.len())].clone()
+}
+
+/// split_timeline_key parses tl:<owner>:<kind> and tl:<owner>:<kind>:<ident>.
+pub fn split_timeline_key(key: str) -> Option<TimelineKey> {
+    // The owner is an ID without leading zeros.
+    if !key.starts_with(TIMELINE_PREFIX) { return .None }
+    let start = TIMELINE_PREFIX.len()
+    let owner_end = key.find_from(":", start) ?? key.len()
+    if owner_end == key.len() || owner_end - start > MAX_OWNER_DIGITS || key.byte(start) == '0' { return .None }
+    let .Some(owner) = parse_uid(key[start..owner_end]) else { return .None }
+
+    // A kind without an identifier stands alone.
+    let kind_start = owner_end + 1
+    let kind_end = key.find_from(":", kind_start) ?? key.len()
+    let kind: view str = key[kind_start..kind_end]
+    if kind_end == key.len() {
+        for single in TIMELINE_SINGLES {
+            if single.0 == kind { return .Some(TimelineKey { owner, key: single.1.clone() }) }
+        }
+        return .None
+    }
+
+    // The identifier may contain more colons.
+    let ident: view str = key[kind_end + 1..]
+    if !is_ident(ident) { return .None }
+    for pair in TIMELINE_KINDS {
+        if pair.0 == kind { return .Some(TimelineKey { owner, key: "${pair.1}:$ident" }) }
+    }
+    .None
+}
+
+/// timeline_key returns the owner's timeline key that mirrors a key, or none when timelines do not hold it.
+pub fn timeline_key(owner: u64, key: str) -> Option<str> {
+    // Exact keys become kinds without an identifier.
+    for single in TIMELINE_SINGLES {
+        if single.1 == key { return .Some("$TIMELINE_PREFIX$owner:${single.0}") }
+    }
+
+    // Other keys keep their identifier.
+    let colon = key.find(":") ?? key.len()
+    if colon == key.len() { return .None }
+    for pair in TIMELINE_KINDS {
+        if pair.1 == key[..colon] { return .Some("$TIMELINE_PREFIX$owner:${pair.0}${key[colon..]}") }
+    }
+    .None
+}
+
+/// timeline_owner returns the owner of any key that starts like a timeline key, even one with an unknown kind.
+pub fn timeline_owner(key: str) -> Option<u64> {
+    if !key.starts_with(TIMELINE_PREFIX) { return .None }
+    let start = TIMELINE_PREFIX.len()
+    parse_uid(key[start..(key.find_from(":", start) ?? key.len())])
+}
+
+/// may_write_key reports whether a peer may write the key.
+/// Peers own their timelines, and only the host pushes one to everybody or edits another peer's.
+pub fn may_write_key(key: str, peer_id: u64, role: Role) -> bool {
+    if key == "stage:timeline_push" { return role == .Host }
+    if !key.starts_with(TIMELINE_PREFIX) { return true }
+    let .Some(owner) = timeline_owner(key) else { return false }
+    owner == peer_id || role == .Host
+}
+
+/// lock_uid_for_key returns the object that a scene or rig key belongs to, or none for keys without a lock.
+pub fn lock_uid_for_key(key: str) -> Option<u64> {
+    // Scene and rig keys of one object share its lock.
+    let start: u64 = if key.starts_with("scene:") { 6 } else if key.starts_with("rig:") { 4 } else { return .None }
+    let end = start
+    while end < key.len() && std.text.is_ascii_digit(key.byte(end)) { end = end + 1 }
+
+    // Only a separator may follow the ID.
+    if end < key.len() && !(key.byte(end) is ':' | '/' | '.') { return .None }
+    parse_uid(key[start..end])
+}
+
+/// lock_uid returns the object that a key or a string of digits names, and fails for anything that has no lock.
+pub fn lock_uid(target: str) -> u64 fails { ProtocolError } {
+    let found = if parse_uid(target) is .Some(uid) { Option.Some(uid) } else { lock_uid_for_key(target) }
+    let .Some(uid) = found else { fail bad_request("not a lockable object: ${std.text.fmt_quoted(target)}") }
+    uid
+}

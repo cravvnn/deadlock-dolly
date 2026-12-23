@@ -1,0 +1,92 @@
+namespace dolly_collab
+
+/// ROOM_ALPHABET holds the 32 characters of room codes, without the easily confused 0, 1, I and O.
+pub const ROOM_ALPHABET: str = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+
+/// ROOM_CODE_LENGTH is the number of characters in a room code without its prefix.
+pub const ROOM_CODE_LENGTH: u64 = 6
+
+/// ROOM_CODE_PREFIX starts a room code as people see it.
+pub const ROOM_CODE_PREFIX: str = "DOLLY-"
+
+/// SALT_BYTES is the number of random bytes in a passcode salt.
+pub const SALT_BYTES: u64 = 16
+
+/// DEFAULT_RELAY_URL is the public relay.
+pub const DEFAULT_RELAY_URL: str = "wss://dolly-collab-relay.dolly-collab-relay.workers.dev"
+
+/// RELAY_URL_ENV names the environment variable that replaces the public relay.
+pub const RELAY_URL_ENV: str = "DOLLY_COLLAB_RELAY_URL"
+
+/// PEER_COLORS holds the opaque 0xRRGGBBAA colors that peers get in turn.
+pub const PEER_COLORS: [u32; 8] = [0x8BC1B8FF, 0xD8AAA0FF, 0x96B9D6FF, 0xD7C27FFF, 0xB9A6D9FF, 0xA9C3A4FF, 0xE0A07AFF, 0xCF8CB4FF]
+
+/// PasscodeHasher derives passcode digests outside this package, so that a build chooses its audited cryptography.
+pub trait PasscodeHasher {
+    /// derive_key returns 32 bytes of scrypt with N 16384, r 8 and p 1 as lowercase hex.
+    /// The password is the passcode's UTF-8 text, and the salt is the bytes that the hex salt encodes.
+    fn derive_key(hasher: Self, passcode: str, salt: str) -> str
+}
+
+/// relay_url returns the relay to use, given the value of RELAY_URL_ENV or empty text.
+pub fn relay_url(override_url: str) -> str {
+    let url = trim_space(override_url)
+    if url.is_empty() { DEFAULT_RELAY_URL.clone() } else { url }
+}
+
+/// generate_room_code picks one character per random byte.
+/// The alphabet's 32 characters divide the 256 byte values evenly, so every code is equally likely.
+pub fn generate_room_code(entropy: [u8]) -> str requires entropy.len() == ROOM_CODE_LENGTH {
+    let code = ""
+    for byte in entropy { code.push(ROOM_ALPHABET[(byte & 31).to_u64()..(byte & 31).to_u64() + 1]) }
+    code
+}
+
+/// normalize_room_code returns the bare code from text with optional prefix, dashes, spaces and lower case.
+pub fn normalize_room_code(text: str) -> Option<str> {
+    // The prefix is optional.
+    let upper = std.text.upper(trim_space(text))
+    let start: u64 = if upper.starts_with(ROOM_CODE_PREFIX) { ROOM_CODE_PREFIX.len() } else { 0 }
+
+    // Dashes and spaces only help reading.
+    let code = ""
+    for character in upper[start..].chars() {
+        if character != 0x2d && !is_space(character) { std.text.push_scalar(mut code, character) }
+    }
+
+    // Everything else must come from the alphabet.
+    if code.len() != ROOM_CODE_LENGTH { return .None }
+    for index in 0..code.len() {
+        if !code.is_char_boundary(index + 1) || !ROOM_ALPHABET.contains(code[index..index + 1]) { return .None }
+    }
+    .Some(code)
+}
+
+/// is_room_code reports whether text holds a room code.
+pub fn is_room_code(text: str) -> bool { normalize_room_code(text).is_some() }
+
+/// format_room_code returns a code with its prefix, or none when the text holds no code.
+pub fn format_room_code(text: str) -> Option<str> {
+    let .Some(code) = normalize_room_code(text) else { return .None }
+    .Some("$ROOM_CODE_PREFIX$code")
+}
+
+/// peer_color returns the color for the peer that joined at an index.
+pub fn peer_color(index: u64) -> u32 { PEER_COLORS[index % PEER_COLORS.len()] }
+
+/// new_salt encodes random bytes as a passcode salt.
+pub fn new_salt(entropy: [u8]) -> str requires entropy.len() == SALT_BYTES { std.text.to_hex(entropy.to_vec()) }
+
+/// verify_passcode checks a passcode against a stored digest. An empty digest belongs to a room without a passcode.
+pub fn verify_passcode<H: PasscodeHasher>(hasher: H, passcode: str, salt: str, digest: str) -> bool {
+    if digest.is_empty() { return passcode.is_empty() }
+    equal_in_constant_time(hasher.derive_key(passcode, salt), digest)
+}
+
+/// equal_in_constant_time compares two texts in a time that depends only on their lengths.
+priv fn equal_in_constant_time(a: str, b: str) -> bool {
+    if a.len() != b.len() { return false }
+    let difference: u8 = 0
+    for index in 0..a.len() { difference = difference | a.byte(index) ^ b.byte(index) }
+    difference == 0
+}

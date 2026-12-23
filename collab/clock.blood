@@ -1,0 +1,72 @@
+namespace dolly_collab
+
+/// Hlc is a hybrid logical clock stamp, ordered by time, then counter, then peer.
+@derive(Copy, Eq, Ord, Show)
+pub struct Hlc {
+    /// ts_ms is the Unix time in milliseconds.
+    pub ts_ms: u64,
+    /// counter orders the events within one millisecond.
+    pub counter: u64,
+    /// peer_id breaks ties between peers.
+    pub peer_id: u64,
+}
+
+/// hlc_from_json reads a stamp from its wire form [ts_ms, counter, peer_id].
+pub fn hlc_from_json(value: std.json.Value) -> Hlc fails { ProtocolError } {
+    // Unwrap the three numbers.
+    let .List { items } = value else { fail bad_request("hlc must be a list") }
+    if items.len() != 3 { fail bad_request("hlc must have three numbers") }
+    let numbers: Vec<u64> = []
+    for index in 0..items.len() {
+        let .Some(number) = json_uint(items[index]) else { fail bad_request("hlc must hold safe unsigned integers") }
+        numbers.push(number)
+    }
+
+    Hlc { ts_ms: numbers[0], counter: numbers[1], peer_id: numbers[2] }
+}
+
+/// HybridClock stamps local events after every event it has seen.
+/// It cannot be copied, because two copies would issue the same stamps.
+pub struct HybridClock {
+    /// peer_id is the peer that owns the clock.
+    priv peer_id: u64,
+    /// ts_ms is the time of the last stamp.
+    priv ts_ms: u64 = 0,
+    /// counter is the counter of the last stamp.
+    priv counter: u64 = 0,
+}
+
+/// new returns a clock that has seen no events.
+pub fn HybridClock.new(peer_id: u64) -> HybridClock { HybridClock { peer_id } }
+
+/// last returns the newest stamp that the clock issued or observed.
+pub fn HybridClock.last(clock: HybridClock) -> Hlc { Hlc { ts_ms: clock.ts_ms, counter: clock.counter, peer_id: clock.peer_id } }
+
+/// tick returns a new stamp, given the wall time. The stamp advances even when the wall clock steps back.
+pub fn HybridClock.tick(mut clock: HybridClock, now_ms: u64) -> Hlc {
+    if now_ms > clock.ts_ms {
+        clock.ts_ms = now_ms
+        clock.counter = 0
+    } else {
+        clock.counter = clock.counter + 1
+    }
+    clock.last()
+}
+
+/// observe moves the clock past a remote stamp, given the wall time.
+pub fn HybridClock.observe(mut clock: HybridClock, remote: Hlc, now_ms: u64) {
+    // The newest of the three times wins.
+    let ts_ms = std.num.max(std.num.max(clock.ts_ms, remote.ts_ms), now_ms)
+
+    // The counter must exceed every counter seen in that millisecond.
+    let counter: u64 = 0
+    if ts_ms == clock.ts_ms { counter = clock.counter + 1 }
+    if ts_ms == remote.ts_ms { counter = std.num.max(counter, remote.counter + 1) }
+
+    // Later stamps start from here.
+    clock.ts_ms = ts_ms
+    clock.counter = counter
+}
+
+/// rebind gives the clock the peer ID that a room assigned.
+pub fn HybridClock.rebind(mut clock: HybridClock, peer_id: u64) { clock.peer_id = peer_id }

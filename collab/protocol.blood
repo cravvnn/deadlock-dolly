@@ -1,0 +1,415 @@
+namespace dolly_collab
+
+/// PROTOCOL_VERSION is the version both ends must send in hello and welcome.
+pub const PROTOCOL_VERSION: u64 = 1
+
+/// MAX_FRAME_BYTES is the largest encoded message.
+pub const MAX_FRAME_BYTES: u64 = 262_144
+
+/// MAX_PEERS is the number of peers a room holds.
+pub const MAX_PEERS: u64 = 8
+
+/// MAX_SOCKETS is the number of connections a room accepts, including those that have not joined.
+pub const MAX_SOCKETS: u64 = MAX_PEERS + 4
+
+/// MAX_STATE_KEYS is the number of keys a room stores, tombstones included.
+pub const MAX_STATE_KEYS: u64 = 4096
+
+/// MAX_KEY_CHARS is the longest key in characters.
+pub const MAX_KEY_CHARS: u64 = 256
+
+/// MAX_NAME_CHARS is the longest peer name in characters.
+pub const MAX_NAME_CHARS: u64 = 32
+
+/// MAX_ACTIVITY_CHARS is the longest activity text in characters.
+pub const MAX_ACTIVITY_CHARS: u64 = 64
+
+/// MAX_REASON_CHARS is the longest kick reason in characters.
+pub const MAX_REASON_CHARS: u64 = 200
+
+/// MAX_MAP_CHARS is the longest map name in characters.
+pub const MAX_MAP_CHARS: u64 = 64
+
+/// MAX_PASSCODE_CHARS is the longest passcode in characters.
+pub const MAX_PASSCODE_CHARS: u64 = 128
+
+/// MAX_SAFE_INT is the largest integer that every peer represents exactly.
+pub const MAX_SAFE_INT: u64 = 9_007_199_254_740_991
+
+/// MAX_LOCKS_PER_PEER is the number of active soft locks one peer may hold.
+pub const MAX_LOCKS_PER_PEER: u64 = 32
+
+/// MAX_STATE_BYTES is the largest encoded room state.
+pub const MAX_STATE_BYTES: u64 = 12_582_912
+
+/// MAX_POSE_BYTES is the largest encoded camera pose.
+pub const MAX_POSE_BYTES: u64 = 1024
+
+/// RATE_BUCKET_CAPACITY is the number of messages a peer may send in one burst.
+pub const RATE_BUCKET_CAPACITY: u64 = 240
+
+/// RATE_REFILL_PER_SEC is the sustained number of messages a peer may send each second.
+pub const RATE_REFILL_PER_SEC: f64 = 120.0
+
+/// RATE_MAX_DROPPED is the number of dropped messages after which a room disconnects the peer.
+pub const RATE_MAX_DROPPED: u64 = 2000
+
+/// LOCK_TTL_MS is the lifetime of a soft lock that nobody renews.
+pub const LOCK_TTL_MS: u64 = 15_000
+
+/// IDLE_CLEANUP_MS is the time after which an empty room is discarded.
+pub const IDLE_CLEANUP_MS: u64 = 1_800_000
+
+/// STATE_CHUNK_BYTES is the budget for the entries of one snapshot message.
+pub const STATE_CHUNK_BYTES: u64 = 196_608
+
+/// MAX_CLOCK_SKEW_MS is how far ahead of the room a stamp may be.
+pub const MAX_CLOCK_SKEW_MS: u64 = 300_000
+
+/// PRESENCE_MAX_PER_SEC is the highest rate of presence messages.
+pub const PRESENCE_MAX_PER_SEC: u64 = 30
+
+/// PING_INTERVAL_MS is the time between two keepalive pings.
+pub const PING_INTERVAL_MS: u64 = 20_000
+
+/// MAX_TIMELINE_SECONDS is the longest playhead position or duration.
+pub const MAX_TIMELINE_SECONDS: f64 = 86400.0
+
+/// DEFAULT_LAN_PORT is the port of a room hosted on the local network.
+pub const DEFAULT_LAN_PORT: u16 = 47830
+
+/// Role is what a peer may do in a room.
+@derive(Copy, Eq, Show)
+pub enum Role {
+    /// Viewer watches without editing.
+    Viewer,
+    /// Editor changes the shared stage.
+    Editor,
+    /// Host edits and administers the room.
+    Host,
+}
+
+/// name returns the role's wire name.
+pub fn Role.name(role: Role) -> str {
+    match role {
+        .Viewer => "viewer",
+        .Editor => "editor",
+        .Host => "host",
+    }
+}
+
+/// from_name returns the role with an exact wire name.
+pub fn Role.from_name(name: str) -> Option<Role> {
+    for role in [Role.Viewer, Role.Editor, Role.Host] {
+        if role.name() == name { return .Some(role) }
+    }
+    .None
+}
+
+/// can_write reports whether the role may change shared state.
+pub fn Role.can_write(role: Role) -> bool { role != .Viewer }
+
+/// is_assignable reports whether a host may give the role to a peer.
+pub fn Role.is_assignable(role: Role) -> bool { role != .Host }
+
+/// MessageType is the "t" member of a message.
+@derive(Copy, Eq, Show)
+pub enum MessageType {
+    /// Hello asks to join or create a room.
+    Hello,
+    /// Welcome accepts a peer and carries the room's state.
+    Welcome,
+    /// Op carries edits.
+    Op,
+    /// SnapshotPush merges a state into the room.
+    SnapshotPush,
+    /// Snapshot merges a state into a replica.
+    Snapshot,
+    /// Presence reports a peer's camera, selection and playback.
+    Presence,
+    /// Lock acquires or releases a soft lock.
+    Lock,
+    /// Locks lists the active soft locks.
+    Locks,
+    /// Role changes a peer's role.
+    Role,
+    /// Workshop sets the role that new peers get.
+    Workshop,
+    /// Kick removes a peer.
+    Kick,
+    /// Kicked tells a peer that the host removed it.
+    Kicked,
+    /// Summon moves every camera to the host's.
+    Summon,
+    /// Peers lists the peers of the room.
+    Peers,
+    /// Ping asks for a pong.
+    Ping,
+    /// Pong answers a ping in message order.
+    Pong,
+    /// Err reports a refused request.
+    Err,
+}
+
+/// MESSAGE_TYPES lists every message type.
+priv const MESSAGE_TYPES: [MessageType; 17] = [
+    .Hello, .Welcome, .Op, .SnapshotPush, .Snapshot, .Presence, .Lock, .Locks, .Role, .Workshop, .Kick, .Kicked, .Summon, .Peers, .Ping, .Pong, .Err,
+]
+
+/// name returns the type's wire name.
+pub fn MessageType.name(kind: MessageType) -> str {
+    match kind {
+        .Hello => "hello",
+        .Welcome => "welcome",
+        .Op => "op",
+        .SnapshotPush => "snapshot_push",
+        .Snapshot => "snapshot",
+        .Presence => "presence",
+        .Lock => "lock",
+        .Locks => "locks",
+        .Role => "role",
+        .Workshop => "workshop",
+        .Kick => "kick",
+        .Kicked => "kicked",
+        .Summon => "summon",
+        .Peers => "peers",
+        .Ping => "ping",
+        .Pong => "pong",
+        .Err => "err",
+    }
+}
+
+/// from_name returns the type with a wire name, or none for a type this version does not know.
+pub fn MessageType.from_name(name: str) -> Option<MessageType> {
+    for kind in MESSAGE_TYPES {
+        if kind.name() == name { return .Some(kind) }
+    }
+    .None
+}
+
+/// is_host_only reports whether a room accepts the type only from its host.
+pub fn MessageType.is_host_only(kind: MessageType) -> bool { kind is .Role | .Workshop | .Kick | .Summon }
+
+/// ErrorCode is the reason a request was refused.
+@derive(Copy, Eq, Show)
+pub enum ErrorCode {
+    /// BadRequest means that the message is malformed.
+    BadRequest,
+    /// BadFrame means that the socket frame is malformed.
+    BadFrame,
+    /// NotJoined means that the peer sent a message before hello.
+    NotJoined,
+    /// AlreadyJoined means that the peer sent a second hello.
+    AlreadyJoined,
+    /// RoomExists means that the room to create already exists.
+    RoomExists,
+    /// NoRoom means that the room does not exist.
+    NoRoom,
+    /// BadPasscode means that the passcode is wrong.
+    BadPasscode,
+    /// RoomFull means that the room holds MAX_PEERS peers.
+    RoomFull,
+    /// ReadOnly means that a viewer tried to edit.
+    ReadOnly,
+    /// NotHost means that only the host may do this.
+    NotHost,
+    /// Locked means that another peer holds the object's lock.
+    Locked,
+    /// NoPeer means that the target peer is not in the room.
+    NoPeer,
+    /// BadRole means that the role is unknown or cannot be assigned.
+    BadRole,
+    /// StateFull means that the room stores no more keys or bytes.
+    StateFull,
+    /// TooLarge means that a message or value exceeds its limit.
+    TooLarge,
+    /// RateLimited means that the peer sends too fast.
+    RateLimited,
+    /// BadVersion means that the peer speaks another protocol version.
+    BadVersion,
+}
+
+/// ERROR_CODES lists every error code.
+priv const ERROR_CODES: [ErrorCode; 17] = [
+    .BadRequest, .BadFrame, .NotJoined, .AlreadyJoined, .RoomExists, .NoRoom, .BadPasscode, .RoomFull, .ReadOnly, .NotHost, .Locked, .NoPeer, .BadRole,
+    .StateFull, .TooLarge, .RateLimited, .BadVersion,
+]
+
+/// name returns the code's wire name.
+pub fn ErrorCode.name(code: ErrorCode) -> str {
+    match code {
+        .BadRequest => "bad_request",
+        .BadFrame => "bad_frame",
+        .NotJoined => "not_joined",
+        .AlreadyJoined => "already_joined",
+        .RoomExists => "room_exists",
+        .NoRoom => "no_room",
+        .BadPasscode => "bad_passcode",
+        .RoomFull => "room_full",
+        .ReadOnly => "read_only",
+        .NotHost => "not_host",
+        .Locked => "locked",
+        .NoPeer => "no_peer",
+        .BadRole => "bad_role",
+        .StateFull => "state_full",
+        .TooLarge => "too_large",
+        .RateLimited => "rate_limited",
+        .BadVersion => "bad_version",
+    }
+}
+
+/// from_name returns the code with a wire name, or none for a code this version does not know.
+pub fn ErrorCode.from_name(name: str) -> Option<ErrorCode> {
+    for code in ERROR_CODES {
+        if code.name() == name { return .Some(code) }
+    }
+    .None
+}
+
+/// CloseCode is the reason a socket was closed.
+@derive(Copy, Eq, Show)
+pub enum CloseCode {
+    /// Normal ends a session on request.
+    Normal,
+    /// GoingAway means that the endpoint shuts down.
+    GoingAway,
+    /// ProtocolError means that the peer broke the framing rules.
+    ProtocolError,
+    /// InvalidData means that a text frame is not UTF-8.
+    InvalidData,
+    /// Policy means that the peer broke a rule without its own code.
+    Policy,
+    /// TooBig means that a frame exceeds the limit.
+    TooBig,
+    /// BadRequest means that hello was malformed.
+    BadRequest,
+    /// BadPasscode means that the passcode is wrong.
+    BadPasscode,
+    /// RoomFull means that the room holds MAX_PEERS peers.
+    RoomFull,
+    /// Kicked means that the host removed the peer.
+    Kicked,
+    /// NoRoom means that the room does not exist.
+    NoRoom,
+    /// RoomExists means that the room to create already exists.
+    RoomExists,
+    /// RateLimited means that the peer kept sending too fast.
+    RateLimited,
+}
+
+/// number returns the status code of the close frame.
+pub fn CloseCode.number(code: CloseCode) -> u16 {
+    match code {
+        .Normal => 1000,
+        .GoingAway => 1001,
+        .ProtocolError => 1002,
+        .InvalidData => 1007,
+        .Policy => 1008,
+        .TooBig => 1009,
+        .BadRequest => 4000,
+        .BadPasscode => 4001,
+        .RoomFull => 4002,
+        .Kicked => 4003,
+        .NoRoom => 4004,
+        .RoomExists => 4005,
+        .RateLimited => 4008,
+    }
+}
+
+/// ProtocolError reports input that breaks the protocol.
+@derive(Eq, Show)
+pub struct ProtocolError {
+    /// code is the reason in the form a peer understands.
+    pub code: ErrorCode,
+    /// message explains the failure to a person.
+    pub message: str,
+}
+
+/// bad_request returns the error for malformed input.
+priv fn bad_request(message: str) -> ProtocolError { ProtocolError { code: .BadRequest, message: message.clone() } }
+
+/// encode_message encodes an object with a string "t" as compact JSON of at most limit bytes.
+pub fn encode_message(message: std.json.Value, limit: u64) -> str fails { ProtocolError } {
+    // Every message names its type.
+    let kind: Option<str> = if json_field(message, "t") is .Some(value) { json_text(value) } else { .None }
+    let .Some(name) = kind else { fail bad_request("message needs a string \"t\"") }
+
+    // The limit counts UTF-8 bytes.
+    check_message_size(encode_json(message, .Inserted)?, name, limit)?
+}
+
+/// check_message_size returns encoded text unchanged when it fits the limit.
+priv fn check_message_size(move text: str, name: str, limit: u64) -> str fails { ProtocolError } {
+    if text.len() > limit { fail ProtocolError { code: .TooLarge, message: "$name message exceeds $limit bytes" } }
+    text
+}
+
+/// decode_message decodes one frame, which must hold a JSON object of at most MAX_FRAME_BYTES bytes.
+pub fn decode_message(frame: [u8]) -> std.json.Value fails { ProtocolError } {
+    // Check the size before spending work on the content.
+    if frame.len() > MAX_FRAME_BYTES { fail ProtocolError { code: .TooLarge, message: "message too large" } }
+    let decoded = try std.text.from_utf8_slice(frame)
+    let .Ok(text) = decoded else { fail bad_request("message is not UTF-8") }
+
+    // Only objects are messages.
+    let message = parse_json(text)?
+    if !(message is .Object { .. }) { fail bad_request("frame is not a JSON object") }
+    message
+}
+
+/// error_message starts an err message, to which the caller can add details before finishing it.
+pub fn error_message(code: ErrorCode, message: str) -> std.json.ObjectBuilder {
+    // The reference order puts the type first.
+    let builder = std.json.object()
+    builder.push("t", json_from_text(MessageType.Err.name()))
+    builder.push("code", json_from_text(code.name()))
+    builder.push("msg", json_from_text(message))
+    builder
+}
+
+/// clamp_seconds returns a playhead or duration in range, or none for anything else.
+pub fn clamp_seconds(value: std.json.Value) -> Option<f64> {
+    let .Some(seconds) = json_float(value) else { return .None }
+    if seconds >= 0.0 && seconds <= MAX_TIMELINE_SECONDS { .Some(seconds) } else { .None }
+}
+
+/// clamp_string trims a string value and keeps its first characters, or returns the fallback for other values.
+pub fn clamp_string(value: std.json.Value, limit: u64, fallback: str) -> str {
+    // Other types never turn into text.
+    let .Some(text) = json_text(value) else { return fallback.clone() }
+    let trimmed = trim_space(text)
+
+    // Cut between characters.
+    let end: u64 = 0
+    for _ in 0..limit {
+        if end < trimmed.len() { end = end + std.text.scalar_len(trimmed.byte(end)) }
+    }
+    trimmed[..end].clone()
+}
+
+/// trim_space removes Unicode whitespace from both ends.
+priv fn trim_space(text: str) -> str {
+    // Find where the first and last other characters lie.
+    let start = text.len()
+    let end: u64 = 0
+    let at: u64 = 0
+    for character in text.chars() {
+        let next = at + std.text.scalar_len(text.byte(at))
+        if !is_space(character) {
+            if start == text.len() { start = at }
+            end = next
+        }
+        at = next
+    }
+
+    // Blank text has no other characters.
+    if start >= end { return "" }
+    text[start..end].clone()
+}
+
+/// is_space reports whether a character is whitespace, including the ASCII separators and line breaks.
+priv fn is_space(character: u32) -> bool {
+    if character >= 0x09 && character <= 0x0d || character >= 0x1c && character <= 0x20 { return true }
+    if character >= 0x2000 && character <= 0x200a { return true }
+    character is 0x85 | 0xa0 | 0x1680 | 0x2028 | 0x2029 | 0x202f | 0x205f | 0x3000
+}
