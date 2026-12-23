@@ -257,7 +257,7 @@ class WireTests(unittest.TestCase):
         header = (ROOT / "native" / "include" / "dolly_editor.hpp").read_text(encoding="utf-8")
         self.assertIn("EditorAction::SceneAnimFxAdd) == 192", header)
         self.assertIn("EditorAction::SceneAnimFxEdit) == 193", header)
-        self.assertIn("kEditorActionLast) == 257", header)
+        self.assertIn("kEditorActionLast) == 261", header)
         source = (ROOT / "native" / "src" / "dolly_editor_win.cpp").read_text(encoding="utf-8")
         self.assertIn("stage_fx::valid_action", source)
         doc = (ROOT / "docs" / "internal" / "SCENE_SANDBOX_WIRE.md").read_text(encoding="utf-8")
@@ -491,7 +491,7 @@ class FavoriteTests(unittest.TestCase):
         self.assertEqual(names[-47], "scene_anim_fx_favorite")
         header = (ROOT / "native" / "include" / "dolly_editor.hpp").read_text(encoding="utf-8")
         self.assertIn("SceneAnimFxFavorite) == 211", header)
-        self.assertIn("kEditorActionLast = EditorAction::SetVideoAov", header)
+        self.assertIn("kEditorActionLast = EditorAction::ViewportPickCommit", header)
         panel = (ROOT / "native" / "src" / "dolly_anim_panel.cpp").read_text(encoding="utf-8")
         self.assertIn("EditorAction::SceneAnimFxFavorite", panel)
 

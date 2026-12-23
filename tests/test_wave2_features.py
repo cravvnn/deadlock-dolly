@@ -322,7 +322,7 @@ class Wave2WireAndFeatureTests(unittest.TestCase):
                     publish=pub,
                 )
         self.assertGreaterEqual(len(app.bridge.calls), 4)
-        self.assertEqual(editor_wire.LAST_ACTION, 257)
+        self.assertEqual(editor_wire.LAST_ACTION, 261)
 
     def test_shader_curve_named_pin_and_single_key_ops(self):
         from dolly import editor_dispatch, wave2_wire

@@ -2482,20 +2482,30 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
             segment.bone_hash = preview->bone_hash;
             segment.flags = ((preview_config.hide & 2) ? 4u : 0u) |
                             ((preview_config.hide & 4) ? 8u : 0u) |
-                            ((preview_config.hide & 8) ? 16u : 0u);
+                            ((preview_config.hide & 8) ? 16u : 0u) |
+                            ((preview_config.hide & 16) ? kAttachDeadEyesHold : 0u) |
+                            ((preview_config.hide & 32) ? kAttachDeadEyesRagdoll : 0u) |
+                            ((preview_config.hide & 64) ? kAttachFreeAim : 0u);
             segment.smoothing = preview->smoothing;
             for (int index = 0; index < 6; ++index)
                 segment.offset[index] = preview_offsets[index];
-            if (!attach_runtime::sample(preview->schema, preview->cache, segment, preview_sample,
-                                        preview_error)) {
+            const bool preview_ok = attach_runtime::sample(preview->schema, preview->cache, segment,
+                                                           preview_sample, preview_error);
+            const std::uint8_t preview_life =
+                preview_ok ? attach_runtime::read_life_state(preview->schema, preview->cache) : 2u;
+            if (!preview_filters.dead_eyes.apply(segment, preview_ok, preview_life, real_delta,
+                                                 preview_sample)) {
                 fault = 41;
                 finish(State::Fault, fault,
                        preview_error ? preview_error
                                      : "The attach preview sample was unavailable.");
                 return;
             }
-            rendered_attach_sample(0, preview, &preview->cache, preview->schema, segment,
-                                   preview_sample, now, status.frame_count, demo.tick, demo.paused);
+            if (!preview_filters.dead_eyes.latched) {
+                rendered_attach_sample(0, preview, &preview->cache, preview->schema, segment,
+                                       preview_sample, now, status.frame_count, demo.tick,
+                                       demo.paused);
+            }
             preview_filters.apply(preview_sample, demo.paused, demo.tick, demo.time, demo.interval);
             {
                 CameraPose pre_flight = manual_pose;
@@ -2967,16 +2977,22 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
         }
         AttachSample attach_sample{};
         const char* attach_error = nullptr;
-        if (!attach_runtime::sample(attach_runtime::offsets_from(attach_config), *cache,
-                                    *attach_segment, attach_sample, attach_error)) {
+        const auto attach_offsets = attach_runtime::offsets_from(attach_config);
+        const bool attach_ok = attach_runtime::sample(attach_offsets, *cache, *attach_segment,
+                                                      attach_sample, attach_error);
+        const std::uint8_t attach_life =
+            attach_ok ? attach_runtime::read_life_state(attach_offsets, *cache) : 2u;
+        if (!sample_filters[segment_index].dead_eyes.apply(*attach_segment, attach_ok, attach_life,
+                                                           real_delta, attach_sample)) {
             fault = 41;
             finish(State::Fault, fault,
                    attach_error ? attach_error : "The attach camera sample was unavailable.");
             return;
         }
-        rendered_attach_sample(0, command, cache.get(), attach_runtime::offsets_from(attach_config),
-                               *attach_segment, attach_sample, now, status.frame_count, demo.tick,
-                               demo.paused);
+        if (!sample_filters[segment_index].dead_eyes.latched) {
+            rendered_attach_sample(0, command, cache.get(), attach_offsets, *attach_segment,
+                                   attach_sample, now, status.frame_count, demo.tick, demo.paused);
+        }
         sample_filters[segment_index].apply(attach_sample, demo.paused, demo.tick, demo.time,
                                             demo.interval);
         CameraPose resolved = applied;
@@ -3000,17 +3016,27 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
             const auto cache = index < command->attach.size() ? command->attach[index] : nullptr;
             AttachSample sample{};
             const char* error = nullptr;
-            if (!cache || !editor_attach_config(config) ||
-                !attach_runtime::sample(attach_runtime::offsets_from(config), *cache, *arriving,
-                                        sample, error)) {
+            if (!cache || !editor_attach_config(config)) {
+                fault = 42;
+                finish(State::Fault, fault, "The arriving camera source could not be resolved.");
+                return;
+            }
+            const auto arr_offsets = attach_runtime::offsets_from(config);
+            const bool arr_ok =
+                attach_runtime::sample(arr_offsets, *cache, *arriving, sample, error);
+            const std::uint8_t arr_life =
+                arr_ok ? attach_runtime::read_life_state(arr_offsets, *cache) : 2u;
+            if (!sample_filters[index].dead_eyes.apply(*arriving, arr_ok, arr_life, real_delta,
+                                                       sample)) {
                 fault = 42;
                 finish(State::Fault, fault,
                        error ? error : "The arriving camera source could not be resolved.");
                 return;
             }
-            rendered_attach_sample(1, command, cache.get(), attach_runtime::offsets_from(config),
-                                   *arriving, sample, now, status.frame_count, demo.tick,
-                                   demo.paused);
+            if (!sample_filters[index].dead_eyes.latched) {
+                rendered_attach_sample(1, command, cache.get(), arr_offsets, *arriving, sample, now,
+                                       status.frame_count, demo.tick, demo.paused);
+            }
             sample_filters[index].apply(sample, demo.paused, demo.tick, demo.time, demo.interval);
             if (!resolve_attach_view(sample, *arriving, destination, attach_smoothing[index],
                                      real_delta)) {

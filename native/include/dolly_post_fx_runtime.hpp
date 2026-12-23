@@ -18,6 +18,7 @@ struct ID3D11Texture2D;
 
 namespace post_fx {
 struct Settings;
+struct OpticsSettings;
 }
 
 namespace dolly::depth {
@@ -61,6 +62,7 @@ void render_resolved(ID3D11Device* device, ID3D11DeviceContext* context,
                      ID3D11Texture2D* resolved, double phase, std::uint64_t output_frame) noexcept;
 
 bool panel_settings(::post_fx::Settings& out) noexcept;
+bool panel_optics(::post_fx::OpticsSettings& out) noexcept;
 
 bool lut_error(char* out, std::size_t size) noexcept;
 

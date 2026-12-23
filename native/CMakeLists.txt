@@ -992,6 +992,23 @@ if(WIN32)
         endif()
         add_test(NAME native_post_fx_tests COMMAND post_fx_tests)
         set_tests_properties(native_post_fx_tests PROPERTIES TIMEOUT 120)
+
+        add_executable(post_fx_lens_warp_tests tests/post_fx_lens_warp_tests.cpp)
+        target_link_libraries(post_fx_lens_warp_tests PRIVATE dolly_post_fx_dx11)
+        if(MSVC)
+            target_compile_options(post_fx_lens_warp_tests PRIVATE /W4 /EHsc /permissive-)
+        endif()
+        add_test(NAME native_post_fx_lens_warp_tests COMMAND post_fx_lens_warp_tests)
+        set_tests_properties(native_post_fx_lens_warp_tests PROPERTIES TIMEOUT 60)
+
+        add_executable(dead_eyes_attach_tests tests/dead_eyes_attach_tests.cpp src/dolly_attach.cpp)
+        target_include_directories(dead_eyes_attach_tests PRIVATE include src)
+        target_link_libraries(dead_eyes_attach_tests PRIVATE dolly_path)
+        if(MSVC)
+            target_compile_options(dead_eyes_attach_tests PRIVATE /W4 /EHsc /permissive-)
+        endif()
+        add_test(NAME native_dead_eyes_attach_tests COMMAND dead_eyes_attach_tests)
+        set_tests_properties(native_dead_eyes_attach_tests PROPERTIES TIMEOUT 30)
     endif()
 
     # Motion-blur sub-frame accumulation (B-18); the test runs the real shaders on WARP.

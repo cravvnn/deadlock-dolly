@@ -31,6 +31,7 @@ namespace pfx = ::post_fx;
 constexpr double kGrainRate = 60.0;
 
 std::shared_ptr<const pfx::Wire> gBlock;
+std::shared_ptr<const pfx::OpticsWire> gOpticsBlock;
 
 struct LutState {
     std::string key;
@@ -272,6 +273,15 @@ std::optional<pfx::Settings> current() noexcept {
     return block ? pfx::decode(*block) : std::nullopt;
 }
 
+pfx::OpticsSettings current_optics() noexcept {
+    const auto block = std::atomic_load(&gOpticsBlock);
+    if (block) {
+        if (const auto decoded = pfx::decode_optics(*block))
+            return *decoded;
+    }
+    return pfx::OpticsSettings{};
+}
+
 void build_lut(const pfx::Settings& s) {
     if (!s.on(pfx::kToggleLut))
         return;
@@ -324,6 +334,8 @@ void poll_editor_block(const unsigned char* memory) noexcept {
     try {
         accept_seqlocked(memory + pfx::kWireOffset, gBlock,
                          [](const pfx::Wire& w) { return pfx::decode(w).has_value(); });
+        accept_seqlocked(memory + pfx::kOpticsOffset, gOpticsBlock,
+                         [](const pfx::OpticsWire& w) { return pfx::decode_optics(w).has_value(); });
         if (const auto settings = current())
             build_lut(*settings);
     } catch (...) {
@@ -344,10 +356,13 @@ void publish_view(float horizontal_fov_deg, double shot_phase, bool paused,
 
 std::uint32_t settings_generation() noexcept {
     static std::shared_ptr<const pfx::Wire> seen;
+    static std::shared_ptr<const pfx::OpticsWire> seen_optics;
     static std::uint32_t generation = 0;
     auto now = std::atomic_load(&gBlock);
-    if (now != seen) {
+    auto now_optics = std::atomic_load(&gOpticsBlock);
+    if (now != seen || now_optics != seen_optics) {
         seen = std::move(now);
+        seen_optics = std::move(now_optics);
         ++generation;
     }
     return generation;
@@ -359,6 +374,19 @@ bool panel_settings(pfx::Settings& out) noexcept {
         return false;
     out = *settings;
     return true;
+}
+
+bool panel_optics(pfx::OpticsSettings& out) noexcept {
+    const auto block = std::atomic_load(&gOpticsBlock);
+    if (!block) {
+        out = pfx::OpticsSettings{};
+        return false;
+    }
+    if (const auto decoded = pfx::decode_optics(*block)) {
+        out = *decoded;
+        return true;
+    }
+    return false;
 }
 
 bool lut_error(char* out, std::size_t size) noexcept {
@@ -387,9 +415,10 @@ bool wants_scene_depth() noexcept {
 
 bool wants_render() noexcept {
     const auto settings = current();
+    const auto optics = current_optics();
     const auto w2 = editor_wave2_post_fx();
     const bool rays = w2 && w2->god_rays();
-    if ((settings && settings->any_active()) || rays) {
+    if ((settings && settings->any_active()) || optics.any_active() || rays) {
         if (!video::shutter_accumulating())
             gResolveRenderer.note_idle_frame();
         return true;
@@ -406,10 +435,11 @@ void render(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11RenderTarg
             bool layered_export, bool is_pip_capture, float fov_override,
             const depth::SceneFrame* scene_sample) noexcept {
     try {
-        auto settings = current();
+        auto settings_opt = current();
+        const auto optics = current_optics();
         const auto w2 = editor_wave2_post_fx();
         const bool rays = w2 && w2->god_rays();
-        const bool pfx_on = settings && settings->any_active();
+        const bool pfx_on = (settings_opt && settings_opt->any_active()) || optics.any_active();
         if ((!pfx_on && !rays) || !device || !context || !target)
             return;
         if (!video::post_fx_allowed())
@@ -428,8 +458,9 @@ void render(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11RenderTarg
         }
         if (!pfx_on)
             return;
+        pfx::Settings settings = settings_opt ? *settings_opt : pfx::Settings{};
         if (video::shutter_accumulating())
-            settings->flags &= ~pfx::kFlagGrain;
+            settings.flags &= ~pfx::kFlagGrain;
         View view;
         {
             std::lock_guard<std::mutex> lock(gViewMutex);
@@ -440,14 +471,19 @@ void render(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11RenderTarg
         if (is_pip_capture && std::isfinite(fov_override) && fov_override > 1.0f)
             frame.horizontal_fov_deg = fov_override;
         frame.grain_frame = grain_frame(view, !is_pip_capture);
-        frame.allow_warp = !layered_export && (settings->flags & pfx::kFlagWarpHold) == 0;
+        const bool still_color_override =
+            optics.still_warp() && video::current_plate() == video::Plate::Color &&
+            (settings.flags & pfx::kFlagWarpHold) == 0;
+        frame.allow_warp =
+            (!layered_export || still_color_override) &&
+            (settings.flags & pfx::kFlagWarpHold) == 0;
         std::shared_ptr<const pfx::LutTexels> lut;
-        if (settings->on(pfx::kToggleLut)) {
+        if (settings.on(pfx::kToggleLut)) {
             const auto state = std::atomic_load(&gLut);
-            if (state && state->key == lut_key(*settings))
+            if (state && state->key == lut_key(settings))
                 lut = state->texels;
         }
-        gRenderer.render(device, context, back_buffer.Get(), *settings, frame, lut);
+        gRenderer.render(device, context, back_buffer.Get(), settings, frame, lut, optics);
     } catch (...) {
     }
 }

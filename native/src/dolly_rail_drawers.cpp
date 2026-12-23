@@ -5509,18 +5509,31 @@ void draw_post_fx(RailDesignState& d, const EditorSnapshot& s, bool locked) {
         }
     }
     k::VGap(kPostFxGap);
+    post_fx::OpticsSettings opt{};
+    post_fx_runtime::panel_optics(opt);
     {
-        static const char* const modes[post_fx::kWarpModeCount]{"Off##pfx-warp", "Fisheye##pfx-warp",
-                                                                "Panini##pfx-warp"};
+        static const char* const modes[4]{"Off##pfx-warp", "Fisheye##pfx-warp",
+                                          "Panini##pfx-warp", "Moustache##pfx-warp"};
+        const std::uint32_t active_mode =
+            (p.warp == post_fx::kWarpOff && opt.moustache()) ? 3u : p.warp;
         k::BeginRow(30, 4);
         k::Text("Lens warp", t::text_primary, k::Role::Body, 18, kPostFxLabel);
-        k::ItemTooltip("Fisheye bends lines around the centre (the skate / frag-edit look). Panini "
-                       "keeps verticals straight for ultra-wide shots. Kara's guides stay "
-                       "rectilinear.");
-        const float w = (k::Avail() - 2 * 4) / 3;
-        for (std::uint32_t mode = 0; mode < post_fx::kWarpModeCount; ++mode)
-            if (k::Tab(modes[mode], p.warp == mode, w) && p.warp != mode)
-                d.send(EditorAction::SetPostFxWarpMode, double(mode));
+        k::ItemTooltip("Fisheye bends lines around the centre. Panini keeps verticals straight. "
+                       "Moustache uses Brown-Conrady k1/k2 barrel, pincushion, or wave warp.");
+        const float w = (k::Avail() - 3 * 4) / 4;
+        for (std::uint32_t mode = 0; mode < 4; ++mode) {
+            if (k::Tab(modes[mode], active_mode == mode, w) && active_mode != mode) {
+                if (mode < post_fx::kWarpModeCount) {
+                    if (opt.moustache())
+                        d.send_pose(EditorAction::SetPostFxOptics, 0.0, {0.0, 0.0, 0.0, 0.0});
+                    d.send(EditorAction::SetPostFxWarpMode, double(mode));
+                } else {
+                    if (p.warp != post_fx::kWarpOff)
+                        d.send(EditorAction::SetPostFxWarpMode, double(post_fx::kWarpOff));
+                    d.send_pose(EditorAction::SetPostFxOptics, 0.0, {1.0, 0.0, 0.0, 0.0});
+                }
+            }
+        }
         k::EndRow();
     }
     if (p.warp != post_fx::kWarpOff) {
@@ -5536,10 +5549,74 @@ void draw_post_fx(RailDesignState& d, const EditorSnapshot& s, bool locked) {
         }
         k::ItemTooltip("Zoom in just enough that no stretched edge pixel shows.");
         k::EndRow();
+    } else if (opt.moustache()) {
+        float k1 = opt.k1, k2 = opt.k2;
+        k::VGap(kPostFxGap);
+        auto e1 = f::SliderLine("Barrel / Pincushion (k1)###pfx-opt-k1", &k1,
+                                post_fx::kOpticsK1Min, post_fx::kOpticsK1Max, "%.3f",
+                                kPostFxLabel - kPostFxIndent, kPostFxIndent);
+        if (e1.changed || e1.released)
+            d.send_pose(EditorAction::SetPostFxOptics, 1.0, {k1, k2, 0.0, 0.0});
+        k::VGap(kPostFxGap);
+        auto e2 = f::SliderLine("Moustache (k2)###pfx-opt-k2", &k2,
+                                post_fx::kOpticsK2Min, post_fx::kOpticsK2Max, "%.3f",
+                                kPostFxLabel - kPostFxIndent, kPostFxIndent);
+        if (e2.changed || e2.released)
+            d.send_pose(EditorAction::SetPostFxOptics, 1.0, {k1, k2, 0.0, 0.0});
+        k::VGap(kPostFxGap);
+        k::BeginRow(18, 0);
+        k::HGap(kPostFxIndent);
+        bool zoom = p.on(post_fx::kToggleWarpAutoZoom);
+        if (k::Checkbox("Auto-zoom to hide edges##pfx-opt-zoom", &zoom))
+            d.send_pose(EditorAction::SetPostFxToggle, double(post_fx::kToggleWarpAutoZoom), {zoom ? 1.0 : 0.0});
+        k::ItemTooltip("Analytically scales the frame so no boundary pixel clips outside the image.");
+        k::EndRow();
+    }
+    if (p.warp != post_fx::kWarpOff || opt.moustache()) {
+        k::VGap(kPostFxGap);
+        k::BeginRow(18, 0);
+        k::HGap(kPostFxIndent);
+        bool sw = opt.still_warp();
+        if (k::Checkbox("Apply warp to high-res stills##pfx-opt-still-warp", &sw))
+            d.send_pose(EditorAction::SetPostFxOptics, 4.0, {sw ? 1.0 : 0.0, 0.0, 0.0, 0.0});
+        k::ItemTooltip("Keep lens warp active on the Color plate of high-res still captures.");
+        k::EndRow();
         if (s.video_layer_world || s.video_layer_players || s.video_layer_effects ||
             s.video_layer_sky || s.video_depth) {
             k::VGap(kPostFxGap);
-            k::Notice("Warp disabled while extra capture layers are on.");
+            k::Notice("Warp disabled on layered video takes so plates stay aligned.");
+        }
+    }
+    k::VGap(kPostFxGap);
+    {
+        bool ge = opt.glass_edge();
+        k::BeginRow(18, 0);
+        if (k::Checkbox("Glass-edge optics##pfx-opt-glass", &ge))
+            d.send_pose(EditorAction::SetPostFxOptics, 2.0, {ge ? 1.0 : 0.0, 0.0, 0.0, 0.0});
+        k::ItemTooltip("Lateral chromatic aberration, corner MTF softness, barrel rim darkening, "
+                       "and subtle glass ring reflection near frame edges.");
+        k::EndRow();
+        if (ge) {
+            float ca = opt.edge_ca, sf = opt.edge_softness, rm = opt.glass_rim, rg = opt.barrel_ring;
+            bool dirty = false;
+            k::VGap(kPostFxGap);
+            auto ec = f::SliderLine("Edge CA###pfx-opt-ca", &ca, 0.0f, 1.0f, "%.2f",
+                                    kPostFxLabel - kPostFxIndent, kPostFxIndent);
+            dirty |= ec.changed || ec.released;
+            k::VGap(kPostFxGap);
+            auto es = f::SliderLine("Corner softness###pfx-opt-soft", &sf, 0.0f, 1.0f, "%.2f",
+                                    kPostFxLabel - kPostFxIndent, kPostFxIndent);
+            dirty |= es.changed || es.released;
+            k::VGap(kPostFxGap);
+            auto er = f::SliderLine("Barrel rim###pfx-opt-rim", &rm, 0.0f, 1.0f, "%.2f",
+                                    kPostFxLabel - kPostFxIndent, kPostFxIndent);
+            dirty |= er.changed || er.released;
+            k::VGap(kPostFxGap);
+            auto eb = f::SliderLine("Chromatic ring###pfx-opt-ring", &rg, 0.0f, 1.0f, "%.2f",
+                                    kPostFxLabel - kPostFxIndent, kPostFxIndent);
+            dirty |= eb.changed || eb.released;
+            if (dirty)
+                d.send_pose(EditorAction::SetPostFxOptics, 3.0, {ca, sf, rm, rg});
         }
     }
     k::VGap(kPostFxGap);
@@ -5556,7 +5633,7 @@ void draw_post_fx(RailDesignState& d, const EditorSnapshot& s, bool locked) {
         slider("Softness###pfx-vig-softness", post_fx::kVignetteSoftness, "%.2f", nullptr);
     }
     const auto w2p_reset = editor_wave2_post_fx();
-    if (p.any_active() || (w2p_reset && w2p_reset->god_rays())) {
+    if (p.any_active() || opt.any_active() || (w2p_reset && w2p_reset->god_rays())) {
         k::VGap(kPostFxGap);
         k::BeginRow(30, 0);
         const float w = std::ceil(k::TextWidth("Reset Post-FX") + 22.0f);
@@ -5980,6 +6057,32 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                 k::InfoIcon("Applies to Follow and ordinary replay playback. Pause restores the "
                             "previous HUD.");
                 k::EndRow();
+                k::VGap(10);
+                bool hud_auto = s.hud_follows_camera_kind;
+                k::BeginRow(18, 8);
+                if (k::Checkbox("HUD follows camera kind##hud-auto", &hud_auto))
+                    d.send(EditorAction::SetHudPreset, hud_auto ? 257.0 : 256.0);
+                k::InfoIcon("Automatically switch game HUD presets per camera kind (Free, Path, "
+                            "Follow, POV). Non-Color export plates always stay Clean.");
+                k::EndRow();
+                if (s.hud_follows_camera_kind) {
+                    static const char* const kKinds[4]{"Free", "Path", "Follow", "POV"};
+                    static const char* const kPresetLabels[4]{"Clean", "Clean + Killfeed",
+                                                              "Broadcast", "POV Full"};
+                    for (int kind = 0; kind < 4; ++kind) {
+                        k::VGap(6);
+                        k::BeginRow(28, 8);
+                        k::Label(kKinds[kind], 74);
+                        const int cur = int(s.hud_presets[kind] & 3u);
+                        char cid[32];
+                        std::snprintf(cid, sizeof(cid), "##hud-preset-%d", kind);
+                        const int next = f::Combo(cid, cur, kPresetLabels, 4, kPresetLabels[cur],
+                                                  0.0f, false, nullptr);
+                        if (next >= 0 && next != cur)
+                            d.send(EditorAction::SetHudPreset, double(kind * 16 + next));
+                        k::EndRow();
+                    }
+                }
             }
             k::VGap(20);
             k::Divider();
@@ -6310,6 +6413,32 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                 }
                 k::ItemTooltip(
                     "Follow the player without tilting with aim. Detach, change this setting, then Attach here again to keep your view.");
+                k::VGap(10);
+                {
+                    const bool de_off = !s.attach_selected || !s.paused || s.playing ||
+                                        s.bone_picker || locked || !list_ok ||
+                                        s.selected_camera >= list.total;
+                    static const char* const kDeathModes[3]{"Stop shot", "Hold eyes",
+                                                            "Follow ragdoll"};
+                    const int de_cur = s.attach_dead_eyes_ragdoll ? 2
+                                       : s.attach_dead_eyes_hold  ? 1
+                                                                  : 0;
+                    k::BeginRow(28, 8);
+                    k::Label("On death", 74);
+                    const int de_next = f::Combo("##attach-dead-eyes", de_cur, kDeathModes, 3,
+                                                 kDeathModes[de_cur], 0.0f, de_off, nullptr);
+                    if (de_next >= 0 && de_next != de_cur)
+                        d.send_pose(EditorAction::SetAttachDeadEyes, 0.0, {double(de_next)});
+                    k::ItemTooltip("Dead Eyes: Hold freezes at the hero's last pose on death/respawn; "
+                                   "Follow ragdoll tracks the falling head without teleporting to spawn.");
+                    k::EndRow();
+                    k::VGap(8);
+                    bool free_aim = s.attach_free_aim;
+                    if (k::Checkbox("Free aim (Dead Eyes)##attach-free-aim", &free_aim, de_off))
+                        d.send_pose(EditorAction::SetAttachDeadEyes, 1.0, {free_aim ? 1.0 : 0.0});
+                    k::ItemTooltip("Ride the target's eye position while Dolly's authored camera "
+                                   "orientation controls where you look.");
+                }
                 k::VGap(15);
                 CameraPose offsets{};
                 bool commit = false, active = false;

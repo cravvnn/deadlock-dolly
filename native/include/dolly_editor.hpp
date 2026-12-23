@@ -388,7 +388,20 @@ enum class EditorAction : std::uint32_t {
     ScenePoseLibraryV2,
     // Cinema HDR EXR & AOVs toggle/mode change from the in-game Export drawer:
     // value = field * 256 + val (0..5 booleans, 6 normal_mode 0..2, 7 compression 0..2).
-    SetVideoAov
+    SetVideoAov,
+    // Post-FX Optics (DLYPFX03: Moustache k1/k2, Glass-Edge CA/softness/rim/ring,
+    // high-res still warp): value = op (0..4), pose[0..3] = parameters.
+    SetPostFxOptics,
+    // Per-camera-kind HUD preset toggle & assignment: value = kind * 16 + preset
+    // (kind 0..3 free/path/follow/pov, preset 0..3 clean/clean_killfeed/broadcast/pov_full;
+    // value = 256 / 257 toggles follows_camera_kind off/on).
+    SetHudPreset,
+    // Dead-Eyes Follow & Free-Aim settings on Bone/Eyes attach:
+    // value = op (0 dead_eyes_mode 0..2, 1 free_aim 0..1, 2 respawn_mode 0..1), pose[0] = val.
+    SetAttachDeadEyes,
+    // Universal Click-Hero / World-Surface viewport pick commit (W1-10):
+    // value packs (intent | kind<<8 | anchor<<12 | context_uid<<16); pose[0..6] target/hit data.
+    ViewportPickCommit
 };
 static_assert(static_cast<std::uint32_t>(EditorAction::SetCameraEase) == 207 &&
                   static_cast<std::uint32_t>(EditorAction::SceneAnimClipboard) == 208,
@@ -558,10 +571,14 @@ static_assert(static_cast<std::uint32_t>(EditorAction::ApplyCameraRig) == 247 &&
                   static_cast<std::uint32_t>(EditorAction::SetShaderCurve) == 254 &&
                   static_cast<std::uint32_t>(EditorAction::SetCutAttach) == 255 &&
                   static_cast<std::uint32_t>(EditorAction::ScenePoseLibraryV2) == 256 &&
-                  static_cast<std::uint32_t>(EditorAction::SetVideoAov) == 257,
-              "Stable Wave 1, Wave 2, and AOV editor action IDs");
-constexpr EditorAction kEditorActionLast = EditorAction::SetVideoAov;
-static_assert(static_cast<std::uint32_t>(kEditorActionLast) == 257, "Last editor action ID");
+                  static_cast<std::uint32_t>(EditorAction::SetVideoAov) == 257 &&
+                  static_cast<std::uint32_t>(EditorAction::SetPostFxOptics) == 258 &&
+                  static_cast<std::uint32_t>(EditorAction::SetHudPreset) == 259 &&
+                  static_cast<std::uint32_t>(EditorAction::SetAttachDeadEyes) == 260 &&
+                  static_cast<std::uint32_t>(EditorAction::ViewportPickCommit) == 261,
+              "Stable Wave 1, Wave 2, AOV, and Cinema Craft editor action IDs");
+constexpr EditorAction kEditorActionLast = EditorAction::ViewportPickCommit;
+static_assert(static_cast<std::uint32_t>(kEditorActionLast) == 261, "Last editor action ID");
 constexpr unsigned kEditorAovFieldBeautyHdr = 0, kEditorAovFieldPlayersHdr = 1,
                    kEditorAovFieldEmission = 2, kEditorAovFieldShadows = 3,
                    kEditorAovFieldShadowAo = 4, kEditorAovFieldMultipart = 5,
@@ -1082,6 +1099,8 @@ struct EditorAttachConfig {
     std::uint32_t handle, entity_id, target_index, point, hide, reserved2;
     // ABI 5: hide bit 0 hides the model; bit 1 enables approximate clearance.
     // ABI 6: bit 2 uses composed orientation; bit 3 locks vertical aim.
+    // ABI 7: bit 4 dead-eyes hold, bit 5 dead-eyes ragdoll, bit 6 free-aim;
+    //        reserved carries optional C_BaseEntity.m_lifeState offset (0 or 8..0x8000).
     double offset[6];
     double smoothing;
     std::uint32_t attached_keys, key_count;
@@ -1751,9 +1770,12 @@ struct EditorSnapshot {
     double confetti_intensity = 1.0;
     bool follow_available = false, follow_active = false, follow_pending = false,
          replay_show_hud = false, follow_custom_offsets = false, follow_hero_chase = false;
+    bool hud_follows_camera_kind = false;
+    std::uint8_t hud_presets[4]{0, 0, 0, 3};
     double follow_distance = 135, follow_shoulder = 34, follow_height = 0;
     bool attach_available = false, attach_selected = false, attach_hide = true;
     bool attach_auto_clearance = false, attach_lock_vertical_aim = false;
+    bool attach_dead_eyes_hold = false, attach_dead_eyes_ragdoll = false, attach_free_aim = false;
     bool attach_preview = false, bone_picker = false;
     std::uint32_t attach_point = 0, attach_target_index = 0, roster_count = 0;
     char attach_bone[65]{};

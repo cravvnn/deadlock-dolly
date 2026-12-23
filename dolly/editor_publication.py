@@ -365,12 +365,25 @@ def _anim_audio_signature(values):
 
 
 def post_fx_warp_hold(app) -> bool:
-    """Whether a layered export or a still is recording: the lens warp holds off
-    so the Color take stays aligned with its extra layers."""
-    return bool(getattr(app, "_base_capture", None) is not None
-                or getattr(app, "_layer_queue", None)
-                or getattr(app, "_active_layer_take", None)
-                or getattr(app, "_still_run", None) is not None)
+    """Whether a layered export or still suppresses lens warp.
+
+    Layered video takes always hold off lens warp so auxiliary plates stay
+    aligned with Color. High-res stills honor ``post_fx.still_warp`` so the
+    Color plate keeps lens warp when opted in (default True).
+    """
+    from . import post_fx
+    non_still_layered = bool(
+        getattr(app, "_base_capture", None) is not None
+        or getattr(app, "_layer_queue", None)
+        or getattr(app, "_active_layer_take", None)
+    )
+    if non_still_layered:
+        return True
+    if getattr(app, "_still_run", None) is not None:
+        settings = getattr(getattr(app, "project", None), "post_fx", post_fx.POST_FX_DEFAULT)
+        still_warp = getattr(settings, "still_warp", True) if isinstance(settings, post_fx.PostFx) else True
+        return not bool(still_warp)
+    return False
 
 
 def publish_post_fx(app, bridge=None, *, force=False):
@@ -764,8 +777,15 @@ def configure(app):
         pending = bool((tx is not None and tx.originals) or getattr(app.controller, "_follow_mode_original", None) is not None)
         following = getattr(app.controller, "_follow_active", False) is True
         show_hud = getattr(app.controller, "_show_replay_hud", False) is True
-        _publish_cached(app, bridge, "_native_follow", (fsettings, bool(follow_available), following, pending, show_hud),
-                        fn, fsettings, available=bool(follow_available), active=following, pending=pending, show_hud=show_hud)
+        from .hud_presets import HUD_PRESETS_DEFAULT, HudPresets
+        hud_presets = getattr(getattr(app, "project", None), "hud_presets", HUD_PRESETS_DEFAULT)
+        if not isinstance(hud_presets, HudPresets):
+            hud_presets = HUD_PRESETS_DEFAULT
+        _publish_cached(
+            app, bridge, "_native_follow",
+            (fsettings, bool(follow_available), following, pending, show_hud, hud_presets),
+            fn, fsettings, available=bool(follow_available), active=following, pending=pending,
+            show_hud=show_hud, hud_presets=hud_presets)
     fields = getattr(app, "attach_fields", None)
     if active and fields and callable(fn := getattr(bridge, "configure_editor_attach", None)):
         picker_context = getattr(app, "_bone_picker_context", None)

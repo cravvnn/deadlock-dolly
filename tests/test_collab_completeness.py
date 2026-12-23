@@ -48,6 +48,7 @@ COLLAB_LOCAL_ONLY_PROJECT_FIELDS = frozenset({
     "camera_rigs",                  # parametric rig specs (compiled keyframes sync normally)
     "replay_moment",                # read-only local replay snapshot provenance
     "aov_profile",                  # local HDR EXR / AOV export pass selection
+    "hud_presets",                  # local per-camera-kind HUD visibility preset
 })
 
 # Project fields synced per-player under tl:<peer_id>:* (mirrored during True Follow).
@@ -80,6 +81,7 @@ COLLAB_EXPLICIT_LOCAL_ACTIONS = frozenset({
     "preview_camera_curve_value", "preview_camera_position_tangents",
     "clear_camera_curve_preview", "level_view", "seek_camera",
     "collab_command", "replay_lift_to_stage",
+    "set_hud_preset", "viewport_pick_commit",
 })
 
 

@@ -3238,14 +3238,60 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                 current = read_cvar_value(name, self._request(name))
                 self._restore[name] = current if name not in overrides else overrides[name]
 
-    def _prepare_playback_settings(self, hide_hud):
-        if hide_hud:
+    def _prepare_playback_settings(self, hide_hud, *, hud_presets=None, camera_kind="path",
+                                   plate="color", hero_verified=False):
+        from .hud_presets import HudPresets
+        if isinstance(hud_presets, HudPresets) and hud_presets.follows_camera_kind:
+            if not hide_hud or str(plate or "color").lower() != "color":
+                self.apply_camera_kind_hud(camera_kind, hud_presets, plate=plate,
+                                           hero_verified=hero_verified)
+            else:
+                self.apply_camera_kind_hud(camera_kind, hud_presets, plate="world",
+                                           hero_verified=False)
+        elif hide_hud:
             read_cvar_value("citadel_hud_visible", self._request("citadel_hud_visible"))
             self._playback_restore["citadel_hud_visible"] = 1.0
             self._request("citadel_hud_visible 0")
             self._temporary_playback_value("citadel_hide_replay_hud", 1.0)
             self._suppress_own_health_hud()
         self._temporary_playback_value("engine_no_focus_sleep", 0.0)
+
+    def apply_camera_kind_hud(self, kind: str, presets=None, *, plate: str = "color",
+                              hero_verified: bool = False) -> str | None:
+        """Apply per-camera-kind HUD preset while upholding HudOwnership.tla invariants.
+
+        Never overwrites an existing `_playback_restore` original, refuses to
+        override while Game UI owns the HUD, forces ``clean`` on non-Color
+        auxiliary export plates, and guards ``citadel_hud_hide_own_health = 0``
+        behind ``hero_verified`` + `_safe_health_hud_values`.
+        """
+        from .hud_presets import HUD_PRESETS_DEFAULT, HudPresets, preset_cvar_targets
+        if getattr(self, "_game_ui_visible", False):
+            return None
+        cfg = presets if isinstance(presets, HudPresets) else HUD_PRESETS_DEFAULT
+        if not cfg.follows_camera_kind:
+            return None
+        target_preset = cfg.resolve(kind, plate=plate)
+        allow_own = bool(hero_verified and kind == "pov" and target_preset == "pov_full")
+        targets = preset_cvar_targets(target_preset, allow_own_health=allow_own)
+        safe_targets, _ = self._safe_health_hud_values(targets)
+        safe_targets, _ = self._require_own_health_hud(safe_targets)
+        for name, target_val in sorted(safe_targets.items()):
+            try:
+                cur_val = read_cvar_value(name, self._request(name))
+            except (ValueError, RuntimeError) as exc:
+                LOG.info("Optional HUD preset cvar %s unavailable: %s", name, exc)
+                continue
+            if cur_val != target_val:
+                # Never overwrite an already-saved user original (NoDollyOriginal),
+                # and never re-journal a key already owned by _game_ui_restore or
+                # _replay_hud_restore.
+                if name not in self._game_ui_restore and name not in self._replay_hud_restore:
+                    self._playback_restore.setdefault(name, cur_val)
+                self._request(name + " " + numeric(target_val))
+        self._active_camera_kind = kind
+        self._active_hud_preset = target_preset
+        return target_preset
 
     def _temporary_playback_value(self, name, target):
         try:

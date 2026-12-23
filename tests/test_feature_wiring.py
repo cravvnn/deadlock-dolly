@@ -352,7 +352,7 @@ class FeatureWiringTests(unittest.TestCase):
 
     def test_action_table_matches_last_action(self):
         names = editor_actions.ACTION_ORDER + editor_wire.EXTRA_ACTIONS
-        self.assertEqual(editor_wire.LAST_ACTION, 257)
+        self.assertEqual(editor_wire.LAST_ACTION, 261)
         self.assertEqual(len(names), 258)
         self.assertEqual(names[256], "scene_pose_library_v2")
         self.assertEqual(names[247], "apply_camera_rig")

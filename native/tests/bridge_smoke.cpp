@@ -3748,7 +3748,11 @@ void editor_framing_checks() {
                         std::uint32_t(EditorAction::SetVideoShutterAngle) == 244 &&
                         std::uint32_t(EditorAction::PipCameraEdit) == 245 &&
                         std::uint32_t(EditorAction::SetVideoAov) == 257 &&
-                        kEditorActionLast == EditorAction::SetVideoAov,
+                        std::uint32_t(EditorAction::SetPostFxOptics) == 258 &&
+                        std::uint32_t(EditorAction::SetHudPreset) == 259 &&
+                        std::uint32_t(EditorAction::SetAttachDeadEyes) == 260 &&
+                        std::uint32_t(EditorAction::ViewportPickCommit) == 261 &&
+                        kEditorActionLast == EditorAction::ViewportPickCommit,
                     "Camera cut action ids moved");
             require(editor_enqueue(EditorAction::SetVideoAov, 1.0) &&
                         editor_enqueue(EditorAction::SetVideoAov, double(6u * 256u + 1u)) &&

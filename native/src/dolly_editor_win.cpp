@@ -1112,6 +1112,11 @@ EditorSnapshot editor_snapshot() noexcept {
         result.replay_show_hud = (follow->flags & 8) != 0;
         result.follow_custom_offsets = (follow->reserved & 1u) != 0;
         result.follow_hero_chase = (follow->reserved & 2u) != 0;
+        result.hud_follows_camera_kind = (follow->reserved & 4u) != 0;
+        if (result.hud_follows_camera_kind || (follow->reserved & 0xFF0u) != 0) {
+            for (int k = 0; k < 4; ++k)
+                result.hud_presets[k] = static_cast<std::uint8_t>((follow->reserved >> (4 + k * 2)) & 3u);
+        }
         result.follow_distance = follow->distance;
         result.follow_shoulder = follow->shoulder;
         result.follow_height = follow->height;
@@ -1125,6 +1130,9 @@ EditorSnapshot editor_snapshot() noexcept {
         result.attach_hide = (attach->hide & 1) != 0;
         result.attach_auto_clearance = (attach->hide & 2) != 0;
         result.attach_lock_vertical_aim = (attach->hide & 8) != 0;
+        result.attach_dead_eyes_hold = (attach->hide & 16) != 0;
+        result.attach_dead_eyes_ragdoll = (attach->hide & 32) != 0;
+        result.attach_free_aim = (attach->hide & 64) != 0;
         result.attach_point = attach->point;
         std::memcpy(result.attach_bone, attach->bone_name, 64);
         result.attach_target_index = attach->target_index;
@@ -2596,6 +2604,39 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
         return false;
     if (action == EditorAction::SetVideoAov && (pose_override || !editor_aov_action_valid(value)))
         return false;
+    if (action == EditorAction::SetPostFxOptics) {
+        if (!pose_override || !std::isfinite(value) || value != std::floor(value) || value < 0.0 ||
+            value > 4.0)
+            return false;
+        for (int i = 0; i < 4; ++i)
+            if (!std::isfinite((*pose_override)[i]))
+                return false;
+    }
+    if (action == EditorAction::SetHudPreset) {
+        if (pose_override || !std::isfinite(value) || value != std::floor(value) || value < 0.0)
+            return false;
+        const auto code = static_cast<std::uint32_t>(value);
+        const bool is_toggle = (code == 256u || code == 257u);
+        const bool is_preset = ((code / 16u) < 4u && (code % 16u) < 4u);
+        if (!is_toggle && !is_preset)
+            return false;
+    }
+    if (action == EditorAction::SetAttachDeadEyes) {
+        if (!pose_override || !std::isfinite(value) || value != std::floor(value) || value < 0.0 ||
+            value > 2.0)
+            return false;
+        const double v = (*pose_override)[0];
+        const double max_v = value == 0.0 ? 2.0 : 1.0;
+        if (!std::isfinite(v) || v != std::floor(v) || v < 0.0 || v > max_v)
+            return false;
+    }
+    if (action == EditorAction::ViewportPickCommit) {
+        if (!pose_override || !std::isfinite(value) || value != std::floor(value) || value < 1.0)
+            return false;
+        for (int i = 0; i < 7; ++i)
+            if (!std::isfinite((*pose_override)[i]))
+                return false;
+    }
     if (action == EditorAction::SetDebugView &&
         (!state.ready || !state.debug_view_available || state.busy || state.playing ||
          state.blender_exporting ||
@@ -3217,7 +3258,8 @@ void editor_worker_tick(unsigned char* memory, bool connected) noexcept {
                          [](const EditorFollowConfig& follow) {
                              return std::memcmp(follow.magic, "DLYFOLL1", 8) == 0 &&
                                     follow.abi == 1 && !(follow.flags & ~15u) &&
-                                    !(follow.reserved & ~3u) && std::isfinite(follow.distance) &&
+                                    !(follow.reserved & ~0x0FFFu) &&
+                                    std::isfinite(follow.distance) &&
                                     follow.distance >= 0 && follow.distance <= 400 &&
                                     std::isfinite(follow.shoulder) &&
                                     std::abs(follow.shoulder) <= 150 &&
@@ -3805,12 +3847,14 @@ void editor_worker_tick(unsigned char* memory, bool connected) noexcept {
             bool valid =
                 std::memcmp(attach.magic, "DLYATTC1", 8) == 0 &&
                 (attach.abi == 2 || attach.abi == 3 || attach.abi == 4 || attach.abi == 5 ||
-                 attach.abi == 6) &&
-                attach.flags <= (attach.abi >= 4 ? 15u : 7u) && attach.reserved == 0 &&
+                 attach.abi == 6 || attach.abi == 7) &&
+                attach.flags <= (attach.abi >= 4 ? 15u : 7u) &&
+                (attach.reserved == 0 ||
+                 (attach.abi >= 7 && attach.reserved >= 8 && attach.reserved <= 0x8000)) &&
                 (!(attach.flags & 8) || (attach.flags & 3) == 3) &&
                 (attach.reserved2 == 0 || (attach.abi >= 3 && attach.reserved2 <= 10000)) &&
                 attach.point <= 2 &&
-                attach.hide <= (attach.abi >= 6 ? 15u : attach.abi == 5 ? 3u : 1u) &&
+                attach.hide <= (attach.abi >= 7 ? 127u : attach.abi == 6 ? 15u : attach.abi == 5 ? 3u : 1u) &&
                 (attach.point == 2 ? attach.bone_hash != 0 : attach.bone_hash == 0);
             for (std::uint32_t offset : attach.offsets)
                 valid = valid && offset >= 8 && offset <= 0x8000;

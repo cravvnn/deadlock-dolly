@@ -139,6 +139,7 @@ def attach_state(project, roster, selected, count):
             "hide_body": bool(attach.hide_body), "clearance_mode": attach.clearance_mode,
             "orientation_mode": attach.orientation_mode,
             "lock_vertical_aim": attach.lock_vertical_aim,
+            "dead_eyes_mode": getattr(attach, "dead_eyes_mode", "off"),
             "offset": tuple(attach.offset),
             "smoothing": float(attach.smoothing),
             "attached_keys": sum(1 for item in project.keyframes

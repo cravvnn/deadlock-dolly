@@ -27,6 +27,7 @@ from .cinema import CINEMA_DEFAULT, CinemaSettings
 from .post_fx import POST_FX_DEFAULT, PostFx
 from .fx_filter import FX_FILTER_DEFAULT, FxFilter
 from .aov_profile import AOV_PROFILE_DEFAULT, AovProfile
+from .hud_presets import HUD_PRESETS_DEFAULT, HudPresets
 from .file_ops import replace_retrying
 
 
@@ -58,7 +59,8 @@ SPEED_BLEND_FORMAT_VERSION = 26
 CAMERA_RIG_FORMAT_VERSION = 27
 REPLAY_MOMENT_FORMAT_VERSION = 28
 AOV_PROFILE_FORMAT_VERSION = 29
-LATEST_FORMAT_VERSION = AOV_PROFILE_FORMAT_VERSION
+CINEMA_CRAFT_FORMAT_VERSION = 30
+LATEST_FORMAT_VERSION = CINEMA_CRAFT_FORMAT_VERSION
 WARMUP_SECONDS_DEFAULT = 2.0
 WARMUP_SECONDS_MIN = 0.0
 WARMUP_SECONDS_MAX = 600.0
@@ -214,6 +216,8 @@ class AttachKey:
     clearance_mode: str = "exact"
     orientation_mode: str = "legacy"
     lock_vertical_aim: bool = False
+    dead_eyes_mode: str = "off"
+    dead_eyes_on_respawn: str = "hold"
 
 
 def _validate_attach(attach: Any, label: str) -> None:
@@ -240,9 +244,11 @@ def _validate_attach(attach: Any, label: str) -> None:
     if type(attach.hide_body) is not bool:
         raise ValueError(f"{label}.hide_body must be true or false")
     _choice(attach.clearance_mode, ("exact", "auto"), f"{label}.clearance_mode")
-    _choice(attach.orientation_mode, ("legacy", "rigid"), f"{label}.orientation_mode")
+    _choice(attach.orientation_mode, ("legacy", "rigid", "free"), f"{label}.orientation_mode")
     if type(attach.lock_vertical_aim) is not bool:
         raise ValueError(f"{label}.lock_vertical_aim must be true or false")
+    _choice(attach.dead_eyes_mode, ("off", "hold", "ragdoll"), f"{label}.dead_eyes_mode")
+    _choice(attach.dead_eyes_on_respawn, ("hold", "reacquire"), f"{label}.dead_eyes_on_respawn")
     if attach.point == "bone":
         name = attach.bone
         if not isinstance(name, str) or not 1 <= len(name) <= ATTACH_BONE_LIMIT \
@@ -264,6 +270,10 @@ def _attach_dict(attach: AttachKey) -> dict[str, Any]:
         data["orientation_mode"] = attach.orientation_mode
     if attach.lock_vertical_aim:
         data["lock_vertical_aim"] = True
+    if attach.dead_eyes_mode != "off":
+        data["dead_eyes_mode"] = attach.dead_eyes_mode
+    if attach.dead_eyes_on_respawn != "hold":
+        data["dead_eyes_on_respawn"] = attach.dead_eyes_on_respawn
     return data
 
 
@@ -683,6 +693,8 @@ def _parse_keyframes(raw_keys: Any, version: int) -> list[Keyframe]:
                               "smoothing", "hide_body", "clearance_mode")
             if version >= RIGID_ATTACH_FORMAT_VERSION:
                 attach_members += ("orientation_mode", "lock_vertical_aim")
+            if version >= CINEMA_CRAFT_FORMAT_VERSION:
+                attach_members += ("dead_eyes_mode", "dead_eyes_on_respawn")
             _members(target, attach_members, "attach key")
             offset = target.get("offset")
             if isinstance(offset, list):
@@ -965,6 +977,7 @@ class Project:
     camera_rigs: list[camera_rigs.CameraRig] = field(default_factory=list)
     replay_moment: dict[str, Any] | None = None
     aov_profile: AovProfile = AOV_PROFILE_DEFAULT
+    hud_presets: HudPresets = HUD_PRESETS_DEFAULT
 
     def validate(self) -> None:
         if not isinstance(self.name, str) or len(self.name) > PROJECT_NAME_LIMIT:
@@ -1714,6 +1727,19 @@ class Project:
             from .replay_to_stage import validate_replay_moment_metadata
             replay_moment_data = validate_replay_moment_metadata(self.replay_moment)
         aov_profile_used = not self.aov_profile.is_default()
+        hud_presets_used = not self.hud_presets.is_default()
+        cinema_craft_used = (
+            hud_presets_used
+            or not self.post_fx.optics_is_default
+            or any(
+                key.attach is not None and (
+                    key.attach.orientation_mode == "free"
+                    or key.attach.dead_eyes_mode != "off"
+                    or key.attach.dead_eyes_on_respawn != "hold"
+                )
+                for key in self.all_camera_keys()
+            )
+        )
         for used, fmt_ver in (
             (any(k.lens_scale is not None for k in self.keyframes), LENS_FORMAT_VERSION),
             (self.interpolation == "spline", SPLINE_FORMAT_VERSION),
@@ -1736,6 +1762,7 @@ class Project:
             (rigs_used, CAMERA_RIG_FORMAT_VERSION),
             (bool(replay_moment_data), REPLAY_MOMENT_FORMAT_VERSION),
             (aov_profile_used, AOV_PROFILE_FORMAT_VERSION),
+            (cinema_craft_used, CINEMA_CRAFT_FORMAT_VERSION),
         ):
             if used:
                 version = fmt_ver
@@ -1767,6 +1794,7 @@ class Project:
                if rigs_used else {}),
             **({"replay_moment": replay_moment_data} if replay_moment_data else {}),
             **({"aov_profile": self.aov_profile.to_dict()} if aov_profile_used else {}),
+            **({"hud_presets": self.hud_presets.to_dict()} if hud_presets_used else {}),
             **(self._multicam_dict() if multicam else {}),
             "start_tick": self.start_tick,
             "tick_rate": self.tick_rate,
@@ -1823,6 +1851,7 @@ class Project:
             (CAMERA_RIG_FORMAT_VERSION, ("camera_rigs",), False),
             (REPLAY_MOMENT_FORMAT_VERSION, ("replay_moment",), False),
             (AOV_PROFILE_FORMAT_VERSION, ("aov_profile",), False),
+            (CINEMA_CRAFT_FORMAT_VERSION, ("hud_presets",), False),
         ):
             if version >= min_ver:
                 allowed.extend(fields)
@@ -1894,6 +1923,8 @@ class Project:
             project.replay_moment = validate_replay_moment_metadata(obj["replay_moment"])
         if "aov_profile" in obj and obj["aov_profile"] is not None:
             project.aov_profile = AovProfile.from_dict(obj["aov_profile"])
+        if "hud_presets" in obj and obj["hud_presets"] is not None:
+            project.hud_presets = HudPresets.from_dict(obj["hud_presets"])
         active = obj.get("active_camera", 0)
         if cameras or cuts or "active_camera" in obj:
             project.cameras = cameras

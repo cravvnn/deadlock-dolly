@@ -95,10 +95,14 @@ def compile_attach(project):
                 next_key += 1
             if governing is not None and governing.source == "attach":
                 attach = governing.attach
+                de_mode = getattr(attach, "dead_eyes_mode", "off")
                 segments.append((begin, end, 1 | (2 if attach.hide_body else 0) |
                                  (4 if attach.clearance_mode == "auto" else 0) |
                                  (8 if attach.orientation_mode == "rigid" else 0) |
-                                 (16 if attach.lock_vertical_aim else 0),
+                                 (16 if attach.lock_vertical_aim else 0) |
+                                 (32 if de_mode == "hold" else 0) |
+                                 (64 if de_mode == "ragdoll" else 0) |
+                                 (128 if attach.orientation_mode == "free" else 0),
                                  attach, governing.source_blend))
             else:
                 segments.append((begin, end, 0, None, governing.source_blend if governing else 0))
@@ -106,19 +110,24 @@ def compile_attach(project):
             and float(keys[-1].time) == float(project.duration)):
         last = keys[-1]
         attach = last.attach if last.source == "attach" else None
+        de_mode = getattr(attach, "dead_eyes_mode", "off") if attach else "off"
         segments.append((float(project.duration), float(project.duration),
                          (1 | (2 if attach.hide_body else 0) |
                           (4 if attach.clearance_mode == "auto" else 0) |
                           (8 if attach.orientation_mode == "rigid" else 0) |
-                          (16 if attach.lock_vertical_aim else 0)) if attach else 0,
+                          (16 if attach.lock_vertical_aim else 0) |
+                          (32 if de_mode == "hold" else 0) |
+                          (64 if de_mode == "ragdoll" else 0) |
+                          (128 if attach.orientation_mode == "free" else 0)) if attach else 0,
                          attach, last.source_blend))
     if not any(flags & 1 for _, _, flags, _, _ in segments):
         return b""
     if len(segments) > MAX_ATTACH_SEGMENTS:
         raise ValueError(f"Attach keys support at most {MAX_ATTACH_SEGMENTS} native segments")
     bones = any(attach is not None and attach.point == "bone" for _, _, _, attach, _ in segments)
+    dead_eyes = any(flags & 0xE0 for _, _, flags, _, _ in segments)
     extended = any(flags & 24 for _, _, flags, _, _ in segments)
-    version = 4 if extended else 3 if blended else 2 if bones else 1
+    version = 5 if dead_eyes else 4 if extended else 3 if blended else 2 if bones else 1
     result = bytearray(ATTACH_HEADER.pack(b"DLYATT01", version, 0, len(segments)))
     for begin, end, flags, attach, blend in segments:
         point = 0 if attach is None else ATTACH_POINTS[attach.point]

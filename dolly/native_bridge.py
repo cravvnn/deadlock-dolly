@@ -936,13 +936,17 @@ class NativeBridge(MediaTransport):
             self._publish_block(wire.CITADEL_DOF_OFFSET, "_editor_citadel_dof_sequence",
                                 lambda odd: wire.pack_citadel_dof(odd, available, enabled, sensor_size, focus_distance))
 
-    def configure_editor_follow(self, settings, *, available=False, active=False, pending=False, show_hud=False):
+    def configure_editor_follow(self, settings, *, available=False, active=False, pending=False,
+                                show_hud=False, hud_presets=None):
         from . import editor_wire as wire
         with self._lock:
             self._check_open()
             available = bool(available and self.capability_available('follow'))
-            self._publish_block(wire.FOLLOW_OFFSET, "_editor_follow_sequence",
-                                lambda odd: wire.pack_follow(odd, settings, available=available, active=active, pending=pending, show_hud=show_hud))
+            self._publish_block(
+                wire.FOLLOW_OFFSET, "_editor_follow_sequence",
+                lambda odd: wire.pack_follow(
+                    odd, settings, available=available, active=active, pending=pending,
+                    show_hud=show_hud, hud_presets=hud_presets))
 
     def configure_editor_cameras(self, project, revision, first=0, *, can_undo=False, can_redo=False):
         """Bounded camera-list page. Existing editor ABI and offsets stay unchanged."""
@@ -1236,9 +1240,28 @@ class NativeBridge(MediaTransport):
             self._check_open()
             if len(self._mapping) < post_fx.WIRE_OFFSET + post_fx.WIRE.size:
                 return 0
-            return self._publish_block(
+            seq = self._publish_block(
                 post_fx.WIRE_OFFSET, "_post_fx_sequence",
                 lambda odd: settings.pack_wire(odd, warp_hold=hold))
+            if len(self._mapping) >= post_fx.OPTICS_WIRE_OFFSET + post_fx.OPTICS_WIRE.size:
+                self._publish_block(
+                    post_fx.OPTICS_WIRE_OFFSET, "_post_fx_optics_sequence",
+                    lambda odd: settings.pack_optics_wire(odd))
+            return seq
+
+    def configure_post_fx_optics(self, settings):
+        """Publish DLYPFX03 (Moustache k1/k2, Glass-Edge optics, high-res still warp)."""
+        from . import post_fx
+        if not isinstance(settings, post_fx.PostFx):
+            raise ValueError("Post-FX settings are invalid")
+        settings.validate()
+        with self._lock:
+            self._check_open()
+            if len(self._mapping) < post_fx.OPTICS_WIRE_OFFSET + post_fx.OPTICS_WIRE.size:
+                return 0
+            return self._publish_block(
+                post_fx.OPTICS_WIRE_OFFSET, "_post_fx_optics_sequence",
+                lambda odd: settings.pack_optics_wire(odd))
 
     def configure_fx_filter(self, items, fx, *, available=True, stage=False, revision=0, tick=0,
                             key=0):

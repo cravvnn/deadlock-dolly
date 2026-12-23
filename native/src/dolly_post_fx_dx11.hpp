@@ -69,7 +69,8 @@ class Renderer {
 public:
     bool render(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11Texture2D* back_buffer,
                 const Settings& settings, const FrameInputs& frame,
-                const std::shared_ptr<const LutTexels>& lut);
+                const std::shared_ptr<const LutTexels>& lut,
+                const OpticsSettings& optics = {});
     bool render_god_rays(ID3D11Device* device, ID3D11DeviceContext* context,
                          ID3D11Texture2D* back_buffer, ID3D11ShaderResourceView* depth_srv,
                          const wave2::PostFxExt& ext, const DepthParams& depth = {});

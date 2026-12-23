@@ -3778,6 +3778,7 @@ _COLLAB_CAMERA_ACTIONS = frozenset({
     "set_attach_target", "set_attach_point", "set_attach_offsets", "set_attach_smoothing",
     "set_attach_hide", "attach_cycle_target", "attach_cycle_point", "attach_reset",
     "attach_snap", "set_attach_bone", "set_source_blend", "set_attach_vertical_aim_lock",
+    "set_attach_dead_eyes",
     "set_camera_look_at", "set_camera_focus_target", "set_camera_shake",
     "pip_camera_edit", "apply_camera_rig",
     "set_wave2_camera", "move_spline_node", "set_cut_attach",
@@ -3798,6 +3799,7 @@ _COLLAB_VIEWER_ONLY_BLOCKED = frozenset({
     "toggle_citadel_glow", "toggle_healthbars", "near_player_opacity_fix",
     "destroy_ragdolls", "reshade",
     "set_wave2_post_fx", "set_shader_curve", "scene_pose_library_v2",
+    "set_post_fx_optics",
 }) | frozenset(DOF_ACTIONS) | frozenset(CINEMA_ACTIONS) | frozenset(LENS_ACTIONS) \
    | frozenset(STAGE_SETTING_ACTIONS) | frozenset(SCENE_APPEARANCE_EXTRA_ACTIONS) \
    | frozenset(EXPOSURE_AND_PLATE_ACTIONS) | frozenset(POST_FX_ACTIONS) \
@@ -3842,6 +3844,7 @@ def collab_stage_edit(action, event=None) -> bool:
             or action in STAGE_CONSTRAINT_ACTIONS or action in HERO_TAKE_ACTIONS
             or action in RAGDOLL_SETTLE_ACTIONS
             or (action in POST_FX_ACTIONS and action != "browse_post_fx_lut")
+            or action == "set_post_fx_optics"
             or (action in FX_FILTER_ACTIONS and action != "set_fx_solo"))
 
 
@@ -3925,7 +3928,7 @@ def _collab_after(app, action, event):
         session.set_activity("Tweaking weather")
     elif action in ATMOSPHERE_ACTIONS or action in ATMOSPHERE_EXTRA_ACTIONS:
         session.set_activity("Tweaking sky & fog")
-    elif action in POST_FX_ACTIONS:
+    elif action in POST_FX_ACTIONS or action == "set_post_fx_optics":
         session.set_activity("Grading the look")
     elif action in FX_FILTER_ACTIONS:
         session.set_activity("Filtering effects")
@@ -4135,6 +4138,42 @@ def _post_fx_action(app, event, publish):
         settings = current.with_warp_mode(index)
         _post_fx_commit(app, settings, publish,
                         f"Lens warp: {post_fx.WARP_LABELS[settings.warp_mode]}.")
+    elif action == "set_post_fx_optics":
+        op = event.get("value")
+        if isinstance(op, bool) or not isinstance(op, (int, float)) or op != int(op) or not 0 <= int(op) <= 4:
+            raise ValueError("Invalid Post-FX optics op.")
+        op_i = int(op)
+        from dataclasses import replace as _pfx_replace
+        if op_i == 0:
+            on = bool(pose[0]) if len(pose) else False
+            settings = _pfx_replace(current, moustache_enabled=on).validate()
+            _post_fx_commit(app, settings, publish, f"Moustache warp {'on' if on else 'off'}.")
+        elif op_i == 1:
+            if len(pose) < 2:
+                raise ValueError("Moustache warp k1/k2 missing.")
+            k1 = max(-0.35, min(0.35, float(pose[0])))
+            k2 = max(-0.25, min(0.25, float(pose[1])))
+            settings = _pfx_replace(current, moustache_enabled=True, warp_k1=k1, warp_k2=k2).validate()
+            _post_fx_commit(app, settings, publish, "Moustache lens warp updated.")
+        elif op_i == 2:
+            on = bool(pose[0]) if len(pose) else False
+            settings = _pfx_replace(current, glass_edge_enabled=on).validate()
+            _post_fx_commit(app, settings, publish, f"Glass-edge optics {'on' if on else 'off'}.")
+        elif op_i == 3:
+            if len(pose) < 4:
+                raise ValueError("Glass-edge parameters missing.")
+            settings = _pfx_replace(
+                current, glass_edge_enabled=True,
+                edge_ca=max(0.0, min(1.0, float(pose[0]))),
+                edge_softness=max(0.0, min(1.0, float(pose[1]))),
+                glass_rim=max(0.0, min(1.0, float(pose[2]))),
+                barrel_ring=max(0.0, min(1.0, float(pose[3]))),
+            ).validate()
+            _post_fx_commit(app, settings, publish, "Glass-edge optics updated.")
+        elif op_i == 4:
+            on = bool(pose[0]) if len(pose) else True
+            settings = _pfx_replace(current, still_warp=on).validate()
+            _post_fx_commit(app, settings, publish, f"High-res still warp {'on' if on else 'off'}.")
     elif action == "set_post_fx_lut_preset":
         index = _post_fx_index(event.get("value"), "LUT preset")
         if index == post_fx.CUSTOM_PRESET and not current.lut_file:
@@ -4589,7 +4628,7 @@ def dispatch(app, event, bridge, *, publish):
                                        "set_camera_ease", "set_debug_view") else None)
     if action == "set_post_fx_scalar":
         app._history_edit_group = (action, event.get("value"))
-    elif action in POST_FX_ACTIONS or action in FX_FILTER_ACTIONS or action in DEMO_WORKSPACE_ACTIONS:
+    elif action in POST_FX_ACTIONS or action == "set_post_fx_optics" or action in FX_FILTER_ACTIONS or action in DEMO_WORKSPACE_ACTIONS:
         app._history_edit_group = None
     try:
         result = _dispatch(app, event, bridge, publish=publish)
@@ -4896,7 +4935,7 @@ def _dispatch(app, event, bridge, *, publish):
         _set_dof_action(app, action, event, publish, citadel=True)
     elif action.startswith("set_confetti_") or action in ("set_particle_preset", "set_particle_intensity"):
         _set_confetti_or_particle(app, action, event, publish)
-    elif action in POST_FX_ACTIONS:
+    elif action in POST_FX_ACTIONS or action == "set_post_fx_optics":
         _post_fx_action(app, event, publish)
     elif action in FX_FILTER_ACTIONS:
         _fx_filter_action(app, event, publish)
@@ -4911,6 +4950,32 @@ def _dispatch(app, event, bridge, *, publish):
             raise ValueError('Choose whether to show the replay HUD.')
         _native_operation(app, 'Changing replay HUD',
                           lambda: app.controller.set_replay_hud(bool(event['value'])), bridge)
+    elif action == "set_hud_preset":
+        from .hud_presets import CAMERA_KINDS, HUD_PRESETS, HUD_PRESETS_DEFAULT, HudPresets
+        raw = event.get("value")
+        if isinstance(raw, bool) or not isinstance(raw, (int, float)) or raw != int(raw) or raw < 0:
+            raise ValueError("Invalid HUD preset setting.")
+        code = int(raw)
+        current_hp = getattr(app.project, "hud_presets", HUD_PRESETS_DEFAULT)
+        if not isinstance(current_hp, HudPresets):
+            current_hp = HUD_PRESETS_DEFAULT
+        if code in (256, 257):
+            updated_hp = current_hp.with_enabled(code == 257)
+            msg = f"HUD follows camera kind {'on' if updated_hp.follows_camera_kind else 'off'}."
+        else:
+            kind_i, preset_i = divmod(code, 16)
+            if not (0 <= kind_i < len(CAMERA_KINDS) and 0 <= preset_i < len(HUD_PRESETS)):
+                raise ValueError("Invalid HUD camera kind or preset.")
+            updated_hp = current_hp.with_kind_preset(CAMERA_KINDS[kind_i], HUD_PRESETS[preset_i])
+            msg = f"{CAMERA_KINDS[kind_i].title()} HUD preset: {HUD_PRESETS[preset_i]}."
+        app.project.hud_presets = updated_hp
+        if hasattr(app, "_mark_dirty"):
+            app._mark_dirty()
+        app.status_text.set(msg)
+        publish()
+    elif action == "viewport_pick_commit":
+        from . import viewport_pick
+        viewport_pick.handle_pick_commit(app, event, bridge, publish)
     elif action == "object_picker_open":
         _object_picker_open(app, bridge, publish)
     elif action == "object_picker_cancel":
@@ -5466,6 +5531,39 @@ def _dispatch(app, event, bridge, *, publish):
 
         _attach_edit(app, mutate_aim)
         app.status_text.set("Vertical aim lock changed. Snap again to keep the current view.")
+        publish()
+    elif action == "set_attach_dead_eyes":
+        raw_op = event.get("value")
+        pose = event.get("pose") or ()
+        if (isinstance(raw_op, bool) or not isinstance(raw_op, (int, float))
+                or raw_op != int(raw_op) or not 0 <= int(raw_op) <= 2 or not len(pose)):
+            raise ValueError("Invalid Dead-Eyes attach option.")
+        op_i = int(raw_op)
+        v_raw = pose[0]
+        if isinstance(v_raw, bool) or not isinstance(v_raw, (int, float)) or v_raw != int(v_raw):
+            raise ValueError("Invalid Dead-Eyes value.")
+        v_i = int(v_raw)
+
+        def mutate_dead_eyes(key):
+            if not isinstance(key.attach, AttachKey):
+                raise ValueError("Select an attached camera before editing Dead-Eyes.")
+            if op_i == 0:
+                modes = ("off", "hold", "ragdoll")
+                if not 0 <= v_i < len(modes):
+                    raise ValueError("Dead-Eyes mode must be off, hold, or ragdoll.")
+                key.attach.dead_eyes_mode = modes[v_i]
+            elif op_i == 1:
+                if v_i not in (0, 1):
+                    raise ValueError("Free-aim must be on or off.")
+                key.attach.orientation_mode = "free" if v_i else "legacy"
+            elif op_i == 2:
+                respawns = ("hold", "reacquire")
+                if not 0 <= v_i < len(respawns):
+                    raise ValueError("Respawn mode must be hold or reacquire.")
+                key.attach.dead_eyes_on_respawn = respawns[v_i]
+
+        _attach_edit(app, mutate_dead_eyes)
+        app.status_text.set("Dead-Eyes attach option updated.")
         publish()
     elif action == "set_source_blend":
         value = float(event["value"])

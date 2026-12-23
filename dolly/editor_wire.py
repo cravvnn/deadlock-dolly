@@ -354,7 +354,19 @@ WAVE2_ACTIONS = (
 EXTRA_ACTIONS += WAVE2_ACTIONS
 AOV_ACTIONS = ("set_video_aov",)
 EXTRA_ACTIONS += AOV_ACTIONS
-LAST_ACTION = 257
+# Cinema Craft actions (strictly after 257):
+#   258 set_post_fx_optics: W1-7b Moustache k1/k2 + Glass-Edge optics + high-res still warp
+#   259 set_hud_preset: W1-8 Per-camera-kind HUD presets toggle & per-kind preset select
+#   260 set_attach_dead_eyes: W1-8 Dual Dead-Eyes Follow + Free-Aim attach toggle
+#   261 viewport_pick_commit: W1-10 Universal Click-Hero / World-Surface viewport pick commit
+CINEMA_CRAFT_ACTIONS = (
+    "set_post_fx_optics",
+    "set_hud_preset",
+    "set_attach_dead_eyes",
+    "viewport_pick_commit",
+)
+EXTRA_ACTIONS += CINEMA_CRAFT_ACTIONS
+LAST_ACTION = 261
 CONFIG_SHUTTER_SAMPLES_SHIFT = 8
 CONFIG_SHUTTER_ANGLE_SHIFT = 11
 CONFIG_AOV_SHIFT = 16
@@ -814,8 +826,10 @@ FOLLOW_OFFSET = 2 * 1024 * 1024 + 23040
 FOLLOW_CONFIG = struct.Struct("<8s4I3d")
 
 
-def pack_follow(sequence, settings, *, available=False, active=False, pending=False, show_hud=False):
+def pack_follow(sequence, settings, *, available=False, active=False, pending=False, show_hud=False,
+                hud_presets=None):
     from .follow_camera import FollowSettings, MODE_HERO_CHASE
+    from .hud_presets import HUD_PRESETS_DEFAULT, HudPresets
     if not isinstance(settings, FollowSettings):
         raise ValueError("Invalid Game Follow settings")
     settings.values()
@@ -823,6 +837,10 @@ def pack_follow(sequence, settings, *, available=False, active=False, pending=Fa
         raise ValueError("Game Follow switches must be booleans")
     flags = int(available) | int(active) << 1 | int(pending) << 2 | int(show_hud) << 3
     options = int(bool(settings.custom_offsets)) | (int(settings.mode == MODE_HERO_CHASE) << 1)
+    if isinstance(hud_presets, HudPresets) and not hud_presets.is_default():
+        options = hud_presets.pack_follow_reserved(options)
+    elif isinstance(hud_presets, HudPresets) and hud_presets.follows_camera_kind:
+        options = hud_presets.pack_follow_reserved(options)
     return FOLLOW_CONFIG.pack(b'DLYFOLL1', _uint(sequence, 'sequence'), 1, flags, options,
                               settings.distance, settings.shoulder, settings.height)
 
@@ -933,13 +951,22 @@ def pack_attach(sequence, offsets, attach=None, preview=False, snap_request=0, p
             raise ValueError("Unknown attach clearance mode")
         hide |= 2 if mode == "auto" else 0
         orientation_mode = attach.get("orientation_mode", "legacy")
-        if orientation_mode not in ("legacy", "rigid"):
+        if orientation_mode not in ("legacy", "rigid", "free"):
             raise ValueError("Unknown attach orientation mode")
         hide |= 4 if orientation_mode == "rigid" else 0
         lock_vertical_aim = attach.get("lock_vertical_aim", False)
         if type(lock_vertical_aim) is not bool:
             raise ValueError("Vertical aim lock must be true or false")
         hide |= 8 if lock_vertical_aim else 0
+        dead_eyes_mode = attach.get("dead_eyes_mode", "off")
+        if dead_eyes_mode not in ("off", "hold", "ragdoll"):
+            raise ValueError("Unknown dead-eyes mode")
+        if dead_eyes_mode == "hold":
+            hide |= 16
+        elif dead_eyes_mode == "ragdoll":
+            hide |= 32
+        if orientation_mode == "free":
+            hide |= 64
         model = attach.get("model", 0)
         if (isinstance(model, bool) or not isinstance(model, int)
                 or not 0 <= model <= 0xFFFFFFFFFFFFFFFF):
@@ -955,7 +982,16 @@ def pack_attach(sequence, offsets, attach=None, preview=False, snap_request=0, p
         key_count = _uint(attach.get("key_count", 0), "shot key count")
         if attached_keys > key_count or key_count > 100000:
             raise ValueError("Attach key counts are inconsistent")
-    return ATTACH_CONFIG.pack(b"DLYATTC1", _uint(sequence, "sequence"), 6 if hide & 12 else 5 if hide & 2 else 4 if picker else (3 if blend_ms else 2), flags, 0, model,
+    life_state_offset = 0
+    raw_ls = offsets.get("life_state") if isinstance(offsets, dict) else None
+    if isinstance(raw_ls, int) and not isinstance(raw_ls, bool) and 8 <= raw_ls <= 0x8000:
+        life_state_offset = raw_ls
+    abi = (7 if (hide & 112 or life_state_offset)
+           else 6 if hide & 12
+           else 5 if hide & 2
+           else 4 if picker
+           else (3 if blend_ms else 2))
+    return ATTACH_CONFIG.pack(b"DLYATTC1", _uint(sequence, "sequence"), abi, flags, life_state_offset, model,
                               *values, handle, entity_id, target_index, point, hide, blend_ms,
                               *numbers, attached_keys, key_count,
                               _uint(snap_request, "snap request"), bone_hash, bone_name)

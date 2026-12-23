@@ -404,7 +404,7 @@ class EmissionAndShadowAovTests(unittest.TestCase):
 class SchemaV29AndVideoOptionsTests(unittest.TestCase):
     def test_schema_v29_default_omitted_and_round_trip(self):
         self.assertEqual(dolly_path.AOV_PROFILE_FORMAT_VERSION, 29)
-        self.assertEqual(dolly_path.LATEST_FORMAT_VERSION, 29)
+        self.assertGreaterEqual(dolly_path.LATEST_FORMAT_VERSION, 29)
 
         plain = dolly_path.Project(
             keyframes=[
@@ -585,7 +585,7 @@ class SchemaV29AndVideoOptionsTests(unittest.TestCase):
         def flags(**vals):
             return editor_wire.CONFIG.unpack(editor_wire.pack_config(2, 0, 0, vals))[9]
 
-        self.assertEqual(editor_wire.LAST_ACTION, 257)
+        self.assertEqual(editor_wire.LAST_ACTION, 261)
         self.assertEqual(flags(), 0)
         self.assertEqual(
             editor_wire.pack_config(2, 0, 0, {}),

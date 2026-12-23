@@ -142,7 +142,7 @@ def still_project(base: Project, key: Keyframe, tick: int, *, anim_time: float |
         confetti_spawn_height=base.confetti_spawn_height,
         confetti_despawn_on_ground=base.confetti_despawn_on_ground,
         particles_preset=base.particles_preset, particles_intensity=base.particles_intensity,
-        weather=base.weather, objects=_bake_anim_objects(base, anim_time), **kwargs)
+        weather=base.weather, post_fx=base.post_fx, objects=_bake_anim_objects(base, anim_time), **kwargs)
     project.validate()
     return project
 

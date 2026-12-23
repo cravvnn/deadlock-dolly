@@ -48,5 +48,45 @@
       ]
     ],
     "expect": "StopJoinsWorker"
+  },
+  {
+    "name": "W1-8 M1: mid-shot preset switch overwrites existing pb journal with Dolly's HUD value",
+    "replace": [
+      [
+        "/\\ pb' = IF ui = \"none\" /\\ rh = \"none\" THEN Keep(pb) ELSE pb",
+        "/\\ pb' = game"
+      ]
+    ],
+    "expect": "NoDollyOriginal"
+  },
+  {
+    "name": "W1-8 M2: pov_full exposes own-health HUD without verified hero context",
+    "replace": [
+      [
+        "ELSE IF hv THEN \"pov_own_health\" ELSE \"shown\"",
+        "ELSE \"pov_own_health\""
+      ]
+    ],
+    "expect": "PovOwnHealthGuarded"
+  },
+  {
+    "name": "W1-8 M3: Stop drops viewmodel restoration",
+    "replace": [
+      [
+        "/\\ viewmodel' = RestoreVm(pbVm) /\\ pbVm' = \"none\" /\\ pc' = \"restoreUi\"",
+        "/\\ UNCHANGED <<viewmodel, pbVm>> /\\ pc' = \"restoreUi\""
+      ]
+    ],
+    "expect": "ViewmodelRestoredOnStop"
+  },
+  {
+    "name": "W1-8 M4: preset switch runs while gameUi owns HUD",
+    "replace": [
+      [
+        "/\\ pc \\in {\"shot\", \"follow\", \"pov\"} /\\ ~uiShown",
+        "/\\ pc \\in {\"shot\", \"follow\", \"pov\", \"gameUi\"}"
+      ]
+    ],
+    "expect": "FollowFailureHonest"
   }
 ]

@@ -345,7 +345,8 @@ class ActionTests(unittest.TestCase):
         names_in_order = re.findall(r"^\s*(SetPostFx\w+|BrowsePostFxLut|ResetPostFx),?\s*$", enum,
                                     re.MULTILINE)
         self.assertEqual(names_in_order, ["SetPostFxToggle", "SetPostFxScalar", "SetPostFxWarpMode",
-                                          "SetPostFxLutPreset", "BrowsePostFxLut", "ResetPostFx"])
+                                          "SetPostFxLutPreset", "BrowsePostFxLut", "ResetPostFx",
+                                          "SetPostFxOptics"])
         self.assertIn("EditorAction::SetPostFxToggle) == 223", header)
         self.assertIn("EditorAction::ResetPostFx) == 228", header)
         # Live FX filter actions (229..232) follow Post-FX.

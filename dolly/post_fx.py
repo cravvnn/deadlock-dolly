@@ -32,6 +32,25 @@ WIRE = struct.Struct("<8s5I15f64s")
 WIRE_OFFSET = 2 * 1024 * 1024 + 172032 + 4352
 LUT_FILE_BYTES = 64
 
+# DLYPFX03: Post-FX Optics block (Moustache k1/k2, Glass-Edge CA/softness/rim/
+# ring, high-res still warp) placed in DLYCON01 free tail (2,314,240 + 13,088).
+OPTICS_WIRE_MAGIC = b"DLYPFX03"
+OPTICS_WIRE_ABI = 1
+OPTICS_WIRE = struct.Struct("<8s4I26f")
+OPTICS_WIRE_OFFSET = 2327328
+OPTICS_FLAG_MOUSTACHE = 1 << 0
+OPTICS_FLAG_GLASS_EDGE = 1 << 1
+OPTICS_FLAG_STILL_WARP = 1 << 2
+OPTICS_FLAG_MASK = 0x7
+OPTICS_RANGES = {
+    "warp_k1": (-0.35, 0.35),
+    "warp_k2": (-0.25, 0.25),
+    "edge_ca": (0.0, 1.0),
+    "edge_softness": (0.0, 1.0),
+    "glass_rim": (0.0, 1.0),
+    "barrel_ring": (0.0, 1.0),
+}
+
 TOGGLES = ("lut_enabled", "halation_enabled", "flare_enabled", "grain_enabled",
            "vignette_enabled", "warp_auto_zoom")
 TOGGLE_LABELS = ("Color LUT", "Film halation", "Anamorphic flare", "Film grain", "Vignette",
@@ -124,12 +143,31 @@ class PostFx:
     vignette_enabled: bool = False
     vignette_amount: float = 0.4
     vignette_softness: float = 0.65
+    # DLYPFX03 optics fields (default-omitted in to_dict() for v24..v29 compat).
+    moustache_enabled: bool = False
+    warp_k1: float = 0.0
+    warp_k2: float = 0.0
+    glass_edge_enabled: bool = False
+    edge_ca: float = 0.0
+    edge_softness: float = 0.0
+    glass_rim: float = 0.0
+    barrel_ring: float = 0.0
+    still_warp: bool = True
 
     def validate(self) -> "PostFx":
         for name in TOGGLES:
             if type(getattr(self, name)) is not bool:
                 raise ValueError(f"Post-FX {name.replace('_', ' ')} must be on or off")
+        for name in ("moustache_enabled", "glass_edge_enabled", "still_warp"):
+            if type(getattr(self, name)) is not bool:
+                raise ValueError(f"Post-FX {name.replace('_', ' ')} must be on or off")
         for name, low, high, _ in PARAMS:
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, (int, float)) \
+                    or not math.isfinite(value) or not low <= value <= high:
+                raise ValueError(f"Post-FX {name.replace('_', ' ')} must be between "
+                                 f"{low:g} and {high:g}")
+        for name, (low, high) in OPTICS_RANGES.items():
             value = getattr(self, name)
             if isinstance(value, bool) or not isinstance(value, (int, float)) \
                     or not math.isfinite(value) or not low <= value <= high:
@@ -144,9 +182,21 @@ class PostFx:
         return self
 
     @property
+    def optics_is_default(self) -> bool:
+        return (not self.moustache_enabled and self.warp_k1 == 0.0 and self.warp_k2 == 0.0
+                and not self.glass_edge_enabled and self.edge_ca == 0.0
+                and self.edge_softness == 0.0 and self.glass_rim == 0.0
+                and self.barrel_ring == 0.0 and self.still_warp is True)
+
+    @property
     def any_active(self) -> bool:
+        moustache_on = self.moustache_enabled and (abs(self.warp_k1) > 1e-5 or abs(self.warp_k2) > 1e-5)
+        glass_on = self.glass_edge_enabled and (
+            self.edge_ca > 1e-5 or self.edge_softness > 1e-5
+            or self.glass_rim > 1e-5 or self.barrel_ring > 1e-5)
         return (self.lut_enabled or self.halation_enabled or self.flare_enabled
-                or self.grain_enabled or self.vignette_enabled or self.warp_mode != "off")
+                or self.grain_enabled or self.vignette_enabled or self.warp_mode != "off"
+                or moustache_on or glass_on)
 
     @property
     def flags(self) -> int:
@@ -186,6 +236,18 @@ class PostFx:
             for key, name in keys:
                 value = getattr(self, name)
                 out[group][key] = float(value) if name in RANGES else value
+        if not self.optics_is_default:
+            out["optics"] = {
+                "moustache": self.moustache_enabled,
+                "k1": float(self.warp_k1),
+                "k2": float(self.warp_k2),
+                "glass_edge": self.glass_edge_enabled,
+                "edge_ca": float(self.edge_ca),
+                "edge_softness": float(self.edge_softness),
+                "glass_rim": float(self.glass_rim),
+                "barrel_ring": float(self.barrel_ring),
+                "still_warp": self.still_warp,
+            }
         return out
 
     @classmethod
@@ -226,6 +288,29 @@ class PostFx:
                     if not isinstance(item, str) or (item and not valid_lut_basename(item)):
                         raise ValueError("The LUT file name is not allowed")
                     changes[name] = item
+        raw_optics = value.get("optics")
+        if raw_optics is not None:
+            if not isinstance(raw_optics, dict):
+                raise ValueError("Post-FX optics must be an object")
+            opt_bools = (("moustache", "moustache_enabled"),
+                         ("glass_edge", "glass_edge_enabled"),
+                         ("still_warp", "still_warp"))
+            for key, attr in opt_bools:
+                if key in raw_optics:
+                    if type(raw_optics[key]) is not bool:
+                        raise ValueError(f"Post-FX optics {key} must be true or false")
+                    changes[attr] = raw_optics[key]
+            opt_floats = (("k1", "warp_k1"), ("k2", "warp_k2"),
+                          ("edge_ca", "edge_ca"), ("edge_softness", "edge_softness"),
+                          ("glass_rim", "glass_rim"), ("barrel_ring", "barrel_ring"))
+            for key, attr in opt_floats:
+                if key in raw_optics:
+                    item = raw_optics[key]
+                    if isinstance(item, bool) or not isinstance(item, (int, float)) \
+                            or not math.isfinite(item):
+                        raise ValueError(f"Post-FX optics {key} must be a number")
+                    low, high = OPTICS_RANGES[attr]
+                    changes[attr] = min(high, max(low, float(item)))
         return cls(**changes).validate()
 
     def pack_wire(self, sequence: int = 0, *, warp_hold: bool = False) -> bytes:
@@ -235,6 +320,21 @@ class PostFx:
                          self.flags | (FLAG_WARP_HOLD if warp_hold else 0),
                          WARP_MODES.index(self.warp_mode), PRESETS.index(self.lut_preset),
                          *(float(getattr(self, n)) for n in PARAM_NAMES), name)
+
+    def pack_optics_wire(self, sequence: int = 0) -> bytes:
+        self.validate()
+        flags = (
+            (OPTICS_FLAG_MOUSTACHE if self.moustache_enabled else 0)
+            | (OPTICS_FLAG_GLASS_EDGE if self.glass_edge_enabled else 0)
+            | (OPTICS_FLAG_STILL_WARP if self.still_warp else 0)
+        )
+        return OPTICS_WIRE.pack(
+            OPTICS_WIRE_MAGIC, sequence & 0xFFFFFFFF, OPTICS_WIRE_ABI, flags, 0,
+            float(self.warp_k1), float(self.warp_k2),
+            float(self.edge_ca), float(self.edge_softness),
+            float(self.glass_rim), float(self.barrel_ring),
+            *([0.0] * 20),
+        )
 
 
 POST_FX_DEFAULT = PostFx()
@@ -273,6 +373,33 @@ def unpack_wire(data) -> tuple[PostFx, bool]:
     return PostFx(**changes), bool(flags & FLAG_WARP_HOLD)
 
 
+def unpack_optics_wire(data) -> dict[str, Any]:
+    """Decode a DLYPFX03 block exactly as native ``post_fx::decode_optics`` does."""
+    data = bytes(data)
+    if len(data) < OPTICS_WIRE.size:
+        raise ValueError("Post-FX optics block is truncated")
+    magic, _seq, abi, flags, reserved, k1, k2, edge_ca, edge_soft, rim, ring, *pad = (
+        OPTICS_WIRE.unpack_from(data))
+    if magic != OPTICS_WIRE_MAGIC or abi != OPTICS_WIRE_ABI or reserved != 0:
+        raise ValueError("Not a Post-FX optics block")
+    if flags & ~OPTICS_FLAG_MASK:
+        raise ValueError("Post-FX optics block holds an unknown flag")
+    vals = (k1, k2, edge_ca, edge_soft, rim, ring)
+    if any(not math.isfinite(v) for v in vals) or any(p != 0.0 for p in pad):
+        raise ValueError("Post-FX optics block holds an invalid float or non-zero padding")
+    return {
+        "moustache_enabled": bool(flags & OPTICS_FLAG_MOUSTACHE),
+        "glass_edge_enabled": bool(flags & OPTICS_FLAG_GLASS_EDGE),
+        "still_warp": bool(flags & OPTICS_FLAG_STILL_WARP),
+        "warp_k1": max(-0.35, min(0.35, round(float(k1), 6))),
+        "warp_k2": max(-0.25, min(0.25, round(float(k2), 6))),
+        "edge_ca": max(0.0, min(1.0, round(float(edge_ca), 6))),
+        "edge_softness": max(0.0, min(1.0, round(float(edge_soft), 6))),
+        "glass_rim": max(0.0, min(1.0, round(float(rim), 6))),
+        "barrel_ring": max(0.0, min(1.0, round(float(ring), 6))),
+    }
+
+
 def summary(settings: PostFx) -> str:
     parts = []
     if settings.lut_enabled:
@@ -286,6 +413,13 @@ def summary(settings: PostFx) -> str:
             parts.append(label)
     if settings.warp_mode != "off":
         parts.append(WARP_LABELS[settings.warp_mode])
+    elif settings.moustache_enabled and (abs(settings.warp_k1) > 1e-5 or abs(settings.warp_k2) > 1e-5):
+        parts.append("Moustache")
+    if settings.glass_edge_enabled and (
+        settings.edge_ca > 1e-5 or settings.edge_softness > 1e-5
+        or settings.glass_rim > 1e-5 or settings.barrel_ring > 1e-5
+    ):
+        parts.append("Glass edge")
     return " · ".join(parts) if parts else "Off"
 
 
