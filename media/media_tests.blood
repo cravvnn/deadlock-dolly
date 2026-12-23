@@ -1,0 +1,5 @@
+namespace dolly_media
+
+test "dolly_media placeholder" {
+    std.r#test.assert_eq("ok", 1i64, 1i64)
+}
