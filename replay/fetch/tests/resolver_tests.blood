@@ -1,0 +1,177 @@
+namespace dolly_replay.fetch
+
+/// NOW is the time of the fake host.
+priv const NOW: u64 = 1_700_000_000
+
+/// API_URL is where the Deadlock API has the salts of match 51.
+priv const API_URL: str = "https://api.deadlock-api.com/v1/matches/51/salts"
+
+/// resolve_51 asks the default resolvers about match 51 and returns the source and the address, or the message of the error.
+priv fn resolve_51(mut host: FakeHost) -> str fails { ReplayFetchError } {
+    let result = try resolve_match_salts(mut host, parse_match_id("51")?, default_salt_resolvers(" gc ", "Dolly/1", 30.0))
+    assert host.open_answers == 0
+    match result {
+        .Ok(salts) => "${salts.source} ${salts.resolved_demo_url() ?? "nowhere"}",
+        .Err(error) => error.message(),
+    }
+}
+
+/// said returns a helper that ended well with an output.
+priv fn said(output: str) -> HelperRun { .Exited { status: 0, stdout: std.bytes.of_str(output), stderr: [] } }
+
+/// api_host returns a host with an answer of the Deadlock API.
+priv fn api_host(status: u16, body: str) -> FakeHost {
+    let host = new_host()
+    serve(mut host, API_URL, status, std.bytes.of_str(body))
+    host
+}
+
+test "resolver: the steam helper goes first and settles the match" {
+    let host = new_host()
+    host.helper = said(r#"{"result":1,"replay_group_id":405,"cluster_id":3,"replay_salt":" 998877 ","replay_valid_through":1700000000,"sha256":" AB "}"#)
+    let salts = resolve_match_salts(mut host, parse_match_id("51")?, default_salt_resolvers("gc", "Dolly/1", 5.0))?
+    assert salts == MatchSaltResult {
+        match_id: parse_match_id("51")?, cluster_id: .Some(405), replay_salt: .Some(998_877), source: "steam_gc", replay_valid_through: .Some(NOW), expected_sha256: "AB",
+    }
+    assert host.notes == ["run gc --match-id 51 --json in ${5.0f64} s"]
+
+    // The program gets at most 15 seconds, and at least half a second.
+    let _ = resolve_51(mut host)?
+    assert host.notes[1] == "run gc --match-id 51 --json in ${15.0f64} s"
+    let _ = resolve_match_salts(mut host, parse_match_id("51")?, default_salt_resolvers("gc", "Dolly/1", 0.0))?
+    assert host.notes[2] == "run gc --match-id 51 --json in ${0.5f64} s"
+}
+
+test "resolver: a helper of no use leaves the match to the api" {
+    let long = std.bytes.of_str(" ${std.text.repeat("é", 201)}")
+    let cases: Vec<(HelperRun, str)> = [
+        (.Missing, ""), (.TimedOut, "Steam GC helper timed out for match 51; falling back."),
+        (.Failed { detail: "not a program" }, "Steam GC helper did not start for match 51: not a program"),
+        (.Exited { status: 3, stdout: std.bytes.of_str("out"), stderr: [] }, "Steam GC helper exited with status 3 for match 51: out"),
+        (.Exited { status: 3, stdout: std.bytes.of_str("out"), stderr: long }, "Steam GC helper exited with status 3 for match 51: ${std.text.repeat("é", 200)}"),
+        (said("{"), "Steam GC helper returned non-JSON output for match 51; falling back."), (said("[]"), ""), (said("{}"), ""),
+        (said(r#"{"result":5,"replay_group_id":1,"replay_salt":1}"#), "Steam GC returned status rate_limited for match 51; falling back."),
+        (said(r#"{"result":0,"replay_group_id":1,"replay_salt":1}"#), "Steam GC returned status internal_error for match 51; falling back."),
+        (said(r#"{"result":77,"replay_group_id":1,"replay_salt":1}"#), "Steam GC returned status 77 for match 51; falling back."),
+        (said(r#"{"replay_group_id":"x","cluster_id":3,"replay_salt":1}"#), ""), (said(r#"{"replay_processing_through":1700000000}"#), ""),
+    ]
+    for row in cases {
+        let host = api_host(200, r#"{"cluster_id":7,"replay_salt":9}"#)
+        host.helper = row.0.clone()
+        assert resolve_51(mut host)? == "deadlock_api http://replay7.valve.net/1422450/51_9.dem.bz2"
+        let logged = [note.clone() for note in host.notes if note.starts_with("log ")]
+        assert logged == if row.1.is_empty() { [] } else { ["log ${row.1}"] }
+        assert host.notes[host.notes.len() - 1] == "open $API_URL as Dolly/1 for application/json"
+    }
+
+    // Without a helper nothing runs.
+    let host = api_host(200, r#"{"cluster_id":7,"replay_salt":9}"#)
+    assert resolve_match_salts(mut host, parse_match_id("51")?, default_salt_resolvers("  ", "Dolly/1", 30.0))?.source == DEADLOCK_API_SOURCE
+    assert host.notes.len() == 1
+}
+
+test "resolver: a match without a replay is not asked about again" {
+    let gone = "$EXPIRED_REASON $EXPIRED_ADVICE"
+    let date = "(Valid through 2023-11-14 22:13 UTC.)"
+    let cases: Vec<(str, str)> = [
+        (r#"{"result":6}"#, "Steam GC reported match 51 as invalid or expired. $gone"),
+        (
+            r#"{"replay_group_id":1,"replay_salt":1,"replay_valid_through":1699999999}"#,
+            "Steam GC reports that match 51's replay retention window has elapsed. $date $gone",
+        ),
+    ]
+    for row in cases {
+        let host = api_host(200, r#"{"cluster_id":7,"replay_salt":9}"#)
+        host.helper = said(row.0)
+        assert resolve_51(mut host)? == row.1 && host.notes.len() == 1
+    }
+}
+
+test "resolver: the last failure counts, and earlier ones go into the log" {
+    let waiting: Vec<(str, str)> = [
+        (r#"{"result":"match_in_flight"}"#, "Match 51 is still in progress on Valve's servers. Wait until the match finishes and try again."),
+        (r#"{"replay_processing_through":1700000001}"#, "Match 51 replay is still processing on Valve's servers. Try again shortly."),
+    ]
+    for row in waiting {
+        let host = new_host()
+        host.helper = said(row.0)
+        assert resolve_51(mut host)? == "Could not reach Deadlock API to resolve match 51: no route"
+        assert host.notes[1] == "log Salt resolver steam_gc could not resolve match 51: ${row.1}"
+    }
+
+    // The failure of the only one that knew anything is the last one too.
+    let host = new_host()
+    host.helper = said(waiting[0].0)
+    let steam = [default_salt_resolvers("gc", "Dolly/1", 30.0)[0].clone()]
+    let result = try resolve_match_salts(mut host, parse_match_id("51")?, steam)
+    assert result == .Err(ReplayFetchError.Unavailable { detail: waiting[0].1.clone() })
+    host.helper = .Missing
+    let nobody = try resolve_match_salts(mut host, parse_match_id("51")?, steam)
+    assert nobody == .Err(ReplayFetchError.Unavailable { detail: "Could not resolve replay download salt for match 51." })
+    let none: Vec<DefaultSaltResolver> = []
+    let empty = try resolve_match_salts(mut host, parse_match_id("51")?, none)
+    assert empty == .Err(ReplayFetchError.Unavailable { detail: "No salt resolvers are configured to resolve match 51." })
+}
+
+test "resolver: every answer of the api is explained" {
+    let limit = "The community API limits fallback lookups (3/hr per IP); try again later or use a local Steam GC helper."
+    let reason = "and no replay_salt or demo_url, so the .dem replay file cannot be downloaded from Valve's CDN."
+    let missing = "Match 51 response did not include a replay_salt/cluster_id or demo_url."
+    let cases: Vec<(u16, str, str)> = [
+        (200, r#"{"demo_url":" https://x/y "}"#, "deadlock_api https://x/y"),
+        (200, r#"{"cluster_id":7,"metadata_salt":8}"#, "Match 51 only has a metadata_salt (8) $reason"),
+        (200, r#"{"cluster_id":7,"metadata_salt":0}"#, missing.clone()),
+        (200, r#"{"cluster_id":7}"#, missing.clone()), (200, r#"{"cluster_id":true,"replay_salt":9}"#, missing.clone()),
+        (200, r#"{"cluster_id":7.0,"replay_salt":9}"#, missing.clone()),
+        (200, r#"{"cluster_id":0,"replay_salt":9}"#, missing.clone()), (200, r#"{"cluster_id":-7,"replay_salt":9}"#, missing.clone()),
+        (200, "[]", "Deadlock API returned an unexpected payload for match 51."), (200, "", "Deadlock API returned invalid JSON for match 51."),
+        (200, std.text.repeat(" ", 1_048_577), "Could not reach Deadlock API to resolve match 51: the answer has more than 1048576 bytes"),
+        (200, "${std.text.repeat(" ", 1_048_574)}[]", "Deadlock API returned an unexpected payload for match 51."),
+        (404, "", "No replay salt was found for match 51 (HTTP 404). $EXPIRED_REASON $EXPIRED_ADVICE"),
+        (429, "", "Deadlock API rate-limited salt resolution for match 51 (HTTP 429). $limit"),
+        (204, "", "Salt lookup for match 51 returned unexpected HTTP 204."), (500, "", "Deadlock API salt lookup failed for match 51 (HTTP 500)."),
+    ]
+    for row in cases {
+        let host = api_host(row.0, row.1)
+        assert resolve_51(mut host)? == row.2
+    }
+    let host = api_host(200, "{}")
+    host.broken = "read_body"
+    assert resolve_51(mut host)? == "Could not reach Deadlock API to resolve match 51: read_body failed"
+
+    // The status alone settles it, so nothing reads the body of an error.
+    serve(mut host, API_URL, 500, b"{}")
+    assert resolve_51(mut host)? == "Deadlock API salt lookup failed for match 51 (HTTP 500)."
+}
+
+/// HollowResolver finds a match but no way to its replay.
+priv struct HollowResolver {}
+
+impl SaltResolver for HollowResolver {
+    /// source_name returns a name.
+    fn source_name(resolver: HollowResolver) -> str { "hollow" }
+    /// question asks a program that is not there.
+    fn question(resolver: HollowResolver, match_id: MatchId) -> SaltQuestion { .Run { program: "x", arguments: [], timeout_s: 1.0 } }
+    /// read_reply returns salts without an address.
+    fn read_reply(resolver: HollowResolver, match_id: MatchId, reply: SaltReply, now: u64) -> SaltAnswer fails { ReplayFetchError } {
+        .Found { salts: MatchSaltResult { match_id, cluster_id: .Some(7) } }
+    }
+}
+
+test "resolver: salts without an address count for nothing" {
+    let host = new_host()
+    let result = try resolve_match_salts(mut host, parse_match_id("51")?, [HollowResolver {}])
+    assert result == .Err(ReplayFetchError.Unavailable { detail: "Could not resolve replay download salt for match 51." }) && host.notes.len() == 1
+}
+
+test "resolver: the user can cancel at every step" {
+    for note in ["start", "run", "open"] {
+        let host = api_host(200, r#"{"cluster_id":7,"replay_salt":9}"#)
+        host.cancel_at = note.clone()
+        assert resolve_51(mut host)? == "Replay fetch cancelled."
+        assert host.notes.len() == if note == "start" { 0 } else if note == "run" { 1 } else { 2 }
+    }
+    let host = api_host(200, r#"{"cluster_id":7,"replay_salt":9}"#)
+    host.helper = .Cancelled
+    assert resolve_51(mut host)? == "Replay fetch cancelled." && host.notes.len() == 1
+}

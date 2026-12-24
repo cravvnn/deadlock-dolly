@@ -1,0 +1,91 @@
+namespace dolly_replay.fetch
+
+/// DEADLOCK_API_SOURCE names the Deadlock API as the source of a replay.
+pub const DEADLOCK_API_SOURCE: str = "deadlock_api"
+
+/// DEADLOCK_API_SALTS_URL is the address of the salts of a match, with {match_id} in place of the number.
+pub const DEADLOCK_API_SALTS_URL: str = "https://api.deadlock-api.com/v1/matches/{match_id}/salts"
+
+/// HTTP_TIMEOUT_S is how long a server may stay silent by default, in seconds.
+pub const HTTP_TIMEOUT_S: f64 = 30.0
+
+/// DeadlockAPISaltResolver asks the Deadlock API, which the community runs. It answers only a few questions an hour.
+@derive(Eq, Show)
+pub struct DeadlockAPISaltResolver {
+    /// user_agent names this program.
+    pub user_agent: str,
+    /// endpoint is the address of the salts of a match, with {match_id} in place of the number.
+    pub endpoint: str = DEADLOCK_API_SALTS_URL,
+    /// timeout_s is how long the server may stay silent, in seconds.
+    pub timeout_s: f64 = HTTP_TIMEOUT_S,
+}
+
+impl SaltResolver for DeadlockAPISaltResolver {
+    /// source_name returns the name of the source.
+    fn source_name(resolver: DeadlockAPISaltResolver) -> str { DEADLOCK_API_SOURCE }
+
+    /// question asks the server.
+    fn question(resolver: DeadlockAPISaltResolver, match_id: MatchId) -> SaltQuestion {
+        let url = salts_url(resolver, match_id)
+        .Get { request: HttpRequest { url, user_agent: resolver.user_agent.clone(), accept: "application/json", timeout_s: resolver.timeout_s } }
+    }
+
+    /// read_reply reads the answer of the server. It always finds a way to the replay or fails.
+    fn read_reply(resolver: DeadlockAPISaltResolver, match_id: MatchId, reply: SaltReply, now: u64) -> SaltAnswer fails { ReplayFetchError } {
+        let number = match_id.number()
+        match reply {
+            .Got { status, body } => {
+                if status != 200 { fail refused_lookup(match_id, status, salts_url(resolver, match_id)) }
+                .Found { salts: read_api_answer(match_id, body)? }
+            },
+            .Unreachable { detail } => fail .Unavailable { detail: "Could not reach Deadlock API to resolve match $number: $detail" },
+            .Ran { .. } => .Nothing { reason: "" },
+        }
+    }
+}
+
+/// salts_url returns the address of the salts of a match.
+priv fn salts_url(resolver: DeadlockAPISaltResolver, match_id: MatchId) -> str { resolver.endpoint.replace("{match_id}", "${match_id.number()}") }
+
+/// refused_lookup returns the error for a status other than 200.
+priv fn refused_lookup(match_id: MatchId, status: u16, url: str) -> ReplayFetchError {
+    // The server does not know the match.
+    let number = match_id.number()
+    if status == 404 {
+        let detail = "No replay salt was found for match $number (HTTP 404)."
+        return .Expired { match_id, detail, status: .Some(status), url: url.clone(), valid_through: .None }
+    }
+
+    // Everything else can change.
+    if status == 429 {
+        let limit = "The community API limits fallback lookups (3/hr per IP); try again later or use a local Steam GC helper."
+        return .Unavailable { detail: "Deadlock API rate-limited salt resolution for match $number (HTTP 429). $limit" }
+    }
+    if status > 200 && status < 300 { return .Unavailable { detail: "Salt lookup for match $number returned unexpected HTTP $status." } }
+    .Unavailable { detail: "Deadlock API salt lookup failed for match $number (HTTP $status)." }
+}
+
+/// read_api_answer reads the body of an answer. It fails if the answer leads to no replay.
+priv fn read_api_answer(match_id: MatchId, body: [u8]) -> MatchSaltResult fails { ReplayFetchError } {
+    // Read the salts.
+    let number = match_id.number()
+    let .Ok(payload) = try std.json.Value.parse_bytes(body) else { fail .Unavailable { detail: "Deadlock API returned invalid JSON for match $number." } }
+    if !payload.is_object() { fail .Unavailable { detail: "Deadlock API returned an unexpected payload for match $number." } }
+    let salts = MatchSaltResult {
+        match_id,
+        cluster_id: positive_field(payload, "cluster_id"),
+        replay_salt: positive_field(payload, "replay_salt"),
+        metadata_salt: positive_field(payload, "metadata_salt"),
+        demo_url: text_field(payload, "demo_url"),
+        source: DEADLOCK_API_SOURCE,
+        expected_sha256: text_field(payload, "sha256"),
+    }
+    if salts.has_replay_download() { return salts }
+
+    // The salt of the statistics does not open the replay.
+    if salts.metadata_salt is .Some(salt) {
+        let reason = "and no replay_salt or demo_url, so the .dem replay file cannot be downloaded from Valve's CDN."
+        fail .Unavailable { detail: "Match $number only has a metadata_salt ($salt) $reason" }
+    }
+    fail .Unavailable { detail: "Match $number response did not include a replay_salt/cluster_id or demo_url." }
+}

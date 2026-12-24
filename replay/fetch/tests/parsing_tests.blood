@@ -1,0 +1,81 @@
+namespace dolly_replay.fetch
+
+/// id_error returns why a text is no match ID, or empty text if it is one.
+priv fn id_error(text: str) -> str { if (try parse_match_id(text)) is .Err(error) { error.message() } else { "" } }
+
+/// status_of returns the status in a JSON text.
+priv fn status_of(text: str) -> Option<GcResult> fails { std.json.Bad } { parse_gc_result(std.json.Value.parse(text)?) }
+
+test "match id: people may type it in several ways" {
+    let cases: Vec<(str, u64)> = [
+        ("51541762", 51_541_762), (" #51541762 ", 51_541_762), ("match_51541762", 51_541_762), ("MATCH_ 7", 7), ("#match_12", 12),
+        ("00051", 51), ("# 7", 7), ("\u{1c}8\u{1f}", 8),
+        ("\u{a0}7\u{2003}", 7), ("9223372036854775807", MAX_MATCH_ID),
+    ]
+    for row in cases { assert parse_match_id(row.0)?.number() == row.1 }
+    assert MatchId.from_number(1)?.number() == 1 && MatchId.from_number(MAX_MATCH_ID)?.number() == MAX_MATCH_ID
+}
+
+test "match id: other text is refused" {
+    for text in ["", "#", "match_", "abc", "5 1", "-5", "+5", "1.0", "match_#12", "１２"] {
+        assert id_error(text) == "Invalid match ID \"$text\": enter digits only (for example 51541762)."
+    }
+    let large: Vec<(str, str)> = [("0", "0"), ("000", "0"), ("9223372036854775808", "9223372036854775808"), ("099999999999999999999999", "99999999999999999999999")]
+    for row in large { assert id_error(row.0) == "Match ID ${row.1} is out of range." }
+    for number in [0u64, MAX_MATCH_ID + 1] {
+        let made = try MatchId.from_number(number)
+        if made is .Err(error) { assert error.message() == "Match ID must be between 1 and 9223372036854775807." } else { assert false }
+    }
+}
+
+test "download url: only http and https with a server count" {
+    let cases: Vec<(str, str)> = [(" https://a.b/x ", "https://a.b/x"), ("HTTP://A", "HTTP://A"), ("http://user@h:80/x", "http://user@h:80/x")]
+    for row in cases { assert validate_download_url(row.0)? == row.1 }
+    for url in ["ftp://a/b", "http://", "http:///x", "https://?q", "https://#f", "", "a/b", "file:///etc/passwd", "http:/h", "http://a b/"] {
+        let checked = try validate_download_url(url)
+        if checked is .Err(error) { assert error.message() == "Refusing unsupported replay download URL: \"$url\"" } else { assert false }
+    }
+    assert (try validate_download_url("http://a/\r\nHost: b")).is_err()
+}
+
+test "salts: a whole address counts more than the numbers" {
+    let salts = MatchSaltResult { match_id: parse_match_id("51")?, cluster_id: .Some(7), replay_salt: .Some(9), demo_url: "  " }
+    assert salts.resolved_demo_url() == .Some("http://replay7.valve.net/1422450/51_9.dem.bz2") && salts.has_replay_download()
+    assert MatchSaltResult { demo_url: " http://x/y ", ..salts.clone() }.resolved_demo_url() == .Some("http://x/y")
+    let numbers: Vec<(Option<u64>, Option<u64>)> = [(.Some(7), .None), (.None, .Some(9)), (.Some(0), .Some(9)), (.Some(7), .Some(0))]
+    for row in numbers { assert !MatchSaltResult { cluster_id: row.0, replay_salt: row.1, ..salts.clone() }.has_replay_download() }
+}
+
+test "local replay: a name belongs to a match alone or before an underscore" {
+    let id = parse_match_id("51")?
+    for name in ["51.dem", "51_9.dem", "51_.DEM", "51_a.b.dem", "51"] { assert matches_local_demo(name, id) }
+    for name in ["510.dem", "51.x.dem", "x51.dem", "051.dem", "51-9.dem", ".dem", ""] { assert !matches_local_demo(name, id) }
+}
+
+test "gc result: numbers and names mean the same" {
+    for number in 0..KNOWN_RESULTS.len() {
+        let known = KNOWN_RESULTS[number].clone()
+        for text in ["$number", "\"00$number\"", "\" ${std.text.upper(known.name())} \"", "\"k_EResult_${known.name().replace("_", "")}\""] {
+            assert status_of(text)? == .Some(known.clone())
+        }
+    }
+    assert status_of("0")? == .Some(.InternalError) && status_of("5")? == .Some(.RateLimited) && status_of("8")? == .Some(.Timeout)
+    assert status_of("\"OK\"")? == .Some(.Success) && status_of("-0")? == .Some(.InternalError)
+    let unknown: Vec<(str, str)> = [("9", "9"), ("\"09\"", "9"), ("-1", "-1"), ("99999999999999999999999", "99999999999999999999999")]
+    for row in unknown { assert status_of(row.0)? == .Some(.Unknown { code: row.1.clone() }) }
+    for text in ["1.0", "1e0", "true", "null", "\"\"", "\"-1\"", "\"weird\"", "\"rate limited\"", "[]", "{}"] { assert status_of(text)? == .None }
+}
+
+test "errors: an expired replay tells the date and what to do" {
+    let advice = "Valve only keeps Deadlock replay files on its CDN for a limited window. ${EXPIRED_ADVICE}"
+    let dates: Vec<(Option<u64>, str)> = [
+        (.Some(1_700_000_000), "Gone. (Valid through 2023-11-14 22:13 UTC.) $advice"), (.Some(9_223_372_036), "Gone. (Valid through 2262-04-11 23:47 UTC.) $advice"),
+        (.Some(9_223_372_037), "Gone. $advice"), (.None, "Gone. $advice"),
+    ]
+    for row in dates {
+        let error: ReplayFetchError = .Expired { match_id: parse_match_id("51")?, detail: "Gone.", status: .None, url: "", valid_through: row.0 }
+        assert error.message() == row.1
+    }
+    assert advice.ends_with("check your local citadel/replays folder or browse for the .dem file directly.")
+    assert ReplayFetchError.Cancelled.message() == "Replay fetch cancelled."
+}

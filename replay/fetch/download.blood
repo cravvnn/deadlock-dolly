@@ -1,0 +1,174 @@
+namespace dolly_replay.fetch
+
+/// CHUNK_BYTES is how much to read at a time.
+priv const CHUNK_BYTES: u64 = 65_536
+
+/// DownloadOrder says what to download and where to put it.
+@derive(Eq, Show)
+pub struct DownloadOrder {
+    /// match_id is the match.
+    pub match_id: MatchId,
+    /// demo_url is the address of the archive.
+    pub demo_url: str,
+    /// folder is where the replay goes. It is created if it is missing.
+    pub folder: str,
+    /// expected_sha256 is the SHA-256 that the archive must have in hexadecimal digits, or empty.
+    pub expected_sha256: str = "",
+    /// source names the resolver that found the address.
+    pub source: str = "network",
+    /// user_agent names this program.
+    pub user_agent: str,
+    /// timeout_s is how long the server may stay silent, in seconds.
+    pub timeout_s: f64 = HTTP_TIMEOUT_S,
+}
+
+/// ReplayOrigin says where a replay came from.
+@derive(Eq, Show)
+pub enum ReplayOrigin {
+    /// Local means that the file was already there.
+    Local,
+    /// Downloaded means that this fetch created the file.
+    Downloaded {
+        /// source names the resolver that found the address.
+        source: str,
+        /// demo_url is the address of the archive.
+        demo_url: str,
+        /// archive_sha256 is the SHA-256 of the archive.
+        archive_sha256: str,
+        /// demo_sha256 is the SHA-256 of the replay.
+        demo_sha256: str,
+        /// archive_bytes is the size of the archive.
+        archive_bytes: u64,
+        /// compression is how the archive was packed.
+        compression: Compression,
+    },
+}
+
+/// ReplayFetchResult is a replay on this computer.
+@derive(Eq, Show)
+pub struct ReplayFetchResult {
+    /// match_id is the match.
+    pub match_id: MatchId,
+    /// path is the replay file.
+    pub path: str,
+    /// demo_bytes is the size of the replay file.
+    pub demo_bytes: u64,
+    /// origin says where the file came from.
+    pub origin: ReplayOrigin,
+}
+
+/// TempFiles holds the two temporary files of a download.
+priv struct TempFiles {
+    /// archive is the path of the archive.
+    archive: str,
+    /// demo is the path of the unpacked replay.
+    demo: str,
+}
+
+/// download_and_extract_replay downloads an archive, checks and unpacks it, and gives the replay its name only when all of it is on the disk.
+/// It keeps a file that has the name already. It removes its temporary files whether it succeeds or not.
+pub fn download_and_extract_replay<H: ReplayNetwork + ReplayFiles + Unpacker>(mut host: H, order: DownloadOrder) -> ReplayFetchResult fails { ReplayFetchError } {
+    // A replay never changes, so one that is there is as good as a new one.
+    check_cancelled(mut host)?
+    let clean = DownloadOrder { demo_url: validate_download_url(order.demo_url)?, ..order.clone() }
+    stored(try host.make_folder(order.folder))?
+    let number = order.match_id.number()
+    let path = path_in(order.folder, "$number$DEMO_SUFFIX")
+    if host.size_at(path) is .Some(size) { return ReplayFetchResult { match_id: order.match_id, path, demo_bytes: size, origin: .Local } }
+
+    // Work on temporary files in the same folder, so that the last step only changes a name.
+    let archive = stored(try host.create_temp(order.folder, ".dolly-fetch-$number-", ".dem.bz2.tmp"))?
+    let created = try host.create_temp(order.folder, ".dolly-dem-$number-", ".dem.tmp")
+    if created.is_err() { host.remove_temp(archive) }
+    let temps = TempFiles { archive, demo: stored(move created)? }
+    let result = try fill_and_publish(mut host, clean, temps, path)
+    host.remove_temp(temps.archive)
+    host.remove_temp(temps.demo)
+    result?
+}
+
+/// stored returns the result of work on files, or fails with the reason of the host.
+priv fn stored<T>(move result: std.Result<T, HostError>) -> T fails { ReplayFetchError } {
+    match move result {
+        .Ok(value) => value,
+        .Err(error) => fail .Storage { detail: "Could not save the replay: ${error.detail}" },
+    }
+}
+
+/// fill_and_publish does the work of a download between the creation and the removal of its temporary files.
+priv fn fill_and_publish<H: ReplayNetwork + ReplayFiles + Unpacker>(
+    mut host: H, order: DownloadOrder, temps: TempFiles, path: str,
+) -> ReplayFetchResult fails { ReplayFetchError } {
+    // Download the archive, and close the answer in any case.
+    let number = order.match_id.number()
+    let request = HttpRequest { url: order.demo_url.clone(), user_agent: order.user_agent.clone(), timeout_s: order.timeout_s }
+    let opened = try host.open_url(request)
+    let head = match opened {
+        .Ok(head) => head,
+        .Err(error) => fail download_broke(order.match_id, error),
+    }
+    let received = try receive_archive(mut host, order, head, temps.archive)
+    host.close_body()
+    let archive_bytes = received?
+
+    // Check it before anything reads it.
+    check_cancelled(mut host)?
+    if archive_bytes == 0 { fail .Corrupt { detail: "Downloaded replay archive for match $number was empty." } }
+    let archive_sha256 = stored(try host.finish_temp(temps.archive))?
+    let expected = std.text.lower(trim_space(order.expected_sha256))
+    if !expected.is_empty() && expected != archive_sha256 {
+        fail .Corrupt { detail: "SHA-256 mismatch for match $number: expected $expected, got $archive_sha256." }
+    }
+
+    // Unpack it and give the replay its name.
+    let magic = stored(try host.read_temp(temps.archive, 0, 4))?
+    let compression = compression_of(magic)?
+    let demo_bytes = unpack_archive(mut host, temps, compression)?
+    let demo_sha256 = stored(try host.finish_temp(temps.demo))?
+    check_cancelled(mut host)?
+    if !stored(try host.publish_temp(temps.demo, path))? {
+        // Somebody else was faster.
+        return ReplayFetchResult { match_id: order.match_id, path: path.clone(), demo_bytes: host.size_at(path) ?? 0, origin: .Local }
+    }
+    let origin: ReplayOrigin = .Downloaded {
+        source: order.source.clone(), demo_url: order.demo_url.clone(), archive_sha256, demo_sha256, archive_bytes, compression,
+    }
+    ReplayFetchResult { match_id: order.match_id, path: path.clone(), demo_bytes, origin }
+}
+
+/// download_broke returns the error for a connection that failed.
+priv fn download_broke(match_id: MatchId, error: HostError) -> ReplayFetchError {
+    .Unavailable { detail: "Could not download replay for match ${match_id.number()}: ${error.detail}" }
+}
+
+/// receive_archive writes the body of an open answer to a file and returns its size, or fails if the status is not 200.
+priv fn receive_archive<H: ReplayNetwork + ReplayFiles>(mut host: H, order: DownloadOrder, head: HttpHead, archive: str) -> u64 fails { ReplayFetchError } {
+    // Explain the status.
+    let number = order.match_id.number()
+    let status = head.status
+    if status == 404 {
+        let detail = "Valve's replay CDN returned HTTP 404 for match $number."
+        fail .Expired { match_id: order.match_id, detail, status: .Some(404), url: order.demo_url.clone(), valid_through: .None }
+    }
+    if status >= 502 && status <= 504 {
+        let advice = "Try again in a moment, or check if the replay has expired."
+        fail .Unavailable { detail: "Valve's replay CDN returned transient HTTP $status for match $number. $advice" }
+    }
+    if status > 200 && status < 300 { fail .Unavailable { detail: "Replay download for match $number returned unexpected HTTP $status." } }
+    if status != 200 { fail .Unavailable { detail: "Replay download failed for match $number (HTTP $status)." } }
+
+    // Copy the body.
+    let done: u64 = 0
+    loop {
+        check_cancelled(mut host)?
+        let read = try host.read_body(CHUNK_BYTES)
+        let piece = match move read {
+            .Ok(bytes) => bytes,
+            .Err(error) => fail download_broke(order.match_id, error),
+        }
+        if piece.is_empty() { return done }
+        stored(try host.append_temp(archive, piece))?
+        done += piece.len()
+        host.report_progress(done, head.content_length)
+    }
+}

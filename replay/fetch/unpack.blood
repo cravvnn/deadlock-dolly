@@ -1,0 +1,51 @@
+namespace dolly_replay.fetch
+
+/// compression_of recognizes an archive by its first four bytes.
+priv fn compression_of(magic: [u8]) -> Compression fails { ReplayFetchError } {
+    if std.bytes.starts_with(magic, b"BZh") { return .Bz2 }
+    if std.bytes.starts_with(magic, b"\x28\xb5\x2f\xfd") { return .Zstd }
+    fail .Corrupt { detail: "Downloaded replay archive is corrupt or not a recognized bzip2/zstd stream." }
+}
+
+/// unpack_archive writes the content of an archive to the other temporary file and returns its size.
+/// Only zeros may follow the end of the archive, because anything else could be a part of the replay that would be missing.
+priv fn unpack_archive<H: ReplayNetwork + ReplayFiles + Unpacker>(mut host: H, temps: TempFiles, compression: Compression) -> u64 fails { ReplayFetchError } {
+    // Unpack one piece after the other.
+    unpacked(try host.begin_unpack(compression), compression)?
+    let offset: u64 = 0
+    let total: u64 = 0
+    let is_ended = false
+    loop {
+        check_cancelled(mut host)?
+        let piece = stored(try host.read_temp(temps.archive, offset, CHUNK_BYTES))?
+        if piece.is_empty() { break }
+        offset += piece.len()
+        let unread = piece.len()
+        if !is_ended {
+            let part = unpacked(try host.unpack_piece(piece), compression)?
+            stored(try host.append_temp(temps.demo, part.data))?
+            total += part.data.len()
+            is_ended = part.is_ended
+            unread = if is_ended { std.num.min(part.unread, piece.len()) } else { 0 }
+        }
+        for byte in piece[piece.len() - unread..] {
+            if byte != 0 { fail .Corrupt { detail: "Downloaded ${long_name(compression)} replay contains unexpected trailing data." } }
+        }
+    }
+
+    // A download that broke off has no end.
+    if !is_ended { fail .Corrupt { detail: "Downloaded ${long_name(compression)} replay archive is truncated or corrupt." } }
+    if total == 0 { fail .Corrupt { detail: "Decompressed replay file is empty." } }
+    total
+}
+
+/// unpacked returns the result of unpacking, or fails with the reason of the host.
+priv fn unpacked<T>(move result: std.Result<T, HostError>, compression: Compression) -> T fails { ReplayFetchError } {
+    match move result {
+        .Ok(value) => value,
+        .Err(error) => fail .Corrupt { detail: "Failed to decompress ${long_name(compression)} replay archive: ${error.detail}" },
+    }
+}
+
+/// long_name returns the name of a format as people write it.
+priv fn long_name(compression: Compression) -> str { if compression == .Bz2 { "bzip2" } else { "zstd" } }

@@ -36,7 +36,7 @@ pub fn extract_replay<T: ReplayTools>(mut tools: T, path: str, use_helper: bool)
     // The name of the file is the last resort.
     let from_name = ReplayDetails { match_id: infer_match_id(path) }
     if !use_helper { return Extraction.Read { details: from_name, helper_failure: .None, warnings } }
-    let run = tools.run_helper(path)
+    let run = ReplayTools.run_helper(mut tools, path)
     if run == .Cancelled { return .Cancelled }
     let parsed = try read_run(run, path)
     match parsed {

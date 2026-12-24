@@ -14,7 +14,7 @@ pub struct IndexOptions {
 pub fn ReplayCatalog.index_demo<T: ReplayTools>(mut catalog: ReplayCatalog, mut tools: T, file: DemoFile, options: IndexOptions) -> IndexResult {
     // An unchanged file needs no work.
     if !options.force && catalog.recall_file(file) is .Some(known) { return known }
-    if tools.is_cancelled() { return IndexResult { demo_path: file.path.clone(), status: .Cancelled } }
+    if ReplayTools.is_cancelled(mut tools) { return IndexResult { demo_path: file.path.clone(), status: .Cancelled } }
 
     // The file may have moved, have a new time, or be a copy.
     let hashed = try tools.hash_file(file.path)
@@ -27,7 +27,7 @@ pub fn ReplayCatalog.index_demo<T: ReplayTools>(mut catalog: ReplayCatalog, mut 
 
     // Read the replay.
     let extraction = extract_replay(mut tools, file.path, catalog.wants_helper(file, options))
-    if tools.is_cancelled() { extraction = .Cancelled }
+    if ReplayTools.is_cancelled(mut tools) { extraction = .Cancelled }
     catalog.store_extraction(file, sha256, extraction, options, tools.now())
 }
 

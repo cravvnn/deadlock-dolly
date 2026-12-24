@@ -109,7 +109,7 @@ pub fn ReplayCatalog.index_files<T: ReplayTools>(
 ) -> BatchIndexSummary {
     let batch = IndexBatch.new(files)
     loop {
-        if tools.is_cancelled() { batch.cancel() }
+        if ReplayTools.is_cancelled(mut tools) { batch.cancel() }
         let .Some(task) = batch.next() else { break }
         let result = catalog.index_demo(mut tools, task.file, options)
         batch.finish(task, result)
