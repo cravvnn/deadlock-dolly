@@ -1,0 +1,62 @@
+namespace dolly_anim.audio
+
+/// MAX_BINS is the most steps of a waveform, and the number in the large one of the timeline.
+pub const MAX_BINS: u64 = 2048
+
+/// WaveProfile is the waveform of a sound at even steps, scaled so that the loudest peak is one.
+@derive(Eq)
+pub struct WaveProfile {
+    /// peaks holds the loudest sample of each step from 0 to 1.
+    pub peaks: Vec<f64>,
+    /// levels holds the average loudness of each step from 0 to 1.
+    pub levels: Vec<f64>,
+}
+
+/// profile returns the waveform of the sound with a number of steps from 1 to 2048.
+pub fn Sound.profile(sound: Sound, bins: u64) -> WaveProfile {
+    // Measure each step. A step without a frame takes the next one.
+    let count = std.num.clamp(bins, 1, MAX_BINS)
+    let total = sound.frames()
+    let width = total.to_f64() / count.to_f64()
+    let (peaks, levels): (Vec<f32>, Vec<f32>) = (Vec.filled(count, 0.0), Vec.filled(count, 0.0))
+    for bin in 0..count {
+        let start = (bin.to_f64() * width).to_u64()
+        let end = if bin + 1 == count { total } else { ((bin + 1).to_f64() * width).to_u64() }
+        if start >= total { break }
+        let (peak, energy) = measured(sound, start, std.num.max(end, start + 1))
+        peaks[bin] = peak.to_f32()
+        levels[bin] = std.f64.sqrt(energy.to_f32().to_f64()).to_f32()
+    }
+
+    // Scale them, except in a silent sound.
+    let top: f32 = 0.0
+    for peak in peaks { top = std.num.max(top, peak) }
+    let scale: f32 = if top.to_f64() > 1e-6 { top } else { 1.0 }
+    WaveProfile { peaks: scaled(peaks, scale), levels: scaled(levels, scale) }
+}
+
+/// measured returns the loudest sample and the average square of the frames from a start to an end.
+priv fn measured(sound: Sound, start: u64, end: u64) -> (f64, f64) {
+    let (peak, energy): (f64, f64) = (0.0, 0.0)
+    for frame in start..end {
+        let value = mono(sound, frame)
+        peak = std.num.max(peak, value.abs())
+        energy += value * value
+    }
+    (peak, energy / (end - start).to_f64())
+}
+
+/// scaled returns values divided by the loudest one, with the four decimals that are kept.
+priv fn scaled(values: [f32], top: f32) -> Vec<f64> { [dolly_anim.rounded(std.num.min(1.0f32, value / top).to_f64(), 4) for value in values] }
+
+/// preview_of returns the peaks of the small waveform that a track saves.
+priv fn preview_of(profile: WaveProfile) -> Vec<f64> {
+    let step = std.num.max(1u64, profile.peaks.len() / MAX_PEAKS)
+    let out: Vec<f64> = []
+    for at in 0..profile.peaks.len() / step {
+        let peak: f64 = 0.0
+        for value in profile.peaks[at * step..(at + 1) * step] { peak = std.num.max(peak, value) }
+        out.push(dolly_anim.rounded(peak, 3))
+    }
+    out
+}

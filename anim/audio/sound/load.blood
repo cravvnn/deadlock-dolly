@@ -1,0 +1,33 @@
+namespace dolly_anim.audio
+
+/// ANALYSIS_RATE is the number of samples in a second that is enough to find beats.
+priv const ANALYSIS_RATE: u32 = 16000
+
+/// to_recording returns the sound as a recording with one channel and few enough samples to find beats quickly.
+pub fn Sound.to_recording(sound: Sound) -> dolly_anim.lipsync.Recording {
+    // Keep every second or third frame of a fast sound.
+    let stride = std.num.max(1u32, sound.rate / ANALYSIS_RATE).to_u64()
+    let samples: Vec<f64> = Vec.with_capacity(sound.frames() / stride + 1)
+    let at: u64 = 0
+    while at < sound.frames() {
+        samples.push(mono(sound, at))
+        at += stride
+    }
+    dolly_anim.lipsync.Recording { samples: move samples, rate: std.f64.round_ties_even(sound.rate.to_f64() / stride.to_f64()).to_u32() }
+}
+
+/// with_sound returns the track with another main file and its length, beats and small waveform. The other settings stay.
+/// The waveform is one that the sound returns from profile, so the caller can show it without measuring twice.
+pub fn AudioTrack.with_sound(track: AudioTrack, path: str, sound: Sound, profile: WaveProfile) -> AudioTrack fails { AudioError } {
+    with_analysis(track, path, sound.seconds(), Beats.from_recording(sound.to_recording()), preview_of(profile))?
+}
+
+/// with_recording returns the track with a main file that was read as the recording of a voice.
+pub fn AudioTrack.with_recording(track: AudioTrack, path: str, recording: dolly_anim.lipsync.Recording) -> AudioTrack fails { AudioError } {
+    with_analysis(track, path, recording.seconds(), Beats.from_recording(recording), dolly_anim.lipsync.waveform(recording.samples, MAX_PEAKS))?
+}
+
+/// with_analysis returns the track with another main file and what is known about it.
+priv fn with_analysis(track: AudioTrack, path: str, seconds: f64, beats: Beats, peaks: Vec<f64>) -> AudioTrack fails { AudioError } {
+    (AudioTrack { path: path.clone(), name: "", duration: seconds, bpm: beats.bpm, beats: beats.times.clone(), peaks: peaks.clone(), ..track.checked()? }).checked()?
+}

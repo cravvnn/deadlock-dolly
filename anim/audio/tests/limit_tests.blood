@@ -1,0 +1,89 @@
+namespace dolly_anim.audio
+
+/// curve returns a curve that is zero except at some steps.
+priv fn curve(peaks: [(u64, f64)]) -> Vec<f64> {
+    let out: Vec<f64> = Vec.filled(60, 0.0)
+    for (at, value) in peaks { out[at] = value }
+    out
+}
+
+/// path_refusal returns the message for a track with a path, or nothing when it is accepted.
+priv fn path_refusal(path: str) -> str {
+    try {
+        let _ = (AudioTrack { path: path.clone() }).checked()?
+        ""
+    } catch { AudioError { message } => message }
+}
+
+test "clips keep their numbers and lose what is out of range" {
+    // A new clip gets the number after the highest one, wherever that is in the list.
+    let clips: Vec<AudioClip> = [AudioClip { id: 9, path: "a" }, AudioClip { id: 3, path: "b", gain_db: -1.234, duration: -5.0 }, AudioClip { path: "c" }]
+    let want: Vec<AudioClip> = [
+        AudioClip { id: 3, path: "b", name: "b", gain_db: -1.23 }, AudioClip { id: 9, path: "a", name: "a" }, AudioClip { id: 10, path: "c", name: "c" },
+    ]
+    assert (AudioTrack { clips }).checked()?.clips == want
+
+    // No number is left after the largest one.
+    let last: Vec<AudioClip> = [AudioClip { id: std.u32.MAX, path: "a" }, AudioClip { path: "b" }]
+    let refused = try (AudioTrack { clips: last }).checked()
+    assert refused is .Err(e) && e.message == "Audio clip 1 id must be a unique positive integer"
+}
+
+test "a path has a limit and no zero character" {
+    // Count the characters and not the bytes.
+    let long = ""
+    for _ in 0..1024 { long.push("ü") }
+    let message = "Anim audio path must be text no longer than 1024 characters"
+    assert path_refusal(long) == "" && path_refusal("${long}x") == message
+    assert path_refusal("a\0b") == message
+
+    // The separators of ASCII are white space.
+    let track = read("{\"path\":\"\\u001ca\\u001f\",\"bus_solo\":\" \"}")?
+    assert track.path == "a" && track.solo == .None
+}
+
+test "the first of two equally near times wins" {
+    // The beat comes before the marker, and the nearer marker comes before the later one.
+    let track = AudioTrack { snaps_to_beats: true, beats: [2.0, 2.5], markers: [Marker { time: 1.0 }, Marker { time: 1.0625 }] }
+    assert track.snapped(2.25, 0.3) == 2.0
+    assert track.marker_near(1.02) == .Some(0) && track.marker_near(1.04) == .Some(1)
+}
+
+test "a muted group silences its clips" {
+    let track = (AudioTrack { clips: [voice_line()], muted_buses: [.Voice] }).checked()?
+    assert track.sources()[0].is_muted
+    assert !(AudioTrack { muted_buses: [.Voice] }).is_silent(.Voice)
+}
+
+test "whole samples are scaled when channels are left out" {
+    // The third channel of this file is dropped.
+    let hex = "524946463000000057415645666d74201000000001000300401f000080bb000006001000646174610c000000ff7f00800500e80318fc0700"
+    let .Some(sound) = Sound.from_wav(std.text.from_hex(hex)?) else { assert false; return }
+    assert_samples(sound, [32766, -32767, 999, -999])
+}
+
+test "a fast sound is thinned out before the search for beats" {
+    let sound = sound_of([0, 8192, 1, 16384, 2, 3, -16384], 48000, false)?
+    assert sound.to_recording() == dolly_anim.lipsync.Recording { samples: [0.0, 0.5, -0.5], rate: 16000 }
+}
+
+test "onsets stand out from what is around them" {
+    // A faint peak does not count, nor one that is hardly higher than the steps around it.
+    let faint: Vec<u64> = [5, 50]
+    assert onsets_of(curve([(5, 1.0), (30, 0.07), (50, 0.09)])) == faint
+    let even: Vec<f64> = Vec.filled(60, 0.4)
+    even[20] = 0.5
+    even[40] = 1.0
+    let single: Vec<u64> = [40]
+    assert onsets_of(even) == single
+
+    // The higher one of two close peaks stays.
+    let apart: Vec<u64> = [12, 30, 46]
+    assert onsets_of(curve([(5, 0.5), (12, 0.8), (30, 0.8), (36, 0.5), (46, 0.5)])) == apart
+}
+
+test "a loud sound between two beats becomes a beat" {
+    let found = Beats.from_recording(clicks_with([12000])?.to_recording())
+    let beats: Vec<f64> = [0.25, 0.75, 1.25, 1.5, 1.75, 2.25, 2.75, 3.25, 3.75, 4.25, 4.75, 5.25, 5.75]
+    assert found.times == beats && found.bpm == 120.0
+}

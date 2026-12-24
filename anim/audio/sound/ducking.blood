@@ -1,0 +1,29 @@
+namespace dolly_anim.audio
+
+/// FADE_OUT is the number of frames in which the music gets quieter before speech, which is 40 milliseconds.
+priv const FADE_OUT: u64 = 1920
+/// FADE_IN is the number of frames in which it comes back, which is 240 milliseconds.
+priv const FADE_IN: u64 = 11520
+
+/// ducking returns the loudness of the music in each frame of a mix, from a factor under speech to one.
+/// The spans hold the first frame of each speech and the one after it.
+priv fn ducking(frames: u64, spans: [(u64, u64)], factor: f64) -> Vec<f32> {
+    let out: Vec<f32> = Vec.filled(frames, 1.0)
+    for (start, end) in spans {
+        // Stay quiet under the speech.
+        for at in start..end { out[at] = std.num.min(out[at], factor.to_f32()) }
+
+        // Fade before and after it.
+        let (before, after) = (start - std.num.min(start, FADE_OUT), std.num.min(frames, end + FADE_IN))
+        let drop = (1.0 - factor).to_f32()
+        for at in before..start { out[at] = std.num.min(out[at], 1.0 - drop * eased(at - before, start - before)) }
+        for at in end..after { out[at] = std.num.min(out[at], factor.to_f32() + drop * eased(at - end, after - end)) }
+    }
+    out
+}
+
+/// eased returns a smooth rise from zero at the first step to one at the last.
+priv fn eased(step: u64, count: u64) -> f32 {
+    let part: f32 = if step > 0 && step == count - 1 { 1.0 } else if count < 2 { 0.0 } else { (step.to_f64() * (1.0 / (count - 1).to_f64())).to_f32() }
+    part * part * (3.0 - 2.0 * part)
+}

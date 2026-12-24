@@ -1,0 +1,231 @@
+namespace dolly_anim.audio
+
+/// TRACK_FIELDS lists the members that a saved track may have.
+priv const TRACK_FIELDS: [str; 19] = [
+    "path", "name", "duration_s", "offset_s", "gain_db", "muted", "snap_beats", "include_in_export", "bpm", "beats", "markers", "waveform_peaks",
+    "bus", "clips", "export_stems", "auto_duck", "duck_amount_db", "bus_muted", "bus_solo",
+]
+/// CLIP_FIELDS lists the members that a saved clip may have.
+priv const CLIP_FIELDS: [str; 8] = ["id", "path", "name", "bus", "start_s", "duration_s", "gain_db", "muted"]
+/// MARKER_FIELDS lists the members that a saved marker may have.
+priv const MARKER_FIELDS: [str; 2] = ["time_s", "label"]
+
+/// from_json reads a saved track. Null means an empty one.
+pub fn AudioTrack.from_json(value: std.json.Value) -> AudioTrack fails { AudioError } {
+    // Check the members.
+    if value is .Null { return AudioTrack {} }
+    if !value.is_object() { fail invalid("Anim audio must be an object") }
+    check_fields(value, TRACK_FIELDS, "Anim audio")?
+
+    // Read the file, the markers and the clips. Without them the settings mean nothing.
+    let out = AudioTrack { path: read_path(value, "Anim audio")? }
+    if value.get_view("markers") is .Some(list) { out.markers = read_markers(list)? }
+    if value.get_view("clips") is .Some(list) && !(list is .Null) { out.clips = read_clips(list)? }
+    if out.is_empty() { return AudioTrack {} }
+
+    // Read where and how the main file plays.
+    out.name = read_text(value, "name", "Anim audio name")?
+    out.duration = read_number(value, "duration_s", 0.0, "Anim audio duration")?
+    out.offset = read_number(value, "offset_s", 0.0, "Anim audio offset")?
+    out.gain_db = read_number(value, "gain_db", 0.0, "Anim audio gain")?
+    out.bpm = read_number(value, "bpm", 0.0, "Anim audio BPM")?
+
+    // Read what is known about it.
+    if value.get_view("beats") is .Some(list) { out.beats = read_numbers(list, "Anim audio beats", "Anim audio beats", list.len())? }
+    if value.get_view("waveform_peaks") is .Some(list) { out.peaks = read_numbers(list, "Anim audio waveform peaks", "Anim audio waveform peak", MAX_PEAKS)? }
+
+    // Read the switches.
+    out.is_muted = read_flag(value, "muted", "Anim audio muted")?
+    out.snaps_to_beats = read_flag(value, "snap_beats", "Anim audio snap_beats")?
+    out.is_exported = read_flag(value, "include_in_export", "Anim audio include_in_export")?
+    out.exports_stems = read_flag(value, "export_stems", "Anim audio export_stems")?
+    out.ducks_music = read_flag(value, "auto_duck", "Anim audio auto_duck")?
+    out.duck_db = read_number(value, "duck_amount_db", DUCK_DB, "Anim audio duck amount")?
+
+    // Read the groups.
+    if value.get_view("bus") is .Some(member) { out.bus = read_bus(member, "Anim audio bus")? }
+    if value.get_view("bus_muted") is .Some(list) && !(list is .Null) {
+        let .List { items } = list else { fail invalid("Anim audio bus_muted must be a list of bus names") }
+        for at in 0..list.len() { out.muted_buses.push(read_bus(items[at], "Bus mute")?) }
+    }
+    if value.get_view("bus_solo") is .Some(member) && !(member is .Null) {
+        let .Str { value: name } = member else { fail invalid("Anim audio bus_solo must be text") }
+        if !trimmed(name).is_empty() { out.solo = .Some(read_bus(member, "Bus solo")?) }
+    }
+    out.checked()?
+}
+
+/// check_fields fails when an object has a member that is not listed. The error names all of them in order.
+priv fn check_fields(value: std.json.Value, known: [str], label: str) fails { AudioError } {
+    // Collect the members that are not known.
+    let .Object { keys, .. } = value else { return }
+    let unknown: Vec<str> = []
+    for at in 0..value.len() {
+        let name: view str = std.buf.get(keys, at)
+        if !known.any({ field => field == name }) { unknown.push(name.to_owned()) }
+    }
+    unknown.sort()
+    if !unknown.is_empty() { fail invalid("$label has unknown fields: ${dolly_anim.listed(unknown)}") }
+}
+
+/// read_markers reads the saved markers.
+priv fn read_markers(list: std.json.Value) -> Vec<Marker> fails { AudioError } {
+    let .List { items } = list else { fail invalid("Audio markers must be a list") }
+    let out: Vec<Marker> = []
+    for at in 0..list.len() { out.push(read_marker(items[at], "Audio marker $at")?) }
+    out
+}
+
+/// read_clips reads the first saved clips, as many as a track holds.
+priv fn read_clips(list: std.json.Value) -> Vec<AudioClip> fails { AudioError } {
+    let .List { items } = list else { fail invalid("Audio clips must be a list") }
+    let out: Vec<AudioClip> = []
+    for at in 0..std.num.min(list.len(), MAX_CLIPS) { out.push(read_clip(items[at], "Audio clip $at")?) }
+    out
+}
+
+/// read_marker reads one saved marker.
+priv fn read_marker(value: std.json.Value, label: str) -> Marker fails { AudioError } {
+    if !value.is_object() { fail invalid("$label must be an object") }
+    check_fields(value, MARKER_FIELDS, label)?
+    if value.get_view("time_s").is_none() { fail invalid("$label is missing its time") }
+    Marker { time: read_number(value, "time_s", 0.0, "$label time")?, label: read_text(value, "label", "$label label")? }
+}
+
+/// read_clip reads one saved clip.
+priv fn read_clip(value: std.json.Value, label: str) -> AudioClip fails { AudioError } {
+    // Read the file and the number. A missing number is chosen by the track.
+    if !value.is_object() { fail invalid("$label must be an object") }
+    check_fields(value, CLIP_FIELDS, label)?
+    let out = AudioClip { path: read_path(value, label)?, name: read_text(value, "name", "$label name")? }
+    if value.get_view("id") is .Some(member) && !(member is .Null) {
+        let id = member.as_u64() ?? 0
+        if id == 0 || id > std.u32.MAX.to_u64() { fail invalid("$label id must be a unique positive integer") }
+        out.id = id.to_u32()
+    }
+
+    // Read the rest.
+    out.is_muted = read_flag(value, "muted", "$label muted")?
+    if value.get_view("bus") is .Some(member) { out.bus = read_bus(member, "$label bus")? }
+    out.start = read_number(value, "start_s", 0.0, "$label start")?
+    out.duration = read_number(value, "duration_s", 0.0, "$label duration")?
+    out.gain_db = read_number(value, "gain_db", 0.0, "$label gain")?
+    out
+}
+
+/// read_path returns the path of a file, or nothing when it is missing.
+priv fn read_path(value: std.json.Value, label: str) -> str fails { AudioError } {
+    let .Some(member) = value.get_view("path") else { return "" }
+    let .Str { value: path } = member else { fail invalid("$label path must be text no longer than $MAX_PATH characters") }
+    checked_path(path, label)?
+}
+
+/// read_text returns a text, or an empty one when it is missing.
+priv fn read_text(value: std.json.Value, key: str, label: str) -> str fails { AudioError } {
+    let .Some(member) = value.get_view(key) else { return "" }
+    let .Str { value: text } = member else { fail invalid("$label must be text") }
+    text.clone()
+}
+
+/// read_number returns a number, or a fallback when it is missing.
+priv fn read_number(value: std.json.Value, key: str, fallback: f64, label: str) -> f64 fails { AudioError } {
+    let .Some(member) = value.get_view(key) else { return fallback }
+    plain_number(member, label)?
+}
+
+/// read_numbers returns the first numbers of a list. The list and its items have different labels in errors.
+priv fn read_numbers(list: std.json.Value, label: str, item_label: str, limit: u64) -> Vec<f64> fails { AudioError } {
+    let .List { items } = list else { fail invalid("$label must be a list") }
+    let out: Vec<f64> = []
+    for at in 0..std.num.min(list.len(), limit) { out.push(plain_number(items[at], item_label)?) }
+    out
+}
+
+/// plain_number returns the value of a JSON number.
+priv fn plain_number(value: std.json.Value, label: str) -> f64 fails { AudioError } {
+    let .Some(number) = dolly_anim.number_of(value) else { fail invalid("$label must be a number") }
+    number
+}
+
+/// read_flag returns a truth value, or false when it is missing.
+priv fn read_flag(value: std.json.Value, key: str, label: str) -> bool fails { AudioError } {
+    let .Some(member) = value.get_view(key) else { return false }
+    let .Bool { value: flag } = member else { fail invalid("$label must be true or false") }
+    flag
+}
+
+/// read_bus returns the group with a saved name. Null and an empty name mean the music.
+priv fn read_bus(value: std.json.Value, label: str) -> Bus fails { AudioError } {
+    // Find the group with the name.
+    if value is .Null { return .Music }
+    let .Str { value: name } = value else { fail invalid("$label must be text") }
+    if name.is_empty() { return .Music }
+    let .Some(bus) = Bus.from_name(name) else { fail invalid("$label must be one of voice, sfx, music") }
+    bus
+}
+
+/// to_json returns the saved form. An empty track is an empty object, which the caller leaves out of the shot.
+pub fn AudioTrack.to_json(track: AudioTrack) -> std.json.Value fails { AudioError } {
+    // Write the main file.
+    let ready = track.checked()?
+    let out = std.json.object()
+    if ready.is_empty() { return std.json.ObjectBuilder.finish(move out) }
+    out.push("path", dolly_anim.text_value(ready.path))
+    out.push("name", dolly_anim.text_value(ready.name))
+    out.push("duration_s", std.json.Value.from_f64(ready.duration))
+    out.push("offset_s", std.json.Value.from_f64(ready.offset))
+    out.push("gain_db", std.json.Value.from_f64(ready.gain_db))
+
+    // Write the switches and the beats.
+    out.push("muted", std.json.Value.Bool { value: ready.is_muted })
+    out.push("snap_beats", std.json.Value.Bool { value: ready.snaps_to_beats })
+    out.push("include_in_export", std.json.Value.Bool { value: ready.is_exported })
+    out.push("bpm", std.json.Value.from_f64(ready.bpm))
+    out.push("beats", dolly_anim.number_list(ready.beats))
+
+    // Write the markers.
+    let markers: buf<std.json.Value> = std.buf.new()
+    for marker in ready.markers {
+        let row = std.json.object()
+        row.push("time_s", std.json.Value.from_f64(marker.time))
+        row.push("label", dolly_anim.text_value(marker.label))
+        markers.push(std.json.ObjectBuilder.finish(move row))
+    }
+    out.push("markers", std.json.Value.List { items: move markers })
+    out.push("waveform_peaks", dolly_anim.number_list(ready.peaks))
+
+    // Write what differs from a track with one file.
+    if ready.bus != .Music { out.push("bus", dolly_anim.text_value(ready.bus.name())) }
+    if !ready.clips.is_empty() {
+        let clips: buf<std.json.Value> = std.buf.new()
+        for clip in ready.clips { clips.push(clip_value(clip)) }
+        out.push("clips", std.json.Value.List { items: move clips })
+    }
+    if ready.exports_stems { out.push("export_stems", std.json.Value.Bool { value: true }) }
+    if ready.ducks_music { out.push("auto_duck", std.json.Value.Bool { value: true }) }
+    if ready.duck_db != DUCK_DB { out.push("duck_amount_db", std.json.Value.from_f64(ready.duck_db)) }
+    if !ready.muted_buses.is_empty() {
+        let names: buf<std.json.Value> = std.buf.new()
+        for bus in ready.muted_buses { names.push(dolly_anim.text_value(bus.name())) }
+        out.push("bus_muted", std.json.Value.List { items: move names })
+    }
+    if ready.solo is .Some(bus) { out.push("bus_solo", dolly_anim.text_value(bus.name())) }
+    std.json.ObjectBuilder.finish(move out)
+}
+
+/// clip_value returns the saved form of a clip.
+priv fn clip_value(clip: AudioClip) -> std.json.Value {
+    // Write the file.
+    let out = std.json.object()
+    out.push("id", std.json.Value.from_u64(clip.id.to_u64()))
+    out.push("path", dolly_anim.text_value(clip.path))
+    out.push("name", dolly_anim.text_value(clip.name))
+    out.push("bus", dolly_anim.text_value(clip.bus.name()))
+
+    // Write how it plays.
+    out.push("start_s", std.json.Value.from_f64(clip.start))
+    out.push("duration_s", std.json.Value.from_f64(clip.duration))
+    out.push("gain_db", std.json.Value.from_f64(clip.gain_db))
+    out.push("muted", std.json.Value.Bool { value: clip.is_muted })
+    std.json.ObjectBuilder.finish(move out)
+}
