@@ -1,0 +1,157 @@
+namespace dolly_bridge
+
+/// parsed_view reads a camera report that has a view.
+priv fn parsed_view(data: [u8]) -> NativeView fails { BridgeError } { parse_native_status(data, GAME_PID, 9)?.view ?? { fail refused("missing") } }
+
+test "the camera's report has each number in its place" {
+    // The numbers of the command and the effects.
+    let status = parse_native_status(camera_report(3, 9, "Playing shot"), GAME_PID, 9)?
+    assert status.state == .Playing && status.game_pid == GAME_PID && status.ack_command == 9 && status.error == 0
+    assert status.frame_count == 1000 && status.phase == 1.25 && status.message == "Playing shot"
+    assert status.effect_count == 3 && status.effect_error == 0 && status.effect_frames == 4000 && status.effect_phase == 1.5
+
+    // The view.
+    let expected = NativeView {
+        real_time: 10.5, engine_time: 20.5, tick: -1, is_paused: true, original_pose: [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 1.5],
+        applied_pose: [11.0, 12.0, 13.0, 14.0, 15.0, 16.0, 2.5], original_fov: 90.0, applied_fov: 75.0, hook_calls: 3000, demo_name: "match.dem",
+        max_interval_ms: 16.5, interval_ms: 8.25,
+    }
+    assert parsed_view(camera_report(3, 9, ""))? == expected
+}
+
+test "the camera's report is waiting before the game writes it" {
+    let status = parse_native_status(zeros_of(NATIVE_STATUS_BYTES), GAME_PID, 9)?
+    assert status.state == .Starting && status.view.is_none() && status.message == "Waiting for the native camera plugin" && status.ack_command == 0
+}
+
+test "every state has its name" {
+    let names = ["starting", "probe", "armed", "playing", "completed", "stopped", "fault", "unsupported"]
+    for index in 0..8 { assert parse_native_status(camera_report(index.to_u32(), 0, ""), GAME_PID, 0)?.state.name() == names[index] }
+}
+
+/// changed_report returns the camera's report with one other number.
+priv fn changed_report(at: u64, value: u32) -> Vec<u8> {
+    let data = camera_report(3, 9, "")
+    std.bytes.store_u32_le_slice(mut data, at, value)
+    data
+}
+
+test "a wrong report of the camera is refused" {
+    // The first wrong number decides the message.
+    let messages = [
+        "Native camera protocol does not match this editor build", "Native camera status belongs to a different game process",
+        "Native camera returned an invalid state or command acknowledgment", "Native effect status is invalid",
+        "Native camera returned non-finite view or timing data",
+    ]
+    let cases: Vec<(u64, u32, u64)> = [(0, 0, 0), (12, 5, 0), (20, 78, 1), (16, 8, 2), (24, 10, 2), (992, 15, 3), (996, 4, 3), (68, 2, 4)]
+    for entry in cases { assert refusal(try parse_native_status(changed_report(entry.0, entry.1), GAME_PID, 9)) == messages[entry.2] }
+
+    // No number of the view may be infinite.
+    for at in [40u64, 48, 56, 72, 120, 128, 176, 184, 192, 976, 984, 1008] {
+        assert refusal(try parse_native_status(changed_report(at + 4, 0x7ff0_0000), GAME_PID, 9)) == messages[4]
+    }
+
+    // The highest numbers are fine.
+    assert parse_native_status(changed_report(992, 14), GAME_PID, 9)?.effect_count == 14
+    assert parse_native_status(changed_report(996, 3), GAME_PID, 9)?.effect_error == 3
+    assert refusal(try parse_native_status(changed_report(20, 0), 0, 9)) == messages[1]
+}
+
+/// capability_bytes returns what the game could start, as a state and a reason for each feature.
+priv fn capability_bytes(pairs: [u32; 6]) -> Vec<u8> {
+    let out = new_block("DLYCAP01")
+    out.words([2u32, 1, GAME_PID, 3])
+    out.words(pairs)
+    out.finish()
+}
+
+/// usable returns whether the camera and the camera that follows a player work.
+priv fn usable(pairs: [u32; 6]) -> (bool, bool) fails { BridgeError } {
+    let report = parse_capabilities(capability_bytes(pairs), GAME_PID)? ?? { fail refused("missing") }
+    (has_feature(.Found(report), .Camera), has_feature(.Found(report), .Follow))
+}
+
+test "a feature works only with everything that it needs" {
+    assert usable([1, 0, 1, 0, 1, 0])? == (true, true)
+    assert usable([1, 0, 2, 0, 2, 0])? == (true, true)
+    assert usable([1, 0, 1, 0, 3, 2])? == (true, false)
+    assert usable([1, 0, 0, 0, 1, 0])? == (false, false)
+    assert usable([3, 1, 1, 0, 1, 0])? == (false, false)
+    assert usable([0, 0, 1, 0, 1, 0])? == (false, false)
+    assert has_feature(.Missing, .Follow) && !has_feature(.Failed("x"), .Camera)
+}
+
+test "a wrong report of the features is refused" {
+    // The numbers must exist and fit together.
+    let cases: Vec<([u32; 6], str)> = [
+        ([4, 0, 1, 0, 1, 0], "unknown"), ([3, 5, 1, 0, 1, 0], "unknown"), ([1, 0, 1, 0, 9, 0], "unknown"), ([3, 0, 1, 0, 1, 0], "inconsistent"),
+        ([1, 0, 1, 2, 1, 0], "inconsistent"), ([2, 0, 1, 0, 1, 0], "inconsistent"),
+    ]
+    for entry in cases {
+        let problem = refusal(try parse_capabilities(capability_bytes(entry.0), GAME_PID))
+        assert problem == "Native capability report has an ${entry.1} result"
+    }
+
+    // The report must be of this game.
+    let identity = "Native capability report has an invalid protocol or process identity"
+    let good = capability_bytes([1, 0, 1, 0, 1, 0])
+    assert refusal(try parse_capabilities(good, 78)) == identity
+    for at in [0u64, 8, 12, 20] {
+        let wrong = good.clone()
+        wrong[at] = 7
+        assert refusal(try parse_capabilities(wrong, GAME_PID)) == identity
+    }
+    assert refusal(try parse_capabilities(good[0..47], GAME_PID)) == "Native capability report is truncated"
+}
+
+/// graphics_bytes returns a report about the drawing.
+priv fn graphics_bytes(abi: u32, state: u32, flags: u32, sample: u64, sha256: str) -> Vec<u8> {
+    let out = new_block("DLYGFX01")
+    out.words([2u32, abi, state, flags])
+    out.long(sample)
+    for value in 11u64..19 { out.long(value) }
+    for value in 21u32..31 { out.word(value) }
+    out.field(std.bytes.of_str(sha256), 72)
+    out.text("fine", 192)
+    for value in 41u64..52 { out.long(value) }
+    out.fill(512)
+    out.text("overlay.dll", 512)
+    out.finish()
+}
+
+test "a report about the drawing has each number in its place" {
+    // Every switch is on.
+    let hash = "0123456789abcdef".repeat(4)
+    let report = parse_graphics_report(graphics_bytes(3, 1, 127, 5, hash))? ?? { fail refused("missing") }
+    let overlay = OverlayTimes {
+        draw_frames: 41, guide_frames: 42, draw_us: [43, 44], present_us: [45, 46], lock_skips: 47, active_since_ms: [48, 49], guide_lines: 50, guide_labels: 51,
+    }
+    let expected = GraphicsReport {
+        sample: 5, uptime_ms: 11, main_view_frames: .Some(12), present_calls: 13, panel_frames: 14, starts: [15, 16], release_calls: 17, resize_calls: 18,
+        state: .Supported, flags: 127, queue: .Some([21, 22, 23, 24, 25]), queue_frames: [.Some(26), .Some(27), .Some(28), .Some(29)], image_size: 30,
+        renderer_sha256: hash, message: "fine", overlay: .Some(overlay), layers: "overlay.dll",
+    }
+    assert report == expected
+}
+
+test "a report about the drawing only has what the game knows" {
+    // Each switch is for its own number.
+    for index in 0..4 {
+        let report = parse_graphics_report(graphics_bytes(2, 0, 4 << index.to_u32(), 5, ""))? ?? { fail refused("missing") }
+        for other in 0..4 { assert report.queue_frames[other].is_some() == (other == index) }
+        assert report.queue.is_none() && report.main_view_frames.is_none() && report.layers == "" && report.overlay.is_some()
+    }
+    let old = parse_graphics_report(graphics_bytes(1, 4, 0, 5, ""))? ?? { fail refused("missing") }
+    assert old.state == .Racing && old.overlay.is_none() && parse_graphics_report(zeros_of(1024))?.is_none()
+}
+
+test "a wrong report about the drawing is refused" {
+    let unknown = "Unrecognized graphics diagnostic snapshot"
+    let odd = graphics_bytes(3, 1, 0, 5, "")
+    odd[8] = 3
+    let cases = [odd, graphics_bytes(0, 1, 0, 5, ""), graphics_bytes(4, 1, 0, 5, ""), graphics_bytes(3, 5, 0, 5, ""), graphics_bytes(3, 1, 128, 5, ""), zeros_of(9)]
+    for data in cases { assert refusal(try parse_graphics_report(data)) == unknown }
+    for hash in ["abc", "0123456789ABCDEF".repeat(4), "0123456789abcdef".repeat(5)] {
+        assert refusal(try parse_graphics_report(graphics_bytes(3, 1, 0, 5, hash))) == "Invalid renderer diagnostic fingerprint"
+    }
+}

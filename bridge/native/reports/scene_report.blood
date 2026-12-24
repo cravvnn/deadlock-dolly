@@ -1,0 +1,111 @@
+namespace dolly_bridge
+
+/// OBJECT_REPORT_OFFSET is where the game reports the object picker.
+pub const OBJECT_REPORT_OFFSET: u64 = 2124328
+/// OBJECT_REPORT_BYTES is the size of that report.
+pub const OBJECT_REPORT_BYTES: u64 = 32
+/// SCENE_REPORT_OFFSET is where the game reports the placed scene.
+pub const SCENE_REPORT_OFFSET: u64 = 2187264
+/// SCENE_REPORT_BYTES is the size of that report.
+pub const SCENE_REPORT_BYTES: u64 = 272
+
+/// ObjectReport is the state of the object picker.
+@derive(Copy, Eq)
+pub struct ObjectReport {
+    /// sequence is the message's sequence.
+    pub sequence: u32,
+    /// is_available is true when the game can hide objects.
+    pub is_available: bool,
+    /// is_active is true while it does.
+    pub is_active: bool,
+    /// is_previewing is true while it marks the object under the cursor.
+    pub is_previewing: bool,
+    /// active_count is the number of hidden objects.
+    pub active_count: u32,
+    /// selected is the index of the selected one, if there is one.
+    pub selected: Option<u32>,
+    /// error is the game's error, or zero.
+    pub error: u32,
+}
+
+/// parse_object_report reads the report, or returns nothing when the game has not written one.
+pub fn parse_object_report(data: [u8]) -> Option<ObjectReport> fails { BridgeError } {
+    // Check that this version knows the format.
+    if data.len() != OBJECT_REPORT_BYTES { fail refused("Native object status returned the wrong size") }
+    if data.all({ byte => byte == 0 }) { return .None }
+    let flags = word_at(data, 16)
+    if !has_magic(data, "DLYOBS01") || word_at(data, 12) != 1 || word_at(data, 8) & 1 == 1 || flags > 7 {
+        fail refused("Native object status does not match this build")
+    }
+
+    // The selection is minus one without an object.
+    let selected = word_at(data, 24)
+    if word_at(data, 20) > MAX_PICKED_OBJECTS || selected >= MAX_PICKED_OBJECTS && selected != 0xffff_ffff {
+        fail refused("Native object status has an out-of-range index")
+    }
+    .Some(ObjectReport {
+        sequence: word_at(data, 8), is_available: flags & 1 != 0, is_active: flags & 2 != 0, is_previewing: flags & 4 != 0,
+        active_count: word_at(data, 20), selected: if selected == 0xffff_ffff { .None } else { .Some(selected) }, error: word_at(data, 28),
+    })
+}
+
+/// MAX_PICKED_OBJECTS is the number of objects that the picker can hide.
+priv const MAX_PICKED_OBJECTS: u32 = 64
+
+/// SceneReport is what the game did with the placed scene.
+@derive(Eq)
+pub struct SceneReport {
+    /// sequence is the message's sequence.
+    pub sequence: u32,
+    /// is_available is true when the game can place objects.
+    pub is_available: bool,
+    /// is_world_ready is true when the map is loaded.
+    pub is_world_ready: bool,
+    /// spawned_props counts the placed models.
+    pub spawned_props: u32,
+    /// spawned_lights counts the placed lights.
+    pub spawned_lights: u32,
+    /// loading_models counts the models that still load.
+    pub loading_models: u32,
+    /// failed_models counts those that did not load.
+    pub failed_models: u32,
+    /// pending_items counts the objects that wait for their place.
+    pub pending_items: u32,
+    /// rejected_rows counts the objects that the game refused.
+    pub rejected_rows: u32,
+    /// world_generation counts the loaded maps.
+    pub world_generation: u32,
+    /// last_error is the game's last error, or zero.
+    pub last_error: u32,
+    /// ticks counts the game's steps.
+    pub ticks: u32,
+    /// cached_models counts the models in memory.
+    pub cached_models: u32,
+    /// last_owner_handle identifies the last placed object.
+    pub last_owner_handle: u32,
+    /// rigged_characters counts the characters with a pose.
+    pub rigged_characters: u32,
+    /// world_address is where the game keeps the map.
+    pub world_address: u64,
+    /// last_error_text is the text of the last error.
+    pub last_error_text: str,
+}
+
+/// parse_scene_report reads the report, or returns nothing when the game has not written one.
+pub fn parse_scene_report(data: [u8]) -> Option<SceneReport> fails { BridgeError } {
+    // Check that this version knows the format.
+    if data.len() != SCENE_REPORT_BYTES { fail refused("Scene sandbox status block returned the wrong size") }
+    if data.all({ byte => byte == 0 }) { return .None }
+    if !has_magic(data, "DLYSNS01") || word_at(data, 12) != 1 || word_at(data, 8) & 1 == 1 {
+        fail refused("Scene sandbox status block does not match this build")
+    }
+
+    // Read the numbers.
+    .Some(SceneReport {
+        sequence: word_at(data, 8), is_available: word_at(data, 16) != 0, is_world_ready: word_at(data, 20) != 0, spawned_props: word_at(data, 24),
+        spawned_lights: word_at(data, 28), loading_models: word_at(data, 32), failed_models: word_at(data, 36), pending_items: word_at(data, 40),
+        rejected_rows: word_at(data, 44), world_generation: word_at(data, 48), last_error: word_at(data, 52), ticks: word_at(data, 56),
+        cached_models: word_at(data, 60), last_owner_handle: word_at(data, 64), rigged_characters: word_at(data, 68),
+        world_address: long_at(data, 72), last_error_text: text_at(data, 80, 192),
+    })
+}

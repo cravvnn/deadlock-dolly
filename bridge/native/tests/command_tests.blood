@@ -1,0 +1,415 @@
+namespace dolly_bridge
+
+test "a shot loads, plays, holds, and ends" {
+    // The message holds the whole shot.
+    let game = new_fake_game()
+    let bridge = bound_bridge(mut game)?
+    bridge.begin_prepare(mut game, small_shot(), 5.0)?
+    assert [control_word(game, at) for at in [16u64, 20, 40, 44]] == [1u32, 1, 2, 3]
+    assert doubles_at(game.plain.bytes, 48, 2) == [2.0, 0.5] && text_at(game.plain.bytes, 64, 512) == "match.dem"
+    assert game.plain.copy_out(PAYLOAD_OFFSET, 4) == [1u8, 2, 3, 0]
+    assert poll_once(mut bridge, mut game)? == .Waiting(0.01) && !bridge.is_prepared()
+    report_state(mut game, 2)
+    assert ends_in(mut bridge, mut game, .Armed)? && bridge.is_prepared()
+    assert poll_once(mut bridge, mut game)? == .Idle
+
+    // Both states of a running shot answer the command.
+    bridge.begin_play(mut game, 3.0)?
+    assert control_word(game, 16) == 2 && control_word(game, 20) == 2 && control_word(game, 44) == 0
+    report_state(mut game, 4)
+    assert ends_in(mut bridge, mut game, .Completed)?
+    bridge.begin_play(mut game, 3.0)?
+    report_state(mut game, 3)
+    assert ends_in(mut bridge, mut game, .Playing)?
+
+    // A hold keeps the shot, and a release forgets it.
+    bridge.begin_hold(mut game, 3.0)?
+    assert control_word(game, 20) == 3
+    report_state(mut game, 2)
+    assert ends_in(mut bridge, mut game, .Armed)? && bridge.is_prepared()
+    bridge.begin_release(mut game, 3.0)?
+    assert control_word(game, 16) == 5 && control_word(game, 20) == 0 && !bridge.is_prepared()
+    report_state(mut game, 5)
+    assert ends_in(mut bridge, mut game, .Stopped)?
+}
+
+test "a wrong shot changes nothing" {
+    // Each request differs from a good one in one place.
+    let game = new_fake_game()
+    let bridge = bound_bridge(mut game)?
+    game.writes = []
+    let cases: Vec<(ShotRequest, str)> = [
+        (ShotRequest { start: -1.0, ..small_shot() }, "Start time must be nonnegative and finite"),
+        (ShotRequest { speed: 0.0, ..small_shot() }, "Playback speed must be positive and finite"),
+        (ShotRequest { session_name: "", ..small_shot() }, "Native camera requires the current replay name"),
+        (ShotRequest { session_name: "a\nb", ..small_shot() }, "Native camera requires the current replay name"),
+        (ShotRequest { session_name: "stage:A", ..small_shot() }, "Stage session names must be stage:<map> with a lowercase map name"),
+        (ShotRequest { session_name: "a".repeat(512), ..small_shot() }, "Replay name is too long for the native camera protocol"),
+        (ShotRequest { follows_pov: true, is_frozen: true, ..small_shot() }, "POV segments cannot override the game's camera or effects"),
+        (ShotRequest { follows_pov: true, overrides_game: true, ..small_shot() }, "POV segments cannot override the game's camera or effects"),
+        (ShotRequest { start: 10.5, ..small_shot() }, "Native start time exceeds the shot duration"),
+        (ShotRequest { duration: std.f64.NAN, ..small_shot() }, "Native start time exceeds the shot duration"),
+        (ShotRequest { payload: zeros_of(2096129), ..small_shot() }, "Native camera path exceeds the shared-memory capacity"),
+        (ShotRequest { weather: [[1, 2]], ..small_shot() }, "The native camera does not know this kind of block"),
+    ]
+    for entry in cases { assert native_refusal(try bridge.begin_prepare(mut game, entry.0, 5.0)) == entry.1 }
+    let late = try bridge.begin_prepare(mut game, small_shot(), -1.0)
+    assert native_refusal(late) == "Native acknowledgment timeout must be nonnegative and finite"
+    assert game.writes.is_empty() && poll_once(mut bridge, mut game)? == .Idle
+}
+
+test "a command needs its game and its shot" {
+    let game = new_fake_game()
+    let bridge = new_native_bridge(mut game, 42, plain_config())?
+    assert native_refusal(try bridge.begin_prepare(mut game, small_shot(), 5.0)) == "Native camera requires its launched game process"
+    let flight = FlightRequest { session_name: "match.dem" }
+    assert native_refusal(try bridge.begin_flight(mut game, flight, 5.0)) == "Native flight requires its launched game process"
+    assert native_refusal(try bridge.begin_play(mut game, 5.0)) == "Prepare a native camera path before playing"
+    assert native_refusal(try bridge.begin_hold(mut game, 5.0)) == "Prepare a native camera path before holding"
+
+    // A release without a game ends with the first report.
+    bridge.begin_release(mut game, 5.0)?
+    assert ends_in(mut bridge, mut game, .Starting)?
+}
+
+test "the settings of a shot reach the game" {
+    let game = new_fake_game()
+    let bridge = bound_bridge(mut game)?
+    let particles = Particles { is_enabled: true, spawn_height: 100.0 }
+    bridge.begin_prepare(mut game, ShotRequest { is_frozen: true, particles, ..small_shot() }, 5.0)?
+    assert control_word(game, 40) == 1 | 2 | 8 | 20 << 10 | 100 << 16
+    report_state(mut game, 2)
+    assert ends_in(mut bridge, mut game, .Armed)?
+    bridge.begin_prepare(mut game, ShotRequest { follows_pov: true, ..small_shot() }, 5.0)?
+    assert control_word(game, 40) == 16
+}
+
+test "a refused shot gives the camera back" {
+    // The fault of an earlier command does not count.
+    let game = new_fake_game()
+    let bridge = bound_bridge(mut game)?
+    bridge.begin_prepare(mut game, small_shot(), 5.0)?
+    place(mut game, CONTROL_BYTES, camera_report(6, 0, "old"))
+    assert poll_once(mut bridge, mut game)? == .Waiting(0.01)
+    assert bridge.last_fault().is_none()
+    place(mut game, CONTROL_BYTES, camera_report(6, 1, "No view"))
+    assert poll_refusal(mut bridge, mut game) == "No view"
+    assert control_word(game, 16) == 2 && control_word(game, 20) == 0 && !bridge.is_prepared()
+    let fault = bridge.last_fault() ?? { fail NativeError.Refused("missing") }
+    assert fault.command == 1 && fault.status.state == .Fault
+
+    // An unsupported game counts without an answer.
+    bridge.begin_prepare(mut game, small_shot(), 5.0)?
+    place(mut game, CONTROL_BYTES, camera_report(7, 0, ""))
+    assert poll_refusal(mut bridge, mut game) == "Native camera refused this game build or view"
+}
+
+test "an effect error is added once" {
+    let game = new_fake_game()
+    let bridge = bound_bridge(mut game)?
+    for entry in [("No depth", "No depth (native effect error 2)"), ("Effect Error 2", "Effect Error 2")] {
+        bridge.begin_prepare(mut game, small_shot(), 5.0)?
+        let report = camera_report(6, control_word(game, 16), entry.0)
+        report[996] = 2
+        place(mut game, CONTROL_BYTES, report)
+        assert poll_refusal(mut bridge, mut game) == entry.1
+    }
+}
+
+test "a command waits until its time is over" {
+    // The last wait is only as long as the rest.
+    let game = new_fake_game()
+    let bridge = prepared_bridge(mut game)?
+    place(mut game, CONTROL_BYTES, camera_report(2, 1, "loading"))
+    bridge.begin_play(mut game, 1.0)?
+    game.seconds = 0.75
+    assert poll_once(mut bridge, mut game)? == .Waiting(0.01)
+    game.seconds = 0.9921875
+    assert poll_once(mut bridge, mut game)? == .Waiting(0.0078125)
+    game.seconds = 1.0
+    assert poll_refusal(mut bridge, mut game) == "Native camera did not acknowledge the command in time: loading"
+    assert control_word(game, 16) == 3 && control_word(game, 20) == 0 && !bridge.is_prepared()
+
+    // An answer at the last moment still counts.
+    bridge.begin_release(mut game, 0.0)?
+    report_state(mut game, 5)
+    assert ends_in(mut bridge, mut game, .Stopped)?
+}
+
+test "a failed hold keeps the shot" {
+    let game = new_fake_game()
+    let bridge = prepared_bridge(mut game)?
+    bridge.begin_hold(mut game, 0.0)?
+    assert poll_refusal(mut bridge, mut game) == "Native camera did not acknowledge the command in time: message"
+    assert control_word(game, 16) == 2 && control_word(game, 20) == 3 && bridge.is_prepared()
+}
+
+test "a game that ended or a busy report never hangs a command" {
+    // The answer counts even when the game has ended afterwards.
+    let game = new_fake_game()
+    let bridge = prepared_bridge(mut game)?
+    bridge.begin_play(mut game, 1.0)?
+    let ended = HostSignals { has_exited: true }
+    assert native_refusal(try bridge.poll(mut game, ended)) == "Deadlock exited before the native camera answered."
+    bridge.begin_prepare(mut game, small_shot(), 1.0)?
+    report_state(mut game, 2)
+    assert bridge.poll(mut game, ended)? is .Finished(_)
+
+    // A busy report only costs time.
+    place(mut game, CONTROL_BYTES + 8, [5])
+    let start = game.seconds
+    bridge.begin_play(mut game, 1.0)?
+    assert poll_once(mut bridge, mut game)? is .Waiting(_)
+    assert is_near(game.seconds - start, 0.004)
+    game.seconds = start + 2.0
+    let busy = "Native camera did not acknowledge the command in time: Native camera status is busy; retry the operation"
+    assert poll_refusal(mut bridge, mut game) == busy
+}
+
+test "one command waits at a time" {
+    // A setting would send half of the new shot.
+    let game = new_fake_game()
+    let bridge = bound_bridge(mut game)?
+    bridge.begin_prepare(mut game, small_shot(), 5.0)?
+    let sequence = control_word(game, 12)
+    let message = "Native camera is still answering the previous command"
+    assert native_refusal(try bridge.begin_prepare(mut game, small_shot(), 5.0)) == message
+    assert native_refusal(try bridge.begin_play(mut game, 5.0)) == message
+    assert native_refusal(try bridge.begin_hold(mut game, 5.0)) == message
+    assert native_refusal(try bridge.begin_flight(mut game, FlightRequest { session_name: "match.dem" }, 5.0)) == message
+    assert native_refusal(try bridge.set_seek_relief(mut game, false)) == message
+    assert native_refusal(try bridge.set_particles(mut game, Particles {})) == message
+    assert control_word(game, 12) == sequence
+
+    // The editor stays usable.
+    bridge.send_editor(mut game, plain_config())?
+}
+
+test "the user can stop a command that waits" {
+    // The shot is forgotten, and only the game's answer to the release counts.
+    let game = new_fake_game()
+    let bridge = bound_bridge(mut game)?
+    bridge.begin_prepare(mut game, small_shot(), 5.0)?
+    bridge.begin_release(mut game, 5.0)?
+    assert control_word(game, 16) == 3 && control_word(game, 20) == 0
+    place(mut game, CONTROL_BYTES, camera_report(2, 1, ""))
+    assert poll_once(mut bridge, mut game)? == .Waiting(0.01) && !bridge.is_prepared()
+    report_state(mut game, 5)
+    assert ends_in(mut bridge, mut game, .Stopped)?
+
+    // A flight gives the input back.
+    bridge.begin_flight(mut game, FlightRequest { session_name: "match.dem" }, 5.0)?
+    place(mut game, STATUS_OFFSET, status_with(EDITOR_READY, []))
+    assert poll_once(mut bridge, mut game)? == .Waiting(0.01) && bridge.editor_config().owner == .Flight
+    bridge.begin_release(mut game, 5.0)?
+    assert bridge.editor_config().owner == .Panel && control_word(game, 20) == 0
+}
+
+test "a refused flight gives the input back even when the editor is off" {
+    let game = new_fake_game()
+    let bridge = flight_bridge(mut game, FlightRequest { session_name: "match.dem" })?
+    assert bridge.editor_config().is_enabled
+    place(mut game, STATUS_OFFSET, status_with(EDITOR_READY, []))
+    assert poll_once(mut bridge, mut game)? == .Waiting(0.01)
+    bridge.send_editor(mut game, plain_config())?
+    report_state(mut game, 6)
+    assert poll_refusal(mut bridge, mut game) == "message"
+    assert bridge.editor_config().owner == .Panel && bridge.owner_sequence == 3 && control_word(game, 20) == 0
+}
+
+/// loading_scene returns the scene's report while this many models load.
+priv fn loading_scene(models: u32) -> Vec<u8> {
+    let out = new_block("DLYSNS01")
+    out.words([2u32, 1, 1, 1, 0, 0, models])
+    out.fill(SCENE_REPORT_BYTES)
+    out.finish()
+}
+
+test "a shot waits for its models but not forever" {
+    // The shot is only sent after the models.
+    let game = new_fake_game()
+    let bridge = bound_bridge(mut game)?
+    place(mut game, SCENE_REPORT_OFFSET, loading_scene(2))
+    let shot = ShotRequest { has_scene: true, ..small_shot() }
+    bridge.begin_prepare(mut game, shot, 9.0)?
+    assert poll_once(mut bridge, mut game)? == .Waiting(0.02) && control_word(game, 16) == 0
+    place(mut game, SCENE_REPORT_OFFSET, loading_scene(0))
+    assert poll_once(mut bridge, mut game)? == .Waiting(0.01) && control_word(game, 16) == 1
+    report_state(mut game, 2)
+    assert ends_in(mut bridge, mut game, .Armed)?
+
+    // After five seconds it starts anyway, with all of its own time left.
+    place(mut game, SCENE_REPORT_OFFSET, loading_scene(2))
+    bridge.begin_prepare(mut game, shot, 9.0)?
+    game.seconds = 4.875
+    assert poll_once(mut bridge, mut game)? == .Waiting(0.02) && control_word(game, 16) == 1
+    game.seconds = 5.0
+    assert poll_once(mut bridge, mut game)? == .Waiting(0.01) && control_word(game, 16) == 2
+    game.seconds = 13.875
+    assert poll_once(mut bridge, mut game)? == .Waiting(0.01)
+    report_state(mut game, 2)
+    assert ends_in(mut bridge, mut game, .Armed)?
+}
+
+test "a report about the scene that cannot be read does not stop a shot" {
+    let game = new_fake_game()
+    let bridge = bound_bridge(mut game)?
+    let shot = ShotRequest { has_scene: true, ..small_shot() }
+    place(mut game, SCENE_REPORT_OFFSET, [1])
+    bridge.begin_prepare(mut game, shot, 9.0)?
+    assert poll_once(mut bridge, mut game)? == .Waiting(0.01) && control_word(game, 16) == 1
+}
+
+/// EDITOR_READY holds the switches of an editor that is ready and paused.
+priv const EDITOR_READY: u32 = 1 | 4 | 16 | 32 | 64
+
+/// flight_bridge starts a flight in a session that is ready for it.
+priv fn flight_bridge(mut game: FakeGame, flight: FlightRequest) -> NativeBridge fails { NativeError } {
+    let bridge = bound_bridge(mut game)?
+    report_state(mut game, 5)
+    bridge.begin_flight(mut game, flight, 2.0)?
+    bridge
+}
+
+test "a flight waits for the editor and then takes the input" {
+    // The panel has the input first.
+    let game = new_fake_game()
+    let pose: [f64; 7] = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 2.0]
+    let bridge = flight_bridge(mut game, FlightRequest { session_name: "match.dem", pose: .Some(pose), phase: 1.5 })?
+    let panel = EditorConfig { is_enabled: true, owner: .Panel, ..plain_config() }.pack(2, 1, 0)?
+    assert game.plain.copy_out(CONFIG_OFFSET, panel.len()) == panel
+    assert poll_once(mut bridge, mut game)? == .Waiting(0.02) && control_word(game, 16) == 0
+    place(mut game, STATUS_OFFSET, status_with(EDITOR_READY & ~4, []))
+    assert poll_once(mut bridge, mut game)? == .Waiting(0.02)
+
+    // The camera starts once the replay is paused.
+    place(mut game, STATUS_OFFSET, status_with(EDITOR_READY, []))
+    assert poll_once(mut bridge, mut game)? == .Waiting(0.01)
+    let flying = EditorConfig { is_enabled: true, owner: .Flight, ..plain_config() }.pack(4, 2, 0)?
+    assert game.plain.copy_out(CONFIG_OFFSET, flying.len()) == flying
+    assert [control_word(game, at) for at in [16u64, 20, 40, 44]] == [1u32, 4, 3, 56]
+    assert doubles_at(game.plain.bytes, 48, 2) == [1.5, 1.0] && doubles_at(game.plain.bytes, PAYLOAD_OFFSET, 7) == pose.to_vec()
+    report_state(mut game, 2)
+    assert ends_in(mut bridge, mut game, .Armed)? && bridge.is_manual() && !bridge.is_prepared()
+
+    // A flight can stop, but not play.
+    bridge.begin_hold(mut game, 1.0)?
+    report_state(mut game, 2)
+    assert ends_in(mut bridge, mut game, .Armed)?
+    assert native_refusal(try bridge.begin_play(mut game, 1.0)) == "Prepare a native camera path before playing"
+}
+
+test "a flight in a running replay does not wait for a pause" {
+    for playback in [Option<bool>.Some(true), .None] {
+        let game = new_fake_game()
+        let bridge = flight_bridge(mut game, FlightRequest { session_name: "match.dem", playback, owner: .Panel })?
+        place(mut game, STATUS_OFFSET, status_with(EDITOR_READY & ~4, []))
+        assert poll_once(mut bridge, mut game)? == .Waiting(0.01)
+        assert control_word(game, 40) == if playback == .Some(true) { 2 } else { 3 } && control_word(game, 44) == 0
+        assert bridge.editor.owner == .Panel && bridge.owner_sequence == 2
+    }
+}
+
+test "a flight that cannot start gives everything back" {
+    // The message lists what is missing.
+    let advice = ". Let the replay finish loading, then retry Paused camera. Export diagnostics if it persists."
+    let cases = [
+        (0u32, "Timed out waiting for DX11 panel, game input, replay view, paused replay"), (1 | 4 | 32, "Timed out waiting for game input, replay view"),
+        (EDITOR_READY & ~1, "Timed out waiting for editor initialization"), (EDITOR_READY & ~32, "Timed out waiting for DX11 panel"),
+        (EDITOR_READY & ~64, "Timed out waiting for game input"), (EDITOR_READY & ~16, "Timed out waiting for replay view"),
+    ]
+    for entry in cases {
+        let game = new_fake_game()
+        let bridge = flight_bridge(mut game, FlightRequest { session_name: "match.dem" })?
+        if entry.0 != 0 { place(mut game, STATUS_OFFSET, status_with(entry.0, [])) }
+        game.seconds = 1.9921875
+        assert poll_once(mut bridge, mut game)? == .Waiting(0.0078125)
+        game.seconds = 2.0
+        assert poll_refusal(mut bridge, mut game) == "${entry.1}${advice}"
+        assert control_word(game, 16) == 1 && control_word(game, 20) == 0
+        assert bridge.editor.owner == .Panel && bridge.owner_sequence == 2 && !bridge.is_manual()
+    }
+}
+
+test "a flight ends when the user or the game gives up" {
+    // The user can change their mind while the editor starts.
+    let game = new_fake_game()
+    let bridge = flight_bridge(mut game, FlightRequest { session_name: "match.dem" })?
+    let cancelled = HostSignals { is_cancelled: true }
+    assert native_refusal(try bridge.poll(mut game, cancelled)) == "Opening the paused camera was cancelled."
+    assert control_word(game, 16) == 1 && poll_once(mut bridge, mut game)? == .Idle
+
+    // An unsupported game never gets ready.
+    bridge.begin_flight(mut game, FlightRequest { session_name: "match.dem" }, 2.0)?
+    place(mut game, CONTROL_BYTES, camera_report(7, 1, ""))
+    assert poll_refusal(mut bridge, mut game) == "Native camera does not support this game build"
+    bridge.begin_flight(mut game, FlightRequest { session_name: "match.dem" }, 2.0)?
+    report_state(mut game, 5)
+    assert native_refusal(try bridge.poll(mut game, HostSignals { has_exited: true })) == "Deadlock exited before the native camera answered."
+}
+
+test "a wrong flight changes nothing" {
+    let game = new_fake_game()
+    let bridge = bound_bridge(mut game)?
+    game.writes = []
+    let far: [f64; 7] = [1e9, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0]
+    let narrow: [f64; 7] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.2]
+    let cases: Vec<(FlightRequest, str)> = [
+        (FlightRequest { session_name: "match.dem", pose: .Some(far) }, "Manual camera pose is invalid"),
+        (FlightRequest { session_name: "match.dem", pose: .Some(narrow) }, "Manual camera pose is invalid"),
+        (FlightRequest { session_name: "match.dem", phase: -0.5 }, "Manual camera phase must be nonnegative and finite"),
+        (FlightRequest { session_name: "match.dem", owner: .Console }, "Native flight owner must be flight or panel"),
+        (FlightRequest { session_name: "" }, "Native flight requires the current replay name"),
+        (FlightRequest { session_name: "a".repeat(512) }, "Replay name is too long"),
+    ]
+    for entry in cases { assert native_refusal(try bridge.begin_flight(mut game, entry.0, 5.0)) == entry.1 }
+    assert game.writes.is_empty()
+}
+
+test "the editor gets the input during a shot and the panel after a failure" {
+    let game = new_fake_game()
+    let bridge = prepared_bridge(mut game)?
+    bridge.send_editor(mut game, EditorConfig { is_enabled: true, ..plain_config() })?
+    bridge.begin_play(mut game, 0.0)?
+    assert bridge.editor.owner == .Flight && bridge.owner_sequence == 1
+    assert poll_refusal(mut bridge, mut game) == "Native camera did not acknowledge the command in time: message"
+    assert bridge.editor.owner == .Panel && bridge.owner_sequence == 2
+}
+
+test "a session ends with or without an answer" {
+    // The game has a quarter of a second to answer.
+    let game = new_fake_game()
+    let bridge = prepared_bridge(mut game)?
+    bridge.begin_play(mut game, 9.0)?
+    bridge.begin_close(mut game)
+    assert control_word(game, 16) == 3 && control_word(game, 20) == 0
+    assert poll_once(mut bridge, mut game)? == .Waiting(0.01) && !bridge.is_closed()
+    game.seconds = 0.25
+    bridge.begin_close(mut game)
+    assert control_word(game, 16) == 3
+    assert native_refusal(try bridge.begin_release(mut game, 1.0)) == "Native camera session is closed"
+    assert poll_once(mut bridge, mut game)? == .Closed && bridge.is_closed()
+    game.writes = []
+    bridge.begin_close(mut game)
+    assert poll_once(mut bridge, mut game)? == .Closed
+
+    // Afterwards nothing touches the memory, which the host may have freed.
+    let closed = "Native camera session is closed"
+    assert native_refusal(try bridge.status(mut game)) == closed
+    assert native_refusal(try bridge.editor_status(mut game)) == closed
+    assert native_refusal(try bridge.roster(mut game)) == closed
+    assert native_refusal(try bridge.capabilities(mut game)) == closed
+    assert native_refusal(try bridge.send_editor(mut game, plain_config())) == closed
+    assert native_refusal(try bridge.send_block(mut game, pack_cinematic(1, 1, .Ready)?)) == closed
+    assert native_refusal(try bridge.begin_release(mut game, 1.0)) == closed
+    assert native_refusal(try bridge.bind_game(mut game, GAME_PID)) == closed
+    assert game.writes.is_empty()
+}
+
+test "a session without commands left still ends" {
+    let game = new_fake_game()
+    let bridge = bound_bridge(mut game)?
+    bridge.command = 0xffff_ffff
+    bridge.begin_close(mut game)
+    assert bridge.is_closed()
+}

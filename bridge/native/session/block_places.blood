@@ -1,0 +1,116 @@
+namespace dolly_bridge
+
+/// BlockPlace says where the game looks for a kind of block.
+@derive(Eq)
+priv struct BlockPlace {
+    /// magic is the block's first eight bytes.
+    magic: str,
+    /// offset is where it starts.
+    offset: u64,
+    /// least is its size.
+    least: u64,
+    /// most is its size with everything that is optional.
+    most: u64,
+}
+
+/// EDITOR_ROW and the next number are the rows of the blocks that only `NativeBridge` itself can write.
+priv const EDITOR_ROW: u64 = 0
+/// FOLLOW_ROW is the row of the camera that follows a player.
+priv const FOLLOW_ROW: u64 = 1
+
+/// BLOCK_PLACES lists every block that Dolly sends to the game. No two of them overlap.
+priv const BLOCK_PLACES: [BlockPlace; 42] = [
+    BlockPlace { magic: "DLYEDIT1", offset: 576, least: 448, most: 448 },
+    BlockPlace { magic: "DLYFOLL1", offset: 2120192, least: 48, most: 48 },
+    BlockPlace { magic: "DLYDOF01", offset: 2100864, least: 112, most: 112 },
+    BlockPlace { magic: "DLYCDOF1", offset: 2100976, least: 40, most: 40 },
+    BlockPlace { magic: "DLYATTC1", offset: 2101016, least: 228, most: 228 },
+    BlockPlace { magic: "DLYCAMS1", offset: 2120512, least: 1064, most: 1064 },
+    BlockPlace { magic: "DLYGRID1", offset: 2121576, least: 24, most: 24 },
+    BlockPlace { magic: "DLYLEVL1", offset: 2121600, least: 32, most: 32 },
+    BlockPlace { magic: "DLYWTHR1", offset: 2121632, least: 96, most: 96 },
+    BlockPlace { magic: "DLYOBJ01", offset: 2121728, least: 2600, most: 2600 },
+    BlockPlace { magic: "DLYLITE1", offset: 2124864, least: 312, most: 312 },
+    BlockPlace { magic: "DLYKILL1", offset: 2125824, least: 30336, most: 30336 },
+    BlockPlace { magic: "DLYLENS1", offset: 2156544, least: 48, most: 56 },
+    BlockPlace { magic: "DLYTRLS2", offset: 2156608, least: 408, most: 408 },
+    BlockPlace { magic: "DLYCIN01", offset: 2157152, least: 28, most: 28 },
+    BlockPlace { magic: "DLYDBGV1", offset: 2157184, least: 24, most: 24 },
+    BlockPlace { magic: "DLYSCNK1", offset: 2157216, least: 64, most: 64 },
+    BlockPlace { magic: "DLYCINE1", offset: 2157280, least: 76, most: 76 },
+    BlockPlace { magic: "DLYSHK1\0", offset: 2157356, least: 208, most: 208 },
+    BlockPlace { magic: "DLYATMO1", offset: 2157568, least: 580, most: 580 },
+    BlockPlace { magic: "DLYATMX1", offset: 2158160, least: 28, most: 28 },
+    BlockPlace { magic: "DLYXKEY1", offset: 2158192, least: 32, most: 32 },
+    BlockPlace { magic: "DLYSCN01", offset: 2158592, least: 25640, most: 25640 },
+    BlockPlace { magic: "DLYLGT01", offset: 2184256, least: 1040, most: 1040 },
+    BlockPlace { magic: "DLYAUD01", offset: 2187776, least: 3312, most: 3312 },
+    BlockPlace { magic: "DLYRIG01", offset: 2191360, least: 10264, most: 10264 },
+    BlockPlace { magic: "DLYANM01", offset: 2203648, least: 56624, most: 56624 },
+    BlockPlace { magic: "DLYCUT01", offset: 2260288, least: 640, most: 640 },
+    BlockPlace { magic: "DLYFX001", offset: 2260992, least: 7704, most: 7704 },
+    BlockPlace { magic: "DLYWAV01", offset: 2269184, least: 4120, most: 4120 },
+    BlockPlace { magic: "DLYPFX01", offset: 2273536, least: 152, most: 152 },
+    BlockPlace { magic: "DLYTME01", offset: 2273792, least: 1200, most: 1200 },
+    BlockPlace { magic: "DLYBUS01", offset: 2275008, least: 2232, most: 2232 },
+    BlockPlace { magic: "DLYPER01", offset: 2277376, least: 1632, most: 1632 },
+    BlockPlace { magic: "DLYFXF01", offset: 2281472, least: 13104, most: 13104 },
+    BlockPlace { magic: "DLYDWS01", offset: 2294784, least: 1360, most: 1360 },
+    BlockPlace { magic: "DLYPFX02", offset: 2296192, least: 64, most: 64 },
+    BlockPlace { magic: "DLYCAM02", offset: 2296256, least: 256, most: 256 },
+    BlockPlace { magic: "DLYSHC01", offset: 2296512, least: 768, most: 768 },
+    BlockPlace { magic: "DLYCUT02", offset: 2297280, least: 464, most: 464 },
+    BlockPlace { magic: "DLYFX002", offset: 2297856, least: 12320, most: 12320 },
+    BlockPlace { magic: "DLYCON01", offset: 2314240, least: 13088, most: 13088 },
+]
+
+/// block_row returns the row in `BLOCK_PLACES` of a complete block, or fails for anything else.
+priv fn block_row(block: [u8]) -> u64 fails { NativeError } {
+    let .Some(row) = BLOCK_PLACES.find_index({ place => has_magic(block, place.magic) }) else {
+        fail NativeError.Invalid("The native camera does not know this kind of block")
+    }
+    if block.len() < BLOCK_PLACES[row].least || block.len() > BLOCK_PLACES[row].most { fail NativeError.Invalid("Native block has the wrong size") }
+    row
+}
+
+/// CinematicState is how far Dolly is with the preparation of a cinematic that the user asked for in the game.
+@derive(Copy, Eq)
+pub enum CinematicState {
+    /// Preparing means that Dolly works on it.
+    Preparing,
+    /// Ready means that the shot can start.
+    Ready,
+    /// Failed means that it cannot.
+    Failed,
+}
+
+/// pack_cinematic returns the answer to the request with this number, which is never zero.
+pub fn pack_cinematic(token: u32, revision: u32, state: CinematicState) -> Vec<u8> fails { NativeError } {
+    // The game compares the number with its request.
+    if token == 0 { fail NativeError.Invalid("Invalid cinematic preparation result") }
+    let number: u32 = match state {
+        .Preparing => 1,
+        .Ready => 2,
+        .Failed => 3,
+    }
+    let out = new_block("DLYCIN01")
+    out.words([0u32, 1, token, revision, number])
+    out.finish()
+}
+
+/// SHADER_LOADING is the bit that tells the game that shaders still load.
+priv const SHADER_LOADING: u8 = 4
+/// REPLAY_FLAGS_AT is where the block about the replay has that bit.
+priv const REPLAY_FLAGS_AT: u64 = 28
+
+/// empty_replay_block describes a replay without cameras that starts at its first tick.
+priv fn empty_replay_block() -> Vec<u8> {
+    // Minus one stands for an unknown length and for each camera without a tick.
+    let out = new_block("DLYLITE1")
+    out.words([0u32, 1, 1, 0, 0, 1])
+    out.long(0)
+    out.long(0xffff_ffff_ffff_ffff)
+    out.double(64.0)
+    for _ in 0..32 { out.long(0xffff_ffff_ffff_ffff) }
+    out.finish()
+}

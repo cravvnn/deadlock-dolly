@@ -1,0 +1,141 @@
+namespace dolly_bridge
+
+/// NATIVE_STATUS_BYTES is the size of the camera's report, which starts at `CONTROL_BYTES`.
+pub const NATIVE_STATUS_BYTES: u64 = 1016
+/// NATIVE_EFFECTS is the number of effects that a shot can change.
+priv const NATIVE_EFFECTS: u32 = 14
+
+/// NativeState is what the game's camera does.
+@derive(Copy, Eq)
+pub enum NativeState {
+    /// Starting means that the module is not ready yet.
+    Starting,
+    /// Probe means that it looks for the replay's view.
+    Probe,
+    /// Armed means that a shot is ready at its start or held.
+    Armed,
+    /// Playing means that the shot plays.
+    Playing,
+    /// Completed means that it played to its end.
+    Completed,
+    /// Stopped means that the game has its own camera.
+    Stopped,
+    /// Fault means that the last command failed.
+    Fault,
+    /// Unsupported means that the module does not work with this build of the game.
+    Unsupported,
+}
+
+/// NATIVE_STATES lists the states by the number that the game uses.
+priv const NATIVE_STATES: [NativeState; 8] = [.Starting, .Probe, .Armed, .Playing, .Completed, .Stopped, .Fault, .Unsupported]
+/// NATIVE_STATE_NAMES names them.
+priv const NATIVE_STATE_NAMES: [str; 8] = ["starting", "probe", "armed", "playing", "completed", "stopped", "fault", "unsupported"]
+
+/// name returns the state's name.
+pub fn NativeState.name(state: NativeState) -> str {
+    let row = NATIVE_STATES.find_index({ known => known == state }) ?? 0
+    NATIVE_STATE_NAMES[row].clone()
+}
+
+/// NativeView is what the camera sees and how it moves.
+@derive(Eq)
+pub struct NativeView {
+    /// real_time is the computer's time in seconds.
+    pub real_time: f64,
+    /// engine_time is the game's time in seconds.
+    pub engine_time: f64,
+    /// tick is the replay tick.
+    pub tick: i32,
+    /// is_paused is true when the replay is paused.
+    pub is_paused: bool,
+    /// original_pose is the place, angles, and framing that the game wanted before Dolly changed them.
+    pub original_pose: Vec<f64>,
+    /// applied_pose is what the game used.
+    pub applied_pose: Vec<f64>,
+    /// original_fov is the game's own field of view in degrees.
+    pub original_fov: f64,
+    /// applied_fov is the one that the game used.
+    pub applied_fov: f64,
+    /// hook_calls counts how often the game asked for a view.
+    pub hook_calls: u64,
+    /// demo_name is the replay that the game plays.
+    pub demo_name: str,
+    /// max_interval_ms is the longest time between two frames.
+    pub max_interval_ms: f64,
+    /// interval_ms is the last one.
+    pub interval_ms: f64,
+}
+
+/// NativeStatus is the report of the game's camera.
+@derive(Eq)
+pub struct NativeStatus {
+    /// state is what the camera does.
+    pub state: NativeState,
+    /// game_pid is the game's process.
+    pub game_pid: u32,
+    /// ack_command is the number of the last command that the game has seen.
+    pub ack_command: u32 = 0,
+    /// error is the game's error, or zero.
+    pub error: u32 = 0,
+    /// frame_count counts the frames of the shot.
+    pub frame_count: u64 = 0,
+    /// phase is the shot time in seconds.
+    pub phase: f64 = 0.0,
+    /// message is what the game tells the user.
+    pub message: str,
+    /// effect_count is the number of effects that the shot changes.
+    pub effect_count: u32 = 0,
+    /// effect_error is the error of the effects, or zero.
+    pub effect_error: u32 = 0,
+    /// effect_frames counts the frames with effects.
+    pub effect_frames: u64 = 0,
+    /// effect_phase is the shot time of the effects in seconds.
+    pub effect_phase: f64 = 0.0,
+    /// view is what the camera sees, once the game has a view.
+    pub view: Option<NativeView> = .None,
+    /// particles is what the game did with the falling particles.
+    pub particles: Reading<ParticleReport> = Reading.Missing,
+    /// follow is how the game moved the camera that follows a player.
+    pub follow: Reading<FollowReport> = Reading.Missing,
+    /// capabilities is what the game could start.
+    pub capabilities: Reading<CapabilityReport> = Reading.Missing,
+}
+
+/// parse_native_status reads the camera's report. `command` is the number of the last command that Dolly sent.
+/// Before the game writes its first report, the state is `Starting` and there is no view.
+priv fn parse_native_status(data: [u8], game_pid: u32, command: u32) -> NativeStatus fails { BridgeError } {
+    // Zeros mean that the game has not started.
+    if data.len() != NATIVE_STATUS_BYTES { fail refused("Native camera protocol does not match this editor build") }
+    if data.all({ byte => byte == 0 }) { return NativeStatus { state: .Starting, game_pid, message: "Waiting for the native camera plugin" } }
+
+    // Check that the report is of this game and answers this session.
+    if !has_magic(data, "DLYSTAT1") || word_at(data, 12) != NATIVE_ABI { fail refused("Native camera protocol does not match this editor build") }
+    if game_pid == 0 || word_at(data, 20) != game_pid { fail refused("Native camera status belongs to a different game process") }
+    let state = word_at(data, 16)
+    let ack = word_at(data, 24)
+    if state >= 8 || ack > command { fail refused("Native camera returned an invalid state or command acknowledgment") }
+    let effect_count = word_at(data, 992)
+    let effect_error = word_at(data, 996)
+    if effect_count > NATIVE_EFFECTS || effect_error > 3 { fail refused("Native effect status is invalid") }
+
+    // Check the times and the view, whose numbers are together.
+    let times = doubles_at(data, 40, 3)
+    let view = doubles_at(data, 72, 16)
+    let intervals = doubles_at(data, 976, 2)
+    let effect_phase = double_at(data, 1008)
+    let paused = word_at(data, 68)
+    if !all_finite(times) || !all_finite(view) || !all_finite(intervals) || !effect_phase.is_finite() || paused > 1 {
+        fail refused("Native camera returned non-finite view or timing data")
+    }
+
+    // Name the numbers.
+    NativeStatus {
+        state: NATIVE_STATES[state.to_u64()], game_pid, ack_command: ack, error: word_at(data, 28), frame_count: long_at(data, 32), phase: times[2],
+        message: text_at(data, 208, 256), effect_count, effect_error, effect_frames: long_at(data, 1000), effect_phase,
+        view: .Some(NativeView {
+            real_time: times[0], engine_time: times[1], tick: word_at(data, 64).cast_signed(), is_paused: paused == 1,
+            original_pose: view[0..7].to_vec(), applied_pose: view[7..14].to_vec(), original_fov: view[14], applied_fov: view[15],
+            hook_calls: long_at(data, 200), demo_name: text_at(data, 464, 512), max_interval_ms: intervals[0], interval_ms: intervals[1],
+        }),
+    }
+}

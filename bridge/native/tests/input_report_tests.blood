@@ -1,0 +1,54 @@
+namespace dolly_bridge
+
+/// input_bytes returns a diagnostic snapshot whose fields hold distinct values.
+priv fn input_bytes(sequence: u32, abi: u32, flags: u32) -> Vec<u8> {
+    let out = new_block("DLYINP01")
+    out.words([sequence, abi, flags, 44])
+    for value in 11u64..19 { out.long(value) }
+    out.words([99])
+    out.fill(128)
+    out.finish()
+}
+
+test "every report field is read from its own place" {
+    // Every number has a value of its own.
+    let data = input_bytes(2, 1, 1024)
+    let report = parse_input_report(data)? ?? { fail refused("missing") }
+    assert report.sequence == 2
+    assert report.flags == 1024
+    assert report.registration_flags == 44
+    assert report.raw_packets == 11
+    assert report.relative_packets == 12
+    assert report.accepted_packets == 13
+    assert report.legacy_moves == 14
+    assert report.consumed_frames == 15
+    assert report.cursor_syncs == 16
+    assert report.cursor_failures == 17
+    assert report.registration_target == 18
+    assert report.last_cursor_error == 99
+}
+
+test "invalid input diagnostic snapshots are refused" {
+    // Zeros mean that the game has not reported anything.
+    assert parse_input_report(Vec.zeroed_u8(128))?.is_none()
+    let highest = parse_input_report(input_bytes(2, 1, 16383))? ?? { fail refused("missing") }
+    assert highest.flags == 16383
+
+    // A report of another size is from another version.
+    let short = new_block("DLYINP01")
+    short.words([2, 1, 1024, 44])
+    short.fill(127)
+    assert refusal(try parse_input_report(short.finish())) == "Native input diagnostic snapshot has the wrong size"
+    let long = new_block("DLYINP01")
+    long.words([2, 1, 1024, 44])
+    long.fill(129)
+    assert refusal(try parse_input_report(long.finish())) == "Native input diagnostic snapshot has the wrong size"
+
+    // Each number has its limit.
+    assert refusal(try parse_input_report(input_bytes(3, 1, 1024))) == "Unrecognized input diagnostic snapshot"
+    assert refusal(try parse_input_report(input_bytes(2, 2, 1024))) == "Unrecognized input diagnostic snapshot"
+    assert refusal(try parse_input_report(input_bytes(2, 1, 16384))) == "Unrecognized input diagnostic snapshot"
+    let wrong = input_bytes(2, 1, 1024)
+    wrong[7] = '2'
+    assert refusal(try parse_input_report(wrong)) == "Unrecognized input diagnostic snapshot"
+}

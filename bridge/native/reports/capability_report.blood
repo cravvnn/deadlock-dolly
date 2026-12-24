@@ -1,0 +1,114 @@
+namespace dolly_bridge
+
+/// CAPABILITIES_OFFSET is where the game reports which features it could start.
+pub const CAPABILITIES_OFFSET: u64 = 2120296
+/// CAPABILITIES_BYTES is the size of that report.
+pub const CAPABILITIES_BYTES: u64 = 48
+
+/// FeatureState is whether the game could start a feature.
+@derive(Copy, Eq)
+pub enum FeatureState {
+    /// Unchecked means that the game has not tried yet.
+    Unchecked,
+    /// Ready means that it works.
+    Ready,
+    /// NotRequired means that this build of the game does without it.
+    NotRequired,
+    /// Unavailable means that it does not work.
+    Unavailable,
+}
+
+/// FEATURE_STATES names the states by the number that the game uses.
+priv const FEATURE_STATES: [str; 4] = ["unchecked", "ready", "not_required", "unavailable"]
+/// FEATURE_REASONS names what keeps a feature from working by the number that the game uses.
+pub const FEATURE_REASONS: [str; 5] = ["none", "core_admission", "signature_mismatch", "hook_installation", "initialization_exception"]
+/// FEATURE_NAMES names the features in the order of the report.
+priv const FEATURE_NAMES: [str; 3] = ["camera_core", "camera_effects", "follow_anchor"]
+
+/// FeatureReport is the state of one feature.
+@derive(Copy, Eq)
+pub struct FeatureReport {
+    /// state says whether it works.
+    pub state: FeatureState,
+    /// reason is an index in `FEATURE_REASONS`, which is not zero only for `Unavailable`.
+    pub reason: u32,
+}
+
+/// CapabilityReport is what the game could start.
+@derive(Copy, Eq)
+pub struct CapabilityReport {
+    /// core is the camera itself.
+    pub core: FeatureReport,
+    /// effects is the camera's depth of field and other effects.
+    pub effects: FeatureReport,
+    /// follow is the camera that follows a player.
+    pub follow: FeatureReport,
+}
+
+/// NativeFeature is something that Dolly needs from the game's camera.
+@derive(Copy, Eq)
+pub enum NativeFeature {
+    /// Camera is a camera path with its effects.
+    Camera,
+    /// Follow is the camera that follows a player.
+    Follow,
+}
+
+/// read_feature reads one feature. Only the camera itself is always required.
+priv fn read_feature(data: [u8], row: u64) -> FeatureReport fails { BridgeError } {
+    // Check the numbers.
+    let state = word_at(data, 24 + row * 8)
+    let reason = word_at(data, 28 + row * 8)
+    if state >= 4 || reason >= 5 { fail refused("Native capability report has an unknown result") }
+    if (state == 3) != (reason != 0) || row == 0 && state == 2 { fail refused("Native capability report has an inconsistent result") }
+
+    // Name the state.
+    let named = match state {
+        0 => FeatureState.Unchecked,
+        1 => FeatureState.Ready,
+        2 => FeatureState.NotRequired,
+        _ => FeatureState.Unavailable,
+    }
+    FeatureReport { state: named, reason }
+}
+
+/// parse_capabilities reads the report of the game with this process, or returns nothing when it has not written one.
+pub fn parse_capabilities(data: [u8], game_pid: u32) -> Option<CapabilityReport> fails { BridgeError } {
+    // Check that this version knows the format and that the report is of this game.
+    if data.len() != CAPABILITIES_BYTES { fail refused("Native capability report is truncated") }
+    if data.all({ byte => byte == 0 }) { return .None }
+    let is_known = has_magic(data, "DLYCAP01") && word_at(data, 12) == 1 && word_at(data, 8) & 1 == 0 && word_at(data, 20) == 3
+    if !is_known || word_at(data, 16) != game_pid { fail refused("Native capability report has an invalid protocol or process identity") }
+    .Some(CapabilityReport { core: read_feature(data, 0)?, effects: read_feature(data, 1)?, follow: read_feature(data, 2)? })
+}
+
+/// is_usable reports whether a feature works or is not needed.
+priv fn is_usable(report: FeatureReport) -> bool { report.state == .Ready || report.state == .NotRequired }
+
+/// has_feature reports whether the game can do something. An older game module without a report can do everything.
+pub fn has_feature(reading: Reading<CapabilityReport>, feature: NativeFeature) -> bool {
+    match reading {
+        .Missing => true,
+        .Failed(_) => false,
+        .Found(report) => report.core.state == .Ready && is_usable(report.effects) && (feature == .Camera || is_usable(report.follow)),
+    }
+}
+
+/// missing_feature_message tells the user why the game cannot do something.
+priv fn missing_feature_message(reading: Reading<CapabilityReport>, feature: NativeFeature) -> str {
+    // List what does not work.
+    let reasons: Vec<str> = []
+    if reading is .Failed(problem) { reasons.push(problem.clone()) }
+    if reading is .Found(report) {
+        let features = [report.core, report.effects, report.follow]
+        for row in 0..3 {
+            let entry = features[row]
+            if is_usable(entry) { continue }
+            let state: u64 = if entry.state == .Unchecked { 0 } else { 3 }
+            reasons.push("${FEATURE_NAMES[row]}: ${FEATURE_STATES[state]} (${FEATURE_REASONS[entry.reason.to_u64()]})".replace("_", " "))
+        }
+    }
+
+    // Name what the user asked for.
+    "${if feature == .Follow { "Game Follow" } else { "Native camera" }} is unavailable: ${std.text.join(reasons, ", ")}"
+}
