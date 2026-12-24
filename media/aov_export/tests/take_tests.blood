@@ -1,0 +1,190 @@
+namespace dolly_media.aov_export
+
+/// flat returns a picture of one color.
+priv fn flat(width: u64, height: u64, color: (f32, f32, f32)) -> RgbImage fails { AovExportError } {
+    let values: Vec<f32> = []
+    for _ in 0..width * height { for value in [color.0, color.1, color.2] { values.push(value) } }
+    RgbImage.new(width, height, values)?
+}
+
+/// save writes a gray frame of 4 by 2 pixels. The left half has its own brightness.
+priv fn save(path: str, left: f32, right: f32) needs { std.sys.Fs } fails { dolly_media.aov_export.exr_io.ExrError } {
+    let pixels: Vec<f16> = []
+    for i in 0..8u64 { for _ in 0..3u64 { pixels.push((if i % 4 < 2 { left } else { right }).to_f16()) } }
+    dolly_media.aov_export.exr_io.write_exr(path, dolly_media.aov_export.exr_io.ExrPart.from_pixels(4, 2, pixels)?)?
+}
+
+/// save_depth writes a depth frame of 4 by 2 pixels.
+priv fn save_depth(path: str) needs { std.sys.Fs } fails { dolly_media.aov_export.exr_io.ExrError } {
+    let channels: Vec<dolly_media.aov_export.exr_io.ExrChannel> = []
+    channels.push(dolly_media.aov_export.exr_io.ExrChannel { name: "Z", samples: .Float([200.0f32 + i.to_f32() for i in 0..8u64]) })
+    dolly_media.aov_export.exr_io.write_exr(path, dolly_media.aov_export.exr_io.ExrPart { width: 4, height: 2, channels, chromaticities: .None })?
+}
+
+/// upward returns normals that point up, and the frame number as x.
+priv fn upward(shot: DepthView) -> Result<Vec<f32>, str> {
+    let out: Vec<f32> = []
+    for _ in 0..shot.frame.width * shot.frame.height { for value in [shot.number.to_f32(), 0.0, 1.0] { out.push(value) } }
+    .Ok(out)
+}
+
+/// sentence returns the message of a failed step.
+priv fn sentence<T>(result: Result<T, AovExportError>) -> str { if result is .Err(e) { e.message() } else { "done" } }
+
+test "stored light in an emission pass is found" {
+    // A few bright signs in a dark picture are fine.
+    let values: Vec<f32> = [if i < 60 { 12.0f32 } else { 0.0f32 } for i in 0..1200u64]
+    let clean = EmissionResidual.analyze(RgbImage.new(20, 20, values)?)
+    assert !clean.residual_detected && clean.warning.is_empty() && clean.median_luminance == 0.0
+    assert std.f64.abs(clean.max_luminance - 12.0) < 0.001
+
+    // Light on every surface is not.
+    let baked = EmissionResidual.analyze(flat(20, 20, (0.08, 0.08, 0.08))?)
+    let expected = "Static baked lightmap/ambient residual detected (median linear luminance 0.0800 > 0.001); this map bakes diffuse bounce that "
+    assert baked.residual_detected && baked.warning == "${expected}cannot be turned off at runtime, so Emission EXR includes residual baked light."
+}
+
+test "brightness between two pixels is a mean" {
+    // Values that are not finite do not count, and negative ones are black.
+    let grays = [std.f32.NAN, std.f32.INFINITY, -5.0f32, 1.0, 2.0, 4.0]
+    let values: Vec<f32> = []
+    for gray in grays { for _ in 0..3u64 { values.push(gray) } }
+    let found = EmissionResidual.analyze(RgbImage.new(6, 1, values)?)
+    assert std.f64.abs(found.p25_luminance - 0.75) < 0.000001 && std.f64.abs(found.median_luminance - 1.5) < 0.000001
+    assert EmissionResidual.analyze(flat(2, 2, (std.f32.NAN, 0.0, 0.0))?) == EmissionResidual {}
+}
+
+test "shadows are the ratio of two pictures" {
+    // Each case has the lit, the unshadowed and the emitted light, and the shadow.
+    let nan = std.f32.NAN
+    let cases: Vec<(f32, f32, f32, f32)> = [
+        (2.0, 2.0, 0.0, 1.0), (1.0, 2.0, 0.0, 0.5), (0.0, 0.0, 0.0, 1.0), (0.0, 0.00025, 0.0, 0.5), (5.5, 6.0, 5.0, 0.5), (3.0, 2.0, 0.0, 1.0),
+        (nan, 1.0, 0.0, 1.0), (0.0, std.f32.INFINITY, 0.0, 1.0), (1.0, 2.0, nan, 0.5), (1.0, 2.0, -9.0, 0.5), (0.0, 5.0, 5.0, 1.0),
+    ]
+    for (lit, base, glow, expected) in cases {
+        let light = flat(1, 1, (glow, glow, glow))?
+        let made = shadow_multiply(flat(1, 1, (lit, lit, lit))?, flat(1, 1, (base, base, base))?, .Some(light))?
+        let (r, g, b) = made.at(0, 0)
+        assert std.f32.abs(r - expected) < 0.00001 && r == g && g == b
+    }
+
+    // Colors have their own shadows, but one bad color spoils the pixel.
+    let tinted = shadow_multiply(flat(1, 1, (0.3, 0.4, 0.6))?, flat(1, 1, (1.0, 1.0, 1.0))?)?.at(0, 0)
+    assert std.f32.abs(tinted.0 - 0.3) < 0.00001 && std.f32.abs(tinted.1 - 0.4) < 0.00001 && std.f32.abs(tinted.2 - 0.6) < 0.00001
+    assert shadow_multiply(flat(1, 1, (nan, 0.0, 0.0))?, flat(1, 1, (1.0, 1.0, 1.0))?)?.at(0, 0) == (1.0f32, 1.0f32, 1.0f32)
+    assert (try shadow_multiply(flat(2, 1, (1.0, 1.0, 1.0))?, flat(1, 2, (1.0, 1.0, 1.0))?)).is_err()
+}
+
+test "a take gets all its passes" {
+    provide { std.sys.MemFs } {
+        // Record two frames. The emission pass has stored light, so the shadows leave it alone.
+        for frame in ["frame_000001.exr", "frame_000002.exr"] {
+            save("/t/aov/beauty_hdr/$frame", 1.0, 2.0)?
+            save("/t/aov/unshadowed/$frame", 2.0, 2.0)?
+            save("/t/aov/emission/$frame", 0.05, 0.05)?
+            save("/t/aov/players_hdr/$frame", 8.0, 0.0)?
+        }
+        for frame in ["00000000.exr", "00000001.exr"] { save_depth("/t/depth/exr/$frame")? }
+        std.sys.write_text(camera_path("/t"), "{}")?
+        std.sys.write_text("/t/aov/emission/aov_manifest.json", "{\"pass\": \"emission\", \"scale\": 1.50}")?
+        for file in ["emission.mp4", "emission.mov.shot.json", "other.mp4"] { std.sys.write_text("/t/aov/emission/$file", "x")? }
+
+        // Finish the take.
+        let choices = AovChoices { beauty_hdr: true, players_hdr: true, normals: .DepthGeometric, emission: true, shadows: true, multipart: true }
+        let logs: Vec<str> = []
+        let summary = finish_take_passes("/t", choices, { shot => upward(shot) }, { line => logs.push(line.clone()) }, { => false })?
+        assert summary.warnings.len() == 1 && logs.len() == 4 && logs[1] == "AOV Emission warning: ${summary.warnings[0]}"
+        assert logs[0] == "AOV Depth Normals (0-pass): wrote 2 EXR frames."
+        assert logs[2] == "AOV Dynamic Shadows: wrote 2 EXR frames (dynamic_cast_shadows_only)."
+        assert logs[3] == "AOV Multi-Part EXR: packed 6 parts across 2 frames."
+
+        // Check the shadows.
+        let shadow = dolly_media.aov_export.exr_io.read_exr("/t/aov/shadows/frame_000002.exr")?
+        assert [channel.name.clone() for channel in shadow.channels] == ["shadow.B", "shadow.G", "shadow.R"]
+        assert shadow.channels[2].samples.at(0) == 0.5 && shadow.channels[2].samples.at(3) == 1.0
+        assert shadow.text("dollyEmissionSubtracted") == .Some("0") && shadow.chromaticities.is_none()
+
+        // Frame 2 has the normals of depth frame 1, and the joined file holds everything.
+        let parts = dolly_media.aov_export.exr_io.read_exr_parts("/t/aov/aov_multipart/frame_000002.exr")?
+        assert [part.name.clone() for part in parts] == ["beauty", "players", "normal", "emission", "shadows", "depth"]
+        assert parts[2].channels[0].name == "normal.X" && parts[2].channels[0].samples.at(7) == 1.0 && parts[2].channels[2].samples.at(7) == 1.0
+        assert parts[5].channels[0].samples.at(7) == 207.0 && parts[0].channels[2].samples.at(0) == 1.0
+
+        // The manifest of the emission pass keeps its fields, and only the driver videos are gone.
+        let noted = std.sys.Fs.read_text("/t/aov/emission/aov_manifest.json")?
+        assert noted.contains("\"scale\": 1.50") && noted.contains("\"residual_detected\": true")
+        assert [entry.name.clone() for entry in std.sys.Fs.list("/t/aov/emission")? if entry.name.contains(".mp4") || entry.name.contains(".mov")] == ["other.mp4"]
+        assert std.sys.Fs.list("/t/aov/aov_multipart")?.len() == 3
+    }
+}
+
+test "manifests have the saved form" {
+    provide { std.sys.MemFs } {
+        save("/b/frame_000001.exr", 1.0, 2.0)?
+        save("/u/frame_000001.exr", 2.0, 2.0)?
+        let folders = ShadowFolders { beauty: "/b", unshadowed: "/u", emission: .Some("/none"), output: "/s" }
+        let _ = write_shadow_frames(folders, true, .Zips, { => false })?
+        let start = "{\n  \"format\": \"deadlock-dolly-aov\",\n  \"version\": 1,\n  \"pass\": \"shadows_dynamic_ao\",\n"
+        let scope = "  \"shadow_scope\": \"dynamic_cast_shadows_plus_ao\",\n  \"include_ao\": true,\n  \"emission_subtracted\": false,\n"
+        let size = "  \"width\": 4,\n  \"height\": 2,\n  \"frames_written\": 1,\n  \"compression\": \"zips\",\n"
+        let end = "  \"color_space\": \"data_linear\",\n  \"pattern\": \"frame_%06d.exr\"\n}\n"
+        assert std.sys.Fs.read_text("/s/aov_manifest.json")? == "$start$scope$size$end"
+    }
+}
+
+test "clean emission is taken off the shadows" {
+    provide { std.sys.MemFs } {
+        save("/b/frame_000001.exr", 5.5, 2.0)?
+        save("/u/frame_000001.exr", 6.0, 2.0)?
+        save("/e/frame_000001.exr", 5.0, 0.0)?
+        let folders = ShadowFolders { beauty: "/b", unshadowed: "/u", emission: .Some("/e"), output: "/s" }
+        assert write_shadow_frames(folders, false, .Zip, { => false })?.emission_subtracted
+        let shadow = dolly_media.aov_export.exr_io.read_exr("/s/frame_000001.exr")?
+        assert shadow.channels[0].samples.at(0) == 0.5 && shadow.text("dollyEmissionSubtracted") == .Some("1")
+    }
+}
+
+test "missing frames and cancelling stop the work" {
+    provide { std.sys.MemFs } {
+        // The second pass lacks a frame.
+        for path in ["/b/frame_000001.exr", "/b/frame_000002.exr", "/e/frame_000001.exr"] { save(path, 1.0, 1.0)? }
+        let passes: Vec<PassFolder> = [
+            PassFolder { name: "beauty", folder: "/b" }, PassFolder { name: "gone", folder: "/gone" }, PassFolder { name: "emission", folder: "/e" },
+        ]
+        assert sentence(try join_passes(passes, .None, "/m", .Zip, { => false })) == "The frame frame_000002.exr is missing in /e"
+        assert !std.sys.Fs.exists("/m/aov_manifest.json")?
+        assert sentence(try join_passes(passes, .None, "/m", .Zip, { => true })) == "The EXR passes were cancelled."
+        assert sentence(try join_passes([passes[1].clone()], .None, "/m", .Zip, { => false })) == "There are no EXR passes to join."
+
+        // Depth frames count from zero.
+        std.sys.Fs.make_dir_all("/d")?
+        let joined = try join_passes([passes[0].clone()], .Some("/d"), "/m", .Zip, { => false })
+        assert sentence(joined) == "The frame 00000000.exr (frame_000001.exr) is missing in /d"
+
+        // Shadows need both recordings.
+        let folders = ShadowFolders { beauty: "/b", unshadowed: "/e", output: "/s" }
+        assert sentence(try write_shadow_frames(folders, false, .Zip, { => false })) == "The frame frame_000002.exr is missing in /e"
+        assert sentence(try write_shadow_frames(folders, false, .Zip, { => true })) == "The EXR passes were cancelled."
+        let empty = ShadowFolders { beauty: "/d", unshadowed: "/e", output: "/s" }
+        assert sentence(try write_shadow_frames(empty, false, .Zip, { => false })) == "There are no EXR frames in /d"
+    }
+}
+
+test "normals that cannot be made stop the work" {
+    provide { std.sys.MemFs } {
+        save_depth("/d/00000000.exr")?
+        let refused = try write_normal_frames("/d", "/n", .Zip, { _ => Result.Err("no camera") }, { => false })
+        assert sentence(refused) == "No normals could be made from /d/00000000.exr: no camera"
+        let short = try write_normal_frames("/d", "/n", .Zip, { _ => Result.Ok([1.0f32]) }, { => false })
+        assert sentence(short) == "The pictures of 00000000.exr do not have the same size."
+    }
+}
+
+test "a take without passes stays as it is" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/t/aov/emission")?
+        std.sys.write_text("/t/aov/emission/emission.mp4", "x")?
+        let summary = finish_take_passes("/t", AovChoices { multipart: true }, { shot => upward(shot) }, { _ => {} }, { => false })?
+        assert summary == TakeSummary {} && std.sys.Fs.exists("/t/aov/emission/emission.mp4")?
+    }
+}

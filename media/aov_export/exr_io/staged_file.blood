@@ -1,0 +1,45 @@
+namespace dolly_media.aov_export.exr_io
+
+/// STAGING_ATTEMPTS is how many names are tried for the file beside the target.
+priv const STAGING_ATTEMPTS: u64 = 64
+
+/// publish_file replaces a file in one step and creates its folder. A failure leaves an older file whole and removes the new one.
+/// The name of the staged file, such as ".frame_000001.exr.0123abcd.dolly_tmp", fits the longest path that a take's folder leaves room for.
+pub fn publish_file(path: str, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    // Write a new file beside the target.
+    std.sys.Fs.make_dir_all(std.path.parent(path) ?? ".")?
+    let (staged, fd) = open_staged(path)?
+    let written = try { std.sys.Fs.write_all(fd, bytes)?; std.sys.Fs.sync(fd, .Ordered)? }
+    let closed = try std.sys.Fs.close(move fd)
+
+    // Windows only renames a closed file.
+    let result = try {
+        if written is .Err(e) { fail e.clone() }
+        if closed is .Err(e) { fail e.clone() }
+        std.sys.Fs.rename(staged, path)?
+    }
+    if result is .Err(e) {
+        let _ = try std.sys.Fs.remove(staged)
+        fail e.clone()
+    }
+}
+
+/// open_staged creates a file with an unused name in the folder of the target.
+priv fn open_staged(path: str) -> (str, std.os.Fd) needs { std.sys.Fs } fails { std.sys.IoError } {
+    // The staged file lies beside the target, so that a rename is enough.
+    let start = std.text.rskip_bytes(path, path.len(), { b => b != '/' && b != '\\' })
+    let folder: view str = path[..start]
+    let leaf = path[start..].clone()
+
+    // Another file can already have the name.
+    let (_, seed) = std.sys.Fs.temp_seed(leaf)
+    for attempt in 0..STAGING_ATTEMPTS {
+        let staged = "$folder.$leaf.${std.text.fmt_hex_u64((seed & 0xFFFFFFFF) ^ attempt, 8)}.dolly_tmp"
+        let opened = try std.sys.Fs.open(staged, .CreateNew)
+        match move opened {
+            .Ok(fd) => { return (staged, move fd) },
+            .Err(e) => { if e.kind != .Exists { fail e } },
+        }
+    }
+    fail std.sys.io(.Exists, path)
+}

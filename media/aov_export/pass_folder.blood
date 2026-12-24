@@ -1,0 +1,80 @@
+namespace dolly_media.aov_export
+
+/// MANIFEST_NAME is the name of the file that describes a pass.
+priv const MANIFEST_NAME: str = "aov_manifest.json"
+
+/// PassFolder is a pass with its folder. The frames have names such as "frame_000001.exr".
+@derive(Eq)
+pub struct PassFolder {
+    /// name is the name that the part gets in a file with several parts.
+    pub name: str,
+    /// folder is where the frames are.
+    pub folder: str,
+}
+
+/// is_folder says whether a path leads to a folder, following links.
+priv fn is_folder(path: str) -> bool needs { std.sys.Fs } {
+    let .Ok(target) = (try std.sys.Fs.resolve(path)) else { return false }
+    if (try std.sys.Fs.stat(target)) is .Ok(stat) { stat.kind == .Dir } else { false }
+}
+
+/// is_present says whether a path leads to a file, following links.
+priv fn is_present(path: str) -> bool needs { std.sys.Fs } {
+    let .Ok(target) = (try std.sys.Fs.resolve(path)) else { return false }
+    if (try std.sys.Fs.stat(target)) is .Ok(stat) { stat.kind == .File } else { false }
+}
+
+/// exr_files returns the names of the EXR files in a folder that start with a prefix, in order. A folder that cannot be read has none.
+priv fn exr_files(folder: str, prefix: str) -> Vec<str> needs { std.sys.Fs } {
+    // Folders and other files do not count.
+    let names: Vec<str> = []
+    let entries = (try std.sys.Fs.list(folder)).ok() ?? []
+    for entry in entries {
+        if entry.kind != .Dir && entry.name.starts_with(prefix) && entry.name.ends_with(".exr") { names.push(entry.name.clone()) }
+    }
+
+    // Six digits keep the names in the order of the frames.
+    names.sort()
+    names
+}
+
+/// frame_files returns the names of the frames of a pass, in order.
+priv fn frame_files(folder: str) -> Vec<str> needs { std.sys.Fs } { exr_files(folder, "frame_") }
+
+/// frame_number returns the number in a name such as "frame_000001.exr" or "00000000.exr".
+priv fn frame_number(name: str, prefix: str) -> Option<u64> {
+    let digits: view str = name[prefix.len()..name.len() - ".exr".len()]
+    if digits.is_empty() || std.text.skip_bytes(digits, 0, { b => std.text.is_ascii_digit(b) }) != digits.len() { return .None }
+    (try std.num.parse_u64(digits)).ok()
+}
+
+/// read_frame reads the first picture of a frame.
+priv fn read_frame(path: str) -> dolly_media.aov_export.exr_io.ExrPart needs { std.sys.Fs } fails { AovExportError } {
+    let read = try dolly_media.aov_export.exr_io.read_exr(path)
+    match move read {
+        .Ok(part) => part,
+        .Err(reason) => fail AovExportError.Exr { path: path.clone(), reason },
+    }
+}
+
+/// read_colors reads the colors of a frame.
+priv fn read_colors(path: str) -> RgbImage needs { std.sys.Fs } fails { AovExportError } {
+    let part = read_frame(path)?
+    let colors = try RgbImage.from_part(part)
+    match move colors {
+        .Ok(image) => image,
+        .Err(reason) => fail AovExportError.Exr { path: path.clone(), reason },
+    }
+}
+
+/// write_frame writes a frame with one or more pictures.
+priv fn write_frame(path: str, parts: [dolly_media.aov_export.exr_io.ExrPart]) needs { std.sys.Fs } fails { AovExportError } {
+    let written = try dolly_media.aov_export.exr_io.write_exr_parts(path, parts)
+    if written is .Err(reason) { fail AovExportError.Exr { path: path.clone(), reason: reason.clone() } }
+}
+
+/// write_manifest writes the text that describes a pass into its folder, which it creates.
+priv fn write_manifest(folder: str, text: str) needs { std.sys.Fs } fails { AovExportError } {
+    let path = std.path.join(folder, MANIFEST_NAME)
+    try { dolly_media.aov_export.exr_io.publish_file(path, std.bytes.of_str("$text\n"))? } catch { std.sys.IoError { .. } => fail AovExportError.File { path } }
+}

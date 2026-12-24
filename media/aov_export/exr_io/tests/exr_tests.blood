@@ -1,0 +1,204 @@
+namespace dolly_media.aov_export.exr_io
+
+/// ramp returns a channel of 16 bit numbers that grow by a quarter.
+priv fn ramp(name: str, count: u64) -> ExrChannel { ExrChannel { name: name.clone(), samples: .Half([(i.to_f32() * 0.25).to_f16() for i in 0..count]) } }
+
+/// small returns a part with 3 by 2 pixels and one channel.
+priv fn small(name: str) -> ExrPart {
+    let channels: Vec<ExrChannel> = []
+    channels.push(ramp("R", 6))
+    ExrPart { name: name.clone(), width: 3, height: 2, channels, compression: .Uncompressed }
+}
+
+/// refusal returns the sentence for a file that cannot be written or read back.
+priv fn refusal(parts: [ExrPart]) -> str {
+    let encoded = try encode_exr(parts)
+    if encoded is .Err(e) { return e.message() }
+    let .Ok(bytes) = encoded else { return "" }
+    reading(bytes)
+}
+
+/// reading returns the sentence for a file that cannot be read.
+priv fn reading(bytes: [u8]) -> str { if (try parse_exr(bytes)) is .Err(e) { e.message() } else { "accepted" } }
+
+/// bytes_of returns the bytes of a small file.
+priv fn bytes_of() -> Vec<u8> fails { ExrError } {
+    let parts: Vec<ExrPart> = []
+    parts.push(small("main"))
+    encode_exr(parts)?
+}
+
+/// place_of returns the place of the value of an attribute.
+priv fn place_of(bytes: [u8], name: str, kind: str) -> u64 {
+    let mark = std.bytes.of_str("$name\0$kind\0")
+    for i in 0..bytes.len() - mark.len() { if bytes[i..i + mark.len()] == mark.view_of() { return i + mark.len() + 4 } }
+    0
+}
+
+test "every bit survives every compression" {
+    // Random bits hold every kind of number, also those that are not finite. The odd size leaves a short last block.
+    let state: u64 = 42
+    let halves: Vec<f16> = []
+    let floats: Vec<f32> = []
+    for _ in 0u64..37 * 53 {
+        state = (state * 1103515245 + 12345) & 0x7FFFFFFF
+        halves.push(std.f16.from_bits((state >> 8).to_u16()))
+        floats.push(std.f32.from_bits((state * 7919 & 0xFFFFFFFF).to_u32()))
+    }
+    for compression in [ExrCompression.Uncompressed, ExrCompression.Zips, ExrCompression.Zip] {
+        let channels: Vec<ExrChannel> = []
+        channels.push(ExrChannel { name: "Z", samples: .Float(floats.clone()) })
+        channels.push(ExrChannel { name: "A", samples: .Half(halves.clone()) })
+        channels.push(ramp("smooth", 37 * 53))
+        let parts: Vec<ExrPart> = []
+        parts.push(ExrPart { width: 53, height: 37, channels, compression })
+
+        // The channels come back in the order of their names.
+        let back = parse_exr(encode_exr(parts)?)?
+        assert back.len() == 1 && back[0].compression == compression
+        assert [channel.name.clone() for channel in back[0].channels] == ["A", "Z", "smooth"]
+        let .Half(got) = back[0].channels[0].samples else { fail ExrError.NoChannels }
+        let .Float(far) = back[0].channels[1].samples else { fail ExrError.NoChannels }
+        for i in 0..halves.len() {
+            assert got[i].to_bits() == halves[i].to_bits() && far[i].to_bits() == floats[i].to_bits()
+            assert back[0].channels[2].samples.at(i) == (i.to_f32() * 0.25).to_f16().to_f32()
+        }
+    }
+}
+
+test "smooth pictures shrink" {
+    let sizes: Vec<u64> = []
+    for compression in [ExrCompression.Uncompressed, ExrCompression.Zip] {
+        let parts: Vec<ExrPart> = []
+        let channels: Vec<ExrChannel> = []
+        channels.push(ramp("Y", 64 * 64))
+        parts.push(ExrPart { width: 64, height: 64, channels, compression })
+        sizes.push(encode_exr(parts)?.len())
+    }
+    assert sizes[1] * 2 < sizes[0]
+}
+
+test "parts without a name get their place" {
+    let parts: Vec<ExrPart> = []
+    for name in ["", "", "third"] { parts.push(small(name)) }
+    assert [part.name.clone() for part in parse_exr(encode_exr(parts)?)?] == ["part_0", "part_1", "third"]
+    parts.push(small("part_1"))
+    assert refusal(parts) == "duplicate EXR part name: part_1"
+}
+
+test "long names are flagged" {
+    // The flag is bit 10 of the version.
+    let part = small("main")
+    assert bytes_of()?[5] == 0
+    part.numbers.push(("a_name_with_more_than_31_characters", 2.5f32))
+    let parts: Vec<ExrPart> = []
+    parts.push(move part)
+    let bytes = encode_exr(parts)?
+    assert bytes[5] == 4 && parse_exr(bytes)?[0].number("a_name_with_more_than_31_characters") == .Some(2.5f32)
+}
+
+test "parts that a file cannot hold are refused" {
+    // Change one thing at a time.
+    let cases: Vec<(ExrPart, str)> = []
+    cases.push((ExrPart { width: 0, ..small("") }, "unsupported EXR dimensions"))
+    cases.push((ExrPart { width: 0xFFFFFFFFFFFFFFFF, ..small("") }, "unsupported EXR dimensions"))
+    cases.push((ExrPart { height: 3, ..small("") }, "channel R does not match the size of its part"))
+    cases.push((ExrPart { channels: [], ..small("") }, "an EXR part needs at least one channel"))
+    cases.push((ExrPart { texts: [("channels", "bad")], ..small("") }, "an EXR attribute cannot replace the header field channels"))
+    cases.push((ExrPart { numbers: [("type", 1.0f32)], ..small("") }, "an EXR attribute cannot replace the header field type"))
+    cases.push((ExrPart { texts: [("", "x")], ..small("") }, "invalid EXR attribute name: "))
+    cases.push((ExrPart { texts: [("a", "x")], numbers: [("a", 1.0f32)], ..small("") }, "invalid EXR attribute name: a"))
+    for (name, message) in [("", "invalid EXR channel name: "), ("é", "invalid EXR channel name: é"), ("R", "duplicate EXR channel name: R")] {
+        let part = small("")
+        part.channels.push(ramp(name, 6))
+        cases.push((move part, message.clone()))
+    }
+
+    // Each has its own sentence.
+    for (part, message) in move cases {
+        let parts: Vec<ExrPart> = []
+        parts.push(move part)
+        std.r#test.assert_eq_str(message, refusal(parts), message)
+    }
+    let none: Vec<ExrPart> = []
+    assert refusal(none) == "an EXR file needs at least one part"
+}
+
+test "unsupported and damaged files are refused" {
+    // Each case writes one byte of a good file.
+    let good = bytes_of()?
+    let window = place_of(good, "dataWindow", "box2i")
+    let list = place_of(good, "channels", "chlist")
+    let table = good.len() - 2 * (8 + 8 + 6)
+    let cases: Vec<(u64, u8, str)> = [
+        (0, 0, "not an OpenEXR file"), (4, 3, "unsupported EXR version 3"), (5, 2, "tiled EXR files are not supported"),
+        (5, 8, "deep EXR files are not supported"), (place_of(good, "compression", "compression"), 4, "unsupported EXR compression code 4"),
+        (window + 11, 0x80, "unsupported EXR dimensions"), (window + 11, 0x7F, "unsupported EXR dimensions"),
+        (window + 14, 1, "truncated EXR offset table"), (list + 2, 0, "unsupported pixel type 0 for channel R"),
+        (list + 10, 2, "subsampled channel R is not supported"), (list, 0, "an EXR part needs at least one channel"),
+        (table, 0, "EXR chunk offset out of range"), (table + 7, 0xFF, "EXR chunk offset out of range"), (table + 16, 1, "unexpected EXR chunk shape"),
+        (table + 20, 5, "unexpected EXR chunk shape"), (table + 23, 0xFF, "unexpected EXR chunk shape"),
+    ]
+    for (at, value, message) in cases {
+        let bytes = good.clone()
+        bytes[at] = value
+        std.r#test.assert_eq_str(message, reading(bytes), message)
+    }
+    assert reading(good) == "accepted"
+}
+
+test "two lines cannot share a block" {
+    // Otherwise a line would have no values of its own.
+    let bytes = bytes_of()?
+    let table = bytes.len() - 2 * (8 + 8 + 6)
+    for i in 0..8 { bytes[table + 8 + i] = bytes[table + i] }
+    assert reading(bytes) == "unexpected EXR chunk shape"
+}
+
+test "pixels are taken apart" {
+    let pixels: Vec<f16> = [i.to_f32().to_f16() for i in 0..8u64]
+    let part = ExrPart.from_pixels(2, 1, pixels)?
+    assert [channel.name.clone() for channel in part.channels] == ["R", "G", "B", "A"]
+    assert [channel.samples.at(1) for channel in part.channels] == [4.0f32, 5.0, 6.0, 7.0]
+    assert ExrPart.from_pixels(2, 1, pixels, false)?.channels.len() == 3
+    let rgb = ExrPart.from_pixels(2, 1, pixels.view_of()[..6])?
+    assert rgb.channels.len() == 3 && rgb.channels[2].samples.at(1) == 5.0
+    assert (try ExrPart.from_pixels(2, 1, pixels.view_of()[..7])).is_err()
+}
+
+test "files are replaced in one step" {
+    provide { std.sys.MemFs } {
+        write_exr("/new/folder/a.exr", small("x"))?
+        write_exr("/new/folder/a.exr", small("x"))?
+        assert read_exr("/new/folder/a.exr")?.width == 3
+        assert std.sys.Fs.list("/new/folder")?.len() == 1
+
+        // A failure leaves no staged file behind.
+        std.sys.Fs.make_dir_all("/new/folder/b.exr/c")?
+        assert (try write_exr("/new/folder/b.exr", small("x"))).is_err()
+        assert std.sys.Fs.list("/new/folder")?.len() == 2
+
+        // A taken name for the staged file is not touched.
+        std.sys.write_text("/new/folder/.a.exr.00000000.dolly_tmp", "old")?
+        write_exr("/new/folder/a.exr", small("x"))?
+        assert std.sys.Fs.read_text("/new/folder/.a.exr.00000000.dolly_tmp")? == "old"
+    }
+}
+
+test "a part is found by its place" {
+    provide { std.sys.MemFs } {
+        let parts: Vec<ExrPart> = []
+        for name in ["a", "b"] { parts.push(small(name)) }
+        write_exr_parts("/p.exr", parts)?
+        assert read_exr("/p.exr")?.name == "a" && read_exr("/p.exr", 1)?.name == "b"
+        let missing = try read_exr("/p.exr", 2)
+        assert (if missing is .Err(e) { e == ExrError.PartIndex { index: 2, count: 2 } } else { false })
+        let absent = try read_exr("/none.exr")
+        assert (if absent is .Err(e) { e == ExrError.Unreadable { path: "/none.exr" } } else { false })
+    }
+}
+
+test "compressions have saved names" {
+    for c in [ExrCompression.Uncompressed, ExrCompression.Zips, ExrCompression.Zip] { assert ExrCompression.from_name(c.name()) == .Some(c) }
+    assert ExrCompression.from_name("ZIP16") == .Some(ExrCompression.Zip) && ExrCompression.from_name("piz") == .None
+}
