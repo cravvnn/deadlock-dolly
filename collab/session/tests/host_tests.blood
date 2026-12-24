@@ -1,0 +1,129 @@
+namespace dolly_collab
+
+test "host: a summon ends a follow and moves the camera" {
+    let room = two_peers()?
+    assert refusal(try room.peers[1].session.summon()) == SessionError.NotHost.message()
+    assert refusal(try room.peers[0].session.summon()) == SessionError.NoView.message()
+    assert refusal(try room.peers[1].session.jump_to_peer(1)) == SessionError.NoPeerCamera.message()
+    room.peers[0].session.set_camera([1.0, 2.0, 3.0, 0.0, 0.0, 0.0, 70.0])
+    room.peers[1].session.follow(1)?
+    room.peers[0].session.summon()?
+    settle(mut room)
+    assert room.peers[1].moves == [[1.0, 2.0, 3.0, 0.0, 0.0, 0.0, 70.0]]
+    assert room.peers[1].session.following() == 0 && room.peers[1].session.notice() == "The host summoned everyone to their view."
+}
+
+test "host: commands have their wire form" {
+    let room = two_peers()?
+    let before = room.peers[0].sent.len()
+    room.peers[0].session.kick(2, " too \"loud\" ")?
+    room.peers[0].session.set_default_role(.Host, true)?
+    room.peers[0].session.set_peer_role(2, .Viewer)?
+    settle(mut room)
+    assert room.peers[0].sent.slice(before, room.peers[0].sent.len()) == [
+        r#"{"t":"kick","target_peer_id":2,"reason":"too \"loud\""}"#,
+        r#"{"t":"workshop","default_role":"editor","apply_to_existing":true}"#,
+        r#"{"t":"role","target_peer_id":2,"role":"viewer"}"#,
+    ]
+}
+
+test "sync: a room in JavaScript that shortens numbers causes no edits" {
+    let room = two_peers()?
+    let before = sent_count(room, 1, "op")
+    let stamp = Hlc { ts_ms: room.now.wall_ms, counter: 9, peer_id: 1 }
+    let op = CrdtOp.set("scene:1", stamp, parse_json(r#"{"x":1}"#)?)?
+    room.peers[1].inbox.push(encode_ops_message([op])?)
+    settle(mut room)
+    pass(mut room, 0.1)
+    edit_project(mut room, 1, "{}")?
+    assert room.peers[1].project.get("scene:1") == .Some(r#"{"x":1.0}"#) && sent_count(room, 1, "op") == before
+}
+
+test "sync: a sky that this computer lacks stays in the room" {
+    let room = two_peers()?
+    edit_project(mut room, 0, r#"{"atmo:sky_path":"C:\\skies\\dusk.exr"}"#)?
+    pass(mut room, 0.1)
+    room.peers[1].session.report_missing_sky()
+    assert room.peers[1].session.warning() == "Missing custom sky: dusk.exr (the map's sky shows here)"
+    edit_project(mut room, 1, r#"{"atmo:sky_path":"","scene:1":{"x":4.0}}"#)?
+    pass(mut room, 0.1)
+    assert room.document.get("atmo:sky_path") == .Some(r#""C:\\skies\\dusk.exr""#) && room.document.get("scene:1") == .Some(r#"{"x":4.0}"#)
+    edit_project(mut room, 0, r#"{"atmo:sky_path":""}"#)?
+    pass(mut room, 0.1)
+    assert room.peers[1].session.warning() == "" && room.document.get("atmo:sky_path") == .Some(r#""""#)
+}
+
+test "sync: a value that is too large stays in the project after coming back" {
+    let room = two_peers()?
+    let large = std.text.repeat("x", STATE_CHUNK_BYTES)
+    edit_project(mut room, 1, "{\"scene:8\":\"$large\"}")?
+    pass(mut room, 0.1)
+    assert room.peers[1].session.notice() == "Too large to share: scene:8" && !room.document.contains("scene:8")
+    break_socket(mut room, 1, 1006)
+    pass(mut room, 0.1)
+    pass(mut room, 0.1)
+    assert room.peers[1].project.get("scene:8") == .Some("\"$large\"") && room.peers[1].session.state() == .Connected
+}
+
+test "sync: a refused edit goes back and missing models are named" {
+    let room = two_peers()?
+    room.peers[0].role = .Viewer
+    edit_project(mut room, 0, r#"{"scene:1":{"x":3.0}}"#)?
+    pass(mut room, 0.1)
+    assert room.peers[0].project.get("scene:1") == .Some(r#"{"x":1.0}"#) && room.peers[1].project.get("scene:1") == .Some(r#"{"x":1.0}"#)
+    assert room.peers[0].session.notice() == "Read-only: the host made you a Viewer."
+    room.peers[1].inbox.push(r#"{"t":"op","ops":[{"key":5}]}"#)
+    settle(mut room)
+    assert room.peers[1].session.notice().starts_with("Ignored a broken edit from the room: ")
+    room.peers[1].session.report_missing_models(["a/one.vmdl", "b\\one.vmdl", "two.vmdl", "three.vmdl"])
+    assert room.peers[1].session.warning() == "Missing custom model: one.vmdl, two.vmdl (+1)"
+}
+
+test "link: a refusal, a silent room and a late socket" {
+    let session = CollabSession.new(" Ann\u{7} ", false)
+    let flat = FlatState.new()
+    let now = Moment { seconds: 5.0, wall_ms: 5000 }
+    session.set_passcode("nope")?
+    session.start(fake_order(false), flat)?
+    assert session.take_effects() == [SessionEffect.Open { connection: 1, url: "ws://host:47830/room/ABC234", delay_s: 0.0 }]
+    assert refusal(try session.start(fake_order(false), flat)) == SessionError.InRoom.message()
+    session.opened(1, now)
+    assert session.take_effects() == [SessionEffect.Send { connection: 1, text: r#"{"t":"hello","v":1,"name":"Ann","passcode":"nope"}"# }]
+    assert session.next_deadline() == .Some(15.0)
+    session.received(1, r#"{"t":"err","code":"bad_passcode","msg":"x"}"#, now)
+    assert session.state() == .Error && session.status_text() == "Wrong passcode."
+    assert session.take_effects() == [SessionEffect.Close { connection: 1, code: .Normal }]
+    session.start(fake_order(false), flat)?
+    session.opened(2, now)
+    session.tick(Moment { seconds: 14.9, wall_ms: 5000 })
+    assert session.state() == .Connecting
+    session.tick(Moment { seconds: 15.0, wall_ms: 5000 })
+    assert session.state() == .Error && session.notice() == "The room did not answer in time."
+    session.start(fake_order(false), flat)?
+    session.leave("Left the room.")
+    let _ = session.take_effects()
+    session.opened(3, now)
+    assert session.take_effects().is_empty() && session.state() == .Disconnected && session.notice() == "Left the room."
+    session.leave("again")
+    assert session.notice() == ""
+}
+
+test "link: the session says when it needs a tick" {
+    let room = two_peers()?
+    pass(mut room, 1.0)
+    pass(mut room, 1.0)
+    assert room.peers[1].session.next_deadline() == .Some(120.0)
+    pass(mut room, 18.0)
+    let _ = room.peers[1].session.due_block(room.now)
+    room.peers[1].session.set_selected(3)
+    assert room.peers[1].session.due_block(room.now).is_none()
+    let next = room.peers[1].session.next_deadline() ?? 0.0
+    assert next < room.now.seconds + 0.04
+    pass(mut room, 0.1)
+    let bytes = room.peers[1].session.due_block(room.now) ?? []
+    assert CollabBlock.decode(bytes)?.peers[1].selected_uid == 3
+    pass(mut room, 0.1)
+    assert room.peers[1].session.due_block(room.now).is_none()
+    room.peers[1].session.republish()
+    assert room.peers[1].session.due_block(room.now) == .Some(bytes)
+}

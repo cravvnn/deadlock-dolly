@@ -1,0 +1,185 @@
+namespace dolly_collab
+
+test "diff_flat: lists added, changed and removed keys in key order" {
+    let before = flat_of(r#"{"a":1,"b":2,"c":3}"#)?
+    let after = flat_of(r#"{"a":1,"b":5,"d":4}"#)?
+    let changes = diff_flat(before, after)
+    assert changes.len() == 3
+    assert changes[0].key == "b"
+    assert changes[0].value == .Some("5")
+    assert changes[1].key == "c"
+    assert changes[1].value.is_none()
+    assert changes[2].key == "d"
+    assert changes[2].value == .Some("4")
+    let whole = flat_of(r#"{"a":[3,{"b":1}]}"#)?
+    let decimal = flat_of(r#"{"a":[3.0,{"b":1.0}]}"#)?
+    assert diff_flat(whole, decimal).is_empty()
+    let num = flat_of(r#"{"a":1}"#)?
+    let flag = flat_of(r#"{"a":true}"#)?
+    let flipped = diff_flat(num, flag)
+    assert flipped.len() == 1
+    assert flipped[0].key == "a"
+    assert flipped[0].value == .Some("true")
+    let wide = flat_of(r#"{"a":9007199254740993}"#)?
+    let near = flat_of(r#"{"a":9007199254740992}"#)?
+    let moved = diff_flat(wide, near)
+    assert moved.len() == 1
+    assert moved[0].key == "a"
+    assert moved[0].value == .Some("9007199254740992")
+}
+
+test "timeline: owned and owner-prefixed keys round-trip for one owner" {
+    let flat_a = flat_of(r#"{"anim_meta":1,"cam:0":2,"scene:1":3}"#)?
+    let flat_b = flat_of(r#"{"anim_meta":1,"cam:0":2,"scene:1":3}"#)?
+    let owned_a = timeline_to_owner(flat_a, 7)
+    let owned_b = timeline_to_owner(flat_b, 7)
+    assert owned_a.to_json() == r#"{"tl:7:cam:0":2,"tl:7:meta":1}"#
+    let back = owned_timeline(owned_a, 7)
+    assert back.to_json() == r#"{"anim_meta":1,"cam:0":2}"#
+    assert owned_timeline(owned_b, 8).to_json() == "{}"
+    assert owned_b.has_timeline_of(7)
+    assert !owned_b.has_timeline_of(8)
+    assert back.has_timeline()
+    let meta = flat_of(r#"{"anim_meta":1}"#)?
+    assert !meta.has_timeline()
+    let cam = flat_of(r#"{"cam:0":1}"#)?
+    assert cam.has_timeline()
+}
+
+test "clean_pose: rounds to two decimals, fixes the fov and rejects NaN" {
+    let cleaned = clean_pose([1.234, 0.0, 0.0, 0.0, 0.0, 0.0, 90.0]) ?? [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    assert cleaned[0] == 1.23
+    let clamped = clean_pose([0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.5]) ?? [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    assert clamped[6] == 90.0
+    assert clean_pose([0.0, 0.0, 0.0, 0.0, 0.0, 0.0, std.f64.NAN]).is_none()
+}
+
+test "pose_from_json: reads pose arrays and rejects other shapes" {
+    let six = parse_json(r#"[1.0,2.0,3.0,4.0,5.0,6.0]"#)?
+    let pose = pose_from_json(six) ?? [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    assert pose[0] == 1.0
+    assert pose[5] == 6.0
+    assert pose[6] == 90.0
+    let seven = parse_json(r#"[1.0,2.0,3.0,4.0,5.0,6.0,100.0]"#)?
+    let full = pose_from_json(seven) ?? [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    assert full[6] == 100.0
+    let five = parse_json(r#"[1.0,2.0,3.0,4.0,5.0]"#)?
+    assert pose_from_json(five).is_none()
+    let mixed = parse_json(r#"[1.0,2.0,3.0,"x",5.0,6.0]"#)?
+    assert pose_from_json(mixed).is_none()
+}
+
+test "ease_pose: turns the short way and snaps when within half a unit" {
+    let from: [f64; 7] = [0.0, 0.0, 0.0, 170.0, 0.0, 0.0, 90.0]
+    let target: [f64; 7] = [0.0, 0.0, 0.0, -170.0, 0.0, 0.0, 90.0]
+    let step = ease_pose(from, target)
+    assert step.pose[3] == 180.0
+    assert !step.is_last
+    let close_from: [f64; 7] = [0.0, 0.0, 0.0, 1.25, 2.25, 3.25, 90.0]
+    let close_target: [f64; 7] = [0.0, 0.0, 0.0, 1.5, 2.5, 3.5, 90.0]
+    let done = ease_pose(close_from, close_target)
+    assert done.pose == [0.0, 0.0, 0.0, 1.5, 2.5, 3.5, 90.0]
+    assert done.is_last
+}
+
+test "parse_lan_room: builds room urls and reports bad addresses" {
+    let plain = parse_lan_room("192.168.1.5", "ABC234", 47830)?
+    assert plain.url == "ws://192.168.1.5:47830"
+    assert plain.code == "ABC234"
+    let room = parse_lan_room("HOST:99/room/dolly-xyz789/", "ABC234", 47830)?
+    assert room.url == "ws://host:99"
+    assert room.code == "XYZ789"
+    let secure = parse_lan_room("wss://h:0/?x=1", "ABC234", 47830)?
+    assert secure.url == "wss://h:47830"
+    assert secure.code == "ABC234"
+    let six = parse_lan_room("[::1]:5", "ABC234", 47830)?
+    assert six.url == "ws://[::1]:5"
+    assert six.code == "ABC234"
+    assert (try parse_lan_room(" ", "ABC234", 47830)) == .Err(SessionError.NoAddress)
+    assert (try parse_lan_room("http://h", "ABC234", 47830)) == .Err(SessionError.BadAddress)
+    assert (try parse_lan_room("a b", "ABC234", 47830)) == .Err(SessionError.BadAddress)
+    assert (try parse_lan_room("h:99999", "ABC234", 47830)) == .Err(SessionError.BadAddress)
+    assert (try parse_lan_room("::1", "ABC234", 47830)) == .Err(SessionError.BadAddress)
+    assert (try parse_lan_room("[::1", "ABC234", 47830)) == .Err(SessionError.BadAddress)
+    assert (try parse_lan_room("u@h", "ABC234", 47830)) == .Err(SessionError.BadAddress)
+    assert (try parse_lan_room("h", "", 47830)) == .Err(SessionError.NoCode)
+    assert (try parse_lan_room("h", "!", 47830)) == .Err(SessionError.BadCode)
+}
+
+test "replica: an editor edit sends a change text and then a ping" {
+    let replica = RoomReplica.new()
+    let state = parse_json("{}")?
+    replica.join(0, 3, .Editor, state, 5)?
+    let _ = replica.edit([StageChange { key: "scene:1", value: .Some("1") }], 397)
+    let messages = replica.take_messages()
+    assert messages.len() == 2
+    assert messages[0].contains(r#""key":"scene:1""#)
+    assert messages[1] == r#"{"t":"ping","ts":"b1"}"#
+    assert replica.get("scene:1") == .Some("1")
+}
+
+test "replica: refuse rolls back the named pending changes" {
+    let state_a = parse_json(ops_to_state([
+        CrdtOp.set("scene:1", Hlc { ts_ms: 5, counter: 0, peer_id: 1 }, json_from_uint(1))?,
+        CrdtOp.set("scene:2", Hlc { ts_ms: 5, counter: 0, peer_id: 1 }, json_from_uint(1))?,
+    ]))?
+    let replica = RoomReplica.new()
+    replica.join(0, 3, .Editor, state_a, 5)?
+    let _ = replica.edit([StageChange { key: "scene:1", value: .Some("2") }, StageChange { key: "scene:2", value: .Some("2") }], 397)
+    replica.refuse(parse_json(r#"{"code":"locked","uids":[1]}"#)?, 400)
+    assert replica.get("scene:1") == .Some("1")
+    assert replica.get("scene:2") == .Some("2")
+    let state_b = parse_json(ops_to_state([
+        CrdtOp.set("scene:1", Hlc { ts_ms: 5, counter: 0, peer_id: 1 }, json_from_uint(1))?,
+        CrdtOp.set("scene:2", Hlc { ts_ms: 5, counter: 0, peer_id: 1 }, json_from_uint(1))?,
+    ]))?
+    let other = RoomReplica.new()
+    other.join(0, 3, .Editor, state_b, 5)?
+    let _ = other.edit([StageChange { key: "scene:1", value: .Some("2") }, StageChange { key: "scene:2", value: .Some("2") }], 397)
+    other.refuse(parse_json(r#"{"code":"bad_request","keys":["scene:2"]}"#)?, 400)
+    assert other.get("scene:1") == .Some("2")
+    assert other.get("scene:2") == .Some("1")
+}
+
+test "replica: a pong confirms only the edit it names" {
+    let replica = RoomReplica.new()
+    let state = parse_json("{}")?
+    replica.join(0, 3, .Editor, state, 5)?
+    let _ = replica.edit([StageChange { key: "scene:1", value: .Some("1") }], 397)
+    let _ = replica.edit([StageChange { key: "scene:2", value: .Some("2") }], 398)
+    replica.confirm(parse_json(r#"{"t":"pong","ts":"b2"}"#)?, 399)
+    assert replica.get("scene:1").is_none()
+    assert replica.get("scene:2") == .Some("2")
+}
+
+test "replica: rejoining renames pending timeline keys for editors only" {
+    let editor = RoomReplica.new()
+    let editor_state = parse_json("{}")?
+    editor.join(0, 3, .Editor, editor_state, 5)?
+    let _ = editor.edit([StageChange { key: "tl:3:cam:0", value: .Some("1") }], 397)
+    let editor_rejoin = parse_json("{}")?
+    editor.join(3, 9, .Editor, editor_rejoin, 398)?
+    assert editor.get("tl:9:cam:0") == .Some("1")
+    assert editor.get("tl:3:cam:0").is_none()
+    let viewer = RoomReplica.new()
+    let viewer_state = parse_json("{}")?
+    viewer.join(0, 3, .Editor, viewer_state, 5)?
+    let _ = viewer.edit([StageChange { key: "tl:3:cam:0", value: .Some("1") }], 397)
+    let viewer_rejoin = parse_json("{}")?
+    viewer.join(3, 9, .Viewer, viewer_rejoin, 398)?
+    assert viewer.get("tl:9:cam:0").is_none()
+    assert viewer.get("tl:3:cam:0").is_none()
+}
+
+test "replica: an oversized value is rejected without sending a message" {
+    let replica = RoomReplica.new()
+    let state = parse_json("{}")?
+    replica.join(0, 3, .Editor, state, 5)?
+    let xs = std.text.repeat("x", STATE_CHUNK_BYTES)
+    let big = "\"$xs\""
+    let dropped = replica.edit([StageChange { key: "scene:1", value: .Some(big) }], 397)
+    assert dropped == ["scene:1"]
+    let messages = replica.take_messages()
+    assert messages.is_empty()
+    assert replica.get("scene:1").is_none()
+}

@@ -1,0 +1,148 @@
+namespace dolly_collab
+
+/// Playback is what the timeline of a peer is doing.
+@derive(Copy, Eq, Show)
+pub struct Playback {
+    /// is_playing says whether it runs.
+    pub is_playing: bool = false,
+    /// is_loop says whether it starts again at the end.
+    pub is_loop: bool = false,
+    /// is_clean says whether the peer hides its overlays.
+    pub is_clean: bool = false,
+    /// playhead_s is its position in seconds.
+    pub playhead_s: f64 = 0.0,
+    /// duration_s is its length in seconds.
+    pub duration_s: f64 = 0.0,
+}
+
+/// Presence is what a peer shows of itself.
+@derive(Eq)
+pub struct Presence {
+    /// pose is the camera, or none while the peer follows somebody or has not shared one.
+    pub pose: Option<[f64; 7]> = .None,
+    /// selected_uid is the selected object, or zero.
+    pub selected_uid: u64 = 0,
+    /// dragging_uid is the dragged object, or zero.
+    pub dragging_uid: u64 = 0,
+    /// follow_peer_id is the peer whose camera this one follows, or zero.
+    pub follow_peer_id: u64 = 0,
+    /// activity says what the peer is doing.
+    pub activity: str = "",
+    /// playback is what its timeline is doing.
+    pub playback: Playback = Playback {},
+}
+
+/// RoomPeer is somebody in the room.
+@derive(Eq)
+pub struct RoomPeer {
+    /// peer_id is the ID that the room assigned.
+    pub peer_id: u64,
+    /// name is the name to show.
+    pub name: str,
+    /// role is what the peer may do.
+    pub role: Role,
+    /// color is the peer's color as 0xRRGGBBAA.
+    pub color: u32,
+    /// presence is what the peer last showed of itself.
+    pub presence: Presence,
+}
+
+/// LockHolder is the peer that the room lets edit an object.
+@derive(Eq, Show)
+pub struct LockHolder {
+    /// peer_id is the holder.
+    pub peer_id: u64,
+    /// name is the holder's name.
+    pub name: str,
+}
+
+/// uid_field returns the ID in a member, or zero.
+priv fn uid_field(value: std.json.Value, key: str) -> u64 { if json_field(value, key) is .Some(member) { uid_from_json(member).unwrap_or(0) } else { 0 } }
+
+/// text_field returns the text of a member, trimmed and cut to a number of characters, or the fallback for anything but text.
+priv fn text_field(value: std.json.Value, key: str, limit: u64, fallback: str) -> str {
+    if json_field(value, key) is .Some(member) { clamp_string(member, limit, fallback) } else { fallback.clone() }
+}
+
+/// is_true_field reports whether a member is literally true.
+priv fn is_true_field(value: std.json.Value, key: str) -> bool { json_field(value, key) is .Some(.Bool { value: true }) }
+
+/// seconds_field returns the time in a member, or zero.
+priv fn seconds_field(value: std.json.Value, key: str) -> f64 { if json_field(value, key) is .Some(member) { clamp_seconds(member).unwrap_or(0.0) } else { 0.0 } }
+
+/// role_field returns the role in a member, or none for one that this version does not know.
+priv fn role_field(value: std.json.Value, key: str) -> Option<Role> { Role.from_name(text_field(value, key, MAX_NAME_CHARS, "")) }
+
+/// presence_from_json reads a presence message, or the row of a peer that has not sent one.
+priv fn presence_from_json(message: std.json.Value) -> Presence {
+    Presence {
+        pose: if json_field(message, "pose") is .Some(pose) { pose_from_json(pose) } else { .None },
+        selected_uid: uid_field(message, "selected_uid"),
+        dragging_uid: uid_field(message, "dragging_uid"),
+        follow_peer_id: uid_field(message, "follow_peer_id"),
+        activity: text_field(message, "activity", MAX_ACTIVITY_CHARS, ""),
+        playback: Playback {
+            is_playing: is_true_field(message, "playing"),
+            is_loop: is_true_field(message, "loop"),
+            is_clean: is_true_field(message, "clean_view"),
+            playhead_s: seconds_field(message, "playhead_s"),
+            duration_s: seconds_field(message, "duration_s"),
+        },
+    }
+}
+
+/// peers_from_json reads the rows of a room. A peer that was there before keeps its presence, and a row without an ID is skipped.
+priv fn peers_from_json(rows: std.json.Value, before: [RoomPeer]) -> Vec<RoomPeer> {
+    let peers: Vec<RoomPeer> = []
+    let .List { items } = rows else { return peers }
+    for index in 0..items.len() {
+        // Name a nameless peer by its number.
+        let peer_id = uid_field(items[index], "peer_id")
+        if peer_id == 0 { continue }
+        let name = text_field(items[index], "name", MAX_NAME_CHARS, "")
+        if name.is_empty() { name = "Peer $peer_id" }
+
+        let color = if json_field(items[index], "color") is .Some(member) { json_uint(member).unwrap_or(0) } else { 0 }
+        let known = find_peer(before, peer_id)
+        peers.push(RoomPeer {
+            peer_id, name: move name,
+            role: role_field(items[index], "role").unwrap_or(.Viewer),
+            color: low_word(color),
+            presence: if known is .Some(peer) { peer.presence.clone() } else { presence_from_json(items[index]) },
+        })
+    }
+    peers
+}
+
+/// find_peer returns the peer with an ID.
+priv fn find_peer(peers: [RoomPeer], peer_id: u64) -> Option<RoomPeer> {
+    for peer in peers {
+        if peer.peer_id == peer_id { return .Some(peer.clone()) }
+    }
+    .None
+}
+
+/// locks_from_json reads the lock map of a room. It leaves out rows without an object or a holder.
+/// The expiry is a time of the room's clock, which may differ from this one, so only the room drops a lock that nobody renews.
+priv fn locks_from_json(map: std.json.Value) -> std.BTreeMap<u64, LockHolder> {
+    let locks: std.BTreeMap<u64, LockHolder> = std.BTreeMap.new()
+    let .Object { keys, values } = map else { return locks }
+    for index in 0..keys.len() {
+        let .Some(uid) = parse_uid(keys[index]) else { continue }
+        let peer_id = uid_field(values[index], "peer_id")
+        if peer_id != 0 { locks.insert(uid, LockHolder { peer_id, name: text_field(values[index], "name", MAX_NAME_CHARS, "") }) }
+    }
+    locks
+}
+
+/// is_follow_loop reports whether the local peer would end up following itself by following a target.
+priv fn is_follow_loop(peers: [RoomPeer], local: u64, target: u64) -> bool {
+    // A chain longer than the room runs in a circle without the local peer.
+    let at = target
+    for _ in 0..peers.len() + 1 {
+        if at == 0 || local == 0 { return false }
+        if at == local { return true }
+        at = if find_peer(peers, at) is .Some(peer) { peer.presence.follow_peer_id } else { 0 }
+    }
+    false
+}

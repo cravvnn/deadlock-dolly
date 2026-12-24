@@ -1,0 +1,189 @@
+namespace dolly_collab
+
+/// PUSH_KEY is the key with which the host hands its timeline to everybody.
+priv const PUSH_KEY: str = "stage:timeline_push"
+
+/// META_KEY is the key of the map, the switch of its events and the time before the replay.
+priv const META_KEY: str = "stage:meta"
+
+/// SKY_KEY is the key of the custom sky.
+priv const SKY_KEY: str = "atmo:sky_path"
+
+/// StageChange is what happened to one key.
+@derive(Eq, Show)
+pub struct StageChange {
+    /// key names the item.
+    pub key: str,
+    /// value is the new value as canonical JSON, or none for an item that was removed.
+    pub value: Option<str>,
+}
+
+/// StageDomain is the part of a project that a key belongs to.
+@derive(Copy, Eq, Show)
+pub enum StageDomain {
+    /// Scene holds the placed objects and their poses.
+    Scene,
+    /// Weather holds the weather, the sky and the fog.
+    Weather,
+    /// PostFx holds the effects on the picture.
+    PostFx,
+    /// FxFilter holds the choice of hidden game effects.
+    FxFilter,
+    /// Stage holds the map and its settings.
+    Stage,
+    /// Anim holds the timeline of the project itself.
+    Anim,
+    /// Cameras holds the cameras, cuts and speed of the project itself.
+    Cameras,
+    /// Timeline holds the timelines of the peers.
+    Timeline,
+    /// Push holds the last timeline that the host handed out.
+    Push,
+    /// Other holds what this version does not know.
+    Other,
+}
+
+/// domain_of returns the domain of a key.
+pub fn domain_of(key: str) -> StageDomain {
+    match key[..(key.find(":") ?? key.len())] {
+        "scene" | "rig" => .Scene,
+        "weather" | "atmo" => .Weather,
+        "post_fx" => .PostFx,
+        "fx_filter" => .FxFilter,
+        "anim_meta" | "anim_strip" | "anim_pose" | "anim_move" | "anim_fx" | "anim_con" => .Anim,
+        "anim_cinema" | "anim_speed" | "cam" | "anim_cut" => .Cameras,
+        "tl" => .Timeline,
+        _ => if key == META_KEY { .Stage } else if key == PUSH_KEY { .Push } else { .Other },
+    }
+}
+
+/// is_shared_key reports whether everybody in a room edits the same value of a key.
+pub fn is_shared_key(key: str) -> bool { is_valid_key(key) && domain_of(key) is .Scene | .Weather | .PostFx | .FxFilter | .Stage }
+
+/// is_room_key reports whether a session follows a key of the room. A room holds timelines only under the keys of their owners.
+priv fn is_room_key(key: str) -> bool { is_valid_key(key) && !(domain_of(key) is .Anim | .Cameras) }
+
+/// is_same_json reports whether two canonical texts hold equal values.
+/// Numbers compare by value, because a room in JavaScript turns 3.0 into 3. Without this, two peers would correct each other forever.
+priv fn is_same_json(a: str, b: str) -> bool {
+    // Equal texts are the usual case.
+    if a == b { return true }
+    let first = try parse_json(a)
+    let second = try parse_json(b)
+    let .Ok(left) = first else { return false }
+    let .Ok(right) = second else { return false }
+    is_same_value(left, right)
+}
+
+/// is_same_value compares two values with sorted and distinct keys.
+priv fn is_same_value(a: std.json.Value, b: std.json.Value) -> bool {
+    match a {
+        .Number { value: left } => {
+            let .Number { value: right } = b else { return false }
+            if left.text == right.text { return true }
+            if is_integer_text(left.text) && is_integer_text(right.text) { return false }
+            json_float(a).is_some() && json_float(a) == json_float(b)
+        },
+        .List { items: left } => {
+            let .List { items: right } = b else { return false }
+            if left.len() != right.len() { return false }
+            for index in 0..left.len() {
+                if !is_same_value(left[index], right[index]) { return false }
+            }
+            true
+        },
+        .Object { keys: names, values: left } => {
+            let .Object { keys, values } = b else { return false }
+            if names.len() != keys.len() { return false }
+            for index in 0..names.len() {
+                if names[index] != keys[index] || !is_same_value(left[index], values[index]) { return false }
+            }
+            true
+        },
+        .Str { value: left } => if b is .Str { value: right } { left == right } else { false },
+        .Bool { value: left } => if b is .Bool { value: right } { left == right } else { false },
+        .Null => b is .Null,
+    }
+}
+
+/// change_between returns what turns the value of a key in one state into its value in another, or none when they are equal.
+priv fn change_between(old: FlatState, new: FlatState, key: str) -> Option<StageChange> {
+    let after = new.items.get_cloned(key)
+    if old.items.get_view(key) is .Some(before) {
+        if after is .Some(text) { if is_same_json(before, text) { return .None } }
+    } else if after.is_none() { return .None }
+    .Some(StageChange { key: key.clone(), value: move after })
+}
+
+/// diff_flat returns the changes that turn one state into another, in key order.
+pub fn diff_flat(old: FlatState, new: FlatState) -> Vec<StageChange> {
+    // Visit every key of either state in order.
+    let keys: std.BTreeMap<str, ()> = std.BTreeMap.new()
+    old.items.for_each { key, _ => keys.insert(key.clone(), ()) }
+    new.items.for_each { key, _ => keys.insert(key.clone(), ()) }
+
+    // Keep the keys that differ.
+    let changes: Vec<StageChange> = []
+    keys.for_each { key, _ => if change_between(old, new, key) is .Some(change) { changes.push(change.clone()) } }
+    changes
+}
+
+/// patch applies changes to the state.
+pub fn FlatState.patch(mut state: FlatState, changes: [StageChange]) {
+    for change in changes {
+        if change.value is .Some(text) { state.items.insert(change.key.clone(), text.clone()) } else { let _ = state.items.remove(change.key) }
+    }
+}
+
+/// shared_state returns the part of a state that everybody in a room edits.
+pub fn shared_state(flat: FlatState) -> FlatState {
+    let out = FlatState.new()
+    flat.items.for_each { key, value => if is_shared_key(key) { out.items.insert(key.clone(), value.clone()) } }
+    out
+}
+
+/// owned_timeline returns the timeline of one peer under the keys that a project uses.
+pub fn owned_timeline(flat: FlatState, owner: u64) -> FlatState {
+    let out = FlatState.new()
+    flat.items.for_each { key, value =>
+        if split_timeline_key(key) is .Some(found) { if found.owner == owner { out.items.insert(found.key.clone(), value.clone()) } }
+    }
+    out
+}
+
+/// timeline_to_owner returns the timeline of a project under the keys that a room uses for one peer. Other keys are left out.
+pub fn timeline_to_owner(flat: FlatState, owner: u64) -> FlatState {
+    let out = FlatState.new()
+    flat.items.for_each { key, value =>
+        if timeline_key(owner, key) is .Some(room_key) { if is_valid_key(room_key) { out.items.insert(room_key.clone(), value.clone()) } }
+    }
+    out
+}
+
+/// has_timeline_of reports whether the state holds any key of a peer's timeline.
+pub fn FlatState.has_timeline_of(state: FlatState, owner: u64) -> bool {
+    let is_found = false
+    state.items.for_each { key, _ => if timeline_owner(key) == .Some(owner) { is_found = true } }
+    is_found
+}
+
+/// has_timeline reports whether a project animates or films anything. Its length and speed alone do not count.
+pub fn FlatState.has_timeline(state: FlatState) -> bool {
+    let is_found = false
+    state.items.for_each { key, _ =>
+        if domain_of(key) is .Anim | .Cameras && key != "anim_meta" && key != "anim_speed" { is_found = true }
+    }
+    is_found
+}
+
+/// stage_meta encodes the value of META_KEY.
+priv fn stage_meta(map: str, is_paused: bool, warmup_s: f64) -> str {
+    "{\"map_events_paused\":$is_paused,\"map_name\":${quoted(map)},\"warmup_seconds\":${float_text(warmup_s)}}"
+}
+
+/// push_number_of returns the number of a value of PUSH_KEY, or zero.
+priv fn push_number_of(value: Option<str>) -> u64 {
+    let .Some(text) = value else { return 0 }
+    let parsed = try parse_json(text)
+    if parsed is .Ok(push) { uid_field(push, "seq") } else { 0 }
+}
