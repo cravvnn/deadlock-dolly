@@ -112,7 +112,7 @@
     },
     {
       "path": "dolly/__init__.py",
-      "sha256": "dce7b84b502c63cb04fd3e62a97546393ef21a9999d552cf3521fce7341813a4",
+      "sha256": "4dd6147c0884b148583738fe34db874a4896656f3f7ad5a2bb30fb7fafc14b5f",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "value",
       "disposition": "no independent lifecycle",
@@ -20715,7 +20715,7 @@
       "path": "README.md",
       "category": "metadata/configuration/documentation input",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "f50a98c441dbc14b80600f59d073fb40c6c47a8293b79572553be2f1be779ec4"
+      "sha256": "4b6475dc1c6ef3d1143b1737d1b55698758154a9fe790128501cfd4ef61b7391"
     },
     {
       "path": "Recover_Game_Config.bat",
@@ -20732,7 +20732,7 @@
       "path": "SOURCE_FILES.txt",
       "category": "metadata/configuration/documentation input",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "e26082fcdd7f2859c5b6c6aac6b46211c1153f4602251e8c9af6660917f8d13d"
+      "sha256": "d5bb13367bc49c96bf45c49a6c8b61aa1d308920fe917a0d115828c0c1763fc8"
     },
     {
       "path": "SPECS.md",
@@ -21128,7 +21128,7 @@
       "path": "docs/CHANGELOG.md",
       "category": "metadata/configuration/documentation input",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "c6f1ffd95a6dc5943b5e97973d054ec0cf46ae3aa5e9e1b84d2298a1e15b205a"
+      "sha256": "945f141d220c7af4fd207dee29286cabbc9bda8aa13bf1708c8387c8ade6eaf4"
     },
     {
       "path": "docs/DEFINITIONS.md",
@@ -22240,6 +22240,11 @@
     },
     {
       "path": "docs/RELEASE_NOTES_0.9.17-beta.md",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "docs/RELEASE_NOTES_0.9.18-beta.md",
       "category": "metadata/configuration/documentation input",
       "coverage": "explicit source role, not proof or execution coverage"
     },
@@ -23998,7 +24003,7 @@
       "path": "dolly/__init__.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "dce7b84b502c63cb04fd3e62a97546393ef21a9999d552cf3521fce7341813a4"
+      "sha256": "4dd6147c0884b148583738fe34db874a4896656f3f7ad5a2bb30fb7fafc14b5f"
     },
     {
       "path": "dolly/__main__.py",

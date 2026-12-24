@@ -25,6 +25,39 @@ new `native/profiles/deadlock-*-complete.json`, re-run
 `tools/generate_compatibility.py`, and confirm `check_game_update.py` returns
 `0` before building a release.
 
+## December 24 build 6957 review
+
+Build 6957 (VersionDate Dec 24 2026 07:47:15, SourceRevision 11367257, Steam
+buildid 27653490) updates only content depot `1422456`
+(`5950701031500009465`, five files: `pak01_298.vpk`, `pak01_305.vpk`,
+`pak01_327.vpk`, `pak01_dir.vpk`, and `steam.inf`). Depots `1422451`
+(`4230388310256769098`) and `1422452` (`6710886294249966469`), all reviewed
+binaries (`client.dll` `a90c0374...`, `server.dll` `6430c0a7...`, bundled
+static-CRT cvar unlocker, `engine2.dll`, `tier0.dll`, `soundsystem.dll`,
+`scenesystem.dll`, `resourcesystem.dll`, `rendersystemdx11.dll`,
+`meshsystem.dll`, `filesystem_stdio.dll`), all stock cfg/gameinfo files
+(including `gameinfo.gi` and `steam_input_manifest.vdf`),
+`cfg/video_defaults_0..3.txt` + `cfg/video_version.txt`, and Stock Panorama UI
+are byte-identical to build 6956.
+
+`assets/editing/stock-provenance.json` (`58/64` reviewed depots) and
+`assets/editing/profile.json` (`stock_gameinfo_depot`
+`1422456_5950701031500009465`) were synced to build 6957 so installations
+admit directly via `reviewed_installed_depots` even when `depotcache` does not
+retain the manifest beside the Steam library.
+
+Verification on Deadlock build 6957:
+- `tools/check_game_update.py` passed (`0` changed/stale/error across all
+  reviewed modules, unlocker target, confetti table, native feature pins, and
+  stock Panorama UI).
+- `tools/check_release_notes.py`, `tools/check_tla.py`, and Python contract,
+  install, runtime, and owner suites passed; `stock_provenance.verify()`
+  confirmed `basis='reviewed_installed_depots'` with empty `steam_roots`.
+- Live Stage Midtown (`dl_midtown`) and Fast Replay (`155670384.dem`, seek tick
+  `12800`, 12-player roster, Apply & unpaused Game Follow `hud_visible=0.0`,
+  `pcm-sample-map-v1`) passed with clean quit, `0` leftover processes, and
+  byte-exact `gameinfo.gi` restoration.
+
 ## December 24 build 6956 review
 
 Build 6956 (VersionDate Dec 24 2026 00:37:54, SourceRevision 11367165, Steam

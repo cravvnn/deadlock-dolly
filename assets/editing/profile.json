@@ -1,6 +1,6 @@
 {
   "format": 1,
-  "description": "6956 reviewed compatibility; offline exact-module review passed (client SizeOfImage 0x4659000 camera/preload/Follow/attach/minimap contract spans relocated from retained reviewed 6915 image with HUD_TAKEOVER_COUNT 0x29c and MINIMAP_UPDATE len 6420; server.dll Config001 table 0x2d19bb8 and three complete methods relocated and proven masked-equal against 6915; engine2/tier0/soundsystem/scenesystem/resourcesystem/rendersystemdx11/filesystem_stdio/meshsystem/stock cfg/gameinfo/video_defaults/Panorama UI byte-identical to build 6954 (server.dll also byte-identical to build 6954)).",
+  "description": "6957 reviewed compatibility; content-only depot 1422456 update (manifest 5950701031500009465, BuildID 27653490) verified with zero stock cfg/gameinfo/video_defaults/Panorama UI changes; all reviewed binaries (client.dll SizeOfImage 0x4659000, server.dll + bundled cvar unlocker, engine2/tier0/soundsystem/scenesystem/resourcesystem/rendersystemdx11/filesystem_stdio/meshsystem) byte-identical to reviewed build 6956.",
   "gameinfo_sha256": "5e02ea236f290d00899ad3f5b3989bbdb7ff3a860897983deacbb4ae7929d41d",
   "modules": {
     "citadel/bin/win64/client.dll": "a90c0374b9f4851a66d96377bd9cc6c19d7b68c0a955af77c8fd4f08475356a5",
@@ -11,8 +11,8 @@
   "video_sha256": "9d2366e991da6f2a58d2015897b63a1b7934eaa7db482664a7e883844867cc10",
   "cfg_manifest_sha256": "1a16c9a408429cc0bb1b8c97cf1904ab17db9d36fe738d888e9e2eea5dac5aa0",
   "stock_gameinfo_sha1": "4035ec91c3f4e9e0dfe6bf4bdecc6b7f9c52396b",
-  "stock_gameinfo_depot": "1422456_8200704377376618391",
-  "stock_provenance_sha256": "6ce2485fc635e170257d0831ebad082a030efa975ea8301aa094695e1270eefd",
+  "stock_gameinfo_depot": "1422456_5950701031500009465",
+  "stock_provenance_sha256": "1b83a6bc77c9ef4ee3653b643d6367ddea980f6f5e9be9dde2de3768723ea49f",
   "configuration_modules": {
     "bin/win64/engine2.dll": "fd3cca1b1a057f4768180e3a338a7f333c23473260c440c56f797d73310dbc04",
     "bin/win64/tier0.dll": "f5567818eacdbf9643a76f3e15ea7acb345b3f4593f95971e5261e146643e0f0",
