@@ -1,0 +1,47 @@
+namespace dolly_replay.workspace
+
+/// DEFAULT_TICK_RATE is the tick rate to assume for a replay that does not say.
+priv const DEFAULT_TICK_RATE: f64 = 64.0
+
+/// format_time returns a time such as 3:07 or 1:02:09. It drops fractions and shows negative times as zero.
+pub fn format_time(seconds: f64) -> str {
+    // Split the time.
+    let total = if seconds > 0.0 { std.num.min(seconds, 1.0e15).floor().to_i64() } else { 0 }
+    let hours = total / 3600
+    let minutes = total / 60 % 60
+    let rest = two_digits(total % 60)
+
+    // Leave out the hours if there are none.
+    if hours > 0 { "$hours:${two_digits(minutes)}:$rest" } else { "$minutes:$rest" }
+}
+
+/// format_duration returns a length such as 4.5 s, or in the form of format_time from a minute on.
+pub fn format_duration(seconds: f64) -> str {
+    if seconds < 60.0 { "${std.text.fmt_f64_fixed_ties_even(seconds, 1)} s" } else { format_time(seconds) }
+}
+
+/// summary returns the line that describes the workspace in a list of replays, or empty text when there is nothing to say.
+pub fn DemoWorkspace.summary(w: DemoWorkspace) -> str { badge_text(w.is_loop_complete(), w.markers.len(), w.recent_shots.len(), w.resume_seconds()) }
+
+/// resume_seconds returns the time at which the user stopped watching.
+pub fn DemoWorkspace.resume_seconds(w: DemoWorkspace) -> Option<f64> {
+    let .Some(tick) = w.last_tick else { return .None }
+    .Some(tick.to_f64() / (w.tick_rate ?? DEFAULT_TICK_RATE))
+}
+
+/// badge_text joins the parts of a summary. The time to resume at shows only when there is nothing else.
+priv fn badge_text(has_loop: bool, markers: u64, shots: u64, resume_seconds: Option<f64>) -> str {
+    // Name each part.
+    let parts: Vec<str> = []
+    if has_loop { parts.push("Loop") }
+    if markers > 0 { parts.push(counted(markers, "marker")) }
+    if shots > 0 { parts.push(counted(shots, "shot")) }
+    if resume_seconds is .Some(seconds) && parts.is_empty() { parts.push("Resume ${format_time(seconds)}") }
+    std.text.join(parts, " · ")
+}
+
+/// counted returns a number with a noun, such as "1 shot" or "2 shots".
+priv fn counted(count: u64, noun: str) -> str { if count == 1 { "1 $noun" } else { "$count ${noun}s" } }
+
+/// two_digits returns a number below 100 with a leading zero if it needs one.
+priv fn two_digits(number: i64) -> str { if number < 10 { "0$number" } else { "$number" } }

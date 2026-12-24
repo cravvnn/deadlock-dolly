@@ -1,0 +1,106 @@
+namespace dolly_replay.workspace
+
+/// INDEX_FORMAT is the format name inside the index file.
+pub const INDEX_FORMAT: str = "dolly-demo-workspace-index"
+
+/// MAX_INDEX_BYTES is the size of the largest index file.
+pub const MAX_INDEX_BYTES: u64 = 262144
+
+/// MAX_INDEX_ENTRIES is how many replays the index lists.
+pub const MAX_INDEX_ENTRIES: u64 = 512
+
+/// WorkspaceIndex lists the workspaces of all replays. It only repeats what the workspace files say.
+@derive(Eq)
+pub struct WorkspaceIndex {
+    /// entries holds one entry for each key.
+    pub entries: Vec<IndexEntry> = [],
+}
+
+/// decode reads an index file. It skips entries that make no sense and returns an empty index when the file as a whole makes none.
+pub fn WorkspaceIndex.decode(data: [u8]) -> WorkspaceIndex {
+    // Check the format and the version.
+    let index = WorkspaceIndex {}
+    if data.len() > MAX_INDEX_BYTES { return index }
+    let .Some(document) = parse_unique(data) else { return index }
+    let .Ok(format) = try read_text(document, "format", "") else { return index }
+    let .Ok(version) = try read_whole(document, "version", "") else { return index }
+    if format != INDEX_FORMAT || version != 1 { return index }
+
+    // Keep the sound entries.
+    let .Some(group) = document.get_view("entries") else { return index }
+    let .Object { keys, values } = group else { return index }
+    for i in 0..keys.len() {
+        if is_demo_key(keys[i]) && read_entry(keys[i], values[i]) is .Some(entry) { index.entries.push(entry) }
+    }
+    index
+}
+
+/// encode returns the bytes of the index file in the order of the keys. It leaves out the oldest entries until the file is small enough.
+pub fn WorkspaceIndex.encode(index: WorkspaceIndex) -> Vec<u8> {
+    let kept = index.newest(MAX_INDEX_ENTRIES)
+    let text = kept.to_text()
+    while text.len() > MAX_INDEX_BYTES && kept.entries.len() > 0 {
+        kept = kept.newest(kept.entries.len() - kept.entries.len() / 8 - 1)
+        text = kept.to_text()
+    }
+    std.bytes.of_str(text)
+}
+
+/// with returns the index with an entry added or replaced. It drops the oldest entries beyond MAX_INDEX_ENTRIES.
+pub fn WorkspaceIndex.with(index: WorkspaceIndex, entry: IndexEntry) -> WorkspaceIndex {
+    // Replace the entry in its place, or add it at the end.
+    let entries = index.entries.clone()
+    let at: u64 = 0
+    while at < entries.len() && entries[at].key != entry.key { at += 1 }
+    if at < entries.len() { entries[at] = entry.clone() } else { entries.push(entry.clone()) }
+    WorkspaceIndex { entries }.newest(MAX_INDEX_ENTRIES)
+}
+
+/// without returns the index without the entry for a key.
+pub fn WorkspaceIndex.without(index: WorkspaceIndex, key: str) -> WorkspaceIndex {
+    let entries: Vec<IndexEntry> = []
+    for entry in index.entries {
+        if entry.key != key { entries.push(entry.clone()) }
+    }
+    WorkspaceIndex { entries }
+}
+
+/// lookup_badge returns the summary for a replay with a name in any case and a size, or none if there is nothing to say.
+pub fn WorkspaceIndex.lookup_badge(index: WorkspaceIndex, name: str, size: i64) -> Option<str> {
+    let wanted = folded(name)
+    for entry in index.entries {
+        if entry.size != size || folded(entry.name) != wanted { continue }
+        let text = badge_text(entry.has_loop, entry.markers, entry.shots, entry.resume_seconds)
+        return if text.is_empty() { .None } else { .Some(text) }
+    }
+    .None
+}
+
+/// newest returns at most the given number of entries, without the ones that were saved first.
+priv fn WorkspaceIndex.newest(index: WorkspaceIndex, count: u64) -> WorkspaceIndex {
+    let entries = index.entries.clone()
+    if entries.len() <= count { return WorkspaceIndex { entries } }
+    entries.sort_by({ (a: IndexEntry, b: IndexEntry) -> std.Ordering => a.updated.cmp(b.updated) })
+    WorkspaceIndex { entries: entries[entries.len() - count..].to_vec() }
+}
+
+/// to_text returns the index document.
+priv fn WorkspaceIndex.to_text(index: WorkspaceIndex) -> str {
+    // Write the entries in the order of their keys.
+    let sorted = index.entries.clone()
+    sorted.sort_by({ (a: IndexEntry, b: IndexEntry) -> std.Ordering => a.key.cmp(b.key) })
+    let entries = std.json.object()
+    for entry in sorted { entries.push(entry.key, entry_value(entry)) }
+
+    // Add the format and the version.
+    let out = std.json.object()
+    out.push("entries", entries.finish())
+    out.push("format", text_value(INDEX_FORMAT))
+    out.push("version", std.json.Value.from_i64(1))
+    let text = std.json.encode(out.finish())
+    text.push("\n")
+    text
+}
+
+/// folded returns text that is equal for two names that differ only in case.
+priv fn folded(name: str) -> str { std.text.lower(std.text.upper(name)).replace("ß", "ss") }

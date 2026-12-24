@@ -1,0 +1,89 @@
+namespace dolly_replay.workspace
+
+/// encode returns the bytes of the workspace file. It refuses a workspace that is invalid, was never dated or is too large.
+pub fn DemoWorkspace.encode(w: DemoWorkspace) -> Vec<u8> fails { WorkspaceError } {
+    // Check first, so that nobody writes a file that decode refuses.
+    w.check()?
+    if w.updated.is_empty() { fail refused("The replay workspace timestamp is invalid.") }
+    let text = std.json.encode_pretty(w.to_json())
+    text.push("\n")
+    if text.len() > MAX_WORKSPACE_BYTES { fail refused("The replay workspace is larger than 64 KiB.") }
+    std.bytes.of_str(text)
+}
+
+/// to_json returns the workspace document.
+pub fn DemoWorkspace.to_json(w: DemoWorkspace) -> std.json.Value {
+    // Write the facts about the replay.
+    let demo = std.json.object()
+    demo.push("key", text_value(w.key))
+    demo.push("name", text_value(w.name))
+    demo.push("size", std.json.Value.from_i64(w.size))
+    demo.push("sha256", text_value(w.sha256))
+    demo.push("total_ticks", optional_whole_value(w.total_ticks))
+    demo.push("tick_rate", optional_decimal_value(w.tick_rate))
+
+    // Write the loop and the filter for effects.
+    let span = std.json.object()
+    span.push("in_tick", optional_whole_value(w.loop_in))
+    span.push("out_tick", optional_whole_value(w.loop_out))
+    span.push("enabled", std.json.Value.Bool { value: w.loop_enabled })
+    let fx = std.json.object()
+    fx.push("hide_all", std.json.Value.Bool { value: w.fx_filter.hide_all })
+    fx.push("hidden", texts_value(w.fx_filter.hidden))
+
+    // Write the lists.
+    let markers: Vec<std.json.Value> = []
+    for marker in w.markers { markers.push(marker_value(marker)) }
+    let renames = std.json.object()
+    for rename in w.hero_renames { renames.push(rename.0, text_value(rename.1)) }
+    let takes: Vec<std.json.Value> = []
+    for take in w.render_history { takes.push(take_value(take)) }
+
+    // Put them in the order of the file.
+    let out = std.json.object()
+    out.push("format", text_value(WORKSPACE_FORMAT))
+    out.push("version", std.json.Value.from_i64(WORKSPACE_VERSION))
+    out.push("demo", demo.finish())
+    out.push("updated", text_value(w.updated))
+    out.push("loop", span.finish())
+    out.push("markers", std.json.Value.List { items: markers.items })
+    out.push("last_tick", optional_whole_value(w.last_tick))
+
+    // The rest follows.
+    out.push("hide_mask", std.json.Value.from_i64(w.hide_mask))
+    out.push("fx_filter", fx.finish())
+    out.push("recent_shots", texts_value(w.recent_shots))
+    out.push("notes", text_value(w.notes))
+    out.push("hero_renames", renames.finish())
+    out.push("render_history", std.json.Value.List { items: takes.items })
+    out.finish()
+}
+
+/// marker_value returns the JSON object of a bookmark.
+priv fn marker_value(marker: Marker) -> std.json.Value {
+    // The order is the one of the file.
+    let out = std.json.object()
+    out.push("tick", std.json.Value.from_i64(marker.tick))
+    out.push("label", text_value(marker.label))
+    out.push("color", std.json.Value.from_i64(marker.color))
+    out.finish()
+}
+
+/// take_value returns the JSON object of a finished take.
+priv fn take_value(take: RenderTake) -> std.json.Value {
+    // Write the settings.
+    let out = std.json.object()
+    out.push("codec", text_value(take.codec))
+    out.push("passes", texts_value(take.passes))
+    out.push("fps", std.json.Value.from_i64(take.fps))
+    out.push("shutter_samples", std.json.Value.from_i64(take.shutter_samples))
+    out.push("shutter_angle", std.json.Value.from_i64(take.shutter_angle))
+    out.push("resolution", text_value(take.resolution))
+
+    // Write what the take made.
+    out.push("output_path", text_value(take.output_path))
+    out.push("timestamp_utc", text_value(take.timestamp_utc))
+    out.push("shot_name", text_value(take.shot_name))
+    out.push("preset_summary", text_value(take.preset_summary))
+    out.finish()
+}

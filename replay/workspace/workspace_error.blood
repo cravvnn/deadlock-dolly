@@ -1,0 +1,11 @@
+namespace dolly_replay.workspace
+
+/// WorkspaceError says why a workspace cannot be read, changed or saved.
+@derive(Eq)
+pub struct WorkspaceError {
+    /// detail is the sentence shown to the user.
+    pub detail: str,
+}
+
+/// refused returns the error with a sentence.
+priv fn refused(detail: str) -> WorkspaceError { WorkspaceError { detail: detail.clone() } }

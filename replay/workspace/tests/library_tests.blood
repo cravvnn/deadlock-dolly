@@ -1,0 +1,276 @@
+namespace dolly_replay.workspace
+
+/// REPLAY_NAME is the name of the test replay.
+priv const REPLAY_NAME: str = "Match.dem"
+
+/// replay_file returns the test replay with a hash.
+priv fn replay_file(sha256: str = "") -> ReplayFile { ReplayFile { key: KEY, name: REPLAY_NAME, size: 700, sha256: sha256.clone() } }
+
+/// file_name returns the name of the test replay's workspace file.
+priv fn file_name() -> str { "$KEY.json" }
+
+test "a workspace comes back as it was saved" {
+    // A new replay has an empty workspace.
+    let library = WorkspaceLibrary.new()
+    let store = MemoryStore {}
+    let loaded = library.load(mut store, replay_file())?
+    assert loaded == Loaded { workspace: DemoWorkspace { key: KEY, name: REPLAY_NAME, size: 700 }, key: KEY, state: .Missing }
+
+    // Save it with notes.
+    let saved = library.save(mut store, loaded.workspace.with_notes("one")?, NOW)?
+    assert saved.updated == NOW && saved.notes == "one"
+    assert library.load(mut store, replay_file())? == Loaded { workspace: saved.clone(), key: KEY, state: .Ready }
+
+    // The file follows the replay's new name.
+    let renamed = library.load(mut store, ReplayFile { name: "b.dem", ..replay_file() })?
+    assert renamed.workspace.name == "b.dem" && renamed.workspace.notes == "one"
+    let nameless = library.load(mut store, ReplayFile { name: "n".repeat(261), ..replay_file() })?
+    assert nameless.workspace.name == REPLAY_NAME
+}
+
+test "a save without a change writes nothing" {
+    let library = WorkspaceLibrary.new()
+    let store = MemoryStore {}
+    let saved = library.save(mut store, empty_sample().with_notes("one")?, NOW)?
+    assert store.writes == 2
+    assert library.save(mut store, DemoWorkspace { updated: "", ..saved.clone() }, "2027-01-01T00:00:00Z")?.updated == ""
+    assert store.writes == 2 && store.backups.is_empty()
+}
+
+test "an empty workspace has no file" {
+    // Emptying the workspace removes the file and the index entry.
+    let library = WorkspaceLibrary.new()
+    let store = MemoryStore {}
+    let saved = library.save(mut store, empty_sample().with_notes("one")?, NOW)?
+    assert store.files.contains(file_name()) && read_index(mut store).entries.len() == 1
+    assert library.save(mut store, saved.with_notes(" \n")?, NOW)?.is_empty()
+    assert !store.files.contains(file_name()) && read_index(mut store).entries.is_empty()
+
+    // Saving nothing where there is nothing writes nothing.
+    let writes = store.writes
+    library.save(mut store, empty_sample(), NOW)?
+    assert store.writes == writes && store.backups.is_empty()
+}
+
+test "a damaged file is backed up once" {
+    // The user starts with an empty workspace.
+    let library = WorkspaceLibrary.new()
+    let store = MemoryStore {}
+    put_text(mut store, file_name(), "{broken")
+    let loaded = library.load(mut store, replay_file())?
+    assert loaded.state == .Invalid && loaded.workspace.is_empty()
+
+    // The next save keeps a copy, and the one after that has no reason to.
+    let saved = library.save(mut store, loaded.workspace.with_notes("one")?, NOW)?
+    let copies: Vec<(str, Vec<u8>)> = [(file_name(), std.bytes.of_str("{broken"))]
+    assert store.backups == copies
+    library.save(mut store, saved.with_notes("two")?, NOW)?
+    assert store.backups == copies
+}
+
+test "a damaged file is backed up before an empty workspace removes it" {
+    let library = WorkspaceLibrary.new()
+    let store = MemoryStore {}
+    put_text(mut store, file_name(), "[]")
+    library.save(mut store, empty_sample(), NOW)?
+    assert store.backups.len() == 1 && !store.files.contains(file_name())
+}
+
+test "a file that could not be read is backed up even if it is sound" {
+    // The first read fails.
+    let library = WorkspaceLibrary.new()
+    let store = MemoryStore {}
+    put_text(mut store, file_name(), saved())
+    store.broken = "read"
+    assert library.load(mut store, replay_file())?.state == .Invalid
+
+    // The file turns out to hold something that the user has not seen.
+    store.broken = ""
+    library.save(mut store, empty_sample().with_notes("one")?, NOW)?
+    assert store.backups == [(file_name(), std.bytes.of_str(saved()))]
+
+    // The same content counts too, because nobody knows that it is the same.
+    let same = WorkspaceLibrary.new()
+    let twin = MemoryStore {}
+    put_text(mut twin, file_name(), saved())
+    twin.broken = "read"
+    same.load(mut twin, replay_file())?
+    twin.broken = ""
+    same.save(mut twin, full_sample(), NOW)?
+    assert twin.backups.len() == 1
+
+    // A successful load clears the doubt.
+    let other = WorkspaceLibrary.new()
+    store.broken = "read"
+    other.load(mut store, replay_file())?
+    store.broken = ""
+    let loaded = other.load(mut store, replay_file())?
+    other.save(mut store, loaded.workspace.with_notes("two")?, NOW)?
+    assert store.backups.len() == 1
+}
+
+test "a failure leaves the old file alone" {
+    for operation in ["read", "back_up", "replace"] {
+        let library = WorkspaceLibrary.new()
+        let store = MemoryStore {}
+        put_text(mut store, file_name(), "{broken")
+        store.broken = operation.clone()
+        assert refusal(try library.save(mut store, empty_sample().with_notes("one")?, NOW)) == "$operation failed"
+        assert store.files.lookup(file_name()) == .Some(std.bytes.of_str("{broken")) && store.files.len() == 1
+    }
+
+    // The same holds when the file should go away.
+    let library = WorkspaceLibrary.new()
+    let store = MemoryStore { broken: "remove" }
+    put_text(mut store, file_name(), saved())
+    assert refusal(try library.save(mut store, empty_sample(), NOW)) == "remove failed"
+}
+
+test "nobody touches the file of a later version" {
+    // Neither a save nor an empty workspace may change it.
+    let library = WorkspaceLibrary.new()
+    let store = MemoryStore {}
+    let text = "{\"format\": \"dolly-demo-workspace\", \"version\": 2}"
+    put_text(mut store, file_name(), text)
+    assert library.load(mut store, replay_file())?.state == .Newer
+    let reason = "This replay workspace was saved by a newer Dolly; it is left unchanged."
+    assert refusal(try library.save(mut store, empty_sample().with_notes("one")?, NOW)) == reason
+    assert refusal(try library.save(mut store, empty_sample(), NOW)) == reason
+    assert store.files.len() == 1 && store.backups.is_empty() && store.files.lookup(file_name()) == .Some(std.bytes.of_str(text))
+}
+
+test "a workspace that is too large is refused before anything changes" {
+    // Four bytes for each character of the notes and many long paths make more than 64 KiB.
+    let library = WorkspaceLibrary.new()
+    let store = MemoryStore {}
+    put_text(mut store, file_name(), "{broken")
+    let w = empty_sample().with_notes("😀".repeat(4000))?
+    for i in 0..20 { w = w.with_render_take(RenderTake { output_path: "/$i/${"😀".repeat(500)}", shot_name: "😀".repeat(256), ..sample_take() }, NOW)? }
+    assert refusal(try library.save(mut store, w, NOW)) == "The replay workspace is larger than 64 KiB."
+    assert store.backups.is_empty() && store.writes == 0
+}
+
+test "another replay with the same key gets its own file" {
+    // The first replay keeps its file.
+    let library = WorkspaceLibrary.new()
+    let store = MemoryStore {}
+    let first = library.load(mut store, replay_file("a".repeat(64)))?
+    library.save(mut store, first.workspace.with_notes("first")?, NOW)?
+    let other = library.load(mut store, replay_file("b".repeat(64)))?
+    assert other.key == "$KEY-bbbbbbbb" && other.state == .Missing && other.workspace.notes == "" && other.workspace.sha256 == "b".repeat(64)
+
+    // Both come back.
+    library.save(mut store, other.workspace.with_notes("other")?, NOW)?
+    assert library.load(mut store, replay_file("a".repeat(64)))?.workspace.notes == "first"
+    assert library.load(mut store, replay_file("b".repeat(64)))?.workspace.notes == "other"
+    assert library.load(mut store, replay_file())?.workspace.notes == "first"
+    assert refusal(try library.load(mut store, ReplayFile { key: "../x", ..replay_file() })) == "The replay workspace key is invalid."
+}
+
+test "an old sidecar may go away only when nothing is lost" {
+    // Everything fits.
+    let library = WorkspaceLibrary.new()
+    let store = MemoryStore {}
+    let legacy = LegacyWorkspace { loop_out: 2400, markers: [Marker { tick: 5, label: "a" }], linked_shots: [SHOT], notes: "x" }
+    let outcome = library.import_legacy(mut store, replay_file(), legacy, NOW)
+    assert outcome.may_remove_sidecar() && outcome.loaded.state == .Ready && outcome.loaded.key == KEY
+    assert library.load(mut store, replay_file())? == outcome.loaded
+    assert outcome.loaded.workspace.loop_in == .None && outcome.loaded.workspace.loop_out == .Some(2400) && !outcome.loaded.workspace.loop_enabled
+
+    // Something does not fit, or the save fails.
+    let long = LegacyWorkspace { markers: [Marker { tick: 5, label: "x".repeat(33) }] }
+    let cut = library.import_legacy(mut store, replay_file(), long, NOW)
+    assert !cut.may_remove_sidecar() && cut.error == .None && cut.dropped == ["long bookmark labels"]
+    store.broken = "replace"
+    let failed = library.import_legacy(mut store, replay_file(), legacy, NOW)
+    assert !failed.may_remove_sidecar() && failed.dropped.is_empty() && failed.error == .Some(WorkspaceError { detail: "replace failed" })
+    assert failed.loaded.workspace.notes == "x" && failed.loaded.workspace.key == KEY
+}
+
+test "badges describe a workspace" {
+    let marked = empty_sample().with_marker(5)?
+    let watched = DemoWorkspace { last_tick: .Some(64 * 754), ..empty_sample() }
+    let cases: Vec<(DemoWorkspace, str)> = [
+        (empty_sample(), ""), (empty_sample().with_loop(LoopChange { start: .Set { tick: 100 }, end: .Set { tick: 200 } })?, "Loop"), (marked.clone(), "1 marker"),
+        (full_sample().with_marker(6)?, "Loop · 2 markers · 1 shot"), (watched.clone(), "Resume 12:34"),
+        (DemoWorkspace { tick_rate: .Some(32.0), ..watched.clone() }, "Resume 25:08"), (DemoWorkspace { last_tick: .Some(64 * 754), ..marked.clone() }, "1 marker"),
+    ]
+    for (w, text) in cases {
+        // The index knows as much as the workspace.
+        assert w.summary() == text
+        let index = WorkspaceIndex {}.with(IndexEntry.of(w))
+        assert index.lookup_badge("1234567890.DEM", 412345678) == (if text.is_empty() { Option<str>.None } else { Option<str>.Some(text.clone()) })
+        assert index.lookup_badge("1234567890.dem", 1) == .None && index.lookup_badge("b.dem", 412345678) == .None
+    }
+}
+
+test "badges ignore the case of a name" {
+    let index = WorkspaceIndex {}.with(IndexEntry.of(DemoWorkspace { name: "Straße É.dem", ..full_sample() }))
+    for name in ["STRASSE é.DEM", "straße É.dem"] { assert index.lookup_badge(name, 412345678) == .Some("Loop · 1 marker · 1 shot") }
+    assert index.lookup_badge("Strase É.dem", 412345678) == .None
+}
+
+test "a broken index counts as empty and can be repaired" {
+    // The file has a duplicate name.
+    let library = WorkspaceLibrary.new()
+    let store = MemoryStore {}
+    library.save(mut store, empty_sample().with_marker(5)?, NOW)?
+    let text = std.text.from_utf8_lossy(read_index(mut store).encode())
+    assert WorkspaceIndex.decode(std.bytes.of_str(text)).entries.len() == 1
+    put_text(mut store, INDEX_FILE, text.replace("\"version\"", "\"version\":1,\"version\""))
+    assert read_index(mut store) == WorkspaceIndex {}
+
+    // A load knows enough to repair it.
+    let loaded = library.load(mut store, replay_file())?
+    library.repair_index(mut store, loaded)
+    assert read_index(mut store).lookup_badge(REPLAY_NAME, 700) == .Some("1 marker")
+
+    // A missing workspace leaves the index too.
+    store.files.remove(file_name())
+    let missing = library.load(mut store, replay_file())?
+    library.repair_index(mut store, missing)
+    assert read_index(mut store).entries.is_empty()
+
+    // A failing index does not make a save fail.
+    put_text(mut store, file_name(), "{broken")
+    let damaged = library.load(mut store, replay_file())?
+    let writes = store.writes
+    library.repair_index(mut store, damaged)
+    assert store.writes == writes
+}
+
+test "an index file keeps only sound entries" {
+    // The second entry has a wrong key, the third a negative count and the fourth an extra field.
+    let good = "{\"name\": \"a.dem\", \"size\": 1, \"loop\": true, \"markers\": 2, \"shots\": 0, \"resume\": 1.5, \"updated\": \"\"}"
+    let negative = good.replace("2", "-2")
+    let extra = good.replace("{", "{\"x\": 1, ")
+    let entries = "\"$KEY\": $good, \"x\": $good, \"${"1".repeat(24)}\": $negative, \"${"2".repeat(24)}\": $extra"
+    let text = "{\"format\": \"dolly-demo-workspace-index\", \"version\": 1, \"entries\": {$entries}}"
+    let entry = IndexEntry { key: KEY, name: "a.dem", size: 1, has_loop: true, markers: 2, shots: 0, resume_seconds: .Some(1.5), updated: "" }
+    assert WorkspaceIndex.decode(std.bytes.of_str(text)) == WorkspaceIndex { entries: [entry] }
+
+    // A round trip loses nothing, and another version counts as empty.
+    let index = WorkspaceIndex.decode(std.bytes.of_str(text))
+    assert WorkspaceIndex.decode(index.encode()) == index
+    assert WorkspaceIndex.decode(std.bytes.of_str(text.replace("\"version\": 1", "\"version\": 2"))) == WorkspaceIndex {}
+}
+
+test "the index forgets the workspaces that were saved first" {
+    // The entry with the lowest key is the newest one.
+    let index = WorkspaceIndex {}
+    let base = IndexEntry.of(empty_sample())
+    for i in 0u64..512 {
+        let time = "2026-01-01T00:${two_digits((511 - i).to_i64() / 60)}:${two_digits((511 - i).to_i64() % 60)}Z"
+        index.entries.push(IndexEntry { key: "${std.text.fmt_hex_u64(i, 16)}00000000", updated: time, ..base.clone() })
+    }
+    let grown = index.with(IndexEntry { updated: NOW, ..base.clone() })
+    assert grown.entries.len() == 512 && grown.entries.any({ (e: IndexEntry) -> bool => e.key == KEY })
+    assert !grown.entries.any({ (e: IndexEntry) -> bool => e.key == index.entries[511].key })
+    assert grown.entries.any({ (e: IndexEntry) -> bool => e.key == index.entries[0].key })
+
+    // Long names make the file too large, so it lists fewer.
+    for i in 0..512 { index.entries[i].name = "😀".repeat(260) }
+    let data = index.encode()
+    let kept = WorkspaceIndex.decode(data)
+    assert data.len() <= MAX_INDEX_BYTES && kept.entries.len() > 100 && kept.entries.len() < 512 && kept.entries[0].key == index.entries[0].key
+}

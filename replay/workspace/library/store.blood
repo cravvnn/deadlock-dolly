@@ -1,0 +1,34 @@
+namespace dolly_replay.workspace
+
+/// INDEX_FILE is the name of the file that lists all workspaces.
+pub const INDEX_FILE: str = "index.json"
+
+/// MAX_BACKUPS is how many copies of unreadable workspace files to keep for each replay.
+pub const MAX_BACKUPS: u64 = 4
+
+/// StoreError says why the folder of workspaces could not be used.
+@derive(Eq)
+pub struct StoreError {
+    /// detail is the reason in words.
+    pub detail: str,
+}
+
+/// WorkspaceStore is the folder that holds the workspaces and nothing else. It must never be the folder of the replays.
+/// File names come from workspace_file or are INDEX_FILE, so they have no folders in them.
+pub trait WorkspaceStore {
+    /// read_file returns the first bytes of a file up to a limit, or none if there is no such file.
+    fn read_file(mut store: Self, name: str, limit: u64) -> Option<Vec<u8>> fails { StoreError }
+    /// replace_file writes a whole file in one step. After a failure or a crash, the file holds either the old or the new bytes.
+    fn replace_file(mut store: Self, name: str, data: [u8]) fails { StoreError }
+    /// remove_file deletes a file. It does nothing if there is no such file.
+    fn remove_file(mut store: Self, name: str) fails { StoreError }
+    /// back_up copies a whole file to a new name beside it and returns only once the copy is safe on the disk.
+    /// It then deletes the oldest copies of the same file beyond a number to keep.
+    fn back_up(mut store: Self, name: str, keep: u64) fails { StoreError }
+}
+
+/// workspace_file returns the name of the file for a key.
+pub fn workspace_file(key: str) -> str fails { WorkspaceError } {
+    if !is_demo_key(key) { fail refused("The replay workspace key is invalid.") }
+    "$key.json"
+}

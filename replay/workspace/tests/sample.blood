@@ -1,0 +1,92 @@
+namespace dolly_replay.workspace
+
+/// KEY is the key of the sample.
+priv const KEY: str = "0123456789abcdef01234567"
+
+/// SHOT is a shot of the sample.
+priv const SHOT: str = "C:\\Users\\me\\Documents\\Dolly\\midboss.json"
+
+/// NOW is when the tests save.
+priv const NOW: str = "2026-12-24T18:04:11Z"
+
+/// empty_sample returns a workspace without content.
+priv fn empty_sample() -> DemoWorkspace { DemoWorkspace { key: KEY, name: "1234567890.dem", size: 412345678 } }
+
+/// sample_take returns a finished take.
+priv fn sample_take() -> RenderTake {
+    RenderTake {
+        codec: "h264", passes: ["color", "depth"], fps: 60, shutter_samples: 8, resolution: "1920x1080", output_path: "C:\\out\\a.mp4",
+        timestamp_utc: "2026-12-09T18:00:00Z", shot_name: "Midboss", preset_summary: "h264 · 60 FPS",
+    }
+}
+
+/// full_sample returns a workspace with something in every field.
+priv fn full_sample() -> DemoWorkspace {
+    DemoWorkspace {
+        sha256: "a".repeat(64),
+        total_ticks: .Some(131072),
+        tick_rate: .Some(64.0),
+        updated: "2026-12-09T18:04:11Z",
+        loop_in: .Some(51200),
+        loop_out: .Some(53120),
+        loop_enabled: true,
+        markers: [Marker { tick: 51840, label: "Teamfight ült", color: 2 }],
+        last_tick: .Some(52011),
+        hide_mask: 6,
+        fx_filter: FxFilter { hide_all: true, hidden: ["fx_0123456789abcdef.vpcf", "particles/a/b.vpcf"] },
+        recent_shots: [SHOT],
+        notes: "line\n\t\"indent\"",
+        hero_renames: [("Zed", "Tank"), ("Abrams", "Z")],
+        render_history: [sample_take()],
+        ..empty_sample()
+    }
+}
+
+/// refusal returns the sentence of a failure, or empty text after a success.
+priv fn refusal<T>(result: Result<T, WorkspaceError>) -> str { if result is .Err(error) { error.detail.clone() } else { "" } }
+
+/// MemoryStore is a folder in memory that can be told to fail.
+priv struct MemoryStore {
+    /// files maps names to contents.
+    priv files: Map<str, Vec<u8>> = Map.new<str, Vec<u8>>(),
+    /// backups holds the copies in the order made.
+    priv backups: Vec<(str, Vec<u8>)> = [],
+    /// writes is how many times a file was replaced.
+    priv writes: u64 = 0,
+    /// broken names the operation that fails, such as "read".
+    priv broken: str = "",
+}
+
+/// put_text stores text in a file.
+priv fn put_text(mut store: MemoryStore, name: str, text: str) { store.files.insert(name.clone(), std.bytes.of_str(text)) }
+
+/// check_works fails if the store was told so.
+priv fn check_works(store: MemoryStore, operation: str) fails { StoreError } {
+    if store.broken == operation { fail StoreError { detail: "$operation failed" } }
+}
+
+impl WorkspaceStore for MemoryStore {
+    /// read_file returns the start of a file.
+    fn read_file(mut store: MemoryStore, name: str, limit: u64) -> Option<Vec<u8>> fails { StoreError } {
+        check_works(store, "read")?
+        let .Some(data) = store.files.lookup(name) else { return .None }
+        .Some(data[..std.num.min(limit, data.len())].to_vec())
+    }
+    /// replace_file stores a file.
+    fn replace_file(mut store: MemoryStore, name: str, data: [u8]) fails { StoreError } {
+        check_works(store, "replace")?
+        store.writes += 1
+        store.files.insert(name.clone(), data.to_vec())
+    }
+    /// remove_file deletes a file.
+    fn remove_file(mut store: MemoryStore, name: str) fails { StoreError } {
+        check_works(store, "remove")?
+        let _ = store.files.remove(name)
+    }
+    /// back_up copies a file.
+    fn back_up(mut store: MemoryStore, name: str, keep: u64) fails { StoreError } {
+        check_works(store, "back_up")?
+        if keep != MAX_BACKUPS { fail StoreError { detail: "wrong number of backups" } }
+        store.backups.push((name.clone(), store.files.lookup(name) ?? []))
+    }
+}

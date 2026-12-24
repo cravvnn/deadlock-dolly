@@ -1,0 +1,464 @@
+namespace dolly_replay.workspace
+
+test "a full loop change turns the loop on" {
+    // Start and end on an empty workspace enable a 100..200 loop.
+    let w = empty_sample().with_loop(LoopChange { start: .Set { tick: 100 }, end: .Set { tick: 200 } })?
+    assert w.loop_in == .Some(100)
+    assert w.loop_out == .Some(200)
+    assert w.loop_enabled
+
+    // Extending the start past the end drops the out point and disables the loop.
+    let moved = w.with_loop(LoopChange { start: .Set { tick: 300 } })?
+    assert moved.loop_in == .Some(300)
+    assert moved.loop_out == .None
+    assert !moved.loop_enabled
+
+    // Moving the end before the start drops the in point and keeps the new end.
+    let back = w.with_loop(LoopChange { end: .Set { tick: 50 } })?
+    assert back.loop_in == .None
+    assert back.loop_out == .Some(50)
+    assert !back.loop_enabled
+
+    // The original workspace is untouched by the later changes.
+    assert w.loop_in == .Some(100)
+    assert w.loop_out == .Some(200)
+    assert w.loop_enabled
+}
+
+test "loop points that collide or sit too close are refused" {
+    // An end that does not come after the start is refused.
+    let same = try empty_sample().with_loop(LoopChange { start: .Set { tick: 200 }, end: .Set { tick: 200 } })
+    assert refusal(same) == "Loop Out must come after In."
+    let reversed = try empty_sample().with_loop(LoopChange { start: .Set { tick: 300 }, end: .Set { tick: 100 } })
+    assert refusal(reversed) == "Loop Out must come after In."
+
+    // Regions shorter than sixteen ticks fail while exactly sixteen ticks succeeds.
+    let ten = try empty_sample().with_loop(LoopChange { start: .Set { tick: 100 }, end: .Set { tick: 110 } })
+    assert refusal(ten) == "Loop region must be at least 16 ticks."
+    let fifteen = try empty_sample().with_loop(LoopChange { start: .Set { tick: 100 }, end: .Set { tick: 115 } })
+    assert refusal(fifteen) == "Loop region must be at least 16 ticks."
+    let sixteen = empty_sample().with_loop(LoopChange { start: .Set { tick: 100 }, end: .Set { tick: 116 } })?
+    assert sixteen.loop_in == .Some(100)
+    assert sixteen.loop_out == .Some(116)
+    assert sixteen.loop_enabled
+
+    // Enabling a loop with only a start is refused.
+    let partial = try empty_sample().with_loop(LoopChange { start: .Set { tick: 100 }, enabled: .Some(true) })
+    assert refusal(partial) == "Set In ([) and Out (]) first."
+}
+
+test "loop ticks clamp to the replay and explicit disable sticks" {
+    // Ticks clamp into the replay range.
+    let clamped = empty_sample().with_loop(LoopChange { start: .Set { tick: 0 }, end: .Set { tick: 10000 } }, .Some(5000))?
+    assert clamped.loop_in == .Some(1)
+    assert clamped.loop_out == .Some(4999)
+    assert clamped.loop_enabled
+    let low = empty_sample().with_loop(LoopChange { start: .Set { tick: -5 }, end: .Set { tick: 100 } })?
+    assert low.loop_in == .Some(1)
+
+    // Disabling the loop keeps both points and switches it off.
+    let base = empty_sample().with_loop(LoopChange { start: .Set { tick: 100 }, end: .Set { tick: 200 } })?
+    let off = base.with_loop(LoopChange { enabled: .Some(false) })?
+    assert off.loop_in == .Some(100)
+    assert off.loop_out == .Some(200)
+    assert !off.loop_enabled
+
+    // Moving the end after the disable keeps the loop disabled.
+    let moved = off.with_loop(LoopChange { end: .Set { tick: 300 } })?
+    assert moved.loop_in == .Some(100)
+    assert moved.loop_out == .Some(300)
+    assert !moved.loop_enabled
+
+    // Clearing both points removes them and disables the loop.
+    let cleared = base.with_loop(LoopChange { start: .Clear, end: .Clear })?
+    assert cleared.loop_in == .None
+    assert cleared.loop_out == .None
+    assert !cleared.loop_enabled
+    assert base.loop_enabled
+}
+
+test "unlabeled bookmarks are numbered in order" {
+    // Two unlabeled bookmarks get sequential default labels and tick order.
+    let first = empty_sample().with_marker(10)?
+    let second = first.with_marker(20)?
+    assert second.markers.len() == 2
+    assert second.markers[0].label == "Mark 1"
+    assert second.markers[1].label == "Mark 2"
+    assert second.markers[0].tick == 10
+    assert second.markers[1].tick == 20
+}
+
+test "bookmarks stay sorted and renumber after removal" {
+    // A lower tick is inserted before a higher one.
+    let rising = empty_sample().with_marker(20)?
+    let sorted = rising.with_marker(10)?
+    assert sorted.markers.len() == 2
+    assert sorted.markers[0].tick == 10
+    assert sorted.markers[1].tick == 20
+
+    // Removing the first bookmark lets a later unlabeled one reuse that label.
+    let removed = sorted.without_marker(20)?
+    assert removed.markers.len() == 1
+    assert removed.markers[0].tick == 10
+    let next = removed.with_marker(30)?
+    assert next.markers.len() == 2
+    assert next.markers[1].tick == 30
+    assert next.markers[1].label == "Mark 1"
+}
+
+test "replacing a bookmark keeps one entry and takes the new colour" {
+    // An empty label keeps the stored label but still takes the new colour.
+    let base = empty_sample().with_marker(10, "Midboss", 1)?
+    let retinted = base.with_marker(10, "", 3)?
+    assert retinted.markers.len() == 1
+    assert retinted.markers[0].tick == 10
+    assert retinted.markers[0].label == "Midboss"
+    assert retinted.markers[0].color == 3
+
+    // A new label replaces the stored label at the same tick.
+    let relabelled = base.with_marker(10, "Boss", 4)?
+    assert relabelled.markers.len() == 1
+    assert relabelled.markers[0].tick == 10
+    assert relabelled.markers[0].label == "Boss"
+    assert relabelled.markers[0].color == 4
+}
+
+test "bookmark errors reject bad ticks, colours and overflow" {
+    // A negative tick is refused with its own sentence.
+    let negative = try empty_sample().with_marker(-1)
+    assert refusal(negative) == "Bookmark tick must be a whole non-negative replay tick."
+
+    // Colours outside the eight choices are refused.
+    let high = try empty_sample().with_marker(10, "a", 8)
+    assert refusal(high) == "Choose one of the eight bookmark colours."
+    let low = try empty_sample().with_marker(10, "a", -1)
+    assert refusal(low) == "Choose one of the eight bookmark colours."
+
+    // A workspace full of bookmarks refuses a new tick with its own sentence.
+    let many = empty_sample()
+    for i in 0i64..32 {
+        many = many.with_marker(i + 1)?
+    }
+    assert many.markers.len() == 32
+    let extra = try many.with_marker(100)
+    assert refusal(extra) == "A replay keeps at most 32 bookmarks."
+
+    // Replacing an existing tick still succeeds at the bookmark limit.
+    let replaced = many.with_marker(5, "Boss", 2)?
+    assert replaced.markers.len() == 32
+    assert replaced.markers[4].tick == 5
+    assert replaced.markers[4].label == "Boss"
+    assert replaced.markers[4].color == 2
+    assert many.markers[4].label == "Mark 5"
+}
+
+test "clean_label strips control characters and clamps to thirty two bytes" {
+    // Tabs, newlines and padding spaces are removed from a label.
+    assert clean_label("  a\tb\n ") == "ab"
+
+    // Labels are cut to thirty two bytes without splitting a two byte character.
+    assert clean_label("é".repeat(17)) == "é".repeat(16)
+    assert clean_label("x${"é".repeat(16)}") == "x${"é".repeat(15)}"
+}
+
+test "resume_tick_for honours the five second guard" {
+    // Ticks closer than five seconds to either edge refuse to resume.
+    assert resume_tick_for(4 * 64, .None, .Some(64.0)) == .None
+    assert resume_tick_for(5 * 64, .None, .Some(64.0)) == .Some(320)
+    assert resume_tick_for(60 * 64, .Some(600 * 64), .Some(64.0)) == .Some(3840)
+    assert resume_tick_for(597 * 64, .Some(600 * 64), .Some(64.0)) == .None
+    assert resume_tick_for(595 * 64, .Some(600 * 64), .Some(64.0)) == .Some(38080)
+
+    // An unknown or zero rate blocks resuming while an unknown total does not.
+    assert resume_tick_for(60 * 64, .Some(600 * 64), .None) == .None
+    assert resume_tick_for(60 * 64, .Some(600 * 64), .Some(0.0)) == .None
+    assert resume_tick_for(597 * 64, .None, .Some(64.0)) == .Some(38208)
+}
+
+test "with_last_tick stores the resume tick or nothing" {
+    // A stored last tick matches the resume tick when one exists.
+    let open = empty_sample().with_last_tick(60 * 64, .Some(600 * 64), .Some(64.0))?
+    assert open.last_tick == .Some(3840)
+
+    // A tick inside the guard stores no resume tick at all.
+    let guarded = empty_sample().with_last_tick(597 * 64, .Some(600 * 64), .Some(64.0))?
+    assert guarded.last_tick == .None
+}
+
+test "invalid shot paths leave the list alone" {
+    // A relative, non json or empty shot path changes nothing.
+    let base = full_sample()
+    for path in ["shot.json", "C:\\a\\b.txt", "", "/a\u{7}.json", "C:a.json"] { assert base.with_recent_shot(path)? == base }
+}
+
+test "shot paths are trimmed and ordered newest first" {
+    // Surrounding whitespace is trimmed off a stored shot path.
+    let padded = empty_sample().with_recent_shot("  /shots/a.json  ")?
+    assert padded.recent_shots.len() == 1
+    assert padded.recent_shots[0] == "/shots/a.json"
+
+    // The newest shot comes first and distinct casing stays distinct.
+    let two = padded.with_recent_shot("/shots/B.json")?
+    let three = two.with_recent_shot("/shots/b.json")?
+    assert three.recent_shots.len() == 3
+    assert three.recent_shots[0] == "/shots/b.json"
+    assert three.recent_shots[1] == "/shots/B.json"
+    assert three.recent_shots[2] == "/shots/a.json"
+}
+
+test "a shot path replaces the same path spelled differently" {
+    // A mixed case forward slash spelling replaces the stored Windows path.
+    let base = full_sample()
+    let merged = base.with_recent_shot("c:/users/me/documents/dolly/MIDBOSS.JSON")?
+    assert merged.recent_shots.len() == 1
+    assert merged.recent_shots[0] == "c:/users/me/documents/dolly/MIDBOSS.JSON"
+}
+
+test "recent shots keep only the eight most recent" {
+    // Nine distinct shots push out the oldest one and stay newest first.
+    let w = empty_sample()
+    for i in 0..9 {
+        w = w.with_recent_shot("/shots/s$i.json")?
+    }
+    let expected: Vec<str> = [
+        "/shots/s8.json", "/shots/s7.json", "/shots/s6.json", "/shots/s5.json",
+        "/shots/s4.json", "/shots/s3.json", "/shots/s2.json", "/shots/s1.json",
+    ]
+    assert w.recent_shots == expected
+}
+
+test "without_missing_shots drops shots the checker rejects" {
+    // Only shots the checker accepts remain in the list.
+    let w = empty_sample().with_recent_shot("/shots/a.json")?
+    let both = w.with_recent_shot(SHOT)?
+    assert both.recent_shots.len() == 2
+    let kept = both.without_missing_shots({ shot => shot.starts_with("/") })
+    let expected: Vec<str> = ["/shots/a.json"]
+    assert kept.recent_shots == expected
+}
+
+test "with_notes normalises line endings and clamps length" {
+    // Carriage returns collapse into single newlines while tabs survive.
+    let messy = empty_sample().with_notes("a\r\nb\rc\td")?
+    assert messy.notes == "a\nb\nc\td"
+
+    // Long notes are cut down to four thousand two byte characters.
+    let long = empty_sample().with_notes("é".repeat(4001))?
+    assert long.notes == "é".repeat(4000)
+}
+
+test "with_hide_mask accepts only known entity filters" {
+    // A mask built from known filters is stored.
+    let good = empty_sample().with_hide_mask(14)?
+    assert good.hide_mask == 14
+
+    // Bits outside the known filter set are refused.
+    let one = try empty_sample().with_hide_mask(1)
+    assert refusal(one) == "Unknown entity filter."
+    let sixteen = try empty_sample().with_hide_mask(16)
+    assert refusal(sixteen) == "Unknown entity filter."
+    let negative = try empty_sample().with_hide_mask(-2)
+    assert refusal(negative) == "Unknown entity filter."
+}
+
+test "with_fx_filter rejects unsorted, duplicate and oversized lists" {
+    // An unsorted hidden list is refused.
+    let unsorted: Vec<str> = ["particles/b.vpcf", "particles/a.vpcf"]
+    let bad_order = try empty_sample().with_fx_filter(FxFilter { hide_all: false, hidden: unsorted })
+    assert refusal(bad_order) == "The replay FX filter is invalid."
+
+    // Duplicates are refused as well.
+    let doubled: Vec<str> = ["particles/a.vpcf", "particles/a.vpcf"]
+    let bad_dupe = try empty_sample().with_fx_filter(FxFilter { hide_all: false, hidden: doubled })
+    assert refusal(bad_dupe) == "The replay FX filter is invalid."
+
+    // Forty eight hidden effects fit and one more does not.
+    let crowd: Vec<str> = []
+    for i in 0i64..48 { crowd.push("particles/e${two_digits(i)}.vpcf") }
+    assert empty_sample().with_fx_filter(FxFilter { hidden: crowd.clone() })?.fx_filter.hidden == crowd
+    crowd.push("particles/e48.vpcf")
+    assert refusal(try empty_sample().with_fx_filter(FxFilter { hidden: crowd })) == "The replay FX filter is invalid."
+}
+
+test "a sorted fx filter is stored" {
+    // A single sorted effect path is kept along with the hide all flag.
+    let hidden: Vec<str> = ["particles/a_b/c-1.vpcf"]
+    let w = empty_sample().with_fx_filter(FxFilter { hide_all: true, hidden: hidden.clone() })?
+    assert w.fx_filter.hide_all
+    assert w.fx_filter.hidden == hidden
+    assert w.fx_filter.is_valid()
+}
+
+test "with_render_take cleans a submitted take" {
+    // A messy take is submitted and kept as one history entry.
+    let passes: Vec<str> = ["Color", "color", " "]
+    let take = RenderTake {
+        codec: " h264 ", passes: passes, fps: 60, shutter_samples: 8, shutter_angle: 180,
+        resolution: "1920 × 1080", output_path: "C:\\out\\a.mp4", timestamp_utc: "", shot_name: "Midboss",
+        preset_summary: "",
+    }
+    let w = empty_sample().with_render_take(take, NOW)?
+    assert w.render_history.len() == 1
+
+    // The stored take carries the trimmed codec, pass list, resolution, time and summary.
+    let stored = w.render_history[0]
+    let expected_passes: Vec<str> = ["color"]
+    assert stored.codec == "h264"
+    assert stored.passes == expected_passes
+    assert stored.resolution == "1920x1080"
+    assert stored.timestamp_utc == NOW
+    assert stored.preset_summary == "h264 · 60 FPS · 1920x1080 · 8x 180deg · color"
+
+    // The shutter settings are kept as submitted.
+    assert stored.fps == 60
+    assert stored.shutter_samples == 8
+    assert stored.shutter_angle == 180
+}
+
+test "render history keeps only the twenty newest takes" {
+    // Twenty one takes push out the oldest one while the rest stay in order.
+    let w = empty_sample()
+    for i in 0..21 {
+        let take = RenderTake {
+            codec: "h264", fps: 60, resolution: "1920x1080", output_path: "C:\\out\\t$i.mp4", shot_name: "$i",
+        }
+        w = w.with_render_take(take, NOW)?
+    }
+    assert w.render_history.len() == 20
+    assert w.render_history[0].shot_name == "1"
+    assert w.render_history[19].shot_name == "20"
+}
+
+test "a take with zero fps is refused" {
+    // Fps below one is refused with the history sentence.
+    let take = RenderTake { codec: "h264", fps: 0, resolution: "1920x1080", output_path: "C:\\out\\a.mp4" }
+    let bad = try empty_sample().with_render_take(take, NOW)
+    assert refusal(bad) == "Render history FPS must be an integer between 1 and 1000."
+}
+
+test "without_render_history empties the history" {
+    // Clearing the render history leaves no takes.
+    let w = full_sample().without_render_history()?
+    assert w.render_history.is_empty()
+}
+
+test "with_demo stores valid values and ignores invalid ones" {
+    // Valid demo values are stored on the workspace.
+    let w = empty_sample().with_demo(.Some(131072), .Some(64.0), "a".repeat(64))
+    assert w.total_ticks == .Some(131072)
+    assert w.tick_rate == .Some(64.0)
+    assert w.sha256 == "a".repeat(64)
+
+    // An invalid total, rate and checksum leave the workspace unchanged.
+    let base = empty_sample()
+    let ignored = base.with_demo(.Some(0), .Some(1.0), "ABC")
+    assert ignored == base
+}
+
+test "from_legacy cleans a legacy loop" {
+    // A legacy loop that starts at zero becomes an open end at 2400 and is disabled.
+    let open = DemoWorkspace.from_legacy(LegacyWorkspace { loop_in: 0, loop_out: 2400, loop_enabled: true })
+    assert open.workspace.loop_in == .None
+    assert open.workspace.loop_out == .Some(2400)
+    assert !open.workspace.loop_enabled
+    assert open.dropped.is_empty()
+
+    // A loop shorter than sixteen ticks is dropped with a reason.
+    let short = DemoWorkspace.from_legacy(LegacyWorkspace { loop_in: 100, loop_out: 110, loop_enabled: true })
+    assert short.workspace.loop_in == .None
+    assert short.workspace.loop_out == .None
+    assert !short.workspace.loop_enabled
+    let reasons: Vec<str> = ["a loop shorter than 16 ticks"]
+    assert short.dropped == reasons
+}
+
+test "from_legacy trims excess bookmarks and repairs labels" {
+    // Thirty five legacy bookmarks keep thirty two and report the rest.
+    let many: Vec<Marker> = []
+    for i in 0i64..35 {
+        many.push(Marker { tick: i + 1, label: "T$i", color: 0 })
+    }
+    let trimmed = DemoWorkspace.from_legacy(LegacyWorkspace { markers: many })
+    assert trimmed.workspace.markers.len() == 32
+    let reasons: Vec<str> = ["3 bookmarks"]
+    assert trimmed.dropped == reasons
+
+    // A blank label is replaced by the tick label and drops nothing.
+    let blank: Vec<Marker> = [Marker { tick: 7, label: "\t", color: 0 }]
+    let fixed = DemoWorkspace.from_legacy(LegacyWorkspace { markers: blank })
+    assert fixed.workspace.markers.len() == 1
+    assert fixed.workspace.markers[0].label == "Tick 7"
+    assert fixed.dropped.is_empty()
+}
+
+test "from_legacy filters linked shots, renames and the hide mask" {
+    // Too many linked shots are dropped with the shots reason.
+    let links: Vec<str> = []
+    for i in 0..9 {
+        links.push("C:\\shots\\s$i.json")
+    }
+    let crowded = DemoWorkspace.from_legacy(LegacyWorkspace { linked_shots: links.clone() })
+    let reasons: Vec<str> = ["linked shots"]
+    assert crowded.dropped == reasons && crowded.workspace.recent_shots == links[..8].to_vec()
+
+    // A repeated linked shot is dropped for the same reason.
+    let repeated: Vec<str> = ["/shots/a.json", "/shots/a.json"]
+    let duped = DemoWorkspace.from_legacy(LegacyWorkspace { linked_shots: repeated })
+    assert duped.dropped == reasons && duped.workspace.recent_shots.len() == 1
+
+    // Blank hero names are removed and the hide mask loses unknown bits.
+    let renames: Vec<(str, str)> = [("a", ""), ("b", "c")]
+    let cleaned = DemoWorkspace.from_legacy(LegacyWorkspace { hero_renames: renames, hide_mask: 255 })
+    let kept: Vec<(str, str)> = [("b", "c")]
+    assert cleaned.workspace.hero_renames == kept
+    assert cleaned.workspace.hide_mask == 14
+}
+
+test "from_legacy sorts bookmarks and clears their colours" {
+    // Legacy bookmarks arrive sorted by tick with colour zero.
+    let messy: Vec<Marker> = [
+        Marker { tick: 20, label: "Second", color: 3 },
+        Marker { tick: 10, label: "First", color: 5 },
+    ]
+    let cleaned = DemoWorkspace.from_legacy(LegacyWorkspace { markers: messy })
+    assert cleaned.workspace.markers.len() == 2
+    assert cleaned.workspace.markers[0].tick == 10
+    assert cleaned.workspace.markers[0].color == 0
+    assert cleaned.workspace.markers[1].tick == 20
+    assert cleaned.workspace.markers[1].color == 0
+}
+
+test "format_time renders clock text" {
+    // Seconds become minute and hour clock strings.
+    assert format_time(0.0) == "0:00"
+    assert format_time(59.9) == "0:59"
+    assert format_time(187.0) == "3:07"
+    assert format_time(3729.0) == "1:02:09"
+    assert format_time(-5.0) == "0:00"
+}
+
+test "format_duration renders seconds and clock text" {
+    // Short durations keep a decimal while a minute switches to clock text.
+    assert format_duration(4.5) == "4.5 s"
+    assert format_duration(59.96) == "60.0 s"
+    assert format_duration(60.0) == "1:00"
+}
+
+test "is_effect_path accepts well formed particle paths" {
+    // Particle documents and hashed fx files are valid effect paths.
+    assert is_effect_path("particles/a_b/c-1.vpcf")
+    assert is_effect_path("fx_0123456789abcdef.vpcf")
+
+    // Empty, traversing, doubled, uppercase and off root paths are refused.
+    assert !is_effect_path("")
+    assert !is_effect_path("particles/../a.vpcf")
+    assert !is_effect_path("particles//a.vpcf")
+    assert !is_effect_path("particles/A.vpcf")
+    assert !is_effect_path("fx_0123456789abcdeg.vpcf")
+    assert !is_effect_path("models/a.vpcf")
+
+    // Wrong extensions and a path longer than 127 bytes are refused.
+    assert !is_effect_path("particles/a.vmdl")
+    assert !is_effect_path("particles/${"a".repeat(113)}.vpcf")
+    assert is_effect_path("particles/${"a".repeat(112)}.vpcf")
+}

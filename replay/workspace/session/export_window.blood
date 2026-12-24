@@ -1,0 +1,93 @@
+namespace dolly_replay.workspace
+
+/// MIN_EXPORT_SECONDS is the length of the shortest export.
+pub const MIN_EXPORT_SECONDS: f64 = 0.1
+
+/// MAX_FOLLOW_SECONDS is the length of the longest export of a camera that follows a player.
+pub const MAX_FOLLOW_SECONDS: f64 = 120.0
+
+/// ExportSource says which camera an export uses.
+@derive(Copy, Eq)
+pub enum ExportSource {
+    /// PlayerPov shows what a player sees.
+    PlayerPov,
+    /// Bone is a camera on a bone of a character.
+    Bone,
+    /// Shot is the camera of the user's shot.
+    Shot {
+        /// start_tick is the tick at which the shot starts, or none if the shot does not belong to the replay.
+        start_tick: Option<i64>,
+        /// duration is the length of the shot in seconds.
+        duration: f64,
+    },
+}
+
+/// ExportWindow is the part of a replay or shot between the ends of the loop.
+@derive(Copy, Eq)
+pub enum ExportWindow {
+    /// Follow is for a camera that follows a player.
+    Follow {
+        /// start_tick is the first tick.
+        start_tick: i64,
+        /// seconds is the length in seconds.
+        seconds: f64,
+    },
+    /// Shot is for the camera of a shot.
+    Shot {
+        /// from is where the export starts in seconds of the shot.
+        from: f64,
+        /// until is where the export ends in seconds of the shot.
+        until: f64,
+    },
+}
+
+/// seconds returns the length in seconds of the replay or shot.
+pub fn ExportWindow.seconds(window: ExportWindow) -> f64 {
+    match window {
+        .Follow { seconds, .. } => seconds,
+        .Shot { from, until } => until - from,
+    }
+}
+
+/// output_seconds returns the length of the finished video. The function turns a time of the shot into one of the video, as a speed map does.
+/// Nothing changes the speed of a camera that follows a player.
+pub fn ExportWindow.output_seconds(window: ExportWindow, output_time: f64 -> f64) -> f64 {
+    match window {
+        .Follow { seconds, .. } => seconds,
+        .Shot { from, until } => output_time(until) - output_time(from),
+    }
+}
+
+/// range_export_window returns the part to export between two ticks, or refuses with the reason.
+pub fn range_export_window(
+    source: ExportSource, loop_in: Option<i64>, loop_out: Option<i64>, tick_rate: Option<f64>,
+) -> ExportWindow fails { WorkspaceError } {
+    // Both ends and the tick rate must be known.
+    let first = loop_in ?? 0
+    let last = loop_out ?? 0
+    if !is_loop(loop_in, loop_out) { fail refused(LOOP_INCOMPLETE) }
+    let rate = tick_rate ?? 0.0
+    if !std.f64.is_finite(rate) || rate <= 0.0 { fail refused("The replay tick rate is unknown.") }
+
+    // Each camera has its own limits.
+    match source {
+        .PlayerPov => follow_window(first, last, rate, "Player POV")?,
+        .Bone => follow_window(first, last, rate, "A bone camera")?,
+        .Shot { start_tick, duration } => {
+            let .Some(start) = start_tick else { fail refused("The shot is not anchored to this replay.") }
+            let from = std.num.clamp((first - start).to_f64() / rate, 0.0, duration)
+            let until = std.num.clamp((last - start).to_f64() / rate, 0.0, duration)
+            if until - from < MIN_EXPORT_SECONDS { fail refused("The In/Out range does not overlap this shot.") }
+            .Shot { from, until }
+        },
+    }
+}
+
+/// follow_window returns the part for a camera that follows a player.
+priv fn follow_window(first: i64, last: i64, rate: f64, camera: str) -> ExportWindow fails { WorkspaceError } {
+    let seconds = (last - first).to_f64() / rate
+    if seconds < MIN_EXPORT_SECONDS || seconds > MAX_FOLLOW_SECONDS {
+        fail refused("In/Out is ${format_time(seconds)}. $camera exports 0.1 to 120 s.")
+    }
+    .Follow { start_tick: first, seconds }
+}

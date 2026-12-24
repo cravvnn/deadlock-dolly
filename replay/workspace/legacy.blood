@@ -1,0 +1,103 @@
+namespace dolly_replay.workspace
+
+/// LegacyWorkspace is what an old sidecar file beside a replay remembers. The caller has read it and tidied its values.
+@derive(Eq)
+pub struct LegacyWorkspace {
+    /// loop_enabled says whether playback repeats the loop.
+    pub loop_enabled: bool = false,
+    /// loop_in is the first tick of the loop, or zero if not set.
+    pub loop_in: i64 = 0,
+    /// loop_out is the last tick of the loop, or zero if not set.
+    pub loop_out: i64 = 0,
+    /// hide_mask holds the FILTER_MASK bits of what is hidden.
+    pub hide_mask: i64 = 0,
+    /// markers holds at most one bookmark for each tick. Their colors do not count, because a sidecar has none.
+    pub markers: Vec<Marker> = [],
+    /// notes is the user's text.
+    pub notes: str = "",
+    /// hero_renames pairs hero names with the names shown instead.
+    pub hero_renames: Vec<(str, str)> = [],
+    /// linked_shots holds the paths of shots made from the replay.
+    pub linked_shots: Vec<str> = [],
+}
+
+/// LegacyImport is a workspace made from an old sidecar.
+@derive(Eq)
+pub struct LegacyImport {
+    /// workspace holds what fits. Its key and name do not belong to the replay yet.
+    pub workspace: DemoWorkspace,
+    /// dropped describes what did not fit. The sidecar still holds it, so nobody may delete the sidecar unless this is empty.
+    pub dropped: Vec<str>,
+}
+
+/// from_legacy turns an old sidecar into a workspace.
+pub fn DemoWorkspace.from_legacy(legacy: LegacyWorkspace) -> LegacyImport {
+    // An end at zero is not set, and a loop that is too short goes away.
+    let dropped: Vec<str> = []
+    let loop_in: Option<i64> = if legacy.loop_in != 0 { .Some(legacy.loop_in) } else { .None }
+    let loop_out: Option<i64> = if legacy.loop_out != 0 { .Some(legacy.loop_out) } else { .None }
+    let has_loop = is_loop(loop_in, loop_out)
+    if loop_in.is_some() && loop_out.is_some() && !has_loop {
+        loop_in = .None
+        loop_out = .None
+        dropped.push("a loop shorter than $MIN_LOOP_TICKS ticks")
+    }
+
+    // Convert the lists. Each notes what it leaves out.
+    let markers = legacy_markers(legacy.markers, mut dropped)
+    let recent_shots = legacy_shots(legacy.linked_shots, mut dropped)
+    let hero_renames: Vec<(str, str)> = []
+    for i in 0..std.num.min(legacy.hero_renames.len(), MAX_HERO_RENAMES) {
+        let rename: view (str, str) = legacy.hero_renames[i]
+        if rename.0.is_empty() || rename.1.is_empty() { continue }
+        hero_renames.push((first_characters(rename.0, MAX_RENAME), first_characters(rename.1, MAX_RENAME)))
+    }
+
+    // Put them together. The library gives the workspace its key and name.
+    let workspace = DemoWorkspace {
+        key: "0".repeat(24),
+        name: DEFAULT_REPLAY_NAME.clone(),
+        loop_in,
+        loop_out,
+        loop_enabled: legacy.loop_enabled && has_loop,
+        markers,
+        hide_mask: legacy.hide_mask & FILTER_MASK,
+        recent_shots,
+        notes: clean_notes(legacy.notes),
+        hero_renames,
+    }
+    LegacyImport { workspace, dropped }
+}
+
+/// legacy_markers returns the first bookmarks with labels that fit.
+priv fn legacy_markers(markers: [Marker], mut dropped: Vec<str>) -> Vec<Marker> {
+    // Put them in the order of their ticks.
+    let sorted = markers.to_vec()
+    sorted.sort_by({ (a: Marker, b: Marker) -> std.Ordering => a.tick.cmp(b.tick) })
+    let kept: Vec<Marker> = []
+    let has_cut = false
+    for i in 0..std.num.min(sorted.len(), MAX_MARKERS) {
+        let marker: view Marker = sorted[i]
+        let label = clean_label(marker.label)
+        if label != trim_space(marker.label) { has_cut = true }
+        if label.is_empty() { label = "Tick ${marker.tick}" }
+        kept.push(Marker { tick: marker.tick, label })
+    }
+
+    // Say what is missing.
+    if markers.len() > MAX_MARKERS { dropped.push("${markers.len() - MAX_MARKERS} bookmarks") }
+    if has_cut { dropped.push("long bookmark labels") }
+    kept
+}
+
+/// legacy_shots returns the first distinct shot paths that a workspace can hold.
+priv fn legacy_shots(paths: [str], mut dropped: Vec<str>) -> Vec<str> {
+    // Leave out repeated and unusable paths.
+    let kept: Vec<str> = []
+    for path in paths {
+        if is_shot_path(path) && !kept.contains(path) { kept.push(path.clone()) }
+    }
+    if kept.len() > MAX_RECENT_SHOTS || kept.len() != paths.len() { dropped.push("linked shots") }
+    if kept.len() > MAX_RECENT_SHOTS { kept = kept[..MAX_RECENT_SHOTS].to_vec() }
+    kept
+}

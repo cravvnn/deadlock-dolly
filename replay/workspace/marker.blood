@@ -1,0 +1,67 @@
+namespace dolly_replay.workspace
+
+/// MAX_MARKERS is how many bookmarks a replay keeps.
+pub const MAX_MARKERS: u64 = 32
+
+/// MAX_LABEL_BYTES is the length of the longest bookmark label in UTF-8 bytes.
+pub const MAX_LABEL_BYTES: u64 = 32
+
+/// MARKER_COLORS is how many colors a bookmark can have.
+pub const MARKER_COLORS: i64 = 8
+
+/// Marker is a bookmark at a tick of a replay.
+@derive(Eq)
+pub struct Marker {
+    /// tick is the marked tick.
+    pub tick: i64,
+    /// label is the text beside the bookmark.
+    pub label: str,
+    /// color is a number below MARKER_COLORS.
+    pub color: i64 = 0,
+}
+
+/// clean_label returns a bookmark label without control characters and outer spaces.
+/// It keeps at most MAX_LABEL_BYTES and never cuts a character in two.
+pub fn clean_label(label: str) -> str {
+    let text = trim_space(without_control(label))
+    if text.len() <= MAX_LABEL_BYTES { return text }
+    trim_space(text[..text.floor_char_boundary(MAX_LABEL_BYTES)])
+}
+
+/// check_markers refuses bookmarks that a workspace cannot hold.
+priv fn check_markers(markers: [Marker]) fails { WorkspaceError } {
+    if markers.len() > MAX_MARKERS { fail refused("A replay keeps at most $MAX_MARKERS bookmarks.") }
+    let previous: i64 = -1
+    for marker in markers {
+        // The ticks go up, so no tick has two bookmarks.
+        if !is_tick(marker.tick) || marker.tick <= previous { fail refused("Bookmarks must have unique, ascending replay ticks.") }
+        previous = marker.tick
+
+        // The label must be visible and fit.
+        let label: view str = marker.label
+        if trim_space(label).is_empty() || has_control(label) || label.len() > MAX_LABEL_BYTES {
+            fail refused("A bookmark label is empty or longer than 32 bytes.")
+        }
+        if !is_marker_color(marker.color) { fail refused("A bookmark colour is out of range.") }
+    }
+}
+
+/// is_marker_color says whether a number stands for a bookmark color.
+priv fn is_marker_color(color: i64) -> bool { color >= 0 && color < MARKER_COLORS }
+
+/// auto_label returns the first label of the form "Mark 1" that no bookmark has.
+priv fn auto_label(markers: [Marker]) -> str {
+    // Collect the numbers in use.
+    let used = Set.new<u64>()
+    for marker in markers {
+        let .Ok(digits) = try marker.label.strip_prefix("Mark ") else { continue }
+        if digits.is_empty() || !std.bytes.of_str(digits).all({ byte => std.text.is_ascii_digit(byte) }) { continue }
+        let parsed: Option<u64> = try std.num.parse_u64(digits)
+        if parsed is .Some(number) { used.insert(number) }
+    }
+
+    // Take the lowest free one.
+    let number: u64 = 1
+    while used.contains(number) { number += 1 }
+    "Mark $number"
+}

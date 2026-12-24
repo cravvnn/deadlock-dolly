@@ -1,0 +1,121 @@
+namespace dolly_replay.workspace
+
+/// parse_unique parses UTF-8 JSON. It refuses an object that repeats a name, because readers disagree on which value counts.
+priv fn parse_unique(data: [u8]) -> Option<std.json.Value> {
+    let .Ok(value) = try std.json.Value.parse_bytes(data) else { return .None }
+    if repeats_name(value) { .None } else { .Some(value) }
+}
+
+/// repeats_name says whether any object inside a value repeats a name.
+priv fn repeats_name(value: std.json.Value) -> bool {
+    match value {
+        .List { items } => {
+            for i in 0..items.len() {
+                if repeats_name(items[i]) { return true }
+            }
+            false
+        },
+        .Object { keys, values } => {
+            let seen = Set.new<str>()
+            for i in 0..keys.len() {
+                if seen.contains(keys[i]) || repeats_name(values[i]) { return true }
+                seen.insert(keys[i].clone())
+            }
+            false
+        },
+        _ => false,
+    }
+}
+
+/// has_fields says whether a value is an object with exactly the given names. The value must come from parse_unique.
+priv fn has_fields(value: std.json.Value, names: [str]) -> bool {
+    let .Object { keys, .. } = value else { return false }
+    if keys.len() != names.len() { return false }
+    for name in names {
+        if value.get_view(name).is_none() { return false }
+    }
+    true
+}
+
+/// whole_number returns a number written without a fraction or an exponent. Numbers beyond 64 bits become the nearest one that fits.
+priv fn whole_number(value: std.json.Value) -> Option<i64> {
+    // A fraction or an exponent makes a decimal number, even when its value is whole.
+    let .Number { value: number } = value else { return .None }
+    let text: view str = number.text
+    if text.contains(".") || text.contains("e") || text.contains("E") { return .None }
+
+    // JSON has already checked the digits, so only the size can be wrong.
+    let limit = if text.starts_with("-") { std.i64.MIN } else { std.i64.MAX }
+    .Some(std.num.parse_i64(text) ?? limit)
+}
+
+/// decimal_number returns any finite number.
+priv fn decimal_number(value: std.json.Value) -> Option<f64> {
+    let .Number { value: number } = value else { return .None }
+    let .Ok(parsed) = try std.num.parse_f64(number.text) else { return .None }
+    if std.f64.is_finite(parsed) { .Some(parsed) } else { .None }
+}
+
+/// read_text returns a string field, or refuses the document with a sentence.
+priv fn read_text(value: std.json.Value, name: str, refusal: str) -> str fails { WorkspaceError } {
+    if value.get_view(name) is .Some(field) && field.as_str() is .Some(text) { return text }
+    fail refused(refusal)
+}
+
+/// read_flag returns a field that is true or false, or refuses the document with a sentence.
+priv fn read_flag(value: std.json.Value, name: str, refusal: str) -> bool fails { WorkspaceError } {
+    if value.get_view(name) is .Some(field) && field is .Bool { value: flag } { return flag }
+    fail refused(refusal)
+}
+
+/// read_whole returns a field with a whole number, or refuses the document with a sentence.
+/// It also refuses a number at the limits of 64 bits, because whole_number returns those for larger ones.
+priv fn read_whole(value: std.json.Value, name: str, refusal: str) -> i64 fails { WorkspaceError } {
+    if value.get_view(name) is .Some(field) && whole_number(field) is .Some(number) && number > std.i64.MIN && number < std.i64.MAX { return number }
+    fail refused(refusal)
+}
+
+/// read_optional_whole returns a field with a whole number, or none when it is null.
+priv fn read_optional_whole(value: std.json.Value, name: str, refusal: str) -> Option<i64> fails { WorkspaceError } {
+    if value.get_view(name) is .Some(field) && field.is_null() { return .None }
+    .Some(read_whole(value, name, refusal)?)
+}
+
+/// read_list returns the values of a list field, or refuses the document with a sentence.
+priv fn read_list(value: std.json.Value, name: str, refusal: str) -> Vec<std.json.Value> fails { WorkspaceError } {
+    if value.get_view(name) is .Some(field) && field is .List { items } { return Vec { items: items.clone() } }
+    fail refused(refusal)
+}
+
+/// read_texts returns a list field of strings, or refuses the document with a sentence.
+priv fn read_texts(value: std.json.Value, name: str, refusal: str) -> Vec<str> fails { WorkspaceError } {
+    let texts: Vec<str> = []
+    for item in read_list(value, name, refusal)? {
+        let .Some(text) = item.as_str() else { fail refused(refusal) }
+        texts.push(text)
+    }
+    texts
+}
+
+/// text_value returns a JSON string.
+priv fn text_value(text: str) -> std.json.Value { std.json.Value.Str { value: text.clone() } }
+
+/// texts_value returns a JSON list of strings.
+priv fn texts_value(texts: [str]) -> std.json.Value {
+    let items: Vec<std.json.Value> = []
+    for text in texts { items.push(text_value(text)) }
+    std.json.Value.List { items: items.items }
+}
+
+/// optional_whole_value returns a JSON number or null.
+priv fn optional_whole_value(number: Option<i64>) -> std.json.Value {
+    if number is .Some(present) { std.json.Value.from_i64(present) } else { std.json.Value.Null }
+}
+
+/// optional_decimal_value returns a JSON number that has a decimal point even when it is whole, or null.
+priv fn optional_decimal_value(number: Option<f64>) -> std.json.Value {
+    let .Some(present) = number else { return std.json.Value.Null }
+    let text = ""
+    std.text.push_f64_shortest(mut text, present)
+    std.json.Value.Number { value: std.json.Number { text } }
+}
