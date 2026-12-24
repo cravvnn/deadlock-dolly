@@ -1,0 +1,128 @@
+namespace dolly_media.blender_rig
+
+/// TurnLimits holds the smallest and the largest turn around each axis in degrees. An axis without them turns freely.
+@derive(Eq)
+pub struct TurnLimits {
+    /// x limits the turn around the x axis.
+    pub x: Option<[f64; 2]> = .None,
+    /// y limits the turn around the y axis.
+    pub y: Option<[f64; 2]> = .None,
+    /// z limits the turn around the z axis.
+    pub z: Option<[f64; 2]> = .None,
+}
+
+/// LinkKind says how a bone follows its target.
+@derive(Eq)
+pub enum LinkKind {
+    /// CopyAll copies place, turn and size.
+    CopyAll,
+    /// CopyPlace copies the place.
+    CopyPlace,
+    /// CopyTurn copies the turn.
+    CopyTurn,
+    /// CopyBend copies the turn around the x axis, measured from the rest pose.
+    CopyBend {
+        /// is_reversed turns the other way.
+        is_reversed: bool,
+        /// is_added adds the turn to the bone's own.
+        is_added: bool,
+    },
+    /// CopyTwist copies the turn around the y axis, measured from the rest pose.
+    CopyTwist,
+    /// Follow moves the bone as if the target were its parent.
+    Follow,
+    /// LookAt points the y axis of the bone at the target.
+    LookAt,
+    /// Limit limits the turn, measured from the rest pose. It has no target.
+    Limit {
+        /// limits holds the limits.
+        limits: TurnLimits,
+    },
+    /// LiftToe tips the foot over the toes when the foot roll goes past 40 degrees.
+    LiftToe,
+    /// Reach bends the bone and its parent so that they reach the target. The pole control sets the way they bend.
+    Reach,
+}
+
+/// RigLink is a constraint in Blender: it makes a bone follow a target.
+@derive(Eq)
+pub struct RigLink {
+    /// bone is the bone that follows.
+    pub bone: str,
+    /// target is the bone that it follows, or empty text.
+    pub target: str = "",
+    /// pole is the control that a Reach link bends toward, or empty text.
+    pub pole: str = "",
+    /// kind says how it follows.
+    pub kind: LinkKind,
+    /// name is the name that a person sees in Blender, or empty text for Blender's own.
+    pub name: str = "",
+    /// strength is how much it follows, from 0 to 1.
+    pub strength: f64 = 1.0,
+    /// switch is the property of the armature that sets the strength, or empty text.
+    pub switch: str = "",
+}
+
+/// blender_type returns Blender's name for the kind of constraint.
+priv fn blender_type(kind: LinkKind) -> str {
+    match kind {
+        .CopyAll => "COPY_TRANSFORMS",
+        .CopyPlace => "COPY_LOCATION",
+        .CopyTurn => "COPY_ROTATION",
+        .CopyBend { .. } => "COPY_ROTATION",
+        .CopyTwist => "COPY_ROTATION",
+        .Follow => "CHILD_OF",
+        .LookAt => "DAMPED_TRACK",
+        .Limit { .. } => "LIMIT_ROTATION",
+        .LiftToe => "TRANSFORM",
+        .Reach => "IK",
+    }
+}
+
+/// settings_json returns the settings of the constraint by Blender's names. The rest keep Blender's defaults.
+priv fn settings_json(link: RigLink) -> std.json.Value {
+    // A name and a strength go with every kind.
+    let out = std.json.object()
+    if !link.name.is_empty() { out.push("name", text_json(link.name)) }
+    out.push("influence", number_json(link.strength))
+
+    // The rest depends on the kind.
+    match link.kind {
+        .CopyBend { is_reversed, is_added } => {
+            for (name, value) in [("use_x", true), ("use_y", false), ("use_z", false), ("invert_x", is_reversed)] { out.push(name, flag_json(value)) }
+            for name in ["target_space", "owner_space"] { out.push(name, text_json("LOCAL")) }
+            if is_added { out.push("mix_mode", text_json("ADD")) }
+        },
+        .CopyTwist => {
+            for (name, value) in [("use_x", false), ("use_y", true), ("use_z", false)] { out.push(name, flag_json(value)) }
+            for name in ["target_space", "owner_space"] { out.push(name, text_json("LOCAL")) }
+        },
+        .LookAt => { out.push("track_axis", text_json("TRACK_Y")) },
+        .Limit { limits } => {
+            out.push("owner_space", text_json("LOCAL"))
+            for (axis, range) in [("x", limits.x), ("y", limits.y), ("z", limits.z)] {
+                let .Some(ends) = range else { continue }
+                out.push("use_limit_$axis", flag_json(true))
+                out.push("min_$axis", number_json(radians(ends[0])))
+                out.push("max_$axis", number_json(radians(ends[1])))
+            }
+        },
+        .LiftToe => {
+            for name in ["target_space", "owner_space"] { out.push(name, text_json("LOCAL")) }
+            for name in ["map_from", "map_to"] { out.push(name, text_json("ROTATION")) }
+            let angles: Vec<(str, f64)> = [("from_min_x_rot", 40.0), ("from_max_x_rot", 90.0), ("to_min_x_rot", 0.0), ("to_max_x_rot", -50.0)]
+            for (name, angle) in angles {
+                out.push(name, number_json(radians(angle)))
+            }
+        },
+        .Reach => {
+            out.push("pole_angle", number_json(0.0))
+            out.push("chain_count", whole_json(2))
+        },
+        _ => {},
+    }
+    out.finish()
+}
+
+/// radians turns degrees into radians.
+priv fn radians(degrees: f64) -> f64 { degrees * std.f64.PI / 180.0 }

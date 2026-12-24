@@ -1,0 +1,45 @@
+namespace dolly_media.blender_rig
+
+/// RigError says why a skeleton cannot get a control rig.
+@derive(Eq)
+pub enum RigError {
+    /// NoBones means that the skeleton is empty.
+    NoBones,
+    /// NoName means that a bone has no name.
+    NoName {
+        /// index is the place of the bone in the list.
+        index: u64,
+    },
+    /// SameName means that two bones share a name.
+    SameName {
+        /// name is the name of the bones.
+        name: str,
+    },
+    /// BadPlace means that the place of a bone is not a number.
+    BadPlace {
+        /// name is the name of the bone.
+        name: str,
+    },
+    /// BadParent means that a bone hangs from a bone that is not there, or from itself through other bones.
+    BadParent {
+        /// name is the name of the bone.
+        name: str,
+    },
+    /// HasRig means that a bone has a name that the rig uses for its own bones.
+    HasRig {
+        /// name is the name of the bone.
+        name: str,
+    },
+}
+
+/// message returns the sentence shown to the user.
+pub fn RigError.message(e: RigError) -> str {
+    match e {
+        .NoBones => "The skeleton has no bones.",
+        .NoName { index } => "Bone $index of the skeleton has no name.",
+        .SameName { name } => "The skeleton has two bones named $name.",
+        .BadPlace { name } => "The place of the bone $name is not a number.",
+        .BadParent { name } => "The bone $name has no valid parent.",
+        .HasRig { name } => "The skeleton already has a control rig: the bone $name belongs to one.",
+    }
+}

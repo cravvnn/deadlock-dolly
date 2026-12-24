@@ -1,0 +1,119 @@
+namespace dolly_media.blender_rig
+
+/// MAX_BONE_NAME is the longest name in bytes that a bone can have in Blender.
+priv const MAX_BONE_NAME: u64 = 63
+
+/// is_too_long says whether the names of the rig's bones for a bone of the game would not fit in Blender. Such a bone gets no control.
+priv fn is_too_long(name: str) -> bool { "MCH_TWIST_".len() + name.len() > MAX_BONE_NAME }
+
+/// add_twists lets the game's twist bones follow the limb they are in, and turns them with the hand or the head.
+priv fn add_twists(mut draft: RigDraft) {
+    for i in 0..draft.plan.skeleton.bones.len() {
+        // Find the limb.
+        let name = draft.plan.skeleton.bones[i].name.clone()
+        let low = std.text.lower(name)
+        if !draft.drivers[i].is_empty() || !low.contains("_twist") || is_too_long(name) { continue }
+        let .Some((base, end, strength)) = twist_base(draft, low) else { continue }
+
+        // Add the hidden bone.
+        let twist = "MCH_TWIST_$name"
+        add_bone(mut draft, RigBone { name: twist.clone(), parent: base, copied: name })
+        bind(mut draft, i, twist, "")
+        if !end.is_empty() { add_link(mut draft, RigLink { bone: twist, target: end, kind: .CopyTwist, name: "Dolly_Twist", strength }) }
+    }
+}
+
+/// twist_base returns the bone that a twist bone hangs from, the bone that turns it, or empty text, and how much it turns.
+priv fn twist_base(draft: RigDraft, low: str) -> Option<(str, str, f64)> {
+    // Only the lower arm and the neck turn along their length.
+    let s = if low.contains("_l_twist") { "L" } else if low.contains("_r_twist") { "R" } else { "" }
+    let (has_arm, has_leg) = (has_limb(draft, "arm_$s"), has_limb(draft, "leg_$s"))
+    if low.contains("arm_lower") && has_arm { return .Some(("MCH_LowerArm_$s", "MCH_Hand_$s", if low.contains("twist1") { 0.55 } else { 0.35 })) }
+    if low.contains("arm_upper") && has_arm { return .Some(("MCH_UpperArm_$s", "", 0.0)) }
+    if low.contains("leg_upper") && has_leg { return .Some(("MCH_Thigh_$s", "", 0.0)) }
+    if low.contains("neck") && draft.neck == "CTRL_Neck" { return .Some((draft.neck.clone(), draft.head.clone(), 0.50)) }
+    .None
+}
+
+/// add_loose_parts adds a control for each remaining bone of a prop, the face or cloth.
+priv fn add_loose_parts(mut draft: RigDraft) {
+    // Parents go first, because a bone can take the family of its parent.
+    let rest: Vec<(u64, u64)> = []
+    for i in 0..draft.plan.skeleton.bones.len() {
+        let name = draft.plan.skeleton.bones[i].name.clone()
+        if draft.drivers[i].is_empty() && !is_helper(name) && !is_too_long(name) { rest.push((draft.plan.skeleton.depth(i), i)) }
+    }
+    rest.sort_by({ a, b => a.0.cmp(b.0).then(a.1.cmp(b.1)) })
+
+    // Add the controls.
+    for (_, i) in rest {
+        let name = draft.plan.skeleton.bones[i].name.clone()
+        let named = BoneFamily.find(name)
+        let family = if named.is_some() { named } else { parent_family(draft, i) }
+        if family is .Some(found) { add_loose_part(mut draft, i, found) }
+    }
+}
+
+/// parent_family returns the family of the control that moves the parent of a bone.
+priv fn parent_family(draft: RigDraft, index: u64) -> Option<BoneFamily> {
+    // The start of the driver's name tells the family.
+    let .Some(parent) = draft.plan.skeleton.bones[index].parent else { return .None }
+    let driver = draft.drivers[parent].clone()
+    if driver.starts_with("CTRL_Prop_") { return .Some(.Prop) }
+    if driver.starts_with("CTRL_Sec_") { return .Some(.Cloth) }
+    if driver.starts_with("CTRL_Face_") { return .Some(.Face) }
+    .None
+}
+
+/// add_loose_part adds the control of one bone.
+priv fn add_loose_part(mut draft: RigDraft, index: u64, family: BoneFamily) {
+    // It hangs from the control of the nearest bone above that has one.
+    let (u, name) = (draft.unit, draft.plan.skeleton.bones[index].name.clone())
+    let parent = "CTRL_Root"
+    let above = draft.plan.skeleton.bones[index].parent
+    while above is .Some(at) {
+        if !draft.drivers[at].is_empty() {
+            parent = draft.drivers[at].clone()
+            break
+        }
+        above = draft.plan.skeleton.bones[at].parent
+    }
+
+    // A part of a prop is as small as cloth and hides with it.
+    let is_part = family == .Prop && parent.starts_with("CTRL_Prop_")
+    let (prefix, layer, color, shape, scale): (str, RigLayer, RigColor, RigShape, f64) = match family {
+        .Prop => if is_part { ("CTRL_Prop_", .Cloth, .Prop, .Pin, 0.08) } else { ("CTRL_Prop_", .Props, .Prop, .Prop, 0.13) },
+        .Face => ("CTRL_Face_", .FaceDetail, .Face, .Circle, 0.035),
+        .Cloth => ("CTRL_Sec_", .Cloth, .Cloth, .Pin, 0.09),
+    }
+    if family == .Face { draft.plan.faces += 1 } else if family == .Cloth || is_part { draft.plan.cloths += 1 } else { draft.plan.props += 1 }
+
+    // Only a prop can move.
+    let control = "$prefix$name"
+    let locks = if family == .Prop { NOT_SIZE } else { TURN_ONLY }
+    let bone = RigBone { name: control.clone(), parent, head: place(draft, index), tail: loose_tail(draft, index, family) }
+    add_bone(mut draft, dressed(ControlLook { layer, color, shape, locks }, bone, scale * u))
+    bind(mut draft, index, control, control)
+}
+
+/// loose_tail returns where the control of a loose bone ends: between its children, or a little further away from its parent.
+priv fn loose_tail(draft: RigDraft, index: u64, family: BoneFamily) -> Vector {
+    // Take the middle of the children.
+    let (u, start) = (draft.unit, place(draft, index))
+    let (sum, count): (Vector, f64) = (Vector {}, 0.0)
+    for child in draft.plan.skeleton.children(index) {
+        if is_helper(draft.plan.skeleton.bones[child].name) { continue }
+        sum = plus(sum, place(draft, child))
+        count += 1.0
+    }
+    if count > 0.0 {
+        let middle = times(sum, 1.0 / count)
+        return if length(minus(middle, start)) >= 0.015 { middle } else { along(start, FRONT, 0.07 * u) }
+    }
+
+    // Without children, go on from the parent.
+    let distance = u * (match family { .Prop => 0.14, .Face => 0.05, .Cloth => 0.09 })
+    let .Some(parent) = draft.plan.skeleton.bones[index].parent else { return along(start, FRONT, distance) }
+    let way = minus(start, place(draft, parent))
+    if length(way) >= 0.015 { along(start, direction(way, FRONT), distance) } else { along(start, FRONT, distance) }
+}

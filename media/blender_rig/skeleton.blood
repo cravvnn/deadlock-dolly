@@ -1,0 +1,79 @@
+namespace dolly_media.blender_rig
+
+/// MAX_DEPTH is the greatest depth that counts in the order of the bones.
+priv const MAX_DEPTH: u64 = 64
+
+/// SkeletonBone is a bone of the game's skeleton at rest.
+@derive(Eq)
+pub struct SkeletonBone {
+    /// name is the name of the bone.
+    pub name: str,
+    /// parent is the place of the parent in the list of bones.
+    pub parent: Option<u64> = .None,
+    /// head is where the bone starts, in the space of Blender's armature.
+    pub head: Vector = Vector {},
+}
+
+/// Skeleton is the game's skeleton of a hero as Blender imported it.
+@derive(Eq)
+pub struct Skeleton {
+    /// bones holds the bones in any order.
+    pub bones: Vec<SkeletonBone> = [],
+}
+
+/// check refuses a skeleton that cannot get a control rig.
+pub fn Skeleton.check(skeleton: Skeleton) fails { RigError } {
+    // Check each bone.
+    if skeleton.bones.is_empty() { fail RigError.NoBones }
+    let names: Set<str> = Set.new()
+    for index in 0..skeleton.bones.len() {
+        let bone: view SkeletonBone = skeleton.bones[index]
+        let name = bone.name.clone()
+        if name.is_empty() { fail RigError.NoName { index } }
+        if name.starts_with("CTRL_") || name.starts_with("MCH_") { fail RigError.HasRig { name } }
+        if !names.insert(name.clone()) { fail RigError.SameName { name } }
+        if !(bone.head.x.is_finite() && bone.head.y.is_finite() && bone.head.z.is_finite()) { fail RigError.BadPlace { name } }
+        if bone.parent is .Some(parent) { if parent >= skeleton.bones.len() { fail RigError.BadParent { name } } }
+    }
+
+    // Every way up must end.
+    for bone in skeleton.bones {
+        let above = bone.parent
+        let steps: u64 = 0
+        while above is .Some(parent) {
+            steps += 1
+            if steps > skeleton.bones.len() { fail RigError.BadParent { name: bone.name.clone() } }
+            above = skeleton.bones[parent].parent
+        }
+    }
+}
+
+/// find returns the bone with the first of the names that is there. Capital letters do not matter.
+pub fn Skeleton.find(skeleton: Skeleton, names: [str]) -> Option<u64> {
+    for name in names {
+        let wanted = std.text.lower(name)
+        let found: Option<u64> = .None
+        for index in 0..skeleton.bones.len() { if std.text.lower(skeleton.bones[index].name) == wanted { found = .Some(index) } }
+        if found.is_some() { return found }
+    }
+    .None
+}
+
+/// depth returns how many bones are above a bone.
+pub fn Skeleton.depth(skeleton: Skeleton, index: u64) -> u64 {
+    let depth: u64 = 0
+    let above = skeleton.bones[index].parent
+    while above is .Some(parent) {
+        if depth == MAX_DEPTH { break }
+        depth += 1
+        above = skeleton.bones[parent].parent
+    }
+    depth
+}
+
+/// children returns the bones that hang from a bone.
+pub fn Skeleton.children(skeleton: Skeleton, index: u64) -> Vec<u64> {
+    let children: Vec<u64> = []
+    for at in 0..skeleton.bones.len() { if skeleton.bones[at].parent == .Some(index) { children.push(at) } }
+    children
+}

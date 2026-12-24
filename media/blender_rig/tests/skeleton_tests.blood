@@ -1,0 +1,109 @@
+namespace dolly_media.blender_rig
+
+/// problem returns the error that check finds in a skeleton, or none when it accepts the skeleton.
+priv fn problem(bones: Vec<SkeletonBone>) -> Option<RigError> {
+    let result = try Skeleton { bones: bones.clone() }.check()
+    if result is .Err(e) { .Some(e.clone()) } else { .None }
+}
+
+test "a child can come before its parent" {
+    // The child at index 0 points up to the parent at index 1.
+    let bones: Vec<SkeletonBone> = [
+        SkeletonBone { name: "child", parent: .Some(1) },
+        SkeletonBone { name: "parent" },
+    ]
+
+    // check must accept a skeleton no matter the order of the bones in the list.
+    assert problem(bones) == .None
+}
+
+test "a skeleton that cannot get a rig is refused" {
+    // An empty skeleton has no bones.
+    let no_bones: Vec<SkeletonBone> = []
+    assert problem(no_bones) == .Some(RigError.NoBones)
+
+    // A bone without a name gives the place of the bone.
+    let no_name: Vec<SkeletonBone> = [SkeletonBone { name: "" }]
+    assert problem(no_name) == .Some(RigError.NoName { index: 0 })
+
+    // Two bones with the same name give that name.
+    let same_name: Vec<SkeletonBone> = [
+        SkeletonBone { name: "same" },
+        SkeletonBone { name: "same" },
+    ]
+    assert problem(same_name) == .Some(RigError.SameName { name: "same" })
+
+    // A bone whose head is not a number gives the name of the bone.
+    let bad_place: Vec<SkeletonBone> = [
+        SkeletonBone { name: "bad", head: Vector { x: std.f64.NAN } },
+    ]
+    assert problem(bad_place) == .Some(RigError.BadPlace { name: "bad" })
+
+    // A parent place outside the list gives the name of the child.
+    let out_of_range: Vec<SkeletonBone> = [
+        SkeletonBone { name: "orphan", parent: .Some(1) },
+    ]
+    assert problem(out_of_range) == .Some(RigError.BadParent { name: "orphan" })
+
+    // A loop of parents gives the name of the first bone in the list.
+    let loop_bones: Vec<SkeletonBone> = [
+        SkeletonBone { name: "a", parent: .Some(1) },
+        SkeletonBone { name: "b", parent: .Some(0) },
+    ]
+    assert problem(loop_bones) == .Some(RigError.BadParent { name: "a" })
+
+    // A control bone name is refused.
+    let ctrl_bone: Vec<SkeletonBone> = [SkeletonBone { name: "CTRL_x" }]
+    assert problem(ctrl_bone) == .Some(RigError.HasRig { name: "CTRL_x" })
+
+    // A mechanism bone name is refused.
+    let mch_bone: Vec<SkeletonBone> = [SkeletonBone { name: "MCH_x" }]
+    assert problem(mch_bone) == .Some(RigError.HasRig { name: "MCH_x" })
+}
+
+test "bones are found by the first name that is there" {
+    // Hand.L is first in the bones, but SPINE is the first requested name that exists.
+    let bones: Vec<SkeletonBone> = [
+        SkeletonBone { name: "Hand.L" },
+        SkeletonBone { name: "Spine" },
+    ]
+    let skeleton: Skeleton = Skeleton { bones }
+    let names: [str] = ["SPINE", "HAND.L"]
+
+    // find must ignore capitals and take the first listed name that exists.
+    assert skeleton.find(names) == .Some(1)
+
+    // A name that is not there is skipped, and the next name still ignores capitals.
+    let missing_first: [str] = ["missing", "hand.l"]
+    assert skeleton.find(missing_first) == .Some(0)
+
+    // find returns none when none of the listed names is there.
+    let absent_names: [str] = ["foot", "head"]
+    assert skeleton.find(absent_names) == .None
+}
+
+test "a skeleton knows its tree" {
+    // root has left and right, and left has a leaf.
+    let bones: Vec<SkeletonBone> = [
+        SkeletonBone { name: "root" },
+        SkeletonBone { name: "left", parent: .Some(0) },
+        SkeletonBone { name: "right", parent: .Some(0) },
+        SkeletonBone { name: "leaf", parent: .Some(1) },
+    ]
+    let skeleton: Skeleton = Skeleton { bones }
+
+    // depth counts the bones above a bone.
+    assert skeleton.depth(0) == 0
+    assert skeleton.depth(1) == 1
+    assert skeleton.depth(3) == 2
+
+    // children lists the bones that hang from a bone, in list order.
+    let root_children: Vec<u64> = [1, 2]
+    assert skeleton.children(0) == root_children
+    let left_children: Vec<u64> = [3]
+    assert skeleton.children(1) == left_children
+
+    // A bone with no children gives an empty list.
+    let no_children: Vec<u64> = []
+    assert skeleton.children(3) == no_children
+}
