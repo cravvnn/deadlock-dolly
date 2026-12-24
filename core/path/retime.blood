@@ -1,0 +1,88 @@
+namespace dolly_core
+
+/// retimed returns the shot played at another tick rate, with every time scaled so that it stays on the same replay tick.
+/// It fails when a scaled time, slope or blend is out of range.
+pub fn ShotPath.retimed(shot: ShotPath, tick_rate: f64) -> ShotPath fails { PathError } {
+    // Find the scale.
+    check_rate(tick_rate)?
+    check_number(shot.tick_rate, "Tick rate")?
+    let factor = shot.tick_rate / tick_rate
+    if !factor.is_finite() || factor <= 0.0 { fail refused("This shot's current tick rate is invalid; set Ticks/second manually.") }
+    shot.validate()?
+
+    // Scale the keys, the cuts and the value tracks.
+    let next = shot.clone()
+    next.tick_rate = tick_rate
+    for camera in mut next.cameras {
+        let fault: Option<u64> = if camera.id == shot.active { .None } else { .Some(camera.id) }
+        for i in 0..camera.keys.len() { camera.keys[i] = retimed_key(camera.keys[i], factor, i, fault)? }
+    }
+    next.cuts = retimed_cuts(shot.cuts, factor)
+    for track in mut next.values {
+        for i in 0..track.keys.len() { track.keys[i].time = track.keys[i].time * factor }
+    }
+
+    // The result must still be a valid shot.
+    next.validate()?
+    next
+}
+
+/// retimed_key scales a key's time, slopes and source blend. `index` and `camera` name it in the error.
+priv fn retimed_key(key: CameraKey, factor: f64, index: u64, camera: Option<u64>) -> CameraKey fails { PathError } {
+    // The source blend must stay within its limit.
+    let source_blend = key.source_blend * factor
+    if source_blend > SOURCE_BLEND_MAX {
+        let number = if index < 9 { "0${index + 1}" } else { "${index + 1}" }
+        let length = std.text.fmt_f64_fixed_ties_even(source_blend, 1)
+        let message = "Retiming would stretch camera $number's source blend to $length s, past the 10 s limit. Shorten that blend first."
+        fail PathError { message, camera }
+    }
+
+    // A longer path passes each key more slowly.
+    let next = CameraKey { time: key.time * factor, source_blend, ..key.clone() }
+    for axis in PATH_AXES { next = next.with_tangent(axis, retimed_tangent(key.tangent(axis), factor, camera)?) }
+    next
+}
+
+/// retimed_tangent scales authored slopes and fails when one overflows.
+priv fn retimed_tangent(tangent: KeyTangent, factor: f64, camera: Option<u64>) -> KeyTangent fails { PathError } {
+    let next = match tangent {
+        .Auto | .Flat => tangent,
+        .Linked { slope } => KeyTangent.Linked { slope: slope / factor },
+        .Broken { incoming, outgoing } => KeyTangent.Broken { incoming: incoming / factor, outgoing: outgoing / factor },
+    }
+    try { check_tangent(next, "Retimed camera tangent")? } catch { PathError { message, .. } => { fail PathError { message, camera } } }
+    next
+}
+
+/// retimed_cuts scales the cuts and rounds them to 0.1 ms, trimming a cut that rounding pushed into the next.
+priv fn retimed_cuts(cuts: [PathCut], factor: f64) -> Vec<PathCut> {
+    // Scale and round.
+    let next: Vec<PathCut> = []
+    for cut in cuts {
+        let length = greater(PATH_CUT_MIN, four_decimals(cut.length * factor))
+        next.push(PathCut { start: four_decimals(cut.start * factor), length, blend: four_decimals(cut.blend * factor), ..cut })
+    }
+
+    // Keep the order, then fit each blend into its cut.
+    for i in 1..next.len() {
+        if next[i].start < next[i - 1].end() { next[i - 1].length = four_decimals(next[i].start - next[i - 1].start) }
+    }
+    for cut in mut next {
+        cut.blend = lesser(lesser(cut.blend, PATH_BLEND_MAX), cut.length)
+        if cut.blend == 0.0 { cut.ease = .Smooth }
+    }
+    next
+}
+
+/// retimed_speed scales the times of a speed curve and drops a key that lands too close to the one before it.
+/// Pass the shot's old tick rate divided by its new one as `factor`.
+pub fn retimed_speed(curve: dolly_core.speed.SpeedCurve, factor: f64) -> dolly_core.speed.SpeedCurve fails { dolly_core.speed.SpeedError } {
+    let keys: Vec<dolly_core.speed.SpeedKey> = []
+    for key in curve.keys_view() {
+        let time_s = lesser(dolly_core.speed.TIME_LIMIT, four_decimals(key.time_s * factor))
+        let is_crowded = keys.len() > 0 && time_s < keys[keys.len() - 1].time_s + dolly_core.speed.KEY_GAP - CUT_SLACK
+        if !is_crowded { keys.push(dolly_core.speed.SpeedKey { time_s, ..key }) }
+    }
+    dolly_core.speed.SpeedCurve.from_keys(move keys)?
+}

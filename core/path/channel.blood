@@ -1,0 +1,116 @@
+namespace dolly_core
+
+/// ChannelCurve is the shape of a channel between its joints.
+@derive(Eq)
+priv enum ChannelCurve {
+    /// Steps holds each value until the next joint.
+    Steps,
+    /// Lines joins the values with straight lines.
+    Lines,
+    /// Hermite joins the values with cubic pieces.
+    Hermite {
+        /// incoming holds the slope on arrival at each joint.
+        incoming: Vec<f64>,
+        /// outgoing holds the slope on departure from each joint.
+        outgoing: Vec<f64>,
+        /// is_clamped keeps each piece between its end values.
+        is_clamped: bool,
+    },
+}
+
+/// EasedKeys holds the key intervals that an ease shapes instead of the curve.
+@derive(Eq)
+priv struct EasedKeys {
+    /// times holds the key times in seconds.
+    times: Vec<f64>,
+    /// values holds the channel's value at each key.
+    values: Vec<f64>,
+    /// eases holds the ease from each key to the next, if any.
+    eases: Vec<Option<KeyEase>>,
+    /// is_clamped keeps an ease that overshoots between the key values.
+    is_clamped: bool,
+}
+
+/// PathChannel is one number of the camera over time. It has at least one joint.
+@derive(Eq)
+pub struct PathChannel {
+    /// times holds the joint times in seconds.
+    priv times: Vec<f64>,
+    /// values holds the value at each joint.
+    priv values: Vec<f64>,
+    /// curve is the shape between joints.
+    priv curve: ChannelCurve,
+    /// eased holds the intervals with an ease, if there are any.
+    priv eased: Option<EasedKeys> = .None,
+}
+
+/// constant_channel returns a channel that never changes.
+priv fn constant_channel(value: f64) -> PathChannel { PathChannel { times: [0.0], values: [value], curve: ChannelCurve.Steps } }
+
+/// curved_channel returns a channel with automatic slopes. It draws lines between two keys and where the slopes do not exist.
+priv fn curved_channel(move times: Vec<f64>, move values: Vec<f64>, rule: SlopeRule) -> PathChannel {
+    let slopes: Option<Vec<f64>> = if times.len() > 2 { auto_slopes(times, values, rule) } else { .None }
+    let .Some(found) = move slopes else { return PathChannel { times: move times, values: move values, curve: ChannelCurve.Lines } }
+    let curve = ChannelCurve.Hermite { incoming: found.clone(), outgoing: found.clone(), is_clamped: rule == .Monotone }
+    PathChannel { times: move times, values: move values, curve: move curve }
+}
+
+/// at returns the value at a time and holds the end values outside the joints.
+pub fn PathChannel.at(c: PathChannel, time: f64) -> f64 {
+    // An ease takes over its whole interval.
+    if c.eased is .Some(eased) {
+        if eased.at(time) is .Some(value) { return value }
+    }
+
+    // Hold the ends.
+    let last = c.times.len() - 1
+    if last == 0 || time <= c.times[0] { return c.values[0] }
+    if time >= c.times[last] { return c.values[last] }
+
+    // Find the piece that covers the time.
+    let i = interval_at(c.times, time, last - 1)
+    let near = c.values[i]
+    let far = c.values[i + 1]
+    let span = c.times[i + 1] - c.times[i]
+    let u = (time - c.times[i]) / span
+    let line = (1.0 - u) * near + u * far
+
+    // Follow its curve, or the line where the curve overflows.
+    match c.curve {
+        .Steps => near,
+        .Lines => line,
+        .Hermite { incoming, outgoing, is_clamped } => {
+            let value = blend(value_weights(u), near, far, outgoing[i], incoming[i + 1], span)
+            if !value.is_finite() { return line }
+            if is_clamped { bound(value, lesser(near, far), greater(near, far)) } else { value }
+        },
+    }
+}
+
+/// at returns the eased value at a time, or none where no ease applies.
+priv fn EasedKeys.at(e: EasedKeys, time: f64) -> Option<f64> {
+    // Find the key interval and its ease.
+    let last = e.times.len() - 1
+    if time <= e.times[0] || time >= e.times[last] { return .None }
+    let i = interval_at(e.times, time, last - 1)
+    let .Some(ease) = e.eases[i] else { return .None }
+
+    // Move from one key value to the next.
+    let progress = ease.progress((time - e.times[i]) / (e.times[i + 1] - e.times[i]))
+    let share = if e.is_clamped { bound(progress, 0.0, 1.0) } else { progress }
+    .Some(e.values[i] + (e.values[i + 1] - e.values[i]) * share)
+}
+
+/// joint_slopes returns the incoming and outgoing slope at a joint, and zero for a slope that overflows.
+priv fn joint_slopes(c: PathChannel, joint: u64) -> (f64, f64) {
+    if c.curve is .Hermite { incoming, outgoing, .. } { return (incoming[joint], outgoing[joint]) }
+    let last = c.times.len() - 1
+    if last == 0 { return (0.0, 0.0) }
+    (c.line_slope(if joint == 0 { 0 } else { joint - 1 }), c.line_slope(std.num.min(joint, last - 1)))
+}
+
+/// line_slope returns the slope of the line after joint `i`, or zero when it overflows.
+priv fn PathChannel.line_slope(c: PathChannel, i: u64) -> f64 {
+    let slope = (c.values[i + 1] - c.values[i]) / (c.times[i + 1] - c.times[i])
+    if slope.is_finite() { slope } else { 0.0 }
+}

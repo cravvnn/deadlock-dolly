@@ -1,0 +1,254 @@
+namespace dolly_core
+
+/// CUT_HOLD is how long before a cut the outgoing camera's last value is read, in seconds.
+priv const CUT_HOLD: f64 = 1e-6
+
+/// CutSpan is a stretch of shot time that plays one camera.
+@derive(Copy, Eq)
+pub struct CutSpan {
+    /// begin is the first shot time in seconds.
+    pub begin: f64,
+    /// end is the shot time at which the next span begins. The last span plays on past it.
+    pub end: f64,
+    /// camera is the id of the camera that plays.
+    pub camera: u64,
+    /// offset is added to the shot time to get the camera's own time.
+    pub offset: f64,
+}
+
+/// CutBlend is a blend from the previous span's camera at the start of a span.
+@derive(Copy, Eq)
+pub struct CutBlend {
+    /// span is the index of the span that blends in.
+    pub span: u64,
+    /// begin is the first shot time of the blend in seconds.
+    pub begin: f64,
+    /// end is the shot time at which the span's own camera takes over.
+    pub end: f64,
+    /// ease shapes the blend.
+    pub ease: CutEase,
+    /// camera is the id of the outgoing camera, which keeps moving during the blend.
+    pub camera: u64,
+    /// offset is added to the shot time to get the outgoing camera's own time.
+    pub offset: f64,
+}
+
+/// CompiledCamera is one camera that the shot plays.
+@derive(Eq)
+priv struct CompiledCamera {
+    /// id is the camera's number.
+    id: u64,
+    /// curves holds its motion.
+    curves: PathCurves,
+}
+
+/// ShotPlayback is a checked shot that is ready to sample. It does not follow later changes to the shot.
+@derive(Eq)
+pub struct ShotPlayback {
+    /// cameras holds every camera that plays. Without cuts it is the active one alone.
+    priv cameras: Vec<CompiledCamera>,
+    /// spans holds the stretches in time order, or nothing without cuts.
+    priv spans: Vec<CutSpan>,
+    /// blends holds the blends in time order.
+    priv blends: Vec<CutBlend>,
+    /// turns holds how many full turns each blend takes off the outgoing yaw and roll.
+    priv turns: Vec<(f64, f64)>,
+}
+
+/// compile checks the shot and returns its playback. It fails when no camera has a key to play.
+/// The work grows with the number of keys, so keep the result until the shot changes.
+pub fn ShotPath.compile(shot: ShotPath) -> ShotPlayback fails { PathError } {
+    // Without cuts only the active camera plays.
+    shot.validate()?
+    let playback = ShotPlayback { cameras: [], spans: shot.cut_spans(), blends: [], turns: [] }
+    let ids: Vec<u64> = if shot.cuts.len() == 0 { [shot.active] } else { [span.camera for span in playback.spans] }
+    for id in ids {
+        if playback.find_camera(id).is_none() {
+            let path = shot.path_of(id)
+            if path.keys.len() == 0 { fail no_keys() }
+            playback.cameras.push(CompiledCamera { id, curves: build_curves(path) })
+        }
+    }
+    if playback.cameras.len() == 0 { fail no_keys() }
+
+    // When any camera sets a lens scale, the others play the default.
+    if shot.cuts.len() > 0 && shot.has_lens_scale() {
+        for camera in mut playback.cameras {
+            if camera.curves.lens_scale.is_none() { camera.curves.lens_scale = .Some(constant_channel(DEFAULT_LENS_SCALE)) }
+        }
+    }
+
+    // Fix the turns at the start of each blend, so that the angles cannot jump during it.
+    for b in shot.cut_blends(playback.spans) {
+        let from = playback.camera_pose(b.camera, b.begin + b.offset)
+        let to = playback.camera_pose(playback.spans[b.span].camera, b.begin + playback.spans[b.span].offset)
+        playback.blends.push(b)
+        playback.turns.push((full_turns(from.yaw - to.yaw), full_turns(from.roll - to.roll)))
+    }
+    playback
+}
+
+/// full_turns returns how many full turns lie nearest to an angle.
+priv fn full_turns(angle: f64) -> f64 { ((angle + 180.0) / 360.0).floor() }
+
+/// has_lens_scale says whether any camera sets a lens scale.
+priv fn ShotPath.has_lens_scale(shot: ShotPath) -> bool {
+    for camera in shot.cameras {
+        for key in camera.keys {
+            if key.lens_scale.is_some() { return true }
+        }
+    }
+    false
+}
+
+/// cut_at returns the cut that covers a shot time.
+priv fn ShotPath.cut_at(shot: ShotPath, time: f64) -> Option<PathCut> {
+    let found: Option<PathCut> = .None
+    for cut in shot.cuts {
+        if cut.start <= time { found = .Some(cut) }
+    }
+    if found is .Some(cut) && time <= cut.end() + CUT_SLACK { found } else { .None }
+}
+
+/// cut_spans returns the stretches of a valid shot from 0 to its duration. A shot without cuts or keys has none.
+/// Neighbouring stretches join only when they play one camera at one offset.
+priv fn ShotPath.cut_spans(shot: ShotPath) -> Vec<CutSpan> {
+    // Collect the times at which the camera can change.
+    if shot.cuts.len() == 0 { return [] }
+    let end = shot.duration()
+    let edges: Vec<f64> = [0.0, end]
+    for cut in shot.cuts {
+        for time in [cut.start, cut.end()] {
+            if time >= 0.0 && time <= end { edges.push(time) }
+        }
+    }
+    edges.sort()
+
+    // Give each stretch its camera and skip those too short to show.
+    let spans: Vec<CutSpan> = []
+    for i in 1..edges.len() {
+        let begin = edges[i - 1]
+        let finish = edges[i]
+        if finish - begin <= 4.0 * CUT_HOLD { continue }
+        let cut = shot.cut_at((begin + finish) / 2.0)
+        let wanted = if cut is .Some(c) { c.camera } else { 0 }
+        let .Some(camera) = playable_camera(shot, wanted) else { continue }
+        let offset = if cut is .Some(c) { shot.path_of(camera).keys[0].time - c.start } else { 0.0 }
+        push_span(mut spans, CutSpan { begin, end: finish, camera, offset })
+    }
+    spans
+}
+
+/// push_span adds a stretch and closes any gap before it.
+priv fn push_span(mut spans: Vec<CutSpan>, span: CutSpan) {
+    // The first stretch starts with the shot.
+    if spans.len() == 0 {
+        spans.push(CutSpan { begin: 0.0, ..span })
+        return
+    }
+
+    // Extend the previous one when nothing changes.
+    let at = spans.len() - 1
+    let previous = spans[at]
+    if previous.camera == span.camera && previous.offset == span.offset {
+        spans[at] = CutSpan { end: span.end, ..previous }
+        return
+    }
+    spans[at] = CutSpan { end: span.begin, ..previous }
+    spans.push(span)
+}
+
+/// cut_blends returns the blends that play. A cut stays instant at the start of the shot, when it joins the previous span,
+/// and when either camera follows a player.
+priv fn ShotPath.cut_blends(shot: ShotPath, spans: [CutSpan]) -> Vec<CutBlend> {
+    let blends: Vec<CutBlend> = []
+    for i in 1..spans.len() {
+        for cut in shot.cuts {
+            // The span must start exactly at a cut that blends.
+            if cut.start != spans[i].begin || cut.blend <= 0.0 { continue }
+            let from = spans[i - 1]
+            let end = cut.start + lesser(cut.blend, cut.length)
+            if end - cut.start <= 4.0 * CUT_HOLD || shot.follows_player(from.camera) || shot.follows_player(spans[i].camera) { continue }
+            blends.push(CutBlend { span: i, begin: cut.start, end, ease: cut.ease, camera: from.camera, offset: from.offset })
+        }
+    }
+    blends
+}
+
+/// follows_player says whether any key of a camera is attached.
+priv fn ShotPath.follows_player(shot: ShotPath, id: u64) -> bool {
+    for key in shot.path_of(id).keys {
+        if key.is_attached { return true }
+    }
+    false
+}
+
+/// spans_view returns the stretches in time order, or nothing for a shot without cuts.
+pub fn ShotPlayback.spans_view(p: ShotPlayback) -> [CutSpan] { p.spans.view_of() }
+
+/// blends_view returns the blends in time order.
+pub fn ShotPlayback.blends_view(p: ShotPlayback) -> [CutBlend] { p.blends.view_of() }
+
+/// find_camera returns where a camera is in the list.
+priv fn ShotPlayback.find_camera(p: ShotPlayback, id: u64) -> Option<u64> {
+    for i in 0..p.cameras.len() {
+        if p.cameras[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+/// camera_pose returns the pose of a camera that plays at the camera's own time.
+priv fn ShotPlayback.camera_pose(p: ShotPlayback, id: u64, time: f64) -> CameraPose { p.cameras[p.find_camera(id) ?? 0].curves.pose(time) }
+
+/// span_at returns the index of the span that plays at a shot time, and the time held just short of the next span.
+priv fn ShotPlayback.span_at(p: ShotPlayback, time: f64) -> (u64, f64) requires p.spans.len() > 0 {
+    let last = p.spans.len() - 1
+    let begins: Vec<f64> = [span.begin for span in p.spans]
+    let i = interval_at(begins, time, last)
+    if i < last && time > p.spans[i].end - CUT_HOLD { (i, p.spans[i].end - CUT_HOLD) } else { (i, time) }
+}
+
+/// locate returns the id of the camera that plays at a shot time, and the camera's own time.
+pub fn ShotPlayback.locate(p: ShotPlayback, time: f64) -> (u64, f64) {
+    if p.spans.len() == 0 { return (p.cameras[0].id, time) }
+    let (i, held) = p.span_at(time)
+    (p.spans[i].camera, held + p.spans[i].offset)
+}
+
+/// pose returns the camera at a finite shot time. The same time always gives the same pose, whatever was sampled before.
+/// Each call searches the spans, then the keys of each channel, once per camera in view.
+pub fn ShotPlayback.pose(p: ShotPlayback, time: f64) -> CameraPose {
+    // Outside a blend one camera plays.
+    if p.spans.len() == 0 { return p.cameras[0].curves.pose(time) }
+    let (i, held) = p.span_at(time)
+    let incoming = p.camera_pose(p.spans[i].camera, held + p.spans[i].offset)
+    for at in 0..p.blends.len() {
+        let b = p.blends[at]
+        if b.span == i && held >= b.begin && held < b.end {
+            // Both cameras keep moving while one gives way to the other.
+            let outgoing = p.camera_pose(b.camera, held + b.offset)
+            return mix_poses(outgoing, incoming, p.turns[at], b.ease.weight((held - b.begin) / (b.end - b.begin)))
+        }
+    }
+    incoming
+}
+
+/// mix_poses moves from one pose to another by `share`, after taking full `turns` off the first one's yaw and roll.
+priv fn mix_poses(from: CameraPose, to: CameraPose, turns: (f64, f64), share: f64) -> CameraPose {
+    CameraPose {
+        position: Vec3 {
+            x: toward(from.position.x, to.position.x, share),
+            y: toward(from.position.y, to.position.y, share),
+            z: toward(from.position.z, to.position.z, share),
+        },
+        pitch: toward(from.pitch, to.pitch, share),
+        yaw: toward(from.yaw - 360.0 * turns.0, to.yaw, share),
+        roll: toward(from.roll - 360.0 * turns.1, to.roll, share),
+        fov: toward(from.fov, to.fov, share),
+        aspect_ratio: toward(from.aspect_ratio, to.aspect_ratio, share),
+        lens_scale: if from.lens_scale is .Some(a) && to.lens_scale is .Some(b) { .Some(toward(a, b, share)) } else { .None },
+    }
+}
+
+/// toward moves from `a` to `b` by `share`.
+priv fn toward(a: f64, b: f64, share: f64) -> f64 { a + share * (b - a) }

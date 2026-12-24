@@ -1,0 +1,52 @@
+namespace dolly_core
+
+/// PATH_CUT_MIN is the shortest cut in seconds.
+pub const PATH_CUT_MIN: f64 = 0.05
+/// PATH_CUT_LIMIT is the latest shot time in seconds that a cut reaches.
+pub const PATH_CUT_LIMIT: f64 = 86400.0
+/// PATH_BLEND_MAX is the longest blend into a cut in seconds.
+pub const PATH_BLEND_MAX: f64 = 5.0
+/// CUT_SLACK forgives rounding when cut times are compared.
+priv const CUT_SLACK: f64 = 1e-9
+
+/// CutEase shapes the blend into a cut.
+@derive(Copy, Eq)
+pub enum CutEase {
+    /// Linear blends at a constant rate.
+    Linear,
+    /// Smooth starts and ends slowly.
+    Smooth,
+    /// EaseIn starts slowly.
+    EaseIn,
+    /// EaseOut ends slowly.
+    EaseOut,
+}
+
+/// weight returns the incoming camera's share after a part of the blend, both from 0 to 1.
+pub fn CutEase.weight(ease: CutEase, part: f64) -> f64 {
+    let u = bound(part, 0.0, 1.0)
+    match ease {
+        .Linear => u,
+        .Smooth => u * u * (3.0 - 2.0 * u),
+        .EaseIn => u * u,
+        .EaseOut => 1.0 - (1.0 - u) * (1.0 - u),
+    }
+}
+
+/// PathCut is a strip of shot time that shows one camera from that camera's first key.
+@derive(Copy, Eq)
+pub struct PathCut {
+    /// camera is the id of the camera to show.
+    pub camera: u64,
+    /// start is the shot time in seconds at which the cut starts.
+    pub start: f64,
+    /// length is how long the cut lasts, in seconds.
+    pub length: f64,
+    /// blend is the time in seconds to blend in, or zero for an instant cut.
+    pub blend: f64 = 0.0,
+    /// ease shapes the blend.
+    pub ease: CutEase = CutEase.Smooth,
+}
+
+/// end returns the shot time at which the cut ends.
+pub fn PathCut.end(cut: PathCut) -> f64 { cut.start + cut.length }

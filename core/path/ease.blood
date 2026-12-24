@@ -1,0 +1,178 @@
+namespace dolly_core
+
+/// EASE_GRID is the number of steps from 0 to 1 on the grid that the native path stores handles on.
+priv const EASE_GRID: f64 = 127.0
+/// EASE_SOLVED is how close in time the ease solver has to come.
+priv const EASE_SOLVED: f64 = 1e-9
+/// HANDLES_BIT marks an ease word that holds handles.
+priv const HANDLES_BIT: u32 = 0x80000000
+/// PRESET_BIT marks an ease word that holds a preset number.
+priv const PRESET_BIT: u32 = 0x40000000
+/// WORD_KIND masks the bits that tell the kinds of ease word apart.
+priv const WORD_KIND: u32 = 0xC0000000
+
+/// EaseHandles shape a cubic curve from (0, 0) to (1, 1), with time across and progress up.
+/// They sit on the grid of the native path, so the editor shows what the game plays.
+@derive(Copy, Eq)
+pub struct EaseHandles {
+    /// x1 is the time of the first handle in grid steps, from 0 to 127.
+    priv x1: u32,
+    /// y1 is the progress of the first handle in grid steps above -64, from 1 to 254.
+    priv y1: u32,
+    /// x2 is the time of the second handle.
+    priv x2: u32,
+    /// y2 is the progress of the second handle.
+    priv y2: u32,
+}
+
+/// LINEAR_HANDLES draw a straight line.
+pub const LINEAR_HANDLES: EaseHandles = EaseHandles { x1: 42, y1: 106, x2: 85, y2: 149 }
+/// SMOOTH_HANDLES leave one key slowly and reach the next slowly.
+pub const SMOOTH_HANDLES: EaseHandles = EaseHandles { x1: 42, y1: 64, x2: 85, y2: 191 }
+
+/// KeyEase says how the camera moves from one key to the next. It replaces the path's interpolation there on every channel.
+@derive(Copy, Eq)
+pub enum KeyEase {
+    /// Linear moves at a constant speed.
+    Linear,
+    /// Smooth follows SMOOTH_HANDLES.
+    Smooth,
+    /// Step holds the key until the next one.
+    Step,
+    /// Custom follows handles that the user placed.
+    Custom(EaseHandles),
+}
+
+/// of returns the handles [x1, y1, x2, y2] on the grid.
+/// It fails when a time is outside 0 to 1 or a progress is outside -0.5 to 1.5.
+pub fn EaseHandles.of(handles: [f64; 4]) -> EaseHandles fails { PathError } {
+    // Refuse handles that the grid cannot hold.
+    for at in 0..4 {
+        check_number(handles[at], "Camera ease handles")?
+        let low = if at % 2 == 0 { 0.0 } else { -0.5 }
+        if handles[at] < low || handles[at] > 1.0 - low { fail refused("Camera ease handles must stay within x 0..1 and y -0.5..1.5") }
+    }
+
+    // Move the rest to the nearest step.
+    EaseHandles { x1: time_step(handles[0]), y1: progress_step(handles[1]), x2: time_step(handles[2]), y2: progress_step(handles[3]) }
+}
+
+/// time_step returns the grid step nearest to a time from 0 to 1.
+priv fn time_step(x: f64) -> u32 { (x * EASE_GRID + 0.5).floor().to_u32() }
+
+/// progress_step returns the grid step nearest to a progress from -0.5 to 1.5.
+priv fn progress_step(y: f64) -> u32 { bound((y * EASE_GRID + 64.5).floor(), 1.0, 254.0).to_u32() }
+
+/// exact returns [x1, y1, x2, y2] where the grid places them.
+priv fn EaseHandles.exact(h: EaseHandles) -> [f64; 4] {
+    [h.x1.to_f64() / EASE_GRID, (h.y1.to_f64() - 64.0) / EASE_GRID, h.x2.to_f64() / EASE_GRID, (h.y2.to_f64() - 64.0) / EASE_GRID]
+}
+
+/// saved returns [x1, y1, x2, y2] with the four decimals that a project stores. EaseHandles.of reads them back unchanged.
+pub fn EaseHandles.saved(h: EaseHandles) -> [f64; 4] {
+    let out = h.exact()
+    for at in 0..4 { out[at] = four_decimals(out[at]) }
+    out
+}
+
+/// progress returns how much of the move is done after a part of its time from 0 to 1. The result may overshoot.
+pub fn EaseHandles.progress(h: EaseHandles, part: f64) -> f64 {
+    if !part.is_finite() { return 0.0 }
+    let u = bound(part, 0.0, 1.0)
+    let at = h.exact()
+    ease_height(at[1], at[3], ease_newton(at[0], at[2], u) ?? ease_bisect(at[0], at[2], u))
+}
+
+/// progress returns how much of the move is done after a part of its time from 0 to 1. Only custom handles overshoot.
+pub fn KeyEase.progress(ease: KeyEase, part: f64) -> f64 {
+    let u = if part.is_finite() { bound(part, 0.0, 1.0) } else { 0.0 }
+    match ease {
+        .Linear => u,
+        .Smooth => SMOOTH_HANDLES.progress(u),
+        .Step => if u >= 1.0 { 1.0 } else { 0.0 },
+        .Custom(handles) => handles.progress(u),
+    }
+}
+
+/// shown_handles returns the handles an editor draws for a key's ease.
+/// `plays_linear` says how the key moves when it has no ease; see CameraPath.plays_linear.
+pub fn shown_handles(ease: Option<KeyEase>, plays_linear: bool) -> EaseHandles {
+    match ease {
+        .Some(.Custom(handles)) => handles,
+        .Some(.Linear) => LINEAR_HANDLES,
+        .Some(_) => SMOOTH_HANDLES,
+        .None => if plays_linear { LINEAR_HANDLES } else { SMOOTH_HANDLES },
+    }
+}
+
+/// ease_word returns the word that the viewer stores for a key's ease, which is 0 for a key without one.
+pub fn ease_word(ease: Option<KeyEase>) -> u32 {
+    match ease {
+        .None => 0,
+        .Some(.Linear) => PRESET_BIT,
+        .Some(.Smooth) => PRESET_BIT | 1,
+        .Some(.Step) => PRESET_BIT | 2,
+        .Some(.Custom(h)) => HANDLES_BIT | h.x1 | h.y1 << 7 | h.x2 << 15 | h.y2 << 22,
+    }
+}
+
+/// ease_from_word reads a word that ease_word wrote and fails on any other preset.
+pub fn ease_from_word(word: u32) -> Option<KeyEase> fails { PathError } {
+    // Handles off the end of the grid move to its last step.
+    if word & WORD_KIND == HANDLES_BIT {
+        let y1 = std.num.clamp(word >> 7 & 0xFF, 1u32, 254)
+        let y2 = std.num.clamp(word >> 22 & 0xFF, 1u32, 254)
+        return .Some(.Custom(EaseHandles { x1: word & 0x7F, y1, x2: word >> 15 & 0x7F, y2 }))
+    }
+
+    // The other words name a preset or none.
+    if word == 0 { return .None }
+    if word == PRESET_BIT { return .Some(.Linear) }
+    if word == PRESET_BIT | 1 { return .Some(.Smooth) }
+    if word == PRESET_BIT | 2 { return .Some(.Step) }
+    fail refused("The camera ease is invalid")
+}
+
+/// ease_height returns one coordinate of the curve with these two handle values at parameter `t`.
+priv fn ease_height(p1: f64, p2: f64, t: f64) -> f64 {
+    let v = 1.0 - t
+    3.0 * v * v * t * p1 + 3.0 * v * t * t * p2 + t * t * t
+}
+
+/// ease_slope returns the derivative of that coordinate.
+priv fn ease_slope(p1: f64, p2: f64, t: f64) -> f64 {
+    let v = 1.0 - t
+    3.0 * v * v * p1 + 6.0 * v * t * (p2 - p1) + 3.0 * t * t * (1.0 - p2)
+}
+
+/// ease_newton returns the parameter at which the curve reaches time `u`.
+/// It returns none when the curve is too flat, a step leaves it, or eight steps are not enough.
+priv fn ease_newton(x1: f64, x2: f64, u: f64) -> Option<f64> {
+    let t = u
+    for _ in 0..8 {
+        let error = ease_height(x1, x2, t) - u
+        if error.abs() < EASE_SOLVED { return .Some(t) }
+        let slope = ease_slope(x1, x2, t)
+        if slope.abs() < 1e-6 { return .None }
+        t -= error / slope
+        if t < 0.0 || t > 1.0 { return .None }
+    }
+    .None
+}
+
+/// ease_bisect returns the parameter at which the curve reaches time `u` by halving the interval up to 60 times.
+priv fn ease_bisect(x1: f64, x2: f64, u: f64) -> f64 {
+    // Start at the time itself, as the native player does.
+    let low = 0.0
+    let high = 1.0
+    let t = u
+
+    // Keep the half that contains the crossing.
+    for _ in 0..60 {
+        let x = ease_height(x1, x2, t)
+        if (x - u).abs() < EASE_SOLVED { break }
+        if x < u { low = t } else { high = t }
+        t = 0.5 * (low + high)
+    }
+    t
+}

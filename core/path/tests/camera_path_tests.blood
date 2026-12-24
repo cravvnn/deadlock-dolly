@@ -1,0 +1,263 @@
+namespace dolly_core
+
+test "linear interpolation matches the references" {
+    // Compile the turning path with linear interpolation.
+    let path = CameraPath { keys: turning_keys(), style: PathStyle { interpolation: .Linear } }
+    let curves = path.compile()?
+
+    // The poses match the reference values at three times.
+    expect_all("linear 0.5", pose_numbers(curves.pose(0.5)), [
+        50.0, -7.5, 105.0, -2.5, 180.0, 10.0, 65.0, 1.8441666666666667,
+    ])
+    expect_all("linear 1.7", pose_numbers(curves.pose(1.7)), [
+        72.0, 17.33333333333333, 100.66666666666667, 12.0, 255.33333333333331, 6.000000000000002, 60.66666666666667, 1.9448296296296297,
+    ])
+    expect_all("linear 3.25", pose_numbers(curves.pose(3.25)), [
+        170.0, 70.0, 115.0, 10.0, 395.0, -5.0, 65.0, 1.5625,
+    ])
+}
+
+test "smooth interpolation matches the references" {
+    // Compile the turning path with smooth interpolation.
+    let path = CameraPath { keys: turning_keys(), style: PathStyle { interpolation: .Smooth } }
+    let curves = path.compile()?
+
+    // The poses match the reference values at three times.
+    expect_all("smooth 0.5", pose_numbers(curves.pose(0.5)), [
+        60.5, -13.375, 106.75, -1.8952702702702702, 176.05263157894737, 14.5, 67.41666666666666, 1.8441666666666667,
+    ])
+    expect_all("smooth 1.7", pose_numbers(curves.pose(1.7)), [
+        64.5665185185185, 14.578962962962962, 98.45985185185184, 14.172732732732733, 243.63959858493968, 6.497777777777779,
+        60.998518518518516, 1.9448296296296297,
+    ])
+    expect_all("smooth 3.25", pose_numbers(curves.pose(3.25)), [
+        150.0, 73.75, 110.625, 14.6875, 396.22685185185185, -8.75, 58.125, 1.5625,
+    ])
+}
+
+test "spline interpolation matches the references" {
+    // Compile the turning path with spline interpolation.
+    let path = CameraPath { keys: turning_keys(), style: PathStyle { interpolation: .Spline } }
+    let curves = path.compile()?
+
+    // The poses match the reference values at three times.
+    expect_all("spline 0.5", pose_numbers(curves.pose(0.5)), [
+        65.67567567567568, -14.662162162162161, 107.83783783783782, -2.5675675675675675, 173.9189189189189, 13.783783783783782,
+        67.56756756756756, 1.8441666666666667,
+    ])
+    expect_all("spline 1.7", pose_numbers(curves.pose(1.7)), [
+        70.10754754754754, 10.330810810810807, 99.22266266266266, 15.076356356356357, 245.6513313313313, 8.941821821821822,
+        60.57697697697697, 1.9448296296296297,
+    ])
+    expect_all("spline 3.25", pose_numbers(curves.pose(3.25)), [
+        131.18243243243242, 79.65371621621621, 106.84121621621621, 13.319256756756758, 399.3581081081081, -10.878378378378379,
+        58.86824324324324, 1.5625,
+    ])
+}
+
+test "track interpolation matches the references" {
+    // Compile the turning path with track interpolation.
+    let path = CameraPath { keys: turning_keys(), style: PathStyle { interpolation: .Track } }
+    let curves = path.compile()?
+
+    // The poses match the reference values at three times.
+    expect_all("track 0.5", pose_numbers(curves.pose(0.5)), [
+        54.557447611887056, -12.346526881880447, 106.25421106433826, -1.8952702702702702, 176.05263157894737, 14.5,
+        67.41666666666666, 1.8441666666666667,
+    ])
+    expect_all("track 1.7", pose_numbers(curves.pose(1.7)), [
+        74.37974119452736, 11.768044725598532, 100.85804400804524, 14.172732732732733, 243.63959858493968, 6.497777777777779,
+        60.998518518518516, 1.9448296296296297,
+    ])
+    expect_all("track 3.25", pose_numbers(curves.pose(3.25)), [
+        150.18593770719843, 78.47643081530086, 110.1895444599096, 14.6875, 396.22685185185185, -8.75, 58.125, 1.5625,
+    ])
+}
+
+test "ends hold and keys are exact" {
+    // Outside its times the path holds the first and last pose.
+    let path = CameraPath { keys: turning_keys() }
+    let curves = path.compile()?
+    assert pose_numbers(curves.pose(-5.0)) == pose_numbers(curves.pose(0.0))
+
+    // The end matches the last key, and the pose at a key time is exact.
+    assert pose_numbers(curves.pose(99.0)) == pose_numbers(curves.pose(4.0))
+    expect_all("at key 1", pose_numbers(curves.pose(1.0)), [100.0, -20.0, 110.0, 5.0, 190.0, 20.0, 70.0, 2.0])
+}
+
+test "eases replace the interpolation" {
+    // Give the first two keys eases and the third custom handles that overshoot.
+    let path = CameraPath { keys: turning_keys() }
+    path.keys[0].ease = .Some(.Smooth)
+    path.keys[1].ease = .Some(.Step)
+    path.keys[2].ease = .Some(KeyEase.Custom(EaseHandles.of([0.33, -0.5, 0.67, 1.5])?))
+
+    // The eased poses match the reference values.
+    let curves = path.compile()?
+    expect_all("eased 0.25", pose_numbers(curves.pose(0.25)), [
+        15.708045376714223, 1.0729886558214443, 101.57080453767142, -7.643793193492867, 173.14160907534284,
+        3.1416090753428443, 61.57080453767142, 1.578540226883571,
+    ])
+    expect_all("eased 2.4999", pose_numbers(curves.pose(2.4999)), [
+        100.0, -20.0, 110.0, 5.0, 190.0, 20.0, 70.0, 2.0,
+    ])
+    expect_all("eased 2.7", pose_numbers(curves.pose(2.7)), [
+        19.887256211935853, 58.452865862456605, 86.13216465614151, 21.547134137543395, 319.94362810596795,
+        -10.773567068771698, 47.67929879368491, 1.8,
+    ])
+}
+
+test "authored slopes shape the path" {
+    // Author a flat tangent at the first key and linked and broken slopes at the second.
+    let path = CameraPath { keys: turning_keys(), style: PathStyle { interpolation: .Smooth } }
+    assert path.set_tangent(0, .X, .Flat)?
+    assert path.set_tangent(1, .X, .Linked { slope: 50.0 })?
+    assert path.set_tangent(1, .Y, .Broken { incoming: -30.0, outgoing: 80.0 })?
+
+    // The authored slopes shape the x and y positions at 0.5 and 1.7.
+    let curves = path.compile()?
+    let early = pose_numbers(curves.pose(0.5))
+    assert near(early[0], 43.75) && near(early[1], -6.875)
+    let late = pose_numbers(curves.pose(1.7))
+    assert near(late[0], 71.3362962962963) && near(late[1], 26.127407407407407)
+
+    // The slopes of the first key read back as flat.
+    let (incoming0, outgoing0) = path.slopes(0, .X)?
+    assert near(incoming0, 0.0) && near(outgoing0, 0.0)
+
+    // The linked slope of the second key reads back on both sides.
+    let (incoming1x, outgoing1x) = path.slopes(1, .X)?
+    assert near(incoming1x, 50.0) && near(outgoing1x, 50.0)
+
+    // The broken y slope reads back as given, and the last key shares one slope.
+    let (incoming1y, outgoing1y) = path.slopes(1, .Y)?
+    assert near(incoming1y, -30.0) && near(outgoing1y, 80.0)
+    let (incoming3, outgoing3) = path.slopes(3, .X)?
+    assert near(incoming3, 173.33333333333334) && near(outgoing3, 173.33333333333334)
+}
+
+test "set_tangent and set_ease report whether anything changed" {
+    // Setting the same tangent twice reports a change only the first time.
+    let path = CameraPath { keys: turning_keys() }
+    assert path.set_tangent(0, .X, .Flat)?
+    assert !path.set_tangent(0, .X, .Flat)?
+    assert !path.set_tangent(0, .Y, .Auto)?
+
+    // Setting an ease reports a change only when the ease changes.
+    assert path.set_ease(0, .Some(.Step))?
+    assert !path.set_ease(0, .Some(.Step))?
+    assert path.set_ease(0, .None)?
+}
+
+test "a refused slope changes nothing" {
+    // A slope that takes the curve out of the position range is refused.
+    let path = CameraPath { keys: turning_keys(), style: PathStyle { interpolation: .Smooth } }
+    let before = path.clone()
+    let refused = path_refusal(try path.set_tangent(0, .X, .Linked { slope: 1e9 }))
+    assert refused == "Authored X segment 1 leaves the supported camera position range (±1e+08 units); reduce the slopes"
+    assert path == before
+
+    // A slope that is not a finite number is refused as well.
+    let infinite = path_refusal(try path.set_tangent(0, .X, .Linked { slope: std.f64.INFINITY }))
+    assert infinite == "Camera tangent.incoming must be a finite number"
+    assert path == before
+
+    // A missing key is refused by both setters.
+    assert path_refusal(try path.set_tangent(9, .X, .Flat)) == "Choose a camera keyframe for its tangent"
+    assert path_refusal(try path.set_ease(9, .None)) == "Choose a camera keyframe for its ease"
+}
+
+test "a slope is refused by how far it carries the camera between the keys" {
+    // The camera starts and ends at zero, and swings out by 4/27 of the slope near the key that has it.
+    let path = CameraPath { keys: [sliding_key(0.0, 0.0, 0.0), sliding_key(1.0, 0.0, 0.0)] }
+    assert path.set_tangent(1, .X, .Flat)?
+    let refused = "Authored X segment 1 leaves the supported camera position range (±1e+08 units); reduce the slopes"
+    assert path_refusal(try path.set_tangent(0, .X, .Linked { slope: 7e8 })) == refused
+    assert path.set_tangent(0, .X, .Linked { slope: 6.7e8 })?
+
+    // The same holds for the slope on arrival.
+    assert path.set_tangent(0, .X, .Flat)?
+    assert path_refusal(try path.set_tangent(1, .X, .Linked { slope: -7e8 })) == refused
+    assert path.set_tangent(1, .X, .Linked { slope: -6.7e8 })?
+}
+
+test "angles turn the shorter way" {
+    // Each angle turns to the nearest equivalent of the previous one.
+    assert shortest_turns([170.0, -170.0, 0.0, 180.0, -180.0, 1e6]) == [170.0, 190.0, 360.0, 540.0, 540.0, 640.0]
+    assert shortest_turns([0.0, 180.0]) == [0.0, 180.0]
+    assert shortest_turns([0.0, -180.0]) == [0.0, -180.0]
+
+    // Unwrapped linear playback goes straight from 170 to -170.
+    let path = CameraPath { keys: turning_keys(), style: PathStyle { interpolation: .Linear, rotation: .Unwrapped } }
+    let curves = path.compile()?
+    let at = pose_numbers(curves.pose(0.5))
+    assert near(at[4], 0.0)
+}
+
+test "curve angles and lens scale" {
+    // A curve angle sets the yaw of the key.
+    let path = CameraPath { keys: turning_keys(), style: PathStyle { interpolation: .Smooth } }
+    path.keys[1].curve_yaw = .Some(200.0)
+    let curves = path.compile()?
+    let at = pose_numbers(curves.pose(1.0))
+    assert near(at[4], 200.0)
+
+    // Without a lens scale the pose has none.
+    let plain = CameraPath { keys: turning_keys() }
+    let plain_curves = plain.compile()?
+    assert plain_curves.pose(1.0).lens_scale == .None
+
+    // A lens scale on one key gives the other keys the default.
+    let scaled = CameraPath { keys: turning_keys() }
+    scaled.keys[0].lens_scale = .Some(0.25)
+    let scaled_curves = scaled.compile()?
+    assert scaled_curves.pose(0.0).lens_scale == .Some(0.25)
+    assert scaled_curves.pose(1.0).lens_scale == .Some(0.75)
+}
+
+test "bad keys are refused" {
+    // A path without any keys is refused.
+    let empty = CameraPath {}
+    assert path_refusal(try empty.compile()) == "Add a camera keyframe before evaluating the shot"
+
+    // A field of view above the maximum is refused.
+    let fov = CameraPath { keys: turning_keys() }
+    fov.keys[1].fov = 200.0
+    assert path_refusal(try fov.compile()) == "Camera keyframe 1.fov must be between 1 and 179 degrees"
+
+    // An aspect ratio below the minimum is refused.
+    let aspect = CameraPath { keys: turning_keys() }
+    aspect.keys[2].aspect_ratio = 0.0
+    let aspect_message = "Camera keyframe 2.aspect_ratio must be between 0.5 and 4; use the shot's standard aspect ratio instead of automatic 0"
+    assert path_refusal(try aspect.compile()) == aspect_message
+
+    // A lens scale of zero is refused.
+    let lens = CameraPath { keys: turning_keys() }
+    lens.keys[0].lens_scale = .Some(0.0)
+    assert path_refusal(try lens.compile()) == "Camera lens scale must be between 0.001 and 100"
+
+    // A source blend above the maximum is refused.
+    let blend = CameraPath { keys: turning_keys() }
+    blend.keys[0].source_blend = 10.5
+    assert path_refusal(try blend.compile()) == "Source blend must be between 0 and 10 seconds"
+
+    // A position that is not a finite number is refused.
+    let nan = CameraPath { keys: turning_keys() }
+    nan.keys[3].position.y = std.f64.NAN
+    assert path_refusal(try nan.compile()) == "Camera keyframe 3.y must be a finite number"
+
+    // Two keys at the same time are refused.
+    let duplicate = CameraPath { keys: turning_keys() }
+    duplicate.keys[2].time = 1.0
+    assert path_refusal(try duplicate.compile()) == "Camera keyframes timestamps must be strictly increasing; duplicates are not allowed"
+
+    // A negative key time is refused.
+    let negative = CameraPath { keys: turning_keys() }
+    negative.keys[0].time = -1.0
+    assert path_refusal(try negative.compile()) == "Camera keyframes timestamps must be nonnegative"
+
+    // A time that is infinite is refused.
+    let infinite = CameraPath { keys: turning_keys() }
+    infinite.keys[1].time = std.f64.INFINITY
+    assert path_refusal(try infinite.compile()) == "Camera keyframes[1].time must be a finite number"
+}
