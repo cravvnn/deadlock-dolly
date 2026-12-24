@@ -1,14 +1,14 @@
 {
   "manifest_format": 1,
   "native_abi": 4,
-  "generated_utc": "2026-12-23",
+  "generated_utc": "2026-12-24",
   "generator": "tools/generate_profile.py",
-  "reviewed_client_utc": "2026-12-23",
+  "reviewed_client_utc": "2026-12-24",
   "modules": {
     "citadel/bin/win64/client.dll": {
       "role": "client",
-      "reviewed_utc": "2026-12-23",
-      "latest_timestamp": 1798083121,
+      "reviewed_utc": "2026-12-24",
+      "latest_timestamp": 1798097565,
       "accepted": [
         "79958cfe648bf4d5babdc6edcbc43a222e44b70a0c62824b0f5e4635d06daa87",
         "c0e68c05a4270f2dc35127465f9a45b508a9687a80c2872066a508a01c3f6380",
@@ -23,11 +23,12 @@
         "1a023557740453fe734dab1779e4058b6333615966ed059d0ddb2eb050459322",
         "d6d5642fc4feb4ee04722ff5489769ebc2d0a726066a4c2c52620ec9f9e07be2",
         "92bef55f10ac56ed4ec8fedc30467fe60ac171a447f36210d3dade3280aa8417",
-        "48a9f41aa34bd93423419d3bb9c45aeaed81846672fb878a2574e2605bd04f50"
+        "48a9f41aa34bd93423419d3bb9c45aeaed81846672fb878a2574e2605bd04f50",
+        "a90c0374b9f4851a66d96377bd9cc6c19d7b68c0a955af77c8fd4f08475356a5"
       ],
       "feature_pins": {
         "automatic preload": [
-          "48a9f41aa34bd93423419d3bb9c45aeaed81846672fb878a2574e2605bd04f50"
+          "a90c0374b9f4851a66d96377bd9cc6c19d7b68c0a955af77c8fd4f08475356a5"
         ]
       },
       "review_basis": " Build6861: complete/scoped camera consumers, named observer/schema and indexed global/minimap references; changed stock call slots reviewed separately."
@@ -121,6 +122,7 @@
     "deadlock-2026-12-22-6947-complete.json",
     "deadlock-2026-12-23-6950-complete.json",
     "deadlock-2026-12-23-6953-complete.json",
-    "deadlock-2026-12-23-6954-complete.json"
+    "deadlock-2026-12-23-6954-complete.json",
+    "deadlock-2026-12-24-6956-complete.json"
   ]
 }

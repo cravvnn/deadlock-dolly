@@ -25,6 +25,71 @@ new `native/profiles/deadlock-*-complete.json`, re-run
 `tools/generate_compatibility.py`, and confirm `check_game_update.py` returns
 `0` before building a release.
 
+## December 24 build 6956 review
+
+Build 6956 (VersionDate Dec 24 2026 00:37:54, SourceRevision 11367165, Steam
+buildid 27646213) updates one reviewed binary — `client.dll` (`a90c0374...`,
+`SizeOfImage` `0x4659000`, file size `62418072`) — and the Steam depot
+manifests (`1422451: 4230388310256769098`, `1422452: 6710886294249966469`,
+`1422456: 8200704377376618391`). `server.dll` (`6430c0a7...`, bundled static-CRT
+cvar unlocker unchanged), `engine2.dll` (`fd3cca1b...`), `tier0.dll`
+(`f5567818...`), `soundsystem.dll` (`b456ff18...`), `scenesystem.dll`,
+`resourcesystem.dll`, `rendersystemdx11.dll`, `meshsystem.dll`,
+`filesystem_stdio.dll`, all stock cfg/gameinfo files (including `gameinfo.gi`
+and `steam_input_manifest.vdf`), `cfg/video_defaults_0..3.txt` +
+`cfg/video_version.txt`, and Stock Panorama UI (`pak01_dir.vpk`) are
+byte-identical to build 6954.
+
+The 6956 `client.dll` was relocated directly against the retained 6915 image by
+aligned `.pdata` function mapping with masked whole-span verification: camera
+wrapper `0x1ae20b0`, matrix `0x1adbab0` (call site `0x1adbace`), producer
+`0x68dae0`, aspect helper `0x239b920` (`original_call_rva` `0x68dd6b`,
+`aspect_source_call_rva` `0x68dd47`, `aspect_source_interface_pointer_rva`
+`0x40cc890`, `scale_constant_rva` `0x27606f0`), globals pointer `0x35f7890`
+(via `CSource2Client` vtable `0x2d8fc48` slot 11 `SetGlobals` `0x1a4b610`), and
+the unique named `m_pObserverServices` record (`0x3554740`; getters
+`0x8c62c0`/`0x8c62e0`, still `0xe98`) were verified.
+`ReplayCamera.HUD_TAKEOVER_COUNT` remains `0x29c` across all four HUD spans.
+All 17 named RTTI vtables, `Preload.MANAGER` (`0x34f1700`),
+`Preload.INTRO_GLOBAL` (`0x40ed6c0`), Follow ConVar refs (`ENABLED_REF`
+`0x3a5d030`, `REFS` `0x3a5d040..0x3a5d140`, `FOLLOW_AIM_REF` `0x3a5cd80`),
+`OWN_HEALTH_REF` (`0x40ed408` via `citadel_hud_hide_own_health`), and all 10
+Follow anchor spans (`composition` `0x69e0e0`, `blend` `0x6b4ff0`,
+`blend_caller` `0x69e30c`, `PLAYER_PAWN_VTABLE` `0x28df7b0`) were verified.
+Minimap contracts (`MINIMAP_UPDATE` `0x1f74570` len `6420`,
+`MINIMAP_RANGE_READ` `0x1f747e3`, `MINIMAP_CALLERS`
+`0x1f5b0d0`/`0x1f5b178`/`0x1f5b7d4`), `AttachRuntime.INITIALIZER` (`0x2257ed0`,
+`ENTITY_GLOBAL` `0x420ce08`), gameplay-effects filter (`0x3510ce0`, `0x954fe0`,
+`0x9646d5`, `0x6723d0`, `0x6d9f0f`), confetti particle table (manager
+`0x18a5ef0`, create `0xce7210`, release `0xd1f4d0`, destroy `0xd1f670`,
+set_control_point `0xce7b70`, set_color `0xd10660`), Scene Sandbox light/shadow
+normalizers (`0x23A3710`, `0x6F2D70`, `0x6F2590`), and the fog volume profile
+pin were relocated and verified. `assets/editing/stock-provenance.json`
+(`57/64` reviewed depots) and `assets/editing/profile.json` were synced to
+build 6956.
+
+Verification on Deadlock build 6956:
+- `tools/generate_compatibility.py --write --verify-game-dir` and
+  `tools/check_game_update.py` passed (`0` changed/stale/error across all
+  reviewed modules, unlocker target, confetti table, native feature pins, and
+  stock Panorama UI).
+- `tools/build_native.py` (full native CTest suite), `tools/check_tla.py`,
+  `tools/check_release_notes.py`, and Python regression suites (`266` tests)
+  passed.
+- Live Stage Midtown (`dl_midtown`): `unlocker_ready=True`, hidden CVar query
+  OK (`citadel_hud_visible=1.0`, `sv_cheats=1.0`), advancing frames
+  (`7159 -> 7199`), `camera_core`/`camera_effects`/`follow_anchor`/`confetti`
+  ready, `movie_audio_marker='pcm-sample-map-v1'`, Scene Sandbox
+  `world_ready=True` (`last_error=0`, `ticks=7199`), Native Camera arm
+  (`7204 -> 7216`), release (`7217 -> 7228`), clean quit, byte-exact
+  `gameinfo.gi` restoration, `0` leftover processes.
+- Live Fast Replay (`155670384.dem`): `unlocker_ready=True`, `fast=True`,
+  advancing frames (`7670 -> 7700`), seek to tick `12800` (`tick=12819`), all
+  capabilities & confetti ready, `movie_audio_marker='pcm-sample-map-v1'`,
+  12-player live roster, Apply Game Follow (`follow_active=True`,
+  `hud_visible=0.0`) and unpaused Follow (`8179 -> 8207`, `hud_visible=0.0`),
+  clean quit, byte-exact `gameinfo.gi` restoration, `0` leftover processes.
+
 ## December 23 build 6954 review
 
 Build 6954 (VersionDate Dec 23 2026 19:37:36, SourceRevision 11367024, Steam
