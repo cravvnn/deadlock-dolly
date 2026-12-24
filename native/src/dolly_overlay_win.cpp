@@ -210,6 +210,67 @@ LRESULT CALLBACK window_proc(HWND, UINT, WPARAM, LPARAM);
 void release_target() noexcept {
     release(target);
 }
+// Source 2's DX11 reverse-Z spritecard pass (F_REVERSE_DEPTH = 1, e.g.
+// particles/environmental/storm_glow_01.vpcf) drops out when CPU submission
+// queues frames ahead of GPU completion. A lightweight D3D11_QUERY_EVENT fence
+// bounds in-flight GPU queue depth without modifying game CVars or map assets.
+struct FrameLatencyFence {
+    static constexpr unsigned kSlots = 1;
+    std::array<ID3D11Query*, kSlots> queries{};
+    std::array<bool, kSlots> issued{};
+    unsigned cursor = 0;
+
+    void reset() noexcept {
+        for (unsigned i = 0; i < kSlots; ++i) {
+            release(queries[i]);
+            issued[i] = false;
+        }
+        cursor = 0;
+    }
+
+    void step_locked(ID3D11Device* dev, ID3D11DeviceContext* ctx,
+                     ID3D11DeviceContext*& out_ctx, ID3D11Query*& out_wait) noexcept {
+        if (!dev || !ctx)
+            return;
+        D3D11_QUERY_DESC desc{};
+        desc.Query = D3D11_QUERY_EVENT;
+        for (unsigned i = 0; i < kSlots; ++i) {
+            if (!queries[i] && FAILED(dev->CreateQuery(&desc, &queries[i]))) {
+                reset();
+                return;
+            }
+        }
+        const unsigned curr = cursor % kSlots;
+        ctx->End(queries[curr]);
+        issued[curr] = true;
+        const unsigned wait_idx = (kSlots == 1) ? 0u : ((curr + 1u) % kSlots);
+        cursor = (curr + 1u) % kSlots;
+        if (issued[wait_idx] && queries[wait_idx]) {
+            out_ctx = ctx;
+            out_ctx->AddRef();
+            out_wait = queries[wait_idx];
+            out_wait->AddRef();
+        }
+    }
+};
+FrameLatencyFence frame_fence;
+
+void wait_frame_fence(ID3D11DeviceContext* ctx, ID3D11Query* query) noexcept {
+    if (!ctx || !query)
+        return;
+    BOOL done = FALSE;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(50);
+    for (;;) {
+        const HRESULT hr = ctx->GetData(query, &done, sizeof(done), 0);
+        if (hr == S_OK && done)
+            return;
+        if (hr != S_FALSE)
+            return;
+        if (std::chrono::steady_clock::now() >= deadline)
+            return;
+        SwitchToThread();
+    }
+}
 void clear_pending_input() {
     std::lock_guard<std::mutex> lock(input_mutex);
     pending_input.clear();
@@ -439,6 +500,7 @@ void release_device() noexcept {
     panel_ui.reset_fonts();
     dx11_ready = win32_ready = last_panel = false;
     release(overlay_state);
+    frame_fence.reset();
     release(context1);
     release(immediate);
     release(device);
@@ -1593,6 +1655,8 @@ HRESULT STDMETHODCALLTYPE present_hook(IDXGISwapChain* chain, UINT interval, UIN
     if (entered)
         return original_present(chain, interval, flags);
     entered = true;
+    ID3D11DeviceContext* fence_ctx = nullptr;
+    ID3D11Query* fence_wait = nullptr;
     if (enabled.load(std::memory_order_acquire) && !(flags & DXGI_PRESENT_TEST)) {
         diagnostic_present.fetch_add(1, std::memory_order_relaxed);
         std::unique_lock<std::recursive_mutex> lock(render_mutex, std::try_to_lock);
@@ -1615,6 +1679,10 @@ HRESULT STDMETHODCALLTYPE present_hook(IDXGISwapChain* chain, UINT interval, UIN
                                   diagnostic_overlay_active_ms);
             try {
                 render_overlay(chain);
+                if (chain == swapchain && !resizing && device && immediate &&
+                    media_session_active()) {
+                    frame_fence.step_locked(device, immediate, fence_ctx, fence_wait);
+                }
             } catch (...) {
                 last_error =
                     "DirectX editor stopped after a rendering error; external controls remain available.";
@@ -1629,6 +1697,12 @@ HRESULT STDMETHODCALLTYPE present_hook(IDXGISwapChain* chain, UINT interval, UIN
         DiagnosticTimer timer(diagnostic_present_last_us, diagnostic_present_max_us,
                               diagnostic_present_active_ms);
         result = original_present(chain, interval, flags);
+    }
+    if (fence_ctx && fence_wait) {
+        if (SUCCEEDED(result))
+            wait_frame_fence(fence_ctx, fence_wait);
+        fence_wait->Release();
+        fence_ctx->Release();
     }
     if (result == DXGI_ERROR_DEVICE_REMOVED || result == DXGI_ERROR_DEVICE_RESET) {
         std::lock_guard<std::recursive_mutex> lock(render_mutex);
@@ -1659,6 +1733,7 @@ HRESULT STDMETHODCALLTYPE resize_hook(IDXGISwapChain* chain, UINT count, UINT wi
             release_cut_thumbnails();
             pip_abort_burst(true);
             panel_ui.set_pip_frame(0, 0, 0, false, 0);
+            frame_fence.reset();
             release_target();
         }
     }

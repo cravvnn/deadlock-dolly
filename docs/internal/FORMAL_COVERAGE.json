@@ -15948,7 +15948,7 @@
     },
     {
       "path": "native/src/dolly_overlay_win.cpp",
-      "sha256": "7dff5d0539a2d28f06b00564ed374c75678f9675c75d2c7c5b1cab9eb134a8a7",
+      "sha256": "fbde7d628f3f26ee0d64644eafcafd896c05de954ebec6e6b389c46e85fdb45c",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -27676,7 +27676,7 @@
       "path": "native/src/dolly_overlay_win.cpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "7dff5d0539a2d28f06b00564ed374c75678f9675c75d2c7c5b1cab9eb134a8a7"
+      "sha256": "fbde7d628f3f26ee0d64644eafcafd896c05de954ebec6e6b389c46e85fdb45c"
     },
     {
       "path": "native/src/dolly_path.cpp",
