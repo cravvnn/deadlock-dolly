@@ -1,0 +1,69 @@
+namespace dolly_replay.catalog
+
+/// EVENTS_SUFFIX ends the name of a file that holds the events of a replay.
+priv const EVENTS_SUFFIX: str = ".dolly-events.json"
+
+/// STREAM_STUB_PREFIX starts the name of a replay file that only stands in for a live stream.
+priv const STREAM_STUB_PREFIX: str = "dolly_stream_"
+
+/// MIN_MATCH_DIGITS is how many digits the shortest match number has.
+priv const MIN_MATCH_DIGITS: u64 = 5
+
+/// MAX_MATCH_DIGITS is how many digits the longest match number has.
+priv const MAX_MATCH_DIGITS: u64 = 15
+
+/// DemoFile identifies one state of a replay file. A file with the same path, size and time has the same content.
+@derive(Eq)
+pub struct DemoFile {
+    /// path is the absolute path. Its folders end with a slash or a backslash.
+    pub path: str,
+    /// size_bytes is the size of the file.
+    pub size_bytes: i64,
+    /// mtime_ns is when the file last changed, in nanoseconds since 1970.
+    pub mtime_ns: i64,
+}
+
+/// name returns the file name without folders.
+pub fn DemoFile.name(file: DemoFile) -> str { file.path[name_start(file.path)..].clone() }
+
+/// is_stream_stub says whether the file only stands in for a live stream. An index leaves such files out.
+pub fn DemoFile.is_stream_stub(file: DemoFile) -> bool { std.text.lower(file.name()).starts_with(STREAM_STUB_PREFIX) }
+
+/// infer_match_id returns the first number of 5 to 15 digits in the name of a replay, or empty text.
+pub fn infer_match_id(path: str) -> str {
+    // A digit starts, continues or ends a number.
+    let name: view str = path[name_start(path)..stem_end(path)]
+    let start: u64 = 0
+    for at in 0..name.len() {
+        if std.text.is_ascii_digit(name.byte(at)) { continue }
+        if is_match_length(at - start) { return name[start..at].clone() }
+        start = at + 1
+    }
+
+    // The last number ends with the name.
+    if is_match_length(name.len() - start) { name[start..].clone() } else { "" }
+}
+
+/// events_cache_candidates returns the paths at which another program may have left the events of a replay, the best one first.
+pub fn events_cache_candidates(path: str) -> [str; 2] { ["$path$EVENTS_SUFFIX", "${path[..stem_end(path)]}$EVENTS_SUFFIX"] }
+
+/// name_start returns where the file name starts in a path.
+priv fn name_start(path: str) -> u64 {
+    let start: u64 = 0
+    for at in 0..path.len() {
+        if path.byte(at) == 0x2F || path.byte(at) == 0x5C { start = at + 1 }
+    }
+    start
+}
+
+/// stem_end returns where the extension of a path starts, or the end of the path. A dot at either end of the name starts no extension.
+priv fn stem_end(path: str) -> u64 {
+    let end = path.len()
+    for at in name_start(path) + 1..path.len().saturating_sub(1) {
+        if path.byte(at) == 0x2E { end = at }
+    }
+    end
+}
+
+/// is_match_length says whether a match number can have that many digits.
+priv fn is_match_length(digits: u64) -> bool { digits >= MIN_MATCH_DIGITS && digits <= MAX_MATCH_DIGITS }

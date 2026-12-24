@@ -1,0 +1,70 @@
+namespace dolly_replay.catalog
+
+/// MAX_HELPER_BYTES is the size of the longest output that Dolly accepts from the helper program.
+priv const MAX_HELPER_BYTES: u64 = 2 * 1024 * 1024
+
+/// Extraction is what Dolly could read from a replay.
+@derive(Eq)
+pub enum Extraction {
+    /// Read means there are details, even if only the name of the file gave them.
+    Read {
+        /// details is what Dolly read.
+        details: ReplayDetails,
+        /// helper_failure says in one word why the helper gave nothing, or none if it was not at fault.
+        helper_failure: Option<str>,
+        /// warnings says which files with events Dolly could not use.
+        warnings: Vec<str>,
+    },
+    /// Cancelled means the user stopped the helper.
+    Cancelled,
+}
+
+/// extract_replay reads the details of a replay from a file beside it, or else from the helper, or else from its name.
+/// It does not need the catalog, so a caller can do this slow step for several replays at once.
+pub fn extract_replay<T: ReplayTools>(mut tools: T, path: str, use_helper: bool) -> Extraction {
+    // A file beside the replay is the fastest source.
+    let warnings: Vec<str> = []
+    for candidate in events_cache_candidates(path) {
+        let cached = try read_cache(mut tools, candidate, path)
+        match cached {
+            .Ok(.Some(details)) => { return Extraction.Read { details: details.clone(), helper_failure: .None, warnings } },
+            .Ok(.None) => {},
+            .Err(error) => { warnings.push("Cached replay events $candidate could not be parsed: ${error.detail}") },
+        }
+    }
+
+    // The name of the file is the last resort.
+    let from_name = ReplayDetails { match_id: infer_match_id(path) }
+    if !use_helper { return Extraction.Read { details: from_name, helper_failure: .None, warnings } }
+    let run = tools.run_helper(path)
+    if run == .Cancelled { return .Cancelled }
+    let parsed = try read_run(run, path)
+    match parsed {
+        .Ok(details) => Extraction.Read { details: details.clone(), helper_failure: .None, warnings },
+        .Err(error) => Extraction.Read { details: from_name, helper_failure: .Some(error.detail.clone()), warnings },
+    }
+}
+
+/// read_cache reads the events in a file, or returns none if there is no such file.
+priv fn read_cache<T: ReplayTools>(mut tools: T, file: str, path: str) -> Option<ReplayDetails> fails { EventsError } {
+    let read = try tools.read_events(file, MAX_EVENTS_BYTES + 1)
+    if read is .Err(error) { fail unreadable(error.detail) }
+    let .Some(data) = read.ok() ?? .None else { return .None }
+    .Some(parse_events(data, path, .Cache)?)
+}
+
+/// read_run reads the events in the output of the helper. A failure names the reason in one word.
+priv fn read_run(run: HelperRun, path: str) -> ReplayDetails fails { EventsError } {
+    match run {
+        .Exited { code, output } => {
+            if code != 0 { fail unreadable("exit_$code") }
+            if output.is_empty() || output.len() > MAX_HELPER_BYTES { fail unreadable("invalid_output") }
+            let .Ok(details) = try parse_events(output, path, .Indexer) else { fail unreadable("parse_error") }
+            details
+        },
+        .TimedOut => fail unreadable("timeout"),
+        .OverMemory => fail unreadable("memory_limit"),
+        .NotStarted { reason } => fail unreadable(reason),
+        .Cancelled => fail unreadable("cancelled"),
+    }
+}

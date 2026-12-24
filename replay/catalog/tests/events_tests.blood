@@ -1,0 +1,158 @@
+namespace dolly_replay.catalog
+
+/// index_text returns a sound kill index.
+priv fn index_text() -> str {
+    let players = "[{'id': 1, 'name': 'Haze'}, {'id': 2, 'name': 'Abrams'}]"
+    json("{'abi': 1, 'total_ticks': 1000, 'kills': [{'tick': 10, 'killer': 1, 'victim': 2}, {'tick': 20, 'killer': 1, 'victim': 2}], 'players': $players}")
+}
+
+/// parsed reads a document next to a replay without a match number.
+priv fn parsed(text: str) -> Result<ReplayDetails, EventsError> { try parse_events(std.bytes.of_str(text), "/r/a.dem", .Cache) }
+
+/// parse_refusal returns the sentence of a failure, or empty text after a success.
+priv fn parse_refusal(text: str) -> str { if parsed(text) is .Err(error) { error.detail.clone() } else { "" } }
+
+/// names returns the names of two players.
+priv fn two_names() -> Map<i64, str> {
+    let names = Map.new<i64, str>()
+    names.insert(1, "Haze")
+    names.insert(2, "Abrams")
+    names
+}
+
+test "a kill index gives a roster and moments" {
+    let streak = MomentEvent {
+        kind: .KillStreak, tick: 10, time_s: 0.156, hero: "Haze", player_name: "Haze", description: "2x kill streak by Haze", score: 2.0,
+    }
+    let expected = ReplayDetails {
+        duration_s: 15.625, total_ticks: 1000, source: .Cache, moments: [streak],
+        roster: [RosterEntry { player_id: 1, player_name: "Haze", hero: "Haze" }, RosterEntry { player_id: 2, player_name: "Abrams", hero: "Abrams" }],
+    }
+    assert parsed(index_text())? == expected
+    assert parsed("\u{FEFF}${index_text()}")? == expected
+}
+
+test "every broken rule makes a kill index invalid" {
+    // Each case replaces one part of a sound index.
+    let too_many = "{'id': 1, 'name': 'x'},".repeat(31)
+    let cases: Vec<(str, str, str)> = [
+        ("'abi': 1", "'abi': 1.0", "Unsupported kill index"),
+        ("1000", "0", "Invalid replay length"), ("1000", "2147483648", "Invalid replay length"), ("1000", "1e3", "Invalid replay length"),
+        ("'kills'", "'deaths'", "Replay event index exceeds supported limits"),
+        ("'players'", "'people'", "Replay event index exceeds supported limits"),
+        ("'players': [", "'players': [$too_many", "Replay event index exceeds supported limits"),
+        ("{'id': 1, 'name': 'Haze'}", "7", "Invalid player record"),
+        ("'Haze'", "''", "Invalid player name"), ("'Haze'", "5", "Invalid player name"), ("'Haze'", "'a\\u0000'", "Invalid player name"),
+        ("'id': 1", "'id': 65536", "Invalid player name"), ("'id': 1", "'id': -1", "Invalid player name"),
+        ("'id': 2", "'id': 1", "Duplicate player identity"),
+        ("{'tick': 10, 'killer': 1, 'victim': 2}", "null", "Invalid kill record"),
+        ("'tick': 20", "'tick': 1000", "Invalid kill event"), ("'tick': 10", "'tick': -1", "Invalid kill event"),
+        ("'killer': 1", "'killer': 3", "Invalid kill event"), ("'victim': 2", "'victim': 3", "Invalid kill event"),
+        ("'tick': 10", "'tick': 21", "Kill events must be ordered and unique"),
+        ("'tick': 10", "'tick': 20", "Kill events must be ordered and unique"),
+    ]
+    let wrong: Vec<str> = []
+    for (old, new, sentence) in cases {
+        let got = parse_refusal(index_text().replace(json(old), json(new)))
+        if got != sentence { wrong.push("$new: $got") }
+    }
+    assert std.text.join(wrong, "; ") == ""
+
+    // The limits themselves are fine.
+    let largest = index_text().replace("1000", "2147483647").replace(json("'id': 2"), json("'id': 65535")).replace(json("'victim': 2"), json("'victim': 65535"))
+    assert parse_refusal(largest) == ""
+}
+
+test "a kill index lists at most 3500 kills" {
+    // Every kill has its own tick.
+    let kills: Vec<str> = []
+    for tick in 0..3500 { kills.push("{\"tick\": $tick, \"killer\": 1, \"victim\": 1}") }
+    let start = "{\"abi\": 1, \"total_ticks\": 9000, \"players\": [{\"id\": 1, \"name\": \"x\"}], \"kills\": ["
+    assert parse_refusal("$start${std.text.join(kills, ",")}]}") == ""
+
+    // One more is too many.
+    kills.push("{\"tick\": 3500, \"killer\": 1, \"victim\": 1}")
+    assert parse_refusal("$start${std.text.join(kills, ",")}]}") == "Replay event index exceeds supported limits"
+}
+
+test "only an object of at most 8 MiB is a document" {
+    assert parse_refusal("[]") == "Replay events document must be a JSON object."
+    assert parse_refusal("{") == "Replay events document is not valid JSON."
+    let largest = "{}${" ".repeat(MAX_EVENTS_BYTES - 2)}"
+    assert parse_refusal(largest) == ""
+    assert parse_refusal("$largest ") == "Replay events JSON exceeds maximum size."
+}
+
+test "a document can list moments of its own" {
+    // Read one of each kind of field.
+    let start = "{'abi': 1, 'map': ' street\\u0007 ', 'match_id': 77, 'tick_rate': 32, 'total_ticks': 100"
+    let players = "[' Haze ', 5, {'id': 9, 'name': 'Ann', 'team': 'Amber'}, {'team': 'x'}]"
+    let objective = "{'type': ' Objective ', 'tick': 48, 'player': 'Ann'}"
+    let fight = "{'kind': 'teamfight', 'tick': -4, 'time_s': -1, 'score': -2}"
+    let details = parsed(json("$start, 'players': $players, 'events': [$objective, {'kind': 'other'}, $fight, 3]}"))?
+
+    // Items without sense are gone, and numbers have their limits.
+    let first = MomentEvent { kind: .Objective, tick: 48, time_s: 1.5, player_name: "Ann" }
+    let second = MomentEvent { kind: .Teamfight, tick: 0, time_s: 0.0, score: 0.0 }
+    let people = [RosterEntry { player_name: "Haze", hero: "Haze" }, RosterEntry { player_id: 9, player_name: "Ann", team: "Amber" }]
+    assert details == ReplayDetails {
+        match_id: "77", map_name: "street", duration_s: 3.125, tick_rate: 32.0, total_ticks: 100, source: .Cache, roster: people.to_vec(), moments: [first, second],
+    }
+}
+
+test "the newer names and the stated length win" {
+    let start = "{'map_name': 'a', 'map': 'b', 'duration_s': 9.5, 'total_ticks': 64, 'tick_rate': 0.5"
+    let details = parsed(json("$start, 'roster': [], 'players': ['x'], 'moments': [], 'events': [{'kind': 'ultimate'}]}"))?
+    assert details == ReplayDetails { map_name: "a", duration_s: 9.5, tick_rate: 1.0, total_ticks: 64, source: .Cache }
+    assert parsed("{\"map\": \"a\", \"map\": \"b\"}")?.map_name == "b"
+}
+
+test "a tick is a whole number of at most 64 bits" {
+    let start = "{'moments': [{'kind': 'ultimate', 'time_s': 1, 'tick': "
+    assert parsed(json("${start}1.5}]}"))?.moments == [MomentEvent { kind: .Ultimate, tick: 0, time_s: 1.0 }]
+    assert parsed(json("${start}99999999999999999999}]}"))?.moments == [MomentEvent { kind: .Ultimate, tick: std.i64.MAX, time_s: 1.0 }]
+}
+
+test "loose kills count only without moments" {
+    // The hero names the player when the roster has both.
+    let start = json("{'roster': [{'id': 1, 'name': 'Ann', 'hero': 'Haze'}, {'id': 2, 'name': 'Bob'}], 'kills': [{'tick': 1, 'victim': 2}, 4")
+    let ann = "{'tick': 5, 'killer': 1, 'victim': 2}, {'tick': 1, 'killer': 1, 'victim': 2}"
+    let kills = json(", $ann, {'tick': 2, 'killer': 2, 'victim': 1}, {'tick': 3, 'killer': 2, 'victim': 1}]")
+    let details = parsed("$start$kills}")?
+    let lines: Vec<str> = []
+    for moment in details.moments { lines.push("${moment.tick} ${moment.description}") }
+    assert lines == ["1 2x kill streak by Haze", "1 Teamfight: 4 kills in 0.1s", "2 2x kill streak by Bob"]
+
+    // One moment is enough to leave the kills out.
+    let listed = parsed("$start$kills, \"moments\": [{\"kind\": \"ultimate\"}]}")?
+    assert listed.moments == [MomentEvent { kind: .Ultimate, tick: 0, time_s: 0.0 }]
+}
+
+test "a streak ends after 15 seconds without a kill" {
+    assert synthesize_moments([kill(0, 1, 2), kill(960, 1, 2)], two_names(), 64.0).len() == 1
+    assert synthesize_moments([kill(0, 1, 2), kill(961, 1, 2)], two_names(), 64.0).is_empty()
+    assert synthesize_moments([kill(0, 1, 2), kill(960, 1, 2)], two_names(), 0.0).len() == 1
+    assert synthesize_moments([kill(0, 1, 1), kill(1, 1, 1), kill(2, 0, 1), kill(3, 0, 1)][..3], two_names(), 64.0).is_empty()
+    assert synthesize_moments([kill(9, 7, 1), kill(5, 7, 1)], two_names(), 64.0)[0].description == "2x kill streak by Player 7"
+}
+
+test "a teamfight needs four deaths with gaps of at most 12 seconds" {
+    // The first of two players with as many kills gives the name.
+    let fight = [kill(0, 0, 1), kill(768, 2, 1), kill(1536, 1, 2), kill(2304, 0, 2)]
+    let expected = MomentEvent {
+        kind: .Teamfight, tick: 0, time_s: 0.0, hero: "Abrams", player_name: "Abrams", description: "Teamfight: 4 kills in 36.0s", score: 4.0,
+    }
+    assert synthesize_moments(fight, two_names(), 64.0) == [expected]
+
+    // A longer gap or a missing death ends it.
+    assert synthesize_moments([kill(0, 0, 1), kill(768, 2, 1), kill(1536, 1, 2), kill(2305, 0, 2)], two_names(), 64.0).is_empty()
+    assert synthesize_moments(fight[..3], two_names(), 64.0).is_empty()
+    let nameless = synthesize_moments([kill(0, 0, 1), kill(1, 0, 1), kill(2, 0, 1), kill(3, 0, 1)], two_names(), 64.0)
+    assert nameless.len() == 1 && nameless[0].hero == ""
+}
+
+test "texts lose control characters, space around them and their ends" {
+    assert clean_text(" \u{A0}a\u{7F} b\u{1}c\u{3000}", 9) == "a bc"
+    assert clean_text("üüü", 2) == "üü"
+    assert clean_text(" \t ", 9) == ""
+}

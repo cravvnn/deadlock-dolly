@@ -1,0 +1,69 @@
+namespace dolly_replay.catalog
+
+/// NOW is when the tests index replays.
+priv const NOW: str = "2026-12-24T18:04:11Z"
+
+/// HELPER is the hash of the helper in the tests.
+priv const HELPER: str = "aa11"
+
+/// json returns a text with single quotes turned into double quotes, which keeps JSON in tests readable.
+priv fn json(text: str) -> str { text.replace("'", "\"") }
+
+/// rich_document returns a document with one player and one moment.
+priv fn rich_document() -> str {
+    let start = "{'map_name': 'dl_midtown', 'match_id': '40001', 'total_ticks': 6400, 'roster': [{'player_name': 'Ann', 'hero': 'Haze'}]"
+    json("$start, 'moments': [{'kind': 'ultimate', 'tick': 640, 'hero': 'Haze', 'score': 3}]}")
+}
+
+/// kill returns a death.
+priv fn kill(tick: i64, killer: i64, victim: i64) -> Kill { Kill { tick, killer, victim } }
+
+/// demo_at returns a file whose time also gives its size.
+priv fn demo_at(path: str, time: i64 = 1) -> DemoFile { DemoFile { path: path.clone(), size_bytes: 100 + time, mtime_ns: time } }
+
+/// FakeTools is a computer in memory.
+priv struct FakeTools {
+    /// contents maps paths to the text in the files.
+    priv contents: Map<str, str> = Map.new<str, str>(),
+    /// broken is the path of a file that nobody can read, or empty.
+    priv broken: str = "",
+    /// run is how the helper ends.
+    priv run: HelperRun = .TimedOut,
+    /// helper_runs is how many times the helper ran.
+    priv helper_runs: u64 = 0,
+    /// hashes is how many files were hashed.
+    priv hashes: u64 = 0,
+    /// cancel_after is after how many hashes the user cancels, or none if never.
+    priv cancel_after: Option<u64> = .None,
+}
+
+/// put_file stores a file.
+priv fn put_file(mut tools: FakeTools, path: str, text: str) { tools.contents.insert(path.clone(), text.clone()) }
+
+/// hash_of returns the hash of a text.
+priv fn hash_of(text: str) -> str { std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(text))) }
+
+impl ReplayTools for FakeTools {
+    /// hash_file hashes a stored file.
+    fn hash_file(mut tools: FakeTools, path: str) -> str fails { ToolError } {
+        tools.hashes += 1
+        if tools.broken == path || !tools.contents.contains(path) { fail ToolError { detail: "cannot read $path" } }
+        hash_of(tools.contents.lookup(path) ?? "")
+    }
+    /// is_present looks for a stored file.
+    fn is_present(mut tools: FakeTools, path: str) -> bool { tools.contents.contains(path) }
+    /// read_events returns a stored file.
+    fn read_events(mut tools: FakeTools, path: str, limit: u64) -> Option<Vec<u8>> fails { ToolError } {
+        if tools.broken == path || limit != MAX_EVENTS_BYTES + 1 { fail ToolError { detail: "cannot read $path" } }
+        if tools.contents.lookup(path) is .Some(text) { .Some(std.bytes.of_str(text)) } else { .None }
+    }
+    /// run_helper ends as the test wants.
+    fn run_helper(mut tools: FakeTools, _path: str) -> HelperRun {
+        tools.helper_runs += 1
+        tools.run.clone()
+    }
+    /// is_cancelled counts the hashes.
+    fn is_cancelled(mut tools: FakeTools) -> bool { if tools.cancel_after is .Some(count) { tools.hashes >= count } else { false } }
+    /// now returns the time of the tests.
+    fn now(mut tools: FakeTools) -> str { NOW.clone() }
+}

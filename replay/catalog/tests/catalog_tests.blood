@@ -1,0 +1,203 @@
+namespace dolly_replay.catalog
+
+/// moments_of returns moments with some scores. The tick of each is ten times its place.
+priv fn moments_of(scores: [f64]) -> Vec<MomentEvent> {
+    let moments: Vec<MomentEvent> = []
+    for i in 0..scores.len() { moments.push(MomentEvent { kind: .Ultimate, tick: i.to_i64() * 10, time_s: 0.0, hero: "Haze", score: scores[i] }) }
+    moments
+}
+
+/// ids_of returns the numbers of the moments that a search finds.
+priv fn ids_of(catalog: ReplayCatalog, query: MomentQuery) -> Vec<i64> {
+    let ids: Vec<i64> = []
+    for hit in catalog.search_moments(query) { ids.push(hit.moment_id) }
+    ids
+}
+
+/// names_of returns the names of the replays that a list has.
+priv fn names_of(catalog: ReplayCatalog, query: DemoQuery) -> str {
+    let names: Vec<str> = []
+    for demo in catalog.list_demos(query) { names.push(demo.file.name()) }
+    std.text.join(names, " ")
+}
+
+/// two_matches returns a catalog with two different matches.
+priv fn two_matches() -> ReplayCatalog {
+    // The first match has three moments.
+    let catalog = ReplayCatalog.new()
+    let streak = MomentEvent { kind: .KillStreak, tick: 500, time_s: 7.8, hero: "Haze", player_name: "Ünal", description: "3x kill streak", score: 3.0 }
+    let ultimate = MomentEvent { kind: .Ultimate, tick: 900, time_s: 14.1, hero: "Abrams", player_name: "Bob_1", description: "50% health", score: 1.0 }
+    let fight = MomentEvent { kind: .Teamfight, tick: 100, time_s: 1.6, description: "Teamfight: 5 kills", score: 5.0 }
+    let first = ReplayDetails {
+        match_id: "40001", map_name: "dl_midtown", duration_s: 100.0, roster: [RosterEntry { player_name: "Ünal", hero: "Haze" }], moments: [streak, ultimate, fight],
+    }
+    catalog.upsert_demo("AA", demo_at("/r/one.dem"), first, "2026-12-24T01:00:00Z")
+
+    // The second has one.
+    let objective = MomentEvent { kind: .Objective, tick: 300, time_s: 4.7, hero: "Haze", description: "Walker down", score: 3.0 }
+    let second = ReplayDetails { match_id: "40002", map_name: "street_test", roster: [RosterEntry { hero: "Seven" }, RosterEntry { hero: "Haze" }], moments: [objective] }
+    catalog.upsert_demo("bb", demo_at("/r/two.dem"), second, "2026-12-24T02:00:00Z")
+    catalog
+}
+
+test "a search meets every condition in any case" {
+    // Without conditions, the score, the time of indexing and the tick give the order.
+    let catalog = two_matches()
+    assert ids_of(catalog, MomentQuery {}) == [3, 4, 1, 2]
+
+    // Each condition works alone.
+    let cases: Vec<(str, MomentQuery, Vec<i64>)> = [
+        ("hero", MomentQuery { hero: " HAZE " }, [4, 1]),
+        ("player", MomentQuery { hero: "ÜNAL" }, [1]),
+        ("part of hero", MomentQuery { hero: "haz" }, []),
+        ("kind", MomentQuery { kind: .Some(.Teamfight) }, [3]),
+        ("map", MomentQuery { map_name: "DL_MIDTOWN" }, [3, 1, 2]),
+        ("match", MomentQuery { match_id: " 40002 " }, [4]),
+        ("part of match", MomentQuery { match_id: "4000" }, []),
+        ("replay", MomentQuery { demo_sha256: " BB " }, [4]),
+        ("from tick", MomentQuery { first_tick: .Some(500) }, [1, 2]),
+        ("to tick", MomentQuery { last_tick: .Some(300) }, [3, 4]),
+        ("ticks", MomentQuery { first_tick: .Some(300), last_tick: .Some(500) }, [4, 1]),
+        ("description", MomentQuery { text: "WALKER" }, [4]),
+        ("two words", MomentQuery { text: " streak\thaze " }, [1]),
+        ("missing word", MomentQuery { text: "haze zzz" }, []),
+        ("word in player", MomentQuery { text: "üna" }, [1]),
+        ("word in kind", MomentQuery { text: "objec" }, [4]),
+        ("word in name", MomentQuery { text: "two.dem" }, [4]),
+        ("word in folder", MomentQuery { text: "/r/" }, []),
+        ("word in map", MomentQuery { text: "midtown" }, [3, 1, 2]),
+        ("word in match", MomentQuery { text: "0002" }, [4]),
+        ("percent", MomentQuery { text: "%" }, [2]),
+        ("underscore", MomentQuery { text: "b_1" }, [2]),
+        ("word in hero", MomentQuery { text: "abr" }, [2]),
+        ("limit", MomentQuery { limit: 2 }, [3, 4]),
+        ("no limit", MomentQuery { limit: 0 }, [3]),
+    ]
+    let wrong: Vec<str> = []
+    for (name, query, ids) in cases {
+        if ids_of(catalog, query) != ids { wrong.push(name.clone()) }
+    }
+    assert std.text.join(wrong, "; ") == ""
+}
+
+test "a result says which replay to open" {
+    let hits = two_matches().search_moments(MomentQuery { kind: .Some(.Objective) })
+    assert hits == [MomentMatch {
+        moment_id: 4, demo_sha256: "bb", demo_path: "/r/two.dem", demo_name: "two.dem", match_id: "40002", map_name: "street_test", duration_s: 0.0,
+        moment: MomentEvent { kind: .Objective, tick: 300, time_s: 4.7, hero: "Haze", description: "Walker down", score: 3.0 },
+    }]
+}
+
+test "equal moments come in the order of their numbers, and 1000 is the most" {
+    // Earlier ticks come first.
+    let catalog = ReplayCatalog.new()
+    catalog.upsert_demo("a", demo_at("/r/a.dem"), ReplayDetails { moments: moments_of([1.0, 2.0, 2.0]) }, NOW)
+    catalog.upsert_demo("b", demo_at("/r/b.dem"), ReplayDetails { moments: moments_of([1.0]) }, NOW)
+    assert ids_of(catalog, MomentQuery {}) == [2, 3, 1, 4]
+
+    // A replay that Dolly read again has the highest numbers.
+    catalog.upsert_demo("a", demo_at("/r/a.dem"), ReplayDetails { moments: moments_of([1.0, 1.0]) }, NOW)
+    assert ids_of(catalog, MomentQuery {}) == [4, 5, 6]
+    catalog.upsert_demo("b", demo_at("/r/b.dem"), ReplayDetails { moments: moments_of([1.0, 1.0]) }, NOW)
+    assert ids_of(catalog, MomentQuery {}) == [5, 7, 6, 8]
+
+    // A search returns at most 1000.
+    let many: Vec<f64> = []
+    for _ in 0..1200 { many.push(1.0) }
+    catalog.upsert_demo("c", demo_at("/r/c.dem"), ReplayDetails { moments: moments_of(many) }, NOW)
+    assert ids_of(catalog, MomentQuery { limit: 5000 }).len() == 1000
+    assert ids_of(catalog, MomentQuery {}).len() == 50
+}
+
+test "a list has the latest replays first" {
+    // Conditions look at the map and the roster.
+    let catalog = two_matches()
+    assert names_of(catalog, DemoQuery {}) == "two.dem one.dem"
+    assert names_of(catalog, DemoQuery { map_name: " STREET_TEST " }) == "two.dem"
+    assert names_of(catalog, DemoQuery { hero: "seven" }) == "two.dem"
+    assert names_of(catalog, DemoQuery { hero: "ünal" }) == "one.dem"
+    assert names_of(catalog, DemoQuery { limit: 0 }) == "two.dem"
+
+    // Names settle a tie.
+    catalog.upsert_demo("cc", demo_at("/z/abc.dem"), ReplayDetails {}, "2026-12-24T02:00:00Z")
+    assert names_of(catalog, DemoQuery {}) == "abc.dem two.dem one.dem"
+}
+
+test "the statistics count everything by name" {
+    let stats = two_matches().stats()
+    let kinds: Vec<(MomentKind, u64)> = [(.KillStreak, 1), (.Objective, 1), (.Teamfight, 1), (.Ultimate, 1)]
+    assert stats == CatalogStats { schema_version: 2, demo_count: 2, moment_count: 4, roster_count: 3, kinds, maps: [("dl_midtown", 1), ("street_test", 1)] }
+    assert ReplayCatalog.new().stats() == CatalogStats {}
+}
+
+test "a replay that Dolly reads again gets new moments" {
+    let catalog = two_matches()
+    catalog.upsert_demo("aa", demo_at("/r/one.dem", 2), ReplayDetails { moments: moments_of([9.0]) }, NOW)
+    assert ids_of(catalog, MomentQuery {}) == [5, 4]
+    assert catalog.stats().demo_count == 2
+}
+
+test "a removed replay takes its moments along" {
+    let catalog = two_matches()
+    assert catalog.remove_demo(" AA ") && !catalog.remove_demo("aa")
+    assert ids_of(catalog, MomentQuery {}) == [4] && catalog.demo("aa") == .None
+}
+
+test "prune removes only replays without a file" {
+    // Only one file is still there.
+    let catalog = two_matches()
+    let _ = catalog.take_changes()
+    assert catalog.prune({ path => path == "/r/two.dem" }) == 1
+    assert names_of(catalog, DemoQuery {}) == "two.dem"
+    assert catalog.take_changes() == [CatalogChange.RemoveDemo { sha256: "aa" }]
+    assert catalog.prune({ path => path == "/r/two.dem" }) == 0 && catalog.take_changes().is_empty()
+}
+
+test "failures belong to one state of a file and one helper" {
+    // Any difference gives the file a new chance.
+    let catalog = ReplayCatalog.new()
+    let file = demo_at("/r/one.dem")
+    catalog.record_failure(file, HELPER, "timeout", NOW)
+    assert catalog.has_failed(file, HELPER)
+    assert !catalog.has_failed(file, "bb22") && !catalog.has_failed(demo_at("/r/one.dem", 2), HELPER) && !catalog.has_failed(demo_at("/r/two.dem"), HELPER)
+
+    // A second failure replaces the first.
+    catalog.record_failure(file, HELPER, "é".repeat(300), NOW)
+    catalog.record_failure(file, "bb22", "timeout", NOW)
+    catalog.record_failure(demo_at("/r/two.dem"), HELPER, "timeout", NOW)
+    let saved = catalog.take_changes()
+    assert saved[1] == .PutFailure { failure: FailedDemo { file, helper_sha256: HELPER, reason: "é".repeat(256), failed_utc: NOW } }
+
+    // Clearing counts what it removes.
+    assert catalog.clear_failures(.Some("/r/one.dem")) == 2 && catalog.clear_failures(.Some("/r/one.dem")) == 0
+    assert catalog.has_failed(demo_at("/r/two.dem"), HELPER) && catalog.clear_failures() == 1
+    assert catalog.take_changes().len() == 2
+}
+
+test "saved changes rebuild the catalog" {
+    // Make every kind of change.
+    let catalog = two_matches()
+    catalog.record_failure(demo_at("/r/x.dem"), HELPER, "timeout", NOW)
+    catalog.record_failure(demo_at("/r/y.dem"), HELPER, "timeout", NOW)
+    let _ = catalog.clear_failures(.Some("/r/x.dem"))
+    let _ = catalog.remove_demo("aa")
+    let saved = catalog.take_changes()
+    assert saved.len() == 6 && catalog.take_changes().is_empty()
+
+    // The copy is the same and has nothing to save.
+    let copy = ReplayCatalog.restore(2, saved)?
+    assert copy.take_changes().is_empty() && copy.stats() == catalog.stats() && copy.demo("bb") == catalog.demo("bb")
+    assert copy.has_failed(demo_at("/r/y.dem"), HELPER) && !copy.has_failed(demo_at("/r/x.dem"), HELPER)
+    copy.upsert_demo("cc", demo_at("/r/c.dem"), ReplayDetails { moments: moments_of([9.0]) }, NOW)
+    assert ids_of(copy, MomentQuery {}) == [5, 4]
+}
+
+test "a catalog from a later version stays closed" {
+    let opened = try ReplayCatalog.restore(3, [])
+    if opened is .Err(error) { assert error.message() == "Catalog schema version 3 is newer than supported version 2." }
+    assert opened.is_err() && (try ReplayCatalog.restore(1, [])).is_ok()
+}
+
+test "a pattern for SQL has no special characters left" {
+    assert escape_like("50%_a\\b") == "50\\%\\_a\\\\b"
+}

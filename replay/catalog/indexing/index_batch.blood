@@ -1,0 +1,122 @@
+namespace dolly_replay.catalog
+
+/// MAX_WORKERS is how many replays to read at once at most, because each run of the helper needs much memory.
+priv const MAX_WORKERS: u64 = 3
+
+/// IndexTask is one replay that a worker should read.
+@derive(Eq)
+pub struct IndexTask {
+    /// number is the place of the replay in the batch.
+    pub number: u64,
+    /// file is the replay.
+    pub file: DemoFile,
+}
+
+/// BatchIndexSummary is the outcome of a batch.
+@derive(Eq)
+pub struct BatchIndexSummary {
+    /// indexed is how many replays Dolly read.
+    pub indexed: u64 = 0,
+    /// skipped is how many replays the catalog already had.
+    pub skipped: u64 = 0,
+    /// failed is how many files Dolly could not read.
+    pub failed: u64 = 0,
+    /// results holds the results in the order of the paths. Replays that the user cancelled have none.
+    pub results: Vec<IndexResult> = [],
+    /// cancelled says whether the user stopped the batch before its end.
+    pub cancelled: bool = false,
+}
+
+/// IndexBatch hands out the replays of a folder to workers and collects the results. The workers can finish in any order.
+pub struct IndexBatch {
+    /// files lists the replays in the order of their paths.
+    priv files: Vec<DemoFile>,
+    /// results holds the result of each replay, or none until there is one.
+    priv results: Vec<Option<IndexResult>>,
+    /// handed_out is how many replays the workers have got so far.
+    priv handed_out: u64 = 0,
+    /// is_cancelled says whether to hand out no more.
+    priv is_cancelled: bool = false,
+}
+
+/// new plans a batch for the files of a folder. It leaves out files that only stand in for a live stream.
+pub fn IndexBatch.new(files: [DemoFile]) -> IndexBatch {
+    // Keep the replays in the order of their paths.
+    let kept: Vec<DemoFile> = []
+    for file in files {
+        if !file.is_stream_stub() { kept.push(file.clone()) }
+    }
+    kept.sort_by { a, b => std.text.cmp(std.text.lower(a.path), std.text.lower(b.path)) }
+
+    // No replay has a result yet.
+    let results: Vec<Option<IndexResult>> = []
+    for _ in kept { results.push(.None) }
+    IndexBatch { files: kept, results }
+}
+
+/// next returns a replay for a worker to read, or none if there are no more or the user cancelled.
+pub fn IndexBatch.next(mut batch: IndexBatch) -> Option<IndexTask> {
+    if batch.is_cancelled || batch.handed_out == batch.files.len() { return .None }
+    let number = batch.handed_out
+    batch.handed_out += 1
+    .Some(IndexTask { number, file: batch.files[number].clone() })
+}
+
+/// finish stores the result of a replay. A cancelled replay stops the batch. A second result for the same replay changes nothing.
+pub fn IndexBatch.finish(mut batch: IndexBatch, task: IndexTask, result: IndexResult) {
+    if result.status == .Cancelled {
+        batch.cancel()
+    } else if task.number < batch.handed_out && batch.results[task.number].is_none() {
+        batch.results[task.number] = .Some(result.clone())
+    }
+}
+
+/// cancel stops the batch. Workers may still finish the replays that they have.
+pub fn IndexBatch.cancel(mut batch: IndexBatch) { batch.is_cancelled = true }
+
+/// total returns how many replays the batch has.
+pub fn IndexBatch.total(batch: IndexBatch) -> u64 { batch.files.len() }
+
+/// done returns how many replays have a result.
+pub fn IndexBatch.done(batch: IndexBatch) -> u64 {
+    let done: u64 = 0
+    for result in batch.results {
+        if result.is_some() { done += 1 }
+    }
+    done
+}
+
+/// summary counts the results so far.
+pub fn IndexBatch.summary(batch: IndexBatch) -> BatchIndexSummary {
+    let summary = BatchIndexSummary { cancelled: batch.is_cancelled && batch.done() < batch.total() }
+    for entry in batch.results {
+        let .Some(result) = entry else { continue }
+        match result.status {
+            .Indexed => { summary.indexed += 1 },
+            .Skipped => { summary.skipped += 1 },
+            .Failed => { summary.failed += 1 },
+            .Cancelled => {},
+        }
+        summary.results.push(result.clone())
+    }
+    summary
+}
+
+/// index_files puts many replays into the catalog, one after the other.
+/// It calls a function after each result with the number of finished replays, the number of all replays, and the result.
+pub fn ReplayCatalog.index_files<T: ReplayTools>(
+    mut catalog: ReplayCatalog, mut tools: T, files: [DemoFile], options: IndexOptions, on_progress: |u64, u64, IndexResult| -> (),
+) -> BatchIndexSummary {
+    let batch = IndexBatch.new(files)
+    loop {
+        if tools.is_cancelled() { batch.cancel() }
+        let .Some(task) = batch.next() else { break }
+        let result = catalog.index_demo(mut tools, task.file, options)
+        batch.finish(task, result)
+        if result.status != .Cancelled { on_progress(batch.done(), batch.total(), result) }
+    }
+    batch.summary()
+}
+
+/// worker_count returns how many replays to read at once on a computer with a number of processors.
+pub fn worker_count(processors: u64) -> u64 { std.num.clamp(processors / 2, 1, MAX_WORKERS) }

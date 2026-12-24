@@ -1,0 +1,103 @@
+namespace dolly_replay.catalog
+
+/// MAX_KILLS is how many deaths a kill index can list.
+priv const MAX_KILLS: u64 = 3500
+
+/// MAX_PLAYERS is how many players a kill index can list.
+priv const MAX_PLAYERS: u64 = 32
+
+/// MAX_TOTAL_TICKS is the length of the longest replay in ticks.
+priv const MAX_TOTAL_TICKS: i64 = 2147483647
+
+/// MAX_PLAYER_ID is the highest number of a player.
+priv const MAX_PLAYER_ID: i64 = 65535
+
+/// MAX_NAME is the length of the longest name in characters.
+priv const MAX_NAME: u64 = 128
+
+/// KillIndex is what the helper program reads from a replay.
+@derive(Eq)
+pub struct KillIndex {
+    /// total_ticks is the length of the replay in ticks.
+    pub total_ticks: i64,
+    /// kills lists the deaths in the order of their ticks.
+    pub kills: Vec<Kill>,
+    /// players lists the numbers and names of the players.
+    pub players: Vec<(i64, str)>,
+}
+
+/// read_kill_index reads the first version of a kill index. It refuses one that breaks any rule of the format.
+priv fn read_kill_index(document: std.json.Value) -> KillIndex fails { EventsError } {
+    // Check the version and the sizes first.
+    if exact_whole(field(document, "abi")) != .Some(1) { fail unreadable("Unsupported kill index") }
+    let total = exact_whole(field(document, "total_ticks")) ?? 0
+    if total <= 0 || total > MAX_TOTAL_TICKS { fail unreadable("Invalid replay length") }
+    let raw_kills = list_field(field(document, "kills"))
+    let raw_players = list_field(field(document, "players"))
+    let is_small = (raw_kills ?? []).len() <= MAX_KILLS && (raw_players ?? []).len() <= MAX_PLAYERS
+    if raw_kills.is_none() || raw_players.is_none() || !is_small { fail unreadable("Replay event index exceeds supported limits") }
+
+    // A kill can only name players on the list.
+    let players = read_players(raw_players ?? [])?
+    let kills = read_kills(raw_kills ?? [], players, total)?
+    KillIndex { total_ticks: total, kills, players }
+}
+
+/// read_players reads the players of a kill index.
+priv fn read_players(items: [std.json.Value]) -> Vec<(i64, str)> fails { EventsError } {
+    // A broken record counts for more than a repeated one.
+    let players: Vec<(i64, str)> = []
+    let is_repeated = false
+    for item in items {
+        if !item.is_object() { fail unreadable("Invalid player record") }
+        let id = exact_whole(field(item, "id")) ?? -1
+        let name = if field(item, "name") is .Some(.Str { value: text }) { text.clone() } else { "" }
+        if id < 0 || id > MAX_PLAYER_ID || name.is_empty() || name.contains("\0") { fail unreadable("Invalid player name") }
+        if has_player(players, id) { is_repeated = true }
+        players.push((id, first_characters(name, MAX_NAME)))
+    }
+
+    // Two players with one number would share their kills.
+    if is_repeated { fail unreadable("Duplicate player identity") }
+    players
+}
+
+/// read_kills reads the kills of a kill index.
+priv fn read_kills(items: [std.json.Value], players: [(i64, str)], total: i64) -> Vec<Kill> fails { EventsError } {
+    // Read all of them before looking at their order.
+    let kills: Vec<Kill> = []
+    for item in items {
+        if !item.is_object() { fail unreadable("Invalid kill record") }
+        let kill = Kill {
+            tick: exact_whole(field(item, "tick")) ?? -1,
+            killer: exact_whole(field(item, "killer")) ?? -1,
+            victim: exact_whole(field(item, "victim")) ?? -1,
+        }
+        let is_known = has_player(players, kill.killer) && has_player(players, kill.victim)
+        if kill.tick < 0 || kill.tick >= total || !is_known { fail unreadable("Invalid kill event") }
+        kills.push(kill)
+    }
+
+    // Kills at the same tick can have any order, but none may appear twice.
+    let seen = Set.new<Kill>()
+    for i in 0..kills.len() {
+        let is_late = i > 0 && kills[i].tick < kills[i - 1].tick
+        if is_late || seen.contains(kills[i]) { fail unreadable("Kill events must be ordered and unique") }
+        seen.insert(kills[i])
+    }
+    kills
+}
+
+/// has_player says whether a list holds the number of a player.
+priv fn has_player(players: [(i64, str)], id: i64) -> bool {
+    for (known, _) in players {
+        if known == id { return true }
+    }
+    false
+}
+
+/// exact_whole returns a whole number that fits into 64 bits, or none for anything else.
+priv fn exact_whole(value: Option<view std.json.Value>) -> Option<i64> {
+    let .Some(.Number { value: number }) = value else { return .None }
+    (try std.num.parse_i64(number.text)).ok()
+}

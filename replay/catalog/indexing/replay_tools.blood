@@ -1,0 +1,47 @@
+namespace dolly_replay.catalog
+
+/// ToolError says why Dolly could not read a file.
+@derive(Eq)
+pub struct ToolError {
+    /// detail is the sentence shown to the user.
+    pub detail: str,
+}
+
+/// HelperRun is how a run of the helper program ended.
+@derive(Eq)
+pub enum HelperRun {
+    /// Exited means the program ended by itself.
+    Exited {
+        /// code is the exit code. Zero means success.
+        code: i64,
+        /// output is what the program wrote to its standard output.
+        output: Vec<u8>,
+    },
+    /// TimedOut means the caller stopped the program because it took too long.
+    TimedOut,
+    /// OverMemory means the system stopped the program because it used too much memory.
+    OverMemory,
+    /// NotStarted means the system could not run the program.
+    NotStarted {
+        /// reason names the error in one word.
+        reason: str,
+    },
+    /// Cancelled means the user stopped the run.
+    Cancelled,
+}
+
+/// ReplayTools is what an index run needs from the system.
+pub trait ReplayTools {
+    /// hash_file returns the SHA-256 hash of a whole file in hexadecimal.
+    fn hash_file(mut tools: Self, path: str) -> str fails { ToolError }
+    /// is_present says whether there is a file at a path.
+    fn is_present(mut tools: Self, path: str) -> bool
+    /// read_events returns the first bytes of a file up to a limit, or none if there is no such file.
+    fn read_events(mut tools: Self, path: str, limit: u64) -> Option<Vec<u8>> fails { ToolError }
+    /// run_helper runs the helper program on a replay. The caller limits its time and memory.
+    fn run_helper(mut tools: Self, path: str) -> HelperRun
+    /// is_cancelled says whether the user wants the run to stop.
+    fn is_cancelled(mut tools: Self) -> bool
+    /// now returns the time in UTC, such as 2026-12-24T18:04:11Z.
+    fn now(mut tools: Self) -> str
+}

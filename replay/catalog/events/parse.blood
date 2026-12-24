@@ -1,0 +1,137 @@
+namespace dolly_replay.catalog
+
+/// MAX_EVENTS_BYTES is the size of the largest document that parse_events reads.
+pub const MAX_EVENTS_BYTES: u64 = 8 * 1024 * 1024
+
+/// MAX_MATCH_ID is the length of the longest match number in characters.
+priv const MAX_MATCH_ID: u64 = 64
+
+/// MAX_KIND is the length of the longest name of a kind or a team in characters.
+priv const MAX_KIND: u64 = 32
+
+/// MAX_DESCRIPTION is the length of the longest description in characters.
+priv const MAX_DESCRIPTION: u64 = 512
+
+/// parse_events reads the events of the replay at a path. The document either lists moments, or is a kill index of the helper program.
+pub fn parse_events(data: [u8], path: str, source: EventSource) -> ReplayDetails fails { EventsError } {
+    // Read the JSON. Some programs start a file with a byte order mark.
+    if data.len() > MAX_EVENTS_BYTES { fail unreadable("Replay events JSON exceeds maximum size.") }
+    let has_mark = data.len() >= 3 && data[0] == 0xEF && data[1] == 0xBB && data[2] == 0xBF
+    let .Ok(document) = try std.json.Value.parse_bytes(if has_mark { data[3..] } else { data }) else {
+        fail unreadable("Replay events document is not valid JSON.")
+    }
+    if !document.is_object() { fail unreadable("Replay events document must be a JSON object.") }
+
+    // Read what both kinds of document have in common.
+    let stated_match = clean_field(field(document, "match_id"), MAX_MATCH_ID)
+    let common = ReplayDetails {
+        match_id: if stated_match.is_empty() { infer_match_id(path) } else { stated_match },
+        map_name: clean_field(field(document, "map_name"), MAX_NAME),
+        tick_rate: decimal_field(field(document, "tick_rate"), 1.0) ?? DEFAULT_TICK_RATE,
+        source,
+    }
+
+    // A document without moments of its own can be a kill index.
+    let lists_moments = field(document, "moments").is_some() || field(document, "events").is_some()
+    if decimal_field(field(document, "abi")) == .Some(1.0) && !lists_moments { return indexed_details(read_kill_index(document)?, common) }
+    listed_details(document, common)
+}
+
+/// indexed_details adds the content of a kill index to the details.
+priv fn indexed_details(index: KillIndex, common: ReplayDetails) -> ReplayDetails {
+    // A kill index has the name of the hero in place of the player's.
+    let roster: Vec<RosterEntry> = []
+    let names = Map.new<i64, str>()
+    for (id, name) in index.players {
+        let clean = clean_text(name, MAX_NAME)
+        roster.push(RosterEntry { player_id: id, player_name: clean.clone(), hero: clean })
+        names.insert(id, name.clone())
+    }
+
+    // Find the moments.
+    ReplayDetails {
+        duration_s: to_seconds(index.total_ticks, common.tick_rate),
+        total_ticks: index.total_ticks,
+        roster,
+        moments: synthesize_moments(index.kills, names, common.tick_rate),
+        ..common.clone()
+    }
+}
+
+/// listed_details adds the lists of a document to the details. It leaves out items that make no sense.
+priv fn listed_details(document: std.json.Value, common: ReplayDetails) -> ReplayDetails {
+    // The ticks give the length if the document does not.
+    let total_ticks = whole_field(field(document, "total_ticks"), 0)
+    let duration_s = decimal_field(field(document, "duration_s")) ?? 0.0
+    if duration_s <= 0.0 && total_ticks > 0 { duration_s = to_seconds(total_ticks, common.tick_rate) }
+
+    // Read the lists. Kills count only if there are no moments.
+    let roster = read_roster(list_field(field_or(document, "roster", "players")) ?? [])
+    let moments = read_moments(list_field(field_or(document, "moments", "events")) ?? [], common.tick_rate)
+    if moments.is_empty() {
+        let kills = read_loose_kills(list_field(field(document, "kills")) ?? [])
+        moments = synthesize_moments(kills, roster_names(roster), common.tick_rate)
+    }
+    let map_name = clean_field(filled_field_or(document, "map_name", "map"), MAX_NAME)
+    ReplayDetails { map_name, duration_s, total_ticks, roster, moments, ..common.clone() }
+}
+
+/// read_roster reads a list of players. A player is an object, or a text with the name of the hero.
+priv fn read_roster(items: [std.json.Value]) -> Vec<RosterEntry> {
+    let roster: Vec<RosterEntry> = []
+    for i in 0..items.len() {
+        let place = i.to_i64()
+        let entry = RosterEntry {
+            player_id: whole_field(field_or(items[i], "player_id", "id"), place),
+            player_name: clean_field(field_or(items[i], "player_name", "name"), MAX_NAME),
+            hero: clean_field(field(items[i], "hero"), MAX_NAME),
+            team: clean_field(field(items[i], "team"), MAX_KIND),
+        }
+        if items[i].as_str() is .Some(text) {
+            entry.hero = clean_text(text, MAX_NAME)
+            entry.player_name = entry.hero.clone()
+        }
+        if !entry.player_name.is_empty() || !entry.hero.is_empty() { roster.push(entry) }
+    }
+    roster
+}
+
+/// read_moments reads a list of moments. It leaves out those of an unknown kind.
+priv fn read_moments(items: [std.json.Value], tick_rate: f64) -> Vec<MomentEvent> {
+    let moments: Vec<MomentEvent> = []
+    for item in items {
+        let .Some(kind) = MomentKind.parse(clean_field(filled_field_or(item, "kind", "type"), MAX_KIND)) else { continue }
+        let tick = whole_field(field(item, "tick"), 0)
+        moments.push(MomentEvent {
+            kind,
+            tick,
+            time_s: decimal_field(field(item, "time_s")) ?? to_seconds(tick, tick_rate),
+            hero: clean_field(field(item, "hero"), MAX_NAME),
+            player_name: clean_field(field_or(item, "player_name", "player"), MAX_NAME),
+            description: clean_field(field(item, "description"), MAX_DESCRIPTION),
+            score: decimal_field(field(item, "score")) ?? 1.0,
+        })
+    }
+    moments
+}
+
+/// read_loose_kills reads a list of kills outside a kill index. It leaves out those without three valid numbers.
+priv fn read_loose_kills(items: [std.json.Value]) -> Vec<Kill> {
+    let kills: Vec<Kill> = []
+    for item in items {
+        let kill = Kill {
+            tick: whole_field(field(item, "tick"), -1, -1),
+            killer: whole_field(field(item, "killer"), -1, -1),
+            victim: whole_field(field(item, "victim"), -1, -1),
+        }
+        if kill.tick >= 0 && kill.killer >= 0 && kill.victim >= 0 { kills.push(kill) }
+    }
+    kills
+}
+
+/// roster_names returns the name to show for each player, which is the hero if known.
+priv fn roster_names(roster: [RosterEntry]) -> Map<i64, str> {
+    let names = Map.new<i64, str>()
+    for entry in roster { names.insert(entry.player_id, if entry.hero.is_empty() { entry.player_name.clone() } else { entry.hero.clone() }) }
+    names
+}
