@@ -1,0 +1,8 @@
+namespace dolly_bridge
+
+/// game_pins returns the hashes of the game's modules that Dolly accepts: those of the release and the published ones.
+/// A release without a readable manifest has none of its own.
+pub fn game_pins(release: Option<ModuleManifest>, published: Map<str, Vec<str>>) -> Map<str, Vec<str>> fails { BridgeError } {
+    let own: Map<str, Vec<str>> = if release is .Some(manifest) { manifest.pins() } else { Map.new() }
+    merge_pins(own, published)?
+}

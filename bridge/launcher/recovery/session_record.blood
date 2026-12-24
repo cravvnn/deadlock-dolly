@@ -1,0 +1,186 @@
+namespace dolly_bridge
+
+/// RECORD_OWNER marks the files that Dolly wrote.
+priv const RECORD_OWNER: str = "Deadlock Dolly"
+/// BACKUP_NAME is the copy of the user's `gameinfo.gi` in a session's folder.
+pub const BACKUP_NAME: str = "original.gameinfo.gi"
+
+/// ConfigState says how far a session got with the game's `gameinfo.gi`.
+@derive(Copy, Eq)
+pub enum ConfigState {
+    /// Prepared means that the backup exists and Dolly's file may be in place.
+    Prepared,
+    /// Mounted means that Dolly's file is in place.
+    Mounted,
+    /// Restored means that Dolly has nothing left to restore.
+    Restored,
+    /// Conflict means that someone else changed the file, and the user must choose.
+    Conflict,
+    /// Unknown is any other text, which counts as not restored.
+    Unknown,
+}
+
+/// name returns the state's name in `session.json`.
+pub fn ConfigState.name(state: ConfigState) -> str {
+    match state {
+        .Prepared => "prepared",
+        .Mounted => "mounted",
+        .Restored => "restored",
+        .Conflict => "conflict",
+        .Unknown => "unknown",
+    }
+}
+
+/// SessionRecord is a session's `session.json`, which says how to undo what the session did to the game.
+/// It keeps members that Dolly does not know, so that saving it loses nothing.
+@derive(Eq)
+pub struct SessionRecord {
+    /// session_dir is the folder that has the file.
+    pub session_dir: str,
+    /// document is the whole file.
+    priv document: std.json.Value,
+    /// recorded_dir is the folder that the file names, which differs after the user moved Dolly.
+    pub recorded_dir: str,
+    /// gameinfo is the game's configuration file.
+    pub gameinfo: str,
+    /// overlay_dir is the session's temporary folder in the game.
+    pub overlay_dir: str,
+    /// original_sha256 is the hash of the user's file.
+    pub original_sha256: str,
+    /// patched_sha256 is the hash of the file that Dolly put in its place.
+    pub patched_sha256: str,
+    /// original_mode holds the permissions of the user's file when they are known.
+    pub original_mode: Option<u32>,
+    /// state says whether the user's file is back.
+    pub state: ConfigState,
+}
+
+/// record_text returns a text in a record, or empty text when it is missing or something else.
+priv fn record_text(document: std.json.Value, key: str) -> str {
+    let .Some(value) = document.get_view(key) else { return "" }
+    value.as_str() ?? ""
+}
+
+/// record_state returns the state in a record.
+priv fn record_state(document: std.json.Value) -> ConfigState {
+    let name = record_text(document, "config_state")
+    for state in [ConfigState.Prepared, ConfigState.Mounted, ConfigState.Restored, ConfigState.Conflict] {
+        if state.name() == name { return state }
+    }
+    .Unknown
+}
+
+/// record_mode returns the permissions in a record.
+priv fn record_mode(document: std.json.Value) -> Option<u32> {
+    let .Some(value) = document.get_view("original_mode") else { return .None }
+    let .Some(mode) = value.as_u64() else { return .None }
+    if mode <= 0o7777 { .Some(mode.to_u32()) } else { .None }
+}
+
+/// parse_session_record reads a `session.json` without checking its paths. It returns nothing for a file that Dolly did not write.
+priv fn parse_session_record(data: [u8], session_dir: str) -> Option<SessionRecord> fails { BridgeError } {
+    let document = parse_json(data, "The file is not valid JSON.")?
+    if record_text(document, "owner") != RECORD_OWNER { return .None }
+    .Some(SessionRecord {
+        session_dir: session_dir.clone(), recorded_dir: record_text(document, "session_dir"), gameinfo: record_text(document, "original_gameinfo"),
+        overlay_dir: record_text(document, "overlay_dir"), original_sha256: record_text(document, "original_sha256"),
+        patched_sha256: record_text(document, "patched_sha256"), original_mode: record_mode(document), state: record_state(document),
+        document: move document,
+    })
+}
+
+/// is_mount_record reports whether a record is of a session that changed the game's configuration.
+priv fn is_mount_record(record: SessionRecord) -> bool { record.document.get_view("patched_sha256").is_some() }
+
+/// backup_path returns the path of the user's own `gameinfo.gi`.
+pub fn SessionRecord.backup_path(record: SessionRecord) -> str { path_in(record.session_dir, BACKUP_NAME) }
+
+/// RecordPlaces holds a record's paths as absolute paths without links.
+@derive(Eq)
+priv struct RecordPlaces {
+    /// session_dir is the folder that has the record.
+    session_dir: str,
+    /// recorded_dir is the folder that the record names.
+    recorded_dir: str,
+    /// gameinfo is the game's configuration file.
+    gameinfo: str,
+    /// overlay_parent is the folder that has the temporary folder.
+    overlay_parent: str,
+}
+
+/// places_to_resolve returns a record's paths in the order of the fields of `RecordPlaces`.
+priv fn places_to_resolve(record: SessionRecord) -> Vec<str> {
+    [record.session_dir.clone(), record.recorded_dir.clone(), record.gameinfo.clone(), path_parent(record.overlay_dir)]
+}
+
+/// places_reply returns the host's answer for `places_to_resolve`.
+priv fn places_reply(reply: HostReply) -> RecordPlaces fails { BridgeError } {
+    let paths = paths_reply(reply)?
+    if paths.len() != 4 { fail reply_error(reply) }
+    RecordPlaces { session_dir: paths[0].clone(), recorded_dir: paths[1].clone(), gameinfo: paths[2].clone(), overlay_parent: paths[3].clone() }
+}
+
+/// is_same_session reports whether a record belongs to its folder. A folder `logs` that moved with all its sessions is fine.
+priv fn is_same_session(record: SessionRecord, places: RecordPlaces) -> bool {
+    // An empty path never matches.
+    let recorded = record.recorded_dir.clone()
+    if recorded.is_empty() || places.session_dir.is_empty() { return false }
+    if is_same_path(places.recorded_dir, places.session_dir) { return true }
+
+    // Compare the name when both are in a folder of logs.
+    let is_moved = is_absolute_path(recorded) && path_name(recorded) == path_name(record.session_dir)
+    is_moved && path_name(path_parent(recorded)) == "logs" && path_name(path_parent(places.session_dir)) == "logs"
+}
+
+/// check_record_paths fails unless a record names exactly the files in the game that Dolly may change.
+/// Recovery writes only to paths that passed this check.
+priv fn check_record_paths(record: SessionRecord, places: RecordPlaces, game: GamePaths) fails { BridgeError } {
+    // The paths must be those of the installation.
+    if record.gameinfo.is_empty() || !is_same_path(places.gameinfo, game.gameinfo) { fail refused("unexpected gameinfo target") }
+    if !is_same_path(places.overlay_parent, game.game_dir) || !is_overlay_name(path_name(record.overlay_dir)) {
+        fail refused("unexpected plugin mount directory")
+    }
+
+    // The backup must be the one that Dolly made.
+    if record_text(record.document, "backup_name") != BACKUP_NAME { fail refused("unexpected backup name") }
+    if !is_lower_hex(record.original_sha256, SHA256_DIGITS) || !is_lower_hex(record.patched_sha256, SHA256_DIGITS) {
+        fail refused("invalid content hashes")
+    }
+}
+
+/// with_member returns an object with one member set. A new member comes last.
+priv fn with_member(document: std.json.Value, key: str, text: str) -> std.json.Value {
+    // Keep the others in their order.
+    let out = std.json.object()
+    let value = std.json.Value.Str { value: text.clone() }
+    let is_known = false
+    for name in member_names(document) {
+        if name == key {
+            out.push(name, value)
+            is_known = true
+        } else if document.get_view(name) is .Some(kept) {
+            out.push(name, kept)
+        }
+    }
+
+    // Add the member when the object has none.
+    if !is_known { out.push(key, value) }
+    (move out).finish()
+}
+
+/// set_text sets a text in a record.
+priv fn set_text(mut record: SessionRecord, key: str, text: str) { record.document = with_member(record.document, key, text) }
+
+/// set_state sets the state of a record.
+priv fn set_state(mut record: SessionRecord, state: ConfigState) {
+    record.state = state
+    set_text(mut record, "config_state", state.name())
+}
+
+/// to_bytes returns the content of the `session.json` for a record.
+pub fn SessionRecord.to_bytes(record: SessionRecord) -> Vec<u8> {
+    let text = std.json.encode_pretty_with(record.document, std.json.PrettyOptions { escape_non_ascii: true }).replace("\u{7f}", "\\u007f")
+    let bytes: Vec<u8> = []
+    bytes.push_bytes(std.bytes.of_str("${text}\n"))
+    bytes
+}

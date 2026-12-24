@@ -1,0 +1,84 @@
+namespace dolly_bridge
+
+/// MAX_SHOWN_SOURCES is the most files that a message lists.
+priv const MAX_SHOWN_SOURCES: u64 = 8
+
+/// mount_folder returns the folder of a mount in the game's folder, or nothing when it leaves the game's folder.
+priv fn mount_folder(path: str) -> Option<str> {
+    if is_absolute_path(path) || path.contains(":") || path.contains("|") { return .None }
+    let names: Vec<str> = []
+    for part in path_parts(path) {
+        if part == "." { continue }
+        if part != ".." { names.push(part.clone()) } else {
+            if names.is_empty() { return .None }
+            names.truncate(names.len() - 1)
+        }
+    }
+    .Some(std.text.join(names, "/"))
+}
+
+/// loose_ui_folders returns the folders in which the game would find uncompiled interface files, relative to the game's folder.
+/// They are in `citadel` and in every Game mount. The host lists their files, including those in folders below them.
+pub fn loose_ui_folders(mounts: [SearchMount]) -> Vec<str> {
+    // Collect the folders that the game mounts.
+    let roots: Vec<str> = ["citadel"]
+    for mount in mounts {
+        if mount.kind != .Game { continue }
+        if mount_folder(mount.path) is .Some(folder) {
+            if !roots.any({ root => std.text.lower(root) == std.text.lower(folder) }) { roots.push(folder.clone()) }
+        }
+    }
+
+    // Layouts and scripts are in separate folders.
+    let folders: Vec<str> = []
+    for root in roots {
+        for kind in ["panorama/layout", "panorama/scripts"] { folders.push(if root.is_empty() { kind.clone() } else { "${root}/${kind}" }) }
+    }
+    folders
+}
+
+/// source_order returns a form of a path that sorts folder by folder without regard to case.
+priv fn source_order(path: str) -> str { std.text.lower(path).replace("/", "\u{1}") }
+
+/// loose_ui_source_overrides returns the files that the game would load instead of its compiled interface, in order.
+/// `files` lists files relative to the game's folder.
+pub fn loose_ui_source_overrides(mounts: [SearchMount], files: [str]) -> Vec<str> {
+    // Keep the sources in the folders that the game reads.
+    let folders: Vec<str> = ["${std.text.lower(folder)}/" for folder in loose_ui_folders(mounts)]
+    let found: Vec<str> = []
+    for file in files {
+        let path = file.replace("\\", "/")
+        let lower = std.text.lower(path)
+        let name = path_name(lower)
+        let is_source = name.ends_with(".xml") && name != ".xml" || name.ends_with(".js") && name != ".js"
+        if is_source && folders.any({ folder => lower.starts_with(folder) }) && !found.contains(path) { found.push(move path) }
+    }
+
+    // Sort them as Windows does.
+    found.sort_by({ (a: str, b: str) -> std.Ordering => source_order(a).cmp(source_order(b)) })
+    found
+}
+
+/// check_loose_ui fails when `loose_ui_source_overrides` found files, because the game closes while it loads them.
+pub fn check_loose_ui(overrides: [str]) fails { BridgeError } {
+    // List the first files as seen from `citadel`.
+    if overrides.is_empty() { return }
+    let shown: Vec<str> = []
+    for index in 0..std.num.min(overrides.len(), MAX_SHOWN_SOURCES) {
+        let path = overrides[index]
+        let is_below = std.text.lower(path).starts_with("citadel/")
+        shown.push("  ${if is_below { path[8..path.len()] } else { path }}")
+    }
+    if overrides.len() > MAX_SHOWN_SOURCES { shown.push("  ... and ${overrides.len() - MAX_SHOWN_SOURCES} more") }
+
+    // Say how to get rid of them.
+    let lines: Vec<str> = [
+        "Deadlock's development mode loads uncompiled Panorama files from the game folder before the packaged UI, and this install still contains stale ones:",
+        std.text.join(shown, "\n"),
+        std.text.join([
+            "The updated game closes while loading these files. Move or rename the game\\citadel\\panorama folder",
+            "(for example to panorama.disabled), or validate Deadlock's files in Steam, then launch again. No game files were changed.",
+        ], " "),
+    ]
+    fail refused(std.text.join(lines, "\n"))
+}

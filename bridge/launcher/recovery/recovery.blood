@@ -1,0 +1,454 @@
+namespace dolly_bridge
+
+/// RECOVERY_NEEDS_EXIT tells the user to close the game before a recovery.
+priv const RECOVERY_NEEDS_EXIT: str = "Exit Deadlock before recovering a previous Dolly game configuration."
+
+/// ConflictChoice is the user's choice for a `gameinfo.gi` that someone else changed during a session.
+@derive(Eq)
+pub struct ConflictChoice {
+    /// session_dir is the session's folder.
+    pub session_dir: str,
+    /// keeps_current is true to keep the newer file, and false to put the user's older one back.
+    pub keeps_current: bool,
+}
+
+/// RecoveryGoal is why a recovery runs.
+@derive(Eq)
+pub enum RecoveryGoal {
+    /// Recover restores every session, or only those of the installation at a path.
+    Recover(Option<str>),
+    /// Startup restores every session when Dolly opens, but does nothing while the game runs.
+    Startup,
+    /// Resolve applies the user's choice and then restores every session.
+    Resolve(ConflictChoice),
+}
+
+/// ConfigConflict names the files of a conflict that waits for the user's choice.
+@derive(Eq)
+pub struct ConfigConflict {
+    /// session_dir is the session's folder.
+    pub session_dir: str,
+    /// target is the game's file.
+    pub target: str,
+    /// backup is the user's older file.
+    pub backup: str,
+}
+
+/// RecoveryError says why a recovery stopped.
+@derive(Eq)
+pub struct RecoveryError {
+    /// message is the text for the user.
+    pub message: str,
+    /// conflict is set when the user can choose with `RecoveryGoal.Resolve`.
+    pub conflict: Option<ConfigConflict> = .None,
+}
+
+/// RecoveryStatus is what a recovery does next.
+@derive(Eq)
+pub enum RecoveryStatus {
+    /// Ask needs something from the host, whose reply goes to `Recovery.step`.
+    Ask(RecoveryRequest),
+    /// Recovered ends the recovery with the folders of the sessions that it restored or cleaned.
+    Recovered(Vec<str>),
+    /// Refused ends the recovery with an error. Sessions before the failed one stay restored.
+    Refused(RecoveryError),
+}
+
+/// RecoveryStep is the reply that a `Recovery` waits for.
+@derive(Copy, Eq)
+priv enum RecoveryStep {
+    /// CheckRunning waits to know whether the game runs.
+    CheckRunning,
+    /// SelectGame waits for the installation that the user selected.
+    SelectGame,
+    /// ListSessions waits for the sessions.
+    ListSessions,
+    /// ReadJournal waits for the next session's record.
+    ReadJournal,
+    /// ResolvePlaces waits for that record's paths.
+    ResolvePlaces,
+    /// AskGraphics waits to know whether a restored session has graphics settings left to restore.
+    AskGraphics,
+    /// FindOverlay waits to know whether a restored session's temporary folder is still there.
+    FindOverlay,
+    /// NoteGame waits for the installation of a session that belongs to another copy of Dolly.
+    NoteGame,
+    /// LoadRecord waits for the checked record.
+    LoadRecord,
+    /// TakeLock waits for the lock.
+    TakeLock,
+    /// RecheckRunning waits to know whether the game started before Dolly had the lock.
+    RecheckRunning,
+    /// SettleGameinfo waits for a reply to the `GameinfoTask`.
+    SettleGameinfo,
+    /// CheckGraphics waits to know whether graphics settings are left to restore.
+    CheckGraphics,
+    /// CheckGraphicsRunning waits to know whether the game runs before that.
+    CheckGraphicsRunning,
+    /// RestoreGraphics waits for the graphics settings.
+    RestoreGraphics,
+    /// RemoveOverlay waits for the removal of the temporary folder.
+    RemoveOverlay,
+    /// ReleaseLock waits for the end of the lock.
+    ReleaseLock,
+    /// DiscoverGame waits for the installation that Steam knows.
+    DiscoverGame,
+    /// RecoverOrphans waits for the clean-up of an installation.
+    RecoverOrphans,
+    /// Finished waits for nothing.
+    Finished,
+}
+
+/// Recovery puts the game back as it was before sessions that did not end properly. It does no work on files itself:
+/// the caller does each `RecoveryRequest` and passes the `HostReply` to `step`. The first request comes from `begin`.
+///
+/// These rules hold for every order of replies:
+/// - Every change of the game's files happens between `TakeLock` and `ReleaseLock`, after a check that the game does not run.
+///   Only `RecoverOrphans` takes the lock itself.
+/// - Once `TakeLock` succeeded, the recovery asks for `ReleaseLock` before it ends, whatever fails.
+/// - A session's temporary folder is removed only after its configuration is restored.
+/// - A failed or unexpected reply stops the recovery, and the record of its session stays pending.
+pub struct Recovery {
+    /// goal is why the recovery runs.
+    priv goal: RecoveryGoal,
+    /// step is what it waits for.
+    priv step: RecoveryStep,
+    /// selected is the only installation to restore, or nothing for all.
+    priv selected: Option<GamePaths>,
+    /// games lists the installations to clean up at the end.
+    priv games: Vec<GamePaths>,
+    /// next_game is the index of the next one.
+    priv next_game: u64,
+    /// sessions lists the sessions' folders.
+    priv sessions: Vec<str>,
+    /// next_session is the index of the next one.
+    priv next_session: u64,
+    /// session_dir is the folder of the current session.
+    priv session_dir: str,
+    /// record is its record before the checks.
+    priv record: Option<SessionRecord>,
+    /// is_pending is true when the session has something left to restore.
+    priv is_pending: bool,
+    /// is_own is true when its record names the folder that has it.
+    priv is_own: bool,
+    /// loader reads its record with the checks.
+    priv loader: RecordLoader,
+    /// task settles its configuration.
+    priv task: GameinfoTask,
+    /// holds_lock is true from the lock until its release.
+    priv holds_lock: bool,
+    /// problems lists what failed in the current session.
+    priv problems: Vec<str>,
+    /// conflict is set when one of the problems needs the user's choice.
+    priv conflict: Option<ConfigConflict>,
+    /// failure is the error to end with once the lock is released.
+    priv failure: Option<RecoveryError>,
+    /// recovered lists the sessions that were restored or cleaned.
+    priv recovered: Vec<str>,
+}
+
+/// new_recovery creates a recovery.
+pub fn new_recovery(goal: RecoveryGoal) -> Recovery {
+    Recovery {
+        goal: goal.clone(), step: .CheckRunning, selected: .None, games: [], next_game: 0, sessions: [], next_session: 0, session_dir: "",
+        record: .None, is_pending: false, is_own: false, loader: RecordLoader { session_dir: "" }, task: new_gameinfo_task("", .Restore), holds_lock: false,
+        problems: [], conflict: .None, failure: .None, recovered: [],
+    }
+}
+
+/// begin returns the first request.
+pub fn Recovery.begin(recovery: Recovery) -> RecoveryRequest { .IsGameRunning }
+
+/// step takes the reply to the last request and says what comes next. `now` is the UTC time, such as `2026-01-31T12:00:00Z`.
+pub fn Recovery.step(mut recovery: Recovery, reply: HostReply, now: str) -> RecoveryStatus {
+    try { advance_recovery(mut recovery, reply, now)? } catch {
+        BridgeError { message } => stop_recovery(mut recovery, RecoveryError { message: message.clone() }),
+    }
+}
+
+/// stop_recovery ends a recovery with an error, releasing the lock first.
+priv fn stop_recovery(mut recovery: Recovery, error: RecoveryError) -> RecoveryStatus {
+    if recovery.holds_lock {
+        recovery.failure = .Some(error.clone())
+        recovery.step = .ReleaseLock
+        return .Ask(.ReleaseLock)
+    }
+    recovery.step = .Finished
+    .Refused(error.clone())
+}
+
+/// ask waits for the reply to a request.
+priv fn ask(mut recovery: Recovery, step: RecoveryStep, move request: RecoveryRequest) -> RecoveryStatus {
+    recovery.step = step
+    .Ask(move request)
+}
+
+/// advance_recovery does the work of `Recovery.step` for each step.
+priv fn advance_recovery(mut recovery: Recovery, reply: HostReply, now: str) -> RecoveryStatus fails { BridgeError } {
+    match recovery.step {
+        .CheckRunning => start_recovery(mut recovery, flag_reply(reply)?)?,
+        .SelectGame => {
+            let game = game_reply(reply)?
+            recovery.games.push(game.clone())
+            recovery.selected = .Some(move game)
+            ask(mut recovery, .ListSessions, .ListSessions)
+        },
+        .ListSessions => {
+            recovery.sessions = paths_reply(reply)?
+            recovery.sessions.sort_by({ (a: str, b: str) -> std.Ordering => source_order(a.replace("\\", "/")).cmp(source_order(b.replace("\\", "/"))) })
+            start_session(mut recovery)
+        },
+        .ReadJournal | .ResolvePlaces | .AskGraphics | .FindOverlay | .NoteGame => examine_session(mut recovery, reply)?,
+        .LoadRecord => {
+            if load_step(mut recovery.loader, reply)? is .Some(request) { return ask(mut recovery, .LoadRecord, request.clone()) }
+            add_game(mut recovery, loaded_record(recovery.loader)?.game)
+            ask(mut recovery, .TakeLock, .TakeLock)
+        },
+        .TakeLock => {
+            // After any other answer the lock may be taken, so it is released.
+            recovery.holds_lock = !(reply is .Failed(_))
+            done_reply(reply)?
+            ask(mut recovery, .RecheckRunning, .IsGameRunning)
+        },
+        .RecheckRunning | .SettleGameinfo | .CheckGraphics | .CheckGraphicsRunning | .RestoreGraphics | .RemoveOverlay => {
+            restore_session(mut recovery, reply, now)?
+        },
+        .ReleaseLock => after_release(mut recovery),
+        .DiscoverGame => {
+            if !(reply is .NoGame) { add_game(mut recovery, game_reply(reply)?) }
+            next_orphans(mut recovery)
+        },
+        .RecoverOrphans => {
+            for session in paths_reply(reply)? { recovery.recovered.push(session.clone()) }
+            next_orphans(mut recovery)
+        },
+        .Finished => { fail refused("The recovery has already ended.") },
+    }
+}
+
+/// start_recovery begins once it is known whether the game runs.
+priv fn start_recovery(mut recovery: Recovery, is_running: bool) -> RecoveryStatus fails { BridgeError } {
+    match recovery.goal.clone() {
+        .Startup => {
+            if is_running {
+                recovery.step = .Finished
+                return .Recovered([])
+            }
+            ask(mut recovery, .ListSessions, .ListSessions)
+        },
+        .Resolve(choice) => {
+            // The lock keeps other copies of Dolly from settling the same session.
+            if is_running { fail refused("Exit Deadlock before resolving the game configuration.") }
+            recovery.session_dir = choice.session_dir.clone()
+            ask(mut recovery, .TakeLock, .TakeLock)
+        },
+        .Recover(path) => {
+            if is_running { fail refused(RECOVERY_NEEDS_EXIT) }
+            let .Some(game) = path else { return ask(mut recovery, .ListSessions, .ListSessions) }
+            ask(mut recovery, .SelectGame, .CheckGame(game.clone()))
+        },
+    }
+}
+
+/// add_game notes an installation to clean up at the end.
+priv fn add_game(mut recovery: Recovery, game: GamePaths) {
+    if !recovery.games.any({ known => is_same_path(known.game_dir, game.game_dir) }) { recovery.games.push(game.clone()) }
+}
+
+/// start_session goes on with the next session, or with the installations after the last one.
+priv fn start_session(mut recovery: Recovery) -> RecoveryStatus {
+    // Look for the installation once the sessions are done.
+    if recovery.next_session >= recovery.sessions.len() {
+        if recovery.selected.is_none() { return ask(mut recovery, .DiscoverGame, .DiscoverGame) }
+        return next_orphans(mut recovery)
+    }
+
+    // Forget the last session.
+    let session = recovery.sessions[recovery.next_session].clone()
+    recovery.next_session += 1
+    recovery.record = .None
+    recovery.is_pending = false
+    recovery.session_dir = session.clone()
+    ask(mut recovery, .ReadJournal, .PeekJournal(move session))
+}
+
+/// load_session reads the current session's record again with every check.
+priv fn load_session(mut recovery: Recovery) -> RecoveryStatus {
+    let session = recovery.session_dir.clone()
+    recovery.loader = RecordLoader { session_dir: session.clone() }
+    ask(mut recovery, .LoadRecord, .ReadJournal(move session))
+}
+
+/// examine_session finds out whether the current session has something left to do. It changes nothing.
+priv fn examine_session(mut recovery: Recovery, reply: HostReply) -> RecoveryStatus fails { BridgeError } {
+    // Read the record, leaving out files that other programs wrote.
+    if recovery.step == .ReadJournal {
+        let found = read_journal(recovery.session_dir, reply)?
+        let .Some(parsed) = found else { return start_session(mut recovery) }
+        let places = places_to_resolve(parsed)
+        recovery.record = .Some(parsed.clone())
+        return ask(mut recovery, .ResolvePlaces, .Resolve(move places))
+    }
+    if recovery.step == .NoteGame {
+        add_game(mut recovery, game_reply(reply)?)
+        return start_session(mut recovery)
+    }
+
+    // A session that is not restored needs no more questions.
+    let .Some(record) = recovery.record.clone() else { fail reply_error(reply) }
+    if recovery.step == .ResolvePlaces {
+        let places = places_reply(reply)?
+        if recovery.selected is .Some(game) {
+            if !is_same_path(places.gameinfo, game.gameinfo) { return start_session(mut recovery) }
+        }
+        recovery.is_pending = record.state != .Restored
+        recovery.is_own = !places.recorded_dir.is_empty() && is_same_path(places.recorded_dir, places.session_dir)
+        if recovery.is_pending { return load_session(mut recovery) }
+        return ask(mut recovery, .AskGraphics, .IsGraphicsPending(recovery.session_dir.clone()))
+    }
+    if recovery.step == .AskGraphics {
+        recovery.is_pending = flag_reply(reply)?
+        if recovery.is_pending || record.overlay_dir.is_empty() { return load_session(mut recovery) }
+        return ask(mut recovery, .FindOverlay, .Exists(record.overlay_dir.clone()))
+    }
+
+    // A restored session only has its temporary folder left, which belongs to the copy of Dolly that made it.
+    if !flag_reply(reply)? { return start_session(mut recovery) }
+    if recovery.is_own || record.gameinfo.is_empty() { return load_session(mut recovery) }
+    ask(mut recovery, .NoteGame, .CheckGame(path_parent(record.gameinfo)))
+}
+
+/// read_journal returns the record in a reply, or nothing when it is not of a session that changed the game's configuration.
+priv fn read_journal(session_dir: str, reply: HostReply) -> Option<SessionRecord> fails { BridgeError } {
+    // A file that cannot be read may be pending, so it is never skipped.
+    let journal = path_in(session_dir, "session.json")
+    let found = try {
+        let .File(file) = reply else { fail reply_error(reply) }
+        parse_session_record(file.bytes, session_dir)?
+    } catch {
+        BridgeError { message } => { fail refused("Unreadable Dolly session journal: ${journal}. Check this file before relaunching: ${message}") },
+    }
+
+    // Older sessions did not change the configuration.
+    let .Some(record) = found else { return .None }
+    if is_mount_record(record) { .Some(record.clone()) } else { .None }
+}
+
+/// restore_session restores the current session while the recovery holds the lock.
+priv fn restore_session(mut recovery: Recovery, reply: HostReply, now: str) -> RecoveryStatus fails { BridgeError } {
+    match recovery.step {
+        .RecheckRunning => {
+            // The game may have started while the recovery waited for the lock.
+            let goal = if recovery.goal is .Resolve(choice) {
+                if choice.keeps_current { GameinfoGoal.KeepCurrent } else { GameinfoGoal.PutBack }
+            } else { GameinfoGoal.Restore }
+            if flag_reply(reply)? {
+                fail refused(if goal == .Restore { RECOVERY_NEEDS_EXIT } else { "Exit Deadlock before resolving the game configuration." })
+            }
+            recovery.task = new_gameinfo_task(recovery.session_dir, goal)
+            ask(mut recovery, .SettleGameinfo, .ReadJournal(recovery.session_dir.clone()))
+        },
+        .SettleGameinfo => settle_session(mut recovery, reply, now)?,
+        .RemoveOverlay => {
+            let is_removed = flag_reply(reply)?
+            if recovery.is_pending || is_removed { recovery.recovered.push(recovery.session_dir.clone()) }
+            ask(mut recovery, .ReleaseLock, .ReleaseLock)
+        },
+        _ => {
+            // A failure here must not hide what happened to the configuration.
+            try { restore_graphics(mut recovery, reply)? } catch {
+                BridgeError { message } => {
+                    recovery.problems.push(message.clone())
+                    finish_session(mut recovery)?
+                },
+            }
+        },
+    }
+}
+
+/// settle_session passes a reply to the task that settles `gameinfo.gi`, and goes on with the graphics settings after it.
+priv fn settle_session(mut recovery: Recovery, reply: HostReply, now: str) -> RecoveryStatus fails { BridgeError } {
+    // The user's choice ends with its own result.
+    if recovery.task.goal != .Restore {
+        return match task_step(mut recovery.task, reply, now)? {
+            .Ask(request) => ask(mut recovery, .SettleGameinfo, request.clone()),
+            .Done => ask(mut recovery, .ReleaseLock, .ReleaseLock),
+            .Conflict(message) => { fail refused(message) },
+        }
+    }
+
+    // A problem with the configuration does not stop the graphics settings.
+    let status = try { task_step(mut recovery.task, reply, now)? } catch {
+        BridgeError { message } => {
+            recovery.problems.push(message.clone())
+            TaskStatus.Done
+        },
+    }
+    if status is .Ask(request) { return ask(mut recovery, .SettleGameinfo, request.clone()) }
+    if status is .Conflict(message) {
+        let record = loaded_record(recovery.task.loader)?.record
+        recovery.problems.push(message.clone())
+        recovery.conflict = .Some(ConfigConflict { session_dir: record.session_dir.clone(), target: record.gameinfo.clone(), backup: record.backup_path() })
+    }
+    ask(mut recovery, .CheckGraphics, .IsGraphicsPending(recovery.session_dir.clone()))
+}
+
+/// restore_graphics restores the graphics settings of the current session when it has any left.
+priv fn restore_graphics(mut recovery: Recovery, reply: HostReply) -> RecoveryStatus fails { BridgeError } {
+    if recovery.step == .CheckGraphics {
+        if !flag_reply(reply)? { return finish_session(mut recovery)? }
+        return ask(mut recovery, .CheckGraphicsRunning, .IsGameRunning)
+    }
+    if recovery.step == .CheckGraphicsRunning {
+        if flag_reply(reply)? { fail refused("Exit Deadlock before restoring this session's graphics settings.") }
+        return ask(mut recovery, .RestoreGraphics, .RestoreGraphics(recovery.session_dir.clone()))
+    }
+    done_reply(reply)?
+    finish_session(mut recovery)?
+}
+
+/// finish_session removes the temporary folder, or stops when something could not be restored.
+priv fn finish_session(mut recovery: Recovery) -> RecoveryStatus fails { BridgeError } {
+    // The game may still need the folder after a problem.
+    if !recovery.problems.is_empty() {
+        let message = std.text.join(recovery.problems, "\n")
+        return stop_recovery(mut recovery, RecoveryError { message, conflict: recovery.conflict.clone() })
+    }
+
+    // The task checked that the folder belongs to the session.
+    let loaded = loaded_record(recovery.task.loader)?
+    let session_dir = recovery.session_dir.clone()
+    ask(mut recovery, .RemoveOverlay, .RemoveOverlay(OverlayRemoval { overlay_dir: loaded.record.overlay_dir.clone(), game: loaded.game.clone(), session_dir }))
+}
+
+/// after_release goes on once the lock is free.
+priv fn after_release(mut recovery: Recovery) -> RecoveryStatus {
+    // End with the error that stopped the session.
+    recovery.holds_lock = false
+    if recovery.failure.clone() is .Some(error) { return stop_recovery(mut recovery, error) }
+
+    // The user's choice is followed by a recovery of every session.
+    if recovery.goal is .Resolve(_) {
+        recovery.goal = .Recover(.None)
+        return ask(mut recovery, .CheckRunning, .IsGameRunning)
+    }
+    start_session(mut recovery)
+}
+
+/// next_orphans cleans up the next installation, or ends the recovery after the last one.
+priv fn next_orphans(mut recovery: Recovery) -> RecoveryStatus {
+    // Clean up each installation.
+    if recovery.next_game < recovery.games.len() {
+        let game = recovery.games[recovery.next_game].clone()
+        recovery.next_game += 1
+        return ask(mut recovery, .RecoverOrphans, .RecoverOrphans(move game))
+    }
+
+    // List each session once.
+    recovery.step = .Finished
+    let sessions: Vec<str> = []
+    for session in recovery.recovered {
+        if !sessions.contains(session) { sessions.push(session.clone()) }
+    }
+    .Recovered(move sessions)
+}

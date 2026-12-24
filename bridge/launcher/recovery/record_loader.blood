@@ -1,0 +1,91 @@
+namespace dolly_bridge
+
+/// LoadStep is the reply that a `RecordLoader` waits for.
+@derive(Copy, Eq)
+priv enum LoadStep {
+    /// Journal waits for the file.
+    Journal,
+    /// Places waits for the paths without links.
+    Places,
+    /// Game waits for the installation.
+    Game,
+    /// Loaded waits for nothing.
+    Loaded,
+}
+
+/// LoadedRecord is a record that passed every check, with the installation that it belongs to.
+@derive(Eq)
+priv struct LoadedRecord {
+    /// record is the session's record.
+    record: SessionRecord,
+    /// game is the installation.
+    game: GamePaths,
+}
+
+/// RecordLoader reads the record of a session and checks it. The first request is `ReadJournal`.
+priv struct RecordLoader {
+    /// session_dir is the session's folder.
+    session_dir: str,
+    /// step is what it waits for.
+    step: LoadStep = .Journal,
+    /// record is the record before its checks.
+    record: Option<SessionRecord> = .None,
+    /// places holds the record's paths.
+    places: Option<RecordPlaces> = .None,
+    /// loaded is the record after its checks.
+    loaded: Option<LoadedRecord> = .None,
+}
+
+/// journal_error returns the error for a record that cannot be used.
+priv fn journal_error(session_dir: str, reason: str) -> BridgeError { refused("Could not read Dolly's recovery journal at ${session_dir}: ${reason}") }
+
+/// load_step takes the reply to the last request. It returns the next one, or nothing once the record is loaded.
+priv fn load_step(mut loader: RecordLoader, reply: HostReply) -> Option<RecoveryRequest> fails { BridgeError } {
+    // A problem with the installation has its own message.
+    if loader.step == .Game && !(reply is .Game(_)) { fail reply_error(reply) }
+    try { advance_load(mut loader, reply)? } catch { BridgeError { message } => { fail journal_error(loader.session_dir, message) } }
+}
+
+/// advance_load does the work of `load_step` with short errors.
+priv fn advance_load(mut loader: RecordLoader, reply: HostReply) -> Option<RecoveryRequest> fails { BridgeError } {
+    match loader.step {
+        .Journal => {
+            // Read the record.
+            if reply is .Linked { fail refused("linked session directory or journal") }
+            let .File(file) = reply else { fail reply_error(reply) }
+            let record = parse_session_record(file.bytes, loader.session_dir)? ?? { fail refused("unrecognized session owner or directory") }
+            let request = RecoveryRequest.Resolve(places_to_resolve(record))
+            loader.record = .Some(move record)
+            loader.step = .Places
+            .Some(move request)
+        },
+        .Places => {
+            // The record must belong to its folder.
+            let places = places_reply(reply)?
+            let .Some(record) = loader.record else { fail reply_error(reply) }
+            if !is_same_session(record, places) { fail refused("unrecognized session owner or directory") }
+            if record.gameinfo.is_empty() { fail refused("unexpected gameinfo target") }
+            let request = RecoveryRequest.CheckGame(path_parent(record.gameinfo))
+            loader.places = .Some(move places)
+            loader.step = .Game
+            .Some(move request)
+        },
+        .Game => {
+            // The record must fit the installation.
+            let game = game_reply(reply)?
+            let .Some(record) = loader.record else { fail reply_error(reply) }
+            let .Some(places) = loader.places else { fail reply_error(reply) }
+            check_record_paths(record, places, game)?
+            loader.loaded = .Some(LoadedRecord { record: record.clone(), game: move game })
+            loader.step = .Loaded
+            .None
+        },
+        .Loaded => .None,
+    }
+}
+
+/// loaded_record returns the record that a loader loaded.
+priv fn loaded_record(loader: RecordLoader) -> LoadedRecord fails { BridgeError } {
+    let .Some(loaded) = loader.loaded else { fail journal_error(loader.session_dir, "the record is not loaded") }
+    loaded.clone()
+}

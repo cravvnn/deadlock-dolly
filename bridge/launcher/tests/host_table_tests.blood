@@ -1,0 +1,85 @@
+namespace dolly_bridge
+
+/// v4_row returns a listener at port 29090 with 255 in the bytes that do not count.
+priv fn v4_row(address: [u8], pid: u32) -> Vec<u8> {
+    let out: Vec<u8> = [255, 255, 255, 255]
+    out.push_bytes(address)
+    for byte in [0x71u8, 0xa2, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255] { out.push(byte) }
+    out.push_u32_le(pid)
+    out
+}
+
+/// v6_row returns such a listener at an address of zeros that ends with a byte.
+priv fn v6_row(last: u8, pid: u32) -> Vec<u8> {
+    // The port comes after the address and its scope.
+    let out = zeros(15)
+    out.push(last)
+    for byte in [255u8, 255, 255, 255, 0x71, 0xa2, 255, 255] { out.push(byte) }
+
+    // The remote end and the state come before the process.
+    for _ in 0..28 { out.push(255) }
+    out.push_u32_le(pid)
+    out
+}
+
+/// listener_table joins rows after their number.
+priv fn listener_table(count: u32, rows: [Vec<u8>]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    out.push_u32_le(count)
+    for row in rows { out.push_bytes(row) }
+    out
+}
+
+test "only listeners for this computer are listed" {
+    let rows = [v4_row([0, 0, 0, 0], 7), v4_row([127, 0, 0, 2], 8), v4_row([127, 0, 0, 1], 70000), v4_row([192, 168, 1, 2], 9)]
+    let found: Vec<TcpListener> = [TcpListener { port: 29090, pid: 7 }, TcpListener { port: 29090, pid: 70000 }]
+    assert parse_listener_table(listener_table(4, rows), .V4)? == found
+    let own: Vec<TcpListener> = [TcpListener { port: 29090, pid: 6 }]
+    assert parse_listener_table(listener_table(2, [v6_row(1, 5), v6_row(0, 6)]), .V6)? == own
+    assert parse_listener_table(listener_table(0, []), .V4)?.is_empty()
+}
+
+test "a table that is cut short is refused" {
+    let incomplete = "Windows returned an incomplete TCP listener table."
+    let truncated = "Windows returned a truncated TCP listener table."
+    assert refusal(try parse_listener_table(zeros(3), .V4)) == incomplete
+    let one = listener_table(1, [v4_row([0, 0, 0, 0], 7)])
+    assert refusal(try parse_listener_table(one[0..one.len() - 1], .V4)) == truncated
+    assert refusal(try parse_listener_table(one, .V6)) == truncated
+    assert refusal(try parse_listener_table(listener_table(2, [v4_row([0, 0, 0, 0], 7)]), .V4)) == truncated
+    assert refusal(try parse_listener_table(listener_table(0xffff_ffff, []), .V6)) == truncated
+
+    // Windows may give more space than the rows need.
+    one.push(1)
+    assert parse_listener_table(one, .V4)?.len() == 1
+}
+
+test "uncompiled interface files are found where the game reads them" {
+    let mounts: Vec<SearchMount> = [
+        SearchMount { kind: .Game, path: "citadel/addons" }, SearchMount { kind: .Mod, path: "core" }, SearchMount { kind: .Game, path: "../x" },
+        SearchMount { kind: .Game, path: "C:/x" }, SearchMount { kind: .Game, path: "a|b" }, SearchMount { kind: .Game, path: "citadel/addons/.." },
+    ]
+    let folders: Vec<str> = ["citadel/panorama/layout", "citadel/panorama/scripts", "citadel/addons/panorama/layout", "citadel/addons/panorama/scripts"]
+    assert loose_ui_folders(mounts) == folders
+    let files = [
+        "citadel\\panorama\\scripts\\sub\\b.js", "citadel/panorama/scripts/sub/b.js", "citadel/panorama/layout/a.XML", "citadel/panorama/styles/c.xml",
+        "citadel/panorama/layout-x/d.xml", "citadel/panorama/layout/.xml", "citadel/panorama/layout/e.xml.bak", "core/panorama/layout/g.xml",
+        "citadel/addons/panorama/layout/f.xml",
+    ]
+    let found: Vec<str> = ["citadel/addons/panorama/layout/f.xml", "citadel/panorama/layout/a.XML", "citadel/panorama/scripts/sub/b.js"]
+    assert loose_ui_source_overrides(mounts, files) == found
+    assert loose_ui_source_overrides([], files) == [found[1].clone(), found[2].clone()]
+}
+
+test "the refusal lists the first interface files" {
+    check_loose_ui([])?
+    let start = "Deadlock's development mode loads uncompiled Panorama files from the game folder before the packaged UI, and this install still contains stale ones:"
+    let advice = "The updated game closes while loading these files. Move or rename the game\\citadel\\panorama folder (for example to panorama.disabled),"
+    let ending = "${advice} or validate Deadlock's files in Steam, then launch again. No game files were changed."
+    let one = refusal(try check_loose_ui(["citadel/panorama/layout/a.xml"]))
+    assert one == "${start}\n  panorama/layout/a.xml\n${ending}"
+    let many: Vec<str> = ["citadel/panorama/layout/${index}.xml" for index in 0..10]
+    let message = refusal(try check_loose_ui(many))
+    assert message.contains("layout/7.xml\n  ... and 2 more\n") && !message.contains("8.xml")
+    assert !refusal(try check_loose_ui(many[0..8])).contains("more")
+}
