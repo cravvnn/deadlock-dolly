@@ -107,9 +107,13 @@ class HudPresets:
         return replace(self, **{kind: preset}).validate()
 
     def pack_follow_reserved(self, base_options: int = 0) -> int:
-        """Pack HUD preset state into `EditorFollowConfig.reserved` bits 2..11."""
+        """Pack HUD preset state into `EditorFollowConfig.reserved` bits 2 and 4..11.
+
+        Preserves Follow rig option bits 0 (custom_offsets), 1 (hero_chase), and
+        3 (steady_crouch).
+        """
         self.validate()
-        bits = int(base_options) & 0x3
+        bits = int(base_options) & 0xB
         if self.follows_camera_kind:
             bits |= 1 << 2
         for idx, kind in enumerate(CAMERA_KINDS):

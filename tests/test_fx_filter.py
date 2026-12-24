@@ -581,5 +581,70 @@ class ReplayStreamTests(unittest.TestCase):
                                 ("fx_list", {"ordered": False, "replay_tick": 77})])
 
 
+class Drop1FxAbilityAndHoverBlinkTests(unittest.TestCase):
+    def test_ability_slot_classification_and_wire_pack_roundtrip(self):
+        # Heuristic fallback & explicit VPK slot map both round-trip in WireItem.flags bits 3..5.
+        self.assertEqual(fx_filter.ability_slot_for("particles/abilities/haze/haze_ultimate_flurry.vpcf"), 4)
+        self.assertEqual(fx_filter.ability_slot_for("particles/abilities/kelvin/kelvin_ability2_path.vpcf"), 2)
+        self.assertEqual(fx_filter.ability_slot_for("particles/abilities/inferno/inferno_napalm_debuff.vpcf",
+                                                    slot_map={"particles/abilities/inferno/inferno_napalm_debuff.vpcf": 1}),
+                         1)
+        self.assertEqual(fx_filter.ability_slot_for("particles/weapon_fx/muzzle.vpcf"), 0)
+        it = fx_filter.item_for("particles/abilities/kelvin/kelvin_ability3_beam.vpcf", emitting=True)
+        self.assertEqual(it.ability_slot, 3)
+        block = fx_filter.pack(2, [it], FX_FILTER_DEFAULT, available=True)
+        parsed = fx_filter.unpack(block)
+        self.assertEqual(parsed["items"][0]["ability_slot"], 3)
+
+    def test_hover_blink_is_ephemeral_and_never_mutates_saved_filter(self):
+        from dolly import editor_dispatch, editor_publication
+        sent = []
+        status_msgs = []
+
+        def set_fast(**kw):
+            fast.fx_request = dict(kw)
+            sent.append(dict(kw))
+
+        fast = SimpleNamespace(attached=True, fx_request=None, set_fx_filter=set_fast)
+        ctrl = SimpleNamespace(_fast=fast, _console=None, _session=object(), _fx_filter=None,
+                               _particles_hidden_restore=None,
+                               apply_fx_filter=lambda fx: sent.append(fx.server_request()))
+        app = SimpleNamespace(
+            project=Project(name="HoverTest"),
+            controller=ctrl,
+            playing=False,
+            busy=False,
+            _fx_solo="",
+            _fx_filter_rows=[fx_filter.item_for(KELVIN, emitting=True)],
+            status_text=SimpleNamespace(set=status_msgs.append),
+            _mark_dirty=lambda: (_ for _ in ()).throw(AssertionError("hover blink must not dirty project")),
+        )
+        h = fx_filter.resource_hash(KELVIN)
+        lo, hi = fx_filter.split_hash(h)
+        # Enter hover blink (pose[2] == 1) -> hides target on initial phase without touching project/solo.
+        editor_dispatch._fx_filter_action(
+            app, {"action": "set_fx_solo", "value": 1, "pose": [lo, hi, 1.0, 0, 0, 0, 0]}, lambda: None)
+        self.assertEqual(app.project.fx_filter, FX_FILTER_DEFAULT)
+        self.assertEqual(app._fx_solo, "")
+        self.assertEqual(app._fx_hover_blink_hash, h)
+        self.assertTrue(sent and h in sent[-1]["hidden"])
+        # Exit hover blink (value 0, pose[2] == 1) -> restores fast replay server to empty filter.
+        editor_dispatch._fx_filter_action(
+            app, {"action": "set_fx_solo", "value": 0, "pose": [0, 0, 1.0, 0, 0, 0, 0]}, lambda: None)
+        self.assertEqual(app._fx_hover_blink_hash, 0)
+        self.assertEqual(sent[-1], {"hide_all": False, "hidden": [], "solo": 0})
+        self.assertEqual(editor_publication.apply_fx_filter(app), False)
+        # Clearing hover blink while playback starts must restore fast server without status error spam.
+        editor_dispatch._fx_filter_action(
+            app, {"action": "set_fx_solo", "value": 1, "pose": [lo, hi, 1.0, 0, 0, 0, 0]}, lambda: None)
+        self.assertIn(h, sent[-1]["hidden"])
+        app.playing = True
+        editor_dispatch._fx_filter_action(
+            app, {"action": "set_fx_solo", "value": 0, "pose": [0, 0, 1.0, 0, 0, 0, 0]}, lambda: None)
+        self.assertEqual(app._fx_hover_blink_hash, 0)
+        self.assertEqual(sent[-1], {"hide_all": False, "hidden": [], "solo": 0})
+        self.assertEqual(status_msgs, [])
+
+
 if __name__ == "__main__":
     unittest.main()

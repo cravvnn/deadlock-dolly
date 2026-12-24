@@ -3761,11 +3761,15 @@ void editor_framing_checks() {
                         editor_enqueue(EditorAction::SetVideoAov, double(11u * 256u + 2u)) &&
                         editor_enqueue(EditorAction::SetVideoAov, double(14u * 256u + 3u)) &&
                         editor_enqueue(EditorAction::SetVideoAov, double(15u * 256u + 2u)) &&
+                        editor_enqueue(EditorAction::SetVideoAov, double(16u * 256u + 1u)) &&
+                        editor_enqueue(EditorAction::SetVideoAov, double(17u * 256u + 1u)) &&
+                        editor_enqueue(EditorAction::SetVideoAov, double(18u * 256u + 1u)) &&
                         !editor_enqueue(EditorAction::SetVideoAov, 2.0) &&
                         !editor_enqueue(EditorAction::SetVideoAov, double(6u * 256u + 3u)) &&
                         !editor_enqueue(EditorAction::SetVideoAov, double(8u * 256u + 2u)) &&
                         !editor_enqueue(EditorAction::SetVideoAov, double(11u * 256u + 3u)) &&
-                        !editor_enqueue(EditorAction::SetVideoAov, double(16u * 256u)),
+                        !editor_enqueue(EditorAction::SetVideoAov, double(16u * 256u + 2u)) &&
+                        !editor_enqueue(EditorAction::SetVideoAov, double(kEditorAovFieldCount * 256u)),
                     "SetVideoAov validation did not enforce field and value bounds");
             // C1 regression guard: pose-carrying Cinema Craft actions must enqueue with a pose.
             dolly::gAcknowledged = dolly::gLastEvent;
@@ -5142,6 +5146,12 @@ void run() {
                 "Verified Follow request failed to queue");
         require(dolly::gEvents[serial % kEditorEventCount].action == 86,
                 "Follow action differs from Python");
+        CameraPose steady_req{40, 20, -1, 3, 1, 1, 0};
+        require(editor_enqueue(EditorAction::StartGameFollow, 200, &steady_req),
+                "Follow steady crouch/slide update (pose[5]=1) failed to queue");
+        steady_req[5] = 2;
+        require(!editor_enqueue(EditorAction::StartGameFollow, 200, &steady_req),
+                "Follow steady crouch/slide accepted invalid flag value 2");
         follow.sequence = 4;
         follow.distance = 401;
         std::memcpy(f.mapping.data() + kEditorFollowOffset, &follow, sizeof(follow));
@@ -5478,11 +5488,14 @@ void run() {
         require(std::atomic_load(&dolly::gConfig)->camera_export_flags == (7 | 8 | 16),
                 "B-03 Clean World / Sky layer flags were rejected with the whole config");
         config->sequence += 2;
-        config->camera_export_flags = 32;
+        config->camera_export_flags = 7 | 8 | 16 | 32 | 64 | 128;  // C1-2 bits 5-7: World shadow hide, NPCs, Players AA
         std::memcpy(f.mapping.data() + kEditorConfigOffset, config.get(), sizeof(*config));
         editor_worker_tick(f.mapping.data(), true);
-        require(std::atomic_load(&dolly::gConfig)->camera_export_flags == (7 | 8 | 16),
-                "An unknown camera export flag was accepted");
+        require(std::atomic_load(&dolly::gConfig)->camera_export_flags == (7 | 8 | 16 | 32 | 64 | 128) &&
+                    editor_snapshot().video_world_hide_shadows &&
+                    editor_snapshot().video_layer_npcs &&
+                    editor_snapshot().video_players_edge_aa,
+                "C1-2 World shadow hide / NPCs / Players AA flags were rejected with the whole config");
         config->sequence += 2;
         config->video_flags = 0;
         config->camera_export_flags = 0;

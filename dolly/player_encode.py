@@ -40,7 +40,8 @@ def _write_progress(folder, count):
 
 
 def encode_in_worker(ffmpeg, bundle, output, *, fps=60, resource_mode='Background',
-                     cancel=None, progress=lambda count: None, shutter_plan=None):
+                     cancel=None, progress=lambda count: None, shutter_plan=None,
+                     edge_aa: bool = False):
     from .runtime import is_frozen
     _, priority = resource_policy(resource_mode)
     output = Path(output).resolve()
@@ -53,7 +54,8 @@ def encode_in_worker(ffmpeg, bundle, output, *, fps=60, resource_mode='Backgroun
         folder = Path(folder)
         request = folder/'request.json'
         payload = dict(ffmpeg=str(Path(ffmpeg).resolve()), bundle=str(Path(bundle).resolve()),
-                       output=str(staged), partial=str(partial), fps=fps, resource_mode=resource_mode)
+                       output=str(staged), partial=str(partial), fps=fps, resource_mode=resource_mode,
+                       edge_aa=bool(edge_aa))
         if shutter_plan is not None:
             if hasattr(shutter_plan, "active") and shutter_plan.active:
                 payload["shutter_plan"] = {
@@ -136,7 +138,8 @@ def worker_main(request):
             fps=options['fps'], resource_mode=options['resource_mode'],
             partial_path=Path(options['partial']), cancelled=lambda: (folder/'cancel').exists(),
             progress=lambda count: _write_progress(folder, count),
-            shutter_plan=options.get('shutter_plan'))
+            shutter_plan=options.get('shutter_plan'),
+            edge_aa=bool(options.get('edge_aa', False)))
         _write_json(folder/'result.json', dict(ok=True))
         return 0
     except Exception as exc:

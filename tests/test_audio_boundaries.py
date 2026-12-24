@@ -12,8 +12,8 @@ import wave
 
 import numpy as np
 import soundfile as sf
-from scipy.signal import resample_poly
 from tools import fit_reference_voices
+from tools.fit_reference_voices import resample_poly
 from tools import export_captured_audio, filter_captured_audio_window
 from dolly import camera_export, clip_audio, runtime, video_export
 
@@ -276,3 +276,22 @@ class AudioBoundaryTests(unittest.TestCase):
                         with self.assertRaisesRegex(ValueError, 'nonfinite samples'):
                             fit_reference_voices.fit(args)
                         self.assertFalse((args.output / 'reconstructed.wav').exists())
+
+    def test_fit_reference_voices_and_packaging_exclude_scipy_and_imageio_ffmpeg(self):
+        root = Path(__file__).resolve().parents[1]
+        fit_src = (root / 'tools' / 'fit_reference_voices.py').read_text(encoding='utf-8')
+        spec_src = (root / 'packaging' / 'dolly.spec').read_text(encoding='utf-8')
+        reqs_src = (root / 'requirements-build.txt').read_text(encoding='utf-8')
+        self.assertNotIn('import scipy', fit_src)
+        self.assertNotIn('from scipy', fit_src)
+        self.assertNotIn('collect_all("imageio_ffmpeg")', spec_src)
+        self.assertIn('"imageio_ffmpeg"', spec_src)
+        self.assertIn('"scipy"', spec_src)
+        self.assertNotIn('scipy==', reqs_src)
+        self.assertNotIn('imageio-ffmpeg==', reqs_src)
+        # Verify resampled voice fitting (44.1 kHz -> 48 kHz) achieves >0.999 correlation in pure NumPy.
+        with tempfile.TemporaryDirectory() as folder:
+            args, expected = fit_fixture(Path(folder), channel='both', rate=44100)
+            with contextlib.redirect_stdout(io.StringIO()):
+                report = fit_reference_voices.fit(args)
+            self.assertGreater(report['correlation'], 0.999)

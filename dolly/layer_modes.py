@@ -34,7 +34,7 @@ class LayerModesMixin:
             raise RuntimeError("The game did not list its scene classes; layer export is unavailable.")
         return classes
 
-    def apply_layer_mode(self, mode):
+    def apply_layer_mode(self, mode, *, hide_shadows=False):
         if mode not in self.LAYER_MODES:
             raise ValueError("Unknown layer mode: " + str(mode))
         classes = self.scene_classes()
@@ -63,20 +63,32 @@ class LayerModesMixin:
             raise RuntimeError("Could not hide scene classes for the " + mode + " layer: "
                                + ", ".join(failures))
         self._layer_hidden = set(targets)
-        return {"mode": mode, "hidden": targets, "classes": classes}
+        if mode == "world" and hide_shadows:
+            self.begin_world_shadow_hide()
+        else:
+            self.end_world_shadow_hide()
+        return {"mode": mode, "hidden": targets, "classes": classes,
+                "hide_shadows": bool(mode == "world" and hide_shadows)}
 
     def reset_layer_modes(self):
         pending = getattr(self, "_layer_hidden", None)
         session = getattr(self, "_session", None)
         complete = True
         if pending is None:
-            if session is not None and getattr(self, "_layer_modes_clean_session", None) is session:
+            if (session is not None
+                    and getattr(self, "_layer_modes_clean_session", None) is session
+                    and not getattr(self, "_world_shadow_restore", None)
+                    and not getattr(self, "_world_shadow_cheats_owned", False)
+                    and not getattr(self, "_snow_cvar_restore", None)):
                 return
-            try:
-                classes = self.scene_classes()
-            except (RuntimeError, ValueError, OSError):
+            if session is not None and getattr(self, "_layer_modes_clean_session", None) is session:
                 classes = []
-                complete = False
+            else:
+                try:
+                    classes = self.scene_classes()
+                except (RuntimeError, ValueError, OSError):
+                    classes = []
+                    complete = False
         else:
             classes = sorted(pending)
         failures = []
@@ -85,9 +97,19 @@ class LayerModesMixin:
                 self._request("sc_setclassflags " + name + " 0")
             except (RuntimeError, ValueError, OSError) as exc:
                 failures.append(name + " (" + str(exc) + ")")
-        if failures:
-            raise RuntimeError("Could not restore scene classes: " + ", ".join(failures))
-        self._layer_hidden = None
+        class_err = (RuntimeError("Could not restore scene classes: " + ", ".join(failures))
+                     if failures else None)
+        if class_err is None:
+            self._layer_hidden = None
+        first_err = class_err
+        for restore_fn in (self.end_world_shadow_hide, self.end_snow_suppression):
+            try:
+                restore_fn()
+            except Exception as exc:  # noqa: BLE001
+                if first_err is None:
+                    first_err = exc
+        if first_err is not None:
+            raise first_err
         if complete and session is not None:
             self._layer_modes_clean_session = session
 
@@ -103,26 +125,37 @@ class LayerModesMixin:
         "mat_tonemap_force_rate",
     )
 
-    def begin_matte_layer(self):
-        if getattr(self, "_matte_cvar_restore", None) is not None:
+    # Deadlock winter-map screen/footstep snow contaminates isolated Players,
+    # NPCs, and Effects passes when snow is active (stock default -1 or 1).
+    SNOW_SUPPRESS_CVARS = (
+        "r_citadel_snow",
+        "citadel_snow_footstep_material_enable",
+    )
+
+    WORLD_SHADOW_CVARS = ("r_shadows",)
+
+    def _begin_zeroed_cvars(self, attr: str, names: tuple[str, ...], *, only_nonzero: bool = False):
+        if getattr(self, attr, None) is not None:
             return
         saved = {}
-        for name in self.MATTE_CVARS:
+        for name in names:
             try:
                 output = self._request(name)
-                read_cvar_value(name, output)
+                val = float(read_cvar_value(name, output))
+                if only_nonzero and abs(val) < 1e-6:
+                    continue
                 saved[name] = output
-            except (RuntimeError, ValueError, OSError):
+            except (RuntimeError, ValueError, OSError, TypeError):
                 continue
+        setattr(self, attr, saved)
         commands = [name + " 0" for name in saved]
-        self._matte_cvar_restore = saved
         if commands:
             self._request("; ".join(commands))
 
-    def end_matte_layer(self):
-        saved = getattr(self, "_matte_cvar_restore", None)
+    def _end_zeroed_cvars(self, attr: str, label: str):
+        saved = getattr(self, attr, None)
         if not saved:
-            self._matte_cvar_restore = None
+            setattr(self, attr, None)
             return
         commands = []
         for name, output in saved.items():
@@ -130,15 +163,88 @@ class LayerModesMixin:
                 value = read_cvar_value(name, output)
                 commands.append(name + " " + format_cvar_value(value))
             except (ValueError, TypeError) as exc:
-                raise RuntimeError("Could not read the saved matte setting for " + name) from exc
+                raise RuntimeError(f"Could not read the saved {label} setting for " + name) from exc
         if commands:
             self._request("; ".join(commands))
         for name, output in saved.items():
             expected = float(read_cvar_value(name, output))
             actual = float(read_cvar_value(name, self._request(name)))
             if not math.isfinite(actual) or not math.isclose(actual, expected, rel_tol=1e-6, abs_tol=1e-6):
-                raise RuntimeError("Could not restore the matte setting for " + name + "; use Stop / restore to retry")
-        self._matte_cvar_restore = None
+                raise RuntimeError(f"Could not restore the {label} setting for " + name + "; use Stop / restore to retry")
+        setattr(self, attr, None)
+
+    def begin_snow_suppression(self):
+        """Suppress winter snow during isolated Players/NPCs/Effects passes if active."""
+        self._begin_zeroed_cvars("_snow_cvar_restore", self.SNOW_SUPPRESS_CVARS, only_nonzero=True)
+
+    def end_snow_suppression(self):
+        self._end_zeroed_cvars("_snow_cvar_restore", "snow")
+
+    def begin_world_shadow_hide(self):
+        """Suppress dynamic shadows during a shadowless World clean plate pass."""
+        if getattr(self, "_world_shadow_restore", None) is not None:
+            return
+        cheats_owned = False
+        try:
+            cheats_out = self._request("sv_cheats")
+            cheats_val = float(read_cvar_value("sv_cheats", cheats_out))
+            if abs(cheats_val) < 1e-6:
+                self._request("sv_cheats 1")
+                cheats_owned = True
+                self._world_shadow_cheats_owned = True
+        except (RuntimeError, ValueError, OSError, TypeError):
+            cheats_owned = False
+        try:
+            self._begin_zeroed_cvars("_world_shadow_restore", self.WORLD_SHADOW_CVARS, only_nonzero=True)
+        except Exception:
+            if cheats_owned:
+                try:
+                    self._request("sv_cheats 0")
+                except (RuntimeError, ValueError, OSError):
+                    pass
+                self._world_shadow_cheats_owned = False
+            raise
+        if not getattr(self, "_world_shadow_restore", None) and cheats_owned:
+            try:
+                self._request("sv_cheats 0")
+            except (RuntimeError, ValueError, OSError):
+                pass
+            self._world_shadow_cheats_owned = False
+
+    def end_world_shadow_hide(self):
+        restore_err = None
+        try:
+            self._end_zeroed_cvars("_world_shadow_restore", "world shadow")
+        except Exception as exc:  # noqa: BLE001
+            restore_err = exc
+        if getattr(self, "_world_shadow_cheats_owned", False):
+            try:
+                self._request("sv_cheats 0")
+                self._world_shadow_cheats_owned = False
+            except (RuntimeError, ValueError, OSError) as exc:
+                if restore_err is None:
+                    restore_err = RuntimeError("Could not restore sv_cheats after world shadow pass: " + str(exc))
+        if restore_err is not None:
+            raise restore_err
+
+    def begin_matte_layer(self):
+        self._begin_zeroed_cvars("_matte_cvar_restore", self.MATTE_CVARS, only_nonzero=False)
+        self.begin_snow_suppression()
+
+    def end_matte_layer(self):
+        matte_err = None
+        try:
+            self._end_zeroed_cvars("_matte_cvar_restore", "matte")
+        except Exception as exc:  # noqa: BLE001
+            matte_err = exc
+        try:
+            self.end_snow_suppression()
+        except Exception:
+            if matte_err is not None:
+                raise matte_err
+            raise
+        if matte_err is not None:
+            raise matte_err
 
     def mark_aov_classes_hidden(self, class_names):
         names = [str(name) for name in class_names if name]

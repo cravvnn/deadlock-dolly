@@ -63,6 +63,7 @@ public:
 
 private:
     static constexpr int kPyramidLevels = 4;
+    static constexpr int kMipLevels = 4;
 
     bool ensure_shaders(ID3D11Device* device) noexcept;
     bool ensure_surfaces(ID3D11Device* device, std::uint32_t width, std::uint32_t height) noexcept;
@@ -72,7 +73,11 @@ private:
     Microsoft::WRL::ComPtr<ID3D11PixelShader> ps_coc_;
     Microsoft::WRL::ComPtr<ID3D11PixelShader> ps_tile_minmax_;
     Microsoft::WRL::ComPtr<ID3D11PixelShader> ps_tile_dilate_;
+    Microsoft::WRL::ComPtr<ID3D11PixelShader> ps_prefilter_bg_;
+    Microsoft::WRL::ComPtr<ID3D11PixelShader> ps_prefilter_fg_;
+    Microsoft::WRL::ComPtr<ID3D11PixelShader> ps_mip_down_;
     Microsoft::WRL::ComPtr<ID3D11PixelShader> ps_bg_gather_;
+    Microsoft::WRL::ComPtr<ID3D11PixelShader> ps_tent_smooth_;
     Microsoft::WRL::ComPtr<ID3D11PixelShader> ps_pull_;
     Microsoft::WRL::ComPtr<ID3D11PixelShader> ps_push_;
     Microsoft::WRL::ComPtr<ID3D11PixelShader> ps_fg_gather_;
@@ -95,6 +100,19 @@ private:
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> tile_dil_srv_;
     std::uint32_t tile_w_ = 0;
     std::uint32_t tile_h_ = 0;
+
+    // Stage 2C: Half-res CoC-masked premultiplied HDR mip pyramids (1/2..1/16)
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> bg_mip_tex_;
+    Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> bg_mip_srv_;
+    Microsoft::WRL::ComPtr<ID3D11RenderTargetView> bg_mip_rtv_[kMipLevels];
+    Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> bg_mip_lvl_srv_[kMipLevels];
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> fg_mip_tex_;
+    Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> fg_mip_srv_;
+    Microsoft::WRL::ComPtr<ID3D11RenderTargetView> fg_mip_rtv_[kMipLevels];
+    Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> fg_mip_lvl_srv_[kMipLevels];
+    std::uint32_t mip_w_[kMipLevels]{};
+    std::uint32_t mip_h_[kMipLevels]{};
+    int mip_levels_ = 0;
 
     // Stage 3: BG gather + 4-level Pull-Push pyramid (RGBA16F)
     Microsoft::WRL::ComPtr<ID3D11Texture2D> bg_tex_;

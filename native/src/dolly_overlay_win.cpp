@@ -1366,8 +1366,8 @@ void render_overlay(IDXGISwapChain* chain) {
         const auto ed = editor_snapshot();
         const bool layered_export =
             recording_now &&
-            (ed.video_layer_world || ed.video_layer_players || ed.video_layer_effects ||
-             ed.video_layer_sky || ed.video_depth || video::wants_depth() ||
+            (ed.video_layer_world || ed.video_layer_players || ed.video_layer_npcs ||
+             ed.video_layer_effects || ed.video_layer_sky || ed.video_depth || video::wants_depth() ||
              ed.video_aov_beauty_hdr || ed.video_aov_players_hdr || ed.video_aov_emission ||
              ed.video_aov_shadows || ed.video_aov_normal_mode != 0 ||
              ed.video_aov_crypto_hero || ed.video_aov_crypto_object ||
@@ -1403,8 +1403,8 @@ void render_overlay(IDXGISwapChain* chain) {
         const auto recording = video::current_state();
         const bool layered_export =
             (recording == video::State::starting || recording == video::State::recording) &&
-            (ed.video_layer_world || ed.video_layer_players || ed.video_layer_effects ||
-             ed.video_layer_sky || ed.video_depth || video::wants_depth() ||
+            (ed.video_layer_world || ed.video_layer_players || ed.video_layer_npcs ||
+             ed.video_layer_effects || ed.video_layer_sky || ed.video_depth || video::wants_depth() ||
              ed.video_aov_beauty_hdr || ed.video_aov_players_hdr || ed.video_aov_emission ||
              ed.video_aov_shadows || ed.video_aov_normal_mode != 0 ||
              ed.video_aov_crypto_hero || ed.video_aov_crypto_object ||
@@ -1518,6 +1518,8 @@ void render_overlay(IDXGISwapChain* chain) {
     const bool draw_grid = panel_ui.framing_grid_visible(state);
     const bool draw_killfeed = panel_ui.native_killfeed_visible(state);
     if (!panel) panel_ui.cancel_position_graph();
+    if (!panel || state.bone_picker || state.playing || recording_now)
+        panel_ui.clear_fx_hover_blink(state);
     auto& io = ImGui::GetIO();
     if (panel != last_panel) {
         io.ClearInputKeys();
@@ -1629,6 +1631,8 @@ void render_overlay(IDXGISwapChain* chain) {
          (!state.paused && !state.stage && !panel_ui.anim_replay_scrub_settling())))
         editor_set_anim_camera_lock(false);
     if (!panel) panel_ui.cancel_position_graph();
+    if (!panel || state.bone_picker || state.playing || recording_now)
+        panel_ui.clear_fx_hover_blink(state);
     if (draw_killfeed)
         panel_ui.draw_native_killfeed(state);
     if (draw_loading)

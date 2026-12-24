@@ -137,6 +137,8 @@ class LayerModesAndFinalizationTests(unittest.TestCase):
             "r_post_bloom": "r_post_bloom = 1",
             "r_post_bloom_strength": "r_post_bloom_strength = 0.5",
             "mat_tonemap_force_rate": "mat_tonemap_force_rate = 1",
+            "r_citadel_snow": "r_citadel_snow = -1",
+            "citadel_snow_footstep_material_enable": "citadel_snow_footstep_material_enable = 1",
         }
 
         class DummyController(layer_modes.LayerModesMixin):
@@ -148,13 +150,16 @@ class LayerModesAndFinalizationTests(unittest.TestCase):
 
         ctrl = DummyController()
         ctrl.begin_matte_layer()
-        self.assertIn("mat_tonemap_force_rate 0", sent[-1])
+        self.assertTrue(any("mat_tonemap_force_rate 0" in cmd for cmd in sent))
+        self.assertTrue(any("r_citadel_snow 0" in cmd for cmd in sent))
         count_after_first = len(sent)
         ctrl.begin_matte_layer()  # Idempotent when already active
         self.assertEqual(len(sent), count_after_first)
         ctrl.end_matte_layer()
         self.assertTrue(any("mat_tonemap_force_rate 1" in cmd for cmd in sent))
+        self.assertTrue(any("r_citadel_snow -1" in cmd for cmd in sent))
         self.assertIsNone(ctrl._matte_cvar_restore)
+        self.assertIsNone(ctrl._snow_cvar_restore)
 
     def test_media_wire_effects_plates_and_players_full_resolution(self):
         for plate_name, code in (("effects_black", 4), ("effects_white", 5)):

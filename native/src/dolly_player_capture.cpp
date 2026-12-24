@@ -276,6 +276,7 @@ ProducerCaptureState producerCapture;
 double lastSealedReplayTime = -1.0;
 unsigned sequenceCap = 2, framesSealed = 0, framesWritten = 0, framesDropped = 0;
 bool playersOnly = false;
+bool npcsOnly = false;
 std::uint32_t ownerFieldOffset = 0;
 std::uint32_t sceneNodeFieldOffset = 0;
 std::uint32_t parentFieldOffset = 0;
@@ -539,6 +540,19 @@ std::atomic<unsigned> ownerClassPlayerVersion{0};
 unsigned discoveredLinkOffset = 0, discoveredLinkDelta = 0;
 std::atomic<unsigned> discoveredLinkOffsetAtomic{0};
 std::uintptr_t stageHiddenPawnEntity = 0;
+bool entity_matches_capture_class(std::uintptr_t entity) noexcept {
+    if (!npcsOnly)
+        return class_name_contains(entity, "CitadelPlayerPawn");
+    if (class_name_contains(entity, "CitadelPlayerPawn"))
+        return false;
+    return class_name_contains(entity, "NPC_") ||
+           class_name_contains(entity, "CitadelNPC") ||
+           class_name_contains(entity, "BaseNPC") ||
+           class_name_contains(entity, "Trooper") ||
+           class_name_contains(entity, "Boss") ||
+           class_name_contains(entity, "Sentry") ||
+           class_name_contains(entity, "Turret");
+}
 bool node_resolves_to_player(std::uintptr_t node, bool allow_parent,
                              std::uintptr_t* out_pawn = nullptr) noexcept {
     if (node < 0x10000 || !ownerFieldOffset)
@@ -549,7 +563,7 @@ bool node_resolves_to_player(std::uintptr_t node, bool allow_parent,
         const auto entity = value<std::uintptr_t>(cur + ownerFieldOffset);
         if (entity >= 0x10000 &&
             (!sceneNodeFieldOffset || value<std::uintptr_t>(entity + sceneNodeFieldOffset) == cur) &&
-            class_name_contains(entity, "CitadelPlayerPawn")) {
+            entity_matches_capture_class(entity)) {
             if (out_pawn)
                 *out_pawn = entity;
             return true;
@@ -583,7 +597,7 @@ bool classifies_as_player(std::uintptr_t scene, unsigned link_offset, unsigned d
 }
 bool owner_is_player(std::uint32_t handle, std::uintptr_t scene) noexcept {
     if (handle == scene_sandbox::kSandboxPlayersOwner)
-        return true;
+        return !npcsOnly;
     const std::uint32_t stage = stageHidden.load(std::memory_order_relaxed);
     if (stage && handle == stage) {
         if (scene && playersOnly) {
@@ -1324,7 +1338,7 @@ int hook_common(std::uintptr_t a, void* object, void* mesh, void* opaque, void* 
         bool isPlayer = false;
         if (rawOwner != 0 && rawOwner != scene_sandbox::kNoOwner)
             isPlayer = owner_is_player(rawOwner, obj);
-        if (!isPlayer && playersOnly && particle_scene_is_player(obj, engineFrame)) {
+        if (!isPlayer && playersOnly && !npcsOnly && particle_scene_is_player(obj, engineFrame)) {
             isPlayer = true;
             effectiveOwner = kPlayerParticleOwner;
         }
@@ -1812,6 +1826,7 @@ void reset_capture() noexcept {
     meshFrame = meshProducerFrame = 0;
     allowedCount = 0;
     playersOnly = false;
+    npcsOnly = false;
     captureFps = 60;
     captureSpeed = 1.0;
     captureRequest.clear();
@@ -1934,13 +1949,15 @@ void tick() noexcept {
             std::string option;
             if (marker >> option) {
                 unsigned offset = 0, back = 0;
-                if (option != "players" || !(marker >> offset) || offset < 8 || offset > 0x4000 ||
-                    !(marker >> back) || back < 8 || back > 0x4000) {
+                if ((option != "players" && option != "npcs") || !(marker >> offset) ||
+                    offset < 8 || offset > 0x4000 || !(marker >> back) || back < 8 ||
+                    back > 0x4000) {
                     status("rejected GPU marker option");
                     captured = true;
                     return;
                 }
                 playersOnly = true;
+                npcsOnly = (option == "npcs");
                 ownerFieldOffset = offset;
                 sceneNodeFieldOffset = back;
             }

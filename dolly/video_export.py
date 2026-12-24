@@ -301,7 +301,7 @@ def finalize_take_sidecar(
             LOG.warning("Could not finalize timing sidecar %s: %s", sidecar, exc)
 
     if is_take_folder:
-        for layer in ("world", "players", "effects", "sky"):
+        for layer in ("world", "players", "npcs", "effects", "sky"):
             layer_sidecar = root / layer / "shot.json"
             if not layer_sidecar.is_file() or not file_ops._plain_path(layer_sidecar):
                 continue
@@ -349,8 +349,8 @@ def take_folder_entries(folder: Path, name: str, options: "VideoOptions") -> lis
         layer_dir = folder / layer
         entries += [(layer_dir, True), (layer_dir / (layer + "_white" + suffix + ".shot.json"), False),
                     (layer_dir / (layer + ".partial.mov"), False)]
-        if layer == "players":
-            entries.append((layer_dir / ("players." + "0" * 32 + ".partial.mov"), False))
+        if layer in ("players", "npcs"):
+            entries.append((layer_dir / (layer + "." + "0" * 32 + ".partial.mov"), False))
     if options.bundle_audio:
         mux = folder / "dolly-mux-xxxxxxxx"
         entries += [(mux, True), (mux / ("with_audio" + suffix), False)]
@@ -413,6 +413,8 @@ class VideoOptions:
     auto_codec: str = ""
     plate: str = "color"
     clean_world_plate: bool = False
+    world_hide_shadows: bool = False
+    players_edge_aa: bool = True
     shutter_samples: int = 1
     shutter_angle: int = 180
     shutter_min_speed: float = 0.0
@@ -448,7 +450,7 @@ class VideoOptions:
             raise ValueError("Motion blur does not apply to a camera-only export.")
         plan = self.shutter_plan
         engine = shutter.engine_fps(self.fps, minimum or speed, plan.sub_steps)
-        uses_players = "players" in self.layers or self.aov_profile.players_hdr
+        uses_players = "players" in self.layers or "npcs" in self.layers or self.aov_profile.players_hdr
         if uses_players and engine > player_layer.MAX_ENGINE_FPS + 1e-6:
             raise ValueError(
                 shutter.PLAYERS_RATE_MESSAGE % (round(engine), int(player_layer.MAX_ENGINE_FPS))
@@ -542,13 +544,17 @@ class VideoOptions:
             raise ValueError("Layer exports must be a tuple of layer names.")
         if len(set(self.layers)) != len(self.layers):
             raise ValueError("Choose each layer export once.")
-        unknown = sorted(set(self.layers) - {"world", "players", "effects", "sky"})
+        unknown = sorted(set(self.layers) - {"world", "players", "npcs", "effects", "sky"})
         if unknown:
             raise ValueError("Unknown layer export: " + ", ".join(unknown))
         if self.layers and not self.fixed_step:
             raise ValueError("Layer exports need Fixed-step export so every take stays aligned.")
         if type(self.clean_world_plate) is not bool:
             raise ValueError("Clean World plate must be on or off.")
+        if type(self.world_hide_shadows) is not bool:
+            raise ValueError("World shadow suppression must be on or off.")
+        if type(self.players_edge_aa) is not bool:
+            raise ValueError("Players edge anti-aliasing must be on or off.")
         if type(self.white_clear) is not bool:
             raise ValueError("The white matte background must be on or off.")
         if type(self.full_resolution) is not bool:
@@ -571,17 +577,19 @@ class VideoOptions:
         # The native writer also creates the file exclusively. This early
         # check gives a useful error; it is not the overwrite safety boundary.
         scratch = self.players_scratch
-        if 'players' in self.layers:
+        if 'players' in self.layers or 'npcs' in self.layers:
             from .player_scratch import checked_directory
             scratch = checked_directory(scratch or path.parent)
         result = VideoOptions(path, self.fps, self.bitrate, self.codec, self.quality, self.preset,
                               ffmpeg, self.fixed_step, speed, effective_depth, effective_depth_exr,
                               self.layers, self.white_clear, self.shot_only,
                               self.full_resolution or effective_depth or ("players" in self.layers)
-                              or self.aov_profile.any_enabled(),
+                              or ("npcs" in self.layers) or self.aov_profile.any_enabled(),
                               self.bundle_audio, self.max_frames, scratch, self.camera_track,
                               container=container, plate=self.plate,
                               clean_world_plate=self.clean_world_plate,
+                              world_hide_shadows=self.world_hide_shadows,
+                              players_edge_aa=self.players_edge_aa,
                               shutter_samples=self.shutter_samples,
                               shutter_angle=self.shutter_angle,
                               shutter_min_speed=float(self.shutter_min_speed),
@@ -1053,7 +1061,8 @@ class VideoExport:
         if options.shutter_samples > 1 and project is not None and not pov:
             slowest = shutter.min_speed(project, options.speed)
             engine = shutter.engine_fps(options.fps, slowest, options.shutter_plan.sub_steps)
-            uses_players = "players" in options.layers or options.aov_profile.players_hdr
+            uses_players = ("players" in options.layers or "npcs" in options.layers
+                            or options.aov_profile.players_hdr)
             if uses_players and engine > player_layer.MAX_ENGINE_FPS + 1e-6:
                 raise ValueError(
                     shutter.PLAYERS_RATE_MESSAGE % (round(engine), int(player_layer.MAX_ENGINE_FPS))
@@ -1073,7 +1082,7 @@ class VideoExport:
         encoder, codec_id, codec_name = (0, 0, "")
         if not capture_only and not options.camera_only:
             encoder, codec_id, codec_name = self._resolve_recording_backend(options)
-        if "players" in options.layers:
+        if "players" in options.layers or "npcs" in options.layers:
             deployment = self.controller.deployment_directory()
             dimensions = client_size(self.controller.game_pid())
             if deployment is None or dimensions is None or project is None:

@@ -1060,6 +1060,9 @@ EditorSnapshot editor_snapshot() noexcept {
         result.video_sfx_ref = (c->camera_export_flags & 4) != 0;
         result.video_clean_world_plate = (c->camera_export_flags & 8) != 0;
         result.video_layer_sky = (c->camera_export_flags & 16) != 0;
+        result.video_world_hide_shadows = (c->camera_export_flags & 32) != 0;
+        result.video_layer_npcs = (c->camera_export_flags & 64) != 0;
+        result.video_players_edge_aa = (c->camera_export_flags & 128) != 0;
         result.video_aov_beauty_hdr = (c->flags & (1u << 16)) != 0;
         result.video_aov_players_hdr = (c->flags & (1u << 17)) != 0;
         result.video_aov_emission = (c->flags & (1u << 18)) != 0;
@@ -1119,6 +1122,7 @@ EditorSnapshot editor_snapshot() noexcept {
         result.replay_show_hud = (follow->flags & 8) != 0;
         result.follow_custom_offsets = (follow->reserved & 1u) != 0;
         result.follow_hero_chase = (follow->reserved & 2u) != 0;
+        result.follow_steady_crouch = (follow->reserved & 8u) != 0;
         result.hud_follows_camera_kind = (follow->reserved & 4u) != 0;
         if (result.hud_follows_camera_kind || (follow->reserved & 0xFF0u) != 0) {
             for (int k = 0; k < 4; ++k)
@@ -1579,6 +1583,41 @@ std::shared_ptr<const fx_filter::Snapshot> editor_fx_filter_snapshot() noexcept 
 void editor_set_fx_filter_snapshot_for_test(
     std::shared_ptr<const fx_filter::Snapshot> snapshot) noexcept {
     std::atomic_store(&gFxFilterSnapshot, std::move(snapshot));
+}
+namespace {
+std::mutex gFxHoverBlinkMutex;
+std::atomic<std::uint64_t> gFxHoverBlinkHash{0};
+std::atomic<ULONGLONG> gFxHoverBlinkStartMs{0};
+char gFxHoverBlinkPath[fx_filter::kPathBytes]{};
+}
+void editor_set_fx_hover_blink(std::uint64_t hash, const char* path) noexcept {
+    const std::uint64_t prev = gFxHoverBlinkHash.load(std::memory_order_acquire);
+    if (hash == 0 || !path || !path[0]) {
+        if (prev != 0) {
+            std::lock_guard<std::mutex> lock(gFxHoverBlinkMutex);
+            gFxHoverBlinkPath[0] = '\0';
+            gFxHoverBlinkHash.store(0, std::memory_order_release);
+        }
+        return;
+    }
+    if (prev == hash)
+        return;
+    std::lock_guard<std::mutex> lock(gFxHoverBlinkMutex);
+    fx_filter::copy_text(gFxHoverBlinkPath, path);
+    gFxHoverBlinkStartMs.store(GetTickCount64(), std::memory_order_relaxed);
+    gFxHoverBlinkHash.store(hash, std::memory_order_release);
+}
+bool editor_fx_hover_blink_active() noexcept {
+    return gFxHoverBlinkHash.load(std::memory_order_acquire) != 0;
+}
+bool editor_fx_hover_suppressed(const char* path) noexcept {
+    if (!path || !path[0] || gFxHoverBlinkHash.load(std::memory_order_acquire) == 0)
+        return false;
+    const ULONGLONG elapsed = GetTickCount64() - gFxHoverBlinkStartMs.load(std::memory_order_relaxed);
+    if (((elapsed / 180ULL) & 1ULL) != 0ULL)
+        return false;
+    std::lock_guard<std::mutex> lock(gFxHoverBlinkMutex);
+    return gFxHoverBlinkPath[0] != '\0' && fx_filter::same_path(gFxHoverBlinkPath, path);
 }
 std::shared_ptr<const demo_workspace_wire::Snapshot> editor_demo_workspace_snapshot() noexcept {
     auto snapshot = std::atomic_load(&gDemoWorkspaceSnapshot);
@@ -2489,8 +2528,9 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
         if ((*pose_override)[2] == -1) {
             const double mode = (*pose_override)[3];
             const double custom = (*pose_override)[4];
+            const double steady = (*pose_override)[5];
             if ((mode != 2 && mode != 3) || (custom != 0 && custom != 1) ||
-                (*pose_override)[5] != 0 || (*pose_override)[6] != 0)
+                (steady != 0 && steady != 1) || (*pose_override)[6] != 0)
                 return false;
         } else {
             EditorRoster roster{};
@@ -2678,7 +2718,8 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
                                                     (*pose_override)[2])))
         return false;
     if (action == EditorAction::SetFxSolo &&
-        (pose_override ? !fx_filter::valid_solo(value, (*pose_override)[0], (*pose_override)[1])
+        (pose_override ? !fx_filter::valid_solo(value, (*pose_override)[0], (*pose_override)[1],
+                                                (*pose_override)[2])
                        : value != 0))
         return false;
     if (action == EditorAction::SetFxHideAll && (pose_override || !fx_filter::valid_hide_all(value)))
@@ -3925,7 +3966,7 @@ void editor_worker_tick(unsigned char* memory, bool connected) noexcept {
                  c.video_fps == 300 || c.video_fps == 600) &&
                 (c.video_bitrate_mbps == 0 || c.video_bitrate_mbps == 10 ||
                  c.video_bitrate_mbps == 20 || c.video_bitrate_mbps == 40) &&
-                c.video_encoder <= 10 && (c.scene_appearance_flags & ~127u) == 0 && (c.camera_export_flags & ~31u) == 0 && c.video_speed >= 0 &&
+                c.video_encoder <= 10 && (c.scene_appearance_flags & ~127u) == 0 && c.video_speed >= 0 &&
                 c.video_speed <= 4 && std::memchr(c.shot_name, 0, sizeof(c.shot_name)) &&
                 std::memchr(c.message, 0, sizeof(c.message));
             for (auto& b : c.bindings)
@@ -4052,6 +4093,7 @@ void editor_worker_tick(unsigned char* memory, bool connected) noexcept {
             gCollabSequence = 0;
             std::atomic_store(&gFxFilterSnapshot, std::shared_ptr<const fx_filter::Snapshot>{});
             gFxFilterSequence = 0;
+            editor_set_fx_hover_blink(0, nullptr);
             std::atomic_store(&gDemoWorkspaceSnapshot,
                               std::shared_ptr<const demo_workspace_wire::Snapshot>{});
             gDemoWorkspaceSequence = 0;

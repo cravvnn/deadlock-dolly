@@ -104,6 +104,11 @@ float3 apply_highlight_boost(float3 c) {
     }
     return c;
 }
+
+// Jimenez (2014) Interleaved Gradient Noise for per-pixel Vogel spiral rotation.
+float ign_noise(float2 p) {
+    return frac(52.9829189 * frac(dot(p, float2(0.06711056, 0.00583715))));
+}
 )HLSL";
 
 constexpr char kShaderStages123[] = R"HLSL(
@@ -160,7 +165,62 @@ float2 ps_tile_dilate(VsOut i) : SV_Target {
     return float2(min_coc, max_abs);
 }
 
-// Stage 3A: Background gather (rejecting foreground occluders; leaves holes for Pull-Push).
+// Stage 2C: Half-res CoC-masked premultiplied HDR prefilter for BG & FG mip pyramids.
+// Energy-conserving average across 2x2 full-res texels: out.rgb = sum(rgb*w)*0.25,
+// out.a = sum(w)*0.25, so mip filtering never leaks foreground into BG bokeh (or vice versa)
+// and sub-pixel HDR lights integrate smoothly instead of stamping Vogel-spiral dot clusters.
+float4 ps_prefilter_bg(VsOut i) : SV_Target {
+    int2 base = int2(floor(i.pos.xy)) * 2;
+    int2 max_p = int2(int(g_size.x) - 1, int(g_size.y) - 1);
+    float3 sum_rgb = float3(0.0, 0.0, 0.0);
+    float sum_w = 0.0;
+    [unroll] for (int dy = 0; dy < 2; ++dy) {
+        [unroll] for (int dx = 0; dx < 2; ++dx) {
+            int2 p = min(base + int2(dx, dy), max_p);
+            float c = t1.Load(int3(p, 0)).r;
+            float w = smoothstep(0.0, 0.75, c);
+            if (w > 1e-4) {
+                float3 col = sanitize_hdr(apply_highlight_boost(sanitize_hdr(t0.Load(int3(p, 0)).rgb)));
+                sum_rgb += col * w;
+                sum_w += w;
+            }
+        }
+    }
+    return float4(sum_rgb * 0.25, sum_w * 0.25);
+}
+
+float4 ps_prefilter_fg(VsOut i) : SV_Target {
+    int2 base = int2(floor(i.pos.xy)) * 2;
+    int2 max_p = int2(int(g_size.x) - 1, int(g_size.y) - 1);
+    float3 sum_rgb = float3(0.0, 0.0, 0.0);
+    float sum_w = 0.0;
+    [unroll] for (int dy = 0; dy < 2; ++dy) {
+        [unroll] for (int dx = 0; dx < 2; ++dx) {
+            int2 p = min(base + int2(dx, dy), max_p);
+            float c = t1.Load(int3(p, 0)).r;
+            float w = smoothstep(0.0, 0.75, -c);
+            if (w > 1e-4) {
+                float3 col = sanitize_hdr(apply_highlight_boost(sanitize_hdr(t0.Load(int3(p, 0)).rgb)));
+                sum_rgb += col * w;
+                sum_w += w;
+            }
+        }
+    }
+    return float4(sum_rgb * 0.25, sum_w * 0.25);
+}
+
+// Energy-preserving 2x2 premultiplied downsample for HDR mip chain (mip[l-1] -> mip[l]).
+float4 ps_mip_down(VsOut i) : SV_Target {
+    float2 o = g_pass.xy * 0.5;
+    float4 c0 = t0.SampleLevel(s_lin, clamp(i.uv + float2(-o.x, -o.y), 0.0, 1.0), 0);
+    float4 c1 = t0.SampleLevel(s_lin, clamp(i.uv + float2( o.x, -o.y), 0.0, 1.0), 0);
+    float4 c2 = t0.SampleLevel(s_lin, clamp(i.uv + float2(-o.x,  o.y), 0.0, 1.0), 0);
+    float4 c3 = t0.SampleLevel(s_lin, clamp(i.uv + float2( o.x,  o.y), 0.0, 1.0), 0);
+    return (c0 + c1 + c2 + c3) * 0.25;
+}
+
+// Stage 3A: Background gather with per-pixel IGN rotation and tap-spacing mip LOD selection.
+// t0 = full-res hdr_src, t1 = coc, t2 = half-res CoC-masked bg_mip chain.
 float4 ps_bg_gather(VsOut i) : SV_Target {
     float coc_c = t1.SampleLevel(s_pt, i.uv, 0).r;
     if (coc_c < -0.25)
@@ -171,12 +231,17 @@ float4 ps_bg_gather(VsOut i) : SV_Target {
 
     int taps = int(g_bias.z);
     float inv_squeeze = 1.0 / max(g_shape.w, 0.25);
+    float jitter_ang = ign_noise(i.pos.xy) * 6.28318530718;
+    float tap_spacing = sqrt(3.14159265 / max(float(taps), 1.0)) * coc_c * max(1.0, inv_squeeze);
+    float max_lod = max(g_pass.w, 0.0);
+    float base_lod = clamp(log2(max(tap_spacing * 0.9, 1.0)), 0.0, max_lod);
+
     float3 sum_rgb = float3(0.0, 0.0, 0.0);
     float sum_w = 0.0;
     float active_taps = 0.0;
     [loop] for (int k = 0; k < taps; ++k) {
         float r_n = sqrt((float(k) + 0.5) / float(taps));
-        float theta = float(k) * 2.39996322973;
+        float theta = float(k) * 2.39996322973 + jitter_ang;
         float pr = poly_radius(theta, g_shape.y, g_shape.z);
         float2 ap = float2(cos(theta), sin(theta)) * (r_n * pr);
         if (catseye_clipped(ap, i.uv))
@@ -189,7 +254,21 @@ float4 ps_bg_gather(VsOut i) : SV_Target {
         if (coc_s < -0.25 || coc_s < coc_c * 0.45 - 1.0)
             continue;
         float w = smoothstep(0.0, 1.0, coc_s);
-        float3 s_col = apply_highlight_boost(sanitize_hdr(t0.SampleLevel(s_lin, uv_s, 0).rgb));
+        float lod = min(base_lod, log2(max(coc_s * 0.65, 1.0)));
+        float3 s_col;
+        if (lod <= 0.05 || max_lod <= 0.5) {
+            s_col = apply_highlight_boost(sanitize_hdr(t0.SampleLevel(s_lin, uv_s, 0).rgb));
+        } else if (lod < 1.0) {
+            float3 full_c = apply_highlight_boost(sanitize_hdr(t0.SampleLevel(s_lin, uv_s, 0).rgb));
+            float4 m = t2.SampleLevel(s_lin, uv_s, 0.0);
+            float3 mip_c = (m.a > 1e-4) ? sanitize_hdr(m.rgb / m.a) : full_c;
+            s_col = lerp(full_c, mip_c, lod);
+        } else {
+            float4 m = t2.SampleLevel(s_lin, uv_s, min(lod - 1.0, max_lod - 1.0));
+            s_col = (m.a > 1e-4)
+                        ? sanitize_hdr(m.rgb / m.a)
+                        : apply_highlight_boost(sanitize_hdr(t0.SampleLevel(s_lin, uv_s, 0).rgb));
+        }
         sum_rgb += s_col * w;
         sum_w += w;
     }
@@ -200,6 +279,46 @@ float4 ps_bg_gather(VsOut i) : SV_Target {
     float alpha = saturate(sum_w / max(active_taps, 1.0));
     float3 avg_rgb = sum_rgb / sum_w;
     return float4(avg_rgb * alpha, alpha);
+}
+
+// Post-gather 3x3 CoC-aware tent flood-fill / de-speckle pass to bridge any remaining
+// IGN grain at high CoC while leaving focus-plane boundaries razor-sharp.
+// g_pass.z < 0.5: BG mode (t0 = bg_gather premul, t1 = coc); >= 0.5: FG mode (t0 = fg_gather premul).
+float4 ps_tent_smooth(VsOut i) : SV_Target {
+    float4 center = t0.SampleLevel(s_pt, i.uv, 0);
+    if (g_pass.z < 0.5) {
+        float c_coc = t1.SampleLevel(s_pt, i.uv, 0).r;
+        if (c_coc < 1.0)
+            return center;
+        float coc_tol = max(c_coc * 0.35, 2.0);
+        float4 acc = float4(0.0, 0.0, 0.0, 0.0);
+        float wsum = 0.0;
+        [unroll] for (int dy = -1; dy <= 1; ++dy) {
+            [unroll] for (int dx = -1; dx <= 1; ++dx) {
+                float tw = (dx == 0 ? 2.0 : 1.0) * (dy == 0 ? 2.0 : 1.0);
+                float2 uv_n = clamp(i.uv + float2(float(dx), float(dy)) * g_size.zw,
+                                    g_size.zw * 0.5, 1.0 - g_size.zw * 0.5);
+                float n_coc = t1.SampleLevel(s_pt, uv_n, 0).r;
+                if (n_coc >= 0.5 && abs(n_coc - c_coc) <= coc_tol) {
+                    acc += t0.SampleLevel(s_pt, uv_n, 0) * tw;
+                    wsum += tw;
+                }
+            }
+        }
+        float4 smooth_v = (wsum > 1e-4) ? (acc / wsum) : center;
+        float blend = smoothstep(1.0, 2.5, c_coc);
+        return lerp(center, smooth_v, blend);
+    }
+    float4 acc = float4(0.0, 0.0, 0.0, 0.0);
+    [unroll] for (int dy = -1; dy <= 1; ++dy) {
+        [unroll] for (int dx = -1; dx <= 1; ++dx) {
+            float tw = (dx == 0 ? 2.0 : 1.0) * (dy == 0 ? 2.0 : 1.0);
+            float2 uv_n = clamp(i.uv + float2(float(dx), float(dy)) * g_size.zw,
+                                g_size.zw * 0.5, 1.0 - g_size.zw * 0.5);
+            acc += t0.SampleLevel(s_pt, uv_n, 0) * tw;
+        }
+    }
+    return acc * (1.0 / 16.0);
 }
 )HLSL";
 
@@ -240,7 +359,8 @@ float4 ps_push(VsOut i) : SV_Target {
     return float4(filled_rgb * filled_a, filled_a);
 }
 
-// Stage 4: Foreground scatter-as-gather driven by dilated tile min_coc.
+// Stage 4: Foreground scatter-as-gather driven by dilated tile min_coc, with IGN rotation
+// and tap-spacing mip LOD selection from the CoC-masked FG HDR mip chain (t3).
 // Outputs premultiplied (fg_rgb * fg_alpha, fg_alpha) in RGBA16F.
 float4 ps_fg_gather(VsOut i) : SV_Target {
     float2 tile_v = t2.SampleLevel(s_pt, i.uv, 0).rg;
@@ -250,13 +370,18 @@ float4 ps_fg_gather(VsOut i) : SV_Target {
 
     int taps = int(g_bias.w);
     float inv_squeeze = 1.0 / max(g_shape.w, 0.25);
+    float jitter_ang = ign_noise(i.pos.xy + float2(17.0, 31.0)) * 6.28318530718;
+    float tap_spacing = sqrt(3.14159265 / max(float(taps), 1.0)) * max_fg_r * max(1.0, inv_squeeze);
+    float max_lod = max(g_pass.w, 0.0);
+    float base_lod = clamp(log2(max(tap_spacing * 0.9, 1.0)), 0.0, max_lod);
+
     float3 sum_rgb = float3(0.0, 0.0, 0.0);
     float sum_col_w = 0.0;
     float sum_cov = 0.0;
     float active_taps = 0.0;
     [loop] for (int k = 0; k < taps; ++k) {
         float r_n = sqrt((float(k) + 0.5) / float(taps));
-        float theta = float(k) * 2.39996322973;
+        float theta = float(k) * 2.39996322973 + jitter_ang;
         float pr = poly_radius(theta, g_shape.y, g_shape.z);
         float2 ap = float2(cos(theta), sin(theta)) * (r_n * pr);
         if (catseye_clipped(ap, i.uv))
@@ -271,7 +396,21 @@ float4 ps_fg_gather(VsOut i) : SV_Target {
             continue;
         float edge_w = smoothstep(fg_r + 0.75, max(0.0, fg_r - 0.75), tap_r);
         float area_comp = clamp((max_fg_r * max_fg_r) / max(fg_r * fg_r, 1.0), 1.0, 12.0);
-        float3 s_col = apply_highlight_boost(sanitize_hdr(t0.SampleLevel(s_lin, uv_s, 0).rgb));
+        float lod = min(base_lod, log2(max(fg_r * 0.65, 1.0)));
+        float3 s_col;
+        if (lod <= 0.05 || max_lod <= 0.5) {
+            s_col = apply_highlight_boost(sanitize_hdr(t0.SampleLevel(s_lin, uv_s, 0).rgb));
+        } else if (lod < 1.0) {
+            float3 full_c = apply_highlight_boost(sanitize_hdr(t0.SampleLevel(s_lin, uv_s, 0).rgb));
+            float4 m = t3.SampleLevel(s_lin, uv_s, 0.0);
+            float3 mip_c = (m.a > 1e-4) ? sanitize_hdr(m.rgb / m.a) : full_c;
+            s_col = lerp(full_c, mip_c, lod);
+        } else {
+            float4 m = t3.SampleLevel(s_lin, uv_s, min(lod - 1.0, max_lod - 1.0));
+            s_col = (m.a > 1e-4)
+                        ? sanitize_hdr(m.rgb / m.a)
+                        : apply_highlight_boost(sanitize_hdr(t0.SampleLevel(s_lin, uv_s, 0).rgb));
+        }
         float w_c = edge_w * area_comp;
         sum_rgb += s_col * w_c;
         sum_col_w += w_c;
@@ -412,7 +551,11 @@ bool Engine::ensure_shaders(ID3D11Device* device) noexcept {
         };
         if (!make_ps("ps_coc", ps_coc_) || !make_ps("ps_tile_minmax", ps_tile_minmax_) ||
             !make_ps("ps_tile_dilate", ps_tile_dilate_) ||
-            !make_ps("ps_bg_gather", ps_bg_gather_) || !make_ps("ps_pull", ps_pull_) ||
+            !make_ps("ps_prefilter_bg", ps_prefilter_bg_) ||
+            !make_ps("ps_prefilter_fg", ps_prefilter_fg_) ||
+            !make_ps("ps_mip_down", ps_mip_down_) ||
+            !make_ps("ps_bg_gather", ps_bg_gather_) ||
+            !make_ps("ps_tent_smooth", ps_tent_smooth_) || !make_ps("ps_pull", ps_pull_) ||
             !make_ps("ps_push", ps_push_) || !make_ps("ps_fg_gather", ps_fg_gather_) ||
             !make_ps("ps_composite", ps_composite_)) {
             release();
@@ -490,6 +633,64 @@ bool Engine::ensure_surfaces(ID3D11Device* device, std::uint32_t width,
             release_surfaces();
             return false;
         }
+    }
+
+    // Half-res 4-level premultiplied CoC-masked HDR mip pyramids (1/2 .. 1/16).
+    const std::uint32_t mw0 = (std::max)(1u, (width + 1u) / 2u);
+    const std::uint32_t mh0 = (std::max)(1u, (height + 1u) / 2u);
+    int levels = 1;
+    while (levels < kMipLevels && (((mw0 >> levels) > 0) || ((mh0 >> levels) > 0)))
+        ++levels;
+    mip_levels_ = levels;
+    auto create_mip_chain = [&](ComPtr<ID3D11Texture2D>& tex,
+                                ComPtr<ID3D11ShaderResourceView>& full_srv,
+                                ComPtr<ID3D11RenderTargetView>* rtvs,
+                                ComPtr<ID3D11ShaderResourceView>* lvl_srvs) -> bool {
+        D3D11_TEXTURE2D_DESC td{};
+        td.Width = mw0;
+        td.Height = mh0;
+        td.MipLevels = UINT(levels);
+        td.ArraySize = 1;
+        td.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+        td.SampleDesc.Count = 1;
+        td.Usage = D3D11_USAGE_DEFAULT;
+        td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+        if (FAILED(device->CreateTexture2D(&td, nullptr, tex.GetAddressOf())))
+            return false;
+        D3D11_SHADER_RESOURCE_VIEW_DESC sd{};
+        sd.Format = td.Format;
+        sd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+        sd.Texture2D.MostDetailedMip = 0;
+        sd.Texture2D.MipLevels = UINT(levels);
+        if (FAILED(device->CreateShaderResourceView(tex.Get(), &sd, full_srv.GetAddressOf())))
+            return false;
+        std::uint32_t lw = mw0, lh = mh0;
+        for (int l = 0; l < levels; ++l) {
+            mip_w_[l] = lw;
+            mip_h_[l] = lh;
+            D3D11_RENDER_TARGET_VIEW_DESC rd{};
+            rd.Format = td.Format;
+            rd.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D;
+            rd.Texture2D.MipSlice = UINT(l);
+            if (FAILED(device->CreateRenderTargetView(tex.Get(), &rd, rtvs[l].GetAddressOf())))
+                return false;
+            D3D11_SHADER_RESOURCE_VIEW_DESC lsd{};
+            lsd.Format = td.Format;
+            lsd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+            lsd.Texture2D.MostDetailedMip = UINT(l);
+            lsd.Texture2D.MipLevels = 1;
+            if (FAILED(device->CreateShaderResourceView(tex.Get(), &lsd, lvl_srvs[l].GetAddressOf())))
+                return false;
+            bytes += std::size_t(lw) * std::size_t(lh) * 8u;
+            lw = (std::max)(1u, lw / 2u);
+            lh = (std::max)(1u, lh / 2u);
+        }
+        return true;
+    };
+    if (!create_mip_chain(bg_mip_tex_, bg_mip_srv_, bg_mip_rtv_, bg_mip_lvl_srv_) ||
+        !create_mip_chain(fg_mip_tex_, fg_mip_srv_, fg_mip_rtv_, fg_mip_lvl_srv_)) {
+        release_surfaces();
+        return false;
     }
     width_ = width;
     height_ = height;
@@ -580,18 +781,43 @@ ID3D11ShaderResourceView* Engine::render(ID3D11Device* device, ID3D11DeviceConte
     draw_pass(context, vs_full_.Get(), ps_tile_dilate_.Get(), tile_dil_rtv_.Get(), tile_w_,
               tile_h_, tile_srv_.Get());
 
-    // Stage 3A: Background gather
-    draw_pass(context, vs_full_.Get(), ps_bg_gather_.Get(), bg_rtv_.Get(), width, height, hdr_srv,
-              coc_srv_.Get());
+    // Stage 2C: Build half-res CoC-masked premultiplied BG & FG HDR mip chains.
+    draw_pass(context, vs_full_.Get(), ps_prefilter_bg_.Get(), bg_mip_rtv_[0].Get(), mip_w_[0],
+              mip_h_[0], hdr_srv, coc_srv_.Get());
+    draw_pass(context, vs_full_.Get(), ps_prefilter_fg_.Get(), fg_mip_rtv_[0].Get(), mip_w_[0],
+              mip_h_[0], hdr_srv, coc_srv_.Get());
+    for (int l = 1; l < mip_levels_; ++l) {
+        k.pass[0] = 1.0f / float(mip_w_[l - 1]);
+        k.pass[1] = 1.0f / float(mip_h_[l - 1]);
+        k.pass[2] = 0.0f;
+        k.pass[3] = 0.0f;
+        write_cb(context, cb_.Get(), k);
+        draw_pass(context, vs_full_.Get(), ps_mip_down_.Get(), bg_mip_rtv_[l].Get(), mip_w_[l],
+                  mip_h_[l], bg_mip_lvl_srv_[l - 1].Get());
+        draw_pass(context, vs_full_.Get(), ps_mip_down_.Get(), fg_mip_rtv_[l].Get(), mip_w_[l],
+                  mip_h_[l], fg_mip_lvl_srv_[l - 1].Get());
+    }
 
-    // Stage 3B Pull: 4-level downsample pyramid (bg -> pull[0] -> pull[1] -> pull[2] -> pull[3])
-    ID3D11ShaderResourceView* prev_srv = bg_srv_.Get();
+    // Stage 3A: Background gather (IGN-rotated, mip-selected) -> 3x3 CoC-aware tent smooth.
+    k.pass[0] = 1.0f / float(width);
+    k.pass[1] = 1.0f / float(height);
+    k.pass[2] = 0.0f;
+    k.pass[3] = float(mip_levels_);
+    write_cb(context, cb_.Get(), k);
+    draw_pass(context, vs_full_.Get(), ps_bg_gather_.Get(), bg_rtv_.Get(), width, height, hdr_srv,
+              coc_srv_.Get(), bg_mip_srv_.Get());
+    draw_pass(context, vs_full_.Get(), ps_tent_smooth_.Get(), bg_fill_rtv_.Get(), width, height,
+              bg_srv_.Get(), coc_srv_.Get());
+
+    // Stage 3B Pull: 4-level downsample pyramid (bg_smooth -> pull[0..3])
+    ID3D11ShaderResourceView* prev_srv = bg_fill_srv_.Get();
     std::uint32_t prev_w = width;
     std::uint32_t prev_h = height;
     for (int l = 0; l < kPyramidLevels; ++l) {
         k.pass[0] = 1.0f / float(prev_w);
         k.pass[1] = 1.0f / float(prev_h);
         k.pass[2] = 0.0f;
+        k.pass[3] = 0.0f;
         write_cb(context, cb_.Get(), k);
         draw_pass(context, vs_full_.Get(), ps_pull_.Get(), pull_rtv_[l].Get(), pyr_w_[l],
                   pyr_h_[l], prev_srv);
@@ -600,32 +826,41 @@ ID3D11ShaderResourceView* Engine::render(ID3D11Device* device, ID3D11DeviceConte
         prev_h = pyr_h_[l];
     }
 
-    // Stage 3B Push: Upsample coarse -> fine (pull[3] -> push[2] -> push[1] -> push[0] -> bg_fill)
+    // Stage 3B Push: Upsample coarse -> fine (pull[3] -> push[2..0] -> bg_rtv_ final straight BG).
     ID3D11ShaderResourceView* coarse_srv = pull_srv_[kPyramidLevels - 1].Get();
     for (int l = kPyramidLevels - 2; l >= 0; --l) {
         k.pass[0] = 1.0f / float(pyr_w_[l]);
         k.pass[1] = 1.0f / float(pyr_h_[l]);
         k.pass[2] = 0.0f;
+        k.pass[3] = 0.0f;
         write_cb(context, cb_.Get(), k);
         draw_pass(context, vs_full_.Get(), ps_push_.Get(), push_rtv_[l].Get(), pyr_w_[l],
                   pyr_h_[l], pull_srv_[l].Get(), coarse_srv);
         coarse_srv = push_srv_[l].Get();
     }
-    // Final push to full-res bg_fill_rtv with pull_push_strength applied.
+    // Final push writes straight RGB + coverage into bg_rtv_, freeing bg_fill_rtv_ for FG tent.
     k.pass[0] = 1.0f / float(width);
     k.pass[1] = 1.0f / float(height);
     k.pass[2] = 1.0f;
+    k.pass[3] = 0.0f;
     write_cb(context, cb_.Get(), k);
-    draw_pass(context, vs_full_.Get(), ps_push_.Get(), bg_fill_rtv_.Get(), width, height,
-              bg_srv_.Get(), coarse_srv);
+    draw_pass(context, vs_full_.Get(), ps_push_.Get(), bg_rtv_.Get(), width, height,
+              bg_fill_srv_.Get(), coarse_srv);
 
-    // Stage 4: Foreground gather
+    // Stage 4A & 4B: Foreground gather (IGN-rotated, mip-selected) -> 3x3 tent smooth in bg_fill.
+    k.pass[0] = 1.0f / float(width);
+    k.pass[1] = 1.0f / float(height);
+    k.pass[2] = 1.0f;
+    k.pass[3] = float(mip_levels_);
+    write_cb(context, cb_.Get(), k);
     draw_pass(context, vs_full_.Get(), ps_fg_gather_.Get(), fg_rtv_.Get(), width, height, hdr_srv,
-              coc_srv_.Get(), tile_dil_srv_.Get());
+              coc_srv_.Get(), tile_dil_srv_.Get(), fg_mip_srv_.Get());
+    draw_pass(context, vs_full_.Get(), ps_tent_smooth_.Get(), bg_fill_rtv_.Get(), width, height,
+              fg_srv_.Get(), coc_srv_.Get());
 
-    // Stage 5: Linear HDR composite
+    // Stage 5: Linear HDR composite (t2 = final BG in bg_srv_, t3 = smoothed FG in bg_fill_srv_)
     draw_pass(context, vs_full_.Get(), ps_composite_.Get(), out_rtv_.Get(), width, height, hdr_srv,
-              coc_srv_.Get(), bg_fill_srv_.Get(), fg_srv_.Get());
+              coc_srv_.Get(), bg_srv_.Get(), bg_fill_srv_.Get());
 
     return out_srv_.Get();
 }
@@ -668,6 +903,19 @@ void Engine::release_surfaces() noexcept {
         pyr_w_[l] = 0;
         pyr_h_[l] = 0;
     }
+    for (int l = 0; l < kMipLevels; ++l) {
+        bg_mip_lvl_srv_[l].Reset();
+        bg_mip_rtv_[l].Reset();
+        fg_mip_lvl_srv_[l].Reset();
+        fg_mip_rtv_[l].Reset();
+        mip_w_[l] = 0;
+        mip_h_[l] = 0;
+    }
+    bg_mip_srv_.Reset();
+    bg_mip_tex_.Reset();
+    fg_mip_srv_.Reset();
+    fg_mip_tex_.Reset();
+    mip_levels_ = 0;
     fg_srv_.Reset();
     fg_rtv_.Reset();
     fg_tex_.Reset();
@@ -687,7 +935,11 @@ void Engine::release() noexcept {
     ps_fg_gather_.Reset();
     ps_push_.Reset();
     ps_pull_.Reset();
+    ps_tent_smooth_.Reset();
     ps_bg_gather_.Reset();
+    ps_mip_down_.Reset();
+    ps_prefilter_fg_.Reset();
+    ps_prefilter_bg_.Reset();
     ps_tile_dilate_.Reset();
     ps_tile_minmax_.Reset();
     ps_coc_.Reset();

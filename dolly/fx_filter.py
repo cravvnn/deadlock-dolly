@@ -53,6 +53,8 @@ FLAG_SOLO = 1 << 3
 ITEM_EMITTING = 1 << 0
 ITEM_HIDDEN = 1 << 1
 ITEM_SOLO = 1 << 2
+ITEM_ABILITY_SLOT_SHIFT = 3
+ITEM_ABILITY_SLOT_MASK = 0x7 << ITEM_ABILITY_SLOT_SHIFT
 
 CATEGORIES = ("Abilities", "Combat", "World")
 MAX_HIDDEN = 48
@@ -275,6 +277,134 @@ class FxFilter:
 FX_FILTER_DEFAULT = FxFilter()
 
 
+_ABILITY_SLOT_RE = re.compile(r"(?:^|[/_-])(?:ability|ab|slot|skill)[_-]?([1-4])(?:$|[/_-])|(?:^|[/_-])a([1-4])(?:[/_-]|$)")
+_ULTIMATE_RE = re.compile(r"(?:^|[/_-])(ult|ultimate)(?:$|[/_-])")
+_ABILITY_SLOT_CACHE_KEY: tuple[str, int, int] | None = None
+_ABILITY_SLOT_EXACT: dict[str, int] = {}
+_ABILITY_SLOT_PREFIXES: dict[str, list[tuple[str, int]]] = {}
+
+
+def _walk_vpcfs(obj: Any, out: set[str]) -> None:
+    if isinstance(obj, str):
+        low = normalize_path(obj)
+        if low.startswith("particles/") and low.endswith(".vpcf"):
+            out.add(low)
+    elif isinstance(obj, dict):
+        for value in obj.values():
+            _walk_vpcfs(value, out)
+    elif isinstance(obj, list):
+        for item in obj:
+            _walk_vpcfs(item, out)
+
+
+def load_vpk_ability_slots(vpk_path) -> dict[str, int]:
+    """Load exact Ability 1..4 particle mappings from stock heroes.vdata_c & abilities.vdata_c.
+
+    Caches per VPK fingerprint so every Deadlock hero (including newly added
+    heroes after game updates) classifies its Signature 1..4 effects cleanly.
+    """
+    global _ABILITY_SLOT_CACHE_KEY, _ABILITY_SLOT_EXACT, _ABILITY_SLOT_PREFIXES
+    from . import source2_assets, vpk_models
+    vpk = Path(vpk_path)
+    if vpk.name.casefold() != vpk_models.STOCK_VPK_NAME or not vpk.is_file():
+        return {}
+    try:
+        size, mtime_ns = vpk_models.vpk_fingerprint(vpk)
+    except OSError:
+        return {}
+    cache_key = (str(vpk.resolve()), size, mtime_ns)
+    if _ABILITY_SLOT_CACHE_KEY == cache_key:
+        return _ABILITY_SLOT_EXACT
+    exact: dict[str, int] = {}
+    prefixes: dict[str, dict[str, int]] = {}
+    parsed = False
+    try:
+        arc = source2_assets.open_archive(vpk)
+        heroes_raw = arc.read("scripts/heroes.vdata_c")
+        abil_raw = arc.read("scripts/abilities.vdata_c")
+        heroes = source2_assets.kv3_block(heroes_raw) if heroes_raw else None
+        abilities = source2_assets.kv3_block(abil_raw) if abil_raw else None
+        if isinstance(heroes, dict) and isinstance(abilities, dict):
+            parsed = True
+            for entry in heroes.values():
+                if not isinstance(entry, dict):
+                    continue
+                bound = entry.get("m_mapBoundAbilities")
+                if not isinstance(bound, dict):
+                    continue
+                for slot_key, ab_name in bound.items():
+                    if not isinstance(slot_key, str) or not slot_key.startswith("ESlot_Signature_"):
+                        continue
+                    tail = slot_key[len("ESlot_Signature_"):]
+                    if tail not in ("1", "2", "3", "4"):
+                        continue
+                    slot_num = int(tail)
+                    ab_data = abilities.get(ab_name)
+                    if not isinstance(ab_data, dict):
+                        continue
+                    found: set[str] = set()
+                    _walk_vpcfs(ab_data, found)
+                    for p in found:
+                        if p.startswith("particles/generic/") or "/skillshot_default" in p:
+                            continue
+                        exact.setdefault(p, slot_num)
+                        if p.startswith("particles/abilities/"):
+                            parts = p.split("/")
+                            if len(parts) >= 4:
+                                hero_dir = parts[2]
+                                stem = parts[-1][:-5]
+                                toks = [t for t in stem.split("_") if t]
+                                if len(toks) >= 2:
+                                    # Register stem and 2-token ability stem (e.g. inferno_napalm)
+                                    hmap = prefixes.setdefault(hero_dir, {})
+                                    hmap.setdefault(stem, slot_num)
+                                    pref2 = "_".join(toks[:2])
+                                    if len(pref2) >= 5:
+                                        hmap.setdefault(pref2, slot_num)
+    except Exception:  # noqa: BLE001 - graceful fallback when native KV3 is unavailable
+        exact = {}
+        prefixes = {}
+        parsed = False
+    if parsed:
+        _ABILITY_SLOT_EXACT = exact
+        _ABILITY_SLOT_PREFIXES = {
+            hero: sorted(items.items(), key=lambda kv: -len(kv[0]))
+            for hero, items in prefixes.items()
+        }
+        _ABILITY_SLOT_CACHE_KEY = cache_key
+    return exact
+
+
+def ability_slot_for(path: str, *, slot_map: dict[str, int] | None = None) -> int:
+    """Return Deadlock ability slot 1..4 for an effect path, or 0 if not an ability slot."""
+    p = normalize_path(path)
+    exact = slot_map if slot_map is not None else _ABILITY_SLOT_EXACT
+    if p in exact:
+        slot = int(exact[p])
+        if 1 <= slot <= 4:
+            return slot
+    if slot_map is None and p.startswith("particles/abilities/"):
+        parts = p.split("/")
+        if len(parts) >= 4:
+            hero_dir = parts[2]
+            stem = parts[-1][:-5] if parts[-1].endswith(".vpcf") else parts[-1]
+            for prefix, slot_num in _ABILITY_SLOT_PREFIXES.get(hero_dir, ()):
+                if stem == prefix or stem.startswith(prefix + "_"):
+                    return slot_num
+    if not p.startswith(_ABILITY_PREFIXES):
+        return 0
+    stem = p.rsplit("/", 1)[-1]
+    stem = stem[:-5] if stem.endswith(".vpcf") else stem
+    if _ULTIMATE_RE.search(stem):
+        return 4
+    match = _ABILITY_SLOT_RE.search(p)
+    if match:
+        digit = match.group(1) or match.group(2)
+        if digit in ("1", "2", "3", "4"):
+            return int(digit)
+    return 0
+
+
 @dataclass(frozen=True)
 class FxItem:
     hash: int
@@ -285,14 +415,20 @@ class FxItem:
     instances: int = 0
     emitting: bool = False
     last_tick: int = 0
+    ability_slot: int = 0
 
 
 def item_for(path: str, *, instances: int = 0, emitting: bool = False, last_tick: int = 0,
-             owner: str | None = None, hash_value: int | None = None) -> FxItem:
+             owner: str | None = None, hash_value: int | None = None,
+             ability_slot: int | None = None) -> FxItem:
     path = normalize_path(path)
     name, default_owner, category = classify(path)
+    slot = ability_slot_for(path) if ability_slot is None else int(ability_slot)
+    if not 0 <= slot <= 4:
+        slot = 0
     return FxItem(resource_hash(path) if hash_value is None else int(hash_value), path, name,
-                  owner or default_owner, category, int(instances), bool(emitting), int(last_tick))
+                  owner or default_owner, category, int(instances), bool(emitting), int(last_tick),
+                  slot)
 
 
 def items_from_server(reply: Any, names: dict[int, str] | None = None) -> list[FxItem]:
@@ -358,8 +494,10 @@ def rows(items: Iterable[FxItem], fx: FxFilter) -> list[tuple[FxItem, int]]:
     solo = resource_hash(fx.solo) if fx.solo else None
     out = []
     for it in order(keep.values()):
+        slot = it.ability_slot if 0 <= int(it.ability_slot) <= 4 else 0
         flags = (ITEM_EMITTING if it.emitting else 0) | (ITEM_HIDDEN if it.hash in hidden else 0)
         flags |= ITEM_SOLO if it.hash == solo else 0
+        flags |= (slot & 0x7) << ITEM_ABILITY_SLOT_SHIFT
         out.append((it, flags))
     return out
 
@@ -406,6 +544,7 @@ def unpack(data: bytes) -> dict | None:
         lo, hi, category, item_flags, instances, path, name, owner = ITEM.unpack_from(
             data, HEADER.size + index * ITEM.size)
         items.append({"hash": lo | (hi << 32), "category": category, "flags": item_flags,
+                      "ability_slot": (item_flags & ITEM_ABILITY_SLOT_MASK) >> ITEM_ABILITY_SLOT_SHIFT,
                       "instances": instances,
                       "path": path.split(b"\0", 1)[0].decode("utf-8", "replace"),
                       "name": name.split(b"\0", 1)[0].decode("utf-8", "replace"),

@@ -149,7 +149,17 @@ void test_decode() {
     bad([](auto& c) { put_u32(c, 44, 1); }, "a non-zero reserved word accepted");
     bad([](auto& c) { put_u32(c, 40, 'V' | (8u << 16)); }, "unknown key modifiers accepted");
     bad([](auto& c) { c[kHeader + 8] = 3; }, "an unknown category accepted");
-    bad([](auto& c) { c[kHeader + 9] = 8; }, "unknown row flags accepted");
+    bad([](auto& c) { c[kHeader + 9] = 0x40; }, "unknown row flags accepted");
+    bad([](auto& c) { c[kHeader + 9] = 5u << fx_filter::kItemAbilitySlotShift; },
+        "out-of-range ability slot (>4) accepted");
+    {
+        auto with_slot = b;
+        with_slot[kHeader + 9] =
+            fx_filter::kItemEmitting | std::uint8_t(3u << fx_filter::kItemAbilitySlotShift);
+        const auto dec = decode_bytes(with_slot);
+        require(dec.has_value() && dec->items[0].ability_slot() == 3u,
+                "valid ability slot 1..4 failed to decode");
+    }
     bad([](auto& c) { std::memset(c.data() + kHeader + 12, 'a', 128); },
         "an unterminated path accepted");
     bad([](auto& c) { std::memset(c.data() + kHeader + 12, 0, 128); }, "an empty path accepted");

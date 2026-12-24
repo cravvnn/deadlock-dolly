@@ -4316,6 +4316,13 @@ def _fx_filter_commit(app, saved, solo, publish, message):
 
 def _fx_filter_action(app, event, publish):
     action = event["action"]
+    pose = event.get("pose") or ()
+    if action == "set_fx_solo" and len(pose) >= 3 and pose[2] == 1 and event.get("value") == 0:
+        app._fx_hover_blink_hash = 0
+        app._fx_hover_blink_started = 0.0
+        from .editor_publication import apply_fx_filter
+        apply_fx_filter(app, force=True)
+        return
     if getattr(app, "playing", False) or _post_fx_recording(app):
         app.status_text.set("Stop playback or recording before changing the FX filter.")
         publish()
@@ -4323,7 +4330,6 @@ def _fx_filter_action(app, event, publish):
     current = fx_filter_effective(app)
     saved = current.saved
     solo = current.solo
-    pose = event.get("pose") or ()
     if action == "set_fx_hidden":
         if len(pose) < 3 or pose[0] not in (0, 1):
             raise ValueError("Hiding an effect needs the effect and on or off.")
@@ -4335,6 +4341,25 @@ def _fx_filter_action(app, event, publish):
                           f"{row.name} {'hidden' if pose[0] else 'shown'}.")
     elif action == "set_fx_solo":
         value = event.get("value")
+        is_blink = len(pose) >= 3 and pose[2] == 1
+        if is_blink:
+            if value == 0:
+                app._fx_hover_blink_hash = 0
+                app._fx_hover_blink_started = 0.0
+                from .editor_publication import apply_fx_filter
+                apply_fx_filter(app, force=True)
+                return
+            if value != 1 or len(pose) < 2:
+                raise ValueError("Hover blink needs an effect.")
+            blink_hash = fx_filter.join_hash(pose[0], pose[1])
+            if not blink_hash:
+                raise ValueError("Hover blink needs a valid effect id.")
+            import time as _time
+            app._fx_hover_blink_hash = blink_hash
+            app._fx_hover_blink_started = _time.monotonic()
+            from .editor_publication import apply_fx_filter
+            apply_fx_filter(app, force=True)
+            return
         if value == 0:
             _fx_filter_commit(app, saved, "", publish, "Solo off; every effect shows again.")
             return
@@ -5266,12 +5291,15 @@ def _dispatch(app, event, bridge, *, publish):
         if pose[2] == -1:
             mode = int(pose[3])
             custom_flag = int(pose[4])
+            steady_flag = int(pose[5])
             if (pose[3] != mode or mode not in (MODE_HERO_CHASE, MODE_PLAYER_VIEW)
                     or pose[4] != custom_flag or custom_flag not in (0, 1)
-                    or pose[5] != 0 or pose[6] != 0):
+                    or pose[5] != steady_flag or steady_flag not in (0, 1)
+                    or pose[6] != 0):
                 raise ValueError('Invalid Game Follow update.')
             settings = FollowSettings(distance=event['value'], shoulder=pose[0], height=pose[1],
-                                      mode=mode, custom_offsets=bool(custom_flag))
+                                      mode=mode, custom_offsets=bool(custom_flag),
+                                      steady_crouch=bool(steady_flag))
             settings.values()
             _native_operation(app, 'Updating Game Follow',
                               lambda: app.controller.update_game_follow(settings), bridge)
@@ -5279,8 +5307,10 @@ def _dispatch(app, event, bridge, *, publish):
         prev = getattr(app.controller, '_follow_settings', None)
         mode = prev.mode if isinstance(prev, FollowSettings) else MODE_PLAYER_VIEW
         custom_offsets = prev.custom_offsets if isinstance(prev, FollowSettings) else False
+        steady_crouch = prev.steady_crouch if isinstance(prev, FollowSettings) else False
         settings = FollowSettings(distance=event['value'], shoulder=pose[0], height=pose[1],
-                                  mode=mode, custom_offsets=custom_offsets)
+                                  mode=mode, custom_offsets=custom_offsets,
+                                  steady_crouch=steady_crouch)
         settings.values()
         roster = bridge.editor_roster()
         index = int(pose[2])
@@ -5422,7 +5452,7 @@ def _dispatch(app, event, bridge, *, publish):
     elif action == "set_video_aov":
         raw = event["value"]
         if (isinstance(raw, bool) or not isinstance(raw, (int, float))
-                or not math.isfinite(raw) or raw != int(raw) or raw < 0 or raw >= 16 * 256):
+                or not math.isfinite(raw) or raw != int(raw) or raw < 0 or raw >= 19 * 256):
             raise ValueError("Invalid Cinema HDR AOV setting.")
         field, val = divmod(int(raw), 256)
         bool_fields = {
@@ -5437,6 +5467,9 @@ def _dispatch(app, event, bridge, *, publish):
             10: "video_aov_crypto_material",
             12: "video_shutter_centered",
             13: "video_shutter_linear",
+            16: "video_world_hide_shadows",
+            17: "video_layer_npcs",
+            18: "video_players_edge_aa",
         }
         if field in bool_fields:
             if val not in (0, 1):
@@ -5448,6 +5481,10 @@ def _dispatch(app, event, bridge, *, publish):
                 ao_var = getattr(app, "video_aov_shadow_ao", None)
                 if ao_var is not None:
                     ao_var.set(False)
+            if field in (1, 2, 3, 17):
+                toggle_fn = getattr(app, "_layer_toggled", None)
+                if callable(toggle_fn):
+                    toggle_fn()
         elif field == 6:
             labels = ("Off", "World Normals (mat_debug)", "Depth Normals (0-pass)")
             if not 0 <= val < len(labels):

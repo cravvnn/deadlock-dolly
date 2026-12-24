@@ -417,6 +417,92 @@ void test_anamorphic_catseye_rack_and_idle_reclaim(ID3D11Device* dev, ID3D11Devi
     expect(eng.vram_bytes() == 0, "VRAM reclaimed cleanly to 0 bytes");
 }
 
+void test_point_light_bokeh_smoothness(ID3D11Device* dev, ID3D11DeviceContext* ctx) {
+    // Regression test for C1-1: isolated 1x1 HDR point lights on a defocused plane
+    // must produce smooth, continuous bokeh discs rather than pointillist Vogel-spiral dot grids.
+    const std::uint32_t W = 160, H = 160;
+    std::vector<float> hdr(W * H * 4, 0.0f);
+    std::vector<float> dep(W * H, rev_z(2400.0f));
+    for (std::uint32_t y = 0; y < H; ++y) {
+        for (std::uint32_t x = 0; x < W; ++x) {
+            const std::size_t idx = (y * W + x) * 4;
+            hdr[idx + 0] = 0.08f;
+            hdr[idx + 1] = 0.09f;
+            hdr[idx + 2] = 0.12f;
+            hdr[idx + 3] = 1.0f;
+        }
+    }
+    // Bright 2x2 HDR specular highlight at center (80, 80) simulating a distant streetlamp.
+    for (int dy = 0; dy <= 1; ++dy) {
+        for (int dx = 0; dx <= 1; ++dx) {
+            const std::size_t idx = ((80 + dy) * W + (80 + dx)) * 4;
+            hdr[idx + 0] = 64.0f;
+            hdr[idx + 1] = 56.0f;
+            hdr[idx + 2] = 40.0f;
+        }
+    }
+
+    ComPtr<ID3D11Texture2D> htex, dtex;
+    ComPtr<ID3D11ShaderResourceView> hsrv, dsrv;
+    expect(make_hdr_tex(dev, W, H, hdr, htex, hsrv), "create point-light HDR tex");
+    expect(make_depth_tex(dev, W, H, dep, dtex, dsrv), "create point-light depth tex");
+
+    optical_dof::Settings s{};
+    s.flags = optical_dof::kFlagEnabled;
+    s.blades = 6;
+    s.aperture_fstop = 1.0f;
+    s.focal_length_mm = 180.0f;
+    s.focus_distance = 110.0f;
+    s.max_coc_px = 24.0f;
+    s.bokeh_highlight_boost = 1.5f;
+    s.bokeh_threshold = 1.0f;
+
+    optical_dof_dx11::DepthInputs din{};
+    din.has_projection = false;
+    din.reversed_z = true;
+
+    const double bg_lum = 0.2126 * 0.08 + 0.7152 * 0.09 + 0.0722 * 0.12;
+    optical_dof_dx11::Engine eng;
+    for (std::uint32_t q : {optical_dof::kQualityBalanced, optical_dof::kQualityCinema}) {
+        s.quality = static_cast<std::uint8_t>(q);
+        expect(eng.render(dev, ctx, hsrv.Get(), dsrv.Get(), W, H, s, din) != nullptr,
+               "render point-light bokeh smoothness");
+        const auto res = readback_rgba16f(dev, ctx, eng.output_texture(), W, H);
+        double lum_sum = 0.0;
+        double grad_sum = 0.0;
+        int interior = 0;
+        int lit_pixels = 0;
+        // Inspect interior of the bokeh disc (radius <= 12 px around (80, 80)).
+        for (int dy = -12; dy <= 12; ++dy) {
+            for (int dx = -12; dx <= 12; ++dx) {
+                if (dx * dx + dy * dy > 12 * 12)
+                    continue;
+                const auto lum_at = [&](int x, int y) {
+                    const std::size_t idx = (std::size_t(y) * W + std::size_t(x)) * 4;
+                    return 0.2126 * res[idx] + 0.7152 * res[idx + 1] + 0.0722 * res[idx + 2];
+                };
+                const double c = lum_at(80 + dx, 80 + dy);
+                const double r = lum_at(80 + dx + 1, 80 + dy);
+                const double d = lum_at(80 + dx, 80 + dy + 1);
+                lum_sum += c;
+                grad_sum += 0.5 * (std::fabs(r - c) + std::fabs(d - c));
+                if (c > bg_lum + 0.05)
+                    ++lit_pixels;
+                ++interior;
+            }
+        }
+        const double mean_lum = lum_sum / double(interior);
+        const double mean_grad = grad_sum / double(interior);
+        const double rel_grad = mean_grad / std::max(mean_lum, 1e-4);
+        std::printf("  point-light bokeh q=%u: lit=%d/%d mean_lum=%.3f rel_grad=%.4f\n", q,
+                    lit_pixels, interior, mean_lum, rel_grad);
+        expect(lit_pixels >= (interior * 8) / 10,
+               "point-light bokeh fills >=80% of disc interior continuously");
+        expect(rel_grad < 0.12,
+               "point-light bokeh normalized pixel gradient stays smooth (< 0.12)");
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -430,6 +516,7 @@ int main() {
     test_sky_nan_and_focus_plane_psnr(dev.Get(), ctx.Get());
     test_fg_bleed_and_pull_push_halo(dev.Get(), ctx.Get());
     test_anamorphic_catseye_rack_and_idle_reclaim(dev.Get(), ctx.Get());
+    test_point_light_bokeh_smoothness(dev.Get(), ctx.Get());
     if (g_failures == 0) {
         std::printf("optical_dof_warp_tests: ALL PASSED\n");
         return 0;

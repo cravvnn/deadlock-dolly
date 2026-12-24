@@ -176,6 +176,12 @@ def finish_player_capture(app, layer):
         player_layer.request_stop(deployment)
     except OSError as exc:
         LOG.warning("Players stop request failed: %s", exc)
+    snow_end = getattr(app.controller, "end_snow_suppression", None)
+    if callable(snow_end):
+        try:
+            snow_end()
+        except (RuntimeError, ValueError, OSError):
+            LOG.warning("Winter snow setting could not be restored after screenshot %s capture", layer)
     from .player_scratch import from_marker
     data_dir = from_marker(deployment)
     status = player_layer.wait_for_capture(deployment, timeout=180.0, request_id=request_id)

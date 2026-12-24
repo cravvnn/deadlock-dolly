@@ -184,6 +184,7 @@ def export_shutter(app, fps, speed, *, pov=False):
     angle = shutter.parse_angle(getattr(app, "video_shutter_angle", None).get()
                                 if getattr(app, "video_shutter_angle", None) is not None else 180)
     players = getattr(app, "video_layer_players", None)
+    npcs = getattr(app, "video_layer_npcs", None)
     players_hdr = getattr(app, "video_aov_players_hdr", None)
     frozen = getattr(app, "frozen", None)
     if (requested == 1 or not bool(app.video_fixed_step.get())
@@ -192,6 +193,7 @@ def export_shutter(app, fps, speed, *, pov=False):
     project = None if pov else getattr(app, "project", None)
     slowest = shutter.min_speed(project, speed)
     uses_players = bool((players is not None and players.get())
+                        or (npcs is not None and npcs.get())
                         or (players_hdr is not None and players_hdr.get()))
     max_fps = shutter.MAX_PLAYERS_ENGINE_FPS if uses_players else shutter.MAX_ENGINE_FPS
     return shutter.limit_samples(fps, slowest, requested, angle, max_engine_fps=max_fps), angle, slowest
@@ -238,9 +240,9 @@ def take_estimate_text(app):
         aov_norm_est = getattr(app, "video_aov_normal_mode", None)
         layered = (
             any(getattr(app, name, None) is not None and getattr(app, name).get()
-                for name in ("video_layer_world", "video_layer_players", "video_layer_effects",
-                             "video_layer_sky", "video_aov_players_hdr", "video_aov_emission",
-                             "video_aov_shadows"))
+                for name in ("video_layer_world", "video_layer_players", "video_layer_npcs",
+                             "video_layer_effects", "video_layer_sky", "video_aov_players_hdr",
+                             "video_aov_emission", "video_aov_shadows"))
             or (aov_norm_est is not None and aov_norm_est.get() != "Off")
         )
         return capture_estimate.estimate_line(
@@ -585,7 +587,9 @@ class DollyApp:
             "video_shutter_linear": False, "video_odt_mode": "Deadlock", "video_lut_shaper": "sRGB",
             "video_depth": False, "video_depth_exr": False,
             "video_layer_world": False, "video_clean_world_plate": False,
-            "video_layer_players": False, "video_layer_effects": False, "video_layer_sky": False,
+            "video_world_hide_shadows": False, "video_players_edge_aa": True,
+            "video_layer_players": False, "video_layer_npcs": False,
+            "video_layer_effects": False, "video_layer_sky": False,
             "video_export_speed": "1",
             "ffmpeg_path": str(_active_ffmpeg) if _active_ffmpeg else "",
             "video_status_text": "Launch a replay to record video.",
@@ -2258,11 +2262,14 @@ class DollyApp:
             or (aov_normal is not None and aov_normal.get() != "Off")
         )
         if (self.video_layer_world.get() or self.video_layer_players.get()
+                or (getattr(self, "video_layer_npcs", None) and self.video_layer_npcs.get())
                 or self.video_layer_effects.get() or self.video_layer_sky.get()
                 or aov_multipass):
             self.video_fixed_step.set(True)
         if not self.video_layer_world.get():
             self.video_clean_world_plate.set(False)
+            if getattr(self, "video_world_hide_shadows", None) is not None:
+                self.video_world_hide_shadows.set(False)
         clean_cb = getattr(self, "video_clean_world_checkbox", None)
         if clean_cb is not None:
             try:
@@ -2368,9 +2375,10 @@ class DollyApp:
                     LOG.info("Output file extension set to %s for the selected format.", wanted)
             layers = tuple(name for name, var in (("world", self.video_layer_world),
                                                   ("players", self.video_layer_players),
+                                                  ("npcs", getattr(self, "video_layer_npcs", None)),
                                                   ("effects", self.video_layer_effects),
                                                   ("sky", self.video_layer_sky))
-                           if var.get())
+                           if var is not None and var.get())
             shutter_samples, shutter_angle, shutter_min_speed = export_shutter(
                 self, int(self.video_fps.get()), float(self.video_export_speed.get()), pov=pov)
             chosen_output = Path(self.video_path.get().strip())
@@ -2406,6 +2414,14 @@ class DollyApp:
                                    container=container,
                                    clean_world_plate=bool(self.video_clean_world_plate.get()
                                                           and self.video_layer_world.get()),
+                                   world_hide_shadows=bool(
+                                       getattr(self, "video_world_hide_shadows", None)
+                                       and self.video_world_hide_shadows.get()
+                                       and self.video_layer_world.get()),
+                                   players_edge_aa=bool(
+                                       getattr(self, "video_players_edge_aa", None).get()
+                                       if getattr(self, "video_players_edge_aa", None) is not None
+                                       else True),
                                    shutter_samples=shutter_samples, shutter_angle=shutter_angle,
                                    shutter_min_speed=shutter_min_speed,
                                    write_timing_sidecar=write_sidecar,
@@ -2435,7 +2451,7 @@ class DollyApp:
                 "output_path": str(getattr(options, "path", "")),
                 "shot_name": str(getattr(self.project, "name", "") or ""),
             }
-            if "players" in options.layers:
+            if "players" in options.layers or "npcs" in options.layers:
                 self._player_layer_frames(options, project=bone_project)
             from .player_encode import resource_policy
             choice = getattr(self, 'player_processing', None)
@@ -2491,7 +2507,7 @@ class DollyApp:
         self._auto_finish_layered = project is not None
         queue = []
         for name in options.layers:
-            if name == "players":
+            if name in ("players", "npcs"):
                 queue.append((name, "capture"))
                 continue
             queue.append((name, "black"))
@@ -2947,7 +2963,8 @@ class DollyApp:
             return self._start_pass(layer, pass_name, options, configure_aov)
         white = pass_name == "white"
         def configure_layer():
-            applied = self.controller.apply_layer_mode(layer)
+            applied = self.controller.apply_layer_mode(
+                layer, hide_shadows=bool(layer == "world" and getattr(base, "world_hide_shadows", False)))
             LOG.info("Layer take %s (%s pass) hidden classes: %s", layer, pass_name,
                      ", ".join(applied.get("hidden", ())))
             if layer in ("players", "effects"):
@@ -2975,6 +2992,7 @@ class DollyApp:
             slowest = shutter.min_speed(None if pov else getattr(self, "project", None), speed)
             uses_players = bool(
                 (getattr(self, "video_layer_players", None) and self.video_layer_players.get())
+                or (getattr(self, "video_layer_npcs", None) and self.video_layer_npcs.get())
                 or (getattr(self, "video_aov_players_hdr", None) and self.video_aov_players_hdr.get())
             )
             max_fps = shutter.MAX_PLAYERS_ENGINE_FPS if uses_players else shutter.MAX_ENGINE_FPS
@@ -3099,16 +3117,29 @@ class DollyApp:
             base.players_scratch or deployment, dimensions.get("width"), dimensions.get("height"), frames)
         LOG.info("Players capture raw storage estimate: %d bytes (%d sub-frames)", required_bytes, frames)
         def arm_capture():
-            player_layer.begin_capture(deployment, owner_offset, frames, back_offset, fps=base.fps, speed=base.speed,
-                                       scratch_root=base.players_scratch,
-                                       output=base.path.with_suffix("") / layer / (layer + ".mov"),
-                                       parent_offset=parent_offset)
-            if base.players_scratch is not None:
-                from .player_scratch import from_marker
-                LOG.info("Players scratch capture created: %s", from_marker(deployment))
-            player_layer.wait_until_armed(deployment)
-        LOG.info("Players layer capture armed: %d frames, owner offset %d, back link %d, parent offset %s",
-                 frames, owner_offset, back_offset, parent_offset)
+            snow_begin = getattr(self.controller, "begin_snow_suppression", None)
+            snow_end = getattr(self.controller, "end_snow_suppression", None)
+            if callable(snow_begin):
+                snow_begin()
+            try:
+                player_layer.begin_capture(deployment, owner_offset, frames, back_offset, fps=base.fps, speed=base.speed,
+                                           scratch_root=base.players_scratch,
+                                           output=base.path.with_suffix("") / layer / (layer + ".mov"),
+                                           parent_offset=parent_offset,
+                                           target="npcs" if layer == "npcs" else "players")
+                if base.players_scratch is not None:
+                    from .player_scratch import from_marker
+                    LOG.info("%s scratch capture created: %s", layer.capitalize(), from_marker(deployment))
+                player_layer.wait_until_armed(deployment)
+            except BaseException:
+                if callable(snow_end):
+                    try:
+                        snow_end()
+                    except (RuntimeError, ValueError, OSError):
+                        LOG.warning("Winter snow setting could not be restored after failed %s arm", layer)
+                raise
+        LOG.info("%s layer capture armed: %d frames, owner offset %d, back link %d, parent offset %s",
+                 layer.capitalize(), frames, owner_offset, back_offset, parent_offset)
         folder = base.path.with_suffix("")
         target = folder / layer / (layer + base.path.suffix)
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -3133,6 +3164,12 @@ class DollyApp:
             player_layer.request_stop(deployment)
         except OSError as exc:
             LOG.warning("Players layer stop request failed: %s", exc)
+        snow_end = getattr(self.controller, "end_snow_suppression", None)
+        if callable(snow_end):
+            try:
+                snow_end()
+            except (RuntimeError, ValueError, OSError):
+                LOG.warning("Winter snow setting could not be restored after %s capture", layer)
         layer_dir = base.path.with_suffix("") / layer
         status = player_layer.wait_for_capture(deployment, timeout=180.0, request_id=request_id)
         if not status.startswith("complete"):
@@ -3156,13 +3193,17 @@ class DollyApp:
         self._player_encode_progress = 0
         try:
             plan = getattr(base, "shutter_plan", shutter_module.OFF)
+            edge_aa = bool(getattr(base, "players_edge_aa", True))
             master = encode_in_worker(Path(ffmpeg), data_dir / player_layer.BUNDLE_NAME,
                 layer_dir / (layer + ".mov"), fps=base.fps,
                 resource_mode=getattr(self, '_player_resource_mode', 'Background'),
                 cancel=self._player_encode_cancel,
                 progress=lambda count: setattr(self, '_player_encode_progress', count),
-                shutter_plan=plan if plan.active else None)
-            if getattr(base, "aov_profile", None) is not None and base.aov_profile.players_hdr:
+                shutter_plan=plan if plan.active else None,
+                edge_aa=edge_aa)
+            if (layer == "players"
+                    and getattr(base, "aov_profile", None) is not None
+                    and base.aov_profile.players_hdr):
                 exr_dir = base.path.with_suffix("") / "aov" / "players_hdr"
                 player_layer.encode_bundle_exr(
                     data_dir / player_layer.BUNDLE_NAME,
@@ -3171,6 +3212,7 @@ class DollyApp:
                     compression=base.aov_profile.compression,
                     cancelled=lambda: bool(self._player_encode_cancel and self._player_encode_cancel.is_set()),
                     shutter_plan=plan if plan.active else None,
+                    edge_aa=edge_aa,
                 )
                 LOG.info("Players linear HDR EXR sequence saved to %s", exr_dir)
         except InterruptedError:
@@ -8802,6 +8844,7 @@ class DollyApp:
             active_layers = set(settings.get("layers") or ())
             for name, attr in (("world", "video_layer_world"),
                                ("players", "video_layer_players"),
+                               ("npcs", "video_layer_npcs"),
                                ("effects", "video_layer_effects"),
                                ("sky", "video_layer_sky")):
                 if hasattr(self, attr):

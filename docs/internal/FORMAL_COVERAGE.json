@@ -1319,7 +1319,7 @@
     },
     {
       "path": "dolly/controller.py",
-      "sha256": "1385197373cd81af24df577b3c9d75c4604128424eb91f75eccda839f6d341aa",
+      "sha256": "bd9861fb687def34680046a401add3f425ad8f13282b19ef780c36d1f8a678cf",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "stateful partial/open",
@@ -2453,7 +2453,7 @@
     },
     {
       "path": "dolly/editor_dispatch.py",
-      "sha256": "41a246b7c8c41187582a538d09ca09b578e3684938a050eee5ebacc43e967348",
+      "sha256": "a9f9c5761089f4c5b89c1b8259885099ba3ac9a646972b2e0342108a1732b201",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "stateful partial/open",
@@ -2666,7 +2666,7 @@
     },
     {
       "path": "dolly/editor_publication.py",
-      "sha256": "843ada816ddbb92ebb7ac094d2fe77ecbe1ce40eb53786cc9839ad9584f2cafc",
+      "sha256": "2cb0b0fd43ec6aeab575cb04528bcc1be1fb81ef9200867e9143bf6563314dd0",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "stateful partial/open",
@@ -2781,7 +2781,7 @@
     },
     {
       "path": "dolly/editor_view.py",
-      "sha256": "ed605d9586ff2e721d60b3c4b567bc16d8331a2828ff5bb8d72e533f45b3d324",
+      "sha256": "c50e9e97387de9add881de61e99d372c3f80c23cca41c22fa7e49f0a0c7e5612",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "value",
       "disposition": "no independent lifecycle",
@@ -2819,7 +2819,7 @@
     },
     {
       "path": "dolly/editor_wire.py",
-      "sha256": "f2d888bfa336bf5c3dafdb58e696e5f43258f140aad471ce5329b32e2e59df1b",
+      "sha256": "d6688156a2ac6097e9aec96acf7efba7481f051aac867d5470646a21937e0eb1",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "value",
       "disposition": "no independent lifecycle",
@@ -2934,7 +2934,7 @@
     },
     {
       "path": "dolly/export_audit.py",
-      "sha256": "a79742d05f6531631e3fabd19fde8efd4b068a89e1a7a14170cdfbd3aac9341d",
+      "sha256": "c6ad45fe1028c7cf77ec7286834558a1a979f9cef94b273441b5d3e8f988e901",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "value",
       "disposition": "no independent lifecycle",
@@ -3270,7 +3270,7 @@
     },
     {
       "path": "dolly/follow_camera.py",
-      "sha256": "1653b345c4b24830eedc0c50b0cddab59550417f2a43fce262b677f52e074429",
+      "sha256": "84f1fda4ea038c218f103a682ed37a949afd5485e7ebf9e35a13f19a5e4d4792",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "stateful partial/open",
@@ -3382,7 +3382,7 @@
     },
     {
       "path": "dolly/fx_filter.py",
-      "sha256": "bae5cc1f8b497c508199ee759bfa07c1bbfcb0611c5925649a4c5ccd80464a76",
+      "sha256": "76c82ac0832553d8012e8eaf43b6b34bfcd6eee012f08c4a7be573166a06f19d",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "value",
       "disposition": "no independent lifecycle",
@@ -3753,7 +3753,7 @@
     },
     {
       "path": "dolly/gui.py",
-      "sha256": "77b5368ab2b05c44242bcf4906ec6f5569e5109fa829c359fa76bc0687ac7c0e",
+      "sha256": "54c914568419186cb49bb08e8b26fbc627a938e63b6df3c9d3d20527d1acecee",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "stateful partial/open",
@@ -3931,7 +3931,7 @@
     },
     {
       "path": "dolly/gui_layout.py",
-      "sha256": "51284659a5301f2eef7c315185ba725b2641118798aff83cd51354884b1e403e",
+      "sha256": "e19b75692e8fdd21266a4bbabed1ad01aea2e56f6665f984c117ffb2e97ecc39",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "stateful partial/open",
@@ -4107,7 +4107,7 @@
     },
     {
       "path": "dolly/hud_presets.py",
-      "sha256": "1069981b850376e7b88a362d2cd3dfb6037ab34ce13f26e439e66390844791d5",
+      "sha256": "06dfec221f4ba053543bb6e21e6be5d19d41021fd6cb57350f25d41f533a351e",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "no independent lifecycle",
@@ -4327,7 +4327,7 @@
     },
     {
       "path": "dolly/layer_modes.py",
-      "sha256": "7633db3b963caeb5346d698cd83e13dcd434eae4066fa9bddf84d2c200906ce9",
+      "sha256": "c406574559763252bf2df011092a50a924dfff970de34d5975a96b2c06bf58c3",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "stateful partial/open",
@@ -5343,7 +5343,7 @@
     },
     {
       "path": "dolly/player_encode.py",
-      "sha256": "862a4b34bf1084af14b6f8c0dbedbb532c01525663d4bcdeadfcf6aefd2c0cc4",
+      "sha256": "98355f8387f95a740e21fb8afcabdbffbebfd1c012fa0bd4c5093a78ac04e7b6",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L02",
       "disposition": "stateful partial/open",
@@ -5391,7 +5391,7 @@
     },
     {
       "path": "dolly/player_layer.py",
-      "sha256": "b23521cb81684efdb193d0c0c0c91d65ff4979c775360420545d5bb431477b20",
+      "sha256": "55b7adab62aed04f67ada2242db3054ca2186ffe53281e9ffb90c992dc7a1f17",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L02",
       "disposition": "stateful partial/open",
@@ -5469,7 +5469,7 @@
     },
     {
       "path": "dolly/player_pixels.py",
-      "sha256": "f06f5e409562ecc116b114d1768ab64dc9db392070cd3a7f0dc504ea0e1d6bdb",
+      "sha256": "68ea5d0405693633dd8dcdd741a71dc548e44066249927b252d2f7580683bacb",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "value",
       "disposition": "no independent lifecycle",
@@ -6439,7 +6439,7 @@
     },
     {
       "path": "dolly/screenshot_ui.py",
-      "sha256": "3cd8e5c61f8598ca726ca5afefe7ebb0981e71c0b7aa059b166e4fd48bd603e5",
+      "sha256": "03a8b3ce5e9dee738a9e81f069119a46721455ed673e81e64d158646e000a972",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L02",
       "disposition": "stateful partial/open",
@@ -7860,7 +7860,7 @@
     },
     {
       "path": "dolly/ui/export_page.py",
-      "sha256": "b45468b07279fb92dd3322af5ea5e6fcc47fd03740bd9ebf891e07f1e59c4a66",
+      "sha256": "82f62537070eea2d261398531dbb0721d1c0619865238458126c90f88140c661",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "stateful partial/open",
@@ -9363,7 +9363,7 @@
     },
     {
       "path": "dolly/video_export.py",
-      "sha256": "6e79673ba63e8e8288db771609fa0f07ed30e488d6f3a4b3d991bdbf6df0d718",
+      "sha256": "9fb19aee134e1f2cbb64c3bf4087542394100383171f86fbf949db53d7803758",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L02",
       "disposition": "stateful partial/open",
@@ -10546,7 +10546,7 @@
     },
     {
       "path": "native/include/dolly_editor.hpp",
-      "sha256": "e1c41c5614b632e1bd0a6e12748a5798dbe51d29965222ace4bdd124a701c9ff",
+      "sha256": "e5d9b016bcb8aa7d3cd3d081b04139ab5ec91bda2f34dedf015bb0bf4a0e6dc6",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -10769,7 +10769,7 @@
     },
     {
       "path": "native/include/dolly_fx_filter_wire.hpp",
-      "sha256": "e1603f5fea40c93be773ad10a57bba29790549ed7912748b21465b8a6625f583",
+      "sha256": "11f415b177eed5895a64df18304144a85a4a3fbd884bb95916c5a42a5030afd8",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -11130,7 +11130,7 @@
     },
     {
       "path": "native/include/dolly_optical_dof_dx11.hpp",
-      "sha256": "09c52e19d84ce88960756bcacec5a48d7774e98766670797418710718bf6608d",
+      "sha256": "03386fed6287f74ee598f307808b3270b25897af889369bf400ec302c556132b",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L02",
       "disposition": "native owner/delegated contract open",
@@ -15242,7 +15242,7 @@
     },
     {
       "path": "native/src/dolly_editor_win.cpp",
-      "sha256": "5fe151618ecf508301f64034ea99153a0ab65bcf56e8077653f49fad01f18dee",
+      "sha256": "38695bb53582ff1a64b9c014e6c29b3b5c9aa4e9dd1e6c5957d90537af646e44",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -15787,7 +15787,7 @@
     },
     {
       "path": "native/src/dolly_optical_dof_dx11.cpp",
-      "sha256": "6d166dea609708315c8f50c25c184823c7d8ad95af6d5fde31874af055b9c142",
+      "sha256": "1f30f14083eda090b809dc720a94bbf16135fe3cc28c1786a1f64892774e4fd1",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L02",
       "disposition": "native owner/delegated contract open",
@@ -15894,7 +15894,7 @@
     },
     {
       "path": "native/src/dolly_overlay_panel.hpp",
-      "sha256": "e1ee16c64e6ad599bcfa75920654d2b20a026940e36180d229339c1217ca90f4",
+      "sha256": "487acb46a05fe12324e5d37d68c2fc19333772be3ab6ffebb2b109f0d8886685",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -15948,7 +15948,7 @@
     },
     {
       "path": "native/src/dolly_overlay_win.cpp",
-      "sha256": "c7d9dc9a2ca4bf6c16678ff898ed9ac38202d8b407d32c43af85441f3f8b0162",
+      "sha256": "681c79a7d7a6ccf61ad70b0f54749bfec9b48c3766790d8f4094565d2229f075",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -16042,7 +16042,7 @@
     },
     {
       "path": "native/src/dolly_player_capture.cpp",
-      "sha256": "817b7e7cd5bad355826dd1de30b89ec2df02021ca4f455ff2e35bb32fa347b96",
+      "sha256": "6fc85c1bd36216929dcb43c327b6623dbca36657c08c51d0baff307d0a61ec78",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L02",
       "disposition": "native owner/delegated contract open",
@@ -16243,7 +16243,7 @@
     },
     {
       "path": "native/src/dolly_rail_design.hpp",
-      "sha256": "8f131c71e07c46667c26245a5617b36bbac26807d9c7ab4190ce708c2fb9675e",
+      "sha256": "4fea1318a86d744aa1085dc0609b525c7d4a8342b6f9b6a6eb6db3f39748722f",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -16296,7 +16296,7 @@
     },
     {
       "path": "native/src/dolly_rail_drawers.cpp",
-      "sha256": "eb4a2ea0723caed099728bafd8b9515ab8b356e03df5fd74f561723350ddac44",
+      "sha256": "ab6396c393dd8798df44c5200745021f1880d58af8971b2ecd981988c07afc68",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -16570,7 +16570,7 @@
     },
     {
       "path": "native/src/dolly_rail_panel.cpp",
-      "sha256": "aeaca4e790c23ff996db0bba83f2e81f028117164e521892bb8c0f70efdab129",
+      "sha256": "6aa478d30e798d76dc31fb8b5b6561986754a083e47ae67826350cdb070e4e79",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -17595,7 +17595,7 @@
     },
     {
       "path": "native/src/dolly_stage_fx_runtime_win.cpp",
-      "sha256": "2dedee25f44e0bfd2a1b218bbbcfe8fa788279c60e1fc4a1baea2f921d00c401",
+      "sha256": "2f4623ff3891d256aaf8f408a20971062aa895de7259fdaf4dbee5731b1b5cdf",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -17647,7 +17647,7 @@
     },
     {
       "path": "native/src/dolly_studio_panel.cpp",
-      "sha256": "0a219e714990405566c6f75f068a02f2848bb052a6c39fab64d33169c93f47ba",
+      "sha256": "4b3a381247be85daab118128b77ad542b46b04666459b01840b57afbe69e846f",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -18411,7 +18411,7 @@
     },
     {
       "path": "packaging/dolly.spec",
-      "sha256": "4f62adbde3ca185ecd5631c0bd8f8c1d4520b0c09466e9800fee19fbfb421b7b",
+      "sha256": "e91e8cc486f02357a9dc5110323b60ea86c09980644351755f6f4050cd4b0d7c",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L06",
       "disposition": "offline-tool scope",
@@ -19261,7 +19261,7 @@
     },
     {
       "path": "tools/fit_reference_voices.py",
-      "sha256": "39e768df16aeae69880482688dd952e2cc03b9a960d1dcf4e08c15de9849a2c3",
+      "sha256": "0d25642b207f66a3af3e239c9ed3ad4c738cc32b6183662e4c611cd128b854b0",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L06",
       "disposition": "offline-tool scope",
@@ -19799,7 +19799,7 @@
       "instances": [
         "ArchiveCreateApi"
       ],
-      "owner_utf8_lf_sha256": "1385197373cd81af24df577b3c9d75c4604128424eb91f75eccda839f6d341aa"
+      "owner_utf8_lf_sha256": "bd9861fb687def34680046a401add3f425ad8f13282b19ef780c36d1f8a678cf"
     },
     "dolly/AtomicCopy.tla": {
       "path": "dolly/update_worker.py",
@@ -19885,7 +19885,7 @@
         "dolly/CameraSessionJoin-success.cfg",
         "dolly/CameraSessionJoin.cfg"
       ],
-      "owner_utf8_lf_sha256": "1385197373cd81af24df577b3c9d75c4604128424eb91f75eccda839f6d341aa"
+      "owner_utf8_lf_sha256": "bd9861fb687def34680046a401add3f425ad8f13282b19ef780c36d1f8a678cf"
     },
     "dolly/CameraSessionModes.tla": {
       "path": "dolly/controller.py",
@@ -19897,7 +19897,7 @@
       "instances": [
         "CameraRetirementApi"
       ],
-      "owner_utf8_lf_sha256": "1385197373cd81af24df577b3c9d75c4604128424eb91f75eccda839f6d341aa"
+      "owner_utf8_lf_sha256": "bd9861fb687def34680046a401add3f425ad8f13282b19ef780c36d1f8a678cf"
     },
     "dolly/CaptureRestoreJoin.tla": {
       "path": "dolly/video_export.py",
@@ -19905,7 +19905,7 @@
       "configs": [
         "dolly/CaptureRestoreJoin.cfg"
       ],
-      "owner_utf8_lf_sha256": "6e79673ba63e8e8288db771609fa0f07ed30e488d6f3a4b3d991bdbf6df0d718"
+      "owner_utf8_lf_sha256": "9fb19aee134e1f2cbb64c3bf4087542394100383171f86fbf949db53d7803758"
     },
     "dolly/CleanupMarker.tla": {
       "path": "dolly/session_cleanup.py",
@@ -19938,7 +19938,7 @@
       "instances": [
         "CleanupWorkerApi"
       ],
-      "owner_utf8_lf_sha256": "862a4b34bf1084af14b6f8c0dbedbb532c01525663d4bcdeadfcf6aefd2c0cc4"
+      "owner_utf8_lf_sha256": "98355f8387f95a740e21fb8afcabdbffbebfd1c012fa0bd4c5093a78ac04e7b6"
     },
     "dolly/CloseFlow.tla": {
       "path": "dolly/gui.py",
@@ -19947,7 +19947,7 @@
         "dolly/CloseFlow.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "77b5368ab2b05c44242bcf4906ec6f5569e5109fa829c359fa76bc0687ac7c0e"
+      "owner_utf8_lf_sha256": "54c914568419186cb49bb08e8b26fbc627a938e63b6df3c9d3d20527d1acecee"
     },
     "dolly/CollabRoom.tla": {
       "path": "dolly/collab_ws.py",
@@ -19980,7 +19980,7 @@
       "instances": [
         "ConsoleReconnectApi"
       ],
-      "owner_utf8_lf_sha256": "1385197373cd81af24df577b3c9d75c4604128424eb91f75eccda839f6d341aa"
+      "owner_utf8_lf_sha256": "bd9861fb687def34680046a401add3f425ad8f13282b19ef780c36d1f8a678cf"
     },
     "dolly/ConsoleStart.tla": {
       "path": "dolly/console.py",
@@ -20000,7 +20000,7 @@
         "dolly/CrashZipBudget.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "1385197373cd81af24df577b3c9d75c4604128424eb91f75eccda839f6d341aa"
+      "owner_utf8_lf_sha256": "bd9861fb687def34680046a401add3f425ad8f13282b19ef780c36d1f8a678cf"
     },
     "dolly/DefinitionsFirstRead.tla": {
       "path": "dolly/definitions.py",
@@ -20020,7 +20020,7 @@
         "dolly/DialogRule.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "77b5368ab2b05c44242bcf4906ec6f5569e5109fa829c359fa76bc0687ac7c0e"
+      "owner_utf8_lf_sha256": "54c914568419186cb49bb08e8b26fbc627a938e63b6df3c9d3d20527d1acecee"
     },
     "dolly/DollyRoot.tla": {
       "path": "dolly/controller.py",
@@ -20037,7 +20037,7 @@
         "dolly/DollyRoot-success.cfg",
         "dolly/DollyRoot.cfg"
       ],
-      "owner_utf8_lf_sha256": "1385197373cd81af24df577b3c9d75c4604128424eb91f75eccda839f6d341aa"
+      "owner_utf8_lf_sha256": "bd9861fb687def34680046a401add3f425ad8f13282b19ef780c36d1f8a678cf"
     },
     "dolly/EditorEventQueue.tla": {
       "path": "dolly/editor_session.py",
@@ -20059,7 +20059,7 @@
       "instances": [
         "EncoderUnwindApi"
       ],
-      "owner_utf8_lf_sha256": "b23521cb81684efdb193d0c0c0c91d65ff4979c775360420545d5bb431477b20"
+      "owner_utf8_lf_sha256": "55b7adab62aed04f67ada2242db3054ca2186ffe53281e9ffb90c992dc7a1f17"
     },
     "dolly/ExportCleanup.tla": {
       "path": "dolly/camera_export.py",
@@ -20080,7 +20080,7 @@
         "dolly/FollowLens.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "1653b345c4b24830eedc0c50b0cddab59550417f2a43fce262b677f52e074429"
+      "owner_utf8_lf_sha256": "84f1fda4ea038c218f103a682ed37a949afd5485e7ebf9e35a13f19a5e4d4792"
     },
     "dolly/FollowSelection.tla": {
       "path": "dolly/controller.py",
@@ -20089,7 +20089,7 @@
         "dolly/FollowSelection.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "1385197373cd81af24df577b3c9d75c4604128424eb91f75eccda839f6d341aa"
+      "owner_utf8_lf_sha256": "bd9861fb687def34680046a401add3f425ad8f13282b19ef780c36d1f8a678cf"
     },
     "dolly/GameExitClose.tla": {
       "path": "dolly/native_bridge.py",
@@ -20181,7 +20181,7 @@
         "dolly/HudOwnership.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "1385197373cd81af24df577b3c9d75c4604128424eb91f75eccda839f6d341aa"
+      "owner_utf8_lf_sha256": "bd9861fb687def34680046a401add3f425ad8f13282b19ef780c36d1f8a678cf"
     },
     "dolly/LaunchRecovery.tla": {
       "path": "dolly/launcher.py",
@@ -20277,7 +20277,7 @@
         "dolly/MultiLayerMatteRecovery.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "7633db3b963caeb5346d698cd83e13dcd434eae4066fa9bddf84d2c200906ce9"
+      "owner_utf8_lf_sha256": "c406574559763252bf2df011092a50a924dfff970de34d5975a96b2c06bf58c3"
     },
     "dolly/PlaybackIdentity.tla": {
       "path": "dolly/controller.py",
@@ -20286,7 +20286,7 @@
         "dolly/PlaybackIdentity.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "1385197373cd81af24df577b3c9d75c4604128424eb91f75eccda839f6d341aa"
+      "owner_utf8_lf_sha256": "bd9861fb687def34680046a401add3f425ad8f13282b19ef780c36d1f8a678cf"
     },
     "dolly/PlaybackStart.tla": {
       "path": "dolly/controller.py",
@@ -20297,7 +20297,7 @@
       "instances": [
         "PlaybackStartApi"
       ],
-      "owner_utf8_lf_sha256": "1385197373cd81af24df577b3c9d75c4604128424eb91f75eccda839f6d341aa"
+      "owner_utf8_lf_sha256": "bd9861fb687def34680046a401add3f425ad8f13282b19ef780c36d1f8a678cf"
     },
     "dolly/PlayerFailure.tla": {
       "path": "dolly/video_export.py",
@@ -20306,7 +20306,7 @@
         "dolly/PlayerFailure.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "6e79673ba63e8e8288db771609fa0f07ed30e488d6f3a4b3d991bdbf6df0d718"
+      "owner_utf8_lf_sha256": "9fb19aee134e1f2cbb64c3bf4087542394100383171f86fbf949db53d7803758"
     },
     "dolly/PlayersRecovery.tla": {
       "path": "dolly/video_export.py",
@@ -20315,7 +20315,7 @@
         "dolly/PlayersRecovery.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "6e79673ba63e8e8288db771609fa0f07ed30e488d6f3a4b3d991bdbf6df0d718"
+      "owner_utf8_lf_sha256": "9fb19aee134e1f2cbb64c3bf4087542394100383171f86fbf949db53d7803758"
     },
     "dolly/PlayersRestoreRetry.tla": {
       "path": "dolly/video_export.py",
@@ -20324,7 +20324,7 @@
         "dolly/PlayersRestoreRetry.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "6e79673ba63e8e8288db771609fa0f07ed30e488d6f3a4b3d991bdbf6df0d718"
+      "owner_utf8_lf_sha256": "9fb19aee134e1f2cbb64c3bf4087542394100383171f86fbf949db53d7803758"
     },
     "dolly/PngStage.tla": {
       "path": "dolly/screenshot.py",
@@ -20345,7 +20345,7 @@
       "configs": [
         "dolly/PreparedShot.cfg"
       ],
-      "owner_utf8_lf_sha256": "1385197373cd81af24df577b3c9d75c4604128424eb91f75eccda839f6d341aa"
+      "owner_utf8_lf_sha256": "bd9861fb687def34680046a401add3f425ad8f13282b19ef780c36d1f8a678cf"
     },
     "dolly/PresetPublish.tla": {
       "path": "dolly/reshade_setup.py",
@@ -20369,7 +20369,7 @@
       "instances": [
         "ProjectOpenSnapshotApi"
       ],
-      "owner_utf8_lf_sha256": "77b5368ab2b05c44242bcf4906ec6f5569e5109fa829c359fa76bc0687ac7c0e"
+      "owner_utf8_lf_sha256": "54c914568419186cb49bb08e8b26fbc627a938e63b6df3c9d3d20527d1acecee"
     },
     "dolly/PublishReplay.tla": {
       "path": "dolly/replay_repair.py",
@@ -20414,7 +20414,7 @@
       "instances": [
         "RecorderReadUncertaintyApi"
       ],
-      "owner_utf8_lf_sha256": "6e79673ba63e8e8288db771609fa0f07ed30e488d6f3a4b3d991bdbf6df0d718"
+      "owner_utf8_lf_sha256": "9fb19aee134e1f2cbb64c3bf4087542394100383171f86fbf949db53d7803758"
     },
     "dolly/ReleaseJoin.tla": {
       "path": "dolly/native_bridge.py",
@@ -20434,7 +20434,7 @@
         "dolly/ReplayToStageTransition.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "1385197373cd81af24df577b3c9d75c4604128424eb91f75eccda839f6d341aa"
+      "owner_utf8_lf_sha256": "bd9861fb687def34680046a401add3f425ad8f13282b19ef780c36d1f8a678cf"
     },
     "dolly/ReshadeResult.tla": {
       "path": "dolly/reshade_setup.py",
@@ -20498,7 +20498,7 @@
         "dolly/SceneOpacity.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "1385197373cd81af24df577b3c9d75c4604128424eb91f75eccda839f6d341aa"
+      "owner_utf8_lf_sha256": "bd9861fb687def34680046a401add3f425ad8f13282b19ef780c36d1f8a678cf"
     },
     "dolly/ScratchCompletion.tla": {
       "path": "dolly/player_layer.py",
@@ -20509,7 +20509,7 @@
       "instances": [
         "ScratchCompletionApi"
       ],
-      "owner_utf8_lf_sha256": "b23521cb81684efdb193d0c0c0c91d65ff4979c775360420545d5bb431477b20"
+      "owner_utf8_lf_sha256": "55b7adab62aed04f67ada2242db3054ca2186ffe53281e9ffb90c992dc7a1f17"
     },
     "dolly/ScratchCreate.tla": {
       "path": "dolly/player_scratch.py",
@@ -20612,7 +20612,7 @@
       "instances": [
         "VideoStopOwnershipApi"
       ],
-      "owner_utf8_lf_sha256": "6e79673ba63e8e8288db771609fa0f07ed30e488d6f3a4b3d991bdbf6df0d718"
+      "owner_utf8_lf_sha256": "9fb19aee134e1f2cbb64c3bf4087542394100383171f86fbf949db53d7803758"
     },
     "dolly/WorkspaceCleanup.tla": {
       "path": "dolly/update_worker.py",
@@ -20751,7 +20751,7 @@
         "native/src/CaptureFailure.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "817b7e7cd5bad355826dd1de30b89ec2df02021ca4f455ff2e35bb32fa347b96"
+      "owner_utf8_lf_sha256": "6fc85c1bd36216929dcb43c327b6623dbca36657c08c51d0baff307d0a61ec78"
     },
     "native/src/CryptomatteIdMap.tla": {
       "path": "native/src/dolly_crypto_dx11.cpp",
@@ -20769,7 +20769,7 @@
         "native/src/DrawProof.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "817b7e7cd5bad355826dd1de30b89ec2df02021ca4f455ff2e35bb32fa347b96"
+      "owner_utf8_lf_sha256": "6fc85c1bd36216929dcb43c327b6623dbca36657c08c51d0baff307d0a61ec78"
     },
     "native/src/HdrTapLifecycle.tla": {
       "path": "native/src/dolly_hdr_tap_win.cpp",
@@ -20806,7 +20806,7 @@
         "native/src/PlayerCaptureRingCadence.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "817b7e7cd5bad355826dd1de30b89ec2df02021ca4f455ff2e35bb32fa347b96"
+      "owner_utf8_lf_sha256": "6fc85c1bd36216929dcb43c327b6623dbca36657c08c51d0baff307d0a61ec78"
     },
     "native/src/VideoCompleteness.tla": {
       "path": "native/src/dolly_video_win.cpp",

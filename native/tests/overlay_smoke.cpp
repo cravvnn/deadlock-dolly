@@ -1226,6 +1226,16 @@ void editor_set_fx_filter_snapshot_for_test(
     std::shared_ptr<const fx_filter::Snapshot> snapshot) noexcept {
     fx_filter_stub = std::move(snapshot);
 }
+std::uint64_t fx_hover_blink_stub = 0;
+void editor_set_fx_hover_blink(std::uint64_t hash, const char*) noexcept {
+    fx_hover_blink_stub = hash;
+}
+bool editor_fx_hover_blink_active() noexcept {
+    return fx_hover_blink_stub != 0;
+}
+bool editor_fx_hover_suppressed(const char*) noexcept {
+    return false;
+}
 // DLYDWS01 replay loop region and bookmarks (none unless a test sets it).
 std::shared_ptr<const demo_workspace_wire::Snapshot> demo_workspace_stub;
 std::shared_ptr<const demo_workspace_wire::Snapshot> editor_demo_workspace_snapshot() noexcept {

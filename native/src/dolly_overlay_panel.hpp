@@ -91,6 +91,7 @@ public:
     int kara_section_tab(int section_idx, int mode = -1) const noexcept;
     int kara_section_col(int section_idx, int mode = -1) const noexcept;
     void cancel_position_graph() noexcept;
+    void clear_fx_hover_blink(const EditorSnapshot& state);
     void draw_rail(const EditorSnapshot& state, ImTextureID background = 0);
     void tick_collab_timeline(const EditorSnapshot& state, double now_seconds);
     bool rail_enabled() const noexcept { return true; }
@@ -1299,6 +1300,9 @@ private:
     void draw_live_fx_filter(const EditorSnapshot& state, bool locked, bool show_title = true);
     char fx_filter_query_[64]{};
     int fx_filter_category_ = 0;
+    int fx_filter_ability_slot_ = 0;
+    std::uint64_t fx_hover_blink_hash_ = 0;
+    int fx_hover_blink_frame_ = -1;
     ImVec4 fx_filter_well_rect_{};
     void handle_studio_hotkeys(const EditorSnapshot& state);
     // Stage Collab (dolly_collab_ui.cpp): the searchable modal, the peers'

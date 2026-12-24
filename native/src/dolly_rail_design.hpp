@@ -1229,8 +1229,10 @@ struct RailDesignState {
     double follow_published[3]{-1, 0, 0};
     int follow_mode = 0;
     bool follow_custom = false;
+    bool follow_steady = false;
     int follow_pub_mode = -1;
     int follow_pub_custom = -1;
+    int follow_pub_steady = -1;
     bool measuring = false;
     unsigned page = 0;
     SandboxUiState sandbox;

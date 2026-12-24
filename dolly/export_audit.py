@@ -32,7 +32,7 @@ SIDECAR_VERSION = 1
 # Shared 40 MiB ceiling matching kCameraFrameLimit = 262144 in native/src/dolly_video_win.cpp
 # (a 1-hour 60 FPS take with 216,000 frames writes ~12 MiB of shot.json).
 MAX_SHOT_SIDECAR_BYTES = 40 * 1024 * 1024
-_LAYERS = ("depth", "world", "players", "effects", "sky")
+_LAYERS = ("depth", "world", "players", "npcs", "effects", "sky")
 
 
 def _load(path: Path, max_bytes: int = MAX_SHOT_SIDECAR_BYTES):

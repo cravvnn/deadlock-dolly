@@ -888,10 +888,13 @@ const char* fx_file_name(const char* path) {
     return slash ? slash + 1 : path;
 }
 
-bool fx_row_matches(const fx_filter::Item& item, int category, const char* query) {
+bool fx_row_matches(const fx_filter::Item& item, int category, int ability_slot, const char* query) {
     if (category == 4 && !item.hidden())
         return false;
     if (category >= 1 && category <= 3 && item.category != unsigned(category - 1))
+        return false;
+    if (category == 1 && ability_slot >= 1 && ability_slot <= 4 &&
+        item.ability_slot() != unsigned(ability_slot))
         return false;
     return !query[0] || icontains(item.name, query) || icontains(item.owner, query) ||
            icontains(item.path, query);
@@ -972,8 +975,11 @@ void OverlayPanel::draw_live_fx_filter(const EditorSnapshot& state, bool locked,
             k::PaintText(cdl, k::Role::BodyMedium, tabs[ti],
                          ImVec2(cr.Min.x + (cr.GetWidth() - tw) * 0.5f, cr.Min.y + 4.0f * s), 18.0f,
                          t::U32(active || chov ? t::text_primary : t::text_muted));
-            if (cclk)
+            if (cclk) {
                 fx_filter_category_ = ti;
+                if (ti != 1)
+                    fx_filter_ability_slot_ = 0;
+            }
         }
         k::Spring(reset_w);
         bool reset = false;
@@ -1009,13 +1015,49 @@ void OverlayPanel::draw_live_fx_filter(const EditorSnapshot& state, bool locked,
             d.send(EditorAction::ResetFxFilter, 0.0);
     }
 
+    if (fx_filter_category_ == 1) {
+        k::VGap(6);
+        auto* adl = ImGui::GetWindowDrawList();
+        const char* slot_labels[5]{"All slots", "1", "2", "3", "4"};
+        k::BeginRow(24, 4);
+        k::Text("Ability", t::text_dim, k::Role::Small, 22);
+        for (int si = 0; si < 5; ++si) {
+            const float sw_px =
+                std::max(si == 0 ? 52.0f : 24.0f, std::ceil(k::TextWidth(slot_labels[si], k::Role::Small)) + 12.0f);
+            const ImRect sr = k::Place(sw_px, 22.0f);
+            char sid[32];
+            std::snprintf(sid, sizeof(sid), "##fx-ab-slot-%d", si);
+            const ImGuiID gid = ImGui::GetID(sid);
+            ImGui::ItemAdd(sr, gid);
+            bool shov = false, sheld = false;
+            const bool sclk = ImGui::ButtonBehavior(sr, gid, &shov, &sheld);
+            const bool active = fx_filter_ability_slot_ == si;
+            if (active)
+                adl->AddRectFilled(sr.Min, sr.Max, t::U32(t::button_default), 4.0f * s);
+            else if (shov)
+                adl->AddRectFilled(sr.Min, sr.Max, t::U32(t::bg_field_soft), 4.0f * s);
+            if (shov) {
+                ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+                k::ShowTooltip(si == 0 ? "Show all hero ability effects."
+                                       : "Filter to hero Signature Ability slot effects.");
+            }
+            const float tw = k::TextWidth(slot_labels[si], k::Role::Small) * s;
+            k::PaintText(adl, k::Role::Small, slot_labels[si],
+                         ImVec2(sr.Min.x + (sr.GetWidth() - tw) * 0.5f, sr.Min.y + 3.0f * s), 16.0f,
+                         t::U32(active || shov ? t::text_primary : t::text_muted));
+            if (sclk)
+                fx_filter_ability_slot_ = si;
+        }
+        k::EndRow();
+    }
+
     k::VGap(10);
     constexpr float kKaraFxWellH = 242.0f;
     constexpr float kKaraFxRowH = 48.0f;
     std::vector<unsigned> rows;
     rows.reserve(count);
     for (unsigned i = 0; i < count; ++i)
-        if (fx_row_matches(fx.items[i], fx_filter_category_, fx_filter_query_))
+        if (fx_row_matches(fx.items[i], fx_filter_category_, fx_filter_ability_slot_, fx_filter_query_))
             rows.push_back(i);
     if (!rows.empty()) {
         bool found_sel = false;
@@ -1075,6 +1117,8 @@ void OverlayPanel::draw_live_fx_filter(const EditorSnapshot& state, bool locked,
     }
     const ImVec2 origin = ImGui::GetCursorScreenPos();
     const float row_w = list_size.x - (scrolls ? 6.0f * s : 0.0f);
+    std::uint64_t hovered_blink_hash = 0;
+    const char* hovered_blink_path = nullptr;
     for (std::size_t at = 0; at < rows.size(); ++at) {
         const unsigned index = rows[at];
         const fx_filter::Item& item = fx.items[index];
@@ -1091,6 +1135,10 @@ void OverlayPanel::draw_live_fx_filter(const EditorSnapshot& state, bool locked,
 
         const bool row_mouse_over = ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) &&
                                     ImGui::IsMouseHoveringRect(p0, p1);
+        if (row_mouse_over && !d.measuring && !off && shown) {
+            hovered_blink_hash = item.hash;
+            hovered_blink_path = item.path;
+        }
 
         if (is_sel)
             rdl->AddRectFilled(p0, p1, t::U32(t::list_selected));
@@ -1110,6 +1158,17 @@ void OverlayPanel::draw_live_fx_filter(const EditorSnapshot& state, bool locked,
                          t::U32(shown ? t::text_dim : t::icon_disabled));
             right -= 8.0f * s;
         }
+        const std::uint8_t ab_slot = item.ability_slot();
+        if (ab_slot >= 1u && ab_slot <= 4u) {
+            char slot_txt[8];
+            std::snprintf(slot_txt, sizeof(slot_txt), "A%u", unsigned(ab_slot));
+            const float sw_px = badge_width(slot_txt) * s;
+            right -= sw_px;
+            badge(rdl, slot_txt, ImVec2(right, cy - 9.0f * s), s,
+                  t::U32(t::bg_field_soft),
+                  t::U32(shown ? t::text_muted : t::icon_disabled), 18.0f);
+            right -= 6.0f * s;
+        }
 
         const Press row = press("##fx-row", p0, ImVec2(std::max(1.0f, right - p0.x), p1.y - p0.y));
         if (row.clicked && !d.measuring)
@@ -1117,7 +1176,13 @@ void OverlayPanel::draw_live_fx_filter(const EditorSnapshot& state, bool locked,
         if (row.hovered)
             k::ShowTooltip(item.path);
 
-        const float x = p0.x + 8.0f * s;
+        float x = p0.x + 8.0f * s;
+        if (hovered_blink_hash == item.hash && item.hash != 0) {
+            const bool blink_lit = ((std::uint64_t(ImGui::GetTime() * 1000.0) / 180ULL) & 1ULL) == 0ULL;
+            rdl->AddCircleFilled(ImVec2(x + 3.0f * s, p0.y + 16.0f * s), 3.0f * s,
+                                 blink_lit ? t::U32(t::accent_default) : t::U32(t::border_default));
+            x += 10.0f * s;
+        }
         const float text_w = std::max(20.0f, (right - x) / s);
         const ImVec4 name_col = !shown ? t::icon_disabled
                                        : (is_sel || row_mouse_over ? t::text_primary : t::text_muted);
@@ -1181,9 +1246,30 @@ void OverlayPanel::draw_live_fx_filter(const EditorSnapshot& state, bool locked,
     ImGui::PopStyleColor(3);
     ImGui::PopStyleVar();
 
+    if (!d.measuring) {
+        fx_hover_blink_frame_ = ImGui::GetFrameCount();
+        if (hovered_blink_hash != fx_hover_blink_hash_) {
+            fx_hover_blink_hash_ = hovered_blink_hash;
+            if (state.stage) {
+                editor_set_fx_hover_blink(hovered_blink_hash, hovered_blink_path);
+            } else {
+                editor_set_fx_hover_blink(0, nullptr);
+                CameraPose pose{};
+                pose[2] = 1.0; // hover-blink sentinel
+                if (hovered_blink_hash != 0) {
+                    pose[0] = double(std::uint32_t(hovered_blink_hash));
+                    pose[1] = double(std::uint32_t(hovered_blink_hash >> 32));
+                    d.send(EditorAction::SetFxSolo, 1.0, &pose);
+                } else {
+                    d.send(EditorAction::SetFxSolo, 0.0, &pose);
+                }
+            }
+        }
+    }
+
     k::VGap(10);
     k::Text(view_only ? "Viewers browse the list; the host sets the filter."
-                      : "Applies to live view and exports. Saved with shot.",
+                      : "Hover a row to blink it in-world. Applies to live view and exports.",
             t::text_dim, k::Role::Small, 16);
 }
 

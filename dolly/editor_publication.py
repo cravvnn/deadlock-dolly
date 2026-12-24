@@ -469,14 +469,59 @@ def apply_fx_filter(app, *, force=False):
     console = getattr(controller, "_console", None)
     alive = getattr(controller, "_alive", None)
     console_ready = bool(console_connected(console) and (alive() if callable(alive) else True))
-    signature = (fx, id(getattr(controller, "_session", None)),
-                 id(fast) if fast is not None and getattr(fast, "attached", False) else None,
+    fast_attached = fast is not None and getattr(fast, "attached", False)
+    blink_hash = int(getattr(app, "_fx_hover_blink_hash", 0) or 0)
+    if blink_hash and (getattr(app, "playing", False) or getattr(app, "busy", False)
+                       or not fast_attached):
+        app._fx_hover_blink_hash = 0
+        blink_hash = 0
+    blink_hide = False
+    if blink_hash:
+        elapsed = max(0.0, time.monotonic() - float(getattr(app, "_fx_hover_blink_started", 0.0) or 0.0))
+        blink_hide = (int(elapsed / 0.22) % 2) == 0
+    base_req = fx.server_request() if fast_attached else None
+    fast_drifted = bool(
+        fast_attached
+        and (getattr(app, "_fx_hover_blink_applied", False)
+             or (getattr(fast, "fx_request", None) is not None
+                 and getattr(fast, "fx_request", None) != base_req))
+    )
+    signature = (fx, blink_hash if blink_hide else 0, id(getattr(controller, "_session", None)),
+                 id(fast) if fast_attached else None,
                  id(console) if console_ready else None)
-    if not force and getattr(app, "_fx_filter_applied", None) == signature:
+    if not force and not fast_drifted and getattr(app, "_fx_filter_applied", None) == signature:
         return False
-    if not force and getattr(app, "_fx_filter_failed_sig", None) == signature:
+    if not force and not fast_drifted and getattr(app, "_fx_filter_failed_sig", None) == signature:
         return False
-    if not fx.active and getattr(controller, "_fx_filter", None) is None \
+    if blink_hash and fast_attached:
+        req = dict(base_req)
+        if blink_hide:
+            if req["solo"] and req["solo"] == blink_hash:
+                req = {"hide_all": True, "hidden": req["hidden"], "solo": 0}
+            elif not req["hide_all"] and blink_hash not in req["hidden"]:
+                req = {**req, "hidden": sorted(set(req["hidden"]) | {blink_hash})}
+        try:
+            if getattr(fast, "fx_request", None) != req:
+                fast.set_fx_filter(**req)
+            app._fx_hover_blink_applied = (req != base_req)
+            app._fx_filter_applied = signature
+            app._fx_filter_failed_sig = None
+            return True
+        except Exception:  # noqa: BLE001 - transient hover preview must never interrupt editing
+            LOG.debug("FX hover-blink deferred", exc_info=True)
+            return False
+    if not blink_hash and fast_drifted:
+        try:
+            if getattr(fast, "fx_request", None) != base_req:
+                fast.set_fx_filter(**base_req)
+            app._fx_hover_blink_applied = False
+            app._fx_filter_applied = signature
+            app._fx_filter_failed_sig = None
+            return True
+        except Exception:  # noqa: BLE001 - retry on next tick if replay server is busy
+            LOG.debug("FX hover-blink restore deferred", exc_info=True)
+            return False
+    if not fx.active and not blink_hide and getattr(controller, "_fx_filter", None) is None \
             and not getattr(controller, "_particles_hidden_restore", None):
         app._fx_filter_applied = signature
         app._fx_filter_failed_sig = None
@@ -523,6 +568,13 @@ def _fx_filter_key(app) -> int:
 
 def fx_filter_items(app, *, force=False):
     from . import fx_filter
+    game_var = getattr(app, "game_path", None)
+    game_raw = game_var.get().strip() if hasattr(game_var, "get") else ""
+    if game_raw:
+        from . import vpk_models
+        vpk_cand = vpk_models.resolve_vpk(game_raw)
+        if vpk_cand is not None:
+            fx_filter.load_vpk_ability_slots(vpk_cand)
     controller = getattr(app, "controller", None)
     if getattr(controller, "_stage_map", None):
         from .editor_dispatch import anim_idle
@@ -633,11 +685,13 @@ def configure(app):
         playback=playback, video=video, message=str(_value(app, "status_text", "")),
         video_pov=_value(app, "video_source", "Camera path") == "Player POV",
         pov_duration=_pov_duration(app),
-        layers={layer: _value(app, "video_layer_" + layer, False) for layer in ("world", "players", "effects", "sky")},
+        layers={layer: _value(app, "video_layer_" + layer, False) for layer in ("world", "players", "npcs", "effects", "sky")},
         video_ae_camera=bool(_value(app, "video_ae_camera", False)),
         video_usd_camera=bool(_value(app, "video_usd_camera", False)),
         video_sfx_ref=stage_active and bool(_value(app, "video_sfx_ref", False)),
         video_clean_world_plate=bool(_value(app, "video_clean_world_plate", False)),
+        video_world_hide_shadows=bool(_value(app, "video_world_hide_shadows", False)),
+        video_players_edge_aa=bool(_value(app, "video_players_edge_aa", True)),
         blender_exporting=bool(getattr(app, "_blender_cancel", None) is not None and app.busy),
     )
     from . import curve_preview, shutter

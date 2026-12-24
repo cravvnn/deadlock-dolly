@@ -377,5 +377,111 @@ class DemoSidecarTests(_WorkspaceDir, unittest.TestCase):
             self.assertEqual([p.name for p in Path(tmp).iterdir()], ["match_456.dem"])
 
 
+class Drop1CraftPolishTests(unittest.TestCase):
+    def test_snow_suppression_and_world_shadow_hide_restore_exact_values(self):
+        cvars = {
+            "r_effects_bloom": 1.0,
+            "r_post_bloom": 1.0,
+            "r_post_bloom_strength": 0.5,
+            "mat_tonemap_force_rate": 1.0,
+            "r_citadel_snow": -1.0,
+            "citadel_snow_footstep_material_enable": 1.0,
+            "r_shadows": 1.0,
+            "sv_cheats": 0.0,
+        }
+        classes = list(layer_modes.LayerModesMixin.LAYER_MODES["world"]["keep"]) + ["SkinnedObject", "ParticleSystem"]
+
+        class Stub(layer_modes.LayerModesMixin):
+            def __init__(self):
+                self._session = object()
+                self._layer_hidden = None
+                self._layer_modes_clean_session = None
+
+            def _request(self, cmd):
+                out = []
+                for part in cmd.split(";"):
+                    part = part.strip()
+                    if not part:
+                        continue
+                    if part == "sc_showclasses":
+                        return "\n".join(classes)
+                    if part.startswith("sc_setclassflags "):
+                        continue
+                    toks = part.split()
+                    if len(toks) == 1 and toks[0] in cvars:
+                        out.append(f"{toks[0]} = {cvars[toks[0]]}")
+                    elif len(toks) == 2 and toks[0] in cvars:
+                        if toks[0] == "r_shadows" and cvars["sv_cheats"] < 0.5:
+                            raise RuntimeError("Can't change r_shadows unless sv_cheats is 1")
+                        cvars[toks[0]] = float(toks[1])
+                return "\n".join(out)
+
+        stub = Stub()
+        # Matte layer zeroes bloom AND winter snow (-1 -> 0) and restores exact -1 afterward.
+        stub.begin_matte_layer()
+        self.assertEqual(cvars["r_citadel_snow"], 0.0)
+        self.assertEqual(cvars["citadel_snow_footstep_material_enable"], 0.0)
+        stub.end_matte_layer()
+        self.assertEqual(cvars["r_citadel_snow"], -1.0)
+        self.assertEqual(cvars["citadel_snow_footstep_material_enable"], 1.0)
+        # World with hide_shadows=True temporarily enables sv_cheats 1, zeroes r_shadows, and restores both.
+        applied = stub.apply_layer_mode("world", hide_shadows=True)
+        self.assertTrue(applied["hide_shadows"])
+        self.assertEqual(cvars["sv_cheats"], 1.0)
+        self.assertEqual(cvars["r_shadows"], 0.0)
+        stub.reset_layer_modes()
+        self.assertEqual(cvars["r_shadows"], 1.0)
+        self.assertEqual(cvars["sv_cheats"], 0.0)
+        # Even when _layer_modes_clean_session matches _session, reset_layer_modes must still restore snow.
+        stub.begin_snow_suppression()
+        self.assertEqual(cvars["r_citadel_snow"], 0.0)
+        stub.reset_layer_modes()
+        self.assertEqual(cvars["r_citadel_snow"], -1.0)
+
+    def test_morphological_edge_aa_preserves_hdr_and_1px_holes(self):
+        import numpy as np
+        from dolly.player_pixels import apply_edge_aa_bytes, edge_aa_rgba16f
+
+        img = np.zeros((32, 32, 4), dtype=np.float32)
+        yy, xx = np.mgrid[0:32, 0:32]
+        diag = (xx + yy) >= 24
+        img[diag, :3] = [6.5, 2.5, 0.5]
+        img[diag, 3] = 1.0
+        # Carve a 1-px perforated hole inside the opaque region (trigger-guard test).
+        img[26, 26, :] = 0.0
+        out = edge_aa_rgba16f(img)
+        frac = int(np.count_nonzero((out[:, :, 3] > 0.05) & (out[:, :, 3] < 0.95)))
+        self.assertGreater(frac, 30)
+        self.assertEqual(float(out[26, 26, 3]), 0.0)
+        self.assertGreater(float(np.max(out[:, :, 0])), 6.0)
+        # Round-trip raw RGBA16F bytes.
+        raw = img.astype("<f2").tobytes()
+        aa_bytes = apply_edge_aa_bytes(32, 32, raw)
+        self.assertEqual(len(aa_bytes), len(raw))
+
+    def test_npcs_layer_marker_and_video_options(self):
+        from dolly import player_layer
+        text = player_layer.marker_text(64, 12, 816, fps=60, request_id="a" * 32, target="npcs")
+        self.assertIn(" npcs 64 816", text)
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_ff = Path(tmp) / "ffmpeg.exe"
+            fake_ff.write_bytes(b"")
+            opts = video_export.VideoOptions(
+                Path(tmp) / "shot.mp4",
+                fixed_step=True,
+                ffmpeg_path=fake_ff,
+                layers=("world", "npcs"),
+                world_hide_shadows=True,
+                players_edge_aa=True,
+            ).validated()
+            self.assertEqual(opts.layers, ("world", "npcs"))
+            self.assertTrue(opts.world_hide_shadows)
+            self.assertTrue(opts.players_edge_aa)
+            from dolly import export_audit
+            self.assertIn("npcs", export_audit._LAYERS)
+            entries = [p.name for p, _ in video_export.take_folder_entries(Path(tmp) / "shot", "shot.mp4", opts)]
+            self.assertIn("npcs." + "0" * 32 + ".partial.mov", entries)
+
+
 if __name__ == "__main__":
     unittest.main()

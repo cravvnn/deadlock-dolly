@@ -59,27 +59,31 @@ class FollowSettings:
     height: float = 0
     mode: int = MODE_PLAYER_VIEW
     custom_offsets: bool = False
+    steady_crouch: bool = False
 
     def values(self):
         if isinstance(self.mode, bool) or self.mode not in (MODE_HERO_CHASE, MODE_PLAYER_VIEW):
             raise ValueError("Game Follow mode must be PlayerView (3) or Hero Chase (2)")
         if not isinstance(self.custom_offsets, bool):
             raise ValueError("Game Follow custom_offsets must be a boolean")
+        if not isinstance(self.steady_crouch, bool):
+            raise ValueError("Game Follow steady_crouch must be a boolean")
         if isinstance(self.distance, bool) or not isinstance(self.distance, (int, float)) or self.distance < 0:
             raise ValueError("Game Follow distance must be nonnegative")
         for value in (self.shoulder, self.height):
             if isinstance(value, bool) or not isinstance(value, (int, float)):
                 raise ValueError("Game Follow offsets must be numbers")
+        use_overrides = self.custom_offsets or self.steady_crouch
         checked = {
             PREFIX + "x_offset": -self.distance,
             PREFIX + "y_offset": -self.shoulder,
             PREFIX + "z_offset": self.height,
             FOLLOW_AIM: 1,
-            ENABLED: 1 if self.custom_offsets else 0,
+            ENABLED: 1 if use_overrides else 0,
         }
         validated = {name: validate_value(name, value) for name, value in checked.items()}
         if not self.custom_offsets:
-            return {FOLLOW_AIM: 1.0, ENABLED: 0.0}
+            return {FOLLOW_AIM: 1.0, ENABLED: 1.0 if self.steady_crouch else 0.0}
         return validated
 
 
@@ -112,7 +116,7 @@ class FollowTransaction:
         snapshot = self.originals
         if not self.originals:
             snapshot = {name: validate_value(name, self.read(name)) for name in NAMES}
-        if not settings.custom_offsets:
+        if not settings.custom_offsets and not settings.steady_crouch:
             if not self.originals:
                 self.originals = snapshot
             try:
@@ -130,6 +134,11 @@ class FollowTransaction:
                     raise RuntimeError("Game Follow failed; original settings still need restoration") from restoration
                 raise failure
             return
+        if not settings.custom_offsets and settings.steady_crouch:
+            # Keep stock x/y/z offsets intact while locking crouch/slide pivot to standing.
+            for axis in "xyz":
+                key = PREFIX + axis + "_offset"
+                values[key] = snapshot[key]
         normal_fov = (validate_value(PREFIX + "fov", self.read(PREFIX + "fov"))
                       if self.originals else snapshot[PREFIX + "fov"])
         try:

@@ -117,6 +117,9 @@ class ExportState:
     bitrate_choices: tuple[str, ...]
     video_sfx_ref: "tk.Variable | None" = None
     video_clean_world_plate: "tk.Variable | None" = None
+    video_world_hide_shadows: "tk.Variable | None" = None
+    video_players_edge_aa: "tk.Variable | None" = None
+    video_layer_npcs: "tk.Variable | None" = None
     video_layer_sky: "tk.Variable | None" = None
     export_loop_range: "tk.Variable | None" = None
     speed_curve_project: "Callable[[], object] | None" = None
@@ -322,11 +325,11 @@ class ExportPage:
         self.video_blur_limit = card.text(textvariable=self.video_blur_limit_text, top=6)
         self.video_blur_limit.set_visible(False)
         for variable in (state.video_shutter_samples, state.video_shutter_angle, state.video_fixed_step,
-                         state.video_layer_players, state.video_fps, state.video_export_speed,
-                         state.video_source, state.video_aov_beauty_hdr, state.video_aov_players_hdr,
-                         state.video_aov_emission, state.video_aov_shadows, state.video_aov_normal_mode,
-                         state.video_shutter_profile, state.video_shutter_centered,
-                         state.video_shutter_linear, state.video_odt_mode):
+                         state.video_layer_players, state.video_layer_npcs, state.video_fps,
+                         state.video_export_speed, state.video_source, state.video_aov_beauty_hdr,
+                         state.video_aov_players_hdr, state.video_aov_emission, state.video_aov_shadows,
+                         state.video_aov_normal_mode, state.video_shutter_profile,
+                         state.video_shutter_centered, state.video_shutter_linear, state.video_odt_mode):
             if variable is not None:
                 self._trace(variable, lambda *_args: self.sync_motion_blur())
         self.page.bind("<Map>", lambda _event: self.sync_motion_blur(), add="+")
@@ -420,12 +423,30 @@ class ExportPage:
                 "Clean World plate", state.video_clean_world_plate, commands.layer_toggled, info=CLEAN_PLATE_INFO)
             self.video_clean_world_checkbox.configure(
                 state="normal" if state.video_layer_world.get() else "disabled")
-        for title, variable, info in (
-            ("Players layer (alpha)", state.video_layer_players, PLAYERS_ALPHA_INFO),
-            ("Effects layer (alpha)", state.video_layer_effects, None),
-        ):
+        self.video_world_hide_shadows_row = None
+        self.video_world_hide_shadows_checkbox = None
+        if state.video_world_hide_shadows is not None:
+            row = self.video_world_hide_shadows_row = card.row(height=18)
+            row.gap(17)
+            self.video_world_hide_shadows_checkbox = row.check(
+                "Hide dynamic shadows", state.video_world_hide_shadows, commands.layer_toggled)
+            self.video_world_hide_shadows_checkbox.configure(
+                state="normal" if state.video_layer_world.get() else "disabled")
+        self.video_layer_checkboxes.append(
+            card.row(height=18).check("Players layer (alpha)", state.video_layer_players,
+                                      commands.layer_toggled, info=PLAYERS_ALPHA_INFO))
+        self.video_players_edge_aa_row = None
+        self.video_players_edge_aa_checkbox = None
+        if state.video_players_edge_aa is not None:
+            row = self.video_players_edge_aa_row = card.row(height=18)
+            row.gap(17)
+            self.video_players_edge_aa_checkbox = row.check(
+                "Smooth silhouette edges (AA)", state.video_players_edge_aa)
+        if state.video_layer_npcs is not None:
             self.video_layer_checkboxes.append(
-                card.row(height=18).check(title, variable, commands.layer_toggled, info=info))
+                card.row(height=18).check("NPCs layer (alpha)", state.video_layer_npcs, commands.layer_toggled))
+        self.video_layer_checkboxes.append(
+            card.row(height=18).check("Effects layer (alpha)", state.video_layer_effects, commands.layer_toggled))
         if state.video_layer_sky is not None:
             self.video_layer_checkboxes.append(
                 card.row(height=18).check("Sky layer (skybox matte)", state.video_layer_sky, commands.layer_toggled))
@@ -477,8 +498,16 @@ class ExportPage:
                     "Pack into Multi-Part EXR", state.video_aov_multipart)
         self._video_depth = state.video_depth
         self._video_layer_world = state.video_layer_world
+        self._video_layer_players = state.video_layer_players
+        self._video_layer_npcs = state.video_layer_npcs
+        self._video_aov_players_hdr = state.video_aov_players_hdr
         self._trace(state.video_depth, lambda *_args: self.sync_pass_options())
         self._trace(state.video_layer_world, lambda *_args: self.sync_pass_options())
+        self._trace(state.video_layer_players, lambda *_args: self.sync_pass_options())
+        if state.video_layer_npcs is not None:
+            self._trace(state.video_layer_npcs, lambda *_args: self.sync_pass_options())
+        if state.video_aov_players_hdr is not None:
+            self._trace(state.video_aov_players_hdr, lambda *_args: self.sync_pass_options())
         self.sync_pass_options()
 
     def _build_blender_export(self, side, commands):
@@ -503,6 +532,18 @@ class ExportPage:
                 world_on = bool(self._video_layer_world.get())
                 self.video_clean_world_row.set_visible(world_on)
                 self.video_clean_world_checkbox.configure(state="normal" if world_on else "disabled")
+            if self.video_world_hide_shadows_row is not None and self.video_world_hide_shadows_checkbox is not None:
+                world_on = bool(self._video_layer_world.get())
+                self.video_world_hide_shadows_row.set_visible(world_on)
+                self.video_world_hide_shadows_checkbox.configure(state="normal" if world_on else "disabled")
+            if self.video_players_edge_aa_row is not None and self.video_players_edge_aa_checkbox is not None:
+                aa_on = bool(
+                    self._video_layer_players.get()
+                    or (self._video_layer_npcs is not None and self._video_layer_npcs.get())
+                    or (self._video_aov_players_hdr is not None and self._video_aov_players_hdr.get())
+                )
+                self.video_players_edge_aa_row.set_visible(aa_on)
+                self.video_players_edge_aa_checkbox.configure(state="normal" if aa_on else "disabled")
             if (self.video_aov_shadow_ao_row is not None
                     and self.video_aov_shadow_ao_checkbox is not None
                     and self._video_aov_shadows is not None):

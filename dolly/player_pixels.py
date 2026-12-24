@@ -6,6 +6,118 @@ CHUNK_PIXELS = 65536
 _F16_SRGB_LUT = None
 
 
+def edge_aa_rgba16f(rgba_f32):
+    """Zero-extra-pass morphological edge anti-aliasing on linear premultiplied RGBA.
+
+    Smooths 1-bit non-MSAA diagonal and sloped silhouette stairsteps on ``(H, W, 4)``
+    linear float32 premultiplied frames while:
+    - keeping pure horizontal/vertical straight edges pixel-exact (0 blur),
+    - preserving 1-px perforated holes/slits (e.g. revolver trigger guards),
+    - preserving 1-px thin strands (e.g. cables/barrels),
+    - extending premultiplied linear HDR (>1.0) surface color cleanly with zero dark halo.
+    """
+    import numpy as np
+
+    arr = np.asarray(rgba_f32, dtype=np.float32)
+    if arr.ndim != 3 or arr.shape[2] != 4:
+        raise ValueError("edge_aa_rgba16f expects an (H, W, 4) array.")
+    h, w, _ = arr.shape
+    if h < 3 or w < 3:
+        return arr.copy()
+
+    alpha = np.clip(np.where(np.isfinite(arr[:, :, 3]), arr[:, :, 3], 0.0), 0.0, 1.0)
+    mask = alpha > 0.5
+    if not np.any(mask) or np.all(mask):
+        return arr.copy()
+
+    # 4-connected mask neighbors (false-padded outside frame borders).
+    up = np.zeros_like(mask); up[1:, :] = mask[:-1, :]
+    dn = np.zeros_like(mask); dn[:-1, :] = mask[1:, :]
+    lt = np.zeros_like(mask); lt[:, 1:] = mask[:, :-1]
+    rt = np.zeros_like(mask); rt[:, :-1] = mask[:, 1:]
+
+    # Strict L-corners: exactly 1 vertical + 1 horizontal opposite-side neighbor.
+    # Excludes 1-px slits ((lt & rt) or (up & dn)) and 1-px pinholes/strands.
+    outer_l = (~mask) & (alpha < 0.02) & (up ^ dn) & (lt ^ rt)
+    inner_l = mask & (alpha > 0.98) & ((~up) ^ (~dn)) & ((~lt) ^ (~rt))
+
+    # 1-step slope-run continuation adjacent to an L-corner along shallow edges.
+    def _dilate4(b):
+        d = np.zeros_like(b)
+        d[1:, :] |= b[:-1, :]
+        d[:-1, :] |= b[1:, :]
+        d[:, 1:] |= b[:, :-1]
+        d[:, :-1] |= b[:, 1:]
+        return d
+
+    n_opaque = up.astype(np.uint8) + dn.astype(np.uint8) + lt.astype(np.uint8) + rt.astype(np.uint8)
+    n_trans = 4 - n_opaque
+    outer_run = (~mask) & (alpha < 0.02) & (n_opaque == 1) & _dilate4(outer_l)
+    inner_run = mask & (alpha > 0.98) & (n_trans == 1) & _dilate4(inner_l)
+
+    if not (np.any(outer_l) or np.any(inner_l)):
+        return arr.copy()
+
+    # Straight linear HDR color for opaque pixels (sanitized).
+    rgb = np.where(np.isfinite(arr[:, :, :3]), np.maximum(arr[:, :, :3], 0.0), 0.0)
+    straight = np.zeros_like(rgb)
+    straight[mask] = rgb[mask] / np.maximum(alpha[mask, None], np.float32(1e-5))
+
+    # Weighted straight linear HDR RGB of opaque 4-neighbors for outer edge extension.
+    n_rgb = np.zeros_like(rgb)
+    n_rgb[1:, :] += np.where(mask[:-1, :, None], straight[:-1, :], 0.0)
+    n_rgb[:-1, :] += np.where(mask[1:, :, None], straight[1:, :], 0.0)
+    n_rgb[:, 1:] += np.where(mask[:, :-1, None], straight[:, :-1], 0.0)
+    n_rgb[:, :-1] += np.where(mask[:, 1:, None], straight[:, 1:], 0.0)
+    n_rgb /= np.maximum(n_opaque[:, :, None].astype(np.float32), np.float32(1.0))
+
+    out = arr.copy()
+    # Apply smooth sub-pixel coverage (diagonal: 0.35/0.68; shallow slope: 0.16 -> 0.40 -> 0.64 -> 0.85).
+    out_a = alpha.copy()
+    # Outer L-corner adjacent to an outer run gets slightly higher coverage (shallow step midpoint).
+    outer_l_shallow = outer_l & _dilate4(outer_run)
+    outer_l_diag = outer_l & (~outer_l_shallow)
+    out_a[outer_l_diag] = 0.35
+    out_a[outer_l_shallow] = 0.40
+    out_a[outer_run] = 0.16
+
+    inner_l_shallow = inner_l & _dilate4(inner_run)
+    inner_l_diag = inner_l & (~inner_l_shallow)
+    out_a[inner_l_diag] = 0.68
+    out_a[inner_l_shallow] = 0.64
+    out_a[inner_run] = 0.85
+
+    outer_any = outer_l | outer_run
+    inner_any = inner_l | inner_run
+    if np.any(outer_any):
+        out[outer_any, :3] = n_rgb[outer_any] * out_a[outer_any, None]
+        out[outer_any, 3] = out_a[outer_any]
+    if np.any(inner_any):
+        out[inner_any, :3] = straight[inner_any] * out_a[inner_any, None]
+        out[inner_any, 3] = out_a[inner_any]
+    return out
+
+
+def apply_edge_aa_bytes(width: int, height: int, pixels) -> bytes:
+    """Apply morphological edge AA to raw little-endian RGBA16F bytes."""
+    import numpy as np
+
+    expected = int(width) * int(height) * 8
+    if len(pixels) != expected:
+        raise ValueError("Truncated Players pixels.")
+    arr16 = np.frombuffer(pixels, dtype="<f2").reshape(int(height), int(width), 4)
+    # Validate alpha/color finiteness before filtering so invalid frames still fail cleanly.
+    raw_u16 = np.frombuffer(pixels, dtype="<u2").reshape(-1, 4)
+    alpha_u16 = raw_u16[:, 3]
+    if np.any((alpha_u16 > 0x3C00) & (alpha_u16 != 0x8000)):
+        raise ValueError("Invalid Players alpha.")
+    vis = (alpha_u16 > 0) & (alpha_u16 <= 0x3C00)
+    if np.any(vis) and np.any((raw_u16[vis, :3] & 0x7C00) == 0x7C00):
+        raise ValueError("Invalid Players color.")
+    smoothed = edge_aa_rgba16f(arr16.astype(np.float32))
+    return smoothed.astype("<f2").tobytes()
+
+
 def _opaque_lut(np):
     global _F16_SRGB_LUT
     if _F16_SRGB_LUT is not None:

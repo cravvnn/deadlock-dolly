@@ -653,6 +653,9 @@ class SchemaV29AndVideoOptionsTests(unittest.TestCase):
             video_shutter_samples=var("video_shutter_samples", "8×"),
             video_shutter_angle=var("video_shutter_angle", "180°"),
             video_layer_players=var("video_layer_players", False),
+            video_world_hide_shadows=var("video_world_hide_shadows", False),
+            video_layer_npcs=var("video_layer_npcs", False),
+            video_players_edge_aa=var("video_players_edge_aa", True),
             _layer_toggled=layer_toggled,
             export_page=NS(
                 sync_pass_options=lambda: synced.append("pass"),
@@ -698,7 +701,30 @@ class SchemaV29AndVideoOptionsTests(unittest.TestCase):
         self.assertIn("blur", synced)
         self.assertEqual(len(pubs), 6)
 
-        for bad_val in (-1.0, 2.0, 6 * 256 + 3, 8 * 256 + 2, 11 * 256 + 3, 14 * 256 + 4, 16 * 256, float("nan")):
+        # Drop 1 C1-2 fields 16..18 (world_hide_shadows, layer_npcs, players_edge_aa).
+        self.assertTrue(editor_dispatch.dispatch(
+            app, {"action": "set_video_aov", "value": 16 * 256 + 1, "pose": [0.0] * 7}, None, publish=pub))
+        self.assertTrue(store["video_world_hide_shadows"])
+        self.assertTrue(editor_dispatch.dispatch(
+            app, {"action": "set_video_aov", "value": 17 * 256 + 1, "pose": [0.0] * 7}, None, publish=pub))
+        self.assertTrue(store["video_layer_npcs"])
+        self.assertTrue(editor_dispatch.dispatch(
+            app, {"action": "set_video_aov", "value": 18 * 256 + 0, "pose": [0.0] * 7}, None, publish=pub))
+        self.assertFalse(store["video_players_edge_aa"])
+
+        for bad_val in (
+            -1.0,
+            2.0,
+            6 * 256 + 3,
+            8 * 256 + 2,
+            11 * 256 + 3,
+            14 * 256 + 4,
+            16 * 256 + 2,
+            17 * 256 + 2,
+            18 * 256 + 2,
+            19 * 256,
+            float("nan"),
+        ):
             with self.assertRaises(ValueError):
                 editor_dispatch.dispatch(
                     app, {"action": "set_video_aov", "value": bad_val, "pose": [0.0] * 7}, None, publish=pub)

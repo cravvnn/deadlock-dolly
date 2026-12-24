@@ -1813,6 +1813,10 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
             close_rail_drawers();
         }
     }
+    if (fx_hover_blink_hash_ != 0 &&
+        (fx_hover_blink_frame_ != ImGui::GetFrameCount() || state.playing || state.busy)) {
+        clear_fx_hover_blink(state);
+    }
     ImGui::PopStyleVar();
     style = previous;
     ImGui::PopFont();
@@ -1820,6 +1824,19 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
     panel_font = old_font;
     heading_font = old_heading;
     rail_drawing_ = false;
+}
+
+void OverlayPanel::clear_fx_hover_blink(const EditorSnapshot& state) {
+    if (fx_hover_blink_hash_ == 0 && !editor_fx_hover_blink_active())
+        return;
+    fx_hover_blink_hash_ = 0;
+    fx_hover_blink_frame_ = -1;
+    editor_set_fx_hover_blink(0, nullptr);
+    if (!state.stage && rail_design_) {
+        CameraPose pose{};
+        pose[2] = 1.0;
+        rail_design_->send(EditorAction::SetFxSolo, 0.0, &pose);
+    }
 }
 
 bool OverlayPanel::native_killfeed_visible(const EditorSnapshot& state) const noexcept {

@@ -588,7 +588,9 @@ constexpr unsigned kEditorAovFieldBeautyHdr = 0, kEditorAovFieldPlayersHdr = 1,
                    kEditorAovFieldShutterProfile = 11, kEditorAovFieldShutterCentered = 12,
                    kEditorAovFieldShutterLinear = 13, kEditorAovFieldOdtMode = 14,
                    kEditorAovFieldLutShaper = 15,
-                   kEditorAovFieldCount = 16;
+                   kEditorAovFieldWorldHideShadows = 16, kEditorAovFieldLayerNpcs = 17,
+                   kEditorAovFieldPlayersEdgeAa = 18,
+                   kEditorAovFieldCount = 19;
 constexpr bool editor_aov_action_valid(double value) noexcept {
     if (!(value >= 0.0 && value < double(kEditorAovFieldCount * 256u)))
         return false;
@@ -599,7 +601,8 @@ constexpr bool editor_aov_action_valid(double value) noexcept {
     const std::uint32_t val = code % 256u;
     if (field <= kEditorAovFieldMultipart ||
         (field >= kEditorAovFieldCryptoHero && field <= kEditorAovFieldCryptoMaterial) ||
-        field == kEditorAovFieldShutterCentered || field == kEditorAovFieldShutterLinear)
+        field == kEditorAovFieldShutterCentered || field == kEditorAovFieldShutterLinear ||
+        field >= kEditorAovFieldWorldHideShadows)
         return val <= 1u;
     if (field == kEditorAovFieldOdtMode)
         return val <= 3u;
@@ -620,6 +623,10 @@ static_assert(editor_aov_action_valid(0.0) && editor_aov_action_valid(1.0) &&
                   editor_aov_action_valid(double(kEditorAovFieldOdtMode * 256u + 3u)) &&
                   !editor_aov_action_valid(double(kEditorAovFieldOdtMode * 256u + 4u)) &&
                   editor_aov_action_valid(double(kEditorAovFieldLutShaper * 256u + 2u)) &&
+                  editor_aov_action_valid(double(kEditorAovFieldWorldHideShadows * 256u + 1u)) &&
+                  !editor_aov_action_valid(double(kEditorAovFieldWorldHideShadows * 256u + 2u)) &&
+                  editor_aov_action_valid(double(kEditorAovFieldLayerNpcs * 256u + 1u)) &&
+                  editor_aov_action_valid(double(kEditorAovFieldPlayersEdgeAa * 256u + 1u)) &&
                   !editor_aov_action_valid(double(kEditorAovFieldCount * 256u)),
               "EditorAction::SetVideoAov encoding");
 constexpr std::uint32_t kConstraintOpAdd = 0, kConstraintOpHandoff = 1,
@@ -1787,6 +1794,9 @@ struct EditorSnapshot {
     bool blender_exporting = false;
     bool video_sfx_ref = false;
     bool video_clean_world_plate = false;
+    bool video_world_hide_shadows = false;
+    bool video_layer_npcs = false;
+    bool video_players_edge_aa = true;
     bool video_layer_sky = false;
     bool video_aov_beauty_hdr = false;
     bool video_aov_players_hdr = false;
@@ -1818,7 +1828,8 @@ struct EditorSnapshot {
     int confetti_preset = 0;
     double confetti_intensity = 1.0;
     bool follow_available = false, follow_active = false, follow_pending = false,
-         replay_show_hud = false, follow_custom_offsets = false, follow_hero_chase = false;
+         replay_show_hud = false, follow_custom_offsets = false, follow_hero_chase = false,
+         follow_steady_crouch = false;
     bool hud_follows_camera_kind = false;
     std::uint8_t hud_presets[4]{0, 0, 0, 3};
     double follow_distance = 135, follow_shoulder = 34, follow_height = 0;
@@ -1891,6 +1902,10 @@ std::shared_ptr<const EditorAnimBusConfig> editor_anim_bus_snapshot() noexcept;
 std::shared_ptr<const fx_filter::Snapshot> editor_fx_filter_snapshot() noexcept;
 // Test hook: replaces the published FX filter snapshot (null clears it).
 void editor_set_fx_filter_snapshot_for_test(std::shared_ptr<const fx_filter::Snapshot> snapshot) noexcept;
+// Ephemeral hover-to-blink state for the Live FX filter (zero project mutation).
+void editor_set_fx_hover_blink(std::uint64_t hash, const char* path) noexcept;
+bool editor_fx_hover_blink_active() noexcept;
+bool editor_fx_hover_suppressed(const char* path) noexcept;
 // The last accepted DLYDWS01 replay loop / bookmark block (null before the
 // first one, after an invalid block and once the session closes). Callers
 // still check available(): a Stage or a closed replay publishes flags 0.

@@ -526,7 +526,8 @@ double export_min_speed(const EditorSnapshot& s) noexcept {
 std::uint32_t export_shutter_samples(const EditorSnapshot& s) noexcept {
     if (!s.video_fixed_step || s.video_shutter_samples <= 1)
         return 1;
-    const bool players_cap = s.video_layer_players || s.video_aov_players_hdr;
+    const bool players_cap =
+        s.video_layer_players || s.video_layer_npcs || s.video_aov_players_hdr;
     return shutter::limit_samples(s.video_fps, export_min_speed(s), s.video_shutter_samples,
                                   s.video_shutter_angle,
                                   players_cap ? shutter::kMaxPlayersEngineFps
@@ -6122,8 +6123,8 @@ void draw_post_fx_lens_grain(RailDesignState& d, const EditorSnapshot& s, bool l
             d.send_pose(EditorAction::SetPostFxOptics, 4.0, {sw ? 1.0 : 0.0, 0.0, 0.0, 0.0});
         k::ItemTooltip("Keep lens warp active on the Color plate of high-res still captures.");
         k::EndRow();
-        if (s.video_layer_world || s.video_layer_players || s.video_layer_effects ||
-            s.video_layer_sky || s.video_depth) {
+        if (s.video_layer_world || s.video_layer_players || s.video_layer_npcs ||
+            s.video_layer_effects || s.video_layer_sky || s.video_depth) {
             k::VGap(kPostFxGap);
             k::Notice("Warp disabled on layered video takes so plates stay aligned.");
         }
@@ -6880,6 +6881,7 @@ void OverlayPanel::draw_kara_section_card(const EditorSnapshot& s, int section_i
             const bool off = s.stage || !s.follow_available || s.playing || s.attach_preview;
             const int pub_mode = s.follow_hero_chase ? 1 : 0;
             const int pub_custom = s.follow_custom_offsets ? 1 : 0;
+            const int pub_steady = s.follow_steady_crouch ? 1 : 0;
             if (d.follow_pub_mode != pub_mode) {
                 d.follow_mode = pub_mode;
                 d.follow_pub_mode = pub_mode;
@@ -6888,10 +6890,14 @@ void OverlayPanel::draw_kara_section_card(const EditorSnapshot& s, int section_i
                 d.follow_custom = s.follow_custom_offsets;
                 d.follow_pub_custom = pub_custom;
             }
+            if (d.follow_pub_steady != pub_steady) {
+                d.follow_steady = s.follow_steady_crouch;
+                d.follow_pub_steady = pub_steady;
+            }
             auto send_follow_live = [&] {
                 d.send_pose(EditorAction::StartGameFollow, d.follow[0],
                             {d.follow[1], d.follow[2], -1.0, d.follow_mode == 1 ? 2.0 : 3.0,
-                             d.follow_custom ? 1.0 : 0.0});
+                             d.follow_custom ? 1.0 : 0.0, d.follow_steady ? 1.0 : 0.0});
             };
             if (s.stage) {
                 k::Notice("Follow is for Replay mode and is unavailable on a live stage.");
@@ -7000,10 +7006,15 @@ void OverlayPanel::draw_kara_section_card(const EditorSnapshot& s, int section_i
                         index = int(i);
                 }
             const bool off = s.stage || !s.follow_available || s.playing || s.attach_preview;
+            const int pub_steady = s.follow_steady_crouch ? 1 : 0;
+            if (d.follow_pub_steady != pub_steady) {
+                d.follow_steady = s.follow_steady_crouch;
+                d.follow_pub_steady = pub_steady;
+            }
             auto send_follow_live = [&] {
                 d.send_pose(EditorAction::StartGameFollow, d.follow[0],
                             {d.follow[1], d.follow[2], -1.0, d.follow_mode == 1 ? 2.0 : 3.0,
-                             d.follow_custom ? 1.0 : 0.0});
+                             d.follow_custom ? 1.0 : 0.0, d.follow_steady ? 1.0 : 0.0});
             };
             double published[]{s.follow_distance, s.follow_shoulder, s.follow_height};
             for (int i = 0; i < 3; ++i)
@@ -7025,6 +7036,17 @@ void OverlayPanel::draw_kara_section_card(const EditorSnapshot& s, int section_i
                                "movement, slides and abilities naturally. Custom overrides "
                                "distance, shoulder and height live.");
                 k::EndRow();
+                k::VGap(10);
+                {
+                    bool steady_ui = d.follow_custom || d.follow_steady;
+                    f::Inert steady_inert(off || d.follow_custom);
+                    if (k::Checkbox("Steady crouch / slide##follow-steady", &steady_ui)) {
+                        d.follow_steady = steady_ui;
+                        send_follow_live();
+                    }
+                    k::ItemTooltip("Lock the vertical camera pivot during crouches and slides so "
+                                   "the shot does not dip (always on for Custom rig).");
+                }
                 k::VGap(12);
                 const char* labels[]{"Distance", "Shoulder", "Height"};
                 bool offset_committed = false;
@@ -7983,7 +8005,8 @@ void OverlayPanel::draw_kara_section_card(const EditorSnapshot& s, int section_i
                                 char line[112];
                                 const double speed = export_min_speed(s);
                                 const bool players_cap =
-                                    s.video_layer_players || s.video_aov_players_hdr;
+                                    s.video_layer_players || s.video_layer_npcs ||
+                                    s.video_aov_players_hdr;
                                 if (effective > 1)
                                     std::snprintf(
                                         line, sizeof(line),
@@ -8074,9 +8097,10 @@ void OverlayPanel::draw_kara_section_card(const EditorSnapshot& s, int section_i
                 } else if (const auto frames = export_take_frames(s)) {
                     k::VGap(10);
                     const bool layered = s.video_layer_world || s.video_layer_players ||
-                                         s.video_layer_effects || s.video_layer_sky ||
-                                         s.video_aov_players_hdr || s.video_aov_emission ||
-                                         s.video_aov_shadows || s.video_aov_normal_mode != 0;
+                                         s.video_layer_npcs || s.video_layer_effects ||
+                                         s.video_layer_sky || s.video_aov_players_hdr ||
+                                         s.video_aov_emission || s.video_aov_shadows ||
+                                         s.video_aov_normal_mode != 0;
                     two_line_text(
                         estimate::estimate_line(
                             frames, export_take_seconds(s),
@@ -8319,6 +8343,17 @@ void OverlayPanel::draw_kara_section_card(const EditorSnapshot& s, int section_i
                     k::Text("Turn on Depth master to use EXR", t::text_dim);
                     k::EndRow();
                 }
+                auto aov_send = [&](unsigned field, unsigned val) {
+                    d.send(EditorAction::SetVideoAov, double(field * 256u + val));
+                };
+                auto aov_check = [&](const char* label, bool value, unsigned field,
+                                     const char* tip = nullptr) {
+                    bool v = value;
+                    if (k::Checkbox(label, &v))
+                        aov_send(field, v ? 1u : 0u);
+                    if (tip)
+                        k::ItemTooltip(tip);
+                };
                 k::VGap(15);
                 k::Text("Layers", t::text_dim);
                 k::VGap(10);
@@ -8331,26 +8366,37 @@ void OverlayPanel::draw_kara_section_card(const EditorSnapshot& s, int section_i
                           EditorAction::SetVideoCleanWorldPlate);
                     k::ItemTooltip("Exclude Lens Rain and ReShade from the World layer pass.");
                     k::EndRow();
+                    k::VGap(8);
+                    k::BeginRow(18, 0);
+                    k::HGap(20);
+                    aov_check("Hide dynamic shadows", s.video_world_hide_shadows,
+                              kEditorAovFieldWorldHideShadows,
+                              "Disable dynamic shadows (r_shadows 0) during the World pass "
+                              "and restore afterward.");
+                    k::EndRow();
                 }
                 k::VGap(10);
                 check("Players", s.video_layer_players, EditorAction::SetVideoLayerPlayers);
+                k::VGap(10);
+                aov_check("NPCs", s.video_layer_npcs, kEditorAovFieldLayerNpcs,
+                          "Record an isolated NPCs, Troopers, Guardians and Walkers alpha pass "
+                          "(16-bit linear HDR, snow-immune).");
+                if (s.video_layer_players || s.video_layer_npcs || s.video_aov_players_hdr) {
+                    k::VGap(8);
+                    k::BeginRow(18, 0);
+                    k::HGap(20);
+                    aov_check("Smooth silhouette edges (AA)", s.video_players_edge_aa,
+                              kEditorAovFieldPlayersEdgeAa,
+                              "Zero-extra-pass morphological edge anti-aliasing on linear HDR "
+                              "Players & NPCs silhouettes (preserves 1-px details and HDR glow).");
+                    k::EndRow();
+                }
                 k::VGap(10);
                 check("Effects", s.video_layer_effects, EditorAction::SetVideoLayerEffects);
                 k::VGap(10);
                 check("Sky", s.video_layer_sky, EditorAction::SetVideoLayerSky);
                 k::ItemTooltip("Record an isolated Skybox pass (excludes Lens Rain and ReShade).");
                 k::VGap(15);
-                auto aov_send = [&](unsigned field, unsigned val) {
-                    d.send(EditorAction::SetVideoAov, double(field * 256u + val));
-                };
-                auto aov_check = [&](const char* label, bool value, unsigned field,
-                                     const char* tip = nullptr) {
-                    bool v = value;
-                    if (k::Checkbox(label, &v))
-                        aov_send(field, v ? 1u : 0u);
-                    if (tip)
-                        k::ItemTooltip(tip);
-                };
                 k::Disclosure("Cinema HDR EXR & AOVs", &d.hdr_aovs);
                 k::ItemTooltip("Scene-linear 16-bit half-float OpenEXR passes captured pre-tonemap "
                                "from Deadlock DX11 for Nuke, Blender, After Effects, and Resolve.");

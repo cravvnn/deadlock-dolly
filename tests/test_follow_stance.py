@@ -78,5 +78,33 @@ class FollowStance(unittest.TestCase):
         self.assertFalse(transaction.originals)
         self.assertFalse(transaction.restoring)
 
+    def test_steady_crouch_locks_pivot_on_stock_rig_and_restores_cleanly(self):
+        from dolly import editor_wire, hud_presets
+        values = self.rig(); original = dict(values)
+        transaction = FollowTransaction(values.__getitem__, values.__setitem__)
+        steady = FollowSettings(mode=MODE_PLAYER_VIEW, custom_offsets=False, steady_crouch=True)
+        transaction.apply(steady)
+        # Overrides enable to hold standing pivot while keeping stock x/y/z offsets unchanged.
+        self.assertEqual(values[ENABLED], 1.)
+        self.assertEqual(values[FOLLOW_AIM], 1.)
+        for axis in 'xyz':
+            self.assertEqual(values[PREFIX + axis + '_offset'], original[PREFIX + axis + '_offset'])
+            self.assertEqual(values[PREFIX + 'pivot_' + axis + '_offset_crouching'],
+                             original[PREFIX + 'pivot_' + axis + '_offset'])
+        # Switching steady off returns cleanly to pure stock rig (ENABLED=0).
+        transaction.apply(FollowSettings(mode=MODE_PLAYER_VIEW, custom_offsets=False, steady_crouch=False))
+        self.assertEqual(values[ENABLED], 0.)
+        for axis in 'xyz':
+            self.assertEqual(values[PREFIX + 'pivot_' + axis + '_offset_crouching'],
+                             original[PREFIX + 'pivot_' + axis + '_offset_crouching'])
+        transaction.restore()
+        self.assertEqual(values, original)
+        # Wire packing preserves steady_crouch bit 3 alongside HUD preset bits 2 and 4..11.
+        hp = hud_presets.HudPresets(follows_camera_kind=True, follow="clean_killfeed", pov="pov_full")
+        raw = editor_wire.pack_follow(2, steady, available=True, active=True, hud_presets=hp)
+        _magic, _seq, _abi, _flags, reserved, *_rest = editor_wire.FOLLOW_CONFIG.unpack(raw)
+        self.assertEqual(reserved & 8, 8)
+        self.assertEqual(hud_presets.HudPresets.unpack_follow_reserved(reserved), hp)
+
 if __name__ == '__main__':
     unittest.main()

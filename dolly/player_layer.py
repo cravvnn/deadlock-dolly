@@ -116,7 +116,9 @@ def parse_scene_node_offset(layout_text: str) -> int:
 
 def marker_text(owner_offset: int, frames: int, back_offset: int = SCENE_NODE_FIELD_OFFSET,
                 *, fps: int = 60, request_id: str = "", speed: float = 1.0,
-                parent_offset: int | None = None) -> str:
+                parent_offset: int | None = None, target: str = "players") -> str:
+    if target not in ("players", "npcs"):
+        raise ValueError("Unsupported capture target: " + str(target))
     offsets = (owner_offset, back_offset) if parent_offset is None else (owner_offset, back_offset, parent_offset)
     for value in offsets:
         if not _MIN_OFFSET <= value <= _MAX_OFFSET:
@@ -135,7 +137,7 @@ def marker_text(owner_offset: int, frames: int, back_offset: int = SCENE_NODE_FI
     suffix = (" fps %d request %s" % (fps, request_id)) if request_id else ""
     if speed != 1:
         suffix += " speed %.9g" % speed
-    return "%s 0 %d players %d %d%s%s\n" % (CAPTURE_MODE, frames, owner_offset, back_offset, parent_part, suffix)
+    return "%s 0 %d %s %d %d%s%s\n" % (CAPTURE_MODE, frames, target, owner_offset, back_offset, parent_part, suffix)
 
 
 def reference_frame_count(color_path: Path, fps: int) -> int:
@@ -208,18 +210,19 @@ def check_capture_space(deployment: Path, width: int, height: int, frames: int) 
 
 def begin_capture(deployment: Path, owner_offset: int, frames: int,
                   back_offset: int = SCENE_NODE_FIELD_OFFSET, *, fps: int = 60, speed: float = 1.0,
-                  scratch_root=None, output=None, parent_offset: int | None = None) -> Path:
+                  scratch_root=None, output=None, parent_offset: int | None = None,
+                  target: str = "players") -> Path:
     marker = Path(deployment) / MARKER_NAME
     temporary = marker.with_name(marker.name + ".tmp")
     request_id = uuid.uuid4().hex
     text = marker_text(owner_offset, frames, back_offset, fps=fps, request_id=request_id, speed=speed,
-                       parent_offset=parent_offset)
+                       parent_offset=parent_offset, target=target)
     folder = None
     if scratch_root is not None:
         from . import player_scratch
         folder, request_id = player_scratch.create(scratch_root, fps=fps, frames=frames, output=output)
         text = marker_text(owner_offset, frames, back_offset, fps=fps, request_id=request_id, speed=1.0,
-                           parent_offset=parent_offset)
+                           parent_offset=parent_offset, target=target)
         text = text.replace('color-sequence-v3', 'color-sequence-v4').strip()
         text += ' speed %.9g scratch %s\n' % (speed, str(folder).encode('utf-8').hex())
     try:
@@ -464,7 +467,8 @@ def fold_shutter_frames(frames_iter, shutter_plan):
 
 def encode_bundle_exr(bundle: Path, output_dir: Path, *, fps: int = 60,
                       compression: str = "zip", cancelled=lambda: False,
-                      progress=lambda count: None, shutter_plan=None) -> dict:
+                      progress=lambda count: None, shutter_plan=None,
+                      edge_aa: bool = False) -> dict:
     """Write a scene-linear premultiplied RGBA HALF EXR sequence directly from a Players bundle.
 
     Bypasses ``player_pixels.convert_rgba``'s Reinhard 8-bit sRGB crush so all
@@ -474,6 +478,7 @@ def encode_bundle_exr(bundle: Path, output_dir: Path, *, fps: int = 60,
         raise ValueError("Unsupported player layer FPS.")
     import numpy as np
     from . import exr_io
+    from .player_pixels import edge_aa_rgba16f
 
     out_dir = Path(output_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -496,6 +501,8 @@ def encode_bundle_exr(bundle: Path, output_dir: Path, *, fps: int = 60,
             if (w, h) != (width, height):
                 raise RuntimeError("Player layer dimensions changed during capture.")
             rgba16f = validate_linear_rgba16f(w, h, pixels)
+            if edge_aa:
+                rgba16f = edge_aa_rgba16f(rgba16f.astype(np.float32)).astype("<f2")
             rgb32 = rgba16f[:, :, :3].astype(np.float32)
             peak = np.maximum(rgb32[:, :, 0], np.maximum(rgb32[:, :, 1], rgb32[:, :, 2]))
             finite_peak = np.where(np.isfinite(peak), peak, np.float32(0.0))
@@ -514,6 +521,7 @@ def encode_bundle_exr(bundle: Path, output_dir: Path, *, fps: int = 60,
                     "dollyColorSpace": "lin_rec709",
                     "dollyPremultipliedAlpha": "1",
                     "dollyAovPass": "players_hdr",
+                    "dollyEdgeAA": "1" if edge_aa else "0",
                 },
                 float_attrs={"dollyFps": float(fps), "dollyMaxLuminance": frame_max},
                 write_rec709=True,
@@ -555,12 +563,12 @@ def encode_bundle_exr(bundle: Path, output_dir: Path, *, fps: int = 60,
 
 def encode_bundle(ffmpeg: Path, bundle: Path, output: Path, *, fps: int = 60,
                   resource_mode="Balanced", cancelled=lambda: False, progress=lambda count: None,
-                  partial_path=None, shutter_plan=None) -> Path:
+                  partial_path=None, shutter_plan=None, edge_aa: bool = False) -> Path:
     """Stream one frame at a time to an atomic alpha MOV; no PNG/MP4 intermediates."""
     if fps not in (30, 60, 120, 300, 600):
         raise ValueError("Unsupported player layer FPS.")
     from .player_encode import resource_policy
-    from .player_pixels import convert_rgba
+    from .player_pixels import apply_edge_aa_bytes, convert_rgba
     threads, priority = resource_policy(resource_mode)
     raw_frames = iter(iter_frames(bundle))
     frames = iter(fold_shutter_frames(raw_frames, shutter_plan))
@@ -611,6 +619,8 @@ def encode_bundle(ffmpeg: Path, bundle: Path, output: Path, *, fps: int = 60,
                 for count, (w, h, pixels) in enumerate(itertools.chain((first,), frames), 1):
                     if (w, h) != (width, height):
                         raise RuntimeError("Player layer dimensions changed during capture.")
+                    if edge_aa:
+                        pixels = apply_edge_aa_bytes(w, h, pixels)
                     preview = convert_rgba(pixels, cancelled=cancelled)
                     process.stdin.write(preview)
                     progress(count)

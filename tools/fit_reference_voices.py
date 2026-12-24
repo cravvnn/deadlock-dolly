@@ -8,12 +8,75 @@ assembled WAV. Calibration is specific to the measured replay scene.
 import argparse
 import csv
 import json
+import math
 import shutil
 from pathlib import Path
 
 import numpy as np
 import soundfile as sf
-from scipy.signal import correlate, resample_poly
+
+
+def _fft_correlate_valid(a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    """Exact valid-mode cross-correlation via real FFT (pure NumPy)."""
+    a = np.asarray(a, dtype=np.float64)
+    b = np.asarray(b, dtype=np.float64)
+    n_a, n_b = a.shape[0], b.shape[0]
+    if n_b == 0 or n_a < n_b:
+        return np.empty(0, dtype=np.float64)
+    n_out = n_a - n_b + 1
+    n_fft = 1 << max(1, n_a - 1).bit_length()
+    prod = np.fft.rfft(a, n=n_fft) * np.conj(np.fft.rfft(b, n=n_fft))
+    return np.fft.irfft(prod, n=n_fft)[:n_out]
+
+
+def resample_poly(x: np.ndarray, up: int, down: int, axis: int = 0) -> np.ndarray:
+    """Kaiser-windowed polyphase rational resampler (pure NumPy, matches scipy defaults)."""
+    arr = np.asarray(x, dtype=np.float64)
+    up, down = int(up), int(down)
+    if up <= 0 or down <= 0:
+        raise ValueError("Resample factors must be positive integers")
+    g = math.gcd(up, down)
+    up //= g
+    down //= g
+    if up == down or arr.size == 0:
+        return arr.astype(x.dtype, copy=True) if hasattr(x, "dtype") else arr.copy()
+    moved = np.moveaxis(arr, axis, 0)
+    orig_shape = moved.shape
+    n_in = orig_shape[0]
+    flat = moved.reshape(n_in, -1)
+    max_rate = max(up, down)
+    f_c = 1.0 / max_rate
+    half_len = 10 * max_rate
+    t = np.arange(-half_len, half_len + 1, dtype=np.float64)
+    h = np.sinc(f_c * t) * np.kaiser(2 * half_len + 1, 5.0)
+    h *= up / np.sum(h)
+    pad_l = (up - (half_len % up)) % up
+    center_taps = (half_len + pad_l) // up
+    total_len = len(h) + pad_l
+    pad_r = (up - (total_len % up)) % up
+    h_pad = np.pad(h, (pad_l, pad_r))
+    taps = len(h_pad) // up
+    poly = h_pad.reshape(taps, up)
+    padded = np.pad(flat, ((center_taps, taps), (0, 0)), mode="constant")
+    n_out = (n_in * up + down - 1) // down
+    out = np.empty((n_out, flat.shape[1]), dtype=np.float64)
+    tap_offsets = np.arange(taps, dtype=np.int64)
+    chunk = 16384
+    for start in range(0, n_out, chunk):
+        stop = min(n_out, start + chunk)
+        u = np.arange(start, stop, dtype=np.int64) * down
+        q = u // up
+        p = u % up
+        idx = (q + 2 * center_taps)[:, None] - tap_offsets[None, :]
+        # padded[j + center_taps] == flat[j], so j = q + center_taps - t maps to
+        # q + 2 * center_taps - t; mask out-of-range tail indices cleanly.
+        valid = (idx >= 0) & (idx < padded.shape[0])
+        safe_idx = np.where(valid, idx, 0)
+        weights = np.where(valid, poly[:, p].T, 0.0)
+        out[start:stop] = np.einsum("ij,ijk->ik", weights, padded[safe_idx])
+    result = out.reshape((n_out,) + orig_shape[1:])
+    result = np.moveaxis(result, 0, axis)
+    return result.astype(x.dtype, copy=False) if hasattr(x, "dtype") else result
 
 
 def fit(args):
@@ -119,8 +182,7 @@ def fit(args):
                 continue
             section = residual[lo:hi + n]
             cov = np.column_stack([
-                correlate(section[:, channel], wave[:, channel],
-                          mode="valid", method="fft")
+                _fft_correlate_valid(section[:, channel], wave[:, channel])
                 for channel in range(2)
             ])
             gains = np.clip(np.divide(cov, voice["energy"], out=np.zeros_like(cov),

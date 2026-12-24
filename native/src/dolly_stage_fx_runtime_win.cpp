@@ -17,6 +17,7 @@
 #include "dolly_confetti.hpp"
 #include "dolly_editor.hpp"
 #include "dolly_scene_sandbox_runtime.hpp"
+#include "dolly_video.hpp"
 
 namespace dolly::stage_fx_runtime {
 namespace {
@@ -268,10 +269,30 @@ void on_frame(double clock_time, bool active, bool seeking, bool paused_game_clo
     const auto timeline = editor_scene_anim_snapshot();
     Context context{scene.get(), timeline.get()};
     const stage_fx::Config* play = fx.get();
-    if (const auto filter = editor_fx_filter_snapshot();
-        filter && filter->stage() && fx_filter::filters_cues(*filter)) {
-        static stage_fx::Config filtered;
-        fx_filter::filter_cues(*fx, *filter, filtered);
+    static stage_fx::Config filtered;
+    const auto filter = editor_fx_filter_snapshot();
+    const bool has_filter = filter && filter->stage() && fx_filter::filters_cues(*filter);
+    const auto rec_state = video::current_state();
+    const bool recording =
+        rec_state == video::State::starting || rec_state == video::State::recording;
+    const bool has_blink = !active && !recording && editor_fx_hover_blink_active();
+    if (has_filter || has_blink) {
+        if (has_filter) {
+            fx_filter::filter_cues(*fx, *filter, filtered);
+        } else {
+            filtered = *fx;
+        }
+        if (has_blink) {
+            std::uint32_t out_n = 0;
+            for (std::uint32_t ci = 0; ci < filtered.count; ++ci) {
+                if (editor_fx_hover_suppressed(filtered.cues[ci].path))
+                    continue;
+                if (out_n != ci)
+                    filtered.cues[out_n] = filtered.cues[ci];
+                ++out_n;
+            }
+            filtered.count = out_n;
+        }
         play = &filtered;
     }
     gReconciler.frame(gBackend, play, std::isfinite(clock_time) ? clock_time : 0.0,

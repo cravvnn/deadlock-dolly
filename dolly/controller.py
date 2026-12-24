@@ -1154,6 +1154,9 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             self._exposure_pin_value = 0.0
             self._particles_hidden_restore.clear()
             self._seasonal_snow_restore.clear()
+            self._snow_cvar_restore = None
+            self._world_shadow_restore = None
+            self._world_shadow_cheats_owned = False
             self._classic_map_no_snow = bool(classic_map_no_snow)
             self._healthbar_restore.clear()
             self._healthbars_hidden = False
@@ -2001,6 +2004,9 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             ("replay HUD", self._replay_hud_restore),
             ("replay speed", self._demo_speed_changed),
             ("matte settings", getattr(self, "_matte_cvar_restore", None)),
+            ("snow suppression", getattr(self, "_snow_cvar_restore", None)),
+            ("world shadow setting", getattr(self, "_world_shadow_restore", None)
+             or getattr(self, "_world_shadow_cheats_owned", False)),
             ("AOV pass settings", aov_pending),
             ("scene classes", getattr(self, "_layer_hidden", None)),
             ("export timing", getattr(self, "_export_timing", None)),
@@ -2628,7 +2634,8 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                 self._follow_settings = settings
                 mode_label = "Hero Chase" if settings.mode == 2 else "PlayerView"
                 rig_label = "custom offsets" if settings.custom_offsets else "stock hero rig"
-                self._message(f"Game Follow ({mode_label} · {rig_label}): tracks character movement.")
+                steady_label = " · steady pivot" if (settings.steady_crouch and not settings.custom_offsets) else ""
+                self._message(f"Game Follow ({mode_label} · {rig_label}{steady_label}): tracks character movement.")
             except BaseException:
                 self.stop_game_follow()
                 raise
@@ -2654,7 +2661,8 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             self._follow_transaction.apply(settings)
             mode_label = "Hero Chase" if settings.mode == 2 else "PlayerView"
             rig_label = "custom offsets" if settings.custom_offsets else "stock hero rig"
-            self._message(f"Game Follow ({mode_label} · {rig_label}).")
+            steady_label = " · steady pivot" if (settings.steady_crouch and not settings.custom_offsets) else ""
+            self._message(f"Game Follow ({mode_label} · {rig_label}{steady_label}).")
 
     def stop_game_follow(self, *, _preserve_participant=False):
         with self._op_lock:
@@ -6790,6 +6798,8 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             self._game_hero_restore = None
             self._replay_hud_session = None
             self._layer_hidden = self._matte_cvar_restore = None
+            self._snow_cvar_restore = self._world_shadow_restore = None
+            self._world_shadow_cheats_owned = False
             self._layer_modes_clean_session = None
             self._export_timing = self._export_resolution = None
             self._healthbars_hidden = self._glow_disabled = False
@@ -6891,6 +6901,8 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                   "pending_dof_shader_restoration": dict(self._dof_shader_restore),
                   "pending_game_ui_restoration": dict(self._game_ui_restore),
                   "pending_matte_restoration": dict(getattr(self, "_matte_cvar_restore", None) or {}),
+                  "pending_snow_restoration": dict(getattr(self, "_snow_cvar_restore", None) or {}),
+                  "pending_world_shadow_restoration": dict(getattr(self, "_world_shadow_restore", None) or {}),
                   "pending_layer_restoration": sorted(self._layer_hidden or ()),
                   "last_playback": self._playback_details,
                   "native_camera": deepcopy(self._native_last_status),

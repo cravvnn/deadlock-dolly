@@ -839,7 +839,9 @@ def pack_follow(sequence, settings, *, available=False, active=False, pending=Fa
     if any(type(value) is not bool for value in (available, active, pending, show_hud)):
         raise ValueError("Game Follow switches must be booleans")
     flags = int(available) | int(active) << 1 | int(pending) << 2 | int(show_hud) << 3
-    options = int(bool(settings.custom_offsets)) | (int(settings.mode == MODE_HERO_CHASE) << 1)
+    options = (int(bool(settings.custom_offsets))
+               | (int(settings.mode == MODE_HERO_CHASE) << 1)
+               | (int(bool(settings.steady_crouch)) << 3))
     if isinstance(hud_presets, HudPresets) and not hud_presets.is_default():
         options = hud_presets.pack_follow_reserved(options)
     elif isinstance(hud_presets, HudPresets) and hud_presets.follows_camera_kind:
@@ -1142,12 +1144,17 @@ def pack_config(sequence, owner_sequence, ack_event, values):
         ("blender_exporting", "Blender export state must be a boolean"),
         ("video_clean_world_plate", "Clean World plate must be a boolean"),
         ("video_layer_sky", "Sky layer must be a boolean"),
+        ("video_world_hide_shadows", "World shadow suppression must be a boolean"),
+        ("video_layer_npcs", "NPCs layer must be a boolean"),
+        ("video_players_edge_aa", "Players edge anti-aliasing must be a boolean"),
     ):
         if type(values.get(key, False)) is not bool:
             raise ValueError(msg)
     camera_export_flags = _pack_bits(values, (
         ("video_usd_camera", 1), ("blender_exporting", 2), ("video_sfx_ref", 4),
         ("video_clean_world_plate", 8), ("video_layer_sky", 16),
+        ("video_world_hide_shadows", 32), ("video_layer_npcs", 64),
+        ("video_players_edge_aa", 128),
     ))
     video_flags = _pack_bits(values, (
         ("video_fixed_step", 1), ("video_depth", 2), ("video_depth_exr", 4),
