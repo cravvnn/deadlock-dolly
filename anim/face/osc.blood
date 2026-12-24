@@ -1,0 +1,214 @@
+namespace dolly_anim.face
+
+/// MAX_PACKET is the largest packet that is read, in bytes.
+pub const MAX_PACKET: u64 = 16384
+/// MAX_NESTING is how deep one bundle may lie in others.
+priv const MAX_NESTING: u64 = 4
+/// BUNDLE is how a bundle starts.
+priv const BUNDLE: str = "#bundle\0"
+/// BUNDLE_HEADER is the length of the start and the time tag of a bundle, which nothing here needs.
+priv const BUNDLE_HEADER: u64 = 16
+
+/// OscValue is one argument of an OSC message.
+@derive(Eq)
+pub enum OscValue {
+    /// Int is a whole number.
+    Int {
+        /// value is the number.
+        value: i32,
+    },
+    /// Real is a number of single or double precision.
+    Real {
+        /// value is the number.
+        value: f64,
+    },
+    /// Text is a string.
+    Text {
+        /// value is the text. Bytes that are not UTF-8 arrive as replacement characters.
+        value: str,
+    },
+    /// Blob is a run of bytes.
+    Blob {
+        /// value holds the bytes.
+        value: Vec<u8>,
+    },
+    /// Flag is true or false.
+    Flag {
+        /// value is the flag.
+        value: bool,
+    },
+    /// Nothing is an argument without a value, which OSC calls nil or impulse.
+    Nothing,
+}
+
+/// OscMessage is an address with its arguments.
+@derive(Eq)
+pub struct OscMessage {
+    /// address says what the arguments mean. It starts with a slash.
+    pub address: str,
+    /// args holds the arguments in order.
+    pub args: Vec<OscValue> = [],
+}
+
+/// encode returns the packet of a message. Every number that is not whole goes out in single precision.
+pub fn OscMessage.encode(message: OscMessage) -> Vec<u8> fails { FaceError } {
+    // Collect the type tags and the values.
+    if !message.address.starts_with("/") { fail invalid("OSC address must start with '/'") }
+    let tags = ","
+    let payload = std.bytes.Bytes.new()
+    for arg in message.args { push_value(mut tags, mut payload, arg) }
+
+    // Put the address and tags in front.
+    let packet = std.bytes.Bytes.new()
+    push_text(mut packet, message.address)
+    push_text(mut packet, tags)
+    packet.push_bytes(payload)
+    std.bytes.Bytes.into_vec(move packet)
+}
+
+/// push_value appends the tag of an argument and its bytes.
+priv fn push_value(mut tags: str, mut payload: std.bytes.Bytes, arg: OscValue) {
+    match arg {
+        .Int { value } => {
+            tags.push("i")
+            payload.push_u32_be(std.i32.cast_unsigned(value))
+        },
+        .Real { value } => {
+            tags.push("f")
+            push_f32_be(mut payload, value)
+        },
+        .Text { value } => {
+            tags.push("s")
+            push_text(mut payload, value)
+        },
+        .Blob { value } => {
+            tags.push("b")
+            payload.push_u32_be(value.len().to_u32())
+            payload.push_bytes(value)
+            while payload.len() % 4 != 0 { payload.push_byte(0) }
+        },
+        .Flag { value } => tags.push(if value { "T" } else { "F" }),
+        .Nothing => tags.push("N"),
+    }
+}
+
+/// push_text appends a string with a zero byte and as many more as fill up four bytes.
+priv fn push_text(mut packet: std.bytes.Bytes, text: str) {
+    packet.push_str(text)
+    packet.push_byte(0)
+    while packet.len() % 4 != 0 { packet.push_byte(0) }
+}
+
+/// push_f32_be appends a number as a big-endian single-precision float.
+priv fn push_f32_be(mut packet: std.bytes.Bytes, value: f64) { packet.push_u32_be(value.to_f32().to_bits()) }
+
+/// load_f32_be reads a big-endian single-precision float.
+priv fn load_f32_be(data: [u8], at: u64) -> f64 { std.f32.from_bits(std.bytes.load_u32_be(data, at)).to_f64() }
+
+/// load_i32_be reads a big-endian signed number.
+priv fn load_i32_be(data: [u8], at: u64) -> i32 { std.u32.cast_signed(std.bytes.load_u32_be(data, at)) }
+
+/// decode_osc returns the messages of a packet in order, with those of nested bundles in their place.
+pub fn decode_osc(data: [u8]) -> Vec<OscMessage> fails { FaceError } {
+    let out: Vec<OscMessage> = []
+    read_packet(data, 0, mut out)?
+    out
+}
+
+/// is_bundle reports whether data starts like a bundle.
+priv fn is_bundle(data: [u8]) -> bool { std.bytes.starts_with(data, std.bytes.of_str(BUNDLE)) }
+
+/// read_packet appends the messages of a bundle or of a single message.
+priv fn read_packet(data: [u8], depth: u64, mut out: Vec<OscMessage>) fails { FaceError } {
+    // Refuse what no sender would send.
+    if depth > MAX_NESTING { fail invalid("OSC bundle nesting limit exceeded") }
+    if data.len() == 0 || data.len() > MAX_PACKET { fail invalid("OSC packet size out of bounds") }
+    if !is_bundle(data) {
+        out.push(read_message(data)?)
+        return
+    }
+
+    // Read the elements of a bundle.
+    if data.len() < BUNDLE_HEADER { fail invalid("Truncated OSC bundle header") }
+    let at = BUNDLE_HEADER
+    while at < data.len() {
+        if at + 4 > data.len() { fail invalid("Truncated OSC bundle element size") }
+        let size = load_i32_be(data, at)
+        at += 4
+        if size <= 0 || at + size.to_u64() > data.len() { fail invalid("Invalid OSC bundle element size") }
+        read_packet(data[at..at + size.to_u64()], depth + 1, mut out)?
+        at += size.to_u64()
+    }
+}
+
+/// read_message returns the message that data holds. One without type tags has no arguments.
+priv fn read_message(data: [u8]) -> OscMessage fails { FaceError } {
+    // Read the address and the tags.
+    let at: u64 = 0
+    let address = read_text(data, mut at)?
+    if !address.starts_with("/") { fail invalid("OSC address must start with '/'") }
+    if at >= data.len() { return OscMessage { address } }
+    let tags = read_text(data, mut at)?
+    if !tags.starts_with(",") { fail invalid("OSC type tag string must start with ','") }
+
+    // Read one argument for each tag.
+    let args: Vec<OscValue> = []
+    for tag in tags[1..tags.len()].chars() { args.push(read_value(data, mut at, tag)?) }
+    OscMessage { address, args: move args }
+}
+
+/// read_value returns the argument for a tag and moves the position past it.
+priv fn read_value(data: [u8], mut at: u64, tag: u32) -> OscValue fails { FaceError } {
+    match tag {
+        'f' => OscValue.Real { value: load_f32_be(data, take(data, mut at, 4, "Truncated OSC float32")?) },
+        'd' => OscValue.Real { value: std.f64.from_bits(std.bytes.load_u64_be(data, take(data, mut at, 8, "Truncated OSC float64")?)) },
+        'i' => OscValue.Int { value: load_i32_be(data, take(data, mut at, 4, "Truncated OSC int32")?) },
+        's' => OscValue.Text { value: read_text(data, mut at)? },
+        'b' => OscValue.Blob { value: read_blob(data, mut at)? },
+        'T' => OscValue.Flag { value: true },
+        'F' => OscValue.Flag { value: false },
+        'N' | 'I' => OscValue.Nothing,
+        _ => {
+            let shown = ""
+            std.text.push_char(mut shown, std.text.Char(tag))
+            fail invalid("Unsupported OSC type tag: '$shown'")
+        },
+    }
+}
+
+/// take returns the position of the next bytes and moves past them. It fails with a message when the data ends before.
+priv fn take(data: [u8], mut at: u64, size: u64, message: str) -> u64 fails { FaceError } {
+    let start = at
+    if start + size > data.len() { fail invalid(message) }
+    at = start + size
+    start
+}
+
+/// read_blob returns a run of bytes. The bytes that fill it up to four may be missing at the end of the data.
+priv fn read_blob(data: [u8], mut at: u64) -> Vec<u8> fails { FaceError } {
+    // Read the length.
+    let size = load_i32_be(data, take(data, mut at, 4, "Truncated OSC blob size")?)
+    if size < 0 { fail invalid("Invalid OSC blob size") }
+
+    // Take the bytes and what fills them up.
+    let start = take(data, mut at, size.to_u64(), "Invalid OSC blob size")?
+    at = padded(at)
+    data[start..start + size.to_u64()].to_vec()
+}
+
+/// read_text returns a string that ends with a zero byte.
+priv fn read_text(data: [u8], mut at: u64) -> str fails { FaceError } {
+    // Find the end. A blob may have moved the position past the data.
+    let start = at
+    if start >= data.len() { fail invalid("Unterminated OSC string") }
+    let end = std.bytes.find_byte(data, start, data.len(), 0)
+    if end == data.len() { fail invalid("Unterminated OSC string") }
+
+    // Move past the bytes that fill it up.
+    at = padded(end + 1)
+    if at > data.len() { fail invalid("Truncated OSC string padding") }
+    std.text.from_utf8_lossy(data[start..end])
+}
+
+/// padded returns the next position that is a multiple of four.
+priv fn padded(at: u64) -> u64 { (at + 3) / 4 * 4 }
