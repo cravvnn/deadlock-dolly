@@ -1,0 +1,53 @@
+namespace dolly_media.vpk_thumbs
+
+/// GUARD is an effect whose path says nothing about its look.
+priv const GUARD: str = "particles/npc/guard.vpcf"
+
+/// stock returns an archive that no test opens.
+priv fn stock(size: u64, modified_ns: i64) -> dolly_media.vpk_particles.StockArchive {
+    dolly_media.vpk_particles.StockArchive { path: "/g/pak01_dir.vpk", size, modified_ns }
+}
+
+/// check_look compares the look of an effect with the reference's.
+priv fn check_look(content: [u8], primary: Rgb, secondary: Rgb, shape: EffectShape, density: f64, parts: Vec<str>) {
+    let look = EffectLook.find(GUARD, .Npc, content)
+    assert look.primary == primary && look.secondary == secondary && look.shape == shape && look.parts == parts
+    assert look.has_own_colors == (content.len() > 0)
+    assert look.density > density - 1.0e-12 && look.density < density + 1.0e-12
+}
+
+test "tiles are named like the in-game browser names them" {
+    let forms: Vec<str> = [
+        "particles/abilities/dynamo/dynamo_singularity.vpcf", "PARTICLES/ABILITIES/DYNAMO/DYNAMO_SINGULARITY.VPCF_C",
+        "particles\\abilities\\dynamo\\dynamo_singularity.vpcf",
+    ]
+    for form in forms { assert tile_path(form)? == "thumbs/particles/67dc966d7a288b58.png" }
+    for text in ["models/props/crate.vmdl", "", "particles/../a.vpcf"] { assert (try tile_path(text)) == .Err(ThumbError.NotEffect) }
+}
+
+test "the build key follows the archive" {
+    assert build_key(.Some(stock(1000, 111))) == "757270184f6e77d5a8cde795"
+    assert build_key(.Some(stock(2000, 222))) == "cd061d7b010daa5abda5557b"
+    assert build_key(.None) == "1bfcc54cfcffb530c8269201"
+}
+
+test "the look comes from the path and then from the content" {
+    check_look(b"", rgb(217, 92, 110), rgb(248, 174, 182), .Burst, 0.63, [])
+    let trails = b"C_OP_RenderTrails\x00m_ConstantColor = [ 255, 64, 128, 255 ]\nm_ColorMax = [ 64, 220, 255, 255 ]\n"
+    check_look(trails, rgb(255, 64, 128), rgb(64, 220, 255), .Trail, 0.71, ["trails"])
+    check_look(b"C_OP_LightningSnapshotGenerator m_vColor = [0.2, 0.8, 1.0]", rgb(51, 204, 255), rgb(101, 255, 255), .Beam, 0.71, ["lightning"])
+    check_look(b"C_INIT_RingWave m_ConstantColor = [ 32, 240, 180, 255 ]", rgb(32, 240, 180), rgb(75, 255, 255), .Ring, 0.71, ["ring_wave"])
+}
+
+test "only usable colors count" {
+    // Fractions, repeats and the limit follow the reference.
+    assert content_colors(b"m_ColorMin=[1,1,1] m_ColorMin=[0.5,1,0] m_TintColor=[0.5,0.5,0.5]") == [rgb(128, 255, 0)]
+    assert content_colors(b"m_vColor = [ 300, 20, 20 ] m_vColor = [255,255,255] m_vColor = [1000,2,3] m_ConstantColor = [ 12.5, 3, 4]").is_empty()
+    let many = b"m_vColor=[30,1,1]m_vColor=[31,1,1]m_vColor=[30,1,1]m_vColor=[32,1,1]m_vColor=[33,1,1]m_vColor=[34,1,1]"
+    assert content_colors(many) == [rgb(30, 1, 1), rgb(31, 1, 1), rgb(32, 1, 1), rgb(33, 1, 1)]
+
+    // Text that ends early gives nothing.
+    let whole = b"m_vColor = [40, 50, 6"
+    for end in 0..whole.len() { assert content_colors(whole[..end]).is_empty() }
+    assert content_colors(whole) == [rgb(40, 50, 6)]
+}

@@ -1,0 +1,124 @@
+namespace dolly_media.vpk_thumbs
+
+/// MAX_COLORS is how many colors are taken from an effect.
+priv const MAX_COLORS: u64 = 4
+
+/// BYTE_FIELDS are the fields that hold a color as numbers up to 255.
+priv const BYTE_FIELDS: [str; 5] = ["m_ConstantColor", "m_ColorMin", "m_ColorMax", "m_vColor", "m_TintColor"]
+
+/// UNIT_FIELDS are the fields that can also hold a color as numbers up to 1.
+priv const UNIT_FIELDS: [str; 4] = ["m_ConstantColor", "m_ColorMin", "m_ColorMax", "m_vColor"]
+
+/// NumberForm is how a color's numbers are written.
+@derive(Copy, Eq)
+priv enum NumberForm {
+    /// Byte is a whole number of one to three digits.
+    Byte,
+    /// Unit is a 0 or a 1, with or without a fraction.
+    Unit,
+}
+
+/// content_colors returns the usable colors in a compiled effect, each once. Colors up to 255 come before colors up to 1.
+priv fn content_colors(content: [u8]) -> Vec<Rgb> {
+    let colors: Vec<Rgb> = []
+    add_colors(content, BYTE_FIELDS, .Byte, mut colors)
+    add_colors(content, UNIT_FIELDS, .Unit, mut colors)
+    colors
+}
+
+/// add_colors adds the usable colors of one form until there are enough.
+priv fn add_colors(content: [u8], fields: [str], form: NumberForm, mut colors: Vec<Rgb>) {
+    // Every field starts with the same two bytes.
+    let mark = std.bytes.of_str("m_")
+    let at: u64 = 0
+    while colors.len() < MAX_COLORS {
+        at = std.bytes.find(content, at, content.len(), mark)
+        if at == content.len() { return }
+
+        // Search on after a color, or one byte later.
+        let .Some(found) = color_at(content, at, fields, form) else {
+            at += 1
+            continue
+        }
+        at = found.1
+        if found.0 is .Some(color) { if is_usable(color) && !colors.contains(color) { colors.push(color) } }
+    }
+}
+
+/// color_at reads a field with a color, such as "m_vColor = [255, 64, 128". It returns the color and where its text ends.
+/// Numbers above 255 give no color.
+priv fn color_at(content: [u8], start: u64, fields: [str], form: NumberForm) -> Option<(Option<Rgb>, u64)> {
+    // Read the name and the bracket.
+    let rest = content[start..]
+    let at = start
+    for field in fields { if at == start && std.bytes.starts_with(rest, std.bytes.of_str(field)) { at += field.len() } }
+    if at == start || !next_sign(content, mut at, '=') || !next_sign(content, mut at, '[') { return .None }
+
+    // Read three numbers with commas between them.
+    let values: Vec<f64> = []
+    for i in 0..3 {
+        if i > 0 && !next_sign(content, mut at, ',') { return .None }
+        at = after_space(content, at)
+        let end = number_end(content, at, form)
+        if end == at { return .None }
+        values.push(std.num.parse_f64_bytes(content[at..end]) ?? 0.0)
+        at = end
+    }
+
+    // Turn them into a color.
+    if form == .Unit { return .Some((.Some(color_of(values[0] * 255.0, values[1] * 255.0, values[2] * 255.0)), at)) }
+    if values.any({ value => value > 255.0 }) { return .Some((.None, at)) }
+    .Some((.Some(color_of(values[0], values[1], values[2])), at))
+}
+
+/// next_sign moves past white space and a sign. It says whether the sign is there.
+priv fn next_sign(content: [u8], mut at: u64, sign: u8) -> bool {
+    let next = after_space(content, at)
+    if next == content.len() || content[next] != sign { return false }
+    at = next + 1
+    true
+}
+
+/// after_space returns where the white space at an offset ends.
+priv fn after_space(content: [u8], start: u64) -> u64 {
+    let at = start
+    while at < content.len() && (content[at] == ' ' || (content[at] >= 0x09 && content[at] <= 0x0D)) { at += 1 }
+    at
+}
+
+/// number_end returns where the number at an offset ends, or the offset itself if there is none.
+priv fn number_end(content: [u8], start: u64, form: NumberForm) -> u64 {
+    // A whole number has at most three digits.
+    if form == .Byte { return digits_end(content, start, 3) }
+
+    // A number up to 1 starts with one digit. A point counts only with digits after it.
+    if start == content.len() || (content[start] != '0' && content[start] != '1') { return start }
+    let point = start + 1
+    if point == content.len() || content[point] != '.' { return point }
+    let end = digits_end(content, point + 1, content.len())
+    if end == point + 1 { point } else { end }
+}
+
+/// digits_end returns where the digits at an offset end. It reads at most the given number of digits.
+priv fn digits_end(content: [u8], start: u64, limit: u64) -> u64 {
+    let at = start
+    while at < content.len() && at - start < limit && std.text.is_ascii_digit(content[at]) { at += 1 }
+    at
+}
+
+/// is_usable says whether a color is neither nearly black nor nearly white.
+priv fn is_usable(color: Rgb) -> bool {
+    let is_dark = color.red < 24 && color.green < 24 && color.blue < 24
+    !is_dark && !(color.red >= 252 && color.green >= 252 && color.blue >= 252)
+}
+
+/// brightened returns a lighter color.
+priv fn brightened(color: Rgb) -> Rgb {
+    color_of(color.red.to_f64() * 1.35 + 32.0, color.green.to_f64() * 1.35 + 32.0, color.blue.to_f64() * 1.35 + 32.0)
+}
+
+/// color_of returns the color nearest to three numbers that are not negative.
+priv fn color_of(red: f64, green: f64, blue: f64) -> Rgb { Rgb { red: nearest_byte(red), green: nearest_byte(green), blue: nearest_byte(blue) } }
+
+/// nearest_byte rounds a number that is not negative and stops at 255. Halves go to the even number.
+priv fn nearest_byte(value: f64) -> u8 { if value >= 255.0 { 255 } else { std.f64.round_ties_even(value).to_u8() } }
