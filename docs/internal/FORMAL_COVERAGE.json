@@ -2453,7 +2453,7 @@
     },
     {
       "path": "dolly/editor_dispatch.py",
-      "sha256": "d4bbc5456091d3380f9541fab5d81bb66ac434a3616da01d78c08f6b9782a538",
+      "sha256": "41a246b7c8c41187582a538d09ca09b578e3684938a050eee5ebacc43e967348",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "stateful partial/open",

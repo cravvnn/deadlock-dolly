@@ -4666,7 +4666,8 @@ def _active_live_hud_kind(app):
 
 def _sync_live_hud_presets(app, bridge, *, camera_kind=None, hero_verified=None, force=False):
     from .hud_presets import HUD_PRESETS_DEFAULT, HudPresets
-    hp = getattr(app.project, "hud_presets", HUD_PRESETS_DEFAULT)
+    project = getattr(app, "project", None)
+    hp = getattr(project, "hud_presets", HUD_PRESETS_DEFAULT)
     if not isinstance(hp, HudPresets):
         hp = HUD_PRESETS_DEFAULT
     if not force and not hp.follows_camera_kind:
@@ -4674,7 +4675,7 @@ def _sync_live_hud_presets(app, bridge, *, camera_kind=None, hero_verified=None,
     if camera_kind is None:
         camera_kind, hero_verified = _active_live_hud_kind(app)
     hv = bool(hero_verified)
-    sync_fn = getattr(app.controller, "sync_live_hud_preset", None)
+    sync_fn = getattr(getattr(app, "controller", None), "sync_live_hud_preset", None)
     if not callable(sync_fn):
         return
     _native_operation(app, "Updating HUD preset",
@@ -5692,8 +5693,8 @@ def _dispatch(app, event, bridge, *, publish):
             app._submit("Switching Follow to attached camera", prepare_after_follow, attached_after_follow)
             return True
         if event["value"] == 1 and not getattr(app, "preview_attach", False):
-            st = bridge.status()
-            if not st.get("paused"):
+            st = bridge.status() if callable(getattr(bridge, "status", None)) else {}
+            if st.get("paused") is False and callable(getattr(app, "_submit", None)):
                 project = app.project
 
                 def pause_for_attach():
