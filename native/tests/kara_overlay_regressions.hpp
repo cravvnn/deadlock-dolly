@@ -1050,6 +1050,73 @@ static void kara_overlay_spec_regressions(const char* output) {
         panel.set_test_viewport_pick(false);
         panel.kara_section_reset();
         settle(10);
+
+        // 7) Stage Kara Section & Column Customization (side-rail mode 1 + Stage top-rail Bone):
+        //    Verify Scene, FX 2-column -> 1-column shrink on pop-out, cross-drawer docking,
+        //    independent Replay vs Stage Export layouts, and floating Weather Wind card.
+        snapshot.stage = true;
+        panel.set_rail_mode(1, false);
+        panel.open_rail_tab(dolly::OverlayPanel::kRailTabScene, false);
+        panel.set_test_section_hover(18); // Scene objects header hover showcase
+        settle(20);
+        capture("36_stage_scene_kara_sections");
+        panel.set_test_section_hover(-1);
+
+        panel.open_rail_tab(dolly::OverlayPanel::kRailTabFx, false);
+        settle(20);
+        require(panel.kara_drawer_cols(dolly::OverlayPanel::kRailTabFx, 1) == 2,
+                "Stage FX drawer should start with 2 columns");
+        const ImVec4 fx_wide_r = panel.rail_drawer_rect(dolly::OverlayPanel::kRailTabFx);
+        panel.kara_section_float(30, 960.f, 110.f, 1); // Live FX filter popped out
+        panel.set_test_section_hover(30);
+        settle(24);
+        require(panel.kara_section_is_floating(30, 1),
+                "Stage Live FX filter should be floating after pop_out");
+        require(panel.kara_drawer_cols(dolly::OverlayPanel::kRailTabFx, 1) == 1,
+                "Stage FX drawer should collapse to 1 column when column 1 is popped out");
+        const ImVec4 fx_narrow_r = panel.rail_drawer_rect(dolly::OverlayPanel::kRailTabFx);
+        require(rect_w(fx_wide_r) - rect_w(fx_narrow_r) > 300.f,
+                "Stage FX drawer width did not shrink from 2 columns to 1 column");
+        capture("37_stage_fx_column_float");
+        panel.set_test_section_hover(-1);
+
+        // Cross-drawer docking + independent Stage vs Replay Export layout isolation.
+        panel.kara_section_dock(30, dolly::OverlayPanel::kRailTabScene, 0, 2, 1);
+        require(panel.kara_section_tab(30, 1) == int(dolly::OverlayPanel::kRailTabScene) &&
+                    !panel.kara_section_is_floating(30, 1),
+                "Stage Live FX filter failed to dock into Scene drawer");
+        panel.kara_section_dock(15, dolly::OverlayPanel::kRailTabExport, 1, 2, 1); // ExportCapture -> col 1 in Stage
+        require(panel.kara_section_col(15, 1) == 1 && panel.kara_section_col(15, 0) == 0,
+                "Stage Export section move must stay isolated from Replay Export layout");
+
+        // Floating Weather sub-section stays visible even while Weather drawer shows another tab.
+        panel.open_rail_tab(dolly::OverlayPanel::kRailTabWeather, false);
+        panel.kara_section_float(22, 540.f, 120.f, 1); // WeatherWind popped out
+        panel.set_test_section_hover(22);
+        settle(20);
+        capture("38_stage_weather_wind_float");
+        panel.set_test_section_hover(-1);
+
+        // Reset Stage section layout restores FX to 2 columns and Stage Export home column.
+        panel.kara_section_reset(1);
+        settle(12);
+        require(panel.kara_drawer_cols(dolly::OverlayPanel::kRailTabFx, 1) == 2 &&
+                    panel.kara_section_tab(30, 1) == int(dolly::OverlayPanel::kRailTabFx) &&
+                    panel.kara_section_col(30, 1) == 1 &&
+                    panel.kara_section_col(15, 1) == 0,
+                "Stage kara_section_reset(1) did not restore Stage columns and homes");
+
+        // Stage top-rail Bone tab (mode 0) also supports Kara section customization.
+        panel.set_rail_mode(0, false);
+        panel.open_rail_tab(dolly::OverlayPanel::kRailTabBone, false);
+        panel.kara_section_float(5, 640.f, 110.f, 0); // BoneFrame popped out in Stage Camera mode
+        settle(16);
+        require(panel.kara_section_is_floating(5, 0),
+                "Stage top-rail BoneFrame should float in Camera mode");
+        panel.kara_section_reset(-1);
+        panel.close_rail_drawers();
+        snapshot.stage = false;
+        settle(10);
     }
 
     if (device) {

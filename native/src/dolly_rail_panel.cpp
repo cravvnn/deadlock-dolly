@@ -367,20 +367,27 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
         return std::min(int(tab), 4);
     };
     auto tab_width = [&](unsigned tab) -> float {
-        if (rail_mode_ == 0 && tab < 5u && !(state.stage && tab == kRailTabBone))
-            return d.sections.drawer_cols(tab) > 1 ? 810.f : 400.f;
+        const int lmode = rail_mode_ == 1 ? 1 : 0;
+        if (RailDesignState::is_customizable_tab(tab, lmode))
+            return d.sections_for(lmode).drawer_cols(tab) > 1 ? 810.f : 400.f;
         return widths[tab];
     };
     d.sections.ensure_init();
-    if (d.sections.dirty_measure) {
-        for (unsigned i = 0; i < 5u; ++i)
+    d.stage_sections.ensure_init();
+    if (d.sections.dirty_measure || d.stage_sections.dirty_measure) {
+        for (unsigned i = 0; i < kRailTabs; ++i)
             d.measured[i] = false;
         d.sections.dirty_measure = false;
+        d.stage_sections.dirty_measure = false;
     }
     d.sections.frame_slots.clear();
     d.sections.frame_cols.clear();
-    if (d.sections.drag.active && ImGui::IsKeyPressed(ImGuiKey_Escape)) {
+    d.stage_sections.frame_slots.clear();
+    d.stage_sections.frame_cols.clear();
+    if ((d.sections.drag.active || d.stage_sections.drag.active) &&
+        ImGui::IsKeyPressed(ImGuiKey_Escape)) {
         d.sections.drag = {};
+        d.stage_sections.drag = {};
         escape_handled_frame_ = ImGui::GetFrameCount();
     }
     const auto flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
@@ -557,7 +564,8 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
     const double now_sec = ImGui::GetTime();
 
     auto measure_drawer = [&](unsigned tab, float content_width, bool side_drawer) {
-        if (rail_is_action(tab) || d.measured[tab])
+        if (rail_is_action(tab) ||
+            (d.measured[tab] && std::abs(d.measured_width[tab] - content_width) <= 0.5f))
             return;
         char measure_id[40];
         std::snprintf(measure_id, sizeof(measure_id), "##rail-measure%u", tab);
@@ -589,6 +597,7 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
         lite_page_ = previous_page;
         ImGui::End();
         d.measured[tab] = true;
+        d.measured_width[tab] = content_width;
     };
 
     auto check_drag_start = [&](unsigned tab, int mode, int group, float origin_axis,
@@ -1240,16 +1249,18 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
                 if (it.selected)
                     open_idx = int(i);
 
+                const int stage_cols =
+                    !it.action && RailDesignState::is_customizable_tab(it.tab, 1)
+                        ? d.stage_sections.drawer_cols(it.tab)
+                        : ((it.tab == kRailTabExport || it.tab == kRailTabFx) ? 2 : 1);
                 const float target_content =
-                    it.action ? 0.f
-                    : (it.tab == kRailTabExport || it.tab == kRailTabFx) ? 770.f
-                                                                          : narrow_content_width;
+                    it.action ? 0.f : (stage_cols > 1 ? 770.f : narrow_content_width);
                 it.content_width =
                     it.action ? 0.f
                               : std::min(target_content, std::max(360.f, io.DisplaySize.x / s - 120.f));
                 measure_drawer(it.tab, it.content_width, true);
 
-                const bool wide = widths[it.tab] > 400.f;
+                const bool wide = target_content > 400.f;
                 auto& open_sp = d.open_spring[it.tab];
                 if (!open_sp.initialized)
                     open_sp.snap(0.f);
@@ -1539,10 +1550,19 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
                             std::max(1.f, pixel_h - (2.f * pad + header_block) * s);
                         float scroll_y = 0.f;
                         if (it.scroll) {
+                            // Start the scroll child 18 design px left of content_x so the 14x24
+                            // Kara left-gutter drag grip (-17 px) is never clipped while scrolling.
+                            const float gutter_px = 18.f * s;
+                            const ImVec2 cur_pos = ImGui::GetCursorScreenPos();
+                            ImGui::SetCursorScreenPos(ImVec2(cur_pos.x - gutter_px, cur_pos.y));
                             const float scroll_width =
-                                (it.content_width + scroll_gap) * s + style.ScrollbarSize;
+                                (it.content_width + scroll_gap) * s + gutter_px +
+                                style.ScrollbarSize;
                             ImGui::BeginChild("##drawer-scroll", ImVec2(scroll_width, body_height),
                                               ImGuiChildFlags_None, ImGuiWindowFlags_NoBackground);
+                            ImGui::SetCursorScreenPos(
+                                ImVec2(ImGui::GetCursorScreenPos().x + gutter_px,
+                                       ImGui::GetCursorScreenPos().y));
                         }
                         k::BeginRegion(ImGui::GetCursorScreenPos(), it.content_width);
                         draw_kara_drawer(state, tab);
@@ -1582,14 +1602,35 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
                                      t::U32(t::Mix(t::text_muted, t::text_primary, icon_lit)));
 
                 const ImRect hit(ImVec2(handle_x, a.y), ImVec2(handle_x + handle_w, b.y));
+                // Kara layout.js SPRING_MS (500 ms): hovering a closed Stage pill while dragging
+                // a section springs that drawer open to accept the drop.
+                if (d.stage_sections.drag.active && !it.action && !it.selected && !hidden &&
+                    RailDesignState::is_customizable_tab(tab, 1) && hit.Contains(io.MousePos)) {
+                    const ImDrawFlags pill_corners =
+                        edge == 0 ? ImDrawFlags_RoundCornersRight : ImDrawFlags_RoundCornersLeft;
+                    dl->AddRect(ImVec2(a.x + (edge == 0 ? 0.f : s), a.y + s),
+                                ImVec2(b.x - (edge == 0 ? s : 0.f), b.y - s),
+                                t::U32(t::accent_default), 30 * s, pill_corners,
+                                std::max(1.5f, 1.5f * s));
+                    if (d.stage_sections.drag.spring_tab != int(tab)) {
+                        d.stage_sections.drag.spring_tab = int(tab);
+                        d.stage_sections.drag.spring_since = now_sec;
+                    } else if (now_sec - d.stage_sections.drag.spring_since >= 0.50) {
+                        rail_selected_ = int(tab);
+                        rail_paths_open_ = false;
+                        d.stage_drawer_y_offset = 0.f;
+                        d.stage_sections.drag.spring_tab = -1;
+                    }
+                }
                 check_drag_start(tab, 1, edge, it.draw_y, hit,
-                                 !hidden && !it.selected && it.progress < 0.05f);
+                                 !hidden && !it.selected && it.progress < 0.05f &&
+                                     !d.stage_sections.drag.active);
                 ImGui::SetCursorScreenPos(hit.Min);
                 const bool clicked =
                     !hidden &&
                     ImGui::InvisibleButton("##rail-button", hit.GetSize(), ImGuiButtonFlags_None);
                 bool handle_dragged = false;
-                if (!hidden && it.selected && it.progress > 0.9f) {
+                if (!hidden && it.selected && it.progress > 0.9f && !d.stage_sections.drag.active) {
                     if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(0)) {
                         d.stage_drawer_y_offset = 0.f;
                         d.stage_anchor_y[edge] =
@@ -1740,27 +1781,29 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
     if (state.replay_lift_state != kEditorLiftIdle)
         draw_replay_lift_modal(state);
     draw_stage_bone_picker_popover(state);
-    if (rail_mode_ == 0 && !rail_picker_mode_) {
+    if (!rail_picker_mode_) {
+        auto& active_sec = d.sections_for(rail_mode_ == 1 ? 1 : 0);
         draw_kara_floating_sections(state, s, font_scale);
         draw_kara_section_context_menu();
         update_kara_section_drag(state, s, font_scale);
         for (std::size_t i = 0; i < RailDesignState::kKaraSectionCount; ++i) {
-            const ImVec4 fr = d.sections.float_rects[i];
+            const ImVec4 fr = active_sec.float_rects[i];
             if (fr.z > fr.x && fr.w > fr.y &&
                 io.MousePos.x >= fr.x && io.MousePos.x <= fr.z &&
                 io.MousePos.y >= fr.y && io.MousePos.y <= fr.w)
                 hovered_ui = true;
         }
     }
-    if (d.sections.dirty_save) {
+    if (d.sections.dirty_save || d.stage_sections.dirty_save) {
         save_layout();
         d.sections.dirty_save = false;
+        d.stage_sections.dirty_save = false;
     }
     if (!hovered_ui && !ImGui::IsAnyItemHovered() && !ImGui::IsAnyItemActive() &&
         !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId) && ImGui::IsMouseClicked(0) &&
         !sandbox_interaction_active() && !sandbox_pointer_consumed_ &&
         !ImGui::IsWindowHovered(ImGuiHoveredFlags_AnyWindow) && !d.drag.active &&
-        !d.sections.drag.active) {
+        !d.sections.drag.active && !d.stage_sections.drag.active) {
         if (rail_mode_ == 1) {
             if (rail_right_drawer_open())
                 rail_selected_ = -1;
@@ -1939,26 +1982,73 @@ void OverlayPanel::set_test_section_hover(int section_idx) noexcept {
     rail_design_->test_section_hover = section_idx;
 }
 
-void OverlayPanel::kara_section_float(int section_idx, float x, float y) {
+void OverlayPanel::kara_section_float(int section_idx, float x, float y, int mode) {
     if (!rail_design_)
         rail_design_ = std::make_shared<RailDesignState>();
-    rail_design_->sections.pop_out(section_idx, x, y);
+    const int m = mode >= 0 ? mode : (rail_mode_ == 1 ? 1 : 0);
+    rail_design_->sections_for(m).pop_out(section_idx, x, y);
 }
 
-void OverlayPanel::kara_section_set_collapsed(int section_idx, bool collapsed) {
+void OverlayPanel::kara_section_dock(int section_idx, unsigned tab, int col, int order, int mode) {
     if (!rail_design_)
         rail_design_ = std::make_shared<RailDesignState>();
-    rail_design_->sections.ensure_init();
-    if (section_idx >= 0 && std::size_t(section_idx) < RailDesignState::kKaraSectionCount) {
-        rail_design_->sections.collapsed[section_idx] = collapsed;
-        rail_design_->sections.dirty_measure = true;
+    const int m = mode >= 0 ? mode : (rail_mode_ == 1 ? 1 : 0);
+    rail_design_->sections_for(m).dock_at(section_idx, tab, col, order);
+}
+
+void OverlayPanel::kara_section_set_collapsed(int section_idx, bool collapsed, int mode) {
+    if (!rail_design_)
+        rail_design_ = std::make_shared<RailDesignState>();
+    const int m = mode >= 0 ? mode : (rail_mode_ == 1 ? 1 : 0);
+    auto& sec = rail_design_->sections_for(m);
+    sec.ensure_init();
+    if (RailDesignState::section_in_mode(section_idx, m)) {
+        sec.collapsed[section_idx] = collapsed;
+        sec.dirty_measure = true;
     }
 }
 
-void OverlayPanel::kara_section_reset() {
+void OverlayPanel::kara_section_reset(int mode) {
     if (!rail_design_)
         rail_design_ = std::make_shared<RailDesignState>();
-    rail_design_->sections.reset(true);
+    if (mode < 0)
+        rail_design_->reset_all_sections(true);
+    else
+        rail_design_->sections_for(mode).reset(true);
+}
+
+int OverlayPanel::kara_drawer_cols(unsigned tab, int mode) const noexcept {
+    if (!rail_design_)
+        return RailDesignState::tab_max_cols(tab, mode >= 0 ? mode : (rail_mode_ == 1 ? 1 : 0));
+    const int m = mode >= 0 ? mode : (rail_mode_ == 1 ? 1 : 0);
+    return rail_design_->sections_for(m).drawer_cols(tab);
+}
+
+bool OverlayPanel::kara_section_is_floating(int section_idx, int mode) const noexcept {
+    if (!rail_design_)
+        return false;
+    const int m = mode >= 0 ? mode : (rail_mode_ == 1 ? 1 : 0);
+    if (!RailDesignState::section_in_mode(section_idx, m))
+        return false;
+    return rail_design_->sections_for(m).floated[section_idx].active;
+}
+
+int OverlayPanel::kara_section_tab(int section_idx, int mode) const noexcept {
+    if (!rail_design_)
+        return -1;
+    const int m = mode >= 0 ? mode : (rail_mode_ == 1 ? 1 : 0);
+    if (!RailDesignState::section_in_mode(section_idx, m))
+        return -1;
+    return int(rail_design_->sections_for(m).dock[section_idx].tab);
+}
+
+int OverlayPanel::kara_section_col(int section_idx, int mode) const noexcept {
+    if (!rail_design_)
+        return -1;
+    const int m = mode >= 0 ? mode : (rail_mode_ == 1 ? 1 : 0);
+    if (!RailDesignState::section_in_mode(section_idx, m))
+        return -1;
+    return int(rail_design_->sections_for(m).dock[section_idx].col);
 }
 
 void OverlayPanel::draw_kara_floating_sections(const EditorSnapshot& state, float s,
@@ -1966,13 +2056,15 @@ void OverlayPanel::draw_kara_floating_sections(const EditorSnapshot& state, floa
     namespace k = rail_kit;
     namespace t = rail_theme;
     auto& d = *rail_design_;
-    auto& sec = d.sections;
+    const int layout_mode = rail_mode_ == 1 ? 1 : 0;
+    auto& sec = d.sections_for(layout_mode);
     auto& io = ImGui::GetIO();
     sec.float_rects.fill(ImVec4());
 
     std::vector<int> order;
     for (int i = 0; i < int(RailDesignState::kKaraSectionCount); ++i) {
-        if (sec.floated[i].active && !sec.hidden[i])
+        if (RailDesignState::section_in_mode(i, layout_mode) && sec.floated[i].active &&
+            !sec.hidden[i])
             order.push_back(i);
     }
     if (order.empty())
@@ -1983,6 +2075,7 @@ void OverlayPanel::draw_kara_floating_sections(const EditorSnapshot& state, floa
     const float pad = 20.f;
     const float content_w = 360.f;
     const float card_w = (content_w + 2.f * pad) * s;
+    const float min_y = layout_mode == 1 ? 16.f * s : 76.f * s;
     const ImGuiWindowFlags wflags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
                                     ImGuiWindowFlags_NoSavedSettings |
                                     ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollbar |
@@ -1991,7 +2084,7 @@ void OverlayPanel::draw_kara_floating_sections(const EditorSnapshot& state, floa
         auto& f = sec.floated[idx];
         // Clamp floating window position inside viewport cleanly.
         f.x = std::clamp(f.x, 12.f * s, std::max(12.f * s, io.DisplaySize.x - card_w - 12.f * s));
-        f.y = std::clamp(f.y, 76.f * s, std::max(76.f * s, io.DisplaySize.y - 96.f * s));
+        f.y = std::clamp(f.y, min_y, std::max(min_y, io.DisplaySize.y - 96.f * s));
 
         // Measure body height off-screen first so floating card hugs content cleanly.
         char mid[48];
@@ -2062,13 +2155,14 @@ void OverlayPanel::draw_kara_floating_sections(const EditorSnapshot& state, floa
 
 void OverlayPanel::draw_kara_section_context_menu() {
     namespace k = rail_kit;
-    auto& sec = rail_design_->sections;
+    auto& d = *rail_design_;
+    const int layout_mode = rail_mode_ == 1 ? 1 : 0;
+    auto& sec = d.sections_for(layout_mode);
     if (sec.open_context_popup) {
         ImGui::OpenPopup("##kara-section-ctx");
         sec.open_context_popup = false;
     }
-    if (sec.context_section < 0 ||
-        std::size_t(sec.context_section) >= RailDesignState::kKaraSectionCount)
+    if (!RailDesignState::section_in_mode(sec.context_section, layout_mode))
         return;
     const int idx = sec.context_section;
     const auto& meta = RailDesignState::kSectionMeta[idx];
@@ -2076,8 +2170,10 @@ void OverlayPanel::draw_kara_section_context_menu() {
     const bool is_collapsed = sec.collapsed[idx];
     ImGui::SetNextWindowPos(sec.context_pos, ImGuiCond_Appearing);
     if (k::BeginPopupMenu("##kara-section-ctx")) {
-        if (ImGui::MenuItem(is_collapsed ? "Expand section" : "Collapse section"))
+        if (ImGui::MenuItem(is_collapsed ? "Expand section" : "Collapse section")) {
             sec.toggle_collapse(idx);
+            d.sync_rig_pose_toggle(idx);
+        }
         if (is_float) {
             char ret_lbl[64];
             std::snprintf(ret_lbl, sizeof(ret_lbl), "Return to %s",
@@ -2088,20 +2184,55 @@ void OverlayPanel::draw_kara_section_context_menu() {
             if (ImGui::MenuItem("Pop out as floating panel")) {
                 const auto& io = ImGui::GetIO();
                 const float s = rail_layout_scale(io.DisplaySize, rail_display_dpi_);
+                const float min_y = layout_mode == 1 ? 16.f * s : 88.f * s;
                 sec.pop_out(idx, std::clamp(sec.context_pos.x + 24.f * s, 24.f * s,
-                                            io.DisplaySize.x - 420.f * s),
-                            std::clamp(sec.context_pos.y, 88.f * s, io.DisplaySize.y - 240.f * s));
+                                            std::max(24.f * s, io.DisplaySize.x - 420.f * s)),
+                            std::clamp(sec.context_pos.y, min_y,
+                                       std::max(min_y, io.DisplaySize.y - 240.f * s)));
+            }
+            std::vector<int> col_list;
+            sec.sections_in(sec.dock[idx].tab, sec.dock[idx].col, col_list);
+            const auto pos_it = std::find(col_list.begin(), col_list.end(), idx);
+            const int cur_i = pos_it == col_list.end() ? -1 : int(pos_it - col_list.begin());
+            if (ImGui::MenuItem("Move up", nullptr, false, cur_i > 0))
+                sec.move_in_column(idx, -1);
+            if (ImGui::MenuItem("Move down", nullptr, false,
+                                cur_i >= 0 && cur_i + 1 < int(col_list.size())))
+                sec.move_in_column(idx, 1);
+            if (RailDesignState::tab_max_cols(sec.dock[idx].tab, layout_mode) > 1) {
+                const int other_col = sec.dock[idx].col == 0 ? 1 : 0;
+                if (ImGui::MenuItem(other_col == 1 ? "Move to right column"
+                                                   : "Move to left column"))
+                    sec.dock_at(idx, sec.dock[idx].tab, other_col, 99);
             }
         }
         if (ImGui::BeginMenu("Move to")) {
-            for (unsigned t = 0; t < 5u; ++t) {
+            static constexpr unsigned kReplayTargets[5]{0u, 1u, 2u, 3u, 4u};
+            static constexpr unsigned kStageTargets[6]{6u, 10u, 11u, 8u, 7u, 4u};
+            const unsigned* targets = layout_mode == 1 ? kStageTargets : kReplayTargets;
+            const std::size_t n_targets = layout_mode == 1 ? std::size(kStageTargets)
+                                                           : std::size(kReplayTargets);
+            for (std::size_t ti = 0; ti < n_targets; ++ti) {
+                const unsigned t = targets[ti];
                 const bool here = !is_float && sec.dock[idx].tab == t;
                 if (ImGui::MenuItem(RailDesignState::customizable_tab_name(t), nullptr, here)) {
-                    const int col = (t == 3u || t == 4u) && sec.dock[idx].col == 1 ? 1 : 0;
+                    const int col = (RailDesignState::tab_max_cols(t, layout_mode) > 1 &&
+                                     sec.dock[idx].col == 1)
+                                        ? 1
+                                        : 0;
                     sec.dock_at(idx, t, col, 99);
+                    rail_selected_ = int(t);
+                    rail_paths_open_ = false;
                 }
             }
             ImGui::EndMenu();
+        }
+        if (!is_float && sec.dock[idx].tab != meta.home_tab) {
+            char ret_lbl[64];
+            std::snprintf(ret_lbl, sizeof(ret_lbl), "Return to %s",
+                          RailDesignState::customizable_tab_name(meta.home_tab));
+            if (ImGui::MenuItem(ret_lbl))
+                sec.return_home(idx);
         }
         ImGui::Separator();
         if (ImGui::MenuItem("Hide section"))
@@ -2118,12 +2249,14 @@ void OverlayPanel::update_kara_section_drag(const EditorSnapshot& state, float s
                                             float font_scale) {
     namespace k = rail_kit;
     namespace t = rail_theme;
-    auto& sec = rail_design_->sections;
+    auto& d = *rail_design_;
+    const int layout_mode = rail_mode_ == 1 ? 1 : 0;
+    auto& sec = d.sections_for(layout_mode);
     auto& drag = sec.drag;
     auto& io = ImGui::GetIO();
     if (!drag.pending && !drag.active)
         return;
-    if (drag.section < 0 || std::size_t(drag.section) >= RailDesignState::kKaraSectionCount) {
+    if (!RailDesignState::section_in_mode(drag.section, layout_mode)) {
         drag = {};
         return;
     }
@@ -2135,7 +2268,8 @@ void OverlayPanel::update_kara_section_drag(const EditorSnapshot& state, float s
     }
     if (!ImGui::IsMouseDown(0)) {
         if (drag.active) {
-            if (drag.has_target && drag.target_tab >= 0 && drag.target_tab < 5) {
+            if (drag.has_target && drag.target_tab >= 0 &&
+                RailDesignState::is_customizable_tab(unsigned(drag.target_tab), layout_mode)) {
                 sec.dock_at(drag.section, unsigned(drag.target_tab), drag.target_col,
                             drag.target_index);
             } else {
@@ -2150,6 +2284,7 @@ void OverlayPanel::update_kara_section_drag(const EditorSnapshot& state, float s
                 sec.open_context_popup = true;
             } else {
                 sec.toggle_collapse(drag.section);
+                d.sync_rig_pose_toggle(drag.section);
             }
         }
         drag = {};

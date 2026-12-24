@@ -1092,7 +1092,17 @@ SB_GET(int, sandbox_rig_page, rail_design_->sandbox.rig_page, 0)
 SB_GET(rig::ClothSettings, sandbox_cloth_shown, rail_design_->sandbox.cloth_edit.value, rig::ClothSettings{})
 SB_GET(int, sandbox_pose_section, rail_design_->sandbox.pose_section, -1)
 void OverlayPanel::set_sandbox_pose_section(int section) noexcept {
-    if (rail_design_) rail_design_->sandbox.pose_section = section;
+    if (!rail_design_)
+        return;
+    rail_design_->sandbox.pose_section = section;
+    auto& sec = rail_design_->stage_sections;
+    sec.ensure_init();
+    for (int k = 0; k < 7; ++k) {
+        const int ks = RailDesignState::rig_kara_section_for_pose(k);
+        if (ks >= 0 && !sec.floated[ks].active)
+            sec.collapsed[ks] = (k != section);
+    }
+    sec.dirty_measure = true;
 }
 SB_GET(int, sandbox_hand_side, rail_design_->sandbox.hand_side, 0)
 SB_GET(float, anim_chain_blend, rail_design_->sandbox.chain_blend, 0.0f)
@@ -1545,6 +1555,19 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
         if (io.MousePos.x >= rect.x - 8 * scale && io.MousePos.x <= rect.z + 8 * scale &&
             io.MousePos.y >= rect.y - 8 * scale && io.MousePos.y <= rect.w + 8 * scale)
             over_drawer = true;
+    }
+    {
+        const auto& active_sec = d.sections_for(rail_mode_ == 1 ? 1 : 0);
+        if (active_sec.drag.active)
+            over_drawer = true;
+        for (std::size_t i = 0; i < RailDesignState::kKaraSectionCount; ++i) {
+            const ImVec4 fr = active_sec.float_rects[i];
+            if (fr.z - fr.x <= .5f || fr.w - fr.y <= .5f)
+                continue;
+            if (io.MousePos.x >= fr.x - 4 * scale && io.MousePos.x <= fr.z + 4 * scale &&
+                io.MousePos.y >= fr.y - 4 * scale && io.MousePos.y <= fr.w + 4 * scale)
+                over_drawer = true;
+        }
     }
     if (io.MousePos.y < top)
         over_drawer = true;

@@ -8255,7 +8255,8 @@ void draw_fx_browser_rows(RailDesignState& d, SandboxUiState::FxBrowser& b,
 
 }
 
-void OverlayPanel::draw_stage_fx_browser_column(const EditorSnapshot& state, bool measuring) {
+void OverlayPanel::draw_stage_fx_browser_column(const EditorSnapshot& state, bool measuring,
+                                                bool show_title) {
     if (!rail_design_)
         return;
     auto& d = *rail_design_;
@@ -8264,10 +8265,12 @@ void OverlayPanel::draw_stage_fx_browser_column(const EditorSnapshot& state, boo
     if (!measuring && b.open)
         b.open = false;
 
-    k::SectionTitle("Stage FX",
-                    "Browse stock Deadlock particle effects. Hover a row to preview live in 3D; "
-                    "click to place at the playhead (Shift+click to stack).");
-    k::VGap(15);
+    if (show_title) {
+        k::SectionTitle("Stage FX",
+                        "Browse stock Deadlock particle effects. Hover a row to preview live in 3D; "
+                        "click to place at the playhead (Shift+click to stack).");
+        k::VGap(15);
+    }
 
     const px::ParticleCatalog& catalog = refresh_fx_browser_catalog(b, measuring, false);
 

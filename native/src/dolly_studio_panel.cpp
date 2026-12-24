@@ -898,7 +898,7 @@ bool fx_row_matches(const fx_filter::Item& item, int category, const char* query
 }
 }
 
-void OverlayPanel::draw_live_fx_filter(const EditorSnapshot& state, bool locked) {
+void OverlayPanel::draw_live_fx_filter(const EditorSnapshot& state, bool locked, bool show_title) {
     if (!rail_design_)
         return;
     auto& d = *rail_design_;
@@ -912,10 +912,12 @@ void OverlayPanel::draw_live_fx_filter(const EditorSnapshot& state, bool locked)
     const bool off = !fx.available() || locked || state.playing || view_only;
     const fx_filter::Item* solo = fx.solo_item();
 
-    k::SectionTitle("Live FX filter",
-                    "The effects that play right now. Hide the ones you do not want in the "
-                    "shot, or solo one.");
-    k::VGap(15);
+    if (show_title) {
+        k::SectionTitle("Live FX filter",
+                        "The effects that play right now. Hide the ones you do not want in the "
+                        "shot, or solo one.");
+        k::VGap(15);
+    }
 
     {
         const bool hide_all = fx.hide_all();

@@ -82,9 +82,14 @@ public:
     void set_test_killfeed_preview(bool on) noexcept;
     void set_test_viewport_pick(bool on) noexcept;
     void set_test_section_hover(int section_idx) noexcept;
-    void kara_section_float(int section_idx, float x, float y);
-    void kara_section_set_collapsed(int section_idx, bool collapsed);
-    void kara_section_reset();
+    void kara_section_float(int section_idx, float x, float y, int mode = -1);
+    void kara_section_dock(int section_idx, unsigned tab, int col, int order, int mode = -1);
+    void kara_section_set_collapsed(int section_idx, bool collapsed, int mode = -1);
+    void kara_section_reset(int mode = -1);
+    int kara_drawer_cols(unsigned tab, int mode = -1) const noexcept;
+    bool kara_section_is_floating(int section_idx, int mode = -1) const noexcept;
+    int kara_section_tab(int section_idx, int mode = -1) const noexcept;
+    int kara_section_col(int section_idx, int mode = -1) const noexcept;
     void cancel_position_graph() noexcept;
     void draw_rail(const EditorSnapshot& state, ImTextureID background = 0);
     void tick_collab_timeline(const EditorSnapshot& state, double now_seconds);
@@ -731,13 +736,19 @@ private:
     void draw_kara_section_card(const EditorSnapshot& state, int section_idx, bool floating,
                                 bool measuring, int tab_for_slot = -1, int col_for_slot = 0,
                                 int order_for_slot = 0);
+    void draw_stage_sandbox_section(const EditorSnapshot& state, int section_idx, bool floating,
+                                    bool measuring);
+    void draw_stage_rig_section(const EditorSnapshot& state, int section_idx, bool floating,
+                                bool measuring);
+    void draw_campaths_tab(const EditorSnapshot& state, bool measuring);
     void draw_kara_floating_sections(const EditorSnapshot& state, float scale, float font_scale);
     void draw_kara_section_context_menu();
     void update_kara_section_drag(const EditorSnapshot& state, float scale, float font_scale);
     void draw_rig_drawer(const EditorSnapshot& state, bool measuring, bool header = false);
     void draw_clip_popup(const EditorSnapshot& state);
     void draw_fx_browser(const EditorSnapshot& state);
-    void draw_stage_fx_browser_column(const EditorSnapshot& state, bool measuring);
+    void draw_stage_fx_browser_column(const EditorSnapshot& state, bool measuring,
+                                      bool show_title = true);
     ImVec4 clip_popup_rect_{};
     ImVec4 library_rect_{};
     // The docked transport height (screen px), whatever its drag offset.
@@ -1285,7 +1296,7 @@ private:
     void draw_studio_whisper(const EditorSnapshot& state);
     void draw_studio_palette(const EditorSnapshot& state);
     void draw_studio_settings(const EditorSnapshot& state);
-    void draw_live_fx_filter(const EditorSnapshot& state, bool locked);
+    void draw_live_fx_filter(const EditorSnapshot& state, bool locked, bool show_title = true);
     char fx_filter_query_[64]{};
     int fx_filter_category_ = 0;
     ImVec4 fx_filter_well_rect_{};
