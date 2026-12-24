@@ -7794,9 +7794,13 @@ void OverlayPanel::draw_kara_section_card(const EditorSnapshot& s, int section_i
         if (draw_kara_section_header(
                 d, sec, section_idx, "Debug view",
                 s.stage ? "Live rendering overlay for inspecting the stage; stays active during "
-                          "playback and export. Not saved in shots or settings."
+                          "playback and export. Visibility grid and Particle overlays make the "
+                          "game and exports very slow; Dolly pauses them while seeking. Not saved "
+                          "in shots or settings, and resets to Normal when the session ends."
                         : "Live rendering overlay for inspecting the replay; stays active during "
-                          "playback and export. Not saved in shots or settings.",
+                          "playback and export. Visibility grid and Particle overlays make the "
+                          "game and exports very slow; Dolly pauses them while seeking. Not saved "
+                          "in shots or settings, and resets to Normal when the session ends.",
                 nullptr, floating, measuring)) {
             k::VGap(15);
             static const char* const debug_views[kEditorDebugViewCount]{
