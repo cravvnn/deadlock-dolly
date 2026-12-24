@@ -1,0 +1,68 @@
+namespace dolly_media.video
+
+/// SHUTTER_SAMPLES lists how many pictures can be blended into a frame. One is no motion blur.
+pub const SHUTTER_SAMPLES: [u32; 5] = [1, 4, 8, 16, 32]
+
+/// SHUTTER_ANGLES lists how long the shutter can stay open, in degrees. 360 is the whole time of a frame.
+pub const SHUTTER_ANGLES: [u32; 3] = [90, 180, 360]
+
+/// MAX_ENGINE_FPS is the highest frame rate that the game can be asked for.
+pub const MAX_ENGINE_FPS: f64 = 3840.0
+
+/// MAX_MOVIE_FPS is the highest frame rate that the game's sound recorder accepts.
+pub const MAX_MOVIE_FPS: f64 = 10000.0
+
+/// ROUNDING is how far a rate can lie above its limit through rounding.
+priv const ROUNDING: f64 = 0.000001
+
+/// Shutter is the motion blur of a video.
+@derive(Copy, Eq)
+pub struct Shutter {
+    /// samples is how many pictures are blended into a frame.
+    pub samples: u32 = 1,
+    /// angle is how long the shutter stays open, in degrees.
+    pub angle: u32 = 180,
+}
+
+/// is_active says whether there is any motion blur.
+pub fn Shutter.is_active(shutter: Shutter) -> bool { shutter.samples > 1 }
+
+/// sub_steps returns how many pictures the game draws for a frame. Those taken while the shutter is closed are left out.
+pub fn Shutter.sub_steps(shutter: Shutter) -> u32 { if shutter.is_active() { shutter.samples * 360 / shutter.angle } else { 1 } }
+
+/// sharp_step returns the picture in the middle of the open time. Depth and the camera belong to it.
+pub fn Shutter.sharp_step(shutter: Shutter) -> u32 { if shutter.is_active() { shutter.samples / 2 } else { 0 } }
+
+/// engine_fps returns the frame rate that the game must reach at a speed above zero.
+pub fn Shutter.engine_fps(shutter: Shutter, fps: u32, speed: f64) -> f64 { fps.to_f64() * shutter.sub_steps().to_f64() / speed }
+
+/// check refuses values that are not offered.
+pub fn Shutter.check(shutter: Shutter) fails { VideoError } {
+    if !SHUTTER_SAMPLES.any({ samples => samples == shutter.samples }) { fail refused("Motion blur samples must be Off, 4, 8, 16 or 32.") }
+    if !SHUTTER_ANGLES.any({ angle => angle == shutter.angle }) { fail refused("Shutter angle must be 90, 180 or 360 degrees.") }
+}
+
+/// check_rate refuses motion blur that asks too much of the game. The speed is the slowest one in the video.
+pub fn Shutter.check_rate(shutter: Shutter, fps: u32, speed: f64) fails { VideoError } {
+    let engine = shutter.engine_fps(fps, speed)
+    if engine > MAX_ENGINE_FPS + ROUNDING { fail rate_error(engine, MAX_ENGINE_FPS) }
+    let movie = shutter.engine_fps(fps, 1.0)
+    if movie > MAX_MOVIE_FPS + ROUNDING { fail rate_error(movie, MAX_MOVIE_FPS) }
+}
+
+/// limited returns the motion blur with the most samples, up to its own, that the game can reach. An angle that is not offered gives none.
+pub fn Shutter.limited(shutter: Shutter, fps: u32, speed: f64) -> Shutter {
+    if !SHUTTER_ANGLES.any({ angle => angle == shutter.angle }) { return Shutter {} }
+    for samples in [32u32, 16, 8, 4] {
+        let candidate = Shutter { samples, angle: shutter.angle }
+        if samples <= shutter.samples && (try candidate.check_rate(fps, speed)).is_ok() { return candidate }
+    }
+    Shutter { samples: 1, angle: shutter.angle }
+}
+
+/// rate_error returns the error for a frame rate above a limit.
+priv fn rate_error(rate: f64, limit: f64) -> VideoError {
+    let rounded = std.f64.round_ties_even(if rate < 1.0e15 { rate } else { 1.0e15 }).to_u64()
+    let problem = "Motion blur asks the game for $rounded frames per second (limit ${limit.to_u64()})."
+    refused("$problem Lower the motion blur samples or the video FPS.")
+}

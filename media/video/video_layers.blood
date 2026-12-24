@@ -1,0 +1,23 @@
+namespace dolly_media.video
+
+/// VideoLayers selects parts of the picture that get videos of their own.
+@derive(Copy, Eq)
+pub struct VideoLayers {
+    /// world is the map without players and effects.
+    pub world: bool = false,
+    /// players is the players alone.
+    pub players: bool = false,
+    /// effects is the effects alone.
+    pub effects: bool = false,
+    /// sky is the sky alone.
+    pub sky: bool = false,
+}
+
+/// is_any says whether any layer is selected.
+pub fn VideoLayers.is_any(layers: VideoLayers) -> bool { layers.world || layers.players || layers.effects || layers.sky }
+
+/// names returns the folders of the selected layers.
+pub fn VideoLayers.names(layers: VideoLayers) -> Vec<str> {
+    let choices = [("world", layers.world), ("players", layers.players), ("effects", layers.effects), ("sky", layers.sky)]
+    [choice.0.clone() for choice in choices if choice.1]
+}

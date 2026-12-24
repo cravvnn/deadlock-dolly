@@ -1,0 +1,78 @@
+namespace dolly_media.video
+
+/// MAX_FILE_CHARACTERS is the longest path of a file that Windows accepts.
+priv const MAX_FILE_CHARACTERS: u64 = 259
+
+/// MAX_FOLDER_CHARACTERS is the longest path of a folder that Windows accepts.
+priv const MAX_FOLDER_CHARACTERS: u64 = 247
+
+/// TakeEntry is a file or a folder that a take can create.
+@derive(Eq)
+pub struct TakeEntry {
+    /// path is the path below the take's folder. It is empty for the folder itself.
+    pub path: str,
+    /// is_folder says whether it is a folder.
+    pub is_folder: bool,
+}
+
+/// folder_entry returns a folder of a take.
+priv fn folder_entry(path: str) -> TakeEntry { TakeEntry { path: path.clone(), is_folder: true } }
+
+/// file_entry returns a file of a take.
+priv fn file_entry(path: str) -> TakeEntry { TakeEntry { path: path.clone(), is_folder: false } }
+
+/// take_entries returns the folders of a take and the files with the longest paths in each of them. Numbers stand at their largest.
+pub fn VideoOptions.take_entries(options: VideoOptions) -> Vec<TakeEntry> {
+    // List the video's own files.
+    let name = options.path[name_start(options.path)..].clone()
+    let suffix = suffix_of(name)
+    let entries = [folder_entry(""), file_entry("$name.shot.json")]
+    if options.has_camera_track { entries.push(file_entry("$name.camera-track.json.pending-4294967295-18446744073709551615")) }
+
+    // List the depth files.
+    if options.has_depth {
+        for entry in [folder_entry("depth"), file_entry("depth/manifest.json.part"), file_entry("depth/preview_65535x65535.raw")] { entries.push(entry.clone()) }
+        if options.has_depth_exr { for entry in [folder_entry("depth/exr"), file_entry("depth/exr/00000000.exr.part")] { entries.push(entry.clone()) } }
+    }
+
+    // List the layers and the sound.
+    for layer in options.layers.names() {
+        entries.push(folder_entry(layer))
+        entries.push(file_entry("$layer/${layer}_white$suffix.shot.json"))
+        entries.push(file_entry("$layer/$layer.partial.mov"))
+        if layer == "players" { entries.push(file_entry("players/players.${"0".repeat(32)}.partial.mov")) }
+    }
+    if options.has_audio_folder {
+        entries.push(folder_entry("dolly-mux-xxxxxxxx"))
+        entries.push(file_entry("dolly-mux-xxxxxxxx/with_audio$suffix"))
+    }
+
+    // List the passes.
+    if options.passes.is_enabled {
+        for folder in ["aov", "aov/beauty_hdr", "aov/normal_depth", "aov/unshadowed", "aov/aov_multipart"] { entries.push(folder_entry(folder)) }
+        entries.push(file_entry("aov/aov_manifest.json.dolly_tmp"))
+        entries.push(file_entry("aov/beauty_hdr/frame_000001.exr.dolly_tmp"))
+        entries.push(file_entry("aov/normal_depth/.frame_000001.exr.000000000000.dolly_tmp"))
+        entries.push(file_entry("aov/unshadowed/unshadowed$suffix.shot.json"))
+        entries.push(file_entry("aov/aov_multipart/.frame_000001.exr.000000000000.dolly_tmp"))
+    }
+    entries
+}
+
+/// folder_limit returns the most characters that the path of the take's folder can have.
+pub fn VideoOptions.folder_limit(options: VideoOptions) -> u64 {
+    let limit = MAX_FOLDER_CHARACTERS
+    for entry in options.take_entries() {
+        let most = if entry.is_folder { MAX_FOLDER_CHARACTERS } else { MAX_FILE_CHARACTERS }
+        let below = if entry.path.is_empty() { 0 } else { character_count(entry.path) + 1 }
+        limit = std.num.min(limit, most.saturating_sub(below))
+    }
+    limit
+}
+
+/// check_folder_length refuses a take whose files would have paths that are too long for Windows.
+pub fn VideoOptions.check_folder_length(options: VideoOptions) fails { VideoError } {
+    let folder = options.take_folder()
+    let limit = options.folder_limit()
+    if character_count(folder) > limit { fail VideoError.TakeFolderTooLong { path: folder, limit } }
+}

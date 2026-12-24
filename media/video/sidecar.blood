@@ -1,0 +1,97 @@
+namespace dolly_media.video
+
+/// TakeRecords is what finish_records kept beside a video.
+@derive(Eq)
+pub struct TakeRecords {
+    /// timing is the file with the timing of the shot, if it was kept.
+    pub timing: Option<str> = .None,
+    /// project is the copy of the project, if one was written.
+    pub project: Option<str> = .None,
+    /// failed lists the files that could not be moved, removed or written. The video is fine without them.
+    pub failed: Vec<str> = [],
+}
+
+/// is_plain_file says whether a path is a file and not a link.
+priv fn is_plain_file(path: str) -> bool needs { std.sys.Fs } { if (try std.sys.Fs.stat(path)) is .Ok(stat) { stat.kind == .File } else { false } }
+
+/// adopt_record moves the timing file that the recorder wrote beside a video into the take's folder. A file that is already there stays.
+/// It says whether it moved the file.
+pub fn adopt_record(video: str, folder: str) -> bool needs { std.sys.Fs } fails { VideoError } {
+    // Never replace the folder's own file.
+    let record = "$video.shot.json"
+    let target = std.path.join(folder, "shot.json")
+    if !is_plain_file(record) || is_taken(target) { return false }
+    try { std.sys.Fs.rename(record, target)? } catch { std.sys.IoError { .. } => fail VideoError.File { path: record } }
+    true
+}
+
+/// finish_records cleans up the files beside a finished video. It removes the timing files, or moves them to a "metadata" folder.
+/// With the text of a project, it also writes a copy of the project. The folder is the take's own, if it has one.
+pub fn finish_records(video: str, take: Option<str>, keeps_timing: bool, project: Option<str>) -> TakeRecords needs { std.sys.Fs } {
+    // Find the folder and the name.
+    let folder = take ?? ""
+    let has_folder = !folder.is_empty() && is_folder(folder)
+    let root = if folder.is_empty() { folder_of(video) } else { folder }
+    let stem = safe_segment(without_suffix(video)[name_start(video)..], "take")
+    let metadata = std.path.join(root, "metadata")
+    let records = TakeRecords {}
+
+    // The first timing file is the one to keep.
+    let sources: Vec<str> = if has_folder { [std.path.join(root, "shot.json"), "$video.shot.json"] } else { ["$video.shot.json"] }
+    for source in sources {
+        let target = if keeps_timing && records.timing.is_none() { std.path.join(metadata, "${stem}_timing.json") } else { "" }
+        if records.settle(source, target) && !target.is_empty() { records.timing = .Some(target) }
+    }
+
+    // Each layer has its own timing file.
+    if has_folder {
+        for layer in ["world", "players", "effects", "sky"] {
+            let target = if keeps_timing { std.path.join(metadata, "${stem}_${layer}_timing.json") } else { "" }
+            let _ = records.settle(std.path.join(std.path.join(root, layer), "shot.json"), target)
+        }
+    }
+
+    // Write the project last.
+    if project is .Some(text) {
+        let path = std.path.join(if has_folder { std.path.join(root, "project") } else { root }, "${project_stem(stem)}.dolly.json")
+        if write_record(path, text) { records.project = .Some(path) } else { records.failed.push(path) }
+    }
+    records
+}
+
+/// settle moves a timing file, or removes it if the target is empty. It says whether it did.
+priv fn TakeRecords.settle(mut records: TakeRecords, source: str, target: str) -> bool needs { std.sys.Fs } {
+    // Leave out links and missing files.
+    if !is_plain_file(source) { return false }
+    let done = try {
+        if target.is_empty() { std.sys.Fs.remove(source)? } else {
+            std.sys.Fs.make_dir_all(folder_of(target))?
+            std.sys.Fs.rename(source, target)?
+        }
+        true
+    } catch { std.sys.IoError { .. } => false }
+
+    // Report the file that is still there.
+    if !done { records.failed.push(source.clone()) }
+    done
+}
+
+/// project_stem returns the name for a copy of the project, without the endings of projects.
+priv fn project_stem(stem: str) -> str {
+    let name = stem.clone()
+    for ending in [".dolly.json", ".json", ".dlypack"] {
+        if !std.text.ascii_lower_str(name).ends_with(ending) { continue }
+        name = std.text.trim_bytes(name[..name.len() - ending.len()], { b => b == ' ' || b == '.' })
+        if name.is_empty() { name = "shot" }
+    }
+    name
+}
+
+/// write_record writes a file in one step and creates its folder. It says whether it did.
+priv fn write_record(path: str, text: str) -> bool needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.make_dir_all(folder_of(path))?
+        std.sys.Fs.write_atomic(path, std.bytes.of_str(text))?
+        true
+    } catch { std.sys.IoError { .. } => false }
+}

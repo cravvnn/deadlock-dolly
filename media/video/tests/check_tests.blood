@@ -1,0 +1,160 @@
+namespace dolly_media.video
+
+/// sample returns options for a video in a folder that exists.
+priv fn sample() -> VideoOptions { VideoOptions { path: "/v/clip.mp4" } }
+
+/// ready returns options with FFmpeg and an NVIDIA card.
+priv fn ready() -> VideoOptions { VideoOptions { ffmpeg: .Some("/ffmpeg"), vendor: .Some(.Nvidia), ..sample() } }
+
+/// problem returns the sentence for options that are refused, or empty text.
+priv fn problem(options: VideoOptions) -> str needs { std.sys.Fs } {
+    let checked = try options.check(.None)
+    if checked is .Err(e) { e.message() } else { "" }
+}
+
+/// failure returns the error of a step that gives no value.
+priv fn failure(result: Result<(), VideoError>) -> Option<VideoError> { if result is .Err(e) { .Some(e.clone()) } else { .None } }
+
+/// expect_problem compares the sentence for options with the reference's.
+priv fn expect_problem(options: VideoOptions, sentence: str) needs { std.sys.Fs } { assert problem(options) == sentence }
+
+test "good options are settled" {
+    provide { std.sys.MemFs } {
+        // Plain options stay as they are.
+        std.sys.Fs.make_dir_all("/v")?
+        assert sample().check(.None)? == sample()
+        assert VideoOptions { fps: 600, ..ready() }.check(.None)?.recorded_codec() == .H264Nvenc
+        assert VideoOptions { path: "/v/clip.MOV", container: .Mov, ..ready() }.check(.None)?.container == .Mov
+        assert VideoOptions { path: "/v/clip.mkv", codec: .Lossless, ..ready() }.check(.None)?.container == .Mkv
+
+        // Depth, layers and passes need the full size.
+        let depth = VideoOptions { path: "/v/no/clip.mp4", has_depth: true, ..ready() }.check(.None)?
+        assert depth.is_full_resolution && depth.video_path() == "/v/no/clip/clip.mp4"
+        assert VideoOptions { layers: VideoLayers { players: true }, ..ready() }.check(.None)?.is_full_resolution
+        assert !VideoOptions { layers: VideoLayers { world: true }, ..ready() }.check(.None)?.is_full_resolution
+        let passes = PassNeeds { is_enabled: true, has_several: true, needs_depth: true, needs_processing: true }
+        let geometric = VideoOptions { passes, ..ready() }.check(.None)?
+        assert geometric.has_depth && geometric.has_depth_exr && geometric.is_full_resolution
+        let single = VideoOptions { passes, is_pass_take: true, ..ready() }.check(.None)?
+        assert !single.has_depth && single.video_path() == "/v/clip.mp4"
+        assert VideoOptions { shutter: Shutter { samples: 32, angle: 90 }, slowest_speed: 2.0, ..sample() }.check(.None)?.shutter.samples == 32
+    }
+}
+
+test "numbers that are not offered are refused" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/v")?
+        expect_problem(VideoOptions { fps: 50, ..sample() }, "Choose a video frame rate of 30, 60, 120, 300 or 600 FPS.")
+        expect_problem(VideoOptions { bitrate: 1, ..sample() }, "Choose a video bitrate of 10, 20, or 40 Mbps.")
+        expect_problem(VideoOptions { quality: 52, ..sample() }, "Choose a video quality between 0 and 51.")
+        expect_problem(VideoOptions { preset: 8, ..sample() }, "Choose a supported encoder preset.")
+        expect_problem(VideoOptions { max_frames: 65536, ..sample() }, "Video frame limit must be an integer between 0 and 65535.")
+        let speeds: Vec<f64> = [0.04, 4.1, std.f64.NAN]
+        for speed in speeds { expect_problem(VideoOptions { speed, ..sample() }, "Export speed must be between 0.05 and 4.") }
+    }
+}
+
+test "the output file must be new and have the right ending" {
+    provide { std.sys.MemFs } {
+        // Check the text of the path.
+        std.sys.Fs.make_dir_all("/v")?
+        expect_problem(VideoOptions { path: "/v/clip.mov", ..sample() }, "The output filename must end in .mp4.")
+        for path in ["/v/a\nb.mp4", "", "  "] { expect_problem(VideoOptions { path: path.clone(), ..sample() }, "Choose an output file without control characters.") }
+        expect_problem(VideoOptions { path: "/v/no/clip.mp4", ..sample() }, "Choose an existing output folder.")
+
+        // Check what is there.
+        std.sys.write_text("/v/clip.partial.mp4", "")?
+        let unfinished = "An unfinished take named clip.partial.mp4 is in the way. Rename or delete it, or choose a new filename."
+        expect_problem(sample(), unfinished)
+        std.sys.write_text("/v/clip.mp4", "")?
+        expect_problem(sample(), "That output file already exists. Choose a new filename.")
+        std.sys.Fs.make_dir_all("/v/b")?
+        let audio = VideoOptions { path: "/v/b.mp4", has_audio_folder: true, ..sample() }
+        expect_problem(audio, "A take folder with this name already exists. Choose a new filename.")
+    }
+}
+
+test "passes, depth and layers must go together" {
+    provide { std.sys.MemFs } {
+        // Check the passes.
+        std.sys.Fs.make_dir_all("/v")?
+        let piz = PassNeeds { is_enabled: true, has_several: true, needs_hdr: true, needs_processing: true, is_piz: true }
+        let piz_problem = "PIZ compression is only supported for standalone native Beauty HDR or World Normals EXR; choose ZIP16, ZIPS, or None for multi-pass AOVs."
+        expect_problem(VideoOptions { passes: piz, ..sample() }, piz_problem)
+        let several = PassNeeds { is_piz: false, ..piz }
+        let several_problem = "Multi-pass AOV exports need Fixed-step export so every pass stays aligned."
+        expect_problem(VideoOptions { passes: several, is_fixed_step: false, ..ready() }, several_problem)
+
+        // Check depth and layers.
+        let world = VideoLayers { world: true }
+        expect_problem(VideoOptions { has_depth_exr: true, ..sample() }, "Choose the depth master before adding its EXR sequence.")
+        let step_problem = "Layer exports need Fixed-step export so every take stays aligned."
+        expect_problem(VideoOptions { layers: world, is_fixed_step: false, ..sample() }, step_problem)
+        let depth_problem = "The depth master needs an FFmpeg encoder; choose Auto or a hardware encoder, or clear the depth master."
+        expect_problem(VideoOptions { has_depth: true, ..sample() }, depth_problem)
+        let layer_problem = "Layer exports need an FFmpeg encoder for the alpha matte; choose Auto or a hardware encoder."
+        expect_problem(VideoOptions { layers: world, ..sample() }, layer_problem)
+    }
+}
+
+test "motion blur must fit the rest" {
+    provide { std.sys.MemFs } {
+        // Check the values.
+        std.sys.Fs.make_dir_all("/v")?
+        let blurred = VideoOptions { shutter: Shutter { samples: 8 }, ..sample() }
+        expect_problem(VideoOptions { shutter: Shutter { samples: 5 }, ..sample() }, "Motion blur samples must be Off, 4, 8, 16 or 32.")
+        expect_problem(VideoOptions { shutter: Shutter { angle: 91 }, ..sample() }, "Shutter angle must be 90, 180 or 360 degrees.")
+        expect_problem(VideoOptions { slowest_speed: 17.0, ..sample() }, "The slowest export speed must be a number between 0 and 16.")
+
+        // Check the other settings.
+        expect_problem(VideoOptions { is_fixed_step: false, ..blurred.clone() }, "Motion blur requires fixed-step export.")
+        let players = VideoOptions { layers: VideoLayers { players: true }, ..blurred.clone() }
+        expect_problem(players, "Motion blur cannot be combined with the Players layer. Turn one of them off.")
+        let hdr = VideoOptions { passes: PassNeeds { is_enabled: true, needs_hdr: true }, ..blurred.clone() }
+        expect_problem(hdr, "Motion blur cannot be combined with HDR EXR AOVs yet. Turn one of them off.")
+
+        // Check the rates.
+        let engine = "Motion blur asks the game for 7680 frames per second (limit 3840). Lower the motion blur samples or the video FPS."
+        expect_problem(VideoOptions { fps: 120, shutter: Shutter { samples: 32 }, ..sample() }, engine)
+        let movie = "Motion blur asks the game for 15360 frames per second (limit 10000). Lower the motion blur samples or the video FPS."
+        expect_problem(VideoOptions { fps: 120, speed: 4.0, shutter: Shutter { samples: 32, angle: 90 }, ..sample() }, movie)
+    }
+}
+
+test "the encoder must be there" {
+    provide { std.sys.MemFs } {
+        // Check for FFmpeg.
+        std.sys.Fs.make_dir_all("/v")?
+        expect_problem(VideoOptions { codec: .H264Nvenc, ..sample() }, "Select an ffmpeg.exe for the chosen encoder.")
+        let fast = "Built-in Windows Media Foundation does not support 300 FPS H.264. Choose 30, 60, or 120 FPS, or install/select FFmpeg"
+        expect_problem(VideoOptions { fps: 300, ..sample() }, "$fast (included in the Windows release ZIP) for 300 FPS export.")
+
+        // Check FFmpeg's list.
+        let x264 = VideoOptions { codec: .Libx264, ..ready() }
+        assert (try x264.check(.Some(["h264_nvenc"]))) == .Err(VideoError.NoEncoder { name: "libx264" })
+        assert x264.check(.Some(["h264_nvenc", "libx264"]))? == x264
+        assert (try ready().check(.Some([]))) == .Err(VideoError.NoEncoder { name: "h264_nvenc" })
+        let lossless = VideoOptions { path: "/v/a.mkv", codec: .Lossless, ..ready() }
+        assert (try lossless.check(.Some(["lossless"]))) == .Err(VideoError.NoEncoder { name: "ffv1" })
+    }
+}
+
+test "a camera recording needs a limit and a new JSON file" {
+    provide { std.sys.MemFs } {
+        // A good one passes.
+        std.sys.Fs.make_dir_all("/v")?
+        let good = CameraExport { path: "/v/c.JSON", max_frames: 10 }
+        good.check()?
+
+        // Check the file and the numbers.
+        let refusals: Vec<(CameraExport, str)> = [
+            (CameraExport { path: "/no/c.json", ..good.clone() }, "Camera-only export requires normal speed, no media/layers, and a new JSON path."),
+            (CameraExport { path: "/v", ..good.clone() }, "Camera-only export requires normal speed, no media/layers, and a new JSON path."),
+            (CameraExport { fps: 50, ..good.clone() }, "Choose a video frame rate of 30, 60, 120, 300 or 600 FPS."),
+            (CameraExport { max_frames: 65536, ..good.clone() }, "Video frame limit must be an integer between 0 and 65535."),
+            (CameraExport { max_frames: 0, ..good.clone() }, "Camera-only capture requires a bounded fixed-step camera shot and .json output"),
+            (CameraExport { path: "/v/c.mp4", ..good.clone() }, "Camera-only capture requires a bounded fixed-step camera shot and .json output"),
+        ]
+        for (export, sentence) in refusals { assert failure(try export.check()) == .Some(refused(sentence)) }
+    }
+}

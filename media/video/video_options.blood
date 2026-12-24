@@ -1,0 +1,98 @@
+namespace dolly_media.video
+
+/// PassNeeds is what the project's choice of EXR passes asks of the video. The project's own type answers these questions.
+@derive(Copy, Eq)
+pub struct PassNeeds {
+    /// is_enabled says whether there is any pass.
+    pub is_enabled: bool = false,
+    /// has_several says whether a pass needs a recording besides the main picture.
+    pub has_several: bool = false,
+    /// needs_hdr says whether a pass reads the picture before tone mapping.
+    pub needs_hdr: bool = false,
+    /// needs_depth says whether a pass is made from depth.
+    pub needs_depth: bool = false,
+    /// needs_processing says whether Dolly itself writes or reads EXR files.
+    pub needs_processing: bool = false,
+    /// is_piz says whether the files use PIZ compression.
+    pub is_piz: bool = false,
+}
+
+/// VideoOptions is what the user asks of a video.
+@derive(Eq)
+pub struct VideoOptions {
+    /// path is the full path of the video.
+    pub path: str,
+    /// fps is the frame rate: 30, 60, 120, 300 or 600.
+    pub fps: u32 = 60,
+    /// bitrate is the number of bits in a second: 10, 20 or 40 million.
+    pub bitrate: u32 = 20000000,
+    /// codec is the choice in the list of codecs.
+    pub codec: VideoCodec = .Auto,
+    /// container is the kind of file. Some codecs allow only one kind.
+    pub container: VideoContainer = .Mp4,
+    /// quality is the encoder's quality number, from 0 to 51. Zero uses the bitrate.
+    pub quality: u32 = 0,
+    /// preset is the encoder's speed number, from 0 to 7. Zero is the encoder's own choice.
+    pub preset: u32 = 0,
+    /// ffmpeg is the FFmpeg program, if there is one.
+    pub ffmpeg: Option<str> = .None,
+    /// vendor is the maker of the graphics card, if a test showed that its encoder works. Auto uses it.
+    pub vendor: Option<GpuVendor> = .None,
+    /// is_fixed_step renders every frame, however long it takes.
+    pub is_fixed_step: bool = true,
+    /// speed is the replay speed in the video, from 0.05 to 4.
+    pub speed: f64 = 1.0,
+    /// slowest_speed is the lowest speed of a speed curve, up to 16. Zero means that the speed never changes.
+    pub slowest_speed: f64 = 0.0,
+    /// shutter is the motion blur.
+    pub shutter: Shutter = Shutter {},
+    /// has_depth also writes a depth video.
+    pub has_depth: bool = false,
+    /// has_depth_exr also writes a file with exact distances for every frame.
+    pub has_depth_exr: bool = false,
+    /// layers selects the parts of the picture with videos of their own.
+    pub layers: VideoLayers = VideoLayers {},
+    /// passes is what the EXR passes need.
+    pub passes: PassNeeds = PassNeeds {},
+    /// is_pass_take says whether this recording is one pass of a larger take, which already has a folder.
+    pub is_pass_take: bool = false,
+    /// is_full_resolution renders at the full size of the window.
+    pub is_full_resolution: bool = false,
+    /// has_audio_folder puts the video and its sound files in a folder.
+    pub has_audio_folder: bool = false,
+    /// has_camera_track also writes the camera of every frame.
+    pub has_camera_track: bool = false,
+    /// max_frames ends the recording after a number of frames, up to 65535. Zero sets no limit.
+    pub max_frames: u32 = 0,
+}
+
+/// recorded_codec returns the codec that the recorder uses. Without FFmpeg, that is the writer of Windows.
+pub fn VideoOptions.recorded_codec(options: VideoOptions) -> VideoCodec {
+    if options.ffmpeg.is_none() { return .Builtin }
+    if options.codec != .Auto { return options.codec }
+    if options.vendor is .Some(vendor) { vendor.codec() } else { .H264Mf }
+}
+
+/// codec_label returns the name of the codec to show during the recording. For Auto, it says what Auto chose.
+pub fn VideoOptions.codec_label(options: VideoOptions) -> str {
+    if options.codec == .Auto { "Auto → ${options.recorded_codec().label()}" } else { options.codec.label() }
+}
+
+/// needs_folder says whether the take has several files, which go in a folder named after the video.
+pub fn VideoOptions.needs_folder(options: VideoOptions) -> bool {
+    options.has_depth || options.layers.is_any() || options.has_audio_folder || (options.passes.is_enabled && !options.is_pass_take)
+}
+
+/// take_folder returns the folder of a take with several files.
+pub fn VideoOptions.take_folder(options: VideoOptions) -> str { without_suffix(options.path) }
+
+/// video_path returns where the recorder writes the video.
+pub fn VideoOptions.video_path(options: VideoOptions) -> str {
+    if options.needs_folder() { std.path.join(options.take_folder(), options.path[name_start(options.path)..].clone()) } else { options.path.clone() }
+}
+
+/// frame_count returns the most frames that a video of a length can have. The recorder can add one at each end.
+pub fn VideoOptions.frame_count(options: VideoOptions, seconds: f64) -> u64 {
+    let frames = std.f64.ceil(seconds * options.fps.to_f64() - 0.000001)
+    if frames > 0.0 { frames.to_u64() + 2 } else { 2 }
+}

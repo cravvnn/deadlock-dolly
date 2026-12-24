@@ -1,0 +1,65 @@
+namespace dolly_media.video
+
+test "codecs keep their names and numbers" {
+    // The numbers go to the recorder.
+    let numbers: Vec<u32> = [codec.number() for codec in video_codecs()]
+    assert numbers == [0, 1, 2, 6, 7, 8, 9, 3, 4, 5, 10, 0]
+    let keys: Vec<str> = [codec.key() for codec in video_codecs()]
+    assert std.text.join(keys, " ") == "auto h264_nvenc hevc_nvenc h264_qsv hevc_qsv h264_amf hevc_amf h264_mf libx264 libx265 lossless builtin"
+
+    // Both names lead back to the codec.
+    for codec in video_codecs() { assert VideoCodec.from_key(codec.key()) == .Some(codec) && VideoCodec.from_label(codec.label()) == .Some(codec) }
+    assert VideoCodec.from_label("Intel HEVC (Quick Sync)") == .Some(.HevcQsv) && VideoCodec.from_key("ffv1").is_none()
+    assert VideoCodec.Lossless.encoder_name() == "ffv1" && VideoCodec.Libx264.preview_encoder() == "libopenh264"
+    assert VideoCodec.Libx265.preview_encoder() == "hevc_mf" && VideoCodec.Builtin.preview_encoder() == "h264_mf"
+}
+
+test "the maker of a card comes from its id and then from its name" {
+    let cases: Vec<(str, str, Option<GpuVendor>)> = [
+        ("PCI\\VEN_10DE&DEV_1", "x", .Some(.Nvidia)), ("", "AMD Radeon RX", .Some(.Amd)), ("PCI\\VEN_8086", "NVIDIA", .Some(.Intel)),
+        ("PCI\\VEN_ABCD", "GeForce RTX 9", .Some(.Nvidia)), ("", "Intel(R) UHD Graphics", .Some(.Intel)), ("", "Microsoft Basic", .None),
+        ("VEN_1022", "", .Some(.Amd)), ("", "Arc A770", .Some(.Intel)),
+    ]
+    for (id, name, vendor) in cases { assert GpuVendor.find(id, name) == vendor }
+    assert GpuVendor.preferred([.Intel, .Amd]) == .Some(.Amd) && GpuVendor.preferred([]).is_none()
+}
+
+test "auto follows the card and FFmpeg" {
+    let plain = VideoOptions { path: "/v/a.mp4" }
+    let ready = VideoOptions { ffmpeg: .Some("/ffmpeg"), ..plain.clone() }
+    assert plain.recorded_codec() == .Builtin && ready.recorded_codec() == .H264Mf
+    assert VideoOptions { vendor: .Some(.Amd), ..ready.clone() }.recorded_codec() == .H264Amf
+    assert VideoOptions { codec: .HevcQsv, vendor: .Some(.Amd), ..ready.clone() }.recorded_codec() == .HevcQsv
+    assert plain.codec_label() == "Auto → Built-in Windows Media Foundation"
+    assert VideoOptions { codec: .Lossless, ..ready }.codec_label() == "Lossless FFV1 (.mkv)"
+}
+
+test "some codecs choose the kind of file" {
+    assert VideoContainer.resolve(.Lossless, .Mov, true) == .Mkv && VideoContainer.resolve(.Builtin, .Mov, true) == .Mp4
+    assert VideoContainer.resolve(.Auto, .Mov, false) == .Mp4 && VideoContainer.resolve(.Auto, .Mov, true) == .Mov
+    assert VideoContainer.resolve(.H264Nvenc, .Mkv, false) == .Mkv
+    for container in VIDEO_CONTAINERS { assert VideoContainer.from_key(container.key()) == .Some(container) }
+    assert VideoContainer.from_key("avi").is_none() && VideoContainer.Mov.label() == "QuickTime movie (MOV)"
+}
+
+test "only video encoders are read from FFmpeg's list" {
+    let output = "Encoders:\n V..... = Video\n ------\n V....D h264_nvenc           NVIDIA NVENC\n A....D aac                  AAC\n V....D ffv1  FFmpeg video\r\n V\n"
+    assert read_encoders(output) == ["=", "h264_nvenc", "ffv1"]
+    let probe = std.text.join(probe_command("ff", .Lossless), " ")
+    assert probe == "ff -hide_banner -loglevel error -f lavfi -i color=s=256x144 -frames:v 1 -c:v ffv1 -f null -"
+}
+
+test "motion blur follows the reference" {
+    // Rows hold the frame rate, the speed, the samples, the angle, the samples that fit, and the rate before that.
+    let cases: Vec<(u32, f64, u32, u32, u32, f64)> = [
+        (60, 1.0, 8, 180, 8, 960.0), (120, 4.0, 32, 90, 16, 3840.0), (60, 2.0, 32, 90, 32, 3840.0), (600, 1.0, 32, 360, 4, 19200.0),
+        (60, 0.05, 4, 360, 1, 4800.0),
+    ]
+    for (fps, speed, samples, angle, fitting, rate) in cases {
+        let shutter = Shutter { samples, angle }
+        assert shutter.limited(fps, speed) == Shutter { samples: fitting, angle }
+        assert shutter.engine_fps(fps, speed) == rate
+    }
+    assert Shutter { samples: 8 }.sharp_step() == 4 && Shutter {}.sub_steps() == 1 && Shutter {}.sharp_step() == 0
+    assert Shutter { samples: 32 }.limited(60, 0.0) == Shutter {} && Shutter { samples: 8, angle: 0 }.limited(60, 1.0) == Shutter {}
+}

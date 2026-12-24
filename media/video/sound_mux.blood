@@ -1,0 +1,117 @@
+namespace dolly_media.video
+
+/// STEREO is the FFmpeg filter that brings sound to one format before mixing.
+priv const STEREO: str = "aresample=48000,aformat=channel_layouts=stereo"
+
+/// SoundTrack is the music or speech of an animation. A muted track has no place in a video.
+@derive(Eq)
+pub struct SoundTrack {
+    /// path is the sound file.
+    pub path: str,
+    /// offset is when the sound starts in the video, in seconds. A negative number skips the start of the sound.
+    pub offset: f64 = 0.0,
+    /// gain is how much louder the sound gets, in decibels.
+    pub gain: f64 = 0.0,
+}
+
+/// takes_sound says whether a kind of file can get a sound track, judged by its ending.
+pub fn takes_sound(video: str) -> bool { VIDEO_CONTAINERS.any({ container => ".${container.key()}" == std.text.lower(suffix_of(video)) }) }
+
+/// sound_target returns the file that FFmpeg writes. It lies beside the video, so that it can replace the video in one step.
+pub fn sound_target(video: str, process_id: u64) -> str {
+    let start = name_start(video)
+    let stem = without_suffix(video)
+    "${video[..start]}.${stem[start..]}.anim-audio-$process_id${suffix_of(video)}"
+}
+
+/// command returns the FFmpeg command that adds the track to a video. The picture stays as it is. The track is mixed with the video's
+/// first sound track, if there is one, and the other sound tracks stay. A known length in seconds keeps a silent end.
+pub fn SoundTrack.command(track: SoundTrack, ffmpeg: str, video: str, target: str, duration: Option<f64>, audio_streams: u64) -> Vec<str> {
+    // Name the inputs.
+    let command: Vec<str> = [ffmpeg.clone(), "-hide_banner", "-nostdin", "-loglevel", "error", "-y", "-i", video.clone()]
+    if track.offset < 0.0 { add_words(mut command, ["-ss", fixed(-track.offset, 3)]) }
+    add_words(mut command, ["-i", track.path.clone()])
+
+    // Shift the track and change its volume.
+    let chain = STEREO.clone()
+    let delay = std.f64.round_ties_even(track.offset * 1000.0)
+    if delay > 0.0 { chain.push(",adelay=${delay.to_u64()}:all=1") }
+    if track.gain != 0.0 { chain.push(",volume=${fixed(track.gain, 1)}dB") }
+    if audio_streams == 0 && duration.is_some() { chain.push(",apad") }
+
+    // Mix it with the game's sound.
+    let mix = "[game][anim]amix=inputs=2:duration=first:dropout_transition=0:normalize=0[aout]"
+    let graph = if audio_streams == 0 { "[1:a:0]$chain[aout]" } else { "[1:a:0]$chain[anim];[0:a:0]$STEREO[game];$mix" }
+    add_words(mut command, ["-filter_complex", graph, "-map", "0:v:0", "-map", "[aout]"])
+    for i in 1..audio_streams { add_words(mut command, ["-map", "0:a:$i"]) }
+
+    // Encode only the mixed track.
+    let track_mark = if audio_streams > 1 { ":0" } else { "" }
+    add_words(mut command, ["-c:v", "copy", "-c:a$track_mark", "aac", "-b:a$track_mark", "256k"])
+    for i in 1..audio_streams { add_words(mut command, ["-c:a:$i", "copy"]) }
+    if audio_streams == 0 { if duration is .Some(seconds) { add_words(mut command, ["-t", fixed(seconds, 3)]) } else { command.push("-shortest") } }
+    command.push(target.clone())
+    command
+}
+
+/// inspect_command returns the FFmpeg command that describes a file. It always ends with an error, because it names no output.
+pub fn inspect_command(ffmpeg: str, video: str) -> Vec<str> { [ffmpeg.clone(), "-hide_banner", "-nostdin", "-i", video.clone()] }
+
+/// count_audio_streams returns the number of sound tracks in the description that FFmpeg wrote.
+pub fn count_audio_streams(output: str) -> u64 {
+    let count: u64 = 0
+    for line in output.lines() { if is_audio_line(line) { count += 1 } }
+    count
+}
+
+/// is_audio_line says whether a line describes a sound track, such as "Stream #0:1[0x2](und): Audio: aac".
+priv fn is_audio_line(line: str) -> bool {
+    // Read the number of the track.
+    let text = std.text.trim_start(line)
+    let start = "Stream #0:".len()
+    if !text.starts_with("Stream #0:") { return false }
+    let at = std.text.skip_bytes(text, start, { b => std.text.is_ascii_digit(b) })
+    if at == start { return false }
+
+    // Skip its id and its language.
+    for (open, close) in [("[", "]"), ("(", ")")] { if text[at..].starts_with(open) { at = (std.text.find_from(text, close, at) ?? text.len() - 1) + 1 } }
+    text[at..].starts_with(": Audio:")
+}
+
+/// sound_timeout returns how many seconds FFmpeg gets for a video of a length.
+pub fn sound_timeout(duration: Option<f64>) -> f64 { longer(120.0, 2.0 * (duration ?? 0.0)) }
+
+/// finish_sound replaces the video with FFmpeg's result. After any failure, the video is as it was and the result is removed if possible.
+pub fn finish_sound(exit_code: i64, errors: str, target: str, video: str) needs { std.sys.Fs } fails { VideoError } {
+    // Remove a result that is not usable.
+    if !has_content(exit_code, target) {
+        let _ = try std.sys.Fs.remove(target)
+        fail VideoError.EncodeFailed { detail: last_line(errors) }
+    }
+
+    // Replace the video in one step.
+    if (try std.sys.Fs.rename(target, video)).is_ok() { return }
+    let _ = try std.sys.Fs.remove(target)
+    fail VideoError.File { path: video.clone() }
+}
+
+/// has_content says whether FFmpeg ended well and wrote something.
+priv fn has_content(exit_code: i64, target: str) -> bool needs { std.sys.Fs } {
+    if exit_code != 0 { return false }
+    if (try std.sys.Fs.stat(target)) is .Ok(stat) { stat.kind == .File && stat.len > 0 } else { false }
+}
+
+/// last_line returns the last line that a program wrote.
+priv fn last_line(output: str) -> str {
+    let lines = std.text.trim(output).lines()
+    if lines.is_empty() { "unknown error" } else { lines[lines.len() - 1].clone() }
+}
+
+/// longer returns the longer of two times.
+priv fn longer(a: f64, b: f64) -> f64 { if b > a { b } else { a } }
+
+/// fixed writes a number with a fixed number of decimals.
+priv fn fixed(value: f64, decimals: u64) -> str { std.text.fmt_f64_fixed_ties_even(value, decimals) }
+
+/// add_words adds arguments to a command.
+priv fn add_words(mut command: Vec<str>, words: [str]) { for word in words { command.push(word.clone()) } }
