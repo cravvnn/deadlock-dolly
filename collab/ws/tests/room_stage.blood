@@ -1,0 +1,59 @@
+namespace dolly_collab
+
+/// RoomStage is a room with a clock and the results of its last call.
+priv struct RoomStage {
+    /// room is the room under test.
+    room: ServerRoom,
+    /// now is the time.
+    now: Moment,
+}
+
+/// new_stage returns a room that nobody has created yet.
+priv fn new_stage(limits: RoomLimits) -> RoomStage {
+    RoomStage { room: ServerRoom.new("ABC234", limits), now: Moment { seconds: 100.0, wall_ms: 1_000_000 } }
+}
+
+/// results returns the effects of the room as text: the receivers and the message, or close with the connection, the status and the reason.
+priv fn results(mut stage: RoomStage) -> Vec<str> {
+    let rows: Vec<str> = []
+    for effect in stage.room.take_effects() {
+        match effect {
+            .Send { connections, text } => rows.push("${std.text.join(["$id" for id in connections], ",")} $text"),
+            .Close { connection, code, reason } => rows.push("close $connection ${code.number()} $reason"),
+        }
+    }
+    rows
+}
+
+/// say sends a message to the room and returns the results.
+priv fn say(mut stage: RoomStage, connection: u64, text: str) -> Vec<str> {
+    stage.room.receive(connection, text, FakeHasher {}, stage.now)
+    results(mut stage)
+}
+
+/// enter adds a connection that says hello with more members, given as JSON with a comma before each.
+priv fn enter(mut stage: RoomStage, connection: u64, members: str) -> Vec<str> {
+    let entropy: Vec<u8> = [connection.to_u8() for _ in 0..SALT_BYTES]
+    stage.room.add(connection, entropy, stage.now)
+    say(mut stage, connection, "{\"t\":\"hello\"$members}")
+}
+
+/// wait moves both clocks and does what is due.
+priv fn wait(mut stage: RoomStage, ms: u64) -> Vec<str> {
+    stage.now = Moment { seconds: stage.now.seconds + ms.to_f64() / 1000.0, wall_ms: stage.now.wall_ms + ms }
+    stage.room.tick(stage.now)
+    results(mut stage)
+}
+
+/// two_in_stage returns a room with a host on connection 1 and an editor on connection 2.
+priv fn two_in_stage(limits: RoomLimits) -> RoomStage {
+    let stage = new_stage(limits)
+    let _ = enter(mut stage, 1, ",\"name\":\"Ann\",\"create\":true")
+    let _ = enter(mut stage, 2, ",\"name\":\"Bob\"")
+    stage
+}
+
+/// edit_text returns an op message with one write.
+priv fn edit_text(peer_id: u64, ts_ms: u64, key: str, value: str) -> str {
+    "{\"t\":\"op\",\"ops\":[{\"key\":${quoted(key)},\"hlc\":[$ts_ms,0,$peer_id],\"value\":$value}]}"
+}

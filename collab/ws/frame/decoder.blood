@@ -1,0 +1,72 @@
+namespace dolly_collab
+
+/// FrameError reports bytes that break the framing rules.
+@derive(Eq, Show)
+pub struct FrameError {
+    /// code is the status with which to close the connection.
+    pub code: CloseCode,
+    /// message explains the failure to a person.
+    pub message: str,
+}
+
+/// broken_frame returns the error for a frame that breaks the protocol.
+priv fn broken_frame(message: str) -> FrameError { FrameError { code: .ProtocolError, message: message.clone() } }
+
+/// unknown_opcode returns the error for a frame with a reserved opcode.
+priv fn unknown_opcode(number: u8) -> FrameError { broken_frame("unknown opcode 0x${std.text.from_scalar(std.enc.hex_digit_lower(number.to_u64()).to_u32())}") }
+
+/// FrameDecoder cuts a stream of bytes into frames.
+/// It checks the header of a frame before it waits for the payload, so it never holds much more than one frame of the largest size.
+pub struct FrameDecoder {
+    /// max_bytes is the largest payload.
+    priv max_bytes: u64,
+    /// is_masked says that every frame must be masked, as those of a client are, or that none may be.
+    priv is_masked: bool,
+    /// buffer holds the bytes that have arrived.
+    priv buffer: Vec<u8>,
+    /// at is the position of the next frame in the buffer.
+    priv at: u64,
+}
+
+/// new returns a decoder for the frames of a client, which are masked, or for those of a server.
+pub fn FrameDecoder.new(max_bytes: u64, is_masked: bool) -> FrameDecoder { FrameDecoder { max_bytes, is_masked, buffer: [], at: 0 } }
+
+/// feed adds bytes that have arrived.
+pub fn FrameDecoder.feed(mut decoder: FrameDecoder, bytes: [u8]) {
+    decoder.buffer.drop_front(decoder.at)
+    decoder.at = 0
+    decoder.buffer.push_bytes(bytes)
+}
+
+/// next returns the next complete frame, or none until more bytes arrive. No frame follows a failure.
+pub fn FrameDecoder.next(mut decoder: FrameDecoder) -> Option<Frame> fails { FrameError } {
+    // The first two bytes say what follows.
+    let bytes: [u8] = decoder.buffer.view_of()[decoder.at..]
+    if bytes.len() < 2 { return .None }
+    if bytes[0] & 0x70 != 0 { fail broken_frame("reserved bits set without an extension") }
+    let .Some(opcode) = Opcode.from_number(bytes[0] & 0x0f) else { fail unknown_opcode(bytes[0] & 0x0f) }
+    if (bytes[1] & 0x80 != 0) != decoder.is_masked {
+        fail broken_frame(if decoder.is_masked { "client frames must be masked" } else { "server frames must not be masked" })
+    }
+
+    // Read a long length, whose first bit must be zero.
+    let short = (bytes[1] & 0x7f).to_u64()
+    let start: u64 = if short == 127 { 10 } else if short == 126 { 4 } else { 2 }
+    if bytes.len() < start { return .None }
+    if short == 127 && bytes[2] & 0x80 != 0 { fail broken_frame("frame length has the high bit set") }
+    let length = if short < 126 { short } else { 0 }
+    for index in 2..start { length = length << 8 | bytes[index].to_u64() }
+
+    // Refuse the frame before its payload arrives.
+    let is_final = bytes[0] & 0x80 != 0
+    if opcode.is_control() && (length > 125 || !is_final) { fail broken_frame("control frames must be short and unfragmented") }
+    if length > decoder.max_bytes { fail FrameError { code: .TooBig, message: "frame of $length bytes exceeds ${decoder.max_bytes}" } }
+
+    // Copy the payload once all of it is here.
+    let body = if decoder.is_masked { start + MASK_BYTES } else { start }
+    if bytes.len() < body + length { return .None }
+    let payload = bytes[body..body + length].to_vec()
+    if decoder.is_masked { apply_mask(mut payload, 0, [bytes[start], bytes[start + 1], bytes[start + 2], bytes[start + 3]]) }
+    decoder.at = decoder.at + body + length
+    .Some(Frame { opcode, payload: move payload, is_final })
+}

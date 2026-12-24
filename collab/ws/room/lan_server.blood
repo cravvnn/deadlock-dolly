@@ -1,0 +1,286 @@
+namespace dolly_collab
+
+/// HANDSHAKE_TIMEOUT_S is how long a connection may take to ask for a web socket.
+priv const HANDSHAKE_TIMEOUT_S: f64 = 10.0
+
+/// FAREWELL_TIMEOUT_S is how long the server waits for the answer to a goodbye.
+priv const FAREWELL_TIMEOUT_S: f64 = 1.0
+
+/// SPARE_CONNECTIONS is the number of connections that a room accepts beyond its peers, so that a full room can say so.
+priv const SPARE_CONNECTIONS: u64 = 4
+
+/// MAX_UNSENT is the number of writes that may wait for one connection before the server takes its peer for dead.
+pub const MAX_UNSENT: u64 = 2048
+
+/// ServerEffect is something that the caller does with the connections of a server.
+@derive(Eq, Show)
+pub enum ServerEffect {
+    /// Write sends the same bytes on every listed connection. The caller reports written once for each.
+    Write {
+        /// connections holds the receivers.
+        connections: Vec<u64>,
+        /// bytes is what to send.
+        bytes: Vec<u8>,
+    },
+    /// Hangup closes a connection after the bytes before it are out.
+    Hangup {
+        /// connection is the connection.
+        connection: u64,
+    },
+    /// Abort closes a connection at once and drops the bytes that wait for it.
+    Abort {
+        /// connection is the connection.
+        connection: u64,
+    },
+}
+
+/// ServerStage is what a connection of the server waits for.
+@derive(Copy, Eq, Show)
+priv enum ServerStage {
+    /// Asking waits for the request.
+    Asking {
+        /// give_up_at is when to stop waiting.
+        give_up_at: f64,
+    },
+    /// Open means that messages flow.
+    Open,
+    /// Leaving waits for the answer to a goodbye.
+    Leaving {
+        /// give_up_at is when to stop waiting.
+        give_up_at: f64,
+    },
+    /// Stuck means that the other side no longer reads.
+    Stuck,
+}
+
+/// ServerConnection is one connection of the server.
+priv struct ServerConnection {
+    /// connection is its number.
+    connection: u64,
+    /// stage is what it waits for.
+    stage: ServerStage,
+    /// entropy holds random bytes for the passcode of a room that it may create.
+    entropy: Vec<u8>,
+    /// head holds what has arrived of the request.
+    head: Vec<u8> = [],
+    /// code is the code of its room, or empty before the request.
+    code: str = "",
+    /// socket is the web socket behind the request.
+    socket: WebSocket,
+    /// unsent counts the writes that the caller has not finished.
+    unsent: u64 = 0,
+}
+
+/// LanServer hosts rooms for peers that connect directly. It speaks the same protocol as the relay.
+/// It turns the bytes of connections into bytes for connections and does no input or output.
+/// After every call the caller takes the effects and carries them out in order.
+pub struct LanServer {
+    /// limits holds the numbers that every room enforces.
+    priv limits: RoomLimits,
+    /// connections holds the open connections, oldest first.
+    priv connections: Vec<ServerConnection> = [],
+    /// rooms holds the rooms that somebody uses or may come back to.
+    priv rooms: Vec<ServerRoom> = [],
+    /// last_connection is the number of the newest connection.
+    priv last_connection: u64 = 0,
+    /// effects holds what the caller has to do, oldest first.
+    priv effects: Vec<ServerEffect> = [],
+}
+
+/// new returns a server without rooms.
+pub fn LanServer.new(limits: RoomLimits) -> LanServer { LanServer { limits: limits.clone() } }
+
+/// take_effects returns what the caller has to do, in order.
+pub fn LanServer.take_effects(mut server: LanServer) -> Vec<ServerEffect> { std.mem.take(mut server.effects) }
+
+/// lan_url returns the address under which a client on the same computer reaches a server that listens on a host.
+pub fn lan_url(host: str, port: u16, is_secure: bool) -> str {
+    let near = if host.is_empty() || host == "0.0.0.0" { "127.0.0.1" } else if host == "::" { "::1" } else { host.clone() }
+    "${if is_secure { "wss" } else { "ws" }}://${if near.contains(":") { "[$near]" } else { near }}:$port"
+}
+
+/// accept takes a new connection and returns its number. The random bytes salt the passcode of a room that it may create.
+pub fn LanServer.accept(mut server: LanServer, entropy: [u8], now: Moment) -> u64 requires entropy.len() == SALT_BYTES {
+    server.last_connection = server.last_connection + 1
+    server.connections.push(ServerConnection {
+        connection: server.last_connection,
+        stage: .Asking { give_up_at: now.seconds + HANDSHAKE_TIMEOUT_S },
+        entropy: entropy.to_vec(),
+        socket: WebSocket.new(false, MAX_FRAME_BYTES),
+    })
+    server.last_connection
+}
+
+/// find returns the position of a connection.
+priv fn LanServer.find(server: LanServer, connection: u64) -> Option<u64> { server.connections.find_index { row => row.connection == connection } }
+
+/// room_at returns the position of the room with a code.
+priv fn LanServer.room_at(server: LanServer, code: str) -> Option<u64> { server.rooms.find_index { room => room.code == code } }
+
+/// write queues bytes for connections and notices those that no longer read.
+priv fn LanServer.write(mut server: LanServer, move connections: Vec<u64>, move bytes: Vec<u8>) {
+    if bytes.is_empty() { return }
+    for connection in connections {
+        let .Some(at) = server.find(connection) else { continue }
+        server.connections[at].unsent = server.connections[at].unsent + 1
+        if server.connections[at].unsent > MAX_UNSENT { server.connections[at].stage = .Stuck }
+    }
+    server.effects.push(.Write { connections: move connections, bytes: move bytes })
+}
+
+/// written tells the server that a write has left for one of its connections.
+pub fn LanServer.written(mut server: LanServer, connection: u64) {
+    let .Some(at) = server.find(connection) else { return }
+    if server.connections[at].unsent > 0 { server.connections[at].unsent = server.connections[at].unsent - 1 }
+}
+
+/// hang_up forgets a connection and lets the caller close it.
+priv fn LanServer.hang_up(mut server: LanServer, connection: u64) {
+    server.connections.retain { row => row.connection != connection }
+    server.effects.push(.Hangup { connection })
+}
+
+/// received takes bytes from a connection. The hasher checks passcodes, which holds up every room while it works.
+pub fn LanServer.received<H: PasscodeHasher>(mut server: LanServer, connection: u64, bytes: [u8], hasher: H, now: Moment) {
+    // The first bytes are a request, and frames may follow it at once.
+    let .Some(at) = server.find(connection) else { return }
+    let frames = bytes.to_vec()
+    if server.connections[at].stage is .Asking { .. } {
+        server.connections[at].head.push_bytes(bytes)
+        let answered = try server.answer(at, now)
+        match move answered {
+            .Ok(is_open) => if !is_open { return },
+            .Err(refusal) => {
+                server.write([connection], std.bytes.of_str(refusal.encode()))
+                server.hang_up(connection)
+                return
+            },
+        }
+        frames = std.mem.take(mut server.connections[at].head)
+    }
+
+    // Pongs and goodbyes go out before the room answers.
+    let events = server.connections[at].socket.receive(frames)
+    server.write([connection], server.connections[at].socket.take_output([]))
+    let code = server.connections[at].code.clone()
+    for event in events {
+        if event is .Closed { .. } { server.hang_up(connection) }
+        let .Some(index) = server.room_at(code) else { continue }
+        match event {
+            .Text { text } => server.rooms[index].receive(connection, text, hasher, now),
+            .Binary { .. } => server.rooms[index].refuse_binary(connection),
+            .Closed { .. } => server.rooms[index].remove(connection, now),
+            .Opened => {},
+        }
+    }
+    server.settle(now)
+}
+
+/// answer accepts a request for a room and reports whether the web socket is open, which it is not until the whole request is here.
+priv fn LanServer.answer(mut server: LanServer, at: u64, now: Moment) -> bool fails { HttpRefusal } {
+    // Read the request.
+    let taken = try take_head(mut server.connections[at].head)
+    let found = match move taken {
+        .Ok(head) => move head,
+        .Err(error) => fail HttpRefusal { status: .BadRequest, body: error.message.clone() },
+    }
+    let .Some(head) = move found else { return false }
+    let request = read_upgrade_request(head)?
+    let .Some(code) = room_in_path(request.path) else { fail HttpRefusal { status: .NotFound, body: "no such room path; use /room/<code>" } }
+
+    // A crowded room makes place for those who say hello.
+    let index = server.room_at(code).unwrap_or(server.rooms.len())
+    if index == server.rooms.len() { server.rooms.push(ServerRoom.new(code, server.limits)) }
+    if server.rooms[index].connections() >= server.limits.max_peers + SPARE_CONNECTIONS { server.rooms[index].evict_newcomer() }
+
+    // Open the web socket.
+    let connection = server.connections[at].connection
+    server.rooms[index].add(connection, server.connections[at].entropy, now)
+    server.connections[at].code = move code
+    server.connections[at].stage = .Open
+    server.write([connection], std.bytes.of_str(upgrade_response(request.key)))
+    true
+}
+
+/// lost forgets a connection that broke.
+pub fn LanServer.lost(mut server: LanServer, connection: u64, now: Moment) {
+    server.connections.retain { row => row.connection != connection }
+    for room in mut server.rooms { room.remove(connection, now) }
+    server.settle(now)
+}
+
+/// settle carries out what the rooms want, drops peers that no longer read, and forgets rooms that nobody uses.
+priv fn LanServer.settle(mut server: LanServer, now: Moment) {
+    let is_busy = true
+    while is_busy {
+        let effects: Vec<RoomEffect> = []
+        for room in mut server.rooms { for effect in move room.take_effects() { effects.push(move effect) } }
+        is_busy = !effects.is_empty()
+        for effect in move effects { server.carry_out(move effect, now) }
+
+        // The others learn that a stuck peer is gone, which can fill up the next one.
+        let stuck = [row.connection for row in server.connections if row.stage == .Stuck]
+        for connection in stuck {
+            is_busy = true
+            server.connections.retain { row => row.connection != connection }
+            server.effects.push(.Abort { connection })
+            for room in mut server.rooms { room.remove(connection, now) }
+        }
+    }
+    server.rooms.retain { room => !room.is_unused() }
+}
+
+/// carry_out does one effect of a room.
+priv fn LanServer.carry_out(mut server: LanServer, move effect: RoomEffect, now: Moment) {
+    match move effect {
+        .Send { connections, text } => server.write(move connections, Frame { opcode: .Text, payload: std.bytes.of_str(text) }.encode(.None)),
+        .Close { connection, code, reason } => {
+            let .Some(at) = server.find(connection) else { return }
+            server.connections[at].socket.close(code, reason)
+            server.connections[at].stage = .Leaving { give_up_at: now.seconds + FAREWELL_TIMEOUT_S }
+            server.write([connection], server.connections[at].socket.take_output([]))
+        },
+    }
+}
+
+/// stop says goodbye to everybody and forgets every room. The caller keeps running the server until it has hung up on all connections.
+pub fn LanServer.stop(mut server: LanServer, now: Moment) {
+    // Connections without a web socket get no goodbye.
+    server.rooms = []
+    for connection in [row.connection for row in server.connections] {
+        let .Some(at) = server.find(connection) else { continue }
+        if server.connections[at].stage is .Asking { .. } {
+            server.hang_up(connection)
+        } else if server.connections[at].stage == .Open {
+            server.carry_out(.Close { connection, code: .GoingAway, reason: "host stopped" }, now)
+        }
+    }
+    server.settle(now)
+}
+
+/// tick does what is due without new bytes. The caller calls it when next_deadline has come.
+pub fn LanServer.tick(mut server: LanServer, now: Moment) {
+    // Hang up on those who took too long, and let the rooms look after the rest.
+    let late: Vec<u64> = []
+    for row in server.connections { if stage_ends_at(row.stage) is .Some(ends_at) { if now.seconds >= ends_at { late.push(row.connection) } } }
+    for connection in late { server.hang_up(connection) }
+    for room in mut server.rooms { room.tick(now) }
+    server.settle(now)
+}
+
+/// stage_ends_at returns when a connection has waited long enough, or none while it waits for nothing.
+priv fn stage_ends_at(stage: ServerStage) -> Option<f64> {
+    match stage {
+        .Asking { give_up_at } => .Some(give_up_at),
+        .Leaving { give_up_at } => .Some(give_up_at),
+        _ => .None,
+    }
+}
+
+/// next_deadline returns when tick has something to do without new bytes, on the clock of Moment.seconds.
+pub fn LanServer.next_deadline(server: LanServer, now: Moment) -> Option<f64> {
+    let next: Option<f64> = .None
+    for row in server.connections { if stage_ends_at(row.stage) is .Some(ends_at) { next = sooner(next, ends_at) } }
+    for room in server.rooms { if room.next_deadline(now) is .Some(due_at) { next = sooner(next, due_at) } }
+    next
+}

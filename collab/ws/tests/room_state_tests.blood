@@ -1,0 +1,171 @@
+namespace dolly_collab
+
+/// BAD_KEYS is what the room says about edits that the sender may not make.
+priv const BAD_KEYS: str = "Some keys belong to another peer or carry a stamp that is not yours or not current"
+
+/// blob returns a JSON text with a number of characters.
+priv fn blob(count: u64) -> str { quoted(std.text.repeat("x", count)) }
+
+test "room state: only current edits with the sender's own stamp win" {
+    let stage = two_in_stage(RoomLimits {})
+    let sent = r#"1 {"t":"op","from":2,"ops":[{"key":"scene:1","hlc":[1000000,0,2],"value":1,"deleted":false}]}"#
+    assert say(mut stage, 2, edit_text(2, 1_000_000, "scene:1", "1")) == [sent]
+    assert say(mut stage, 2, edit_text(2, 1_000_000, "scene:1", "1")).is_empty()
+    assert say(mut stage, 2, edit_text(2, 999_999, "scene:1", "2")).is_empty()
+    for frame in [edit_text(1, 1_000_001, "scene:1", "3"), edit_text(2, 1_300_001, "scene:1", "3")] {
+        assert say(mut stage, 2, frame) == [refused(2, "bad_request", BAD_KEYS, r#","keys":["scene:1"]"#)]
+    }
+    for key in ["tl:1:meta", "tl:x", "stage:timeline_push"] {
+        assert say(mut stage, 2, edit_text(2, 1_000_000, key, "3")) == [refused(2, "bad_request", BAD_KEYS, ",\"keys\":[\"$key\"]")]
+    }
+    assert stage.room.document.get("scene:1") == .Some("1") && stage.room.document.len() == 1
+    assert say(mut stage, 1, edit_text(1, 1_300_000, "tl:2:meta", "3")).len() == 1
+    assert say(mut stage, 2, r#"{"t":"op","ops":[5,{"key":""},{"key":"a","hlc":[1,2]}]}"#).is_empty()
+}
+
+test "room state: a value that fits into no message is refused, so that others can still join" {
+    let stage = two_in_stage(RoomLimits {})
+    let members = r#","keys":["scene:1"]"#
+    assert say(mut stage, 2, edit_text(2, 1_000_000, "scene:1", blob(200_000))) == [refused(2, "too_large", "A single value may not exceed 196608 bytes", members)]
+    let push = "{\"t\":\"snapshot_push\",\"state\":{\"scene:1\":{\"hlc\":[1,0,1],\"value\":${blob(200_000)}}}}"
+    assert say(mut stage, 1, push) == [refused(1, "too_large", "A single value may not exceed 196608 bytes", members)]
+    assert stage.room.document.entries.is_empty() && stage.room.state_bytes == 0
+    assert enter(mut stage, 3, "")[0].starts_with(r#"3 {"t":"welcome""#)
+}
+
+test "room state: the largest values reach the others and everybody who joins" {
+    // The wire form of this edit is the budget of a message without the brackets and the comma.
+    let stage = two_in_stage(RoomLimits {})
+    let largest = STATE_CHUNK_BYTES - 3 - r#"{"key":"a","hlc":[1000000,0,2],"value":"","deleted":false}"#.len()
+    assert say(mut stage, 2, edit_text(2, 1_000_000, "a", blob(largest + 1)))[0].starts_with(r#"2 {"t":"err","code":"too_large""#)
+    for key in ["a", "b"] {
+        let rows = say(mut stage, 2, edit_text(2, 1_000_000, key, blob(largest)))
+        assert rows.len() == 1 && rows[0].starts_with(r#"1 {"t":"op","from":2,"#)
+    }
+    let rows = enter(mut stage, 3, "")
+    assert rows.len() == 3 && rows[0].contains(r#""state":{"a":"#) && rows[1].starts_with(r#"3 {"t":"snapshot","state":{"b":"#)
+    for text in rows { assert text.len() <= MAX_FRAME_BYTES }
+}
+
+test "room state: the size follows every change and limits new edits" {
+    let stage = two_in_stage(RoomLimits { max_keys: 2, max_bytes: 200 })
+    let full = "Room state is limited to 2 keys and 0 MiB"
+    let _ = say(mut stage, 2, edit_text(2, 1_000_000, "é", "\"0123456789\""))
+    let entry = r#"{"hlc":[1000000,0,2],"value":"0123456789","deleted":false}"#
+    assert stage.room.state_bytes == 2 + entry.len()
+    let _ = say(mut stage, 2, edit_text(2, 1_000_001, "é", "1"))
+    assert stage.room.state_bytes == 2 + entry.len() - 11
+    let _ = say(mut stage, 2, r#"{"t":"op","ops":[{"key":"b","hlc":[1000000,0,2],"deleted":true}]}"#)
+    assert stage.room.state_bytes == 2 + entry.len() - 11 + r#"b{"hlc":[1000000,0,2],"value":null,"deleted":true}"#.len()
+    assert say(mut stage, 2, edit_text(2, 1_000_000, "c", "1")) == [refused(2, "state_full", full, r#","keys":["c"]"#)]
+    assert say(mut stage, 2, edit_text(2, 1_000_002, "é", blob(101))) == [refused(2, "state_full", full, r#","keys":["é"]"#)]
+    assert say(mut stage, 2, edit_text(2, 1_000_002, "é", blob(100))).len() == 1 && stage.room.state_bytes == 200 && stage.room.document.entries.len() == 2
+}
+
+test "room state: a push fills an empty room, and only the host replaces a state" {
+    let stage = two_in_stage(RoomLimits { max_keys: 2 })
+    let push = r#"{"t":"snapshot_push","state":{"b":{"hlc":[5,0,9],"value":1},"a":{"hlc":[5,0,9],"value":2}}}"#
+    let state = r#"{"a":{"deleted":false,"hlc":[5,0,9],"value":2},"b":{"deleted":false,"hlc":[5,0,9],"value":1}}"#
+    assert say(mut stage, 2, push) == ["1 {\"t\":\"snapshot\",\"state\":$state}"]
+    assert say(mut stage, 2, push) == [refused(2, "not_host", "Only the host can push a snapshot into a non-empty room", "")]
+    assert say(mut stage, 1, push).is_empty()
+    let three = r#"{"t":"snapshot_push","replace":true,"state":{"c":{"hlc":[1,0,1]},"d":{"hlc":[1,0,1]},"e":{"hlc":[1,0,1]}}}"#
+    assert say(mut stage, 1, three) == [refused(1, "state_full", "Room state is limited to 2 keys and 12 MiB", "")]
+    assert stage.room.document.export_state() == state
+    let older = r#"{"t":"snapshot_push","replace":true,"state":{"a":{"hlc":[1,0,1],"value":3}}}"#
+    let replaced = r#"{"a":{"deleted":false,"hlc":[1,0,1],"value":3}}"#
+    assert say(mut stage, 1, older) == ["2 {\"t\":\"snapshot\",\"state\":$replaced,\"replace\":true}"]
+    assert stage.room.document.export_state() == replaced
+    assert say(mut stage, 1, r#"{"t":"snapshot_push","replace":true,"state":{}}"#) == [r#"2 {"t":"snapshot","state":{},"replace":true}"#]
+    assert stage.room.state_bytes == 0
+}
+
+test "room state: a burst of presence shows its last message" {
+    let stage = two_in_stage(RoomLimits { presence_interval_s: 0.05 })
+    let shown = r#"1 {"t":"presence","from":2,"pose":[1],"selected_uid":4,"dragging_uid":0,"follow_peer_id":0,"activity":"Posing"}"#
+    assert say(mut stage, 2, r#"{"t":"presence","pose":[1],"selected_uid":4,"activity":" Posing "}"#) == [shown]
+    assert say(mut stage, 2, r#"{"t":"presence","selected_uid":5}"#).is_empty()
+    assert say(mut stage, 2, r#"{"t":"presence","selected_uid":6,"playhead_s":2,"duration_s":-1,"playing":true,"loop":1}"#).is_empty()
+    assert wait(mut stage, 40).is_empty() && stage.room.next_deadline(stage.now) == .Some(100.05)
+    assert wait(mut stage, 20) == [
+        r#"1 {"t":"presence","from":2,"pose":null,"selected_uid":6,"dragging_uid":0,"follow_peer_id":0,"activity":"Posing","playhead_s":2.0,"playing":true}"#,
+    ]
+    assert wait(mut stage, 100).is_empty()
+    let huge = "{\"t\":\"presence\",\"pose\":${blob(MAX_POSE_BYTES)}}"
+    assert say(mut stage, 2, huge) == [refused(2, "too_large", "pose exceeds 1024 bytes", "")]
+    let renamed = say(mut stage, 2, r#"{"t":"presence","name":" Bea "}"#)
+    assert renamed.len() == 2 && renamed[1].starts_with("1,2 {\"t\":\"peers\"") && renamed[1].contains("\"name\":\"Bea\"")
+}
+
+test "room state: a flood is dropped with one warning and then ends the connection" {
+    let stage = two_in_stage(RoomLimits { burst: 2.0, refill_per_s: 10.0, max_dropped: 3 })
+    let ping = r#"{"t":"ping"}"#
+    assert say(mut stage, 2, ping).len() == 1
+    assert say(mut stage, 2, ping) == [refused(2, "rate_limited", "Too many messages; slow down", "")]
+    assert say(mut stage, 2, ping).is_empty() && say(mut stage, 2, "ping") == ["2 pong"]
+    assert wait(mut stage, 110).is_empty() && say(mut stage, 2, ping) == [r#"2 {"t":"pong","ts":null}"#]
+    assert say(mut stage, 2, ping).len() == 1 && say(mut stage, 2, ping).is_empty()
+    let end = say(mut stage, 2, ping)
+    assert end.len() == 3 && end[2] == "close 2 4008 rate_limited" && stage.room.connections() == 1
+}
+
+test "room state: an empty room waits for its host and then forgets everything" {
+    let stage = new_stage(RoomLimits { idle_cleanup_s: 10.0 })
+    let _ = enter(mut stage, 1, r#","create":true,"passcode":"pw","map":"dl_a""#)
+    let _ = say(mut stage, 1, edit_text(1, 1_000_000, "scene:1", "1"))
+    stage.room.remove(1, stage.now)
+    assert wait(mut stage, 9_000).is_empty() && !stage.room.is_unused()
+    let back = enter(mut stage, 2, r#","create":true,"passcode":"pw""#)
+    assert back[0].contains(r#""peer_id":2,"role":"host""#) && back[0].contains(r#""map":"dl_a""#) && back[0].contains("scene:1")
+    assert wait(mut stage, 9_000).is_empty() && stage.room.document.len() == 1
+    stage.room.remove(2, stage.now)
+    let _ = wait(mut stage, 1_000)
+    let other = enter(mut stage, 3, r#","create":true,"passcode":"else""#)
+    assert other[0].contains(r#""peer_id":1,"role":"host""#) && other[0].contains(r#""map":"","#) && other[0].ends_with(r#""state":{}}"#)
+    stage.room.remove(3, stage.now)
+    assert wait(mut stage, 10_000).is_empty() && stage.room.is_unused()
+    assert enter(mut stage, 4, r#","passcode":"else""#)[0] == refused(4, "no_room", "No room with this code", "")
+}
+
+test "room state: a replacement of several messages clears the old state once" {
+    let stage = two_in_stage(RoomLimits {})
+    let entry = "{\"hlc\":[1000000,0,1],\"value\":${blob(120_000)}}"
+    let rows = say(mut stage, 1, "{\"t\":\"snapshot_push\",\"replace\":true,\"state\":{\"a\":$entry}}")
+    assert rows.len() == 1 && rows[0].ends_with(r#","replace":true}"#)
+
+    // A push within the limit of a frame can still need two messages, because every entry spells out more on the way back.
+    let small = std.text.join(["\"k$index\":{\"hlc\":[1,0,1]}" for index in 0..4096u64], ",")
+    let pieces = say(mut stage, 1, "{\"t\":\"snapshot_push\",\"replace\":true,\"state\":{$small}}")
+    assert pieces.len() == 2 && pieces[0].ends_with(r#","replace":true}"#) && !pieces[1].contains("replace")
+}
+
+test "room state: an empty room keeps its state for a while, and whoever comes back is the host" {
+    let stage = new_stage(RoomLimits { idle_cleanup_s: 2.0 })
+    let _ = enter(mut stage, 1, r#","create":true"#)
+    let _ = say(mut stage, 1, edit_text(1, 1_000_000, "scene:1", "1"))
+    stage.room.remove(1, stage.now)
+    assert wait(mut stage, 1000).is_empty() && enter(mut stage, 2, r#","want_role":"viewer""#)[0].contains(r#""peer_id":2,"role":"host""#)
+
+    // Coming back stops the clock, and leaving starts it again.
+    assert wait(mut stage, 5000).is_empty() && stage.room.document.len() == 1
+    stage.room.remove(2, stage.now)
+    let _ = wait(mut stage, 2000)
+    assert stage.room.is_unused() && stage.room.document.entries.is_empty() && stage.room.state_bytes == 0
+    assert enter(mut stage, 3, "")[0] == refused(3, "no_room", "No room with this code", "")
+}
+
+test "room state: a newcomer has until the deadline to say hello" {
+    let stage = new_stage(RoomLimits { hello_timeout_s: 2.0 })
+    let entropy: Vec<u8> = [0u8 for _ in 0..SALT_BYTES]
+    stage.room.add(1, entropy, stage.now)
+    assert stage.room.next_deadline(stage.now) == .Some(102.0) && wait(mut stage, 1000).is_empty()
+    assert wait(mut stage, 1000) == ["close 1 1008 hello timeout"] && stage.room.is_unused()
+}
+
+test "room state: the others see a pose of at most 1024 bytes" {
+    let stage = two_in_stage(RoomLimits {})
+    let shown = say(mut stage, 2, "{\"t\":\"presence\",\"pose\":${blob(1022)}}")
+    assert shown.len() == 1 && shown[0].starts_with(r#"1 {"t":"presence","from":2,"pose":"xxx"#)
+    let _ = wait(mut stage, 1000)
+    assert say(mut stage, 2, "{\"t\":\"presence\",\"pose\":${blob(1023)}}") == [refused(2, "too_large", "pose exceeds 1024 bytes", "")]
+}

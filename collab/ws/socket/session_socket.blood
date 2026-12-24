@@ -1,0 +1,217 @@
+namespace dolly_collab
+
+/// OPEN_TIMEOUT_S is how long a connection and its handshake may take together.
+priv const OPEN_TIMEOUT_S: f64 = 10.0
+
+/// GOODBYE_TIMEOUT_S is how long to wait for the answer to a goodbye.
+priv const GOODBYE_TIMEOUT_S: f64 = 2.0
+
+/// LineEffect is something that the caller does with its connections.
+@derive(Eq, Show)
+pub enum LineEffect {
+    /// Connect opens a connection. The caller reports connected or lost once.
+    Connect {
+        /// connection numbers the connection in every later event and effect.
+        connection: u64,
+        /// address is the server.
+        address: SocketAddress,
+        /// delay_s is the longest wait before the attempt. Waiting a random half to whole of it keeps peers from returning all at once.
+        delay_s: f64,
+    },
+    /// Write sends bytes.
+    Write {
+        /// connection is the connection.
+        connection: u64,
+        /// bytes is what to send.
+        bytes: Vec<u8>,
+    },
+    /// Hangup closes a connection after the bytes before it are out, or stops opening it. No event of it counts afterwards.
+    Hangup {
+        /// connection is the connection.
+        connection: u64,
+    },
+}
+
+/// LineStage is what a connection of a session waits for.
+@derive(Copy, Eq, Show)
+priv enum LineStage {
+    /// Wanted means that the caller has not been asked to connect.
+    Wanted {
+        /// delay_s is the longest wait before the attempt.
+        delay_s: f64,
+    },
+    /// Opening waits for the connection and the handshake.
+    Opening {
+        /// give_up_at is when to stop waiting.
+        give_up_at: f64,
+    },
+    /// Live means that messages flow.
+    Live,
+    /// Leaving waits for the answer to a goodbye.
+    Leaving {
+        /// give_up_at is when to stop waiting.
+        give_up_at: f64,
+    },
+    /// Done means that the caller has to hang up.
+    Done,
+}
+
+/// Line is one connection of a session.
+priv struct Line {
+    /// connection is its number.
+    connection: u64,
+    /// address is the server.
+    address: SocketAddress,
+    /// stage is what it waits for.
+    stage: LineStage,
+    /// client is the web socket on it.
+    client: ClientSocket,
+}
+
+/// SessionSocket carries the messages of a CollabSession over the bytes of ordinary connections.
+/// The session decides when to connect, greet, retry and leave, and matches the answers of the room to its requests.
+/// After every call the caller takes the effects and carries them out in order.
+pub struct SessionSocket {
+    /// lines holds the current connection and those that still say goodbye, oldest first.
+    priv lines: Vec<Line> = [],
+}
+
+/// new returns the socket of a session outside any room.
+pub fn SessionSocket.new() -> SessionSocket { SessionSocket {} }
+
+/// run carries out what the session wants from its connection and returns the effects that are left for the caller.
+/// The caller runs it after every call to the session.
+pub fn SessionSocket.run(mut socket: SessionSocket, mut session: CollabSession, now: Moment) -> Vec<SessionEffect> {
+    // An address that makes no sense gives the session something new to do.
+    let rest: Vec<SessionEffect> = []
+    while !session.effects.is_empty() {
+        for effect in move session.take_effects() {
+            match move effect {
+                .Open { connection, url, delay_s } => socket.open(mut session, connection, url, delay_s, now),
+                .Send { connection, text } => socket.send(connection, text),
+                .Close { connection, code } => socket.leave(connection, code, now),
+                other => rest.push(move other),
+            }
+        }
+    }
+    rest
+}
+
+/// open prepares a connection.
+priv fn SessionSocket.open(mut socket: SessionSocket, mut session: CollabSession, connection: u64, url: str, delay_s: f64, now: Moment) {
+    let parsed = try SocketAddress.parse(url)
+    match move parsed {
+        .Ok(address) => socket.lines.push(Line { connection, client: ClientSocket.new(address, MAX_FRAME_BYTES), address: move address, stage: .Wanted { delay_s } }),
+        .Err(error) => session.closed(connection, CLOSE_ABNORMAL, error.message, now),
+    }
+}
+
+/// find returns the position of a connection.
+priv fn SessionSocket.find(socket: SessionSocket, connection: u64) -> Option<u64> { socket.lines.find_index { line => line.connection == connection } }
+
+/// send sends a message. The session has already checked its size.
+priv fn SessionSocket.send(mut socket: SessionSocket, connection: u64, text: str) {
+    let .Some(at) = socket.find(connection) else { return }
+    let sent = try socket.lines[at].client.send_text(text)
+    assert sent.is_ok()
+}
+
+/// leave says goodbye on a connection, or hangs up when it is not open yet.
+priv fn SessionSocket.leave(mut socket: SessionSocket, connection: u64, code: CloseCode, now: Moment) {
+    let .Some(at) = socket.find(connection) else { return }
+    if socket.lines[at].stage == .Done { return }
+    socket.lines[at].stage = if socket.lines[at].client.close(code, "") { .Leaving { give_up_at: now.seconds + GOODBYE_TIMEOUT_S } } else { .Done }
+}
+
+/// connected tells the socket that a connection is open. The random bytes make the key of its handshake.
+pub fn SessionSocket.connected(mut socket: SessionSocket, connection: u64, entropy: [u8]) requires entropy.len() == SOCKET_KEY_BYTES {
+    let .Some(at) = socket.find(connection) else { return }
+    socket.lines[at].client.connected(entropy)
+}
+
+/// received takes bytes from a connection. The caller runs the socket afterwards.
+pub fn SessionSocket.received(mut socket: SessionSocket, mut session: CollabSession, connection: u64, bytes: [u8], now: Moment) {
+    let .Some(at) = socket.find(connection) else { return }
+    let events = socket.lines[at].client.receive(bytes)
+    socket.report(mut session, at, events, now)
+}
+
+/// lost tells the socket that a connection broke or could not open, for the reason in the text. The caller runs the socket afterwards.
+pub fn SessionSocket.lost(mut socket: SessionSocket, mut session: CollabSession, connection: u64, reason: str, now: Moment) {
+    let .Some(at) = socket.find(connection) else { return }
+    let events = socket.lines[at].client.lost(reason)
+    socket.report(mut session, at, events, now)
+}
+
+/// report passes events on to the session, which ignores those of a connection that it has given up.
+priv fn SessionSocket.report(mut socket: SessionSocket, mut session: CollabSession, at: u64, events: [SocketEvent], now: Moment) {
+    let connection = socket.lines[at].connection
+    for event in events {
+        match event {
+            .Opened => {
+                socket.lines[at].stage = .Live
+                session.opened(connection, now)
+            },
+            .Text { text } => session.received(connection, text, now),
+            .Binary { .. } => {},
+            .Closed { close } => {
+                socket.lines[at].stage = .Done
+                session.closed(connection, close.code, close.reason, now)
+            },
+        }
+    }
+}
+
+/// tick gives up connections that take too long. The caller calls it when next_deadline has come, and runs the socket afterwards.
+pub fn SessionSocket.tick(mut socket: SessionSocket, mut session: CollabSession, now: Moment) {
+    for at in 0..socket.lines.len() {
+        match socket.lines[at].stage {
+            .Opening { give_up_at } => if now.seconds >= give_up_at {
+                let events = socket.lines[at].client.lost("the server did not answer in time")
+                socket.report(mut session, at, events, now)
+            },
+            .Leaving { give_up_at } => if now.seconds >= give_up_at { socket.lines[at].stage = .Done },
+            _ => {},
+        }
+    }
+}
+
+/// next_deadline returns when tick has something to do, on the clock of Moment.seconds.
+pub fn SessionSocket.next_deadline(socket: SessionSocket) -> Option<f64> {
+    let next: Option<f64> = .None
+    for line in socket.lines {
+        if line.stage is .Opening { give_up_at } { next = sooner(next, give_up_at) }
+        if line.stage is .Leaving { give_up_at } { next = sooner(next, give_up_at) }
+    }
+    next
+}
+
+/// entropy_len returns the number of random bytes that take_effects needs now.
+pub fn SessionSocket.entropy_len(socket: SessionSocket) -> u64 {
+    let total: u64 = 0
+    for line in socket.lines { total = total + line.client.entropy_len() }
+    total
+}
+
+/// take_effects returns what to do with the connections, in order. The random bytes mask what goes to the room.
+pub fn SessionSocket.take_effects(mut socket: SessionSocket, entropy: [u8], now: Moment) -> Vec<LineEffect> requires entropy.len() >= socket.entropy_len() {
+    // Every connection takes its own share of the random bytes.
+    let effects: Vec<LineEffect> = []
+    let used: u64 = 0
+    for line in mut socket.lines {
+        let connection = line.connection
+        if line.stage is .Wanted { delay_s } {
+            effects.push(.Connect { connection, address: line.address.clone(), delay_s })
+            line.stage = .Opening { give_up_at: now.seconds + delay_s + OPEN_TIMEOUT_S }
+        }
+        let needed = line.client.entropy_len()
+        let bytes = line.client.take_output(entropy[used..used + needed])
+        used = used + needed
+        if !bytes.is_empty() { effects.push(.Write { connection, bytes: move bytes }) }
+        if line.stage == .Done { effects.push(.Hangup { connection }) }
+    }
+
+    // Forget what is over.
+    socket.lines.retain { line => line.stage != .Done }
+    effects
+}

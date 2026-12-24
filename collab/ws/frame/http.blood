@@ -1,0 +1,63 @@
+namespace dolly_collab
+
+/// MAX_HEAD_BYTES is the largest head of a request or response, the empty line included.
+pub const MAX_HEAD_BYTES: u64 = 16_384
+
+/// HEAD_END ends a head.
+priv const HEAD_END: str = "\r\n\r\n"
+
+/// HandshakeError reports an address or a head with which no web socket can open.
+@derive(Eq, Show)
+pub struct HandshakeError {
+    /// message explains the failure to a person.
+    pub message: str,
+}
+
+/// bad_handshake returns the error with a message.
+priv fn bad_handshake(message: str) -> HandshakeError { HandshakeError { message: message.clone() } }
+
+/// HttpHead is what precedes the body of a request or response.
+pub struct HttpHead {
+    /// start is the request line or the status line.
+    pub start: str,
+    /// headers maps the name of each header in lower case to its value. Repeated headers are joined with commas.
+    priv headers: std.BTreeMap<str, str>,
+}
+
+/// header returns the value of a header, given its name in lower case, or empty text without one.
+pub fn HttpHead.header(head: HttpHead, name: str) -> str { head.headers.get_cloned(name).unwrap_or("") }
+
+/// is_web_socket reports whether both sides of an upgrade name the web socket protocol.
+priv fn is_web_socket(head: HttpHead) -> bool {
+    std.text.lower(head.header("upgrade")) == "websocket" && has_token(head.header("connection"), "upgrade")
+}
+
+/// has_token reports whether a header lists a token, given in lower case.
+pub fn has_token(header: str, token: str) -> bool { header.split(",").any { part => std.text.lower(trim_space(part)) == token } }
+
+/// take_head removes the head from the front of the bytes that have arrived. It returns none until the head is complete.
+pub fn take_head(mut buffer: Vec<u8>) -> Option<HttpHead> fails { HandshakeError } {
+    // A head without an end must not grow forever.
+    let end = std.bytes.find(buffer, 0, buffer.len(), HEAD_END)
+    if std.num.min(end + HEAD_END.len(), buffer.len()) > MAX_HEAD_BYTES { fail bad_handshake("handshake headers too large") }
+    if end == buffer.len() { return .None }
+
+    // Every byte of a head is one character.
+    let text = ""
+    for index in 0..end { std.text.push_scalar(mut text, buffer[index].to_u32()) }
+    buffer.drop_front(end + HEAD_END.len())
+
+    // The start line has no colon to split at.
+    let lines = text.split("\r\n")
+    let headers: std.BTreeMap<str, str> = std.BTreeMap.new()
+    for index in 1..lines.len() {
+        let line: view str = lines[index]
+        let colon = line.find(":") ?? line.len()
+        if colon == line.len() { fail bad_handshake("bad header line: ${std.text.fmt_quoted(lines[index])}") }
+        let name = std.text.lower(trim_space(line[..colon]))
+        let value = trim_space(line[colon + 1..])
+        if headers.get_cloned(name) is .Some(before) { value = "$before, $value" }
+        headers.insert(move name, move value)
+    }
+    .Some(HttpHead { start: lines[0].clone(), headers: move headers })
+}
