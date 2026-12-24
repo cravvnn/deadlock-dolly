@@ -1,0 +1,46 @@
+namespace dolly_camera
+
+/// CameraSpan is a stretch of shot time that plays one camera.
+@derive(Copy, Eq)
+pub struct CameraSpan {
+    /// begin is the first shot time in seconds.
+    pub begin: f64,
+    /// end is the shot time at which the next span begins. The last span plays on past it.
+    pub end: f64,
+    /// cam_id is the camera that plays.
+    pub cam_id: u64,
+    /// offset is added to the shot time to get the camera's own time.
+    pub offset: f64 = 0.0,
+    /// is_blended is true when the span blends in from the previous one instead of cutting.
+    pub is_blended: bool = false,
+}
+
+/// span_index returns the last span that begins by a shot time, or the first one.
+priv fn span_index(spans: [CameraSpan], phase: f64) -> u64 {
+    let found: u64 = 0
+    for index in 0..spans.len() {
+        if spans[index].begin <= phase { found = index }
+    }
+    found
+}
+
+/// find_cuts returns the frames at which another span takes over without a blend.
+/// `spans` lists what the cuts of the shot play in time order and is empty for a shot without cuts.
+pub fn find_cuts(shot: Shot, spans: [CameraSpan], frames: [TakeFrame]) -> Vec<TakeCut> fails { CameraError } {
+    // A shot without cuts plays one camera.
+    let cuts: Vec<TakeCut> = []
+    if spans.is_empty() || frames.is_empty() { return cuts }
+
+    // Compare each frame's span with the one before.
+    let previous = span_index(spans, frames[0].phase)
+    for frame in frames {
+        let index = span_index(spans, frame.phase)
+        if index != previous && !spans[index].is_blended {
+            let cam_id = spans[index].cam_id
+            if cam_id >= MAX_CAMERAS { fail invalid("That camera is not in the shot") }
+            cuts.push(TakeCut { frame: frame.frame, camera: shot.camera_name(cam_id) })
+        }
+        previous = index
+    }
+    cuts
+}

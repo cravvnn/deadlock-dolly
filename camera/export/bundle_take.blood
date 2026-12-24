@@ -1,0 +1,97 @@
+namespace dolly_camera
+
+/// JITTER_NOTE tells the user that the exported camera leaves out the renderer's jitter.
+priv const JITTER_NOTE: str = "External camera uses the stable projection; per-frame temporal jitter is retained in the depth camera bundle."
+
+/// axes_angles returns the angles of a camera with these axes.
+priv fn axes_angles(axes: ViewAxes) -> Angles {
+    // Forward gives the pitch and the yaw.
+    let forward = axes.forward
+    let pitch = degrees((-forward.z).atan2(forward.x.hypot(forward.y)))
+    let yaw = degrees(forward.y.atan2(forward.x))
+
+    // The roll is the turn from the axes of a level camera.
+    let level = (Angles { pitch, yaw }).view_axes()
+    let roll = degrees((-axes.right.dot(level.up)).atan2(axes.right.dot(level.right)))
+    Angles { pitch, yaw, roll }
+}
+
+/// record_frame returns the camera of one record of a bundle.
+priv fn record_frame(bundle: CameraBundle, index: u64, fps: f64) -> TakeFrame fails { CameraError } {
+    // Every encoded frame needs a full record.
+    let record: view CameraRecord = bundle.records[index]
+    if record.frame != index.to_i64() { fail invalid("Camera bundle is missing an encoded frame or full view") }
+    let .Some(seen) = record.view else { fail invalid("Camera bundle is missing an encoded frame or full view") }
+
+    // The lens must fit the picture.
+    let p = record.projection
+    let (ratio, picture) = (p[5] / p[0], bundle.color_width.to_f64() / bundle.color_height.to_f64())
+    if !((ratio - picture).abs() <= 0.0001 * ratio.abs().max(picture.abs()).max(1.0)) {
+        fail invalid("Camera bundle projection and output aspect ratio disagree")
+    }
+
+    // Keep the exact axes beside the angles.
+    let axes = ViewAxes { forward: seen.forward, right: Vec3 { x: seen.matrix[0], y: seen.matrix[4], z: seen.matrix[8] }, up: seen.up }
+    TakeFrame {
+        frame: index, time: index.to_f64() / fps, position: seen.position, angles: axes_angles(axes), fov: degrees(2.0 * (p[14] / p[0]).abs().atan()),
+        phase: record.replay_time, axes: .Some(axes), capture_time: .Some(record.capture_pts_100ns.to_f64() / 10000000.0),
+    }
+}
+
+/// take_from_bundle returns the camera that the renderer used for a complete depth take.
+pub fn take_from_bundle(bundle: CameraBundle, fps: f64) -> CameraTake fails { CameraError } {
+    // The bundle must be sound.
+    if !fps.is_finite() || fps <= 0.0 { fail invalid("Invalid camera frame rate") }
+    let issues = bundle.validate(true)
+    if !issues.is_empty() {
+        issues.truncate(3)
+        fail invalid("Camera bundle cannot provide a complete camera: ${std.text.join(issues, "; ")}")
+    }
+    if bundle.frames <= 0 || bundle.frames > MAX_CAMERA_FRAMES.to_i64() { fail invalid("Camera bundle frame limit exceeded") }
+
+    // Convert each record.
+    let frames: Vec<TakeFrame> = []
+    let has_jitter = false
+    for index in 0..bundle.records.len() {
+        frames.push(record_frame(bundle, index, fps)?)
+        let p = bundle.records[index].projection
+        if p[2] != 0.0 || p[6] != 0.0 { has_jitter = true }
+    }
+    CameraTake {
+        frames: move frames, video_frames: bundle.frames.to_u64(), source: TakeSource.RendererBundle, warnings: if has_jitter { [JITTER_NOTE] } else { [] },
+        size: .Some(PictureSize { width: bundle.color_width, height: bundle.color_height }), has_depth: true,
+    }
+}
+
+/// spread returns the largest difference between the components of two vectors.
+priv fn spread(a: Vec3, b: Vec3) -> f64 { (a.x - b.x).abs().max((a.y - b.y).abs()).max((a.z - b.z).abs()) }
+
+/// is_same_camera reports whether a recorded frame and the renderer's frame show one camera.
+priv fn is_same_camera(recorded: TakeFrame, exact: TakeFrame) -> bool {
+    // Both must know when they were captured, and the renderer its axes.
+    let (.Some(recorded_time), .Some(exact_time)) = (recorded.capture_time, exact.capture_time) else { return false }
+    let .Some(axes) = exact.axes else { return false }
+    let seen = recorded.angles.view_axes()
+
+    // The recorder rounds more than the renderer.
+    (recorded.phase - exact.phase).abs() <= 0.00001 && (recorded_time - exact_time).abs() <= 0.000002
+        && spread(recorded.position, exact.position) <= 0.05 && (recorded.fov - exact.fov).abs() <= 0.01
+        && spread(seen.right, axes.right) <= 0.0001 && spread(seen.up, axes.up) <= 0.0001 && spread(seen.forward, axes.forward) <= 0.0001
+}
+
+/// calibrate returns the renderer's cameras for a recorded track, or fails when the two disagree.
+pub fn CameraTake.calibrate(track: CameraTake, bundle: CameraBundle, fps: f64) -> CameraTake fails { CameraError } {
+    // Both must describe one video.
+    let exact = take_from_bundle(bundle, fps)?
+    if track.video_frames != exact.video_frames || track.size != exact.size || track.frames.len() != exact.frames.len() {
+        fail invalid("Recorded camera sources disagree on frame count or dimensions")
+    }
+
+    // Compare them frame by frame.
+    for index in 0..track.frames.len() {
+        if !is_same_camera(track.frames[index], exact.frames[index]) {
+            fail invalid("Recorded camera sources disagree at encoded frame ${track.frames[index].frame}")
+        }
+    }
+    CameraTake { first_qpc: track.first_qpc, is_fixed_step: track.is_fixed_step, ..exact }
+}

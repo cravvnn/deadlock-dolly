@@ -1,0 +1,50 @@
+namespace dolly_camera
+
+/// DEFAULT_WIDTH is the width in pixels of an export without a known picture size.
+pub const DEFAULT_WIDTH: i64 = 1920
+
+/// ViewAxes holds the directions of a camera's own axes in the world. Each has length one.
+@derive(Eq)
+pub struct ViewAxes {
+    /// forward is the direction the camera looks along.
+    pub forward: Vec3,
+    /// right points to the right edge of the picture.
+    pub right: Vec3,
+    /// up points to the top edge of the picture.
+    pub up: Vec3,
+}
+
+/// view_axes returns the axes of a camera with these angles.
+pub fn Angles.view_axes(angles: Angles) -> ViewAxes {
+    // Measure the angles.
+    let (sp, cp) = (radians(angles.pitch).sin(), radians(angles.pitch).cos())
+    let (sy, cy) = (radians(angles.yaw).sin(), radians(angles.yaw).cos())
+    let (sr, cr) = (radians(angles.roll).sin(), radians(angles.roll).cos())
+
+    // Turn each axis by roll, then pitch, then yaw.
+    ViewAxes {
+        forward: Vec3 { x: cp * cy, y: cp * sy, z: -sp },
+        right: Vec3 { x: -sr * sp * cy + cr * sy, y: -sr * sp * sy - cr * cy, z: -sr * cp },
+        up: Vec3 { x: cr * sp * cy + sr * sy, y: cr * sp * sy - sr * cy, z: cr * cp },
+    }
+}
+
+/// horizontal_fov returns the horizontal field of view in degrees of a lens scale and an aspect ratio.
+pub fn horizontal_fov(lens_scale: f64, aspect_ratio: f64) -> f64 fails { CameraError } {
+    let fov = degrees(2.0 * (lens_scale * aspect_ratio).atan())
+    if !(fov > 1.0 && fov < 179.0) { fail invalid("Invalid FOV (${fov})") }
+    fov
+}
+
+/// picture_size returns the size of a picture with this width. Its height is even.
+pub fn picture_size(aspect_ratio: f64, width: i64) -> PictureSize {
+    let half = round_half_even(width.to_f64() / aspect_ratio / 2.0)
+    PictureSize { width, height: std.num.max(2, half.to_i64() * 2) }
+}
+
+/// round_half_even rounds to a whole number, resolving exact ties to the even one.
+priv fn round_half_even(value: f64) -> f64 {
+    let below = value.floor()
+    let rest = value - below
+    if rest < 0.5 || rest == 0.5 && (below / 2.0).floor() * 2.0 == below { below } else { below + 1.0 }
+}

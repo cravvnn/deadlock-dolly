@@ -1,0 +1,37 @@
+namespace dolly_camera
+
+/// TakeInput is where an export gets its cameras.
+@derive(Eq)
+pub enum TakeInput {
+    /// Recorded cameras come from `parse_camera_track` or `take_from_bundle`. When a track that was checked against a
+    /// recording has depth, pass it through `CameraTake.calibrate` with the bundle at `depth/camera.json` beside it first.
+    Recorded(CameraTake),
+    /// Authored cameras come from `sample_camera`.
+    Authored(CameraTake),
+    /// Missing means that a recording should have saved its camera but did not.
+    Missing,
+}
+
+/// load_take checks a take against its shot and video and adds the shot's cuts and key markers.
+/// `spans` is as in `find_cuts`. A player's point of view gets no markers, because its keys are only placeholders.
+pub fn load_take(shot: Shot, spans: [CameraSpan], input: TakeInput, video_frames: Option<u64>, is_pov: bool) -> CameraTake fails { CameraError } {
+    // Keys cannot replace a player's view or an attached camera.
+    let take = match input {
+        .Recorded(recorded) => recorded.clone(),
+        .Authored(sampled) => {
+            if is_pov { fail invalid("Recording saved no camera data; video is preserved") }
+            if follows_player(shot) { fail invalid("Attached camera export needs recorded camera data") }
+            let next = sampled.clone()
+            next.warnings.push("Camera sampled from authored keys, not a recorded view.")
+            next
+        },
+        .Missing => { fail invalid("Recording saved no camera data; video is preserved") },
+    }
+    if video_frames is .Some(count) && take.video_frames != count { fail invalid("Camera and video frame counts disagree") }
+    if is_pov { return take }
+
+    // Add what the shot knows about the take.
+    if take.cuts.is_empty() { take.cuts = find_cuts(shot, spans, take.frames)? }
+    take.markers = key_markers(shot, spans, take.frames, take.source != TakeSource.Authored)?
+    take
+}

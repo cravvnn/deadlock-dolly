@@ -1,0 +1,296 @@
+namespace dolly_camera
+
+/// near_turn reports whether a turn is near the given degrees in all three axes.
+priv fn near_turn(turn: Turn, x: f64, y: f64, z: f64) -> bool {
+    near(turn.x, x) && near(turn.y, y) && near(turn.z, z)
+}
+
+/// lens_angle_frame returns a frame whose angles are the given degrees.
+priv fn lens_angle_frame(pitch: f64, yaw: f64, roll: f64) -> TakeFrame {
+    TakeFrame { angles: Angles { pitch: pitch, yaw: yaw, roll: roll }, ..reference_frame(0, 0.0, 0.0) }
+}
+
+/// lens_close reports whether a lens is near a distance and aperture.
+priv fn lens_close(lens: FocusLens, distance: f64, aperture: f64) -> bool {
+    near(lens.distance, distance) && near(lens.aperture, aperture)
+}
+
+/// lens_option_close reports whether a lens option is some lens near a distance and aperture.
+priv fn lens_option_close(lens: Option<FocusLens>, distance: f64, aperture: f64) -> bool {
+    if lens is .Some(found) { lens_close(found, distance, aperture) } else { false }
+}
+
+/// lens_reference_frames returns three reference frames at phases zero, half and one.
+priv fn lens_reference_frames() -> Vec<TakeFrame> {
+    [reference_frame(0, 0.0, 0.0), reference_frame(1, 0.0, 0.0), reference_frame(2, 0.0, 0.0)]
+}
+
+/// lens_citadel_aperture_settings returns Citadel settings with aperture two at phase half.
+priv fn lens_citadel_aperture_settings(phase: f64) -> DofSettings {
+    let aperture = if near(phase, 0.5) { 2.0 } else { 0.0 }
+    DofSettings {
+        depth_of_field: 1.0,
+        citadel_enable: 1.0,
+        citadel_aperture: aperture,
+        citadel_focus: .Some(100.0)
+    }
+}
+
+/// lens_citadel_no_focus_settings returns Citadel settings without an authored focus distance.
+priv fn lens_citadel_no_focus_settings(_phase: f64) -> DofSettings {
+    DofSettings {
+        depth_of_field: 1.0,
+        citadel_enable: 1.0,
+        citadel_aperture: 2.0,
+        citadel_focus: .None
+    }
+}
+
+/// lens_pull_settings returns Citadel settings with a fixed focus and aperture.
+priv fn lens_pull_settings(_phase: f64) -> DofSettings {
+    DofSettings {
+        depth_of_field: 1.0,
+        citadel_enable: 1.0,
+        citadel_aperture: 2.0,
+        citadel_focus: .Some(100.0)
+    }
+}
+
+/// lens_citadel_mode_settings returns Citadel settings with a non-normal mode.
+priv fn lens_citadel_mode_settings(_phase: f64) -> DofSettings {
+    DofSettings {
+        depth_of_field: 1.0,
+        citadel_enable: 1.0,
+        citadel_aperture: 2.0,
+        citadel_focus: .Some(100.0),
+        citadel_mode: 1.0
+    }
+}
+
+/// lens_disabled_settings returns settings whose depth of field switch is off.
+priv fn lens_disabled_settings(_phase: f64) -> DofSettings {
+    DofSettings {
+        depth_of_field: 0.0,
+        citadel_enable: 1.0,
+        citadel_aperture: 2.0,
+        citadel_focus: .Some(100.0),
+        citadel_mode: 1.0,
+        dof_override: 1.0,
+        ranges: BlurRanges { near_blurry: 10.0, near_crisp: 50.0, far_crisp: 300.0, far_blurry: 2000.0 }
+    }
+}
+
+/// lens_separate_settings returns settings that override blur ranges with the separate defaults.
+priv fn lens_separate_settings(_phase: f64) -> DofSettings {
+    DofSettings { depth_of_field: 1.0, dof_override: 1.0 }
+}
+
+/// lens_range_settings returns settings whose blur ranges have no blurry side.
+priv fn lens_range_settings(_phase: f64) -> DofSettings {
+    DofSettings {
+        depth_of_field: 1.0,
+        dof_override: 1.0,
+        ranges: BlurRanges { near_blurry: 0.0, near_crisp: 0.0, far_crisp: 5.0, far_blurry: 1.0 }
+    }
+}
+
+/// lens_phase_aperture_settings returns settings whose aperture is one more than the phase.
+priv fn lens_phase_aperture_settings(phase: f64) -> DofSettings {
+    DofSettings {
+        depth_of_field: 1.0,
+        citadel_enable: 1.0,
+        citadel_aperture: phase + 1.0,
+        citadel_focus: .Some(100.0)
+    }
+}
+
+test "view axes match angles" {
+    let flat_angles = Angles {}
+    let flat = flat_angles.view_axes()
+    assert near(flat.forward.x, 1.0)
+    assert near(flat.forward.y, 0.0)
+    assert near(flat.forward.z, 0.0)
+    assert near(flat.right.x, 0.0)
+    assert near(flat.right.y, -1.0)
+    assert near(flat.right.z, 0.0)
+    assert near(flat.up.x, 0.0)
+    assert near(flat.up.y, 0.0)
+    assert near(flat.up.z, 1.0)
+    let yaw_angles = Angles { yaw: 90.0 }
+    let yawed = yaw_angles.view_axes()
+    assert near(yawed.forward.x, 0.0)
+    assert near(yawed.forward.y, 1.0)
+    assert near(yawed.forward.z, 0.0)
+    assert near(yawed.right.x, 1.0)
+    assert near(yawed.right.y, 0.0)
+    assert near(yawed.right.z, 0.0)
+    let pitch_angles = Angles { pitch: 90.0 }
+    let pitched = pitch_angles.view_axes()
+    assert near(pitched.forward.x, 0.0)
+    assert near(pitched.forward.y, 0.0)
+    assert near(pitched.forward.z, -1.0)
+    assert near(pitched.up.x, 1.0)
+    assert near(pitched.up.y, 0.0)
+    assert near(pitched.up.z, 0.0)
+}
+
+test "horizontal field of view follows lens and aspect" {
+    assert near(horizontal_fov(0.75, 4.0 / 3.0)?, 90.0)
+    assert near(horizontal_fov(1.0, 16.0 / 9.0)?, 121.28449291441746)
+    assert refusal(try horizontal_fov(0.0, 1.0)) == "Invalid FOV (0.0)"
+}
+
+test "picture size rounds height to even" {
+    let wide = picture_size(16.0 / 9.0, 1920)
+    assert wide == PictureSize { width: 1920, height: 1080 }
+    assert picture_size(2.39, 1920) == PictureSize { width: 1920, height: 804 }
+    assert picture_size(1.0, 101) == PictureSize { width: 101, height: 100 }
+    assert picture_size(2.0, 1002) == PictureSize { width: 1002, height: 500 }
+    assert picture_size(4.0, 1) == PictureSize { width: 1, height: 2 }
+}
+
+test "round half even resolves ties to even" {
+    assert near(round_half_even(0.5), 0.0)
+    assert near(round_half_even(1.5), 2.0)
+    assert near(round_half_even(2.5), 2.0)
+    assert near(round_half_even(-0.5), 0.0)
+    assert near(round_half_even(-1.5), -2.0)
+    assert near(round_half_even(2.6), 3.0)
+}
+
+test "export number formats values" {
+    assert export_number(1.0) == "1"
+    assert export_number(0.1234567) == "0.123457"
+    assert export_number(47.999) == "47.999"
+    assert export_number(1234567.891) == "1234567.891"
+    assert export_number(12345678901.0) == "1.23456789e+10"
+    assert export_number(-0.0) == "-0"
+    assert export_number(0.0000004) == "0"
+}
+
+test "ae rotations match angles" {
+    let tilted = ae_rotations([lens_angle_frame(10.0, 20.0, 30.0)])
+    assert tilted.len() == 1
+    assert near_turn(tilted[0], -27.273169556803655, 67.73125550470313, 55.50555026098256)
+    let flat = ae_rotations([lens_angle_frame(0.0, 0.0, 0.0)])
+    assert flat.len() == 1
+    assert near_turn(flat[0], 0.0, 90.0, 0.0)
+    let rolled = ae_rotations([lens_angle_frame(0.0, 0.0, 90.0)])
+    assert rolled.len() == 1
+    assert near_turn(rolled[0], 90.0, 90.0, 0.0)
+    let sideways = ae_rotations([lens_angle_frame(0.0, 180.0, -90.0)])
+    assert sideways.len() == 1
+    assert near_turn(sideways[0], 90.0, -90.0, 0.0)
+}
+
+test "usd rotations match angles" {
+    let tilted = usd_rotations([lens_angle_frame(10.0, 20.0, 30.0)])
+    assert tilted.len() == 1
+    assert near_turn(tilted[0], 78.49160663417769, 29.498704231103652, -75.72510517337618)
+    let flat = usd_rotations([lens_angle_frame(0.0, 0.0, 0.0)])
+    assert flat.len() == 1
+    assert near_turn(flat[0], 90.0, 0.0, -90.0)
+    let rolled = usd_rotations([lens_angle_frame(0.0, 0.0, 90.0)])
+    assert rolled.len() == 1
+    assert near_turn(rolled[0], 180.0, 90.0, 0.0)
+}
+
+test "usd rotations rise smoothly with yaw" {
+    let frames: Vec<TakeFrame> = []
+    for index in 0..17 {
+        let yaw = index.to_f64() * 45.0
+        frames.push(TakeFrame { angles: Angles { yaw: yaw }, ..reference_frame(index, 0.0, 0.0) })
+    }
+    let turns = usd_rotations(frames)
+    assert turns.len() == 17
+    assert near(turns[0].z, -90.0)
+    assert near(turns[16].z, 630.0)
+    for index in 1..turns.len() {
+        assert near(turns[index].z - turns[index - 1].z, 45.0)
+    }
+}
+
+test "blur ranges lens matches ranges" {
+    let defaults = BlurRanges {}
+    assert lens_option_close(defaults.lens(90.0), 174.5235707121364, 7.648351648351647)
+    let middle = BlurRanges { near_blurry: 10.0, near_crisp: 50.0, far_crisp: 300.0, far_blurry: 2000.0 }
+    assert lens_option_close(middle.lens(90.0), 85.71428571428571, 0.16)
+    let near_only = BlurRanges { near_blurry: 10.0, near_crisp: 50.0, far_crisp: 0.0, far_blurry: 0.0 }
+    assert lens_option_close(near_only.lens(90.0), 58.0, 0.4833333333333333)
+    let far_only = BlurRanges { near_blurry: 10.0, near_crisp: 300.0, far_crisp: 200.0, far_blurry: 2000.0 }
+    assert lens_option_close(far_only.lens(90.0), 193.97993311036788, 8.59259259259259)
+    let none = BlurRanges { near_blurry: 0.0, near_crisp: 0.0, far_crisp: 0.0, far_blurry: 0.0 }
+    assert none.lens(90.0).is_none()
+}
+
+test "citadel lens keeps focus between frames" {
+    let frames = lens_reference_frames()
+    let depth = depth_of_field(frames, { phase => lens_citadel_aperture_settings(phase) }, [])
+    assert depth.lenses.len() == 3
+    assert lens_close(depth.lenses[0], 100.0, 0.0)
+    assert lens_close(depth.lenses[1], 100.0, 2.0)
+    assert lens_close(depth.lenses[2], 100.0, 0.0)
+    assert depth.notes.is_empty()
+}
+
+test "citadel lens without focus defaults to 200 inches" {
+    let frames = lens_reference_frames()
+    let depth = depth_of_field(frames, { phase => lens_citadel_no_focus_settings(phase) }, [])
+    assert depth.lenses.len() == 3
+    assert lens_close(depth.lenses[0], 200.0, 2.0)
+    assert lens_close(depth.lenses[1], 200.0, 2.0)
+    assert lens_close(depth.lenses[2], 200.0, 2.0)
+    assert depth.notes.len() == 1
+    assert depth.notes[0] == "No Citadel focus distance is authored - exported at 200 inches."
+}
+
+test "citadel lens follows pulled distances" {
+    let frames = lens_reference_frames()
+    let pulls: Vec<Option<f64>> = [.Some(50.0), .None, .Some(70.0)]
+    let depth = depth_of_field(frames, { phase => lens_pull_settings(phase) }, pulls)
+    assert depth.lenses.len() == 3
+    assert lens_close(depth.lenses[0], 50.0, 2.0)
+    assert lens_close(depth.lenses[1], 100.0, 2.0)
+    assert lens_close(depth.lenses[2], 70.0, 2.0)
+    assert depth.notes.is_empty()
+}
+
+test "citadel mode adds one note" {
+    let frames = lens_reference_frames()
+    let depth = depth_of_field(frames, { phase => lens_citadel_mode_settings(phase) }, [])
+    assert depth.lenses.len() == 3
+    assert depth.notes.len() == 1
+    assert depth.notes[0] == "Citadel near-only and far-only modes are exported as normal depth of field."
+}
+
+test "depth of field switch zero disables lenses" {
+    let frames = lens_reference_frames()
+    let depth = depth_of_field(frames, { phase => lens_disabled_settings(phase) }, [])
+    assert depth.lenses.is_empty()
+    assert depth.notes.is_empty()
+}
+
+test "range override uses separate range defaults" {
+    let frames = lens_reference_frames()
+    let depth = depth_of_field(frames, { phase => lens_separate_settings(phase) }, [])
+    assert depth.lenses.len() == 3
+    assert lens_close(depth.lenses[0], 174.5235707121364, 7.648351648351647)
+    assert lens_close(depth.lenses[2], 174.5235707121364, 7.648351648351647)
+    assert depth.notes.len() == 1
+    assert depth.notes[0] == LENS_NOTE
+}
+
+test "blur range without blurry side gives no lens" {
+    let frames = lens_reference_frames()
+    let depth = depth_of_field(frames, { phase => lens_range_settings(phase) }, [])
+    assert depth.lenses.is_empty()
+    assert depth.notes.len() == 1
+    assert depth.notes[0] == RANGE_NOTE
+}
+
+test "negative phase samples settings at zero" {
+    let frame = TakeFrame { phase: -1.0, ..reference_frame(0, 0.0, 0.0) }
+    let depth = depth_of_field([frame], { phase => lens_phase_aperture_settings(phase) }, [])
+    assert depth.lenses.len() == 1
+    assert lens_close(depth.lenses[0], 100.0, 1.0)
+}
