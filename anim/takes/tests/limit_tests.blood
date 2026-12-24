@@ -1,0 +1,123 @@
+namespace dolly_anim.takes
+
+/// CLIPS is the folder of the heroes that the tests use.
+priv const CLIPS: str = "models/heroes_staging"
+
+/// clip_of returns the path of a clip in the folder of a hero.
+priv fn clip_of(folder: str, file: str) -> str { "$CLIPS/$folder/clips/$file.vnmclip_c" }
+
+/// lasting returns a take of one second in which a hero does the same all the time.
+priv fn lasting(sample: HeroSample) -> Vec<HeroSample> { [HeroSample { time: 0.0, ..sample.clone() }, HeroSample { time: 1.0, ..sample.clone() }] }
+
+/// chosen returns the clip of a take of one second, or nothing when it has more than one.
+priv fn chosen(sample: HeroSample, clips: [str]) -> str fails { dolly_anim.rig.RigError } {
+    let spans = gait_spans(lasting(sample), GaitSettings { clips: clips.to_vec() })?
+    if spans.len() == 1 { spans[0].clip.clone() } else { "" }
+}
+
+/// crowded returns a timeline with a number of move keys of another character.
+priv fn crowded(count: u64) -> dolly_anim.timeline.Timeline fails { dolly_anim.timeline.TimelineError } {
+    let out = dolly_anim.timeline.Timeline {}
+    for i in 0..count { out = out.capture_move(9, i.to_f64() * 0.5, place(0.0, 0.0), dolly_anim.timeline.LINEAR)?.0 }
+    out
+}
+
+/// covered returns a timeline with a number of strips of another character, each one second long.
+priv fn covered(count: u64) -> dolly_anim.timeline.Timeline fails { dolly_anim.timeline.TimelineError } {
+    let out = dolly_anim.timeline.Timeline {}
+    for i in 0..count { out = out.add_strip(dolly_anim.timeline.Strip { uid: 9, path: IDLE_CLIP, start: i.to_f64(), duration: 1.0 })?.0 }
+    out
+}
+
+test "keys keep their distance in time except for the last" {
+    // The corner at 1.02 comes too soon after the one at 1.
+    let samples: Vec<HeroSample> = [
+        at(0.0, 0.0, 0.0, 0.0), at(1.0, 100.0, 0.0, 0.0), at(1.02, 100.0, 50.0, 0.0), at(2.0, 100.0, 50.0, 0.0), at(2.02, 200.0, 50.0, 0.0),
+    ]
+    let want: [(f64, f64, f64, f64); 4] = [(0.0, 0.0, 0.0, 0.0), (1.0, 100.0, 0.0, 0.0), (2.0, 100.0, 50.0, 0.0), (2.02, 200.0, 50.0, 0.0)]
+    assert_places(thinned_path(samples, PathSettings {}), want)
+}
+
+test "samples in the wrong order make the same path" {
+    let samples: Vec<HeroSample> = [at(2.0, 20.0, 0.0, 0.0), at(1.0, 10.0, 90.0, 0.0), at(0.0, 0.0, 0.0, 0.0)]
+    let want: [(f64, f64, f64, f64); 3] = [(0.0, 0.0, 0.0, 0.0), (1.0, 10.0, 90.0, 0.0), (2.0, 20.0, 0.0, 0.0)]
+    assert_places(thinned_path(samples, PathSettings {}), want)
+}
+
+test "a clip of the hero comes before a better one of another hero" {
+    // The files of the hero lie under its own name or under the one of its models.
+    let runner = HeroSample { hero: "hero_atlas", ..moving(0.0, 280.0) }
+    let models: Vec<str> = [clip_of("haze", "run_f"), clip_of("abrams", "run_b")]
+    let names: Vec<str> = [clip_of("haze", "run_f"), clip_of("atlas", "run_b")]
+    assert chosen(runner, models)? == models[1]
+    assert chosen(runner, names)? == names[1]
+
+    // Among equal clips, the shortest name wins, then the alphabet.
+    let jumper = HeroSample { is_grounded: false, ..moving(0.0, 0.0) }
+    let jumps: Vec<str> = [clip_of("haze", "jump_b2"), clip_of("haze", "jump_b"), clip_of("haze", "jump_a"), clip_of("haze", "jump_c")]
+    assert chosen(jumper, jumps)? == jumps[2]
+    assert model_folder("new--hero") == "new_hero"
+}
+
+test "a span has the average speed over its time" {
+    // The second speed lasts twice as long.
+    let samples: Vec<HeroSample> = [moving(0.0, 200.0), moving(1.0, 300.0), moving(3.0, 0.0)]
+    let spans = gait_spans(samples, GaitSettings {})?
+    assert spans.len() == 1 && is_near(spans[0].speed, 800.0 / 3.0)
+
+    // A flicker between two walks counts for the first, even when the second is longer.
+    let walks: Vec<HeroSample> = [moving(0.0, 100.0), moving(0.2, 0.0), moving(0.3, 150.0), moving(1.3, 0.0)]
+    let joined = gait_spans(walks, GaitSettings {})?
+    assert joined.len() == 1 && joined[0].gait == Gait.Walk && is_near(joined[0].end, 1.3) && is_near(joined[0].speed, 180.0 / 1.3)
+}
+
+test "a new clip starts a new span" {
+    // Only the clip changes after a second.
+    let first = HeroSample { clip: clip_of("haze", "a"), ..moving(0.0, 280.0) }
+    let second = HeroSample { clip: clip_of("haze", "b"), ..moving(1.0, 280.0) }
+    let spans = gait_spans([first.clone(), second.clone(), moving(2.0, 0.0)], GaitSettings {})?
+
+    // Compare both spans as a whole.
+    let want: Vec<GaitSpan> = [
+        GaitSpan { gait: .Run, start: 0.0, end: 1.0, clip: first.clip.clone(), speed: 280.0 },
+        GaitSpan { gait: .Run, start: 1.0, end: 2.0, clip: second.clip.clone(), speed: 280.0 },
+    ]
+    assert spans == want
+}
+
+test "a take fits its keys into the room of the timeline" {
+    // Walk a zigzag that needs a key for each of its five samples.
+    let zigzag: Vec<HeroSample> = [at(i.to_f64() * 0.5, i.to_f64() * 10.0, (i % 2).to_f64() * 100.0, 0.0) for i in 0..5]
+    let counts: [(u64, u64); 4] = [(252, 3), (254, 2), (255, 1), (256, 0)]
+    for (taken, added) in counts {
+        let baked = bake(crowded(taken)?, 7, zigzag, BakeSettings { gaits: .None })?
+        assert baked.path.len() == added && baked.timeline.moves.len() == taken + added
+        if added > 0 { assert baked.path[0].time == 0.0 }
+    }
+}
+
+test "a take fits its strips into the room and leaves those of others whole" {
+    // Stand for a second, then run for another.
+    let samples: Vec<HeroSample> = [moving(0.0, 0.0), moving(1.0, 280.0), moving(2.0, 0.0)]
+    let counts: [(u64, u64); 3] = [(2, 2), (63, 1), (64, 0)]
+    for (taken, added) in counts {
+        let before = covered(taken)?
+        let baked = bake(before, 7, samples, BakeSettings {})?
+        assert baked.spans.len() == added && baked.timeline.strips.len() == taken + added
+        assert baked.timeline.strips[0..taken] == before.strips[0..taken]
+    }
+}
+
+test "a take without clips leaves the old strips" {
+    let baked = bake(scene()?, 7, walk(), BakeSettings { start: 1.0, gaits: .None })?
+    assert baked.timeline.strips == scene()?.strips && baked.timeline.moves.len() == 6
+}
+
+test "samples at almost the same time have no speed" {
+    // Move a unit in less than a tenth of a millisecond.
+    let recorder = HeroRecorder.new()
+    recorder.start(7, "", 0.0, 0.0)?
+    assert recorder.record(at(1.0, 0.0, 0.0, 0.0)) && recorder.record(at(1.00005, 1.0, 0.0, 0.0))
+    let .Some(take) = recorder.stop() else { assert false; return }
+    assert take.samples[1].speed == 0.0
+}

@@ -1,0 +1,92 @@
+namespace dolly_anim.takes
+
+/// HEROES pairs the name of a hero in the game with the folder of its models.
+priv const HEROES: [(str, str); 24] = [
+    ("atlas", "abrams"), ("bebop", "bebop"), ("chrono", "paradox"), ("dynamo", "dynamo"), ("forge", "mcginnis"), ("ghost", "lady_geist"),
+    ("gigawatt", "seven"), ("haze", "haze"), ("hornet", "vindicta"), ("inferno", "infernus"), ("kali", "calico"), ("kelvin", "kelvin"),
+    ("krill", "mo_krill"), ("lash", "lash"), ("mirage", "mirage"), ("nano", "calico"), ("orion", "grey_talon"), ("shiv", "shiv"),
+    ("synth", "pocket"), ("tengu", "ivy"), ("viscous", "viscous"), ("warden", "warden"), ("wraith", "wraith"), ("yamato", "yamato"),
+]
+/// NO_HERO is the folder in the made up path of a clip for an unknown hero.
+priv const NO_HERO: str = "generic"
+
+/// short_name returns the name of a hero in small letters without the prefix of the game.
+priv fn short_name(hero: str) -> str {
+    let text = std.text.lower(hero.trim())
+    if text.starts_with("hero_") { return text[5..text.len()].clone() }
+    text
+}
+
+/// model_folder returns the folder of a hero's models, or "generic" without a hero.
+/// A name that is not in the list becomes the folder itself, with an underscore for each run of characters that a folder cannot have.
+pub fn model_folder(hero: str) -> str {
+    // Look it up.
+    let name = short_name(hero)
+    for (known, folder) in HEROES {
+        if known == name { return folder.clone() }
+    }
+
+    // Turn an unknown name into a folder.
+    let out = ""
+    for char in name.chars() {
+        if char >= 'a' && char <= 'z' || char >= '0' && char <= '9' {
+            std.text.push_char(mut out, std.text.Char(char))
+        } else if !out.is_empty() && !out.ends_with("_") {
+            out.push("_")
+        }
+    }
+    if out.ends_with("_") { out = out[0..out.len() - 1].clone() }
+    if out.is_empty() { NO_HERO.clone() } else { out }
+}
+
+/// made_up_clip returns the path that a clip for the gait of a hero would have. It keeps the place of the strip when the game's files are not at hand.
+pub fn made_up_clip(hero: str, gait: Gait) -> str fails { dolly_anim.rig.RigError } {
+    dolly_anim.rig.clip_path("models/heroes_staging/${model_folder(hero)}/clips/loco_${gait.name()}.vnmclip_c")?
+}
+
+/// find_clip returns the path of the best clip for the gait of a hero among the clips of the game.
+/// A clip of the hero comes before one of another hero. Without any, the path is made up.
+pub fn find_clip(hero: str, gait: Gait, clips: [str]) -> str fails { dolly_anim.rig.RigError } {
+    // Split off the clips of the hero. Its files may lie under either name.
+    let (folder, name) = (model_folder(hero), short_name(hero))
+    let own: Vec<str> = []
+    let all: Vec<str> = []
+    for clip in clips {
+        let .Some(path) = valid_clip(clip) else { continue }
+        let is_own = folder != NO_HERO && path.contains("/$folder/") || !name.is_empty() && name != NO_HERO && path.contains("/$name/")
+        if is_own { own.push(path.clone()) }
+        all.push(path)
+    }
+
+    // Take the best one.
+    if best_clip(own, gait) is .Some(path) { return path }
+    if best_clip(all, gait) is .Some(path) { return path }
+    made_up_clip(hero, gait)?
+}
+
+/// valid_clip returns the canonical form of a clip path, or none when it is no such path.
+priv fn valid_clip(path: str) -> Option<str> {
+    try { Option.Some(dolly_anim.rig.clip_path(path)?) } catch { dolly_anim.rig.RigError { .. } => .None }
+}
+
+/// file_of returns the last part of a path.
+priv fn file_of(path: str) -> str {
+    let parts = path.split("/")
+    parts[parts.len() - 1].clone()
+}
+
+/// best_clip returns the clip whose file has the best word of a gait. Of several, the one with the shortest file name wins, then the first in the alphabet.
+priv fn best_clip(paths: [str], gait: Gait) -> Option<str> {
+    for word in clip_words(gait) {
+        // Compare the files with this word.
+        let found: Option<str> = .None
+        for path in paths {
+            let file = file_of(path)
+            if !file.contains(word) { continue }
+            if found is .Some(best) && (file_of(best).len(), best.clone()) <= (file.len(), path.clone()) { continue }
+            found = .Some(path.clone())
+        }
+        if found is .Some(_) { return found }
+    }
+    .None
+}

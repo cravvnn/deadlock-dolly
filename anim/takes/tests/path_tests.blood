@@ -1,0 +1,297 @@
+namespace dolly_anim.takes
+
+/// at returns a grounded sample at a time on a spot, facing a yaw.
+priv fn at(time: f64, x: f64, y: f64, yaw: f64) -> HeroSample {
+    HeroSample { time: time, position: dolly_anim.cinema.Vec3 { x: x, y: y, z: 0.0 }, angles: dolly_anim.cinema.Angles { pitch: 0.0, yaw: yaw, roll: 0.0 } }
+}
+
+/// moving returns a sample at a time with a speed.
+priv fn moving(time: f64, speed: f64) -> HeroSample { HeroSample { speed, ..at(time, 0.0, 0.0, 0.0) } }
+
+/// places returns the time, the x, the y and the yaw of each sample.
+priv fn places(path: [HeroSample]) -> Vec<(f64, f64, f64, f64)> {
+    let list: Vec<(f64, f64, f64, f64)> = []
+    for sample in path {
+        list.push((sample.time, sample.position.x, sample.position.y, sample.angles.yaw))
+    }
+    list
+}
+
+/// is_near says whether two numbers agree within a tiny tolerance.
+priv fn is_near(a: f64, b: f64) -> bool {
+    (a - b).abs() <= 1e-9
+}
+
+/// assert_places asserts that a path has the expected time, x, y and yaw at each sample.
+priv fn assert_places(path: [HeroSample], want: [(f64, f64, f64, f64)]) {
+    // The path must have one sample for each expectation.
+    let got = places(path)
+    assert got.len() == want.len()
+
+    // Each sample must be near the expected numbers.
+    for i in 0..want.len() {
+        let (time, x, y, yaw) = got[i]
+        let (want_time, want_x, want_y, want_yaw) = want[i]
+        assert is_near(time, want_time) && is_near(x, want_x) && is_near(y, want_y) && is_near(yaw, want_yaw)
+    }
+}
+
+test "a path keeps the corner between two straight parts" {
+    // Walk east, then north along a corner.
+    let samples: Vec<HeroSample> = []
+    for i in 0..31 {
+        samples.push(at(i.to_f64() * 0.05, i.to_f64() * 10.0, 0.0, 0.0))
+    }
+    for i in 1..31 {
+        samples.push(at(1.5 + i.to_f64() * 0.05, 300.0, i.to_f64() * 10.0, 90.0))
+    }
+
+    // The path holds the start, the corner and one sample on each arm.
+    let path = thinned_path(samples, PathSettings { distance: 5.0 })
+    let want: [(f64, f64, f64, f64)] = [(0.0, 0.0, 0.0, 0.0), (1.5, 300.0, 0.0, 0.0), (1.55, 300.0, 10.0, 90.0), (3.0, 300.0, 300.0, 90.0)]
+    assert_places(path, want)
+}
+
+test "a stop is kept as a pause" {
+    // Walk for a second, then stand still for another.
+    let samples: Vec<HeroSample> = []
+    for i in 0..41 {
+        samples.push(at(i.to_f64() * 0.05, if i < 20 { i.to_f64() * 12.5 } else { 250.0 }, 0.0, 0.0))
+    }
+
+    // The path holds the start, the stop and the end, and nothing between.
+    let path = thinned_path(samples, PathSettings { distance: 4.0 })
+    let want: [(f64, f64, f64, f64)] = [(0.0, 0.0, 0.0, 0.0), (1.0, 250.0, 0.0, 0.0), (2.0, 250.0, 0.0, 0.0)]
+    assert_places(path, want)
+}
+
+test "a turn across the seam stays short" {
+    // Turn the yaw through 180 degrees the short way.
+    let samples: Vec<HeroSample> = []
+    for i in 0..41 {
+        samples.push(at(i.to_f64() * 0.05, 0.0, 0.0, wrapped(160.0 + i.to_f64())))
+    }
+
+    // The path holds the start and the end, and the end reads as a minus value.
+    let path = thinned_path(samples, PathSettings {})
+    let want: [(f64, f64, f64, f64)] = [(0.0, 0.0, 0.0, 160.0), (2.0, 0.0, 0.0, -160.0)]
+    assert_places(path, want)
+}
+
+test "a spin never turns too far between two keys" {
+    // Spin the yaw by 9 degrees each sample.
+    let samples: Vec<HeroSample> = []
+    for i in 0..41 {
+        samples.push(at(i.to_f64() * 0.05, 0.0, 0.0, wrapped(i.to_f64() * 9.0)))
+    }
+
+    // No two keys lie more than 120 degrees apart.
+    let path = thinned_path(samples, PathSettings {})
+    let want: [(f64, f64, f64, f64)] = [
+        (0.0, 0.0, 0.0, 0.0), (0.55, 0.0, 0.0, 99.0), (0.75, 0.0, 0.0, 135.0),
+        (1.25, 0.0, 0.0, -135.0), (1.45, 0.0, 0.0, -99.0), (2.0, 0.0, 0.0, 0.0),
+    ]
+    assert_places(path, want)
+}
+
+test "the key budget cuts a long path" {
+    // A zigzag path of 101 samples fits in the default budget.
+    let samples: Vec<HeroSample> = []
+    for i in 0..101 {
+        samples.push(at(i.to_f64() * 0.1, i.to_f64() * 10.0, (i % 2).to_f64() * 100.0, 0.0))
+    }
+    let full = thinned_path(samples, PathSettings {})
+    assert full.len() == 101
+
+    // A budget of ten keys keeps only the start and the end.
+    let cut = thinned_path(samples, PathSettings { max_keys: 10 })
+    let want: [(f64, f64, f64, f64)] = [(0.0, 0.0, 0.0, 0.0), (10.0, 1000.0, 0.0, 0.0)]
+    assert_places(cut, want)
+
+    // A taller zigzag under a budget of five keys keeps the even quarters.
+    let tall: Vec<HeroSample> = []
+    for i in 0..101 {
+        tall.push(at(i.to_f64() * 0.1, i.to_f64() * 10.0, (i % 2).to_f64() * 100000.0, 0.0))
+    }
+    let fewer = thinned_path(tall, PathSettings { max_keys: 5 })
+    let want_few: [(f64, f64, f64, f64)] = [
+        (0.0, 0.0, 0.0, 0.0), (2.5, 250.0, 100000.0, 0.0), (5.0, 500.0, 0.0, 0.0), (7.5, 750.0, 100000.0, 0.0), (10.0, 1000.0, 0.0, 0.0),
+    ]
+    assert_places(fewer, want_few)
+}
+
+test "samples are sorted and twins are dropped" {
+    // The samples come out of order, and one of them has no place.
+    let samples: Vec<HeroSample> = [
+        at(1.0, 1.0, 0.0, 0.0), at(0.0, 5.0, 0.0, 0.0), at(1.0, 2.0, 0.0, 0.0), at(2.0, std.f64.NAN, 0.0, 0.0),
+    ]
+
+    // The path is sorted, keeps the later twin and drops the unusable sample.
+    let path = thinned_path(samples, PathSettings {})
+    let want: [(f64, f64, f64, f64)] = [(0.0, 5.0, 0.0, 0.0), (1.0, 2.0, 0.0, 0.0)]
+    assert_places(path, want)
+
+    // An empty list gives an empty path.
+    let none: Vec<HeroSample> = []
+    assert thinned_path(none, PathSettings {}).len() == 0
+}
+
+test "usable samples fix their loose fields" {
+    // Loose numbers become zero and a negative speed becomes zero.
+    let loose = HeroSample {
+        time: 1.0, position: dolly_anim.cinema.Vec3 { x: 2.0, y: 3.0, z: 4.0 },
+        angles: dolly_anim.cinema.Angles { pitch: std.f64.NAN, yaw: 10.0, roll: std.f64.INFINITY },
+        speed: -5.0, is_grounded: true, is_crouching: false, hero: "haze", clip: "",
+    }
+    let want = HeroSample {
+        time: 1.0, position: dolly_anim.cinema.Vec3 { x: 2.0, y: 3.0, z: 4.0 },
+        angles: dolly_anim.cinema.Angles { pitch: 0.0, yaw: 10.0, roll: 0.0 },
+        speed: 0.0, is_grounded: true, is_crouching: false, hero: "haze", clip: "",
+    }
+    assert loose.usable() == .Some(want)
+
+    // A sample without a time or a place or a yaw has no use.
+    let no_time = at(std.f64.NAN, 1.0, 1.0, 0.0)
+    let no_x = at(1.0, std.f64.INFINITY, 1.0, 0.0)
+    let no_yaw = at(1.0, 1.0, 1.0, std.f64.NAN)
+    assert no_time.usable() == .None && no_x.usable() == .None && no_yaw.usable() == .None
+}
+
+test "angles turn the short way" {
+    // A turn from 170 to -170 is twenty degrees, and back is minus twenty.
+    assert is_near(turn_between(170.0, -170.0), 20.0) && is_near(turn_between(-170.0, 170.0), -20.0)
+
+    // Wrapping keeps a value above minus 180 and up to 180.
+    assert is_near(wrapped(-180.0), 180.0) && is_near(wrapped(540.0), 180.0) && is_near(wrapped(-190.0), 170.0)
+
+    // Unwrapping keeps each turn short along the list.
+    let kept = unwrapped([170.0, -170.0, 170.0])
+    assert is_near(kept[0], 170.0) && is_near(kept[1], 190.0) && is_near(kept[2], 170.0)
+}
+
+test "gaits follow the speed on the ground" {
+    // A speed equal to a limit counts as the slower gait.
+    let limits = GaitLimits {}
+    assert moving(0.0, 25.0).gait(limits) == Gait.Idle
+    assert moving(0.0, 25.5).gait(limits) == Gait.Walk
+    assert moving(0.0, 180.0).gait(limits) == Gait.Walk
+    assert moving(0.0, 360.0).gait(limits) == Gait.Run
+    assert moving(0.0, 360.5).gait(limits) == Gait.Sprint
+
+    // In the air the gait is Air even when crouching, and a crouch on the ground is Crouch.
+    assert (HeroSample { is_grounded: false, is_crouching: true, ..moving(0.0, 500.0) }).gait(limits) == Gait.Air
+    assert (HeroSample { is_crouching: true, ..moving(0.0, 500.0) }).gait(limits) == Gait.Crouch
+}
+
+test "a short flicker is folded into one span" {
+    // Run for a second, with one still moment and two frames in the air.
+    let samples: Vec<HeroSample> = []
+    for i in 0..61 {
+        let sample = at(i.to_f64() / 60.0, i.to_f64() * 4.0, 0.0, 0.0)
+        sample.speed = if i == 30 { 0.0 } else { 280.0 }
+        sample.is_grounded = i != 45 && i != 46
+        sample.hero = "hero_atlas"
+        samples.push(sample)
+    }
+
+    // The whole second is one run span.
+    let spans = gait_spans(samples, GaitSettings { limits: GaitLimits {}, clips: [] })?
+    assert spans.len() == 1
+    assert spans[0].gait == Gait.Run && is_near(spans[0].start, 0.0) && is_near(spans[0].end, 1.0)
+    assert spans[0].clip == "models/heroes_staging/abrams/clips/loco_run.vnmclip_c"
+    assert (spans[0].speed - 280.0).abs() < 1e-6
+}
+
+test "each gait of a take gets a clip" {
+    // Stand, run, jump and crouch in one take of 57 samples.
+    let samples: Vec<HeroSample> = []
+    for i in 0..57 {
+        let sample = at(i.to_f64() * 0.05, i.to_f64() * 2.0, 0.0, 0.0)
+        sample.hero = "hero_atlas"
+        if i < 12 {
+            sample.speed = 0.0
+        } else if i < 32 {
+            sample.speed = 280.0
+        } else if i < 42 {
+            sample.speed = 200.0
+            sample.is_grounded = false
+        } else {
+            sample.speed = 60.0
+            sample.is_crouching = true
+        }
+        samples.push(sample)
+    }
+
+    // Only another hero has a clip of a crouch.
+    let clips: Vec<str> = [
+        "models/heroes_staging/abrams/clips/stand_idle.vnmclip_c", "models/heroes_staging/abrams/clips/run_f.vnmclip_c",
+        "models/heroes_staging/abrams/clips/jump_loop.vnmclip_c", "models/heroes_staging/haze/clips/run_f.vnmclip_c",
+        "models/heroes_staging/haze/clips/crouch_idle.vnmclip_c", "models/heroes_staging/abrams/clips/x.txt",
+    ]
+    let spans = gait_spans(samples, GaitSettings { limits: GaitLimits {}, clips: clips })?
+    assert spans.len() == 4
+    assert spans[0].gait == Gait.Idle && is_near(spans[0].start, 0.0) && is_near(spans[0].end, 0.6)
+    assert spans[1].gait == Gait.Run && is_near(spans[1].start, 0.6) && is_near(spans[1].end, 1.6)
+    assert spans[2].gait == Gait.Air && is_near(spans[2].start, 1.6) && is_near(spans[2].end, 2.1)
+    assert spans[3].gait == Gait.Crouch && is_near(spans[3].start, 2.1) && is_near(spans[3].end, 2.8)
+
+    // The hero's own clips come first.
+    assert spans[0].clip == "models/heroes_staging/abrams/clips/stand_idle.vnmclip_c"
+    assert spans[1].clip == "models/heroes_staging/abrams/clips/run_f.vnmclip_c"
+    assert spans[2].clip == "models/heroes_staging/abrams/clips/jump_loop.vnmclip_c"
+    assert spans[3].clip == "models/heroes_staging/haze/clips/crouch_idle.vnmclip_c"
+}
+
+test "a short span goes to the longer neighbor" {
+    // Stand still for a tenth of a second between a walk and a longer run.
+    let samples: Vec<HeroSample> = [
+        moving(0.0, 100.0), moving(0.3, 0.0), moving(0.4, 300.0), moving(0.9, 300.0),
+    ]
+    let spans = gait_spans(samples, GaitSettings { limits: GaitLimits {}, clips: [] })?
+
+    // The two spans are the walk and the run, with the speed of each.
+    assert spans.len() == 2
+    assert spans[0].gait == Gait.Walk && is_near(spans[0].start, 0.0) && is_near(spans[0].end, 0.3)
+    assert spans[1].gait == Gait.Run && is_near(spans[1].start, 0.3) && is_near(spans[1].end, 0.9)
+    assert is_near(spans[0].speed, 100.0) && is_near(spans[1].speed, 300.0)
+}
+
+test "hero names give folders" {
+    // Each hero name gives its model folder, and the odd ones give the generic folder.
+    assert model_folder("hero_atlas") == "abrams"
+    assert model_folder(" Hero_Krill ") == "mo_krill"
+    assert model_folder("new-hero 9!") == "new_hero_9"
+    assert model_folder("__") == "generic"
+    assert model_folder("hero_") == "generic"
+    assert model_folder("haze") == "haze"
+
+    // A made up clip follows the folder of the hero.
+    assert made_up_clip("haze", .Air)? == "models/heroes_staging/haze/clips/loco_air.vnmclip_c"
+}
+
+test "the clip played by the game is kept" {
+    // A dash clip that the game played is used as it is.
+    let dashed: Vec<HeroSample> = []
+    for i in 0..2 {
+        let sample = at(i.to_f64(), i.to_f64() * 30.0, 0.0, 0.0)
+        sample.speed = 280.0
+        sample.hero = "haze"
+        sample.clip = "models/heroes_staging/haze/clips/dash.vnmclip_c"
+        dashed.push(sample)
+    }
+    let spans = gait_spans(dashed, GaitSettings { limits: GaitLimits {}, clips: [] })?
+    assert spans.len() == 1 && spans[0].gait == Gait.Run
+    assert spans[0].clip == "models/heroes_staging/haze/clips/dash.vnmclip_c"
+
+    // A clip that is not an animation is replaced by the run clip.
+    let wrong: Vec<HeroSample> = []
+    for i in 0..2 {
+        let sample = at(i.to_f64(), i.to_f64() * 30.0, 0.0, 0.0)
+        sample.speed = 280.0
+        sample.hero = "haze"
+        sample.clip = "bad.txt"
+        wrong.push(sample)
+    }
+    let fixed = gait_spans(wrong, GaitSettings { limits: GaitLimits {}, clips: [] })?
+    assert fixed.len() == 1 && fixed[0].clip == "models/heroes_staging/haze/clips/loco_run.vnmclip_c"
+}
