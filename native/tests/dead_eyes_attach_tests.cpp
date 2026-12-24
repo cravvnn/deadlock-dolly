@@ -87,6 +87,37 @@ int main() {
         if (std::fabs(out[3] - (-10.0)) > 1e-6 || std::fabs(out[4] - 35.0) > 1e-6 ||
             std::fabs(out[5] - 3.0) > 1e-6)
             return fail("Free-Aim orientation did not stay under Dolly authored control");
+
+        // 2b. Free-Aim preview motion must apply mouse deltas 1:1 with zero drift over 60 frames.
+        dolly::AttachSmoothing smooth{};
+        dolly::CameraPose offsets{0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 90.0};
+        const std::array<double, 3> base_angles{12.0, 45.0, 0.0};
+        seg.offset = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+        dolly::CameraPose live{0.0, 0.0, 0.0, base_angles[0], base_angles[1], base_angles[2], 90.0};
+        for (int frame = 0; frame < 60; ++frame) {
+            dolly::CameraPose pre = live;
+            for (int a = 0; a < 3; ++a)
+                pre[a + 3] = base_angles[a];
+            if (!dolly::resolve_attach_pose(sample, seg, pre))
+                return fail("Free-Aim preview pre-flight resolve failed");
+            dolly::CameraPose after = pre;
+            if (frame == 0) {
+                after[3] += 3.5;
+                after[4] -= 7.25;
+            }
+            if (!dolly::attach_apply_camera_motion(sample, seg, pre, after, offsets))
+                return fail("Free-Aim attach_apply_camera_motion failed");
+            for (int i = 0; i < 6; ++i)
+                seg.offset[i] = offsets[i];
+            dolly::CameraPose composed = live;
+            for (int a = 0; a < 3; ++a)
+                composed[a + 3] = base_angles[a];
+            if (!dolly::resolve_attach_view(sample, seg, composed, smooth, 1.0 / 120.0))
+                return fail("Free-Aim preview resolve_attach_view failed");
+            live = composed;
+        }
+        if (std::fabs(live[3] - 15.5) > 1e-5 || std::fabs(live[4] - 37.75) > 1e-5)
+            return fail("Free-Aim mouse delta drifted or amplified across frames");
     }
 
     // 3. Dead-Eyes Hold: latches on m_lifeState == 2 and resists >300u respawn teleport.

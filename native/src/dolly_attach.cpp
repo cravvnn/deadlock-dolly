@@ -597,6 +597,12 @@ bool attach_apply_camera_motion(const AttachSample& sample, const AttachSegment&
                                 const CameraPose& before, const CameraPose& after,
                                 CameraPose& offsets) noexcept {
     CameraPose current = offsets;
+    if (segment.flags & kAttachFreeAim) {
+        // Free-Aim adds segment.offset[3..5] onto the base orientation, so
+        // recover the base orientation from `before` rather than double-adding.
+        for (int i = 0; i < 3; ++i)
+            current[i + 3] = std::remainder(before[i + 3] - segment.offset[i + 3], 360.0);
+    }
     if (!resolve_attach_pose(sample, segment, current))
         return false;
     for (int i = 0; i < 7; ++i)
@@ -642,11 +648,11 @@ bool attach_apply_camera_motion(const AttachSample& sample, const AttachSegment&
             current[3] + angle_delta[0], current[4] + angle_delta[1], current[5] + angle_delta[2]};
         std::array<double, 3> local_angles{};
         if (segment.flags & kAttachFreeAim) {
-            for (int axis = 0; axis < 3; ++axis)
-                local_angles[axis] =
-                    std::clamp(offsets[axis + 3] + angle_delta[axis], -kAttachOffsetLimit,
-                               kAttachOffsetLimit);
-            local_angles[0] = std::clamp(local_angles[0], -89.9, 89.9);
+            local_angles[0] = std::clamp(offsets[3] + angle_delta[0], -180.0, 180.0);
+            local_angles[1] = std::remainder(offsets[4] + angle_delta[1], 360.0);
+            local_angles[2] = std::remainder(offsets[5] + angle_delta[2], 360.0);
+            if (std::abs(angle_delta[0]) <= 1e-10)
+                local_angles[0] = offsets[3];
         } else if (segment.flags & 8) {
             double camera_basis[3][3], local_basis[3][3];
             source_basis(desired_angles, camera_basis);

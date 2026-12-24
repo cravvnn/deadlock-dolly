@@ -7127,8 +7127,8 @@ static void rail_regressions(const char* output, bool motion = false) {
             auto rect = nav->NavRectRel[ImGuiNavLayer_Main];
             rect.Translate(nav->Pos);
             require(rect.Min.x >= exporter->Pos.x && rect.Max.x <= exporter->Pos.x + exporter->Size.x &&
-                        rect.Min.x > exporter->Pos.x + exporter->Size.x * .4f,
-                    "Export .blend escapes the drawer or left the right-hand column");
+                        rect.Max.x <= exporter->Pos.x + exporter->Size.x * .55f,
+                    "Export .blend escapes the drawer or left the left-hand column");
             for (unsigned guard = 0; guard < 2; ++guard) {
                 snapshot.playing = guard == 0;
                 snapshot.busy = guard == 1;

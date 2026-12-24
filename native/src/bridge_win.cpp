@@ -2382,6 +2382,8 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
         static AttachSmoothing preview_smoothing;
         static AttachSampleFilters preview_filters;
         static CameraPose preview_offsets;
+        static std::array<double, 3> preview_free_aim_base{};
+        static bool preview_free_aim_active = false;
         static std::uint32_t preview_seed = 0;
         static AttachPreviewContinuity preview_continuity;
         static std::array<double, 6> preview_published{};
@@ -2440,6 +2442,7 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
         if (!preview_active) {
             preview_filters.reset();
             preview_continuity.reset();
+            preview_free_aim_active = false;
         }
         if (snap_requested && !picker_active && !preview_active && preview_current &&
             preview->cache.ready && manual_mode && (demo.paused || stage_command) &&
@@ -2508,8 +2511,23 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
                                        demo.paused);
             }
             preview_filters.apply(preview_sample, demo.paused, demo.tick, demo.time, demo.interval);
+            const bool free_aim = (segment.flags & kAttachFreeAim) != 0;
+            if (free_aim && (!continued || !preview_free_aim_active)) {
+                // Capture the world orientation base once on Free-Aim entry so
+                // preview_offsets[3..5] applies once per frame rather than
+                // integrating into manual_pose every frame.
+                for (int axis = 0; axis < 3; ++axis)
+                    preview_free_aim_base[axis] =
+                        std::remainder(manual_pose[axis + 3] - preview_offsets[axis + 3], 360.0);
+                preview_free_aim_active = true;
+            } else if (!free_aim) {
+                preview_free_aim_active = false;
+            }
             {
                 CameraPose pre_flight = manual_pose;
+                if (free_aim)
+                    for (int axis = 0; axis < 3; ++axis)
+                        pre_flight[axis + 3] = preview_free_aim_base[axis];
                 if (!resolve_attach_pose(preview_sample, segment, pre_flight)) {
                     fault = 42;
                     finish(State::Fault, fault, "The attach preview pose check failed.");
@@ -2518,7 +2536,7 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
                 // Movement follows the view the user actually saw, including
                 // smoothing, while only input deltas change authored offsets.
                 CameraPose flight_before = pre_flight;
-                if (continued)
+                if (continued && !free_aim)
                     for (int axis = 3; axis < 6; ++axis)
                         flight_before[axis] = manual_pose[axis];
                 // The target's aim can carry the view past the flight limit.
@@ -2537,6 +2555,9 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
                     segment.offset[index] = preview_offsets[index];
             }
             CameraPose composed = manual_pose;
+            if (free_aim)
+                for (int axis = 0; axis < 3; ++axis)
+                    composed[axis + 3] = preview_free_aim_base[axis];
             if (!resolve_attach_view(preview_sample, segment, composed, preview_smoothing,
                                      real_delta)) {
                 fault = 42;

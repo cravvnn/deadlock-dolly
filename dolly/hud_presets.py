@@ -14,10 +14,10 @@ from typing import Any
 CAMERA_KINDS = ("free", "path", "follow", "pov")
 HUD_PRESETS = ("clean", "clean_killfeed", "broadcast", "pov_full")
 HUD_PRESET_LABELS = {
-    "clean": "Clean (No HUD)",
-    "clean_killfeed": "Clean + Killfeed",
-    "broadcast": "Broadcast HUD",
-    "pov_full": "POV Full HUD",
+    "clean": "No HUD",
+    "clean_killfeed": "Killfeed only",
+    "broadcast": "Spectator HUD",
+    "pov_full": "Full HUD",
 }
 
 # Precedence when a shot mixes sources: POV > Follow > Path > Free.

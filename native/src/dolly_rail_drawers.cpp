@@ -6936,26 +6936,39 @@ void OverlayPanel::draw_kara_section_card(const EditorSnapshot& s, int section_i
             }
             if (!s.stage) {
                 k::VGap(15);
-                k::BeginRow(18, 8);
-                check("Show game HUD during replay", s.replay_show_hud, EditorAction::SetReplayHud);
-                k::InfoIcon("Applies to Follow and ordinary replay playback. Pause restores the "
-                            "previous HUD.");
-                k::EndRow();
+                {
+                    f::Greyed hud_override(s.hud_follows_camera_kind);
+                    k::BeginRow(18, 8);
+                    check("Show game HUD during replay", s.replay_show_hud,
+                          EditorAction::SetReplayHud, s.hud_follows_camera_kind);
+                    k::InfoIcon(
+                        s.hud_follows_camera_kind
+                            ? "Overridden while per-camera HUD rules below are enabled."
+                            : "Applies to Follow and ordinary replay playback. Pause restores the "
+                              "previous HUD.");
+                    k::EndRow();
+                }
                 k::VGap(10);
                 bool hud_auto = s.hud_follows_camera_kind;
                 k::BeginRow(18, 8);
-                if (k::Checkbox("HUD follows camera kind##hud-auto", &hud_auto))
+                if (k::Checkbox("HUD follows camera mode##hud-auto", &hud_auto))
                     d.send(EditorAction::SetHudPreset, hud_auto ? 257.0 : 256.0);
-                k::InfoIcon("Automatically switch game HUD presets live per camera kind (Free, "
-                            "Path, Follow, POV). Clean + Killfeed renders Dolly's clean Kara "
-                            "killfeed without Valve's HUD. Non-Color export plates stay Clean.");
+                k::InfoIcon("Automatically switch the HUD style based on which camera mode is "
+                            "active (Free, Path, Follow, POV). Killfeed only renders Dolly's clean "
+                            "Kara killfeed without Valve's HUD. Auxiliary export plates always "
+                            "stay clean.");
                 k::EndRow();
                 if (s.hud_follows_camera_kind) {
+                    k::VGap(10);
+                    k::BeginRow(16, 10);
+                    k::Text("Camera mode", t::text_dim, k::Role::Small, 16, 74.0f);
+                    k::Text("HUD shown", t::text_dim, k::Role::Small, 16);
+                    k::EndRow();
                     static const char* const kKinds[4]{"Free", "Path", "Follow", "POV"};
-                    static const char* const kPresetLabels[4]{"Clean", "Clean + Killfeed",
-                                                              "Broadcast", "POV Full"};
+                    static const char* const kPresetLabels[4]{"No HUD", "Killfeed only",
+                                                              "Spectator HUD", "Full HUD"};
                     for (int kind = 0; kind < 4; ++kind) {
-                        k::VGap(8);
+                        k::VGap(6);
                         k::BeginRow(34, 10);
                         k::Label(kKinds[kind], 74);
                         const int cur = int(s.hud_presets[kind] & 3u);
