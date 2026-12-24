@@ -326,6 +326,7 @@ docs/RELEASE_NOTES_0.9.15-beta.md
 docs/RELEASE_NOTES_0.9.16-beta.md
 docs/RELEASE_NOTES_0.9.17-beta.md
 docs/RELEASE_NOTES_0.9.18-beta.md
+docs/RELEASE_NOTES_0.9.19-beta.md
 docs/RELEASE_NOTES_0.9.2-beta.md
 docs/RELEASE_NOTES_0.9.3-beta.md
 docs/RELEASE_NOTES_0.9.4-beta.md
