@@ -151,7 +151,7 @@ def dispatch(app, event, bridge, *, publish):
     return True
 
 
-def start_attached_view(app, mutate, *, publish):
+def start_attached_view(app, mutate, *, publish, open_bone_picker=False):
     if app.busy or app.playing or app.project.keyframes:
         raise ValueError("Finish the current operation before starting a bone camera.")
     original = app.project
@@ -164,6 +164,10 @@ def start_attached_view(app, mutate, *, publish):
     def capture():
         if getattr(app.controller, "_follow_active", False) is True:
             app.controller.enter_native_flight(owner="panel")
+        st = bridge.status()
+        if not st.get("paused"):
+            app.controller.toggle_replay()
+            app.controller._wait_paused_native_view(bridge, int(st.get("frame_count", 0)))
         key = app.controller.capture_at_replay(None, rate)
         tick = app.controller.status().get("tick")
         if tick is None:
@@ -185,7 +189,11 @@ def start_attached_view(app, mutate, *, publish):
         app._mark_dirty()
         app._refresh_keys(key.time)
         app._set_time(key.time)
-        open_picker(app, publish=publish)
+        if open_bone_picker:
+            open_picker(app, publish=publish)
+        else:
+            app.status_text.set("Bone target selected. Choose Eyes, Weapon, or Bone Picker, then click Attach here.")
+            publish()
 
     app._submit("Starting bone camera", capture, ready)
 

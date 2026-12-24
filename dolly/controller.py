@@ -489,6 +489,8 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
         self._chosen_speed = 1.0
         self._speed_owned = False
         self._playback_restore = {}
+        self._active_camera_kind = None
+        self._active_hud_preset = None
         self._dof_shader_restore = {}
         self._dof_shader_checked = False
         self._native_dof_unavailable = None
@@ -1169,6 +1171,8 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             self._invalidate_probe()
             self._restore.clear()
             self._playback_restore.clear()
+            self._active_camera_kind = None
+            self._active_hud_preset = None
             self._dof_shader_restore.clear()
             self._dof_shader_checked = False
             self._native_dof_unavailable = None
@@ -3272,8 +3276,15 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
         target_preset = cfg.resolve(kind, plate=plate)
         allow_own = bool(hero_verified and kind == "pov" and target_preset == "pov_full")
         targets = preset_cvar_targets(target_preset, allow_own_health=allow_own)
-        safe_targets, _ = self._safe_health_hud_values(targets)
-        safe_targets, _ = self._require_own_health_hud(safe_targets)
+        # Keep citadel_hud_visible when Broadcast or POV Full is requested while
+        # still forcing citadel_hud_hide_own_health=1 whenever hero context is
+        # unverified (upholds HudOwnership.tla PovOwnHealthGuarded).
+        if self._own_health_hud_value() is None:
+            targets[OWN_HEALTH_HUD] = 1.0
+            safe_targets = dict(targets)
+        else:
+            safe_targets, _ = self._safe_health_hud_values(targets, keep_hud=True)
+            safe_targets, _ = self._require_own_health_hud(safe_targets, keep_hud=True)
         for name, target_val in sorted(safe_targets.items()):
             try:
                 cur_val = read_cvar_value(name, self._request(name))
@@ -3290,6 +3301,38 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
         self._active_camera_kind = kind
         self._active_hud_preset = target_preset
         return target_preset
+
+    def sync_live_hud_preset(self, kind: str, presets=None, *,
+                             hero_verified: bool = False) -> str | None:
+        """Apply or release per-camera-kind HUD presets live outside shot playback."""
+        from .hud_presets import HUD_PRESETS_DEFAULT, HudPresets
+        with self._op_lock:
+            if (self._stage_map or self._game_ui_visible or self._recorder_active()
+                    or (self._thread is not None and self._thread.is_alive())
+                    or not self._alive() or self._session is None or self._demo is None):
+                return None
+            cfg = presets if isinstance(presets, HudPresets) else HUD_PRESETS_DEFAULT
+            if not cfg.follows_camera_kind:
+                had_preset = self._active_hud_preset is not None or bool(self._playback_restore)
+                self._active_camera_kind = None
+                self._active_hud_preset = None
+                if self._playback_restore:
+                    err = self._restore_playback_settings()
+                    if err:
+                        LOG.warning("HUD preset release warning: %s", err)
+                if had_preset and self._follow_active:
+                    want_hud = 1.0 if self._show_replay_hud else 0.0
+                    try:
+                        cur = read_cvar_value("citadel_hud_visible", self._request("citadel_hud_visible"))
+                        if cur != want_hud:
+                            self._request("citadel_hud_visible " + numeric(want_hud))
+                    except (ValueError, RuntimeError) as exc:
+                        LOG.info("Follow HUD reset skipped: %s", exc)
+                return None
+            if self._replay_hud_restore:
+                self._restore_replay_hud()
+            return self.apply_camera_kind_hud(kind, cfg, plate="color",
+                                              hero_verified=hero_verified)
 
     def _temporary_playback_value(self, name, target):
         try:
@@ -3328,6 +3371,8 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             if pending:
                 self._verify_game_ui_values(values)
             self._playback_restore.clear()
+            self._active_camera_kind = None
+            self._active_hud_preset = None
         except Exception as exc:
             LOG.warning("Playback setting restoration remains pending: %s", exc)
             return "HUD/background settings could not be restored; reconnect and use Stop / restore. " + str(exc)
@@ -4944,8 +4989,10 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             if paused:
                 with self._state_lock:
                     self._native_pause_intent = None
-            shot_owns_hud = (self._thread is not None and self._thread.is_alive()
-                             and any(name in self._playback_restore for name in REPLAY_HUD_NAMES))
+            preset_owns_hud = bool(getattr(self, "_active_hud_preset", None))
+            shot_owns_hud = (preset_owns_hud
+                             or (self._thread is not None and self._thread.is_alive()
+                                 and any(name in self._playback_restore for name in REPLAY_HUD_NAMES)))
             hud = None
             if not shot_owns_hud and not self._game_ui_visible:
                 hud = self._apply_replay_hud if paused else self._restore_replay_hud

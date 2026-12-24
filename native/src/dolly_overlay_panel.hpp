@@ -77,6 +77,14 @@ public:
     void draw_blocking_overlays(const EditorSnapshot& state);
     bool shader_notice_visible(const EditorSnapshot& state) const noexcept;
     void draw_shader_notice();
+    bool native_killfeed_visible(const EditorSnapshot& state) const noexcept;
+    void draw_native_killfeed(const EditorSnapshot& state);
+    void set_test_killfeed_preview(bool on) noexcept;
+    void set_test_viewport_pick(bool on) noexcept;
+    void set_test_section_hover(int section_idx) noexcept;
+    void kara_section_float(int section_idx, float x, float y);
+    void kara_section_set_collapsed(int section_idx, bool collapsed);
+    void kara_section_reset();
     void cancel_position_graph() noexcept;
     void draw_rail(const EditorSnapshot& state, ImTextureID background = 0);
     void tick_collab_timeline(const EditorSnapshot& state, double now_seconds);
@@ -720,6 +728,12 @@ private:
     float rail_display_dpi_ = 0.0f;
     std::shared_ptr<RailDesignState> rail_design_;
     void draw_kara_drawer(const EditorSnapshot& state, unsigned tab, bool measuring = false);
+    void draw_kara_section_card(const EditorSnapshot& state, int section_idx, bool floating,
+                                bool measuring, int tab_for_slot = -1, int col_for_slot = 0,
+                                int order_for_slot = 0);
+    void draw_kara_floating_sections(const EditorSnapshot& state, float scale, float font_scale);
+    void draw_kara_section_context_menu();
+    void update_kara_section_drag(const EditorSnapshot& state, float scale, float font_scale);
     void draw_rig_drawer(const EditorSnapshot& state, bool measuring, bool header = false);
     void draw_clip_popup(const EditorSnapshot& state);
     void draw_fx_browser(const EditorSnapshot& state);

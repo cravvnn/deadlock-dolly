@@ -1699,59 +1699,50 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
                 }
             }
             sandbox.viewport_pick.hovered = hit;
-            if (hit.valid) {
-                VisualizationPoint sp_pt{};
-                const std::array<double, 3> world_pt{hit.hit_world[0], hit.hit_world[1],
-                                                     hit.hit_world[2]};
-                if (project_visualization_point(pview, world_pt, sp_pt)) {
-                    auto* fg = ImGui::GetForegroundDrawList();
-                    const float cx = float(sp_pt.x), cy = float(sp_pt.y), r = 18.0f * scale;
-                    const ImU32 gold = IM_COL32(246, 201, 96, 235);
-                    fg->AddCircle(ImVec2(cx, cy), r, gold, 24, 2.0f * scale);
-                    char tip[128];
-                    if (hit.kind == PickTargetKind::WorldSurface)
-                        std::snprintf(tip, sizeof(tip), "Surface \xC2\xB7 %.0f u", hit.distance);
-                    else
-                        std::snprintf(tip, sizeof(tip), "%s \xC2\xB7 %s \xC2\xB7 %.0f u", hit.label,
-                                      pick_anchor_label(hit.anchor), hit.distance);
-                    const ImVec2 tsz = ImGui::CalcTextSize(tip);
-                    const ImVec2 p0(cx + r + 8.0f * scale, cy - tsz.y * 0.5f - 4.0f * scale);
-                    const ImVec2 p1(p0.x + tsz.x + 12.0f * scale, p0.y + tsz.y + 8.0f * scale);
-                    fg->AddRectFilled(p0, p1, IM_COL32(16, 18, 22, 220), 6.0f * scale);
-                    fg->AddRect(p0, p1, gold, 6.0f * scale, 0, 1.0f);
-                    fg->AddText(ImVec2(p0.x + 6.0f * scale, p0.y + 4.0f * scale),
-                                IM_COL32(245, 245, 248, 255), tip);
+            {
+                rail_kit::Scope kscope(d.kit);
+                rail_kit::SetFonts(rail_font_, rail_medium_, rail_small_, rail_chip_, rail_heading_,
+                                   rail_font_dpi_, rail_label_, rail_font_px_);
+                rail_kit::SetScale(scale);
+                const float toast_font_scale = rail_font_dpi_ > 0.f ? (scale / rail_font_dpi_) : 1.f;
+                if (hit.valid) {
+                    VisualizationPoint sp_pt{};
+                    const std::array<double, 3> world_pt{hit.hit_world[0], hit.hit_world[1],
+                                                         hit.hit_world[2]};
+                    if (project_visualization_point(pview, world_pt, sp_pt)) {
+                        auto* fg = ImGui::GetForegroundDrawList();
+                        const float cx = float(sp_pt.x), cy = float(sp_pt.y), r = 18.0f * scale;
+                        fg->AddCircle(ImVec2(cx, cy), r,
+                                      rail_theme::U32(rail_theme::accent_default), 28,
+                                      1.75f * scale);
+                        fg->AddCircle(ImVec2(cx, cy), r - 2.0f * scale,
+                                      IM_COL32(255, 255, 255, 190), 28, 1.0f * scale);
+                        char tip[128];
+                        if (hit.kind == PickTargetKind::WorldSurface)
+                            std::snprintf(tip, sizeof(tip), "Surface \xC2\xB7 %.0f u", hit.distance);
+                        else
+                            std::snprintf(tip, sizeof(tip), "%s \xC2\xB7 %s \xC2\xB7 %.0f u",
+                                          hit.label, pick_anchor_label(hit.anchor), hit.distance);
+                        rail_kit::ViewportBadge(
+                            fg, ImVec2(cx + r + 8.0f * scale, cy - 11.0f * scale), tip);
+                    }
+                }
+                char banner[160];
+                std::snprintf(banner, sizeof(banner),
+                              "Click a target to %s \xC2\xB7 Esc or Right-click to cancel",
+                              pick_intent_label(sandbox.viewport_pick.intent));
+                const bool cancel_btn = rail_kit::ToastBanner(
+                    "##viewport-pick-hud", banner, "Cancel",
+                    ImVec2(display_w * 0.5f, top + 14.0f * scale), toast_font_scale);
+                if (cancel_btn) {
+                    sandbox.viewport_pick.cancel();
+                    weather_runtime::set_hero_pick_active(false);
+                    weather_runtime::clear_surface_probe();
+                    return;
                 }
             }
-            char banner[160];
-            std::snprintf(banner, sizeof(banner),
-                          "Click a target to %s \xC2\xB7 Esc or Right-click to cancel",
-                          pick_intent_label(sandbox.viewport_pick.intent));
-            ImGui::SetNextWindowPos(ImVec2(display_w * 0.5f, top + 14.0f * scale),
-                                    ImGuiCond_Always, ImVec2(0.5f, 0.0f));
-            ImGui::SetNextWindowBgAlpha(0.90f);
-            ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 8.0f * scale);
-            ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,
-                                ImVec2(12.0f * scale, 6.0f * scale));
-            bool cancel_btn = false;
-            if (ImGui::Begin("##viewport-pick-hud", nullptr,
-                             ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
-                                 ImGuiWindowFlags_NoMove | ImGuiWindowFlags_AlwaysAutoResize |
-                                 ImGuiWindowFlags_NoSavedSettings)) {
-                ImGui::AlignTextToFramePadding();
-                ImGui::TextUnformatted(banner);
-                ImGui::SameLine(0.0f, 10.0f * scale);
-                if (ImGui::SmallButton("Cancel"))
-                    cancel_btn = true;
-            }
-            ImGui::End();
-            ImGui::PopStyleVar(2);
-            if (cancel_btn) {
-                sandbox.viewport_pick.cancel();
-                weather_runtime::set_hero_pick_active(false);
-                weather_runtime::clear_surface_probe();
-            } else if (in_scene && !io.WantCaptureMouse &&
-                       ImGui::IsMouseClicked(ImGuiMouseButton_Left) && hit.valid) {
+            if (in_scene && !io.WantCaptureMouse &&
+                ImGui::IsMouseClicked(ImGuiMouseButton_Left) && hit.valid) {
                 const bool roster_stale =
                     hit.kind == PickTargetKind::ReplayHero && have_roster &&
                     sandbox.viewport_pick.roster_sequence != 0 &&
@@ -1807,24 +1798,16 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
             std::snprintf(banner, sizeof(banner),
                           "Piloting %s \xC2\xB7 RMB fly / MMB orbit to aim \xC2\xB7 Esc to commit",
                           light_name);
-            ImGui::SetNextWindowPos(ImVec2(display_w * 0.5f, top + 14.0f * scale),
-                                    ImGuiCond_Always, ImVec2(0.5f, 0.0f));
-            ImGui::SetNextWindowBgAlpha(0.88f);
-            ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 8.0f * scale);
-            ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,
-                                ImVec2(12.0f * scale, 6.0f * scale));
-            if (ImGui::Begin("##pilot-light-hud", nullptr,
-                             ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
-                                 ImGuiWindowFlags_NoMove | ImGuiWindowFlags_AlwaysAutoResize |
-                                 ImGuiWindowFlags_NoSavedSettings)) {
-                ImGui::AlignTextToFramePadding();
-                ImGui::TextUnformatted(banner);
-                ImGui::SameLine(0.0f, 10.0f * scale);
-                if (ImGui::SmallButton("Exit Pilot"))
-                    exit_clicked = true;
+            {
+                rail_kit::Scope kscope(d.kit);
+                rail_kit::SetFonts(rail_font_, rail_medium_, rail_small_, rail_chip_, rail_heading_,
+                                   rail_font_dpi_, rail_label_, rail_font_px_);
+                rail_kit::SetScale(scale);
+                const float toast_font_scale = rail_font_dpi_ > 0.f ? (scale / rail_font_dpi_) : 1.f;
+                exit_clicked = rail_kit::ToastBanner(
+                    "##pilot-light-hud", banner, "Exit Pilot",
+                    ImVec2(display_w * 0.5f, top + 14.0f * scale), toast_font_scale);
             }
-            ImGui::End();
-            ImGui::PopStyleVar(2);
             if (exit_key || exit_clicked) {
                 CameraPose commit = state.pose;
                 commit[6] = double(light_item.scale);

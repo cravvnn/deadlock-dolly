@@ -97,10 +97,13 @@ void observe_clear_rt(ID3D11DeviceContext* context, ID3D11RenderTargetView* view
 // Present thread until end_frame() or begin_resize()). Does NOT clear gFrame,
 // so multiple Present consumers (Optical DOF, Pre-Tonemap Post-FX, linear
 // shutter accumulation, EXR readback) can share the same tapped frame.
+// When `require_nonblack` is true (live viewport preview), an all-black tap
+// fails closed rather than painting black over the swapchain.
 bool acquire_gpu_tap(ID3D11Device* device,
                      ID3D11DeviceContext* immediate,
                      std::uint32_t tap_mode,
-                     GpuTapView& out) noexcept;
+                     GpuTapView& out,
+                     bool require_nonblack = false) noexcept;
 
 // Clears per-frame tap latches once at the end of Present.
 void end_frame() noexcept;

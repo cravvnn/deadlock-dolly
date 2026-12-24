@@ -404,6 +404,52 @@ int main() {
     }
 
     // -------------------------------------------------------------------------
+    // Case 4b: Live GPU tap non-black probe & black-Tap-B fallback to Tap A.
+    // Simulate a recycled post-pass RGBA16F target cleared to black before
+    // tonemap: acquire_gpu_tap(require_nonblack=true) must NOT return black!
+    // -------------------------------------------------------------------------
+    {
+        const FLOAT zero[4] = {0, 0, 0, 0};
+        ctx.p->ClearRenderTargetView(scene_rtv.p, zero);
+        ctx.p->ClearRenderTargetView(taa_rtv.p, zero);
+        ctx.p->ClearDepthStencilView(scene_dsv.p, D3D11_CLEAR_DEPTH, 1.0f, 0);
+
+        D3D11_VIEWPORT full_vp{0.0f, 0.0f, float(W), float(H), 0.0f, 1.0f};
+        ctx.p->RSSetViewports(1, &full_vp);
+        ctx.p->VSSetShader(vs.p, nullptr, 0);
+        ctx.p->PSSetShader(ps_scene.p, nullptr, 0);
+        ID3D11RenderTargetView* rt0 = scene_rtv.p;
+        ctx.p->OMSetRenderTargets(1, &rt0, scene_dsv.p);
+        ctx.p->Draw(3, 0);
+
+        // Bind taa_rtv as post output reading scene_srv (adds taa_hdr to chain),
+        // then clear taa_rtv to black WITHOUT drawing to it, then run tonemap!
+        ID3D11RenderTargetView* taa_rt = taa_rtv.p;
+        ctx.p->OMSetRenderTargets(1, &taa_rt, nullptr);
+        ID3D11ShaderResourceView* sr_scene = scene_srv.p;
+        ctx.p->PSSetShaderResources(0, 1, &sr_scene);
+        ctx.p->ClearRenderTargetView(taa_rtv.p, zero);
+
+        ID3D11ShaderResourceView* null_srv = nullptr;
+        ctx.p->PSSetShaderResources(0, 1, &null_srv);
+        ID3D11RenderTargetView* tm_rt = sdr_rtv.p;
+        ctx.p->OMSetRenderTargets(1, &tm_rt, nullptr);
+        ctx.p->PSSetShader(ps_tm.p, nullptr, 0);
+        ID3D11ShaderResourceView* sr_taa = taa_srv.p;
+        ctx.p->PSSetShaderResources(0, 1, &sr_taa);
+        ctx.p->Draw(3, 0);
+        ctx.p->PSSetShaderResources(0, 1, &null_srv);
+
+        dolly::hdr_tap::GpuTapView gpu_view{};
+        if (!dolly::hdr_tap::acquire_gpu_tap(device.p, ctx.p, dolly::aov::kTapModeAuto, gpu_view,
+                                             true) ||
+            !gpu_view.valid() || gpu_view.tap_point != dolly::hdr_tap::TapPoint::TapA) {
+            return fail("Case 4b: cleared chain RT must fall back to bright Tap A");
+        }
+        dolly::hdr_tap::end_frame();
+    }
+
+    // -------------------------------------------------------------------------
     // Case 5: reset_resources() releases every COM reference cleanly.
     // -------------------------------------------------------------------------
     dolly::hdr_tap::set_recording_armed(false);

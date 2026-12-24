@@ -146,5 +146,98 @@ class DeadEyesAttachTests(unittest.TestCase):
         self.assertTrue(editor_publication.post_fx_warp_hold(app))
 
 
+class LiveHudAndBoneUxTests(unittest.TestCase):
+    def test_sync_live_hud_preset_applies_broadcast_and_restores_user_originals(self):
+        from dolly.controller import Controller
+        from dolly.hud_presets import HudPresets
+
+        ctrl = Controller()
+        cvars = {
+            "citadel_hud_visible": 1.0,
+            "citadel_hide_replay_hud": 0.0,
+            "hud_free_cursor": 0.0,
+            "citadel_hud_hide_own_health": 0.0,
+            "r_drawviewmodel": 1.0,
+        }
+        ctrl._session = object()
+        ctrl._demo = "match.dem"
+        ctrl._stage_map = None
+        ctrl._native_manual = True
+        ctrl._alive = lambda: True
+        ctrl._require_connection = lambda: None
+        ctrl._own_health_hud_value = lambda: cvars["citadel_hud_hide_own_health"]
+        ctrl._verify_game_ui_values = lambda vals: None
+
+        def fake_req(cmd):
+            parts = [p.strip() for p in cmd.split(";") if p.strip()]
+            out = []
+            for p in parts:
+                toks = p.split()
+                name = toks[0]
+                if len(toks) > 1:
+                    cvars[name] = float(toks[1])
+                out.append(f"{name} = {cvars[name]}")
+            return "\n".join(out)
+
+        ctrl._request = fake_req
+
+        # 1) Enabling HUD follows camera kind with Free=Broadcast shows Broadcast HUD
+        #    while keeping citadel_hud_hide_own_health safely hidden (1.0) under native flight.
+        hp_bcast = HudPresets(follows_camera_kind=True, free="broadcast", follow="clean")
+        res = ctrl.sync_live_hud_preset("free", hp_bcast, hero_verified=False)
+        self.assertEqual(res, "broadcast")
+        self.assertEqual(cvars["citadel_hud_visible"], 1.0)
+        self.assertEqual(cvars["citadel_hud_hide_own_health"], 1.0)
+        self.assertEqual(cvars["r_drawviewmodel"], 0.0)
+        self.assertEqual(ctrl._playback_restore.get("r_drawviewmodel"), 1.0)
+
+        # 2) Switching to Follow=Clean hides HUD without overwriting saved originals.
+        res2 = ctrl.sync_live_hud_preset("follow", hp_bcast, hero_verified=False)
+        self.assertEqual(res2, "clean")
+        self.assertEqual(cvars["citadel_hud_visible"], 0.0)
+        self.assertEqual(ctrl._playback_restore.get("citadel_hud_visible"), 1.0)
+
+        # 3) Toggling HUD follows camera kind OFF restores user originals cleanly.
+        ctrl._native_manual = False
+        ctrl._verify_health_hud_handoff = lambda: None
+        ctrl.sync_live_hud_preset("free", hp_bcast.with_enabled(False), hero_verified=False)
+        self.assertEqual(cvars["citadel_hud_visible"], 1.0)
+        self.assertEqual(cvars["r_drawviewmodel"], 1.0)
+        self.assertIsNone(ctrl._active_hud_preset)
+
+    def test_attach_cycle_target_honors_direction_and_no_forced_picker(self):
+        from types import SimpleNamespace
+        from dolly import editor_dispatch
+
+        players = [
+            {"handle": 10, "entity_index": 1, "model_path": "models/heroes_staging/atlas/atlas.vmdl"},
+            {"handle": 20, "entity_index": 2, "model_path": "models/heroes_staging/haze/haze.vmdl"},
+            {"handle": 30, "entity_index": 3, "model_path": "models/heroes_staging/bebop/bebop.vmdl"},
+        ]
+        k0 = Keyframe(time=0.0, x=0.0, y=0.0, z=0.0, pitch=0.0, yaw=0.0, roll=0.0, aspect_ratio=1.0,
+                      source="attach", attach=AttachKey(handle=20, entity_id=2, model=players[1]["model_path"]))
+        proj = Project(name="t", keyframes=[k0])
+        committed = []
+        status = SimpleNamespace(set=lambda msg: None)
+        app = SimpleNamespace(
+            busy=False, playing=False, project=proj, attach_roster={"players": players},
+            status_text=status, camera_tree=None,
+            _selection_index=lambda _t: 0,
+            _shot_edit_ready=lambda: True,
+            _commit_camera=lambda keys, _t: committed.append(keys[0].attach.handle),
+            controller=SimpleNamespace(_native_bridge=lambda: None),
+        )
+        # Value -1 must cycle backward (index 1 -> 0, handle 10)
+        editor_dispatch.dispatch(
+            app, {"action": "attach_cycle_target", "value": -1.0, "pose": ()}, None, publish=lambda: None
+        )
+        self.assertEqual(committed[-1], 10)
+        # Value +1 must cycle forward (index 1 -> 2, handle 30)
+        editor_dispatch.dispatch(
+            app, {"action": "attach_cycle_target", "value": 1.0, "pose": ()}, None, publish=lambda: None
+        )
+        self.assertEqual(committed[-1], 30)
+
+
 if __name__ == "__main__":
     unittest.main()

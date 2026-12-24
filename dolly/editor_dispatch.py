@@ -4650,8 +4650,35 @@ _NATIVE_OPS = {
     "near_player_opacity_fix": ("Toggling near-player opacity", "near_player_opacity_fix"),
     "toggle_no_pop_in": ("Toggling no pop-in", "toggle_no_pop_in"),
     "toggle_auto_exposure_lock": ("Toggling auto-exposure lock", "toggle_auto_exposure_lock"),
-    "stop_game_follow": ("Restoring Game Follow settings", "stop_game_follow"),
 }
+
+
+def _active_live_hud_kind(app):
+    if getattr(app.controller, "_follow_active", False) is True:
+        return "follow", False
+    if (getattr(app, "preview_attach", False) is True
+            or _value(app, "video_source", "Camera path") == "Player POV"):
+        return "pov", True
+    if getattr(app, "playing", False) is True:
+        return "path", False
+    return "free", False
+
+
+def _sync_live_hud_presets(app, bridge, *, camera_kind=None, hero_verified=None, force=False):
+    from .hud_presets import HUD_PRESETS_DEFAULT, HudPresets
+    hp = getattr(app.project, "hud_presets", HUD_PRESETS_DEFAULT)
+    if not isinstance(hp, HudPresets):
+        hp = HUD_PRESETS_DEFAULT
+    if not force and not hp.follows_camera_kind:
+        return
+    if camera_kind is None:
+        camera_kind, hero_verified = _active_live_hud_kind(app)
+    hv = bool(hero_verified)
+    sync_fn = getattr(app.controller, "sync_live_hud_preset", None)
+    if not callable(sync_fn):
+        return
+    _native_operation(app, "Updating HUD preset",
+                      lambda: sync_fn(camera_kind, hp, hero_verified=hv), bridge)
 
 
 def _set_dof_action(app, action, event, publish, *, citadel=False):
@@ -4973,6 +5000,7 @@ def _dispatch(app, event, bridge, *, publish):
             app._mark_dirty()
         app.status_text.set(msg)
         publish()
+        _sync_live_hud_presets(app, bridge, force=True)
     elif action == "viewport_pick_commit":
         from . import viewport_pick
         viewport_pick.handle_pick_commit(app, event, bridge, publish)
@@ -5197,7 +5225,25 @@ def _dispatch(app, event, bridge, *, publish):
         # (for example after returning from the game UI or seeking).
         app._native_attach_cache = None
         publish()
-        _native_operation(app, "Entering free camera", app.controller.enter_native_flight, bridge)
+        def enter_flight():
+            res = app.controller.enter_native_flight()
+            hp = getattr(app.project, "hud_presets", None)
+            if hp is not None and getattr(hp, "follows_camera_kind", False):
+                sync_fn = getattr(app.controller, "sync_live_hud_preset", None)
+                if callable(sync_fn):
+                    sync_fn("free", hp, hero_verified=False)
+            return res
+        _native_operation(app, "Entering free camera", enter_flight, bridge)
+    elif action == "stop_game_follow":
+        def stop_follow():
+            res = app.controller.stop_game_follow()
+            hp = getattr(app.project, "hud_presets", None)
+            if hp is not None and getattr(hp, "follows_camera_kind", False):
+                sync_fn = getattr(app.controller, "sync_live_hud_preset", None)
+                if callable(sync_fn):
+                    sync_fn("free", hp, hero_verified=False)
+            return res
+        _native_operation(app, "Restoring Game Follow settings", stop_follow, bridge)
     elif action == "panel":
         if event["value"] == 1:
             def return_to_editor():
@@ -5253,7 +5299,13 @@ def _dispatch(app, event, bridge, *, publish):
                 else:
                     app.controller._request('demo_pause', timeout=2.0, allow_error=True)
                 app.controller._wait_paused_native_view(bridge, int(status.get('frame_count', 0)))
-            return app.controller.start_selected_game_follow(settings, player, _from_panel=True)
+            res = app.controller.start_selected_game_follow(settings, player, _from_panel=True)
+            hp = getattr(app.project, "hud_presets", None)
+            if hp is not None and getattr(hp, "follows_camera_kind", False):
+                sync_fn = getattr(app.controller, "sync_live_hud_preset", None)
+                if callable(sync_fn):
+                    sync_fn("follow", hp, hero_verified=False)
+            return res
         _native_operation(app, 'Starting Game Follow', start_follow, bridge)
     elif action == "set_video_source":
         if event["value"] not in (0, 1):
@@ -5261,6 +5313,7 @@ def _dispatch(app, event, bridge, *, publish):
         app.video_source.set("Player POV" if event["value"] else "Camera path")
         app._video_source_changed()
         publish()
+        _sync_live_hud_presets(app, bridge)
     elif action == "set_pov_duration":
         value = event["value"]
         if not math.isfinite(value) or not .1 <= value <= 120:
@@ -5468,7 +5521,12 @@ def _dispatch(app, event, bridge, *, publish):
                             and str(candidate.get("model_path") or "") == key.attach.model):
                         current = position
                         break
-                player = players[(current + 1) % len(players)]
+                step = -1 if float(event.get("value", 1)) < 0 else 1
+                if current < 0:
+                    next_idx = len(players) - 1 if step < 0 else 0
+                else:
+                    next_idx = (current + step) % len(players)
+                player = players[next_idx]
             attach = key.attach if isinstance(key.attach, AttachKey) else AttachKey()
             attach.handle = int(player.get("handle", 0))
             attach.entity_id = int(player.get("entity_index", 0) or 0)
@@ -5478,7 +5536,7 @@ def _dispatch(app, event, bridge, *, publish):
 
         if not app.project.keyframes:
             from .bone_picker import start_attached_view
-            start_attached_view(app, mutate_target, publish=publish)
+            start_attached_view(app, mutate_target, publish=publish, open_bone_picker=False)
             return True
         _attach_edit(app, mutate_target)
         publish()
@@ -5619,15 +5677,36 @@ def _dispatch(app, event, bridge, *, publish):
         if event["value"] == 1 and getattr(app.controller, "_follow_active", False) is True:
             project = app.project
 
+            def prepare_after_follow():
+                app.controller.enter_native_flight(owner="panel")
+                st = bridge.status()
+                if not st.get("paused"):
+                    app.controller.toggle_replay()
+                    app.controller._wait_paused_native_view(bridge, int(st.get("frame_count", 0)))
+
             def attached_after_follow(_):
                 if app.project is not project:
                     raise ValueError("The shot changed while switching from Follow. Select the camera again.")
                 _request_snap(app, bridge, publish)
 
-            app._submit("Switching Follow to attached camera",
-                        lambda: app.controller.enter_native_flight(owner="panel"), attached_after_follow)
+            app._submit("Switching Follow to attached camera", prepare_after_follow, attached_after_follow)
             return True
         if event["value"] == 1 and not getattr(app, "preview_attach", False):
+            st = bridge.status()
+            if not st.get("paused"):
+                project = app.project
+
+                def pause_for_attach():
+                    app.controller.toggle_replay()
+                    app.controller._wait_paused_native_view(bridge, int(st.get("frame_count", 0)))
+
+                def attached_after_pause(_):
+                    if app.project is not project:
+                        raise ValueError("The shot changed while pausing for attach. Try again.")
+                    _request_snap(app, bridge, publish)
+
+                app._submit("Pausing replay for attach", pause_for_attach, attached_after_pause)
+                return True
             _request_snap(app, bridge, publish)
             return True
         app.preview_attach = bool(event["value"])
@@ -5635,8 +5714,15 @@ def _dispatch(app, event, bridge, *, publish):
                             if app.preview_attach else "Attach preview off.")
         publish()
         if not app.preview_attach:
-            _native_operation(app, "Detaching camera",
-                              lambda: app.controller.enter_native_flight(owner="panel"), bridge)
+            def detach_camera():
+                res = app.controller.enter_native_flight(owner="panel")
+                hp = getattr(app.project, "hud_presets", None)
+                if hp is not None and getattr(hp, "follows_camera_kind", False):
+                    sync_fn = getattr(app.controller, "sync_live_hud_preset", None)
+                    if callable(sync_fn):
+                        sync_fn("free", hp, hero_verified=False)
+                return res
+            _native_operation(app, "Detaching camera", detach_camera, bridge)
     else:
         raise ValueError("The native editor requested an unsupported UI action")
     return True

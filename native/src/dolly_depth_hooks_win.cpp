@@ -277,98 +277,122 @@ AgsMultiDrawFn orig_ags_multi_draw_instanced = nullptr;
 
 int __cdecl hook_nv_multi_draw_indexed(ID3D11DeviceContext* c, UINT count, ID3D11Buffer* buf,
                                        UINT offset, UINT stride) {
-    if (!player_capture::crypto_is_armed())
+    const bool crypto_on = player_capture::crypto_is_armed();
+    const bool hdr_on = hdr_tap::is_armed();
+    if (!crypto_on && !hdr_on)
         return orig_nv_multi_draw_indexed(c, count, buf, offset, stride);
     const int rc = orig_nv_multi_draw_indexed(c, count, buf, offset, stride);
     if (rc == 0 && count && c && buf) {
-        struct Args {
-            ID3D11DeviceContext* ctx;
-            UINT cnt;
-            ID3D11Buffer* b;
-            UINT off;
-            UINT st;
-        } a{c, count, buf, offset, stride};
-        player_capture::crypto_after_draw_indirect(
-            c,
-            [](void* u) noexcept {
-                const auto* p = static_cast<const Args*>(u);
-                orig_nv_multi_draw_indexed(p->ctx, p->cnt, p->b, p->off, p->st);
-            },
-            &a);
+        if (crypto_on) {
+            struct Args {
+                ID3D11DeviceContext* ctx;
+                UINT cnt;
+                ID3D11Buffer* b;
+                UINT off;
+                UINT st;
+            } a{c, count, buf, offset, stride};
+            player_capture::crypto_after_draw_indirect(
+                c,
+                [](void* u) noexcept {
+                    const auto* p = static_cast<const Args*>(u);
+                    orig_nv_multi_draw_indexed(p->ctx, p->cnt, p->b, p->off, p->st);
+                },
+                &a);
+        }
+        if (hdr_on)
+            hdr_tap::observe_scene_draw(c);
     }
     return rc;
 }
 
 int __cdecl hook_nv_multi_draw_instanced(ID3D11DeviceContext* c, UINT count, ID3D11Buffer* buf,
                                          UINT offset, UINT stride) {
-    if (!player_capture::crypto_is_armed())
+    const bool crypto_on = player_capture::crypto_is_armed();
+    const bool hdr_on = hdr_tap::is_armed();
+    if (!crypto_on && !hdr_on)
         return orig_nv_multi_draw_instanced(c, count, buf, offset, stride);
     const int rc = orig_nv_multi_draw_instanced(c, count, buf, offset, stride);
     if (rc == 0 && count && c && buf) {
-        struct Args {
-            ID3D11DeviceContext* ctx;
-            UINT cnt;
-            ID3D11Buffer* b;
-            UINT off;
-            UINT st;
-        } a{c, count, buf, offset, stride};
-        player_capture::crypto_after_draw_indirect(
-            c,
-            [](void* u) noexcept {
-                const auto* p = static_cast<const Args*>(u);
-                orig_nv_multi_draw_instanced(p->ctx, p->cnt, p->b, p->off, p->st);
-            },
-            &a);
+        if (crypto_on) {
+            struct Args {
+                ID3D11DeviceContext* ctx;
+                UINT cnt;
+                ID3D11Buffer* b;
+                UINT off;
+                UINT st;
+            } a{c, count, buf, offset, stride};
+            player_capture::crypto_after_draw_indirect(
+                c,
+                [](void* u) noexcept {
+                    const auto* p = static_cast<const Args*>(u);
+                    orig_nv_multi_draw_instanced(p->ctx, p->cnt, p->b, p->off, p->st);
+                },
+                &a);
+        }
+        if (hdr_on)
+            hdr_tap::observe_scene_draw(c);
     }
     return rc;
 }
 
 int __cdecl hook_ags_multi_draw_indexed(void* ags_ctx, ID3D11DeviceContext* c, UINT count,
                                         ID3D11Buffer* buf, UINT offset, UINT stride) {
-    if (!player_capture::crypto_is_armed())
+    const bool crypto_on = player_capture::crypto_is_armed();
+    const bool hdr_on = hdr_tap::is_armed();
+    if (!crypto_on && !hdr_on)
         return orig_ags_multi_draw_indexed(ags_ctx, c, count, buf, offset, stride);
     const int rc = orig_ags_multi_draw_indexed(ags_ctx, c, count, buf, offset, stride);
     if (rc == 0 && count && c && buf) {
-        struct Args {
-            void* ags;
-            ID3D11DeviceContext* ctx;
-            UINT cnt;
-            ID3D11Buffer* b;
-            UINT off;
-            UINT st;
-        } a{ags_ctx, c, count, buf, offset, stride};
-        player_capture::crypto_after_draw_indirect(
-            c,
-            [](void* u) noexcept {
-                const auto* p = static_cast<const Args*>(u);
-                orig_ags_multi_draw_indexed(p->ags, p->ctx, p->cnt, p->b, p->off, p->st);
-            },
-            &a);
+        if (crypto_on) {
+            struct Args {
+                void* ags;
+                ID3D11DeviceContext* ctx;
+                UINT cnt;
+                ID3D11Buffer* b;
+                UINT off;
+                UINT st;
+            } a{ags_ctx, c, count, buf, offset, stride};
+            player_capture::crypto_after_draw_indirect(
+                c,
+                [](void* u) noexcept {
+                    const auto* p = static_cast<const Args*>(u);
+                    orig_ags_multi_draw_indexed(p->ags, p->ctx, p->cnt, p->b, p->off, p->st);
+                },
+                &a);
+        }
+        if (hdr_on)
+            hdr_tap::observe_scene_draw(c);
     }
     return rc;
 }
 
 int __cdecl hook_ags_multi_draw_instanced(void* ags_ctx, ID3D11DeviceContext* c, UINT count,
                                           ID3D11Buffer* buf, UINT offset, UINT stride) {
-    if (!player_capture::crypto_is_armed())
+    const bool crypto_on = player_capture::crypto_is_armed();
+    const bool hdr_on = hdr_tap::is_armed();
+    if (!crypto_on && !hdr_on)
         return orig_ags_multi_draw_instanced(ags_ctx, c, count, buf, offset, stride);
     const int rc = orig_ags_multi_draw_instanced(ags_ctx, c, count, buf, offset, stride);
     if (rc == 0 && count && c && buf) {
-        struct Args {
-            void* ags;
-            ID3D11DeviceContext* ctx;
-            UINT cnt;
-            ID3D11Buffer* b;
-            UINT off;
-            UINT st;
-        } a{ags_ctx, c, count, buf, offset, stride};
-        player_capture::crypto_after_draw_indirect(
-            c,
-            [](void* u) noexcept {
-                const auto* p = static_cast<const Args*>(u);
-                orig_ags_multi_draw_instanced(p->ags, p->ctx, p->cnt, p->b, p->off, p->st);
-            },
-            &a);
+        if (crypto_on) {
+            struct Args {
+                void* ags;
+                ID3D11DeviceContext* ctx;
+                UINT cnt;
+                ID3D11Buffer* b;
+                UINT off;
+                UINT st;
+            } a{ags_ctx, c, count, buf, offset, stride};
+            player_capture::crypto_after_draw_indirect(
+                c,
+                [](void* u) noexcept {
+                    const auto* p = static_cast<const Args*>(u);
+                    orig_ags_multi_draw_instanced(p->ags, p->ctx, p->cnt, p->b, p->off, p->st);
+                },
+                &a);
+        }
+        if (hdr_on)
+            hdr_tap::observe_scene_draw(c);
     }
     return rc;
 }

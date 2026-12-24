@@ -740,7 +740,7 @@ struct RailDesignState {
         double sent_at = 0;
     };
     std::map<ImGuiID, Number> numbers;
-    bool rotation = false, visibility = false, overrides = false, encoder = false,
+    bool rotation = false, visibility = false, death_aim = false, overrides = false, encoder = false,
          hdr_aovs = false;
     bool viewport_guides = false, cinematography = false, camera_rig = false;
     int camera_rig_type = 0;
@@ -752,9 +752,274 @@ struct RailDesignState {
     bool weather_timing = false, weather_haze = false, lens_detail = false;
     bool post_fx = false, post_fx_halation_more = false, post_fx_flare_more = false;
     bool cam_guard_open = false, cam_mods_open = false, cam_cut_attach_open = false;
-    bool cam_more_open = false, look_more_open = false;
+    bool cam_more_open = false, look_more_open = false, look_exp_open = false;
     bool shader_curves_open = false;
     bool optical_dof_open = false;
+    bool test_killfeed_preview = false;
+    int test_section_hover = -1;
+
+    // Kara Section Customization (overlay/js/layout.js + overlay/css/overlay.css):
+    // First-class draggable, collapsible, pop-out floating, hideable drawer sections.
+    enum class KaraSection : std::uint8_t {
+        CamShot = 0,
+        CamFree,
+        FollowPlayer,
+        FollowRig,
+        BoneCamera,
+        BoneFrame,
+        LookDof,
+        LookCitadel,
+        LookOpticalDof,
+        LookLensGrain,
+        LookParticles,
+        LookScene,
+        LookColorFilm,
+        LookDebug,
+        ExportStills,
+        ExportCapture,
+        ExportSource,
+        ExportLayers,
+        Count
+    };
+    static constexpr std::size_t kKaraSectionCount =
+        static_cast<std::size_t>(KaraSection::Count);
+    struct SectionMeta {
+        const char* id;
+        const char* title;
+        std::uint8_t home_tab;
+        std::uint8_t home_col;
+        int home_order;
+        bool default_collapsed;
+    };
+    static constexpr SectionMeta kSectionMeta[kKaraSectionCount] = {
+        {"cam.shot",         "Replay and shot",   0, 0, 0, false},
+        {"cam.free",         "Free camera",       0, 0, 1, false},
+        {"follow.player",    "Follow a player",   1, 0, 0, false},
+        {"follow.rig",       "Camera rig",        1, 0, 1, false},
+        {"bone.camera",      "Bone camera",       2, 0, 0, false},
+        {"bone.frame",       "Frame the camera",  2, 0, 1, false},
+        {"look.dof",         "Depth of field",    3, 0, 0, false},
+        {"look.citadel",     "Citadel DOF",       3, 0, 1, false},
+        {"look.optical_dof", "Optical DOF (HDR)", 3, 0, 2, true},
+        {"look.lens_grain",  "Lens & grain",      3, 0, 3, true},
+        {"look.particles",   "Particles",         3, 1, 0, false},
+        {"look.scene",       "Scene appearance",  3, 1, 1, false},
+        {"look.color_film",  "Color & film",      3, 1, 2, true},
+        {"look.debug",       "Debug view",        3, 1, 3, false},
+        {"export.stills",    "Preview and stills",4, 0, 0, false},
+        {"export.capture",   "Capture",           4, 0, 1, false},
+        {"export.source",    "Camera source",     4, 1, 0, false},
+        {"export.layers",    "Capture layers",    4, 1, 1, false},
+    };
+    static int find_section_by_id(const char* id) noexcept {
+        if (!id) return -1;
+        for (std::size_t i = 0; i < kKaraSectionCount; ++i)
+            if (std::strcmp(kSectionMeta[i].id, id) == 0)
+                return int(i);
+        return -1;
+    }
+    static bool is_customizable_tab(unsigned tab) noexcept {
+        return tab <= 4u;
+    }
+    static const char* customizable_tab_name(unsigned tab) noexcept {
+        static constexpr const char* kNames[5] = {"Camera", "Follow", "Bone", "Look", "Export"};
+        return tab < 5u ? kNames[tab] : "Drawer";
+    }
+    struct SectionLayout {
+        struct Dock {
+            std::uint8_t tab = 0;
+            std::uint8_t col = 0;
+            int order = 0;
+        };
+        struct Float {
+            bool active = false;
+            float x = 140.f;
+            float y = 110.f;
+            int z = 0;
+        };
+        struct Drag {
+            bool pending = false;
+            bool active = false;
+            int section = -1;
+            bool from_float = false;
+            bool from_grip = false;
+            ImVec2 press_mouse{};
+            ImVec2 grab_offset{};
+            bool has_target = false;
+            int target_tab = -1;
+            int target_col = 0;
+            int target_index = 0;
+            float line_x0 = 0.f;
+            float line_x1 = 0.f;
+            float line_y = 0.f;
+            int spring_tab = -1;
+            double spring_since = 0.0;
+        } drag;
+        struct SlotBox {
+            int section = -1;
+            int tab = -1;
+            int col = 0;
+            int index = 0;
+            ImRect rect{};
+        };
+        struct ColBox {
+            int tab = -1;
+            int col = 0;
+            ImRect rect{};
+        };
+        std::array<Dock, kKaraSectionCount> dock{};
+        std::array<Float, kKaraSectionCount> floated{};
+        std::array<bool, kKaraSectionCount> collapsed{};
+        std::array<bool, kKaraSectionCount> hidden{};
+        std::array<float, kKaraSectionCount> chrome_hover{};
+        std::array<ImVec4, kKaraSectionCount> float_rects{};
+        std::vector<SlotBox> frame_slots;
+        std::vector<ColBox> frame_cols;
+        int next_z = 1;
+        bool initialized = false;
+        int context_section = -1;
+        bool open_context_popup = false;
+        ImVec2 context_pos{};
+        bool dirty_measure = false;
+        bool dirty_save = false;
+
+        void ensure_init() noexcept {
+            if (initialized) return;
+            reset(false);
+        }
+        void reset(bool mark_dirty = true) noexcept {
+            for (std::size_t i = 0; i < kKaraSectionCount; ++i) {
+                dock[i] = {kSectionMeta[i].home_tab, kSectionMeta[i].home_col,
+                           kSectionMeta[i].home_order};
+                floated[i] = {};
+                collapsed[i] = kSectionMeta[i].default_collapsed;
+                hidden[i] = false;
+                chrome_hover[i] = 0.f;
+                float_rects[i] = ImVec4();
+            }
+            drag = {};
+            context_section = -1;
+            open_context_popup = false;
+            initialized = true;
+            if (mark_dirty) {
+                dirty_measure = true;
+                dirty_save = true;
+            }
+        }
+        bool any_customized() const noexcept {
+            if (!initialized) return false;
+            for (std::size_t i = 0; i < kKaraSectionCount; ++i) {
+                if (floated[i].active || hidden[i] ||
+                    collapsed[i] != kSectionMeta[i].default_collapsed ||
+                    dock[i].tab != kSectionMeta[i].home_tab ||
+                    dock[i].col != kSectionMeta[i].home_col ||
+                    dock[i].order != kSectionMeta[i].home_order)
+                    return true;
+            }
+            return false;
+        }
+        bool any_floating() const noexcept {
+            if (!initialized) return false;
+            for (std::size_t i = 0; i < kKaraSectionCount; ++i)
+                if (floated[i].active && !hidden[i])
+                    return true;
+            return false;
+        }
+        void sections_in(unsigned tab, int col, std::vector<int>& out) const {
+            out.clear();
+            for (std::size_t i = 0; i < kKaraSectionCount; ++i) {
+                if (hidden[i] || floated[i].active) continue;
+                if (dock[i].tab == tab && dock[i].col == col)
+                    out.push_back(int(i));
+            }
+            std::sort(out.begin(), out.end(), [&](int a, int b) {
+                if (dock[a].order != dock[b].order)
+                    return dock[a].order < dock[b].order;
+                return a < b;
+            });
+        }
+        int drawer_cols(unsigned tab) const noexcept {
+            if (!initialized)
+                return (tab == 3u || tab == 4u) ? 2 : 1;
+            bool has_col1 = false;
+            for (std::size_t i = 0; i < kKaraSectionCount; ++i) {
+                if (hidden[i] || floated[i].active) continue;
+                if (dock[i].tab == tab && dock[i].col == 1) {
+                    has_col1 = true;
+                    break;
+                }
+            }
+            if (has_col1) return 2;
+            if (drag.active && (tab == 3u || tab == 4u)) return 2;
+            return 1;
+        }
+        void renormalize_col(unsigned tab, int col) {
+            std::vector<int> list;
+            sections_in(tab, col, list);
+            for (int k = 0; k < int(list.size()); ++k)
+                dock[list[k]].order = k;
+        }
+        void dock_at(int sec, unsigned tab, int col, int index) {
+            if (sec < 0 || std::size_t(sec) >= kKaraSectionCount || tab >= 5u) return;
+            ensure_init();
+            const unsigned old_tab = dock[sec].tab;
+            const int old_col = dock[sec].col;
+            floated[sec].active = false;
+            hidden[sec] = false;
+            std::vector<int> target_list;
+            sections_in(tab, col, target_list);
+            target_list.erase(std::remove(target_list.begin(), target_list.end(), sec),
+                              target_list.end());
+            const int clamped = std::clamp(index, 0, int(target_list.size()));
+            target_list.insert(target_list.begin() + clamped, sec);
+            dock[sec].tab = std::uint8_t(tab);
+            dock[sec].col = std::uint8_t(col);
+            for (int k = 0; k < int(target_list.size()); ++k)
+                dock[target_list[k]].order = k;
+            if (old_tab != tab || old_col != col)
+                renormalize_col(old_tab, old_col);
+            dirty_measure = true;
+            dirty_save = true;
+        }
+        void pop_out(int sec, float x, float y) {
+            if (sec < 0 || std::size_t(sec) >= kKaraSectionCount) return;
+            ensure_init();
+            floated[sec].active = true;
+            floated[sec].x = x;
+            floated[sec].y = y;
+            floated[sec].z = ++next_z;
+            hidden[sec] = false;
+            renormalize_col(dock[sec].tab, dock[sec].col);
+            dirty_measure = true;
+            dirty_save = true;
+        }
+        void return_home(int sec) {
+            if (sec < 0 || std::size_t(sec) >= kKaraSectionCount) return;
+            ensure_init();
+            const auto& meta = kSectionMeta[sec];
+            dock_at(sec, meta.home_tab, meta.home_col, meta.home_order);
+        }
+        void toggle_collapse(int sec) {
+            if (sec < 0 || std::size_t(sec) >= kKaraSectionCount) return;
+            ensure_init();
+            collapsed[sec] = !collapsed[sec];
+            dirty_measure = true;
+            dirty_save = true;
+        }
+        void set_hidden(int sec, bool hide) {
+            if (sec < 0 || std::size_t(sec) >= kKaraSectionCount) return;
+            ensure_init();
+            hidden[sec] = hide;
+            if (hide) floated[sec].active = false;
+            dirty_measure = true;
+            dirty_save = true;
+        }
+        void bring_to_front(int sec) {
+            if (sec < 0 || std::size_t(sec) >= kKaraSectionCount) return;
+            if (floated[sec].active)
+                floated[sec].z = ++next_z;
+        }
+    } sections;
     int pose_lib_mask = 0;
     int cut_attach_role = 0;
     int cut_attach_point = 0;

@@ -7086,10 +7086,10 @@ class DollyApp:
         if len(offsets) != 6:
             return
         if not (offsets == tuple(key.attach.offset) and
-                (not snap_pending or key.attach.orientation_mode == "rigid")):
+                (not snap_pending or key.attach.orientation_mode != "legacy")):
             candidate = copy.deepcopy(self.project)
             candidate.keyframes[index].attach.offset = offsets
-            if snap_pending:
+            if snap_pending and key.attach.orientation_mode == "legacy":
                 candidate.keyframes[index].attach.orientation_mode = "rigid"
             candidate.validate()
             self.project = candidate
@@ -7100,6 +7100,12 @@ class DollyApp:
             self.preview_attach = True
             self.status_text.set("Attached here. Fly with WASD/mouse to edit the offsets.")
             self._publish_editor()
+            hp = getattr(self.project, "hud_presets", None)
+            if hp is not None and getattr(hp, "follows_camera_kind", False):
+                sync_fn = getattr(self.controller, "sync_live_hud_preset", None)
+                if callable(sync_fn):
+                    self._submit("Updating HUD preset",
+                                 lambda: sync_fn("pov", hp, hero_verified=True))
 
     def _apply_attach(self, apply_all):
         def operation():

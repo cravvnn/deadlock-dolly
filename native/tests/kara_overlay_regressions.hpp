@@ -1,4 +1,5 @@
 #pragma once
+#include "dolly_optical_dof_wire.hpp"
 // Kara's Replay / Stage dual-layout overlay regressions, motion checks & WARP DX11
 // captures (docs/collab/KARA_OVERLAY_SPEC.md & docs/collab/KARA_MOTION_GUIDE.md).
 static void kara_overlay_spec_regressions(const char* output) {
@@ -50,6 +51,8 @@ static void kara_overlay_spec_regressions(const char* output) {
         panel.draw_sandbox_scene(snapshot);
         panel.draw_rail(snapshot, background);
         panel.draw_camera_pip(snapshot);
+        if (panel.native_killfeed_visible(snapshot))
+            panel.draw_native_killfeed(snapshot);
         ImGui::Render();
     };
     auto settle = [&](int count = 60) {
@@ -101,6 +104,8 @@ static void kara_overlay_spec_regressions(const char* output) {
         panel.draw_sandbox_scene(snapshot);
         panel.draw_rail(snapshot, background);
         panel.draw_camera_pip(snapshot);
+        if (panel.native_killfeed_visible(snapshot))
+            panel.draw_native_killfeed(snapshot);
         ImGui::Render();
         const float clear[] = {.08f, .09f, .11f, 1.f};
         context->ClearRenderTargetView(view, clear);
@@ -926,6 +931,126 @@ static void kara_overlay_spec_regressions(const char* output) {
     settle(120);
     require(panel.rail_mode() == 0,
             "Kara Section 1: clicking Camera button did not transition back to Replay layout");
+
+    // ---- Cinema Craft UI Polish & Section Customization Verification ----
+    {
+        panel.kara_section_reset();
+        snapshot.stage = false;
+        snapshot.ready = true;
+        snapshot.paused = true;
+        snapshot.manual_active = true;
+        snapshot.follow_available = true;
+        snapshot.attach_available = true;
+
+        // 1) Look drawer default state: compact balanced 2-column height (<= 780 px)
+        //    plus Kara left-gutter grip + [Pop out][Collapse] tools on hover.
+        panel.open_rail_tab(dolly::OverlayPanel::kRailTabLook, false);
+        panel.set_test_section_hover(8); // Optical DOF (HDR) header hover showcase
+        settle(20);
+        const ImVec4 look_default_r = panel.rail_drawer_rect(dolly::OverlayPanel::kRailTabLook);
+        require(rect_h(look_default_r) <= 780.f,
+                "Look drawer default height exceeded Kara compact viewport budget (780 px)");
+        capture("30_cinema_look_default_hover");
+
+        // 2) Look drawer with Lens & grain (Moustache + Glass-edge optics), Optical DOF,
+        //    and Color & film (Pre-tonemap HDR AgX) expanded: verify zero slider label overlap.
+        {
+            static std::vector<unsigned char> pfx_mem(dolly::kMappingBytes);
+            ::post_fx::Settings pfx{};
+            pfx.flags = ::post_fx::kFlagLut | ::post_fx::kFlagGrain | ::post_fx::kFlagWarpAutoZoom;
+            const auto pwire = ::post_fx::encode(pfx, 102u);
+            std::memcpy(pfx_mem.data() + ::post_fx::kWireOffset, &pwire, sizeof(pwire));
+            ::post_fx::OpticsSettings opt{};
+            opt.flags = ::post_fx::kOpticsFlagMoustache | ::post_fx::kOpticsFlagGlassEdge |
+                        ::post_fx::kOpticsFlagStillWarp;
+            opt.k1 = 0.223f;
+            opt.k2 = -0.082f;
+            opt.edge_ca = 0.69f;
+            opt.edge_softness = 0.93f;
+            opt.glass_rim = 1.00f;
+            opt.barrel_ring = 0.56f;
+            const auto owire = ::post_fx::encode_optics(opt, 102u);
+            std::memcpy(pfx_mem.data() + ::post_fx::kOpticsOffset, &owire, sizeof(owire));
+            ::optical_dof::Wire dwire{};
+            std::memcpy(dwire.magic, ::optical_dof::kWireMagic, 8);
+            dwire.sequence = 102u;
+            dwire.abi = ::optical_dof::kWireAbi;
+            dwire.flags = ::optical_dof::kFlagEnabled | ::optical_dof::kFlagRackLink;
+            dwire.blades = 7u;
+            dwire.aperture_fstop = 2.0f;
+            dwire.focal_length_mm = 85.0f;
+            dwire.focus_distance = 320.0f;
+            dwire.sensor_width_mm = 36.0f;
+            dwire.max_coc_px = 28.0f;
+            dwire.blade_rotation = 0.0f;
+            dwire.anamorphic_squeeze = 1.0f;
+            dwire.catseye_strength = 0.35f;
+            dwire.bokeh_highlight_boost = 1.0f;
+            dwire.bokeh_threshold = 1.5f;
+            dwire.near_bias = 1.0f;
+            dwire.far_bias = 1.0f;
+            dwire.pull_push_strength = 0.85f;
+            dwire.quality = ::optical_dof::kQualityBalanced;
+            std::memcpy(pfx_mem.data() + ::optical_dof::kWireOffset, &dwire, sizeof(dwire));
+            dolly::post_fx_runtime::poll_editor_block(pfx_mem.data());
+            auto w2p = std::make_shared<::wave2::PostFxExt>();
+            w2p->flags = ::wave2::kPfx2PreTonemapPostFx | (1u << ::wave2::kPfx2OdtShift); // AgX
+            dolly::wave2_post_fx_stub = w2p;
+        }
+        panel.set_test_section_hover(-1);
+        panel.kara_section_set_collapsed(8, false);  // Optical DOF (HDR)
+        panel.kara_section_set_collapsed(9, false);  // Lens & grain
+        panel.kara_section_set_collapsed(12, false); // Color & film
+        settle(20);
+        capture("31_cinema_look_optics_expanded");
+
+        // 3) Kara Section Pop-Out Floating Panel: Lens & grain popped out beside Look drawer.
+        panel.kara_section_set_collapsed(8, true);
+        panel.kara_section_set_collapsed(12, true);
+        panel.kara_section_float(9, 1140.f, 110.f);
+        panel.set_test_section_hover(9);
+        settle(20);
+        capture("32_cinema_section_float");
+
+        // 4) Follow drawer with HUD follows camera kind + Kara Native Killfeed overlay.
+        panel.set_test_section_hover(-1);
+        panel.kara_section_reset();
+        snapshot.hud_follows_camera_kind = true;
+        snapshot.hud_presets[0] = 1; // Free = Clean + Killfeed
+        snapshot.hud_presets[1] = 0; // Path = Clean
+        snapshot.hud_presets[2] = 2; // Follow = Broadcast
+        snapshot.hud_presets[3] = 3; // POV = POV Full
+        panel.set_test_killfeed_preview(true);
+        panel.open_rail_tab(dolly::OverlayPanel::kRailTabFollow, false);
+        settle(20);
+        capture("33_cinema_follow_hud_killfeed");
+        panel.set_test_killfeed_preview(false);
+
+        // 5) Bone drawer with hero portrait, Attach here enabled, and Kara Death & aim section.
+        snapshot.attach_selected = true;
+        snapshot.attach_target_index = 1;
+        snapshot.attach_point = 0;
+        snapshot.attach_dead_eyes_ragdoll = true;
+        snapshot.attach_free_aim = true;
+        panel.open_rail_tab(dolly::OverlayPanel::kRailTabBone, false);
+        settle(20);
+        // Click Death & aim disclosure so it renders expanded in the screenshot.
+        if (auto* bw = find_tab(dolly::OverlayPanel::kRailTabBone)) {
+            ctx->NavNextActivateId = bw->GetID("Death & aim##attach-death-aim");
+            frame();
+            settle(10);
+        }
+        capture("34_cinema_bone_dead_eyes");
+
+        // 6) Viewport Pick Kara Toast banner (.dk-toast, zero raw stock ImGui chrome).
+        panel.close_rail_drawers();
+        panel.set_test_viewport_pick(true);
+        settle(15);
+        capture("35_cinema_viewport_pick_toast");
+        panel.set_test_viewport_pick(false);
+        panel.kara_section_reset();
+        settle(10);
+    }
 
     if (device) {
         if (background)

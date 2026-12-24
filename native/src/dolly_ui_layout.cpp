@@ -1,5 +1,6 @@
 #include "dolly_overlay_panel.hpp"
 #include "dolly_overlay.hpp"
+#include "dolly_rail_design.hpp"
 #include "dolly_ui_storage.hpp"
 #include "imgui_internal.h"
 #include <algorithm>
@@ -138,6 +139,67 @@ void OverlayPanel::read_layout_line(ImGuiContext*, ImGuiSettingsHandler*, void* 
                 panel.rail_stage_right_ = {13, 14, 4};
             }
         }
+    } else if (std::strncmp(line, "SectionDock=", 12) == 0) {
+        char id[48]{};
+        int tab = 0, col = 0, ord = 0;
+        if (std::sscanf(line + 12, "%47[^=]=%d,%d,%d", id, &tab, &col, &ord) == 4 &&
+            tab >= 0 && tab < 5 && (col == 0 || col == 1) && ord >= 0 && ord < 32) {
+            if (!panel.rail_design_)
+                panel.rail_design_ = std::make_shared<RailDesignState>();
+            panel.rail_design_->sections.ensure_init();
+            const int idx = RailDesignState::find_section_by_id(id);
+            if (idx >= 0) {
+                panel.rail_design_->sections.dock[idx] = {std::uint8_t(tab), std::uint8_t(col),
+                                                          ord};
+                panel.rail_design_->sections.dirty_measure = true;
+            }
+        }
+    } else if (std::strncmp(line, "SectionFloat=", 13) == 0) {
+        char id[48]{};
+        float fx = 0.f, fy = 0.f;
+        int fz = 1;
+        if (std::sscanf(line + 13, "%47[^=]=%f,%f,%d", id, &fx, &fy, &fz) >= 3) {
+            if (!panel.rail_design_)
+                panel.rail_design_ = std::make_shared<RailDesignState>();
+            panel.rail_design_->sections.ensure_init();
+            const int idx = RailDesignState::find_section_by_id(id);
+            if (idx >= 0) {
+                auto& f = panel.rail_design_->sections.floated[idx];
+                f.active = true;
+                f.x = fx;
+                f.y = fy;
+                f.z = std::max(1, fz);
+                panel.rail_design_->sections.next_z =
+                    std::max(panel.rail_design_->sections.next_z, f.z + 1);
+                panel.rail_design_->sections.dirty_measure = true;
+            }
+        }
+    } else if (std::strncmp(line, "SectionCollapsed=", 17) == 0) {
+        char id[48]{};
+        int c = 0;
+        if (std::sscanf(line + 17, "%47[^=]=%d", id, &c) == 2 && (c == 0 || c == 1)) {
+            if (!panel.rail_design_)
+                panel.rail_design_ = std::make_shared<RailDesignState>();
+            panel.rail_design_->sections.ensure_init();
+            const int idx = RailDesignState::find_section_by_id(id);
+            if (idx >= 0) {
+                panel.rail_design_->sections.collapsed[idx] = (c != 0);
+                panel.rail_design_->sections.dirty_measure = true;
+            }
+        }
+    } else if (std::strncmp(line, "SectionHidden=", 14) == 0) {
+        char id[48]{};
+        int h = 0;
+        if (std::sscanf(line + 14, "%47[^=]=%d", id, &h) == 2 && (h == 0 || h == 1)) {
+            if (!panel.rail_design_)
+                panel.rail_design_ = std::make_shared<RailDesignState>();
+            panel.rail_design_->sections.ensure_init();
+            const int idx = RailDesignState::find_section_by_id(id);
+            if (idx >= 0) {
+                panel.rail_design_->sections.hidden[idx] = (h != 0);
+                panel.rail_design_->sections.dirty_measure = true;
+            }
+        }
     }
 }
 void OverlayPanel::write_layout(ImGuiContext*, ImGuiSettingsHandler* handler, ImGuiTextBuffer* out) {
@@ -164,6 +226,29 @@ void OverlayPanel::write_layout(ImGuiContext*, ImGuiSettingsHandler* handler, Im
     append_list("StageLeft", panel.rail_stage_left_);
     append_list("StageRight", panel.rail_stage_right_);
     out->append("\n");
+    if (panel.rail_design_ && panel.rail_design_->sections.initialized) {
+        const auto& sec = panel.rail_design_->sections;
+        out->append("[DollyUI][SectionLayout]\n");
+        for (std::size_t i = 0; i < RailDesignState::kKaraSectionCount; ++i) {
+            const auto& meta = RailDesignState::kSectionMeta[i];
+            if (sec.dock[i].tab != meta.home_tab || sec.dock[i].col != meta.home_col ||
+                sec.dock[i].order != meta.home_order) {
+                out->appendf("SectionDock=%s=%u,%u,%d\n", meta.id, unsigned(sec.dock[i].tab),
+                             unsigned(sec.dock[i].col), sec.dock[i].order);
+            }
+            if (sec.floated[i].active) {
+                out->appendf("SectionFloat=%s=%.1f,%.1f,%d\n", meta.id, sec.floated[i].x,
+                             sec.floated[i].y, sec.floated[i].z);
+            }
+            if (sec.collapsed[i] != meta.default_collapsed) {
+                out->appendf("SectionCollapsed=%s=%d\n", meta.id, int(sec.collapsed[i]));
+            }
+            if (sec.hidden[i]) {
+                out->appendf("SectionHidden=%s=1\n", meta.id);
+            }
+        }
+        out->append("\n");
+    }
 }
 void OverlayPanel::initialize_layout() {
     curve_view_ = false;

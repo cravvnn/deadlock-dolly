@@ -1150,8 +1150,7 @@ void render_overlay(IDXGISwapChain* chain) {
         if (media_session_active() &&
             (hdr_recording || hdr_probing || hdr_live_fx || crypto_recording)) {
             depth::install_scene_hooks(device, immediate);
-            if (crypto_recording)
-                depth::install_crypto_multidraw_hooks();
+            depth::install_crypto_multidraw_hooks();
             if (hdr_tap::install_hooks(device, immediate)) {
                 const bool should_consume =
                     hdr_probing || video::present_should_capture(snapshot.state, editor.focused);
@@ -1160,7 +1159,8 @@ void render_overlay(IDXGISwapChain* chain) {
                                   : (hdr_probing ? hdr_tap::probe_tap_mode() : aov::kTapModeAuto);
                 if (hdr_recording || hdr_probing || hdr_live_fx) {
                     hdr_frame_latched = true;
-                    hdr_tap::acquire_gpu_tap(device, immediate, tap_mode, hdr_gpu);
+                    const bool live_only = !hdr_recording && !hdr_probing && hdr_live_fx;
+                    hdr_tap::acquire_gpu_tap(device, immediate, tap_mode, hdr_gpu, live_only);
                 }
                 if (should_consume && ((hdr_recording && !shutter_linear) || hdr_probing)) {
                     const bool req_proof = hdr_recording ? video::hdr_tap_require_proof()
@@ -1516,6 +1516,7 @@ void render_overlay(IDXGISwapChain* chain) {
         use_preview ? preview->path : visualization_snapshot() : nullptr;
     const bool draw_guides = guides && guides->enabled();
     const bool draw_grid = panel_ui.framing_grid_visible(state);
+    const bool draw_killfeed = panel_ui.native_killfeed_visible(state);
     if (!panel) panel_ui.cancel_position_graph();
     auto& io = ImGui::GetIO();
     if (panel != last_panel) {
@@ -1541,7 +1542,7 @@ void render_overlay(IDXGISwapChain* chain) {
         clear_pending_input();
         io.ClearEventsQueue();
         editor_text_input_active(false);
-        if (!draw_guides && !draw_grid && !draw_loading)
+        if (!draw_guides && !draw_grid && !draw_loading && !draw_killfeed)
             return;
     } else {
         const bool loss_pending = pending_focus_state() == 0;
@@ -1628,6 +1629,8 @@ void render_overlay(IDXGISwapChain* chain) {
          (!state.paused && !state.stage && !panel_ui.anim_replay_scrub_settling())))
         editor_set_anim_camera_lock(false);
     if (!panel) panel_ui.cancel_position_graph();
+    if (draw_killfeed)
+        panel_ui.draw_native_killfeed(state);
     if (draw_loading)
         panel_ui.draw_shader_notice();
     editor_text_input_active(panel && (ImGui::GetIO().WantTextInput ||
