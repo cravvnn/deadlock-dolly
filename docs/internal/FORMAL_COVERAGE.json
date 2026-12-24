@@ -10474,7 +10474,7 @@
     },
     {
       "path": "native/include/dolly_depth_scene.hpp",
-      "sha256": "e5a37f400eb7cbf9bcf3260cf66d60ff2127cb33fe0e2571b8f3aafaf4185fa1",
+      "sha256": "36ac76a442f44d921b3f827a34eb81f5d8139e942e2949b80f245e6290e93cf3",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L02",
       "disposition": "native owner/delegated contract open",
@@ -15095,7 +15095,7 @@
     },
     {
       "path": "native/src/dolly_depth_hooks_win.cpp",
-      "sha256": "8d8ae22cded47acf63823818ff27e2036c0086bff78b7c0ee601bd9d0a02e876",
+      "sha256": "a14a73392d2104bc67c6dbc34b468f4728a03a366bc6008f77487a4d9e68ce6f",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L02",
       "disposition": "native owner/delegated contract open",
@@ -15948,7 +15948,7 @@
     },
     {
       "path": "native/src/dolly_overlay_win.cpp",
-      "sha256": "00e30b8e517c24686592a4ab003c39d71107b28d7a4fb2dbba9b1e22059716e6",
+      "sha256": "7dff5d0539a2d28f06b00564ed374c75678f9675c75d2c7c5b1cab9eb134a8a7",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -26000,7 +26000,7 @@
       "path": "native/include/dolly_depth_scene.hpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "e5a37f400eb7cbf9bcf3260cf66d60ff2127cb33fe0e2571b8f3aafaf4185fa1"
+      "sha256": "36ac76a442f44d921b3f827a34eb81f5d8139e942e2949b80f245e6290e93cf3"
     },
     {
       "path": "native/include/dolly_depth_sequence.hpp",
@@ -27510,7 +27510,7 @@
       "path": "native/src/dolly_depth_hooks_win.cpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "0dc33eeb389c09c629369bf2386b767ecd055e1d32cdce7940063eaf2a59f08f"
+      "sha256": "a14a73392d2104bc67c6dbc34b468f4728a03a366bc6008f77487a4d9e68ce6f"
     },
     {
       "path": "native/src/dolly_depth_readback_win.cpp",
@@ -27676,7 +27676,7 @@
       "path": "native/src/dolly_overlay_win.cpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "c8ca5c99d48a88ba51c59e74cd5ec39414f6e013f9a116f9a8560f74067763a1"
+      "sha256": "7dff5d0539a2d28f06b00564ed374c75678f9675c75d2c7c5b1cab9eb134a8a7"
     },
     {
       "path": "native/src/dolly_path.cpp",

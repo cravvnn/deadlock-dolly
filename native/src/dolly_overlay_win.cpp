@@ -1088,6 +1088,8 @@ void render_overlay(IDXGISwapChain* chain) {
         if (media_session_active() &&
             (hdr_recording || hdr_probing || hdr_live_fx || crypto_recording)) {
             depth::install_scene_hooks(device, immediate);
+            if (crypto_recording)
+                depth::install_crypto_multidraw_hooks();
             if (hdr_tap::install_hooks(device, immediate)) {
                 const bool should_consume =
                     hdr_probing || video::present_should_capture(snapshot.state, editor.focused);

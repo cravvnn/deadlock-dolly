@@ -18,6 +18,7 @@ std::mutex install_mutex;
 constexpr std::array<unsigned, 13> slots{12, 13, 20, 21, 38, 39, 40, 50, 53, 58, 114, 14, 48};
 std::array<std::array<void*, 13>, 2> originals{}, targets{};
 bool installed = false;
+bool vendor_multidraw_installed = false;
 std::atomic<bool> gWhiteClear{false};
 struct WhiteTarget {
     std::atomic<ID3D11RenderTargetView*> view{nullptr};
@@ -264,6 +265,9 @@ void STDMETHODCALLTYPE indirect(ID3D11DeviceContext* c, ID3D11Buffer* args, UINT
 // Vendor DX11 MultiDraw indirect extensions used by Source 2's static world renderer
 // (NVIDIA NvAPI and AMD AGS). Intercepting these alongside standard DX11 Draw*Indirect
 // guarantees Cryptomatte captures static world geometry across all GPU vendors.
+// Never call observe_draw() from these hooks: static world MultiDraw batches run
+// hundreds of times per frame and must stay a single atomic check + tail call
+// whenever Cryptomatte is not actively recording.
 using NvMultiDrawFn = int(__cdecl*)(ID3D11DeviceContext*, UINT, ID3D11Buffer*, UINT, UINT);
 using AgsMultiDrawFn = int(__cdecl*)(void*, ID3D11DeviceContext*, UINT, ID3D11Buffer*, UINT, UINT);
 NvMultiDrawFn orig_nv_multi_draw_indexed = nullptr;
@@ -273,8 +277,10 @@ AgsMultiDrawFn orig_ags_multi_draw_instanced = nullptr;
 
 int __cdecl hook_nv_multi_draw_indexed(ID3D11DeviceContext* c, UINT count, ID3D11Buffer* buf,
                                        UINT offset, UINT stride) {
+    if (!player_capture::crypto_is_armed())
+        return orig_nv_multi_draw_indexed(c, count, buf, offset, stride);
     const int rc = orig_nv_multi_draw_indexed(c, count, buf, offset, stride);
-    if (rc == 0 && count && c && buf && player_capture::crypto_is_armed()) {
+    if (rc == 0 && count && c && buf) {
         struct Args {
             ID3D11DeviceContext* ctx;
             UINT cnt;
@@ -290,15 +296,15 @@ int __cdecl hook_nv_multi_draw_indexed(ID3D11DeviceContext* c, UINT count, ID3D1
             },
             &a);
     }
-    if (rc == 0 && count && c)
-        observe_draw(c);
     return rc;
 }
 
 int __cdecl hook_nv_multi_draw_instanced(ID3D11DeviceContext* c, UINT count, ID3D11Buffer* buf,
                                          UINT offset, UINT stride) {
+    if (!player_capture::crypto_is_armed())
+        return orig_nv_multi_draw_instanced(c, count, buf, offset, stride);
     const int rc = orig_nv_multi_draw_instanced(c, count, buf, offset, stride);
-    if (rc == 0 && count && c && buf && player_capture::crypto_is_armed()) {
+    if (rc == 0 && count && c && buf) {
         struct Args {
             ID3D11DeviceContext* ctx;
             UINT cnt;
@@ -314,15 +320,15 @@ int __cdecl hook_nv_multi_draw_instanced(ID3D11DeviceContext* c, UINT count, ID3
             },
             &a);
     }
-    if (rc == 0 && count && c)
-        observe_draw(c);
     return rc;
 }
 
 int __cdecl hook_ags_multi_draw_indexed(void* ags_ctx, ID3D11DeviceContext* c, UINT count,
                                         ID3D11Buffer* buf, UINT offset, UINT stride) {
+    if (!player_capture::crypto_is_armed())
+        return orig_ags_multi_draw_indexed(ags_ctx, c, count, buf, offset, stride);
     const int rc = orig_ags_multi_draw_indexed(ags_ctx, c, count, buf, offset, stride);
-    if (rc == 0 && count && c && buf && player_capture::crypto_is_armed()) {
+    if (rc == 0 && count && c && buf) {
         struct Args {
             void* ags;
             ID3D11DeviceContext* ctx;
@@ -339,15 +345,15 @@ int __cdecl hook_ags_multi_draw_indexed(void* ags_ctx, ID3D11DeviceContext* c, U
             },
             &a);
     }
-    if (rc == 0 && count && c)
-        observe_draw(c);
     return rc;
 }
 
 int __cdecl hook_ags_multi_draw_instanced(void* ags_ctx, ID3D11DeviceContext* c, UINT count,
                                           ID3D11Buffer* buf, UINT offset, UINT stride) {
+    if (!player_capture::crypto_is_armed())
+        return orig_ags_multi_draw_instanced(ags_ctx, c, count, buf, offset, stride);
     const int rc = orig_ags_multi_draw_instanced(ags_ctx, c, count, buf, offset, stride);
-    if (rc == 0 && count && c && buf && player_capture::crypto_is_armed()) {
+    if (rc == 0 && count && c && buf) {
         struct Args {
             void* ags;
             ID3D11DeviceContext* ctx;
@@ -364,12 +370,15 @@ int __cdecl hook_ags_multi_draw_instanced(void* ags_ctx, ID3D11DeviceContext* c,
             },
             &a);
     }
-    if (rc == 0 && count && c)
-        observe_draw(c);
     return rc;
 }
 
-void install_vendor_multidraw_hooks() noexcept {
+void install_vendor_multidraw_hooks_locked() noexcept {
+    if (vendor_multidraw_installed)
+        return;
+    const auto init = MH_Initialize();
+    if (init != MH_OK && init != MH_ERROR_ALREADY_INITIALIZED)
+        return;
     // Best-effort hooks on already-loaded vendor extension DLLs (never LoadLibrary).
     if (HMODULE nvapi = GetModuleHandleW(L"nvapi64.dll")) {
         using QueryInterfaceFn = void*(__cdecl*)(std::uint32_t);
@@ -408,6 +417,7 @@ void install_vendor_multidraw_hooks() noexcept {
             }
         }
     }
+    vendor_multidraw_installed = true;
 }
 template <unsigned I>
 void STDMETHODCALLTYPE clear_rt(ID3D11DeviceContext* c, ID3D11RenderTargetView* view,
@@ -561,10 +571,16 @@ bool install_scene_hooks(ID3D11Device* device, ID3D11DeviceContext* immediate) n
         }
         targets = found;
         installed = true;
-        install_vendor_multidraw_hooks();
         return true;
     } catch (...) {
         return false;
+    }
+}
+void install_crypto_multidraw_hooks() noexcept {
+    try {
+        std::lock_guard<std::mutex> lock(install_mutex);
+        install_vendor_multidraw_hooks_locked();
+    } catch (...) {
     }
 }
 }
