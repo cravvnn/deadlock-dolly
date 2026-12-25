@@ -116,6 +116,14 @@ def build_render_queue_actions(app) -> RenderQueueUiActions:
             passes.append("effects")
         if getattr(app, "video_layer_sky", None) and app.video_layer_sky.get():
             passes.append("sky")
+        overrides = {
+            "write_timing_sidecar": bool(
+                getattr(app, "video_timing_sidecar", None) and app.video_timing_sidecar.get()
+            ),
+            "save_project_copy": bool(
+                getattr(app, "video_save_project", None) and app.video_save_project.get()
+            ),
+        }
         spec = QueueItemSpec(
             item_id=item_id,
             shot_path=shot_file,
@@ -125,6 +133,7 @@ def build_render_queue_actions(app) -> RenderQueueUiActions:
             mode=mode,
             fps=fps,
             passes=tuple(passes),
+            overrides=overrides,
         )
         engine.add_item(spec)
         _persist_desktop_specs(engine)

@@ -109,7 +109,10 @@ struct HeroMatteGpu {
     ID3D11PixelShader* ps = nullptr;
     ID3D11Buffer* cb = nullptr;
     ID3D11BlendState* blend = nullptr;
-    ID3D11DepthStencilState* dss = nullptr;
+    ID3D11DepthStencilState* dss_equal = nullptr;
+    ID3D11DepthStencilState* dss_greater_eq = nullptr;
+    ID3D11DepthStencilState* dss_less_eq = nullptr;
+    ID3D11DepthStencilState* dss_disabled = nullptr;
     std::uint32_t width = 0;
     std::uint32_t height = 0;
     bool cleared_this_frame = false;
@@ -124,14 +127,20 @@ struct HeroMatteGpu {
         if (ps) ps->Release();
         if (cb) cb->Release();
         if (blend) blend->Release();
-        if (dss) dss->Release();
+        if (dss_equal) dss_equal->Release();
+        if (dss_greater_eq) dss_greater_eq->Release();
+        if (dss_less_eq) dss_less_eq->Release();
+        if (dss_disabled) dss_disabled->Release();
         srv = nullptr;
         rtv = nullptr;
         tex = nullptr;
         ps = nullptr;
         cb = nullptr;
         blend = nullptr;
-        dss = nullptr;
+        dss_equal = nullptr;
+        dss_greater_eq = nullptr;
+        dss_less_eq = nullptr;
+        dss_disabled = nullptr;
         device = nullptr;
         width = 0;
         height = 0;
@@ -164,7 +173,8 @@ struct HeroMatteGpu {
     bool prepare(ID3D11Device* dev, std::uint32_t w, std::uint32_t h) noexcept {
         if (!dev || w == 0 || h == 0)
             return false;
-        if (device == dev && tex && rtv && srv && ps && cb && blend && dss &&
+        if (device == dev && tex && rtv && srv && ps && cb && blend &&
+            dss_equal && dss_greater_eq && dss_less_eq && dss_disabled &&
             width == w && height == h)
             return true;
         if (device != dev)
@@ -195,7 +205,7 @@ struct HeroMatteGpu {
         }
         if (!ps) {
             static const char* kMattePs =
-                "cbuffer HeroSlotCB : register(b0) { uint4 slotId; };\n"
+                "cbuffer HeroSlotCB : register(b13) { uint4 slotId; };\n"
                 "uint PSMain() : SV_Target { return slotId.x; }\n";
             ID3DBlob* blob = nullptr;
             ID3DBlob* err = nullptr;
@@ -228,14 +238,21 @@ struct HeroMatteGpu {
             if (FAILED(dev->CreateBlendState(&bd, &blend)))
                 return false;
         }
-        if (!dss) {
+        auto make_ds = [&](BOOL enable, D3D11_COMPARISON_FUNC func,
+                           ID3D11DepthStencilState** out) -> bool {
+            if (*out)
+                return true;
             D3D11_DEPTH_STENCIL_DESC dsd{};
-            dsd.DepthEnable = TRUE;
+            dsd.DepthEnable = enable;
             dsd.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO;
-            dsd.DepthFunc = D3D11_COMPARISON_GREATER_EQUAL;
-            if (FAILED(dev->CreateDepthStencilState(&dsd, &dss)))
-                return false;
-        }
+            dsd.DepthFunc = func;
+            return SUCCEEDED(dev->CreateDepthStencilState(&dsd, out));
+        };
+        if (!make_ds(TRUE, D3D11_COMPARISON_EQUAL, &dss_equal) ||
+            !make_ds(TRUE, D3D11_COMPARISON_GREATER_EQUAL, &dss_greater_eq) ||
+            !make_ds(TRUE, D3D11_COMPARISON_LESS_EQUAL, &dss_less_eq) ||
+            !make_ds(FALSE, D3D11_COMPARISON_ALWAYS, &dss_disabled))
+            return false;
         return true;
     }
 };
@@ -4362,21 +4379,55 @@ void crypto_emit_draw_impl(ID3D11DeviceContext* c,
                     c->OMGetBlendState(&guard.prev_blend, guard.prev_blend_factor,
                                        &guard.prev_sample_mask);
                     c->PSGetShader(&guard.prev_ps, nullptr, nullptr);
-                    guard.cb_slot = 0;
-                    c->PSGetConstantBuffers(0, 1, &guard.prev_cb);
+                    guard.capture_ps_cb(c, 13u);
                     guard.active = true;
+
+                    bool eligible = true;
+                    ID3D11DepthStencilState* use_ds = gHeroMatte.dss_greater_eq;
+                    if (!guard.prev_dsv) {
+                        use_ds = gHeroMatte.dss_disabled;
+                    } else if (guard.prev_ds) {
+                        D3D11_DEPTH_STENCIL_DESC dsd{};
+                        guard.prev_ds->GetDesc(&dsd);
+                        const bool exact_or_write =
+                            (dsd.DepthFunc == D3D11_COMPARISON_EQUAL) ||
+                            (dsd.DepthWriteMask == D3D11_DEPTH_WRITE_MASK_ALL);
+                        if (!dsd.DepthEnable || dsd.DepthFunc == D3D11_COMPARISON_ALWAYS ||
+                            dsd.DepthFunc == D3D11_COMPARISON_NEVER || !exact_or_write) {
+                            eligible = false;
+                        } else if (dsd.DepthFunc == D3D11_COMPARISON_EQUAL) {
+                            use_ds = gHeroMatte.dss_equal;
+                        } else if (dsd.DepthFunc == D3D11_COMPARISON_LESS ||
+                                   dsd.DepthFunc == D3D11_COMPARISON_LESS_EQUAL) {
+                            use_ds = gHeroMatte.dss_less_eq;
+                        }
+                    }
+                    if (eligible && guard.prev_blend) {
+                        D3D11_BLEND_DESC bd{};
+                        guard.prev_blend->GetDesc(&bd);
+                        const auto& rt0 = bd.RenderTarget[0];
+                        if (rt0.BlendEnable != FALSE) {
+                            const bool premul_over =
+                                rt0.SrcBlend == D3D11_BLEND_ONE &&
+                                rt0.DestBlend == D3D11_BLEND_INV_SRC_ALPHA &&
+                                rt0.BlendOp == D3D11_BLEND_OP_ADD;
+                            if (!premul_over)
+                                eligible = false;
+                        }
+                    }
                     D3D11_MAPPED_SUBRESOURCE mapped{};
-                    if (SUCCEEDED(c->Map(gHeroMatte.cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
+                    if (eligible &&
+                        SUCCEEDED(c->Map(gHeroMatte.cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
                         const std::uint32_t vals[4] = {slot_id, 0u, 0u, 0u};
                         std::memcpy(mapped.pData, vals, sizeof(vals));
                         c->Unmap(gHeroMatte.cb, 0);
                         ID3D11RenderTargetView* rtvs[1] = {gHeroMatte.rtv};
                         c->OMSetRenderTargets(1, rtvs, guard.prev_dsv);
                         c->OMSetBlendState(gHeroMatte.blend, nullptr, 0xFFFFFFFFu);
-                        c->OMSetDepthStencilState(gHeroMatte.dss, 0);
+                        c->OMSetDepthStencilState(use_ds, guard.prev_stencil_ref);
                         c->PSSetShader(gHeroMatte.ps, nullptr, 0);
                         ID3D11Buffer* cbs[1] = {gHeroMatte.cb};
-                        c->PSSetConstantBuffers(0, 1, cbs);
+                        c->PSSetConstantBuffers(13u, 1u, cbs);
                         reissue_draw();
                     }
                     guard.restore();
@@ -4396,6 +4447,10 @@ void crypto_emit_draw_impl(ID3D11DeviceContext* c,
 void crypto_after_draw_indexed(ID3D11DeviceContext* c, unsigned n, unsigned start, int base,
                                DrawIndexedOrig orig) noexcept {
     crypto_emit_draw_impl(c, 1u, 0u, [&] { orig(c, n, start, base); });
+}
+
+bool crypto_in_draw() noexcept {
+    return gCryptoInDraw;
 }
 
 void crypto_after_draw(ID3D11DeviceContext* c, unsigned n, unsigned start,

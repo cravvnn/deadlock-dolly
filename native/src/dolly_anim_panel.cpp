@@ -2194,7 +2194,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
     const float content = y - kLanesY;
     anim_.auto_content_h = std::clamp(
         kLanesY + content + (show_preview ? (kBarGap + kBarH) : 0.0f) + kBarMargin, 220.0f,
-        520.0f);
+        300.0f);
     const float visible = lanes_bottom - kLanesY;
     const float scroll_max = std::max(0.0f, content - visible);
     anim_.scroll = std::clamp(anim_.scroll, 0.0f, scroll_max);

@@ -325,6 +325,36 @@ class TestDrop3OpticalAndTiledStills(unittest.TestCase):
             )
             self.assertTrue(published)
 
+    def test_screenshot_output_directory_creates_export_folder_and_respects_mode(self):
+        from types import SimpleNamespace
+        from dolly import screenshot_ui, video_export
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            export_dir = root / "custom_exports"
+            mp4 = export_dir / "shot_01.mp4"
+            app = SimpleNamespace(
+                video_path=SimpleNamespace(get=lambda: str(mp4)),
+                status_text=SimpleNamespace(set=lambda _s: None),
+            )
+            resolved = screenshot_ui._output_directory(app)
+            self.assertEqual(resolved, export_dir)
+            self.assertTrue(export_dir.is_dir())
+
+            # Sidecar cleanup: finalize_take_sidecar removes .mp4.shot.json when disabled.
+            sidecar = Path(str(mp4) + ".shot.json")
+            sidecar.write_text('{"ok": true}', encoding="utf-8")
+            res_off = video_export.finalize_take_sidecar(mp4, keep_timing_sidecar=False)
+            self.assertIsNone(res_off.get("timing_sidecar"))
+            self.assertFalse(sidecar.exists())
+            # And keeps it under metadata/ when explicitly enabled.
+            sidecar.write_text('{"ok": true}', encoding="utf-8")
+            res_on = video_export.finalize_take_sidecar(mp4, keep_timing_sidecar=True)
+            kept = res_on.get("timing_sidecar")
+            self.assertIsNotNone(kept)
+            self.assertTrue(kept.exists())
+            self.assertEqual(kept.parent.name, "metadata")
+
 
 if __name__ == "__main__":
     unittest.main()

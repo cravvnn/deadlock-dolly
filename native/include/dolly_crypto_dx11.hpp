@@ -45,13 +45,17 @@ struct DrawStateGuard {
     unsigned prev_sample_mask = 0xFFFFFFFFu;
     ID3D11PixelShader* prev_ps = nullptr;
     ID3D11Buffer* prev_cb = nullptr;
+    unsigned prev_cb_first = 0;
+    unsigned prev_cb_count = 0;
     unsigned cb_slot = 0;
+    bool has_cb1 = false;
     bool active = false;
 
     DrawStateGuard() = default;
     ~DrawStateGuard() noexcept { restore(); }
     DrawStateGuard(const DrawStateGuard&) = delete;
     DrawStateGuard& operator=(const DrawStateGuard&) = delete;
+    void capture_ps_cb(ID3D11DeviceContext* c, unsigned slot) noexcept;
     void restore() noexcept;
 };
 

@@ -4,7 +4,7 @@
 
 #include "dolly_player_material_matte.hpp"
 
-#include <d3d11.h>
+#include <d3d11_1.h>
 #include <d3dcompiler.h>
 
 #include <algorithm>
@@ -257,6 +257,30 @@ float4 CryptoSolidPS() : SV_Target0 {
 
 }  // namespace
 
+void DrawStateGuard::capture_ps_cb(ID3D11DeviceContext* c, unsigned slot) noexcept {
+    cb_slot = slot;
+    prev_cb = nullptr;
+    prev_cb_first = 0u;
+    prev_cb_count = 0u;
+    has_cb1 = false;
+    if (!c)
+        return;
+    ID3D11DeviceContext1* ctx1 = nullptr;
+    if (SUCCEEDED(c->QueryInterface(__uuidof(ID3D11DeviceContext1),
+                                    reinterpret_cast<void**>(&ctx1))) &&
+        ctx1) {
+        UINT first = 0u;
+        UINT count = 0u;
+        ctx1->PSGetConstantBuffers1(slot, 1u, &prev_cb, &first, &count);
+        prev_cb_first = first;
+        prev_cb_count = count;
+        has_cb1 = true;
+        ctx1->Release();
+    } else {
+        c->PSGetConstantBuffers(slot, 1u, &prev_cb);
+    }
+}
+
 void DrawStateGuard::restore() noexcept {
     if (!active || !ctx)
         return;
@@ -272,7 +296,21 @@ void DrawStateGuard::restore() noexcept {
     ctx->OMSetDepthStencilState(prev_ds, prev_stencil_ref);
     ctx->OMSetBlendState(prev_blend, prev_blend_factor, prev_sample_mask);
     ctx->PSSetShader(prev_ps, nullptr, 0u);
-    ctx->PSSetConstantBuffers(cb_slot, 1u, &prev_cb);
+    if (has_cb1 && prev_cb && prev_cb_count > 0u) {
+        ID3D11DeviceContext1* ctx1 = nullptr;
+        if (SUCCEEDED(ctx->QueryInterface(__uuidof(ID3D11DeviceContext1),
+                                          reinterpret_cast<void**>(&ctx1))) &&
+            ctx1) {
+            const UINT first = prev_cb_first;
+            const UINT count = prev_cb_count;
+            ctx1->PSSetConstantBuffers1(cb_slot, 1u, &prev_cb, &first, &count);
+            ctx1->Release();
+        } else {
+            ctx->PSSetConstantBuffers(cb_slot, 1u, &prev_cb);
+        }
+    } else {
+        ctx->PSSetConstantBuffers(cb_slot, 1u, &prev_cb);
+    }
 
     for (auto*& rtv : prev_rtvs)
         safe_release(rtv);
@@ -285,6 +323,9 @@ void DrawStateGuard::restore() noexcept {
     safe_release(prev_cb);
     ctx = nullptr;
     uav_start = 8u;
+    prev_cb_first = 0u;
+    prev_cb_count = 0u;
+    has_cb1 = false;
     has_om_uav = false;
     active = false;
 }
@@ -766,8 +807,7 @@ bool Accumulator::bind_draw(ID3D11Device* device,
     UINT cb_slot = 0u;
     ID3D11PixelShader* use_ps =
         resolve_patched_ps(device, original_ps, ps_bytes, ps_size, ps_tag, cb_slot);
-    guard.cb_slot = cb_slot;
-    ctx->PSGetConstantBuffers(cb_slot, 1u, &guard.prev_cb);
+    guard.capture_ps_cb(ctx, cb_slot);
     guard.active = true;
 
     D3D11_MAPPED_SUBRESOURCE mapped{};

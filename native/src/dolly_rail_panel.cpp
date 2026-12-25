@@ -1526,9 +1526,10 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
                         ImGui::PushStyleVar(ImGuiStyleVar_Alpha, ImGui::GetStyle().Alpha * alpha);
                         const float clip_x0 = edge == 0 ? a.x : (a.x + handle_w);
                         const float clip_x1 =
-                            edge == 0 ? (a.x + it.body_width * s) : b.x;
-                        ImGui::PushClipRect(ImVec2(clip_x0, a.y),
-                                            ImVec2(clip_x1, std::max(a.y, b.y - pad * s)), true);
+                            edge == 0 ? std::min(a.x + it.body_width * s, b.x - handle_w) : b.x;
+                        const float clip_y1 =
+                            std::max(a.y, b.y - std::max(2.f * s, (pad - 4.f) * s));
+                        ImGui::PushClipRect(ImVec2(clip_x0, a.y), ImVec2(clip_x1, clip_y1), true);
                         ImGui::PushStyleVar(ImGuiStyleVar_DisabledAlpha, 1.f);
                         ImGui::BeginDisabled(!it.selected || it.progress < .75f);
                         const float gut_px = std::clamp(d.gutter_spring[tab].value, 0.f, 1.f) *
@@ -1563,6 +1564,10 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
                                 style.ScrollbarSize;
                             ImGui::BeginChild("##drawer-scroll", ImVec2(scroll_width, body_height),
                                               ImGuiChildFlags_None, ImGuiWindowFlags_NoBackground);
+                            if (tab == kRailTabRig && d.sandbox.pose_section_scroll_reset) {
+                                ImGui::SetScrollY(0.f);
+                                d.sandbox.pose_section_scroll_reset = false;
+                            }
                             ImGui::SetCursorScreenPos(
                                 ImVec2(ImGui::GetCursorScreenPos().x + gutter_px,
                                        ImGui::GetCursorScreenPos().y));
@@ -1889,94 +1894,106 @@ void OverlayPanel::draw_native_killfeed(const EditorSnapshot& state, ImDrawList*
         float alpha = 1.f;
     };
     std::vector<FeedRow> rows;
+    auto push_preview_rows = [&]() {
+        const std::size_t max_r = std::clamp<std::size_t>(kf.max_rows, 1u, 8u);
+        const FeedRow samples[3]{
+            {"Abrams", "Infernus",
+             kf.show_portraits() ? k::HeroPortraitTexture("atlas") : 0,
+             kf.show_portraits() ? k::HeroPortraitTexture("inferno") : 0, 2, 3, 1.0f},
+            {"Haze", "Seven",
+             kf.show_portraits() ? k::HeroPortraitTexture("haze") : 0,
+             kf.show_portraits() ? k::HeroPortraitTexture("gigawatt") : 0, 3, 2, 0.92f},
+            {"Vindicta", "Bebop",
+             kf.show_portraits() ? k::HeroPortraitTexture("hornet") : 0,
+             kf.show_portraits() ? k::HeroPortraitTexture("bebop") : 0, 2, 3, 0.65f},
+        };
+        for (std::size_t i = 0; i < 3 && rows.size() < max_r; ++i)
+            rows.push_back(samples[i]);
+    };
+    const bool live_preview =
+        !target_dl && d.killfeed_preview_frame >= ImGui::GetFrameCount() - 1;
     if (d.test_killfeed_preview) {
-        rows.push_back({"Abrams", "Infernus",
-                        kf.show_portraits() ? k::HeroPortraitTexture("atlas") : 0,
-                        kf.show_portraits() ? k::HeroPortraitTexture("inferno") : 0, 2, 3, 1.0f});
-        rows.push_back({"Haze", "Seven",
-                        kf.show_portraits() ? k::HeroPortraitTexture("haze") : 0,
-                        kf.show_portraits() ? k::HeroPortraitTexture("gigawatt") : 0, 3, 2, 0.92f});
-        rows.push_back({"Vindicta", "Bebop",
-                        kf.show_portraits() ? k::HeroPortraitTexture("hornet") : 0,
-                        kf.show_portraits() ? k::HeroPortraitTexture("bebop") : 0, 2, 3, 0.65f});
+        push_preview_rows();
     } else {
         EditorReplayEvents events{};
-        if (!editor_replay_events(events) || events.status != 2 || events.count == 0)
-            return;
-        auto icon_for = [&](const char* name) -> ImTextureID {
-            if (!kf.show_portraits() || !name || !name[0])
-                return 0;
-            if (ImTextureID direct = k::HeroPortraitTexture(name))
-                return direct;
-            if (const char* lp = std::strrchr(name, '(')) {
-                if (const char* rp = std::strchr(lp + 1, ')'); rp && rp > lp + 1) {
-                    std::string hero(lp + 1, std::size_t(rp - lp - 1));
-                    if (ImTextureID inner = k::HeroPortraitTexture(hero.c_str()))
-                        return inner;
+        if (editor_replay_events(events) && events.status == 2 && events.count > 0) {
+            auto icon_for = [&](const char* name) -> ImTextureID {
+                if (!kf.show_portraits() || !name || !name[0])
+                    return 0;
+                if (ImTextureID direct = k::HeroPortraitTexture(name))
+                    return direct;
+                if (const char* lp = std::strrchr(name, '(')) {
+                    if (const char* rp = std::strchr(lp + 1, ')'); rp && rp > lp + 1) {
+                        std::string hero(lp + 1, std::size_t(rp - lp - 1));
+                        if (ImTextureID inner = k::HeroPortraitTexture(hero.c_str()))
+                            return inner;
+                    }
                 }
-            }
-            return 0;
-        };
-        auto team_for = [&](std::uint32_t userid) -> std::uint8_t {
-            for (std::uint32_t p = 0; p < events.player_count && p < 32u; ++p)
-                if (events.players[p].id == userid)
-                    return kf.player_teams[p];
-            return 0u;
-        };
-        const std::int64_t now_tick = std::int64_t(state.tick);
-        const std::int64_t window_ticks =
-            std::max<std::int64_t>(64, std::llround(double(kf.duration_s) * 64.0));
-        const std::int64_t fade_ticks =
-            std::max<std::int64_t>(1, std::llround(double(kf.fade_s) * 64.0));
-        const std::size_t max_rows = std::clamp<std::size_t>(kf.max_rows, 1u, 8u);
-        const std::uint32_t focus_uid =
-            kf.filter_mode == killfeed_wire::kFilterSpecificPlayer ? kf.target_player
-                                                                   : kf.followed_userid;
-        const std::uint8_t focus_team =
-            kf.target_team ? kf.target_team : kf.followed_team;
+                return 0;
+            };
+            auto team_for = [&](std::uint32_t userid) -> std::uint8_t {
+                for (std::uint32_t p = 0; p < events.player_count && p < 32u; ++p)
+                    if (events.players[p].id == userid)
+                        return kf.player_teams[p];
+                return 0u;
+            };
+            const std::int64_t now_tick = std::int64_t(state.tick);
+            const std::int64_t window_ticks =
+                std::max<std::int64_t>(64, std::llround(double(kf.duration_s) * 64.0));
+            const std::int64_t fade_ticks =
+                std::max<std::int64_t>(1, std::llround(double(kf.fade_s) * 64.0));
+            const std::size_t max_rows = std::clamp<std::size_t>(kf.max_rows, 1u, 8u);
+            const std::uint32_t focus_uid =
+                kf.filter_mode == killfeed_wire::kFilterSpecificPlayer ? kf.target_player
+                                                                       : kf.followed_userid;
+            const std::uint8_t focus_team =
+                kf.target_team ? kf.target_team : kf.followed_team;
 
-        for (int i = int(events.count) - 1; i >= 0 && rows.size() < max_rows; --i) {
-            const auto& kill = events.kills[i];
-            const std::int64_t age = now_tick - std::int64_t(kill.tick);
-            if (age < 0)
-                continue;
-            if (age > window_ticks)
-                break;
-            const std::uint8_t kt = team_for(kill.killer);
-            const std::uint8_t vt = team_for(kill.victim);
-            bool keep = true;
-            switch (kf.filter_mode) {
-            case killfeed_wire::kFilterFollowedHero:
-                keep = (focus_uid == 0u) || (kill.killer == focus_uid || kill.victim == focus_uid);
-                break;
-            case killfeed_wire::kFilterFollowedTeam:
-                keep = (focus_team == 0u) || (kt == focus_team || vt == focus_team);
-                break;
-            case killfeed_wire::kFilterSpecificPlayer:
-                keep = (focus_uid == 0u) || (kill.killer == focus_uid || kill.victim == focus_uid);
-                break;
-            case killfeed_wire::kFilterKillsOnly:
-                keep = (focus_uid != 0u)
-                           ? (kill.killer == focus_uid)
-                           : (focus_team == 0u || kt == focus_team);
-                break;
-            case killfeed_wire::kFilterDeathsOnly:
-                keep = (focus_uid != 0u)
-                           ? (kill.victim == focus_uid)
-                           : (focus_team == 0u || vt == focus_team);
-                break;
-            default:
-                break;
+            for (int i = int(events.count) - 1; i >= 0 && rows.size() < max_rows; --i) {
+                const auto& kill = events.kills[i];
+                const std::int64_t age = now_tick - std::int64_t(kill.tick);
+                if (age < 0)
+                    continue;
+                if (age > window_ticks)
+                    break;
+                const std::uint8_t kt = team_for(kill.killer);
+                const std::uint8_t vt = team_for(kill.victim);
+                bool keep = true;
+                switch (kf.filter_mode) {
+                case killfeed_wire::kFilterFollowedHero:
+                    keep = (focus_uid == 0u) || (kill.killer == focus_uid || kill.victim == focus_uid);
+                    break;
+                case killfeed_wire::kFilterFollowedTeam:
+                    keep = (focus_team == 0u) || (kt == focus_team || vt == focus_team);
+                    break;
+                case killfeed_wire::kFilterSpecificPlayer:
+                    keep = (focus_uid == 0u) || (kill.killer == focus_uid || kill.victim == focus_uid);
+                    break;
+                case killfeed_wire::kFilterKillsOnly:
+                    keep = (focus_uid != 0u)
+                               ? (kill.killer == focus_uid)
+                               : (focus_team == 0u || kt == focus_team);
+                    break;
+                case killfeed_wire::kFilterDeathsOnly:
+                    keep = (focus_uid != 0u)
+                               ? (kill.victim == focus_uid)
+                               : (focus_team == 0u || vt == focus_team);
+                    break;
+                default:
+                    break;
+                }
+                if (!keep)
+                    continue;
+                float a = 1.f;
+                if (kf.fade_s > 0.01f && age > window_ticks - fade_ticks)
+                    a = std::clamp(float(window_ticks - age) / float(fade_ticks), 0.f, 1.f);
+                const char* kn = replay_player_name(events, kill.killer);
+                const char* vn = replay_player_name(events, kill.victim);
+                rows.push_back({kn, vn, icon_for(kn), icon_for(vn), kt, vt, a});
             }
-            if (!keep)
-                continue;
-            float a = 1.f;
-            if (kf.fade_s > 0.01f && age > window_ticks - fade_ticks)
-                a = std::clamp(float(window_ticks - age) / float(fade_ticks), 0.f, 1.f);
-            const char* kn = replay_player_name(events, kill.killer);
-            const char* vn = replay_player_name(events, kill.victim);
-            rows.push_back({kn, vn, icon_for(kn), icon_for(vn), kt, vt, a});
         }
+        if (rows.empty() && live_preview)
+            push_preview_rows();
     }
     if (rows.empty())
         return;

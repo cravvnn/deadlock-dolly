@@ -2269,12 +2269,23 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
         static ProjectileTracker tracker;
         const auto ed = editor_snapshot();
         const auto kf = editor_killfeed_config();
-        const bool eligible = !stage_session && view_ok && !(flags & 2) && width > 0 && height > 0 &&
-                              demo_ok && demo.playing && !demo.seeking && ed.follow_active &&
-                              kf.projectile_follow() && gCameraCache.basis != nullptr &&
-                              gClient != 0;
-        if (!eligible) {
+        const bool base_ok = !stage_session && view_ok && !(flags & 2) && width > 0 && height > 0 &&
+                             demo_ok && !demo.seeking && ed.follow_active &&
+                             kf.projectile_follow() && gCameraCache.basis != nullptr &&
+                             gClient != 0;
+        if (!base_ok) {
             tracker.reset();
+            return;
+        }
+        // Preserve a held impact frame while paused so users can inspect/screenshot impacts.
+        if (!demo.playing) {
+            if (tracker.holding) {
+                camera_view::apply(gCameraCache, view, tracker.hold_pos, tracker.hold_ang);
+                for (int i = 0; i < 3; ++i) {
+                    status.applied_pose[i] = tracker.hold_pos[i];
+                    status.applied_pose[i + 3] = tracker.hold_ang[i];
+                }
+            }
             return;
         }
         EditorAttachConfig attach_cfg{};
@@ -2341,9 +2352,8 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
             }
         }
 
-        // Scan for a matching or newly launched projectile when idle or holding after brief settle.
-        const bool can_scan = !tracker.returning &&
-                              (!tracker.holding || tracker.hold_elapsed >= 0.5f) &&
+        // Scan for a newly launched projectile when idle (do not abandon Hold impact).
+        const bool can_scan = !tracker.returning && !tracker.holding &&
                               tracker.rescan_cooldown <= 0;
         if (can_scan) {
             tracker.rescan_cooldown = 4;

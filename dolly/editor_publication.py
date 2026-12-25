@@ -478,21 +478,35 @@ def publish_killfeed(app, bridge=None, *, force=False):
     if followed_uid == 0 and idx is not None:
         ctrl = getattr(app, "controller", None)
         pf = getattr(ctrl, "_participant_follow", None)
+        f_target = ""
         if isinstance(pf, dict):
             followed_uid = int(pf.get("userid") or pf.get("slot") or pf.get("player_slot") or 0)
             followed_team = int(pf.get("team") or 0)
-            if followed_team == 0 and 0 <= followed_uid < len(player_teams):
-                followed_team = int(player_teams[followed_uid] or 0)
-        elif hasattr(app, "project"):
-            f_target = getattr(getattr(app.project, "follow", None), "target_name", "") or ""
-            if f_target and getattr(idx, "players", None):
-                low = f_target.strip().casefold()
-                for slot_i, pname in enumerate(idx.players):
-                    if str(pname).strip().casefold() == low:
-                        followed_uid = slot_i
-                        if slot_i < len(player_teams):
-                            followed_team = int(player_teams[slot_i] or 0)
-                        break
+            f_target = str(pf.get("identifier") or pf.get("name") or "").strip()
+        if not f_target:
+            f_target = str(getattr(ctrl, "_follow_target_name", "") or "").strip()
+        if not f_target:
+            selected = getattr(app, "_selected_follow_hero", None)
+            if isinstance(selected, dict):
+                f_target = str(selected.get("name") or selected.get("hero") or "").strip()
+        if followed_uid == 0 and f_target and getattr(idx, "players", None):
+            low = f_target.casefold()
+            for slot_i, entry in enumerate(idx.players):
+                if isinstance(entry, (tuple, list)) and len(entry) >= 2:
+                    pid, pname = int(entry[0]), str(entry[1])
+                else:
+                    pid, pname = slot_i, str(entry)
+                if pname.strip().casefold() == low:
+                    followed_uid = pid
+                    if slot_i < len(player_teams):
+                        followed_team = int(player_teams[slot_i] or 0)
+                    break
+        if followed_team == 0 and followed_uid != 0 and getattr(idx, "players", None):
+            for slot_i, entry in enumerate(idx.players):
+                pid = int(entry[0]) if isinstance(entry, (tuple, list)) and len(entry) >= 2 else slot_i
+                if pid == followed_uid and slot_i < len(player_teams):
+                    followed_team = int(player_teams[slot_i] or 0)
+                    break
     sig = (cfg, player_teams, followed_uid, followed_team)
     if (not force and getattr(app, "_native_killfeed_bridge", None) is bridge
             and getattr(app, "_native_killfeed_cache", None) == sig):
@@ -523,15 +537,12 @@ def apply_fx_filter(app, *, force=False):
     alive = getattr(controller, "_alive", None)
     console_ready = bool(console_connected(console) and (alive() if callable(alive) else True))
     fast_attached = fast is not None and getattr(fast, "attached", False)
-    blink_hash = int(getattr(app, "_fx_hover_blink_hash", 0) or 0)
-    if blink_hash and (getattr(app, "playing", False) or getattr(app, "busy", False)
-                       or not fast_attached):
+    # Replay hover-blink must NEVER call fast.set_fx_filter (which forces a server seek
+    # and demo_resume/demo_pause ticks + live game audio). Clear any stale hover state.
+    if getattr(app, "_fx_hover_blink_hash", 0):
         app._fx_hover_blink_hash = 0
-        blink_hash = 0
+    blink_hash = 0
     blink_hide = False
-    if blink_hash:
-        elapsed = max(0.0, time.monotonic() - float(getattr(app, "_fx_hover_blink_started", 0.0) or 0.0))
-        blink_hide = (int(elapsed / 0.22) % 2) == 0
     base_req = fx.server_request() if fast_attached else None
     fast_drifted = bool(
         fast_attached
@@ -820,7 +831,6 @@ def configure(app):
         from .replay_events import ReplayEventReader
         reader = getattr(app, "_replay_event_reader", None) or setattr(app, "_replay_event_reader", ReplayEventReader()) or app._replay_event_reader
         index = reader.snapshot(getattr(app.controller, "_demo", None))
-        app._replay_events_cache = index
         _publish_cached(app, bridge, "_replay_events", index, fn, index)
         publish_killfeed(app, bridge=bridge)
     if callable(fn := getattr(bridge, "configure_framing_grid", None)):

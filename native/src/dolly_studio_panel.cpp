@@ -1273,23 +1273,18 @@ void OverlayPanel::draw_live_fx_filter(const EditorSnapshot& state, bool locked,
             if (state.stage) {
                 editor_set_fx_hover_blink(hovered_blink_hash, hovered_blink_path);
             } else {
+                // In Replay, passive row hover must never seek or unpause the demo server.
                 editor_set_fx_hover_blink(0, nullptr);
-                CameraPose pose{};
-                pose[2] = 1.0; // hover-blink sentinel
-                if (hovered_blink_hash != 0) {
-                    pose[0] = double(std::uint32_t(hovered_blink_hash));
-                    pose[1] = double(std::uint32_t(hovered_blink_hash >> 32));
-                    d.send(EditorAction::SetFxSolo, 1.0, &pose);
-                } else {
-                    d.send(EditorAction::SetFxSolo, 0.0, &pose);
-                }
             }
         }
     }
 
     k::VGap(10);
-    k::Text(view_only ? "Viewers browse the list; the host sets the filter."
-                      : "Hover a row to blink it in-world. Applies to live view and exports.",
+    k::Text(view_only
+                ? "Viewers browse the list; the host sets the filter."
+                : (state.stage
+                       ? "Hover a row to blink it in-world. Applies to live view and exports."
+                       : "Click Solo or the eye to hide FX. Applies to live view and exports."),
             t::text_dim, k::Role::Small, 16);
 }
 

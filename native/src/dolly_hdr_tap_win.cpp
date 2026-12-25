@@ -6,6 +6,7 @@
 #include "dolly_depth_viewport.hpp"
 #include "dolly_exr_writer.hpp"
 #include "dolly_media.hpp"
+#include "dolly_player_capture.hpp"
 
 #include <MinHook.h>
 #include <d3d11.h>
@@ -888,7 +889,8 @@ void STDMETHODCALLTYPE hook_om_set_rts(ID3D11DeviceContext* c,
     reinterpret_cast<Fn>(gOriginals[I][1])(c, num_views, rtvs, dsv);
     if (auto obs = gOmObserver.load(std::memory_order_acquire))
         obs(c, num_views, rtvs, dsv);
-    inspect_om_bind_for_tap(c, num_views, rtvs, dsv, 0, nullptr);
+    if (!player_capture::crypto_in_draw())
+        inspect_om_bind_for_tap(c, num_views, rtvs, dsv, 0, nullptr);
 }
 
 template <unsigned I>
@@ -907,7 +909,8 @@ void STDMETHODCALLTYPE hook_om_set_rts_uavs(ID3D11DeviceContext* c,
                                            initial_counts);
     if (auto obs = gOmObserver.load(std::memory_order_acquire))
         obs(c, num_rtvs, rtvs, dsv);
-    inspect_om_bind_for_tap(c, num_rtvs, rtvs, dsv, num_uavs, uavs);
+    if (!player_capture::crypto_in_draw())
+        inspect_om_bind_for_tap(c, num_rtvs, rtvs, dsv, num_uavs, uavs);
 }
 
 template <unsigned I>

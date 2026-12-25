@@ -95,6 +95,7 @@ void publish_stage_object_map(const StageObjectTag* items, std::size_t count) no
 
 // Draw-level multi-sample Cryptomatte v1.2.0 capture hooks (Hero/Object/Material).
 bool crypto_is_armed() noexcept;
+bool crypto_in_draw() noexcept;
 void crypto_set_armed(bool armed, std::uint32_t layer_mask) noexcept;
 void crypto_observe_om(ID3D11DeviceContext* ctx,
                        unsigned num_views,

@@ -119,6 +119,10 @@ class GameUiHandoffMixin:
                     stop_fn = getattr(self, "stop_game_follow", None)
                     if callable(stop_fn):
                         stop_fn()
+                try:
+                    self._hide_game_ui()
+                except Exception:
+                    pass
                 self._game_ui_visible = False
                 self.enter_native_flight()
                 self._message("Returned to Dolly free camera.")
@@ -136,20 +140,35 @@ class GameUiHandoffMixin:
             if not isinstance(settings, FollowSettings):
                 settings = FollowSettings()
             if player is not None and callable(getattr(self, "start_selected_game_follow", None)):
+                pause_fn = getattr(self, "pause_replay", None)
+                if getattr(self, "_playing", False) and callable(pause_fn):
+                    try:
+                        pause_fn()
+                    except Exception:
+                        pass
                 self.start_selected_game_follow(settings, player, _from_panel=True)
+                # Show clean player POV HUD (health/abilities) while keeping Valve's F9 replay bar hidden.
+                self._request("citadel_hud_visible 1; citadel_hide_replay_hud 1; "
+                              "citadel_hud_hide_own_health 0; hud_free_cursor 0")
                 self._game_ui_visible = False
                 self._message("True POV active (Replay F9 native demo UI bypassed).")
                 return self.status()
-            # Fallback when roster has not populated yet: release Dolly camera into
-            # clean spectator view without showing hud_free_cursor or native F9 UI.
+            # Fallback when roster has not populated yet: release only the manual
+            # camera override (keeping the Kara overlay alive) into clean spectator
+            # view without showing hud_free_cursor or native F9 UI.
             self._remember_game_ui_settings()
             if "citadel_spectator_mode" not in self._game_ui_restore:
                 cur_spec = read_cvar_value("citadel_spectator_mode", self._request("citadel_spectator_mode"))
                 if cur_spec is not None:
                     self._game_ui_restore["citadel_spectator_mode"] = cur_spec
-            self._halt(native_action="release")
-            self._invalidate_paused_camera()
-            self._request("citadel_spectator_mode 3; citadel_hide_replay_hud 1; hud_free_cursor 0")
+            if callable(getattr(bridge, "release_camera", None)):
+                try:
+                    bridge.release_camera()
+                except Exception:
+                    pass
+            self._native_manual = False
+            self._request("citadel_spectator_mode 3; citadel_hud_visible 1; "
+                          "citadel_hide_replay_hud 1; citadel_hud_hide_own_health 0; hud_free_cursor 0")
             self._game_ui_visible = False
             self._message("True POV active.")
             return self.status()

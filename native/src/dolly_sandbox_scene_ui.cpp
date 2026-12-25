@@ -4181,7 +4181,7 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
     int face_pin_hover = -1;
     std::shared_ptr<const scene_sandbox_runtime::RigInfo> face_pin_info;
     if ((rig_mode || sandbox.rig_show_face_pins) &&
-        (sandbox.rig_show_face_pins || sandbox.pose_section == 3) &&
+        (sandbox.rig_show_face_pins || sandbox.pose_section == 2) &&
         sandbox.selected < scene_count && scene.items[sandbox.selected].rig()) {
         const ss::Item& owner = scene.items[sandbox.selected];
         face_pin_info = rig_live ? rig_live : scene_sandbox_runtime::rig_info(owner.uid);
@@ -4707,7 +4707,7 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
                 clear_face_pin_drag();
             }
         } else {
-            sandbox.pose_section = 3;
+            set_sandbox_pose_section(2);
             fp_drag.active = true;
             fp_drag.moved_3px = false;
             fp_drag.pin = face_pin_hover;
@@ -4754,7 +4754,7 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
             scene_sandbox_runtime::clear_ik_drag_override();
         }
         sandbox.ik_limb = int(limb);
-        sandbox.pose_section = 5;
+        set_sandbox_pose_section(5);
         ik_drag.active = true;
         ik_drag.pole_mode = false;
         ik_drag.moved_3px = false;
@@ -4780,7 +4780,7 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
         if (ik_drag.override_active)
             scene_sandbox_runtime::clear_ik_drag_override();
         sandbox.ik_limb = int(limb);
-        sandbox.pose_section = 5;
+        set_sandbox_pose_section(5);
         ik_drag.active = true;
         ik_drag.pole_mode = true;
         ik_drag.moved_3px = false;
@@ -4892,7 +4892,7 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
             } else {
                 sandbox.rig_bone_key = hit_key;
                 sandbox.rig_bone_viewport_uid = scene.items[sandbox.selected].uid;
-                sandbox.pose_section = 4;
+                set_sandbox_pose_section(4);
                 const auto& cls = rig_live->classes[std::size_t(bone_hit)];
                 const bool in_all = sandbox.rig_region == int(rig::Region::Count) &&
                                     rig::all_bone(rig_live->classes, rig_live->parents,

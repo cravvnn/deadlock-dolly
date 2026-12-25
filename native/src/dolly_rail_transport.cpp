@@ -747,14 +747,50 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
                       card_corners);
     if (rail_background_) {
         // Crop past the baked PNG border + rounded corners inside replay_bar_bg.png
-        // (2240x376) so only the subtle centered emblem watermark renders inside #card.
+        // (2240x376 -> 2208x352 inner emblem), keep true aspect top-anchored so
+        // resizing the timeline taller never warps the Deadlock eye, and fade
+        // the bottom cleanly into #card's bg_surface.
         constexpr float kBgCropU = 16.f / 2240.f;
         constexpr float kBgCropV = 12.f / 376.f;
-        dl->AddImageRounded(rail_background_, ImVec2(o.x + stroke, o.y + stroke),
-                            ImVec2(o.x + width - stroke, o.y + height - stroke),
-                            ImVec2(kBgCropU, kBgCropV), ImVec2(1.f - kBgCropU, 1.f - kBgCropV),
-                            ImGui::GetColorU32(ImVec4(1, 1, 1, 1)), std::max(0.f, 6 * s - stroke),
-                            card_corners);
+        constexpr float kBgAspect = 2208.f / 352.f;
+        const float inner_w = std::max(1.f, width - 2.f * stroke);
+        const float inner_h = std::max(1.f, height - 2.f * stroke);
+        const float img_w = std::min(inner_w, std::max(1.f, 1120.f * s - 2.f * stroke));
+        const float nat_h = img_w / kBgAspect;
+        const float draw_h = std::min(inner_h, nat_h);
+        const float img_x0 = o.x + (width - img_w) * 0.5f;
+        const float img_y0 = o.y + stroke;
+        const float v_span = 1.f - 2.f * kBgCropV;
+        const float v1 = kBgCropV + v_span * std::clamp(draw_h / std::max(1.f, nat_h), 0.f, 1.f);
+        const ImDrawFlags img_corners =
+            (draw_h >= inner_h - 1.f && img_w >= inner_w - 1.f)
+                ? card_corners
+                : (curves_full ? ImDrawFlags_RoundCornersTop : ImDrawFlags_RoundCornersTopRight);
+        dl->AddImageRounded(rail_background_, ImVec2(img_x0, img_y0),
+                            ImVec2(img_x0 + img_w, img_y0 + draw_h), ImVec2(kBgCropU, kBgCropV),
+                            ImVec2(1.f - kBgCropU, v1), ImGui::GetColorU32(ImVec4(1, 1, 1, 1)),
+                            std::max(0.f, 6 * s - stroke), img_corners);
+        if (inner_h > nat_h * 0.85f) {
+            const float fade_y0 = img_y0 + draw_h * 0.42f;
+            const float fade_y1 = std::min(o.y + height - stroke, img_y0 + draw_h + 1.f);
+            const ImU32 bg_tr =
+                t::U32(ImVec4(t::bg_surface.x, t::bg_surface.y, t::bg_surface.z, 0.f));
+            const ImU32 bg_op = t::U32(t::bg_surface);
+            dl->AddRectFilledMultiColor(ImVec2(img_x0, fade_y0), ImVec2(img_x0 + img_w, fade_y1),
+                                        bg_tr, bg_tr, bg_op, bg_op);
+        }
+        if (inner_w > img_w + 2.f) {
+            const float edge_w = std::min(72.f * s, img_w * 0.15f);
+            const ImU32 bg_tr =
+                t::U32(ImVec4(t::bg_surface.x, t::bg_surface.y, t::bg_surface.z, 0.f));
+            const ImU32 bg_op = t::U32(t::bg_surface);
+            dl->AddRectFilledMultiColor(ImVec2(img_x0, img_y0),
+                                        ImVec2(img_x0 + edge_w, img_y0 + draw_h), bg_op, bg_tr,
+                                        bg_tr, bg_op);
+            dl->AddRectFilledMultiColor(ImVec2(img_x0 + img_w - edge_w, img_y0),
+                                        ImVec2(img_x0 + img_w, img_y0 + draw_h), bg_tr, bg_op,
+                                        bg_op, bg_tr);
+        }
     }
     if (curves_full || round_all || tab_total_w <= 2.f * stroke) {
         kara_stroke_rect(dl, o, ImVec2(o.x + width, o.y + height), t::U32(t::timeline_stroke),
@@ -2389,14 +2425,22 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
                                    screen(bx + pw_name - 11.5f, kBottomY + 19.f),
                                    screen(bx + pw_name - 8.f, kBottomY + 15.f)};
                 dl->AddPolyline(ch, 3, t::U32(t::text_muted), ImDrawFlags_None, 1.3f * s);
-                if (pdrop_hov && !pmenu_open && !players.empty()) {
-                    char ptip[160]{};
-                    if (sel_hero && *sel_hero)
-                        std::snprintf(ptip, sizeof(ptip), "%s \xC2\xB7 %s\nClick to switch player.",
-                                      pname, sel_hero);
-                    else
-                        std::snprintf(ptip, sizeof(ptip), "%s\nClick to switch player.", pname);
-                    k::ShowTooltip(ptip);
+                if (pdrop_hov && !pmenu_open) {
+                    if (!players.empty()) {
+                        char ptip[160]{};
+                        if (sel_hero && *sel_hero)
+                            std::snprintf(ptip, sizeof(ptip),
+                                          "%s \xC2\xB7 %s\nClick to switch player.", pname,
+                                          sel_hero);
+                        else
+                            std::snprintf(ptip, sizeof(ptip), "%s\nClick to switch player.", pname);
+                        k::ShowTooltip(ptip);
+                    } else {
+                        const char* wait_msg = (have_events && events.message[0])
+                                                   ? events.message
+                                                   : "Loading replay players...";
+                        k::ShowTooltip(wait_msg);
+                    }
                 }
                 if (pdrop_clk && !players.empty())
                     ImGui::OpenPopup("##kara-player-menu");
@@ -2742,6 +2786,60 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
                 draw_replay_loop_marker_popup(state);
         }
         k::EndRegion();
+    }
+    if (!curves_full && !d.bar_collapsed && fold_t < 0.05f) {
+        const float rz_x0 = o.x + std::max(tab_total_w + 10.f * s, 16.f * s);
+        const float rz_x1 = o.x + width - 16.f * s;
+        if (rz_x1 - rz_x0 >= 32.f * s) {
+            ImGui::SetCursorScreenPos(ImVec2(rz_x0, o.y));
+            ImGui::InvisibleButton("##kara-bar-top-resize", ImVec2(rz_x1 - rz_x0, 8.f * s));
+            const bool rz_hov = ImGui::IsItemHovered();
+            const bool rz_act = ImGui::IsItemActive();
+            if (rz_hov || rz_act)
+                ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeNS);
+            if (rz_act && ImGui::IsMouseDragging(0, 0.f) && std::abs(io.MouseDelta.y) > 0.f) {
+                const float delta_d = -io.MouseDelta.y / std::max(0.25f, s);
+                if (anim_view_) {
+                    if (!anim_.user_resized) {
+                        anim_.height = anim_dock_height();
+                        anim_.user_resized = true;
+                    }
+                    anim_.height = std::clamp(anim_.height + delta_d, 190.f, 560.f);
+                    d.bar_height_spring.snap(anim_dock_height());
+                } else if (curve_view_) {
+                    const float lane_scale =
+                        part_visible(d.bar_hidden_mask, kPartCams) ? 5.5f : 4.5f;
+                    d.bar_lane_h = std::clamp(d.bar_lane_h + delta_d / lane_scale, 24.f, 64.f);
+                    d.bar_height_spring.snap(curves_bar_card_height(&d));
+                } else {
+                    const float lane_scale = std::max(
+                        1.f, float(part_visible(d.bar_hidden_mask, kPartCams)) +
+                                 float(part_visible(d.bar_hidden_mask, kPartKills)));
+                    d.bar_lane_h = std::clamp(d.bar_lane_h + delta_d / lane_scale, 24.f, 64.f);
+                    d.bar_height_spring.snap(replay_bar_card_height(&d));
+                }
+            }
+            if (rz_hov && ImGui::IsMouseDoubleClicked(0)) {
+                if (anim_view_) {
+                    anim_.user_resized = false;
+                } else {
+                    d.bar_lane_h = 32.f;
+                }
+            }
+            if (rz_hov && !rz_act)
+                k::ShowTooltip("Drag to resize timeline \xC2\xB7 Double-click to reset");
+            const float pill_w = 40.f * s;
+            const float pill_h = 2.5f * s;
+            const float pill_cx = (rz_x0 + rz_x1) * 0.5f;
+            const ImU32 pill_col =
+                rz_act   ? t::U32(t::text_primary)
+                : rz_hov ? t::U32(t::text_muted)
+                         : t::U32(ImVec4(t::timeline_stroke.x, t::timeline_stroke.y,
+                                         t::timeline_stroke.z, 0.55f));
+            dl->AddRectFilled(ImVec2(pill_cx - pill_w * 0.5f, o.y + 3.f * s),
+                              ImVec2(pill_cx + pill_w * 0.5f, o.y + 3.f * s + pill_h), pill_col,
+                              pill_h * 0.5f);
+        }
     }
     const bool background = GImGui->ActiveId == ImGui::GetCurrentWindow()->MoveId;
     if (background && ImGui::IsMouseDragging(0))

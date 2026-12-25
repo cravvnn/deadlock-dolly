@@ -116,12 +116,17 @@ def refresh(app, ready: bool) -> None:
 
 
 def _output_directory(app) -> Path:
-    raw = app.video_path.get().strip()
-    directory = Path(raw).expanduser().parent if raw else None
-    if directory is None or not directory.is_dir():
-        pictures = Path.home() / "Pictures"
-        directory = pictures if pictures.is_dir() else Path.home()
-    return directory
+    raw = app.video_path.get().strip() if hasattr(app, "video_path") else ""
+    if raw:
+        directory = Path(raw).expanduser().parent
+        try:
+            directory.mkdir(parents=True, exist_ok=True)
+            if directory.is_dir():
+                return directory
+        except OSError:
+            pass
+    pictures = Path.home() / "Pictures"
+    return pictures if pictures.is_dir() else Path.home()
 
 
 def _selected_optical_and_tiled(app) -> tuple[int, tuple[int, int] | None, int]:
@@ -129,17 +134,21 @@ def _selected_optical_and_tiled(app) -> tuple[int, tuple[int, int] | None, int]:
     from . import tiled_still
 
     prefs = getattr(app, "_optical_still_prefs", None) or {}
-    opt_samples = int(prefs.get("still_samples", 1) or 1)
-    if opt_samples <= 1 and hasattr(app, "screenshot_optical_samples"):
-        label = str(app.screenshot_optical_samples.get() or "")
-        for n in (64, 32, 16):
-            if label.startswith(f"{n}x"):
-                opt_samples = n
-                break
+    if "still_samples" in prefs:
+        opt_samples = int(prefs.get("still_samples", 1) or 1)
+    else:
+        opt_samples = 1
+        if hasattr(app, "screenshot_optical_samples"):
+            label = str(app.screenshot_optical_samples.get() or "")
+            for n in (64, 32, 16):
+                if label.startswith(f"{n}x"):
+                    opt_samples = n
+                    break
     tiled_target: tuple[int, int] | None = None
-    t_idx = int(prefs.get("tiled_preset", 0) or 0)
-    if 1 <= t_idx < len(tiled_still.TILED_STILL_PRESETS):
-        tiled_target = tiled_still.TILED_STILL_PRESETS[t_idx][1]
+    if "tiled_preset" in prefs:
+        t_idx = int(prefs.get("tiled_preset", 0) or 0)
+        if 1 <= t_idx < len(tiled_still.TILED_STILL_PRESETS):
+            tiled_target = tiled_still.TILED_STILL_PRESETS[t_idx][1]
     elif hasattr(app, "screenshot_tiled_mode"):
         label = str(app.screenshot_tiled_mode.get() or "")
         for preset_label, dims in tiled_still.TILED_STILL_PRESETS:
@@ -150,7 +159,7 @@ def _selected_optical_and_tiled(app) -> tuple[int, tuple[int, int] | None, int]:
     return opt_samples, tiled_target, ssaa
 
 
-def start(app) -> None:
+def start(app, *, mode: str = "auto") -> None:
     if getattr(app, "_bone_picker_context", None):
         app.status_text.set("Finish or cancel Bone Picker before taking a screenshot.")
         return
@@ -165,49 +174,68 @@ def start(app) -> None:
         depth = bool(app.screenshot_depth.get())
         path = screenshot.default_still_path(app.project.name, _output_directory(app))
         opt_samples, tiled_target, ssaa = _selected_optical_and_tiled(app)
-        if tiled_target is not None or opt_samples > 1:
+        want_still = (mode == "still") or (mode == "auto" and (tiled_target is not None or opt_samples > 1))
+        if want_still and mode != "hero_plate":
             from . import tiled_still
 
-            out_dir = path.parent / path.stem
             focus_window(app.controller.game_pid())
+            if tiled_target is not None or opt_samples > 1:
+                out_dir = path.parent / path.stem
 
-            def _run_advanced():
-                if tiled_target is not None:
-                    return tiled_still.capture_tiled_still(
+                def _run_advanced():
+                    if tiled_target is not None:
+                        return tiled_still.capture_tiled_still(
+                            app.controller,
+                            out_dir,
+                            target_w=tiled_target[0],
+                            target_h=tiled_target[1],
+                            ffmpeg_path=Path(ffmpeg),
+                            ssaa=ssaa,
+                            write_exr=depth,
+                        )
+                    from . import optical_dof as odof_mod
+                    dof = getattr(getattr(app, "project", None), "optical_dof", None)
+                    if not isinstance(dof, odof_mod.OpticalDof):
+                        dof = odof_mod.OPTICAL_DOF_DEFAULT
+                    return tiled_still.capture_optical_still(
                         app.controller,
                         out_dir,
-                        target_w=tiled_target[0],
-                        target_h=tiled_target[1],
                         ffmpeg_path=Path(ffmpeg),
-                        ssaa=ssaa,
-                        write_exr=depth,
+                        samples=opt_samples,
+                        aperture_fstop=float(dof.aperture_fstop),
+                        focal_length_mm=float(dof.focal_length_mm),
+                        focus_distance=float(dof.focus_distance),
+                        blades=int(dof.blades),
+                        anamorphic_squeeze=float(dof.anamorphic_squeeze),
                     )
-                from . import optical_dof as odof_mod
-                dof = getattr(getattr(app, "project", None), "optical_dof", None)
-                if not isinstance(dof, odof_mod.OpticalDof):
-                    dof = odof_mod.OPTICAL_DOF_DEFAULT
-                return tiled_still.capture_optical_still(
+
+                def _done(result):
+                    app.status_text.set(f"Saved still to {out_dir}")
+
+                label = (
+                    f"Capturing tiled {tiled_target[0]}x{tiled_target[1]} still"
+                    if tiled_target is not None
+                    else f"Capturing {opt_samples}x True-Lens Optical HDR still"
+                )
+                if app._submit(label, _run_advanced, _done):
+                    app.status_text.set(label + "…")
+                return
+
+            # Clean overall full-frame screenshot saved directly to the Export output folder.
+            out_png = path.with_suffix(".png")
+
+            def _run_clean_still():
+                return tiled_still.capture_clean_screenshot(
                     app.controller,
-                    out_dir,
+                    out_png,
                     ffmpeg_path=Path(ffmpeg),
-                    samples=opt_samples,
-                    aperture_fstop=float(dof.aperture_fstop),
-                    focal_length_mm=float(dof.focal_length_mm),
-                    focus_distance=float(dof.focus_distance),
-                    blades=int(dof.blades),
-                    anamorphic_squeeze=float(dof.anamorphic_squeeze),
                 )
 
-            def _done(result):
-                app.status_text.set(f"Saved still to {out_dir}")
+            def _done_clean(_result):
+                app.status_text.set(f"Saved screenshot to {out_png}")
 
-            label = (
-                f"Capturing tiled {tiled_target[0]}x{tiled_target[1]} still"
-                if tiled_target is not None
-                else f"Capturing {opt_samples}x True-Lens Optical HDR still"
-            )
-            if app._submit(label, _run_advanced, _done):
-                app.status_text.set(label + "…")
+            if app._submit("Capturing screenshot", _run_clean_still, _done_clean):
+                app.status_text.set("Capturing screenshot…")
             return
         options = VideoOptions(path, screenshot.STILL_FPS, BITRATE_PRESETS["20 Mbps"],
                                codec=screenshot.STILL_CODEC, ffmpeg_path=ffmpeg, fixed_step=True,

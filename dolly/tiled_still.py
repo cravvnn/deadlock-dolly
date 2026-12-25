@@ -999,6 +999,37 @@ def capture_optical_still(
             pass
 
 
+def capture_clean_screenshot(
+    controller,
+    output_png: Path,
+    *,
+    ffmpeg_path: Path,
+    odt: str = "none",
+) -> dict[str, Any]:
+    """Capture a single clean full-frame PNG directly to *output_png*."""
+    import tempfile
+
+    bridge = controller._native_bridge()
+    if bridge is None:
+        raise RuntimeError("Native bridge is not connected.")
+    out_path = Path(output_png)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="dolly_still_") as td:
+        lin, (w, h) = _capture_live_linear_frame(
+            bridge,
+            ffmpeg_path,
+            Path(td),
+            "still_000",
+            prefer_hdr_exr=False,
+            settle_frames=2,
+            capture_frames=4,
+        )
+    srgb = np.clip(srgb_encode_linear(lin), 0.0, 1.0)
+    rgb8 = np.rint(srgb * 255.0).astype(np.uint8)
+    _png(out_path, int(rgb8.shape[1]), int(rgb8.shape[0]), 8, 2, (rgb8.tobytes(),))
+    return {"png": str(out_path), "width": int(w), "height": int(h)}
+
+
 __all__ = (
     "AO_OVERLAP_PX",
     "DEFAULT_APRON_PX",
@@ -1011,6 +1042,7 @@ __all__ = (
     "TILED_STILL_PRESETS",
     "TileSpec",
     "accumulate_linear_still",
+    "capture_clean_screenshot",
     "capture_optical_still",
     "capture_tiled_still",
     "compute_tile_frustum",

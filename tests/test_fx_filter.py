@@ -621,28 +621,25 @@ class Drop1FxAbilityAndHoverBlinkTests(unittest.TestCase):
         )
         h = fx_filter.resource_hash(KELVIN)
         lo, hi = fx_filter.split_hash(h)
-        # Enter hover blink (pose[2] == 1) -> hides target on initial phase without touching project/solo.
+        # Replay hover-blink must never call fast.set_fx_filter (which forces a server seek
+        # and demo_resume/demo_pause ticks + live game audio), nor mutate saved filter/solo.
         editor_dispatch._fx_filter_action(
             app, {"action": "set_fx_solo", "value": 1, "pose": [lo, hi, 1.0, 0, 0, 0, 0]}, lambda: None)
         self.assertEqual(app.project.fx_filter, FX_FILTER_DEFAULT)
         self.assertEqual(app._fx_solo, "")
-        self.assertEqual(app._fx_hover_blink_hash, h)
-        self.assertTrue(sent and h in sent[-1]["hidden"])
-        # Exit hover blink (value 0, pose[2] == 1) -> restores fast replay server to empty filter.
+        self.assertEqual(app._fx_hover_blink_hash, 0)
+        self.assertEqual(sent, [])
+        # Exit hover blink (value 0, pose[2] == 1) also stays quiet with zero server seeks.
         editor_dispatch._fx_filter_action(
             app, {"action": "set_fx_solo", "value": 0, "pose": [0, 0, 1.0, 0, 0, 0, 0]}, lambda: None)
         self.assertEqual(app._fx_hover_blink_hash, 0)
-        self.assertEqual(sent[-1], {"hide_all": False, "hidden": [], "solo": 0})
+        self.assertEqual(sent, [])
         self.assertEqual(editor_publication.apply_fx_filter(app), False)
-        # Clearing hover blink while playback starts must restore fast server without status error spam.
-        editor_dispatch._fx_filter_action(
-            app, {"action": "set_fx_solo", "value": 1, "pose": [lo, hi, 1.0, 0, 0, 0, 0]}, lambda: None)
-        self.assertIn(h, sent[-1]["hidden"])
+        # Clearing hover blink while playback starts produces no status error spam.
         app.playing = True
         editor_dispatch._fx_filter_action(
             app, {"action": "set_fx_solo", "value": 0, "pose": [0, 0, 1.0, 0, 0, 0, 0]}, lambda: None)
         self.assertEqual(app._fx_hover_blink_hash, 0)
-        self.assertEqual(sent[-1], {"hide_all": False, "hidden": [], "solo": 0})
         self.assertEqual(status_msgs, [])
 
 

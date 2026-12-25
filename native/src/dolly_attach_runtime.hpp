@@ -1100,9 +1100,9 @@ inline bool is_projectile_designer_name(const char* name) noexcept {
         if (str_contains_ci(name, r))
             return false;
     static constexpr const char* kMatch[] = {
-        "projectile", "missile", "rocket", "bullet", "orb", "bomb", "grenade",
+        "projectile", "missile", "rocket", "orb", "bomb", "grenade",
         "arrow", "spear", "hook", "dagger", "bolt", "nade", "flask", "kudzu",
-        "fireball", "mine", "beam", "card", "claw", "knife", "sleep", "snare",
+        "fireball", "card", "claw", "knife", "sleep", "snare",
     };
     for (const char* m : kMatch)
         if (str_contains_ci(name, m))

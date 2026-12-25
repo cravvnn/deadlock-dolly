@@ -65,6 +65,8 @@ def build_video_options_for_spec(
         container=container,
         shutter_samples=int(spec.shutter_samples or 1),
         shutter_angle=int(spec.shutter_angle or 180),
+        write_timing_sidecar=bool(ov.get("write_timing_sidecar", False)),
+        save_project_copy=bool(ov.get("save_project_copy", False)),
     ).validated()
 
 
@@ -154,6 +156,22 @@ class RecordingSession:
 
                 if state == "completed" or (saw_playing and not playing_now and state != "starting"):
                     final = self.video_export.stop(cancel=False) or st
+                    try:
+                        from .video_export import finalize_take_sidecar
+                        take_folder = getattr(self.video_export, "_layer_folder", None)
+                        if take_folder is None:
+                            cand_folder = spec.output_path.with_suffix("")
+                            if cand_folder.is_dir():
+                                take_folder = cand_folder
+                        finalize_take_sidecar(
+                            spec.output_path,
+                            folder=take_folder,
+                            keep_timing_sidecar=bool(options.write_timing_sidecar),
+                            project=project,
+                            save_project_copy=bool(options.save_project_copy),
+                        )
+                    except Exception as exc:
+                        LOG.warning("Queue sidecar finalize skipped: %s", exc)
                     if on_pass_done is not None:
                         on_pass_done("color")
                     break

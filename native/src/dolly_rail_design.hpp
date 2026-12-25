@@ -1339,6 +1339,7 @@ struct RailDesignState {
     bool jump_early_3s = true;
     std::uint32_t jump_filter_mask = 0x7u;
     bool bar_resume_dismissed = false;
+    int killfeed_preview_frame = -1;
     int anim_clip_tool = 0;
     ImVec2 custom_panel_offset{};
     ImVec2 keys_panel_offset{};

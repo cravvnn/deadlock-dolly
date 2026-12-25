@@ -2046,6 +2046,8 @@ void ShowTooltipImpl(const char* text, const ImRect* explicit_anchor, bool immed
     const ImVec2 drawn_pos(pos.x, std::round(pos.y + rise_y));
     ImGui::SetNextWindowPos(drawn_pos, ImGuiCond_Always);
     ImGui::SetNextWindowSize(size, ImGuiCond_Always);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowMinSize, ImVec2(1.0f, 1.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_Alpha, 1.0f);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
     ImGui::PushStyleVar(ImGuiStyleVar_PopupBorderSize, 0.0f);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
@@ -2093,7 +2095,7 @@ void ShowTooltipImpl(const char* text, const ImRect* explicit_anchor, bool immed
     }
     ImGui::End();
     ImGui::PopStyleColor(2);
-    ImGui::PopStyleVar(3);
+    ImGui::PopStyleVar(5);
 }
 }
 

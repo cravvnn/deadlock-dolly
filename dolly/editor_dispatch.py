@@ -5250,13 +5250,23 @@ def _dispatch(app, event, bridge, *, publish):
             # Replay F9 / True POV toggle (replaces legacy F9 native Deadlock UI handoff).
             want_raw = int(pose[0])
             want_on = (not cur.true_pov_active) if want_raw == 2 else bool(want_raw)
-            app.project.kill_feed = cur.updated(true_pov_active=want_on)
-            editor_publication.publish_killfeed(app, bridge=bridge, force=True)
             toggle_pov = getattr(getattr(app, "controller", None), "toggle_true_pov", None)
             if callable(toggle_pov):
-                _native_operation(app, "Switching True POV",
-                                  lambda: toggle_pov(enabled=want_on), bridge)
+                selected_hero = getattr(app, "_selected_follow_hero", None)
+                def _applied_pov(_status=None):
+                    app.project.kill_feed = cur.updated(true_pov_active=want_on)
+                    editor_publication.publish_killfeed(app, bridge=bridge, force=True)
+                    publish()
+                _native_operation(
+                    app,
+                    "Switching True POV",
+                    lambda: toggle_pov(enabled=want_on, roster_player=selected_hero),
+                    bridge,
+                    complete=_applied_pov,
+                )
             else:
+                app.project.kill_feed = cur.updated(true_pov_active=want_on)
+                editor_publication.publish_killfeed(app, bridge=bridge, force=True)
                 publish()
             return
         updates = {}
@@ -5300,6 +5310,9 @@ def _dispatch(app, event, bridge, *, publish):
             msg = f"Projectile follow {'on' if updates['projectile_follow'] else 'off'}."
         elif op == 13:
             updates["ally_enemy_minimap"] = bool(int(pose[0]))
+            msg = ("HUD team colors: Ally-green / Enemy-red."
+                   if updates["ally_enemy_minimap"]
+                   else "HUD team colors: Amber / Sapphire.")
             set_colors = getattr(getattr(app, "controller", None), "set_ally_enemy_team_colors", None)
             if callable(set_colors):
                 _native_operation(app, "Updating team colors",
@@ -5492,7 +5505,9 @@ def _dispatch(app, event, bridge, *, publish):
         app._stop_video_recording(cancel=False)
     elif action == "take_screenshot":
         from . import screenshot_ui
-        screenshot_ui.start(app)
+        raw_val = float(event.get("value", 0.0) or 0.0)
+        mode = "still" if int(round(raw_val)) == 1 else "hero_plate"
+        screenshot_ui.start(app, mode=mode)
     elif action == "stop":
         preparation = getattr(app, '_native_cinematic_request', None)
         app._native_cinematic_request = None
@@ -6924,6 +6939,14 @@ def _dispatch_render_queue_action(app, action: str, event: dict, bridge, publish
             out_path = out_dir / f"{safe_stem(name)}_{item_id}.mp4"
             fps = int(app.video_fps.get()) if hasattr(app, "video_fps") else 60
             mode = "stage" if getattr(getattr(app, "controller", None), "_stage_map", None) else "replay"
+            overrides = {
+                "write_timing_sidecar": bool(
+                    getattr(app, "video_timing_sidecar", None) and app.video_timing_sidecar.get()
+                ),
+                "save_project_copy": bool(
+                    getattr(app, "video_save_project", None) and app.video_save_project.get()
+                ),
+            }
             spec = QueueItemSpec(
                 item_id=item_id,
                 shot_path=shot_file,
@@ -6932,6 +6955,7 @@ def _dispatch_render_queue_action(app, action: str, event: dict, bridge, publish
                 kind="shot",
                 mode=mode,
                 fps=fps,
+                overrides=overrides,
             )
             engine.add_item(spec)
         app.status_text.set(f"Added shot to render queue ({len(engine.order)} total).")

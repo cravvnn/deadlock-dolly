@@ -213,6 +213,66 @@ class Drop2WireAndModelTests(unittest.TestCase):
         self.assertEqual(native_bridge.MAPPING_BYTES, 2342912)
         self.assertEqual(ew.LAST_ACTION, 271)
 
+    def test_replay_events_cache_progresses_and_killfeed_unpacks_player_tuples(self):
+        from types import SimpleNamespace
+        from dolly import editor_publication
+
+        calls = []
+
+        class _Bridge:
+            def configure_replay_events(self, index):
+                calls.append(("events", index))
+
+            def configure_killfeed(self, cfg, **kw):
+                calls.append(("killfeed", cfg, kw))
+
+        bridge = _Bridge()
+        # First pass: indexing (status=1, 0 players, 0 kills)
+        idx1 = SimpleNamespace(
+            status=1, kills=(), players=(), player_teams=(), player_heroes=(), player_models=(),
+        )
+        # Second pass: ready (status=2, 2 players as (pid, name) tuples, parallel player_teams)
+        idx2 = SimpleNamespace(
+            status=2,
+            kills=((500, 7, 9),),
+            players=((7, "Alpha"), (9, "Beta")),
+            player_teams=(2, 3),
+            player_heroes=(1, 2),
+        )
+        app = SimpleNamespace(
+            controller=SimpleNamespace(
+                _participant_follow={"name": "Alpha"},
+                _follow_target_name="",
+            ),
+            project=SimpleNamespace(kill_feed=None),
+            _selected_follow_hero="",
+            _replay_events_cache=None,
+            _replay_events_bridge=None,
+        )
+        # Regression: _publish_cached must transition _replay_events_cache from status=1 to status=2.
+        self.assertTrue(
+            editor_publication._publish_cached(
+                app, bridge, "_replay_events", idx1, bridge.configure_replay_events, idx1
+            )
+        )
+        self.assertEqual(calls[-1][1].status, 1)
+        self.assertTrue(
+            editor_publication._publish_cached(
+                app, bridge, "_replay_events", idx2, bridge.configure_replay_events, idx2
+            )
+        )
+        self.assertEqual(calls[-1][1].status, 2)
+        self.assertEqual(len(calls[-1][1].players), 2)
+        self.assertEqual(len(calls[-1][1].kills), 1)
+        self.assertIs(app._replay_events_cache, idx2)
+
+        # Regression: publish_killfeed must unpack (pid, pname) tuples and resolve followed team by slot.
+        self.assertTrue(editor_publication.publish_killfeed(app, bridge=bridge, force=True))
+        kf_kw = calls[-1][2]
+        self.assertEqual(kf_kw["followed_userid"], 7)
+        self.assertEqual(kf_kw["followed_team"], 2)
+        self.assertEqual(kf_kw["player_teams"], (2, 3))
+
 
 if __name__ == "__main__":
     unittest.main()
