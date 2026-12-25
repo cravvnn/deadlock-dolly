@@ -1,0 +1,23 @@
+namespace dolly_ui.face_capture
+
+/// AddonStatus says which parts of the webcam add-on are there.
+@derive(Copy, Eq)
+pub struct AddonStatus {
+    /// has_opencv says whether OpenCV is there.
+    pub has_opencv: bool = false,
+    /// has_mediapipe says whether MediaPipe is there.
+    pub has_mediapipe: bool = false,
+    /// has_model says whether the model of the face is there.
+    pub has_model: bool = false,
+}
+
+/// is_ready says whether the webcam can work.
+pub fn AddonStatus.is_ready(status: AddonStatus) -> bool { status.has_opencv && status.has_mediapipe && status.has_model }
+
+/// summary says what is there, or what is missing.
+pub fn AddonStatus.summary(status: AddonStatus) -> str {
+    if status.is_ready() { return "Webcam add-on ready (OpenCV + MediaPipe Face Landmarker)." }
+    let parts = [(status.has_opencv, "opencv-python-headless"), (status.has_mediapipe, "mediapipe"), (status.has_model, "face_landmarker.task")]
+    let missing: Vec<str> = [part.1.clone() for part in parts if !part.0]
+    "Webcam add-on not installed (missing: ${std.text.join(missing, ", ")})."
+}

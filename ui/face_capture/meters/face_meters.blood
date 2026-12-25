@@ -1,0 +1,159 @@
+namespace dolly_ui.face_capture
+
+/// ROW_HEIGHT is the height of a row of meters in pixels of the design.
+priv const ROW_HEIGHT: f64 = 22.0
+
+/// MIN_WIDTH is the width in pixels up to which a canvas shows nothing yet.
+priv const MIN_WIDTH: i64 = 16
+
+/// FaceMeter is a movement of the face that has a meter.
+@derive(Copy, Eq)
+pub enum FaceMeter {
+    /// Jaw opens the mouth.
+    Jaw,
+    /// Smile lifts or drops the corners of the mouth.
+    Smile,
+    /// Blink closes the eyes.
+    Blink,
+    /// Brows lifts or drops the brows.
+    Brows,
+    /// Squint narrows or widens the eyes.
+    Squint,
+    /// Sneer wrinkles the nose.
+    Sneer,
+    /// Pucker pushes the lips out or stretches them.
+    Pucker,
+    /// BrowTilt tilts the brows.
+    BrowTilt,
+    /// JawSide moves the jaw to a side.
+    JawSide,
+    /// Tongue shows the tongue.
+    Tongue,
+}
+
+/// METER_COUNT is the number of meters.
+priv const METER_COUNT: u64 = 10
+
+/// FACE_METERS lists the meters. They fill the rows from left to right, two in each.
+pub const FACE_METERS: [FaceMeter; 10] = [
+    FaceMeter.Jaw, .Smile, .Blink, .Brows, .Squint, .Sneer, .Pucker, .BrowTilt, .JawSide, .Tongue,
+]
+
+/// title returns the text beside a meter.
+pub fn FaceMeter.title(meter: FaceMeter) -> str {
+    match meter {
+        .Jaw => "Jaw",
+        .Smile => "Smile",
+        .Blink => "Blink",
+        .Brows => "Brows",
+        .Squint => "Squint",
+        .Sneer => "Sneer",
+        .Pucker => "Pucker",
+        .BrowTilt => "Brow tilt",
+        .JawSide => "Jaw side",
+        .Tongue => "Tongue",
+    }
+}
+
+/// is_signed says whether a meter goes from -100 to 100. The others start at 0.
+pub fn FaceMeter.is_signed(meter: FaceMeter) -> bool {
+    match meter {
+        .Jaw => false,
+        .Blink => false,
+        .Sneer => false,
+        .Tongue => false,
+        _ => true,
+    }
+}
+
+/// value_text returns the number beside a meter.
+pub fn FaceMeter.value_text(meter: FaceMeter, value: f64) -> str {
+    if !meter.is_signed() { return fixed_text(value, 0) }
+    if value.abs() < 0.5 { "0" } else { signed_text(value, 0) }
+}
+
+/// MeterRow says where the parts of a meter are, in pixels.
+@derive(Copy, Eq)
+pub struct MeterRow {
+    /// meter is what it shows.
+    pub meter: FaceMeter,
+    /// title_x is where the title starts.
+    pub title_x: i64,
+    /// value_x is where the number ends.
+    pub value_x: i64,
+    /// middle is the height of the middle of the row.
+    pub middle: i64,
+    /// track is the groove of the bar with its round ends.
+    pub track: dolly_ui.sound_browser.Rect,
+    /// radius rounds the ends of the groove.
+    pub radius: i64,
+    /// tick marks the zero of a meter that goes both ways.
+    pub tick: Option<dolly_ui.sound_browser.Rect> = .None,
+}
+
+/// rect creates a rectangle from whole pixels.
+priv fn rect(left: i64, top: i64, right: i64, bottom: i64) -> dolly_ui.sound_browser.Rect {
+    dolly_ui.sound_browser.Rect { left: left.to_f64(), top: top.to_f64(), right: right.to_f64(), bottom: bottom.to_f64() }
+}
+
+/// within limits a number.
+priv fn within(value: f64, low: f64, high: f64) -> f64 {
+    let capped = if value < high { value } else { high }
+    if capped > low { capped } else { low }
+}
+
+/// meters_height returns the height of all meters in pixels.
+pub fn meters_height(scale: f64) -> i64 {
+    let rows = (METER_COUNT + 1) / 2
+    dolly_ui.px(scale, ROW_HEIGHT * rows.to_f64() - 6.0)
+}
+
+/// meter_rows places the meters on a canvas with a width in pixels. A canvas that has no size yet has none.
+pub fn meter_rows(scale: f64, width: i64) -> Vec<MeterRow> {
+    // Share the width between two columns.
+    if width <= MIN_WIDTH { return [] }
+    let radius = std.num.max(1, dolly_ui.px(scale, 3.0))
+    let (gap, title_width, value_width) = (dolly_ui.px(scale, 24.0), dolly_ui.px(scale, 64.0), dolly_ui.px(scale, 34.0))
+    let column = std.num.max(title_width + value_width + radius * 4, (width - gap) / 2)
+
+    // Place each meter.
+    let rows: Vec<MeterRow> = []
+    for at in 0..METER_COUNT {
+        let meter = FACE_METERS[at]
+        let title_x = (at % 2).to_i64() * (column + gap)
+        let middle = (at / 2).to_i64() * dolly_ui.px(scale, ROW_HEIGHT) + dolly_ui.px(scale, 8.0)
+        let (left, right) = (title_x + title_width, title_x + column - value_width)
+        let track = rect(left, middle - radius, right, middle + radius)
+
+        // Mark the zero.
+        let (zero, over) = ((left + right) / 2, dolly_ui.px(scale, 2.0))
+        let mark = rect(zero, middle - radius - over, zero + dolly_ui.hairline(scale), middle + radius + over)
+        let tick: Option<dolly_ui.sound_browser.Rect> = if meter.is_signed() { .Some(mark) } else { .None }
+        rows.push(MeterRow { meter, title_x, value_x: title_x + column, middle, track, radius, tick })
+    }
+    rows
+}
+
+/// bar returns the colored part of a meter, or none at zero. A value beyond the end fills the groove. A bar that starts at the left also needs
+/// the round end of the groove in its color, which lies before it.
+pub fn MeterRow.bar(row: MeterRow, value: f64) -> Option<dolly_ui.sound_browser.Rect> {
+    // Grow to the right from the round end.
+    let (track, radius) = (row.track, row.radius.to_f64())
+    let part = value / 100.0
+    if !row.meter.is_signed() {
+        let filled = within(part, 0.0, 1.0)
+        if filled <= 0.0 { return .None }
+        let start = track.left + radius
+        let room = track.right - track.left - 2.0 * radius
+        return .Some(dolly_ui.sound_browser.Rect { left: start, right: start + filled * room, ..track })
+    }
+
+    // Grow to both sides from the middle.
+    if value.abs() < 0.5 { return .None }
+    let middle = (track.left + track.right) / 2.0
+    let room = (track.right - track.left) / 2.0 - radius
+    let end = middle + within(part, -1.0, 1.0) * room
+    if end < middle { .Some(dolly_ui.sound_browser.Rect { left: end, right: middle, ..track }) } else {
+        .Some(dolly_ui.sound_browser.Rect { left: middle, right: end, ..track })
+    }
+}

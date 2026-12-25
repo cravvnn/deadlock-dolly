@@ -1,0 +1,85 @@
+namespace dolly_ui.face_capture
+
+/// PillTone says how a status looks.
+@derive(Copy, Eq)
+pub enum PillTone {
+    /// Idle means that nothing happens.
+    Idle,
+    /// Wait means that something has started and is not there yet.
+    Wait,
+    /// Live means that something runs.
+    Live,
+    /// Recording means that Dolly records.
+    Recording,
+    /// Error means that something failed.
+    Error,
+}
+
+/// StatusPill is a short status with a colored dot.
+@derive(Eq)
+pub struct StatusPill {
+    /// tone is how it looks.
+    pub tone: PillTone = PillTone.Idle,
+    /// text is what it says.
+    pub text: str = "Idle",
+}
+
+/// pill creates a status.
+priv fn pill(tone: PillTone, text: str) -> StatusPill { StatusPill { tone, text: text.clone() } }
+
+/// dot returns the color of the dot.
+pub fn StatusPill.dot(status: StatusPill) -> dolly_ui.Color {
+    match status.tone {
+        .Idle => dolly_ui.DESKTOP.status_ready,
+        .Wait => dolly_ui.DESKTOP.warn,
+        .Live => dolly_ui.DESKTOP.status_busy,
+        .Recording => dolly_ui.DESKTOP.status_error,
+        .Error => dolly_ui.DESKTOP.status_error,
+    }
+}
+
+/// ink returns the color of the text.
+pub fn StatusPill.ink(status: StatusPill) -> dolly_ui.Color {
+    match status.tone {
+        .Idle => dolly_ui.DESKTOP.muted,
+        .Error => dolly_ui.DESKTOP.status_error,
+        _ => dolly_ui.DESKTOP.text,
+    }
+}
+
+/// pill_plate returns the color of the plate on a surface. It always differs from the surface.
+pub fn pill_plate(surface: dolly_ui.Color) -> dolly_ui.Color {
+    if surface == dolly_ui.DESKTOP.field { dolly_ui.DESKTOP.panel } else { dolly_ui.DESKTOP.field }
+}
+
+/// PillLayout says where the parts of a status are, in pixels from its top left corner.
+@derive(Copy, Eq)
+pub struct PillLayout {
+    /// width is the width of the plate.
+    pub width: i64,
+    /// height is its height.
+    pub height: i64,
+    /// radius rounds its corners.
+    pub radius: i64,
+    /// dot_size is the diameter of the dot.
+    pub dot_size: i64,
+    /// dot_x is the middle of the dot.
+    pub dot_x: i64,
+    /// text_x is where the text starts.
+    pub text_x: i64,
+    /// middle is the height of the middle of the dot and the text.
+    pub middle: i64,
+}
+
+/// pill_layout places a status whose text has a width in pixels.
+pub fn pill_layout(scale: f64, text_width: i64) -> PillLayout {
+    // The dot has room on both sides.
+    let (edge, dot_size, height) = (dolly_ui.px(scale, 9.0), dolly_ui.px(scale, 6.0), dolly_ui.px(scale, 22.0))
+    let width = edge + dot_size + dolly_ui.px(scale, 6.0) + text_width + dolly_ui.px(scale, 10.0)
+
+    // Each distance is rounded by itself.
+    PillLayout {
+        width, height, radius: dolly_ui.px(scale, 4.0), dot_size, dot_x: edge + dolly_ui.px(scale, 3.0),
+        text_x: edge + dolly_ui.px(scale, 12.0), middle: height / 2,
+    }
+}

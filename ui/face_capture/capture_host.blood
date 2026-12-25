@@ -1,0 +1,120 @@
+namespace dolly_ui.face_capture
+
+/// CaptureFault says why the host could not do something.
+@derive(Eq)
+pub struct CaptureFault {
+    /// message is the text for the user.
+    pub message: str,
+}
+
+/// DialogKind is how a dialog looks.
+@derive(Copy, Eq)
+pub enum DialogKind {
+    /// Info tells the person what to do first.
+    Info,
+    /// Warning tells the person that something failed.
+    Warning,
+}
+
+/// CaptureDialog is a message that the person has to close.
+@derive(Eq)
+pub struct CaptureDialog {
+    /// kind is how it looks.
+    pub kind: DialogKind,
+    /// title is the title of the dialog.
+    pub title: str,
+    /// text is the message.
+    pub text: str,
+}
+
+/// FaceTake is what a source has recorded. The host keeps the faces.
+@derive(Copy, Eq)
+pub struct FaceTake {
+    /// frame_count is how many faces there are.
+    pub frame_count: u64 = 0,
+    /// first_seconds is when the first one came, on the clock of the host.
+    pub first_seconds: f64 = 0.0,
+}
+
+/// FaceCaptureHost is what the window needs from the sockets, the webcam, the project and the rest of Dolly. "The source" is the one that the
+/// window has started last. "The clip" is the last one that the host has analyzed.
+pub trait FaceCaptureHost {
+    /// capture_seconds returns the seconds of a clock that never goes back.
+    fn capture_seconds(mut host: Self) -> f64
+    /// capture_playhead returns where the playhead of the timeline is, in seconds.
+    fn capture_playhead(mut host: Self) -> f64
+    /// capture_scene returns the objects of the scene in order.
+    fn capture_scene(mut host: Self) -> Vec<SceneItem>
+    /// show_capture_dialog shows a message and waits until the person closes it.
+    fn show_capture_dialog(mut host: Self, dialog: CaptureDialog)
+    /// publish_capture tells the panel in the game that something has changed.
+    fn publish_capture(mut host: Self)
+    /// copy_capture_text puts a text into the clipboard and returns whether that worked.
+    fn copy_capture_text(mut host: Self, text: str) -> bool
+
+    /// listen_for_faces opens the UDP port for Live Link and OSC. It returns the port that it got.
+    fn listen_for_faces(mut host: Self, config: CaptureConfig) -> u32 fails { CaptureFault }
+    /// watch_webcam starts the webcam with a number.
+    fn watch_webcam(mut host: Self, config: CaptureConfig, camera: i64) fails { CaptureFault }
+    /// stop_faces stops the source.
+    fn stop_faces(mut host: Self)
+    /// configure_faces gives the source new settings while it runs.
+    fn configure_faces(mut host: Self, config: CaptureConfig)
+    /// calibrate_faces takes the present face as the resting one.
+    fn calibrate_faces(mut host: Self)
+    /// reset_faces forgets the resting face.
+    fn reset_faces(mut host: Self)
+    /// live_face returns what the source knows.
+    fn live_face(mut host: Self) -> LiveFace
+    /// next_picture draws the last picture of the webcam and returns whether it has a face, or none if there is no new picture.
+    fn next_picture(mut host: Self) -> Option<bool>
+    /// stream_live_face gives the last face of the source to a character. All faces of a character are one step in the history.
+    fn stream_live_face(mut host: Self, hero: HeroChoice)
+
+    /// play_timeline starts or pauses the timeline. It returns false if Dolly cannot do that here.
+    fn play_timeline(mut host: Self, plays: bool) -> bool
+    /// begin_face_take lets the source record.
+    fn begin_face_take(mut host: Self)
+    /// end_face_take ends the recording.
+    fn end_face_take(mut host: Self) -> FaceTake
+    /// write_face_take writes the recording onto the timeline from a time on, and returns the number of keys. It replaces the keys there.
+    fn write_face_take(mut host: Self, hero: HeroChoice, start: f64, tolerance: f64) -> u64
+    /// commit_face_keys makes one step in the history from what the host has written, and shows a message in the main window. It also tells the
+    /// panel in the game.
+    fn commit_face_keys(mut host: Self, message: str)
+
+    /// timeline_voice returns the clip on the timeline, or none if there is none or its file has gone.
+    fn timeline_voice(mut host: Self) -> Option<TimelineVoice>
+    /// analyze_voice starts an analysis in the background. The host answers with voice_analyzed.
+    fn analyze_voice(mut host: Self, job: VoiceJob)
+    /// refine_voice analyzes the clip again with other settings, and waits for the result.
+    fn refine_voice(mut host: Self, key: VoiceKey) -> VoiceClip fails { CaptureFault }
+    /// forget_cues lets Rhubarb work again on a clip that it knows.
+    fn forget_cues(mut host: Self)
+    /// find_rhubarb returns the path of Rhubarb. A path that the person has chosen goes first.
+    fn find_rhubarb(mut host: Self, chosen: Option<str>) -> Option<str>
+    /// voice_face returns the face of the clip at a time in seconds.
+    fn voice_face(mut host: Self, seconds: f64) -> FacePatch
+    /// stream_voice_face gives that face to a character. It drops the parts that the route leaves out.
+    fn stream_voice_face(mut host: Self, hero: HeroChoice, seconds: f64, route: FaceRoute)
+    /// write_voice writes the clip onto the timeline from a time on, and returns the number of keys. A part before zero is cut off.
+    fn write_voice(mut host: Self, hero: HeroChoice, start: f64, tolerance: f64, route: FaceRoute) -> u64
+
+    /// webcam_addon looks for the parts of the add-on.
+    fn webcam_addon(mut host: Self) -> AddonStatus
+    /// install_addon installs it in the background. The host answers with addon_progress and at the end with addon_installed.
+    fn install_addon(mut host: Self)
+}
+
+/// warn shows a warning.
+priv fn warn<H: FaceCaptureHost>(mut host: H, title: str, text: str) {
+    host.show_capture_dialog(CaptureDialog { kind: .Warning, title: title.clone(), text: text.clone() })
+}
+
+/// inform shows a hint.
+priv fn inform<H: FaceCaptureHost>(mut host: H, title: str, text: str) {
+    host.show_capture_dialog(CaptureDialog { kind: .Info, title: title.clone(), text: text.clone() })
+}
+
+/// playhead returns where the playhead is. It is never before zero.
+priv fn playhead<H: FaceCaptureHost>(mut host: H) -> f64 { within(host.capture_playhead(), 0.0, std.f64.INFINITY) }

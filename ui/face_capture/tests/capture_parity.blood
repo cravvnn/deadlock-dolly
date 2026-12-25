@@ -1,0 +1,141 @@
+namespace dolly_ui.face_capture
+
+/// CaptureRun is a list of steps with one window.
+@derive(Eq)
+priv struct CaptureRun {
+    /// setup is the world.
+    setup: CaptureSetup = CaptureSetup {},
+    /// steps are the steps with their values.
+    steps: Vec<str>,
+    /// digest is the FNV-1a hash of everything that the Python app does and shows.
+    digest: u64,
+}
+
+/// WALK_LENGTH is the number of random steps in a run.
+priv const WALK_LENGTH: u64 = 60
+
+/// pill_text writes a status.
+priv fn pill_text(status: StatusPill) -> str {
+    let tone = match status.tone {
+        .Idle => "Idle",
+        .Wait => "Wait",
+        .Live => "Live",
+        .Recording => "Recording",
+        .Error => "Error",
+    }
+    "$tone ${status.text}"
+}
+
+/// look_text writes a button.
+priv fn look_text(look: ButtonLook) -> str { "${look.text}:${flag(look.is_enabled)}" }
+
+/// capture_state writes everything that a window shows.
+priv fn capture_state(window: FaceCapture) -> str {
+    // Write the faces.
+    let levels: Vec<str> = [four(window.face.level(meter)) for meter in FACE_METERS]
+    let picture: str = if window.picture is .Shown(has_face) { flag(has_face) } else { "off" }
+    let top = "${pill_text(window.pill)}|${window.message}|${window.port_note}|${window.head_text}|${window.sides_text()}|${std.text.join(levels, " ")}|$picture"
+
+    // Write the add-on and the voice clip.
+    let look = window.controls()
+    let addon = "${pill_text(window.addon.pill)}|${window.addon.note}|${if look.has_install { flag(look.can_install) } else { "-" }}"
+    let cursor: str = if window.waveform.cursor() is .Some(part) { four(part) } else { "-" }
+    let wave = "${window.waveform.peaks().len()} ${window.waveform.note} $cursor"
+    let voice = "${window.voice.file_text()}|${window.voice.note()}|$wave"
+
+    // Write the controls.
+    let (calibrates, changes) = (flag(look.can_calibrate), flag(look.can_change_source))
+    let parts = "${flag(window.source() == .LiveLink)}${flag(window.source() == .Webcam)}${flag(window.source() == .VoiceClip)}${flag(look.has_record_options)}"
+    let edits = "${flag(look.can_use_timeline)}${flag(look.can_edit_start)}${flag(look.can_edit_transcript)}${flag(look.can_analyze_again)}"
+    let buttons = "${look_text(look.start)}|${look_text(look.record)}|$calibrates$calibrates$changes$changes$changes|$parts|$edits"
+
+    // Write the choices.
+    let heroes: Vec<str> = [hero.label.clone() for hero in window.heroes.choices]
+    let settings = window.settings.clone()
+    let choices = "${window.heroes.chosen}|${std.text.join(heroes, ",")}|${settings.voice_start}|${window.rhubarb.clone() ?? "-"}"
+    let sliders = "${settings.smoothing_text()} ${settings.gain_text()} ${settings.tolerance_text()}"
+    "~ $top|$addon|$voice|$buttons|$choices|${address_label(window.addresses)}|$sliders"
+}
+
+/// capture_log runs the steps and returns the log.
+priv fn capture_log(setup: CaptureSetup, steps: [str]) -> Vec<str> {
+    // Show the new window.
+    let rig = capture_rig(setup)
+    let clip: u64 = 0
+    rig.sim.log.push(capture_state(rig.window))
+    for step in steps {
+        // A closed window shows nothing.
+        rig.sim.log.push("# $step")
+        capture_step(mut rig, mut clip, step)
+        if step != "close" { rig.sim.log.push(capture_state(rig.window)) }
+    }
+    rig.sim.log.clone()
+}
+
+/// log_digest returns the FNV-1a hash of some lines.
+priv fn log_digest(lines: [str]) -> u64 {
+    let hash: u64 = 0xcbf29ce484222325
+    for line in lines {
+        for byte in std.bytes.of_str(line) { hash = (hash ^ byte.to_u64()).wrapping_mul(0x100_0000_01b3) }
+        hash = (hash ^ 10).wrapping_mul(0x100_0000_01b3)
+    }
+    hash
+}
+
+/// walk_steps returns the steps of a random run. The first ones bring the window to an interesting place.
+priv fn walk_steps(seed: u64) -> Vec<str> {
+    // Begin.
+    let steps: Vec<str> = match seed % 4 {
+        0 => [],
+        1 => ["set count 0", "start"],
+        2 => ["source VoiceClip", "load /v/hello.wav", "analyzed ok"],
+        _ => ["source VoiceClip", "load /v/hello.wav", "analyzed ok", "start"],
+    }
+
+    // Pick the rest.
+    let state = seed * 7919 + 1
+    for _ in 0..WALK_LENGTH {
+        state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+        steps.push(CAPTURE_STEPS[(state >> 33) % CAPTURE_STEPS.len()].clone())
+    }
+    steps.push("close")
+    steps
+}
+
+/// replay_captures compares each fourth list of steps from the given one with the Python app.
+priv fn replay_captures(part: u64) {
+    for at in 0..CAPTURE_RUNS.len() {
+        if at % 4 != part { continue }
+        let row = CAPTURE_RUNS[at].clone()
+        assert (at, log_digest(capture_log(row.setup, row.steps))) == (at, row.digest)
+    }
+}
+
+/// replay_walks compares fifty random runs with the Python app.
+priv fn replay_walks(part: u64) {
+    for at in part * 50..part * 50 + 50 { assert (at, log_digest(capture_log(CaptureSetup {}, walk_steps(at + 1)))) == (at, WALK_DIGESTS[at]) }
+}
+
+test "the window matches the Python app, part 1" { replay_captures(0) }
+
+test "the window matches the Python app, part 2" { replay_captures(1) }
+
+test "the window matches the Python app, part 3" { replay_captures(2) }
+
+test "the window matches the Python app, part 4" { replay_captures(3) }
+
+test "random steps match the Python app, part 1" { replay_walks(0) }
+
+test "random steps match the Python app, part 2" { replay_walks(1) }
+
+test "random steps match the Python app, part 3" { replay_walks(2) }
+
+test "random steps match the Python app, part 4" { replay_walks(3) }
+
+test "random steps match the Python app, part 5" { replay_walks(4) }
+
+test "random steps match the Python app, part 6" { replay_walks(5) }
+
+test "random steps match the Python app, part 7" { replay_walks(6) }
+
+test "random steps match the Python app, part 8" { replay_walks(7) }

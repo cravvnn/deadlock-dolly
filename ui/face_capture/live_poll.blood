@@ -1,0 +1,59 @@
+namespace dolly_ui.face_capture
+
+/// NOTE_SECONDS is the time between two changes of the note below the port. Nobody could read a faster one.
+priv const NOTE_SECONDS: f64 = 0.5
+
+/// TIMELINE_SECONDS is the time between two looks for a clip on the timeline.
+priv const TIMELINE_SECONDS: f64 = 1.0
+
+/// show_face shows a face on the meters.
+priv fn show_face(mut window: FaceCapture, face: FacePatch, head_place: Option<[f64; 3]>) {
+    window.face = face
+    window.head_text = face.head_text(head_place)
+}
+
+/// present_hero returns the chosen character if it is still in the scene. Otherwise it looks for the characters again.
+priv fn present_hero<H: FaceCaptureHost>(mut window: FaceCapture, mut host: H) -> Option<HeroChoice> {
+    let .Some(hero) = window.heroes.selected() else { return .None }
+    if hero.is_in(host.capture_scene()) { return .Some(hero) }
+    window.refresh_heroes(mut host)
+    .None
+}
+
+/// poll shows what the source has received since the last call.
+pub fn FaceCapture.poll<H: FaceCaptureHost>(mut window: FaceCapture, mut host: H) {
+    // Without a source only the timeline can change.
+    if window.is_closed { return }
+    let .Some(source) = window.active else {
+        if window.source == .VoiceClip && host.capture_seconds() - window.timeline_checked >= TIMELINE_SECONDS { check_timeline(mut window, mut host) }
+        return
+    }
+
+    // A webcam can stop by itself.
+    let live = host.live_face()
+    if source is .Webcam(_) && !live.problem.is_empty() {
+        stop_source(mut window, mut host)
+        window.pill = pill(.Error, "Webcam error")
+        window.message = live.problem.clone()
+        return
+    }
+
+    // Show how it goes. The countdown keeps its own status.
+    let now = host.capture_seconds()
+    if window.is_recording() { window.pill = pill(.Recording, "Recording") } else if !window.is_counting() {
+        window.pill = source.live_pill(live.stats, now)
+    }
+    if source is .LiveLink(port) && now - window.noted >= NOTE_SECONDS {
+        window.noted = now
+        window.port_note = port_note(port, live.stats)
+    }
+    if source is .Webcam(_) && host.next_picture() is .Some(has_face) { window.picture = .Shown(has_face) }
+
+    // Show each face once.
+    let .Some(face) = live.patch else { return }
+    if window.shown_packet == .Some(live.stats.received) { return }
+    window.shown_packet = .Some(live.stats.received)
+    show_face(mut window, face, .Some(live.head_place))
+    if !window.settings.streams_live { return }
+    if present_hero(mut window, mut host) is .Some(hero) { host.stream_live_face(hero) }
+}

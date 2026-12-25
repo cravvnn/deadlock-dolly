@@ -1,0 +1,91 @@
+namespace dolly_ui.face_capture
+
+/// COUNTDOWN is how many seconds the person has to get ready.
+priv const COUNTDOWN: u32 = 3
+
+/// MAX_LEAD is how late the first face can come so that its delay counts, in seconds.
+priv const MAX_LEAD: f64 = 2.0
+
+/// HERO_GONE is the message for a character that is not in the scene any more.
+priv const HERO_GONE: str = "That character is no longer in the scene. Pick a target hero and try again."
+
+/// toggle_record starts, cancels or ends a recording. With a voice clip it writes the lip sync.
+pub fn FaceCapture.toggle_record<H: FaceCaptureHost>(mut window: FaceCapture, mut host: H) {
+    // End what runs.
+    if window.source == .VoiceClip { return write_lip_sync(mut window, mut host) }
+    if window.is_counting() {
+        window.take = .Waiting
+        window.message = "Recording cancelled."
+        return
+    }
+    if window.is_recording() { return finish_take(mut window, mut host) }
+
+    // A recording needs a source and a character.
+    if window.active.is_none() && !start_source(mut window, mut host) { return }
+    if window.heroes.selected().is_none() { return inform(mut host, "Face Capture", "Place a character in Scene first to record facial keys.") }
+    if !window.settings.counts_down { return window.begin_take(mut host) }
+    window.take = .Counting(COUNTDOWN)
+    window.countdown_tick(mut host)
+}
+
+/// countdown_tick goes on with the countdown and starts the recording at its end.
+pub fn FaceCapture.countdown_tick<H: FaceCaptureHost>(mut window: FaceCapture, mut host: H) {
+    // Show one second after the other.
+    let .Counting(left) = window.take else { return }
+    if left == 0 { return window.begin_take(mut host) }
+    window.pill = pill(.Wait, "Starting in $left…")
+    window.message = "Get ready…"
+    window.take = .Counting(left - 1)
+}
+
+/// begin_take starts the recording.
+priv fn FaceCapture.begin_take<H: FaceCaptureHost>(mut window: FaceCapture, mut host: H) {
+    // The characters can have gone during the countdown.
+    window.take = .Waiting
+    let .Some(hero) = window.heroes.selected() else { return }
+
+    // Remember where it starts before the timeline plays.
+    let (place, began) = (playhead(mut host), host.capture_seconds())
+    host.begin_face_take()
+    let has_playback = window.settings.syncs_playback && host.play_timeline(true)
+    window.take = .Recording(TakeStart { playhead: place, began, has_playback })
+
+    // Tell everyone.
+    window.pill = pill(.Recording, "Recording")
+    let synced = if has_playback { " in sync with Anim playback" } else { "" }
+    window.message = "Recording onto ${hero.label} from ${fixed_text(place, 2)} s$synced…"
+    host.publish_capture()
+}
+
+/// finish_take ends the recording and writes it.
+priv fn finish_take<H: FaceCaptureHost>(mut window: FaceCapture, mut host: H) {
+    // Stop.
+    let .Recording(start) = window.take else { return }
+    window.take = .Waiting
+    if start.has_playback { let _ = host.play_timeline(false) }
+    let take = host.end_face_take()
+
+    // It needs faces and the same character.
+    let hero = window.heroes.selected()
+    if take.frame_count == 0 || hero.is_none() {
+        window.message = "Recording stopped (no frames received)."
+        return host.publish_capture()
+    }
+    let .Some(target) = hero else { return }
+    if !target.is_in(host.capture_scene()) {
+        window.refresh_heroes(mut host)
+        if !window.is_closed { inform(mut host, "Face Capture", HERO_GONE) }
+        return host.publish_capture()
+    }
+
+    // The first face can come a little after the start.
+    let lead = take.first_seconds - start.began
+    let from = start.playhead + if lead >= 0.0 && lead <= MAX_LEAD { lead } else { 0.0 }
+    let count = host.write_face_take(target, from, window.settings.tolerance)
+    if count == 0 {
+        window.message = "Recording stopped (no keyframes written)."
+        return host.publish_capture()
+    }
+    host.commit_face_keys("Recorded $count facial keys (from ${take.frame_count} frames) onto ${target.label}.")
+    window.message = "Wrote $count Anim Pose keys (from ${take.frame_count} frames) onto ${target.label}."
+}

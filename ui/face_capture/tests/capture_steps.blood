@@ -1,0 +1,198 @@
+namespace dolly_ui.face_capture
+
+/// CaptureRig is a window with its fake host.
+priv struct CaptureRig {
+    /// sim is the host.
+    sim: FakeCapture,
+    /// window is the window.
+    window: FaceCapture,
+}
+
+/// capture_rig opens a window.
+priv fn capture_rig(setup: CaptureSetup) -> CaptureRig {
+    let flags = CaptureFlags { rhubarb: setup.rhubarb }
+    let sim = FakeCapture { flags, scene: setup.scene, addon: setup.addon.clone(), head: setup.head }
+    let window = FaceCapture.open(mut sim, setup.ips)
+    CaptureRig { sim, window }
+}
+
+/// real reads a number.
+priv fn real(text: str) -> f64 { std.num.parse_f64(text) ?? std.f64.NAN }
+
+/// count_of reads a count.
+priv fn count_of(text: str) -> u64 { (std.num.parse_i64(text) ?? 0).to_u64() }
+
+/// first_word splits a text at its first space.
+priv fn first_word(text: str) -> (str, str) {
+    for at in 0..text.len() { if text.byte(at) == ' ' { return (text[0..at].clone(), text[at + 1..text.len()].clone()) } }
+    (text.clone(), "")
+}
+
+/// change_setting changes a setting and tells the window.
+priv fn change_setting(mut rig: CaptureRig, name: str, value: str) {
+    // Change a text.
+    let is_on = value == "1"
+    match name {
+        "port" => rig.window.settings.port = value.clone(),
+        "camera" => rig.window.settings.camera = value.clone(),
+        "live" => rig.window.settings.streams_live = is_on,
+        "sync" => rig.window.settings.syncs_playback = is_on,
+        "count" => rig.window.settings.counts_down = is_on,
+        "start" => rig.window.settings.voice_start = value.clone(),
+        "blinks" => rig.window.settings.adds_blinks = is_on,
+        "words" => rig.window.settings.transcript = value.clone(),
+        "follow" => {
+            rig.window.settings.starts_at_playhead = is_on
+            rig.window.sync_voice_start(mut rig.sim)
+        },
+        "analyzer" => {
+            rig.window.settings.analyzer = if value == "Rhubarb" { VoiceAnalyzer.Rhubarb } else { VoiceAnalyzer.BuiltIn }
+            rig.window.analyzer_changed(mut rig.sim)
+        },
+        _ => tune_source(mut rig, name, value),
+    }
+}
+
+/// tune_source changes a setting of the source.
+priv fn tune_source(mut rig: CaptureRig, name: str, value: str) {
+    let is_on = value == "1"
+    match name {
+        "head" => rig.window.settings.drives_head = is_on,
+        "place" => rig.window.settings.drives_head_place = is_on,
+        "eyes" => rig.window.settings.drives_eyes = is_on,
+        "morphs" => rig.window.settings.drives_morphs = is_on,
+        "mirror" => rig.window.settings.is_mirrored = is_on,
+        "smooth" => rig.window.settings.smoothing = real(value),
+        "gain" => rig.window.settings.gain = real(value),
+        "tol" => rig.window.settings.tolerance = real(value),
+        _ => rig.window.settings.head_move = if value == "Lean" { HeadMove.Lean } else if value == "Root" { HeadMove.Root } else { HeadMove.Both },
+    }
+    rig.window.settings_changed(mut rig.sim)
+}
+
+/// answer_job answers a job of the host.
+priv fn answer_job(mut rig: CaptureRig, is_late: bool, outcome: str, clip: u64) {
+    // The first job can be too old.
+    if rig.sim.jobs.is_empty() { return }
+    let last = rig.sim.jobs.len() - 1
+    let .Some(job) = (try rig.sim.jobs.remove(if is_late { 0u64 } else { last })).ok() else { return }
+    if job.ticket == rig.sim.ticket { rig.sim.held = clip }
+
+    // Give the result.
+    let result: Result<VoiceClip, CaptureFault> = if outcome == "ok" { .Ok(sample_clip(clip, job.key)) } else {
+        .Err(CaptureFault { message: outcome.clone() })
+    }
+    rig.window.voice_analyzed(mut rig.sim, job, result)
+}
+
+/// finish_install ends an installation.
+priv fn finish_install(mut rig: CaptureRig, outcome: str) {
+    if !rig.window.addon.is_installing { return }
+    rig.window.addon_progress("Downloading…")
+    let result: Result<AddonStatus, CaptureFault> = if outcome == "ok" { .Ok(rig.sim.webcam_addon()) } else {
+        .Err(CaptureFault { message: outcome.clone() })
+    }
+    rig.window.addon_installed(mut rig.sim, result)
+}
+
+/// source_step changes what a source receives.
+priv fn source_step(mut rig: CaptureRig, name: str, value: str) {
+    if !rig.window.is_running() { return }
+    match name {
+        "packet" => receive_face(mut rig.sim, std.num.parse_i64(value) ?? 0),
+        "lost" => {
+            rig.sim.live.stats.dropped += count_of(value)
+            rig.sim.live.stats.dropped_bytes = "0a 1b"
+        },
+        "problem" => rig.sim.live.problem = value.clone(),
+        _ => rig.sim.picture = .Some(value == "1"),
+    }
+}
+
+/// receive_face gives the face with a number to the source. The number 0 has no face.
+priv fn receive_face(mut sim: FakeCapture, number: i64) {
+    // Count it.
+    let stats = sim.live.stats.clone()
+    stats.received += 1 + number.to_u64() * 37
+    stats.last_seconds = sim.clock
+    stats.rate = 30.0 + (number % 40).to_f64() * 0.5
+    stats.protocol = if number % 3 == 0 { "" } else if number % 3 == 1 { "LiveLink v2" } else { "OSC" }
+    stats.sender = "10.0.0.$number:5000"
+
+    // Show it.
+    sim.live.stats = stats
+    sim.live.patch = if number == 0 { .None } else { .Some(sample_face(number)) }
+    sim.live.head_place = [(number % 5).to_f64() * 0.3, (-(number % 4)).to_f64() * 0.25, (number % 2 * number).to_f64()]
+}
+
+/// world_step changes the world around the window.
+priv fn world_step(mut rig: CaptureRig, name: str, value: str) {
+    let (first, second) = first_word(value)
+    match name {
+        "scene" => rig.sim.scene = count_of(value),
+        "wait" => rig.sim.clock += real(value),
+        "head" => rig.sim.head = real(value),
+        "addon" => rig.sim.addon = value.clone(),
+        "keys" => rig.sim.keys = count_of(value),
+        "take" => {
+            rig.sim.frames = count_of(first)
+            rig.sim.lag = real(second)
+        },
+        "audio" => rig.sim.audio = if first == "-" { .None } else { .Some(TimelineVoice { path: first, offset: real(second) }) },
+        "flag" => set_flag(mut rig.sim.flags, first, second == "1"),
+        _ => source_step(mut rig, name, value),
+    }
+}
+
+/// set_flag changes what works.
+priv fn set_flag(mut flags: CaptureFlags, name: str, is_on: bool) {
+    match name {
+        "listen" => flags.listen = is_on,
+        "camera" => flags.camera = is_on,
+        "plays" => flags.plays = is_on,
+        "clip" => flags.clip = is_on,
+        "refine" => flags.refine = is_on,
+        _ => flags.rhubarb = is_on,
+    }
+}
+
+/// source_named returns a source.
+priv fn source_named(name: str) -> FaceSource {
+    if name == "LiveLink" { FaceSource.LiveLink } else if name == "Webcam" { FaceSource.Webcam } else { FaceSource.VoiceClip }
+}
+
+/// capture_step does a step. It keeps the number of the voice clip that the next answer has.
+priv fn capture_step(mut rig: CaptureRig, mut clip: u64, step: str) {
+    let (name, value) = first_word(step)
+    match name {
+        "source" => rig.window.set_source(mut rig.sim, source_named(value)),
+        "copy" => rig.window.copy_address(mut rig.sim),
+        "start" => rig.window.toggle_start(mut rig.sim),
+        "record" => rig.window.toggle_record(mut rig.sim),
+        "tick" => rig.window.countdown_tick(mut rig.sim),
+        "preview" => rig.window.preview_tick(mut rig.sim),
+        "poll" => rig.window.poll(mut rig.sim),
+        "calibrate" => rig.window.calibrate(mut rig.sim),
+        "reset" => rig.window.clear_calibration(mut rig.sim),
+        "install" => rig.window.install_addon(mut rig.sim),
+        "installed" => finish_install(mut rig, value),
+        "load" => rig.window.load_voice(mut rig.sim, value),
+        "analyzed" => answer_job(mut rig, false, value, clip),
+        "late" => answer_job(mut rig, true, value, clip),
+        "pick" => rig.window.set_rhubarb(mut rig.sim, value),
+        "again" => rig.window.analyze_again(mut rig.sim),
+        "timeline" => rig.window.use_timeline_voice(mut rig.sim),
+        "refresh" => rig.window.refresh_heroes(mut rig.sim),
+        "choose" => choose_hero(mut rig.window.heroes, count_of(value)),
+        "close" => rig.window.close(mut rig.sim),
+        "clip" => clip = count_of(value),
+        "set" => {
+            let (setting, choice) = first_word(value)
+            change_setting(mut rig, setting, choice)
+        },
+        _ => world_step(mut rig, name, value),
+    }
+}
+
+/// choose_hero picks a character from the list.
+priv fn choose_hero(mut heroes: HeroPicker, at: u64) { if at < heroes.choices.len() { heroes.chosen = heroes.choices[at].label.clone() } }

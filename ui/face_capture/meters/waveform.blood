@@ -1,0 +1,118 @@
+namespace dolly_ui.face_capture
+
+/// WAVEFORM_HEIGHT is the height of the waveform in pixels of the design.
+pub const WAVEFORM_HEIGHT: f64 = 42.0
+
+/// NO_AUDIO is the text of a waveform without a file.
+priv const NO_AUDIO: str = "No audio loaded"
+
+/// QUIET_PEAK is the highest peak that gets no bar.
+priv const QUIET_PEAK: f64 = 0.002
+
+/// AudioWaveform is the picture of a voice clip with a line where the preview is.
+@derive(Eq)
+pub struct AudioWaveform {
+    /// peaks are how loud each part is, from 0 to 1.
+    priv peaks: Vec<f64> = [],
+    /// cursor is where the preview is, from 0 to 1, or none without a preview.
+    priv cursor: Option<f64> = .None,
+    /// note is the text that stands there without a sound.
+    pub note: str = "No audio loaded",
+}
+
+/// peaks returns how loud each part is, from 0 to 1.
+pub fn AudioWaveform.peaks(wave: AudioWaveform) -> Vec<f64> { wave.peaks.clone() }
+
+/// cursor returns where the preview is, from 0 to 1.
+pub fn AudioWaveform.cursor(wave: AudioWaveform) -> Option<f64> { wave.cursor }
+
+/// set_peaks shows another clip and takes the line away.
+pub fn AudioWaveform.set_peaks(mut wave: AudioWaveform, peaks: [f64], note: str = NO_AUDIO) {
+    wave.peaks = [within(peak, 0.0, 1.0) for peak in peaks]
+    wave.note = note.clone()
+    wave.cursor = .None
+}
+
+/// set_cursor moves the line to a part of the clip, from 0 to 1, or takes it away.
+pub fn AudioWaveform.set_cursor(mut wave: AudioWaveform, part: Option<f64>) {
+    wave.cursor = if part is .Some(place) { .Some(within(place, 0.0, 1.0)) } else { .None }
+}
+
+/// WaveformSpace is the canvas of a waveform.
+@derive(Copy, Eq)
+pub struct WaveformSpace {
+    /// scale is the scale of the display.
+    pub scale: f64,
+    /// width is the width in pixels.
+    pub width: i64,
+    /// height is the height in pixels.
+    pub height: i64,
+}
+
+/// WaveformLayout says where the parts of a waveform are, in pixels.
+@derive(Eq)
+pub struct WaveformLayout {
+    /// radius rounds the corners of the plate, which fills the canvas.
+    pub radius: i64,
+    /// line is the thin line in the middle.
+    pub line: dolly_ui.sound_browser.Rect,
+    /// bars are the parts of the clip that can be heard.
+    pub bars: Vec<dolly_ui.sound_browser.Rect> = [],
+    /// note_at is the middle of the note, or none for a clip with a sound.
+    pub note_at: Option<dolly_ui.sound_browser.Point> = .None,
+}
+
+/// layout places the waveform, or returns none if the canvas has no size yet.
+pub fn AudioWaveform.layout(wave: AudioWaveform, space: WaveformSpace) -> Option<WaveformLayout> {
+    // Draw the line.
+    if space.width <= MIN_WIDTH { return .None }
+    let (edge, middle, thin) = (dolly_ui.px(space.scale, 8.0), space.height / 2, dolly_ui.hairline(space.scale))
+    let line = rect(edge, middle, space.width - edge, middle + thin)
+    let shown = WaveformLayout { radius: dolly_ui.px(space.scale, 4.0), line }
+
+    // Say why there is no sound.
+    if !wave.peaks.any({ peak => peak > 0.0 }) {
+        shown.note_at = .Some(dolly_ui.sound_browser.Point { x: (space.width / 2).to_f64(), y: middle.to_f64() })
+        return .Some(shown)
+    }
+
+    // Leave a gap behind each bar. A bar that is too small to see still gets a pixel.
+    let step = std.num.max(1.0, (space.width - 2 * edge).to_f64() / wave.peaks.len().to_f64())
+    let bar = std.num.max(1, (step * 0.62).to_i64())
+    let room = std.num.max(1, middle - dolly_ui.px(space.scale, 6.0)).to_f64()
+    for at in 0..wave.peaks.len() {
+        let peak = wave.peaks[at]
+        if peak <= QUIET_PEAK { continue }
+        let left = (edge.to_f64() + at.to_f64() * step).to_i64()
+        let tall = std.num.max(1, (peak * room).round_ties_even().to_i64())
+        shown.bars.push(rect(left, middle - tall, left + bar, middle + tall + thin))
+    }
+    .Some(shown)
+}
+
+/// track_of returns where the first moment of a clip is on the canvas, and how many pixels the whole clip has.
+priv fn track_of(space: WaveformSpace) -> (f64, f64) {
+    let edge = dolly_ui.px(space.scale, 8.0)
+    (edge.to_f64(), std.num.max(1i64, space.width - 2 * edge).to_f64())
+}
+
+/// cursor_rect returns the line where the preview is, or none without a preview or a clip.
+pub fn AudioWaveform.cursor_rect(wave: AudioWaveform, space: WaveformSpace) -> Option<dolly_ui.sound_browser.Rect> {
+    // Find the place.
+    let .Some(part) = wave.cursor else { return .None }
+    if wave.peaks.is_empty() { return .None }
+    let (start, room) = track_of(space)
+    let left = (start + part * room).to_i64()
+
+    // Keep off the edges of the plate.
+    let (over, wide) = (dolly_ui.px(space.scale, 4.0), std.num.max(1i64, dolly_ui.px(space.scale, 2.0)))
+    .Some(rect(left, over, left + wide, space.height - over))
+}
+
+/// part_at returns the part of the clip under the pointer, from 0 to 1, for a click or a drag. It is the opposite of cursor_rect. A pointer beside
+/// the waveform means the nearer end, and without a clip there is no part.
+pub fn AudioWaveform.part_at(wave: AudioWaveform, space: WaveformSpace, x: f64) -> Option<f64> {
+    if wave.peaks.is_empty() { return .None }
+    let (start, room) = track_of(space)
+    .Some(within((x - start) / room, 0.0, 1.0))
+}

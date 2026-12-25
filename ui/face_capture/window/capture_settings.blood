@@ -1,0 +1,191 @@
+namespace dolly_ui.face_capture
+
+/// DEFAULT_PORT is the UDP port that Live Link Face sends to.
+pub const DEFAULT_PORT: i64 = 11111
+
+/// HeadMove is how a movement of the user's head moves the hero.
+@derive(Copy, Eq)
+pub enum HeadMove {
+    /// Lean bends the body.
+    Lean,
+    /// Root moves the whole hero.
+    Root,
+    /// Both does both.
+    Both,
+}
+
+/// HEAD_MOVES lists the choices in order.
+pub const HEAD_MOVES: [HeadMove; 3] = [HeadMove.Lean, .Root, .Both]
+
+/// label returns the text of a choice.
+pub fn HeadMove.label(move_kind: HeadMove) -> str {
+    match move_kind {
+        .Lean => "Lean (Body)",
+        .Root => "Root (6-DoF)",
+        .Both => "Lean + Root",
+    }
+}
+
+/// VoiceAnalyzer is what finds the shapes of the mouth in a voice clip.
+@derive(Copy, Eq)
+pub enum VoiceAnalyzer {
+    /// BuiltIn looks at the loudness of the speech.
+    BuiltIn,
+    /// Rhubarb is a separate program that recognizes the sounds of the speech.
+    Rhubarb,
+}
+
+/// VOICE_ANALYZERS lists the choices in order.
+pub const VOICE_ANALYZERS: [VoiceAnalyzer; 2] = [VoiceAnalyzer.BuiltIn, .Rhubarb]
+
+/// label returns the text of a choice.
+pub fn VoiceAnalyzer.label(analyzer: VoiceAnalyzer) -> str { if analyzer == .Rhubarb { "Rhubarb (Phoneme)" } else { "Built-in (Fast)" } }
+
+/// SliderRange is what a person can choose on a slider.
+@derive(Copy, Eq)
+pub struct SliderRange {
+    /// low is the left end.
+    pub low: f64,
+    /// high is the right end.
+    pub high: f64,
+}
+
+/// SMOOTHING is the range of the smoothing in percent.
+pub const SMOOTHING: SliderRange = SliderRange { low: 0.0, high: 100.0 }
+
+/// GAIN is the range of the gain.
+pub const GAIN: SliderRange = SliderRange { low: 0.5, high: 2.0 }
+
+/// TOLERANCE is the range of the key tolerance.
+pub const TOLERANCE: SliderRange = SliderRange { low: 1.0, high: 12.0 }
+
+/// CaptureSettings is what the person has chosen in the window. After a change of drives, moves, mirrors, smoothing or gain the host calls
+/// settings_changed.
+@derive(Eq)
+pub struct CaptureSettings {
+    /// port is the text of the UDP port.
+    pub port: str = "11111",
+    /// camera is the text of the number of the webcam.
+    pub camera: str = "0",
+    /// streams_live says whether the hero moves while the person does.
+    pub streams_live: bool = true,
+    /// drives_head says whether the turns of the head count.
+    pub drives_head: bool = true,
+    /// drives_head_place says whether the place of the head counts.
+    pub drives_head_place: bool = true,
+    /// head_move is how it counts.
+    pub head_move: HeadMove = HeadMove.Lean,
+    /// drives_eyes says whether the eyes count.
+    pub drives_eyes: bool = true,
+    /// drives_morphs says whether the expressions count.
+    pub drives_morphs: bool = true,
+    /// is_mirrored says whether the hero moves like a picture in a mirror.
+    pub is_mirrored: bool = true,
+    /// smoothing steadies the movements, in percent.
+    pub smoothing: f64 = 45.0,
+    /// gain makes each expression stronger.
+    pub gain: f64 = 1.0,
+    /// tolerance is how far a movement can be off so that a recording needs fewer keys.
+    pub tolerance: f64 = 3.0,
+    /// syncs_playback says whether the timeline plays during a recording.
+    pub syncs_playback: bool = true,
+    /// counts_down says whether a recording starts after three seconds.
+    pub counts_down: bool = true,
+    /// starts_at_playhead says whether the lip sync starts at the playhead of the timeline.
+    pub starts_at_playhead: bool = true,
+    /// voice_start is the text of the start in seconds.
+    pub voice_start: str = "0.00",
+    /// adds_blinks says whether the hero blinks during a voice clip.
+    pub adds_blinks: bool = true,
+    /// analyzer finds the shapes of the mouth.
+    pub analyzer: VoiceAnalyzer = VoiceAnalyzer.BuiltIn,
+    /// transcript is the text of the clip. It helps Rhubarb.
+    pub transcript: str = "",
+}
+
+/// smoothing_text returns the number beside the slider.
+pub fn CaptureSettings.smoothing_text(settings: CaptureSettings) -> str { "${fixed_text(settings.smoothing, 0)}%" }
+
+/// gain_text returns the number beside the slider.
+pub fn CaptureSettings.gain_text(settings: CaptureSettings) -> str { "${fixed_text(settings.gain, 2)}x" }
+
+/// tolerance_text returns the number beside the slider.
+pub fn CaptureSettings.tolerance_text(settings: CaptureSettings) -> str { fixed_text(settings.tolerance, 1) }
+
+/// CaptureConfig is what the tracker of the face needs from the settings.
+@derive(Copy, Eq)
+pub struct CaptureConfig {
+    /// port is the UDP port from 1 to 65535. A change counts only at the next start.
+    pub port: u32,
+    /// cutoff is the lowest frequency of the smoothing filter in Hz. A lower one steadies more.
+    pub cutoff: f64,
+    /// beta is how fast the filter opens for a quick movement.
+    pub beta: f64 = 0.15,
+    /// gain makes each expression stronger.
+    pub gain: f64,
+    /// drives_head says whether the turns of the head count.
+    pub drives_head: bool,
+    /// drives_head_place says whether the place of the head counts.
+    pub drives_head_place: bool,
+    /// head_move is how it counts.
+    pub head_move: HeadMove,
+    /// drives_eyes says whether the eyes count.
+    pub drives_eyes: bool,
+    /// drives_morphs says whether the expressions count.
+    pub drives_morphs: bool,
+    /// is_mirrored swaps left and right.
+    pub is_mirrored: bool,
+}
+
+/// config returns the settings for the tracker. A port that is not a number becomes DEFAULT_PORT.
+pub fn CaptureSettings.config(settings: CaptureSettings) -> CaptureConfig {
+    CaptureConfig {
+        port: std.num.clamp(whole_number(settings.port) ?? DEFAULT_PORT, 1, 65535).to_u32(),
+        cutoff: 4.0 - within(settings.smoothing / 100.0, 0.0, 1.0) * 3.55, gain: settings.gain, drives_head: settings.drives_head,
+        drives_head_place: settings.drives_head_place, head_move: settings.head_move, drives_eyes: settings.drives_eyes,
+        drives_morphs: settings.drives_morphs, is_mirrored: settings.is_mirrored,
+    }
+}
+
+/// camera_index returns the number of the webcam. A text that is not a number means the first one.
+pub fn CaptureSettings.camera_index(settings: CaptureSettings) -> i64 { std.num.max(0, whole_number(settings.camera) ?? 0) }
+
+/// FaceRoute says which parts of a voice clip move the hero.
+@derive(Copy, Eq)
+pub struct FaceRoute {
+    /// drives_head says whether the turns of the head count.
+    pub drives_head: bool,
+    /// drives_morphs says whether the expressions count.
+    pub drives_morphs: bool,
+}
+
+/// route returns the parts that the person has turned on.
+pub fn CaptureSettings.route(settings: CaptureSettings) -> FaceRoute {
+    FaceRoute { drives_head: settings.drives_head, drives_morphs: settings.drives_morphs }
+}
+
+/// VoiceKey is every setting that changes the result of an analysis.
+@derive(Eq)
+pub struct VoiceKey {
+    /// smoothing is the smoothing in percent.
+    pub smoothing: f64,
+    /// gain makes each expression stronger.
+    pub gain: f64,
+    /// adds_blinks says whether the hero blinks.
+    pub adds_blinks: bool,
+    /// analyzer finds the shapes of the mouth.
+    pub analyzer: VoiceAnalyzer,
+    /// program is the path of Rhubarb, or empty.
+    pub program: str,
+    /// transcript is the text of the clip for Rhubarb, or empty.
+    pub transcript: str,
+}
+
+/// voice_key returns the settings for an analysis.
+pub fn CaptureSettings.voice_key(settings: CaptureSettings, program: Option<str>) -> VoiceKey {
+    VoiceKey {
+        smoothing: rounded(settings.smoothing, 1), gain: rounded(settings.gain, 3), adds_blinks: settings.adds_blinks,
+        analyzer: settings.analyzer, program: program.clone() ?? "",
+        transcript: if settings.analyzer == .Rhubarb { std.text.trim(settings.transcript).clone() } else { "" },
+    }
+}
