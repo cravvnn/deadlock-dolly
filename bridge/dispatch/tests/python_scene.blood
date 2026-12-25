@@ -1,0 +1,366 @@
+namespace dolly_bridge
+
+/// PYTHON_SCENE_EVENTS holds cases for the objects: action, value, pose, host, steps and message of each event.
+priv const PYTHON_SCENE_EVENTS: str = r##"[[["object_picker_cancel",0,[0,0,0,0,0,0,0],{"items":0,"camera":[5,6,7,1,30,0]},[["picker",[],[0,-1]],[
+"message",["Object Picker closed."],[]],["publish",[],[]]],""],["object_place",3,[1,2,3],{"items":0,"camera":[
+5,6,7,1,30,0],"after":1},[["place",["crate"],[1,2,3,30]],["picker",[],[0,6]],["record",["picked","-"],[]],[
+"message",["Placed crate. Click again to add another, or press Delete."],[]],["publish",[],[]]],""],[
+"object_select",1,[],{"items":1,"camera":[5,6,7,1,30,0]},[["picker",[],[0,1]],["publish",[],[]]],""],[
+"object_select",-1,[],{"items":1,"camera":[5,6,7,1,30,0]},[["picker",[],[0,-1]],["publish",[],[]]],""],[
+"object_select",99,[],{"items":1,"camera":[5,6,7,1,30,0]},[["picker",[],[0,-1]],["publish",[],[]]],""],[
+"object_transform",0,[1,2,3,4,5,6,2],{"items":1,"camera":[5,6,7,1,30,0],"after":2},[["move",[],[0,1,2,3,4,5,6,
+2]],["picker",[],[0,-1]],["record",["picked","-"],[]],["publish",[],[]]],""],["object_delete",6,[],{"items":2,
+"camera":[5,6,7,1,30,0],"after":3},[["remove",[],[6]],["picker",[],[0,-1]],["record",["picked","-"],[]],[
+"message",["Removed the placed object."],[]],["publish",[],[]]],""],["object_delete",0,[],{"items":3,
+"camera":[5,6,7,1,30,0],"after":4},[["remove",[],[0]],["picker",[],[0,0]],["record",["picked","-"],[]],[
+"message",["Removed the placed object."],[]],["publish",[],[]]],""],["object_place",16,[9,8,7,0,0,0,0],{
+"items":4,"camera":[5,6,7,1,30,0],"after":5},[["place",["fog_volume"],[9,8,7,30]],["picker",[],[0,5]],[
+"record",["picked","-"],[]],["message",["Placed fog_volume. Click again to add another, or press Delete."],[
+]],["publish",[],[]]],""]],[["object_place",0,[1,2,3],{"items":0,"after":6},[["place",["marker"],[1,2,3,0]],[
+"picker",[],[0,6]],["record",["picked","-"],[]],["message",[
+"Placed marker. Click again to add another, or press Delete."],[]],["publish",[],[]]],""],["object_transform",
+0,[1,2,3,4,5,6,99],{"items":6,"refuse":"Placed objects entry 0 scale must be between 0.05 and 20"},[["move",[
+],[0,1,2,3,4,5,6,99]]],"Placed objects entry 0 scale must be between 0.05 and 20"]],[["scene_sandbox_active",
+0,[],{"items":0,"camera":[5,6,7,1,30,0]},[["mode",["weather"],[]],["publish",[],[]]],""],[
+"scene_sandbox_active",1,[],{"items":0,"camera":[5,6,7,1,30,0]},[["mode",["objects"],[]],["publish",[],[]]],
+""],["scene_sandbox_place_prop",0,[],{"items":0,"camera":[5,6,7,1,30,0],"model":[
+"models/props_street/citi_crate_01.vmdl_c","Citi Crate 01","Street"],"after":7},[["place_prop",[
+"models/props_street/citi_crate_01.vmdl_c","Citi Crate 01"],[212.84609690826528,125.99999999999999,7]],[
+"select",[],[6]],["record",["scene","-"],[]],["message",["Placed Citi Crate 01."],[]],["publish",[],[]]],""],[
+"scene_sandbox_place_prop",1,[1,2,3,0,-190.5,0,0],{"items":7,"camera":[5,6,7,1,30,0],"model":[
+"models/heroes_staging/atlas_detective_v2/atlas_detective.vmdl_c","Abrams","Heroes"],"after":8},[[
+"place_prop",["models/heroes_staging/atlas_detective_v2/atlas_detective.vmdl_c","Abrams"],[1,2,3,0,169.5,0]],[
+"select",[],[7]],["record",["scene","-"],[]],["message",["Placed Abrams."],[]],["publish",[],[]]],""],[
+"scene_sandbox_place_light",0,[1,2,3,0,0,0,0],{"items":8,"camera":[5,6,7,1,30,0],"after":9},[["place_light",[
+"omni"],[1,2,3]],["select",[],[8]],["record",["scene","-"],[]],["message",["Placed a Omni light."],[]],[
+"publish",[],[]]],""],["scene_sandbox_place_light",1,[1,2,3,0,540,0,0],{"items":9,"camera":[5,6,7,1,30,0],
+"after":10},[["place_light",["spot"],[1,2,3,0,-180,0]],["select",[],[9]],["record",["scene","-"],[]],[
+"message",["Placed a Spot light."],[]],["publish",[],[]]],""],["scene_sandbox_place_light",2,[1,2,3,0,-540,0,
+0],{"items":10,"camera":[5,6,7,1,30,0],"after":11},[["place_light",["directional"],[1,2,3,0,180,0]],["select",
+[],[10]],["record",["scene","-"],[]],["message",["Placed a Directional light."],[]],["publish",[],[]]],""],[
+"scene_sandbox_place_light",3,[1,2,3,0,180,0,0],{"items":11,"camera":[5,6,7,1,30,0],"after":12},[[
+"place_light",["ortho"],[1,2,3,0,180,0]],["select",[],[11]],["record",["scene","-"],[]],["message",[
+"Placed a Ortho light."],[]],["publish",[],[]]],""],["scene_sandbox_place_light",4,[1,2,3,0,-180,0,0],{
+"items":12,"camera":[5,6,7,1,30,0],"after":13},[["place_light",["barn"],[1,2,3,0,-180,0]],["select",[],[12]],[
+"record",["scene","-"],[]],["message",["Placed a Barn light."],[]],["publish",[],[]]],""],[
+"scene_sandbox_place_light",5,[1,2,3,0,370,0,0],{"items":13,"camera":[5,6,7,1,30,0],"after":14},[[
+"place_plume",[],[1,2,3,-90,10,0]],["select",[],[13]],["record",["scene","-"],[]],["message",[
+"Placed Volumetric plume 2."],[]],["publish",[],[]]],""],["scene_sandbox_place_light",6,[1,2,3,0,-900.25,0,0],
+{"items":14,"camera":[5,6,7,1,30,0],"after":15},[["place_fog",[],[1,2,3,0,179.75,0]],["select",[],[14]],[
+"record",["scene","-"],[]],["message",["Placed Fog volume 2."],[]],["publish",[],[]]],""],[
+"scene_sandbox_place_light",5,[],{"items":15,"camera":[5,6,7,1,30,0],"after":16},[["place_plume",[],[
+212.84609690826528,125.99999999999999,7]],["select",[],[15]],["record",["scene","-"],[]],["message",[
+"Placed Volumetric plume 3."],[]],["publish",[],[]]],""],["scene_sandbox_place_light",6,[],{"items":16,
+"camera":[5,6,7,1,30,0],"after":17},[["place_fog",[],[212.84609690826528,125.99999999999999,7]],["select",[],[
+16]],["record",["scene","-"],[]],["message",["Placed Fog volume 3."],[]],["publish",[],[]]],""],[
+"scene_sandbox_select",2,[],{"items":17,"camera":[5,6,7,1,30,0]},[["select",[],[2]],["publish",[],[]]],""],[
+"scene_sandbox_select",-3,[],{"items":17,"camera":[5,6,7,1,30,0]},[["select",[],[-1]],["publish",[],[]]],""],[
+"scene_sandbox_select",400,[],{"items":17,"camera":[5,6,7,1,30,0]},[["select",[],[-1]],["publish",[],[]]],
+""]],[["scene_sandbox_place_light",0,[],{"items":0,"after":18},[["place_light",["omni"],[0,0,0]],["select",[],
+[6]],["record",["scene","-"],[]],["message",["Placed a Omni light."],[]],["publish",[],[]]],""],[
+"scene_sandbox_duplicate",1,[],{"items":18,"after":19},[["duplicate",[],[1]],["select",[],[7]],["record",[
+"scene","-"],[]],["message",["Duplicated Abrams 2."],[]],["publish",[],[]]],""],["scene_sandbox_duplicate",0,[
+],{"items":19,"after":20},[["duplicate",[],[0]],["select",[],[8]],["record",["scene","-"],[]],["message",[
+"Duplicated Crate 2."],[]],["publish",[],[]]],""],["scene_sandbox_delete",2,[],{"items":20,"after":21},[[
+"remove",[],[2]],["select",[],[2]],["record",["scene","-"],[]],["message",["Removed the placed object."],[]],[
+"publish",[],[]]],""],["scene_sandbox_delete",5,[],{"items":21,"after":22},[["remove",[],[5]],["select",[],[
+5]],["record",["scene","-"],[]],["message",["Removed the placed object."],[]],["publish",[],[]]],""],[
+"scene_sandbox_clear_all",0,[],{"items":22,"after":23},[["remove_all",[],[]],["select",[],[-1]],["record",[
+"scene","-"],[]],["message",["Cleared 7 placed objects."],[]],["publish",[],[]]],""],[
+"scene_sandbox_clear_all",0,[],{"items":23},[["message",["There are no placed objects to clear."],[]],[
+"publish",[],[]]],""],["scene_sandbox_place_prop",0,[],{"items":23,"model":[
+"models/props_street/citi_crate_01.vmdl_c","Citi Crate 01","Street"],"after":24},[["place_prop",[
+"models/props_street/citi_crate_01.vmdl_c","Citi Crate 01"],[0,0,0]],["select",[],[0]],["record",["scene",
+"-"],[]],["message",["Placed Citi Crate 01."],[]],["publish",[],[]]],""],["scene_sandbox_clear_all",0,[],{
+"items":24,"after":23},[["remove_all",[],[]],["select",[],[-1]],["record",["scene","-"],[]],["message",[
+"Cleared 1 placed object."],[]],["publish",[],[]]],""]],[["scene_sandbox_duplicate",0,[],{"items":25,
+"camera":[5,6,7,1,30,0],"after":26},[["duplicate",[],[0]],["select",[],[6]],["record",["scene","-"],[]],[
+"message",["Duplicated the placed object."],[]],["publish",[],[]]],""],["scene_sandbox_aim_from_camera",2,[1,
+2,3,4,5,6,0],{"items":26,"camera":[5,6,7,1,30,0],"after":27},[["aim",["keyed"],[2,1,2,3,4,5,6]],["record",[
+"scene","-"],[]],["message",["Aimed the placed object from the camera."],[]],["publish",[],[]]],""],[
+"scene_sandbox_aim_from_camera",5,[1,2,3,4,5,6,0],{"items":27,"camera":[5,6,7,1,30,0],
+"refuse":"Held props follow their character's bone and cannot aim from camera"},[["aim",["keyed"],[5,1,2,3,4,
+5,6]]],"Held props follow their character's bone and cannot aim from camera"],["scene_sandbox_focus_camera",5,
+[0,0,0,0,0,0,0],{"items":27,"camera":[5,6,7,1,30,0],"starts":true},[["focus",["the placed object"],[100,50,8,
+0,90,0]],["message",["Camera focused on the placed object."],[]],["publish",[],[]]],""],[
+"scene_sandbox_attach",4160,[1,2,3,4,5,6,1],{"items":27,"camera":[5,6,7,1,30,0],"after":28},[["attach",[
+"hand_R"],[0,1,1,2,3,4,5,6,1]],["select",[],[0]],["record",["scene","-"],[]],["message",[
+"Attached the prop to the character (hand R)."],[]],["publish",[],[]]],""],["scene_sandbox_attach",0,[1,2,3,4,
+5,6,1],{"items":28,"camera":[5,6,7,1,30,0],"after":29},[["detach",[],[0,1,2,3,4,5,6,1]],["select",[],[0]],[
+"record",["scene","-"],[]],["message",["Detached the prop."],[]],["publish",[],[]]],""],[
+"scene_sandbox_rig_prop",1,[24,0,0,0,0,0,0],{"items":29,"camera":[5,6,7,1,30,0],"looks":[0,-1],"after":30},[[
+"hero_prop",[],[1,24]],["select",[],[1]],["record",["scene","-"],[]],["message",[
+"the character holds the Frag Grenade."],[]],["publish",[],[]]],""],["scene_sandbox_rig_prop",1,[24,0,0,0,0,0,
+0],{"items":30,"camera":[5,6,7,1,30,0],"looks":[0,-1],"after":29},[["hero_prop",[],[1,24]],["select",[],[1]],[
+"record",["scene","-"],[]],["message",["the character put away the Frag Grenade."],[]],["publish",[],[]]],""],
+["scene_sandbox_add_three_point_rig",1,[0,0,0,0,0,0,0],{"items":29,"camera":[5,6,7,1,30,0],"looks":[0,-1],
+"after":31},[["light_rig",[],[1,0]],["select",[],[1]],["record",["scene","-"],[]],["message",[
+"Added Studio neutral 3-point rig around the character."],[]],["publish",[],[]]],""]],[[
+"scene_sandbox_transform",0,[1,2,3,4,5,6,2],{"items":0,"camera":[5,6,7,1,30,0],"after":3},[["move",["keyed"],[
+0,1,2,3,4,5,6,2]],["record",["scene","sandbox:transform:1"],[]],["publish",[],[]]],""],[
+"scene_sandbox_transform",1,[1,2,3,4,5,6,99],{"items":3,"camera":[5,6,7,1,30,0],
+"refuse":"Placed objects entry 1 scale must be between 0.05 and 20"},[["move",["keyed"],[1,1,2,3,4,5,6,99]]],
+"Placed objects entry 1 scale must be between 0.05 and 20"],["scene_sandbox_set_light_type",2,[4],{"items":3,
+"camera":[5,6,7,1,30,0]},[["light_kind",["barn"],[2]],["record",["scene","sandbox:light_type:3"],[]],[
+"publish",[],[]]],""],["scene_sandbox_set_light_type",4,[1],{"items":3,"camera":[5,6,7,1,30,0]},[[
+"light_kind",["spot"],[4]],["record",["scene","sandbox:light_type:5"],[]],["publish",[],[]]],""],[
+"scene_sandbox_set_light_type",4,[3],{"items":3,"camera":[5,6,7,1,30,0],
+"refuse":"Fog volume shape must be box (omni) or sphere (spot)"},[["light_kind",["ortho"],[4]]],
+"Fog volume shape must be box (omni) or sphere (spot)"],["scene_sandbox_set_light_type",0,[1],{"items":3,
+"camera":[5,6,7,1,30,0],"refuse":"A placed prop is not a light"},[["light_kind",["spot"],[0]]],
+"A placed prop is not a light"],["scene_sandbox_set_color",2,[0.1,0.2,0.3],{"items":3,"camera":[5,6,7,1,30,
+0]},[["change",["color","keyed"],[2,0.1,0.2,0.3]],["record",["scene","sandbox:color:3"],[]],["publish",[],[
+]]],""],["scene_sandbox_set_color",2,[9,0.2,0.3],{"items":3,"camera":[5,6,7,1,30,0],
+"refuse":"Placed objects entry 2.color must be between 0 and 1"},[["change",["color","keyed"],[2,9,0.2,0.3]]],
+"Placed objects entry 2.color must be between 0 and 1"],["scene_sandbox_set_intensity",2,[7.5],{"items":3,
+"camera":[5,6,7,1,30,0]},[["change",["intensity","keyed"],[2,7.5]],["record",["scene","sandbox:intensity:3"],[
+]],["publish",[],[]]],""],["scene_sandbox_set_radius",2,[900],{"items":3,"camera":[5,6,7,1,30,0]},[["change",[
+"radius","keyed"],[2,900]],["record",["scene","sandbox:radius:3"],[]],["publish",[],[]]],""],[
+"scene_sandbox_set_radius",2,[1],{"items":3,"camera":[5,6,7,1,30,0],
+"refuse":"Placed objects entry 2 radius must be between 16 and 16384"},[["change",["radius","keyed"],[2,1]]],
+"Placed objects entry 2 radius must be between 16 and 16384"],["scene_sandbox_set_cone",2,[10,20],{"items":3,
+"camera":[5,6,7,1,30,0]},[["change",["inner_cone","outer_cone","keyed"],[2,10,20]],["record",["scene",
+"sandbox:cone:3"],[]],["publish",[],[]]],""]],[["scene_sandbox_set_softness",2,[0.12345],{"items":0,"camera":[
+5,6,7,1,30,0]},[["change",["softness","keyed"],[2,0.1235]],["record",["scene","sandbox:softness:3"],[]],[
+"publish",[],[]]],""],["scene_sandbox_set_softness",2,[0.5,0],{"items":0,"camera":[5,6,7,1,30,0]},[["change",[
+"softness","keyed"],[2,0.5]],["record",["scene","sandbox:softness:3"],[]],["publish",[],[]]],""],[
+"scene_sandbox_set_softness",2,[0.5,4.00005],{"items":0,"camera":[5,6,7,1,30,0]},[["change",["intensity",
+"softness","keyed"],[2,4,0.5]],["record",["scene","sandbox:soft_reflection:3"],[]],["publish",[],[]]],""],[
+"scene_sandbox_set_softness",2,[0.5,4,9],{"items":0,"camera":[5,6,7,1,30,0]},[["change",["intensity",
+"softness","keyed"],[2,4,0.5]],["record",["scene","sandbox:soft_reflection:3"],[]],["publish",[],[]]],""],[
+"scene_sandbox_set_softness",2,[0.5,0,-1,0],{"items":0,"camera":[5,6,7,1,30,0]},[["change",["softness",
+"keyed"],[2,0.5]],["record",["scene","sandbox:softness:3"],[]],["publish",[],[]]],""],[
+"scene_sandbox_set_softness",2,[0.5,0,-1,2.00004,0,0,0],{"items":0,"camera":[5,6,7,1,30,0]},[["change",[
+"softness","soft_y","luminaire_scale","keyed"],[2,0.5,-1,2]],["record",["scene","sandbox:softness:3"],[]],[
+"publish",[],[]]],""],["scene_sandbox_set_softness",2,[0.5,3,0.25,0.1,0,0,0],{"items":0,"camera":[5,6,7,1,30,
+0]},[["change",["intensity","softness","soft_y","luminaire_scale","keyed"],[2,3,0.5,0.25,0.1]],["record",[
+"scene","sandbox:soft_reflection:3"],[]],["publish",[],[]]],""],["scene_sandbox_set_softness",2,[0.5,0,0.25,0,
+0,0,0],{"items":0,"camera":[5,6,7,1,30,0]},[["change",["softness","keyed"],[2,0.5]],["record",["scene",
+"sandbox:softness:3"],[]],["publish",[],[]]],""],["scene_sandbox_set_softness",4,[0.5,0,0.25,2,0,0,0],{
+"items":0,"camera":[5,6,7,1,30,0]},[["change",["softness","fog_height_falloff","keyed"],[4,0.5,0.25]],[
+"record",["scene","sandbox:softness:5"],[]],["publish",[],[]]],""],["scene_sandbox_set_softness",4,[0.5,0,-1,
+2,0,0,0],{"items":0,"camera":[5,6,7,1,30,0]},[["change",["softness","keyed"],[4,0.5]],["record",["scene",
+"sandbox:softness:5"],[]],["publish",[],[]]],""],["scene_sandbox_set_softness",4,[0.5,2,0,0],{"items":0,
+"camera":[5,6,7,1,30,0]},[["change",["intensity","softness","fog_height_falloff","keyed"],[4,2,0.5,0]],[
+"record",["scene","sandbox:soft_reflection:5"],[]],["publish",[],[]]],""],["scene_sandbox_set_softness",3,[
+0.5,2,0.1,1],{"items":0,"camera":[5,6,7,1,30,0],"refuse":"A placed prop is not a light"},[["change",[
+"intensity","softness","soft_y","luminaire_scale","keyed"],[3,2,0.5,0.1,1]]],"A placed prop is not a light"],[
+"scene_sandbox_set_softness",0,[0.5],{"items":0,"camera":[5,6,7,1,30,0],
+"refuse":"A placed prop is not a light"},[["change",["softness","keyed"],[0,0.5]]],
+"A placed prop is not a light"],["scene_sandbox_set_softness",3,[0,0,0,0,1,0,0],{"items":0,"camera":[5,6,7,1,
+30,0]},[["preset",["smoke","keyed"],[3]],["record",["scene","sandbox:plume_preset:4"],[]],["publish",[],[]]],
+""],["scene_sandbox_set_softness",3,[0,0,0,0,4,0,0],{"items":0,"camera":[5,6,7,1,30,0]},[["preset",["ember",
+"keyed"],[3]],["record",["scene","sandbox:plume_preset:4"],[]],["publish",[],[]]],""],[
+"scene_sandbox_set_softness",4,[0,0,0,0,1,0,0],{"items":0,"camera":[5,6,7,1,30,0]},[["preset",["alley_haze",
+"keyed"],[4]],["record",["scene","sandbox:fog_preset:5"],[]],["publish",[],[]]],""],[
+"scene_sandbox_set_softness",4,[0,0,0,0,3,0,0],{"items":0,"camera":[5,6,7,1,30,0]},[["preset",["crypt_fog",
+"keyed"],[4]],["record",["scene","sandbox:fog_preset:5"],[]],["publish",[],[]]],""],[
+"scene_sandbox_set_softness",4,[0,0,0,0,4,0,0],{"items":0,"camera":[5,6,7,1,30,0]},[["preset",["neon_smoke",
+"keyed"],[4]],["record",["scene","sandbox:fog_preset:5"],[]],["publish",[],[]]],""],[
+"scene_sandbox_set_softness",2,[0,0,0,1],{"items":0,"camera":[5,6,7,1,30,0]},[["change",["softness","soft_y",
+"luminaire_scale","keyed"],[2,0,0,1]],["record",["scene","sandbox:softness:3"],[]],["publish",[],[]]],""]],[[
+"scene_sandbox_set_flags",0,[1],{"items":0,"camera":[5,6,7,1,30,0]},[["flags",[],[0,1,0,0,-1,-1,-1]],[
+"record",["scene","sandbox:flags:1"],[]],["publish",[],[]]],""],["scene_sandbox_set_flags",0,[0],{"items":0,
+"camera":[5,6,7,1,30,0],"after":32},[["flags",["keyed"],[0,0,0,0,-1,-1,-1]],["record",["scene",
+"sandbox:flags:1"],[]],["publish",[],[]]],""],["scene_sandbox_set_flags",0,[7],{"items":32,"camera":[5,6,7,1,
+30,0],"after":0},[["flags",["keyed"],[0,1,1,1,-1,-1,-1]],["record",["scene","sandbox:flags:1"],[]],["publish",
+[],[]]],""],["scene_sandbox_set_flags",3,[129],{"items":0,"camera":[5,6,7,1,30,0]},[["flags",[],[3,1,0,0,-1,
+-1,-1]],["record",["scene","sandbox:flags:4"],[]],["publish",[],[]]],""],["scene_sandbox_set_flags",2,[1289],{
+"items":0,"camera":[5,6,7,1,30,0]},[["flags",[],[2,1,0,0,1,0,1]],["record",["scene","sandbox:flags:3"],[]],[
+"publish",[],[]]],""],["scene_sandbox_set_flags",2,[512],{"items":0,"camera":[5,6,7,1,30,0],"after":33},[[
+"flags",["keyed"],[2,0,0,0,0,1,0]],["record",["scene","sandbox:flags:3"],[]],["publish",[],[]]],""],[
+"scene_sandbox_set_flags",2,[119],{"items":33,"camera":[5,6,7,1,30,0],"after":0},[["flags",["keyed"],[2,1,1,1,
+0,0,0]],["record",["scene","sandbox:flags:3"],[]],["publish",[],[]]],""]],[["scene_sandbox_set_flags",2,[513],
+{"items":0,"camera":[5,6,7,1,30,0],"reports":[[[1,2,3,4,50,6,1],[9,9,9,9,9,9,9],[]]],"after":34},[["remount",[
+"keyed"],[2,1,0,0,0,1,0,1,2,3,4,50,6]],["record",["scene","sandbox:flags:3"],[]],["publish",[],[]]],""],[
+"scene_sandbox_set_flags",2,[515],{"items":34,"camera":[5,6,7,1,30,0],"reports":[[[1,2,3,4,50,6,1],[9,9,9,9,9,
+9,9],[]]]},[["flags",[],[2,1,1,0,0,1,0]],["record",["scene","sandbox:flags:3"],[]],["publish",[],[]]],""],[
+"scene_sandbox_set_flags",2,[1],{"items":34,"camera":[5,6,7,1,30,0],"reports":[[[1,2,3,4,50,6,1],[9,9,9,9,9,9,
+9],[]]],"after":0},[["remount",["keyed"],[2,1,0,0,0,0,0,1,2,3,4,50,6]],["record",["scene","sandbox:flags:3"],[
+]],["publish",[],[]]],""]],[["scene_sandbox_set_flags",2,[513],{"items":0,"camera":[5,6,7,1,30,0],"reports":[[
+[0,0,0,0,0,0,0],[9,8,7,6,5,4,1],[]]],"after":35},[["remount",["keyed"],[2,1,0,0,0,1,0,9,8,7,6,5,4]],["record",
+["scene","sandbox:flags:3"],[]],["publish",[],[]]],""],["scene_sandbox_set_flags",2,[515],{"items":35,
+"camera":[5,6,7,1,30,0],"reports":[[[0,0,0,0,0,0,0],[9,8,7,6,5,4,1],[]]]},[["flags",[],[2,1,1,0,0,1,0]],[
+"record",["scene","sandbox:flags:3"],[]],["publish",[],[]]],""],["scene_sandbox_set_flags",2,[1],{"items":35,
+"camera":[5,6,7,1,30,0],"reports":[[[0,0,0,0,0,0,0],[9,8,7,6,5,4,1],[]]],"after":0},[["remount",["keyed"],[2,
+1,0,0,0,0,0,9,8,7,6,5,4]],["record",["scene","sandbox:flags:3"],[]],["publish",[],[]]],""]],[[
+"scene_sandbox_set_flags",2,[513],{"items":0,"camera":[5,6,7,1,30,0],"reports":[[[0,0,0,0,0,0,0],[],[]]],
+"after":36},[["remount",["keyed"],[2,1,0,0,0,1,0,0,0,0,0,0,0]],["record",["scene","sandbox:flags:3"],[]],[
+"publish",[],[]]],""],["scene_sandbox_set_flags",2,[515],{"items":36,"camera":[5,6,7,1,30,0],"reports":[[[0,0,
+0,0,0,0,0],[],[]]]},[["flags",[],[2,1,1,0,0,1,0]],["record",["scene","sandbox:flags:3"],[]],["publish",[],[
+]]],""],["scene_sandbox_set_flags",2,[1],{"items":36,"camera":[5,6,7,1,30,0],"reports":[[[0,0,0,0,0,0,0],[],[
+]]],"after":0},[["remount",["keyed"],[2,1,0,0,0,0,0,0,0,0,0,0,0]],["record",["scene","sandbox:flags:3"],[]],[
+"publish",[],[]]],""]],[["scene_sandbox_set_flags",2,[513],{"items":0,"camera":[5,6,7,1,30,0],"reports":[[[],[
+],[3,2,1,0,20,0]]],"after":37},[["remount",["keyed"],[2,1,0,0,0,1,0,3,2,1,0,20,0]],["record",["scene",
+"sandbox:flags:3"],[]],["publish",[],[]]],""],["scene_sandbox_set_flags",2,[515],{"items":37,"camera":[5,6,7,
+1,30,0],"reports":[[[],[],[3,2,1,0,20,0]]]},[["flags",[],[2,1,1,0,0,1,0]],["record",["scene",
+"sandbox:flags:3"],[]],["publish",[],[]]],""],["scene_sandbox_set_flags",2,[1],{"items":37,"camera":[5,6,7,1,
+30,0],"reports":[[[],[],[3,2,1,0,20,0]]],"after":0},[["remount",["keyed"],[2,1,0,0,0,0,0,3,2,1,0,20,0]],[
+"record",["scene","sandbox:flags:3"],[]],["publish",[],[]]],""]],[["scene_sandbox_set_flags",2,[513],{
+"items":0,"camera":[5,6,7,1,30,0],"reports":[[[1,2,3],[],[]],[[],[],[3,2,1,0,20,0]]],"after":37},[["remount",[
+"keyed"],[2,1,0,0,0,1,0,3,2,1,0,20,0]],["record",["scene","sandbox:flags:3"],[]],["publish",[],[]]],""],[
+"scene_sandbox_set_flags",2,[515],{"items":37,"camera":[5,6,7,1,30,0],"reports":[[[1,2,3],[],[]],[[],[],[3,2,
+1,0,20,0]]]},[["flags",[],[2,1,1,0,0,1,0]],["record",["scene","sandbox:flags:3"],[]],["publish",[],[]]],""],[
+"scene_sandbox_set_flags",2,[1],{"items":37,"camera":[5,6,7,1,30,0],"reports":[[[1,2,3],[],[]],[[],[],[3,2,1,
+0,20,0]]],"after":0},[["remount",["keyed"],[2,1,0,0,0,0,0,3,2,1,0,20,0]],["record",["scene",
+"sandbox:flags:3"],[]],["publish",[],[]]],""]],[["scene_sandbox_set_flags",2,[513],{"items":0,"camera":[5,6,7,
+1,30,0],"reports":[[[],[],[]],[[],[],[1,2]]],"after":38},[["flags",[],[2,1,0,0,0,1,0]],["record",["scene",
+"sandbox:flags:3"],[]],["publish",[],[]]],""],["scene_sandbox_set_flags",2,[515],{"items":38,"camera":[5,6,7,
+1,30,0],"reports":[[[],[],[]],[[],[],[1,2]]]},[["flags",[],[2,1,1,0,0,1,0]],["record",["scene",
+"sandbox:flags:3"],[]],["publish",[],[]]],""],["scene_sandbox_set_flags",2,[1],{"items":38,"camera":[5,6,7,1,
+30,0],"reports":[[[],[],[]],[[],[],[1,2]]],"after":0},[["flags",[],[2,1,0,0,0,0,0]],["record",["scene",
+"sandbox:flags:3"],[]],["publish",[],[]]],""]],[["scene_sandbox_set_flags",2,[513],{"items":0,"camera":[5,6,7,
+1,30,0],"reports":[[[],[1,2,3,4,5,6,7],[]],[[],[],[3,2,1,0,20,0]]],"after":39},[["remount",["keyed"],[2,1,0,0,
+0,1,0,1,2,3,4,5,6]],["record",["scene","sandbox:flags:3"],[]],["publish",[],[]]],""],[
+"scene_sandbox_set_flags",2,[515],{"items":39,"camera":[5,6,7,1,30,0],"reports":[[[],[1,2,3,4,5,6,7],[]],[[],[
+],[3,2,1,0,20,0]]]},[["flags",[],[2,1,1,0,0,1,0]],["record",["scene","sandbox:flags:3"],[]],["publish",[],[
+]]],""],["scene_sandbox_set_flags",2,[1],{"items":39,"camera":[5,6,7,1,30,0],"reports":[[[],[1,2,3,4,5,6,7],[
+]],[[],[],[3,2,1,0,20,0]]],"after":0},[["remount",["keyed"],[2,1,0,0,0,0,0,1,2,3,4,5,6]],["record",["scene",
+"sandbox:flags:3"],[]],["publish",[],[]]],""]],[["scene_sandbox_set_model",0,[1],{"items":0,"camera":[5,6,7,1,
+30,0],"model":["models/heroes_staging/atlas_detective_v2/atlas_detective.vmdl_c","Abrams","Heroes"],
+"after":40},[["model",["models/heroes_staging/atlas_detective_v2/atlas_detective.vmdl_c","Abrams"],[0]],[
+"select",[],[0]],["record",["scene","-"],[]],["message",["Changed the prop to Abrams."],[]],["publish",[],[
+]]],""],["scene_sandbox_set_model",2,[1],{"items":40,"camera":[5,6,7,1,30,0],"model":[
+"models/heroes_staging/atlas_detective_v2/atlas_detective.vmdl_c","Abrams","Heroes"],
+"refuse":"A placed light or plume has no model"},[["model",[
+"models/heroes_staging/atlas_detective_v2/atlas_detective.vmdl_c","Abrams"],[2]]],
+"A placed light or plume has no model"],["scene_sandbox_request_thumbnail",1,[],{"items":40,"camera":[5,6,7,1,
+30,0],"model":["models/heroes_staging/atlas_detective_v2/atlas_detective.vmdl_c","Abrams","Heroes"]},[[
+"thumbnail",["models/heroes_staging/atlas_detective_v2/atlas_detective.vmdl_c","Heroes"],[]],["publish",[],[
+]]],""],["scene_sandbox_prewarm",0,[],{"items":40,"camera":[5,6,7,1,30,0]},[["warm",[],[]],["publish",[],[]]],
+""],["scene_sandbox_toggle_favorite",0,[],{"items":40,"camera":[5,6,7,1,30,0],"model":[
+"models/props_street/citi_crate_01.vmdl_c","Citi Crate 01","Street"]},[["favorite",[
+"models/props_street/citi_crate_01.vmdl_c"],[]],["thumbnail",["models/props_street/citi_crate_01.vmdl_c",
+"Street"],[]],["message",["Citi Crate 01 is now a favorite."],[]],["publish",[],[]]],""]],[[
+"scene_sandbox_toggle_favorite",1,[],{"items":0,"camera":[5,6,7,1,30,0],"model":[
+"models/heroes_staging/atlas_detective_v2/atlas_detective.vmdl_c","Abrams","Heroes"]},[["favorite",[
+"models/heroes_staging/atlas_detective_v2/atlas_detective.vmdl_c"],[]],["message",[
+"Abrams is no longer a favorite."],[]],["publish",[],[]]],""]],[["scene_sandbox_set_model",0,[0],{"items":41,
+"model":["models/props_street/citi_crate_01.vmdl_c","Citi Crate 01","Street"],"after":42},[["model",[
+"models/props_street/citi_crate_01.vmdl_c","Citi Crate 01"],[0]],["record",["scene","-"],[]],["message",[
+"Changed the prop to Citi Crate 01."],[]],["publish",[],[]]],""],["scene_sandbox_transform",0,[1,2,3,4,5,6,2],
+{"items":42,"after":43},[["move",["keyed"],[0,1,2,3,4,5,6,2]],["record",["scene","sandbox:transform:0"],[]],[
+"publish",[],[]]],""],["scene_sandbox_rename",0,[7892802,0,0,0,0,0,0],{"items":43,"after":44},[["rename",[
+"Box"],[0]],["record",["scene","-"],[]],["message",["Renamed to Box."],[]],["publish",[],[]]],""]],[[
+"scene_sandbox_rig_prop",1,[22,0,0,0,0,0,0],{"items":45,"looks":[0,-1],"after":46},[["hero_prop",[],[1,22]],[
+"select",[],[1]],["record",["scene","-"],[]],["message",["Abrams holds the Haze Dagger."],[]],["publish",[],[
+]]],""]],[["scene_sandbox_focus_camera",0,[0,0,0,0,0,0,0],{"items":0,"camera":[5,6,7,1,30,0],"starts":true},[[
+"focus",["Crate"],[10,20,30,0,45,0]],["message",["Camera focused on Crate."],[]],["publish",[],[]]],""],[
+"scene_sandbox_focus_camera",5,[1,2,3,0,0,0,0],{"items":0,"camera":[5,6,7,1,30,0],"starts":true},[["focus",[
+"Cane"],[101,52,11,0,90,0]],["message",["Camera focused on Cane."],[]],["publish",[],[]]],""],[
+"scene_sandbox_focus_camera",0,[],{"items":0,"camera":[5,6,7,1,30,0],"starts":true},[["focus",["Crate"],[10,
+20,30,0,45,0]],["message",["Camera focused on Crate."],[]],["publish",[],[]]],""],[
+"scene_sandbox_focus_camera",0,[1,2],{"items":0,"camera":[5,6,7,1,30,0],"starts":true},[["focus",["Crate"],[
+10,20,30,0,45,0]],["message",["Camera focused on Crate."],[]],["publish",[],[]]],""],[
+"scene_sandbox_aim_from_camera",2,[1,2,3,4,5,6,0],{"items":0,"camera":[5,6,7,1,30,0],"after":47},[["aim",[
+"keyed"],[2,1,2,3,4,5,6]],["record",["scene","-"],[]],["message",["Aimed Key from the camera."],[]],[
+"publish",[],[]]],""],["scene_sandbox_aim_from_camera",5,[1,2,3,4,5,6,0],{"items":47,"camera":[5,6,7,1,30,0],
+"refuse":"Held props follow their character's bone and cannot aim from camera"},[["aim",["keyed"],[5,1,2,3,4,
+5,6]]],"Held props follow their character's bone and cannot aim from camera"],["scene_sandbox_rename",0,[
+1952543299,2848858213,543584032,1646277426,1936028793,1802444844,0],{"items":47,"camera":[5,6,7,1,30,0]},[],
+"A camera name is at most 23 bytes with no NUL inside"],["scene_sandbox_rename",0,[65,0,0,0,0,0,1],{
+"items":47,"camera":[5,6,7,1,30,0]},[],"The rename request is invalid"],["scene_sandbox_rename",0,[2105376,0,
+0,0,0,0,0],{"items":47,"camera":[5,6,7,1,30,0]},[],"Camera names must be nonempty text"],[
+"scene_sandbox_rename",0,[6422625,0,0,0,0,0,0],{"items":47,"camera":[5,6,7,1,30,0]},[],
+"A camera name is at most 23 bytes with no NUL inside"],["scene_sandbox_rename",0,[2021161080,2021161080,
+2021161080,2021161080,2021161080,2021161080,0],{"items":47,"camera":[5,6,7,1,30,0]},[],
+"A camera name is at most 23 bytes with no NUL inside"],["scene_sandbox_rename",0,[6425185,0,0,0,0,0,0],{
+"items":47,"camera":[5,6,7,1,30,0]},[],"Camera names cannot contain control characters"],[
+"scene_sandbox_rename",0,[255,0,0,0,0,0,0],{"items":47,"camera":[5,6,7,1,30,0]},[],
+"A camera name must be UTF-8 text"],["scene_sandbox_rename",0,[1.5,0,0,0,0,0,0],{"items":47,"camera":[5,6,7,1,
+30,0]},[],"A camera name word must be a whole 32-bit number"]],[["scene_sandbox_focus_camera",0,[0,0,0,0,0,0,
+0],{"items":0,"camera":[5,6,7,1,30,0],"activity":[1,0,0,0,0]},[],
+"Pause the replay and detach the camera before focusing the camera."]],[["scene_sandbox_focus_camera",0,[0,0,
+0,0,0,0,0],{"items":0,"camera":[5,6,7,1,30,0],"activity":[0,1,0,0,0]},[],
+"Pause the replay and detach the camera before focusing the camera."]],[["scene_sandbox_focus_camera",0,[0,0,
+0,0,0,0,0],{"items":0,"camera":[5,6,7,1,30,0],"activity":[0,0,1,0,0]},[],
+"Pause the replay and detach the camera before focusing the camera."]],[["scene_sandbox_focus_camera",0,[0,0,
+0,0,0,0,0],{"items":0,"camera":[5,6,7,1,30,0],"activity":[0,0,0,1,0]},[],
+"Pause the replay and finish recording before focusing the camera."]],[["scene_sandbox_focus_camera",0,[0,0,0,
+0,0,0,0],{"items":0,"camera":[5,6,7,1,30,0],"activity":[0,0,0,0,1]},[],
+"Pause the replay and finish recording before focusing the camera."]],[["scene_sandbox_focus_camera",0,[0,0,0,
+0,0,0,0],{"items":0,"camera":[5,6,7,1,30,0],"starts":false},[["focus",["Crate"],[10,20,30,0,45,0]],["publish",
+[],[]]],""]],[["scene_sandbox_focus_camera",0,[1,0,0],{"items":0,"shown":48,"starts":true,"keys":[1,1]},[[
+"focus",["Crate"],[501,1,2,0,45,0]],["message",["Camera focused on Crate."],[]],["publish",[],[]]],""],[
+"scene_sandbox_set_flags",0,[1],{"items":0,"shown":48,"after":49,"keys":[1,1]},[["flags",["keyed"],[0,1,0,0,
+-1,-1,-1]],["record",["scene","sandbox:flags:1"],[]],["publish",[],[]]],""],["scene_sandbox_attach",528448,[1,
+2,3,4,5,6,1],{"items":49,"after":50,"keys":[1,0]},[["attach",["head"],[0,1,1,2,3,4,5,6,1]],["select",[],[0]],[
+"record",["scene","-"],[]],["message",[
+"Attached Crate to Abrams (head); cleared its 1 move key from the old space."],[]],["publish",[],[]]],""],[
+"scene_sandbox_attach",528448,[1,2,3,4,5,6,1],{"items":50},[["attach",["head"],[0,1,1,2,3,4,5,6,1]],["select",
+[],[0]],["record",["scene","-"],[]],["message",["Attached Crate to Abrams (head)."],[]],["publish",[],[]]],
+""]],[["scene_sandbox_attach",562951175016512,[1,2,3,4,5,6,1],{"items":0,"shown":48,"after":50,"keys":[1,0]},[
+["attach",["80001234"],[0,1,1,2,3,4,5,6,1]],["select",[],[0]],["record",["scene","-"],[]],["message",[
+"Attached Crate to Abrams (a bone); cleared its 1 move key from the old space."],[]],["publish",[],[]]],""],[
+"scene_sandbox_attach",0,[1,2,3,4,5,6,1],{"items":50,"after":3},[["detach",[],[0,1,2,3,4,5,6,1]],["select",[],
+[0]],["record",["scene","-"],[]],["message",["Detached Crate."],[]],["publish",[],[]]],""]],[[
+"scene_sandbox_focus_camera",0,[1,0,0],{"items":0,"shown":48,"starts":true,"keys":[2,2]},[["focus",["Crate"],[
+501,1,2,0,45,0]],["message",["Camera focused on Crate."],[]],["publish",[],[]]],""],[
+"scene_sandbox_set_flags",0,[1],{"items":0,"shown":48,"after":49,"keys":[2,2]},[["flags",["keyed"],[0,1,0,0,
+-1,-1,-1]],["record",["scene","sandbox:flags:1"],[]],["publish",[],[]]],""],["scene_sandbox_attach",528448,[1,
+2,3,4,5,6,1],{"items":49,"after":50,"keys":[2,0]},[["attach",["head"],[0,1,1,2,3,4,5,6,1]],["select",[],[0]],[
+"record",["scene","-"],[]],["message",[
+"Attached Crate to Abrams (head); cleared its 2 move keys from the old space."],[]],["publish",[],[]]],""],[
+"scene_sandbox_attach",528448,[1,2,3,4,5,6,1],{"items":50},[["attach",["head"],[0,1,1,2,3,4,5,6,1]],["select",
+[],[0]],["record",["scene","-"],[]],["message",["Attached Crate to Abrams (head)."],[]],["publish",[],[]]],
+""]],[["scene_sandbox_attach",562951175016512,[1,2,3,4,5,6,1],{"items":0,"shown":48,"after":50,"keys":[2,0]},[
+["attach",["80001234"],[0,1,1,2,3,4,5,6,1]],["select",[],[0]],["record",["scene","-"],[]],["message",[
+"Attached Crate to Abrams (a bone); cleared its 2 move keys from the old space."],[]],["publish",[],[]]],""],[
+"scene_sandbox_attach",0,[1,2,3,4,5,6,1],{"items":50,"after":3},[["detach",[],[0,1,2,3,4,5,6,1]],["select",[],
+[0]],["record",["scene","-"],[]],["message",["Detached Crate."],[]],["publish",[],[]]],""]],[[
+"scene_sandbox_attach",0,[1,2,3,4,5,6,1],{"items":0,"camera":[5,6,7,1,30,0],
+"refuse":"This prop is not attached to a character"},[["detach",[],[0,1,2,3,4,5,6,1]]],
+"This prop is not attached to a character"],["scene_sandbox_attach",266304,[1,2,3,4,5,6,1],{"items":0,
+"camera":[5,6,7,1,30,0],"after":50},[["attach",["hand_L"],[0,1,1,2,3,4,5,6,1]],["select",[],[0]],["record",[
+"scene","-"],[]],["message",["Attached Crate to Abrams (hand L)."],[]],["publish",[],[]]],""],[
+"scene_sandbox_attach",262209,[1,2,3,4,5,6,1],{"items":50,"camera":[5,6,7,1,30,0],
+"refuse":"That parent link would form a cycle"},[["attach",["hand_L"],[1,0,1,2,3,4,5,6,1]]],
+"That parent link would form a cycle"],["scene_sandbox_attach",426048,[1,2,3,4,5,6,1],{"items":50,"camera":[5,
+6,7,1,30,0]},[],"Choose a placed prop and character first"],["scene_sandbox_attach",266344,[1,2,3,4,5,6,1],{
+"items":50,"camera":[5,6,7,1,30,0]},[],"Choose a placed prop first"],["scene_sandbox_attach",4096,[1,2,3,4,5,
+6,1],{"items":50,"camera":[5,6,7,1,30,0]},[],"A detach request carries no parent or target"],[
+"scene_sandbox_attach",262144,[1,2,3,4,5,6,1],{"items":50,"camera":[5,6,7,1,30,0]},[],
+"A detach request carries no parent or target"],["scene_sandbox_attach",128,[1,2,3,4,5,6,1],{"items":50,
+"camera":[5,6,7,1,30,0]},[],"Unknown attachment op"],["scene_sandbox_attach",12355,[1,2,3,4,5,6,1],{
+"items":50,"camera":[5,6,7,1,30,0]},[],"The attachment target is invalid"],["scene_sandbox_attach",1314880,[1,
+2,3,4,5,6,1],{"items":50,"camera":[5,6,7,1,30,0]},[],"The attachment target is invalid"],[
+"scene_sandbox_attach",562949953425472,[1,2,3,4,5,6,1],{"items":50,"camera":[5,6,7,1,30,0]},[],
+"The attachment target is invalid"],["scene_sandbox_attach",-1,[1,2,3,4,5,6,1],{"items":50,"camera":[5,6,7,1,
+30,0]},[],"The attachment request is invalid"],["scene_sandbox_attach",1125899906842624,[1,2,3,4,5,6,1],{
+"items":50,"camera":[5,6,7,1,30,0]},[],"The attachment request is invalid"],["scene_sandbox_attach",0.5,[1,2,
+3,4,5,6,1],{"items":50,"camera":[5,6,7,1,30,0]},[],"The attachment request is invalid"],[
+"scene_sandbox_rig_prop",1,[0,0,0,0,0,0,0],{"items":50,"camera":[5,6,7,1,30,0],"looks":[0,-1],"after":51},[[
+"hero_prop",[],[1,0]],["select",[],[1]],["record",["scene","-"],[]],["message",[
+"Abrams holds the Hook Hand."],[]],["publish",[],[]]],""],["scene_sandbox_rig_prop",1,[0,0,0,0,0,0,0],{
+"items":51,"camera":[5,6,7,1,30,0],"looks":[0,-1],"after":50},[["hero_prop",[],[1,0]],["select",[],[1]],[
+"record",["scene","-"],[]],["message",["Abrams put away the Hook Hand."],[]],["publish",[],[]]],""],[
+"scene_sandbox_rig_prop",1,[3,0,0,0,0,0,0],{"items":50,"camera":[5,6,7,1,30,0],"looks":[0,-1],"after":52},[[
+"hero_prop",[],[1,3]],["select",[],[1]],["record",["scene","-"],[]],["message",["Abrams holds the Nail."],[]],
+["publish",[],[]]],""],["scene_sandbox_rig_prop",1,[26,0,0,0,0,0,0],{"items":52,"camera":[5,6,7,1,30,0],
+"looks":[0,-1],"after":53},[["hero_prop",[],[1,26]],["select",[],[1]],["record",["scene","-"],[]],["message",[
+"Abrams holds the Abrams Tome."],[]],["publish",[],[]]],""],["scene_sandbox_rig_prop",0,[0,0,0,0,0,0,0],{
+"items":53,"camera":[5,6,7,1,30,0],"looks":[0,-1],"refuse":"Only a placed character can hold a hero prop"},[[
+"hero_prop",[],[0,0]]],"Only a placed character can hold a hero prop"],["scene_sandbox_add_three_point_rig",1,
+[0,0,0,0,0,0,0],{"items":53,"camera":[5,6,7,1,30,0],"looks":[0,-1],"after":54},[["light_rig",[],[1,0]],[
+"select",[],[1]],["record",["scene","-"],[]],["message",["Added Studio neutral 3-point rig around Abrams."],[
+]],["publish",[],[]]],""],["scene_sandbox_add_three_point_rig",1,[1,0,0,0,0,0,0],{"items":54,"camera":[5,6,7,
+1,30,0],"looks":[0,-1],"after":55},[["light_rig",[],[1,1]],["select",[],[1]],["record",["scene","-"],[]],[
+"message",["Added Warm noir 3-point rig around Abrams."],[]],["publish",[],[]]],""],[
+"scene_sandbox_add_three_point_rig",1,[2,0,0,0,0,0,0],{"items":55,"camera":[5,6,7,1,30,0],"looks":[0,-1],
+"after":56},[["light_rig",[],[1,2]],["select",[],[1]],["record",["scene","-"],[]],["message",[
+"Added Cool rim 3-point rig around Abrams."],[]],["publish",[],[]]],""],["scene_sandbox_add_three_point_rig",
+0,[0,0,0,0,0,0,0],{"items":56,"camera":[5,6,7,1,30,0],"looks":[0,-1],
+"refuse":"Choose a placed character for the 3-point rig"},[["light_rig",[],[0,0]]],
+"Choose a placed character for the 3-point rig"],["scene_sandbox_add_three_point_rig",70,[0,0,0,0,0,0,0],{
+"items":56,"camera":[5,6,7,1,30,0]},[],"Choose a placed character first"]],[["scene_sandbox_transform",0,[1,2,
+3,4,5,6,2],{"items":0,"camera":[5,6,7,1,30,0],"after":3},[["move",["keyed"],[0,1,2,3,4,5,6,2]],["record",[
+"scene","one"],[]],["publish",[],[]]],"",["one"]],["scene_sandbox_rename",0,[66,0,0,0,0,0,0],{"items":3,
+"camera":[5,6,7,1,30,0],"after":57},[["rename",["B"],[0]],["record",["scene","one"],[]],["message",[
+"Renamed to B."],[]],["publish",[],[]]],""]],[["scene_sandbox_transform",0,[1,2,3,4,5,6,2],{"items":0,
+"camera":[5,6,7,1,30,0],"after":3},[["move",["keyed"],[0,1,2,3,4,5,6,2]],["record",["scene","d"],[]],[
+"publish",[],[]]],"",["o","d"]],["scene_sandbox_rename",0,[66,0,0,0,0,0,0],{"items":3,"camera":[5,6,7,1,30,0],
+"after":57},[["rename",["B"],[0]],["record",["scene","o"],[]],["message",["Renamed to B."],[]],["publish",[],[
+]]],""]]]"##
+
+/// SCENE_COUNT is the number of events for the objects.
+priv const SCENE_COUNT: u64 = 174

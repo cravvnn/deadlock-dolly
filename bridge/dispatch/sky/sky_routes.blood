@@ -1,0 +1,128 @@
+namespace dolly_bridge
+
+/// SkyEdit is a new sky or fog with its message and its undo step.
+priv struct SkyEdit {
+    /// look is the new sky and fog.
+    look: SkyAndFog,
+    /// message is what Dolly says, or nothing for a slider.
+    message: Option<str> = .None,
+    /// key names the undo step, or is empty for a new one.
+    key: Option<str> = .None,
+}
+
+/// route_sky handles the actions for the sky and the fog. It returns false for other actions.
+priv fn route_sky<H: EditorHost>(mut host: H, action: str, event: EditorEvent) -> bool fails { BridgeError } {
+    // Only these actions are for the sky and the fog.
+    let actions = [
+        "set_fog_color", "set_fog_opacity", "set_fog_start", "set_fog_end", "set_sky", "set_sky_yaw", "set_sky_exposure", "reset_atmosphere",
+        "set_fog_clear_indoors", "set_sky_tint",
+    ]
+    if !(actions.any({ name => name == action })) { return false }
+    if !event.value.is_finite() { fail refused("Sky and fog values must be numbers.") }
+
+    // The person's own sky first needs an image.
+    let before = host.sky_and_fog()
+    if action == "set_sky" && needs_sky_image(before, event.value) {
+        ask_for_sky_image(mut host)
+        return true
+    }
+
+    // Check the new look before the shot changes.
+    let edit = sky_edit(action, event, before)?
+    check_sky_and_fog(edit.look)?
+    if edit.look == before {
+        host.publish_editor()
+        return true
+    }
+    host.set_sky_and_fog(edit.look)
+    host.record_edit(.Weather, edit.key)
+
+    // Show it in the game.
+    prepare_sky(mut host, edit.look)
+    host.send_weather()
+    if edit.message is .Some(text) { host.show_message(text) }
+    host.publish_editor()
+    true
+}
+
+/// prepare_sky loads the sky of a look if it comes from the game's files.
+pub fn prepare_sky<H: EditorHost>(mut host: H, look: SkyAndFog) { if look.sky.starts_with("stock_") { host.load_stock_sky(look.sky) } }
+
+/// needs_sky_image reports whether the person chose their own sky and has to pick an image for it.
+/// Choosing it a second time picks another image.
+priv fn needs_sky_image(before: SkyAndFog, choice: f64) -> bool {
+    choice == SKY_NAMES.len().to_f64() - 1.0 && (before.sky_path.is_empty() || before.sky == "custom")
+}
+
+/// ask_for_sky_image opens a window to choose an image, or says where to do it.
+priv fn ask_for_sky_image<H: EditorHost>(mut host: H) {
+    if !host.can_choose_sky_image() { return tell(mut host, "Choose a custom sky image on the desktop Scene page.") }
+    host.choose_sky_image()
+    tell(mut host, "Choose a custom sky image (.png, .jpg or .hdr).")
+}
+
+/// sky_edit returns what an action does to a look.
+priv fn sky_edit(action: str, event: EditorEvent, before: SkyAndFog) -> SkyEdit fails { BridgeError } {
+    // The sliders have no message, and a drag is one undo step.
+    let value = event.value
+    let look = before.clone()
+    match action {
+        "set_fog_opacity" => {
+            look.fog_alpha = value / 100.0
+            SkyEdit { look, key: .Some("weather:fog_alpha") }
+        },
+        "set_fog_start" => {
+            look.fog_start = value
+            if value >= before.fog_end { look.fog_end = (value + 100.0).max(100.0).min(40000.0) }
+            SkyEdit { look, key: .Some("weather:fog_start") }
+        },
+        "set_fog_end" => {
+            look.fog_end = value
+            if value <= before.fog_start { look.fog_start = (value - 100.0).max(0.0) }
+            SkyEdit { look, key: .Some("weather:fog_end") }
+        },
+        "set_sky_yaw" => {
+            look.sky_yaw = value
+            SkyEdit { look, key: .Some("weather:sky_yaw") }
+        },
+        "set_sky_exposure" => {
+            look.sky_exposure = value
+            SkyEdit { look, key: .Some("weather:sky_exposure") }
+        },
+        "set_fog_color" => {
+            let messages = ColorMessages {
+                choose: "Choose a fog colour.", channel: "Fog colour channels must be between 0 and 1.", merge: "Fog colour merge flag must be 0 or 1.",
+            }
+            let request = need_color(event, messages)?
+            look.fog_color = request.color
+            SkyEdit { look, message: .Some("Fog colour changed."), key: if request.is_drag { .Some("weather:fog_color") } else { .None } }
+        },
+        "set_sky_tint" => {
+            let messages = ColorMessages {
+                choose: "Choose a sky tint colour.", channel: "Sky tint channels must be between 0 and 1.", merge: "Sky tint merge flag must be 0 or 1.",
+            }
+            let request = need_color(event, messages)?
+            look.sky_tint = request.color
+            SkyEdit { look, message: .Some("Sky tint changed."), key: if request.is_drag { .Some("weather:sky_tint") } else { .None } }
+        },
+        "set_fog_clear_indoors" => {
+            look.is_clear_indoors = need_switch(value, "Clear indoors fog must be on or off.")?
+            let message = if look.is_clear_indoors { "Clear indoors fog enabled." } else { "Clear indoors fog disabled." }
+            SkyEdit { look, message: .Some(message) }
+        },
+        "set_sky" => {
+            let last = SKY_NAMES.len().to_i64() - 1
+            let choice = need_whole(value, 0, last, "Choose a sky from the list.")?.to_u64()
+            look.sky = SKY_NAMES[choice].clone()
+            SkyEdit { look, message: .Some("Sky: ${SKY_LABELS[choice]}.") }
+        },
+        _ => {
+            let is_sky = need_switch(value, "Choose the fog or the sky to reset.")?
+            if is_sky {
+                SkyEdit { look: without_sky(before), message: .Some("Sky reset to the map's own sky.") }
+            } else {
+                SkyEdit { look: without_fog(before), message: .Some("Fog layer reset.") }
+            }
+        },
+    }
+}

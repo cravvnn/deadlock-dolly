@@ -1,0 +1,175 @@
+namespace dolly_bridge
+
+/// EditedPart is the part of a shot that an edit changed.
+@derive(Copy, Eq)
+pub enum EditedPart {
+    /// Scene is the placed objects, with their poses, timeline and camera targets.
+    Scene,
+    /// Weather is the sky and the fog.
+    Weather,
+    /// PickedObjects is what the Object Picker placed.
+    PickedObjects,
+}
+
+/// SceneMode selects the panel of the Scene page.
+@derive(Copy, Eq)
+pub enum SceneMode {
+    /// Objects shows the placed objects.
+    Objects,
+    /// Weather shows the weather.
+    Weather,
+}
+
+/// EditorActivity is what Dolly and the game are doing.
+@derive(Copy, Eq)
+pub struct EditorActivity {
+    /// is_busy is true while Dolly runs a task.
+    pub is_busy: bool = false,
+    /// is_path_playing is true while Dolly plays the camera path.
+    pub is_path_playing: bool = false,
+    /// is_camera_attached is true while the camera rides on something.
+    pub is_camera_attached: bool = false,
+    /// is_following is true while the camera follows a player.
+    pub is_following: bool = false,
+    /// is_replay_playing is true while the replay runs.
+    pub is_replay_playing: bool = false,
+    /// is_recording is true while Dolly records a video.
+    pub is_recording: bool = false,
+}
+
+/// CameraView is where a camera is and where it looks.
+@derive(Copy, Eq)
+pub struct CameraView {
+    /// position holds x, y and z.
+    pub position: [f64; 3],
+    /// angles holds pitch, yaw and roll.
+    pub angles: [f64; 3],
+}
+
+/// CameraReport is what one source says about the live camera. A missing pose is empty.
+@derive(Eq)
+pub struct CameraReport {
+    /// applied is the pose that Dolly gave to the game.
+    pub applied: Vec<f64> = [],
+    /// original is the pose that the game had by itself.
+    pub original: Vec<f64> = [],
+    /// pose is the pose in the editor's report.
+    pub pose: Vec<f64> = [],
+}
+
+/// CatalogModel is a model from the game's files.
+@derive(Eq)
+pub struct CatalogModel {
+    /// model is the path of the model.
+    pub model: str,
+    /// name is what people call it.
+    pub name: str,
+    /// category is the group in the catalog.
+    pub category: str,
+}
+
+/// ReplayHero is a player's hero in the replay.
+@derive(Eq)
+pub struct ReplayHero {
+    /// entity is the number of the hero in the game.
+    pub entity: u32,
+    /// label is the text in Dolly's list, or empty.
+    pub label: str = "",
+    /// hero is the name of the hero, or empty.
+    pub hero: str = "",
+    /// name is the name of the player, or empty.
+    pub name: str = "",
+    /// model_path is the path of the hero's model, or empty.
+    pub model_path: str = "",
+}
+
+/// EditorHost owns the shot and everything around it. The routes check what the person asked for and then call it.
+/// An edit that fails leaves the shot as it was, and the reason is a message for the person.
+/// The host only gets indexes of objects that are in the scene.
+pub trait EditorHost {
+    /// editor_activity returns what is going on.
+    fn editor_activity(host: Self) -> EditorActivity
+    /// show_message shows a message in the status line.
+    fn show_message(mut host: Self, message: str)
+    /// publish_editor sends the state of the editor to the game.
+    fn publish_editor(mut host: Self)
+    /// record_edit brings the lists up to date after an edit, drops what refers to missing objects and makes an undo step.
+    /// Edits in a row with the same key become one step.
+    fn record_edit(mut host: Self, part: EditedPart, merge_key: Option<str>)
+    /// start_task starts a task, or returns false when Dolly cannot start it now.
+    fn start_task(mut host: Self, task: EditorTask) -> bool
+
+    /// stage_items lists the placed objects as the shot stores them.
+    fn stage_items(host: Self) -> Vec<StageItem>
+    /// shown_item returns an object as the timeline shows it at the playhead.
+    fn shown_item(host: Self, index: u64) -> StageItem
+    /// move_key_count returns how many keys on the timeline move an object.
+    fn move_key_count(host: Self, uid: u32) -> u64
+    /// edit_scene changes the placed objects.
+    fn edit_scene(mut host: Self, edit: SceneEdit) fails { BridgeError }
+    /// select_item selects a placed object or nothing.
+    fn select_item(mut host: Self, index: Option<u64>)
+    /// set_scene_mode opens a panel of the Scene page.
+    fn set_scene_mode(mut host: Self, mode: SceneMode)
+    /// set_picker_open opens or closes the Object Picker with nothing selected and sends its objects to the game again.
+    fn set_picker_open(mut host: Self, is_open: bool)
+    /// select_picked selects an object in the Object Picker or nothing and sends its objects to the game again.
+    fn select_picked(mut host: Self, index: Option<u64>)
+    /// resend_picked sends the Object Picker's objects to the game again.
+    fn resend_picked(mut host: Self)
+
+    /// last_camera returns the shot's last camera key.
+    fn last_camera(host: Self) -> Option<CameraView>
+    /// camera_reports returns what is known about the live camera, with the best source first.
+    fn camera_reports(mut host: Self) -> Vec<CameraReport>
+
+    /// catalog_model returns a model by its number in the catalog.
+    fn catalog_model(mut host: Self, id: i64) -> CatalogModel fails { BridgeError }
+    /// request_thumbnail asks for a picture of a model.
+    fn request_thumbnail(mut host: Self, model: CatalogModel) fails { BridgeError }
+    /// warm_thumbnails asks for pictures of every favorite and every type of light.
+    fn warm_thumbnails(mut host: Self) fails { BridgeError }
+    /// toggle_favorite makes a model a favorite or an ordinary model again, and returns whether it is one now.
+    /// It also sends the catalog to the game again.
+    fn toggle_favorite(mut host: Self, model: CatalogModel) -> bool fails { BridgeError }
+
+    /// rig_look returns what the character's pose at the playhead looks like.
+    fn rig_look(host: Self, index: u64) -> RigLook
+    /// preview_rig returns what an edit would do to a pose, without a change to the shot.
+    fn preview_rig(host: Self, index: u64, edit: RigEdit) -> RigPreview fails { BridgeError }
+    /// edit_rig changes the pose of a character. It fails for other objects.
+    fn edit_rig(mut host: Self, index: u64, edit: RigEdit) fails { BridgeError }
+    /// clip_path returns the path of a clip in the game's files, or nothing when it is not there.
+    fn clip_path(mut host: Self, clip_id: u32) -> Option<str>
+    /// library_pose returns the name of a pose in the Pose Library.
+    fn library_pose(mut host: Self, id: u32) -> str fails { BridgeError }
+    /// save_library_pose adds a character's pose to the Pose Library and returns its final name, or nothing for an empty pose.
+    /// If the name is taken, the host changes it.
+    fn save_library_pose(mut host: Self, index: u64, name: str) -> Option<str> fails { BridgeError }
+    /// remove_library_pose removes a pose from the Pose Library and returns its name.
+    fn remove_library_pose(mut host: Self, id: u32) -> str fails { BridgeError }
+
+    /// sky_and_fog returns the shot's sky and fog.
+    fn sky_and_fog(host: Self) -> SkyAndFog
+    /// set_sky_and_fog changes them in the shot.
+    fn set_sky_and_fog(mut host: Self, look: SkyAndFog)
+    /// load_stock_sky prepares a sky from the game's files in the background.
+    fn load_stock_sky(mut host: Self, sky: str)
+    /// send_weather sends the shot's weather to the game.
+    fn send_weather(mut host: Self)
+    /// can_choose_sky_image says whether the host can open a window to choose an image.
+    fn can_choose_sky_image(host: Self) -> bool
+    /// choose_sky_image opens that window, unless it is open or about to open.
+    fn choose_sky_image(mut host: Self)
+
+    /// cinema_look returns the shot's camera targets and shake.
+    fn cinema_look(host: Self) -> CinemaLook
+    /// set_cinema_look changes them in the shot.
+    fn set_cinema_look(mut host: Self, look: CinemaLook)
+    /// replay_heroes lists the heroes in the replay.
+    fn replay_heroes(host: Self) -> Vec<ReplayHero>
+    /// has_framing_guide says whether the settings show a framing guide.
+    fn has_framing_guide(host: Self) -> bool
+    /// set_framing_guide shows a framing guide, or none when it has no lines and no matte.
+    fn set_framing_guide(mut host: Self, guide: FramingGuide)
+}

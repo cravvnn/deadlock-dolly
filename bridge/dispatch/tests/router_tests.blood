@@ -1,0 +1,84 @@
+namespace dolly_bridge
+
+/// crate_host returns a host with one crate.
+priv fn crate_host() -> ScriptedHost {
+    let items = [StageItem { uid: 4, name: "Crate" }]
+    ScriptedHost { items: items.to_vec(), after: items.to_vec(), shown: items.to_vec(), models: catalog_of() }
+}
+
+/// names_of lists what the routes asked for.
+priv fn names_of(host: ScriptedHost) -> Vec<str> { [step.what.clone() for step in host.steps] }
+
+test "a busy editor leaves the event for later" {
+    // Even a wrong event waits.
+    let host = crate_host()
+    host.activity.is_busy = true
+    assert dispatch_event(mut host, mut DispatchState {}, event_of("scene_sandbox_delete", 9.0, [0.0]))? == .Busy && host.steps.is_empty()
+
+    // Afterwards the same action works.
+    host.activity.is_busy = false
+    assert dispatch_event(mut host, mut DispatchState {}, event_of("scene_sandbox_delete", 0.0, [0.0]))? == .Handled
+    assert names_of(host) == ["remove", "select", "record", "message", "publish"]
+}
+
+test "other actions are for other routes" {
+    // The last number belongs to no action at all.
+    for action in ["save_shot", "set_weather_preset", "scene_anim_timeline", "none"] {
+        let host = crate_host()
+        assert dispatch_event(mut host, mut DispatchState {}, event_of(action, 0.0, [0.0]))? == .NotRouted && host.steps.is_empty()
+    }
+    assert action_name(event_of("none", 0.0, [0.0])) == "" && action_name(event_of("set_sky", 0.0, [0.0])) == "set_sky"
+}
+
+test "a build can have the Object Picker" {
+    // It opens with nothing selected.
+    let host = crate_host()
+    host.picked = 0.0
+    assert dispatch_event(mut host, mut DispatchState { has_object_picker: true }, event_of("object_picker_open", 0.0, [0.0]))? == .Handled
+    assert host.picker_open && host.picked == -1.0 && names_of(host) == ["picker", "message", "publish"]
+    assert host.steps[1].words == ["Object Picker open. Click in the scene to place the selected object."]
+}
+
+test "a refused edit records nothing" {
+    // The host says no after the routes have checked everything.
+    let host = crate_host()
+    host.refusal = "Place at most 64 objects in a shot"
+    for action in ["scene_sandbox_duplicate", "scene_sandbox_place_light", "scene_sandbox_clear_all", "scene_sandbox_set_model"] {
+        host.steps = []
+        assert answer_to(mut host, mut DispatchState {}, event_of(action, 0.0, [0.0])) == "Place at most 64 objects in a shot"
+        assert host.steps.len() == 1
+    }
+}
+
+test "a frozen frame stays with its character" {
+    // The first of two bones arrives.
+    let host = crate_host()
+    let state = DispatchState {}
+    let first = event_of("scene_sandbox_rig_freeze", 0.0, [5.0, 0.0, 2.0, 2147483649.0, 1.0, 2.0, 3.0])
+    assert answer_to(mut host, mut state, first) == "" && state.frozen.is_some() && host.steps.is_empty()
+
+    // Then another character takes the same place in the scene.
+    host.items = [StageItem { uid: 5, kind: .Character }]
+    let second = event_of("scene_sandbox_rig_freeze", 0.0, [5.0, 1.0, 2.0, 2147483650.0, 1.0, 2.0, 3.0])
+    assert answer_to(mut host, mut state, second) == "The frozen pose arrived out of order; freeze again" && state.frozen.is_none()
+}
+
+test "numbers without a meaning are refused" {
+    // The first flag after the known ones is 2048.
+    let host = crate_host()
+    assert answer_to(mut host, mut DispatchState {}, event_of("scene_sandbox_set_flags", 0.0, [2048.0])) == "Unknown scene sandbox flags"
+
+    // The last four numbers of a mask are unused.
+    let meshes = event_of("scene_sandbox_rig_mesh_groups", 0.0, [0.0, 5.0, 1.0, 0.0, 0.0, 0.0, 1.0])
+    assert answer_to(mut host, mut DispatchState {}, meshes) == "The bodygroup settings are invalid" && host.steps.is_empty()
+
+    // Fog needs some distance to get thicker.
+    let flat = SkyAndFog { fog_start: 300.0, fog_end: 300.0 }
+    assert message_of(try check_sky_and_fog(flat)) == "Fog end must be farther than fog start"
+}
+
+test "an open shot loads only skies from the game's files" {
+    let host = crate_host()
+    for sky in ["off", "neon_night", "custom", "stock_overcast"] { prepare_sky(mut host, SkyAndFog { sky: sky.clone(), sky_path: "C:/a.png" }) }
+    assert names_of(host) == ["load_sky"] && host.steps[0].words == ["stock_overcast"]
+}

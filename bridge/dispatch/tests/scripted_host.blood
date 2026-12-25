@@ -1,0 +1,384 @@
+namespace dolly_bridge
+
+/// HostStep is one thing that a route asked the host to do.
+@derive(Eq)
+priv struct HostStep {
+    /// what names the request.
+    what: str,
+    /// words holds the text of the request.
+    words: Vec<str> = [],
+    /// numbers holds the numbers of the request.
+    numbers: Vec<f64> = [],
+}
+
+/// ScriptedHost gives prepared answers and writes down what the routes ask for.
+@derive(Eq)
+priv struct ScriptedHost {
+    /// steps lists the requests so far.
+    steps: Vec<HostStep> = [],
+    /// activity is what is going on.
+    activity: EditorActivity = EditorActivity {},
+    /// items is the scene.
+    items: Vec<StageItem> = [],
+    /// after is the scene after the next edit.
+    after: Vec<StageItem> = [],
+    /// shown is the scene at the playhead.
+    shown: Vec<StageItem> = [],
+    /// keys holds the number of move keys before and after the next edit.
+    keys: [u64; 2] = [0, 0],
+    /// refusal is why the next edit fails, or empty.
+    refusal: str = "",
+    /// rig_refusal is why the next preview of a pose fails, or empty.
+    rig_refusal: str = "",
+    /// library_refusal is why the Pose Library fails, or empty.
+    library_refusal: str = "",
+    /// camera is the last camera key.
+    camera: Option<CameraView> = .None,
+    /// reports is what is known about the live camera.
+    reports: Vec<CameraReport> = [],
+    /// models is the catalog.
+    models: Vec<CatalogModel> = [],
+    /// is_favorite is the answer after a change of a favorite.
+    is_favorite: bool = true,
+    /// clip is the path of the clip to look up.
+    clip: Option<str> = .None,
+    /// look is the pose before an edit.
+    look: RigLook = RigLook {},
+    /// next_look is the pose after an edit.
+    next_look: RigLook = RigLook {},
+    /// is_rig_changed is true when an edit changes the pose.
+    is_rig_changed: bool = false,
+    /// library is the name of the pose in the Pose Library, or nothing.
+    library: Option<str> = .None,
+    /// sky is the sky and the fog.
+    sky: SkyAndFog = SkyAndFog {},
+    /// cinema is the look of the camera.
+    cinema: CinemaLook = CinemaLook {},
+    /// heroes lists the heroes in the replay.
+    heroes: Vec<ReplayHero> = [],
+    /// has_guide is true when the settings show a guide.
+    has_guide: bool = false,
+    /// has_window is true when the host can open a window.
+    has_window: bool = false,
+    /// can_start is true when a task can start.
+    can_start: bool = true,
+    /// picker_open is true while the Object Picker is open.
+    picker_open: bool = false,
+    /// picked is the selected object of the Object Picker.
+    picked: f64 = -1.0,
+    /// started is the last task.
+    started: Option<EditorTask> = .None,
+}
+
+/// note writes down a request.
+priv fn note(mut host: ScriptedHost, what: str, words: [str], numbers: [f64]) {
+    host.steps.push(HostStep { what: what.clone(), words: [word.clone() for word in words], numbers: numbers.to_vec() })
+}
+
+/// number_of returns 1 for true and 0 for false.
+priv fn number_of(value: bool) -> f64 { if value { 1.0 } else { 0.0 } }
+
+/// index_number returns an index, or -1 for none.
+priv fn index_number(index: Option<u64>) -> f64 { if index is .Some(at) { at.to_f64() } else { -1.0 } }
+
+/// numbers_of joins lists of numbers.
+priv fn numbers_of(lists: [Vec<f64>]) -> Vec<f64> {
+    let all: Vec<f64> = []
+    for list in lists { for value in list { all.push(value) } }
+    all
+}
+
+/// maybe returns three numbers, or none.
+priv fn maybe(values: Option<[f64; 3]>) -> Vec<f64> { if values is .Some(found) { found.to_vec() } else { [] } }
+
+/// place_numbers returns the seven numbers of a place.
+priv fn place_numbers(place: ItemPlace) -> Vec<f64> { numbers_of([place.position.to_vec(), place.angles.to_vec(), [place.scale]]) }
+
+/// view_numbers returns the six numbers of a camera.
+priv fn view_numbers(camera: CameraView) -> Vec<f64> { numbers_of([camera.position.to_vec(), camera.angles.to_vec()]) }
+
+/// flag_numbers returns the switches of an object, with -1 for the ones that only a light has.
+priv fn flag_numbers(flags: ItemFlags) -> Vec<f64> {
+    let light: Vec<f64> = if flags.light is .Some(found) {
+        [number_of(found.is_in_fog), number_of(found.rides_camera), number_of(found.fades_naturally)]
+    } else { [-1.0, -1.0, -1.0] }
+    numbers_of([[number_of(flags.is_visible), number_of(flags.has_shadows), number_of(flags.is_with_players)], light])
+}
+
+/// cloth_numbers returns the settings of a cloth.
+priv fn cloth_numbers(cloth: ClothLook) -> Vec<f64> {
+    [number_of(cloth.is_on), number_of(cloth.is_frozen), number_of(cloth.has_tails), cloth.stiffness, cloth.damping, cloth.gravity, cloth.wind]
+}
+
+/// keyed_words returns the mark of an edit that uses the timeline.
+priv fn keyed_words(is_keyed: bool) -> Vec<str> { if is_keyed { ["keyed"] } else { [] } }
+
+/// change_step returns a step with the names and the numbers of all changes.
+priv fn change_step(index: u64, changes: [ItemChange]) -> HostStep {
+    // The Python version always names the changes in the same order.
+    let words: Vec<str> = []
+    let numbers: Vec<f64> = [index.to_f64()]
+    for wanted in ["color", "intensity", "radius", "inner_cone", "softness", "soft_y", "fog_height_falloff"] {
+        for change in changes {
+            let (name, values): (str, Vec<f64>) = match change {
+                .Color { color } => ("color", color.to_vec()),
+                .Intensity { amount } => ("intensity", [amount]),
+                .Radius { amount } => ("radius", [amount]),
+                .Cone { inner, outer } => ("inner_cone", [inner, outer]),
+                .Softness { amount } => ("softness", [amount]),
+                .Doors { vertical, lamp_scale } => ("soft_y", [vertical ?? -1.0, lamp_scale]),
+                .HeightFalloff { amount } => ("fog_height_falloff", [amount]),
+            }
+            if name != wanted { continue }
+
+            // Two changes hold two numbers with a name each.
+            words.push(name.clone())
+            if name == "inner_cone" { words.push("outer_cone") }
+            if name == "soft_y" { words.push("luminaire_scale") }
+            for value in values { numbers.push(value) }
+        }
+    }
+    words.push("keyed")
+    HostStep { what: "change", words, numbers }
+}
+
+/// scene_step describes a change to the scene.
+priv fn scene_step(edit: SceneEdit) -> HostStep {
+    match edit {
+        .PlaceObject { library, position, yaw } => HostStep { what: "place", words: [library.clone()], numbers: numbers_of([position.to_vec(), [yaw]]) },
+        .PlaceProp { model, name, position, angles } => HostStep {
+            what: "place_prop", words: [model.clone(), name.clone()], numbers: numbers_of([position.to_vec(), maybe(angles)]),
+        },
+        .PlaceLight { kind, position, angles } => HostStep {
+            what: "place_light", words: [kind.clone()], numbers: numbers_of([position.to_vec(), maybe(angles)]),
+        },
+        .PlacePlume { position, angles } => HostStep { what: "place_plume", numbers: numbers_of([position.to_vec(), maybe(angles)]) },
+        .PlaceFogVolume { position, angles } => HostStep { what: "place_fog", numbers: numbers_of([position.to_vec(), maybe(angles)]) },
+        .Remove { index } => HostStep { what: "remove", numbers: [index.to_f64()] },
+        .RemoveAll => HostStep { what: "remove_all" },
+        .Duplicate { index } => HostStep { what: "duplicate", numbers: [index.to_f64()] },
+        .Move { index, place, is_keyed } => HostStep {
+            what: "move", words: keyed_words(is_keyed), numbers: numbers_of([[index.to_f64()], place_numbers(place)]),
+        },
+        .Change { index, changes } => change_step(index, changes),
+        .SetLightKind { index, kind } => HostStep { what: "light_kind", words: [kind.clone()], numbers: [index.to_f64()] },
+        .UsePlumePreset { index, preset } | .UseFogPreset { index, preset } => HostStep {
+            what: "preset", words: [preset.clone(), "keyed"], numbers: [index.to_f64()],
+        },
+        .SetFlags { index, flags, is_keyed } => HostStep {
+            what: "flags", words: keyed_words(is_keyed), numbers: numbers_of([[index.to_f64()], flag_numbers(flags)]),
+        },
+        .Remount { index, flags, camera } => HostStep {
+            what: "remount", words: ["keyed"], numbers: numbers_of([[index.to_f64()], flag_numbers(flags), view_numbers(camera)]),
+        },
+        .SetModel { index, model, name } => HostStep { what: "model", words: [model.clone(), name.clone()], numbers: [index.to_f64()] },
+        .Aim { index, camera } => HostStep { what: "aim", words: ["keyed"], numbers: numbers_of([[index.to_f64()], view_numbers(camera)]) },
+        .Rename { index, name } => HostStep { what: "rename", words: [name.clone()], numbers: [index.to_f64()] },
+        .AddLightRig { index, mood } => HostStep { what: "light_rig", numbers: [index.to_f64(), mood.to_f64()] },
+        .ToggleHeroProp { index, prop } => HostStep { what: "hero_prop", numbers: [index.to_f64(), prop.to_f64()] },
+        .Attach { index, parent, bone, place } => HostStep {
+            what: "attach", words: [bone.clone()], numbers: numbers_of([[index.to_f64(), parent.to_f64()], place_numbers(place)]),
+        },
+        .Detach { index, place } => HostStep { what: "detach", numbers: numbers_of([[index.to_f64()], place_numbers(place)]) },
+    }
+}
+
+/// bone_numbers returns the number and the angles of a bone.
+priv fn bone_numbers(bone: FrozenBone) -> Vec<f64> { numbers_of([[bone.key.to_f64()], bone.angles.to_vec()]) }
+
+/// rig_step describes a change to a pose, without the character.
+priv fn rig_step(edit: RigEdit) -> HostStep {
+    match edit {
+        .SetControl { control, degrees } => HostStep { what: "rig", words: ["control", control.clone(), "keyed"], numbers: [degrees] },
+        .SetBone { bone } => HostStep { what: "rig", words: ["bone", "keyed"], numbers: bone_numbers(bone) },
+        .ResetBone { key } => HostStep { what: "rig", words: ["reset_bone", "keyed"], numbers: [key.to_f64()] },
+        .ResetPose => HostStep { what: "rig", words: ["reset", "keyed"] },
+        .UsePreset { preset } => HostStep { what: "rig", words: ["preset", if preset == .Posed { "idle" } else { "bind" }] },
+        .StopClip => HostStep { what: "rig", words: ["stop_clip"] },
+        .PlayClip { clip } => {
+            let (path, id) = match clip.source { .Path { path: known } => (known.clone(), 0u32), .Id { clip_id } => ("", clip_id) }
+            let switches = [number_of(clip.is_looping), number_of(clip.is_in_place), number_of(clip.is_paused)]
+            HostStep { what: "rig", words: ["clip", path], numbers: numbers_of([[id.to_f64(), clip.time, clip.speed], switches.to_vec()]) }
+        },
+        .Freeze { bones } => {
+            let lists: Vec<Vec<f64>> = [bone_numbers(bone) for bone in bones]
+            HostStep { what: "rig", words: ["freeze", "keyed"], numbers: numbers_of(lists) }
+        },
+        .SetCloth { cloth } => HostStep { what: "rig", words: ["cloth", "cloth"], numbers: cloth_numbers(cloth) },
+        .SetDetails { group, values } => HostStep {
+            what: "rig", words: ["details", "keyed"], numbers: numbers_of([[group.to_f64()], [value.to_f64() for value in values]]),
+        },
+        .SetRoot { position, angles } => HostStep { what: "rig", words: ["root", "keyed"], numbers: numbers_of([position.to_vec(), angles.to_vec()]) },
+        .LookAt { target } => HostStep {
+            what: "rig", words: ["look"], numbers: match target { .Camera => [], .Item { uid } => [uid.to_f64()], .Point { position } => position.to_vec() },
+        },
+        .SetLimb { limb, target, roll } => HostStep {
+            what: "rig", words: ["limb", limb.clone(), "keyed"], numbers: numbers_of([[roll], maybe(target)]),
+        },
+        .SetPelvis { height } => HostStep { what: "rig", words: ["pelvis", "keyed"], numbers: [height] },
+        .ResetLimbs => HostStep { what: "rig", words: ["reset_limbs", "keyed"] },
+        .SetStretch { is_on } => HostStep { what: "rig", words: ["stretch", "keyed"], numbers: [number_of(is_on)] },
+        .SetMeshes { mask } => HostStep {
+            what: "rig", words: ["meshes"], numbers: if mask is .Some(bits) { [(bits & 0xffff_ffff).to_f64(), (bits >> 32).to_f64()] } else { [] },
+        },
+        .Mirror => HostStep { what: "rig", words: ["mirror", "keyed"] },
+        .UseLibraryPose { id } => HostStep { what: "rig", words: ["library", "keyed"], numbers: [id.to_f64()] },
+    }
+}
+
+/// refuse_with fails if there is a reason.
+priv fn refuse_with(reason: str) fails { BridgeError } { if !reason.is_empty() { fail refused(reason) } }
+
+/// The scripted host answers from its fields.
+impl EditorHost for ScriptedHost {
+    /// editor_activity returns what is going on.
+    fn editor_activity(host: Self) -> EditorActivity { host.activity }
+    /// show_message shows a message in the status line.
+    fn show_message(mut host: Self, message: str) { note(mut host, "message", [message.clone()], []) }
+    /// publish_editor sends the state of the editor to the game.
+    fn publish_editor(mut host: Self) { note(mut host, "publish", [], []) }
+    /// record_edit brings the lists up to date after an edit, drops what refers to missing objects and makes an undo step.
+    fn record_edit(mut host: Self, part: EditedPart, merge_key: Option<str>) {
+        let name = match part { .Scene => "scene", .Weather => "weather", .PickedObjects => "picked" }
+        note(mut host, "record", [name, merge_key.clone() ?? "-"], [])
+    }
+    /// start_task starts a task, or returns false when Dolly cannot start it now.
+    fn start_task(mut host: Self, task: EditorTask) -> bool {
+        match task {
+            .FocusCamera { position, angles, label } => note(mut host, "focus", [label.clone()], numbers_of([position.to_vec(), angles.to_vec()])),
+            .SaveFramingGuide { .. } => note(mut host, "save_guide", [], []),
+        }
+        host.started = .Some(task.clone())
+        host.can_start
+    }
+    /// stage_items lists the placed objects as the shot stores them.
+    fn stage_items(host: Self) -> Vec<StageItem> { host.items.clone() }
+    /// shown_item returns an object as the timeline shows it at the playhead.
+    fn shown_item(host: Self, index: u64) -> StageItem { host.shown[index].clone() }
+    /// move_key_count returns how many keys on the timeline move an object.
+    fn move_key_count(host: Self, _uid: u32) -> u64 { host.keys[0] }
+    /// edit_scene changes the placed objects.
+    fn edit_scene(mut host: Self, edit: SceneEdit) fails { BridgeError } {
+        host.steps.push(scene_step(edit))
+        refuse_with(host.refusal)?
+        host.items = host.after.clone()
+        host.keys[0] = host.keys[1]
+    }
+    /// select_item selects a placed object or nothing.
+    fn select_item(mut host: Self, index: Option<u64>) { note(mut host, "select", [], [index_number(index)]) }
+    /// set_scene_mode opens a panel of the Scene page.
+    fn set_scene_mode(mut host: Self, mode: SceneMode) { note(mut host, "mode", [if mode == .Objects { "objects" } else { "weather" }], []) }
+    /// set_picker_open opens or closes the Object Picker with nothing selected and sends its objects to the game again.
+    fn set_picker_open(mut host: Self, is_open: bool) {
+        host.picker_open = is_open
+        host.select_picked(.None)
+    }
+    /// select_picked selects an object in the Object Picker or nothing and sends its objects to the game again.
+    fn select_picked(mut host: Self, index: Option<u64>) {
+        host.picked = index_number(index)
+        host.resend_picked()
+    }
+    /// resend_picked sends the Object Picker's objects to the game again.
+    fn resend_picked(mut host: Self) {
+        let numbers = [number_of(host.picker_open), host.picked]
+        note(mut host, "picker", [], numbers)
+    }
+    /// last_camera returns the shot's last camera key.
+    fn last_camera(host: Self) -> Option<CameraView> { host.camera }
+    /// camera_reports returns what is known about the live camera, with the best source first.
+    fn camera_reports(mut host: Self) -> Vec<CameraReport> { host.reports.clone() }
+    /// catalog_model returns a model by its number in the catalog.
+    fn catalog_model(mut host: Self, id: i64) -> CatalogModel fails { BridgeError } {
+        if id < 0 || id >= 2 { fail refused("Choose a model from the stock catalog") }
+        host.models[id.to_u64()].clone()
+    }
+    /// request_thumbnail asks for a picture of a model.
+    fn request_thumbnail(mut host: Self, model: CatalogModel) fails { BridgeError } {
+        refuse_with(host.refusal)?
+        note(mut host, "thumbnail", [model.model.clone(), model.category.clone()], [])
+    }
+    /// warm_thumbnails asks for pictures of every favorite and every type of light.
+    fn warm_thumbnails(mut host: Self) fails { BridgeError } {
+        refuse_with(host.refusal)?
+        note(mut host, "warm", [], [])
+    }
+    /// toggle_favorite makes a model a favorite or an ordinary model again, and returns whether it is one now.
+    fn toggle_favorite(mut host: Self, model: CatalogModel) -> bool fails { BridgeError } {
+        refuse_with(host.refusal)?
+        note(mut host, "favorite", [model.model.clone()], [])
+        host.is_favorite
+    }
+    /// rig_look returns what the character's pose at the playhead looks like.
+    fn rig_look(host: Self, _index: u64) -> RigLook { host.look.clone() }
+    /// preview_rig returns what an edit would do to a pose, without a change to the shot.
+    fn preview_rig(host: Self, _index: u64, _edit: RigEdit) -> RigPreview fails { BridgeError } {
+        refuse_with(host.rig_refusal)?
+        RigPreview { is_changed: host.is_rig_changed, look: host.next_look.clone() }
+    }
+    /// edit_rig changes the pose of a character. It fails for other objects.
+    fn edit_rig(mut host: Self, index: u64, edit: RigEdit) fails { BridgeError } {
+        // The step also names the character.
+        refuse_with(host.rig_refusal)?
+        let step = rig_step(edit)
+        step.numbers = numbers_of([[index.to_f64()], step.numbers.clone()])
+        host.steps.push(step)
+        refuse_with(host.refusal)?
+    }
+    /// clip_path returns the path of a clip in the game's files, or nothing when it is not there.
+    fn clip_path(mut host: Self, _clip_id: u32) -> Option<str> { host.clip.clone() }
+    /// library_pose returns the name of a pose in the Pose Library.
+    fn library_pose(mut host: Self, _id: u32) -> str fails { BridgeError } {
+        refuse_with(host.library_refusal)?
+        host.library.clone() ?? ""
+    }
+    /// save_library_pose adds a character's pose to the Pose Library and returns its final name, or nothing for an empty pose.
+    fn save_library_pose(mut host: Self, index: u64, name: str) -> Option<str> fails { BridgeError } {
+        refuse_with(host.library_refusal)?
+        if host.library.is_some() { note(mut host, "save_pose", [name.clone()], [index.to_f64()]) }
+        host.library.clone()
+    }
+    /// remove_library_pose removes a pose from the Pose Library and returns its name.
+    fn remove_library_pose(mut host: Self, id: u32) -> str fails { BridgeError } {
+        note(mut host, "remove_pose", [], [id.to_f64()])
+        refuse_with(host.library_refusal)?
+        host.library.clone() ?? ""
+    }
+    /// sky_and_fog returns the shot's sky and fog.
+    fn sky_and_fog(host: Self) -> SkyAndFog { host.sky.clone() }
+    /// set_sky_and_fog changes them in the shot.
+    fn set_sky_and_fog(mut host: Self, look: SkyAndFog) {
+        let fog = [look.fog_alpha, look.fog_start, look.fog_end, number_of(look.is_clear_indoors), look.sky_yaw, look.sky_exposure]
+        note(mut host, "sky", [look.sky.clone(), look.sky_path.clone()], numbers_of([look.fog_color.to_vec(), fog.to_vec(), look.sky_tint.to_vec()]))
+        host.sky = look.clone()
+    }
+    /// load_stock_sky prepares a sky from the game's files in the background.
+    fn load_stock_sky(mut host: Self, sky: str) { note(mut host, "load_sky", [sky.clone()], []) }
+    /// send_weather sends the shot's weather to the game.
+    fn send_weather(mut host: Self) { note(mut host, "send_weather", [], []) }
+    /// can_choose_sky_image says whether the host can open a window to choose an image.
+    fn can_choose_sky_image(host: Self) -> bool { host.has_window }
+    /// choose_sky_image opens that window, unless it is open or about to open.
+    fn choose_sky_image(mut host: Self) { note(mut host, "choose_image", [], []) }
+    /// cinema_look returns the shot's camera targets and shake.
+    fn cinema_look(host: Self) -> CinemaLook { host.cinema.clone() }
+    /// set_cinema_look changes them in the shot.
+    fn set_cinema_look(mut host: Self, look: CinemaLook) {
+        // The numbers follow the order of the Python version.
+        let targets = numbers_of([
+            [look.look_at_uid.to_f64(), look.look_at_weight], look.look_at_offset.to_vec(), [look.focus_uid.to_f64(), look.focus_offset, look.focus_smoothing],
+        ])
+        let keys: Vec<Vec<f64>> = [[key.time, key.intensity, key.speed] for key in look.shake_keys]
+        let shake = [look.shake_intensity, look.shake_speed, look.shake_seed.to_f64()]
+        let words = [look.look_at_anchor.clone(), look.focus_anchor.clone(), look.shake_kind.clone()]
+        note(mut host, "cinema", words, numbers_of([targets, shake.to_vec(), numbers_of(keys)]))
+        host.cinema = look.clone()
+    }
+    /// replay_heroes lists the heroes in the replay.
+    fn replay_heroes(host: Self) -> Vec<ReplayHero> { host.heroes.clone() }
+    /// has_framing_guide says whether the settings show a framing guide.
+    fn has_framing_guide(host: Self) -> bool { host.has_guide }
+    /// set_framing_guide shows a framing guide, or none when it has no lines and no matte.
+    fn set_framing_guide(mut host: Self, guide: FramingGuide) {
+        note(mut host, "guide", [], [guide.guides.to_f64(), guide.aspect.to_f64(), guide.opacity.to_f64(), guide.social_safe.to_f64()])
+    }
+}

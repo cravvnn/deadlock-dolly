@@ -1,0 +1,21 @@
+namespace dolly_bridge
+
+/// action_name returns the name of an event's action, or empty text for an unknown one.
+pub fn action_name(event: EditorEvent) -> str {
+    let at = event.action.to_u64()
+    if at < ACTIONS.len() { ACTIONS[at].clone() } else { "" }
+}
+
+/// dispatch_event does what a person asked for in the game, or fails with a message for the person.
+/// It asks each group of routes in turn. A new group needs one more line here.
+pub fn dispatch_event<H: EditorHost>(mut host: H, mut state: DispatchState, event: EditorEvent) -> Handling fails { BridgeError } {
+    // Only one task can run at a time.
+    if host.editor_activity().is_busy { return .Busy }
+    let action = action_name(event)
+    if route_picker(mut host, state, action, event)? { return .Handled }
+    if route_sky(mut host, action, event)? { return .Handled }
+    if route_scene(mut host, state, action, event)? { return .Handled }
+    if route_rig(mut host, mut state, action, event)? { return .Handled }
+    if route_cinema(mut host, state, action, event)? { return .Handled }
+    .NotRouted
+}

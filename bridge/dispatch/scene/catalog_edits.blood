@@ -1,0 +1,74 @@
+namespace dolly_bridge
+
+/// set_item_model gives a prop another model from the catalog and keeps it selected.
+priv fn set_item_model<H: EditorHost>(mut host: H, state: DispatchState, event: EditorEvent) fails { BridgeError } {
+    // Find the model before the object.
+    let index = scene_index(event)?
+    let id = scene_values(event, 1)?[0]
+    if !is_whole(id) { fail refused("Choose a model from the stock catalog") }
+    let model = host.catalog_model(whole_of(id))?
+    let items = host.stage_items()
+    let at = need_item(items, index)?
+    let uid = items[at].uid
+
+    // The object can move in the list. An object without an identity cannot be found again.
+    host.edit_scene(.SetModel { index: at, model: model.model.clone(), name: model.name.clone() })?
+    if uid != 0 {
+        let moved = index_of_uid(host.stage_items(), uid)
+        host.select_item(moved)
+    }
+    finish_scene(mut host, state, .Some("Changed the prop to ${model.name}."), .None)
+}
+
+/// toggle_model_favorite makes a model a favorite, or an ordinary model again.
+priv fn toggle_model_favorite<H: EditorHost>(mut host: H, event: EditorEvent) fails { BridgeError } {
+    let model = host.catalog_model(scene_index(event)?)?
+    let is_favorite = host.toggle_favorite(model)?
+    if is_favorite { host.request_thumbnail(model)? }
+    tell(mut host, "${model.name} is ${if is_favorite { "now a favorite" } else { "no longer a favorite" }}.")
+}
+
+/// aim_item puts an object where the camera of the game is.
+priv fn aim_item<H: EditorHost>(mut host: H, state: DispatchState, event: EditorEvent) fails { BridgeError } {
+    // Read the camera.
+    let index = scene_index(event)?
+    let values = scene_values(event, 6)?
+    let camera = CameraView { position: triple_at(values, 0), angles: triple_at(values, 3) }
+
+    // Move the object.
+    let at = need_item(host.stage_items(), index)?
+    host.edit_scene(.Aim { index: at, camera })?
+    let label = host.stage_items()[at].label_or("the placed object")
+    finish_scene(mut host, state, .Some("Aimed $label from the camera."), .None)
+}
+
+/// holder_of returns the object that holds an object in the end, or the object itself.
+priv fn holder_of(items: [StageItem], index: u64) -> u64 {
+    let at = index
+    for _ in items {
+        if items[at].parent_uid == 0 { break }
+        at = index_of_uid(items, items[at].parent_uid) ?? { break }
+    }
+    at
+}
+
+/// focus_camera moves the paused camera in front of an object, or in front of the character that holds it.
+priv fn focus_camera<H: EditorHost>(mut host: H, event: EditorEvent) fails { BridgeError } {
+    // The camera must be free.
+    let items = host.stage_items()
+    let at = need_item(items, scene_index(event)?)?
+    let activity = host.editor_activity()
+    if activity.is_path_playing || activity.is_camera_attached || activity.is_following {
+        fail refused("Pause the replay and detach the camera before focusing the camera.")
+    }
+    if activity.is_replay_playing || activity.is_recording { fail refused("Pause the replay and finish recording before focusing the camera.") }
+
+    // The game can send how far the visible object is from its place.
+    let target = host.shown_item(holder_of(items, at))
+    let position = target.position
+    if event.pose.len() >= 3 && all_finite(event.pose[0..3]) { for axis in 0..3 { position[axis] += event.pose[axis] } }
+
+    // The host shows the message when the camera has arrived.
+    let task: EditorTask = .FocusCamera { position, angles: target.angles, label: items[at].label_or("the placed object") }
+    if !host.start_task(task) { host.publish_editor() }
+}

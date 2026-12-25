@@ -1,0 +1,103 @@
+namespace dolly_bridge
+
+/// event_of returns an event as the game would send it.
+priv fn event_of(action: str, value: f64, pose: [f64]) -> EditorEvent {
+    EditorEvent { sequence: 1, action: action_id(action) ?? 9999, value, pose: pose.to_vec(), tick: 0, is_paused: true }
+}
+
+/// answer_to returns the message of an event that the routes refuse, or empty text.
+priv fn answer_to(mut host: ScriptedHost, mut state: DispatchState, event: EditorEvent) -> str {
+    let handling = dispatch_event(mut host, mut state, event) catch { BridgeError { message } => return message.clone() }
+    if handling == .Handled { "" } else { "not handled" }
+}
+
+/// step_text writes a step down for a failed test.
+priv fn step_text(step: HostStep) -> str { "${step.what} ${std.text.join(step.words, "|")} ${std.text.join(["$number" for number in step.numbers], " ")}" }
+
+/// is_same_step compares two steps. Sines may differ in the last digits.
+priv fn is_same_step(found: HostStep, wanted: HostStep) -> bool {
+    if found.what != wanted.what || found.words != wanted.words || found.numbers.len() != wanted.numbers.len() { return false }
+    for at in 0..found.numbers.len() { if !((found.numbers[at] - wanted.numbers[at]).abs() <= 0.000000001) { return false } }
+    true
+}
+
+/// check_events plays scripts from the Python version and returns the number of events.
+priv fn check_events(text: str) -> u64 needs { std.test.Asserts } fails { std.json.Bad, std.NotFound } {
+    // Each case is a list of events that share the state of the router.
+    let tables = read_tables()?
+    let cases = std.json.Value.parse(text)?
+    let count = 0
+    for case_at in 0..cases.len() {
+        let events = cases.at(case_at)?
+        let state = DispatchState { batch: read_batch(events.at(0)?)? }
+        let open_picker = false
+        let picked = -1.0
+        for at in 0..events.len() {
+            // Finish a task at once, as the Python version did in the recording.
+            let row = events.at(at)?
+            let name = "${words_at(row, 0)?} (case $case_at, event $at)"
+            let host = read_host(row.at(3)?, tables)?
+            host.picker_open = open_picker
+            host.picked = picked
+            host.is_favorite = is_favorite_after(row.at(4)?)?
+            let message = answer_to(mut host, mut state, event_of(words_at(row, 0)?, real(row, 1)?, reals(row.at(2)?)?))
+            let started = host.started.clone()
+            if started is .Some(task) { if host.can_start { finish_task(mut host, task) } }
+            std.r#test.assert_eq_str(name, message, words_at(row, 5)?)
+            open_picker = host.picker_open
+            picked = host.picked
+
+            // Every step must be the same.
+            let steps = row.at(4)?
+            for n in 0..steps.len() {
+                let step = steps.at(n)?
+                let words = step.at(1)?
+                let wanted = HostStep { what: words_at(step, 0)?, words: [words_at(words, w)? for w in 0..words.len()], numbers: reals(step.at(2)?)? }
+                let found = if n < host.steps.len() { host.steps[n].clone() } else { HostStep { what: "nothing" } }
+                if !is_same_step(found, wanted) { std.r#test.assert_eq_str("step $n of $name", step_text(found), step_text(wanted)) }
+            }
+            std.r#test.assert_eq("steps of $name", host.steps.len(), steps.len())
+            count += 1
+        }
+    }
+    count
+}
+
+/// read_batch reads how the events of a case become undo steps.
+priv fn read_batch(first: std.json.Value) -> EditBatch fails { std.NotFound } {
+    if first.len() < 7 { return .Separate }
+    let keys = first.at(6)?
+    if keys.len() == 1 { .Together { key: words_at(keys, 0)? } } else { .Sorted { once: words_at(keys, 0)?, drag: words_at(keys, 1)? } }
+}
+
+/// is_favorite_after reads from the message whether a model became a favorite.
+priv fn is_favorite_after(steps: std.json.Value) -> bool fails { std.NotFound } {
+    for at in 0..steps.len() {
+        let step = steps.at(at)?
+        if words_at(step, 0)? == "message" && words_at(step.at(1)?, 0)?.ends_with("no longer a favorite.") { return false }
+    }
+    true
+}
+
+test "the scene changes as in the Python version" { assert check_events(PYTHON_SCENE_EVENTS)? == SCENE_COUNT }
+
+test "poses change as in the Python version" { assert check_events(PYTHON_RIG_EVENTS)? == RIG_COUNT }
+
+test "the sky and the camera change as in the Python version" { assert check_events(PYTHON_LOOK_EVENTS)? == LOOK_COUNT }
+
+test "wrong input is refused as in the Python version" {
+    // Every row is an action with bad numbers and the message for the person.
+    let tables = read_tables()?
+    let rows = std.json.Value.parse(PYTHON_BAD_EVENTS)?
+    assert rows.len() == BAD_COUNT
+    for at in 0..rows.len() {
+        let row = rows.at(at)?
+        let items = tables.scenes[BASE_SCENE].clone()
+        let host = ScriptedHost { items: items.clone(), after: items.clone(), shown: items, models: catalog_of() }
+        let event = event_of(words_at(row, 0)?, real(row, 1)?, reals(row.at(2)?)?)
+        std.r#test.assert_eq_str("${row.encode()}", answer_to(mut host, mut DispatchState {}, event), words_at(row, 3)?)
+
+        // A refused event changes nothing.
+        std.r#test.assert_eq("steps of ${row.encode()}", host.steps.len(), 0)
+    }
+}

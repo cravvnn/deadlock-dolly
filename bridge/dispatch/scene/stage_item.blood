@@ -1,0 +1,58 @@
+namespace dolly_bridge
+
+/// ItemKind is what a placed object is.
+@derive(Copy, Eq)
+pub enum ItemKind {
+    /// Prop is a model that cannot be posed.
+    Prop,
+    /// Character is a model with bones that can be posed.
+    Character,
+    /// Light is a light.
+    Light,
+    /// Plume is a cloud of smoke or steam.
+    Plume,
+    /// FogVolume is a box or a ball of fog.
+    FogVolume,
+}
+
+/// StageItem is what the routes need to know about a placed object.
+@derive(Eq)
+pub struct StageItem {
+    /// uid is the identity of the object, or zero in an old shot.
+    pub uid: u32,
+    /// name is the name that the person sees, or empty.
+    pub name: str = "",
+    /// kind is what the object is.
+    pub kind: ItemKind = .Prop,
+    /// is_visible is true when the object is shown.
+    pub is_visible: bool = true,
+    /// rides_camera is true for a light that moves with the camera.
+    pub rides_camera: bool = false,
+    /// parent_uid is the identity of the object that holds this one, or zero.
+    pub parent_uid: u32 = 0,
+    /// position holds x, y and z.
+    pub position: [f64; 3] = [0.0, 0.0, 0.0],
+    /// angles holds pitch, yaw and roll.
+    pub angles: [f64; 3] = [0.0, 0.0, 0.0],
+}
+
+/// NO_ITEM is what Dolly says when an action needs an object and has none.
+priv const NO_ITEM: str = "Choose a placed object first"
+
+/// label_or returns the object's name, or `fallback` when it has none.
+pub fn StageItem.label_or(item: StageItem, fallback: str) -> str { if item.name.is_empty() { fallback.clone() } else { item.name.clone() } }
+
+/// item_in returns an index if it is in the scene.
+priv fn item_in(items: [StageItem], index: i64) -> Option<u64> { if index >= 0 && index.to_u64() < items.len() { .Some(index.to_u64()) } else { .None } }
+
+/// last_item returns the index of the newest object.
+priv fn last_item(items: [StageItem]) -> Option<u64> { item_in(items, items.len().to_i64() - 1) }
+
+/// need_item returns an index in the scene, or asks for an object.
+priv fn need_item(items: [StageItem], index: i64) -> u64 fails { BridgeError } { item_in(items, index) ?? { fail refused(NO_ITEM) } }
+
+/// index_of_uid returns the index of the object with an identity.
+priv fn index_of_uid(items: [StageItem], uid: u32) -> Option<u64> {
+    for at in 0..items.len() { if items[at].uid == uid { return .Some(at) } }
+    .None
+}

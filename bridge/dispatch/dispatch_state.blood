@@ -1,0 +1,75 @@
+namespace dolly_bridge
+
+/// Handling says what became of an event.
+@derive(Copy, Eq)
+pub enum Handling {
+    /// Handled means that Dolly did what the person asked for.
+    Handled,
+    /// Busy means that another task is running. The event stays in the queue for later.
+    Busy,
+    /// NotRouted means that no route knows the action.
+    NotRouted,
+}
+
+/// EditBatch says how the edits of several waiting events become undo steps.
+@derive(Eq)
+pub enum EditBatch {
+    /// Separate keeps the undo steps that each action chooses.
+    Separate,
+    /// Together makes all edits one undo step.
+    Together {
+        /// key names the step.
+        key: str,
+    },
+    /// Sorted makes one step of the drags and another one of the other edits.
+    Sorted {
+        /// drag names the step for drags.
+        drag: str,
+        /// once names the step for the other edits.
+        once: str,
+    },
+}
+
+/// batch_key returns the undo step of an edit that would choose `key` by itself.
+priv fn batch_key(batch: EditBatch, key: Option<str>) -> Option<str> {
+    match batch {
+        .Separate => key.clone(),
+        .Together { key: shared } => .Some(shared.clone()),
+        .Sorted { drag, once } => .Some(if key.is_some() { drag.clone() } else { once.clone() }),
+    }
+}
+
+/// FrozenBone is the pose of one bone in a frozen clip frame.
+@derive(Copy, Eq)
+pub struct FrozenBone {
+    /// key is the number of the bone.
+    pub key: u32,
+    /// angles holds pitch, yaw and roll.
+    pub angles: [f64; 3],
+}
+
+/// FrozenPose is a frozen clip frame of which the game has sent some bones.
+@derive(Eq)
+pub struct FrozenPose {
+    /// index is the place of the character in the scene.
+    pub index: u64,
+    /// uid is the character's identity.
+    pub uid: u32,
+    /// token tells this frame from others.
+    pub token: f64,
+    /// total is the number of bones to come.
+    pub total: u64,
+    /// bones lists the bones so far.
+    pub bones: Vec<FrozenBone> = [],
+}
+
+/// DispatchState is what the routes remember between events.
+@derive(Eq)
+pub struct DispatchState {
+    /// has_object_picker turns on the Object Picker, which the released app does not offer yet.
+    pub has_object_picker: bool = false,
+    /// batch says how the edits of waiting events become undo steps. Whoever hands over the events sets it.
+    pub batch: EditBatch = .Separate,
+    /// frozen is a clip frame that has not arrived completely.
+    pub frozen: Option<FrozenPose> = .None,
+}

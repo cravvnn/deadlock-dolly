@@ -1,0 +1,86 @@
+namespace dolly_bridge
+
+/// FLAG_VISIBLE marks an object that is shown.
+priv const FLAG_VISIBLE: u32 = 1
+/// FLAG_SHADOWS marks an object that casts shadows.
+priv const FLAG_SHADOWS: u32 = 2
+/// FLAG_PLAYERS marks an object that is part of the players' layer.
+priv const FLAG_PLAYERS: u32 = 4
+/// FLAG_PLUME marks a plume.
+priv const FLAG_PLUME: u32 = 128
+/// FLAG_IN_FOG marks a light that shows in fog.
+priv const FLAG_IN_FOG: u32 = 256
+/// FLAG_ON_CAMERA marks a light that moves with the camera.
+priv const FLAG_ON_CAMERA: u32 = 512
+/// FLAG_NATURAL marks a light that fades as real light does.
+priv const FLAG_NATURAL: u32 = 1024
+/// KNOWN_FLAGS holds every flag that the game may send. Dolly ignores the ones without a name here.
+priv const KNOWN_FLAGS: u32 = 2047
+
+/// has_flag reports whether a flag is set.
+priv fn has_flag(flags: u32, wanted: u32) -> bool { flags & wanted != 0 }
+
+/// sent_flags reads the flags of an event.
+priv fn sent_flags(event: EditorEvent) -> u32 fails { BridgeError } {
+    let raw = scene_values(event, 1)?[0]
+    need_whole(raw, 0, KNOWN_FLAGS.to_i64(), "Unknown scene sandbox flags")?.to_u32()
+}
+
+/// flags_for turns the game's flags into the switches of an object, and refuses flags that the object cannot have.
+priv fn flags_for(flags: u32, kind: Option<ItemKind>) -> ItemFlags fails { BridgeError } {
+    // Only some objects have the last flags.
+    let is_light = kind == .Some(.Light)
+    if !is_light && has_flag(flags, FLAG_IN_FOG | FLAG_ON_CAMERA | FLAG_NATURAL) {
+        fail refused("Only a light supports fog, camera-mount, or falloff flags")
+    }
+    if has_flag(flags, FLAG_PLUME) && kind != .Some(.Plume) { fail refused("Unknown scene sandbox flags") }
+
+    // Everything else applies to every object.
+    let light = LightFlags {
+        is_in_fog: has_flag(flags, FLAG_IN_FOG), rides_camera: has_flag(flags, FLAG_ON_CAMERA), fades_naturally: has_flag(flags, FLAG_NATURAL),
+    }
+    ItemFlags {
+        is_visible: has_flag(flags, FLAG_VISIBLE), has_shadows: has_flag(flags, FLAG_SHADOWS), is_with_players: has_flag(flags, FLAG_PLAYERS),
+        light: if is_light { .Some(light) } else { .None },
+    }
+}
+
+/// set_item_flags sets the switches of an object. A light that gets on or off the camera stays where it is in the world.
+priv fn set_item_flags<H: EditorHost>(mut host: H, state: DispatchState, event: EditorEvent) fails { BridgeError } {
+    // Check the flags before the object.
+    let sent = sent_flags(event)?
+    let index = scene_index(event)?
+    let items = host.stage_items()
+    let flags = flags_for(sent, kind_of(items, index))?
+    let at = need_item(items, index)?
+
+    // Converting the place of a light needs the live camera. Without one, only the switches change.
+    let shown = host.shown_item(at)
+    let is_remounted = if flags.light is .Some(light) { light.rides_camera != shown.rides_camera } else { false }
+    let camera: Option<CameraView> = if is_remounted { live_camera(host.camera_reports()) } else { .None }
+    if camera is .Some(view_now) {
+        host.edit_scene(.Remount { index: at, flags, camera: view_now })?
+    } else {
+        host.edit_scene(.SetFlags { index: at, flags, is_keyed: shown.is_visible != flags.is_visible })?
+    }
+    let key = item_key(host.stage_items(), at, "flags")
+    finish_scene(mut host, state, .None, key)
+}
+
+/// camera_from returns the first six numbers of a pose as a camera, or nothing when they are not usable.
+priv fn camera_from(pose: [f64]) -> Option<CameraView> {
+    if pose.len() < 6 || !all_finite(pose[0..6]) { return .None }
+    .Some(CameraView { position: triple_at(pose, 0), angles: triple_at(pose, 3) })
+}
+
+/// live_camera returns where the camera is now, from the first report that knows it.
+/// Before Dolly moves the camera, its own pose is all zeros. Then the pose of the game counts.
+pub fn live_camera(reports: [CameraReport]) -> Option<CameraView> {
+    for report in reports {
+        let is_unset = !report.original.is_empty() && report.applied.len() >= 6 && all_rest(report.applied[0..6])
+        let applied: Option<CameraView> = if is_unset { .None } else { camera_from(report.applied) }
+        let found = applied ?? (camera_from(report.original) ?? (camera_from(report.pose) ?? { continue }))
+        return .Some(found)
+    }
+    .None
+}

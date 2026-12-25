@@ -1,0 +1,34 @@
+namespace dolly_bridge
+
+/// EditorTask is work that takes a while. The host does it in the background and then calls `finish_task`.
+@derive(Eq)
+pub enum EditorTask {
+    /// FocusCamera moves the paused camera in front of an object.
+    FocusCamera {
+        /// position is the place of the object.
+        position: [f64; 3],
+        /// angles holds the pitch, yaw and roll of the object.
+        angles: [f64; 3],
+        /// label is what Dolly calls the object.
+        label: str,
+    },
+    /// SaveFramingGuide stores in the settings whether the framing guide is on.
+    SaveFramingGuide {
+        /// guide is the guide to show after that.
+        guide: FramingGuide,
+    },
+}
+
+/// finish_task shows the result of a task that has succeeded.
+pub fn finish_task<H: EditorHost>(mut host: H, task: EditorTask) {
+    match task {
+        .FocusCamera { label, .. } => tell(mut host, "Camera focused on $label."),
+        .SaveFramingGuide { guide } => show_guide(mut host, guide),
+    }
+}
+
+/// tell shows a message and sends the new state to the game.
+priv fn tell<H: EditorHost>(mut host: H, message: str) {
+    host.show_message(message)
+    host.publish_editor()
+}

@@ -1,0 +1,52 @@
+namespace dolly_bridge
+
+/// message_of returns why something failed, or empty text.
+priv fn message_of<T>(result: Result<T, BridgeError>) -> str { if result is .Err(error) { error.message.clone() } else { "" } }
+
+/// prop_event returns an event with a pose.
+priv fn prop_event(value: f64, pose: [f64]) -> EditorEvent { event_of("scene_sandbox_place_prop", value, pose) }
+
+test "numbers stay in their limits" {
+    // The limits themselves are fine.
+    assert need_number(1.0, 0.0, 1.0, "no")? == 1.0 && need_number(0.0, 0.0, 1.0, "no")? == 0.0
+    assert message_of(try need_number(1.5, 0.0, 1.0, "no")) == "no" && message_of(try need_number(-0.1, 0.0, 1.0, "no")) == "no"
+    assert message_of(try need_number(std.f64.NAN, 0.0, 1.0, "no")) == "no" && message_of(try need_number(std.f64.INFINITY, 0.0, std.f64.INFINITY, "no")) == "no"
+
+    // A whole number has no fraction, and a switch is 0 or 1.
+    assert need_whole(-2.0, -2, 3, "no")? == -2 && message_of(try need_whole(1.5, 0, 3, "no")) == "no" && message_of(try need_whole(4.0, 0, 3, "no")) == "no"
+    assert need_switch(1.0, "no")? && !need_switch(0.0, "no")? && message_of(try need_switch(0.5, "no")) == "no"
+}
+
+test "an event gives its numbers" {
+    // The number of an object can be far outside of the scene.
+    let none: Vec<f64> = []
+    assert scene_index(prop_event(-3.0, none))? == -3 && scene_index(prop_event(1.0e300, none))? == 9000000000000000
+    assert message_of(try scene_index(prop_event(0.5, none))) == "Scene sandbox object selection is invalid"
+
+    // Only the wanted numbers must be there and finite.
+    let event = prop_event(0.0, [1.0, 2.0, 3.0, std.f64.NAN])
+    assert scene_values(event, 2)? == [1.0, 2.0] && scene_point(event)? == .Some([1.0, 2.0, 3.0]) && scene_point(prop_event(0.0, [1.0, 2.0]))? == .None
+    assert message_of(try scene_values(event, 4)) == "Scene sandbox value is invalid" && message_of(try scene_values(event, 5)) == "Scene sandbox value is missing"
+    assert message_of(try scene_point(prop_event(0.0, [1.0, std.f64.NAN, 3.0]))) == "Scene sandbox placement point is invalid"
+}
+
+test "a direction is the nearest one" {
+    // Half a turn keeps its side only after an even number of turns.
+    let cases: Vec<(f64, f64)> = [
+        (190.0, -170.0), (-190.0, 170.0), (180.0, 180.0), (540.0, -180.0), (-540.0, 180.0), (900.0, 180.0), (360.0, 0.0), (0.25, 0.25),
+    ]
+    for (sent, wanted) in cases { assert drop_yaw(prop_event(0.0, [0.0, 0.0, 0.0, 0.0, sent])) == .Some(wanted) }
+
+    // The game sends zero when it has no direction.
+    assert drop_yaw(prop_event(0.0, [0.0, 0.0, 0.0, 0.0, 0.0])) == .None && drop_yaw(prop_event(0.0, [0.0, 0.0, 0.0, 9.0])) == .None
+    assert drop_yaw(prop_event(0.0, [0.0, 0.0, 0.0, 0.0, std.f64.NAN])) == .None
+}
+
+test "an attachment is one number" {
+    // The object, the operation, the character and the bone follow each other from the low end.
+    assert read_attach_request(5.0)? == .Detach { index: 5 }
+    let socket = 7.0 + 64.0 + 2.0 * 4096.0 + 262144.0
+    assert read_attach_request(socket)? == .Attach { index: 7, parent: 2, bone: "hand_L" }
+    let bone = 7.0 + 64.0 + 2.0 * 4096.0 + 262144.0 * 2882343476.0
+    assert read_attach_request(bone)? == .Attach { index: 7, parent: 2, bone: "abcd1234" }
+}

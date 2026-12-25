@@ -1,0 +1,156 @@
+namespace dolly_bridge
+
+/// THE_CHARACTER is what Dolly calls a character without a name.
+priv const THE_CHARACTER: str = "the character"
+
+/// route_rig handles the actions that pose a character. It returns false for other actions.
+priv fn route_rig<H: EditorHost>(mut host: H, mut state: DispatchState, action: str, event: EditorEvent) -> bool fails { BridgeError } {
+    match action {
+        "scene_sandbox_rig_control" => set_rig_control(mut host, state, event)?,
+        "scene_sandbox_rig_bone" => set_rig_bone(mut host, state, event)?,
+        "scene_sandbox_rig_reset" => reset_rig(mut host, state, event)?,
+        "scene_sandbox_rig_preset" => use_rig_preset(mut host, state, event)?,
+        "scene_sandbox_rig_clip" => set_rig_clip(mut host, state, event)?,
+        "scene_sandbox_rig_freeze" => freeze_rig(mut host, mut state, event)?,
+        "scene_sandbox_rig_cloth" => set_rig_cloth(mut host, state, event)?,
+        "scene_sandbox_rig_detail" => set_rig_detail(mut host, state, event)?,
+        "scene_sandbox_rig_ik" => set_rig_limb(mut host, state, event)?,
+        "scene_sandbox_rig_mesh_groups" => set_rig_meshes(mut host, state, event)?,
+        "scene_sandbox_rig_mirror" => mirror_rig(mut host, state, event)?,
+        "scene_sandbox_rig_pose_lib" => use_pose_library(mut host, state, event)?,
+        _ => return false,
+    }
+    true
+}
+
+/// RigTarget is the object whose pose changes.
+@derive(Eq)
+priv struct RigTarget {
+    /// index is its place in the scene.
+    index: u64,
+    /// uid is its identity.
+    uid: u32,
+    /// label is what Dolly calls it.
+    label: str,
+    /// is_character is true when it can be posed.
+    is_character: bool,
+}
+
+/// rig_target finds the object with a number.
+priv fn rig_target<H: EditorHost>(host: H, index: i64) -> RigTarget fails { BridgeError } {
+    let items = host.stage_items()
+    let at = need_item(items, index)?
+    RigTarget { index: at, uid: items[at].uid, label: items[at].label_or(THE_CHARACTER), is_character: items[at].kind == .Character }
+}
+
+/// rig_character finds the character with a number.
+priv fn rig_character<H: EditorHost>(host: H, index: i64) -> RigTarget fails { BridgeError } {
+    let target = rig_target(host, index)?
+    if !target.is_character { fail refused("Only a placed character can be posed") }
+    target
+}
+
+/// rig_key names the undo step for one part of a pose.
+priv fn rig_key(target: RigTarget, part: str) -> Option<str> { .Some("sandbox:rig:$part:${target.uid}") }
+
+/// bone_key returns the number of a bone.
+priv fn bone_key(value: f64) -> u32 fails { BridgeError } {
+    if !is_whole_in(value, BONE_BIT.to_f64(), 4294967295.0) { fail refused("Choose a bone from the list") }
+    value.to_u32()
+}
+
+/// commit_rig changes a pose and ends the edit.
+priv fn commit_rig<H: EditorHost>(
+    mut host: H, state: DispatchState, target: RigTarget, edit: RigEdit, message: Option<str>, key: Option<str>,
+) fails { BridgeError } {
+    host.edit_rig(target.index, edit)?
+    finish_scene(mut host, state, message, key)
+}
+
+/// set_rig_control moves a slider of the pose.
+priv fn set_rig_control<H: EditorHost>(mut host: H, state: DispatchState, event: EditorEvent) fails { BridgeError } {
+    // Check the slider before the character.
+    let values = scene_values(event, 2)?
+    let last = RIG_CONTROLS.len().to_i64() - 1
+    let control = RIG_CONTROLS[need_whole(values[0], 0, last, "Choose a pose control")?.to_u64()]
+    let target = rig_target(host, scene_index(event)?)?
+    commit_rig(mut host, state, target, .SetControl { control: control.clone(), degrees: values[1] }, .None, rig_key(target, control))?
+}
+
+/// set_rig_bone turns one bone.
+priv fn set_rig_bone<H: EditorHost>(mut host: H, state: DispatchState, event: EditorEvent) fails { BridgeError } {
+    let values = scene_values(event, 4)?
+    let bone = FrozenBone { key: bone_key(values[0])?, angles: triple_at(values, 1) }
+    let target = rig_target(host, scene_index(event)?)?
+    commit_rig(mut host, state, target, .SetBone { bone }, .None, rig_key(target, bone_text(bone.key)))?
+}
+
+/// reset_rig puts one bone back, or the whole pose if the number of the bone is zero.
+priv fn reset_rig<H: EditorHost>(mut host: H, state: DispatchState, event: EditorEvent) fails { BridgeError } {
+    // Check the bone before the character.
+    let value = scene_values(event, 1)?[0]
+    let key = if value == 0.0 { 0 } else { bone_key(value)? }
+    let target = rig_target(host, scene_index(event)?)?
+
+    // Each reset is its own undo step.
+    let edit: RigEdit = if key == 0 { .ResetPose } else { .ResetBone { key } }
+    let message = if key == 0 { "Reset the pose of ${target.label}." } else { "Reset one bone of ${target.label}." }
+    commit_rig(mut host, state, target, edit, .Some(message), .None)?
+}
+
+/// use_rig_preset selects whether a character shows its pose.
+priv fn use_rig_preset<H: EditorHost>(mut host: H, state: DispatchState, event: EditorEvent) fails { BridgeError } {
+    let is_posed = need_whole(scene_values(event, 1)?[0], 0, 1, "Choose Posed or Bind")? == 1
+    let target = rig_target(host, scene_index(event)?)?
+    let message = if is_posed { "${target.label} shows its pose." } else { "${target.label} previews its bind pose; the pose is kept." }
+    commit_rig(mut host, state, target, .UsePreset { preset: if is_posed { .Posed } else { .Bind } }, .Some(message), .None)?
+}
+
+/// set_rig_meshes chooses which parts of the model are visible.
+priv fn set_rig_meshes<H: EditorHost>(mut host: H, state: DispatchState, event: EditorEvent) fails { BridgeError } {
+    // The mask arrives in two halves.
+    let index = scene_index(event)?
+    let values = scene_values(event, 7)?
+    let is_reset = values[0] == 1.0
+    let are_words = is_whole_in(values[1], 0.0, 4294967295.0) && is_whole_in(values[2], 0.0, 4294967295.0)
+    if !is_switch(values[0]) || !all_rest(values[3..7]) || !are_words || is_reset && !all_rest(values[1..3]) {
+        fail refused("The bodygroup settings are invalid")
+    }
+    let target = rig_target(host, index)?
+
+    // The same parts need no undo step.
+    let edit: RigEdit = .SetMeshes { mask: if is_reset { .None } else { .Some(values[1].to_u64() | values[2].to_u64() << 32) } }
+    if !host.preview_rig(target.index, edit)?.is_changed { return }
+    commit_rig(mut host, state, target, edit, if is_reset { .Some("Reset the bodygroups of ${target.label}.") } else { .None }, .None)?
+}
+
+/// mirror_rig swaps left and right.
+priv fn mirror_rig<H: EditorHost>(mut host: H, state: DispatchState, event: EditorEvent) fails { BridgeError } {
+    if !all_rest(scene_values(event, 7)?) { fail refused("The mirror request is invalid") }
+    let target = rig_character(host, scene_index(event)?)?
+    if !host.preview_rig(target.index, .Mirror)?.is_changed { return }
+    commit_rig(mut host, state, target, .Mirror, .Some("Mirrored the pose of ${target.label}."), .None)?
+}
+
+/// use_pose_library applies a pose of the Pose Library, saves one or removes one.
+priv fn use_pose_library<H: EditorHost>(mut host: H, state: DispatchState, event: EditorEvent) fails { BridgeError } {
+    // Read the request: 0 applies, 1 saves and 2 removes.
+    let values = scene_values(event, 7)?
+    let is_valid = is_whole_in(values[0], 0.0, 2.0) && is_whole_in(values[1], 0.0, 65535.0) && all_rest(values[2..7])
+    if !is_valid || values[0] == 1.0 && values[1] != 0.0 { fail refused("The Pose Library request is invalid") }
+    let id = values[1].to_u32()
+    let target = rig_character(host, scene_index(event)?)?
+
+    // Only applying a pose changes the shot.
+    if values[0] == 0.0 {
+        let name = host.library_pose(id)?
+        return commit_rig(mut host, state, target, .UseLibraryPose { id }, .Some("Applied '$name' to ${target.label}."), .None)?
+    }
+    if values[0] == 2.0 {
+        let name = host.remove_library_pose(id)?
+        tell(mut host, "Removed '$name' from Pose Library.")
+        return
+    }
+    let saved = host.save_library_pose(target.index, "${target.label} Pose")?
+    tell(mut host, if saved is .Some(name) { "Saved '$name' to Pose Library." } else { "Pose ${target.label} first before saving to the library." })
+}
