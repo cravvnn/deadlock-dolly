@@ -21391,7 +21391,7 @@
       "path": "docs/CHANGELOG.md",
       "category": "metadata/configuration/documentation input",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "1222056bb7c15780f9bcb67a9927e31f9a9415b6efd978fd552fb5d236933aeb"
+      "sha256": "d1c7cc444e3aa2d033e7b492533c6ac46b5aea6f2e0ca2071ea2a0217cbc0e45"
     },
     {
       "path": "docs/DEFINITIONS.md",
