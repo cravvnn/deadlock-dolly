@@ -1,0 +1,74 @@
+namespace dolly_ui.pages.tools
+
+test "moment and render history formatting match studio_tools_page.py" {
+    let moment = MomentRecord {
+        demo_path: "/replays/match_77.dem",
+        hero: "Abrams",
+        kind: "Kill",
+        label: "Triple kill",
+        tick: 4200,
+        match_id: "77",
+    }
+    let mrow = format_moment_row(moment)
+    assert mrow.demo == "match_77.dem" && mrow.hero == "Abrams" && mrow.event_text == "Kill · Triple kill" && mrow.tick_text == "4200"
+    let mdet = format_moment_detail(.Some(moment))
+    assert mdet.meta == "Triple kill · Match 77"
+    assert format_moment_detail(.None).demo == "None selected"
+
+    let take = RenderTakeRecord {
+        output_path: "/exports/take_1.mp4",
+        fps: 60.0,
+        codec: "prores",
+        width: 2560,
+        height: 1440,
+        passes: ["Depth", "Players"],
+    }
+    let trow = format_take_row(take)
+    assert trow.file == "take_1.mp4" && trow.fps_text == "60 fps" && trow.codec == "prores" && trow.size_text == "2560×1440"
+    let tdet = format_take_detail(.Some(take))
+    assert tdet.format == "60 fps · prores · 2560×1440" && tdet.passes == "Depth, Players"
+    assert format_take_detail(.None).file == "None selected"
+}
+
+test "studio launchers gate execution by readiness state" {
+    let page = ToolsPage.new()
+    assert page.ready_tool_count() == 12
+    assert page.dispatch(.LaunchTool(.Blender)) == .RunTool(.Blender)
+    assert page.dispatch(.LaunchTool(.Usd)) == .RunTool(.Usd)
+    assert page.dispatch(.LaunchTool(.AfterEffects)) == .RunTool(.AfterEffects)
+    assert page.dispatch(.LaunchTool(.FaceCapture)) == .RunTool(.FaceCapture)
+    assert page.dispatch(.LaunchTool(.SoundBrowser)) == .RunTool(.SoundBrowser)
+    assert page.dispatch(.LaunchTool(.Collab)) == .RunTool(.Collab)
+
+    page.set_tool_readiness(.Collab, .NeedsSession)
+    assert page.ready_tool_count() == 11
+    assert page.dispatch(.LaunchTool(.Collab)) == .None && page.last_error == "Open a Replay or Stage session first"
+
+    page.set_tool_readiness(.Blender, .MissingDependency("Blender 4.2+ not found"))
+    assert page.dispatch(.LaunchTool(.Blender)) == .None && page.last_error == "Blender 4.2+ not found"
+}
+
+test "mode switching, bounded lists, and selection actions work" {
+    let page = ToolsPage.new()
+    let _ = page.dispatch(.SetMode(.History))
+    assert page.mode == .History && page.mode.key() == "history"
+    page.set_indexing(true, .Some("Indexing 3/10..."))
+    assert page.index_button_label() == "Cancel Index" && page.moment_status == "Indexing 3/10..."
+
+    let many_moments: Vec<MomentRecord> = [
+        MomentRecord { demo_path: "m$i.dem", hero: "Vindicta", kind: "Kill", tick: i.to_i64() }
+        for i in 0..95u64
+    ]
+    page.set_moments(many_moments)
+    assert page.moments.len() == MAX_MOMENT_ROWS && page.selected_moment == .Some(0)
+    assert page.dispatch(.JumpToSelectedMoment) == .JumpToMoment(0)
+
+    let many_takes: Vec<RenderTakeRecord> = [
+        RenderTakeRecord { output_path: "t$i.mp4" }
+        for i in 0..25u64
+    ]
+    page.set_history(many_takes)
+    assert page.history.len() == MAX_HISTORY_ROWS && page.selected_take == .Some(0)
+    assert page.dispatch(.RecallSelectedTake) == .RecallRenderTake(0)
+    assert page.dispatch(.RevealSelectedTake) == .RevealRenderTake(0)
+}

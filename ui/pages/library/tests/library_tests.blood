@@ -1,0 +1,115 @@
+namespace dolly_ui.pages.library
+
+/// sample_entries returns three replays that exercise sorting, filtering, and badges.
+priv fn sample_entries() -> Vec<ReplayEntry> {
+    [
+        ReplayEntry {
+            path: "/replays/beta.dem",
+            name: "Beta.dem",
+            size_bytes: 2048,
+            modified_ns: 200,
+            modified_label: "Yesterday",
+            workspace: "2 shots",
+        },
+        ReplayEntry {
+            path: "/replays/alpha_a.dem",
+            name: "alpha.dem",
+            size_bytes: 4096,
+            modified_ns: 300,
+            modified_label: "Today",
+            needs_repair: true,
+        },
+        ReplayEntry {
+            path: "/replays/alpha_b.dem",
+            name: "Alpha.dem",
+            size_bytes: 4096,
+            modified_ns: 100,
+            modified_label: "Last week",
+            is_missing: true,
+            is_live: true,
+        },
+    ]
+}
+
+test "sort order and tie breaking match dolly/replays.py" {
+    let entries = sample_entries()
+    assert sorted_replay_indices(entries, "modified_desc") == [1, 0, 2]
+    assert sorted_replay_indices(entries, "Modified ↑") == [2, 0, 1]
+    assert sorted_replay_indices(entries, "name_asc") == [1, 2, 0]
+    assert sorted_replay_indices(entries, "Name ↓") == [0, 2, 1]
+    assert sorted_replay_indices(entries, "size_asc") == [0, 1, 2]
+    assert sorted_replay_indices(entries, "size_desc") == [2, 1, 0]
+    assert replay_sort_label("unknown") == DEFAULT_REPLAY_SORT
+    assert replay_sort_id("Size ↑") == .Some("size_asc")
+    assert replay_sort_id("Nope") == .None
+}
+
+test "same_replay_name matches Python basename and quote rules" {
+    assert same_replay_name("C:\\replays\\Match_42.DEM", "\"/tmp/match_42\"")
+    assert same_replay_name("/replays/Match_42.dem", "'match_42.dem'")
+    assert !same_replay_name("/replays/match_42.dem", "match_42\n.dem")
+    assert !same_replay_name("/replays/.dem", ".dem")
+    assert !same_replay_name("/replays/match_42.dem", "match_99")
+}
+
+test "filtering, badges, selection, open, and delete mutations work" {
+    let page = LibraryPage.new()
+    page.set_entries(sample_entries())
+    let _ = page.dispatch(.SelectReplay("/replays/beta.dem"))
+    assert page.selected_replay_text() == "beta.dem"
+
+    // Filter matches workspace text and badge captions.
+    let _ = page.dispatch(.SetSearch("repair"))
+    let repaired = page.rows()
+    assert repaired.len() == 1 && repaired[0].badges == [.RepairNeeded]
+
+    // Badges include Selected and Workspace on the selected entry.
+    let _ = page.dispatch(.SetSearch("2 shots"))
+    let ws = page.rows()
+    assert ws.len() == 1 && ws[0].is_selected && ws[0].badges == [.Selected, .Workspace]
+
+    // Open and delete clear the selected path cleanly.
+    assert page.dispatch(.OpenSelected) == .OpenReplay("/replays/beta.dem")
+    assert page.dispatch(.DeleteReplay("/replays/beta.dem")) == .DeleteReplayFile("/replays/beta.dem")
+    assert page.demo_path == "" && page.selected_replay_text() == EMPTY_SELECTED_LABEL
+    assert page.dispatch(.OpenSelected) == .None && page.last_error != ""
+}
+
+test "mode switching, stage driver note, and startup locks behave properly" {
+    let page = LibraryPage.new()
+    let _ = page.dispatch(.SetMode(.Stage))
+    assert page.mode == .Stage && page.mode.page_title() == STAGE_TITLE && page.is_stage_driver_note_visible()
+    assert !page.is_start_enabled() && page.dispatch(.StartSession) == .None
+    assert page.last_error == STAGE_DRIVER_NOTE
+
+    // Switching to Native unlocks Stage launch.
+    let _ = page.dispatch(.SetDriver(NATIVE_DRIVER))
+    let _ = page.dispatch(.SetStageMap("Midtown"))
+    assert !page.is_stage_driver_note_visible() && page.stage_map == "dl_midtown" && page.stage_map_label() == "Midtown"
+    assert page.is_start_enabled()
+    let cmd = page.dispatch(.StartSession)
+    assert cmd == .StartEditingSession { mode: .Stage, stage_map: "dl_midtown", demo_path: "" }
+    assert !page.is_mode_enabled() && page.is_cancel_enabled()
+
+    // While starting, mode and map changes are refused.
+    assert page.dispatch(.SetMode(.Replay)) == .None && page.mode == .Stage && page.last_error != ""
+    assert page.dispatch(.SetStageMap("Hideout")) == .None && page.stage_map == "dl_midtown"
+    assert page.dispatch(.CancelStartup) == .CancelStartup && page.is_mode_enabled()
+}
+
+test "seasonal map view, workspace strip overflow, and table row fitting work" {
+    let page = LibraryPage.new()
+    assert !page.seasonal_map_view().is_button_visible
+    assert page.dispatch(.SetClassicMap(true)) == .SaveClassicMap(true)
+    assert page.seasonal_map_view().status_text == SEASONAL_DEFAULT_STATUS
+    assert page.seasonal_map_view().button_label == SEASONAL_DEFAULT_BUTTON
+    page.seasonal_cache_ready = true
+    assert page.seasonal_map_view().status_text == SEASONAL_READY_STATUS
+    assert page.seasonal_map_view().button_label == SEASONAL_READY_BUTTON
+
+    page.set_workspace("3 shots", ["a.json", "b.json", "c.json", "d.json", "e.json"])
+    let strip = page.workspace_strip()
+    assert strip.is_visible && strip.visible_shots.len() == 3 && strip.overflow_count == 2 && strip.overflow_label == "+2"
+    assert page.fit_table_rows(-100, 30) == TABLE_MIN_ROWS
+    assert page.fit_table_rows(500, 30) == TABLE_ROWS
+}

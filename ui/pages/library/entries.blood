@@ -1,0 +1,213 @@
+namespace dolly_ui.pages.library
+
+/// ReplayBadge marks a status or origin tag displayed next to a replay row.
+@derive(Copy, Eq)
+pub enum ReplayBadge {
+    /// Selected marks the currently chosen replay file.
+    Selected,
+    /// Workspace marks a replay with saved shots or bookmarks.
+    Workspace,
+    /// Missing marks a replay whose file is no longer on disk.
+    Missing,
+    /// RepairNeeded marks a replay flagged for header or stream repair.
+    RepairNeeded,
+    /// Live marks the replay currently streaming in game.
+    Live,
+}
+
+/// label returns the short badge caption shown in the table.
+pub fn ReplayBadge.label(badge: ReplayBadge) -> str {
+    match badge {
+        .Selected => "Selected",
+        .Workspace => "Workspace",
+        .Missing => "Missing",
+        .RepairNeeded => "Repair needed",
+        .Live => "Live",
+    }
+}
+
+/// ReplayEntry holds metadata for a discovered replay file or shot reference.
+@derive(Eq)
+pub struct ReplayEntry {
+    /// path is the full filesystem path to the .dem file.
+    pub path: str,
+    /// name is the display name shown in the Replay column.
+    pub name: str,
+    /// size_bytes is the file size in bytes.
+    pub size_bytes: u64,
+    /// modified_ns is the modification timestamp in nanoseconds.
+    pub modified_ns: i64,
+    /// modified_label is the pre-formatted modification text for display.
+    pub modified_label: str = "",
+    /// workspace is the workspace summary text for this replay.
+    pub workspace: str = "",
+    /// is_missing indicates the file could not be found on disk.
+    pub is_missing: bool = false,
+    /// needs_repair indicates the replay header or stream needs repair.
+    pub needs_repair: bool = false,
+    /// is_live indicates the replay is active in a running session.
+    pub is_live: bool = false,
+}
+
+/// ReplayRow is the projected table row for a replay entry after filtering and badge derivation.
+@derive(Eq)
+pub struct ReplayRow {
+    /// source_index is the index in the caller's entry slice.
+    pub source_index: u64,
+    /// path is the full replay path.
+    pub path: str,
+    /// name is the display name.
+    pub name: str,
+    /// size_text is the formatted size cell.
+    pub size_text: str,
+    /// modified_text is the formatted modified cell.
+    pub modified_text: str,
+    /// workspace_text is the workspace summary cell.
+    pub workspace_text: str,
+    /// badges lists derived row badges in priority order.
+    pub badges: Vec<ReplayBadge>,
+    /// is_selected reports whether this row matches the currently selected replay.
+    pub is_selected: bool,
+}
+
+/// replay_sort_label returns the display label for a sort id, defaulting to DEFAULT_REPLAY_SORT.
+pub fn replay_sort_label(sort_id: str) -> str {
+    for spec in REPLAY_SORTS {
+        if spec.id == sort_id { return spec.label.clone() }
+    }
+    DEFAULT_REPLAY_SORT
+}
+
+/// replay_sort_id returns the persistent sort id for a display label, or none if unknown.
+pub fn replay_sort_id(label: str) -> Option<str> {
+    for spec in REPLAY_SORTS {
+        if spec.label == label { return .Some(spec.id.clone()) }
+    }
+    .None
+}
+
+/// sort_field_and_desc maps a sort label or id to its (field, descending) rule.
+priv fn sort_field_and_desc(sort: str) -> (u8, bool) {
+    match sort {
+        "Name ↑" | "name_asc" => (0, false),
+        "Name ↓" | "name_desc" => (0, true),
+        "Size ↑" | "size_asc" => (1, false),
+        "Size ↓" | "size_desc" => (1, true),
+        "Modified ↑" | "modified_asc" => (2, false),
+        _ => (2, true),
+    }
+}
+
+/// entry_less compares two replay entries by the active sort key with case-insensitive tie-breakers.
+priv fn entry_less(left: ReplayEntry, right: ReplayEntry, field: u8, descending: bool) -> bool {
+    // Compare the primary field first.
+    let cmp: i64 = match field {
+        0 => compare_str(std.text.lower(left.name), std.text.lower(right.name)),
+        1 => if left.size_bytes < right.size_bytes { -1 } else if left.size_bytes > right.size_bytes { 1 } else { 0 },
+        _ => if left.modified_ns < right.modified_ns { -1 } else if left.modified_ns > right.modified_ns { 1 } else { 0 },
+    }
+
+    // Break ties by lowercased name and then lowercased path, matching dolly/replays.py.
+    let final_cmp = if cmp != 0 { cmp } else {
+        let name_cmp = compare_str(std.text.lower(left.name), std.text.lower(right.name))
+        if name_cmp != 0 { name_cmp } else { compare_str(std.text.lower(left.path), std.text.lower(right.path)) }
+    }
+    if descending { final_cmp > 0 } else { final_cmp < 0 }
+}
+
+/// compare_str compares two strings lexicographically by byte order.
+priv fn compare_str(a: str, b: str) -> i64 {
+    let limit = std.num.min(a.len(), b.len())
+    for at in 0..limit {
+        let ab = a.byte(at)
+        let bb = b.byte(at)
+        if ab < bb { return -1 }
+        if ab > bb { return 1 }
+    }
+    if a.len() < b.len() { -1 } else if a.len() > b.len() { 1 } else { 0 }
+}
+
+/// sorted_replay_indices returns indices sorted according to sort, preserving stability on exact ties.
+pub fn sorted_replay_indices(entries: [ReplayEntry], sort: str) -> Vec<u64> {
+    let (field, descending) = sort_field_and_desc(sort)
+    let order: Vec<u64> = [at for at in 0..entries.len()]
+
+    // Insertion sort preserves relative order for equal keys and stays fast for replay folders.
+    for i in 1..order.len() {
+        let key_idx = order[i]
+        let j = i
+        while j > 0 && entry_less(entries[key_idx], entries[order[j - 1]], field, descending) {
+            order[j] = order[j - 1]
+            j -= 1
+        }
+        order[j] = key_idx
+    }
+    order
+}
+
+/// entry_matches_query reports whether entry matches the search query across name, path, workspace, and badges.
+pub fn entry_matches_query(entry: ReplayEntry, query: str) -> bool {
+    // Match the folded query against name, path, workspace, and active badge text.
+    let needle = dolly_ui.pages.trim_lower(query)
+    if needle == "" { return true }
+    if std.text.lower(entry.name).contains(needle) { return true }
+    if std.text.lower(entry.path).contains(needle) { return true }
+    if std.text.lower(entry.workspace).contains(needle) { return true }
+    if entry.is_missing && "missing".contains(needle) { return true }
+    if entry.needs_repair && "repair needed".contains(needle) { return true }
+    entry.is_live && "live".contains(needle)
+}
+
+/// entry_badges computes the badges for a replay entry.
+pub fn entry_badges(entry: ReplayEntry, is_selected: bool) -> Vec<ReplayBadge> {
+    // Collect active badges in table priority order.
+    let badges: Vec<ReplayBadge> = []
+    if is_selected { badges.push(.Selected) }
+    if entry.is_live { badges.push(.Live) }
+    if entry.is_missing { badges.push(.Missing) }
+    if entry.needs_repair { badges.push(.RepairNeeded) }
+    if !dolly_ui.pages.is_blank(entry.workspace) { badges.push(.Workspace) }
+    badges
+}
+
+/// filter_and_sort_replays filters entries by query, sorts them by sort, and projects table rows.
+pub fn filter_and_sort_replays(entries: [ReplayEntry], query: str, sort: str, selected_path: str) -> Vec<ReplayRow> {
+    let order = sorted_replay_indices(entries, sort)
+    let rows: Vec<ReplayRow> = []
+    for idx in order {
+        let entry = entries[idx]
+        if !entry_matches_query(entry, query) { continue }
+        let is_selected = selected_path != "" && entry.path == selected_path
+        rows.push(ReplayRow {
+            source_index: idx,
+            path: entry.path.clone(),
+            name: entry.name.clone(),
+            size_text: dolly_ui.pages.format_bytes(entry.size_bytes),
+            modified_text: entry.modified_label.clone(),
+            workspace_text: entry.workspace.clone(),
+            badges: entry_badges(entry, is_selected),
+            is_selected,
+        })
+    }
+    rows
+}
+
+/// same_replay_name checks whether a reported demo name matches the selected .dem file, matching dolly/replays.py.
+pub fn same_replay_name(selected: str, reported: str) -> bool {
+    // Reject control bytes and require a non-empty .dem filename for the selected path.
+    if dolly_ui.pages.path_has_control(reported) { return false }
+    let expected = std.text.lower(dolly_ui.pages.path_basename(selected))
+    if !expected.ends_with(".dem") || expected.len() <= 4 { return false }
+
+    // Unwrap matching outer quotes on the reported name and compare its basename with or without .dem.
+    let trimmed = std.text.trim(reported)
+    let unwrapped = if trimmed.len() >= 2 {
+        let first = trimmed.byte(0)
+        let last = trimmed.byte(trimmed.len() - 1)
+        if (first == '"' || first == '\'') && last == first { trimmed[1..trimmed.len() - 1].clone() } else { trimmed.clone() }
+    } else {
+        trimmed.clone()
+    }
+    let actual = std.text.lower(dolly_ui.pages.path_basename(unwrapped))
+    actual == expected || actual == expected[0..expected.len() - 4]
+}

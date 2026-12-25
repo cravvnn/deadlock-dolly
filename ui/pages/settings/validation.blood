@@ -1,0 +1,112 @@
+namespace dolly_ui.pages.settings
+
+/// PersistenceState tracks unsaved edits and save outcomes on SettingsPage.
+@derive(Eq)
+pub enum PersistenceState {
+    /// Clean means all displayed values match the persisted settings file.
+    Clean,
+    /// Dirty means the user modified one or more fields without saving yet.
+    Dirty,
+    /// Saving means a persistence request is in flight.
+    Saving,
+    /// Saved holds the latest confirmation text.
+    Saved(str),
+    /// SaveFailed holds the latest save error message.
+    SaveFailed(str),
+}
+
+/// SettingsValidation holds per-field validation errors for SettingsPage.
+@derive(Eq)
+pub struct SettingsValidation {
+    /// game_path_error describes a problem with the Deadlock executable path.
+    pub game_path_error: str = "",
+    /// replay_folder_error describes a problem with the replay folder path.
+    pub replay_folder_error: str = "",
+    /// cache_folder_error describes a problem with the cache folder path.
+    pub cache_folder_error: str = "",
+    /// reshade_path_error describes a problem with the ReShade runtime DLL path.
+    pub reshade_path_error: str = "",
+    /// launch_options_error describes a problem with custom launch options.
+    pub launch_options_error: str = "",
+}
+
+/// is_valid reports whether all validated settings fields passed.
+pub fn SettingsValidation.is_valid(result: SettingsValidation) -> bool {
+    result.game_path_error == ""
+        && result.replay_folder_error == ""
+        && result.cache_folder_error == ""
+        && result.reshade_path_error == ""
+        && result.launch_options_error == ""
+}
+
+/// sensitivity_to_position converts sensitivity to a 0..1000 log slider position, matching settings_page.py.
+pub fn sensitivity_to_position(value: f64) -> f64 { dolly_ui.shell.feel_position(value) }
+
+/// position_to_sensitivity converts a 0..1000 slider position back to sensitivity, matching settings_page.py.
+pub fn position_to_sensitivity(position: f64) -> f64 { dolly_ui.shell.feel_value(position) }
+
+/// sensitivity_preset_name returns the closest preset label or "Custom", matching settings_page.py.
+pub fn sensitivity_preset_name(value: f64) -> str { dolly_ui.shell.feel_name(value) }
+
+/// ui_scale_label_for_id maps a saved UI scale id to its display label.
+pub fn ui_scale_label_for_id(scale_id: str) -> str {
+    let idx = dolly_ui.find_scale(scale_id)
+    dolly_ui.SCALE_CHOICES[idx].label.clone()
+}
+
+/// ui_scale_id_for_label maps a UI scale label or id back to its canonical saved id.
+pub fn ui_scale_id_for_label(label: str) -> str {
+    let idx = dolly_ui.find_scale(label)
+    dolly_ui.SCALE_CHOICES[idx].id.clone()
+}
+
+/// validate_executable_path validates an optional Deadlock executable path.
+pub fn validate_executable_path(path: str) -> str {
+    // Allow blank paths, otherwise reject control bytes and trailing-slash directory paths.
+    let trimmed = std.text.trim(path)
+    if trimmed == "" { return "" }
+    if dolly_ui.pages.path_has_control(trimmed) { return "Executable path cannot contain control characters." }
+    if dolly_ui.pages.path_basename(trimmed) == "" { return "Executable path must name a file." }
+    ""
+}
+
+/// validate_folder_path validates an optional folder path (replay or cache directory).
+pub fn validate_folder_path(path: str, label: str) -> str {
+    let trimmed = std.text.trim(path)
+    if trimmed == "" { return "" }
+    if dolly_ui.pages.path_has_control(trimmed) { return "$label cannot contain control characters." }
+    ""
+}
+
+/// validate_reshade_path validates an optional ReShade runtime DLL path.
+pub fn validate_reshade_path(path: str) -> str {
+    // Allow blank paths, otherwise require a clean .dll file path.
+    let trimmed = std.text.trim(path)
+    if trimmed == "" { return "" }
+    if dolly_ui.pages.path_has_control(trimmed) { return "ReShade runtime path cannot contain control characters." }
+    if !dolly_ui.pages.path_has_extension(trimmed, ".dll") { return "ReShade runtime must be a .dll file." }
+    ""
+}
+
+/// validate_launch_options rejects control characters in custom launch option strings.
+pub fn validate_launch_options(options: str) -> str {
+    if dolly_ui.pages.path_has_control(options) { return "Launch options cannot contain control characters." }
+    ""
+}
+
+/// validate_settings validates all editable path and launch fields together.
+pub fn validate_settings(
+    game_path: str,
+    replay_folder: str,
+    cache_folder: str,
+    reshade_runtime_path: str,
+    launch_options: str,
+) -> SettingsValidation {
+    SettingsValidation {
+        game_path_error: validate_executable_path(game_path),
+        replay_folder_error: validate_folder_path(replay_folder, "Replay folder"),
+        cache_folder_error: validate_folder_path(cache_folder, "Cache folder"),
+        reshade_path_error: validate_reshade_path(reshade_runtime_path),
+        launch_options_error: validate_launch_options(launch_options),
+    }
+}

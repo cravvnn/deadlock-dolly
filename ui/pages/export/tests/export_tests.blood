@@ -1,0 +1,85 @@
+namespace dolly_ui.pages.export
+
+test "column cap and format_duration_clock match Python parity" {
+    let cols = dolly_ui.pages.column_layout(EXPORT_COLUMNS, 1930, 1.0)
+    assert cols == dolly_ui.pages.ColumnLayout { two_columns: true, main_width: 1453, side_x: 1473, total_width: 1930 }
+    assert dolly_ui.pages.format_duration_clock(0.0) == "0.0 s"
+    assert dolly_ui.pages.format_duration_clock(4.25) == "4.2 s"
+    assert dolly_ui.pages.format_duration_clock(99.9) == "99.9 s"
+    assert dolly_ui.pages.format_duration_clock(100.0) == "1:40"
+    assert dolly_ui.pages.format_duration_clock(125.4) == "2:05"
+    assert dolly_ui.pages.format_duration_clock(365.0) == "6:05"
+    assert speed_curve_hint(true, 12.5, "2") == "Speed curve active: output 12.5 s at 2x."
+    assert speed_curve_hint(false, 12.5, "2") == ""
+}
+
+test "motion blur gating follows exact export_page.py precedence" {
+    let clean = PassSelection {}
+    let no_fixed = motion_blur_status(false, clean, "8×", "slow")
+    assert !no_fixed.is_blur_enabled && !no_fixed.is_shutter_enabled && no_fixed.reason == BLUR_NEEDS_FIXED
+
+    let with_players = PassSelection { layer_players: true }
+    let players_blocked = motion_blur_status(true, with_players, "8×", "slow")
+    assert !players_blocked.is_blur_enabled && players_blocked.reason == BLUR_NO_PLAYERS
+
+    let with_normals = PassSelection { aov_normal_mode: AOV_WORLD_NORMALS }
+    let aov_blocked = motion_blur_status(true, with_normals, "8×", "slow")
+    assert !aov_blocked.is_blur_enabled && aov_blocked.reason == BLUR_NO_HDR_AOV
+
+    let allowed = motion_blur_status(true, clean, "8×", "limit 16x")
+    assert allowed.is_blur_enabled && allowed.is_shutter_enabled && allowed.reason == "" && allowed.limit_text == "limit 16x"
+    let off = motion_blur_status(true, clean, "Off", "limit 16x")
+    assert off.is_blur_enabled && !off.is_shutter_enabled && off.limit_text == ""
+}
+
+test "pass visibility, validation, and export estimates work" {
+    let page = ExportPage.new()
+    let _ = page.dispatch(.SetPasses(PassSelection {
+        depth: true, layer_world: true, clean_world_plate: true, aov_shadows: true,
+    }))
+    let vis = page.visibility()
+    assert vis.show_depth_exr && vis.show_clean_world && vis.show_shadow_ao
+    assert !vis.show_pov_controls && vis.show_loop_range && !vis.show_pov_range
+
+    let _ = page.dispatch(.SetSource(.PlayerPov))
+    assert page.visibility().show_pov_controls && page.visibility().show_pov_range
+
+    // Invalid output paths are rejected.
+    assert validate_output_path("", "mp4").is_err()
+    assert validate_output_path("/tmp/out.mov", "mp4").is_err()
+    assert validate_output_path("/tmp/out\n.mp4", "mp4").is_err()
+    assert validate_output_path("/tmp/out.MP4", "mp4").is_ok()
+
+    // Estimate counts output frames, blur subframes, extra takes, and size.
+    let _ = page.dispatch(.SetSource(.CameraPath))
+    let _ = page.dispatch(.SetFps("60"))
+    let _ = page.dispatch(.SetSpeed("0.5"))
+    let _ = page.dispatch(.SetBlurSamples("4×"))
+    let _ = page.dispatch(.SetBitrate("40 Mbps"))
+    // HDR shadow AOV blocks motion blur, keeping blur_samples at 1.
+    let blocked_est = page.estimate(5.0)
+    assert blocked_est.output_seconds == 10.0 && blocked_est.video_frames == 600
+    assert blocked_est.blur_samples == 1 && blocked_est.rendered_frames_per_take == 600
+    assert blocked_est.extra_takes == 4 && blocked_est.estimated_bytes == 50000000
+
+    // Turning off HDR AOV enables 4x motion blur subframes.
+    let _ = page.dispatch(.SetPasses(PassSelection {
+        depth: true, layer_world: true, clean_world_plate: true,
+    }))
+    let est = page.estimate(5.0)
+    assert est.blur_samples == 4 && est.rendered_frames_per_take == 2400 && est.extra_takes == 3
+}
+
+test "recording and blender export lifecycle transitions reject duplicates" {
+    let page = ExportPage.new()
+    assert page.dispatch(.StartRecording) == .None && page.last_error != ""
+    let _ = page.dispatch(.SetOutputPath("/renders/shot_01.mp4"))
+    assert page.dispatch(.StartRecording) == .StartVideoRecording("/renders/shot_01.mp4")
+    assert page.is_recording() && page.dispatch(.StartRecording) == .None
+    assert page.dispatch(.DiscardRecording) == .DiscardVideoRecording && !page.is_recording()
+    assert page.dispatch(.FinishRecording) == .None
+
+    assert page.dispatch(.StartBlenderExport) == .StartBlenderExport && page.is_blender_exporting()
+    assert page.dispatch(.StartBlenderExport) == .None
+    assert page.dispatch(.CancelBlenderExport) == .CancelBlenderExport && !page.is_blender_exporting()
+}

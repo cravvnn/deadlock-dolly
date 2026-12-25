@@ -1,0 +1,232 @@
+namespace dolly_ui.pages.export
+
+/// PassVisibility describes dependent pass row visibility and enablement.
+@derive(Copy, Eq)
+pub struct PassVisibility {
+    /// show_depth_exr indicates whether the EXR sequence row is shown and enabled.
+    pub show_depth_exr: bool,
+    /// show_clean_world indicates whether the Clean World plate row is shown and enabled.
+    pub show_clean_world: bool,
+    /// show_shadow_ao indicates whether the Include SSAO / DF-AO row is shown and enabled.
+    pub show_shadow_ao: bool,
+    /// show_pov_controls indicates whether Player POV controls are shown.
+    pub show_pov_controls: bool,
+    /// show_loop_range indicates whether the camera-path In/Out checkbox row is shown.
+    pub show_loop_range: bool,
+    /// show_pov_range indicates whether the Player POV timeline range row is shown.
+    pub show_pov_range: bool,
+}
+
+/// MotionBlurStatus captures whether motion blur can run and any blocking reason text.
+@derive(Eq)
+pub struct MotionBlurStatus {
+    /// is_blur_enabled reports whether the sample-count dropdown is active.
+    pub is_blur_enabled: bool,
+    /// is_shutter_enabled reports whether the shutter-angle dropdown is active.
+    pub is_shutter_enabled: bool,
+    /// reason holds the blocking note or empty string when allowed.
+    pub reason: str,
+    /// limit_text holds the optional limit warning when enabled and active.
+    pub limit_text: str,
+}
+
+/// ExportEstimate summarizes frame counts, extra takes, and approximate output size.
+@derive(Copy, Eq)
+pub struct ExportEstimate {
+    /// output_seconds is the final video length in seconds.
+    pub output_seconds: f64,
+    /// video_frames is the number of encoded video frames.
+    pub video_frames: u64,
+    /// blur_samples is the subframe multiplier per output frame (1 when off).
+    pub blur_samples: u64,
+    /// rendered_frames_per_take is video_frames multiplied by blur_samples.
+    pub rendered_frames_per_take: u64,
+    /// extra_takes counts ticked passes recorded after the Color video.
+    pub extra_takes: u64,
+    /// estimated_bytes is the rough encoded video size in bytes.
+    pub estimated_bytes: u64,
+}
+
+/// PassSelection holds all pass and AOV flags used for visibility, blur gating, and estimates.
+@derive(Eq)
+pub struct PassSelection {
+    /// depth enables Depth master (.mov).
+    pub depth: bool = false,
+    /// depth_exr enables lossless 32-bit float OpenEXR depth sequence.
+    pub depth_exr: bool = false,
+    /// layer_world enables World layer output.
+    pub layer_world: bool = false,
+    /// clean_world_plate records World without Lens Rain or ReShade.
+    pub clean_world_plate: bool = false,
+    /// layer_players enables Players layer (ProRes 4444 alpha).
+    pub layer_players: bool = false,
+    /// layer_effects enables Effects layer (alpha).
+    pub layer_effects: bool = false,
+    /// layer_sky enables Sky layer (skybox matte).
+    pub layer_sky: bool = false,
+    /// aov_beauty_hdr enables pre-tonemap Beauty HDR EXR.
+    pub aov_beauty_hdr: bool = false,
+    /// aov_players_hdr enables linear-alpha Players HDR EXR.
+    pub aov_players_hdr: bool = false,
+    /// aov_emission enables Emission HDR EXR.
+    pub aov_emission: bool = false,
+    /// aov_shadows enables Dynamic Shadows EXR.
+    pub aov_shadows: bool = false,
+    /// aov_shadow_ao includes SSAO / DF-AO in Dynamic Shadows EXR.
+    pub aov_shadow_ao: bool = false,
+    /// aov_normal_mode selects the world-normal AOV pass.
+    pub aov_normal_mode: str = "Off",
+    /// aov_compression selects EXR compression (ZIP16, ZIPS, None).
+    pub aov_compression: str = "ZIP16",
+    /// aov_multipart packs AOVs into Multi-Part EXR.
+    pub aov_multipart: bool = false,
+}
+
+/// has_hdr_aov_blur_block reports whether any active HDR AOV blocks motion blur.
+pub fn has_hdr_aov_blur_block(passes: PassSelection) -> bool {
+    passes.aov_beauty_hdr
+        || passes.aov_players_hdr
+        || passes.aov_emission
+        || passes.aov_shadows
+        || passes.aov_normal_mode == AOV_WORLD_NORMALS
+}
+
+/// motion_blur_status mirrors ExportPage.sync_motion_blur in dolly/ui/export_page.py.
+pub fn motion_blur_status(fixed_step: bool, passes: PassSelection, samples: str, limit_note: str) -> MotionBlurStatus {
+    // Evaluate blocking reasons in the exact priority order used by export_page.py.
+    let reason = if !fixed_step {
+        BLUR_NEEDS_FIXED
+    } else if passes.layer_players {
+        BLUR_NO_PLAYERS
+    } else if has_hdr_aov_blur_block(passes) {
+        BLUR_NO_HDR_AOV
+    } else {
+        ""
+    }
+    let is_on = samples != "" && samples != "Off"
+    let is_blur_enabled = reason == ""
+    let is_shutter_enabled = is_on && is_blur_enabled
+    let limit_text = if is_shutter_enabled { limit_note.clone() } else { "" }
+    MotionBlurStatus { is_blur_enabled, is_shutter_enabled, reason, limit_text }
+}
+
+/// pass_visibility computes dependent row visibility matching ExportPage.sync_pass_options.
+pub fn pass_visibility(is_pov: bool, passes: PassSelection) -> PassVisibility {
+    PassVisibility {
+        show_depth_exr: passes.depth,
+        show_clean_world: passes.layer_world,
+        show_shadow_ao: passes.aov_shadows,
+        show_pov_controls: is_pov,
+        show_loop_range: !is_pov,
+        show_pov_range: is_pov,
+    }
+}
+
+/// parse_blur_samples parses a BLUR_CHOICES label into its subframe multiplier.
+pub fn parse_blur_samples(label: str) -> u64 {
+    match label {
+        "4×" | "4x" | "4" => 4,
+        "8×" | "8x" | "8" => 8,
+        "16×" | "16x" | "16" => 16,
+        "32×" | "32x" | "32" => 32,
+        _ => 1,
+    }
+}
+
+/// parse_bitrate_mbps parses a bitrate string such as "40 Mbps" or "40" into megabits per second.
+pub fn parse_bitrate_mbps(text: str) -> f64 {
+    // Scan the leading numeric prefix from the bitrate string.
+    let trimmed = std.text.trim(text)
+    if trimmed == "" { return 0.0 }
+    let end: u64 = 0
+    while end < trimmed.len() {
+        let ch = trimmed.byte(end)
+        if (ch >= '0' && ch <= '9') || ch == '.' { end += 1 } else { break }
+    }
+
+    // Parse the value and normalize kbps labels to Mbps.
+    if end == 0 { return 0.0 }
+    let value = std.num.parse_f64(trimmed[0..end].clone()) ?? 0.0
+    if !value.is_finite() || value < 0.0 { return 0.0 }
+    let rest = std.text.lower(std.text.trim(trimmed[end..trimmed.len()].clone()))
+    if rest.starts_with("k") { value / 1000.0 } else { value }
+}
+
+/// speed_curve_hint formats the active speed curve notice matching export_page.speed_curve_hint.
+pub fn speed_curve_hint(has_speed_keys: bool, out_seconds: f64, speed_text: str) -> str {
+    // Return empty unless a speed curve is active with a positive export speed.
+    if !has_speed_keys || !out_seconds.is_finite() || out_seconds < 0.0 { return "" }
+    let gain = match dolly_ui.shell.parse_number(speed_text, "Export speed") {
+        .Ok(v) if v > 0.0 => v,
+        _ => return "",
+    }
+    let formatted_secs = dolly_ui.pages.format_duration_clock(out_seconds)
+    let formatted_gain = dolly_ui.shell.short_number(gain, 6)
+    "Speed curve active: output $formatted_secs at ${formatted_gain}x."
+}
+
+/// validate_output_path validates the video export destination path.
+pub fn validate_output_path(path: str, format_ext: str) -> Result<str, str> {
+    // Reject empty paths, control characters, directories, and mismatched extensions.
+    let trimmed = std.text.trim(path)
+    if trimmed == "" { return .Err("Choose an output video file.") }
+    if dolly_ui.pages.path_has_control(trimmed) { return .Err("Output path cannot contain control characters.") }
+    let base = dolly_ui.pages.path_basename(trimmed)
+    if base == "" { return .Err("Output path must include a filename.") }
+    let expected = std.text.lower(std.text.trim(format_ext))
+    if expected != "" {
+        let dot_ext = if expected.starts_with(".") { expected } else { ".$expected" }
+        if !dolly_ui.pages.path_has_extension(trimmed, dot_ext) {
+            return .Err("Output file must end with $dot_ext.")
+        }
+    }
+    .Ok(trimmed)
+}
+
+/// validate_optional_path checks optional scratch or FFmpeg paths for control bytes.
+pub fn validate_optional_path(path: str, label: str) -> Result<str, str> {
+    let trimmed = std.text.trim(path)
+    if dolly_ui.pages.path_has_control(trimmed) {
+        return .Err("$label cannot contain control characters.")
+    }
+    .Ok(trimmed)
+}
+
+/// count_extra_takes counts ticked passes recorded automatically after the Color video.
+pub fn count_extra_takes(passes: PassSelection) -> u64 {
+    // Count enabled base layer and depth passes.
+    let count: u64 = 0
+    if passes.depth { count += 1 }
+    if passes.layer_world { count += 1 }
+    if passes.layer_world && passes.clean_world_plate { count += 1 }
+    if passes.layer_players { count += 1 }
+    if passes.layer_effects { count += 1 }
+    if passes.layer_sky { count += 1 }
+
+    // Count enabled HDR EXR and normal AOV passes.
+    if passes.aov_beauty_hdr { count += 1 }
+    if passes.aov_players_hdr { count += 1 }
+    if passes.aov_emission { count += 1 }
+    if passes.aov_shadows { count += 1 }
+    if passes.aov_normal_mode != "Off" && passes.aov_normal_mode != "" { count += 1 }
+    count
+}
+
+/// estimate_export computes frames, extra takes, and estimated encoded bytes for the current settings.
+pub fn estimate_export(shot_seconds: f64, fps: u32, speed: f64, blur_label: str, bitrate_text: str, passes: PassSelection) -> ExportEstimate {
+    // Derive output duration from shot length and export speed.
+    let safe_speed = if speed.is_finite() && speed > 0.0 { speed } else { 1.0 }
+    let safe_shot = if shot_seconds.is_finite() && shot_seconds > 0.0 { shot_seconds } else { 0.0 }
+    let output_seconds = safe_shot / safe_speed
+
+    // Compute encoded frame count, blur subframes, and extra takes.
+    let video_frames = std.f64.round_ties_even(output_seconds * fps.to_f64()).to_u64()
+    let blur_samples = parse_blur_samples(blur_label)
+    let rendered_frames_per_take = video_frames * blur_samples
+    let extra_takes = count_extra_takes(passes)
+
+    // Estimate primary video bytes from bitrate (Mbps -> bytes/s = Mbps * 125_000).
+    let mbps = parse_bitrate_mbps(bitrate_text)
+    let estimated_bytes = std.f64.round_ties_even(output_seconds * mbps * 125000.0).to_u64()
+    ExportEstimate { output_seconds, video_frames, blur_samples, rendered_frames_per_take, extra_takes, estimated_bytes }
+}

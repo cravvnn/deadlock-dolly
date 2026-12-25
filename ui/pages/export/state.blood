@@ -1,0 +1,389 @@
+namespace dolly_ui.pages.export
+
+/// ExportSource selects between a camera path and live Player POV recording.
+@derive(Copy, Eq)
+pub enum ExportSource {
+    /// CameraPath records along the authored camera keyframes.
+    CameraPath,
+    /// PlayerPov records Deadlock's live F9 / hero view without a camera path.
+    PlayerPov,
+}
+
+/// label returns the dropdown label for the source.
+pub fn ExportSource.label(source: ExportSource) -> str {
+    match source {
+        .CameraPath => "Camera path",
+        .PlayerPov => "Player POV",
+    }
+}
+
+/// RecordingPhase tracks the video capture lifecycle.
+@derive(Eq)
+pub enum RecordingPhase {
+    /// Idle means no recording is active.
+    Idle,
+    /// Recording means a take is actively capturing.
+    Recording(str),
+    /// Completed holds the status text of the finished export.
+    Completed(str),
+    /// Failed holds the error message of the last attempt.
+    Failed(str),
+}
+
+/// BlenderExportPhase tracks the .blend scene export lifecycle.
+@derive(Eq)
+pub enum BlenderExportPhase {
+    /// Ready means no Blender export is running.
+    Ready,
+    /// Exporting means a .blend export is in progress.
+    Exporting(str),
+    /// Done holds the completed message.
+    Done(str),
+    /// Failed holds the error message.
+    Failed(str),
+}
+
+/// ExportAction enumerates user intents handled by ExportPage.
+@derive(Eq)
+pub enum ExportAction {
+    /// SetSource switches between Camera path and Player POV.
+    SetSource(ExportSource),
+    /// SetPovDuration selects the Player POV duration in seconds.
+    SetPovDuration(str),
+    /// SetLoopRange toggles exporting only the timeline In/Out range.
+    SetLoopRange(bool),
+    /// SetFormat selects the container format (for example "mp4" or "mov").
+    SetFormat(str),
+    /// SetCodec selects the video encoder codec.
+    SetCodec(str),
+    /// SetBitrate selects the bitrate preset text.
+    SetBitrate(str),
+    /// SetResolution sets output width and height in pixels.
+    SetResolution {
+        /// width is the horizontal pixel count.
+        width: u32,
+        /// height is the vertical pixel count.
+        height: u32,
+    },
+    /// SetOutputPath edits the output file path.
+    SetOutputPath(str),
+    /// SetOutputTemplate picks a naming template.
+    SetOutputTemplate(str),
+    /// SetFps selects the output FPS choice.
+    SetFps(str),
+    /// SetSpeed selects the export speed choice.
+    SetSpeed(str),
+    /// SetFixedStep toggles frame-accurate fixed-step export.
+    SetFixedStep(bool),
+    /// SetBlurSamples selects the motion-blur sample label.
+    SetBlurSamples(str),
+    /// SetShutterAngle selects the shutter-angle label.
+    SetShutterAngle(str),
+    /// SetGameAudio toggles game audio capture.
+    SetGameAudio(bool),
+    /// SetReconstructedAudio toggles reconstructed audio capture.
+    SetReconstructedAudio(bool),
+    /// SetAeCamera toggles After Effects camera export (.jsx).
+    SetAeCamera(bool),
+    /// SetUsdCamera toggles USD camera export (.usda).
+    SetUsdCamera(bool),
+    /// SetSfxRef toggles reference SFX (.wav) export.
+    SetSfxRef(bool),
+    /// SetTimingSidecar toggles NLE timing sidecar output.
+    SetTimingSidecar(bool),
+    /// SetSaveProject toggles saving .dolly.json alongside exports.
+    SetSaveProject(bool),
+    /// SetPasses replaces the output pass & AOV selection.
+    SetPasses(PassSelection),
+    /// SetPlayerProcessing selects Players MOV processing priority.
+    SetPlayerProcessing(str),
+    /// SetPlayersScratch sets the Players scratch folder path.
+    SetPlayersScratch(str),
+    /// SetFfmpegPath sets the FFmpeg executable path.
+    SetFfmpegPath(str),
+    /// UseBundledFfmpeg clears the custom path to use bundled FFmpeg.
+    UseBundledFfmpeg,
+    /// SaveFfmpegPreference requests persisting the FFmpeg executable path.
+    SaveFfmpegPreference,
+    /// PlayShot asks the host to preview the shot before recording.
+    PlayShot,
+    /// StartRecording validates inputs and requests starting video export.
+    StartRecording,
+    /// FinishRecording asks the host to finalize an active recording.
+    FinishRecording,
+    /// DiscardRecording asks the host to abort and discard the active recording.
+    DiscardRecording,
+    /// OpenOutputFolder opens the output directory in the OS shell.
+    OpenOutputFolder,
+    /// BrowseOutput opens the video destination file picker.
+    BrowseOutput,
+    /// BrowseScratch opens the Players scratch folder picker.
+    BrowseScratch,
+    /// BrowseFfmpeg opens the FFmpeg executable picker.
+    BrowseFfmpeg,
+    /// StartBlenderExport starts exporting to .blend.
+    StartBlenderExport,
+    /// CancelBlenderExport cancels an active .blend export.
+    CancelBlenderExport,
+}
+
+/// ExportCommand describes the host side effect requested by ExportPage.dispatch.
+@derive(Eq)
+pub enum ExportCommand {
+    /// None means state changed without host side effects.
+    None,
+    /// PreviewShot asks the host to play the current shot.
+    PreviewShot,
+    /// StartVideoRecording asks the host to begin recording to output_path.
+    StartVideoRecording(str),
+    /// StopVideoRecording asks the host to finish the current take.
+    StopVideoRecording,
+    /// DiscardVideoRecording asks the host to cancel and discard the current take.
+    DiscardVideoRecording,
+    /// OpenFolder asks the host to open the folder containing output_path.
+    OpenFolder(str),
+    /// OpenVideoPicker opens the destination file dialog.
+    OpenVideoPicker,
+    /// OpenScratchPicker opens the scratch folder dialog.
+    OpenScratchPicker,
+    /// OpenFfmpegPicker opens the FFmpeg binary dialog.
+    OpenFfmpegPicker,
+    /// SaveFfmpegPath persists the custom FFmpeg path.
+    SaveFfmpegPath(str),
+    /// StartBlenderExport starts .blend export.
+    StartBlenderExport,
+    /// CancelBlenderExport cancels .blend export.
+    CancelBlenderExport,
+}
+
+/// ExportPage holds the pure view-model state of the Export page.
+@derive(Eq)
+pub struct ExportPage {
+    /// source selects Camera path or Player POV.
+    pub source: ExportSource = .CameraPath,
+    /// pov_duration holds the Player POV recording length text in seconds.
+    pub pov_duration: str = "10",
+    /// export_loop_range limits export to the timeline In/Out range.
+    pub export_loop_range: bool = false,
+    /// format is the container format name or extension (for example "mp4").
+    pub format: str = "mp4",
+    /// codec is the encoder codec label.
+    pub codec: str = "h264",
+    /// bitrate is the encoder bitrate label.
+    pub bitrate: str = "40 Mbps",
+    /// width is the output frame width in pixels.
+    pub width: u32 = 1920,
+    /// height is the output frame height in pixels.
+    pub height: u32 = 1080,
+    /// output_path is the destination video file path.
+    pub output_path: str = "",
+    /// output_template is the active naming template.
+    pub output_template: str = "",
+    /// fps_text is the selected frame rate text.
+    pub fps_text: str = "60",
+    /// speed_text is the selected export speed multiplier text.
+    pub speed_text: str = "1",
+    /// fixed_step enables frame-accurate fixed-step export.
+    pub fixed_step: bool = true,
+    /// blur_samples selects motion-blur subframes ("Off", "4×", ...).
+    pub blur_samples: str = "Off",
+    /// shutter_angle selects shutter angle ("90°", "180°", "360°").
+    pub shutter_angle: str = "180°",
+    /// game_audio includes game audio.
+    pub game_audio: bool = true,
+    /// reconstructed_audio includes reconstructed audio.
+    pub reconstructed_audio: bool = false,
+    /// ae_camera exports an After Effects .jsx camera.
+    pub ae_camera: bool = false,
+    /// usd_camera exports a USD .usda camera.
+    pub usd_camera: bool = false,
+    /// sfx_ref exports reference SFX .wav.
+    pub sfx_ref: bool = false,
+    /// timing_sidecar writes NLE timing metadata.
+    pub timing_sidecar: bool = false,
+    /// save_project saves a reloadable .dolly.json project.
+    pub save_project: bool = false,
+    /// passes holds the Output Passes and HDR AOV flags.
+    pub passes: PassSelection = PassSelection {},
+    /// player_processing selects Background, Balanced, or Fast.
+    pub player_processing: str = "Balanced",
+    /// players_scratch holds the optional scratch folder path.
+    pub players_scratch: str = "",
+    /// ffmpeg_path holds the optional custom FFmpeg path.
+    pub ffmpeg_path: str = "",
+    /// recording_phase tracks the video capture state machine.
+    pub recording_phase: RecordingPhase = .Idle,
+    /// blender_phase tracks the Blender .blend export state machine.
+    pub blender_phase: BlenderExportPhase = .Ready,
+    /// status_text holds the current status line under Recording.
+    pub status_text: str = "Ready to export.",
+    /// blender_status_text holds the current status line under Blender Scene (.blend).
+    pub blender_status_text: str = BLENDER_READY_STATUS,
+    /// last_error holds the latest validation error message, if any.
+    pub last_error: str = "",
+}
+
+/// new creates a default ExportPage configured for 1080p60 MP4 export.
+pub fn ExportPage.new() -> ExportPage { ExportPage {} }
+
+/// is_recording reports whether a video capture is currently active.
+pub fn ExportPage.is_recording(page: ExportPage) -> bool {
+    if page.recording_phase is .Recording(_) { true } else { false }
+}
+
+/// is_blender_exporting reports whether a Blender export is currently running.
+pub fn ExportPage.is_blender_exporting(page: ExportPage) -> bool {
+    if page.blender_phase is .Exporting(_) { true } else { false }
+}
+
+/// visibility returns dependent row visibility derived from source and passes.
+pub fn ExportPage.visibility(page: ExportPage) -> PassVisibility {
+    pass_visibility(page.source == .PlayerPov, page.passes)
+}
+
+/// blur_status returns motion blur enablement and any blocking reason.
+pub fn ExportPage.blur_status(page: ExportPage, limit_note: str) -> MotionBlurStatus {
+    motion_blur_status(page.fixed_step, page.passes, page.blur_samples, limit_note)
+}
+
+/// estimate calculates frame count, extra takes, and estimated video size for shot_seconds.
+pub fn ExportPage.estimate(page: ExportPage, shot_seconds: f64) -> ExportEstimate {
+    // Parse effective fps, speed, duration, and active blur before estimating.
+    let fps = std.num.parse_u32(page.fps_text) ?? 60
+    let speed = match dolly_ui.shell.parse_number(page.speed_text, "Export speed") {
+        .Ok(v) if v > 0.0 => v,
+        _ => 1.0,
+    }
+    let duration = if page.source == .PlayerPov {
+        match dolly_ui.shell.parse_number(page.pov_duration, "Replay seconds") {
+            .Ok(v) if v > 0.0 => v,
+            _ => shot_seconds,
+        }
+    } else {
+        shot_seconds
+    }
+    let effective_blur = if page.blur_status("").is_shutter_enabled { page.blur_samples } else { "Off" }
+    estimate_export(duration, fps, speed, effective_blur, page.bitrate, page.passes)
+}
+
+/// set_recording_phase updates the recording state machine and status text.
+pub fn ExportPage.set_recording_phase(mut page: ExportPage, phase: RecordingPhase) {
+    page.status_text = match phase.clone() {
+        .Idle => "Ready to export.",
+        .Recording(msg) => msg,
+        .Completed(msg) => msg,
+        .Failed(msg) => msg,
+    }
+    page.recording_phase = phase.clone()
+}
+
+/// set_blender_phase updates the Blender export state machine and status text.
+pub fn ExportPage.set_blender_phase(mut page: ExportPage, phase: BlenderExportPhase) {
+    page.blender_status_text = match phase.clone() {
+        .Ready => BLENDER_READY_STATUS,
+        .Exporting(msg) => msg,
+        .Done(msg) => msg,
+        .Failed(msg) => msg,
+    }
+    page.blender_phase = phase.clone()
+}
+
+/// dispatch applies an ExportAction to page and returns the resulting ExportCommand.
+pub fn ExportPage.dispatch(mut page: ExportPage, action: ExportAction) -> ExportCommand {
+    page.last_error = ""
+    match action {
+        .SetSource(source) => { page.source = source; .None },
+        .SetPovDuration(text) => { page.pov_duration = text.clone(); .None },
+        .SetLoopRange(enabled) => { page.export_loop_range = enabled; .None },
+        .SetFormat(format) => { page.format = format.clone(); .None },
+        .SetCodec(codec) => { page.codec = codec.clone(); .None },
+        .SetBitrate(bitrate) => { page.bitrate = bitrate.clone(); .None },
+        .SetResolution { width, height } => {
+            if width == 0 || height == 0 {
+                page.last_error = "Resolution width and height must be positive."
+                return .None
+            }
+            page.width = width
+            page.height = height
+            .None
+        },
+        .SetOutputPath(path) => {
+            page.output_path = path.clone()
+            if validate_output_path(path, page.format) is .Err(err) { page.last_error = err }
+            .None
+        },
+        .SetOutputTemplate(tpl) => { page.output_template = tpl.clone(); .None },
+        .SetFps(text) => { page.fps_text = text.clone(); .None },
+        .SetSpeed(text) => { page.speed_text = text.clone(); .None },
+        .SetFixedStep(enabled) => { page.fixed_step = enabled; .None },
+        .SetBlurSamples(samples) => { page.blur_samples = samples.clone(); .None },
+        .SetShutterAngle(angle) => { page.shutter_angle = angle.clone(); .None },
+        .SetGameAudio(enabled) => { page.game_audio = enabled; .None },
+        .SetReconstructedAudio(enabled) => { page.reconstructed_audio = enabled; .None },
+        .SetAeCamera(enabled) => { page.ae_camera = enabled; .None },
+        .SetUsdCamera(enabled) => { page.usd_camera = enabled; .None },
+        .SetSfxRef(enabled) => { page.sfx_ref = enabled; .None },
+        .SetTimingSidecar(enabled) => { page.timing_sidecar = enabled; .None },
+        .SetSaveProject(enabled) => { page.save_project = enabled; .None },
+        .SetPasses(passes) => { page.passes = passes.clone(); .None },
+        .SetPlayerProcessing(mode) => { page.player_processing = mode.clone(); .None },
+        .SetPlayersScratch(path) => {
+            if validate_optional_path(path, "Players scratch folder") is .Err(err) {
+                page.last_error = err
+                return .None
+            }
+            page.players_scratch = path.clone()
+            .None
+        },
+        .SetFfmpegPath(path) => {
+            if validate_optional_path(path, "FFmpeg path") is .Err(err) {
+                page.last_error = err
+                return .None
+            }
+            page.ffmpeg_path = path.clone()
+            .None
+        },
+        .UseBundledFfmpeg => { page.ffmpeg_path = ""; .SaveFfmpegPath("") },
+        .SaveFfmpegPreference => .SaveFfmpegPath(page.ffmpeg_path.clone()),
+        .PlayShot => .PreviewShot,
+        .StartRecording => {
+            if page.is_recording() { return .None }
+            let valid_path = match validate_output_path(page.output_path, page.format) {
+                .Ok(p) => p,
+                .Err(err) => {
+                    page.last_error = err
+                    return .None
+                },
+            }
+            page.set_recording_phase(.Recording("Recording video..."))
+            .StartVideoRecording(valid_path)
+        },
+        .FinishRecording => {
+            if !page.is_recording() { return .None }
+            page.set_recording_phase(.Completed("Finalizing recording..."))
+            .StopVideoRecording
+        },
+        .DiscardRecording => {
+            if !page.is_recording() { return .None }
+            page.set_recording_phase(.Idle)
+            .DiscardVideoRecording
+        },
+        .OpenOutputFolder => {
+            let folder = dolly_ui.pages.path_parent(page.output_path)
+            .OpenFolder(folder)
+        },
+        .BrowseOutput => .OpenVideoPicker,
+        .BrowseScratch => .OpenScratchPicker,
+        .BrowseFfmpeg => .OpenFfmpegPicker,
+        .StartBlenderExport => {
+            if page.is_blender_exporting() { return .None }
+            page.set_blender_phase(.Exporting("Exporting .blend scene..."))
+            .StartBlenderExport
+        },
+        .CancelBlenderExport => {
+            if !page.is_blender_exporting() { return .None }
+            page.set_blender_phase(.Ready)
+            .CancelBlenderExport
+        },
+    }
+}

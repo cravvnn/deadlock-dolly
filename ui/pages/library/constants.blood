@@ -1,0 +1,131 @@
+namespace dolly_ui.pages.library
+
+/// TITLE is the page heading when Replay mode is active.
+pub const TITLE: str = "Replay & Shots"
+
+/// STAGE_TITLE is the page heading when Stage mode is active.
+pub const STAGE_TITLE: str = "Stage & Shots"
+
+/// SUBTITLE explains the Replay workflow under the page heading.
+pub const SUBTITLE: str = "Choose a replay, open it in Dolly, then frame your shots inside Deadlock."
+
+/// STAGE_SUBTITLE explains the Stage workflow under the page heading.
+pub const STAGE_SUBTITLE: str = "Choose a live map, open it in Dolly, then stage and frame your shots inside Deadlock."
+
+/// LAUNCH_INFO describes the Launch Setup card.
+pub const LAUNCH_INFO: str = "Choose your Deadlock executable and the camera driver Dolly uses in game."
+
+/// SELECTED_INFO describes the Selected Replay card.
+pub const SELECTED_INFO: str = "Open in the paused in-game camera editor. F8 panel - Frame cameras, edit the lens, and record inside Deadlock."
+
+/// LIBRARY_INFO describes the Replay Library table.
+pub const LIBRARY_INFO: str = "Replays found in your replay folder. Double-click one to use it."
+
+/// CAPTURE_INFO describes the capture hotkey switch.
+pub const CAPTURE_INFO: str = "In-game camera capture follows this switch; set the shortcut in Controls."
+
+/// STAGE_INFO describes the Stage Map card.
+pub const STAGE_INFO: str = "Open a live map with no replay. Place characters and props, author a camera path and record inside Deadlock."
+
+/// STAGE_DRIVER_NOTE warns when Stage mode is selected without the Native camera driver.
+pub const STAGE_DRIVER_NOTE: str = "Stage mode needs the Native camera driver."
+
+/// SKIP_MODS_LABEL labels the vanilla-assets toggle.
+pub const SKIP_MODS_LABEL: str = "Skip game mods (vanilla assets)"
+
+/// SKIP_MODS_INFO explains the vanilla-assets toggle.
+pub const SKIP_MODS_INFO: str = "Launch Deadlock with stock assets only, ignoring installed mods and addons. Helpful when a map or skin mod crashes replay loading."
+
+/// CLASSIC_MAP_LABEL labels the seasonal snow toggle.
+pub const CLASSIC_MAP_LABEL: str = "Classic map (no snow)"
+
+/// CLASSIC_MAP_INFO_P1 stores a wrapped segment of CLASSIC_MAP_INFO.
+priv const CLASSIC_MAP_INFO_P1: str = "Removes Deadlock's seasonal snow and restores the dusk skybox (0 MB). Full map also downloads the "
+
+/// CLASSIC_MAP_INFO_P2 stores a wrapped segment of CLASSIC_MAP_INFO.
+priv const CLASSIC_MAP_INFO_P2: str = "pre-winter Midtown and Hideout maps (~1.5 GB), cached in Dolly and leaving your Deadlock install "
+
+/// CLASSIC_MAP_INFO_P3 stores a wrapped segment of CLASSIC_MAP_INFO.
+priv const CLASSIC_MAP_INFO_P3: str = "untouched."
+
+/// CLASSIC_MAP_INFO explains the seasonal snow toggle and optional pre-winter cache.
+pub const CLASSIC_MAP_INFO: str = "${CLASSIC_MAP_INFO_P1}${CLASSIC_MAP_INFO_P2}${CLASSIC_MAP_INFO_P3}"
+
+/// REPLAY_CONTROLS_INFO_P1 stores a wrapped segment of REPLAY_CONTROLS_INFO.
+priv const REPLAY_CONTROLS_INFO_P1: str = "Live replay controls: loop region, tick stepping, and hiding troopers, neutrals or soul orbs. Uses "
+
+/// REPLAY_CONTROLS_INFO_P2 stores a wrapped segment of REPLAY_CONTROLS_INFO.
+priv const REPLAY_CONTROLS_INFO_P2: str = "Dolly's replay stream in Native mode and falls back automatically on unsupported builds."
+
+/// REPLAY_CONTROLS_INFO explains the live replay controls button.
+pub const REPLAY_CONTROLS_INFO: str = "${REPLAY_CONTROLS_INFO_P1}${REPLAY_CONTROLS_INFO_P2}"
+
+/// NATIVE_DRIVER is the driver label required for Stage mode.
+pub const NATIVE_DRIVER: str = "Native (experimental)"
+
+/// MODE_BUTTON_WIDTH is the design width of each Replay/Stage switch button.
+pub const MODE_BUTTON_WIDTH: i64 = 64
+
+/// TABLE_ROWS is the default maximum number of visible replay rows.
+pub const TABLE_ROWS: i64 = 3
+
+/// TABLE_MIN_ROWS is the minimum number of visible replay rows in short windows.
+pub const TABLE_MIN_ROWS: i64 = 1
+
+/// MAX_WORKSPACE_CHIPS caps how many recent shot chips appear inline before collapsing.
+pub const MAX_WORKSPACE_CHIPS: u64 = 3
+
+/// EMPTY_SELECTED_LABEL is shown when no replay file has been chosen.
+pub const EMPTY_SELECTED_LABEL: str = "Choose a replay"
+
+/// SEASONAL_READY_STATUS reports that pre-winter map files are cached.
+pub const SEASONAL_READY_STATUS: str = "Pre-winter maps ready"
+
+/// SEASONAL_READY_BUTTON labels the seasonal button once cached.
+pub const SEASONAL_READY_BUTTON: str = "Maps ready"
+
+/// SEASONAL_DEFAULT_STATUS reports that only snow removal and dusk sky are active.
+pub const SEASONAL_DEFAULT_STATUS: str = "Snow off · Dusk sky"
+
+/// SEASONAL_DEFAULT_BUTTON labels the seasonal button before full maps are cached.
+pub const SEASONAL_DEFAULT_BUTTON: str = "Full map"
+
+/// DEFAULT_REPLAY_SORT_ID is the initial replay ordering key.
+pub const DEFAULT_REPLAY_SORT_ID: str = "modified_desc"
+
+/// DEFAULT_REPLAY_SORT is the initial replay ordering label.
+pub const DEFAULT_REPLAY_SORT: str = "Modified ↓"
+
+/// StageMapSpec describes a selectable live Stage map.
+pub struct StageMapSpec {
+    /// id is the map identifier passed to the launcher.
+    pub id: str,
+    /// label is the short name shown in the dropdown.
+    pub label: str,
+    /// description explains the map load behavior.
+    pub description: str,
+}
+
+/// STAGE_MAPS lists the supported live Stage maps in dropdown order.
+pub const STAGE_MAPS: [StageMapSpec; 2] = [
+    StageMapSpec { id: "dl_hideout", label: "Hideout", description: "Live Hideout - opens right after startup" },
+    StageMapSpec { id: "dl_midtown", label: "Midtown", description: "Live Midtown street map - ~4 s load, NPCs off" },
+]
+
+/// SortSpec pairs a persistent sort id with its display label.
+pub struct SortSpec {
+    /// id is the settings key.
+    pub id: str,
+    /// label is the dropdown text.
+    pub label: str,
+}
+
+/// REPLAY_SORTS lists all supported replay library sort orders.
+pub const REPLAY_SORTS: [SortSpec; 6] = [
+    SortSpec { id: "name_asc", label: "Name ↑" },
+    SortSpec { id: "name_desc", label: "Name ↓" },
+    SortSpec { id: "size_asc", label: "Size ↑" },
+    SortSpec { id: "size_desc", label: "Size ↓" },
+    SortSpec { id: "modified_asc", label: "Modified ↑" },
+    SortSpec { id: "modified_desc", label: "Modified ↓" },
+]

@@ -1,0 +1,398 @@
+namespace dolly_ui.pages.look
+
+/// LookAction enumerates user intents handled by LookPage.
+@derive(Eq)
+pub enum LookAction {
+    /// AddRangeDofPreset adds or selects the Range DOF preset track.
+    AddRangeDofPreset,
+    /// AddCitadelDofPreset adds or selects the Citadel DOF preset track.
+    AddCitadelDofPreset,
+    /// SelectTrack selects a track by index.
+    SelectTrack(Option<u64>),
+    /// RemoveSelectedTrack deletes the selected track.
+    RemoveSelectedTrack,
+    /// SetTrackDraft updates the Track Editor draft fields.
+    SetTrackDraft {
+        /// name is the Variable name field.
+        name: str,
+        /// mode is step, linear, or smooth.
+        mode: str,
+        /// restore_value is the optional restore field.
+        restore_value: str,
+    },
+    /// CreateTrack creates a new track from the draft fields.
+    CreateTrack,
+    /// UpdateTrack updates mode and restore_value on the selected track.
+    UpdateTrack,
+    /// SetValueDraft updates the Time and Value fields in Track Editor.
+    SetValueDraft {
+        /// time_text is the Time entry text.
+        time_text: str,
+        /// value_text is the Value entry text.
+        value_text: str,
+    },
+    /// PutValue inserts or replaces a keyframe on the selected track.
+    PutValue,
+    /// SelectValue selects a value row index inside the active track.
+    SelectValue(Option<u64>),
+    /// DeleteValue removes the selected value row from the active track.
+    DeleteValue,
+    /// UpdateParticles replaces particle state and validates intensity & spawn height.
+    UpdateParticles(ParticleState),
+    /// ToggleCitadelDof enables or disables Citadel DoF.
+    ToggleCitadelDof(bool),
+    /// DragCitadelSensor updates live sensor preview without committing.
+    DragCitadelSensor(f64),
+    /// CommitCitadelSensor snaps, stores, and commits sensor size.
+    CommitCitadelSensor(f64),
+    /// DragCitadelFocus updates live focus slider preview without committing.
+    DragCitadelFocus(f64),
+    /// CommitCitadelFocus snaps, stores, and commits focus distance.
+    CommitCitadelFocus(f64),
+    /// SetWeatherPreset applies a named weather preset.
+    SetWeatherPreset(str),
+    /// SetSkyPreset applies a named sky preset.
+    SetSkyPreset(str),
+    /// SetPostFxPreset applies a named post-FX preset.
+    SetPostFxPreset(str),
+    /// UpdateAtmosphere updates raw weather/fog/sky/post-FX sliders with clamping.
+    UpdateAtmosphere(AtmosphereState),
+    /// ResetAtmosphere restores weather, fog, sky, and post-FX to defaults.
+    ResetAtmosphere,
+    /// ResetAllLook restores DoF, particles, and atmosphere to defaults.
+    ResetAllLook,
+    /// SetDebugView changes the selected Debug View overlay label.
+    SetDebugView(str),
+    /// ShowFixedValues opens the Fixed values dialog.
+    ShowFixedValues,
+}
+
+/// LookCommand describes the host side effect requested by LookPage.dispatch.
+@derive(Eq)
+pub enum LookCommand {
+    /// None means state changed without host side effects.
+    None,
+    /// ApplyParticles commits particle settings to the live session.
+    ApplyParticles,
+    /// CommitCitadelDof commits a DoF control (0=enabled, 1=sensor, 2=focus) with value.
+    CommitCitadelDof {
+        /// control is 0 for enabled, 1 for sensor, 2 for focus.
+        control: u8,
+        /// value is the committed numeric value (1.0/0.0 for enabled).
+        value: f64,
+    },
+    /// ApplyAtmosphere pushes weather/fog/sky/post-FX changes to the scene.
+    ApplyAtmosphere,
+    /// SetDebugView changes the live rendering overlay.
+    SetDebugView(str),
+    /// OpenFixedValues opens the Fixed values dialog.
+    OpenFixedValues,
+}
+
+/// LookPage holds the pure view-model state of the Look page.
+@derive(Eq)
+pub struct LookPage {
+    /// tracks holds all animated variable tracks.
+    pub tracks: Vec<LookTrack> = [],
+    /// selected_track holds the active track index.
+    pub selected_track: Option<u64> = .None,
+    /// selected_value holds the active key row index inside selected_track.
+    pub selected_value: Option<u64> = .None,
+    /// draft_name is the Variable name field.
+    pub draft_name: str = "",
+    /// draft_mode is the Curve dropdown selection.
+    pub draft_mode: str = "smooth",
+    /// draft_restore is the Restore · optional field.
+    pub draft_restore: str = "",
+    /// draft_time is the Time entry text.
+    pub draft_time: str = "0",
+    /// draft_value is the Value entry text.
+    pub draft_value: str = "",
+    /// particles holds the Particles card state.
+    pub particles: ParticleState = ParticleState {},
+    /// dof holds the Citadel DoF card state.
+    pub dof: CitadelDofState = CitadelDofState {},
+    /// dof_focus_slider stores the 0..1 log slider position.
+    pub dof_focus_slider: f64 = 0.0,
+    /// atmosphere holds weather, fog, sky, and post-FX sliders and presets.
+    pub atmosphere: AtmosphereState = AtmosphereState {},
+    /// debug_view is the active Debug View label.
+    pub debug_view: str = "Normal",
+    /// is_debug_enabled controls whether the Debug View dropdown is interactive.
+    pub is_debug_enabled: bool = false,
+    /// last_error holds the latest validation error or empty string.
+    pub last_error: str = "",
+}
+
+/// new creates a default LookPage with focus slider synced to default 200 in.
+pub fn LookPage.new() -> LookPage {
+    let page = LookPage {}
+    page.dof_focus_slider = focus_to_slider(page.dof.focus_distance)
+    page
+}
+
+/// sensor_text returns the formatted Citadel DoF sensor caption.
+pub fn LookPage.sensor_text(page: LookPage) -> str { sensor_label(page.dof.sensor_size) }
+
+/// focus_text returns the formatted Citadel DoF focus caption derived from dof_focus_slider.
+pub fn LookPage.focus_text(page: LookPage) -> str { focus_label(slider_to_focus(page.dof_focus_slider)) }
+
+/// find_track returns the index of a track by name.
+priv fn find_track(page: LookPage, name: str) -> Option<u64> {
+    for at in 0..page.tracks.len() {
+        if page.tracks[at].name == name { return .Some(at) }
+    }
+    .None
+}
+
+/// is_curve_valid reports whether mode is in CURVES.
+priv fn is_curve_valid(mode: str) -> bool {
+    for item in CURVES {
+        if item == mode { return true }
+    }
+    false
+}
+
+/// load_track_draft copies the selected track metadata into Track Editor fields.
+priv fn load_track_draft(mut page: LookPage) {
+    // Clear selection and sync Track Editor fields from the active track.
+    page.selected_value = .None
+    let .Some(idx) = page.selected_track else {
+        page.draft_name = ""
+        page.draft_restore = ""
+        return
+    }
+    if idx >= page.tracks.len() {
+        page.selected_track = .None
+        return
+    }
+    page.draft_name = page.tracks[idx].name.clone()
+    page.draft_mode = page.tracks[idx].mode.clone()
+    page.draft_restore = page.tracks[idx].restore_value.clone()
+}
+
+/// ensure_preset_track selects an existing preset track or appends a new one.
+priv fn ensure_preset_track(mut page: LookPage, name: str, initial_value: str) {
+    // Reuse an existing track if present, otherwise insert a new track with one initial key.
+    if find_track(page, name) is .Some(at) {
+        page.selected_track = .Some(at)
+        load_track_draft(mut page)
+        return
+    }
+    let track = LookTrack { name: name.clone(), mode: "smooth", restore_value: "", values: [TrackValue { time_s: 0.0, value_text: initial_value.clone() }] }
+    page.tracks.push(track)
+    page.selected_track = .Some(page.tracks.len() - 1)
+    load_track_draft(mut page)
+}
+
+/// dispatch applies a LookAction to page and returns the resulting LookCommand.
+pub fn LookPage.dispatch(mut page: LookPage, action: LookAction) -> LookCommand {
+    page.last_error = ""
+    match action {
+        .AddRangeDofPreset => {
+            ensure_preset_track(mut page, RANGE_DOF_TRACK_NAME, "50 150 600 1200")
+            .None
+        },
+        .AddCitadelDofPreset => {
+            ensure_preset_track(mut page, CITADEL_DOF_TRACK_NAME, "200")
+            .None
+        },
+        .SelectTrack(idx) => {
+            page.selected_track = match idx {
+                .Some(i) if i < page.tracks.len() => .Some(i),
+                _ => .None,
+            }
+            load_track_draft(mut page)
+            .None
+        },
+        .RemoveSelectedTrack => {
+            let .Some(idx) = page.selected_track else { return .None }
+            let next: Vec<LookTrack> = []
+            for at in 0..page.tracks.len() {
+                if at != idx { next.push(page.tracks[at].clone()) }
+            }
+            page.tracks = next
+            page.selected_track = if page.tracks.len() > 0 { .Some(0) } else { .None }
+            load_track_draft(mut page)
+            .None
+        },
+        .SetTrackDraft { name, mode, restore_value } => {
+            page.draft_name = name.clone()
+            page.draft_mode = mode.clone()
+            page.draft_restore = restore_value.clone()
+            .None
+        },
+        .CreateTrack => {
+            let name = std.text.trim(page.draft_name)
+            if name == "" {
+                page.last_error = "Enter a variable name."
+                return .None
+            }
+            if !is_curve_valid(page.draft_mode) {
+                page.last_error = "Choose step, linear, or smooth."
+                return .None
+            }
+            if find_track(page, name).is_some() {
+                page.last_error = "A track with that variable name already exists."
+                return .None
+            }
+            page.tracks.push(LookTrack { name: name.clone(), mode: page.draft_mode.clone(), restore_value: page.draft_restore.clone() })
+            page.selected_track = .Some(page.tracks.len() - 1)
+            load_track_draft(mut page)
+            .None
+        },
+        .UpdateTrack => {
+            let .Some(idx) = page.selected_track else { return .None }
+            if !is_curve_valid(page.draft_mode) {
+                page.last_error = "Choose step, linear, or smooth."
+                return .None
+            }
+            page.tracks[idx].mode = page.draft_mode.clone()
+            page.tracks[idx].restore_value = page.draft_restore.clone()
+            .None
+        },
+        .SetValueDraft { time_text, value_text } => {
+            page.draft_time = time_text.clone()
+            page.draft_value = value_text.clone()
+            .None
+        },
+        .PutValue => {
+            // Validate time and Range DOF syntax when editing the Range DOF track.
+            let .Some(idx) = page.selected_track else {
+                page.last_error = "Select a track first."
+                return .None
+            }
+            let time_s = match dolly_ui.shell.parse_number(page.draft_time, "Time") {
+                .Ok(t) if t >= 0.0 => t,
+                .Ok(_) => { page.last_error = "Time must be 0 or greater."; return .None },
+                .Err(err) => { page.last_error = err.clone(); return .None },
+            }
+            let value_text = std.text.trim(page.draft_value)
+            if value_text == "" {
+                page.last_error = "Enter a value."
+                return .None
+            }
+            if page.tracks[idx].name == RANGE_DOF_TRACK_NAME {
+                if parse_range_dof(value_text) is .Err(err) {
+                    page.last_error = err
+                    return .None
+                }
+            }
+
+            // Replace an existing key at the same timestamp or insert sorted by time.
+            let replaced = false
+            for k in 0..page.tracks[idx].values.len() {
+                if (page.tracks[idx].values[k].time_s - time_s).abs() < 1e-6 {
+                    page.tracks[idx].values[k].value_text = value_text.clone()
+                    page.selected_value = .Some(k)
+                    replaced = true
+                    break
+                }
+            }
+            if !replaced {
+                page.tracks[idx].values.push(TrackValue { time_s, value_text })
+                for i in 1..page.tracks[idx].values.len() {
+                    let item = page.tracks[idx].values[i].clone()
+                    let j = i
+                    while j > 0 && item.time_s < page.tracks[idx].values[j - 1].time_s {
+                        page.tracks[idx].values[j] = page.tracks[idx].values[j - 1].clone()
+                        j -= 1
+                    }
+                    page.tracks[idx].values[j] = item
+                }
+            }
+            .None
+        },
+        .SelectValue(idx) => {
+            page.selected_value = idx
+            if page.selected_track is .Some(t) {
+                if idx is .Some(v) {
+                    if v < page.tracks[t].values.len() {
+                        page.draft_time = dolly_ui.shell.short_number(page.tracks[t].values[v].time_s, 4)
+                        page.draft_value = page.tracks[t].values[v].value_text.clone()
+                    }
+                }
+            }
+            .None
+        },
+        .DeleteValue => {
+            let .Some(t) = page.selected_track else { return .None }
+            let .Some(v) = page.selected_value else { return .None }
+            let next: Vec<TrackValue> = []
+            for at in 0..page.tracks[t].values.len() {
+                if at != v { next.push(page.tracks[t].values[at].clone()) }
+            }
+            page.tracks[t].values = next
+            page.selected_value = .None
+            .None
+        },
+        .UpdateParticles(particles) => {
+            if validate_particle_intensity(particles.intensity) is .Err(err) {
+                page.last_error = err
+                return .None
+            }
+            if validate_spawn_height(particles.spawn_height) is .Err(err) {
+                page.last_error = err
+                return .None
+            }
+            page.particles = particles.clone()
+            .ApplyParticles
+        },
+        .ToggleCitadelDof(enabled) => {
+            page.dof.enabled = enabled
+            .CommitCitadelDof { control: 0, value: if enabled { 1.0 } else { 0.0 } }
+        },
+        .DragCitadelSensor(value) => {
+            page.dof.sensor_size = std.num.clamp(value, DOF_SENSOR_MIN, DOF_SENSOR_MAX)
+            .None
+        },
+        .CommitCitadelSensor(value) => {
+            let snapped = commit_sensor(value)
+            page.dof.sensor_size = snapped
+            .CommitCitadelDof { control: 1, value: snapped }
+        },
+        .DragCitadelFocus(position) => {
+            page.dof_focus_slider = std.num.clamp(position, 0.0, 1.0)
+            .None
+        },
+        .CommitCitadelFocus(position) => {
+            let focus = commit_focus(position)
+            page.dof.focus_distance = focus
+            page.dof_focus_slider = focus_to_slider(focus)
+            .CommitCitadelDof { control: 2, value: focus }
+        },
+        .SetWeatherPreset(preset) => {
+            page.atmosphere = apply_weather_preset(page.atmosphere.clone(), preset)
+            .ApplyAtmosphere
+        },
+        .SetSkyPreset(preset) => {
+            page.atmosphere = apply_sky_preset(page.atmosphere.clone(), preset)
+            .ApplyAtmosphere
+        },
+        .SetPostFxPreset(preset) => {
+            page.atmosphere = apply_post_fx_preset(page.atmosphere.clone(), preset)
+            .ApplyAtmosphere
+        },
+        .UpdateAtmosphere(state) => {
+            page.atmosphere = clamp_atmosphere(state)
+            .ApplyAtmosphere
+        },
+        .ResetAtmosphere => {
+            page.atmosphere = AtmosphereState {}
+            .ApplyAtmosphere
+        },
+        .ResetAllLook => {
+            page.particles = ParticleState {}
+            page.dof = CitadelDofState {}
+            page.dof_focus_slider = focus_to_slider(page.dof.focus_distance)
+            page.atmosphere = AtmosphereState {}
+            .ApplyAtmosphere
+        },
+        .SetDebugView(label) => {
+            if !page.is_debug_enabled { return .None }
+            page.debug_view = label.clone()
+            .SetDebugView(label.clone())
+        },
+        .ShowFixedValues => .OpenFixedValues,
+    }
+}

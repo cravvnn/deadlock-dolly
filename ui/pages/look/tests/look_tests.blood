@@ -1,0 +1,65 @@
+namespace dolly_ui.pages.look
+
+test "Citadel DoF log slider mapping matches dolly/gui.py" {
+    assert (focus_to_slider(0.0) - 0.0).abs() < 1e-6
+    assert (focus_to_slider(200.0) - 0.5757927631).abs() < 1e-5
+    assert (focus_to_slider(1000.0) - 0.7501003757).abs() < 1e-5
+    assert (focus_to_slider(10000.0) - 1.0).abs() < 1e-6
+    assert (slider_to_focus(focus_to_slider(200.0)) - 200.0).abs() < 0.01
+    assert commit_sensor(1.23) == 1.25 && commit_sensor(9.0) == 3.0 && commit_sensor(0.1) == 0.5
+    assert sensor_label(1.25) == "Sensor size · 1.25"
+    assert focus_label(200.0) == "Focus distance · 200 in"
+}
+
+test "Range DOF parsing validates count, finiteness, and monotonic order" {
+    assert parse_range_dof("50 150 600 1200") == .Ok([50.0, 150.0, 600.0, 1200.0])
+    assert format_range_dof([50.0, 150.0, 600.0, 1200.0]) == "50 150 600 1200"
+    assert parse_range_dof("50 150 600").is_err()
+    assert parse_range_dof("200 100 600 1200").is_err()
+    assert parse_range_dof("50 nan 600 1200").is_err()
+    assert parse_range_dof("-1 100 200 300").is_err()
+}
+
+test "tracks, particles, DoF, atmosphere presets, and reset work" {
+    let page = LookPage.new()
+    let _ = page.dispatch(.AddRangeDofPreset)
+    assert page.tracks.len() == 1 && page.draft_name == RANGE_DOF_TRACK_NAME
+    let _ = page.dispatch(.SetValueDraft { time_text: "2.0", value_text: "100 50 300 400" })
+    assert page.dispatch(.PutValue) == .None && page.last_error != ""
+    let _ = page.dispatch(.SetValueDraft { time_text: "2.0", value_text: "50 120 400 900" })
+    let _ = page.dispatch(.PutValue)
+    assert page.tracks[0].values.len() == 2
+
+    // Invalid particle bounds are rejected.
+    assert page.dispatch(.UpdateParticles(ParticleState { intensity: "0.5", spawn_height: "50" })) == .None
+    assert page.last_error != ""
+    assert page.dispatch(.UpdateParticles(ParticleState { enabled: true, intensity: "0.5", spawn_height: "500" })) == .ApplyParticles
+
+    // DoF commit emits the exact control index.
+    assert page.dispatch(.ToggleCitadelDof(true)) == .CommitCitadelDof { control: 0, value: 1.0 }
+    let sensor_cmd = page.dispatch(.CommitCitadelSensor(1.72))
+    if sensor_cmd is .CommitCitadelDof { control, value } {
+        assert control == 1 && (value - 1.7).abs() < 1e-9
+    } else {
+        assert false
+    }
+    assert page.dispatch(.CommitCitadelFocus(1.0)) == .CommitCitadelDof { control: 2, value: 10000.0 }
+
+    // Weather, sky, post-FX presets and reset.
+    assert page.dispatch(.SetWeatherPreset("Storm")) == .ApplyAtmosphere
+    assert page.atmosphere.fog_enabled && page.atmosphere.weather_intensity == 1.0
+    assert page.dispatch(.SetSkyPreset("Night")) == .ApplyAtmosphere
+    assert page.atmosphere.sky_exposure == -1.5
+    assert page.dispatch(.SetPostFxPreset("Cool Noir")) == .ApplyAtmosphere
+    assert page.atmosphere.contrast == 1.35 && page.atmosphere.saturation == 0.35
+    assert page.dispatch(.ResetAllLook) == .ApplyAtmosphere
+    assert page.atmosphere.weather_preset == "Clear" && page.atmosphere.post_fx_preset == "Neutral"
+    assert !page.dof.enabled && !page.particles.enabled
+}
+
+test "debug view ignores changes while disabled" {
+    let page = LookPage.new()
+    assert page.dispatch(.SetDebugView("Wireframe")) == .None && page.debug_view == "Normal"
+    page.is_debug_enabled = true
+    assert page.dispatch(.SetDebugView("Wireframe")) == .SetDebugView("Wireframe") && page.debug_view == "Wireframe"
+}
