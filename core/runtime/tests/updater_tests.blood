@@ -47,16 +47,16 @@ impl UpdateHost for FakeUpdateHost {
 priv const SAMPLE_HEX: str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 
 test "version_key parses and orders prerelease and stable versions" {
-    let a = parse_version_key("v0.9.13-alpha.1")?
-    let b = parse_version_key("0.9.13-beta2")?
-    let c = parse_version_key("0.9.13-rc.1")?
-    let d = parse_version_key("0.9.13")?
+    let a = parse_version_key("v0.9.23-alpha.1")?
+    let b = parse_version_key("0.9.23-beta2")?
+    let c = parse_version_key("0.9.23-rc.1")?
+    let d = parse_version_key("0.9.23")?
     let e = parse_version_key("v1.0.0")?
     assert compare_versions(a, b) == -1
     assert compare_versions(b, c) == -1
     assert compare_versions(c, d) == -1
     assert compare_versions(d, e) == -1
-    assert compare_versions(d, parse_version_key("v0.9.13")?) == 0
+    assert compare_versions(d, parse_version_key("v0.9.23")?) == 0
     assert (try parse_version_key("0.9")).is_err()
 }
 
@@ -74,36 +74,36 @@ test "safe_update_name, owned_name and redirect validation reject unsafe inputs"
 }
 
 test "manifest parsing and release selection validate schema, hashes and required files" {
-    let manifest_json = r#"{"schema":2,"version":"0.9.14","files":{
+    let manifest_json = r#"{"schema":2,"version":"0.9.24","files":{
         "Dolly.exe":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
         "_internal/DollyApp.exe":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
         "_internal/native/bin/win64/DollyNative.dll":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
         "_internal/third_party/ffmpeg/bin/ffmpeg.exe":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
     }}"#
     let manifest = parse_manifest_json(std.bytes.of_str(manifest_json))?
-    assert manifest.schema == 2 && manifest.version == "0.9.14" && manifest.files.len() == 4
+    assert manifest.schema == 2 && manifest.version == "0.9.24" && manifest.files.len() == 4
     let encoded = build_manifest_json(manifest)
-    assert parse_manifest_json(std.bytes.of_str(encoded))?.version == "0.9.14"
+    assert parse_manifest_json(std.bytes.of_str(encoded))?.version == "0.9.24"
 
-    let release_json = r#"{"draft":false,"prerelease":false,"tag_name":"v0.9.14","body":"fixes","assets":[
-        {"name":"Deadlock_Dolly_0.9.14_Windows_x64.zip","state":"uploaded","size":1234,
-         "browser_download_url":"https://github.com/cravvnn/deadlock-dolly/releases/download/v0.9.14/Deadlock_Dolly_0.9.14_Windows_x64.zip",
+    let release_json = r#"{"draft":false,"prerelease":false,"tag_name":"v0.9.24","body":"fixes","assets":[
+        {"name":"Deadlock_Dolly_0.9.24_Windows_x64.zip","state":"uploaded","size":1234,
+         "browser_download_url":"https://github.com/cravvnn/deadlock-dolly/releases/download/v0.9.24/Deadlock_Dolly_0.9.24_Windows_x64.zip",
          "digest":"sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}
     ]}"#
-    let selected = select_release(std.json.Value.parse(release_json)?, "0.9.13-beta")?
-    assert selected is .Some(info) && info.version == "0.9.14" && info.sha256 == SAMPLE_HEX
-    assert select_release(std.json.Value.parse(release_json)?, "0.9.14")?.is_none()
+    let selected = select_release(std.json.Value.parse(release_json)?, "0.9.23-beta")?
+    assert selected is .Some(info) && info.version == "0.9.24" && info.sha256 == SAMPLE_HEX
+    assert select_release(std.json.Value.parse(release_json)?, "0.9.24")?.is_none()
 }
 
 test "update worker rolls back replaced files when health check fails" {
     let host = FakeUpdateHost { fail_health: true }
     let worker = UpdateWorker {}
-    let plan = UpdatePlan { version: "0.9.14", replace: ["Dolly.exe", "BUILD_INFO.json"], remove: ["LICENSE.txt"] }
+    let plan = UpdatePlan { version: "0.9.24", replace: ["Dolly.exe", "BUILD_INFO.json"], remove: ["LICENSE.txt"] }
     assert (try worker.apply_plan(mut host, plan, "/pay", "/app", "/bak")).is_err()
     assert worker.phase == .Failed && worker.applied.is_empty()
     assert host.replaced.len() == 4
     assert host.replaced[2] == ("/bak/BUILD_INFO.json", "/app/BUILD_INFO.json")
     assert host.replaced[3] == ("/bak/Dolly.exe", "/app/Dolly.exe")
-    assert validate_self_test_report(std.json.Value.parse(r#"{"ok":true,"version":"0.9.14"}"#)?).ok
+    assert validate_self_test_report(std.json.Value.parse(r#"{"ok":true,"version":"0.9.24"}"#)?).ok
     assert check_pending_update(b"{\"work\":\"/w/upd\"}")? == "/w/upd"
 }

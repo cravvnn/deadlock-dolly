@@ -30,6 +30,8 @@ pub const META_NAME: str = "dolly_owner_frame_meta.bin"
 pub const BUNDLE_MAGIC: u64 = 0x314641524C4F4344
 /// MAX_ENGINE_FPS is the maximum supported fixed-step engine frame rate.
 pub const MAX_ENGINE_FPS: f64 = 600.0
+/// MAX_SHOT_SIDECAR_BYTES caps shot.json sidecar reads at 40 MiB.
+pub const MAX_SHOT_SIDECAR_BYTES: u64 = 40 * 1024 * 1024
 /// DIAGNOSTIC_LIMIT caps preserved diagnostic text reads at 64 KiB.
 pub const DIAGNOSTIC_LIMIT: u64 = 64 * 1024
 
@@ -109,16 +111,38 @@ priv fn parse_schema_field_offset(layout_text: str, field: str) -> i64 fails { P
     fail pl_err("The game did not report $field; the player layer is unavailable.")
 }
 
-/// validate_engine_rate validates fps and speed and returns the derived fixed-step engine FPS.
-pub fn validate_engine_rate(fps: i64, speed: f64) -> f64 fails { PlayerLayerError } {
+/// validate_shot_sidecar_size enforces that a color take's shot.json sidecar fits in 40 MiB.
+pub fn validate_shot_sidecar_size(byte_len: u64) fails { PlayerLayerError } {
+    if byte_len == 0 || byte_len > MAX_SHOT_SIDECAR_BYTES {
+        fail pl_err("color metadata exceeds the read budget")
+    }
+}
+
+/// validate_engine_rate validates fps, speed, and optional motion blur sub_steps and returns the derived fixed-step engine FPS.
+pub fn validate_engine_rate(fps: i64, speed: f64, sub_steps: i64 = 1) -> f64 fails { PlayerLayerError } {
+    // Reject non-positive inputs and enforce MAX_ENGINE_FPS with motion blur sub-steps.
     if fps <= 0 || !speed.is_finite() || speed <= 0.0 {
         fail pl_err("Player layer capture requires positive fps and speed.")
     }
-    let engine_fps = fps.to_f64() / speed
-    if !engine_fps.is_finite() || engine_fps > MAX_ENGINE_FPS {
+    let steps = if sub_steps > 1 { sub_steps } else { 1 }
+    let engine_fps = fps.to_f64() * steps.to_f64() / speed
+    if !engine_fps.is_finite() || engine_fps > MAX_ENGINE_FPS + 1e-6 {
+        if steps > 1 {
+            fail pl_err("The Players layer with motion blur exceeds the maximum engine frame rate.")
+        }
         fail pl_err("Player layer capture exceeds the maximum engine frame rate.")
     }
     engine_fps
+}
+
+/// edge_aa_metadata_value returns the EXR dollyEdgeAA attribute string value.
+pub fn edge_aa_metadata_value(edge_aa: bool) -> str { if edge_aa { "1" } else { "0" } }
+
+/// validate_capture_target ensures a capture target is players or npcs.
+pub fn validate_capture_target(target: str) fails { PlayerLayerError } {
+    if target != "players" && target != "npcs" {
+        fail pl_err("Unsupported capture target: $target")
+    }
 }
 
 /// required_bundle_bytes computes the raw linear RGBA16F byte budget for frames.
@@ -140,11 +164,13 @@ pub fn validate_linear_rgba16f_size(width: u64, height: u64, pixel_len: u64) fai
 /// marker_text formats the dolly_owner_start.txt control marker payload.
 pub fn marker_text(
     owner_offset: i64, frames: i64, back_offset: i64 = SCENE_NODE_FIELD_OFFSET,
-    request_id: str = "", parent_offset: Option<i64> = .None,
+    request_id: str = "", parent_offset: Option<i64> = .None, target: str = "players",
 ) -> str {
-    // Emit required capture mode and schema offsets.
+    // Emit required capture mode, target kind, and schema offsets.
+    let clean_target = if target == "npcs" { "npcs" } else { "players" }
     let lines: Vec<str> = [
         "mode=$CAPTURE_MODE",
+        "target=$clean_target",
         "owner_offset=$owner_offset",
         "back_offset=$back_offset",
         "frames=$frames",

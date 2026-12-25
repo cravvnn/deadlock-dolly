@@ -214,6 +214,10 @@ pub struct ControllerSession {
     pub native_handoff_pending: bool = false,
     /// native_handoff_verified is true after a verified native camera handoff.
     pub native_handoff_verified: bool = false,
+    /// active_camera_kind tracks the camera kind currently owning a HUD preset.
+    pub active_camera_kind: Option<str> = .None,
+    /// active_hud_preset tracks the HUD preset currently applied to the game.
+    pub active_hud_preset: Option<str> = .None,
 }
 
 /// new creates a fresh ControllerSession configured with the given console port.

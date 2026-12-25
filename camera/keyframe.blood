@@ -44,6 +44,28 @@ pub enum OrientationMode {
     Legacy,
     /// Rigid rotates the offset with the target.
     Rigid,
+    /// Free keeps the camera's authored orientation while following the target.
+    Free,
+}
+
+/// DeadEyesMode selects how an attached Eyes camera behaves after the target dies.
+@derive(Copy, Eq)
+pub enum DeadEyesMode {
+    /// Off follows the target normally.
+    Off,
+    /// Hold freezes the last alive eye pose on death.
+    Hold,
+    /// Ragdoll follows the ragdoll head bone after death.
+    Ragdoll,
+}
+
+/// DeadEyesOnRespawn selects how an attached Eyes camera behaves when the target respawns.
+@derive(Copy, Eq)
+pub enum DeadEyesOnRespawn {
+    /// Hold keeps holding the frozen pose across respawn.
+    Hold,
+    /// Reacquire resumes following the respawned target.
+    Reacquire,
 }
 
 /// AttachKey is the player that one camera keyframe follows.
@@ -69,6 +91,10 @@ pub struct AttachKey {
     pub orientation_mode: OrientationMode = OrientationMode.Legacy,
     /// lock_vertical_aim ignores the target's pitch.
     pub lock_vertical_aim: bool = false,
+    /// dead_eyes_mode selects attach behavior when the target dies.
+    pub dead_eyes_mode: DeadEyesMode = DeadEyesMode.Off,
+    /// dead_eyes_on_respawn selects attach behavior when the target respawns.
+    pub dead_eyes_on_respawn: DeadEyesOnRespawn = DeadEyesOnRespawn.Hold,
 }
 
 /// CameraSource is what places a camera keyframe.

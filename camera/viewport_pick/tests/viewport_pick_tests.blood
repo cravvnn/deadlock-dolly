@@ -1,0 +1,66 @@
+namespace dolly_camera
+
+test "viewport pick decodes hero and world picks and rejects malformed payloads" {
+    let hero_code = (INTENT_FOLLOW_HERO | (KIND_REPLAY_HERO << 8) | (3 << 12) | (42 << 16)).to_f64()
+    let commit = decode_pick_commit(hero_code, [0.0, 111.0, 7.0, 0x22334455u64.to_f64(), 0x11u64.to_f64(), 2.0, 9.0])?
+    assert commit.intent == INTENT_FOLLOW_HERO && commit.kind == KIND_REPLAY_HERO
+    assert commit.anchor == 3 && commit.context_uid == 42
+    assert commit.handle == 111 && commit.entity_index == 7 && commit.model == 0x1122334455
+    assert commit.roster_index == 2 && commit.roster_sequence == 9
+
+    // World surface pick validates hit distance bounds.
+    let world_code = (INTENT_WORLD_FOCUS_POINT | (KIND_WORLD_SURFACE << 8)).to_f64()
+    let world = decode_pick_commit(world_code, [10.0, 20.0, 30.0, 450.0, 0.0, 0.0, 0.0])?
+    assert world.kind == KIND_WORLD_SURFACE && world.distance == 450.0 && world.world_pos == [10.0, 20.0, 30.0]
+    assert (try decode_pick_commit(world_code, [0.0, 0.0, 0.0, 0.5, 0.0, 0.0, 0.0])).is_err()
+    assert (try decode_pick_commit(1.5, [0.0, 0.0, 0.0, 10.0, 0.0, 0.0, 0.0])).is_err()
+    assert (try decode_pick_commit(hero_code, [std.f64.NAN, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])).is_err()
+    assert (try decode_pick_commit(99.0, [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])).is_err()
+}
+
+test "viewport pick validates live roster and plans follow, look-at, and DOF actions" {
+    let hero_code = (INTENT_FOLLOW_HERO | (KIND_REPLAY_HERO << 8) | (2 << 12)).to_f64()
+    let commit = decode_pick_commit(hero_code, [0.0, 111.0, 7.0, 0x22u64.to_f64(), 0x0u64.to_f64(), 0.0, 5.0])?
+    let roster = PickRoster { sequence: .Some(5), players: [PickRosterPlayer { handle: 111, entity_index: 7, model: 0x22 }] }
+    assert plan_pick_action(commit, .Some(roster.clone()), []) == .FollowHero { roster_index: 0, handle: 111, entity_index: 7, model: 0x22 }
+
+    // Stale roster sequence rejects the pick.
+    let stale = PickRoster { sequence: .Some(6), players: roster.players.clone() }
+    assert plan_pick_action(commit, .Some(stale), []) is .Rejected { .. }
+
+    // World focus routes to optical DOF when enabled, else Citadel DOF.
+    let world_code = (INTENT_WORLD_FOCUS_POINT | (KIND_WORLD_SURFACE << 8)).to_f64()
+    let world = decode_pick_commit(world_code, [1.0, 2.0, 3.0, 300.0, 0.0, 0.0, 0.0])?
+    assert plan_pick_action(world, .None, [], true) == .SetOpticalDofDistance { distance: 300.0 }
+    assert plan_pick_action(world, .None, [], false) == .SetCitadelDofDistance { distance: 300.0 }
+
+    // Stage object look-at checks UID existence.
+    let look_code = (INTENT_CINEMA_LOOK_AT | (KIND_STAGE_CHARACTER << 8) | (3 << 12)).to_f64()
+    let look = decode_pick_commit(look_code, [77.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])?
+    assert plan_pick_action(look, .None, [77]) == .SetLookAt { uid: 77, anchor: 3, anchor_name: "head" }
+    assert plan_pick_action(look, .None, [88]) is .Rejected { .. }
+}
+
+test "follow camera steady crouch preserves stock offsets and pins build 6965" {
+    assert FOLLOW_REVIEWED_BUILD == 6965
+    let stock = FollowSettings {}
+    assert stock.values()? == [(FOLLOW_AIM, 1.0), (FOLLOW_ENABLED, 0.0)]
+    let steady = FollowSettings { steady_crouch: true }
+    assert steady.values()? == [(FOLLOW_AIM, 1.0), (FOLLOW_ENABLED, 1.0)]
+    assert steady.status_label().contains("steady pivot")
+    let snap: [(str, f64); 3] = [("citadel_camera_override_x_offset", -120.0), ("citadel_camera_override_y_offset", -30.0), ("citadel_camera_override_z_offset", 12.0)]
+    let writes = plan_follow_apply(steady, snap)?
+    assert writes.len() == 5 && writes[2] == ("citadel_camera_override_x_offset", -120.0)
+    assert (try validate_follow_value("citadel_camera_override_fov", 200.0)).is_err()
+}
+
+test "dead eyes attach fields, orientation free, life state offset, and attached view start flags" {
+    let key = AttachKey { orientation_mode: .Free, dead_eyes_mode: .Ragdoll, dead_eyes_on_respawn: .Reacquire }
+    assert key.orientation_mode == .Free && key.dead_eyes_mode == .Ragdoll && key.dead_eyes_on_respawn == .Reacquire
+    assert parse_life_state_offset("0 844 C_BaseEntity m_lifeState uint8") == .Some(844)
+    assert parse_life_state_offset("0 816 C_BaseEntity m_pGameSceneNode CGameSceneNode*").is_none()
+    let host = PickerHost { bridge: .Some(3), can_attach: true, paused: false }
+    let start = start_attached_view(Shot {}, host, false)?
+    assert start.pauses_replay && !start.open_bone_picker
+    assert attached_view_status(false).contains("Choose Eyes, Weapon, or Bone Picker")
+}

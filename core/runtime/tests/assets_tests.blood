@@ -97,6 +97,6 @@ test "source2 assets, viewer, panorama and desktop helpers enforce contracts" {
 
     assert parse_desktop_args(["--self-test", "/r.json", "--hidden"]) == .SelfTest { report_path: "/r.json", hidden: true }
     let dhost = FakeDesktopHost {}
-    assert run_desktop_self_test(mut dhost, "/r.json", "0.9.13-beta", true) == 0
-    assert dhost.reports.len() == 1 && dhost.reports[0].1.contains("0.9.13-beta")
+    assert run_desktop_self_test(mut dhost, "/r.json", "0.9.23-beta", true) == 0
+    assert dhost.reports.len() == 1 && dhost.reports[0].1.contains("0.9.23-beta")
 }

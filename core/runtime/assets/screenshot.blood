@@ -32,6 +32,18 @@ pub struct AssetsError {
 /// asset_err constructs an AssetsError from message.
 priv fn asset_err(message: str) -> AssetsError { AssetsError { message: message.clone() } }
 
+/// StillProjectOptics records which optical settings still_project carries forward from the base shot.
+@derive(Copy, Eq)
+pub struct StillProjectOptics {
+    /// preserve_post_fx keeps base shot post_fx settings during still extraction.
+    pub preserve_post_fx: bool = true,
+    /// preserve_optical_dof keeps base shot optical_dof settings during still extraction.
+    pub preserve_optical_dof: bool = true,
+}
+
+/// default_still_project_optics returns the default optical preservation flags for still captures.
+pub fn default_still_project_optics() -> StillProjectOptics { StillProjectOptics {} }
+
 /// StillPlan holds the resolved output directory and artifact paths for one screenshot run.
 @derive(Eq)
 pub struct StillPlan {

@@ -1,0 +1,70 @@
+namespace dolly_core
+
+/// AOV_PROFILE_FORMAT_VERSION is the shot file format version that introduced AOV profiles.
+pub const AOV_PROFILE_FORMAT_VERSION: u64 = 29
+/// CINEMA_CRAFT_FORMAT_VERSION is the shot file format version that introduced HUD presets, optical DOF, and dead eyes attach options.
+pub const CINEMA_CRAFT_FORMAT_VERSION: u64 = 30
+/// LATEST_FORMAT_VERSION is the newest shot file format version emitted by Dolly.
+pub const LATEST_FORMAT_VERSION: u64 = CINEMA_CRAFT_FORMAT_VERSION
+/// MAX_SHOT_SIDECAR_BYTES caps shot.json sidecar reads at 40 MiB for long fixed-step takes.
+pub const MAX_SHOT_SIDECAR_BYTES: u64 = 40 * 1024 * 1024
+
+/// validate_shot_sidecar_size enforces that a shot.json sidecar is non-empty and at most 40 MiB.
+pub fn validate_shot_sidecar_size(byte_len: u64) fails { PathError } {
+    if byte_len == 0 || byte_len > MAX_SHOT_SIDECAR_BYTES {
+        fail refused("Shot metadata sidecar size must be between 1 and $MAX_SHOT_SIDECAR_BYTES bytes")
+    }
+}
+
+/// validate_attach_orientation_mode checks an attach orientation mode string against legacy, rigid, and free.
+pub fn validate_attach_orientation_mode(mode: str) fails { PathError } {
+    if mode != "legacy" && mode != "rigid" && mode != "free" {
+        fail refused("Attach orientation_mode must be legacy, rigid, or free")
+    }
+}
+
+/// validate_dead_eyes_mode checks an attach dead_eyes_mode string against off, hold, and ragdoll.
+pub fn validate_dead_eyes_mode(mode: str) fails { PathError } {
+    if mode != "off" && mode != "hold" && mode != "ragdoll" {
+        fail refused("Attach dead_eyes_mode must be off, hold, or ragdoll")
+    }
+}
+
+/// validate_dead_eyes_on_respawn checks an attach dead_eyes_on_respawn string against hold and reacquire.
+pub fn validate_dead_eyes_on_respawn(mode: str) fails { PathError } {
+    if mode != "hold" && mode != "reacquire" {
+        fail refused("Attach dead_eyes_on_respawn must be hold or reacquire")
+    }
+}
+
+/// CinemaCraftFlags summarizes version-30 shot features that require CINEMA_CRAFT_FORMAT_VERSION.
+@derive(Copy, Eq)
+pub struct CinemaCraftFlags {
+    /// hud_presets_used is true when HUD presets differ from defaults.
+    pub hud_presets_used: bool = false,
+    /// optical_dof_used is true when optical DOF differs from defaults.
+    pub optical_dof_used: bool = false,
+    /// post_fx_optics_used is true when post-FX optics differ from defaults.
+    pub post_fx_optics_used: bool = false,
+    /// aov_cinema_craft_used is true when the AOV profile enables cinema craft fields.
+    pub aov_cinema_craft_used: bool = false,
+    /// attach_free_or_dead_eyes is true when any key uses free orientation or non-default dead eyes settings.
+    pub attach_free_or_dead_eyes: bool = false,
+}
+
+/// requires_cinema_craft_version reports whether a shot must be written at format version 30.
+pub fn requires_cinema_craft_version(flags: CinemaCraftFlags) -> bool {
+    flags.hud_presets_used
+        || flags.optical_dof_used
+        || flags.post_fx_optics_used
+        || flags.aov_cinema_craft_used
+        || flags.attach_free_or_dead_eyes
+}
+
+/// format_version_for_cinema_craft returns 30 when any cinema craft feature is active, else 29.
+pub fn format_version_for_cinema_craft(flags: CinemaCraftFlags) -> u64 {
+    if requires_cinema_craft_version(flags) { CINEMA_CRAFT_FORMAT_VERSION } else { AOV_PROFILE_FORMAT_VERSION }
+}
+
+/// attach_allows_dead_eyes_fields reports whether a shot format version permits dead eyes attach fields.
+pub fn attach_allows_dead_eyes_fields(version: u64) -> bool { version >= CINEMA_CRAFT_FORMAT_VERSION }

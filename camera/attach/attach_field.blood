@@ -27,6 +27,8 @@ pub enum AttachPurpose {
     OwnerEntity,
     /// PawnController is the player that controls a character.
     PawnController,
+    /// LifeState reports whether an entity is alive for dead eyes handling.
+    LifeState,
 }
 
 /// AttachField is one field that the attach camera reads from the game.

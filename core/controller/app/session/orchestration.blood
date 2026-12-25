@@ -329,6 +329,8 @@ priv fn reset_state_for_launch(
 
     // Clear journals, probe results, cached poses, and aspect capture.
     session.journals.clear()
+    session.active_camera_kind = .None
+    session.active_hud_preset = .None
     session.invalidate_probe()
     session.invalidate_paused_camera()
     session.reset_camera_position()
@@ -671,6 +673,8 @@ pub fn stop_session<H: SessionHost>(
     if live_console && session.journals.playback_restore {
         if (try host.ctrl_console_request("citadel_hud_visible 1", 3.0, false)).is_ok() {
             session.journals.playback_restore = false
+            session.active_camera_kind = .None
+            session.active_hud_preset = .None
         } else {
             errors.push("Could not restore playback settings.")
         }
@@ -754,8 +758,12 @@ pub fn recover_dead_session<H: SessionHost>(
     session.appearance = AppearanceState {}
     session.exposure_pin_value = 0.0
 
-    // Clear journals, caches, and mark this pid recovered.
+    // Clear journals and active HUD preset ownership.
     session.journals.clear()
+    session.active_camera_kind = .None
+    session.active_hud_preset = .None
+
+    // Invalidate caches and close the dead session.
     session.invalidate_probe()
     session.invalidate_paused_camera()
     session.reset_camera_position()

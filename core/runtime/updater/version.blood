@@ -42,7 +42,7 @@ pub struct VersionKey {
     pub pre_number: u64,
 }
 
-/// parse_version_key parses a version string such as "v0.9.13-beta" or "1.2.3".
+/// parse_version_key parses a version string such as "v0.9.23-beta" or "1.2.3".
 pub fn parse_version_key(raw: str) -> VersionKey fails { UpdaterError } {
     // Strip an optional leading "v" and split off the optional prerelease tag.
     let text = if raw.starts_with("v") { raw[1..].clone() } else { raw.clone() }

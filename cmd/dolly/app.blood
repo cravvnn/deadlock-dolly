@@ -1,7 +1,7 @@
 namespace dolly
 
 /// VERSION is the release this program belongs to.
-pub const VERSION: str = "0.9.13-beta"
+pub const VERSION: str = "0.9.23-beta"
 /// EXIT_USAGE is the exit code for a command line that cannot be understood.
 pub const EXIT_USAGE: u8 = 2
 /// EXIT_VALIDATION is the exit code for a value that was understood and refused.

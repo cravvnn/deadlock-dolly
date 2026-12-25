@@ -77,3 +77,9 @@ pub fn decode_view_offset(bytes: [u8]) -> Option<Vec3> {
     // Name them.
     .Some(Vec3 { x: numbers[0], y: numbers[1], z: numbers[2] })
 }
+
+/// parse_life_state_offset extracts the optional C_BaseEntity.m_lifeState offset when within reviewed bounds.
+pub fn parse_life_state_offset(base_entity_layout: str) -> Option<u64> {
+    let .Ok(field) = try parse_field(base_entity_layout, "m_lifeState") else { return .None }
+    .Some(field.offset)
+}

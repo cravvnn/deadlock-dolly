@@ -18,7 +18,7 @@ test "version is printed three ways" {
     for args in [["--version"], ["-v"], ["version"]] {
         let report = ask(args)
         assert report.code == 0
-        assert report.stdout == "dolly version 0.9.13-beta\n"
+        assert report.stdout == "dolly version 0.9.23-beta\n"
         assert report.stderr == ""
     }
 }
@@ -27,7 +27,7 @@ test "help lists the commands" {
     for args in [["--help"], ["-h"], ["help"]] {
         let report = ask(args)
         assert report.code == 0
-        for name in ["render", "inspect", "export-camera", "replay", "doctor", "version", "core", "camera", "collab", "0.9.13-beta"] {
+        for name in ["render", "inspect", "export-camera", "replay", "doctor", "version", "core", "camera", "collab", "0.9.23-beta"] {
             assert report.stdout.contains(name)
         }
     }
@@ -40,7 +40,7 @@ test "doctor reports environment and wired modules" {
         let report = run_with_fs(["doctor"], [("HOME", "/home/tester")], NOW)
         assert report.code == 0
         assert report.stderr == ""
-        for expected in ["dolly version 0.9.13-beta", "clock_utc: 2026-12-23T08:30:00Z", "dolly_core", "dolly_camera", "dolly_collab", "dolly_replay", "status: ok"] {
+        for expected in ["dolly version 0.9.23-beta", "clock_utc: 2026-12-23T08:30:00Z", "dolly_core", "dolly_camera", "dolly_collab", "dolly_replay", "status: ok"] {
             assert report.stdout.contains(expected)
         }
     }

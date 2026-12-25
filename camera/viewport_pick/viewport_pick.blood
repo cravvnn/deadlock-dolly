@@ -1,0 +1,223 @@
+namespace dolly_camera
+
+/// INTENT_NONE indicates no viewport pick intent.
+pub const INTENT_NONE: u64 = 0
+/// INTENT_FOLLOW_HERO starts following the picked replay hero.
+pub const INTENT_FOLLOW_HERO: u64 = 1
+/// INTENT_ATTACH_BONE_HERO attaches a bone camera to the picked replay hero.
+pub const INTENT_ATTACH_BONE_HERO: u64 = 2
+/// INTENT_DOF_FOCUS_TARGET locks depth-of-field focus to the picked target.
+pub const INTENT_DOF_FOCUS_TARGET: u64 = 3
+/// INTENT_CINEMA_LOOK_AT locks camera look-at to the picked target.
+pub const INTENT_CINEMA_LOOK_AT: u64 = 4
+/// INTENT_LIGHT_TARGET targets the picked entity with a light.
+pub const INTENT_LIGHT_TARGET: u64 = 5
+/// INTENT_LIGHT_ISOLATION isolates lighting onto the picked entity.
+pub const INTENT_LIGHT_ISOLATION: u64 = 6
+/// INTENT_CONSTRAINT_TARGET assigns the picked entity as a constraint target.
+pub const INTENT_CONSTRAINT_TARGET: u64 = 7
+/// INTENT_WORLD_FOCUS_POINT sets focus distance to a picked world surface.
+pub const INTENT_WORLD_FOCUS_POINT: u64 = 8
+
+/// KIND_NONE indicates no target kind.
+pub const KIND_NONE: u64 = 0
+/// KIND_REPLAY_HERO identifies a live replay hero entity.
+pub const KIND_REPLAY_HERO: u64 = 1
+/// KIND_STAGE_CHARACTER identifies a placed Stage character.
+pub const KIND_STAGE_CHARACTER: u64 = 2
+/// KIND_STAGE_PROP identifies a placed Stage prop.
+pub const KIND_STAGE_PROP: u64 = 3
+/// KIND_STAGE_LIGHT identifies a placed Stage light.
+pub const KIND_STAGE_LIGHT: u64 = 4
+/// KIND_WORLD_SURFACE identifies a world geometry hit point.
+pub const KIND_WORLD_SURFACE: u64 = 5
+
+/// REPLAY_UID_BIT marks synthetic UIDs derived from replay entity indices.
+pub const REPLAY_UID_BIT: u64 = 0x80000000
+/// ANCHOR_NAMES lists the supported body anchor names indexed by PickCommit.anchor.
+pub const ANCHOR_NAMES: [str; 4] = ["origin", "pelvis", "chest", "head"]
+
+/// PickCommit holds a decoded viewport click commit payload.
+@derive(Copy, Eq)
+pub struct PickCommit {
+    /// intent identifies the editor action requested by the pick.
+    pub intent: u64,
+    /// kind identifies what class of target was picked.
+    pub kind: u64,
+    /// anchor indexes ANCHOR_NAMES for body targets.
+    pub anchor: u64,
+    /// context_uid carries optional context object UID.
+    pub context_uid: u64,
+    /// uid identifies Stage targets.
+    pub uid: u64 = 0,
+    /// handle is the live entity handle for replay heroes.
+    pub handle: u64 = 0,
+    /// entity_index is the entity index for replay heroes.
+    pub entity_index: u64 = 0,
+    /// model is the 64-bit model pointer or identifier for replay heroes.
+    pub model: u64 = 0,
+    /// roster_index is the roster slot reported by the pick.
+    pub roster_index: u64 = 0xFFFFFFFF,
+    /// roster_sequence is the roster generation counter when picked.
+    pub roster_sequence: u64 = 0,
+    /// world_pos holds the world hit position for KIND_WORLD_SURFACE picks.
+    pub world_pos: [f64; 3] = [0.0, 0.0, 0.0],
+    /// distance holds the ray hit distance for KIND_WORLD_SURFACE picks.
+    pub distance: f64 = 0.0,
+}
+
+/// PickRosterPlayer represents one player entry in the live attach roster.
+@derive(Copy, Eq)
+pub struct PickRosterPlayer {
+    /// handle is the player entity handle.
+    pub handle: u64,
+    /// entity_index is the player entity index.
+    pub entity_index: u64,
+    /// model is the 64-bit model pointer or identifier.
+    pub model: u64,
+}
+
+/// PickRoster represents the live attach roster snapshot used to reject stale clicks.
+@derive(Eq)
+pub struct PickRoster {
+    /// sequence is the monotonic roster generation counter when known.
+    pub sequence: Option<u64> = .None,
+    /// players lists live replay heroes in roster order.
+    pub players: Vec<PickRosterPlayer> = [],
+}
+
+/// PickResolution holds the result of validating a PickCommit against live state.
+@derive(Eq)
+pub struct PickResolution {
+    /// ok is true when the pick still matches live state.
+    pub ok: bool,
+    /// error holds the user-facing refusal message when ok is false.
+    pub error: str = "",
+    /// uid is the resolved Stage UID or REPLAY_UID_BIT | entity_index.
+    pub uid: u64 = 0,
+    /// roster_index is the matched roster index for replay hero picks.
+    pub roster_index: Option<u64> = .None,
+    /// world_pos is the hit position for world surface picks.
+    pub world_pos: [f64; 3] = [0.0, 0.0, 0.0],
+    /// distance is the hit distance for world surface picks.
+    pub distance: f64 = 0.0,
+}
+
+/// PickAction describes the validated editor action to dispatch for a PickCommit.
+@derive(Eq)
+pub enum PickAction {
+    /// Rejected reports a stale or missing pick target.
+    Rejected { message: str },
+    /// FollowHero starts Game Follow on the matched roster player.
+    FollowHero { roster_index: u64, handle: u64, entity_index: u64, model: u64 },
+    /// AttachBoneHero selects the matched roster player as attach target.
+    AttachBoneHero { roster_index: u64 },
+    /// SetLookAt locks camera look-at to uid and anchor.
+    SetLookAt { uid: u64, anchor: u64, anchor_name: str },
+    /// SetOpticalDofDistance updates optical DOF focus distance directly.
+    SetOpticalDofDistance { distance: f64 },
+    /// SetCitadelDofDistance updates Citadel DOF focus distance.
+    SetCitadelDofDistance { distance: f64 },
+    /// SetFocusTarget locks DOF focus to uid and anchor.
+    SetFocusTarget { uid: u64, anchor: u64, anchor_name: str },
+    /// RecordLastPick stores a validated light or constraint target pick.
+    RecordLastPick { intent: u64, kind: u64, uid: u64, anchor_name: str, context_uid: u64 },
+}
+
+/// decode_pick_commit decodes and range-checks a packed viewport pick event.
+pub fn decode_pick_commit(raw_value: f64, pose: [f64]) -> PickCommit fails { CameraError } {
+    // Reject non-finite, fractional, non-positive codes or malformed pose vectors.
+    if !raw_value.is_finite() || raw_value != raw_value.trunc() || raw_value < 1.0 || pose.len() != 7 {
+        fail invalid("Invalid viewport pick payload.")
+    }
+    for v in pose {
+        if !v.is_finite() { fail invalid("Viewport pick pose contains non-finite values.") }
+    }
+
+    // Unpack intent, target kind, body anchor, and context UID from the code word.
+    let code = raw_value.to_u64()
+    let intent = code & 0xFF
+    let kind = (code >> 8) & 0xF
+    let anchor = (code >> 12) & 0xF
+    let context_uid = (code >> 16) & 0xFFFF
+    if intent < INTENT_FOLLOW_HERO || intent > INTENT_WORLD_FOCUS_POINT { fail invalid("Unknown viewport pick intent.") }
+    if kind < KIND_REPLAY_HERO || kind > KIND_WORLD_SURFACE { fail invalid("Unknown viewport pick target kind.") }
+    if anchor >= ANCHOR_NAMES.len() { fail invalid("Unknown viewport pick body anchor.") }
+
+    // Decode either a world surface hit or an entity/hero identity tuple.
+    if kind == KIND_WORLD_SURFACE {
+        let dist = pose[3]
+        if dist < 1.0 || dist > 1e6 { fail invalid("World surface pick distance out of range.") }
+        return PickCommit {
+            intent, kind, anchor, context_uid,
+            world_pos: [pose[0], pose[1], pose[2]], distance: dist,
+        }
+    }
+    let lo = pose[3].to_i64().to_u64() & 0xFFFFFFFF
+    let hi = pose[4].to_i64().to_u64() & 0xFFFFFFFF
+    PickCommit {
+        intent, kind, anchor, context_uid,
+        uid: pose[0].to_i64().to_u64() & 0xFFFFFFFF,
+        handle: pose[1].to_i64().to_u64() & 0xFFFFFFFF,
+        entity_index: pose[2].to_i64().to_u64() & 0xFFFFFFFF,
+        model: (hi << 32) | lo,
+        roster_index: pose[5].to_i64().to_u64() & 0xFFFFFFFF,
+        roster_sequence: pose[6].to_i64().to_u64() & 0xFFFFFFFF,
+    }
+}
+
+/// validate_pick_commit verifies that commit still matches the live roster or Stage object UIDs.
+pub fn validate_pick_commit(commit: PickCommit, roster: Option<PickRoster>, scene_uids: [u64]) -> PickResolution {
+    if commit.kind == KIND_WORLD_SURFACE {
+        return PickResolution { ok: true, world_pos: commit.world_pos, distance: commit.distance }
+    }
+    if commit.kind == KIND_REPLAY_HERO {
+        if roster is .Some(live) {
+            if commit.roster_sequence != 0 && live.sequence is .Some(live_seq) && live_seq != commit.roster_sequence {
+                return PickResolution { ok: false, error: "The player list changed while picking; pick again." }
+            }
+            for idx in 0..live.players.len() {
+                let p = live.players[idx]
+                if p.handle == commit.handle && p.entity_index == commit.entity_index && p.model == commit.model {
+                    return PickResolution { ok: true, uid: REPLAY_UID_BIT | commit.entity_index, roster_index: .Some(idx) }
+                }
+            }
+        }
+        return PickResolution { ok: false, error: "Picked hero is no longer in the live roster; pick again." }
+    }
+    for uid in scene_uids {
+        if uid == commit.uid { return PickResolution { ok: true, uid: commit.uid } }
+    }
+    PickResolution { ok: false, error: "Picked Stage object no longer exists; pick again." }
+}
+
+/// plan_pick_action validates commit and returns the concrete editor action to execute.
+pub fn plan_pick_action(
+    commit: PickCommit, roster: Option<PickRoster>, scene_uids: [u64], optical_dof_enabled: bool = false,
+) -> PickAction {
+    // Reject stale picks before mapping intent to an action.
+    let res = validate_pick_commit(commit, roster, scene_uids)
+    if !res.ok { return .Rejected { message: res.error.clone() } }
+    let anchor_name = ANCHOR_NAMES[commit.anchor].clone()
+
+    // Dispatch replay hero, look-at, DOF, and auxiliary target intents.
+    if commit.intent == INTENT_FOLLOW_HERO && commit.kind == KIND_REPLAY_HERO {
+        if res.roster_index is .Some(idx) {
+            return .FollowHero { roster_index: idx, handle: commit.handle, entity_index: commit.entity_index, model: commit.model }
+        }
+    }
+    if commit.intent == INTENT_ATTACH_BONE_HERO && commit.kind == KIND_REPLAY_HERO {
+        if res.roster_index is .Some(idx) { return .AttachBoneHero { roster_index: idx } }
+    }
+    if commit.intent == INTENT_CINEMA_LOOK_AT && commit.kind != KIND_WORLD_SURFACE {
+        return .SetLookAt { uid: res.uid, anchor: commit.anchor, anchor_name }
+    }
+    if commit.intent == INTENT_DOF_FOCUS_TARGET || commit.intent == INTENT_WORLD_FOCUS_POINT {
+        if commit.kind == KIND_WORLD_SURFACE {
+            if optical_dof_enabled { return .SetOpticalDofDistance { distance: commit.distance } }
+            return .SetCitadelDofDistance { distance: commit.distance }
+        }
+        return .SetFocusTarget { uid: res.uid, anchor: commit.anchor, anchor_name }
+    }
+    .RecordLastPick { intent: commit.intent, kind: commit.kind, uid: res.uid, anchor_name, context_uid: commit.context_uid }
+}

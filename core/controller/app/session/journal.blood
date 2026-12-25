@@ -23,6 +23,12 @@ pub struct JournalFlags {
     pub speed_owned: bool = false,
     /// chosen_speed is the user-selected replay playback speed in [0.05, 4.0].
     pub chosen_speed: f64 = 1.0,
+    /// snow_cvar_restore is true when winter snow suppression overrides remain pending.
+    pub snow_cvar_restore: bool = false,
+    /// world_shadow_restore is true when world shadow overrides remain pending.
+    pub world_shadow_restore: bool = false,
+    /// world_shadow_cheats_owned is true when sv_cheats was enabled for a shadowless World pass.
+    pub world_shadow_cheats_owned: bool = false,
 }
 
 /// clear resets every pending restoration flag after dead-session recovery or fresh launch.
@@ -39,4 +45,7 @@ pub fn JournalFlags.clear(mut flags: JournalFlags) {
     flags.stage_restore = false
     flags.demo_speed_changed = false
     flags.speed_owned = false
+    flags.snow_cvar_restore = false
+    flags.world_shadow_restore = false
+    flags.world_shadow_cheats_owned = false
 }

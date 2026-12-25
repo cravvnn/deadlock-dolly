@@ -5,8 +5,18 @@ namespace dolly_camera
 pub struct AttachedViewStart {
     /// leaves_follow asks the editor to enter free flight before it captures the camera.
     pub leaves_follow: bool,
+    /// pauses_replay asks the editor to pause the replay before capturing the camera.
+    pub pauses_replay: bool = false,
+    /// open_bone_picker opens the bone picker immediately after attaching when true.
+    pub open_bone_picker: bool = false,
     /// bridge identifies the game connection the request belongs to.
     priv bridge: u64,
+}
+
+/// attached_view_status returns the guidance message shown after starting an attached view.
+pub fn attached_view_status(open_bone_picker: bool) -> str {
+    if open_bone_picker { return "Bone Picker ready." }
+    "Bone target selected. Choose Eyes, Weapon, or Bone Picker, then click Attach here."
 }
 
 /// CapturedView is the game camera at the replay's current tick.
@@ -19,11 +29,11 @@ pub struct CapturedView {
 
 /// start_attached_view begins an attached camera for a shot without keys.
 /// The editor then captures the view and passes it to `finish`.
-pub fn start_attached_view(shot: Shot, host: PickerHost) -> AttachedViewStart fails { CameraError } {
+pub fn start_attached_view(shot: Shot, host: PickerHost, open_bone_picker: bool = false) -> AttachedViewStart fails { CameraError } {
     if host.busy || host.playing || !shot.keyframes.is_empty() { fail invalid("Finish the current operation before starting a bone camera.") }
     let .Some(bridge) = host.bridge else { fail invalid("Bone cameras require a connected Native replay.") }
     if !host.can_attach { fail invalid("Bone cameras require a connected Native replay.") }
-    AttachedViewStart { leaves_follow: host.is_following, bridge }
+    AttachedViewStart { leaves_follow: host.is_following, pauses_replay: !host.paused, open_bone_picker, bridge }
 }
 
 /// finish returns the shot with the captured view as its only key, attached by `attach` and starting at the captured tick.
