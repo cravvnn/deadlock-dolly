@@ -160,6 +160,7 @@ struct Session {
     bool aov_proven_hdr = false;
     bool aov_dir_ready = false;
     bool crypto_dir_ready = false;
+    unsigned hdr_warmup_skipped = 0;
     bool aov_needs_hdr_tap() const noexcept {
         return (aov_mask &
                 (aov::kMaskBeautyHdr | aov::kMaskNormalWs | aov::kMaskEmission |
@@ -3266,6 +3267,14 @@ void capture(IDXGISwapChain* swapchain, ID3D11Device* device, ID3D11DeviceContex
     if (s.depth_enabled && enqueue_depth(s, device, context, scene, replay_time) != DepthStep::queued)
         return;
     if (s.aov_needs_hdr_tap()) {
+        // Mirror aov_needs_crypto() M1 warmup: on non-shot_only live recordings,
+        // Present #0 is where hdr_tap::set_armed(true) first fires, so allow up
+        // to 2 warmup presents before failing closed on a missing HDR frame.
+        if (gpu.submitted == 0 && !s.shot_only && (!hdr || hdr->rgba16f.empty()) &&
+            s.hdr_warmup_skipped < 2u) {
+            ++s.hdr_warmup_skipped;
+            return;
+        }
         if (!hdr || hdr->rgba16f.empty()) {
             fail(s, E_FAIL,
                  L"Pre-tonemap HDR tap missed or failed scene-linear proof; recording stopped "

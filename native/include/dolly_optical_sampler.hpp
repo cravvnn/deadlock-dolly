@@ -42,6 +42,7 @@ struct ActiveFrameParams {
     // World-space origin shift applied in on_view (Source units along camera right/up).
     float origin_right_shift = 0.0f;
     float origin_up_shift = 0.0f;
+    float focus_distance = 0.0f;
     float fov_overscan = 1.0f;
     // Projection matrix patch applied to PerViewConstantBuffer_t on Unmap/UpdateSubresource.
     float proj_scale_x = 1.0f;

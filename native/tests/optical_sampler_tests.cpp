@@ -154,6 +154,130 @@ int main() {
     if (dolly::depth::read_per_view_projection(cbv, sizeof(cbv), 1280u, 720u, proj))
         return fail("read_per_view_projection accepted large shear after clear_config");
 
+    // 6. Verify Deadlock Source 2 exact camera-relative PerViewConstantBuffer_t layout:
+    //    slot0 = transpose(P * V_rot^T) (camera-relative!), slot64 = transpose(inv(P * V^T)),
+    //    non-zero camera position & rotation matching live Build 6960 capture.
+    unsigned char s2_cbv[640]{};
+    const double cam_pos[3] = {-1241.03125, -6501.90625, 1707.25};
+    const double V_s2[16] = {
+        0.999985, 0.001552, -0.005229, 0.0,
+        -0.005454, 0.284534, -0.958650, 0.0,
+        0.0, 0.958665, 0.284538, 0.0,
+        1205.550659, 215.259460, -6725.321289, 1.0,
+    };
+    const double V_rot[16] = {
+        V_s2[0], V_s2[1], V_s2[2], 0.0,
+        V_s2[4], V_s2[5], V_s2[6], 0.0,
+        V_s2[8], V_s2[9], V_s2[10], 0.0,
+        0.0, 0.0, 0.0, 1.0,
+    };
+    const double P_s2[16] = {
+        0.75, 0.0, 0.0, 0.0,
+        0.0, 1.333334, 0.0, 0.0,
+        0.0, 0.0, 0.0, 7.0,
+        0.0, 0.0, -1.0, 0.0,
+    };
+    // Build column-major slot0 = transpose(P_s2 * V_rot^T)
+    for (int r = 0; r < 4; ++r) {
+        for (int c = 0; c < 4; ++c) {
+            double s = 0.0;
+            for (int k = 0; k < 4; ++k)
+                s += P_s2[r * 4 + k] * V_rot[c * 4 + k];
+            store_f(s2_cbv, (c * 4 + r) * 4u, static_cast<float>(s));
+        }
+    }
+    for (int i = 0; i < 16; ++i) {
+        store_f(s2_cbv, 128u + i * 4u, static_cast<float>(V_s2[i]));
+        store_f(s2_cbv, 192u + i * 4u, static_cast<float>(P_s2[i]));
+    }
+    store_f(s2_cbv, 328, 1280.0f);
+    store_f(s2_cbv, 332, 720.0f);
+    store_f(s2_cbv, 336, 1.0f / 1280.0f);
+    store_f(s2_cbv, 340, 1.0f / 720.0f);
+    store_f(s2_cbv, 416, static_cast<float>(cam_pos[0]));
+    store_f(s2_cbv, 420, static_cast<float>(cam_pos[1]));
+    store_f(s2_cbv, 424, static_cast<float>(cam_pos[2]));
+
+    // 6a. Tiled 3x3 top-left tile (S=3, O=(+2, -2)): world point at (-2/3, +2/3) NDC in original
+    //     view must project to (0, 0) NDC through patched camera-relative slot0!
+    optical_still_wire::Config s2_tile{};
+    s2_tile.mode = optical_still_wire::kModeTiledStill;
+    s2_tile.flags = optical_still_wire::kFlagActive | optical_still_wire::kFlagTiled |
+                    optical_still_wire::kFlagPreserveShear;
+    s2_tile.proj_scale[0] = 3.0f;
+    s2_tile.proj_scale[1] = 3.0f;
+    s2_tile.proj_offset[0] = 2.0f;
+    s2_tile.proj_offset[1] = -2.0f;
+    publish_config(s2_tile);
+    unsigned char s2_tiled_cbv[640]{};
+    std::memcpy(s2_tiled_cbv, s2_cbv, sizeof(s2_cbv));
+    if (!patch_per_view_cbv(s2_tiled_cbv, sizeof(s2_tiled_cbv), active_frame_params()))
+        return fail("patch_per_view_cbv rejected Source 2 camera-relative CBV");
+    // Construct view-space point at (-2/3, +2/3) NDC, depth d=100 -> x_v=(-2/3)*100/0.75, y_v=(+2/3)*100/1.333334, z_v=-100
+    const double d = 100.0;
+    const double p_view[3] = {(-2.0 / 3.0) * d / P_s2[0], (+2.0 / 3.0) * d / P_s2[5], -d};
+    double p_rel[3]{};
+    for (int i = 0; i < 3; ++i)
+        p_rel[i] = V_rot[i * 4 + 0] * p_view[0] + V_rot[i * 4 + 1] * p_view[1] +
+                   V_rot[i * 4 + 2] * p_view[2];
+    // HLSL: clip = mul(float4(p_rel, 1), slot0_cm)
+    double clip[4]{};
+    for (int col = 0; col < 4; ++col) {
+        clip[col] = p_rel[0] * load_f(s2_tiled_cbv, (0 * 4 + col) * 4u) +
+                    p_rel[1] * load_f(s2_tiled_cbv, (1 * 4 + col) * 4u) +
+                    p_rel[2] * load_f(s2_tiled_cbv, (2 * 4 + col) * 4u) +
+                    1.0 * load_f(s2_tiled_cbv, (3 * 4 + col) * 4u);
+    }
+    if (std::abs(clip[0] / clip[3]) > 1e-4 || std::abs(clip[1] / clip[3]) > 1e-4)
+        return fail("Source 2 camera-relative tiled projection did not center tile point at (0,0)");
+
+    // 6b. True-lens optical DOF focal plane lock: even with mismatched nominal FOV (90 vs 106.26),
+    //     live P[0][0] shear keeps point at z_v = -focus stationary to < 1e-4 NDC!
+    optical_still_wire::Config s2_opt{};
+    s2_opt.mode = optical_still_wire::kModeStillOpticalHdr;
+    s2_opt.flags = optical_still_wire::kFlagActive | optical_still_wire::kFlagOpticalDof |
+                   optical_still_wire::kFlagPreserveShear;
+    s2_opt.optical_samples = 16;
+    s2_opt.sharp_index = 8;
+    s2_opt.use_manual_uv = true;
+    s2_opt.manual_aperture_uv[0] = 1.0f;
+    s2_opt.manual_aperture_uv[1] = 0.5f;
+    s2_opt.aperture_fstop = 1.4f;
+    s2_opt.focal_length_mm = 85.0f;
+    s2_opt.focus_distance = 120.0f;
+    publish_config(s2_opt);
+    const ActiveFrameParams opt_p = active_frame_params();
+    unsigned char s2_opt_cbv[640]{};
+    std::memcpy(s2_opt_cbv, s2_cbv, sizeof(s2_cbv));
+    if (!patch_per_view_cbv(s2_opt_cbv, sizeof(s2_opt_cbv), opt_p))
+        return fail("patch_per_view_cbv rejected Source 2 optical DOF CBV");
+    // Shifted view-space position of focal-plane point straight ahead: [-dx, -dy, -focus]
+    const double fp_view[3] = {-double(opt_p.origin_right_shift), -double(opt_p.origin_up_shift),
+                               -double(opt_p.focus_distance)};
+    double fp_rel[3]{};
+    for (int i = 0; i < 3; ++i)
+        fp_rel[i] = V_rot[i * 4 + 0] * fp_view[0] + V_rot[i * 4 + 1] * fp_view[1] +
+                    V_rot[i * 4 + 2] * fp_view[2];
+    double fp_clip[4]{};
+    for (int col = 0; col < 4; ++col) {
+        fp_clip[col] = fp_rel[0] * load_f(s2_opt_cbv, (0 * 4 + col) * 4u) +
+                       fp_rel[1] * load_f(s2_opt_cbv, (1 * 4 + col) * 4u) +
+                       fp_rel[2] * load_f(s2_opt_cbv, (2 * 4 + col) * 4u) +
+                       1.0 * load_f(s2_opt_cbv, (3 * 4 + col) * 4u);
+    }
+    if (std::abs(fp_clip[0] / fp_clip[3]) > 1e-4 || std::abs(fp_clip[1] / fp_clip[3]) > 1e-4)
+        return fail("Source 2 optical DOF focal plane drifted under live P[0][0] shear");
+
+    // 6c. Fail-closed: corrupt slot0 -> patch_per_view_cbv MUST return false and NOT touch P!
+    unsigned char bad_cbv[640]{};
+    std::memcpy(bad_cbv, s2_cbv, sizeof(s2_cbv));
+    store_f(bad_cbv, 0u, 99.0f);
+    if (patch_per_view_cbv(bad_cbv, sizeof(bad_cbv), opt_p))
+        return fail("patch_per_view_cbv accepted corrupted slot0 instead of failing closed");
+    if (std::abs(load_f(bad_cbv, 192u) - 0.75f) > 1e-6f)
+        return fail("patch_per_view_cbv mutated P after rejecting slot0");
+    clear_config();
+
     std::cout << "optical_sampler_tests OK\n";
     return 0;
 }

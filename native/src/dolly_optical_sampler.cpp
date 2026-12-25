@@ -343,6 +343,7 @@ ActiveFrameParams build_frame_params(const optical_still_wire::Config& cfg,
         const double dy = r_world * double(s.v);
         p.origin_right_shift = static_cast<float>(dx);
         p.origin_up_shift = static_cast<float>(dy);
+        p.focus_distance = static_cast<float>(focus);
         p.aperture_shear_x = static_cast<float>(dx / std::max(focus * tan_x, 1e-4));
         p.aperture_shear_y = static_cast<float>(dy / std::max(focus * tan_y, 1e-4));
     }
@@ -407,30 +408,65 @@ bool patch_per_view_cbv(void* cbv_bytes, std::size_t size,
     // Dynamic sign of P[3][2]: s_w = -1 for right-handed -Z forward (Source 2).
     const double s_w = (p32 < 0.0) ? -1.0 : 1.0;
 
-    // Compute original viewProj = mul(P, transpose(V)) and invViewProj to
-    // dynamically detect whether +0..63 and +64..127 hold viewProj / invViewProj
-    // (row-major or transposed) BEFORE patching them — fail-closed!
-    double orig_vp[16]{}, orig_inv_vp[16]{};
-    mul_p_transpose_v(P, V, orig_vp);
-    const bool have_orig_inv = invert_4x4_d(orig_vp, orig_inv_vp);
+    // Source 2 PerViewConstantBuffer_t stores g_matWorldToProjection at +0..63
+    // in camera-relative column-major form: transpose(P * V_rot^T), where V_rot
+    // is V with translation zeroed (vertex shaders subtract g_vCameraPositionWs
+    // before multiplying). g_matProjectionToWorld at +64..127 is world-space
+    // transpose(inv(P * V^T)). Match both camera-relative and full world-space
+    // conventions in either row-major or column-major layout — fail-closed if
+    // +0..63 does not match any verified layout so patched_cbvs never lies!
+    double V_rot[16]{};
+    std::memcpy(V_rot, V, sizeof(V_rot));
+    V_rot[12] = 0.0;
+    V_rot[13] = 0.0;
+    V_rot[14] = 0.0;
+    V_rot[15] = 1.0;
+
+    double orig_vp_world[16]{}, orig_vp_camrel[16]{};
+    double orig_inv_world[16]{}, orig_inv_camrel[16]{};
+    mul_p_transpose_v(P, V, orig_vp_world);
+    mul_p_transpose_v(P, V_rot, orig_vp_camrel);
+    const bool have_orig_inv_world = invert_4x4_d(orig_vp_world, orig_inv_world);
+    const bool have_orig_inv_camrel = invert_4x4_d(orig_vp_camrel, orig_inv_camrel);
 
     double slot0[16]{}, slot64[16]{};
     for (int i = 0; i < 16; ++i) {
         slot0[i] = double(load_f32(data, i * 4u));
         slot64[i] = double(load_f32(data, 64u + i * 4u));
     }
-    const bool s0_vp_rm = matrices_close(slot0, orig_vp, 2e-3);
-    const bool s0_vp_cm = !s0_vp_rm && matrices_close_transpose(slot0, orig_vp, 2e-3);
-    const bool s64_inv_rm = have_orig_inv && matrices_close(slot64, orig_inv_vp, 2e-3);
-    const bool s64_inv_cm = have_orig_inv && !s64_inv_rm && matrices_close_transpose(slot64, orig_inv_vp, 2e-3);
+
+    enum class Slot0Layout { None, CamRelCM, CamRelRM, WorldRM, WorldCM };
+    Slot0Layout s0_layout = Slot0Layout::None;
+    if (matrices_close_transpose(slot0, orig_vp_camrel, 2e-3))
+        s0_layout = Slot0Layout::CamRelCM;
+    else if (matrices_close(slot0, orig_vp_camrel, 2e-3))
+        s0_layout = Slot0Layout::CamRelRM;
+    else if (matrices_close(slot0, orig_vp_world, 2e-3))
+        s0_layout = Slot0Layout::WorldRM;
+    else if (matrices_close_transpose(slot0, orig_vp_world, 2e-3))
+        s0_layout = Slot0Layout::WorldCM;
+
+    // Fail-closed: never report a patched CBV unless g_matWorldToProjection
+    // at +0..63 actually verified and will be rewritten alongside P!
+    if (s0_layout == Slot0Layout::None)
+        return false;
+
+    enum class Slot64Layout { None, WorldCM, WorldRM, CamRelCM, CamRelRM };
+    Slot64Layout s64_layout = Slot64Layout::None;
+    if (have_orig_inv_world && matrices_close_transpose(slot64, orig_inv_world, 2e-3))
+        s64_layout = Slot64Layout::WorldCM;
+    else if (have_orig_inv_world && matrices_close(slot64, orig_inv_world, 2e-3))
+        s64_layout = Slot64Layout::WorldRM;
+    else if (have_orig_inv_camrel && matrices_close_transpose(slot64, orig_inv_camrel, 2e-3))
+        s64_layout = Slot64Layout::CamRelCM;
+    else if (have_orig_inv_camrel && matrices_close(slot64, orig_inv_camrel, 2e-3))
+        s64_layout = Slot64Layout::CamRelRM;
 
     // Apply off-axis tile transform T_tile * P and thin-lens / Halton sub-pixel shear.
     // Note: T_tile scales row 0 by S_x and adds O_x * row 3 (whose only non-zero entry is P[3][2] = p32!).
-    // Therefore:
-    //   P'[0][0] = S_x * P[0][0]
-    //   P'[1][1] = S_y * P[1][1]
-    //   P'[0][2] = S_x * P[0][2] + p32 * O_x + s_w * (S_x * aperture_shear_x + 2 * jx / vp_w)
-    //   P'[1][2] = S_y * P[1][2] + p32 * O_y + s_w * (S_y * aperture_shear_y - 2 * jy / vp_h)
+    // When optical DOF origin shift + focus_distance are active, compute exact
+    // shear directly from live P[0][0] & P[1][1] so the focal plane stays locked
+    // to 0.000 px regardless of Source 2's FOV/aspect scaling convention!
     double P2[16]{};
     std::memcpy(P2, P, sizeof(P2));
     const double sx = double(params.proj_scale_x);
@@ -439,19 +475,48 @@ bool patch_per_view_cbv(void* cbv_bytes, std::size_t size,
     const double oy = double(params.proj_offset_y);
     const double dx_jit = 2.0 * double(params.jitter_px_x) / vp_w;
     const double dy_jit = -2.0 * double(params.jitter_px_y) / vp_h;
+    const bool use_exact_focus_shear =
+        params.focus_distance > 1e-3f &&
+        (std::abs(params.origin_right_shift) > 1e-7f || std::abs(params.origin_up_shift) > 1e-7f);
+    const double eff_shear_x = use_exact_focus_shear
+                                   ? (P[0] * double(params.origin_right_shift) /
+                                      double(params.focus_distance))
+                                   : double(params.aperture_shear_x);
+    const double eff_shear_y = use_exact_focus_shear
+                                   ? (P[5] * double(params.origin_up_shift) /
+                                      double(params.focus_distance))
+                                   : double(params.aperture_shear_y);
 
     P2[0] = P[0] * sx;
     P2[5] = P[5] * sy;
-    P2[2] = P[2] * sx + p32 * ox + s_w * (sx * double(params.aperture_shear_x) + dx_jit);
-    P2[6] = P[6] * sy + p32 * oy + s_w * (sy * double(params.aperture_shear_y) + dy_jit);
+    P2[2] = P[2] * sx + p32 * ox + s_w * (sx * eff_shear_x + dx_jit);
+    P2[6] = P[6] * sy + p32 * oy + s_w * (sy * eff_shear_y + dy_jit);
 
-    double new_vp[16]{}, new_inv_vp[16]{};
-    mul_p_transpose_v(P2, V, new_vp);
-    const bool have_new_inv = invert_4x4_d(new_vp, new_inv_vp);
+    double new_vp_world[16]{}, new_vp_camrel[16]{};
+    double new_inv_world[16]{}, new_inv_camrel[16]{};
+    mul_p_transpose_v(P2, V, new_vp_world);
+    mul_p_transpose_v(P2, V_rot, new_vp_camrel);
+    const bool have_new_inv_world =
+        (s64_layout == Slot64Layout::WorldCM || s64_layout == Slot64Layout::WorldRM) &&
+        invert_4x4_d(new_vp_world, new_inv_world);
+    const bool have_new_inv_camrel =
+        (s64_layout == Slot64Layout::CamRelCM || s64_layout == Slot64Layout::CamRelRM) &&
+        invert_4x4_d(new_vp_camrel, new_inv_camrel);
     for (int i = 0; i < 16; ++i) {
-        if (!std::isfinite(P2[i]) || !std::isfinite(new_vp[i]))
+        if (!std::isfinite(P2[i]) || !std::isfinite(new_vp_world[i]) ||
+            !std::isfinite(new_vp_camrel[i]))
             return false;
     }
+
+    auto write_rm = [&](std::size_t base_off, const double m[16]) noexcept {
+        for (int i = 0; i < 16; ++i)
+            store_f32(data, base_off + i * 4u, static_cast<float>(m[i]));
+    };
+    auto write_cm = [&](std::size_t base_off, const double m[16]) noexcept {
+        for (int r = 0; r < 4; ++r)
+            for (int c = 0; c < 4; ++c)
+                store_f32(data, base_off + (r * 4 + c) * 4u, static_cast<float>(m[c * 4 + r]));
+    };
 
     // Write patched P (+192..255).
     store_f32(data, 192u + 0u * 4u, static_cast<float>(P2[0]));
@@ -459,27 +524,24 @@ bool patch_per_view_cbv(void* cbv_bytes, std::size_t size,
     store_f32(data, 192u + 5u * 4u, static_cast<float>(P2[5]));
     store_f32(data, 192u + 6u * 4u, static_cast<float>(P2[6]));
 
-    // Write recomputed viewProj (+0..63) if verified present.
-    if (s0_vp_rm) {
-        for (int i = 0; i < 16; ++i)
-            store_f32(data, i * 4u, static_cast<float>(new_vp[i]));
-    } else if (s0_vp_cm) {
-        for (int r = 0; r < 4; ++r)
-            for (int c = 0; c < 4; ++c)
-                store_f32(data, (r * 4 + c) * 4u, static_cast<float>(new_vp[c * 4 + r]));
+    // Write recomputed g_matWorldToProjection (+0..63).
+    switch (s0_layout) {
+    case Slot0Layout::CamRelCM: write_cm(0u, new_vp_camrel); break;
+    case Slot0Layout::CamRelRM: write_rm(0u, new_vp_camrel); break;
+    case Slot0Layout::WorldRM: write_rm(0u, new_vp_world); break;
+    case Slot0Layout::WorldCM: write_cm(0u, new_vp_world); break;
+    case Slot0Layout::None: break;
     }
 
-    // Write recomputed invViewProj (+64..127) if verified present.
-    if (have_new_inv) {
-        if (s64_inv_rm) {
-            for (int i = 0; i < 16; ++i)
-                store_f32(data, 64u + i * 4u, static_cast<float>(new_inv_vp[i]));
-        } else if (s64_inv_cm) {
-            for (int r = 0; r < 4; ++r)
-                for (int c = 0; c < 4; ++c)
-                    store_f32(data, 64u + (r * 4 + c) * 4u, static_cast<float>(new_inv_vp[c * 4 + r]));
-        }
-    }
+    // Write recomputed g_matProjectionToWorld (+64..127) if verified present.
+    if (s64_layout == Slot64Layout::WorldCM && have_new_inv_world)
+        write_cm(64u, new_inv_world);
+    else if (s64_layout == Slot64Layout::WorldRM && have_new_inv_world)
+        write_rm(64u, new_inv_world);
+    else if (s64_layout == Slot64Layout::CamRelCM && have_new_inv_camrel)
+        write_cm(64u, new_inv_camrel);
+    else if (s64_layout == Slot64Layout::CamRelRM && have_new_inv_camrel)
+        write_rm(64u, new_inv_camrel);
 
     gPatchedCount.fetch_add(1u, std::memory_order_relaxed);
     return true;

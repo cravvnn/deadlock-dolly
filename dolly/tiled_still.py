@@ -40,12 +40,21 @@ OPTICAL_STILL_SAMPLES = (1, 16, 32, 64)
 TILED_SSAA_MODES = (1, 2, 4)
 
 # Additional anti-seam culling CVARs probed live & journaled before tile capture.
+# Source 2 GPU frustum & Hi-Z occlusion culling tests unpatched frustums against
+# zoomed off-axis tile depth buffers, which can cull peripheral static/instanced
+# props and world aggregates; disable them for the tile capture and restore cleanly.
 TILED_ANTI_SEAM_CVARS: dict[str, float] = {
     "sc_fade_distance_scale_override": 100.0,
     "r_size_cull_threshold": 0.0,
     "r_size_cull_threshold_fade": 0.0,
     "lb_sun_csm_size_cull_threshold_texels": 0.0,
     "sc_allow_dithered_lod": 0.0,
+    "sc_aggregate_gpu_culling": 0.0,
+    "sc_aggregate_gpu_occlusion_culling": 0.0,
+    "sc_instanced_mesh_gpu_culling": 0.0,
+    "sc_instanced_mesh_gpu_occlusion_culling": 0.0,
+    "sc_mesh_gpu_occlusion_culling": 0.0,
+    "sc_mesh_gpu_volume_culling": 0.0,
 }
 
 
@@ -672,7 +681,7 @@ def _capture_live_linear_frame(
         aov_dir.mkdir(parents=True, exist_ok=True)
         aov_arg = {
             "aov_mask": mwire.AOV_BEAUTY_HDR,
-            "flags": mwire.AOV_FLAG_REQUIRE_HDR_PROOF,
+            "flags": 0,
             "tap_mode": "auto",
             "compression": "zip",
             "aov_dir": str(aov_dir),

@@ -7443,7 +7443,7 @@
     },
     {
       "path": "dolly/tiled_still.py",
-      "sha256": "06d10faf579576da215182b0e776695c8efd6091ba8f731b6b8fb685fc088ae8",
+      "sha256": "69e7d093f4f2922e076ee483ab23ce9614570ab0c9e8533319ecd141e179e55b",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "dolly",
       "disposition": "unit_tested",
@@ -11412,7 +11412,7 @@
     },
     {
       "path": "native/include/dolly_optical_sampler.hpp",
-      "sha256": "fda9fa11356b122bfe0e4a9999396b37858f312eebafe9f7427217b987a6179d",
+      "sha256": "00b37c4e7602c302e38f485077ef15335fd24e61fa3d5ae69e4a3af5fcbc7bef",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "native",
       "disposition": "unit_tested",
@@ -14500,7 +14500,7 @@
     },
     {
       "path": "native/src/bridge_win.cpp",
-      "sha256": "5bc51935f236bc6c4ec340d96411317f16e41f343721f5ae73fb8386fd8b17b1",
+      "sha256": "34cf8562b25ac8bb0b4b59d1f4ba442c03d480c882754deb287883104f7449e7",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -16162,7 +16162,7 @@
     },
     {
       "path": "native/src/dolly_optical_sampler.cpp",
-      "sha256": "3751fa5330a6088f0aac510fe469029ab032b79213bb99a03c5e9811c79a174f",
+      "sha256": "6c0975df58ea6c944d6a37c4f097a803bed89e0203f5fc42a2501b31376cb6a5",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "native",
       "disposition": "unit_tested",
@@ -18190,7 +18190,7 @@
     },
     {
       "path": "native/src/dolly_video_win.cpp",
-      "sha256": "736703e0aa0447a6b31852ace96c7be1c7ed1a77158f6e24f983c15db234a9a7",
+      "sha256": "4e368d55a565b9cdc9fa72f9a1d5b70bb2bde1c33f1a7d5dc8925e1fabeeda01",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L02",
       "disposition": "native owner/delegated contract open",
@@ -20398,6 +20398,15 @@
       "instances": [],
       "owner_utf8_lf_sha256": "f27d7e32ded893ffb615509d678c843bae2d9e8bca3828c71bb68814e896b958"
     },
+    "dolly/CustomMapMount.tla": {
+      "path": "dolly/custom_maps.py",
+      "scope": "Read-only custom .vpk map sessions: mod_policy screening, contiguous pak03/04/05 staging, source .vpk immutability, gameinfo.gi byte invariance, and session-cleanup whitelist completeness",
+      "configs": [
+        "dolly/CustomMapMount.cfg"
+      ],
+      "instances": [],
+      "owner_utf8_lf_sha256": "d2d666085059c6e44d0e118741a895e57c2a3917aa59efebc5118ee3273ae6ff"
+    },
     "dolly/DefinitionsFirstRead.tla": {
       "path": "dolly/definitions.py",
       "scope": "serialized first local read versus refresh/withdrawal",
@@ -20528,6 +20537,15 @@
       ],
       "owner_utf8_lf_sha256": "5d1ca81521a3446f50bb0a33c2cb9d87da22b18b281a8a106000d03421169570"
     },
+    "dolly/GizmoDragOverride.tla": {
+      "path": "native/src/dolly_rig_face_pins.cpp",
+      "scope": "14-pin 3D viewport facial gizmo drag override: teardown on cancel/release/mode exit, one atomic Action 270 per gesture, sequence supersession, and no ghost pin drag without a live face rig",
+      "configs": [
+        "dolly/GizmoDragOverride.cfg"
+      ],
+      "instances": [],
+      "owner_utf8_lf_sha256": "300b358fb0dddd196439223d26fd09968c6e3086cca3f2115c667dcf93547a87"
+    },
     "dolly/HeartbeatUnmap.tla": {
       "path": "dolly/native_bridge.py",
       "scope": "Dedicated heartbeat lifetime lock prevents beat/unmap overlap; timed join may outlive writer, lock acquisition not wall-clock bounded",
@@ -20578,6 +20596,15 @@
       ],
       "instances": [],
       "owner_utf8_lf_sha256": "f27d7e32ded893ffb615509d678c843bae2d9e8bca3828c71bb68814e896b958"
+    },
+    "dolly/IkSpaceSwitchDag.tla": {
+      "path": "dolly/stage_constraints.py",
+      "scope": "Unified IK-space and Stage constraint DAG: cycle rejection across IK and constraints, Kahn topological actor evaluation order, deleted-target fallback, and zero-pop coordinate conversion on space switch",
+      "configs": [
+        "dolly/IkSpaceSwitchDag.cfg"
+      ],
+      "instances": [],
+      "owner_utf8_lf_sha256": "8518b01a6878f80f66647149fcdd9b4677a5bc1eb1ca8097d5198ff95eff0eeb"
     },
     "dolly/LaunchRecovery.tla": {
       "path": "dolly/launcher.py",
@@ -20823,6 +20850,17 @@
         "CameraLeaseApi"
       ]
     },
+    "dolly/RenderQueue.tla": {
+      "path": "dolly/render_queue.py",
+      "scope": "WAL-journaled batch render queue: journal-before-start, crash-safe paused recovery with partial cleanup, single active recorder lease, stitch skip dependencies, and bounded retries; bounded 2 shots + 1 stitch",
+      "configs": [
+        "dolly/RenderQueue.cfg"
+      ],
+      "instances": [
+        "RenderQueueApi"
+      ],
+      "owner_utf8_lf_sha256": "07543ebf448b590b04c28fb558dbcb521f62c965e71511f2fa4bc9d0353ffb2c"
+    },
     "dolly/ReplayToStageTransition.tla": {
       "path": "dolly/controller.py",
       "scope": "transition_replay_to_stage_in_place joined with Mode::Release readiness",
@@ -20944,6 +20982,15 @@
       ],
       "owner_utf8_lf_sha256": "7fb239cbef0c1915eb3606f13bce6565a14ff8841a8a9d72aa46157ebd1195b6"
     },
+    "dolly/StageLightMount.tla": {
+      "path": "dolly/light_mount_wire.py",
+      "scope": "Stage/Replay light mounts: self-target rejection, deleted target fallback, hero-only isolation suppression of engine light and shadow slot, and keyframe retention across light type switches; bounded 2 actors and 1 light",
+      "configs": [
+        "dolly/StageLightMount.cfg"
+      ],
+      "instances": [],
+      "owner_utf8_lf_sha256": "c2581a2befe55cd5dc24b3866bf18113b6e82f7f0557296f47b2db5117ff0a01"
+    },
     "dolly/StatusSnapshot.tla": {
       "path": "dolly/native_bridge.py",
       "scope": "One serialized native publication; the waiter retries busy reads until its deadline; stable/even sequence rejects mixed ack/state; acceptance before deadline under writer fairness; no wrap/weak-memory proof",
@@ -20962,6 +21009,15 @@
         "StillCleanupApi"
       ],
       "owner_utf8_lf_sha256": "e9647a25b4cacac89ae2d0b5334328b878891faf66562e381c6c03e9b062a47c"
+    },
+    "dolly/TiledStillTransaction.tla": {
+      "path": "dolly/tiled_still.py",
+      "scope": "Zero-relaunch MxN tiled high-res still transaction: pinned exposure/anti-seam CVARs across all tiles, resize/cancel abort restoring off-center projection and weather freeze, atomic stitched publish, and temp cleanup",
+      "configs": [
+        "dolly/TiledStillTransaction.cfg"
+      ],
+      "instances": [],
+      "owner_utf8_lf_sha256": "69e7d093f4f2922e076ee483ab23ce9614570ab0c9e8533319ecd141e179e55b"
     },
     "dolly/TimingSwitch.tla": {
       "path": "dolly/export_timing.py",
@@ -21127,7 +21183,7 @@
         "native/src/BridgeCommandAdmission.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "5bc51935f236bc6c4ec340d96411317f16e41f343721f5ae73fb8386fd8b17b1"
+      "owner_utf8_lf_sha256": "34cf8562b25ac8bb0b4b59d1f4ba442c03d480c882754deb287883104f7449e7"
     },
     "native/src/CameraOnlyCapture.tla": {
       "path": "native/src/dolly_video_win.cpp",
@@ -21138,7 +21194,7 @@
       "instances": [
         "RecorderApi"
       ],
-      "owner_utf8_lf_sha256": "736703e0aa0447a6b31852ace96c7be1c7ed1a77158f6e24f983c15db234a9a7"
+      "owner_utf8_lf_sha256": "4e368d55a565b9cdc9fa72f9a1d5b70bb2bde1c33f1a7d5dc8925e1fabeeda01"
     },
     "native/src/CaptureFailure.tla": {
       "path": "native/src/dolly_player_capture.cpp",
@@ -21193,7 +21249,16 @@
       "configs": [
         "native/src/NativeSnapshotClose.cfg"
       ],
-      "owner_utf8_lf_sha256": "5bc51935f236bc6c4ec340d96411317f16e41f343721f5ae73fb8386fd8b17b1"
+      "owner_utf8_lf_sha256": "34cf8562b25ac8bb0b4b59d1f4ba442c03d480c882754deb287883104f7449e7"
+    },
+    "native/src/OpticalAccumulation.tla": {
+      "path": "native/src/dolly_media_win.cpp",
+      "scope": "True-lens HDR optical still accumulation: exact N-sample weight sum before publish, sharp center-subframe depth/cryptomatte pairing, and partial discard on cancel",
+      "configs": [
+        "native/src/OpticalAccumulation.cfg"
+      ],
+      "instances": [],
+      "owner_utf8_lf_sha256": "c4763f26713926bb430b4516e48b97edde093c67bb0ed2a76677622e285bca3f"
     },
     "native/src/PlayerCaptureRingCadence.tla": {
       "path": "native/src/dolly_player_capture.cpp",
@@ -21213,7 +21278,7 @@
       "instances": [
         "RecorderApi"
       ],
-      "owner_utf8_lf_sha256": "736703e0aa0447a6b31852ace96c7be1c7ed1a77158f6e24f983c15db234a9a7"
+      "owner_utf8_lf_sha256": "4e368d55a565b9cdc9fa72f9a1d5b70bb2bde1c33f1a7d5dc8925e1fabeeda01"
     },
     "native/src/ViewportPickTransaction.tla": {
       "path": "native/src/dolly_viewport_pick.cpp",
