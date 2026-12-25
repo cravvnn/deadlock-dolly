@@ -1,0 +1,51 @@
+namespace dolly_media.blender_map.gltf
+
+/// Basis holds the directions of a view, in the game's axes or in those of a glTF file.
+@derive(Copy, Eq)
+pub struct Basis {
+    /// forward points ahead.
+    pub forward: [f64; 3],
+    /// right points to the right.
+    pub right: [f64; 3],
+    /// up points up.
+    pub up: [f64; 3],
+}
+
+/// dot returns the product of two vectors. It is the length of one along the other if that one has a length of one.
+priv fn dot(a: [f64; 3], b: [f64; 3]) -> f64 { a[0] * b[0] + a[1] * b[1] + a[2] * b[2] }
+
+/// minus returns the way from the second point to the first.
+priv fn minus(a: [f64; 3], b: [f64; 3]) -> [f64; 3] { [a[0] - b[0], a[1] - b[1], a[2] - b[2]] }
+
+/// length returns the length of a vector.
+priv fn length(v: [f64; 3]) -> f64 { dot(v, v).sqrt() }
+
+/// place_to_gltf returns a place of the game in a glTF file. The game counts in its own units and Z points up. The file counts in meters and Y points up.
+pub fn place_to_gltf(p: [f64; 3]) -> [f64; 3] {
+    let unit = dolly_media.blender_map.env.METERS_PER_UNIT
+    [p[1] * unit, p[2] * unit, p[0] * unit]
+}
+
+/// direction_to_gltf returns a direction of the game in a glTF file, with a length of one. A direction without a length points up.
+pub fn direction_to_gltf(v: [f64; 3]) -> [f64; 3] {
+    let size = length(v)
+    if size > 1e-9 { [v[1] / size, v[2] / size, v[0] / size] } else { [0.0, 1.0, 0.0] }
+}
+
+/// from_angles returns the directions of a view from its pitch, yaw and roll in degrees, in the axes of the game.
+pub fn Basis.from_angles(angles: [f64; 3]) -> Basis {
+    // A positive pitch looks down.
+    let turn = std.f64.PI / 180.0
+    let (cp, sp) = ((angles[0] * turn).cos(), (angles[0] * turn).sin())
+    let (cy, sy) = ((angles[1] * turn).cos(), (angles[1] * turn).sin())
+    let (cr, sr) = ((angles[2] * turn).cos(), (angles[2] * turn).sin())
+    Basis {
+        forward: [cp * cy, cp * sy, -sp], right: [-sr * sp * cy + cr * sy, -sr * sp * sy - cr * cy, -sr * cp],
+        up: [cr * sp * cy + sr * sy, cr * sp * sy - sr * cy, cr * cp],
+    }
+}
+
+/// to_gltf returns the directions in the axes of a glTF file.
+pub fn Basis.to_gltf(basis: Basis) -> Basis {
+    Basis { forward: direction_to_gltf(basis.forward), right: direction_to_gltf(basis.right), up: direction_to_gltf(basis.up) }
+}

@@ -1,0 +1,36 @@
+namespace dolly_media.blender_map.stage
+
+/// extract asks Source2Viewer for one file of an archive. It says whether the program succeeded.
+priv fn extract(archive: str, path: str, options: [str], folder: str, seconds: u64) -> bool needs { std.sys.Fs, dolly_media.blender_map.MapTools } {
+    // The program can fail without a new folder.
+    let _ = try std.sys.Fs.make_dir_all(folder)
+    let arguments: Vec<str> = ["-i", archive.clone(), "--vpk_filepath", path.clone(), "-d"]
+    for option in options { arguments.push(option.clone()) }
+    arguments.push("-o")
+    arguments.push(folder.clone())
+    dolly_media.blender_map.MapTools.run_viewer(arguments, seconds) is .Exited { code: 0, .. }
+}
+
+/// read_data returns the text of the data in a compiled file, or none if Source2Viewer failed.
+priv fn read_data(archive: str, path: str, seconds: u64) -> Option<str> needs { dolly_media.blender_map.MapTools } {
+    let run = dolly_media.blender_map.MapTools.run_viewer(["-i", archive.clone(), "--vpk_filepath", path.clone(), "-b", "DATA"], seconds)
+    if run is .Exited { code, output, .. } { if code == 0 { return .Some(output.clone()) } }
+    .None
+}
+
+/// compiled_path returns the path of a game file as an archive names it. Compiled files end with "_c".
+priv fn compiled_path(name: str) -> str {
+    let plain = name.replace("\\", "/")
+    let path = plain[std.text.skip_bytes(plain, 0, { b => b == '/' })..].clone()
+    if !std.text.lower(path).ends_with("_c") { path.push("_c") }
+    path
+}
+
+/// find_file returns the first file below a folder whose name contains a word and has an ending, both in lower case.
+priv fn find_file(folder: str, word: str, ending: str) -> Option<str> needs { std.sys.Fs } {
+    for path in dolly_media.blender_map.gltf.files_below(folder) {
+        let name = std.text.lower(std.path.file_name(path) ?? "")
+        if name.contains(word) && name.ends_with(ending) { return .Some(path.clone()) }
+    }
+    .None
+}

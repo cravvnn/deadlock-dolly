@@ -1,0 +1,212 @@
+namespace dolly_media.blender_map.gltf
+
+/// BatchWriter collects the values of the joined meshes and where they lie.
+priv struct BatchWriter {
+    /// content holds the meshes and their nodes.
+    content: SliceContent,
+    /// waiting holds values that are not in the file yet.
+    waiting: std.bytes.Bytes = std.bytes.Bytes.new(),
+    /// written is the number of bytes in the file and in waiting.
+    written: u64 = 0,
+}
+
+/// push_values adds a list of values and returns its place among the accessors.
+priv fn push_values(mut writer: BatchWriter, bytes: [u8], count: u64, kind: u64, shape: str, target: u64) -> u64 {
+    // Start at a multiple of four.
+    while writer.written % 4 != 0 {
+        writer.waiting.push_byte(0)
+        writer.written += 1
+    }
+
+    // Say where the values lie.
+    let place = std.json.object()
+    place.push("buffer", count_json(0))
+    place.push("byteOffset", count_json(writer.written))
+    place.push("byteLength", count_json(bytes.len()))
+    place.push("target", count_json(target))
+    writer.content.buffer_views.push(place.finish())
+    writer.waiting.push_bytes(bytes)
+    writer.written += bytes.len()
+
+    // Say what the values are.
+    let accessor = std.json.object()
+    accessor.push("bufferView", count_json(writer.content.buffer_views.len() - 1))
+    accessor.push("componentType", count_json(kind))
+    accessor.push("count", count_json(count))
+    accessor.push("type", text_json(shape))
+    writer.content.accessors.push(accessor.finish())
+    writer.content.accessors.len() - 1
+}
+
+/// push_numbers adds a list of numbers with a width of 2, 3 or 4.
+priv fn push_numbers(mut writer: BatchWriter, numbers: [f32], width: u64) -> u64 {
+    let bytes = std.bytes.Bytes.with_capacity(numbers.len() * 4)
+    for number in numbers { bytes.push_u32_le(number.to_bits()) }
+    push_values(mut writer, bytes, numbers.len() / width, 5126, "VEC$width", 34962)
+}
+
+/// push_positions adds the positions with the box around them, which glTF requires.
+priv fn push_positions(mut writer: BatchWriter, positions: [f32]) -> u64 {
+    // Find the box.
+    let low: [f32; 3] = [positions[0], positions[1], positions[2]]
+    let high = low
+    for i in 0..positions.len() {
+        low[i % 3] = std.num.min(low[i % 3], positions[i])
+        high[i % 3] = std.num.max(high[i % 3], positions[i])
+    }
+
+    // Add it to the header.
+    let at = push_numbers(mut writer, positions, 3)
+    let header = with_member(writer.content.accessors[at], "min", list_json([std.json.Value.from_f64(number.to_f64()) for number in low]))
+    writer.content.accessors[at] = with_member(header, "max", list_json([std.json.Value.from_f64(number.to_f64()) for number in high]))
+    at
+}
+
+/// PartList is a list that only some parts have.
+@derive(Copy, Eq)
+priv enum PartList {
+    /// Tangents is the list of the directions of the pictures.
+    Tangents,
+    /// SecondPlaces is the list of the places in the other pictures.
+    SecondPlaces,
+    /// LightPlaces is the list of the places in the picture of the baked light.
+    LightPlaces,
+    /// Colors is the list of the painted colors.
+    Colors,
+    /// Blends is the list of the layers.
+    Blends,
+}
+
+/// list_in returns a list of a part. It is empty if the part does not have it.
+priv fn list_in(part: BatchPart, list: PartList) -> [f32] from { part } {
+    match list {
+        .Tangents => part.tangents.view_of(),
+        .SecondPlaces => part.second_places.view_of(),
+        .LightPlaces => part.light_places.view_of(),
+        .Colors => part.colors.view_of(),
+        .Blends => part.blends.view_of(),
+    }
+}
+
+/// has_list says whether at least one part has a list.
+priv fn has_list(parts: [BatchPart], list: PartList) -> bool { parts.any({ part => list_in(part, list).len() > 0 }) }
+
+/// push_list adds a list of all parts. A part without it gets the same values for every corner.
+priv fn push_list(mut writer: BatchWriter, parts: [BatchPart], list: PartList, other: [f32]) -> u64 {
+    let all: Vec<f32> = []
+    for part in parts {
+        let numbers = list_in(part, list)
+        for number in numbers { all.push(number) }
+        if numbers.len() == 0 { for _ in 0..part.positions.len() / 3 { for number in other { all.push(number) } } }
+    }
+    push_numbers(mut writer, all, other.len())
+}
+
+/// push_mesh adds the mesh of the parts with one key, and its node.
+priv fn push_mesh(world: World, mut writer: BatchWriter, parts: [BatchPart], materials: Renumbering) fails { dolly_media.blender_map.MapError } {
+    // Join the lists that every part has.
+    let positions: Vec<f32> = []
+    let normals: Vec<f32> = []
+    let places: Vec<f32> = []
+    let corners = std.bytes.Bytes.new()
+    for part in parts {
+        let first = (positions.len() / 3).to_u32()
+        for number in part.positions { positions.push(number) }
+        for number in part.normals { normals.push(number) }
+        for number in part.places { places.push(number) }
+        for corner in part.corners { corners.push_u32_le(first + corner) }
+    }
+
+    // Add them.
+    let attributes = std.json.object()
+    attributes.push("POSITION", count_json(push_positions(mut writer, positions)))
+    attributes.push("NORMAL", count_json(push_numbers(mut writer, normals, 3)))
+    attributes.push("TEXCOORD_0", count_json(push_numbers(mut writer, places, 2)))
+
+    // Add the lists that only some parts have. Blender needs the second list of places before the third.
+    let (is_lit, has_blends) = (has_list(parts, .LightPlaces), has_list(parts, .Blends))
+    if has_list(parts, .Tangents) { attributes.push("TANGENT", count_json(push_list(mut writer, parts, .Tangents, [1.0, 0.0, 0.0, 1.0]))) }
+    if is_lit || has_list(parts, .SecondPlaces) { attributes.push("TEXCOORD_1", count_json(push_list(mut writer, parts, .SecondPlaces, [0.0, 0.0]))) }
+    if is_lit { attributes.push("TEXCOORD_2", count_json(push_list(mut writer, parts, .LightPlaces, [0.0, 0.0]))) }
+    if has_blends || has_list(parts, .Colors) { attributes.push("COLOR_0", count_json(push_list(mut writer, parts, .Colors, [1.0, 1.0, 1.0, 1.0]))) }
+    if has_blends { attributes.push("COLOR_1", count_json(push_list(mut writer, parts, .Blends, [0.0, 0.0, 0.0, 0.0]))) }
+
+    // Point to the triangles and the material.
+    let key = parts[0].key
+    let primitive = std.json.object()
+    primitive.push("attributes", attributes.finish())
+    primitive.push("indices", count_json(push_values(mut writer, corners, corners.len() / 4, 5125, "SCALAR", 34963)))
+    let label = "shell"
+    if key.material >= 0 {
+        let at = key.material.to_u64()
+        let name = text_of(entry(world.document, "materials", at)?, "name")
+        label = dolly_media.vpk_particles.first_characters(if name.is_empty() { "m$at" } else { name }, 24)
+        primitive.push("material", count_json(materials.places.lookup(at) ?? 0))
+    }
+
+    // Tell Blender's script what the added lists hold.
+    let name = "cell_${key.x}_${key.y}_${key.z}__$label"
+    let extras = std.json.object()
+    if is_lit { extras.push("dolly_lightmap_uv", count_json(2)) }
+    if has_blends { extras.push("dolly_blend_weights_col", count_json(1)) }
+    let mesh = std.json.object()
+    mesh.push("name", text_json(name))
+    mesh.push("primitives", list_json([primitive.finish()]))
+    if is_lit || has_blends { mesh.push("extras", extras.finish()) }
+
+    // Every mesh has its own node.
+    let node = std.json.object()
+    node.push("name", text_json(name))
+    node.push("mesh", count_json(writer.content.meshes.len()))
+    writer.content.roots.push(writer.content.nodes.len())
+    writer.content.meshes.push(mesh.finish())
+    writer.content.nodes.push(node.finish())
+}
+
+/// push_meshes joins the parts with the same key and writes the values of each mesh to a file as soon as it is ready.
+priv fn push_meshes(
+    world: World, file: std.os.Fd, mut writer: BatchWriter, parts: [BatchPart], materials: Renumbering,
+) needs { std.sys.Fs } fails { dolly_media.blender_map.MapError, std.sys.IoError } {
+    let start: u64 = 0
+    while start < parts.len() {
+        // The parts are in the order of their keys.
+        let end = start + 1
+        while end < parts.len() && parts[end].key == parts[start].key { end += 1 }
+        push_mesh(world, mut writer, parts[start..end], materials)?
+        std.sys.Fs.write_all(file, writer.waiting)?
+        writer.waiting.clear()
+        start = end
+    }
+}
+
+/// write_batches writes a glTF file with the triangles of some nodes, joined by their material and their place.
+/// It says whether there is anything to see. If not, it writes no file.
+priv fn write_batches(
+    world: World, kept: Set<u64>, rules: BatchRules, file: SliceFile,
+) -> bool needs { std.sys.Fs, dolly_media.blender_map.MapTools } fails { dolly_media.blender_map.MapError } {
+    // Read the parts.
+    let parts = read_parts(world, kept, rules)?
+    if parts.is_empty() { return false }
+    parts.sort_by({ a, b => a.key.cmp(b.key) })
+    let used: Set<u64> = Set.new()
+    for part in parts { if part.key.material >= 0 { let _ = used.insert(part.key.material.to_u64()) } }
+    let assets = material_assets(world, used, file)?
+
+    // Write the values beside the glTF file.
+    let writer = BatchWriter { content: SliceContent { name: "DollyRebatchedSlice", roots: [] } }
+    let path = std.path.with_extension(file.path, "bin") ?? "${file.path}.bin"
+    try {
+        std.sys.Fs.make_dir_all(std.path.parent(path) ?? ".")?
+        let values = std.sys.Fs.open(path, .Truncate)?
+        defer std.sys.Fs.close_quiet(move values)
+        push_meshes(world, values, mut writer, parts, assets.numbers)?
+    } catch { std.sys.IoError { .. } => fail dolly_media.blender_map.file_error(path), _ => ? }
+
+    // Write the glTF file.
+    let buffer = std.json.object()
+    buffer.push("uri", text_json(std.path.file_name(path) ?? ""))
+    buffer.push("byteLength", count_json(writer.written))
+    writer.content.buffers.push(buffer.finish())
+    write_slice(world, writer.content, assets, file.path)?
+    true
+}

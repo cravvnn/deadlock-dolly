@@ -1,0 +1,56 @@
+namespace dolly_media.blender_map.gltf
+
+/// SMALL_WORLD is a map with a moved, a mirrored and a nested mesh, one behind the camera, one far away and one with a lamp.
+priv const SMALL_WORLD: str = r#"{"asset":{"version":"2.0","generator":"test"},"scene":0,"scenes":[{"nodes":[0,1,2,4,5,6,7]}],"nodes":[{"name":"wall",
+"mesh":0,"translation"
+:[0.5,0,8],"rotation":[0,0.6,0,0.8]},{"name":"mirror","mesh":0,"translation":[-2,0,12],"scale":[-1,2,1]},{"name":"group","translation":[3,
+0.5,5],"children":[3]},{"name":"floor","mesh":1,"matrix":[0,0,-1,0,0,1,0,0,1,0,0,0,0,0,10,1]},{"name":"behind","mesh":0,"translation":[0,0,
+-20]},{"name":"far","mesh":0,"translation":[0,0,-400]},{"name":"lamp","mesh":0,"translation":[1,1,20],"extensions":{"KHR_lights_punctual":{
+"light":0}}},{"name":"empty"}],"meshes":[{"name":"wall","primitives":[{"attributes":{"POSITION":0,"NORMAL":1,"TANGENT":2,"TEXCOORD_0":3,
+"TEXCOORD_1":4,"COLOR_0":5},"indices":6,"material":0}]},{"name":"floor","primitives":[{"attributes":{"POSITION":7,"_TEXCOORD_4":8},"indices"
+:9,"material":1},{"attributes":{"POSITION":10}}]}],"accessors":[{"bufferView":0,"componentType":5126,"count":4,"type":"VEC3","min":[-1.0,0.0,
+0.0],"max":[1.0,2.0,0.5]},{"bufferView":1,"componentType":5126,"count":4,"type":"VEC3"},{"bufferView":2,"componentType":5126,"count":4,
+"type":"VEC4"},{"bufferView":3,"componentType":5123,"count":4,"type":"VEC2","normalized":true},{"bufferView":4,"componentType":5126,"count"
+:4,"type":"VEC2"},{"bufferView":5,"componentType":5121,"count":4,"type":"VEC4","normalized":true},{"bufferView":6,"componentType":5121,
+"count":6,"type":"SCALAR"},{"bufferView":7,"componentType":5126,"count":6,"type":"VEC3","min":[0.0,0.0,0.0],"max":[2.0,0.0,92.0]},{
+"bufferView":8,"componentType":5122,"count":6,"type":"VEC3","normalized":true},{"bufferView":9,"componentType":5123,"count":6,"type":
+"SCALAR"},{"bufferView":10,"componentType":5126,"count":3,"type":"VEC3","min":[0.0,3.0,0.0],"max":[1.0,3.0,1.0]}],"bufferViews":[{"buffer":0,
+"byteOffset":0,"byteLength":80,"byteStride":20},{"buffer":0,"byteOffset":80,"byteLength":48},{"buffer":0,"byteOffset":128,"byteLength":64},{
+"buffer":0,"byteOffset":192,"byteLength":16},{"buffer":0,"byteOffset":208,"byteLength":32},{"buffer":0,"byteOffset":240,"byteLength":16},{
+"buffer":0,"byteOffset":256,"byteLength":6},{"buffer":0,"byteOffset":264,"byteLength":72},{"buffer":0,"byteOffset":336,"byteLength":36},{
+"buffer":0,"byteOffset":372,"byteLength":12},{"buffer":0,"byteOffset":384,"byteLength":36}],"buffers":[{"uri":"world.bin","byteLength":420}],
+"materials":[{"name":"brick","pbrMetallicRoughness":{"baseColorTexture":{"index":1}},"extras":{"vmat":{"ShaderName":"environment_blend.vfx",
+"TextureParams":{"g_tColor":"materials/x/more_png.vtex"}}}},{"name":"unused","pbrMetallicRoughness":{"baseColorTexture":{"index":0}},
+"extras":{"vmat":{"ShaderName":"PBR.vfx","TextureParams":{"g_tColor":"materials/x/more_png.vtex"}}}},{"name":"nobody","pbrMetallicRoughness"
+:{"baseColorTexture":{"index":0}},"extras":{"vmat":{"ShaderName":"PBR.vfx","TextureParams":{"g_tColor":"materials/x/more_png.vtex"}}}}],
+"textures":[{"source":0},{"source":1,"sampler":0}],"images":[{"uri":"tex/a.png"},{"uri":"tex/b b.png"}],"samplers":[{"wrapS":33071}]}"#
+
+/// SMALL_BYTES holds the values of that map as Base64.
+priv const SMALL_BYTES: str = r#"AACAvwAAAAAAAAAAq6urq6urq6sAAIA/AAAAAAAAAACrq6urq6urqwAAgD8AAABAAAAAP6urq6urq6urAACAvwAAAEAAAAA/q6urq6urq6sAAAAAAACAvgAA
+gD8AAAAAAACAvgAAgD8AAAAAAAAAvwAAAEAAAAA/AAAAAAAAgD8AAIA/AAAAAAAAAAAAAIA/AACAPwAAAAAAAAAAAACAPwAAgD8AAAAAAAAAAAAAgL8AAAAA
+AACAPwAAAAAAAIA/AAD//////////wAAMzMAAAAAAAAAAAAAAAAAPwAAAAAAAAA/AAAAPwAAAAAAAIA+/wAz/wBmAP////8AzDMAmQABAgACAwAAAAAAAAAA
+AAAAAAAAAAAAQAAAAAAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAALRCAAAAQAAAAAAAALRCAAAAAAAAAAAAALhCAAD/P/9/AIAAAAAAAAAAAAAAAAAAAAAA
+AAAAAAAAAAAAAAAAAAABAAIAAwAEAAUAAAAAAAAAQEAAAAAAAAAAAAAAQEAAAIA/AACAPwAAQEAAAAAA"#
+
+/// ROOF_WORLD is a square of ground with a sloping roof above a part of it.
+priv const ROOF_WORLD: str = r#"{"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],"meshes":[{"primitives":[{"attributes":{"POSITION":0},"indices":1}]}],"accessors":[{
+"bufferView":0,"componentType":5126,"count":8,"type":"VEC3","min":[0,0,0],"max":[100,20,100]},{"bufferView":1,"componentType":5123,"count"
+:12,"type":"SCALAR"}],"bufferViews":[{"buffer":0,"byteOffset":0,"byteLength":96},{"buffer":0,"byteOffset":96,"byteLength":24}],"buffers":[{
+"uri":"roof.bin","byteLength":120}]}"#
+
+/// ROOF_BYTES holds the values of that map as Base64.
+priv const ROOF_BYTES: str = r#"AAAAAAAAAAAAAAAAAADIQgAAAAAAAAAAAADIQgAAAAAAAMhCAAAAAAAAAAAAAMhCAAAgQQAAIEEAACBBAABIQgAAoEEAACBBAABIQgAAoEEAAHBCAAAgQQAA
+IEEAAHBCAAABAAIAAAACAAMABAAFAAYABAAGAAcA"#
+
+/// ROOF_FACTS says where the picture of the roof lies, from the Python version.
+priv const ROOF_FACTS: str = r#"{"version":3,"res":12,"x0":-8.0,"dx":116.0,"y0":-108.0,"dy":116.0,"z0":-2.0,"dz":24.0}"#
+
+/// ROOF_CELLS are the cells of the picture of the roof, from the Python version.
+priv const ROOF_CELLS: [u64; 144] = [
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5461, 5461, 5461, 5461, 5461, 5461, 5461, 5461, 5461, 5461, 0,
+    0, 5461, 36977, 43576, 43576, 43576, 5461, 5461, 5461, 5461, 5461, 0, 0, 5461, 36977, 43576, 43576, 43576, 5461, 5461, 5461, 5461, 5461, 0,
+    0, 5461, 36977, 43576, 43576, 43576, 5461, 5461, 5461, 5461, 5461, 0, 0, 5461, 36977, 43576, 43576, 43576, 5461, 5461, 5461, 5461, 5461, 0,
+    0, 5461, 36977, 43576, 43576, 43576, 5461, 5461, 5461, 5461, 5461, 0, 0, 5461, 5461, 5461, 5461, 5461, 5461, 5461, 5461, 5461, 5461, 0,
+    0, 5461, 5461, 5461, 5461, 5461, 5461, 5461, 5461, 5461, 5461, 0, 0, 5461, 5461, 5461, 5461, 5461, 5461, 5461, 5461, 5461, 5461, 0,
+    0, 5461, 5461, 5461, 5461, 5461, 5461, 5461, 5461, 5461, 5461, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+]

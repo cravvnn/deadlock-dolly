@@ -1,0 +1,182 @@
+namespace dolly_media.blender_map.gltf
+
+/// LIT_SHADERS are the shaders whose second list of picture places belongs to the baked light.
+priv const LIT_SHADERS: [str; 4] = ["environment_layer.vfx", "environment_simple.vfx", "pbr.vfx", "generic.vfx"]
+
+/// BatchKey says which parts of the map become one mesh: those with one material in one cell.
+@derive(Copy, Eq, Ord)
+priv struct BatchKey {
+    /// x is the place of the cell along the first axis.
+    x: i64,
+    /// y is its place along the second axis.
+    y: i64,
+    /// z is its place along the third axis.
+    z: i64,
+    /// material is the place of the material in the world's file, or -1 for none.
+    material: i64,
+    /// is_lit says whether the parts have places in the picture of the baked light.
+    is_lit: bool,
+}
+
+/// BatchPart is a part of a mesh at its place in the world. A list that the mesh does not have is empty.
+priv struct BatchPart {
+    /// key is the mesh that it goes into.
+    key: BatchKey,
+    /// positions holds three numbers for each corner.
+    positions: Vec<f32>,
+    /// normals holds three numbers for each corner.
+    normals: Vec<f32>,
+    /// tangents holds four numbers for each corner.
+    tangents: Vec<f32>,
+    /// places holds two numbers for each corner: the place in the material's pictures.
+    places: Vec<f32>,
+    /// second_places holds two numbers for each corner: the place in the other pictures.
+    second_places: Vec<f32>,
+    /// light_places holds two numbers for each corner: the place in the picture of the baked light.
+    light_places: Vec<f32>,
+    /// colors holds four amounts of light for each corner.
+    colors: Vec<f32>,
+    /// blends holds four numbers for each corner: how much of each layer of the material shows.
+    blends: Vec<f32>,
+    /// corners holds three places of corners for each triangle.
+    corners: Vec<u32>,
+}
+
+/// PartSource is a part of a mesh in the world's file.
+priv struct PartSource {
+    /// attributes names the lists of values.
+    attributes: std.json.Value,
+    /// place is where the node of the mesh is.
+    place: Matrix,
+    /// is_mirrored says whether the place turns the triangles inside out.
+    is_mirrored: bool,
+    /// used are the corners that the triangles use.
+    used: Vec<u32>,
+    /// shader is the name of the material's shader in lower case.
+    shader: str,
+}
+
+/// compact returns the corners that a list uses in rising order, and the list with the places of those corners.
+priv fn compact(corners: [u32], count: u64) -> (Vec<u32>, Vec<u32>) {
+    // Mark the corners.
+    let places: Vec<u32> = Vec.filled(count, 0)
+    for corner in corners { places[corner.to_u64()] = 1 }
+
+    // Number them.
+    let used: Vec<u32> = []
+    for at in 0..count {
+        if places[at] == 0 { continue }
+        places[at] = used.len().to_u32()
+        used.push(at.to_u32())
+    }
+    (used, [places[corner.to_u64()] for corner in corners])
+}
+
+/// attribute returns the values of the used corners, or none if the mesh lacks them or has fewer for each corner than needed.
+priv fn attribute(
+    world: World, source: PartSource, name: str, least: u64, width: u64,
+) -> Option<Vec<f32>> needs { std.sys.Fs } fails { dolly_media.blender_map.MapError } {
+    let .Some(at) = count_at(source.attributes, name)? else { return .None }
+    let elements = read_elements(world, at)?
+    if elements.width < least { return .None }
+    .Some(pick(elements, source.used, width)?)
+}
+
+/// push_direction adds a direction with a length of one. One without a length becomes another direction.
+priv fn push_direction(mut out: Vec<f32>, v: [f64; 3], other: [f32; 3]) {
+    let (x, y, z) = (v[0].to_f32(), v[1].to_f32(), v[2].to_f32())
+    let size = (x * x + y * y + z * z).sqrt()
+    if size > 0.000001 { for number in [x / size, y / size, z / size] { out.push(number) } } else { for number in other { out.push(number) } }
+}
+
+/// world_normals returns the directions that the surface faces.
+priv fn world_normals(world: World, source: PartSource) -> Vec<f32> needs { std.sys.Fs } fails { dolly_media.blender_map.MapError } {
+    // A surface without normals faces up.
+    let up: [f32; 3] = [0.0, 1.0, 0.0]
+    let out: Vec<f32> = Vec.with_capacity(source.used.len() * 3)
+    let raw = attribute(world, source, "NORMAL", 3, 3)?
+    let turn = source.place.for_normals()
+    for i in 0..source.used.len() {
+        if raw is .Some(n) { push_direction(mut out, turn.turn([n[i * 3].to_f64(), n[i * 3 + 1].to_f64(), n[i * 3 + 2].to_f64()]), up) } else {
+            for number in up { out.push(number) }
+        }
+    }
+    out
+}
+
+/// world_tangents returns the directions of the pictures on the surface. A mirror changes the sign of the last number.
+priv fn world_tangents(world: World, source: PartSource) -> Vec<f32> needs { std.sys.Fs } fails { dolly_media.blender_map.MapError } {
+    let .Some(raw) = attribute(world, source, "TANGENT", 4, 4)? else { return [] }
+    let out: Vec<f32> = Vec.with_capacity(raw.len())
+    for i in 0..source.used.len() {
+        push_direction(mut out, source.place.turn([raw[i * 4].to_f64(), raw[i * 4 + 1].to_f64(), raw[i * 4 + 2].to_f64()]), [1.0, 0.0, 0.0])
+        out.push(if source.is_mirrored { -raw[i * 4 + 3] } else { raw[i * 4 + 3] })
+    }
+    out
+}
+
+/// light_places returns the places in the picture of the baked light. The shader decides which list holds them.
+priv fn light_places(world: World, source: PartSource) -> Vec<f32> needs { std.sys.Fs } fails { dolly_media.blender_map.MapError } {
+    // Shaders with more layers use the third list.
+    let shader: view str = source.shader
+    let has_layers = shader.contains("environment_blend") || shader.contains("parallax")
+    let is_known = LIT_SHADERS.any({ name => name == source.shader })
+    if !has_layers && !is_known { return [] }
+    let .Some(raw) = attribute(world, source, if has_layers { "TEXCOORD_2" } else { "TEXCOORD_1" }, 2, 2)? else { return [] }
+
+    // Places outside the picture, or all in one point, belong to something else.
+    let (low, high) = (raw[0], raw[0])
+    for number in raw {
+        low = std.num.min(low, number)
+        high = std.num.max(high, number)
+    }
+    if low >= -0.005 && high <= 1.005 && high - low > 0.00001 { raw } else { [] }
+}
+
+/// linear_colors returns the painted colors as amounts of light. A corner without paint is white.
+priv fn linear_colors(world: World, source: PartSource) -> Vec<f32> needs { std.sys.Fs } fails { dolly_media.blender_map.MapError } {
+    // Three numbers for each corner have no opacity.
+    let has_opacity = attribute(world, source, "COLOR_0", 4, 4)?
+    let raw = if has_opacity is .Some(_) { has_opacity } else { attribute(world, source, "COLOR_0", 3, 4)? }
+    let .Some(out) = raw else { return [] }
+    for i in 0..source.used.len() {
+        let at = i * 4
+        if has_opacity.is_none() { out[at + 3] = 1.0 } else if out[at] < 0.004 && out[at + 1] < 0.004 && out[at + 2] < 0.004 && out[at + 3] < 0.004 {
+            for j in 0..4 { out[at + j] = 1.0 }
+        }
+        for j in 0..3 { out[at + j] = dolly_media.blender_map.env.srgb_to_linear(out[at + j].to_f64()).to_f32() }
+    }
+    out
+}
+
+/// layer_blends returns how much of each layer of the material shows. Only one shader has such layers.
+priv fn layer_blends(world: World, source: PartSource) -> Vec<f32> needs { std.sys.Fs } fails { dolly_media.blender_map.MapError } {
+    let shader: view str = source.shader
+    if !shader.contains("environment_blend") { return [] }
+    let .Some(raw) = attribute(world, source, "_TEXCOORD_4", 3, 4)? else { return [] }
+    [std.num.clamp(number, 0.0, 1.0) for number in raw]
+}
+
+/// shader_name returns the name of a material's shader in lower case, or empty text.
+priv fn shader_name(world: World, material: Option<u64>) -> str fails { dolly_media.blender_map.MapError } {
+    // The name is among the facts that Source2Viewer adds.
+    let .Some(at) = material else { return "" }
+    if at >= list_length(world.document, "materials") { return "" }
+    let .Some(extras) = entry(world.document, "materials", at)?.get_view("extras") else { return "" }
+    let .Some(vmat) = extras.get_view("vmat") else { return "" }
+    std.text.lower(text_of(vmat, "ShaderName"))
+}
+
+/// cell returns the place of the cell around the middle of some corners.
+priv fn cell(positions: [f32], size: f64) -> [i64; 3] {
+    let out: [i64; 3] = [0, 0, 0]
+    for axis in 0..3 {
+        let (low, high) = (positions[axis], positions[axis])
+        for i in 0..positions.len() / 3 {
+            low = std.num.min(low, positions[i * 3 + axis])
+            high = std.num.max(high, positions[i * 3 + axis])
+        }
+        out[axis] = ((0.5 * (low + high)).to_f64() / size).floor().to_i64()
+    }
+    out
+}

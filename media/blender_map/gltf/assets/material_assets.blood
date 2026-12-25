@@ -1,0 +1,130 @@
+namespace dolly_media.blender_map.gltf
+
+/// TEXTURE_SLOTS are the members of a material that point to a texture.
+priv const TEXTURE_SLOTS: [str; 5] = ["baseColorTexture", "metallicRoughnessTexture", "normalTexture", "occlusionTexture", "emissiveTexture"]
+
+/// Renumbering maps the places of items in the world's file to their places in a slice.
+priv struct Renumbering {
+    /// kept are the places in the world's file in rising order.
+    kept: Vec<u64>,
+    /// places maps each of them to its place in the slice.
+    places: Map<u64, u64>,
+}
+
+/// SliceFile is the glTF file of a part of the map.
+priv struct SliceFile {
+    /// path is where the file belongs.
+    path: str,
+    /// max_texture_size is the longest side of a texture in pixels. Zero keeps every size.
+    max_texture_size: u32,
+}
+
+/// MaterialAssets are the materials of a slice and what they use.
+priv struct MaterialAssets {
+    /// numbers maps the materials of the world's file to those of the slice.
+    numbers: Renumbering,
+    /// materials are the materials.
+    materials: Vec<std.json.Value>,
+    /// textures are the textures of the materials.
+    textures: Vec<std.json.Value>,
+    /// images are the pictures of the textures.
+    images: Vec<std.json.Value>,
+    /// samplers say how to draw the textures.
+    samplers: Vec<std.json.Value>,
+}
+
+/// renumber gives the items of a set new places in their old order.
+priv fn renumber(used: Set<u64>) -> Renumbering {
+    // The places start at zero.
+    let kept = used.items()
+    kept.sort()
+    let places: Map<u64, u64> = Map.new()
+    for i in 0..kept.len() { places.insert(kept[i], i) }
+    Renumbering { kept, places }
+}
+
+/// moved returns an object after a member that points to an item got the item's new place. An object without the member stays as it is.
+priv fn moved(object: std.json.Value, name: str, numbers: Renumbering) -> std.json.Value fails { dolly_media.blender_map.MapError } {
+    let .Some(old) = count_at(object, name)? else { return object.clone() }
+    let .Some(place) = numbers.places.lookup(old) else { fail dolly_media.blender_map.bad_world("$name points to a missing item") }
+    with_member(object, name, count_json(place))
+}
+
+/// find_textures adds the textures that a part of a material points to.
+priv fn find_textures(value: std.json.Value, mut used: Set<u64>) fails { dolly_media.blender_map.MapError } {
+    if value is .List { items } { for i in 0..items.len() { find_textures(items[i], mut used)? } }
+    if value is .Object { keys, values } {
+        for i in 0..keys.len() {
+            if is_texture(keys[i], values[i]) { let _ = used.insert(needed_count(values[i], "index")?) } else { find_textures(values[i], mut used)? }
+        }
+    }
+}
+
+/// is_texture says whether a member of a material points to a texture.
+priv fn is_texture(name: str, value: std.json.Value) -> bool { TEXTURE_SLOTS.any({ slot => slot == name }) && value.get_view("index").is_some() }
+
+/// with_textures returns a part of a material after its textures got their new places.
+priv fn with_textures(value: std.json.Value, numbers: Renumbering) -> std.json.Value fails { dolly_media.blender_map.MapError } {
+    // Look through lists and objects.
+    if value is .List { items } {
+        let out: Vec<std.json.Value> = []
+        for i in 0..items.len() { out.push(with_textures(items[i], numbers)?) }
+        return list_json(out)
+    }
+    let .Object { keys, values } = value else { return value.clone() }
+
+    // A texture itself holds no other textures.
+    let out = std.json.object()
+    for i in 0..keys.len() {
+        out.push(keys[i], if is_texture(keys[i], values[i]) { moved(values[i], "index", numbers)? } else { with_textures(values[i], numbers)? })
+    }
+    out.finish()
+}
+
+/// material_assets returns the used materials for a slice. It makes the smaller copies of their textures first if the slice wants them.
+priv fn material_assets(
+    world: World, used: Set<u64>, file: SliceFile,
+) -> MaterialAssets needs { std.sys.Fs, dolly_media.blender_map.MapTools } fails { dolly_media.blender_map.MapError } {
+    // Find what the materials use.
+    let document: view std.json.Value = world.document
+    let textures: Set<u64> = Set.new()
+    let images: Set<u64> = Set.new()
+    let samplers: Set<u64> = Set.new()
+    for at in used.items_view() { find_textures(entry(document, "materials", at)?, mut textures)? }
+    for at in textures.items_view() {
+        let texture = entry(document, "textures", at)?
+        if count_at(texture, "source")? is .Some(image) { let _ = images.insert(image) }
+        if count_at(texture, "sampler")? is .Some(sampler) { let _ = samplers.insert(sampler) }
+    }
+
+    // Give the materials, the textures and the samplers their new places.
+    let (numbers, texture_numbers, image_numbers, sampler_numbers) = (renumber(used), renumber(textures), renumber(images), renumber(samplers))
+    let out = MaterialAssets { numbers, materials: [], textures: [], images: [], samplers: [] }
+    let sources: Vec<std.json.Value> = []
+    for at in out.numbers.kept {
+        sources.push(entry(document, "materials", at)?.to_owned())
+        out.materials.push(with_textures(entry(document, "materials", at)?, texture_numbers)?)
+    }
+    for at in texture_numbers.kept { out.textures.push(moved(moved(entry(document, "textures", at)?, "source", image_numbers)?, "sampler", sampler_numbers)?) }
+    for at in sampler_numbers.kept { out.samplers.push(entry(document, "samplers", at)?.to_owned()) }
+
+    // Make the smaller copies of the pictures.
+    let pictures: Vec<str> = []
+    for at in image_numbers.kept {
+        let uri = text_of(entry(document, "images", at)?, "uri")
+        if !uri.is_empty() && !is_embedded(uri) { pictures.push(file_path(world.folder, uri)) }
+    }
+    if file.max_texture_size > 0 && image_numbers.kept.len() > 0 { shrink_textures(world.folder, pictures, sources, file.max_texture_size) }
+
+    // Point to the pictures from the folder of the slice.
+    let folder = std.path.parent(file.path) ?? "."
+    for at in image_numbers.kept {
+        let image = entry(document, "images", at)?
+        let uri = text_of(image, "uri")
+        if uri.is_empty() || is_embedded(uri) { out.images.push(image.to_owned()); continue }
+        let path = file_path(world.folder, uri)
+        let picture = if file.max_texture_size > 0 { small_copy(path, world.folder, file.max_texture_size) } else { path }
+        out.images.push(with_member(image, "uri", text_json(relative_uri(picture, folder))))
+    }
+    out
+}

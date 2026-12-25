@@ -1,0 +1,53 @@
+namespace dolly_media.blender_map
+
+/// json_difference returns where two JSON values differ, or empty text. Numbers can differ by a small part of their size.
+/// It ignores the order of the members of an object, but not a missing one.
+pub fn json_difference(found: std.json.Value, wanted: std.json.Value, tolerance: f64) -> str { difference_at(found, wanted, tolerance, "$$") }
+
+/// difference_at compares two values at a place.
+priv fn difference_at(found: std.json.Value, wanted: std.json.Value, tolerance: f64, place: str) -> str {
+    // Numbers compare by value.
+    if found.is_number() && wanted.is_number() {
+        let (a, b) = (found.as_f64() ?? 0.0, wanted.as_f64() ?? 0.0)
+        return if (a - b).abs() <= tolerance * std.num.max(1.0, b.abs()) { "" } else { "$place: found ${found.encode()}, wanted ${wanted.encode()}" }
+    }
+
+    // Lists compare by place.
+    if found.is_array() && wanted.is_array() {
+        if found.len() != wanted.len() { return "$place: found ${found.len()} items, wanted ${wanted.len()}" }
+        for i in 0..wanted.len() {
+            let .Some(a) = found.at_view(i) else { return place.clone() }
+            let .Some(b) = wanted.at_view(i) else { return place.clone() }
+            let difference = difference_at(a, b, tolerance, "$place[$i]")
+            if !difference.is_empty() { return difference }
+        }
+        return ""
+    }
+
+    // Objects compare by name. A name that only one of them has is a difference.
+    if wanted is .Object { keys, .. } {
+        if !found.is_object() { return "$place: found ${found.encode()}, wanted an object" }
+        for i in 0..keys.len() {
+            let name: view str = keys[i]
+            let .Some(a) = found.get_view(name) else { return "$place.$name is missing" }
+            let .Some(b) = wanted.get_view(name) else { return place.clone() }
+            let difference = difference_at(a, b, tolerance, "$place.$name")
+            if !difference.is_empty() { return difference }
+        }
+        return if found.len() == wanted.len() { "" } else { "$place: found ${found.len()} members, wanted ${wanted.len()}" }
+    }
+    if found.encode() == wanted.encode() { "" } else { "$place: found ${found.encode()}, wanted ${wanted.encode()}" }
+}
+
+test "a JSON comparison finds every kind of difference" {
+    // Equal values.
+    let value = std.json.Value.parse("{\"a\":[1,2.0],\"b\":{\"c\":\"x\"}}")?
+    assert json_difference(value, std.json.Value.parse("{\"b\":{\"c\":\"x\"},\"a\":[1.0,2]}")?, 0.0) == ""
+
+    // A changed number, text or kind, and a missing or added member or item.
+    let others: Vec<str> = [
+        "{\"a\":[1,2.1],\"b\":{\"c\":\"x\"}}", "{\"a\":[1,2],\"b\":{\"c\":\"y\"}}", "{\"a\":[1,2],\"b\":{}}", "{\"a\":[1],\"b\":{\"c\":\"x\"}}",
+        "{\"a\":[1,2],\"b\":{\"c\":\"x\"},\"d\":0}", "{\"a\":[1,2],\"b\":3}", "[]", "{\"a\":[1,\"2\"],\"b\":{\"c\":\"x\"}}",
+    ]
+    for other in others { assert json_difference(value, std.json.Value.parse(other)?, 0.01) != "" }
+}

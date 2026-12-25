@@ -1,0 +1,106 @@
+namespace dolly_media.blender_map.gltf
+
+/// BatchRules say how to join the parts of the map.
+priv struct BatchRules {
+    /// cell_size is the size of the cells in meters.
+    cell_size: f64,
+    /// has_materials says whether the parts keep their materials. A shell that only casts shadows does not need them.
+    has_materials: bool,
+    /// cut says which triangles to keep, or none to keep all.
+    cut: Option<TriangleCut>,
+}
+
+/// read_parts returns every part of some nodes at its place in the world.
+priv fn read_parts(world: World, kept: Set<u64>, rules: BatchRules) -> Vec<BatchPart> needs { std.sys.Fs } fails { dolly_media.blender_map.MapError } {
+    // The order of the nodes decides the order of the parts in a mesh.
+    let parts: Vec<BatchPart> = []
+    for at in renumber(kept).kept {
+        let .Some(mesh_at) = count_at(entry(world.document, "nodes", at)?, "mesh")? else { continue }
+        if mesh_at >= list_length(world.document, "meshes") { continue }
+        let mesh = entry(world.document, "meshes", mesh_at)?
+
+        // A node without a volume shows nothing.
+        let place = world.places[at] ?? IDENTITY
+        let volume = place.determinant()
+        if !std.f64.is_finite(volume) || volume.abs() < 1e-12 { continue }
+        for i in 0..list_length(mesh, "primitives") {
+            if read_part_of_mesh(world, entry(mesh, "primitives", i)?, place, rules)? is .Some(part) { parts.push(part) }
+        }
+    }
+    parts
+}
+
+/// triangle_corners returns the corners of the triangles of a mesh, or none if it has no whole triangle or points to a missing corner.
+priv fn triangle_corners(
+    world: World, primitive: std.json.Value, count: u64,
+) -> Option<Vec<u32>> needs { std.sys.Fs } fails { dolly_media.blender_map.MapError } {
+    // A mesh without a list uses every corner once.
+    let corners: Vec<u32> = if count_at(primitive, "indices")? is .Some(at) { corner_list(read_elements(world, at)?)? } else { [i.to_u32() for i in 0..count] }
+    corners.truncate(corners.len() / 3 * 3)
+    if corners.is_empty() || corners.any({ corner => corner.to_u64() >= count }) { return .None }
+    .Some(corners)
+}
+
+/// read_part_of_mesh returns a part of a mesh at its place in the world, or none if nothing of it stays.
+priv fn read_part_of_mesh(
+    world: World, primitive: std.json.Value, place: Matrix, rules: BatchRules,
+) -> Option<BatchPart> needs { std.sys.Fs } fails { dolly_media.blender_map.MapError } {
+    // Only triangles count.
+    if (count_at(primitive, "mode")? ?? 4) != 4 { return .None }
+    let .Some(attributes) = primitive.get_view("attributes") else { return .None }
+    let .Some(positions_at) = count_at(attributes, "POSITION")? else { return .None }
+    let elements = read_elements(world, positions_at)?
+    let .Some(corners) = triangle_corners(world, primitive, elements.count)? else { return .None }
+
+    // A mirror turns the triangles inside out, so turn them back.
+    let is_mirrored = place.determinant() < 0.0
+    if is_mirrored { for i in 0..corners.len() / 3 { corners.swap(i * 3, i * 3 + 2) } }
+
+    // Move the corners to their place.
+    let (used, list) = compact(corners, elements.count)
+    let raw = pick(elements, used, 3)?
+    let positions: Vec<f32> = Vec.with_capacity(raw.len())
+    for i in 0..used.len() {
+        for number in place.place([raw[i * 3].to_f64(), raw[i * 3 + 1].to_f64(), raw[i * 3 + 2].to_f64()]) { positions.push(number.to_f32()) }
+    }
+
+    // Leave out what the cameras do not see.
+    if rules.cut is .Some(cut) {
+        let (inner, kept) = compact(kept_triangles(cut, positions, list), used.len())
+        if kept.is_empty() { return .None }
+        list = kept
+        used = [used[at.to_u64()] for at in inner]
+        let seen: Vec<f32> = Vec.with_capacity(inner.len() * 3)
+        for at in inner { for axis in 0..3 { seen.push(positions[at.to_u64() * 3 + axis]) } }
+        positions = seen
+    }
+
+    // Read the other attributes of the corners that stay.
+    let material: Option<u64> = if rules.has_materials { count_at(primitive, "material")? } else { .None }
+    let source = PartSource { attributes: attributes.to_owned(), place, is_mirrored, used, shader: shader_name(world, material)? }
+    .Some(finish_part(world, source, move positions, move list, material, rules)?)
+}
+
+/// finish_part adds the attributes other than the positions to a part.
+priv fn finish_part(
+    world: World, source: PartSource, move positions: Vec<f32>, move corners: Vec<u32>, material: Option<u64>, rules: BatchRules,
+) -> BatchPart needs { std.sys.Fs } fails { dolly_media.blender_map.MapError } {
+    // Every part has normals and places in the pictures.
+    let at = cell(positions, rules.cell_size)
+    let normals = world_normals(world, source)?
+    let places: Vec<f32> = attribute(world, source, "TEXCOORD_0", 2, 2)? ?? Vec.filled(source.used.len() * 2, 0.0)
+    let key = BatchKey { x: at[0], y: at[1], z: at[2], material: if material is .Some(m) { m.to_i64() } else { -1 }, is_lit: false }
+    let part = BatchPart {
+        key, positions, normals, tangents: [], places, second_places: [], light_places: [], colors: [], blends: [], corners,
+    }
+
+    // The others only matter with a material.
+    if !rules.has_materials { return part }
+    part.tangents = world_tangents(world, source)?
+    part.second_places = attribute(world, source, "TEXCOORD_1", 2, 2)? ?? []
+    part.light_places = light_places(world, source)?
+    part.colors = linear_colors(world, source)?
+    part.blends = layer_blends(world, source)?
+    part.key.is_lit = !part.light_places.is_empty()
+    part
+}

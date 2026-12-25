@@ -1,0 +1,11 @@
+namespace dolly_media.blender_map
+
+/// Quiet has no other programs. It leaves every texture as it is.
+pub layer MapTools.Quiet: MapTools {
+    /// run_viewer says that the program is missing.
+    fn run_viewer(_arguments: [str], _seconds: u64) -> ViewerRun { ViewerRun.NotStarted { reason: "no viewer" } }
+    /// shrink_textures does nothing.
+    fn shrink_textures(_copies: [TextureCopy], _max_size: u32) {}
+    /// report does nothing.
+    fn report(_text: str) {}
+}

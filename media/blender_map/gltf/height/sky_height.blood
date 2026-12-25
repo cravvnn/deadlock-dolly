@@ -1,0 +1,85 @@
+namespace dolly_media.blender_map.gltf
+
+/// SKY_HEIGHT_SIZE is the number of cells along each side of the picture.
+pub const SKY_HEIGHT_SIZE: u64 = 1024
+
+/// SKY_HEIGHT_VERSION is the version of the picture.
+priv const SKY_HEIGHT_VERSION: u64 = 3
+
+/// save_sky_height writes a picture of the roofs from above, which tells Blender where snow cannot fall. It says whether there is a picture.
+/// A cut of the map lacks the roofs above the picture, so this uses the whole map. It keeps a picture that is already there.
+pub fn World.save_sky_height(world: World, size: u64) -> bool needs { std.sys.Fs } fails { dolly_media.blender_map.MapError } {
+    // Look for the picture and its facts.
+    let picture_path = std.path.join(world.folder, "snow_skyheight_$size.png")
+    let facts_path = std.path.join(world.folder, "snow_skyheight_$size.json")
+    if is_filled(picture_path) && has_facts(facts_path, size) { return true }
+
+    // Draw the roofs.
+    let .Some(grid) = draw_roofs(roof_triangles(world)?, size) else { return false }
+    let picture = height_picture(grid)
+    let facts = std.json.encode_pretty(height_facts(grid))
+    facts.push("\n")
+    for (path, bytes) in [(picture_path, picture), (facts_path, std.bytes.of_str(facts))] {
+        std.sys.Fs.write_atomic(path, bytes) catch { std.sys.IoError { .. } => fail dolly_media.blender_map.file_error(path) }
+    }
+    true
+}
+
+/// has_facts says whether a file holds the facts of a picture of this version.
+priv fn has_facts(path: str, size: u64) -> bool needs { std.sys.Fs } {
+    let text = try { std.sys.Fs.read_text(path)? } catch { std.sys.IoError { .. } => return false, std.Malformed { .. } => return false }
+    let value = std.json.Value.parse(text) catch { std.json.Bad { .. } => return false }
+    ((try count_at(value, "version")).ok() ?? .None) == .Some(SKY_HEIGHT_VERSION) && ((try count_at(value, "res")).ok() ?? .None) == .Some(size)
+}
+
+/// height_facts returns where the picture lies on the map.
+priv fn height_facts(grid: HeightGrid) -> std.json.Value {
+    // Four digits are enough for meters.
+    let out = std.json.object()
+    out.push("version", count_json(SKY_HEIGHT_VERSION))
+    out.push("res", count_json(grid.size))
+    for i in 0..3 {
+        let name: str = ["x", "y", "z"][i]
+        out.push("${name}0", std.json.Value.from_f64(std.f64.round_ties_even(grid.low[i] * 10000.0) / 10000.0))
+        out.push("d$name", std.json.Value.from_f64(std.f64.round_ties_even(grid.extent[i] * 10000.0) / 10000.0))
+    }
+    out.finish()
+}
+
+/// height_picture returns a gray PNG file with 16 bits for each cell. The first row is the far side of the map.
+priv fn height_picture(grid: HeightGrid) -> Vec<u8> {
+    // Each row starts with its filter: none.
+    let rows = std.bytes.Bytes.with_capacity(grid.size * (grid.size * 2 + 1))
+    for y in 0..grid.size {
+        rows.push_byte(0)
+        for x in 0..grid.size {
+            let height = grid.heights[(grid.size - 1 - y) * grid.size + x].to_f64()
+            let share = std.num.clamp((height - grid.low[2]) / grid.extent[2], 0.0, 1.0)
+            rows.push_u16_be(std.f64.round_ties_even(share * 65535.0).to_u16())
+        }
+    }
+
+    // The header says that there is one gray value with 16 bits.
+    let header = std.bytes.Bytes.new()
+    header.push_u32_be(grid.size.to_u32())
+    header.push_u32_be(grid.size.to_u32())
+    header.push_bytes([16, 0, 0, 0, 0])
+
+    // Write the three parts of the file.
+    let out = std.bytes.Bytes.new()
+    out.push_bytes([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
+    push_chunk(mut out, "IHDR", header)
+    push_chunk(mut out, "IDAT", std.compress.deflate.deflate_zlib_level(rows, 6))
+    push_chunk(mut out, "IEND", [])
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// push_chunk adds a part of a PNG file. The checksum covers the name and the content.
+priv fn push_chunk(mut out: std.bytes.Bytes, kind: str, content: [u8]) {
+    // The length comes first.
+    let name = std.bytes.of_str(kind)
+    out.push_u32_be(content.len().to_u32())
+    out.push_bytes(name)
+    out.push_bytes(content)
+    out.push_u32_be(std.hash.crc32_from(std.hash.crc32(name), content))
+}

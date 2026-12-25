@@ -1,0 +1,181 @@
+namespace dolly_media.blender_map.stage
+
+/// ENVIRONMENT_FILE is the file with the light, the sky and the effects of an exported map. Dolly writes it last, so an export without it is not whole.
+priv const ENVIRONMENT_FILE: str = "environment.json"
+
+/// MAX_DETAIL is how much of the program's messages an error shows, in bytes.
+priv const MAX_DETAIL: u64 = 1500
+
+/// WorldRequest says which map to export.
+@derive(Eq)
+pub struct WorldRequest {
+    /// game_path is the folder of the game.
+    pub game_path: str,
+    /// map is the name of the map, such as "dl_midtown".
+    pub map: str = "dl_midtown",
+    /// variant is the version of the map.
+    pub variant: dolly_media.blender.MapVariant = .Current,
+    /// classic_folder is the folder with the maps from before the winter, or none if they are not downloaded.
+    pub classic_folder: Option<str> = .None,
+    /// cache is the folder for exported maps.
+    pub cache: str,
+}
+
+/// ExportedWorld is a map that Source2Viewer exported.
+@derive(Eq)
+pub struct ExportedWorld {
+    /// map is the name of the map.
+    pub map: str,
+    /// variant is the version of the map.
+    pub variant: dolly_media.blender.MapVariant,
+    /// world_path is the glTF file of the map.
+    pub world_path: str,
+    /// source_path is the archive that the map comes from.
+    pub source_path: str,
+    /// environment is its light, its sky and its effects.
+    pub environment: dolly_media.blender_map.env.MapEnvironment,
+}
+
+/// export_world returns a map as a glTF file. The first time, Source2Viewer needs minutes for it. After that, it comes from the cache.
+pub fn export_world(
+    request: WorldRequest,
+) -> ExportedWorld needs { std.sys.Fs, dolly_media.blender_map.MapTools } fails { dolly_media.blender_map.MapError } {
+    // The folder's name changes when the game updates the map.
+    let label = "${request.map}_${request.variant.id()}"
+    let staging = join_all(request.cache, ["staging", label.clone()])
+    let game = prepare_game(request.game_path, request.map, request.classic_folder, request.variant, staging)?
+    let .Some(key) = archive_key(game.source_path) else { fail dolly_media.blender_map.file_error(game.source_path) }
+    let files = MapFiles {
+        map: request.map.clone(), variant: request.variant, game_path: request.game_path.clone(), archive: game.map_path.clone(),
+        folder: join_all(request.cache, ["worlds", "${label}_$key"]),
+    }
+    let world_path = join_all(files.folder, ["maps", request.map.clone(), "world.gltf"])
+
+    // Use the cache if it is whole.
+    let cached: Option<dolly_media.blender_map.env.MapEnvironment> = if dolly_media.vpk_particles.file_stat(world_path).is_some() {
+        cached_environment(files)
+    } else { .None }
+    if cached is .Some(environment) {
+        dolly_media.blender_map.MapTools.report("Reusing cached ${request.map} (${request.variant.id()}) world export...")
+        add_more_textures(files, world_path)
+        return ExportedWorld { map: request.map.clone(), variant: request.variant, world_path, source_path: game.source_path.clone(), environment }
+    }
+
+    // Export the map.
+    run_export(files, game.info_path, world_path)?
+    let environment = read_environment(files, game.info_path)
+    add_more_textures(files, world_path)
+    save_environment(files, environment)?
+    ExportedWorld { map: request.map.clone(), variant: request.variant, world_path, source_path: game.source_path.clone(), environment }
+}
+
+/// run_export writes the glTF file of a map.
+priv fn run_export(
+    files: MapFiles, info_path: str, world_path: str,
+) needs { std.sys.Fs, dolly_media.blender_map.MapTools } fails { dolly_media.blender_map.MapError } {
+    // This takes minutes.
+    let label = if files.variant == .Classic { "Classic (no snow)" } else { "Current" }
+    dolly_media.blender_map.MapTools.report("Exporting ${files.map} ($label) world geometry & textures (first time only)...")
+    std.sys.Fs.make_dir_all(files.folder) catch { std.sys.IoError { .. } => fail dolly_media.blender_map.file_error(files.folder) }
+    let run = dolly_media.blender_map.MapTools.run_viewer([
+        "-i", files.archive.clone(), "--vpk_filepath", "maps/${files.map}/world.vwrld_c", "-d", "--game", info_path.clone(), "-o", files.folder.clone(),
+        "--gltf_export_format", "gltf", "--gltf_export_materials", "--gltf_textures_adapt", "--gltf_export_extras",
+    ], 900)
+
+    // Say what went wrong.
+    let detail = match run {
+        .Exited { code, output, errors } => if code == 0 { "it wrote no map" } else { "exit $code: ${last_part(std.text.trim("$errors\n$output"), MAX_DETAIL)}" },
+        .TimedOut => "it took longer than 15 minutes",
+        .NotStarted { reason } => reason.clone(),
+    }
+    let has_ended = run is .Exited { code: 0, .. }
+    if !has_ended || dolly_media.vpk_particles.file_stat(world_path).is_none() {
+        fail dolly_media.blender_map.MapError.ViewerFailed { map: files.map.clone(), detail }
+    }
+
+    // Blender does not need the shapes for the physics.
+    for path in dolly_media.blender_map.gltf.files_below(std.path.parent(world_path) ?? ".") {
+        if (std.path.file_name(path) ?? "").starts_with("world_physics.") { let _ = try std.sys.Fs.remove(path) }
+    }
+}
+
+/// last_part returns the end of a text. It does not cut a character apart.
+priv fn last_part(text: str, bytes: u64) -> str {
+    if text.len() <= bytes { return text.clone() }
+    let start = text.len() - bytes
+    while !text.is_char_boundary(start) { start += 1 }
+    text[start..].clone()
+}
+
+/// entities_path returns the path of the map's list of entities.
+priv fn entities_path(files: MapFiles) -> str { join_all(files.folder, ["maps", files.map.clone(), "entities", "default_ents.vents"]) }
+
+/// read_environment reads the light, the sky and the effects from the map's archive. A map without a list of entities gets a plain environment.
+priv fn read_environment(
+    files: MapFiles, info_path: str,
+) -> dolly_media.blender_map.env.MapEnvironment needs { std.sys.Fs, dolly_media.blender_map.MapTools } {
+    dolly_media.blender_map.MapTools.report("Reading ${files.map} lighting & sky entities...")
+    let is_done = extract(files.archive, "maps/${files.map}/entities/default_ents.vents_c", ["--game", info_path.clone()], files.folder, 120)
+    if !is_done { return dolly_media.blender_map.env.MapEnvironment {} }
+    parse_entities_file(files) ?? dolly_media.blender_map.env.MapEnvironment {}
+}
+
+/// parse_entities_file returns the environment from the exported list of entities, or none if there is no such file.
+priv fn parse_entities_file(files: MapFiles) -> Option<dolly_media.blender_map.env.MapEnvironment> needs { std.sys.Fs, dolly_media.blender_map.MapTools } {
+    // Read the list.
+    let read: Option<Vec<u8>> = (try std.sys.Fs.read(entities_path(files))).ok()
+    let .Some(bytes) = read else { return .None }
+    let environment = dolly_media.blender_map.env.MapEnvironment.parse(std.text.from_utf8_lossy(bytes))
+
+    // Add the pictures.
+    let (sky, bias) = find_sky(files, environment.sky.name)
+    let (light, shape) = find_lightmaps(files)
+    environment.sky.picture_path = sky
+    environment.sky.exposure_bias = bias
+    environment.sky.lightmap_path = light
+    environment.sky.lightmap_shape_path = shape
+    environment.probes = find_probe_pictures(files, environment.probes)
+    .Some(environment)
+}
+
+/// cached_environment returns the environment of an earlier export, or none if the export is not whole.
+/// It reads the list of entities again if an older version of Dolly wrote the file.
+priv fn cached_environment(files: MapFiles) -> Option<dolly_media.blender_map.env.MapEnvironment> needs { std.sys.Fs, dolly_media.blender_map.MapTools } {
+    // An older file misses facts.
+    let read: Option<Vec<u8>> = (try std.sys.Fs.read(std.path.join(files.folder, ENVIRONMENT_FILE))).ok()
+    let .Some(bytes) = read else { return .None }
+    let text = std.text.from_utf8_lossy(bytes)
+    let .Some(version) = dolly_media.blender_map.env.saved_version(text) else { return .None }
+    if version < dolly_media.blender_map.env.ENVIRONMENT_VERSION {
+        if parse_entities_file(files) is .Some(environment) {
+            let _ = try save_environment(files, environment)
+            return .Some(environment)
+        }
+    }
+
+    // Look again for pictures that were missing.
+    let saved = try dolly_media.blender_map.env.SavedEnvironment.from_json(text)
+    let .Ok(found) = saved else { return .None }
+    let environment = found.environment.clone()
+    if environment.sky.picture_path.is_empty() && !environment.sky.name.is_empty() {
+        let (sky, bias) = find_sky(files, environment.sky.name)
+        environment.sky.picture_path = sky
+        environment.sky.exposure_bias = bias
+    }
+    if environment.sky.lightmap_path.is_empty() {
+        let (light, shape) = find_lightmaps(files)
+        environment.sky.lightmap_path = light
+        environment.sky.lightmap_shape_path = shape
+    }
+    if environment != found.environment { let _ = try save_environment(files, environment) }
+    .Some(environment)
+}
+
+/// save_environment writes the environment beside the map in one step.
+priv fn save_environment(
+    files: MapFiles, environment: dolly_media.blender_map.env.MapEnvironment,
+) needs { std.sys.Fs } fails { dolly_media.blender_map.MapError } {
+    let path = std.path.join(files.folder, ENVIRONMENT_FILE)
+    let text = std.json.encode_pretty(environment.to_json())
+    std.sys.Fs.write_atomic(path, std.bytes.of_str(text)) catch { std.sys.IoError { .. } => fail dolly_media.blender_map.file_error(path) }
+}

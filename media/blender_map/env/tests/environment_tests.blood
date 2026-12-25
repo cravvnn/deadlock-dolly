@@ -1,0 +1,107 @@
+namespace dolly_media.blender_map.env
+
+/// is_close says whether three numbers match.
+priv fn is_close(found: [f64; 3], wanted: [f64; 3]) -> bool {
+    (found[0] - wanted[0]).abs() < 1e-12 && (found[1] - wanted[1]).abs() < 1e-12 && (found[2] - wanted[2]).abs() < 1e-12
+}
+
+test "a list of entities gives the environment of the Python version" {
+    // The Python version does not store its version in the environment itself.
+    let wanted = std.json.Value.parse(python_environment().replace("{\"sun_angles\"", "{\"_env_cache_version\":6,\"sun_angles\""))?
+    let found = MapEnvironment.parse(entities_text()).to_json()
+    std.r#test.assert_eq("difference", dolly_media.blender_map.json_difference(found, wanted, 1e-12), "")
+
+    // Windows ends lines with two characters.
+    assert MapEnvironment.parse(entities_text().replace("\n", "\r\n")) == MapEnvironment.parse(entities_text())
+}
+
+test "a temperature has the color of the Python version" {
+    let rows: Vec<(f64, [f64; 3])> = [
+        (500.0, [1.0, 0.05767092231579748, 0.0]),
+        (1900.0, [1.0, 0.22985416742180062, 0.0]),
+        (1901.0, [1.0, 0.23005226053607628, 0.0]),
+        (6600.0, [1.0, 1.0, 0.978174929976998]),
+        (6601.0, [1.0, 0.9701872310226742, 1.0]),
+        (12000.0, [0.5216012885066477, 0.654849119596849, 1.0]),
+    ]
+    for (kelvin, color) in rows { assert is_close(kelvin_to_linear(kelvin), color) }
+}
+
+test "the sun is where the Python version puts it" {
+    // The second and the fourth sun are too low, and the third one is below the horizon.
+    let rows: Vec<(f64, f64, [f64; 3])> = [
+        (45.0, 135.0, [0.5, -0.5000000000000001, 0.7071067811865475]),
+        (0.0, 0.0, [-0.9701425001453319, 0.0, 0.24253562503633297]),
+        (-30.0, 90.0, [-4.6287298206216634e-17, -0.7559289460184545, 0.6546536707079772]),
+        (4.0, 10.0, [-0.937808311207758, -0.16536090799856845, 0.30523980987993954]),
+        (90.0, 0.0, [-6.123233995736766e-17, 0.0, 1.0]),
+    ]
+    for (pitch, yaw, direction) in rows { assert is_close(sun_direction(pitch, yaw), direction) }
+}
+
+test "an sRGB value becomes an amount of light" {
+    // The curve is a line near black.
+    assert srgb_to_linear(-1.0) == 0.0 && srgb_to_linear(2.0) == 1.0
+    assert (srgb_to_linear(0.04045) - 0.0031308049535603713).abs() < 1e-15
+    assert (srgb_to_linear(0.5) - 0.21404114048223255).abs() < 1e-15
+}
+
+test "numbers in text follow the patterns of the Python version" {
+    // A fraction and an exponent need digits.
+    let other: [f64; 3] = [7.0, 8.0, 9.0]
+    assert parse_vector("[ -1.5, +2, 3e2 ]", other) == [-1.5, 2.0, 300.0]
+    assert parse_vector("1.e5 6", other) == [1.0, 5.0, 6.0]
+    assert parse_vector("1 2", other) == other && parse_vector("", other) == other
+    assert parse_vector("1 2 3e999", other) == other
+
+    // A single number has to fill the whole text.
+    assert parse_number(" \"2.5\" ", 1.0) == 2.5 && parse_number("+3", 1.0) == 3.0
+    assert parse_number("2.5 m", 1.0) == 1.0 && parse_number("nan", 1.0) == 1.0 && parse_number("inf", 1.0) == 1.0 && parse_number("", 1.0) == 1.0
+}
+
+test "a dark map keeps its sun off" {
+    // Zero lumens count only without a brightness.
+    let start = "====0====\nclassname light_environment\n"
+    assert MapEnvironment.parse("${start}brightness 0.0").sky.sun_brightness == 0.0
+    assert MapEnvironment.parse("${start}brightness_lumens 0").sky.sun_brightness == 0.0
+    assert MapEnvironment.parse("${start}brightness_lumens 5").sky.sun_brightness == 2.0
+    assert MapEnvironment.parse("${start}brightness 3\nbrightness_lumens 0").sky.sun_brightness == 3.0
+}
+
+test "the saved environment comes back whole" {
+    // Give the facts that only the export adds a value too.
+    let env = MapEnvironment.parse(entities_text())
+    env.sky.picture_path = "C:\\sky \"a\".exr"
+    env.sky.exposure_bias = -1.25
+    env.sky.lightmap_path = "dc.exr"
+    env.sky.lightmap_shape_path = "lum.png"
+    env.probes[0].picture_path = "probe_f7.exr"
+    let saved = SavedEnvironment.from_json(std.json.encode_pretty(env.to_json()))?
+    assert saved.version == ENVIRONMENT_VERSION && saved.environment == env
+
+    // A file of the Python version reads the same.
+    let python = SavedEnvironment.from_json(python_environment())?
+    assert python.version == 1 && python.environment.lights.len() == 4 && python.environment.lights[1].direct_light == 3
+}
+
+test "an old environment misses only what has a default" {
+    // Take each fact away in turn.
+    let env = MapEnvironment.parse(entities_text())
+    let full = env.to_json()
+    let needed: Vec<str> = [
+        "sun_angles", "sun_direction_source", "sun_color", "sun_brightness", "sky_color", "sky_intensity", "fog_color", "fog_start_u", "fog_end_u",
+    ]
+    let .Object { keys, values } = full else { assert false; return }
+    for left_out in 0..keys.len() {
+        let out = std.json.object()
+        for i in 0..keys.len() { if i != left_out { out.push(keys[i], values[i].clone()) } }
+        let name = keys[left_out].clone()
+        let read = try SavedEnvironment.from_json(std.json.encode(out.finish()))
+        if needed.contains(name) { assert read == .Err(BadCache { field: name }) } else { assert read.is_ok() }
+    }
+
+    // Damaged text is refused.
+    assert (try SavedEnvironment.from_json("{")).is_err() && (try SavedEnvironment.from_json("[]")).is_err()
+    let short = std.json.encode(full).replace("\"sun_angles\":[", "\"sun_angles\":[1.0,")
+    assert (try SavedEnvironment.from_json(short)) == .Err(BadCache { field: "sun_angles" })
+}

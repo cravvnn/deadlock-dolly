@@ -1,0 +1,18 @@
+namespace dolly_media.blender_map.env
+
+/// MapEnvironment is the light, the sky and the effects of a whole map.
+@derive(Eq)
+pub struct MapEnvironment {
+    /// sun_angles are the pitch, yaw and roll of the sunlight in degrees.
+    pub sun_angles: [f64; 3] = [45.0, 135.0, 0.0],
+    /// sky is the sun, the sky and the distant fog.
+    pub sky: dolly_media.blender.MapSky = dolly_media.blender.MapSky {},
+    /// lights are the lamps.
+    pub lights: Vec<dolly_media.blender.MapLight> = [],
+    /// probes are the pictures for reflections.
+    pub probes: Vec<dolly_media.blender.MapProbe> = [],
+    /// fogs are the boxes with fog.
+    pub fogs: Vec<dolly_media.blender.MapFog> = [],
+    /// glows are the glowing pictures.
+    pub glows: Vec<dolly_media.blender.MapGlow> = [],
+}
