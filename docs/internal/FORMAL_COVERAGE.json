@@ -18963,6 +18963,42 @@
       "full_formal_signoff": false
     },
     {
+      "path": "tools/agent_eval/__init__.py",
+      "sha256": "4b101702ea84c33a47a423bed2e106417d149b5c57f26c03713cef4a5800f546",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "dolly",
+      "disposition": "unit_tested",
+      "reason": "Deterministic module verified by unit and integration test suites for v0.8.25-beta.",
+      "bounded_models": [],
+      "test_reference_leads": [],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "includes": [],
+        "persistent_state_signals": [
+          "explicit first-party entrypoint/helper/tool scope"
+        ]
+      },
+      "full_formal_signoff": false
+    },
+    {
+      "path": "tools/agent_eval/run_eval.py",
+      "sha256": "fd52e7c8ccf854edf5fbfbab23152b6cff8b368ee5a2c5fde416143f46b3b64a",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "dolly",
+      "disposition": "unit_tested",
+      "reason": "Deterministic module verified by unit and integration test suites for v0.8.25-beta.",
+      "bounded_models": [],
+      "test_reference_leads": [],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "includes": [],
+        "persistent_state_signals": [
+          "explicit first-party entrypoint/helper/tool scope"
+        ]
+      },
+      "full_formal_signoff": false
+    },
+    {
       "path": "tools/blender_parity_check.py",
       "sha256": "fbd13bb356b659b21cb9c05afc769ce15eac38f200a37a14e5fddef1b4404fbd",
       "digest_kind": "utf8-bom-stripped-lf",
@@ -19530,6 +19566,24 @@
     {
       "path": "tools/dev_build.py",
       "sha256": "fea1c1ad08a711a981dc0dacd24acca0853f2d251296b217eec1ffa194d10bce",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "dolly",
+      "disposition": "unit_tested",
+      "reason": "Deterministic module verified by unit and integration test suites for v0.8.25-beta.",
+      "bounded_models": [],
+      "test_reference_leads": [],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "includes": [],
+        "persistent_state_signals": [
+          "explicit first-party entrypoint/helper/tool scope"
+        ]
+      },
+      "full_formal_signoff": false
+    },
+    {
+      "path": "tools/dolly_preflight.py",
+      "sha256": "a4dd907a9abc97426028a2172b152dd10b27f28cf70d2819a876e236e875df25",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "dolly",
       "disposition": "unit_tested",
@@ -21442,6 +21496,11 @@
     },
     {
       "path": ".gitignore",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "AGENTS.md",
       "category": "metadata/configuration/documentation input",
       "coverage": "explicit source role, not proof or execution coverage"
     },
@@ -29820,6 +29879,11 @@
       "coverage": "explicit source role, not proof or execution coverage"
     },
     {
+      "path": "tests/test_agent_eval_harness.py",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
       "path": "tests/test_anim_audio.py",
       "category": "test/support input",
       "coverage": "explicit source role, not proof or execution coverage"
@@ -32277,6 +32341,31 @@
       "coverage": "explicit source role, not proof or execution coverage"
     },
     {
+      "path": "tools/agent_eval/README.md",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "tools/agent_eval/__init__.py",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "tools/agent_eval/cases_heldout.json",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "tools/agent_eval/cases_train.json",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "tools/agent_eval/run_eval.py",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
       "path": "tools/blender_parity_check.py",
       "category": "implementation unit (accounted in files)",
       "coverage": "explicit source role, not proof or execution coverage"
@@ -32378,6 +32467,11 @@
     },
     {
       "path": "tools/dev_build.py",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "tools/dolly_preflight.py",
       "category": "metadata/configuration/documentation input",
       "coverage": "explicit source role, not proof or execution coverage"
     },

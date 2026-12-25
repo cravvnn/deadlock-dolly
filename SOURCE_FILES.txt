@@ -15,6 +15,7 @@
 .github/workflows/ci-checks.yml
 .github/workflows/windows.yml
 .gitignore
+AGENTS.md
 CODE_OF_CONDUCT.md
 CONTRIBUTING.md
 CREDITS.md
@@ -1586,6 +1587,7 @@ tests/core_helpers.py
 tests/native_helpers.py
 tests/stage_asset_fixtures.py
 tests/test_admission_cleanup.py
+tests/test_agent_eval_harness.py
 tests/test_anim_audio.py
 tests/test_anim_clipboard.py
 tests/test_anim_left_panel.py
@@ -2079,6 +2081,11 @@ tools/WindowCreate.cfg
 tools/WindowCreate.mutants.json
 tools/WindowCreate.tla
 tools/WindowCreateApi.tla
+tools/agent_eval/README.md
+tools/agent_eval/__init__.py
+tools/agent_eval/cases_heldout.json
+tools/agent_eval/cases_train.json
+tools/agent_eval/run_eval.py
 tools/blender_parity_check.py
 tools/build_desktop.py
 tools/build_native.py
@@ -2097,6 +2104,7 @@ tools/compile_weather_shaders.py
 tools/confetti_offsets.py
 tools/derive_attach_fields.py
 tools/dev_build.py
+tools/dolly_preflight.py
 tools/export_captured_audio.py
 tools/fetch_ffmpeg.py
 tools/filter_captured_audio_window.py
