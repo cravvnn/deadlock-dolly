@@ -1,0 +1,259 @@
+namespace dolly_ui.sound_browser
+
+/// MAX_LISTEN_GAP is the longest pause between two lines that play, in seconds.
+priv const MAX_LISTEN_GAP: f64 = 2.0
+
+/// MAX_INSERT_GAP is the longest pause between two lines on the track, in seconds.
+priv const MAX_INSERT_GAP: f64 = 5.0
+
+/// USUAL_GAP is the pause between two lines while the field holds no number, in seconds.
+priv const USUAL_GAP: f64 = 0.25
+
+/// MIN_LINE is the shortest time that a line of a conversation takes, in seconds.
+priv const MIN_LINE: f64 = 0.2
+
+/// OpenItem is what the pane beside the list shows.
+@derive(Eq)
+pub enum OpenItem {
+    /// Nothing means that the person has not opened anything.
+    Nothing,
+    /// Sound is a single sound.
+    Sound(SoundItem),
+    /// Conversation is a conversation with all its lines.
+    Conversation(ConversationItem),
+}
+
+/// SoundBrowser is the state of the window for voice lines and sounds. It holds what the person sees and returns commands for everything else.
+/// The caller passes the events of `list`, `script` and `tracks` to on_list, on_script and on_track.
+@derive(Eq)
+pub struct SoundBrowser {
+    /// switch chooses the category. The caller marks the category under the pointer on it.
+    pub switch: SegmentSwitch,
+    /// list shows the results.
+    pub list: SoundList,
+    /// script shows the open conversation.
+    pub script: ScriptView,
+    /// tracks shows the lanes of the shot.
+    pub tracks: TrackView,
+    /// gap_field is the text in the field for the pause between two lines, in seconds.
+    pub gap_field: str = "0.25",
+    /// start_field is the text in the field for the start of the marked clip, in seconds.
+    pub start_field: str = "0.00",
+    /// gain_field is the place of the slider for the loudness of the marked clip, in decibels.
+    pub gain_field: f64 = 0.0,
+    /// message is the text at the bottom of the window.
+    message: str = "Select a conversation or drag lines onto Stage Audio.",
+    /// catalog is how far the caller got with the sounds of the game.
+    catalog: CatalogState = CatalogState.Loading,
+    /// query is the text in the search field.
+    query: str = "",
+    /// heroes are the rows of the hero filter. The first one stands for all heroes.
+    heroes: Vec<HeroChoice>,
+    /// hero is the chosen row of the hero filter.
+    hero: u64 = 0,
+    /// wanted is the conversation to open when the results arrive.
+    wanted: Option<str> = .None,
+    /// results are the rows of the list.
+    results: SearchResults,
+    /// open is what the pane beside the list shows. It stays open when a search finds nothing.
+    open: OpenItem = OpenItem.Nothing,
+    /// wave is the waveform of the open sound.
+    wave: Vec<f64> = [],
+    /// dragged is what the person drags to the track.
+    dragged: Option<OpenItem> = .None,
+    /// ticket is the number of the last command that needs an answer.
+    ticket: u64 = 0,
+    /// audition is what the person listens to.
+    audition: Option<Audition> = .None,
+}
+
+/// new returns the window before the caller has read the sounds.
+pub fn SoundBrowser.new(scale: f64) -> SoundBrowser {
+    SoundBrowser {
+        switch: SegmentSwitch { scale }, list: SoundList.new(scale), script: ScriptView.new(scale), tracks: TrackView.new(scale), heroes: hero_choices([]),
+        results: .Conversations([]),
+    }
+}
+
+/// message returns the text at the bottom of the window.
+pub fn SoundBrowser.message(browser: SoundBrowser) -> str { browser.message.clone() }
+
+/// catalog returns how far the caller got with the sounds of the game.
+pub fn SoundBrowser.catalog(browser: SoundBrowser) -> CatalogState { browser.catalog.clone() }
+
+/// heroes returns the rows of the hero filter and the chosen one.
+pub fn SoundBrowser.heroes(browser: SoundBrowser) -> (Vec<HeroChoice>, u64) { (browser.heroes.clone(), browser.hero) }
+
+/// query returns the text in the search field.
+pub fn SoundBrowser.query(browser: SoundBrowser) -> str { browser.query.clone() }
+
+/// results returns the rows of the list.
+pub fn SoundBrowser.results(browser: SoundBrowser) -> SearchResults { browser.results.clone() }
+
+/// open_item returns what the pane beside the list shows.
+pub fn SoundBrowser.open_item(browser: SoundBrowser) -> OpenItem { browser.open.clone() }
+
+/// wave returns the waveform of the open sound.
+pub fn SoundBrowser.wave(browser: SoundBrowser) -> Vec<f64> { browser.wave.clone() }
+
+/// shows_hero reports whether the rows name their hero. They do not when the person chose one.
+pub fn SoundBrowser.shows_hero(browser: SoundBrowser) -> bool { browser.hero == 0 }
+
+/// count returns the text under the list.
+pub fn SoundBrowser.count(browser: SoundBrowser) -> str {
+    match browser.catalog {
+        .Loading => "Indexing stock sounds…",
+        .Missing => "Set your Deadlock folder in Settings to browse stock sounds.",
+        .Failed(error) => "Could not read stock VPK: $error",
+        .Ready { sounds, conversations } => {
+            let all = if browser.results is .Conversations(_) { conversations } else { sounds }
+            "${count_text(browser.results.len())} of ${count_text(all)}"
+        },
+    }
+}
+
+/// load shows how far the caller got with the sounds of the game. `heroes` holds the folder and the name of each hero.
+/// The chosen hero stays if the new sounds include them.
+pub fn SoundBrowser.load(mut browser: SoundBrowser, move catalog: CatalogState, heroes: [(str, str)]) -> Vec<BrowserCommand> {
+    // Keep the chosen hero.
+    let chosen = browser.heroes[browser.hero].hero.clone()
+    browser.heroes = hero_choices(heroes)
+    browser.hero = 0
+    for at in 1..browser.heroes.len() { if browser.heroes[at].hero == chosen { browser.hero = at } }
+
+    // Fill the list.
+    browser.catalog = catalog
+    browser.search()
+}
+
+/// current_request returns what the person looks for now.
+priv fn current_request(browser: SoundBrowser) -> SearchRequest {
+    let category = browser.switch.active
+    SearchRequest {
+        category, text: std.text.trim(browser.query), hero: browser.heroes[browser.hero].hero.clone(),
+        limit: if category == .Conversations { CONVERSATION_LIMIT } else { SOUND_LIMIT },
+    }
+}
+
+/// search asks for new results once the caller has read the sounds.
+priv fn SoundBrowser.search(mut browser: SoundBrowser) -> Vec<BrowserCommand> {
+    browser.wanted = .None
+    if browser.catalog is .Ready { .. } { [.Search(current_request(browser))] } else { [] }
+}
+
+/// type_query changes the text in the search field.
+pub fn SoundBrowser.type_query(mut browser: SoundBrowser, text: str) -> Vec<BrowserCommand> {
+    browser.query = text.clone()
+    browser.search()
+}
+
+/// choose_hero chooses a row of the hero filter. It ignores a row past the end.
+pub fn SoundBrowser.choose_hero(mut browser: SoundBrowser, row: u64) -> Vec<BrowserCommand> {
+    if row >= browser.heroes.len() { return [] }
+    browser.hero = row
+    browser.search()
+}
+
+/// choose_category changes the category. The active one changes nothing.
+pub fn SoundBrowser.choose_category(mut browser: SoundBrowser, category: SoundCategory) -> Vec<BrowserCommand> {
+    if browser.switch.active == category { return [] }
+    browser.switch.active = category
+    browser.search()
+}
+
+/// open_parent looks for the conversation that holds the open sound, and drops the filters that could hide it.
+pub fn SoundBrowser.open_parent(mut browser: SoundBrowser) -> Vec<BrowserCommand> {
+    // Find the conversation.
+    let link: Option<ConversationLink> = if browser.open is .Sound(sound) { sound.conversation.clone() } else { .None }
+    let .Some(wanted) = link else { return [] }
+
+    // Look among all conversations.
+    browser.hero = 0
+    browser.query = ""
+    browser.switch.active = .Conversations
+    let out = browser.search()
+    browser.wanted = .Some(wanted.id)
+    out
+}
+
+/// show_results fills the list and opens the first row, or the conversation that the person asked for.
+/// It ignores the results of a request that the person has changed since.
+pub fn SoundBrowser.show_results(mut browser: SoundBrowser, request: SearchRequest, move results: SearchResults) {
+    // Fill the list.
+    if request != current_request(browser) { return }
+    browser.results = results
+    browser.list.show(request.category, browser.results.len())
+
+    // Find the row to open.
+    let row: u64 = 0
+    if browser.wanted is .Some(id) && browser.results is .Conversations(found) {
+        for at in 0..found.len() { if found[at].link.id == id { row = at } }
+    }
+    browser.wanted = .None
+    if browser.list.select(row) { browser.open_row(row) }
+}
+
+/// item_at returns the item of a row.
+priv fn SoundBrowser.item_at(browser: SoundBrowser, row: u64) -> OpenItem {
+    match browser.results {
+        .Conversations(found) => if row < found.len() { .Conversation(found[row].clone()) } else { .Nothing },
+        .Sounds(found) => if row < found.len() { .Sound(found[row].clone()) } else { .Nothing },
+    }
+}
+
+/// open_row shows a row in the pane beside the list.
+priv fn SoundBrowser.open_row(mut browser: SoundBrowser, row: u64) {
+    let item = browser.item_at(row)
+    match item {
+        .Nothing => { return },
+        .Sound(sound) => { browser.wave = speech_peaks(sound.path, 96) },
+        .Conversation(conversation) => { browser.script.show(conversation.clone()) },
+    }
+    browser.open = item
+}
+
+/// on_list does what the person asks for with the list.
+pub fn SoundBrowser.on_list(mut browser: SoundBrowser, event: ListEvent) -> Vec<BrowserCommand> {
+    match event {
+        .Select(row) => {
+            browser.open_row(row)
+            []
+        },
+        .Play(row) => {
+            browser.open_row(row)
+            browser.toggle_play()
+        },
+        .Add(row) => {
+            browser.open_row(row)
+            browser.add_open()
+        },
+        .Drag(row) => {
+            browser.dragged = .Some(browser.item_at(row))
+            []
+        },
+    }
+}
+
+/// on_script does what the person asks for with a line of the open conversation.
+pub fn SoundBrowser.on_script(mut browser: SoundBrowser, event: ScriptEvent) -> Vec<BrowserCommand> {
+    // Find the line.
+    let open = browser.open.clone()
+    let .Conversation(conversation) = open else { return [] }
+    let turn = match event {
+        .Play(at) => at,
+        .Add(at) => at,
+        .Drag(at) => at,
+    }
+    if turn >= conversation.turns.len() { return [] }
+
+    // Use it.
+    let sound = conversation.turns[turn].clone()
+    match event {
+        .Play(_) => listen(mut browser, .Turn { conversation, turn, is_whole: false }),
+        .Add(_) => insert_sound(mut browser, sound, .Voice, browser.tracks.playhead()),
+        .Drag(_) => {
+            browser.dragged = .Some(.Sound(sound))
+            []
+        },
+    }
+}

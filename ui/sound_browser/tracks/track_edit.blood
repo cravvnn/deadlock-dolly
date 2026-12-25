@@ -1,0 +1,63 @@
+namespace dolly_ui.sound_browser
+
+/// TrackEdit is a change to the saved track. The caller applies it, and shows the track again.
+@derive(Copy, Eq)
+pub enum TrackEdit {
+    /// Move moves a clip to a time and a lane. The main file keeps its lane.
+    Move {
+        /// id is the clip.
+        id: u32,
+        /// start is the new start in seconds.
+        start: f64,
+        /// bus is the new lane.
+        bus: TrackBus,
+    },
+    /// Start sets when a clip starts.
+    Start {
+        /// id is the clip.
+        id: u32,
+        /// start is the new start in seconds.
+        start: f64,
+    },
+    /// Gain sets the loudness of a clip.
+    Gain {
+        /// id is the clip.
+        id: u32,
+        /// gain_db is the change in loudness in decibels.
+        gain_db: f64,
+    },
+    /// Mute turns the own switch of a clip on or off.
+    Mute {
+        /// id is the clip.
+        id: u32,
+        /// is_muted is whether the clip becomes silent.
+        is_muted: bool,
+    },
+    /// MuteBus sets the own switches of all clips in a lane.
+    MuteBus {
+        /// bus is the lane.
+        bus: TrackBus,
+        /// is_muted is whether the clips become silent.
+        is_muted: bool,
+    },
+    /// Solo lets a single lane play, or all of them.
+    Solo(Option<TrackBus>),
+    /// Remove removes a clip. The markers stay when the main file goes.
+    Remove(u32),
+    /// Mix replaces the settings for the whole track.
+    Mix(MixSettings),
+}
+
+/// note returns what the history and the message line say about the change.
+pub fn TrackEdit.note(edit: TrackEdit) -> str {
+    match edit {
+        .Move { start, bus, .. } => "Moved clip to ${fixed_text(start, 2)} s (${bus.label()}).",
+        .Start { start, .. } => "Set clip start to ${fixed_text(start, 2)} s.",
+        .Gain { gain_db, .. } => "Set clip gain to ${signed_text(gain_db, 1)} dB.",
+        .Mute { is_muted, .. } => if is_muted { "Muted clip." } else { "Unmuted clip." },
+        .MuteBus { bus, is_muted } => "${if is_muted { "Muted" } else { "Unmuted" }} ${bus.label()} bus.",
+        .Solo(solo) => if solo is .Some(bus) { "Only the ${bus.label()} bus plays." } else { "All buses play." },
+        .Remove(_) => "Removed clip.",
+        .Mix(_) => "Updated Stage Audio mix settings.",
+    }
+}

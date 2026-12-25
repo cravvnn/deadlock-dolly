@@ -1,0 +1,118 @@
+namespace dolly_ui.sound_browser
+
+/// MAIN_CLIP is the number of the main file, which is not one of the clips that the track counts from 1.
+pub const MAIN_CLIP: u32 = 0
+
+/// TrackBus is a group of sounds with a lane of its own.
+@derive(Copy, Eq)
+pub enum TrackBus {
+    /// Music is music, and the usual group of the main file.
+    Music,
+    /// Voice is speech.
+    Voice,
+    /// Sfx is sound effects.
+    Sfx,
+}
+
+/// LANES lists the lanes from the top.
+pub const LANES: [TrackBus; 3] = [TrackBus.Music, TrackBus.Voice, TrackBus.Sfx]
+
+/// DUCK_CHOICES lists by how much speech can lower the music, in decibels.
+pub const DUCK_CHOICES: [f64; 4] = [-6.0, -12.0, -18.0, -24.0]
+
+/// TrackClip is a sound file on a lane.
+@derive(Eq)
+pub struct TrackClip {
+    /// id tells the clips apart. The main file has MAIN_CLIP.
+    pub id: u32,
+    /// path is the file.
+    pub path: str,
+    /// name is the name to show.
+    pub name: str,
+    /// bus is the lane.
+    pub bus: TrackBus,
+    /// start is the time at which it starts in seconds.
+    pub start: f64,
+    /// duration is its length in seconds, or zero when it is not known.
+    pub duration: f64 = 0.0,
+    /// gain_db is the change in loudness in decibels.
+    pub gain_db: f64 = 0.0,
+    /// is_muted is whether the clip is silent, by its own switch or by that of its group.
+    pub is_muted: bool = false,
+    /// peaks is the small waveform of the main file from 0 to 1.
+    pub peaks: Vec<f64> = [],
+}
+
+/// MixSettings are the settings for the whole track.
+@derive(Copy, Eq)
+pub struct MixSettings {
+    /// is_exported adds the sound to exported videos.
+    pub is_exported: bool = false,
+    /// exports_stems writes a file for each group beside the mix.
+    pub exports_stems: bool = false,
+    /// ducks_music lowers the music while someone speaks.
+    pub ducks_music: bool = false,
+    /// duck_db is the change of the music under speech in decibels.
+    pub duck_db: f64 = -12.0,
+}
+
+/// StageTrack is the sound of a shot as the lanes show it.
+@derive(Eq)
+pub struct StageTrack {
+    /// clips are the sounds in their saved order, with the main file first. A later one covers an earlier one.
+    pub clips: Vec<TrackClip> = [],
+    /// snap_times are the beats and markers that attract a clip, in seconds. The list is empty when the track does not snap.
+    pub snap_times: Vec<f64> = [],
+    /// solo is the only group that plays, or none when all do.
+    pub solo: Option<TrackBus> = .None,
+    /// mix holds the settings for the whole track.
+    pub mix: MixSettings = MixSettings {},
+}
+
+/// label returns the name of the lane.
+pub fn TrackBus.label(bus: TrackBus) -> str {
+    match bus {
+        .Music => "Music",
+        .Voice => "Voice",
+        .Sfx => "SFX",
+    }
+}
+
+/// color returns the color of the lane.
+pub fn TrackBus.color(bus: TrackBus) -> dolly_ui.Color {
+    match bus {
+        .Music => dolly_ui.Color { red: 47, green: 92, blue: 183 },
+        .Voice => dolly_ui.Color { red: 215, green: 194, blue: 127 },
+        .Sfx => dolly_ui.Color { red: 116, green: 168, blue: 158 },
+    }
+}
+
+/// hint returns what an empty lane says.
+pub fn TrackBus.hint(bus: TrackBus) -> str {
+    match bus {
+        .Music => "No music track loaded",
+        .Voice => "Drag voicelines or conversations here",
+        .Sfx => "Drag ability or weapon sounds here",
+    }
+}
+
+/// clip returns the clip with a number.
+pub fn StageTrack.clip(track: StageTrack, id: u32) -> Option<TrackClip> {
+    for clip in track.clips { if clip.id == id { return .Some(clip.clone()) } }
+    .None
+}
+
+/// is_bus_muted reports whether a lane has clips and all of them are silent.
+pub fn StageTrack.is_bus_muted(track: StageTrack, bus: TrackBus) -> bool {
+    track.clips.any({ clip => clip.bus == bus }) && !track.clips.any({ clip => clip.bus == bus && !clip.is_muted })
+}
+
+/// duck_label returns the text of a choice by which speech lowers the music.
+pub fn duck_label(duck_db: f64) -> str { "${fixed_text(duck_db, 0).replace("-", "−")} dB" }
+
+/// nearest_duck returns the choice nearest to a setting. Of two that are equally near it returns the first.
+pub fn nearest_duck(duck_db: f64) -> u64 {
+    let best: u64 = 0
+    for at in 1..DUCK_CHOICES.len() { if (DUCK_CHOICES[at] - duck_db).abs() < (DUCK_CHOICES[best] - duck_db).abs() { best = at } }
+    best
+}

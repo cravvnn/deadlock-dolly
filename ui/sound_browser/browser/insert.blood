@@ -1,0 +1,75 @@
+namespace dolly_ui.sound_browser
+
+/// gap_seconds reads the pause between two lines from its field, up to a limit.
+priv fn gap_seconds(field: str, high: f64) -> f64 {
+    if dolly_ui.shell.parse_number(field, "Gap") is .Ok(gap) { std.num.clamp(gap, 0.0, high) } else { USUAL_GAP }
+}
+
+/// add_open puts the open sound or conversation on the track at the playhead.
+pub fn SoundBrowser.add_open(mut browser: SoundBrowser) -> Vec<BrowserCommand> {
+    let start = browser.tracks.playhead()
+    let open = browser.open.clone()
+    match open {
+        .Nothing => [],
+        .Sound(sound) => insert_sound(mut browser, sound, sound.default_bus(), start),
+        .Conversation(conversation) => browser.insert_conversation(conversation, start),
+    }
+}
+
+/// insert_sound puts a sound on a lane.
+priv fn insert_sound(mut browser: SoundBrowser, sound: SoundItem, bus: TrackBus, start: f64) -> Vec<BrowserCommand> {
+    browser.insert(InsertJob { sounds: [sound.clone()], conversation: .None, bus, start, gap: 0.0 })
+}
+
+/// insert_conversation puts all lines of a conversation on the voice lane. A conversation without lines changes nothing.
+priv fn SoundBrowser.insert_conversation(mut browser: SoundBrowser, conversation: ConversationItem, start: f64) -> Vec<BrowserCommand> {
+    if conversation.turns.is_empty() { return [] }
+    let gap = gap_seconds(browser.gap_field, MAX_INSERT_GAP)
+    browser.insert(InsertJob { sounds: conversation.turns.clone(), conversation: .Some(conversation.link.title.clone()), bus: .Voice, start, gap })
+}
+
+/// insert asks the caller to do a job.
+priv fn SoundBrowser.insert(mut browser: SoundBrowser, move job: InsertJob) -> Vec<BrowserCommand> {
+    browser.message = insert_progress(job)
+    [.Insert(job)]
+}
+
+/// insert_failed says why the caller could not do a job.
+pub fn SoundBrowser.insert_failed(mut browser: SoundBrowser, job: InsertJob, error: str) {
+    browser.message = "Could not add ${if job.conversation.is_some() { "conversation" } else { "line" }}: $error"
+}
+
+/// target returns the lane and the time under the pointer. The music lane takes no sound of the game.
+priv fn SoundBrowser.target(browser: SoundBrowser, at: Point) -> Option<(TrackBus, f64)> {
+    let .Some(bus) = browser.tracks.lane_at(at.y) else { return .None }
+    if bus == .Music { .None } else { .Some((bus, std.num.max(0.0, browser.tracks.time_at(at.x)))) }
+}
+
+/// drag_to shows on the lanes where the dragged item would land. The point counts from the corner of the lanes.
+pub fn SoundBrowser.drag_to(mut browser: SoundBrowser, at: Point) {
+    // Find the length to show.
+    let .Some(item) = browser.dragged else { return }
+    let duration = if item is .Conversation(_) { 4.0 } else { 1.8 }
+
+    // Show it on the lane.
+    if browser.target(at) is .Some(target) {
+        browser.tracks.show_ghost(.Some(DropGhost { bus: target.0, start: target.1, duration }))
+    } else {
+        browser.tracks.show_ghost(.None)
+    }
+}
+
+/// drop puts the dragged item on the lane under the pointer. A conversation always goes to the voice lane.
+pub fn SoundBrowser.drop(mut browser: SoundBrowser, at: Point) -> Vec<BrowserCommand> {
+    // Let go of the item.
+    let item = browser.dragged.take() ?? .Nothing
+    browser.tracks.show_ghost(.None)
+    let .Some(target) = browser.target(at) else { return [] }
+
+    // Put it on the track.
+    match item {
+        .Nothing => [],
+        .Sound(sound) => insert_sound(mut browser, sound, target.0, target.1),
+        .Conversation(conversation) => browser.insert_conversation(conversation, target.1),
+    }
+}

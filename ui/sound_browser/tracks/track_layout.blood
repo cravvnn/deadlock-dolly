@@ -1,0 +1,234 @@
+namespace dolly_ui.sound_browser
+
+/// RULER_HEIGHT is the height of the ruler above the lanes.
+priv const RULER_HEIGHT: f64 = 18.0
+
+/// LANE_GAP is the space between two lanes.
+priv const LANE_GAP: f64 = 2.0
+
+/// BAR_HEIGHT is the height of the scroll bar under the lanes.
+priv const BAR_HEIGHT: f64 = 13.0
+
+/// TRACK_HEIGHT is the height of the canvas in the design.
+pub const TRACK_HEIGHT: f64 = 135.0
+
+/// RulerTick is a line and a time on the ruler.
+@derive(Eq)
+pub struct RulerTick {
+    /// x is the place of the line.
+    pub x: f64,
+    /// text is the time.
+    pub text: str,
+    /// is_left is whether the text stands at the left of the line, because it would not fit at the right.
+    pub is_left: bool,
+}
+
+/// ClipBox is where to draw a clip.
+@derive(Copy, Eq)
+pub struct ClipBox {
+    /// id is the clip.
+    pub id: u32,
+    /// rect is the visible part of the clip.
+    pub rect: Rect,
+    /// is_selected is whether the clip is marked.
+    pub is_selected: bool,
+    /// is_muted is whether the clip is silent.
+    pub is_muted: bool,
+}
+
+/// LaneBox is where to draw a lane.
+@derive(Eq)
+pub struct LaneBox {
+    /// bus is the group that the lane shows.
+    pub bus: TrackBus,
+    /// rect is the lane without the label at its left.
+    pub rect: Rect,
+    /// mute is the button that silences the lane.
+    pub mute: Rect,
+    /// is_muted is whether the lane has clips and all of them are silent.
+    pub is_muted: bool,
+    /// duck says by how much speech lowers the music, or nothing when it does not or on another lane.
+    pub duck: Option<str>,
+    /// is_empty is whether the lane has no clip, so that it shows its hint. A clip outside the visible time counts.
+    pub is_empty: bool,
+    /// clips are the visible clips, from the back to the front.
+    pub clips: Vec<ClipBox>,
+    /// ghost is where a dragged sound would land.
+    pub ghost: Option<Rect>,
+}
+
+/// TrackLayout is where to draw everything on the canvas.
+@derive(Eq)
+pub struct TrackLayout {
+    /// ruler is the bottom edge of the ruler.
+    pub ruler: f64,
+    /// ticks are the times on the ruler.
+    pub ticks: Vec<RulerTick>,
+    /// lanes are the lanes from the top.
+    pub lanes: Vec<LaneBox>,
+    /// bar is the scroll bar.
+    pub bar: Rect,
+    /// thumb is the part of the scroll bar that stands for the visible time.
+    pub thumb: Rect,
+    /// playhead is the place of the playhead, if it is visible.
+    pub playhead: Option<f64>,
+}
+
+/// is_large_enough reports whether the canvas is large enough to show the lanes. A smaller one ignores the pointer.
+priv fn is_large_enough(view: TrackView) -> bool { view.width >= 220.0 && view.height >= 90.0 }
+
+/// lane_sides returns the edges of the visible time.
+priv fn lane_sides(view: TrackView) -> (f64, f64) { (px(view.scale, 132.0), std.num.max(200.0, view.width) - px(view.scale, 4.0)) }
+
+/// x_at returns the place of a time.
+pub fn TrackView.x_at(view: TrackView, time: f64) -> f64 {
+    let (left, right) = lane_sides(view)
+    left + (time - view.start) / view.span * (right - left)
+}
+
+/// time_at returns the time at a distance from the left edge.
+pub fn TrackView.time_at(view: TrackView, x: f64) -> f64 {
+    let (left, right) = lane_sides(view)
+    view.start + (x - left) / std.num.max(1.0, right - left) * view.span
+}
+
+/// lane_height returns the height of a lane in the design.
+priv fn lane_height(bus: TrackBus) -> f64 {
+    match bus {
+        .Music => 36.0,
+        .Voice => 30.0,
+        .Sfx => 24.0,
+    }
+}
+
+/// lane_edges returns the top and bottom edges of a lane.
+priv fn lane_edges(view: TrackView, bus: TrackBus) -> (f64, f64) {
+    let top = px(view.scale, RULER_HEIGHT) + px(view.scale, LANE_GAP)
+    for lane in LANES {
+        if lane == bus { break }
+        top += px(view.scale, lane_height(lane)) + px(view.scale, LANE_GAP)
+    }
+    (top, top + px(view.scale, lane_height(bus)))
+}
+
+/// mute_button returns where to draw the button that silences a lane.
+priv fn mute_button(view: TrackView, bus: TrackBus) -> Rect {
+    let (top, bottom) = lane_edges(view, bus)
+    let size = px(view.scale, 18.0)
+    square(px(view.scale, 118.0) - size, top + ((bottom - top) / 2.0).floor() - (size / 2.0).floor(), size)
+}
+
+/// scroll_bar returns where to draw the scroll bar.
+priv fn scroll_bar(view: TrackView) -> Rect {
+    let (left, right) = lane_sides(view)
+    let top = lane_edges(view, .Sfx).1 + px(view.scale, LANE_GAP) + px(view.scale, 2.0)
+    Rect { left, top, right, bottom: top + px(view.scale, BAR_HEIGHT) }
+}
+
+/// clip_place returns where a clip starts and its lane. A clip that the person drags is already at its new place.
+priv fn clip_place(view: TrackView, clip: TrackClip) -> (f64, TrackBus) {
+    if view.hold is .Some(.Clip(drag)) && drag.id == clip.id { return (drag.start, drag.bus) }
+    (clip.start, clip.bus)
+}
+
+/// clip_rect returns the visible part of a clip. A short clip on the voice or sound effect lane stays wide enough to grab.
+priv fn clip_rect(view: TrackView, clip: TrackClip) -> Option<Rect> {
+    // Fill the height of the music lane.
+    let (left, right) = lane_sides(view)
+    let (start, bus) = clip_place(view, clip)
+    let (top, bottom) = lane_edges(view, bus)
+    if bus == .Music {
+        let end = view.x_at(start + std.num.max(0.5, length_or(clip, view.duration)))
+        let rect = Rect { left: std.num.max(left + 2.0, view.x_at(start)), top, right: std.num.min(right - 2.0, end), bottom }
+        return if rect.right > rect.left + 2.0 { .Some(rect) } else { .None }
+    }
+
+    // Leave a margin on the other lanes.
+    let from = std.num.max(left + 1.0, view.x_at(start))
+    let end = view.x_at(start + std.num.max(0.35, length_or(clip, 1.8)))
+    if end <= left + 2.0 || from >= right - 2.0 { return .None }
+    let width = std.num.max(px(view.scale, 12.0), end - from)
+    .Some(Rect { left: from, top: top + 2.0, right: std.num.min(right - 1.0, from + width), bottom: bottom - 2.0 })
+}
+
+/// clip_at returns the clip at a point. The one in front wins.
+priv fn clip_at(view: TrackView, at: Point) -> Option<TrackClip> {
+    let .Some(track) = view.track else { return .None }
+    let found: Option<u64> = .None
+    for index in 0..track.clips.len() {
+        if clip_rect(view, track.clips[index]) is .Some(rect) && rect.contains(at) { found = .Some(index) }
+    }
+    if found is .Some(index) { .Some(track.clips[index].clone()) } else { .None }
+}
+
+/// tick_step returns the time between two ticks in seconds.
+priv fn tick_step(span: f64) -> f64 { if span <= 10.0 { 1.0 } else if span <= 24.0 { 2.0 } else { 5.0 } }
+
+/// ticks returns the times on the ruler.
+priv fn TrackView.ticks(view: TrackView) -> Vec<RulerTick> {
+    // Start at the first whole step.
+    let out: Vec<RulerTick> = []
+    let (left, right) = lane_sides(view)
+    let step = tick_step(view.span)
+    let time = (view.start / step).ceil() * step
+
+    // Add the steps that the lanes show.
+    while time <= view.start + view.span + 1e-6 {
+        let x = view.x_at(time)
+        if left <= x && x <= right { out.push(RulerTick { x, text: "${fixed_text(time, 0)}s", is_left: x > right - px(view.scale, 22.0) }) }
+        time += step
+    }
+    out
+}
+
+/// lane returns where to draw a lane.
+priv fn TrackView.lane(view: TrackView, bus: TrackBus) -> LaneBox {
+    // Place the clips.
+    let (left, right) = lane_sides(view)
+    let (top, bottom) = lane_edges(view, bus)
+    let clips: Vec<ClipBox> = []
+    let (is_empty, is_muted) = (true, true)
+    let mix = MixSettings {}
+    if view.track is .Some(track) {
+        mix = track.mix
+        for clip in track.clips {
+            if clip_place(view, clip).1 != bus { continue }
+            is_empty = false
+            if !clip.is_muted { is_muted = false }
+            let .Some(rect) = clip_rect(view, clip) else { continue }
+            clips.push(ClipBox { id: clip.id, rect, is_selected: view.selected == .Some(clip.id), is_muted: clip.is_muted })
+        }
+    }
+
+    // Place the ghost.
+    let ghost: Option<Rect> = .None
+    if view.ghost is .Some(drop) && drop.bus == bus {
+        let from = std.num.max(left + 1.0, view.x_at(drop.start))
+        let end = std.num.min(right - 1.0, std.num.max(from + px(view.scale, 16.0), view.x_at(drop.start + drop.duration)))
+        if end > from { ghost = .Some(Rect { left: from, top: top + 2.0, right: end, bottom: bottom - 2.0 }) }
+    }
+
+    // Describe the lane.
+    let duck: Option<str> = if bus == .Music && mix.ducks_music { .Some("Duck ${signed_text(mix.duck_db, 0).replace("-", "−")} dB") } else { .None }
+    LaneBox {
+        bus, rect: Rect { left, top, right, bottom }, mute: mute_button(view, bus), is_muted: is_muted && !is_empty, duck, is_empty, clips, ghost,
+    }
+}
+
+/// layout returns where to draw everything, or nothing on a canvas that is too small.
+pub fn TrackView.layout(view: TrackView) -> Option<TrackLayout> {
+    // Size the thumb by the visible time.
+    if !is_large_enough(view) { return .None }
+    let bar = scroll_bar(view)
+    let width = bar.right - bar.left
+    let from = bar.left + view.start / view.duration * width
+    let end = std.num.max(from + px(view.scale, 24.0), bar.left + (view.start + view.span) / view.duration * width)
+
+    // Collect the parts.
+    let x = view.x_at(view.playhead)
+    .Some(TrackLayout {
+        ruler: px(view.scale, RULER_HEIGHT), ticks: view.ticks(), lanes: [view.lane(bus) for bus in LANES], bar,
+        thumb: Rect { left: from + 2.0, top: bar.top + 2.0, right: end - 2.0, bottom: bar.bottom - 2.0 },
+        playhead: if bar.left <= x && x <= bar.right { .Some(x) } else { .None },
+    })
+}

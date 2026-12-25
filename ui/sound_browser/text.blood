@@ -1,0 +1,74 @@
+namespace dolly_ui.sound_browser
+
+/// ELLIPSIS stands for the text that does not fit.
+priv const ELLIPSIS: str = "…"
+
+/// MIN_TEXT_WIDTH is the width in pixels up to which no text fits.
+priv const MIN_TEXT_WIDTH: f64 = 8.0
+
+/// SpeakerTag is the short name of a clip.
+@derive(Eq)
+pub struct SpeakerTag {
+    /// name is who speaks.
+    pub name: str,
+    /// turn is the place in the conversation as the clip shows it, or empty.
+    pub turn: str = "",
+}
+
+/// rounded rounds a number to some decimals. A tie goes to the even digit, and the result is never negative zero.
+priv fn rounded(value: f64, decimals: u64) -> f64 { (std.num.parse_f64(fixed_text(value, decimals)) ?? value) + 0.0 }
+
+/// fixed_text returns a number with some decimals. A tie goes to the even digit.
+priv fn fixed_text(value: f64, decimals: u64) -> str { std.text.fmt_f64_fixed_ties_even(value, decimals) }
+
+/// signed_text returns a number with some decimals and its sign.
+priv fn signed_text(value: f64, decimals: u64) -> str {
+    let text = fixed_text(value, decimals)
+    if text.starts_with("-") { text } else { "+$text" }
+}
+
+/// two_digits returns a number with a zero in front if it has one digit.
+priv fn two_digits(value: u64) -> str { if value < 10 { "0$value" } else { "$value" } }
+
+/// speaker_tag splits the name of a clip, such as "Haze (02): Hello", into who speaks and the turn.
+pub fn speaker_tag(clip_name: str) -> SpeakerTag {
+    // Drop the line behind the speaker.
+    let text = std.text.trim(clip_name)
+    if text.is_empty() { return SpeakerTag { name: "Clip" } }
+    let head = std.text.trim(text[0..text.find(":") ?? text.len()])
+
+    // Split off the turn.
+    let open = head.find("(") ?? head.len()
+    if open == head.len() || !head.ends_with(")") { return SpeakerTag { name: head } }
+    let name = std.text.trim(head[0..open])
+    let turn = std.text.trim(head[open + 1..head.len() - 1])
+    SpeakerTag { name: if name.is_empty() { head } else { name }, turn }
+}
+
+/// elided returns the text, or as much of its start as fits in a width with an ellipsis behind it. It returns nothing if not even one letter fits.
+/// `measure` returns the width of a text in pixels.
+pub fn elided(text: str, width: f64, measure: str -> f64) -> str {
+    // Show the whole text if it fits.
+    if width <= MIN_TEXT_WIDTH { return "" }
+    if measure(text) <= width { return text.clone() }
+    let room = width - measure(ELLIPSIS)
+
+    // Find where each letter ends.
+    let ends: Vec<u64> = []
+    for at in 1..text.len() { if text.is_char_boundary(at) { ends.push(at) } }
+
+    // Search for the longest start that fits.
+    let low: u64 = 0
+    let high = ends.len()
+    while low < high {
+        let middle = (low + high + 1) / 2
+        if measure(text[0..ends[middle - 1]].clone()) <= room { low = middle } else { high = middle - 1 }
+    }
+    if low == 0 { "" } else { "${without_end_space(text[0..ends[low - 1]])}$ELLIPSIS" }
+}
+
+/// without_end_space drops the space at the end of a text.
+priv fn without_end_space(text: str) -> str {
+    let marked = std.text.trim(".$text")
+    marked[1..marked.len()].clone()
+}

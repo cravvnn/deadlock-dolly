@@ -1,0 +1,191 @@
+namespace dolly_ui.sound_browser
+
+/// LIST_THUMB is the smallest height of the scroll thumb.
+priv const LIST_THUMB: f64 = 28.0
+
+/// THUMB_REACH is the width at the right edge in which the person can grab the scroll thumb.
+priv const THUMB_REACH: f64 = 10.0
+
+/// ROWS_PER_NOTCH is how many rows one notch of the wheel scrolls.
+priv const ROWS_PER_NOTCH: f64 = 2.2
+
+/// BUTTON_SIZE is the size of a round button on a row or a bubble.
+priv const BUTTON_SIZE: f64 = 22.0
+
+/// ListButton is a button on the row under the pointer.
+@derive(Copy, Eq)
+pub enum ListButton {
+    /// Play plays the row.
+    Play,
+    /// Add puts the row on the track.
+    Add,
+}
+
+/// ListEvent is what the person asks for with the list.
+@derive(Copy, Eq)
+pub enum ListEvent {
+    /// Select opens a row.
+    Select(u64),
+    /// Play opens a row and plays it.
+    Play(u64),
+    /// Add opens a row and puts it on the track.
+    Add(u64),
+    /// Drag starts to drag a row to the track.
+    Drag(u64),
+}
+
+/// ListHold is what the pointer holds between a press and a release.
+@derive(Copy, Eq)
+priv enum ListHold {
+    /// Thumb is the scroll thumb, with the pointer and the offset at the press.
+    Thumb {
+        /// y is where the person pressed.
+        y: f64,
+        /// offset is how far the list was scrolled.
+        offset: f64,
+    },
+    /// Row is a row that the person may start to drag.
+    Row {
+        /// row is the pressed row.
+        row: u64,
+        /// at is where the person pressed.
+        at: Point,
+    },
+}
+
+/// SoundList is the list of results. It knows the number of rows and not their texts.
+@derive(Eq)
+pub struct SoundList {
+    /// scale is the size of the interface.
+    scale: f64,
+    /// width is the width of the canvas.
+    width: f64 = 1.0,
+    /// height is the height of the canvas.
+    height: f64 = 1.0,
+    /// category sets the height of the rows.
+    category: SoundCategory = SoundCategory.Conversations,
+    /// rows is the number of rows.
+    rows: u64 = 0,
+    /// selected is the open row.
+    selected: Option<u64> = .None,
+    /// hover is the row under the pointer.
+    hover: Option<u64> = .None,
+    /// button is the button under the pointer.
+    button: Option<ListButton> = .None,
+    /// offset is how far the list is scrolled in pixels.
+    offset: f64 = 0.0,
+    /// hold is what the pointer holds.
+    hold: Option<ListHold> = .None,
+}
+
+/// new returns an empty list.
+pub fn SoundList.new(scale: f64) -> SoundList { SoundList { scale } }
+
+/// selected returns the open row.
+pub fn SoundList.selected(list: SoundList) -> Option<u64> { list.selected }
+
+/// button returns the button under the pointer.
+pub fn SoundList.button(list: SoundList) -> Option<ListButton> { list.button }
+
+/// row_height returns the height of a row in pixels.
+priv fn row_height(list: SoundList) -> f64 { px(list.scale, if list.category == .Conversations { 44.0 } else { 32.0 }) }
+
+/// list_space returns the height of the rows and of the canvas.
+priv fn list_space(list: SoundList) -> ScrollSpace { ScrollSpace { total: list.rows.to_f64() * row_height(list), height: list.height } }
+
+/// resize sets the size of the canvas.
+pub fn SoundList.resize(mut list: SoundList, width: f64, height: f64) {
+    list.width = width
+    list.height = height
+    list.offset = held_offset(list_space(list), list.offset)
+}
+
+/// show replaces the rows, selects the first one and scrolls to the top.
+pub fn SoundList.show(mut list: SoundList, category: SoundCategory, rows: u64) {
+    let selected: Option<u64> = if rows > 0 { .Some(0) } else { .None }
+    list = SoundList { scale: list.scale, width: list.width, height: list.height, category, rows, selected }
+}
+
+/// select opens a row and scrolls just far enough to show all of it. It returns whether the row exists.
+pub fn SoundList.select(mut list: SoundList, row: u64) -> bool {
+    // Open the row.
+    if row >= list.rows { return false }
+    list.selected = .Some(row)
+
+    // Bring it into view.
+    let top = row.to_f64() * row_height(list)
+    let bottom = top + row_height(list)
+    let height = std.num.max(1.0, list.height)
+    if top < list.offset { list.offset = top } else if bottom > list.offset + height { list.offset = bottom - height }
+    true
+}
+
+/// row_at returns the row at a distance from the top of the canvas.
+priv fn SoundList.row_at(list: SoundList, y: f64) -> Option<u64> {
+    let row = (y + list.offset) / row_height(list)
+    if row >= 0.0 && row < list.rows.to_f64() { .Some(row.to_u64()) } else { .None }
+}
+
+/// button_at returns the visible button at a point.
+priv fn SoundList.button_at(list: SoundList, at: Point) -> Option<ListButton> {
+    let .Some(row) = list.hover else { return .None }
+    let (play, add) = row_buttons(list, row)
+    if play.contains(at) { .Some(.Play) } else if add.contains(at) { .Some(.Add) } else { .None }
+}
+
+/// point marks the row and the button under the pointer. No point means that the pointer left.
+pub fn SoundList.point(mut list: SoundList, at: Option<Point>) {
+    list.hover = if at is .Some(place) { list.row_at(place.y) } else { .None }
+    list.button = if at is .Some(place) { list.button_at(place) } else { .None }
+}
+
+/// wheel scrolls by one notch.
+pub fn SoundList.wheel(mut list: SoundList, is_up: bool) {
+    let step = row_height(list) * ROWS_PER_NOTCH
+    list.offset = held_offset(list_space(list), list.offset + if is_up { -step } else { step })
+}
+
+/// press grabs the scroll thumb, uses a button of the row under the pointer, or opens a row.
+pub fn SoundList.press(mut list: SoundList, at: Point) -> Option<ListEvent> {
+    // Grab the thumb.
+    list.hold = .None
+    if scroll_limit(list_space(list)) > 0.0 && at.x >= list.width - px(list.scale, THUMB_REACH) {
+        list.hold = .Some(.Thumb { y: at.y, offset: list.offset })
+        return .None
+    }
+
+    // Use a button.
+    let .Some(row) = list.row_at(at.y) else { return .None }
+    list.hold = .Some(.Row { row, at })
+    if list.hover == .Some(row) && list.button_at(at) is .Some(button) {
+        list.selected = .Some(row)
+        return .Some(if button == .Play { .Play(row) } else { .Add(row) })
+    }
+
+    // Open the row.
+    let _ = list.select(row)
+    .Some(.Select(row))
+}
+
+/// drag moves the scroll thumb, or starts once to drag the pressed row.
+pub fn SoundList.drag(mut list: SoundList, at: Point) -> Option<ListEvent> {
+    match list.hold {
+        .Some(.Thumb { y, offset }) => {
+            let space = list_space(list)
+            list.offset = held_offset(space, offset + (at.y - y) * (space.total / std.num.max(1.0, space.height)))
+            .None
+        },
+        .Some(.Row { row, at: press }) => {
+            if !is_drag(press, at) { return .None }
+            list.hold = .None
+            .Some(.Drag(row))
+        },
+        .None => .None,
+    }
+}
+
+/// release lets go of the thumb or the row.
+pub fn SoundList.release(mut list: SoundList) { list.hold = .None }
+
+/// double_click plays the row under the pointer.
+pub fn SoundList.double_click(list: SoundList, y: f64) -> Option<ListEvent> { if list.row_at(y) is .Some(row) { .Some(.Play(row)) } else { .None } }

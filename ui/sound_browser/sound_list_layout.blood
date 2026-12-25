@@ -1,0 +1,64 @@
+namespace dolly_ui.sound_browser
+
+/// HERO_WIDTH is the width of the column with the name of the hero.
+priv const HERO_WIDTH: f64 = 96.0
+
+/// RowBox is where to draw a row.
+@derive(Eq)
+pub struct RowBox {
+    /// row is the number of the row.
+    pub row: u64,
+    /// rect is the row. A part of it can lie outside the canvas.
+    pub rect: Rect,
+    /// is_selected is whether the row is open.
+    pub is_selected: bool,
+    /// has_line is whether a line separates the row from the one above.
+    pub has_line: bool,
+    /// name_width is the room for the name in pixels.
+    pub name_width: f64,
+    /// hero_width is the room for the name of the hero, or zero when the row does not show it.
+    pub hero_width: f64,
+    /// buttons are the buttons to play and to add the row. Only the row under the pointer shows them.
+    pub buttons: Option<(Rect, Rect)>,
+}
+
+/// right returns the right edge of the rows, which leaves room for the scroll thumb.
+priv fn SoundList.right(list: SoundList) -> f64 { list.width - px(list.scale, if scroll_limit(list_space(list)) > 0.0 { THUMB_REACH } else { 2.0 }) }
+
+/// row_buttons returns where a row shows its buttons to play and to add it.
+priv fn row_buttons(list: SoundList, row: u64) -> (Rect, Rect) {
+    let size = px(list.scale, BUTTON_SIZE)
+    let top = whole(row.to_f64() * row_height(list) - list.offset) + ((row_height(list) - size) / 2.0).floor()
+    let add = list.right() - px(list.scale, 6.0) - size
+    (square(add - px(list.scale, 4.0) - size, top, size), square(add, top, size))
+}
+
+/// layout returns the rows to draw, from the top. `shows_hero` is whether the rows name their hero.
+pub fn SoundList.layout(list: SoundList, shows_hero: bool) -> Vec<RowBox> {
+    // Find the rows in the window.
+    let out: Vec<RowBox> = []
+    if list.width < 40.0 || list.height < 24.0 { return out }
+    let height = row_height(list)
+    let first = (list.offset / height).to_u64()
+    let end = std.num.min(list.rows, ((list.offset + list.height) / height).to_u64() + 2)
+
+    // Place each row and its texts.
+    for row in first..end {
+        let top = whole(row.to_f64() * height - list.offset)
+        let is_hovered = list.hover == .Some(row)
+        let is_quiet = !is_hovered && list.selected != .Some(row)
+        let has_line = row > 0 && is_quiet && list.selected != .Some(row - 1)
+        let is_conversation = list.category == .Conversations
+        let hero_width = if shows_hero && !is_hovered && !is_conversation { px(list.scale, HERO_WIDTH) } else { 0.0 }
+        let taken = if is_hovered { px(list.scale, 62.0) } else if is_conversation { px(list.scale, 58.0) } else { hero_width }
+        out.push(RowBox {
+            row, rect: Rect { left: 0.0, top, right: list.right(), bottom: top + height }, is_selected: list.selected == .Some(row), has_line, hero_width,
+            name_width: std.num.max(40.0, list.right() - px(list.scale, if is_conversation { 14.0 } else { 18.0 }) - taken),
+            buttons: if is_hovered { .Some(row_buttons(list, row)) } else { .None },
+        })
+    }
+    out
+}
+
+/// thumb returns where to draw the scroll thumb, or nothing if all rows fit.
+pub fn SoundList.thumb(list: SoundList) -> Option<Rect> { scroll_thumb(list_space(list), list.offset, list.width, list.scale, LIST_THUMB) }
