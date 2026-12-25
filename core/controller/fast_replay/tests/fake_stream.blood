@@ -1,0 +1,338 @@
+namespace dolly_core.controller
+
+/// StreamSetup describes a server and a game for a test. Something happens from a call on if its number is not 0.
+@derive(Eq)
+priv struct StreamSetup {
+    /// exit_at ends the server.
+    exit_at: u64 = 0,
+    /// blind_at makes the shared memory unreadable.
+    blind_at: u64 = 0,
+    /// cancel_at cancels the load.
+    cancel_at: u64 = 0,
+    /// cost is the time of a call in seconds.
+    cost: f64 = 0.01,
+    /// known is the length that Dolly knows, or 0.
+    known: i64 = 0,
+    /// total is the length in the header.
+    total: i64 = 0,
+    /// interval is the length of a tick in the header.
+    interval: f64 = 0.0,
+    /// start_interval is the length of a tick in the first answer.
+    start_interval: f64 = 0.0,
+    /// start_ticks is the length in the first answer, or -1.
+    start_ticks: i64 = -1,
+    /// start_tick is the first tick.
+    start_tick: i64 = 0,
+    /// stub is the path of the stub.
+    stub: str = "/c/dolly_stream_1_2.dem",
+    /// is_outside says whether the stub lies elsewhere.
+    is_outside: bool = false,
+    /// attach_after is how many rests the game needs to take the stream, or -1 for never.
+    attach_after: i64 = 2,
+    /// gate is why the game does not take it.
+    gate: str = "none",
+    /// fill is how many ticks the server queues during a rest.
+    fill: i64 = 2,
+    /// ends says whether the server says that the replay is over.
+    ends: bool = false,
+    /// lag is how many rests the game needs to show what it has read.
+    lag: i64 = 0,
+    /// is_stuck says whether the game reads nothing.
+    is_stuck: bool = false,
+    /// shows_server says whether the game reports the tick of the server.
+    shows_server: bool = true,
+    /// shows_demo says whether it reports the tick of its player.
+    shows_demo: bool = true,
+    /// ahead is how far the reported tick of the server is ahead.
+    ahead: u32 = 0,
+    /// has_marks says whether the server tells how to recognize a jump.
+    has_marks: bool = true,
+    /// is_pending says whether the server jumps later.
+    is_pending: bool = false,
+    /// end_tick is where the replay is over.
+    end_tick: i64 = 100000,
+    /// first_tick is where the game starts.
+    first_tick: i64 = 100,
+    /// moves is how many ticks a running replay plays during a rest.
+    moves: i64 = 0,
+    /// idles is how many empty ticks the server queues after a step.
+    idles: u32 = 2,
+    /// seq is the number of the last jump.
+    seq: u32 = 0,
+    /// server is the tick of the server.
+    server: u32 = 5000,
+}
+
+/// FakeRecord is something that the server has queued for the game.
+@derive(Copy, Eq)
+priv struct FakeRecord {
+    /// tick is the tick of the replay.
+    tick: i64,
+    /// seq is the number of the jump, or none for a step.
+    seq: Option<u32>,
+    /// server_tick is the tick of the server.
+    server_tick: u32,
+    /// demo_tick is the tick of the game's player.
+    demo_tick: u32,
+    /// lag is how many rests the game still needs to show it, once it has read it.
+    lag: i64 = 0,
+}
+
+/// FakeStream is a server with a game. The game does something only during a rest.
+priv struct FakeStream {
+    /// setup is what they do.
+    setup: StreamSetup,
+    /// fail_at is the call that fails, or 0.
+    fail_at: u64 = 0,
+    /// calls counts the calls.
+    calls: u64 = 0,
+    /// log lists what Dolly did.
+    log: Vec<str> = [],
+    /// time is the clock.
+    time: f64 = 0.0,
+    /// rests counts the rests.
+    rests: i64 = 0,
+    /// is_paused says whether the server stands still.
+    is_paused: bool = true,
+    /// is_attached says whether the game plays the stream.
+    is_attached: bool = false,
+    /// tick is where the game is.
+    tick: Option<i64> = .None,
+    /// seen is the number of the last jump that the game has read.
+    seen: u32 = 0,
+    /// handed is the last tick of the server that the game has read.
+    handed: Option<u32> = .None,
+    /// done is the one that it shows.
+    done: Option<u32> = .None,
+    /// played is the tick of the game's player.
+    played: Option<u32> = .None,
+    /// demo is the tick of the last queued record for that player.
+    demo: u32 = 1000,
+    /// queue is what the game has not read.
+    queue: Vec<FakeRecord> = [],
+    /// shown_next is what it has read and does not show.
+    shown_next: Vec<FakeRecord> = [],
+    /// unread is what the server says about the queue.
+    unread: i64 = 0,
+    /// is_player_running says whether the game's player runs.
+    is_player_running: bool = true,
+    /// wanted is where the last step ends, or 0.
+    wanted: i64 = 0,
+}
+
+/// stream_call notes a call and returns whether it works.
+priv fn stream_call(mut sim: FakeStream, name: str) -> Option<str> {
+    sim.calls += 1
+    sim.time += sim.setup.cost
+    sim.log.push(name.clone())
+    if sim.calls == sim.fail_at { .Some("dropped ${sim.calls}") } else { .None }
+}
+
+/// server_call is a call of the server.
+priv fn server_call(mut sim: FakeStream, name: str) fails { FastReplayError } {
+    if stream_call(mut sim, name) is .Some(why) { fail stream_error(why) }
+}
+
+/// player_call is a command for the game's player.
+priv fn player_call(mut sim: FakeStream, name: str) fails { GameFault } { if stream_call(mut sim, name) is .Some(why) { fail refused(why) } }
+
+/// is_past says whether a call has come.
+priv fn is_past(sim: FakeStream, call: u64) -> bool { call > 0 && sim.calls >= call }
+
+/// send_record queues something for the game, and returns its mark.
+priv fn send_record(mut sim: FakeStream, tick: i64, is_jump: bool) -> StreamMark {
+    // Count it.
+    sim.setup.server = sim.setup.server.wrapping_add(1)
+    sim.demo += 1
+    if is_jump { sim.setup.seq = sim.setup.seq.wrapping_add(1) }
+
+    // Queue it.
+    let seq: Option<u32> = if is_jump { .Some(sim.setup.seq) } else { .None }
+    sim.queue.push(FakeRecord { tick, seq, server_tick: sim.setup.server, demo_tick: sim.demo })
+    if sim.setup.has_marks { StreamMark { seq, server_tick: .Some(sim.setup.server), demo_tick: .Some(sim.demo) } } else { StreamMark {} }
+}
+
+/// send_again queues the present tick after a filter.
+priv fn send_again(mut sim: FakeStream) -> Option<StreamMark> {
+    if sim.setup.is_pending { return .None }
+    let tick = sim.tick ?? 0
+    .Some(send_record(mut sim, tick, true))
+}
+
+/// run_game lets the game show and read one record each.
+priv fn run_game(mut sim: FakeStream) {
+    // Show what is due.
+    sim.shown_next = [FakeRecord { lag: record.lag - 1, ..record } for record in sim.shown_next]
+    while !sim.shown_next.is_empty() && sim.shown_next[0].lag < 0 {
+        sim.done = .Some(sim.shown_next[0].server_tick)
+        sim.played = .Some(sim.shown_next[0].demo_tick)
+        sim.shown_next = [sim.shown_next[at] for at in 1..sim.shown_next.len()]
+    }
+
+    // Read the next record, or play on.
+    if !sim.queue.is_empty() {
+        let record = sim.queue[0]
+        sim.queue = [sim.queue[at] for at in 1..sim.queue.len()]
+        sim.tick = .Some(record.tick)
+        sim.seen = record.seq ?? sim.seen
+        sim.handed = .Some(record.server_tick)
+        sim.shown_next.push(FakeRecord { lag: sim.setup.lag, ..record })
+    } else if sim.played is .Some(played) { sim.played = .Some(played.wrapping_add(1)) }
+    if !sim.is_paused && sim.tick is .Some(tick) { sim.tick = .Some(tick + sim.setup.moves) }
+}
+
+impl StubFolder for FakeStream {
+    /// list_stub_names finds nothing.
+    fn list_stub_names(mut sim: Self, _folder: str) -> Vec<str> {
+        sim.log.push("clean")
+        []
+    }
+
+    /// is_process_alive finds every process.
+    fn is_process_alive(mut _sim: Self, _pid: i64) -> bool { true }
+
+    /// remove_stub does nothing.
+    fn remove_stub(mut _sim: Self, _path: str) -> bool { false }
+}
+
+impl StreamHost for FakeStream {
+    /// make_stub_folder notes the call.
+    fn make_stub_folder(mut sim: Self, _folder: str) fails { FastReplayError } { server_call(mut sim, "folder")? }
+
+    /// start_stream follows the setup.
+    fn start_stream(mut sim: Self, _replay: str, _folder: str) -> StreamStart fails { FastReplayError } {
+        server_call(mut sim, "start")?
+        let setup = sim.setup.clone()
+        let total_ticks: Option<i64> = if setup.start_ticks >= 0 { .Some(setup.start_ticks) } else { .None }
+        StreamStart { stub: setup.stub, total_ticks, start_tick: setup.start_tick, tick_interval: setup.start_interval }
+    }
+
+    /// is_stub_in follows the setup.
+    fn is_stub_in(mut sim: Self, _stub: str, _folder: str) -> bool { !sim.setup.is_outside }
+
+    /// is_stream_running follows the setup.
+    fn is_stream_running(mut sim: Self) -> bool { !is_past(sim, sim.setup.exit_at) }
+
+    /// stream_header reports the game.
+    fn stream_header(mut sim: Self) -> Option<StreamHeader> {
+        if is_past(sim, sim.setup.blind_at) { return .None }
+        let setup = sim.setup.clone()
+        let done: Option<u32> = if sim.done is .Some(tick) { .Some(tick.wrapping_add(setup.ahead)) } else { .None }
+        .Some(StreamHeader {
+            is_attached: sim.is_attached, is_paused: sim.is_paused, is_at_end: (sim.tick ?? -1) >= setup.end_tick, gate: setup.gate,
+            replay_tick: if sim.tick is .Some(tick) { .Some(tick.to_u32()) } else { .None }, seek_seq: sim.seen, handed_server_tick: sim.handed,
+            executed_server_tick: if setup.shows_server { done } else { .None }, executed_demo_tick: if setup.shows_demo { sim.played } else { .None },
+            total_ticks: setup.total, tick_interval: setup.interval,
+        })
+    }
+
+    /// stream_fill reports the queue.
+    fn stream_fill(mut sim: Self) -> StreamFill fails { FastReplayError } {
+        server_call(mut sim, "fill")?
+        StreamFill { unread_records: sim.unread, is_at_end: sim.setup.ends }
+    }
+
+    /// stream_play starts the server.
+    fn stream_play(mut sim: Self, rate: f64) fails { FastReplayError } {
+        server_call(mut sim, "play ${four(rate)}")?
+        sim.is_paused = false
+    }
+
+    /// stream_pause stops it.
+    fn stream_pause(mut sim: Self) fails { FastReplayError } {
+        server_call(mut sim, "pause")?
+        sim.is_paused = true
+    }
+
+    /// stream_seek queues a jump. The server moves tick 777 to the next one.
+    fn stream_seek(mut sim: Self, tick: i64, is_full: bool) -> StreamSeek fails { FastReplayError } {
+        server_call(mut sim, "seek $tick ${flag(is_full)}")?
+        if sim.setup.is_pending { return StreamSeek { is_pending: true } }
+        let mark = send_record(mut sim, tick, true)
+        StreamSeek { tick: if sim.setup.has_marks { .Some(if tick == 777 { 778 } else { tick }) } else { .None }, mark }
+    }
+
+    /// stream_step queues a step with some empty ticks behind it.
+    fn stream_step(mut sim: Self, count: i64) -> Option<u32> fails { FastReplayError } {
+        // A second part goes on where the first one ends.
+        server_call(mut sim, "step $count")?
+        sim.wanted = (if sim.wanted != 0 { sim.wanted } else { sim.tick ?? 0 }) + count
+        let _ = send_record(mut sim, sim.wanted, false)
+
+        // Go on with empty ticks.
+        sim.setup.server = sim.setup.server.wrapping_add(sim.setup.idles)
+        if sim.setup.has_marks { .Some(sim.setup.server) } else { .None }
+    }
+
+    /// stream_loop notes the loop.
+    fn stream_loop(mut sim: Self, range: StreamLoop) fails { FastReplayError } {
+        server_call(mut sim, "loop ${flag(range.is_on)} ${range.first_tick} ${range.last_tick}")?
+    }
+
+    /// stream_filter notes the filter.
+    fn stream_filter(mut sim: Self, mask: u32) -> Option<StreamMark> fails { FastReplayError } {
+        server_call(mut sim, "filter $mask")?
+        send_again(mut sim)
+    }
+
+    /// stream_particles notes the filter.
+    fn stream_particles(mut sim: Self, filter: ParticleFilter) -> Option<StreamMark> fails { FastReplayError } {
+        server_call(mut sim, "particles ${flag(filter.hides_all)} ${numbers_text(filter.hidden)} ${filter.solo}")?
+        send_again(mut sim)
+    }
+
+    /// stream_effects returns some list.
+    fn stream_effects(mut sim: Self) -> str fails { FastReplayError } {
+        server_call(mut sim, "effects")?
+        "[1]"
+    }
+
+    /// stream_export notes the call.
+    fn stream_export(mut sim: Self, is_on: bool) fails { FastReplayError } { server_call(mut sim, "export ${flag(is_on)}")? }
+
+    /// close_stream notes the call.
+    fn close_stream(mut sim: Self) fails { FastReplayError } { server_call(mut sim, "close")? }
+
+    /// pause_player stops the game's player.
+    fn pause_player(mut sim: Self) fails { GameFault } {
+        player_call(mut sim, "demo_pause")?
+        sim.is_player_running = false
+    }
+
+    /// resume_player starts it.
+    fn resume_player(mut sim: Self) fails { GameFault } {
+        player_call(mut sim, "demo_resume")?
+        sim.is_player_running = true
+    }
+
+    /// is_loading_cancelled follows the setup.
+    fn is_loading_cancelled(mut sim: Self) -> bool { is_past(sim, sim.setup.cancel_at) }
+
+    /// warn_stream notes the warning.
+    fn warn_stream(mut sim: Self, message: str) { sim.log.push("warn $message") }
+
+    /// stream_seconds returns the clock.
+    fn stream_seconds(mut sim: Self) -> f64 { sim.time }
+
+    /// rest_seconds moves the clock and lets the game go on.
+    fn rest_seconds(mut sim: Self, seconds: f64) {
+        // Move the clock.
+        sim.time += seconds
+        sim.log.push("rest ${four(seconds)}")
+        sim.rests += 1
+        sim.unread += sim.setup.fill
+
+        // The game takes the stream after a while.
+        if !sim.is_attached && sim.setup.attach_after >= 0 && sim.rests >= sim.setup.attach_after && sim.setup.gate == "none" {
+            sim.is_attached = true
+            sim.tick = .Some(sim.setup.first_tick)
+        }
+        if sim.is_player_running && !sim.setup.is_stuck { run_game(mut sim) }
+    }
+}
+
+/// numbers_text writes numbers with commas between them.
+priv fn numbers_text(numbers: [i64]) -> str {
+    let texts: Vec<str> = ["$number" for number in numbers]
+    std.text.join(texts, ",")
+}

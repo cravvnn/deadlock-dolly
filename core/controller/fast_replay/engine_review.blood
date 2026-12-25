@@ -1,0 +1,51 @@
+namespace dolly_core.controller
+
+/// EngineFiles are the files that decide whether a stream works.
+pub trait EngineFiles {
+    /// is_windows says whether Dolly runs on Windows.
+    fn is_windows(mut files: Self) -> bool
+    /// has_stream_helper says whether DollyReplayServer.exe is there.
+    fn has_stream_helper(mut files: Self) -> bool
+    /// engine_digest returns the SHA-256 of a file in lower case, or none if nobody can read it. The file is large, so the host remembers the
+    /// answer while the size and the time of the file stay the same.
+    fn engine_digest(mut files: Self, path: str) -> Option<str>
+    /// engine_profiles returns the JSON of each profile that comes with Dolly. It leaves out files that nobody can read.
+    fn engine_profiles(mut files: Self) -> Vec<str>
+}
+
+/// reviewed_engines returns the digests of the engines for which somebody has checked the stream, in order. A broken profile does not count.
+pub fn reviewed_engines(profiles: [str]) -> Vec<str> {
+    let digests: Vec<str> = []
+    for text in profiles {
+        let .Some(digest) = reviewed_digest(text) else { continue }
+        if !digests.any({ known => known == digest }) { digests.push(digest) }
+    }
+    digests.sort()
+    digests
+}
+
+/// reviewed_digest returns the digest of the engine in a profile if the profile knows the stream.
+priv fn reviewed_digest(text: str) -> Option<str> {
+    // The profile must describe the stream.
+    let .Some(profile) = (try std.json.Value.parse(text)).ok() else { return .None }
+    let engine = profile.get("engine") ?? std.json.Value.Null
+    if !((engine.get("replay_stream") ?? std.json.Value.Null) is .Object { .. }) { return .None }
+
+    // The digest must be a whole one in lower case.
+    let .Some(digest) = (engine.get("sha256") ?? std.json.Value.Null).as_str() else { return .None }
+    let is_hex = std.bytes.of_str(digest).all({ byte => std.text.is_ascii_digit(byte) || byte >= 'a' && byte <= 'f' })
+    if digest.len() == 64 && is_hex { .Some(digest.clone()) } else { .None }
+}
+
+/// unavailable_reason says why a stream cannot work with a game, or returns none if it can.
+pub fn unavailable_reason<F: EngineFiles>(mut files: F, game_path: str) -> Option<str> {
+    // Dolly needs its helper and a game.
+    if !files.is_windows() { return .Some("The replay stream requires Windows.") }
+    if !files.has_stream_helper() { return .Some("DollyReplayServer.exe is not installed.") }
+    if game_path.is_empty() { return .Some("The game folder is unknown.") }
+
+    // Somebody must have checked this build of the game.
+    let .Some(digest) = files.engine_digest(engine_dll(game_path)) else { return .Some("The game's engine2.dll could not be read.") }
+    let is_reviewed = reviewed_engines(files.engine_profiles()).any({ known => known == digest })
+    if is_reviewed { .None } else { .Some("This game build has no reviewed replay stream profile.") }
+}

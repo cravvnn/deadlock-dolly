@@ -1,0 +1,216 @@
+namespace dolly_core.controller
+
+/// StageRun is a list of actions with one stage. The stage runs once without a failure and then once for each call, which fails.
+@derive(Eq)
+priv struct StageRun {
+    /// setup is the game.
+    setup: StageSetup = StageSetup {},
+    /// steps are the actions with their values.
+    steps: Vec<str>,
+    /// runs is how often it runs.
+    runs: u64,
+    /// digest is the FNV-1a hash of everything that the Python app does in those runs.
+    digest: u64,
+}
+
+/// StageRig is a stage with its fake game.
+priv struct StageRig {
+    /// sim is the game.
+    sim: FakeStage,
+    /// stage is the stage.
+    stage: StageMode = StageMode {},
+    /// ui is what the game shows.
+    ui: GameUi,
+    /// timing is the timing of an export.
+    timing: ExportTiming = ExportTiming {},
+    /// playback is the shot that plays.
+    playback: Option<StagePlayback> = .None,
+}
+
+/// stage_rig creates a stage.
+priv fn stage_rig(setup: StageSetup, fail_at: u64 = 0) -> StageRig {
+    let own = StageSetup { fail_at, ..setup.clone() }
+    let is_visible = own.visible
+    let cvars = stage_cvars(own)
+    StageRig { sim: FakeStage { setup: own, cvars }, ui: GameUi { is_visible } }
+}
+
+/// entry_text writes how the game came to the map.
+priv fn entry_text(stage: StageMode) -> str {
+    let .Some(entry) = stage.entry else { return "None 0 - 0 0" }
+    let generation: str = if entry.world_generation is .Some(number) { "$number" } else { "-" }
+    "${entry.map.name()} ${flag(entry.is_loaded)} $generation ${entry.frame_count} ${flag(entry.has_hero)}"
+}
+
+/// launch_of reads the options of a start.
+priv fn launch_of(w: [str]) -> StageLaunch {
+    let options: str = if w.len() > 3 { w[3].clone() } else { "" }
+    StageLaunch {
+        game_path: "/g", map: w[1].clone(), uses_native: w[2] == "1", options: if options.contains("w") { "-w" } else { "" },
+        graphics_profile: if options.contains("g") { "low" } else { "" }, allows_mods: options.contains("m"),
+        uses_dlss: options.contains("d"), skips_mods: options.contains("s"), has_no_snow: options.contains("n"),
+    }
+}
+
+/// shot_of reads a shot. Its changes of speed look like "1:0.5".
+priv fn shot_of(w: [str]) -> StageShot {
+    let speed_keys: Vec<dolly_core.speed.SpeedKey> = []
+    for at in 5..w.len() {
+        let parts = std.text.split(w[at], ":")
+        speed_keys.push(dolly_core.speed.SpeedKey { time_s: real(parts[0]), speed: real(parts[1]) })
+    }
+    StageShot { duration: real(w[4]), start: real(w[1]), speed: real(w[2]), rate: real(w[3]), speed_keys }
+}
+
+/// play_text starts a shot and writes what it knows about it.
+priv fn play_text(mut rig: StageRig, w: [str]) -> str fails { GameFault } {
+    // Start it.
+    let shot = shot_of(w)
+    rig.sim.duration = shot.duration
+    let playback = rig.stage.play(mut rig.sim, mut rig.ui, mut rig.timing, shot)?
+    rig.playback = .Some(playback.clone())
+    "${four(playback.start)} ${four(playback.speed)} ${if playback.out_seconds is .Some(seconds) { four(seconds) } else { "-" }}"
+}
+
+/// shot_text watches a shot until its end and writes what it has counted.
+priv fn shot_text(mut rig: StageRig) -> str {
+    // Watch it once.
+    let .Some(started) = rig.playback.clone() else { return "none" }
+    let playback = started
+    rig.playback = .None
+    while playback.step(mut rig.sim, rig.stage, rig.timing) is .Some(seconds) { rig.sim.wait_seconds(seconds) }
+    "${playback.updates} ${four(playback.elapsed)} ${playback.views} ${four(playback.views_per_second())}"
+}
+
+/// controls_text checks the controls and notes what it has found.
+priv fn controls_text(mut rig: StageRig) -> str fails { GameFault } {
+    // Forget the last check.
+    rig.stage.controls = .None
+    let result = try rig.stage.check_controls(mut rig.sim, mut rig.ui)
+    let found = rig.stage.controls.clone() ?? StageControls { capabilities: [] }
+    let marks: Vec<str> = [flag(row.1) for row in found.capabilities]
+    rig.sim.log.push("caps ${std.text.join(marks, "")} ${flag(found.camera.is_some())}")
+    if result is .Err(fault) { fail fault.clone() }
+    ""
+}
+
+/// hero_text writes where the hero is.
+priv fn hero_text(mut rig: StageRig) -> str {
+    let .Some(sample) = rig.stage.sample_hero(mut rig.sim) else { return "-" }
+    let numbers: Vec<str> = [four(value) for value in [sample.seconds, sample.position[0], sample.position[1], sample.position[2], sample.yaw]]
+    "${std.text.join(numbers, " ")} ${sample.hero}"
+}
+
+/// stage_step_result does an action and returns what it says.
+priv fn stage_step_result(mut rig: StageRig, w: [str]) -> str fails { GameFault } {
+    let is_on = w.len() > 1 && w[1] == "1"
+    match w[0] {
+        "start" => {
+            rig.stage.start(mut rig.sim, mut rig.ui, launch_of(w))?
+            return entry_text(rig.stage)
+        },
+        "enter" => {
+            rig.stage.enter_map(mut rig.sim)?
+            return entry_text(rig.stage)
+        },
+        "open" => {
+            let map = validate_stage_map(w[1])?
+            rig.stage.open(map)
+            rig.sim.map = .Some(map)
+            rig.sim.session = map.session_name()
+        },
+        "hud" => rig.stage.hide_hud(mut rig.sim)?,
+        "view" => rig.stage.enter_camera_view(mut rig.sim, mut rig.ui)?,
+        "hero" => rig.stage.play_hero(mut rig.sim, mut rig.ui)?,
+        "events" => rig.stage.set_map_events(mut rig.sim, is_on)?,
+        "restore" => rig.stage.restore_settings(mut rig.sim, mut rig.ui)?,
+        "controls" => { return controls_text(mut rig)? },
+        "prepare" => rig.stage.prepare_recording(mut rig.sim, mut rig.ui, is_on)?,
+        "play" => { return play_text(mut rig, w)? },
+        "watch" => { return shot_text(mut rig) },
+        "off" => { let _ = rig.stage.hand_off(mut rig.sim)? },
+        "take" => {
+            let hero: str = if w.len() > 2 { w[2].clone() } else { "" }
+            rig.stage.start_hero_take(mut rig.sim, StageTakeStart { actor: whole(w[1]), hero })?
+        },
+        "sample" => { return hero_text(mut rig) },
+        "stop" => { return "${rig.stage.stop_hero_take(mut rig.sim).len()}" },
+        "cancel" => rig.stage.cancel_hero_take(mut rig.sim),
+        "export" => rig.timing.begin(mut rig.sim, ExportRate { fps: 60, speed: real(w[1]) })?,
+        "unexport" => rig.timing.restore(mut rig.sim)?,
+        "check" => {
+            let session: str = if w[2] == "-" { "" } else { w[2].replace("-", "") }
+            rig.stage.check_camera(StageStatus { state: state_of(w[1]), session, message: rig.sim.setup.message.clone() }, w[3] == "1")?
+        },
+        _ => stage_change(mut rig, w[1], whole_number(w[2])),
+    }
+    ""
+}
+
+/// stage_change changes what the game does.
+priv fn stage_change(mut rig: StageRig, name: str, value: i64) {
+    match name {
+        "frame" => rig.sim.setup.frame = value,
+        "frame_step" => rig.sim.setup.frame_step = value,
+        "record_at" => rig.sim.setup.record_at = value.to_u64(),
+        "gone_at" => rig.sim.setup.gone_at = value.to_u64(),
+        _ => rig.sim.setup.owns = value == 1,
+    }
+}
+
+/// stage_state writes the state of a stage.
+priv fn stage_state(rig: StageRig) -> str {
+    // Write what is open.
+    let stage = rig.stage.clone()
+    let map: str = if stage.map is .Some(open) { open.name() } else { "-" }
+    let flags = "${flag(rig.ui.is_visible)}${flag(rig.sim.setup.owns)}${flag(stage.pauses_events)}"
+
+    // Write what still has to happen.
+    let hidden: str = if stage.particles_hidden_at is .Some(at) { four(at) } else { "-" }
+    let prepared: str = if stage.prepared is .Some(take) { take.name.clone() } else { "-" }
+    let rows: Vec<str> = ["${row.0}=${numeric(row.1) ?? "?"}" for row in stage.journal.rows]
+    "~ $map $flags $hidden $prepared ${std.text.join(rows, ",")}"
+}
+
+/// stage_log runs the actions of a row and returns the log.
+priv fn stage_log(row: StageRun, fail_at: u64) -> Vec<str> {
+    let rig = stage_rig(row.setup, fail_at)
+    for action in row.steps {
+        // Note the result and then the state.
+        let result: Result<str, GameFault> = try stage_step_result(mut rig, std.text.split(action, " "))
+        rig.sim.log.push(match result {
+            .Ok(answer) => "= $answer",
+            .Err(fault) => "! ${fault.message}",
+        })
+        let state = stage_state(rig)
+        rig.sim.log.push(state)
+    }
+    rig.sim.log.clone()
+}
+
+/// replay_stages runs each eighth row from the given one, and compares what Dolly does with the Python app.
+priv fn replay_stages(part: u64) {
+    for at in 0..STAGE_RUNS.len() {
+        if at % 8 != part { continue }
+        let row = STAGE_RUNS[at]
+        let hash: u64 = 0xcbf29ce484222325
+        for fail_at in 0..row.runs { for line in stage_log(row, fail_at) { hash = hash_line(hash, line) } }
+        assert (at, hash) == (at, row.digest)
+    }
+}
+
+test "a stage matches the Python app at each failure, part 1" { replay_stages(0) }
+
+test "a stage matches the Python app at each failure, part 2" { replay_stages(1) }
+
+test "a stage matches the Python app at each failure, part 3" { replay_stages(2) }
+
+test "a stage matches the Python app at each failure, part 4" { replay_stages(3) }
+
+test "a stage matches the Python app at each failure, part 5" { replay_stages(4) }
+
+test "a stage matches the Python app at each failure, part 6" { replay_stages(5) }
+
+test "a stage matches the Python app at each failure, part 7" { replay_stages(6) }
+
+test "a stage matches the Python app at each failure, part 8" { replay_stages(7) }

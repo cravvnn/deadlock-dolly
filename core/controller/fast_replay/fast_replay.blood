@@ -1,0 +1,202 @@
+namespace dolly_core.controller
+
+/// ATTACH_SECONDS is how long the game may take to play the stream instead of the stub.
+priv const ATTACH_SECONDS: f64 = 20.0
+
+/// LEAD_RECORDS is how many ticks must wait for the game before it plays.
+priv const LEAD_RECORDS: i64 = 4
+
+/// LEAD_SECONDS is how long the server may take for them.
+priv const LEAD_SECONDS: f64 = 5.0
+
+/// NOT_RUNNING is the message for a request without a stream.
+priv const NOT_RUNNING: str = "The Fast Replay Engine is not running."
+
+/// StreamPhase is where a stream is.
+@derive(Copy, Eq)
+priv enum StreamPhase {
+    /// New means that the server has not started.
+    New,
+    /// Open means that it has.
+    Open,
+    /// Closed means that this stream is over for good.
+    Closed,
+}
+
+/// FastReplay plays a replay as a stream. The clock of the replay is the server's then. A pause stops the server and the game's own player, so
+/// that particles and cloth stand still as well. While both stand still, the game reads nothing. So Dolly lets the player run for a moment
+/// after each jump.
+@derive(Eq)
+pub struct FastReplay {
+    /// replay is the path of the replay file.
+    pub replay: str,
+    /// folder is where the stub lies.
+    pub folder: str,
+    /// known_ticks is the length of the replay if Dolly knows it from elsewhere.
+    pub known_ticks: Option<i64> = .None,
+    /// rate is the speed of the replay.
+    pub rate: f64 = 1.0,
+    /// hide_mask says which entities the server leaves out.
+    pub hide_mask: u32 = 0,
+    /// particles is the last filter for the particle effects.
+    pub particles: Option<ParticleFilter> = .None,
+    /// range is the loop that the user wants.
+    pub range: StreamLoop = StreamLoop {},
+    /// scrub_error says why the last jump of a drag failed.
+    pub scrub_error: Option<str> = .None,
+    /// was_attached says whether the game has ever played the stream.
+    pub was_attached: bool = false,
+    /// phase is where the stream is.
+    priv phase: StreamPhase = StreamPhase.New,
+    /// start_answer is what the server said at the start.
+    priv start_answer: StreamStart = StreamStart { stub: "" },
+    /// is_loop_suspended says whether an export has turned the loop off.
+    priv is_loop_suspended: bool = false,
+    /// export_ticks counts the ticks that an export still has to queue, or is none without an export.
+    priv export_ticks: Option<i64> = .None,
+    /// has_player says whether Dolly controls the game's own player. It does so from the first attach on.
+    priv has_player: bool = false,
+    /// player_is_paused says whether that player stands still.
+    priv player_is_paused: bool = false,
+    /// drag is what the user does with the timeline.
+    priv drag: StreamDrag = StreamDrag {},
+}
+
+/// StreamPlace is where a stream is.
+@derive(Eq)
+pub struct StreamPlace {
+    /// tick is the present tick of the replay.
+    pub tick: i64,
+    /// total_ticks is the length of the replay.
+    pub total_ticks: Option<i64>,
+    /// name is the name of the replay file.
+    pub name: str,
+    /// is_paused says whether the replay stands still.
+    pub is_paused: bool,
+    /// tick_rate is the number of ticks in a second.
+    pub tick_rate: Option<f64>,
+}
+
+/// start starts the server and returns the path of the stub for the game. Stubs of earlier games go away first.
+pub fn FastReplay.start<H: StreamHost + StubFolder>(mut fast: FastReplay, mut host: H) -> str fails { FastReplayError } {
+    // Start the server. A second one would never end.
+    if fast.phase != .New { fail stream_error("This replay stream has already started.") }
+    host.make_stub_folder(fast.folder)?
+    let _ = clean_stale_stubs(mut host, fast.folder)
+    fast.start_answer = host.start_stream(fast.replay, fast.folder)?
+    fast.phase = .Open
+
+    // The path goes into a console command, and later Dolly deletes the file.
+    let stub = fast.start_answer.stub.clone()
+    if stub.is_empty() || !host.is_stub_in(stub, fast.folder) {
+        fast.close(mut host)
+        fail stream_error("The replay stream wrote its stub outside the stream cache.")
+    }
+    if ["\r", "\n", "\0", "\"", ";", "+"].any({ mark => stub.contains(mark) }) {
+        fast.close(mut host)
+        fail stream_error("The stream cache path contains console separators.")
+    }
+    stub
+}
+
+/// stub returns the path of the stub while the stream is open.
+pub fn FastReplay.stub(fast: FastReplay) -> Option<str> {
+    if fast.phase == .Open && !fast.start_answer.stub.is_empty() { .Some(fast.start_answer.stub.clone()) } else { .None }
+}
+
+/// close ends the stream for good. Problems at the end do not matter.
+pub fn FastReplay.close<H: StreamHost + StubFolder>(mut fast: FastReplay, mut host: H) {
+    // Stop using the server.
+    let was_open = fast.phase == .Open
+    fast.phase = .Closed
+    fast.drag = StreamDrag {}
+    if !was_open { return }
+
+    // End it.
+    if fast.export_ticks.is_some() { let _ = try host.stream_export(false) }
+    fast.export_ticks = .None
+    if (try host.close_stream()) is .Err(problem) { host.warn_stream("Fast Replay Engine helper did not close cleanly: ${problem.message}") }
+    let _ = clean_stale_stubs(mut host, fast.folder)
+}
+
+/// check_open fails without an open stream.
+priv fn check_open(fast: FastReplay) fails { FastReplayError } { if fast.phase != .Open { fail stream_error(NOT_RUNNING) } }
+
+/// header reads the shared memory of an open stream.
+pub fn FastReplay.header<H: StreamHost>(fast: FastReplay, mut host: H) -> Option<StreamHeader> { if fast.phase == .Open { host.stream_header() } else { .None } }
+
+/// is_running says whether the server runs.
+pub fn FastReplay.is_running<H: StreamHost>(fast: FastReplay, mut host: H) -> bool { fast.phase == .Open && host.is_stream_running() }
+
+/// is_attached says whether the game plays the stream.
+pub fn FastReplay.is_attached<H: StreamHost>(fast: FastReplay, mut host: H) -> bool {
+    if fast.header(mut host) is .Some(header) { header.is_attached && fast.is_running(mut host) } else { false }
+}
+
+/// is_paused says whether the server stands still.
+pub fn FastReplay.is_paused<H: StreamHost>(fast: FastReplay, mut host: H) -> bool {
+    if fast.header(mut host) is .Some(header) { header.is_paused } else { false }
+}
+
+/// matches says whether a name that the game reports belongs to this replay or its stub.
+pub fn FastReplay.matches(fast: FastReplay, name: str) -> bool {
+    is_same_replay(fast.replay, name) || (if fast.stub() is .Some(stub) { is_same_replay(stub, name) } else { false })
+}
+
+/// total_ticks returns the length of the replay.
+pub fn FastReplay.total_ticks<H: StreamHost>(fast: FastReplay, mut host: H) -> Option<i64> {
+    if (fast.known_ticks ?? 0) != 0 { return fast.known_ticks }
+    if fast.header(mut host) is .Some(header) && header.total_ticks != 0 { return .Some(header.total_ticks) }
+    fast.start_answer.total_ticks
+}
+
+/// attach waits until the game plays the stream instead of the stub, and then lets the replay run.
+pub fn FastReplay.attach<H: StreamHost>(mut fast: FastReplay, mut host: H, limit_seconds: f64 = ATTACH_SECONDS) fails { FastReplayError } {
+    // The game takes the stream only while its player stands still.
+    check_open(fast)?
+    fast.has_player = true
+    fast.pause_player(mut host)?
+    let deadline = host.stream_seconds() + limit_seconds
+    loop {
+        if host.is_loading_cancelled() { fail stream_error("Replay loading was cancelled.") }
+        if fast.is_taken(mut host, deadline)? { break }
+        host.rest_seconds(0.02)
+    }
+
+    // Some ticks have to wait for the game before it runs.
+    host.stream_play(1.0)?
+    let lead_deadline = host.stream_seconds() + LEAD_SECONDS
+    loop {
+        let fill = host.stream_fill()?
+        if fill.unread_records >= LEAD_RECORDS || fill.is_at_end { break }
+        if host.stream_seconds() >= lead_deadline { fail stream_error("The replay stream did not fill its lead in time.") }
+        host.rest_seconds(0.005)
+    }
+    fast.resume_player(mut host)?
+    fast.was_attached = true
+}
+
+/// is_taken says whether the game plays the stream, and fails if it never will.
+priv fn FastReplay.is_taken<H: StreamHost>(fast: FastReplay, mut host: H, deadline: f64) -> bool fails { FastReplayError } {
+    // Look at the header.
+    if !fast.is_running(mut host) { fail stream_error("DollyReplayServer.exe exited before the game attached.") }
+    let header = fast.header(mut host) ?? StreamHeader {}
+    if header.is_attached { return true }
+
+    // Some reasons are final.
+    let gate = header.gate.clone()
+    if FATAL_GATES.any({ known => known == gate }) { fail stream_error("The game refused the replay stream ($gate).") }
+    if host.stream_seconds() < deadline { return false }
+    let last = if gate.is_empty() || gate == "none" { "" } else { " (last check: $gate)" }
+    fail stream_error("The game did not attach the replay stream in time$last.")
+}
+
+/// current returns where the replay is.
+pub fn FastReplay.current<H: StreamHost>(fast: FastReplay, mut host: H) -> StreamPlace fails { FastReplayError } {
+    let .Some(header) = fast.header(mut host) else { fail stream_error("The replay stream is not running.") }
+    let interval = if header.tick_interval != 0.0 { header.tick_interval } else { fast.start_answer.tick_interval }
+    StreamPlace {
+        tick: if header.replay_tick is .Some(tick) { tick.to_i64() } else { fast.start_answer.start_tick }, total_ticks: fast.total_ticks(mut host),
+        name: file_name(fast.replay), is_paused: header.is_paused, tick_rate: if interval != 0.0 { .Some(1.0 / interval) } else { .None },
+    }
+}

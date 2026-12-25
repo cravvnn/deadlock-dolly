@@ -1,0 +1,57 @@
+namespace dolly_core.controller
+
+/// STAGE_PREFIX starts the name of a session on a map without a replay.
+pub const STAGE_PREFIX: str = "stage:"
+
+/// MAX_MAP_NAME is the length of the longest name of a map.
+priv const MAX_MAP_NAME: u64 = 64
+
+/// BAD_MAP_NAME is the message for a name that no map can have.
+priv const BAD_MAP_NAME: str = "Stage maps are lowercase names such as dl_hideout or dl_midtown."
+
+/// StageMap is a map that Dolly can open without a replay.
+@derive(Copy, Eq)
+pub enum StageMap {
+    /// Hideout is the map that the game starts with.
+    Hideout,
+    /// Midtown is the map of a match.
+    Midtown,
+}
+
+/// name returns the name of a map in the game.
+pub fn StageMap.name(map: StageMap) -> str {
+    match map {
+        .Hideout => "dl_hideout",
+        .Midtown => "dl_midtown",
+    }
+}
+
+/// session_name returns the name under which the plugin in the game knows a session on a map.
+pub fn StageMap.session_name(map: StageMap) -> str { "$STAGE_PREFIX${map.name()}" }
+
+/// is_map_name says whether a map can have a name.
+priv fn is_map_name(name: str) -> bool {
+    let is_plain = std.bytes.of_str(name).all({ byte => byte >= 'a' && byte <= 'z' || std.text.is_ascii_digit(byte) || byte == '_' })
+    is_plain && !name.is_empty() && name.len() <= MAX_MAP_NAME
+}
+
+/// validate_stage_map returns the map with a name, and fails if Dolly cannot open it without a replay.
+pub fn validate_stage_map(name: str) -> StageMap fails { GameFault } {
+    if !is_map_name(name) { fail refused(BAD_MAP_NAME) }
+    for map in [StageMap.Hideout, .Midtown] { if map.name() == name { return map } }
+    fail refused("Stage mode supports dl_hideout and dl_midtown.")
+}
+
+/// stage_map_of returns the name of the map in the name of a session, or none for a replay. Every name that a map can have counts, as in the
+/// plugin.
+pub fn stage_map_of(name: str) -> Option<str> {
+    if !name.starts_with(STAGE_PREFIX) { return .None }
+    let map: str = name[STAGE_PREFIX.len()..name.len()].clone()
+    if is_map_name(map) { .Some(map) } else { .None }
+}
+
+/// is_stage_session_name says whether a name belongs to a session on a map without a replay.
+pub fn is_stage_session_name(name: str) -> bool { stage_map_of(name).is_some() }
+
+/// stage_session_name returns the name of a session on a map.
+pub fn stage_session_name(map: str) -> str fails { GameFault } { if is_map_name(map) { "$STAGE_PREFIX$map" } else { fail refused(BAD_MAP_NAME) } }
