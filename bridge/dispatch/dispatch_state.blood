@@ -72,4 +72,22 @@ pub struct DispatchState {
     pub batch: EditBatch = .Separate,
     /// frozen is a clip frame that has not arrived completely.
     pub frozen: Option<FrozenPose> = .None,
+    /// staged lists the selected items of the timeline that the game has sent for the next action of the clipboard.
+    pub staged: Vec<StagedItem> = [],
+    /// clipboard lists the copied items of the timeline.
+    pub clipboard: Vec<CopiedItem> = [],
+    /// preview_drag is the last drag in the camera preview that had a number, or nothing after an edit without one.
+    pub preview_drag: Option<PreviewDrag> = .None,
+    /// playing says how the timeline plays, or is nothing while it stands still.
+    pub playing: Option<PlayingTimeline> = .None,
+    /// sound_ticket is the number of the last request to play or stop the sound of the timeline.
+    pub sound_ticket: u64 = 0,
+    /// failed_sound is the last file that Dolly could not read, or empty.
+    pub failed_sound: str = "",
+    /// is_scanning_sounds is true while the host reads the list of the game's sounds.
+    pub is_scanning_sounds: bool = false,
+    /// audition_ticket is the number of the last request to the second player.
+    pub audition_ticket: u64 = 0,
+    /// audition_changes counts what the second player has shown.
+    pub audition_changes: u32 = 0,
 }

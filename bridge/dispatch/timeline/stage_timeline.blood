@@ -1,0 +1,297 @@
+namespace dolly_bridge
+
+/// KEY_EASES lists the eases of a key, at the number that the game sends for them.
+pub const KEY_EASES: [str; 3] = ["linear", "smooth", "step"]
+/// KEY_EASE_NAMES lists what people call them.
+priv const KEY_EASE_NAMES: [str; 3] = ["Linear", "Smooth", "Step"]
+/// BODY_PARTS lists the parts of the body that a clip strip can move, at the number that the game sends for them.
+pub const BODY_PARTS: [str; 5] = ["full", "upper", "lower", "arms", "head"]
+/// LONGEST_TIMELINE is the greatest length of a timeline in seconds.
+priv const LONGEST_TIMELINE: f64 = 300.0
+/// SHORTEST_STRIP is the least length of a clip strip in seconds.
+priv const SHORTEST_STRIP: f64 = 0.05
+/// LONGEST_BLEND is the greatest overlap of two clips in a chain in seconds.
+priv const LONGEST_BLEND: f64 = 1.0
+
+/// TimelineClip is what the routes need to know about a clip strip.
+@derive(Eq)
+pub struct TimelineClip {
+    /// uid is the identity of the character.
+    pub uid: u32,
+    /// path is the path of the clip, or empty when Dolly does not know it.
+    pub path: str = "",
+}
+
+/// StageTimeline is what the routes need to know about the shot's timeline.
+@derive(Eq)
+pub struct StageTimeline {
+    /// is_empty is true when the timeline animates nothing. The shot does not store its settings then.
+    pub is_empty: bool = true,
+    /// duration is the length in seconds.
+    pub duration: f64 = 15.0,
+    /// playhead is the moment that the editor shows, in seconds. It is never after the end.
+    pub playhead: f64 = 0.0,
+    /// is_auto_key_on is true when every edit sets a key.
+    pub is_auto_key_on: bool = false,
+    /// clips lists the clip strips.
+    pub clips: Vec<TimelineClip> = [],
+    /// pose_uids lists the character of each pose key.
+    pub pose_uids: Vec<u32> = [],
+    /// move_uids lists the object of each move key.
+    pub move_uids: Vec<u32> = [],
+    /// constraint_ids lists the numbers of the constraints, with the newest one last.
+    pub constraint_ids: Vec<u32> = [],
+}
+
+/// clip_count returns how many clip strips a character has.
+priv fn clip_count(timeline: StageTimeline, uid: u32) -> u64 { [clip.uid for clip in timeline.clips if clip.uid == uid].len() }
+
+/// KeyTrack is one of the two lists of keys.
+@derive(Copy, Eq)
+pub enum KeyTrack {
+    /// Poses is the list of pose keys.
+    Poses,
+    /// Moves is the list of move keys.
+    Moves,
+}
+
+/// noun returns what Dolly calls a key of this list.
+pub fn KeyTrack.noun(track: KeyTrack) -> str { if track == .Poses { "pose" } else { "move" } }
+
+/// KeyRef names a key by its place in a list.
+@derive(Copy, Eq)
+pub struct KeyRef {
+    /// track is the list.
+    pub track: KeyTrack,
+    /// at is the place in the list.
+    pub at: u64,
+}
+
+/// StripPlay is how a clip strip plays.
+@derive(Eq)
+pub struct StripPlay {
+    /// speed is how fast it plays, where 1 is the usual speed.
+    pub speed: f64,
+    /// is_looping is true when the clip starts again at its end.
+    pub is_looping: bool,
+    /// is_in_place is true when the character stays where it is.
+    pub is_in_place: bool,
+    /// part is a name from `BODY_PARTS`.
+    pub part: str = "full",
+    /// is_additive is true when the strip adds to the ones below instead of covering them.
+    pub is_additive: bool = false,
+    /// weight is how strong the strip is, from 0 to 1.
+    pub weight: f64 = 1.0,
+}
+
+/// ChainedClip is a clip that follows the other strips of a character.
+@derive(Eq)
+pub struct ChainedClip {
+    /// source is the clip.
+    pub source: ClipSource,
+    /// length is how long it plays in seconds.
+    pub length: f64,
+    /// play says how it plays.
+    pub play: StripPlay,
+}
+
+/// TimelineEdit is a change to the timeline. The host checks the limits that depend on what the timeline holds.
+@derive(Eq)
+pub enum TimelineEdit {
+    /// SetDuration changes the length and keeps the playhead inside. If the timeline is empty, the host remembers the length outside of the shot.
+    SetDuration {
+        /// seconds is the new length.
+        seconds: f64,
+    },
+    /// SetLoop chooses whether the timeline starts again at its end. If the timeline is empty, the host remembers the choice outside of the shot.
+    SetLoop {
+        /// is_on is the choice.
+        is_on: bool,
+    },
+    /// AddClip adds a clip strip. The character stops the clip that it plays by itself. A strip that moves the legs also frees the feet.
+    AddClip {
+        /// index is the character.
+        index: u64,
+        /// source is the clip.
+        source: ClipSource,
+        /// start is where the strip begins in seconds.
+        start: f64,
+        /// length is how long it plays in seconds.
+        length: f64,
+        /// play says how it plays.
+        play: StripPlay,
+    },
+    /// ChainClip adds strips after the one at the playhead. The character stops the clip that it plays by itself and its feet are free again.
+    ChainClip {
+        /// index is the character.
+        index: u64,
+        /// own_length makes the clip that the character plays by itself the first strip, with this length in seconds.
+        own_length: Option<f64>,
+        /// clip is the strip after that.
+        clip: Option<ChainedClip>,
+        /// blend is the overlap in seconds.
+        blend: f64,
+    },
+    /// RepeatClip adds a copy of a strip after the last one of the same character.
+    RepeatClip {
+        /// at is the strip.
+        at: u64,
+        /// blend is the overlap in seconds.
+        blend: f64,
+    },
+    /// ChangeClip sets where a strip is and how it plays.
+    ChangeClip {
+        /// at is the strip.
+        at: u64,
+        /// start is where the strip begins in seconds.
+        start: f64,
+        /// length is how long it plays in seconds.
+        length: f64,
+        /// trim is the position in the clip at which the strip begins, in seconds.
+        trim: f64,
+        /// play says how it plays.
+        play: StripPlay,
+    },
+    /// RemoveClip removes a strip.
+    RemoveClip {
+        /// at is the strip.
+        at: u64,
+    },
+    /// CaptureKey sets a key to what the timeline shows at a moment.
+    CaptureKey {
+        /// index is the object.
+        index: u64,
+        /// track is the list for the key.
+        track: KeyTrack,
+        /// time is the moment in seconds.
+        time: f64,
+        /// ease is a name from `KEY_EASES` for a new key. A key that is there already keeps its own.
+        ease: str,
+        /// has_cloth is true when a pose key must hold the cloth too. Otherwise it does only if another key of the character does.
+        has_cloth: bool,
+    },
+    /// SetKeyValue changes one number of a key, and can move the key in the same step.
+    SetKeyValue {
+        /// key is the key.
+        key: KeyRef,
+        /// channel is the number of the curve in the graph. The host refuses an unknown one.
+        channel: i64,
+        /// value is the new number.
+        value: f64,
+        /// time is the new moment in seconds, or nothing to stay.
+        time: Option<f64>,
+    },
+    /// SetKeyHandles shapes the way to the next key.
+    SetKeyHandles {
+        /// key is the key.
+        key: KeyRef,
+        /// handles holds x and y of both handles.
+        handles: [f64; 4],
+    },
+    /// MoveKey puts a key at another moment.
+    MoveKey {
+        /// key is the key.
+        key: KeyRef,
+        /// time is the new moment in seconds.
+        time: f64,
+    },
+    /// SetKeyEase changes how the way to the next key begins and ends.
+    SetKeyEase {
+        /// keys lists the keys.
+        keys: Vec<KeyRef>,
+        /// ease is a name from `KEY_EASES`.
+        ease: str,
+    },
+    /// RemoveKey removes a key.
+    RemoveKey {
+        /// key is the key.
+        key: KeyRef,
+    },
+    /// RemoveCloth removes the cloth from a pose key. A key that holds nothing else goes away.
+    RemoveCloth {
+        /// at is the pose key.
+        at: u64,
+    },
+    /// ReverseKeys turns the order of keys around.
+    ReverseKeys {
+        /// keys lists the keys.
+        keys: Vec<KeyRef>,
+    },
+    /// SpaceKeys makes the time between the keys of each object the same.
+    SpaceKeys {
+        /// keys lists the keys.
+        keys: Vec<KeyRef>,
+    },
+    /// ScaleKeys stretches the time between keys. The timeline can become longer.
+    ScaleKeys {
+        /// keys lists the keys.
+        keys: Vec<KeyRef>,
+        /// factor is how much longer it becomes.
+        factor: f64,
+    },
+    /// AddEffect adds an effect from the game's files.
+    AddEffect {
+        /// path is the path of the effect.
+        path: str,
+        /// name is what people call it.
+        name: str,
+        /// uid is the object that carries the effect, or zero for a place in the world.
+        uid: u32,
+        /// anchor is a name from `EFFECT_ANCHORS`.
+        anchor: str,
+        /// start is where the effect begins in seconds.
+        start: f64,
+        /// length is how long it plays in seconds.
+        length: f64,
+        /// position is the place in the world or the distance from the anchor.
+        position: [f64; 3],
+    },
+    /// AddConstraint ties an object to another one.
+    AddConstraint {
+        /// uid is the object that follows.
+        uid: u32,
+        /// link says what it follows and how.
+        link: ConstraintLink,
+        /// influence is how strongly it follows, from 0 to 1.
+        influence: f64,
+        /// keeps_offset is true when the object stays at its distance at the playhead instead of jumping to the target.
+        keeps_offset: bool,
+    },
+    /// HandOff gives a prop to another object at the playhead. The earlier constraints of the prop let it go.
+    HandOff {
+        /// uid is the prop.
+        uid: u32,
+        /// link says what the prop follows from then on.
+        link: ConstraintLink,
+        /// transition is how long the change takes in seconds.
+        transition: f64,
+    },
+    /// SetInfluence changes how strongly a constraint works when it has no keys.
+    SetInfluence {
+        /// id is the constraint.
+        id: u32,
+        /// influence is the strength from 0 to 1.
+        influence: f64,
+    },
+    /// KeyInfluence sets a key for the strength of a constraint at the playhead.
+    KeyInfluence {
+        /// id is the constraint.
+        id: u32,
+        /// influence is the strength from 0 to 1.
+        influence: f64,
+        /// ease is a name from `KEY_EASES`.
+        ease: str,
+    },
+    /// MuteConstraint turns a constraint off or on.
+    MuteConstraint {
+        /// id is the constraint.
+        id: u32,
+        /// is_muted is true to turn it off.
+        is_muted: bool,
+    },
+    /// RemoveConstraint removes a constraint.
+    RemoveConstraint {
+        /// id is the constraint.
+        id: u32,
+    },
+}

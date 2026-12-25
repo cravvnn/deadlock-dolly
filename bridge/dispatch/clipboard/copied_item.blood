@@ -1,0 +1,73 @@
+namespace dolly_bridge
+
+/// ItemList is one of the lists from which the person can copy.
+@derive(Copy, Eq)
+pub enum ItemList {
+    /// Clips is the list of clip strips.
+    Clips,
+    /// Poses is the list of pose keys.
+    Poses,
+    /// Moves is the list of move keys.
+    Moves,
+    /// Effects is the list of effects.
+    Effects,
+    /// Cuts is the list of cut strips.
+    Cuts,
+}
+
+/// CopiedItem is a copy of something on the timeline. It stays the same when the shot changes.
+@derive(Eq)
+pub struct CopiedItem {
+    /// list is where it comes from.
+    pub list: ItemList,
+    /// owner is the object that it belongs to, or zero for an effect in the world. For a cut strip, it is the camera.
+    pub owner: u32,
+    /// start is where it begins in seconds.
+    pub start: f64,
+    /// end is where it ends in seconds. A key ends where it begins.
+    pub end: f64,
+    /// content is everything else as the host writes it. The routes do not read it. The host uses `owner` even if the content names another object.
+    pub content: str,
+}
+
+/// StagedItem is a selected item that the person may copy next.
+@derive(Eq)
+pub struct StagedItem {
+    /// at is its place in the list.
+    pub at: u64,
+    /// item is the copy.
+    pub item: CopiedItem,
+}
+
+/// ItemPaste says where copies go.
+@derive(Eq)
+pub struct ItemPaste {
+    /// items lists the copies.
+    pub items: Vec<CopiedItem>,
+    /// offset is how far every item moves in seconds.
+    pub offset: f64,
+    /// can_grow is true when the timeline can become longer for them.
+    pub can_grow: bool,
+    /// stacks_effects is true when effects stay at their time and go to free rows below the originals.
+    pub stacks_effects: bool,
+}
+
+/// needs_character reports whether an item can only belong to a character.
+priv fn needs_character(list: ItemList) -> bool { list == .Clips || list == .Poses }
+
+/// can_retarget reports whether an item can go to another object.
+priv fn can_retarget(list: ItemList) -> bool { needs_character(list) || list == .Moves }
+
+/// first_start returns where the first item begins.
+priv fn first_start(items: [CopiedItem]) -> f64 requires items.len() > 0 {
+    let first = items[0].start
+    for item in items { first = first.min(item.start) }
+    first
+}
+
+/// last_end returns where the last item ends.
+priv fn last_end(items: [CopiedItem]) -> f64 requires items.len() > 0 {
+    let last = items[0].end
+    for item in items { last = last.max(item.end) }
+    last
+}

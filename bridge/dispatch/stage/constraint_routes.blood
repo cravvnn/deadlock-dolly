@@ -1,0 +1,132 @@
+namespace dolly_bridge
+
+/// CONSTRAINT_KINDS lists what an object can follow, at the number that the game sends for it.
+pub const CONSTRAINT_KINDS: [str; 4] = ["parent", "point", "orient", "aim"]
+/// CONSTRAINT_ANCHORS lists the parts of an object to follow, at the number that the game sends for them.
+pub const CONSTRAINT_ANCHORS: [str; 8] = ["origin", "pelvis", "chest", "head", "hand_l", "hand_r", "muzzle", "bone"]
+/// SLOWEST_BAKE is the least number of moments in a second at which Dolly reads a constraint.
+priv const SLOWEST_BAKE: f64 = 10.0
+/// USUAL_BAKE is that number when the game sends none.
+priv const USUAL_BAKE: f64 = 30.0
+
+/// ConstraintLink says what an object follows and how.
+@derive(Eq)
+pub struct ConstraintLink {
+    /// target_uid is the object to follow.
+    pub target_uid: u32,
+    /// kind is a name from `CONSTRAINT_KINDS`.
+    pub kind: str,
+    /// anchor is a name from `CONSTRAINT_ANCHORS`.
+    pub anchor: str,
+}
+
+/// ConstraintBake says how to turn the constraints of an object into move keys.
+@derive(Copy, Eq)
+pub struct ConstraintBake {
+    /// uid is the object.
+    pub uid: u32,
+    /// start is the first moment in seconds.
+    pub start: f64,
+    /// end is the last moment in seconds.
+    pub end: f64,
+    /// rate is the number of moments in a second at which the host reads the place of the object.
+    pub rate: f64,
+    /// removes_links is true when the constraints go away afterwards.
+    pub removes_links: bool,
+}
+
+/// choice_at returns the entry of a list at a number from the game. A number outside of the list selects the nearest entry.
+priv fn choice_at(names: [str], value: f64) -> str requires names.len() > 0 {
+    let last = names.len().to_i64() - 1
+    names[std.num.clamp(cut_whole(value), 0, last).to_u64()].clone()
+}
+
+/// linked_uid returns the identity of the object with a number, or fails naming its `role`.
+priv fn linked_uid(items: [StageItem], index: i64, role: str) -> u32 fails { BridgeError } {
+    let at = item_in(items, index) ?? { fail refused("Choose a valid $role object.") }
+    if items[at].uid == 0 { fail refused("Selected $role has no scene UID.") }
+    items[at].uid
+}
+
+/// edit_constraint handles the action for constraints.
+/// The value is an object or a constraint, and the pose holds what to do and up to five numbers for it.
+priv fn edit_constraint<H: EditorHost>(mut host: H, state: DispatchState, event: EditorEvent) fails { BridgeError } {
+    // Read the number of the object or the constraint.
+    let values = scene_values(event, 6)?
+    if !is_whole(event.value) || event.value < 0.0 { fail refused("Invalid stage constraint target.") }
+    let chosen = whole_of(event.value)
+    let items = host.stage_items()
+    match cut_whole(values[0]) {
+        0 => {
+            let uid = linked_uid(items, chosen, "constrained")?
+            let target_uid = linked_uid(items, cut_whole(values[1]), "target")?
+            add_stage_constraint(mut host, state, uid, link_to(target_uid, values), fit(values[5], 0.0, 1.0, 0.0), cut_whole(values[4]) != 0)?
+        },
+        1 => {
+            let uid = linked_uid(items, chosen, "prop")?
+            let target_uid = linked_uid(items, cut_whole(values[1]), "hand-off target")?
+            handoff_stage_prop(mut host, state, uid, link_to(target_uid, values), fit(values[4], 0.0, 5.0, 0.0))?
+        },
+        5 => {
+            let uid = linked_uid(items, chosen, "constrained")?
+            let rate = if values[2] >= SLOWEST_BAKE { values[2] } else { USUAL_BAKE }
+            bake_stage_constraints(mut host, state, uid, rate, cut_whole(values[1]) != 0)?
+        },
+        _ => change_constraint(mut host, state, chosen, values)?,
+    }
+}
+
+/// link_to returns the link that the third and the fourth number of a pose describe.
+priv fn link_to(target_uid: u32, values: [f64]) -> ConstraintLink requires values.len() == 6 {
+    ConstraintLink { target_uid, kind: choice_at(CONSTRAINT_KINDS, values[2]), anchor: choice_at(CONSTRAINT_ANCHORS, values[3]) }
+}
+
+/// add_stage_constraint makes an object follow another one.
+pub fn add_stage_constraint<H: EditorHost>(
+    mut host: H, state: DispatchState, uid: u32, link: ConstraintLink, influence: f64, keeps_offset: bool,
+) fails { BridgeError } {
+    let _ = host.edit_timeline(.AddConstraint { uid, link: link.clone(), influence, keeps_offset })?
+    let ids = host.stage_timeline().constraint_ids
+    let id = if ids.is_empty() { 0 } else { ids[ids.len() - 1] }
+    finish_scene(mut host, state, .Some("Added ${link.kind} constraint #$id on object $uid."), .None)
+}
+
+/// handoff_stage_prop makes a prop follow another object from the playhead on.
+pub fn handoff_stage_prop<H: EditorHost>(mut host: H, state: DispatchState, uid: u32, link: ConstraintLink, transition: f64) fails { BridgeError } {
+    let time = two_places(host.stage_timeline().playhead)
+    let _ = host.edit_timeline(.HandOff { uid, link: link.clone(), transition })?
+    finish_scene(mut host, state, .Some("Handed off prop $uid to ${link.target_uid} at $time s."), .None)
+}
+
+/// bake_stage_constraints writes the way of an object along the whole timeline as move keys.
+pub fn bake_stage_constraints<H: EditorHost>(mut host: H, state: DispatchState, uid: u32, rate: f64, removes_links: bool) fails { BridgeError } {
+    let end = host.stage_timeline().duration
+    let keys = host.bake_constraints(ConstraintBake { uid, start: 0.0, end, rate, removes_links })?
+    finish_scene(mut host, state, .Some("Baked $keys move keys for object $uid (0.00..${two_places(end)} s)."), .None)
+}
+
+/// change_constraint sets the strength of a constraint, turns it off or on, or removes it.
+priv fn change_constraint<H: EditorHost>(mut host: H, state: DispatchState, chosen: i64, values: [f64]) fails { BridgeError } requires values.len() == 6 {
+    // The list in the game can be older than the shot.
+    let id = chosen.to_u32()
+    if chosen > 4294967295 || !host.stage_timeline().constraint_ids.contains(id) { fail refused("Constraint #$chosen no longer exists.") }
+    let influence = fit(values[1], 0.0, 1.0, 0.0)
+    let percent = no_places(influence * 100.0)
+    let (edit, message): (TimelineEdit, str) = match cut_whole(values[0]) {
+        2 => if cut_whole(values[2]) != 0 {
+            (.KeyInfluence { id, influence, ease: choice_at(KEY_EASES, values[3]) }, "Keyed constraint #$id influence to $percent %.")
+        } else {
+            (.SetInfluence { id, influence: tidy(influence, 4) }, "Set constraint #$id influence to $percent %.")
+        },
+        3 => {
+            let is_muted = cut_whole(values[1]) != 0
+            (.MuteConstraint { id, is_muted }, "${if is_muted { "Muted" } else { "Unmuted" }} constraint #$id.")
+        },
+        4 => (.RemoveConstraint { id }, "Removed constraint #$id."),
+        other => fail refused("Unknown stage constraint operation $other."),
+    }
+
+    // Each of them is one undo step, even if the value stays the same.
+    let _ = host.edit_timeline(edit)?
+    finish_scene(mut host, state, .Some(message.clone()), .None)
+}

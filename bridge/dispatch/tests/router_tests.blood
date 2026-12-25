@@ -23,7 +23,7 @@ test "a busy editor leaves the event for later" {
 
 test "other actions are for other routes" {
     // The last number belongs to no action at all.
-    for action in ["save_shot", "set_weather_preset", "scene_anim_timeline", "none"] {
+    for action in ["save_shot", "set_weather_preset", "scene_anim_fx_edit", "none"] {
         let host = crate_host()
         assert dispatch_event(mut host, mut DispatchState {}, event_of(action, 0.0, [0.0]))? == .NotRouted && host.steps.is_empty()
     }

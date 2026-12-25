@@ -1,0 +1,29 @@
+namespace dolly_bridge
+
+/// two_places writes a number with two decimals.
+priv fn two_places(value: f64) -> str { std.text.fmt_f64_fixed_ties_even(value, 2) }
+
+/// no_places writes a number without decimals.
+priv fn no_places(value: f64) -> str { std.text.fmt_f64_fixed_ties_even(value, 0) }
+
+/// with_sign puts a plus before a number that has no minus.
+priv fn with_sign(text: str) -> str { if text.starts_with("-") { text.clone() } else { "+$text" } }
+
+/// short_number writes a number from 0.1 to 999 with six digits and without zeros at the end.
+priv fn short_number(value: f64) -> str {
+    // Six digits leave fewer decimals for larger numbers.
+    let decimals: u64 = if value >= 100.0 { 3 } else if value >= 10.0 { 4 } else if value >= 1.0 { 5 } else { 6 }
+    let text = std.text.fmt_f64_fixed_ties_even(value, decimals)
+
+    // Drop the zeros, and then the point if nothing follows it.
+    let end = text.len()
+    while end > 0 && text.byte(end - 1) == '0' { end -= 1 }
+    if end > 0 && text.byte(end - 1) == '.' { end -= 1 }
+    text[0..end].clone()
+}
+
+/// plural_end returns the letter that makes a noun plural, unless there is only one thing.
+priv fn plural_end(count: u64) -> str { if count == 1 { "" } else { "s" } }
+
+/// cut_whole returns a number without its fraction as an integer. The game sends small whole numbers in this way.
+priv fn cut_whole(value: f64) -> i64 { whole_of(value.trunc()) }

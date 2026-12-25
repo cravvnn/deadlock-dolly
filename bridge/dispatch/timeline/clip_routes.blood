@@ -1,0 +1,155 @@
+namespace dolly_bridge
+
+/// BAD_STRIP is what Dolly says when the numbers for a clip strip make no sense.
+priv const BAD_STRIP: str = "The clip strip is invalid"
+/// BAD_CHAIN is what Dolly says when the numbers for a chain make no sense.
+priv const BAD_CHAIN: str = "The clip chain is invalid"
+/// NOT_A_CHARACTER is what Dolly says when a clip should go on something else.
+priv const NOT_A_CHARACTER: str = "Clip strips go on a character"
+
+/// MotionBake is what became of the way that a clip walks.
+@derive(Copy, Eq)
+pub enum MotionBake {
+    /// Baked means that move keys carry the character now and the clip plays in place.
+    Baked {
+        /// keys is the number of new keys.
+        keys: u64,
+    },
+    /// NoGameFiles means that Dolly cannot read the clip.
+    NoGameFiles,
+    /// NoMotion means that the clip stays in place by itself.
+    NoMotion,
+}
+
+/// edit_clip adds, chains, changes, removes or bakes a clip strip.
+priv fn edit_clip<H: EditorHost>(mut host: H, state: DispatchState, event: EditorEvent) fails { BridgeError } {
+    // Adding strips needs a character, and everything else a strip.
+    let values = scene_values(event, 7)?
+    if values[0] == 0.0 { return add_clip(mut host, state, event, values)? }
+    if values[0] == 3.0 { return chain_clip(mut host, state, event, values)? }
+    if values[0] == 4.0 { return repeat_clip(mut host, state, event, values)? }
+    let clips = host.stage_timeline().clips
+    let at = timeline_index(event, clips.len())?
+    let uid = clips[at].uid
+
+    // Moving and changing a strip can be a drag.
+    if values[0] == 1.0 {
+        if !is_whole(values[5]) || !is_switch(values[6]) { fail refused(BAD_STRIP) }
+        let edit: TimelineEdit = .ChangeClip { at, start: values[1], length: values[2], trim: values[3], play: strip_play(values[4], values[5])? }
+        return commit_timeline(mut host, state, edit, .None, if values[6] == 1.0 { .Some("anim:clip:$at:$uid") } else { .None })?
+    }
+
+    // The others use no more numbers.
+    if values[0] != 2.0 && values[0] != 5.0 || !all_rest(values[1..7]) { fail refused(BAD_STRIP) }
+    if values[0] == 5.0 { return bake_clip_motion(mut host, state, at, uid)? }
+    let _ = host.edit_timeline(.RemoveClip { at })?
+    let label = uid_label(host, uid)
+    finish_scene(mut host, state, .Some("Removed a clip strip from $label."), .None)
+}
+
+/// strip_play reads how a strip plays from its speed and its flags.
+/// The flags hold the loop, the place, the part of the body, whether and how the strip adds to others, and the weight in percent plus one.
+priv fn strip_play(speed: f64, sent: f64) -> StripPlay fails { BridgeError } {
+    // Split the flags. The host keeps the pose from which an additive strip starts, so the routes only check that number.
+    if !is_whole_in(sent, 0.0, 65535.0) { fail refused("The clip strip flags are invalid") }
+    let flags = sent.to_u32()
+    let (part, start, percent) = ((flags >> 2 & 7).to_u64(), flags >> 6 & 3, flags >> 8)
+    let is_additive = has_flag(flags, 32)
+
+    // Every part has its own limit.
+    if part >= BODY_PARTS.len() { fail refused("The clip strip mask is invalid") }
+    if start > 2 || start != 0 && !is_additive { fail refused("The clip strip additive_ref is invalid") }
+    if percent > 101 { fail refused("The clip strip weight is invalid") }
+    let weight = if percent == 0 { 1.0 } else { tidy((percent - 1).to_f64() / 100.0, 2) }
+    StripPlay { speed, is_looping: has_flag(flags, 1), is_in_place: has_flag(flags, 2), part: BODY_PARTS[part].clone(), is_additive, weight }
+}
+
+/// source_of returns the clip with a number.
+priv fn source_of<H: EditorHost>(mut host: H, clip_id: u32) -> ClipSource {
+    if host.clip_path(clip_id) is .Some(path) { .Path { path: path.clone() } } else { .Id { clip_id } }
+}
+
+/// is_clip_number reports whether a number can name a clip.
+priv fn is_clip_number(value: f64) -> bool { is_whole_in(value, 1.0, 4294967295.0) }
+
+/// add_clip adds a strip for a clip.
+/// The pose holds the number of the clip, the start, the length, the speed and the flags.
+priv fn add_clip<H: EditorHost>(mut host: H, state: DispatchState, event: EditorEvent, values: [f64]) fails { BridgeError } requires values.len() == 7 {
+    // Check the character before the numbers.
+    let items = host.stage_items()
+    let index = timeline_index(event, items.len())?
+    if items[index].kind != .Character { fail refused(NOT_A_CHARACTER) }
+    if !is_clip_number(values[1]) || !is_whole(values[5]) || values[6] != 0.0 { fail refused(BAD_STRIP) }
+    let play = strip_play(values[4], values[5])?
+
+    // Name the clip in the message.
+    let source = source_of(mut host, values[1].to_u32())
+    let message = "${items[index].label_or("The character")} plays ${clip_label(source)} at ${two_places(values[2])} s."
+    let _ = host.edit_timeline(.AddClip { index, source, start: values[2], length: values[3].max(SHORTEST_STRIP), play })?
+    finish_scene(mut host, state, .Some(message), .None)
+}
+
+/// chain_clip adds a clip after the strips of a character.
+/// The pose holds the number of the clip, the length, the overlap, the speed, the flags and a length for the clip that the character plays by itself, or zero.
+priv fn chain_clip<H: EditorHost>(mut host: H, state: DispatchState, event: EditorEvent, values: [f64]) fails { BridgeError } requires values.len() == 7 {
+    // Check the character before the numbers.
+    let items = host.stage_items()
+    let index = timeline_index(event, items.len())?
+    if items[index].kind != .Character { fail refused(NOT_A_CHARACTER) }
+    let are_lengths = is_strip_length(values[2]) && (values[6] == 0.0 || is_strip_length(values[6]))
+    if !is_clip_number(values[1]) || !is_whole_in(values[5], 0.0, 3.0) || !is_blend(values[3]) || !are_lengths { fail refused(BAD_CHAIN) }
+
+    // The first chain begins with the clip that the character plays by itself. If that is the same clip, the chain needs no other.
+    let clip_id = values[1].to_u32()
+    let own_clip = host.rig_look(index).clip_id
+    let is_first = values[6] != 0.0 && own_clip.is_some() && clip_count(host.stage_timeline(), items[index].uid) == 0
+    let own_length: Option<f64> = if is_first { .Some(values[6]) } else { .None }
+
+    // The new clip has its own length and speed.
+    let source = source_of(mut host, clip_id)
+    let words = clip_label(source)
+    let flags = values[5].to_u32()
+    let play = StripPlay { speed: values[4], is_looping: has_flag(flags, 1), is_in_place: has_flag(flags, 2) }
+    let clip: Option<ChainedClip> = if is_first && own_clip == .Some(clip_id) { .None } else { .Some(ChainedClip { source, length: values[2], play }) }
+    let _ = host.edit_timeline(.ChainClip { index, own_length, clip, blend: values[3] })?
+
+    // Count the strips after the edit.
+    let count = clip_count(host.stage_timeline(), items[index].uid)
+    let label = items[index].label_or("The character")
+    finish_scene(mut host, state, .Some("$label chains $words ($count clip${plural_end(count)} in chain)."), .None)
+}
+
+/// is_strip_length reports whether a strip can be this long.
+priv fn is_strip_length(seconds: f64) -> bool { seconds >= SHORTEST_STRIP && seconds <= LONGEST_TIMELINE }
+
+/// is_blend reports whether two strips can overlap by this many seconds.
+priv fn is_blend(seconds: f64) -> bool { seconds >= 0.0 && seconds <= LONGEST_BLEND }
+
+/// repeat_clip adds a copy of a strip after the last one. The pose holds the overlap.
+priv fn repeat_clip<H: EditorHost>(mut host: H, state: DispatchState, event: EditorEvent, values: [f64]) fails { BridgeError } requires values.len() == 7 {
+    // Check the numbers before the strip.
+    if !all_rest(values[2..7]) || !is_blend(values[1]) { fail refused(BAD_CHAIN) }
+    let clips = host.stage_timeline().clips
+    let at = timeline_index(event, clips.len())?
+    let (uid, path) = (clips[at].uid, clips[at].path.clone())
+    let _ = host.edit_timeline(.RepeatClip { at, blend: values[1] })?
+
+    // Count the strips after the edit.
+    let count = clip_count(host.stage_timeline(), uid)
+    let label = uid_label(host, uid)
+    finish_scene(mut host, state, .Some("$label chains another ${clip_label(.Path { path })} ($count clips in chain)."), .None)
+}
+
+/// bake_clip_motion turns the way that a clip walks into move keys.
+priv fn bake_clip_motion<H: EditorHost>(mut host: H, state: DispatchState, at: u64, uid: u32) fails { BridgeError } {
+    // The character must be in the scene.
+    let items = host.stage_items()
+    let index = index_of_uid(items, uid) ?? { fail refused(NO_EFFECT_TARGET) }
+    let keys = match host.bake_strip_motion(at)? {
+        .Baked { keys: written } => written,
+        .NoGameFiles => fail refused("The stock Deadlock VPK is needed to read this clip's root motion"),
+        .NoMotion => fail refused("This clip has no root motion to bake"),
+    }
+    let label = items[index].label_or("Character")
+    finish_scene(mut host, state, .Some("Baked $keys Move keys for $label (set In place) — edit in Curves -> Move."), .None)
+}

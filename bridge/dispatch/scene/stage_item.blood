@@ -24,6 +24,8 @@ pub struct StageItem {
     pub name: str = "",
     /// kind is what the object is.
     pub kind: ItemKind = .Prop,
+    /// model is the path of the model, or empty for an object without one.
+    pub model: str = "",
     /// is_visible is true when the object is shown.
     pub is_visible: bool = true,
     /// rides_camera is true for a light that moves with the camera.

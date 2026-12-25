@@ -1,0 +1,79 @@
+namespace dolly_bridge
+
+/// STRONGEST_PUSH is the greatest speed of a push.
+priv const STRONGEST_PUSH: f64 = 1200.0
+/// PUSH_LIFT is how fast a push lifts the body.
+priv const PUSH_LIFT: f64 = 40.0
+
+/// RagdollDrop says how a character falls. The host starts from the pose at the playhead.
+@derive(Copy, Eq)
+pub struct RagdollDrop {
+    /// index is the character.
+    pub index: u64,
+    /// time is the moment on the timeline that gets the keys, in seconds.
+    pub time: f64,
+    /// push is the speed at the start.
+    pub push: [f64; 3],
+    /// floor is the height of the floor.
+    pub floor: f64,
+}
+
+/// RagdollRest is how a body came to rest.
+@derive(Copy, Eq)
+pub struct RagdollRest {
+    /// is_settled is true when the body lies still.
+    pub is_settled: bool,
+    /// steps is the number of steps in the simulation.
+    pub steps: u64,
+    /// energy is what is left of the movement.
+    pub energy: f64,
+}
+
+/// drop_ragdoll handles the action for falling. The pose holds a number from `RAGDOLL_PRESETS` and the strength.
+priv fn drop_ragdoll<H: EditorHost>(mut host: H, state: DispatchState, event: EditorEvent) fails { BridgeError } {
+    // Find the character.
+    let values = scene_values(event, 2)?
+    let items = host.stage_items()
+    let index = item_in(items, scene_index(event)?) ?? { fail refused("Select a Stage hero actor first.") }
+    let preset = choice_at(RAGDOLL_PRESETS, values[0])
+    let strength = fit(values[1], 0.0, STRONGEST_PUSH, 0.0)
+
+    // The directions follow the way that the character looks.
+    let yaw = items[index].angles[1] * std.f64.PI / 180.0
+    let (ahead, side) = (yaw.cos() * strength, yaw.sin() * strength)
+    let push: [f64; 3] = match preset {
+        "forward" => [ahead, side, PUSH_LIFT],
+        "back" => [-ahead, -side, PUSH_LIFT],
+        "left" => [-side, ahead, PUSH_LIFT],
+        "right" => [side, -ahead, PUSH_LIFT],
+        _ => [0.0, 0.0, 0.0],
+    }
+    settle_actor_ragdoll(mut host, state, .Some(index), push, items[index].position[2])?
+}
+
+/// settle_actor_ragdoll lets a character fall to the floor and keys the pose and the place in which it comes to rest.
+/// Without an index, it takes the selected character or the first one.
+pub fn settle_actor_ragdoll<H: EditorHost>(mut host: H, state: DispatchState, index: Option<u64>, push: [f64; 3], floor: f64) fails { BridgeError } {
+    // Everything is one undo step.
+    let actor = stage_actor(host, index)?
+    let label = host.stage_items()[actor].label_or("the actor")
+    let time = host.stage_timeline().playhead
+    let rest = host.settle_ragdoll(RagdollDrop { index: actor, time, push, floor })?
+    let word = if rest.is_settled { "settled" } else { "captured" }
+    let detail = "${rest.steps} steps, KE ${std.text.fmt_f64_fixed_ties_even(rest.energy, 1)}"
+    finish_scene(mut host, state, .Some("Ragdoll $word for $label at ${two_places(time)} s ($detail)."), .None)
+}
+
+/// is_stage_work reports whether an action works on the stage even while Dolly runs a task.
+priv fn is_stage_work(action: str) -> bool { action == "scene_stage_constraint" || action == "scene_hero_take" || action == "scene_ragdoll_settle" }
+
+/// route_stage handles the actions for constraints, live takes and falling. It returns false for other actions.
+priv fn route_stage<H: EditorHost>(mut host: H, state: DispatchState, action: str, event: EditorEvent) -> bool fails { BridgeError } {
+    match action {
+        "scene_stage_constraint" => edit_constraint(mut host, state, event)?,
+        "scene_hero_take" => edit_hero_take(mut host, state, event)?,
+        "scene_ragdoll_settle" => drop_ragdoll(mut host, state, event)?,
+        _ => return false,
+    }
+    true
+}

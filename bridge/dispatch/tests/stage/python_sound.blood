@@ -1,0 +1,471 @@
+namespace dolly_bridge
+
+/// SOUND_COUNT is the number of events about sounds and players.
+priv const SOUND_COUNT: u64 = 258
+
+/// PYTHON_SOUND_EVENTS is a recording of events about sounds and players.
+/// It starts with the shots that the events share. Each event holds the action, the value, the pose, the host, the steps and the message.
+priv const PYTHON_SOUND_EVENTS: str = r##"{"scenes":[[[1,"Bebop","character",1,0,0,10,20,30,0,-37.5,0,"models/heroes_staging/bebop/bebop.vmdl_c"
+],[2,"Citi Crate 01","prop",1,0,0,1,2,3,0,0,0,"models/props_street/citi_crate_01.vmdl_c"],[3,"Spot light","light",1,0,0,1,2,30,0,0,0,""]],[[1,"Bebop",
+"character",1,0,0,10,20,30,0,0,0,"models/heroes_staging/bebop/bebop.vmdl_c"],[2,"Citi Crate 01","prop",1,0,0,1,2,3,0,0,0,
+"models/props_street/citi_crate_01.vmdl_c"],[3,"Bebop","character",1,0,0,5,5,5,0,45,0,"models/heroes_staging/bebop/bebop.vmdl_c"],[4,"Spot light",
+"light",1,0,0,1,2,30,0,0,0,""]],[[1,"Bebop","character",1,0,0,10,20,30,0,-37.5,0,"models/heroes_staging/bebop/bebop.vmdl_c"],[2,"Citi Crate 01","prop"
+,1,0,0,1,2,3,0,0,0,"models/props_street/citi_crate_01.vmdl_c"],[3,"Bebop","character",1,0,0,5,5,5,0,45,0,"models/heroes_staging/bebop/bebop.vmdl_c"],
+[4,"Spot light","light",1,0,0,1,2,30,0,0,0,""]],[[1,"Bebop","character",1,0,0,10,20,30,0,90,0,"models/heroes_staging/bebop/bebop.vmdl_c"],[2,
+"Citi Crate 01","prop",1,0,0,1,2,3,0,0,0,"models/props_street/citi_crate_01.vmdl_c"],[3,"Bebop","character",1,0,0,5,5,5,0,45,0,
+"models/heroes_staging/bebop/bebop.vmdl_c"],[4,"Spot light","light",1,0,0,1,2,30,0,0,0,""]],[[1,"Bebop","character",1,0,0,10,20,30,0,0,0,
+"models/heroes_staging/bebop/bebop.vmdl_c"],[2,"Citi Crate 01","prop",1,0,0,1,2,3,0,0,0,"models/props_street/citi_crate_01.vmdl_c"],[3,"Spot light",
+"light",1,0,0,1,2,30,0,0,0,""]],[[1,"Bebop","character",1,0,0,10,20,30,0,90,0,"models/heroes_staging/bebop/bebop.vmdl_c"],[2,"Citi Crate 01","prop",1,
+0,0,1,2,3,0,0,0,"models/props_street/citi_crate_01.vmdl_c"],[3,"Spot light","light",1,0,0,1,2,30,0,0,0,""]]],"timelines":[[1,15,0,0,[],[],[],[]],[0,15
+,0,0,[[1,"models/heroes/clips/run__n.vnmclip_c"],[1,"models/heroes/clips/idle.vnmclip_c"]],[],[],[]],[0,15,0,0,[],[1,1],[1,2,2,1],[]],[0,15,0,0,[[1,
+"models/heroes/clips/hero_walk_fast.vnmclip_c"],[1,"models/heroes/clips/idle.vnmclip_c"]],[],[],[]],[0,15,0,0,[[1,
+"models/heroes/clips/hero_walk_fast.vnmclip_c"],[1,"models/heroes/clips/hero_walk_fast.vnmclip_c"]],[1,1,1],[2,2,1],[]],[0,15,0,0,[],[1,1,1],[2,2,1],
+[]],[0,15,0,0,[[1,"models/heroes/clips/idle.vnmclip_c"],[1,"models/heroes/clips/run__n.vnmclip_c"]],[],[],[]],[0,15,0,0,[],[1],[1,1,2,2,1],[]],[0,15,0
+,0,[[1,"models/heroes/clips/hero_walk_fast.vnmclip_c"],[1,"models/heroes/clips/hero_walk_fast.vnmclip_c"]],[],[],[]],[0,15,0,0,[[1,
+"models/heroes/clips/hero_walk_fast.vnmclip_c"],[1,"models/heroes/clips/run__n.vnmclip_c"]],[],[],[]]],"cameras":[[0,[[0,"Cam A"],[1,"Cam B"]],[[1,2,1
+,0]]],[0,[[0,"Cam A"]],[]],[1,[[0,"Cam A"],[1,"Cam B"]],[[1,2,1,0],[0,3.5,2,0]]],[0,[[0,"Cam A"],[1,"Cam B"]],[[1,2,1,0],[0,3.5,2,0]]],[1,[[0,"Cam A"]
+,[1,"Cam B"]],[[1,2,1,0]]]],"audios":[["C:/music/song.wav","Music",[0.75,-3.5,0,0,0,0,0,-12],"",[],[],[],"mix:22d46f86"],["C:/music/song.wav","Music",
+[0.75,-3.5,0,1,0,0,0,-12],"",[],[],[],"mix:22d46f86"],["","Music",[0,0,0,0,0,0,0,-12],"",[],[],[1],"mix:a1725e88"],["C:/music/song.wav","Music",[0.75,
+-3.5,0,0,1,0,0,-12],"",[],[],[],"mix:22d46f86"],["","Music",[0,0,0,0,0,0,0,-12],"",[],[],[1,2],"mix:f17c9733"],["C:/music/other.wav","Music",[0,0,0,0,
+0,0,0,-12],"",[],[],[],"mix:1e132d35"],["C:/music/song.wav","Music",[0.75,-3.5,0,0,0,0,1,-12],"",[],[],[],"mix:d2c07293"],["C:/music/song.wav","Music"
+,[0.75,-3.5,0,0,0,0,1,-18],"",[],[],[],"mix:cd22f47d"],["C:/music/song.wav","Music",[0.75,-3.5,0,0,0,0,1,-18],"SFX",["Music","Voice"],[],[],
+"mix:0ace2346"],["C:/music/song.wav","Music",[0.75,-3.5,1,0,0,0,1,-18],"SFX",["Music","Voice"],[],[],"mix:0ace2346"],["C:/music/song.wav","Music",
+[0.75,-3.5,0,0,0,0,0,-12],"Music",["Voice","SFX"],[],[],"mix:22d46f86"],["C:/music/song.wav","Music",[0.75,-3.5,0,0,0,0,0,-12],"Music",["Voice","SFX"]
+,[[1,"M1"]],[],"mix:22d46f86"],["C:/music/song.wav","Voice",[0,0,0,0,0,0,0,-12],"",[],[],[],"mix:5cdaec96"],["C:/music/song.wav","Voice",[0,0,0,0,0,0,
+0,-12],"Voice",["Music","SFX"],[],[],"mix:5cdaec96"],["C:/music/song.wav","Voice",[0,0,0,0,0,0,0,-12],"Voice",["Music","Voice","SFX"],[],[],
+"mix:4ba3e9e7"],["C:/music/song.wav","Voice",[0,0,0,0,0,0,0,-12],"Voice",["Music","Voice","SFX"],[[2.5,"M1"]],[],"mix:4ba3e9e7"],["C:/music/song.wav",
+"Voice",[0,0,0,0,1,0,0,-12],"Voice",["Music","Voice","SFX"],[[2.5,"M1"]],[],"mix:4ba3e9e7"],["C:/music/song.wav","Music",[0.75,0,0,0,0,0,0,-12],"",[],
+[],[],"mix:b87abc0c"],["C:/music/song.wav","Music",[0.75,-6,0,0,0,0,0,-12],"",[],[],[],"mix:cd74218f"],["C:/music/song.wav","Music",[0.75,-6,0,0,0,0,0
+,-12],"",[],[[2.5,"M1"]],[],"mix:cd74218f"],["C:/music/song.wav","Music",[0.75,-6,0,1,0,0,0,-12],"",[],[[2.5,"M1"]],[],"mix:cd74218f"],[
+"C:/music/song.wav","Voice",[0.75,0,0,0,0,0,0,-12],"",[],[],[],"mix:a814472e"],["C:/music/song.wav","Voice",[0.75,-6,0,0,0,0,0,-12],"",[],[],[],
+"mix:6d3356b4"],["C:/music/song.wav","Voice",[0.75,-6,0,0,0,0,0,-12],"",[],[[4200,"M1"]],[],"mix:6d3356b4"],["C:/music/song.wav","Voice",[0.75,-6,0,0,
+0,0,0,-12],"",[],[[4200,"Drop"]],[],"mix:6d3356b4"],["C:/music/song.wav","Music",[0.75,-3.5,0,0,0,0,0,-12],"",[],[],[1],"mix:26b7ac90"],[
+"C:/music/song.wav","Music",[0.75,-3.5,0,0,0,0,0,-12],"",["Voice"],[],[1],"mix:837638bb"],["C:/music/song.wav","Music",[0,-3.5,0,0,0,0,0,-12],"",[],[]
+,[],"mix:d8037d9b"],["C:/music/song.wav","Music",[0,0,0,0,0,0,0,-12],"",[],[],[],"mix:176560ed"],["C:/music/song.wav","Music",[0,0,0,0,0,0,1,-12],"",
+[],[],[],"mix:79b50678"],["C:/music/song.wav","Music",[0,0,0,0,0,1,1,-12],"",[],[],[],"mix:79b50678"],["C:/music/song.wav","Music",[0,0,0,0,1,1,1,-12]
+,"",[],[],[],"mix:79b50678"],["","Music",[0,0,0,0,0,0,0,-12],"",[],[[1,"M1"]],[],"mix:6b275603"],["","Music",[0,0,0,0,0,0,1,-12],"",[],[[1,"M1"]],[],
+"mix:cb5c0ad6"],["C:/music/song.wav","Music",[0,0,0,0,0,0,0,-12],"",[],[],[1],"mix:9982941b"],["C:/music/song.wav","Music",[0.75,-3.5,0,0,0,0,0,-12],
+"Voice",["Music","SFX"],[],[],"mix:ddf6b8c0"],["C:/music/song.wav","Music",[0.75,-3.5,0,1,0,0,0,-12],"Voice",["Music","SFX"],[],[],"mix:ddf6b8c0"],[
+"C:/music/song.wav","Music",[0.75,-3.5,0,1,0,0,1,-18],"Voice",["Music","SFX"],[],[],"mix:0ace2346"],["C:/music/song.wav","Music",[0.75,-6,0,1,0,0,1,
+-18],"Voice",["Music","SFX"],[],[],"mix:cb834cbc"],["C:/music/song.wav","Voice",[0,0,0,0,0,0,0,-12],"",["Music"],[],[],"mix:5cdaec96"],["","Music",[0,
+0,0,0,0,0,0,-12],"",[],[[2.5,"M1"]],[],"mix:6b275603"],["C:/music/song.wav","Music",[0,0,0,0,0,0,0,-12],"",[],[[1,"M1"]],[],"mix:176560ed"],[
+"C:/music/song.wav","Music",[0,0,0,0,0,0,0,-12],"",[],[[1,"hi"]],[],"mix:176560ed"],["C:/music/song.wav","Music",[0,0,0,0,0,0,0,-12],"",[],[[1,"hi"]],
+[1],"mix:508929b8"],["C:/music/song.wav","Music",[0,0,0,0,0,0,0,-12],"",[],[[3,"hi"]],[1],"mix:508929b8"],["C:/music/song.wav","Voice",[0.75,0,0,0,0,0
+,0,-12],"",[],[[2.5,"M1"]],[],"mix:a814472e"],["C:/music/song.wav","Music",[0,-3.5,0,0,0,0,0,-12],"Music",["Voice","SFX"],[],[],"mix:d8037d9b"],[
+"C:/music/song.wav","Voice",[0.75,-3.5,0,0,0,0,0,-12],"",[],[],[],"mix:1ed9e42b"],["C:/music/song.wav","Voice",[0.75,-3.5,0,0,0,0,0,-12],"",["Music"],
+[],[],"mix:1ed9e42b"],["C:/music/song.wav","Voice",[0.75,-3.5,0,0,0,0,0,-12],"SFX",["Music","Voice"],[],[],"mix:514aeab8"],["C:/music/song.wav",
+"Voice",[0.75,0,0,0,0,0,0,-12],"",[],[],[1],"mix:b706bae7"],["C:/music/song.wav","Voice",[0.75,0,0,0,0,0,0,-12],"",["Music"],[],[1],"mix:b706bae7"],[
+"C:/music/song.wav","Voice",[0.75,3.25,0,0,0,0,0,-12],"",[],[],[1],"mix:861adf51"],["C:/music/song.wav","Music",[0,0,0,0,1,0,0,-12],"",[],[],[],
+"mix:176560ed"],["C:/music/song.wav","Voice",[0,-3.5,0,0,0,0,0,-12],"",[],[],[],"mix:e5dc3228"],["C:/music/song.wav","Voice",[0,-3.5,0,0,0,0,0,-12],""
+,["SFX"],[],[],"mix:e5dc3228"],["C:/music/song.wav","Voice",[0.75,-3.5,0,0,0,0,1,-12],"",[],[],[],"mix:cd3d4094"],["C:/music/song.wav","Voice",[0.75,
+-3.5,0,0,0,1,1,-12],"",[],[],[],"mix:cd3d4094"],["C:/music/song.wav","Voice",[0.75,-3.5,1,0,0,1,1,-12],"",[],[],[],"mix:c718a7ed"],[
+"C:/music/song.wav","Voice",[0.75,-3.5,1,0,0,1,1,-12],"",[],[[2.5,"M1"]],[],"mix:c718a7ed"],["","Music",[0,0,0,0,0,0,0,-12],"",[],[],[1],
+"mix:0f0af66c"],["C:/music/song.wav","Music",[0,0,0,0,0,0,0,-12],"",[],[],[1,2],"mix:8c3881b6"],["C:/music/song.wav","Music",[0,0,0,0,0,0,0,-12],"",[]
+,[],[1,2],"mix:3033e0d1"],["C:/music/song.wav","Voice",[0,0,0,0,0,0,1,-12],"",[],[],[],"mix:6133febb"],["C:/music/song.wav","Voice",[0,0,0,0,1,0,1,
+-12],"",[],[],[],"mix:6133febb"],["C:/music/song.wav","Voice",[0,0,1,0,1,0,1,-12],"",[],[],[],"mix:11395171"],["","Music",[0,0,0,0,0,0,0,-12],"",[],
+[[0,"M1"]],[],"mix:6b275603"],["","Music",[0,0,0,0,0,0,0,-12],"",[],[[0,"M1"],[4200,"M2"]],[],"mix:6b275603"],["C:/music/song.wav","Music",[0.75,-3.5,
+0,0,0,0,0,-12],"",[],[[1,"M1"]],[],"mix:22d46f86"],["C:/music/song.wav","Music",[0.75,0,0,0,1,0,0,-12],"",[],[],[],"mix:b87abc0c"]],"cases":[[[
+"scene_anim_audio",0,[9,0.3,2,0,0,0,0],{"items":0,"timeline":[0],"cameras":[0],"audio":[0],"selected":1,"clock":15389.25,"changed":false},[["stop",[],
+[]]],""],["scene_anim_audio",0,[9,1,2,1,1.04,0,0],{"items":0,"timeline":[0],"cameras":[0],"audio":[0],"selected":1,"clock":15390.75,"changed":false},
+[["job",["file","C:/music/song.wav"],[]]],""],["!load",0,[0],{"items":0,"timeline":[0],"cameras":[0],"audio":[0],"selected":1,"clock":15393.75,
+"next_loaded":"C:/music/song.wav","changed":false},[["use_sound",["C:/music/song.wav"],[]],["publish",[],[]],["play",[],[2,0.75,-3.5,0]]],""],[
+"scene_anim_audio",0,[3,0,0,0,0,0,0],{"items":0,"timeline":[0],"cameras":[0],"audio":[0,1],"selected":1,"clock":15394,"loaded":"C:/music/song.wav"},[[
+"audio",["snap"],[]],["record",["scene","-"],[]],["message",["Snap to beats on."],[]],["publish",[],[]],["play",[],[5.25,0.75,-3.5,0]]],""],[
+"scene_anim_audio",0,[3,0,0,0,0,0,0],{"items":0,"timeline":[0],"cameras":[0],"audio":[1,0],"selected":1,"clock":15397,"loaded":"C:/music/song.wav",
+"position":3.5},[["audio",["snap"],[]],["record",["scene","-"],[]],["message",["Snap to beats off."],[]],["publish",[],[]],["play",[],[3.5,0.75,-3.5,
+0]]],""],["scene_anim_audio",0,[8,0,0,0,0,0,0],{"items":0,"timeline":[0],"cameras":[0],"audio":[0,-1],"selected":1,"clock":15397.25,"loaded":
+"C:/music/song.wav"},[["stop",[],[]],["audio",["clear"],[]],["record",["scene","-"],[]],["message",["Cleared the Anim audio and its markers."],[]],[
+"publish",[],[]],["stop",[],[]]],""],["scene_anim_audio",0,[17,1,2,0,0,0,0],{"items":0,"timeline":[0],"cameras":[0],"audio":[-1],"selected":1,"clock"
+:15398.75,"loaded":"C:/music/song.wav","changed":false},[["job",["sound"],[1,2,0,0]]],""],["!sound",1,[],{"items":0,"timeline":[0],"cameras":[0],
+"audio":[-1,2],"selected":1,"clock":15400.25,"loaded":"C:/music/song.wav","sounds":[["shot_big","",0,"wav/e6f0450a.wav",0.02,"SFX"]]},[["audio",[
+"add_sounds","wav/e6f0450a.wav","shot_big","SFX"],[2,0.02]],["record",["scene","-"],[]],["message",["Added shot_big to SFX at 2.00 s."],[]],["publish"
+,[],[]],["job",["mix","mix:a1725e88"],[]]],""],["!load",2,[0],{"items":0,"timeline":[0],"cameras":[0],"audio":[2],"selected":1,"clock":15403.25,
+"loaded":"C:/music/song.wav","next_loaded":"mix:a1725e88","changed":false},[["use_sound",["mix:a1725e88"],[]],["play",[],[6.75,0,0,0]]],""]],[[
+"scene_anim_audio",0,[9,1,2,1,3,0,0],{"items":1,"timeline":[1],"cameras":[1],"audio":[0],"selected":1,"clock":15403.5,"changed":false},[["job",["file"
+,"C:/music/song.wav"],[]]],""],["!load",0,[2],{"items":1,"timeline":[1],"cameras":[1],"audio":[0],"selected":1,"clock":15403.75,"reason":"bad file",
+"next_loaded":"C:/music/song.wav","changed":false},[["message",["Anim audio could not be played: bad file"],[]]],""],["scene_anim_audio",0,[9,1,0,0,0,
+0,0],{"items":1,"timeline":[1],"cameras":[1],"audio":[0],"selected":1,"clock":15405.25,"changed":false},[["job",["file","C:/music/song.wav"],[]]],""],
+["!load",1,[2],{"items":1,"timeline":[1],"cameras":[1],"audio":[0],"selected":1,"clock":15406.75,"reason":"bad file","next_loaded":"C:/music/song.wav"
+,"changed":false},[],""],["scene_anim_audio",0,[9,1,0,0,0,0,0],{"items":1,"timeline":[1],"cameras":[1],"audio":[0],"selected":1,"clock":15408.25,
+"changed":false},[["job",["file","C:/music/song.wav"],[]]],""],["scene_anim_audio",0,[9,0,0,0,0,0,0],{"items":1,"timeline":[1],"cameras":[1],"audio"
+:[0],"selected":1,"clock":15409.75,"changed":false},[["stop",[],[]]],""],["!load",2,[0],{"items":1,"timeline":[1],"cameras":[1],"audio":[0],"selected"
+:1,"clock":15411.25,"next_loaded":"C:/music/song.wav","changed":false},[],""],["scene_anim_audio",0,[9,1,-2,1,3,0,0],{"items":1,"timeline":[1],
+"cameras":[1],"audio":[0],"selected":1,"clock":15414.25,"changed":false},[["job",["file","C:/music/song.wav"],[]]],""],["!load",3,[0],{"items":1,
+"timeline":[1],"cameras":[1],"audio":[0],"selected":1,"clock":15414.5,"next_loaded":"C:/music/song.wav","changed":false},[["use_sound",[
+"C:/music/song.wav"],[]],["publish",[],[]],["play",[],[0,0.75,-3.5,0,1,3]]],""],["scene_anim_audio",0,[9,1,-2,1,3,0,0],{"items":1,"timeline":[1],
+"cameras":[1],"audio":[0],"selected":1,"clock":15417.5,"loaded":"C:/music/song.wav","changed":false},[["play",[],[0,0.75,-3.5,0,1,3]]],""],[
+"scene_anim_audio",0,[7,0,0,0,0,0,0],{"items":1,"timeline":[1],"cameras":[1],"audio":[0,3],"selected":1,"clock":15417.75,"loaded":"C:/music/song.wav"}
+,[["audio",["export"],[]],["record",["scene","-"],[]],["message",["Anim audio will be added to MP4 exports."],[]],["publish",[],[]],["play",[],[0.25,
+0.75,-3.5,0,1,3]]],""]],[["scene_anim_audio",0,[18,2,1.5,0.25,0,0,0],{"items":2,"timeline":[2],"cameras":[1],"audio":[-1],"selected":2,"clock":15418,
+"changed":false},[["job",["conversation"],[2,1.5,0,0.25]]],""],["!talk",0,[],{"items":2,"timeline":[2],"cameras":[1],"audio":[-1,4],"selected":2,
+"clock":15418.25,"title":"Short","sounds":[["shot_big","",0,"wav/e6f0450a.wav",0.02,"SFX"],["lash hi","Lash",12,"wav/2016e556.wav",3,"Voice"]]},[[
+"audio",["add_sounds","wav/e6f0450a.wav","shot_big","Voice","wav/2016e556.wav","Lash 12","Voice"],[1.5,0.02,1.8,3]],["record",["scene","-"],[]],[
+"message",["Added Short (2 turns) to Voice at 1.50 s."],[]],["publish",[],[]]],""],["scene_anim_audio",0,[9,1,0,0,0,0,0],{"items":2,"timeline":[2],
+"cameras":[1],"audio":[4],"selected":2,"clock":15418.5,"changed":false},[["job",["mix","mix:f17c9733"],[]]],""],["!load",1,[1],{"items":2,"timeline"
+:[2],"cameras":[1],"audio":[4],"selected":2,"clock":15421.5,"next_loaded":"mix:f17c9733","changed":false},[["stop",[],[]]],""],["scene_anim_audio",0,
+[19,-1,2,0,0,0,0],{"items":2,"timeline":[2],"cameras":[1],"audio":[4],"selected":2,"clock":15421.75,"changed":false},[["stop_audition",[],[]],["job",[
+"audition","conversation"],[2]]],""],["!audition",2,[],{"items":2,"timeline":[2],"cameras":[1],"audio":[4],"selected":2,"clock":15424.75,"title":
+"Short","sounds":[["shot_big","",0,"wav/e6f0450a.wav",0.02,"SFX"],["lash hi","Lash",12,"wav/2016e556.wav",3,"Voice"]],"changed":false},[["audition",[
+"shot_big"],[1,0.02,1]],["publish",[],[]],["audition",["Lash 12"],[1,3,2]],["publish",[],[]],["audition",[""],[0,0,3]],["publish",[],[]]],""],[
+"scene_anim_audio",0,[19,0,-1,0,0,0,0],{"items":2,"timeline":[2],"cameras":[1],"audio":[4],"selected":2,"clock":15429.7,"changed":false},[[
+"stop_audition",[],[]],["job",["audition","sound"],[0]]],""],["scene_anim_audio",0,[19,-1,-1,0,0,0,0],{"items":2,"timeline":[2],"cameras":[1],"audio"
+:[4],"selected":2,"clock":15432.7,"changed":false},[["stop_audition",[],[]],["audition",[""],[0,0,4]],["publish",[],[]]],""],["!audition",3,[],{
+"items":2,"timeline":[2],"cameras":[1],"audio":[4],"selected":2,"clock":15432.95,"sounds":[["bebop hello","Bebop",3,"wav/c13a1f47.wav",1.23456,"Voice"
+]],"changed":false},[],""]],[["scene_anim_audio",0,[4,0,0,0,0,0,0],{"items":3,"timeline":[0],"cameras":[2],"audio":[0],"selected":0,"clock":15435.95,
+"changed":false},[["job",["beats","C:/music/song.wav"],[]]],""],["!beats",0,[128.4,0.25,0.75],{"items":3,"timeline":[0],"cameras":[2],"audio":[0],
+"selected":0,"clock":15437.45},[["audio",["beats"],[128.4,0.25,0.75]],["record",["scene","-"],[]],["message",["Detected 2 beats at 128 BPM."],[]],[
+"publish",[],[]]],""],["scene_anim_audio",0,[4,0,0,0,0,0,0],{"items":3,"timeline":[0],"cameras":[2],"audio":[0],"selected":0,"clock":15440.45,
+"changed":false},[["job",["beats","C:/music/song.wav"],[]]],""],["!beats",1,[0,1],{"items":3,"timeline":[0],"cameras":[2],"audio":[5],"selected":0,
+"clock":15441.95,"changed":false},[["publish",[],[]]],""]],[["scene_anim_audio",0,[14,0,0,0,0,0,0],{"items":1,"timeline":[3],"cameras":[1],"audio":[0,
+6],"selected":2,"capture":"F6","clock":15444.95,"position":1.75},[["audio",["duck"],[]],["record",["scene","-"],[]],["message",[
+"Music auto-ducking enabled."],[]],["publish",[],[]]],""],["scene_anim_audio",0,[14,0,0,0,0,0,0],{"items":1,"timeline":[3],"cameras":[1],"audio":[6,0]
+,"selected":2,"capture":"F6","clock":15445.2},[["audio",["duck"],[]],["record",["scene","-"],[]],["message",["Music auto-ducking disabled."],[]],[
+"publish",[],[]]],""],["scene_anim_audio",0,[14,1,0,0,0,0,0],{"items":1,"timeline":[3],"cameras":[1],"audio":[0,7],"selected":2,"capture":"F6","clock"
+:15445.45},[["audio",["duck_step"],[]],["record",["scene","-"],[]],["message",["Music auto-duck set to -18 dB."],[]],["publish",[],[]]],""],[
+"scene_anim_audio",0,[21,1,9000,0,0,0,0],{"items":1,"timeline":[3],"cameras":[1],"audio":[7],"selected":2,"capture":"F6","clock":15445.7,"position"
+:1.75,"changed":false},[],"Clip start time is out of range"],["scene_anim_audio",0,[13,2,0,0,0,0,0],{"items":1,"timeline":[3],"cameras":[1],"audio":[7
+,8],"selected":2,"capture":"F6","clock":15445.95},[["audio",["bus_solo","SFX"],[]],["record",["scene","-"],[]],["message",["Soloing SFX bus."],[]],[
+"publish",[],[]],["player_mute",[],[1]]],""],["scene_anim_audio",0,[4,0,0,0,0,0,0],{"items":1,"timeline":[3],"cameras":[1],"audio":[8],"selected":2,
+"capture":"F6","clock":15447.45,"changed":false},[["job",["beats","C:/music/song.wav"],[]]],""],["scene_anim_audio",0,[6,0,0,0,0,0,0],{"items":1,
+"timeline":[3],"cameras":[1],"audio":[8,9],"selected":2,"capture":"F6","clock":15448.95,"position":1.75},[["audio",["mute"],[]],["record",["scene","-"
+],[]],["message",["Audio muted."],[]],["publish",[],[]],["player_mute",[],[1]]],""]],[["scene_anim_audio",0,[4,0,0,0,0,0,0],{"items":1,"timeline":[4],
+"cameras":[3],"audio":[0],"clock":15453.45,"changed":false,"path":true},[["job",["beats","C:/music/song.wav"],[]]],""],["scene_anim_audio",0,[0,0,0,0,
+0,0,0],{"items":1,"timeline":[4],"cameras":[3],"audio":[0],"images":false,"clock":15454.95,"changed":false},[["message",[
+"Import Anim audio from the desktop File menu."],[]],["publish",[],[]]],""],["!beats",0,[],{"items":1,"timeline":[4],"cameras":[3],"audio":[0],"clock"
+:15456.45,"position":1.75,"changed":false},[["publish",[],[]]],""],["scene_anim_audio",0,[13,0,0,0,0,0,0],{"items":1,"timeline":[4],"cameras":[3],
+"audio":[0,10],"clock":15456.7,"position":1.75},[["audio",["bus_solo","Music"],[]],["record",["scene","-"],[]],["message",["Soloing Music bus."],[]],[
+"publish",[],[]],["player_mute",[],[0]]],""],["scene_anim_audio",0,[21,1,2.34567,0,0,0,0],{"items":1,"timeline":[4],"cameras":[3],"audio":[10],"busy"
+:true,"clock":15456.95,"changed":false},[],"not handled"],["scene_anim_audio",1000000000000,[2,0,0,0,0,0,0],{"items":1,"timeline":[4],"cameras":[3],
+"audio":[10],"clock":15457.2,"changed":false},[],"The audio request is invalid"],["scene_anim_audio",0,[13,2,0,0,0,0,0],{"items":1,"timeline":[4],
+"cameras":[3],"audio":[10],"busy":true,"clock":15457.45,"position":1.75,"changed":false},[],"not handled"],["scene_anim_audio",0,[1,1.00004,0,0,0,0,0]
+,{"items":1,"timeline":[4],"cameras":[3],"audio":[10,11],"clock":15457.7,"position":1.75},[["audio",["add_marker"],[1.00004]],["record",["scene","-"],
+[]],["message",["Marker M1 at 1.00 s."],[]],["publish",[],[]]],""]],[["scene_anim_audio",0,[13,1,0,0,0,0,0],{"items":3,"timeline":[0],"cameras":[1],
+"audio":[12,13],"selected":2,"clock":15459.2,"position":1.75},[["audio",["bus_solo","Voice"],[]],["record",["scene","-"],[]],["message",[
+"Soloing Voice bus."],[]],["publish",[],[]],["player_mute",[],[0]]],""],["scene_anim_audio",0,[4,0,0,0,0,0,0],{"items":3,"timeline":[0],"cameras":[1],
+"audio":[13],"selected":2,"clock":15459.45,"position":1.75,"changed":false},[["job",["beats","C:/music/song.wav"],[]]],""],["scene_anim_audio",0,[12,1
+,0,0,0,0,0],{"items":3,"timeline":[0],"cameras":[1],"audio":[13,14],"selected":2,"clock":15459.7},[["audio",["bus_mute","Voice"],[]],["record",[
+"scene","-"],[]],["message",["Voice bus muted."],[]],["publish",[],[]],["player_mute",[],[1]]],""],["scene_anim_audio",0,[1,2.5,0,0,0,0,0],{"items":3,
+"timeline":[0],"cameras":[1],"audio":[14,15],"selected":2,"clock":15459.95,"position":1.75},[["audio",["add_marker"],[2.5]],["record",["scene","-"],
+[]],["message",["Marker M1 at 2.50 s."],[]],["publish",[],[]]],""],["scene_anim_audio",0,[7,0,0,0,0,0,0],{"items":3,"timeline":[0],"cameras":[1],
+"audio":[15,16],"selected":2,"images":false,"clock":15462.95,"path":true},[["audio",["export"],[]],["record",["scene","-"],[]],["message",[
+"Anim audio will be added to MP4 exports."],[]],["publish",[],[]]],""],["scene_anim_audio",0,[5],{"items":3,"timeline":[0],"cameras":[1],"audio":[16],
+"selected":2,"clock":15465.95,"position":1.75,"changed":false},[],"Scene sandbox value is missing"],["scene_anim_audio",0,[21,1,0,0,0,0,0],{"items":3,
+"timeline":[0],"cameras":[1],"audio":[16],"selected":2,"clock":15467.45,"changed":false},[["publish",[],[]]],""],["!beats",0,[90.5],{"items":3,
+"timeline":[0],"cameras":[1],"audio":[16],"selected":2,"clock":15467.7},[["audio",["beats"],[90.5]],["record",["scene","-"],[]],["message",[
+"Detected 0 beats at 90 BPM."],[]],["publish",[],[]]],""]],[["scene_anim_audio",0,[5,-6,0,0,0,0,0],{"items":1,"timeline":[0],"cameras":[1],"audio":[17
+,18],"selected":0,"capture":"F6","clock":15469.2},[["audio",["gain"],[-6]],["record",["scene","queue:d"],[]],["message",["Audio gain -6.0 dB."],[]],[
+"publish",[],[]],["player_gain",[],[-6]]],"",["queue:o","queue:d"]],["scene_open_face_capture",0,[0,0,0,0,0,0,0],{"items":1,"timeline":[0],"cameras"
+:[1],"audio":[18],"selected":0,"capture":"F6","clock":15472.2,"position":1.75,"changed":false},[["face_capture",[],[]],["message",[
+"Opening Face Capture on the desktop."],[]],["publish",[],[]]],""],["scene_anim_audio",0,[21,1,2.34567,0,0,0,0],{"items":1,"timeline":[0],"cameras"
+:[1],"audio":[18],"selected":0,"images":false,"capture":"F6","clock":15475.2,"position":1.75,"changed":false},[["publish",[],[]]],""],[
+"scene_anim_audio",0,[21,1,9000,0,0,0,0],{"items":1,"timeline":[0],"cameras":[1],"audio":[18],"selected":0,"capture":"F6","clock":15475.45,"position"
+:1.75,"changed":false},[],"Clip start time is out of range"],["scene_anim_audio",0,[1,2.5,0,0,0,0,0],{"items":1,"timeline":[0],"cameras":[1],"audio"
+:[18,19],"selected":0,"capture":"F6","clock":15478.45},[["audio",["add_marker"],[2.5]],["record",["scene","queue:o"],[]],["message",[
+"Marker M1 at 2.50 s."],[]],["publish",[],[]]],""],["scene_anim_audio",0,[3,0,0,0,0,0,0],{"items":1,"timeline":[0],"cameras":[1],"audio":[19,20],
+"selected":0,"capture":"F6","clock":15478.7},[["audio",["snap"],[]],["record",["scene","queue:o"],[]],["message",["Snap to beats on."],[]],["publish",
+[],[]]],""]],[["scene_anim_audio",0,[21,1,0,0,0,0,0],{"items":1,"timeline":[0],"cameras":[1],"audio":[21],"images":false,"clock":15496.85,"changed"
+:false},[["publish",[],[]]],""],["scene_anim_audio",0,[21,1,9000,0,0,0,0],{"items":1,"timeline":[0],"cameras":[1],"audio":[21],"clock":15497.1,
+"position":1.75,"changed":false},[],"Clip start time is out of range"],["scene_anim_audio",0,[2,0,0,0,0,0,0],{"items":1,"timeline":[0],"cameras":[1],
+"audio":[21],"clock":15498.6,"changed":false},[],"That marker is no longer on the timeline"],["scene_anim_audio",0,[5,-6,0,0,0,0,0],{"items":1,
+"timeline":[0],"cameras":[1],"audio":[21,22],"clock":15500.1,"position":1.75},[["audio",["gain"],[-6]],["record",["scene","anim_audio:gain"],[]],[
+"message",["Audio gain -6.0 dB."],[]],["publish",[],[]],["player_gain",[],[-6]]],""],["scene_anim_audio",0,[17,-1,0,2,0,0,0],{"items":1,"timeline":[0]
+,"cameras":[1],"audio":[22],"clock":15500.35,"position":1.75,"changed":false},[],"Invalid sound drop payload"],["scene_anim_audio",0,[1,4200,0,0,0,0,
+0],{"items":1,"timeline":[0],"cameras":[1],"audio":[22,23],"clock":15503.35},[["audio",["add_marker"],[4200]],["record",["scene","-"],[]],["message",[
+"Marker M1 at 4200.00 s."],[]],["publish",[],[]]],""],["scene_anim_audio",0,[16,0,0,0,0,0,0],{"items":1,"timeline":[0],"cameras":[1],"audio":[23],
+"clock":15504.85,"changed":false},[["job",["scan"],[]]],""],["scene_anim_audio",0,[11,0,1886351940,0,0,0,0],{"items":1,"timeline":[0],"cameras":[1],
+"audio":[23,24],"clock":15505.1},[["audio",["rename_marker","Drop"],[0]],["record",["scene","-"],[]],["message",["Renamed marker to Drop."],[]],[
+"publish",[],[]]],""]],[["scene_anim_audio",0,[17,1,0,1,0,0,0],{"items":1,"timeline":[0],"cameras":[1],"audio":[0],"selected":1,"images":false,"clock"
+:15506.6,"changed":false},[["job",["sound"],[1,0,1,0]]],""],["!sound",0,[],{"items":1,"timeline":[0],"cameras":[1],"audio":[0,25],"selected":1,"clock"
+:15508.1,"sounds":[["shot_big","",0,"wav/e6f0450a.wav",0.02,"SFX"]]},[["audio",["add_sounds","wav/e6f0450a.wav","shot_big","Voice"],[0,0.02]],[
+"record",["scene","-"],[]],["message",["Added shot_big to Voice at 0.00 s."],[]],["publish",[],[]]],""],["scene_open_face_capture",1,[0,1,0,0,0,0,0],{
+"items":1,"timeline":[0],"cameras":[1],"audio":[25],"selected":1,"images":false,"clock":15509.6,"changed":false},[],
+"The Face Capture request is invalid"],["scene_anim_audio",0,[9,0,2,1,1.04,0,0],{"items":1,"timeline":[0],"cameras":[1],"audio":[25],"selected":1,
+"clock":15509.85,"position":1.75,"changed":false},[["stop",[],[]]],""],["scene_anim_audio",0,[11,0,729128675779,0,0,0,0],{"items":1,"timeline":[0],
+"cameras":[1],"audio":[25],"selected":1,"busy":true,"clock":15510.1,"changed":false},[],"not handled"],["scene_anim_audio",0,[8,0,0,0,0,0,0],{"items"
+:1,"timeline":[0],"cameras":[1],"audio":[25],"selected":1,"busy":true,"clock":15511.6,"changed":false},[],"not handled"],["scene_anim_audio",0.5,[3,0,
+0,0,0,0,0],{"items":1,"timeline":[0],"cameras":[1],"audio":[25],"selected":1,"clock":15514.6,"changed":false},[],"The audio request is invalid"],[
+"scene_anim_audio",0,[12,1,0,0,0,0,0],{"items":1,"timeline":[0],"cameras":[1],"audio":[25,26],"selected":1,"clock":15514.85,"position":1.75},[["audio"
+,["bus_mute","Voice"],[]],["record",["scene","-"],[]],["message",["Voice bus muted."],[]],["publish",[],[]]],""]],[["scene_anim_audio",0,[16,0,0,0,0,0
+,0],{"items":3,"timeline":[5],"cameras":[1],"audio":[27],"selected":1,"images":false,"clock":15516.35,"position":1.75,"changed":false},[["job",["scan"
+],[]]],""],["!scan",0,[],{"items":3,"timeline":[5],"cameras":[1],"audio":[27],"selected":1,"clock":15517.85,"position":1.75,"changed":false},[[
+"publish",[],[]]],""],["scene_anim_audio",0,[5,0,0,0,0,0,0],{"items":3,"timeline":[5],"cameras":[1],"audio":[27,28],"selected":1,"clock":15520.85},[[
+"audio",["gain"],[0]],["record",["scene","anim_audio:gain"],[]],["message",["Audio gain +0.0 dB."],[]],["publish",[],[]],["player_gain",[],[0]]],""],[
+"scene_anim_audio",0,[14,0,0,0,0,0,0],{"items":3,"timeline":[5],"cameras":[1],"audio":[28,29],"selected":1,"clock":15522.35},[["audio",["duck"],[]],[
+"record",["scene","-"],[]],["message",["Music auto-ducking enabled."],[]],["publish",[],[]]],""],["scene_anim_audio",0,[12,3,0,0,0,0,0],{"items":3,
+"timeline":[5],"cameras":[1],"audio":[29],"selected":1,"clock":15525.35,"changed":false},[],"Audio bus index is out of range"],["scene_anim_audio",0,
+[15,0,0,0,0,0,0],{"items":3,"timeline":[5],"cameras":[1],"audio":[29,30],"selected":1,"clock":15526.85,"position":1.75},[["audio",["stems"],[]],[
+"record",["scene","-"],[]],["message",["Multi-bus WAV stems will be written on export."],[]],["publish",[],[]]],""],["scene_anim_audio",0,[7,0,0,0,0,0
+,0],{"items":3,"timeline":[5],"cameras":[1],"audio":[30,31],"selected":1,"clock":15528.35},[["audio",["export"],[]],["record",["scene","-"],[]],[
+"message",["Anim audio will be added to MP4 exports."],[]],["publish",[],[]]],""],["scene_anim_audio",0,[20,1,0,0,0,0,0],{"items":3,"timeline":[5],
+"cameras":[1],"audio":[31],"selected":1,"clock":15531.35,"changed":false},[["publish",[],[]]],""]],[["scene_anim_audio",0,[2,0,0,0,0,0,0],{"items":1,
+"timeline":[0],"cameras":[1],"audio":[-1],"clock":15555.6,"changed":false},[],"That marker is no longer on the timeline"],["scene_anim_audio",0,[1,
+1.00004,0,0,0,0,0],{"items":1,"timeline":[0],"cameras":[1],"audio":[-1,32],"clock":15558.6,"position":1.75},[["audio",["add_marker"],[1.00004]],[
+"record",["scene","-"],[]],["message",["Marker M1 at 1.00 s."],[]],["publish",[],[]]],""],["scene_anim_audio",0,[1],{"items":1,"timeline":[0],
+"cameras":[1],"audio":[32],"clock":15558.85,"changed":false},[],"Scene sandbox value is missing"],["scene_anim_audio",0,[9,1,-1,0,0,0,0],{"items":1,
+"timeline":[0],"cameras":[1],"audio":[32],"clock":15559.1,"changed":false},[["stop",[],[]]],""],["scene_anim_audio",0,[19,-1,-1,0,0,0,0],{"items":1,
+"timeline":[0],"cameras":[1],"audio":[32],"clock":15560.6,"changed":false},[["stop_audition",[],[]],["audition",[""],[0,0,1]],["publish",[],[]]],""],[
+"scene_anim_audio",0,[14,0,0,0,0,0,0],{"items":1,"timeline":[0],"cameras":[1],"audio":[32,33],"clock":15563.6,"position":1.75},[["audio",["duck"],[]],
+["record",["scene","-"],[]],["message",["Music auto-ducking enabled."],[]],["publish",[],[]],["stop",[],[]]],""],["scene_anim_audio",0,[18,-1,0,0,0,0,
+2],{"items":1,"timeline":[0],"cameras":[1],"audio":[33],"clock":15563.85,"position":1.75,"changed":false},[],"Invalid conversation drop payload"],[
+"scene_anim_audio",0,[5,-6,0,0,0,0,0],{"items":1,"timeline":[0],"cameras":[1],"audio":[33],"clock":15565.35,"changed":false},[],
+"Import audio on the Anim timeline first"]],[["scene_anim_audio",99,[6,0,0,0,0,0,0],{"items":3,"timeline":[0],"cameras":[1],"audio":[28],"selected":0,
+"capture":"F6","clock":15565.6,"position":1.75,"changed":false},[],"The audio request is invalid",["queue:o","queue:d"]],["scene_open_face_capture",1,
+[0,1,0,0,0,0,0],{"items":3,"timeline":[0],"cameras":[1],"audio":[28],"selected":0,"busy":true,"capture":"F6","clock":15568.6,"changed":false},[],
+"not handled"],["scene_anim_audio",0,[9,1,-1,0,0,0,0],{"items":3,"timeline":[0],"cameras":[1],"audio":[28],"selected":0,"capture":"F6","clock"
+:15568.85,"changed":false},[["job",["file","C:/music/song.wav"],[]]],""],["scene_anim_audio",0,[17,2,0,0,0,0,0],{"items":3,"timeline":[0],"cameras"
+:[1],"audio":[28],"selected":0,"images":false,"capture":"F6","clock":15570.35,"changed":false},[["job",["sound"],[2,0,0,0]]],""],["!sound",1,[],{
+"items":3,"timeline":[0],"cameras":[1],"audio":[28,34],"selected":0,"capture":"F6","clock":15570.6,"sounds":[["lash hi","Lash",12,"wav/2016e556.wav",3
+,"Voice"]]},[["audio",["add_sounds","wav/2016e556.wav","Lash 12","Voice"],[0,3]],["record",["scene","queue:o"],[]],["message",[
+"Added Lash 12 to Voice at 0.00 s."],[]],["publish",[],[]],["job",["mix","mix:9982941b"],[]]],""],["scene_anim_audio",0,[5,0,0,0,0,0,0],{"items":3,
+"timeline":[0],"cameras":[1],"audio":[34],"selected":0,"capture":"F6","clock":15570.85,"changed":false},[["audio",["gain"],[0]],["publish",[],[]]],""
+]],[["scene_anim_audio",0,[0,0,0,0,0,0,0],{"items":3,"timeline":[0],"cameras":[1],"audio":[0],"selected":0,"clock":15592.6,"changed":false},[[
+"choose_audio",[],[]],["message",["Choose an audio file for the Anim timeline."],[]],["publish",[],[]]],"",["queue:1"]],["scene_anim_audio",0,[13,1,0,
+0,0,0,0],{"items":3,"timeline":[0],"cameras":[1],"audio":[0,35],"selected":0,"clock":15595.6},[["audio",["bus_solo","Voice"],[]],["record",["scene",
+"queue:1"],[]],["message",["Soloing Voice bus."],[]],["publish",[],[]],["player_mute",[],[1]]],""],["scene_anim_audio",0,[3,0,0,0,0,0,0],{"items":3,
+"timeline":[0],"cameras":[1],"audio":[35,36],"selected":0,"images":false,"clock":15598.6},[["audio",["snap"],[]],["record",["scene","queue:1"],[]],[
+"message",["Snap to beats on."],[]],["publish",[],[]]],""],["scene_anim_audio",0,[14,1,0,0,0,0,0],{"items":3,"timeline":[0],"cameras":[1],"audio":[36,
+37],"selected":0,"clock":15601.6},[["audio",["duck_step"],[]],["record",["scene","queue:1"],[]],["message",["Music auto-duck set to -18 dB."],[]],[
+"publish",[],[]]],""],["scene_anim_audio",0,[5,-6,0,0,0,0,0],{"items":3,"timeline":[0],"cameras":[1],"audio":[37,38],"selected":0,"clock":15604.6},[[
+"audio",["gain"],[-6]],["record",["scene","queue:1"],[]],["message",["Audio gain -6.0 dB."],[]],["publish",[],[]],["player_gain",[],[-6]]],""],[
+"scene_open_face_capture",1,[0,0,0,0,0,0,0],{"items":3,"timeline":[0],"cameras":[1],"audio":[38],"selected":0,"clock":15604.85,"changed":false},[],
+"The Face Capture request is invalid"],["scene_anim_audio",0,[12,2,0,0,0,0,0],{"items":3,"timeline":[0],"cameras":[1],"audio":[38],"selected":0,
+"clock":15606.35},[["audio",["bus_mute","SFX"],[]],["record",["scene","queue:1"],[]],["message",["SFX bus muted."],[]],["publish",[],[]],[
+"player_mute",[],[1]]],""]],[["scene_anim_audio",0,[4,0,0,0,0,0,0],{"items":3,"timeline":[2],"cameras":[1],"audio":[0],"selected":0,"clock":15645.95,
+"changed":false},[["job",["beats","C:/music/song.wav"],[]]],"",["queue:o","queue:d"]],["scene_anim_audio",0,[19,1,-1,0,0,0,0],{"items":3,"timeline"
+:[2],"cameras":[1],"audio":[0],"selected":0,"clock":15648.95,"changed":false},[["stop_audition",[],[]],["job",["audition","sound"],[1]]],""],["!beats"
+,0,[0,1],{"items":3,"timeline":[2],"cameras":[1],"audio":[0],"selected":0,"clock":15650.45},[["audio",["beats"],[0,1]],["record",["scene","queue:o"],
+[]],["message",["Detected 1 beat."],[]],["publish",[],[]]],""],["scene_anim_audio",0,[11,0,112585661964897,119208602593383,125831543221869,
+132454483850355,0],{"items":3,"timeline":[2],"cameras":[1],"audio":[0],"selected":0,"clock":15650.7,"changed":false},[],
+"That marker is no longer on the timeline"],["!audition",1,[],{"items":3,"timeline":[2],"cameras":[1],"audio":[0],"selected":0,"clock":15652.2,
+"sounds":[["shot_big","",0,"wav/e6f0450a.wav",0.02,"SFX"]],"changed":false},[["audition",["shot_big"],[1,0.02,1]],["publish",[],[]],["audition",[""],
+[0,0,2]],["publish",[],[]]],""],["scene_anim_audio",0,[20,1,0,0,0,0,0],{"items":3,"timeline":[2],"cameras":[1],"audio":[0],"selected":0,"clock"
+:15652.75,"changed":false},[["publish",[],[]]],""],["scene_anim_audio",0,[9,0,-1,1,3,0,0],{"items":3,"timeline":[2],"cameras":[1],"audio":[0],
+"selected":0,"images":false,"clock":15654.25,"changed":false},[["stop",[],[]]],""],["scene_anim_audio",-1,[17,0,0,1,0,0,0],{"items":3,"timeline":[2],
+"cameras":[1],"audio":[0],"selected":0,"clock":15654.5,"position":1.75,"changed":false},[],"The audio request is invalid"]],[["scene_anim_audio",0,[1,
+5000,0,0,0,0,0],{"items":3,"timeline":[0],"cameras":[1],"audio":[-1],"selected":2,"capture":"F6","clock":15726.3,"changed":false},[],
+"The marker time is out of range",["queue:1"]],["scene_anim_audio",0,[16,0,0,0,0,0,0],{"items":3,"timeline":[0],"cameras":[1],"audio":[-1],"selected"
+:2,"images":false,"capture":"F6","clock":15729.3,"changed":false},[["job",["scan"],[]]],""],["!scan",0,[],{"items":3,"timeline":[0],"cameras":[1],
+"audio":[-1],"selected":2,"capture":"F6","clock":15729.55,"changed":false},[["publish",[],[]]],""],["scene_anim_audio",0,[5,99,0,0,0,0,0],{"items":3,
+"timeline":[0],"cameras":[1],"audio":[-1],"selected":2,"capture":"F6","clock":15729.8,"position":1.75,"changed":false},[],
+"Import audio on the Anim timeline first"],["scene_anim_audio",0,[4,0,0,0,0,0,0],{"items":3,"timeline":[0],"cameras":[1],"audio":[-1],"selected":2,
+"capture":"F6","clock":15730.05,"changed":false},[["message",["Import audio on the Anim timeline first."],[]],["publish",[],[]]],""],[
+"scene_anim_audio",0,[10,0,3,0,0,0,0],{"items":3,"timeline":[0],"cameras":[1],"audio":[-1],"selected":2,"capture":"F6","clock":15731.55,"position"
+:1.75,"changed":false},[],"That marker is no longer on the timeline"],["scene_anim_audio",0,[3,0,0,0,0,0,0],{"items":3,"timeline":[0],"cameras":[1],
+"audio":[-1],"selected":2,"capture":"F6","clock":15731.8,"changed":false},[["audio",["snap"],[]],["publish",[],[]]],""]],[["scene_anim_audio",0,[19,1,
+-1,0,0,0,0],{"items":2,"timeline":[0],"cameras":[1],"audio":[12],"images":false,"clock":15735.05,"changed":false},[["stop_audition",[],[]],["job",[
+"audition","sound"],[1]]],""],["scene_anim_audio",0,[12,0,0,0,0,0,0],{"items":2,"timeline":[0],"cameras":[1],"audio":[12,39],"clock":15735.3},[[
+"audio",["bus_mute","Music"],[]],["record",["scene","-"],[]],["message",["Music bus muted."],[]],["publish",[],[]],["player_mute",[],[0]]],""]],[[
+"scene_anim_audio",0,[7,0,0,0,0,0,0],{"items":4,"timeline":[6],"cameras":[1],"audio":[-1],"selected":0,"images":false,"clock":15796.95,"changed"
+:false},[],"Import audio on the Anim timeline first"],["scene_anim_audio",0,[0,0,0,0,0,0,0],{"items":4,"timeline":[6],"cameras":[1],"audio":[-1],
+"selected":0,"clock":15798.45,"position":1.75,"changed":false},[["choose_audio",[],[]],["message",["Choose an audio file for the Anim timeline."],[]],
+["publish",[],[]]],""],["scene_anim_audio",0,[18,1,1.5,0,0,0,0],{"items":4,"timeline":[6],"cameras":[1],"audio":[-1],"selected":0,"clock":15801.45,
+"changed":false},[["job",["conversation"],[1,1.5,0,0]]],""],["!talk",0,[],{"items":4,"timeline":[6],"cameras":[1],"audio":[-1],"selected":0,"clock"
+:15804.45,"title":"Alone","reason":"Cannot decode","sounds":[["bebop hello","Bebop",3,"wav/c13a1f47.wav",1.23456,"Voice"]],"changed":false},[[
+"message",["Could not add conversation: Cannot decode"],[]],["publish",[],[]]],""],["scene_anim_audio",0,[11,0,729128675779,0,0,0,0],{"items":4,
+"timeline":[6],"cameras":[1],"audio":[-1],"selected":0,"clock":15807.45,"changed":false},[],"That marker is no longer on the timeline"],[
+"scene_anim_audio",0,[9,1,-1,1,1.04,0,0],{"items":4,"timeline":[6],"cameras":[1],"audio":[-1],"selected":0,"clock":15807.7,"position":1.75,"changed"
+:false},[["stop",[],[]]],""],["scene_anim_audio",0,[21,1,0,0,0,0,1],{"items":4,"timeline":[6],"cameras":[1],"audio":[-1],"selected":0,"clock":15809.2,
+"position":1.75,"changed":false},[["publish",[],[]]],""],["scene_anim_audio",0.5,[4,0,0,0,0,0,0],{"items":4,"timeline":[6],"cameras":[1],"audio":[-1],
+"selected":0,"clock":15810.7,"changed":false},[],"The audio request is invalid"]],[["scene_anim_audio",0,[14,1,0,0,0,0,0],{"items":1,"timeline":[0],
+"cameras":[0],"audio":[-1],"selected":1,"clock":15813.7,"position":1.75,"changed":false},[["audio",["duck_step"],[]],["publish",[],[]]],"",["queue:o",
+"queue:d"]],["scene_anim_audio",0.5,[3,0,0,0,0,0,0],{"items":1,"timeline":[0],"cameras":[0],"audio":[-1],"selected":1,"clock":15816.7,"position":1.75,
+"changed":false},[],"The audio request is invalid"],["scene_anim_audio",0,[13,2,0,0,0,0,0],{"items":1,"timeline":[0],"cameras":[0],"audio":[-1],
+"selected":1,"clock":15816.95,"position":1.75,"changed":false},[["audio",["bus_solo","SFX"],[]],["publish",[],[]]],""]],[["scene_anim_audio",0,[9,1,-1
+,1,3,0,0],{"items":2,"timeline":[7],"cameras":[1],"audio":[-1],"selected":1,"clock":15856.75,"position":1.75,"changed":false},[["stop",[],[]]],""],[
+"scene_anim_audio",0,[15,0,0,0,0,0,2],{"items":2,"timeline":[7],"cameras":[1],"audio":[-1],"selected":1,"clock":15857,"position":1.75,"changed":false}
+,[["audio",["stems"],[]],["publish",[],[]]],""],["scene_anim_audio",0,[1,2.5,0,0,0,0,0],{"items":2,"timeline":[7],"cameras":[1],"audio":[-1,40],
+"selected":1,"clock":15860},[["audio",["add_marker"],[2.5]],["record",["scene","-"],[]],["message",["Marker M1 at 2.50 s."],[]],["publish",[],[]],[
+"stop",[],[]]],""],["scene_open_face_capture",0,[0,0,0,0,0,0,0],{"items":2,"timeline":[7],"cameras":[1],"audio":[40],"selected":1,"clock":15863,
+"changed":false},[["face_capture",[],[]],["message",["Opening Face Capture on the desktop."],[]],["publish",[],[]]],""],["scene_anim_audio",0,[11,0,0,
+0,0,0,0],{"items":2,"timeline":[7],"cameras":[1],"audio":[40],"selected":1,"clock":15863.25,"position":1.75,"changed":false},[["publish",[],[]]],""]],
+[["scene_anim_audio",0,[0,0,0,0,0,0,0],{"items":3,"timeline":[8],"cameras":[3],"audio":[28],"selected":1,"clock":15870.9,"changed":false},[[
+"choose_audio",[],[]],["message",["Choose an audio file for the Anim timeline."],[]],["publish",[],[]]],""],["scene_anim_audio",0,[1,1.00004,0,0,0,0,
+0],{"items":3,"timeline":[8],"cameras":[3],"audio":[28,41],"selected":1,"clock":15872.4},[["audio",["add_marker"],[1.00004]],["record",["scene","-"],
+[]],["message",["Marker M1 at 1.00 s."],[]],["publish",[],[]]],""],["scene_anim_audio",0,[11,0,543778848,0,0,0,0],{"items":3,"timeline":[8],"cameras"
+:[3],"audio":[41,42],"selected":1,"clock":15872.65},[["audio",["rename_marker","hi"],[0]],["record",["scene","-"],[]],["message",[
+"Renamed marker to hi."],[]],["publish",[],[]]],""],["scene_anim_audio",0,[18,1,0,1000000000,0,0,0],{"items":3,"timeline":[8],"cameras":[3],"audio"
+:[42],"selected":1,"clock":15875.65,"changed":false},[["job",["conversation"],[1,0,0,5]]],""],["!talk",0,[],{"items":3,"timeline":[8],"cameras":[3],
+"audio":[42,43],"selected":1,"clock":15877.15,"title":"Alone","sounds":[["bebop hello","Bebop",3,"wav/c13a1f47.wav",1.23456,"Voice"]]},[["audio",[
+"add_sounds","wav/c13a1f47.wav","Bebop 03","Voice"],[0,1.2346]],["record",["scene","-"],[]],["message",["Added Alone (1 turns) to Voice at 0.00 s."],
+[]],["publish",[],[]]],""],["scene_anim_audio",0,[4,0,0,0,0,0,0],{"items":3,"timeline":[8],"cameras":[3],"audio":[43],"selected":1,"images":false,
+"clock":15877.4,"changed":false},[["job",["beats","C:/music/song.wav"],[]]],""],["!beats",1,[128.4,0.25,0.75],{"items":3,"timeline":[8],"cameras":[3],
+"audio":[43],"selected":1,"clock":15877.65},[["audio",["beats"],[128.4,0.25,0.75]],["record",["scene","-"],[]],["message",[
+"Detected 2 beats at 128 BPM."],[]],["publish",[],[]]],""],["scene_anim_audio",0,[10,0,3,0,0,0,0],{"items":3,"timeline":[8],"cameras":[3],"audio":[43,
+44],"selected":1,"clock":15879.15},[["audio",["move_marker"],[0,3]],["record",["scene","-"],[]],["message",["Moved marker hi to 3.00 s."],[]],[
+"publish",[],[]]],""]],[["scene_anim_audio",0,[],{"items":1,"timeline":[0],"cameras":[1],"audio":[-1],"clock":15917.4,"position":1.75,"changed":false}
+,[],"Scene sandbox value is missing"],["scene_anim_audio",0,[9,1,-1,0,0,0,0],{"items":1,"timeline":[0],"cameras":[1],"audio":[-1],"clock":15918.9,
+"position":1.75,"changed":false},[["stop",[],[]]],""],["scene_anim_audio",0,[12,2,0,0,0,0,0],{"items":1,"timeline":[0],"cameras":[1],"audio":[-1],
+"clock":15921.9,"position":1.75,"changed":false},[["audio",["bus_mute","SFX"],[]],["publish",[],[]]],""],["scene_anim_audio",0,[9,1,0,1,1.04,0,0],{
+"items":1,"timeline":[0],"cameras":[1],"audio":[-1],"images":false,"clock":15922.15,"changed":false},[["stop",[],[]]],""],["scene_anim_audio",0,[13,1,
+0,0,0,0,0],{"items":1,"timeline":[0],"cameras":[1],"audio":[-1],"images":false,"clock":15923.65,"changed":false},[["audio",["bus_solo","Voice"],[]],[
+"publish",[],[]]],""],["scene_anim_audio",0,[12,0,0,0,0,0,0],{"items":1,"timeline":[0],"cameras":[1],"audio":[-1],"images":false,"clock":15925.15,
+"position":1.75,"changed":false},[["audio",["bus_mute","Music"],[]],["publish",[],[]]],""],["scene_anim_audio",0,[18,9,0,0.25,0,0,0],{"items":1,
+"timeline":[0],"cameras":[1],"audio":[-1],"busy":true,"clock":15928.15,"position":1.75,"changed":false},[],"not handled"],["scene_anim_audio",0,[14,1,
+0,0,0,0,0],{"items":1,"timeline":[0],"cameras":[1],"audio":[-1],"busy":true,"clock":15929.65,"changed":false},[],"not handled"]],[["scene_anim_audio",
+0,[9,1,0,1,3,0,0],{"items":4,"timeline":[5],"cameras":[1],"audio":[21],"selected":2,"capture":"F6","clock":15939.4,"changed":false},[["job",["file",
+"C:/music/song.wav"],[]]],""],["!load",0,[0],{"items":4,"timeline":[5],"cameras":[1],"audio":[21],"selected":2,"capture":"F6","clock":15939.65,
+"next_loaded":"C:/music/song.wav","changed":false},[["use_sound",["C:/music/song.wav"],[]],["publish",[],[]],["play",[],[0,0.75,0,0,1,3]]],""],[
+"scene_anim_audio",0,[11,0,112585661964897,119208602593383,125831543221869,132454483850355,0],{"items":4,"timeline":[5],"cameras":[1],"audio":[21],
+"selected":2,"capture":"F6","clock":15939.9,"loaded":"C:/music/song.wav","changed":false},[],"That marker is no longer on the timeline"],[
+"scene_anim_audio",0,[1,2.5,0,0,0,0,0],{"items":4,"timeline":[5],"cameras":[1],"audio":[21,45],"selected":2,"capture":"F6","clock":15941.4,"loaded":
+"C:/music/song.wav"},[["audio",["add_marker"],[2.5]],["record",["scene","-"],[]],["message",["Marker M1 at 2.50 s."],[]],["publish",[],[]],["play",[],
+[2,0.75,0,0,1,3]]],""],["scene_anim_audio",0,[18,-1,0,0.25,0,0,0],{"items":4,"timeline":[5],"cameras":[1],"audio":[45],"selected":2,"capture":"F6",
+"clock":15944.4,"loaded":"C:/music/song.wav","changed":false},[],"Invalid conversation drop payload"],["scene_anim_audio",0,[18,-1,0,0,0,0,0],{"items"
+:4,"timeline":[5],"cameras":[1],"audio":[45],"selected":2,"capture":"F6","clock":15945.9,"loaded":"C:/music/song.wav","changed":false},[],
+"Invalid conversation drop payload"],["scene_anim_audio",0,[2,0,0,0,0,0,0],{"items":4,"timeline":[5],"cameras":[1],"audio":[45,21],"selected":2,
+"capture":"F6","clock":15946.15,"loaded":"C:/music/song.wav"},[["audio",["remove_marker"],[0]],["record",["scene","-"],[]],["message",[
+"Removed marker M1."],[]],["publish",[],[]],["play",[],[2.75,0.75,0,0,1,3]]],""]],[["scene_anim_audio",0,[16,0,0,0,0,0,1],{"items":1,"timeline":[0],
+"cameras":[1],"audio":[27],"selected":1,"busy":true,"clock":15981.4,"position":1.75,"changed":false},[],"not handled"],["scene_anim_audio",0,[0,0,0,0,
+0,0,0],{"items":1,"timeline":[0],"cameras":[1],"audio":[27],"selected":1,"clock":15984.4,"changed":false},[["choose_audio",[],[]],["message",[
+"Choose an audio file for the Anim timeline."],[]],["publish",[],[]]],""],["scene_anim_audio",0,[13,0,0,0,0,0,0],{"items":1,"timeline":[0],"cameras"
+:[1],"audio":[27,46],"selected":1,"clock":15985.9},[["audio",["bus_solo","Music"],[]],["record",["scene","-"],[]],["message",["Soloing Music bus."],
+[]],["publish",[],[]],["player_mute",[],[0]]],""],["scene_anim_audio",0,[3,0,0,0,0,0,0],{"items":1,"timeline":[0],"cameras":[1],"audio":[46],
+"selected":1,"busy":true,"clock":15988.9,"changed":false},[],"not handled"]],[["scene_anim_audio",0,[17,1,2.71828,2,0,0,0],{"items":5,"timeline":[0],
+"cameras":[0],"audio":[-1],"selected":1,"clock":15998.4,"changed":false},[["job",["sound"],[1,2.71828,2,0]]],""],["scene_anim_audio",1000000000000,[11
+,0,0,0,0,0,0],{"items":5,"timeline":[0],"cameras":[0],"audio":[-1],"selected":1,"clock":15999.9,"changed":false},[],"The audio request is invalid"],[
+"scene_anim_audio",0,[10,0,0,0,0,0,0],{"items":5,"timeline":[0],"cameras":[0],"audio":[-1],"selected":1,"clock":16001.4,"position":1.75,"changed"
+:false},[],"That marker is no longer on the timeline"],["!sound",0,[],{"items":5,"timeline":[0],"cameras":[0],"audio":[-1],"selected":1,"clock"
+:16002.9,"position":1.75,"reason":"Cannot decode","sounds":[["shot_big","",0,"wav/e6f0450a.wav",0.02,"SFX"]],"changed":false},[["message",[
+"Could not add sound: Cannot decode"],[]],["publish",[],[]]],""],["scene_anim_audio",0,[5,3.25,0,0,0,0,0],{"items":5,"timeline":[0],"cameras":[0],
+"audio":[-1],"selected":1,"clock":16004.4,"changed":false},[],"Import audio on the Anim timeline first"],["scene_anim_audio",0,[19,-1,0,0,0,0,0],{
+"items":5,"timeline":[0],"cameras":[0],"audio":[-1],"selected":1,"images":false,"clock":16007.4,"changed":false},[["stop_audition",[],[]],["job",[
+"audition","conversation"],[0]]],""],["scene_anim_audio",0,[16,0,0,0,0,0,0],{"items":5,"timeline":[0],"cameras":[0],"audio":[-1],"selected":1,"clock"
+:16007.65,"changed":false},[["job",["scan"],[]]],""],["scene_anim_audio",0,[16,0,0,0,0,0,0],{"items":5,"timeline":[0],"cameras":[0],"audio":[-1],
+"selected":1,"clock":16010.65,"changed":false},[],""]],[["scene_anim_audio",0,[9,0,-1,1,1.04,0,0],{"items":0,"timeline":[0],"cameras":[1],"audio":[47]
+,"selected":1,"capture":"F6","clock":16012.15,"changed":false},[["stop",[],[]]],""],["scene_anim_audio",0,[9,1,0,0,0,0,0],{"items":0,"timeline":[0],
+"cameras":[1],"audio":[47],"selected":1,"capture":"F6","clock":16012.4,"changed":false},[["job",["file","C:/music/song.wav"],[]]],""],["!load",0,[0],{
+"items":0,"timeline":[0],"cameras":[1],"audio":[47],"selected":1,"capture":"F6","clock":16013.9,"next_loaded":"C:/music/song.wav","changed":false},[[
+"use_sound",["C:/music/song.wav"],[]],["publish",[],[]],["play",[],[0,0.75,-3.5,0]]],""],["scene_anim_audio",0,[12,0,0,0,0,0,0],{"items":0,"timeline"
+:[0],"cameras":[1],"audio":[47,48],"selected":1,"capture":"F6","clock":16016.9,"loaded":"C:/music/song.wav","path":true},[["audio",["bus_mute","Music"
+],[]],["record",["scene","-"],[]],["message",["Music bus muted."],[]],["publish",[],[]],["play",[],[4.5,0.75,-3.5,0]],["player_mute",[],[0]]],""],[
+"scene_anim_audio",0,[4,0,0,0,0,0,0],{"items":0,"timeline":[0],"cameras":[1],"audio":[48],"selected":1,"capture":"F6","clock":16017.15,"loaded":
+"C:/music/song.wav","position":1.75,"changed":false,"path":true},[["job",["beats","C:/music/song.wav"],[]]],""],["scene_anim_audio",0,[13,2,0,0,0,0,0]
+,{"items":0,"timeline":[0],"cameras":[1],"audio":[48,49],"selected":1,"capture":"F6","clock":16020.15,"loaded":"C:/music/song.wav"},[["audio",[
+"bus_solo","SFX"],[]],["record",["scene","-"],[]],["message",["Soloing SFX bus."],[]],["publish",[],[]],["play",[],[7.75,0.75,-3.5,1]],["player_mute",
+[],[1]]],""],["!beats",1,[0,1],{"items":0,"timeline":[0],"cameras":[1],"audio":[49],"selected":1,"capture":"F6","clock":16021.65,"loaded":
+"C:/music/song.wav"},[["audio",["beats"],[0,1]],["record",["scene","-"],[]],["message",["Detected 1 beat."],[]],["publish",[],[]],["play",[],[9.25,
+0.75,-3.5,1]]],""]],[["scene_anim_audio",0.5,[9,0,5.5,1,3,0,0],{"items":3,"timeline":[9],"cameras":[1],"audio":[-1],"selected":1,"images":false,
+"clock":16022.15,"position":1.75,"changed":false},[],"The audio request is invalid"],["scene_anim_audio",-1,[12,2,0,0,0,0,0],{"items":3,"timeline":[9]
+,"cameras":[1],"audio":[-1],"selected":1,"clock":16022.4,"position":1.75,"changed":false},[],"The audio request is invalid"],["scene_anim_audio",0,[21
+,1,9000,0,0,0,0],{"items":3,"timeline":[9],"cameras":[1],"audio":[-1],"selected":1,"clock":16023.9,"changed":false},[],
+"Clip start time is out of range"],["scene_anim_audio",0,[14,1000000000,0,0,0,0,0],{"items":3,"timeline":[9],"cameras":[1],"audio":[-1],"selected":1,
+"clock":16026.9,"changed":false},[["audio",["duck"],[]],["publish",[],[]]],""],["scene_anim_audio",0,[13,1,0,0,0,0,0],{"items":3,"timeline":[9],
+"cameras":[1],"audio":[-1],"selected":1,"clock":16028.4,"changed":false},[["audio",["bus_solo","Voice"],[]],["publish",[],[]]],""],["scene_anim_audio"
+,0,[5,3.25,0,0,0,0,0],{"items":3,"timeline":[9],"cameras":[1],"audio":[-1],"selected":1,"clock":16028.65,"changed":false},[],
+"Import audio on the Anim timeline first"],["scene_anim_audio",0,[1,0,0,0,0,0.5,0],{"items":3,"timeline":[9],"cameras":[1],"audio":[-1],"selected":1,
+"busy":true,"clock":16031.65,"changed":false},[],"not handled"]],[["scene_anim_audio",99,[21,1,2.34567,0,0,0,0],{"items":1,"timeline":[0],"cameras"
+:[0],"audio":[27],"selected":0,"capture":"F6","clock":16050.55,"position":1.75,"changed":false},[],"The audio request is invalid"]],[[
+"scene_anim_audio",0,[4,0,0,0,0,0,0],{"items":3,"timeline":[0],"cameras":[1],"audio":[27],"selected":1,"clock":16063.55,"changed":false},[["job",[
+"beats","C:/music/song.wav"],[]]],""],["scene_anim_audio",0,[8,0,0,0,0,0,1],{"items":3,"timeline":[0],"cameras":[1],"audio":[27,-1],"selected":1,
+"clock":16066.55},[["stop",[],[]],["audio",["clear"],[]],["record",["scene","-"],[]],["message",["Cleared the Anim audio and its markers."],[]],[
+"publish",[],[]]],""],["scene_anim_audio",0,[13,0,0,0,0,0,0],{"items":3,"timeline":[0],"cameras":[1],"audio":[-1],"selected":1,"clock":16068.05,
+"changed":false},[["audio",["bus_solo","Music"],[]],["publish",[],[]]],""],["!beats",0,[90.5],{"items":3,"timeline":[0],"cameras":[1],"audio":[-1],
+"selected":1,"clock":16069.55,"position":1.75,"changed":false},[["publish",[],[]]],""]],[["scene_anim_audio",0,[17,2,2.71828,2,0,0,0],{"items":4,
+"timeline":[0],"cameras":[4],"audio":[21],"selected":1,"images":false,"capture":"F6","clock":16093.05,"position":1.75,"changed":false},[["job",[
+"sound"],[2,2.71828,2,0]]],""],["!sound",0,[],{"items":4,"timeline":[0],"cameras":[4],"audio":[21,50],"selected":1,"capture":"F6","clock":16094.55,
+"position":1.75,"sounds":[["lash hi","Lash",12,"wav/2016e556.wav",3,"Voice"]]},[["audio",["add_sounds","wav/2016e556.wav","Lash 12","SFX"],[2.7183,3]]
+,["record",["scene","-"],[]],["message",["Added Lash 12 to SFX at 2.72 s."],[]],["publish",[],[]]],""],["scene_anim_audio",0,[12,0,0,0,0,0,0],{"items"
+:4,"timeline":[0],"cameras":[4],"audio":[50,51],"selected":1,"capture":"F6","clock":16096.05},[["audio",["bus_mute","Music"],[]],["record",["scene",
+"-"],[]],["message",["Music bus muted."],[]],["publish",[],[]]],""],["scene_open_face_capture",0,[0,0,0,0,0,0,0],{"items":4,"timeline":[0],"cameras"
+:[4],"audio":[51],"selected":1,"capture":"F6","clock":16099.05,"changed":false},[["face_capture",[],[]],["message",[
+"Opening Face Capture on the desktop."],[]],["publish",[],[]]],""],["scene_anim_audio",0,[12,0,0,0,0,0,0],{"items":4,"timeline":[0],"cameras":[4],
+"audio":[51,50],"selected":1,"capture":"F6","clock":16102.05},[["audio",["bus_mute","Music"],[]],["record",["scene","-"],[]],["message",[
+"Music bus unmuted."],[]],["publish",[],[]]],""],["scene_anim_audio",0,[5,3.25,0,0,0,0,0],{"items":4,"timeline":[0],"cameras":[4],"audio":[50,52],
+"selected":1,"capture":"F6","clock":16105.05},[["audio",["gain"],[3.25]],["record",["scene","anim_audio:gain"],[]],["message",["Audio gain +3.2 dB."],
+[]],["publish",[],[]]],""],["scene_anim_audio",0,[9,1,-1,1,3,0,0],{"items":4,"timeline":[0],"cameras":[4],"audio":[52],"selected":1,"images":false,
+"busy":true,"capture":"F6","clock":16106.55,"changed":false},[["job",["mix","mix:861adf51"],[]]],""],["scene_anim_audio",0,[10,"nan",0,0,0,0,0],{
+"items":4,"timeline":[0],"cameras":[4],"audio":[52],"selected":1,"capture":"F6","clock":16109.55,"changed":false},[],"Scene sandbox value is invalid"
+]],[["scene_anim_audio",0,[8,0,0,0,0,0,0],{"items":1,"timeline":[0],"cameras":[0],"audio":[-1],"selected":2,"images":false,"clock":16155.2,"position"
+:1.75,"changed":false},[["publish",[],[]]],""]],[["scene_anim_audio",0,[14,0,0,0,0,0,0],{"items":1,"timeline":[0],"cameras":[1],"audio":[0,6],
+"selected":2,"capture":"F6","clock":16191.2},[["audio",["duck"],[]],["record",["scene","-"],[]],["message",["Music auto-ducking enabled."],[]],[
+"publish",[],[]]],""],["scene_anim_audio",0,[9,1,2,0,0,0,0],{"items":1,"timeline":[0],"cameras":[1],"audio":[6],"selected":2,"capture":"F6","clock"
+:16194.2,"changed":false},[["job",["file","C:/music/song.wav"],[]]],""],["scene_anim_audio",0,[14,1,0,0,0,0,0],{"items":1,"timeline":[0],"cameras":[1]
+,"audio":[6,7],"selected":2,"capture":"F6","clock":16195.7,"position":1.75},[["audio",["duck_step"],[]],["record",["scene","-"],[]],["message",[
+"Music auto-duck set to -18 dB."],[]],["publish",[],[]],["job",["file","C:/music/song.wav"],[]]],""],["scene_anim_audio",0,[13,2,0,0,0,0,0],{"items":1
+,"timeline":[0],"cameras":[1],"audio":[7,8],"selected":2,"capture":"F6","clock":16198.7},[["audio",["bus_solo","SFX"],[]],["record",["scene","-"],[]],
+["message",["Soloing SFX bus."],[]],["publish",[],[]],["job",["file","C:/music/song.wav"],[]],["player_mute",[],[1]]],""]],[["scene_anim_audio",0,[7,0
+,0,0,0,0,0],{"items":1,"timeline":[0],"cameras":[1],"audio":[28,53],"selected":0,"images":false,"clock":16407},[["audio",["export"],[]],["record",[
+"scene","-"],[]],["message",["Anim audio will be added to MP4 exports."],[]],["publish",[],[]]],""],["scene_anim_audio",99,[15,0,0,0,0,0,0],{"items":1
+,"timeline":[0],"cameras":[1],"audio":[53],"selected":0,"clock":16407.25,"changed":false},[],"The audio request is invalid"]],[["scene_anim_audio",0,
+[12,2,0,0,0,0,0],{"items":2,"timeline":[0],"cameras":[1],"audio":[54,55],"selected":1,"clock":16441.5,"position":1.75},[["audio",["bus_mute","SFX"],
+[]],["record",["scene","-"],[]],["message",["SFX bus muted."],[]],["publish",[],[]],["player_mute",[],[0]]],""],["scene_anim_audio",0,[11,0,1886351940
+,0,0,0,0],{"items":2,"timeline":[0],"cameras":[1],"audio":[55],"selected":1,"clock":16441.75,"changed":false},[],
+"That marker is no longer on the timeline"],["scene_anim_audio",0,[12,0,0,0,0,0,0],{"items":2,"timeline":[0],"cameras":[1],"audio":[55],"selected":1,
+"busy":true,"clock":16444.75,"position":1.75,"changed":false,"path":true},[],"not handled"],["scene_anim_audio",0,[19,0,-1,0,0,0,0],{"items":2,
+"timeline":[0],"cameras":[1],"audio":[55],"selected":1,"clock":16447.75,"changed":false},[["stop_audition",[],[]],["job",["audition","sound"],[0]]],""
+],["!audition",0,[],{"items":2,"timeline":[0],"cameras":[1],"audio":[55],"selected":1,"clock":16449.25,"reason":"Cannot decode","sounds":[[
+"bebop hello","Bebop",3,"wav/c13a1f47.wav",1.23456,"Voice"]],"changed":false},[["audition",[""],[0,0,1]],["publish",[],[]]],""]],[["scene_anim_audio",
+0,[14,0,0,0,0,0,0],{"items":2,"timeline":[5],"cameras":[3],"audio":[47,56],"selected":2,"images":false,"clock":16509.85},[["audio",["duck"],[]],[
+"record",["scene","queue:o"],[]],["message",["Music auto-ducking enabled."],[]],["publish",[],[]]],"",["queue:o","queue:d"]],["scene_anim_audio",0,[9,
+1,2,1,3,0,0],{"items":2,"timeline":[5],"cameras":[3],"audio":[56],"selected":2,"clock":16511.35,"changed":false},[["job",["file","C:/music/song.wav"],
+[]]],""],["!load",0,[2],{"items":2,"timeline":[5],"cameras":[3],"audio":[56],"selected":2,"clock":16512.85,"position":1.75,"reason":"bad file",
+"next_loaded":"C:/music/song.wav","changed":false},[["message",["Anim audio could not be played: bad file"],[]]],""],["scene_anim_audio",0,[15,0,0,0,0
+,0,0],{"items":2,"timeline":[5],"cameras":[3],"audio":[56,57],"selected":2,"images":false,"clock":16514.35},[["audio",["stems"],[]],["record",["scene"
+,"queue:o"],[]],["message",["Multi-bus WAV stems will be written on export."],[]],["publish",[],[]],["job",["file","C:/music/song.wav"],[]]],""],[
+"scene_anim_audio",0,[6,0,0,0,0,0,0],{"items":2,"timeline":[5],"cameras":[3],"audio":[57,58],"selected":2,"clock":16515.85},[["audio",["mute"],[]],[
+"record",["scene","queue:o"],[]],["message",["Audio muted."],[]],["publish",[],[]],["job",["file","C:/music/song.wav"],[]],["player_mute",[],[1]]],""]
+,["scene_anim_audio",0,[1,2.5,0,0,0,0,0],{"items":2,"timeline":[5],"cameras":[3],"audio":[58,59],"selected":2,"clock":16516.1},[["audio",["add_marker"
+],[2.5]],["record",["scene","queue:o"],[]],["message",["Marker M1 at 2.50 s."],[]],["publish",[],[]],["job",["file","C:/music/song.wav"],[]]],""]],[[
+"scene_anim_audio",0,[8,0,0,0,0,0,0],{"items":4,"timeline":[0],"cameras":[3],"audio":[21,-1],"selected":1,"clock":16528.85},[["stop",[],[]],["audio",[
+"clear"],[]],["record",["scene","-"],[]],["message",["Cleared the Anim audio and its markers."],[]],["publish",[],[]]],""],["scene_anim_audio",0,[5,99
+,0,0,0,0,0],{"items":4,"timeline":[0],"cameras":[3],"audio":[-1],"selected":1,"clock":16530.35,"changed":false},[],
+"Import audio on the Anim timeline first"],["scene_anim_audio",0,[9,1,5.5,0,0,0,0],{"items":4,"timeline":[0],"cameras":[3],"audio":[-1],"selected":1,
+"clock":16531.85,"changed":false},[["stop",[],[]]],""],["scene_anim_audio",0,[5,0,0,0,0,0,0],{"items":4,"timeline":[0],"cameras":[3],"audio":[-1],
+"selected":1,"busy":true,"clock":16533.35,"position":1.75,"changed":false},[],"not handled"],["scene_anim_audio",0,[7,0,0],{"items":4,"timeline":[0],
+"cameras":[3],"audio":[-1],"selected":1,"clock":16534.85,"changed":false},[],"Scene sandbox value is missing"]],[["scene_anim_audio",0,[17,0.5,0,2,0,0
+,0],{"items":3,"timeline":[0],"cameras":[1],"audio":[-1],"selected":2,"capture":"F6","clock":16544.1,"changed":false},[["job",["sound"],[0,0,2,0]]],""
+,["queue:1"]],["!sound",0,[],{"items":3,"timeline":[0],"cameras":[1],"audio":[-1,60],"selected":2,"capture":"F6","clock":16547.1,"position":1.75,
+"sounds":[["bebop hello","Bebop",3,"wav/c13a1f47.wav",1.23456,"Voice"]]},[["audio",["add_sounds","wav/c13a1f47.wav","Bebop 03","SFX"],[0,1.2346]],[
+"record",["scene","queue:1"],[]],["message",["Added Bebop 03 to SFX at 0.00 s."],[]],["publish",[],[]]],""]],[["scene_anim_audio",0,[21,1,2.34567,0,0,
+0,0],{"items":0,"timeline":[0],"cameras":[1],"audio":[28],"selected":0,"clock":16595.85,"changed":false},[["publish",[],[]]],""],["scene_anim_audio",0
+,[18,0,0,0.25,0,0,0],{"items":0,"timeline":[0],"cameras":[1],"audio":[28],"selected":0,"clock":16597.35,"changed":false},[["job",["conversation"],[0,0
+,0,0.25]]],""],["scene_anim_audio",0,[11,0,838063125859,0,0,0,0],{"items":0,"timeline":[0],"cameras":[1],"audio":[28],"selected":0,"images":false,
+"clock":16597.6,"position":1.75,"changed":false},[],"That marker is no longer on the timeline"],["!talk",0,[],{"items":0,"timeline":[0],"cameras":[1],
+"audio":[28,61],"selected":0,"clock":16597.85,"title":"Bebop and Lash","sounds":[["bebop hello","Bebop",3,"wav/c13a1f47.wav",1.23456,"Voice"],[
+"lash hi","Lash",12,"wav/2016e556.wav",3,"Voice"]]},[["audio",["add_sounds","wav/c13a1f47.wav","Bebop 03","Voice","wav/2016e556.wav","Lash 12","Voice"
+],[0,1.2346,1.4846,3]],["record",["scene","-"],[]],["message",["Added Bebop and Lash (2 turns) to Voice at 0.00 s."],[]],["publish",[],[]]],""],[
+"scene_anim_audio",0,[21,2,0,0,0,0,0],{"items":0,"timeline":[0],"cameras":[1],"audio":[61,62],"selected":0,"clock":16600.85},[["audio",["move_sound"],
+[2,0]],["record",["scene","anim_audio:move_clip:2"],[]],["message",["Moved audio clip to 0.00 s."],[]],["publish",[],[]]],""],["scene_anim_audio",0,
+[17,1,2.71828,2,0,0,0],{"items":0,"timeline":[0],"cameras":[1],"audio":[62],"selected":0,"busy":true,"clock":16601.1,"changed":false},[],"not handled"
+]],[["scene_anim_audio",0,[4,0,0,0,0,0,2],{"items":1,"timeline":[0],"cameras":[1],"audio":[54],"selected":2,"clock":16767.65,"changed":false},[["job",
+["beats","C:/music/song.wav"],[]]],""],["!beats",0,[0,1],{"items":1,"timeline":[0],"cameras":[1],"audio":[54],"selected":2,"busy":true,"clock"
+:16770.65,"position":1.75},[["audio",["beats"],[0,1]],["record",["scene","-"],[]],["message",["Detected 1 beat."],[]],["publish",[],[]]],""],[
+"scene_anim_audio",0,[0,0,0,0,0,0,0],{"items":1,"timeline":[0],"cameras":[1],"audio":[54],"selected":2,"images":false,"clock":16772.15,"changed":false
+,"path":true},[["message",["Import Anim audio from the desktop File menu."],[]],["publish",[],[]]],""],["scene_anim_audio",-1,[1,4200,0,0,0,0,0],{
+"items":1,"timeline":[0],"cameras":[1],"audio":[54],"selected":2,"clock":16772.4,"changed":false},[],"The audio request is invalid"]],[[
+"scene_anim_audio",0,[9,1,5.5,1,1.04,0,0],{"items":1,"timeline":[0],"cameras":[1],"audio":[12],"selected":1,"images":false,"clock":16840.2,"changed"
+:false},[["job",["file","C:/music/song.wav"],[]]],"",["queue:o","queue:d"]],["!load",0,[0],{"items":1,"timeline":[0],"cameras":[1],"audio":[12],
+"selected":1,"clock":16843.2,"next_loaded":"C:/music/song.wav","changed":false},[["use_sound",["C:/music/song.wav"],[]],["publish",[],[]],["play",[],
+[5.5,0,0,0]]],""],["scene_anim_audio",0,[14,0,0,0,0,0,0],{"items":1,"timeline":[0],"cameras":[1],"audio":[12,63],"selected":1,"clock":16843.45,
+"loaded":"C:/music/song.wav"},[["audio",["duck"],[]],["record",["scene","queue:o"],[]],["message",["Music auto-ducking enabled."],[]],["publish",[],
+[]],["play",[],[8.75,0,0,0]]],""],["scene_anim_audio",0,[4,0,0,0,0,0,0],{"items":1,"timeline":[0],"cameras":[1],"audio":[63],"selected":1,"clock"
+:16846.45,"loaded":"C:/music/song.wav","changed":false},[["job",["beats","C:/music/song.wav"],[]]],""],["!beats",1,[128.4,0.25,0.75],{"items":1,
+"timeline":[0],"cameras":[1],"audio":[63],"selected":1,"clock":16846.7,"loaded":"C:/music/song.wav"},[["audio",["beats"],[128.4,0.25,0.75]],["record",
+["scene","queue:o"],[]],["message",["Detected 2 beats at 128 BPM."],[]],["publish",[],[]],["play",[],[12,0,0,0]]],""],["scene_anim_audio",0,[0,0,0,0,0
+,0,0],{"items":1,"timeline":[0],"cameras":[1],"audio":[63],"selected":1,"clock":16848.2,"loaded":"C:/music/song.wav","position":1.75,"changed":false},
+[["choose_audio",[],[]],["message",["Choose an audio file for the Anim timeline."],[]],["publish",[],[]]],""],["scene_anim_audio",0,[7,0,0,0,0,0,0],{
+"items":1,"timeline":[0],"cameras":[1],"audio":[63,64],"selected":1,"clock":16849.7,"loaded":"C:/music/song.wav"},[["audio",["export"],[]],["record",[
+"scene","queue:o"],[]],["message",["Anim audio will be added to MP4 exports."],[]],["publish",[],[]],["play",[],[15,0,0,0]]],""],["scene_anim_audio",0
+,[6,0,0,0,0,0,0],{"items":1,"timeline":[0],"cameras":[1],"audio":[64,65],"selected":1,"clock":16849.95,"loaded":"C:/music/song.wav"},[["audio",["mute"
+],[]],["record",["scene","queue:o"],[]],["message",["Audio muted."],[]],["publish",[],[]],["play",[],[15.25,0,0,0]],["player_mute",[],[1]]],""]],[[
+"scene_anim_audio",-1,[19,0,-1,0,0,0,0],{"items":2,"timeline":[5],"cameras":[1],"audio":[-1],"selected":1,"clock":16930.5,"position":1.75,"changed"
+:false},[],"The audio request is invalid"]],[["scene_anim_audio",99,[5,99,0,0,0,0,0],{"items":5,"timeline":[3],"cameras":[1],"audio":[-1],"selected":2
+,"images":false,"clock":17093.9,"changed":false},[],"The audio request is invalid"]],[["scene_anim_audio",0,[7,0,0,0,0,0,0],{"items":5,"timeline":[0],
+"cameras":[1],"audio":[-1],"busy":true,"capture":"F6","clock":17124.9,"changed":false},[],"not handled"],["scene_anim_audio",0,[1,0,0,0,0,0,0],{
+"items":5,"timeline":[0],"cameras":[1],"audio":[-1,66],"capture":"F6","clock":17127.9,"position":1.75},[["audio",["add_marker"],[0]],["record",[
+"scene","-"],[]],["message",["Marker M1 at 0.00 s."],[]],["publish",[],[]]],""],["scene_anim_audio",0,[0,0,0,0,0,0,0],{"items":5,"timeline":[0],
+"cameras":[1],"audio":[66],"capture":"F6","clock":17130.9,"changed":false},[["choose_audio",[],[]],["message",[
+"Choose an audio file for the Anim timeline."],[]],["publish",[],[]]],""],["scene_anim_audio",0,[1,4200,0,0,0,0,0],{"items":5,"timeline":[0],"cameras"
+:[1],"audio":[66,67],"capture":"F6","clock":17131.15},[["audio",["add_marker"],[4200]],["record",["scene","-"],[]],["message",[
+"Marker M2 at 4200.00 s."],[]],["publish",[],[]]],""],["scene_anim_audio",0,[6,0,0,0,0,0,0],{"items":5,"timeline":[0],"cameras":[1],"audio":[67],
+"capture":"F6","clock":17132.65,"changed":false},[],"Import audio on the Anim timeline first"]],[["scene_anim_audio",0,[1,1.00004,0,0,0,0,0],{"items"
+:2,"timeline":[0],"cameras":[1],"audio":[0,68],"capture":"F6","clock":17140.15},[["audio",["add_marker"],[1.00004]],["record",["scene","queue:1"],[]],
+["message",["Marker M1 at 1.00 s."],[]],["publish",[],[]]],"",["queue:1"]],["scene_anim_audio",1000000000000,[13,0,0,0,0,0,0],{"items":2,"timeline"
+:[0],"cameras":[1],"audio":[68],"capture":"F6","clock":17140.4,"position":1.75,"changed":false},[],"The audio request is invalid"],["scene_anim_audio"
+,-1,[1,1.00004,0,0,0,0,0],{"items":2,"timeline":[0],"cameras":[1],"audio":[68],"capture":"F6","clock":17143.4,"position":1.75,"changed":false},[],
+"The audio request is invalid"],["scene_anim_audio",0,[1,1.00004,0,0,0,0,0],{"items":2,"timeline":[0],"cameras":[1],"audio":[68],"capture":"F6",
+"clock":17146.4,"changed":false},[["audio",["add_marker"],[1.00004]],["publish",[],[]]],""]],[["scene_anim_audio",0,[9,1,0,1,1.04,0,0],{"items":3,
+"timeline":[0],"cameras":[0],"audio":[17],"selected":1,"clock":17182.15,"changed":false},[["job",["file","C:/music/song.wav"],[]]],"",["queue:1"]],[
+"scene_anim_audio",0,[7,0,0,0,0,0,0],{"items":3,"timeline":[0],"cameras":[0],"audio":[17,69],"selected":1,"clock":17185.15},[["audio",["export"],[]],[
+"record",["scene","queue:1"],[]],["message",["Anim audio will be added to MP4 exports."],[]],["publish",[],[]],["job",["file","C:/music/song.wav"],
+[]]],""]]]}"##

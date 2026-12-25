@@ -68,6 +68,20 @@ priv struct ScriptedHost {
     picked: f64 = -1.0,
     /// started is the last task.
     started: Option<EditorTask> = .None,
+    /// stage holds the answers about the timeline, the cameras and the sound.
+    stage: StageScript = StageScript {},
+}
+
+/// apply_stage writes down an edit, and changes the timeline, the cameras, the sound and the objects if the script allows it.
+priv fn apply_stage(mut host: ScriptedHost, step: HostStep) -> bool fails { BridgeError } {
+    // A refused edit changes nothing.
+    host.steps.push(step.clone())
+    refuse_with(host.refusal)?
+    host.items = host.after.clone()
+    host.stage.timeline = host.stage.next_timeline.clone()
+    host.stage.cameras = host.stage.next_cameras.clone()
+    host.stage.audio = host.stage.next_audio.clone()
+    host.stage.is_changed
 }
 
 /// note writes down a request.
@@ -380,5 +394,130 @@ impl EditorHost for ScriptedHost {
     /// set_framing_guide shows a framing guide, or none when it has no lines and no matte.
     fn set_framing_guide(mut host: Self, guide: FramingGuide) {
         note(mut host, "guide", [], [guide.guides.to_f64(), guide.aspect.to_f64(), guide.opacity.to_f64(), guide.social_safe.to_f64()])
+    }
+    /// selected_item returns the selected object, or nothing.
+    fn selected_item(host: Self) -> Option<u64> { host.stage.selected }
+    /// stage_timeline returns what is on the shot's timeline.
+    fn stage_timeline(host: Self) -> StageTimeline { host.stage.timeline.clone() }
+    /// edit_timeline changes the timeline and returns whether it is another one now.
+    fn edit_timeline(mut host: Self, edit: TimelineEdit) -> bool fails { BridgeError } { apply_stage(mut host, timeline_step(edit))? }
+    /// set_playhead shows another moment of the timeline.
+    fn set_playhead(mut host: Self, time: f64) { note(mut host, "playhead", [], [time]) }
+    /// set_auto_key chooses whether every edit of an object sets a key.
+    fn set_auto_key(mut host: Self, is_on: bool) { note(mut host, "auto_key", [], [number_of(is_on)]) }
+    /// bake_strip_motion turns the way that the clip of a strip walks into move keys.
+    fn bake_strip_motion(mut host: Self, at: u64) -> MotionBake fails { BridgeError } {
+        let _ = apply_stage(mut host, step_of("bake_motion", [], [at.to_f64()]))?
+        host.stage.motion
+    }
+    /// game_effect returns an effect by its number in the list.
+    fn game_effect(mut host: Self, id: u32) -> GameEffect fails { BridgeError } {
+        if id.to_u64() >= host.stage.effects.len() { fail refused("Choose an effect from the stock catalog") }
+        host.stage.effects[id.to_u64()].clone()
+    }
+    /// toggle_effect makes an effect a favorite or an ordinary effect again, and returns whether it is a favorite now.
+    fn toggle_effect(mut host: Self, effect: GameEffect) -> bool fails { BridgeError } {
+        note(mut host, "favorite", [effect.path.clone()], [])
+        refuse_with(host.refusal)?
+        host.is_favorite
+    }
+    /// copy_item returns a copy of something on the timeline, or nothing when the list has no such item.
+    fn copy_item(host: Self, list: ItemList, at: u64) -> Option<CopiedItem> {
+        for known in host.stage.items { if known.at == at && known.item.list == list { return .Some(known.item.clone()) } }
+        .None
+    }
+    /// can_stack_effects says whether there are enough free rows for copies of effects below their originals.
+    fn can_stack_effects(host: Self, _effects: [CopiedItem]) -> bool fails { BridgeError } { host.stage.can_stack }
+    /// paste_items adds copies to the timeline and to the cut strips, all or none.
+    fn paste_items(mut host: Self, paste: ItemPaste) -> bool fails { BridgeError } { apply_stage(mut host, paste_step(paste))? }
+    /// bake_constraints writes the way of an object as move keys and returns how many.
+    fn bake_constraints(mut host: Self, bake: ConstraintBake) -> u64 fails { BridgeError } {
+        let _ = apply_stage(mut host, step_of("bake", [], [bake.uid.to_f64(), bake.start, bake.end, bake.rate, number_of(bake.removes_links)]))?
+        host.stage.baked
+    }
+    /// start_take starts to record how the person plays.
+    fn start_take(mut host: Self, take: HeroTakeStart) fails { BridgeError } {
+        note(mut host, "start_take", [take.hero.clone()], [take.uid.to_f64(), take.start])
+        refuse_with(host.refusal)?
+    }
+    /// cancel_take ends the take and forgets it.
+    fn cancel_take(mut host: Self) { note(mut host, "cancel_take", [], []) }
+    /// bake_take ends the take and puts it on the timeline.
+    fn bake_take(mut host: Self) -> Option<HeroTakeBake> fails { BridgeError } {
+        let _ = apply_stage(mut host, step_of("bake_take", [], []))?
+        host.stage.take
+    }
+    /// settle_ragdoll lets a character fall, and changes the character and the timeline to where it comes to rest.
+    fn settle_ragdoll(mut host: Self, drop: RagdollDrop) -> RagdollRest fails { BridgeError } {
+        let _ = apply_stage(mut host, step_of("ragdoll", [], numbers_of([[drop.index.to_f64(), drop.time], drop.push.to_vec(), [drop.floor]])))?
+        host.stage.rest
+    }
+    /// stage_cameras returns the cameras of the shot and their cut strips.
+    fn stage_cameras(host: Self) -> StageCameras { host.stage.cameras.clone() }
+    /// edit_cameras changes them and returns whether something is different now.
+    fn edit_cameras(mut host: Self, edit: CameraEdit) -> bool fails { BridgeError } { apply_stage(mut host, cameras_step(edit))? }
+    /// edit_speed_keys changes the speed of the shot.
+    fn edit_speed_keys(mut host: Self, edit: SpeedEdit) -> SpeedChange fails { BridgeError } {
+        let _ = apply_stage(mut host, speed_step(edit))?
+        host.stage.speed
+    }
+    /// capture_key_label returns the name of the key that captures a camera.
+    fn capture_key_label(host: Self) -> str { host.stage.capture.clone() }
+    /// is_shot_editable says whether the keys of the cameras can change now.
+    fn is_shot_editable(mut host: Self) -> bool { host.stage.is_editable }
+    /// camera_keys lists the keys of a camera in the shot, in the order of their times.
+    fn camera_keys(host: Self, _camera: u32) -> Vec<CameraKey> { host.stage.keys.clone() }
+    /// camera_aim_at returns where the path of a camera looks at a moment.
+    fn camera_aim_at(host: Self, _camera: u32, _time: f64) -> KeyAim { host.stage.aim }
+    /// replay_tick_rate returns the number of ticks in a second of the replay, or nothing on a stage.
+    fn replay_tick_rate(host: Self) -> Option<f64> { host.stage.ticks }
+    /// show_camera_key selects the key at a moment in the list of the active camera.
+    fn show_camera_key(mut host: Self, time: f64) { note(mut host, "camera_key", [], [time]) }
+    /// stage_audio returns the sound of the shot.
+    fn stage_audio(host: Self) -> Option<StageAudio> { host.stage.audio.clone() }
+    /// edit_stage_audio changes the sound of the shot and returns whether it is different now.
+    fn edit_stage_audio(mut host: Self, edit: AudioEdit) -> bool fails { BridgeError } { apply_stage(mut host, audio_step(edit))? }
+    /// choose_audio_file opens a window to choose a file.
+    fn choose_audio_file(mut host: Self) -> bool {
+        if host.has_window { note(mut host, "choose_audio", [], []) }
+        host.has_window
+    }
+    /// open_face_capture opens Face Capture.
+    fn open_face_capture(mut host: Self) -> bool {
+        if host.has_window { note(mut host, "face_capture", [], []) }
+        host.has_window
+    }
+    /// editor_clock returns the time of a clock that never goes back.
+    fn editor_clock(host: Self) -> f64 { host.stage.clock }
+    /// start_sound_job starts work in the background.
+    fn start_sound_job(mut host: Self, job: SoundJob) {
+        host.steps.push(job_step(job))
+        host.stage.jobs.push(job.clone())
+    }
+    /// loaded_sound returns the path or the key of the sound in the player.
+    fn loaded_sound(host: Self) -> str { host.stage.loaded.clone() }
+    /// use_loaded_sound gives the player what the job with a ticket has made.
+    fn use_loaded_sound(mut host: Self, _ticket: u64) {
+        host.stage.loaded = host.stage.next_loaded.clone()
+        note(mut host, "use_sound", [host.stage.next_loaded.clone()], [])
+    }
+    /// play_sound starts the player.
+    fn play_sound(mut host: Self, play: SoundPlay) {
+        let part = if play.loop_part is .Some(found) { found.to_vec() } else { [] }
+        note(mut host, "play", [], numbers_of([[play.playhead, play.offset, play.gain_db, number_of(play.is_muted)], part]))
+    }
+    /// stop_sound stops the player.
+    fn stop_sound(mut host: Self) { note(mut host, "stop", [], []) }
+    /// sound_position returns the moment of the timeline that the player plays.
+    fn sound_position(host: Self) -> Option<f64> { host.stage.position }
+    /// set_sound_gain changes how loud the player is.
+    fn set_sound_gain(mut host: Self, gain_db: f64) { note(mut host, "player_gain", [], [gain_db]) }
+    /// set_sound_muted makes the player silent or not.
+    fn set_sound_muted(mut host: Self, is_muted: bool) { note(mut host, "player_mute", [], [number_of(is_muted)]) }
+    /// stop_audition stops the second player.
+    fn stop_audition(mut host: Self) { note(mut host, "stop_audition", [], []) }
+    /// set_audition stores what the sound browser shows about the second player.
+    fn set_audition(mut host: Self, audition: Audition) {
+        note(mut host, "audition", [audition.label.clone()], [number_of(audition.is_playing), audition.duration, audition.request.to_f64()])
     }
 }

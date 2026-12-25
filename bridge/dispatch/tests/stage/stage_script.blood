@@ -1,0 +1,248 @@
+namespace dolly_bridge
+
+/// ListedItem is something on the timeline that a script can copy.
+@derive(Eq)
+priv struct ListedItem {
+    /// at is its place in the list.
+    at: u64,
+    /// item is the copy.
+    item: CopiedItem,
+}
+
+/// StageScript holds the prepared answers about the timeline, the cameras and the sound.
+@derive(Eq)
+priv struct StageScript {
+    /// selected is the selected object.
+    selected: Option<u64> = .None,
+    /// is_changed is the answer to the next edit.
+    is_changed: bool = true,
+    /// timeline is what is on the timeline.
+    timeline: StageTimeline = StageTimeline {},
+    /// next_timeline is the timeline after the next edit.
+    next_timeline: StageTimeline = StageTimeline {},
+    /// cameras is the cameras of the shot.
+    cameras: StageCameras = StageCameras {},
+    /// next_cameras is the cameras after the next edit.
+    next_cameras: StageCameras = StageCameras {},
+    /// audio is the sound of the shot.
+    audio: Option<StageAudio> = .None,
+    /// next_audio is the sound after the next edit.
+    next_audio: Option<StageAudio> = .None,
+    /// items lists what a script can copy.
+    items: Vec<ListedItem> = [],
+    /// can_stack is true when copies of effects have enough rows.
+    can_stack: bool = true,
+    /// motion is what becomes of the way that a clip walks.
+    motion: MotionBake = .NoGameFiles,
+    /// baked is the number of keys from a constraint.
+    baked: u64 = 0,
+    /// take is what a take leaves.
+    take: Option<HeroTakeBake> = .None,
+    /// rest is how a body comes to rest.
+    rest: RagdollRest = RagdollRest { is_settled: true, steps: 0, energy: 0.0 },
+    /// effects lists the effects.
+    effects: Vec<GameEffect> = [],
+    /// speed is the answer to an edit of the speed.
+    speed: SpeedChange = SpeedChange { is_changed: true },
+    /// capture is the key that captures a camera.
+    capture: str = "",
+    /// is_editable is true when the keys of the cameras can change.
+    is_editable: bool = true,
+    /// keys lists the keys of the camera in the preview.
+    keys: Vec<CameraKey> = [],
+    /// aim is where the path looks between two keys.
+    aim: KeyAim = KeyAim { pitch: 0.0, yaw: 0.0, aspect: 1.0 },
+    /// ticks is the number of ticks in a second.
+    ticks: Option<f64> = .None,
+    /// clock is the time of the host.
+    clock: f64 = 0.0,
+    /// loaded is the sound in the player.
+    loaded: str = "",
+    /// next_loaded is the sound that a job has made.
+    next_loaded: str = "",
+    /// position is where the player is.
+    position: Option<f64> = .None,
+    /// jobs lists the work in the background.
+    jobs: Vec<SoundJob> = [],
+}
+
+/// step_of returns a step with some text and numbers.
+priv fn step_of(what: str, words: [str], numbers: [f64]) -> HostStep {
+    HostStep { what: what.clone(), words: [word.clone() for word in words], numbers: numbers.to_vec() }
+}
+
+/// track_word returns the name of a list of keys.
+priv fn track_word(track: KeyTrack) -> str { if track == .Poses { "poses" } else { "moves" } }
+
+/// keys_numbers returns the list and the place of each key.
+priv fn keys_numbers(keys: [KeyRef]) -> Vec<f64> {
+    let numbers: Vec<f64> = []
+    for key in keys { for value in [number_of(key.track == .Moves), key.at.to_f64()] { numbers.push(value) } }
+    numbers
+}
+
+/// play_numbers returns the settings of a strip.
+priv fn play_numbers(play: StripPlay) -> Vec<f64> {
+    [play.speed, number_of(play.is_looping), number_of(play.is_in_place), number_of(play.is_additive), play.weight]
+}
+
+/// source_parts returns the path and the number of a clip.
+priv fn source_parts(source: ClipSource) -> (str, f64) { match source { .Path { path } => (path.clone(), 0.0), .Id { clip_id } => ("", clip_id.to_f64()) } }
+
+/// chain_step describes a chain.
+priv fn chain_step(index: u64, own_length: Option<f64>, clip: Option<ChainedClip>, blend: f64) -> HostStep {
+    let start = [index.to_f64(), blend, own_length ?? -1.0]
+    let .Some(next) = clip else { return step_of("timeline", ["chain"], start) }
+    let (path, id) = source_parts(next.source)
+    step_of("timeline", ["chain", path, next.play.part.clone()], numbers_of([start.to_vec(), [id, next.length], play_numbers(next.play)]))
+}
+
+/// timeline_step describes a change to the timeline.
+priv fn timeline_step(edit: TimelineEdit) -> HostStep {
+    let (words, numbers): (Vec<str>, Vec<f64>) = match edit {
+        .SetDuration { seconds } => (["duration"], [seconds]),
+        .SetLoop { is_on } => (["loop"], [number_of(is_on)]),
+        .AddClip { index, source, start, length, play } => {
+            let (path, id) = source_parts(source)
+            (["add_clip", path, play.part.clone()], numbers_of([[index.to_f64(), id, start, length], play_numbers(play)]))
+        },
+        .ChainClip { index, own_length, clip, blend } => return chain_step(index, own_length, clip, blend),
+        .RepeatClip { at, blend } => (["repeat"], [at.to_f64(), blend]),
+        .ChangeClip { at, start, length, trim, play } => {
+            (["change_clip", play.part.clone()], numbers_of([[at.to_f64(), start, length, trim], play_numbers(play)]))
+        },
+        .RemoveClip { at } => (["remove_clip"], [at.to_f64()]),
+        .CaptureKey { index, track, time, ease, has_cloth } => {
+            (["capture", track_word(track), ease.clone(), if has_cloth { "cloth" } else { "" }], [index.to_f64(), time])
+        },
+        .SetKeyValue { key, channel, value, time } => (["value", track_word(key.track)], [key.at.to_f64(), channel.to_f64(), value, time ?? -1.0]),
+        .SetKeyHandles { key, handles } => (["handles", track_word(key.track)], numbers_of([[key.at.to_f64()], handles.to_vec()])),
+        .MoveKey { key, time } => (["move_key", track_word(key.track)], [key.at.to_f64(), time]),
+        .SetKeyEase { keys, ease } => (["ease", ease.clone()], keys_numbers(keys)),
+        .RemoveKey { key } => (["remove_key", track_word(key.track)], [key.at.to_f64()]),
+        .RemoveCloth { at } => (["remove_cloth"], [at.to_f64()]),
+        .ReverseKeys { keys } => (["reverse"], keys_numbers(keys)),
+        .SpaceKeys { keys } => (["space"], keys_numbers(keys)),
+        .ScaleKeys { keys, factor } => (["scale"], numbers_of([[factor], keys_numbers(keys)])),
+        .AddEffect { path, name, uid, anchor, start, length, position } => {
+            (["effect", path.clone(), name.clone(), anchor.clone()], numbers_of([[uid.to_f64(), start, length], position.to_vec()]))
+        },
+        .AddConstraint { uid, link, influence, keeps_offset } => {
+            (["constrain", link.kind.clone(), link.anchor.clone()], [uid.to_f64(), link.target_uid.to_f64(), influence, number_of(keeps_offset)])
+        },
+        .HandOff { uid, link, transition } => {
+            (["hand_off", link.kind.clone(), link.anchor.clone()], [uid.to_f64(), link.target_uid.to_f64(), transition])
+        },
+        .SetInfluence { id, influence } => (["influence"], [id.to_f64(), influence]),
+        .KeyInfluence { id, influence, ease } => (["key_influence", ease.clone()], [id.to_f64(), influence]),
+        .MuteConstraint { id, is_muted } => (["mute"], [id.to_f64(), number_of(is_muted)]),
+        .RemoveConstraint { id } => (["unlink"], [id.to_f64()]),
+    }
+    HostStep { what: "timeline", words, numbers }
+}
+
+/// aim_numbers returns the angles and the framing of a key.
+priv fn aim_numbers(aim: KeyAim) -> Vec<f64> { [aim.pitch, aim.yaw, aim.aspect] }
+
+/// cameras_step describes a change to the cameras.
+priv fn cameras_step(edit: CameraEdit) -> HostStep {
+    let (words, numbers): (Vec<str>, Vec<f64>) = match edit {
+        .Select { camera } => (["select"], [camera.to_f64()]),
+        .Add => (["add"], []),
+        .Remove { camera } => (["remove"], [camera.to_f64()]),
+        .Rename { camera, name } => (["rename", name.clone()], [camera.to_f64()]),
+        .AddCut { camera, start, length } => (["add_cut"], [camera.to_f64(), start, length]),
+        .MoveCut { at, start, length } => (["move_cut"], [at.to_f64(), start, length]),
+        .SwitchCut { at, camera } => (["switch_cut"], [at.to_f64(), camera.to_f64()]),
+        .SplitCut { at, time, camera } => (["split_cut"], [at.to_f64(), time, if camera is .Some(id) { id.to_f64() } else { -1.0 }]),
+        .BlendCut { at, seconds, ease } => (["blend_cut", ease.clone()], [at.to_f64(), seconds]),
+        .RemoveCut { at } => (["remove_cut"], [at.to_f64()]),
+        .AimKey { camera, at, aim } => (["aim_key"], numbers_of([[camera.to_f64(), at.to_f64()], aim_numbers(aim)])),
+        .InsertKey { camera, time, aim } => (["insert_key"], numbers_of([[camera.to_f64(), time], aim_numbers(aim)])),
+    }
+    HostStep { what: "cameras", words, numbers }
+}
+
+/// speed_step describes a change to the speed.
+priv fn speed_step(edit: SpeedEdit) -> HostStep {
+    let (words, numbers): (Vec<str>, Vec<f64>) = match edit {
+        .AddKey { time, speed, ease } => (["add", ease.clone()], [time, speed ?? -1.0]),
+        .MoveKey { at, time, speed } => (["move"], [at.to_f64(), time, speed]),
+        .SetEase { at, ease } => (["ease", ease.clone()], [at.to_f64()]),
+        .RemoveKey { at } => (["remove"], [at.to_f64()]),
+        .Reset => (["reset"], []),
+    }
+    HostStep { what: "speed", words, numbers }
+}
+
+/// audio_step describes a change to the sound.
+priv fn audio_step(edit: AudioEdit) -> HostStep {
+    let (words, numbers): (Vec<str>, Vec<f64>) = match edit {
+        .AddMarker { time } => (["add_marker"], [time]),
+        .RemoveMarker { at } => (["remove_marker"], [at.to_f64()]),
+        .MoveMarker { at, time } => (["move_marker"], [at.to_f64(), time]),
+        .RenameMarker { at, label } => (["rename_marker", label.clone()], [at.to_f64()]),
+        .ToggleSnap => (["snap"], []),
+        .SetBeats { beats } => (["beats"], numbers_of([[beats.bpm], beats.beats.clone()])),
+        .SetGain { gain_db } => (["gain"], [gain_db]),
+        .ToggleMute => (["mute"], []),
+        .ToggleExport => (["export"], []),
+        .ToggleStems => (["stems"], []),
+        .ToggleBusMute { bus } => (["bus_mute", bus.label()], []),
+        .ToggleBusSolo { bus } => (["bus_solo", bus.label()], []),
+        .ToggleDuck => (["duck"], []),
+        .NextDuckStep => (["duck_step"], []),
+        .AddSounds { sounds } => {
+            let words: Vec<str> = ["add_sounds"]
+            let numbers: Vec<f64> = []
+            for sound in sounds {
+                for word in [sound.path.clone(), sound.name.clone(), sound.bus.label()] { words.push(word.clone()) }
+                for value in [sound.start, sound.length] { numbers.push(value) }
+            }
+            (words, numbers)
+        },
+        .MoveSound { id, start } => (["move_sound"], [id.to_f64(), start]),
+        .RemoveSound { id } => (["remove_sound"], [id.to_f64()]),
+        .Clear => (["clear"], []),
+    }
+    HostStep { what: "audio", words, numbers }
+}
+
+/// drop_numbers returns where a sound from the game goes.
+priv fn drop_numbers(drop: SoundDrop) -> Vec<f64> {
+    let bus = if drop.bus is .Some(chosen) { if chosen == .Voice { 1.0 } else { 2.0 } } else { 0.0 }
+    [drop.start, bus, drop.gap]
+}
+
+/// job_step describes work in the background, without its ticket.
+priv fn job_step(job: SoundJob) -> HostStep {
+    match job {
+        .LoadFile { path, .. } => step_of("job", ["file", path.clone()], []),
+        .LoadMix { key, .. } => step_of("job", ["mix", key.clone()], []),
+        .DetectBeats { path } => step_of("job", ["beats", path.clone()], []),
+        .ScanSounds => step_of("job", ["scan"], []),
+        .FetchSound { id, drop } => step_of("job", ["sound"], numbers_of([[id.to_f64()], drop_numbers(drop)])),
+        .FetchConversation { index, drop } => step_of("job", ["conversation"], numbers_of([[index.to_f64()], drop_numbers(drop)])),
+        .Audition { choice, .. } => match choice {
+            .Sound { id } => step_of("job", ["audition", "sound"], [id.to_f64()]),
+            .Conversation { index } => step_of("job", ["audition", "conversation"], [index.to_f64()]),
+        },
+    }
+}
+
+/// list_word returns the name of a list.
+priv fn list_word(list: ItemList) -> str { match list { .Clips => "clips", .Poses => "poses", .Moves => "moves", .Effects => "fx", .Cuts => "cuts" } }
+
+/// paste_step describes copies. The Python version adds one list after the other.
+priv fn paste_step(paste: ItemPaste) -> HostStep {
+    let words: Vec<str> = [if paste.can_grow { "grows" } else { "fits" }, if paste.stacks_effects { "stacks" } else { "" }]
+    let numbers: Vec<f64> = [paste.offset]
+    for list in ["clips", "poses", "moves", "fx", "cuts"] {
+        for item in paste.items {
+            if list_word(item.list) != list { continue }
+            words.push("$list:${item.content}")
+            for value in [item.owner.to_f64(), item.start, item.end] { numbers.push(value) }
+        }
+    }
+    HostStep { what: "paste", words, numbers }
+}

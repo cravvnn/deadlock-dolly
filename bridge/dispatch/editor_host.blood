@@ -172,4 +172,88 @@ pub trait EditorHost {
     fn has_framing_guide(host: Self) -> bool
     /// set_framing_guide shows a framing guide, or none when it has no lines and no matte.
     fn set_framing_guide(mut host: Self, guide: FramingGuide)
+
+    /// selected_item returns the selected object, or nothing.
+    fn selected_item(host: Self) -> Option<u64>
+    /// stage_timeline returns what is on the shot's timeline.
+    fn stage_timeline(host: Self) -> StageTimeline
+    /// edit_timeline changes the timeline and returns whether it is another one now.
+    fn edit_timeline(mut host: Self, edit: TimelineEdit) -> bool fails { BridgeError }
+    /// set_playhead shows another moment of the timeline. The game must jump there even if the number stays the same.
+    fn set_playhead(mut host: Self, time: f64)
+    /// set_auto_key chooses whether every edit of an object sets a key.
+    fn set_auto_key(mut host: Self, is_on: bool)
+    /// bake_strip_motion turns the way that the clip of a strip walks into move keys. The strip then plays in place.
+    fn bake_strip_motion(mut host: Self, at: u64) -> MotionBake fails { BridgeError }
+    /// game_effect returns an effect by its number in the list.
+    fn game_effect(mut host: Self, id: u32) -> GameEffect fails { BridgeError }
+    /// toggle_effect makes an effect a favorite or an ordinary effect again, and returns whether it is a favorite now.
+    fn toggle_effect(mut host: Self, effect: GameEffect) -> bool fails { BridgeError }
+    /// copy_item returns a copy of something on the timeline, or nothing when the list has no such item.
+    fn copy_item(host: Self, list: ItemList, at: u64) -> Option<CopiedItem>
+    /// can_stack_effects says whether there are enough free rows for copies of effects below their originals.
+    fn can_stack_effects(host: Self, effects: [CopiedItem]) -> bool fails { BridgeError }
+    /// paste_items adds copies to the timeline and to the cut strips, all or none. It returns whether something has changed.
+    fn paste_items(mut host: Self, paste: ItemPaste) -> bool fails { BridgeError }
+
+    /// bake_constraints writes the way of an object as move keys and returns how many.
+    fn bake_constraints(mut host: Self, bake: ConstraintBake) -> u64 fails { BridgeError }
+    /// start_take starts to record how the person plays, 30 times in a second.
+    fn start_take(mut host: Self, take: HeroTakeStart) fails { BridgeError }
+    /// cancel_take ends the take and forgets it.
+    fn cancel_take(mut host: Self)
+    /// bake_take ends the take and puts it on the timeline. It returns nothing when the take is empty.
+    fn bake_take(mut host: Self) -> Option<HeroTakeBake> fails { BridgeError }
+    /// settle_ragdoll lets a character fall, and changes the character and the timeline to where it comes to rest.
+    fn settle_ragdoll(mut host: Self, drop: RagdollDrop) -> RagdollRest fails { BridgeError }
+
+    /// stage_cameras returns the cameras of the shot and their cut strips.
+    fn stage_cameras(host: Self) -> StageCameras
+    /// edit_cameras changes them and returns whether something is different now.
+    fn edit_cameras(mut host: Self, edit: CameraEdit) -> bool fails { BridgeError }
+    /// edit_speed_keys changes the speed of the shot.
+    fn edit_speed_keys(mut host: Self, edit: SpeedEdit) -> SpeedChange fails { BridgeError }
+    /// capture_key_label returns the name of the key that captures a camera, or empty text when there is none.
+    fn capture_key_label(host: Self) -> str
+    /// is_shot_editable says whether the keys of the cameras can change now. If not, it shows why.
+    fn is_shot_editable(mut host: Self) -> bool
+    /// camera_keys lists the keys of a camera in the shot, in the order of their times.
+    fn camera_keys(host: Self, camera: u32) -> Vec<CameraKey>
+    /// camera_aim_at returns where the path of a camera looks at a moment.
+    fn camera_aim_at(host: Self, camera: u32, time: f64) -> KeyAim
+    /// replay_tick_rate returns the number of ticks in a second of the replay, or nothing on a stage.
+    fn replay_tick_rate(host: Self) -> Option<f64>
+    /// show_camera_key selects the key at a moment in the list of the active camera.
+    fn show_camera_key(mut host: Self, time: f64)
+
+    /// stage_audio returns the sound of the shot, or nothing when it has no sound and no markers.
+    fn stage_audio(host: Self) -> Option<StageAudio>
+    /// edit_stage_audio changes the sound of the shot and returns whether it is different now.
+    fn edit_stage_audio(mut host: Self, edit: AudioEdit) -> bool fails { BridgeError }
+    /// choose_audio_file opens a window to choose a file, unless it is open already. It returns false if the host has no window.
+    fn choose_audio_file(mut host: Self) -> bool
+    /// open_face_capture opens Face Capture. It returns false if the host has no window.
+    fn open_face_capture(mut host: Self) -> bool
+    /// editor_clock returns the time of a clock that never goes back.
+    fn editor_clock(host: Self) -> f64
+    /// start_sound_job starts work in the background.
+    fn start_sound_job(mut host: Self, job: SoundJob)
+    /// loaded_sound returns the path or the key of the sound in the player, or empty text.
+    fn loaded_sound(host: Self) -> str
+    /// use_loaded_sound gives the player what the job with a ticket has made.
+    fn use_loaded_sound(mut host: Self, ticket: u64)
+    /// play_sound starts the player.
+    fn play_sound(mut host: Self, play: SoundPlay)
+    /// stop_sound stops the player, if there is one.
+    fn stop_sound(mut host: Self)
+    /// sound_position returns the moment of the timeline that the player plays, or nothing while it is silent.
+    fn sound_position(host: Self) -> Option<f64>
+    /// set_sound_gain changes how loud the player is, if there is one.
+    fn set_sound_gain(mut host: Self, gain_db: f64)
+    /// set_sound_muted makes the player silent or not, if there is one.
+    fn set_sound_muted(mut host: Self, is_muted: bool)
+    /// stop_audition stops the second player.
+    fn stop_audition(mut host: Self)
+    /// set_audition stores what the sound browser shows about the second player.
+    fn set_audition(mut host: Self, audition: Audition)
 }

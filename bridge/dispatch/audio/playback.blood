@@ -1,0 +1,124 @@
+namespace dolly_bridge
+
+/// SHORTEST_LOOP is the least length of a part that plays again and again, in seconds.
+priv const SHORTEST_LOOP: f64 = 0.05
+
+/// SoundPlay says how the player starts.
+@derive(Eq)
+pub struct SoundPlay {
+    /// playhead is the moment of the timeline in seconds.
+    pub playhead: f64,
+    /// offset is the time of the timeline at which the sound begins, in seconds.
+    pub offset: f64 = 0.0,
+    /// gain_db is the change in loudness in decibels.
+    pub gain_db: f64 = 0.0,
+    /// is_muted is true when the player runs without a sound.
+    pub is_muted: bool = false,
+    /// loop_part holds the start and the end of the part that repeats in seconds, or nothing to play on.
+    pub loop_part: Option<[f64; 2]> = .None,
+}
+
+/// PlayingTimeline is a timeline that plays.
+@derive(Copy, Eq)
+pub struct PlayingTimeline {
+    /// playhead is where it started in seconds.
+    pub playhead: f64,
+    /// started is what the host's clock said then.
+    pub started: f64,
+    /// loop_part holds the start and the end of the part that repeats in seconds. A very short part does not repeat.
+    pub loop_part: [f64; 2],
+}
+
+/// repeats reports whether a part is long enough to repeat.
+priv fn repeats(loop_part: [f64; 2]) -> bool { loop_part[1] - loop_part[0] > SHORTEST_LOOP }
+
+/// LoadedSound says how a job that loads a sound has ended.
+@derive(Eq)
+pub enum LoadedSound {
+    /// Ready means that the host has the sound and can give it to the player.
+    Ready,
+    /// Empty means that nothing can be heard in the mix.
+    Empty,
+    /// Failed means that the host cannot read the file.
+    Failed {
+        /// reason says why.
+        reason: str,
+    },
+}
+
+/// play_timeline_sound starts the sound of the timeline at a moment, or stops it.
+pub fn play_timeline_sound<H: EditorHost>(mut host: H, mut state: DispatchState, is_playing: bool, playhead: f64, loop_part: [f64; 2]) {
+    // A timeline can play without a sound. If it gets one later, that starts at the right place.
+    if !is_playing { return stop_timeline_sound(mut host, mut state) }
+    state.playing = .Some(PlayingTimeline { playhead: playhead.max(0.0), started: host.editor_clock(), loop_part })
+    state.sound_ticket += 1
+    let audio = host.stage_audio() ?? StageAudio {}
+    if audio.path.is_empty() && audio.clip_ids.is_empty() { return host.stop_sound() }
+
+    // Several sounds need a mix, and one file only itself.
+    let (ticket, key) = (state.sound_ticket, sound_key(audio))
+    if host.loaded_sound() == key { return start_player(mut host, state) }
+    host.start_sound_job(if audio.clip_ids.is_empty() { .LoadFile { ticket, path: key } } else { .LoadMix { ticket, key } })
+}
+
+/// sound_key names the sound that the player needs.
+priv fn sound_key(audio: StageAudio) -> str { if audio.clip_ids.is_empty() { audio.path.clone() } else { audio.mix_key.clone() } }
+
+/// start_player plays the loaded sound from where the timeline started.
+priv fn start_player<H: EditorHost>(mut host: H, state: DispatchState) {
+    // The mix already contains the settings of each sound.
+    let .Some(playing) = state.playing else { return }
+    let audio = host.stage_audio() ?? { return }
+    let loop_part: Option<[f64; 2]> = if repeats(playing.loop_part) { .Some(playing.loop_part) } else { .None }
+    let play = SoundPlay { playhead: playing.playhead, loop_part }
+    if audio.clip_ids.is_empty() {
+        play.offset = audio.offset
+        play.gain_db = audio.gain_db
+        play.is_muted = audio.is_silent(audio.bus)
+    }
+    host.play_sound(play)
+}
+
+/// stop_timeline_sound stops the sound of the timeline. A sound that still loads will not start any more.
+pub fn stop_timeline_sound<H: EditorHost>(mut host: H, mut state: DispatchState) {
+    state.playing = .None
+    state.sound_ticket += 1
+    host.stop_sound()
+}
+
+/// follow_sound starts the sound of a playing timeline again after an edit, at the place where it is.
+priv fn follow_sound<H: EditorHost>(mut host: H, mut state: DispatchState) {
+    // Without a player, the clock says where the timeline is.
+    let .Some(playing) = state.playing else { return }
+    let part = playing.loop_part
+    let position = playing.playhead + (host.editor_clock() - playing.started).max(0.0)
+    if repeats(part) && position >= part[1] { position = part[0] + (position - part[0]) % (part[1] - part[0]) }
+    let now = host.sound_position() ?? position
+    play_timeline_sound(mut host, mut state, true, now, part)
+}
+
+/// finish_sound_load takes the result of a job that loads a sound. Only the last request counts.
+pub fn finish_sound_load<H: EditorHost>(mut host: H, mut state: DispatchState, ticket: u64, result: LoadedSound) {
+    // The sound can have changed while the job ran.
+    if ticket != state.sound_ticket || state.playing.is_none() { return }
+    let audio = host.stage_audio() ?? StageAudio {}
+    let is_file = audio.clip_ids.is_empty()
+    match result {
+        .Ready => {
+            let key = sound_key(audio)
+            host.use_loaded_sound(ticket)
+            if is_file {
+                state.failed_sound = ""
+                host.publish_editor()
+            }
+            if host.loaded_sound() == key { start_player(mut host, state) }
+        },
+        .Empty => host.stop_sound(),
+        .Failed { reason } => {
+            // The person hears about each file only once. The host logs what is wrong with a mix.
+            if !is_file || state.failed_sound == audio.path { return }
+            state.failed_sound = audio.path.clone()
+            EditorHost.show_message(mut host, "Anim audio could not be played: $reason")
+        },
+    }
+}
