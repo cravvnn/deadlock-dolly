@@ -1122,15 +1122,15 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                     raise ValueError("Choose an existing, decompressed .dem replay file.")
                 if custom_map is None:
                     try:
-                        from . import custom_maps, replays, stage_mode as _sm
-                        hdr = replays.inspect_demo(path)
+                        from . import custom_maps, stage_mode as _sm
+                        hdr = replay_header(path)
                         demo_map = str((hdr or {}).get("map_name") or "").strip().lower()
                         if demo_map and demo_map not in _sm.STAGE_MAPS:
                             custom_map = custom_maps.find_custom_map_for_name(
                                 demo_map, allow_mod_overrides=allow_mod_overrides
                             )
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        self._log(f"Custom map auto-discovery skipped for {path.name}: {exc}")
             if self._alive():
                 raise RuntimeError("Close the existing Dolly game session before launching again.")
             if self._session and not self._alive():
@@ -7021,12 +7021,18 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             demo_path=demo_path,
             include_dead=include_dead,
         )
+        staged_custom = getattr(self._session, "custom_map", None) or {}
+        staged_map_name = staged_custom.get("map_name") if isinstance(staged_custom, dict) else None
+        allow_custom = bool(
+            staged_map_name and (stage_map == staged_map_name or (stage_map is None and snapshot.map_name == staged_map_name))
+        )
         project = replay_to_stage.build_stage_project_from_moment(
             snapshot,
             project_name=project_name,
             stage_map=stage_map,
             include_dead=include_dead,
             hold_duration_s=hold_duration_s,
+            allow_custom=allow_custom,
         )
         return project, _save_stage_project(project, destination, save, base_root)
 
@@ -7176,6 +7182,9 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
         if payload.get("error"):
             raise RuntimeError(str(payload["error"]))
 
+        staged_custom = getattr(self._session, "custom_map", None) or {}
+        staged_map_name = staged_custom.get("map_name") if isinstance(staged_custom, dict) else None
+        allow_custom = bool(staged_map_name and stage_map == staged_map_name)
         project = replay_lift.build_stage_project_from_lift(
             payload,
             name=project_name or "",
@@ -7185,6 +7194,7 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             camera_source=camera_source,
             replay_keyframes=replay_keyframes,
             include_scene_entities=bool(include_scene_entities),
+            allow_custom=allow_custom,
             max_scene_entities=max_scene_entities,
             scene_radius=scene_radius,
         )
@@ -7204,7 +7214,7 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             bridge = self._native_bridge()
             if bridge is None or not self._alive():
                 raise RuntimeError("Open in Stage requires an active Deadlock session.")
-            staged_custom = (getattr(self._session, "metadata", None) or {}).get("custom_map") or {}
+            staged_custom = getattr(self._session, "custom_map", None) or {}
             staged_map_name = staged_custom.get("map_name") if isinstance(staged_custom, dict) else None
             resolved_map = stage_mode.validate_stage_map(
                 stage_map, allow_custom=bool(staged_map_name and stage_map == staged_map_name)

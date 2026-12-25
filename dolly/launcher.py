@@ -741,6 +741,7 @@ class Session:
     protocol: str = "netcon"
     native: NativeBridge | None = field(default=None, repr=False)
     nvidia_dlss: bool = False
+    custom_map: dict | None = None
     _log_lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
     _restore_lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
     _cleanup_handed_off: bool = field(default=False, repr=False)
@@ -1028,13 +1029,13 @@ def _launch_locked(config_lock: contextlib.ExitStack, paths: GamePaths, demo: Pa
         custom_map_info = None
         if custom_map_spec is not None:
             from . import custom_maps
+            marker["custom_map_files"] = custom_maps.planned_staged_files(custom_map_spec)
+            _atomic_write(overlay / ".dolly-session.json", json.dumps(marker, indent=2).encode("utf-8"))
             custom_map_info = custom_maps.stage_custom_map(
                 target.parents[1],
                 custom_map_spec,
                 native_dll_present=native_dll is not None,
             )
-            marker["custom_map_files"] = list(custom_map_info["staged_files"])
-            _atomic_write(overlay / ".dolly-session.json", json.dumps(marker, indent=2).encode("utf-8"))
         command = build_command(paths, overlay, port, demo, protocol, launch_options, native=native)
         from .game_logging import ENGINE_LOG
         command.extend(["-condebug", "-con_logfile", str((session_dir / ENGINE_LOG).resolve())])
@@ -1117,7 +1118,7 @@ def _launch_locked(config_lock: contextlib.ExitStack, paths: GamePaths, demo: Pa
         # The game process exists; its own exit watcher and helper clean up
         # from here, and they take this lock themselves.
         config_lock.close()
-        session = Session(process, session_dir, overlay, log_path, tuple(command), port, protocol, native=bridge, nvidia_dlss=nvidia_dlss)
+        session = Session(process, session_dir, overlay, log_path, tuple(command), port, protocol, native=bridge, nvidia_dlss=nvidia_dlss, custom_map=custom_map_info)
 
         def watch() -> None:
             while True:

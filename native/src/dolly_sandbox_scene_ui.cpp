@@ -2685,13 +2685,80 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
             bool changed = false;
             for (int axis = 0; axis < 3; ++axis)
                 changed |= std::abs(ik_drag.live[axis] - ik_drag.start[axis]) > 1e-3f;
+            auto resolve_space_frame_ui = [&](rig::IkSpace sp, std::uint32_t ref_uid,
+                                              std::uint32_t ref_bone) -> rig::BoneTransform {
+                rig::BoneTransform model_tf{};
+                for (int a = 0; a < 3; ++a)
+                    model_tf.position[a] = info->root_position[a];
+                model_tf.rotation = info->root_rotation;
+                model_tf.scale = info->root_scale;
+                if (sp == rig::IkSpace::World)
+                    return rig::BoneTransform{};
+                if (sp == rig::IkSpace::Pelvis) {
+                    const std::size_t n = std::min(info->classes.size(), info->bone_frames.size());
+                    for (std::size_t b = 0; b < n; ++b)
+                        if (info->classes[b].role == rig::Role::Pelvis)
+                            return info->bone_frames[b];
+                    return model_tf;
+                }
+                if (sp == rig::IkSpace::Object && ref_uid != 0) {
+                    if (ref_bone != 0) {
+                        if (const auto tinfo = scene_sandbox_runtime::rig_info(ref_uid)) {
+                            const std::size_t n =
+                                std::min(tinfo->names.size(), tinfo->bone_frames.size());
+                            for (std::size_t b = 0; b < n; ++b)
+                                if (rig::bone_key(tinfo->names[b]) == ref_bone)
+                                    return tinfo->bone_frames[b];
+                        }
+                    }
+                    for (unsigned oi = 0; oi < scene_count; ++oi) {
+                        if (scene.items[oi].uid == ref_uid) {
+                            ss::Transform stf{};
+                            if (ss::build_transform(scene.items[oi], stf)) {
+                                rig::BoneTransform bt{};
+                                for (int a = 0; a < 3; ++a)
+                                    bt.position[a] = stf.position[a];
+                                bt.rotation = {stf.quat[0], stf.quat[1], stf.quat[2], stf.quat[3]};
+                                bt.scale = stf.scale;
+                                return bt;
+                            }
+                        }
+                    }
+                }
+                return model_tf;
+            };
+            rig::Pose release_keyed;
+            const rig::Pose* release_pose =
+                rig_shown_pose(sandbox, ik_drag.uid, rig_poses.get(), now, release_keyed);
+            const rig::LimbTarget release_lt =
+                ik_shown(sandbox, ik_drag.uid, release_pose, now).limbs[limb];
+            rig::BoneTransform model_tf{};
+            for (int a = 0; a < 3; ++a)
+                model_tf.position[a] = info->root_position[a];
+            model_tf.rotation = info->root_rotation;
+            model_tf.scale = info->root_scale;
+
             if (ik_drag.pole_mode) {
+                float send_pole[3]{ik_drag.live[0], ik_drag.live[1], ik_drag.live[2]};
+                const float pole_lim = release_lt.pole_space == rig::IkSpace::World
+                                           ? rig::kIkWorldTargetLimit
+                                           : rig::kIkTargetLimit;
+                if (release_lt.pole_space != rig::IkSpace::Model) {
+                    const auto dst_tf = resolve_space_frame_ui(
+                        release_lt.pole_space, release_lt.pole_space_uid,
+                        release_lt.pole_space_bone);
+                    float conv[3]{};
+                    if (rig::ik_space_convert_point(model_tf, dst_tf, ik_drag.live, conv)) {
+                        for (int axis = 0; axis < 3; ++axis)
+                            send_pole[axis] = rig::quantize_ik_target(conv[axis], pole_lim);
+                    }
+                }
                 const std::uint32_t hdr = 0u | (std::uint32_t(limb) << 4);
                 CameraPose p{};
                 p[0] = double(hdr);
-                p[1] = double(ik_drag.live[0]);
-                p[2] = double(ik_drag.live[1]);
-                p[3] = double(ik_drag.live[2]);
+                p[1] = double(send_pole[0]);
+                p[2] = double(send_pole[1]);
+                p[3] = double(send_pole[2]);
                 if (changed && d.send(EditorAction::SceneSandboxRigIkSpace, double(index), &p)) {
                     auto& edit = sandbox.ik_edit;
                     if (edit.uid == ik_drag.uid) {
@@ -2699,7 +2766,7 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
                         shown.enabled = true;
                         shown.pole_mode = rig::PoleMode::Position;
                         for (int axis = 0; axis < 3; ++axis)
-                            shown.pole[axis] = ik_drag.live[axis];
+                            shown.pole[axis] = send_pole[axis];
                         edit.until = now + 1.0;
                     }
                     ik_drag.override_until = now + .35;
@@ -2711,28 +2778,44 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
                 } else {
                     clear_ik_drag();
                 }
-            } else if (changed &&
-                       d.send_pose(EditorAction::SceneSandboxRigIk, double(index),
-                                   {double(limb), double(ik_drag.live[0]), double(ik_drag.live[1]),
-                                    double(ik_drag.live[2]),
-                                    double(rig::quantize_ik_roll(ik_drag.roll)), 1.0, 0.0})) {
-                auto& edit = sandbox.ik_edit;
-                if (edit.uid == ik_drag.uid) {
-                    auto& shown = edit.value.limbs[limb];
-                    shown.enabled = true;
-                    for (int axis = 0; axis < 3; ++axis)
-                        shown.target[axis] = ik_drag.live[axis];
-                    shown.roll = rig::quantize_ik_roll(ik_drag.roll);
-                    edit.until = now + 1.0;
-                }
-                ik_drag.override_until = now + .35;
-                ik_drag.override_seq = rig_poses ? rig_poses->sequence : 0;
-                scene_sandbox_runtime::set_ik_drag_override(ik_drag.uid, rig::Limb(limb),
-                                                            ik_drag.live, ik_drag.roll);
-                ik_drag.override_active = true;
-                ik_drag.active = false;
             } else {
-                clear_ik_drag();
+                float send_pt[3]{ik_drag.live[0], ik_drag.live[1], ik_drag.live[2]};
+                const float pt_lim = release_lt.target_space == rig::IkSpace::World
+                                         ? rig::kIkWorldTargetLimit
+                                         : rig::kIkTargetLimit;
+                if (release_lt.target_space != rig::IkSpace::Model) {
+                    const auto dst_tf = resolve_space_frame_ui(
+                        release_lt.target_space, release_lt.target_space_uid,
+                        release_lt.target_space_bone);
+                    float conv[3]{};
+                    if (rig::ik_space_convert_point(model_tf, dst_tf, ik_drag.live, conv)) {
+                        for (int axis = 0; axis < 3; ++axis)
+                            send_pt[axis] = rig::quantize_ik_target(conv[axis], pt_lim);
+                    }
+                }
+                if (changed &&
+                    d.send_pose(EditorAction::SceneSandboxRigIk, double(index),
+                                {double(limb), double(send_pt[0]), double(send_pt[1]),
+                                 double(send_pt[2]),
+                                 double(rig::quantize_ik_roll(ik_drag.roll)), 1.0, 0.0})) {
+                    auto& edit = sandbox.ik_edit;
+                    if (edit.uid == ik_drag.uid) {
+                        auto& shown = edit.value.limbs[limb];
+                        shown.enabled = true;
+                        for (int axis = 0; axis < 3; ++axis)
+                            shown.target[axis] = send_pt[axis];
+                        shown.roll = rig::quantize_ik_roll(ik_drag.roll);
+                        edit.until = now + 1.0;
+                    }
+                    ik_drag.override_until = now + .35;
+                    ik_drag.override_seq = rig_poses ? rig_poses->sequence : 0;
+                    scene_sandbox_runtime::set_ik_drag_override(ik_drag.uid, rig::Limb(limb),
+                                                                ik_drag.live, ik_drag.roll);
+                    ik_drag.override_active = true;
+                    ik_drag.active = false;
+                } else {
+                    clear_ik_drag();
+                }
             }
         }
     }
@@ -2778,29 +2861,34 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
             fp_drag.pin < 0 || fp_drag.pin >= int(rig::kFacePinCount)) {
             clear_face_pin_drag();
         } else if (ImGui::IsMouseDown(0)) {
-            const float dx_px = io.MousePos.x - fp_drag.base_mouse.x;
-            const float dy_px = io.MousePos.y - fp_drag.base_mouse.y;
-            const float span = std::max(fp_drag.eye_span_px, 24.0f);
-            const float dx_left =
-                (dx_px * fp_drag.head_left_px[0] + dy_px * fp_drag.head_left_px[1]) / span;
-            const float dy_up =
-                (dx_px * fp_drag.head_up_px[0] + dy_px * fp_drag.head_up_px[1]) / span;
-            const bool mirror_now = fp_drag.x_mirror || io.KeyShift;
-            std::array<std::int8_t, rig::kDetailCount> next = fp_drag.start_details;
-            if (rig::apply_face_pin_drag(rig::FacePinId(fp_drag.pin), fp_drag.start_details,
-                                         dx_left, dy_up, mirror_now, next, fp_drag.readout,
-                                         sizeof(fp_drag.readout))) {
-                if (!fp_drag.override_active || next != fp_drag.live_details) {
-                    fp_drag.live_details = next;
-                    scene_sandbox_runtime::set_face_drag_override(fp_drag.uid,
-                                                                  fp_drag.live_details);
-                    fp_drag.override_active = true;
+            if (fp_drag.moved_3px) {
+                const float dx_px = io.MousePos.x - fp_drag.base_mouse.x;
+                const float dy_px = io.MousePos.y - fp_drag.base_mouse.y;
+                const float span = std::max(fp_drag.eye_span_px, 24.0f);
+                const float dx_left =
+                    (dx_px * fp_drag.head_left_px[0] + dy_px * fp_drag.head_left_px[1]) / span;
+                const float dy_up =
+                    (dx_px * fp_drag.head_up_px[0] + dy_px * fp_drag.head_up_px[1]) / span;
+                const bool mirror_now = fp_drag.x_mirror || io.KeyShift;
+                std::array<std::int8_t, rig::kDetailCount> next = fp_drag.start_details;
+                if (rig::apply_face_pin_drag(rig::FacePinId(fp_drag.pin), fp_drag.start_details,
+                                             dx_left, dy_up, mirror_now, next, fp_drag.readout,
+                                             sizeof(fp_drag.readout))) {
+                    if (!fp_drag.override_active || next != fp_drag.live_details) {
+                        fp_drag.live_details = next;
+                        scene_sandbox_runtime::set_face_drag_override(fp_drag.uid,
+                                                                      fp_drag.live_details);
+                        fp_drag.override_active = true;
+                    }
                 }
             }
         } else {
             double packed[7]{};
             const std::size_t changed_n =
-                rig::pack_face_pin_action(fp_drag.start_details, fp_drag.live_details, 0, packed);
+                fp_drag.moved_3px
+                    ? rig::pack_face_pin_action(fp_drag.start_details, fp_drag.live_details, 0,
+                                                packed)
+                    : 0u;
             CameraPose cp{};
             for (int i = 0; i < 7; ++i)
                 cp[i] = packed[i];
@@ -4589,8 +4677,10 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
             base_details = pose->details;
         if (fp_drag.override_active && fp_drag.uid == owner.uid)
             base_details = fp_drag.live_details;
-        else if (fp_drag.override_active)
+        else if (fp_drag.override_active) {
             scene_sandbox_runtime::clear_face_drag_override();
+            fp_drag.override_active = false;
+        }
         if (ImGui::IsMouseDoubleClicked(0)) {
             auto reset_details = base_details;
             const bool mirror = sandbox.rig_face_pins_mirror || io.KeyShift;
@@ -4601,8 +4691,20 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
                     CameraPose cp{};
                     for (int i = 0; i < 7; ++i)
                         cp[i] = packed[i];
-                    d.send(EditorAction::SceneSandboxRigFacePins, double(sandbox.selected), &cp);
+                    if (d.send(EditorAction::SceneSandboxRigFacePins, double(sandbox.selected),
+                               &cp)) {
+                        fp_drag.uid = owner.uid;
+                        fp_drag.live_details = reset_details;
+                        fp_drag.override_until = now + .35;
+                        fp_drag.override_seq = rig_poses ? rig_poses->sequence : 0;
+                        scene_sandbox_runtime::set_face_drag_override(fp_drag.uid, reset_details);
+                        fp_drag.override_active = true;
+                    } else {
+                        clear_face_pin_drag();
+                    }
                 }
+            } else if (fp_drag.override_active) {
+                clear_face_pin_drag();
             }
         } else {
             sandbox.pose_section = 3;
@@ -4634,7 +4736,14 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
         const rig::Pose* pose =
             rig_shown_pose(sandbox, owner.uid, rig_poses.get(), now, keyed_pose);
         const rig::LimbTarget shown = ik_shown(sandbox, owner.uid, pose, now).limbs[limb];
-        float base[3]{shown.target[0], shown.target[1], shown.target[2]};
+        // Dragging operates in Model space (matching ik_to_world / ik_to_model /
+        // set_ik_drag_override); start from the live solved Model end-effector
+        // whenever the limb is authored in World/Pelvis/Object space, then convert
+        // back to the authored space on release.
+        float base[3]{
+            shown.target_space == rig::IkSpace::Model ? shown.target[0] : ik_info->ik_end[limb][0],
+            shown.target_space == rig::IkSpace::Model ? shown.target[1] : ik_info->ik_end[limb][1],
+            shown.target_space == rig::IkSpace::Model ? shown.target[2] : ik_info->ik_end[limb][2]};
         float roll = shown.roll;
         if (ik_drag.override_active && ik_drag.uid == owner.uid && ik_drag.limb == int(limb) &&
             !ik_drag.pole_mode) {
@@ -4688,7 +4797,7 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
                                                          ik_drag.live);
         ik_drag.override_active = true;
     } else if (in_scene && ImGui::IsMouseClicked(0) && !modal_click && !sandbox.drag_active &&
-               !sandbox.gizmo.active && !ring.active && !ik_drag.active) {
+               !sandbox.gizmo.active && !ring.active && !ik_drag.active && !fp_drag.active) {
         int hit = -1;
         float best = 28 * scale;
         for (unsigned index = 0; index < scene_count; ++index) {

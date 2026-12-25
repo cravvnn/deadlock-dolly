@@ -285,6 +285,56 @@ def _prune_look_targets(project):
             obj.rig_pose = rig_pose.with_look_target(obj.rig_pose, None)
 
 
+def _prune_ik_space_targets(project):
+    from . import rig_pose
+    current = list(getattr(project, "objects", None) or [])
+    uids = {obj.uid for obj in current if obj.uid}
+    for obj in current:
+        if not isinstance(obj.rig_pose, dict) or not obj.rig_pose.get("ik"):
+            continue
+        ik = rig_pose.ik_of(obj.rig_pose)
+        next_pose = obj.rig_pose
+        changed = False
+        for limb_name, limb in ik.items():
+            if not isinstance(limb, dict):
+                continue
+            if limb.get("target_space") == "object":
+                tuid = int(limb.get("target_space_uid", 0) or 0)
+                if tuid not in uids or tuid == obj.uid:
+                    next_pose = rig_pose.with_ik_space(next_pose, limb_name, for_pole=False, space="model")
+                    changed = True
+            if limb.get("pole_space") == "object":
+                puid = int(limb.get("pole_space_uid", 0) or 0)
+                if puid not in uids or puid == obj.uid:
+                    next_pose = rig_pose.with_ik_space(next_pose, limb_name, for_pole=True, space="model")
+                    changed = True
+        if changed:
+            obj.rig_pose = next_pose
+
+
+def _prune_light_mounts(project):
+    current = list(getattr(project, "objects", None) or [])
+    uids = {obj.uid for obj in current if obj.uid}
+    for obj in current:
+        if not obj.is_light:
+            continue
+        if obj.mount_target_uid and (obj.mount_target_uid & 0x80000000) == 0:
+            if obj.mount_target_uid not in uids or obj.mount_target_uid == obj.uid:
+                obj.mount_target_uid = 0
+                if obj.mount_mode in ("mounted", "chase", "drone", "orbit"):
+                    obj.mount_mode = "world"
+        if obj.lock_target_uid and (obj.lock_target_uid & 0x80000000) == 0:
+            if obj.lock_target_uid not in uids or obj.lock_target_uid == obj.uid:
+                obj.lock_target_uid = 0
+                if obj.lock_on_mode == "target":
+                    obj.lock_on_mode = "off"
+        if obj.isolation_target_uid and (obj.isolation_target_uid & 0x80000000) == 0:
+            if obj.isolation_target_uid not in uids or obj.isolation_target_uid == obj.uid:
+                obj.isolation_target_uid = 0
+                if obj.isolation_mode == "specific_hero":
+                    obj.isolation_mode = "off"
+
+
 def _prune_anim_timeline(project):
     from . import anim_timeline
     current = getattr(project, "anim_timeline", None)
@@ -317,6 +367,8 @@ def remove(project, index):
     candidate.objects = [obj for i, obj in enumerate(candidate.objects)
                          if i != index and not (obj.attach_uid and obj.attach_uid in gone_uids)]
     _prune_look_targets(candidate)
+    _prune_ik_space_targets(candidate)
+    _prune_light_mounts(candidate)
     _prune_cinema(candidate)
     _prune_anim_timeline(candidate)
     candidate.validate()

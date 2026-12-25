@@ -424,10 +424,10 @@ enum class EditorAction : std::uint32_t {
     // pose[4] = pair count (1..8), pose[5] = 0, pose[6] = undo_merge_mode (0..2).
     SceneSandboxRigFacePins,
     // Visible IK Pole Diamonds (+-180 deg) & Zero-Pop Space Switching (Drop 4: C5-6):
-    // value = object index (0..63), pose[0] = op (0 set pole pos, 1 clear pole to roll,
-    // 2 switch target space, 3 switch pole space), pose[1] = limb (0..3),
-    // pose[2..4] = pole/target coords or (space, uid, bone_packed), pose[5] = bone_high/flags,
-    // pose[6] = undo_merge_mode (0..2).
+    // value = object index (0..63), pose[0] = op | (limb << 4) | (space << 8) | (merge << 12)
+    // (op 0: set pole pos, op 1: clear pole to roll, op 2: switch target space,
+    // op 3: switch pole space), pose[1..3] = xyz (or roll in pose[1] for op 1),
+    // pose[4] = target uid (Object space), pose[5] = bone_key (Object space), pose[6] = 0.
     SceneSandboxRigIkSpace
 };
 static_assert(static_cast<std::uint32_t>(EditorAction::SetCameraEase) == 207 &&

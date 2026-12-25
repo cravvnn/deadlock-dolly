@@ -437,6 +437,7 @@ def publish_optical_dof(app, bridge=None, *, force=False):
     settings = settings.normalized()
     if (not force and getattr(app, "_native_optical_dof_bridge", None) is bridge
             and getattr(app, "_native_optical_dof_cache", None) == settings):
+        publish_killfeed(app, bridge=bridge, force=force)
         return False
     try:
         publish(settings)
@@ -474,6 +475,24 @@ def publish_killfeed(app, bridge=None, *, force=False):
     player_teams = tuple(getattr(idx, "player_teams", ()) or ())
     followed_uid = int(getattr(app, "_followed_replay_userid", 0) or 0)
     followed_team = int(getattr(app, "_followed_replay_team", 0) or 0)
+    if followed_uid == 0 and idx is not None:
+        ctrl = getattr(app, "controller", None)
+        pf = getattr(ctrl, "_participant_follow", None)
+        if isinstance(pf, dict):
+            followed_uid = int(pf.get("userid") or pf.get("slot") or pf.get("player_slot") or 0)
+            followed_team = int(pf.get("team") or 0)
+            if followed_team == 0 and 0 <= followed_uid < len(player_teams):
+                followed_team = int(player_teams[followed_uid] or 0)
+        elif hasattr(app, "project"):
+            f_target = getattr(getattr(app.project, "follow", None), "target_name", "") or ""
+            if f_target and getattr(idx, "players", None):
+                low = f_target.strip().casefold()
+                for slot_i, pname in enumerate(idx.players):
+                    if str(pname).strip().casefold() == low:
+                        followed_uid = slot_i
+                        if slot_i < len(player_teams):
+                            followed_team = int(player_teams[slot_i] or 0)
+                        break
     sig = (cfg, player_teams, followed_uid, followed_team)
     if (not force and getattr(app, "_native_killfeed_bridge", None) is bridge
             and getattr(app, "_native_killfeed_cache", None) == sig):

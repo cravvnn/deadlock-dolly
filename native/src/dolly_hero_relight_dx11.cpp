@@ -107,7 +107,8 @@ float3 NormalFromDepth(int2 px, float dC, float3 pC) {
 }
 
 float4 PSMain(VSOut inp) : SV_Target {
-    int2 px = int2(inp.pos.xy);
+    int2 maxP = int2(int(meta.y), int(meta.z));
+    int2 px = clamp(int2(inp.uv * screenInfo.xy), int2(0, 0), maxP);
     uint slot = heroMatte.Load(int3(px, 0));
     if (slot == 0u)
         discard;
@@ -568,9 +569,26 @@ bool render_explicit(ID3D11Device* device, ID3D11DeviceContext* ctx,
     std::memcpy(mapped.pData, &cb, sizeof(cb));
     ctx->Unmap(gGpu.cb.Get(), 0);
 
+    // Size viewport to the actual render target so FSR/render-scale < 100%
+    // still covers the full backbuffer while sampling matte/depth in UV space.
+    float vp_w = static_cast<float>(width);
+    float vp_h = static_cast<float>(height);
+    ComPtr<ID3D11Resource> rt_res;
+    target->GetResource(&rt_res);
+    if (rt_res) {
+        ComPtr<ID3D11Texture2D> rt_tex;
+        if (SUCCEEDED(rt_res.As(&rt_tex)) && rt_tex) {
+            D3D11_TEXTURE2D_DESC rt_desc{};
+            rt_tex->GetDesc(&rt_desc);
+            if (rt_desc.Width > 0 && rt_desc.Height > 0) {
+                vp_w = static_cast<float>(rt_desc.Width);
+                vp_h = static_cast<float>(rt_desc.Height);
+            }
+        }
+    }
     D3D11_VIEWPORT vp{};
-    vp.Width = static_cast<float>(width);
-    vp.Height = static_cast<float>(height);
+    vp.Width = vp_w;
+    vp.Height = vp_h;
     vp.MinDepth = 0.0f;
     vp.MaxDepth = 1.0f;
     ctx->RSSetViewports(1, &vp);

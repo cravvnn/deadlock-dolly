@@ -568,6 +568,9 @@ void* on_map_discard(ID3D11DeviceContext* ctx, ID3D11Resource* res, unsigned sub
                 slot.bytes = byte_width;
                 if (slot.shadow.size() < byte_width)
                     slot.shadow.resize(byte_width);
+                // Zero shadow slice before handing to the caller so stale prior
+                // CBV bytes are never re-scanned or copied into GPU memory.
+                std::memset(slot.shadow.data(), 0, byte_width);
                 slot.in_use = true;
                 return slot.shadow.data();
             }

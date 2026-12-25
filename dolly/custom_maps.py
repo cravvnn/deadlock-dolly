@@ -173,10 +173,18 @@ def _scan_vpk_tree_policy(pack_name: str, tree_bytes: bytes) -> list[str]:
     """Apply mod_policy's exact root screening rules over any parsed VPK directory tree."""
     evidence: list[str] = []
     for key, _crc, _preload, _archive, _offset, _length in panorama_assets._iter_vpk_tree(tree_bytes):
-        parts = [part for part in key.replace("\\", "/").split("/") if part]
-        if len(parts) < 2:
+        raw_parts = [part for part in key.replace("\\", "/").split("/") if part]
+        if not raw_parts:
             continue
-        reason = mod_policy._reason(parts)
+        if any(part in (".", "..") for part in raw_parts):
+            if len(evidence) < mod_policy.MAX_EVIDENCE:
+                evidence.append(f"{pack_name}: unsafe relative path ({key})")
+            continue
+        if len(raw_parts) < 2:
+            if len(evidence) < mod_policy.MAX_EVIDENCE:
+                evidence.append(f"{pack_name}: root-level override ({key})")
+            continue
+        reason = mod_policy._reason(raw_parts)
         if reason and len(evidence) < mod_policy.MAX_EVIDENCE:
             evidence.append(f"{pack_name}: {reason} ({key})")
     return evidence
@@ -190,7 +198,10 @@ def inspect_custom_map_vpk(
     """Validate a custom Source 2 map VPK without mutating it or loading payloads."""
     if not path:
         raise CustomMapError("Choose a custom .vpk map file first.")
-    source = Path(path).resolve()
+    raw_source = Path(path)
+    if not _plain_path(raw_source):
+        raise CustomMapError(f"Custom map must be an existing plain file (not a link): {raw_source}")
+    source = raw_source.resolve()
     if source.suffix.casefold() != ".vpk":
         raise CustomMapError(f"Custom map must be a .vpk file: {source.name}")
     if not _plain_path(source) or not source.is_file():
@@ -227,6 +238,11 @@ def inspect_custom_map_vpk(
         format_kind = "map_vpk"
 
     weather_ok, weather_note = weather_note_for_map_name(map_name)
+    if format_kind == "asset_pack" and weather_ok:
+        weather_ok = False
+        weather_note = (
+            "Multi-archive asset pack maps (pak05_dir.vpk) load normally without baked weather collisions."
+        )
     return CustomMapSpec(
         map_name=map_name,
         source_path=source,
@@ -236,6 +252,27 @@ def inspect_custom_map_vpk(
         weather_note=weather_note,
         mod_evidence=tuple(evidence),
     )
+
+
+def planned_staged_files(spec: CustomMapSpec) -> list[str]:
+    """Compute the exact validated list of overlay-relative files staged for *spec*."""
+    if spec.format_kind == "map_vpk":
+        rel = f"cvar_unlocker/maps/{spec.map_name}.vpk"
+        if not validate_staged_custom_map_relpath(rel):
+            raise CustomMapError(f"Refused invalid staged map path: {rel}")
+        return [rel]
+    if spec.format_kind == "asset_pack":
+        staged = [f"cvar_unlocker/{CUSTOM_MAP_PAK_PREFIX}_dir.vpk"]
+        for shard in spec.shard_paths:
+            match = _SHARD_NAME_RE.fullmatch(shard.name)
+            if not match:
+                raise CustomMapError(f"Invalid shard filename: {shard.name}")
+            rel = f"cvar_unlocker/{CUSTOM_MAP_PAK_PREFIX}_{match.group(2)}.vpk"
+            if not validate_staged_custom_map_relpath(rel):
+                raise CustomMapError(f"Refused invalid staged shard path: {rel}")
+            staged.append(rel)
+        return sorted(staged)
+    raise CustomMapError(f"Unsupported custom map format: {spec.format_kind}")
 
 
 def stage_custom_map(
@@ -252,39 +289,36 @@ def stage_custom_map(
     """
     unlocker = Path(overlay_unlocker_dir)
     unlocker.mkdir(parents=True, exist_ok=True)
-    staged_files: list[str] = []
+    staged_files = planned_staged_files(spec)
 
     if spec.format_kind == "map_vpk":
         maps_dir = unlocker / "maps"
         maps_dir.mkdir(parents=True, exist_ok=True)
         dest = maps_dir / f"{spec.map_name}.vpk"
         shutil.copyfile(spec.source_path, dest)
-        rel = f"cvar_unlocker/maps/{spec.map_name}.vpk"
-        if not validate_staged_custom_map_relpath(rel):
-            raise CustomMapError(f"Refused invalid staged map path: {rel}")
-        staged_files.append(rel)
     elif spec.format_kind == "asset_pack":
         from . import vpk_models
 
-        if native_dll_present:
-            # Source 2 stops auto-mounting pakNN_dir.vpk at the first gap.
-            for placeholder in ("pak03_dir.vpk", "pak04_dir.vpk"):
-                target = unlocker / placeholder
-                if not target.is_file():
-                    _atomic_write(target, vpk_models._pack_vpk_v2({}))
+        # Source 2 stops auto-mounting pakNN_dir.vpk at the first gap.
+        # Fill any missing pak01..pak04 slots (all in session_cleanup.GENERATED_FILES)
+        # so pak05_dir.vpk mounts cleanly whether or not native_dll is staged.
+        placeholders = (
+            ("pak03_dir.vpk", "pak04_dir.vpk")
+            if native_dll_present
+            else ("pak01_dir.vpk", "pak02_dir.vpk", "pak03_dir.vpk", "pak04_dir.vpk")
+        )
+        for placeholder in placeholders:
+            target = unlocker / placeholder
+            if not target.is_file():
+                _atomic_write(target, vpk_models._pack_vpk_v2({}))
         dir_dest = unlocker / f"{CUSTOM_MAP_PAK_PREFIX}_dir.vpk"
         shutil.copyfile(spec.source_path, dir_dest)
-        staged_files.append(f"cvar_unlocker/{CUSTOM_MAP_PAK_PREFIX}_dir.vpk")
         for shard in spec.shard_paths:
             match = _SHARD_NAME_RE.fullmatch(shard.name)
             if not match:
                 raise CustomMapError(f"Invalid shard filename: {shard.name}")
             shard_name = f"{CUSTOM_MAP_PAK_PREFIX}_{match.group(2)}.vpk"
             shutil.copyfile(shard, unlocker / shard_name)
-            rel = f"cvar_unlocker/{shard_name}"
-            if not validate_staged_custom_map_relpath(rel):
-                raise CustomMapError(f"Refused invalid staged shard path: {rel}")
-            staged_files.append(rel)
     else:
         raise CustomMapError(f"Unsupported custom map format: {spec.format_kind}")
 
@@ -292,7 +326,7 @@ def stage_custom_map(
         "map_name": spec.map_name,
         "format_kind": spec.format_kind,
         "source_path": str(spec.source_path),
-        "staged_files": sorted(staged_files),
+        "staged_files": staged_files,
         "weather_supported": spec.weather_supported,
         "weather_note": spec.weather_note,
     }

@@ -182,16 +182,20 @@ def start(app) -> None:
                         ssaa=ssaa,
                         write_exr=depth,
                     )
-                post_fx = getattr(app, "_post_fx_state", None) or {}
+                from . import optical_dof as odof_mod
+                dof = getattr(getattr(app, "project", None), "optical_dof", None)
+                if not isinstance(dof, odof_mod.OpticalDof):
+                    dof = odof_mod.OPTICAL_DOF_DEFAULT
                 return tiled_still.capture_optical_still(
                     app.controller,
                     out_dir,
                     ffmpeg_path=Path(ffmpeg),
                     samples=opt_samples,
-                    aperture_fstop=float(post_fx.get("dof_aperture", 2.8) or 2.8),
-                    focal_length_mm=float(post_fx.get("dof_focal_length", 50.0) or 50.0),
-                    focus_distance=float(post_fx.get("dof_focus_distance", 220.0) or 220.0),
-                    blades=int(post_fx.get("dof_blades", 9) or 9),
+                    aperture_fstop=float(dof.aperture_fstop),
+                    focal_length_mm=float(dof.focal_length_mm),
+                    focus_distance=float(dof.focus_distance),
+                    blades=int(dof.blades),
+                    anamorphic_squeeze=float(dof.anamorphic_squeeze),
                 )
 
             def _done(result):

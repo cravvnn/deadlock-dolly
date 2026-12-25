@@ -467,6 +467,7 @@ void release_device() noexcept {
     player_capture::crypto_reset_resources();
     player_capture::hero_matte_reset_resources();
     hero_relight::release_gpu();
+    optical_sampler::clear_config();
     video::reset_resources();
     reshade_release_device();
     weather_runtime::release();
@@ -1029,6 +1030,7 @@ void suspend_media(IDXGISwapChain* chain) {
     player_capture::crypto_reset_resources();
     player_capture::hero_matte_reset_resources();
     hero_relight::release_gpu();
+    optical_sampler::clear_config();
     video::reset_resources();
     pip_abort_burst(true);
     panel_ui.set_pip_frame(0, 0, 0, false, 0);

@@ -1540,11 +1540,12 @@ void OverlayPanel::draw_stage_bone_picker_popover(const EditorSnapshot& state) {
                     }
                 }
                 if (slave_info && dst_ok) {
-                    rig::BoneTransform src_frame{};
+                    rig::BoneTransform model_frame{};
                     for (int a = 0; a < 3; ++a)
-                        src_frame.position[a] = slave_info->root_position[a];
-                    src_frame.rotation = slave_info->root_rotation;
-                    src_frame.scale = slave_info->root_scale;
+                        model_frame.position[a] = slave_info->root_position[a];
+                    model_frame.rotation = slave_info->root_rotation;
+                    model_frame.scale = slave_info->root_scale;
+                    rig::BoneTransform src_frame = model_frame;
                     float cur_pt[3]{};
                     const auto* pub_pose = rig_poses ? rig_poses->find(slave_item.uid) : nullptr;
                     const auto& lt =
@@ -1553,6 +1554,53 @@ void OverlayPanel::draw_stage_bone_picker_popover(const EditorSnapshot& state) {
                         if (lt.pole_mode == rig::PoleMode::Position) {
                             for (int a = 0; a < 3; ++a)
                                 cur_pt[a] = lt.pole[a];
+                            if (lt.pole_space == rig::IkSpace::World) {
+                                src_frame = rig::BoneTransform{};
+                            } else if (lt.pole_space == rig::IkSpace::Pelvis) {
+                                const std::size_t n = std::min(slave_info->classes.size(),
+                                                               slave_info->bone_frames.size());
+                                for (std::size_t b = 0; b < n; ++b) {
+                                    if (slave_info->classes[b].role == rig::Role::Pelvis) {
+                                        src_frame = slave_info->bone_frames[b];
+                                        break;
+                                    }
+                                }
+                            } else if (lt.pole_space == rig::IkSpace::Object &&
+                                       lt.pole_space_uid != 0) {
+                                bool found = false;
+                                if (lt.pole_space_bone != 0) {
+                                    if (const auto tinfo = sr::rig_info(lt.pole_space_uid)) {
+                                        const std::size_t n = std::min(tinfo->names.size(),
+                                                                       tinfo->bone_frames.size());
+                                        for (std::size_t b = 0; b < n; ++b) {
+                                            if (rig::bone_key(tinfo->names[b]) ==
+                                                lt.pole_space_bone) {
+                                                src_frame = tinfo->bone_frames[b];
+                                                found = true;
+                                                break;
+                                            }
+                                        }
+                                    }
+                                }
+                                if (!found) {
+                                    const unsigned sn = std::min<unsigned>(
+                                        scene_snap->count, unsigned(ss::kMaxItems));
+                                    for (unsigned oi = 0; oi < sn; ++oi) {
+                                        if (scene_snap->items[oi].uid == lt.pole_space_uid) {
+                                            ss::Transform stf{};
+                                            if (ss::build_transform(scene_snap->items[oi], stf)) {
+                                                src_frame = rig::BoneTransform{};
+                                                for (int a = 0; a < 3; ++a)
+                                                    src_frame.position[a] = stf.position[a];
+                                                src_frame.rotation = {stf.quat[0], stf.quat[1],
+                                                                      stf.quat[2], stf.quat[3]};
+                                                src_frame.scale = stf.scale;
+                                            }
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
                         } else {
                             rig::promote_roll_to_pole(slave_info->ik_elbow[limb_i],
                                                       slave_info->ik_pole_dir[limb_i],

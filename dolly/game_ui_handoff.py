@@ -143,6 +143,10 @@ class GameUiHandoffMixin:
             # Fallback when roster has not populated yet: release Dolly camera into
             # clean spectator view without showing hud_free_cursor or native F9 UI.
             self._remember_game_ui_settings()
+            if "citadel_spectator_mode" not in self._game_ui_restore:
+                cur_spec = read_cvar_value("citadel_spectator_mode", self._request("citadel_spectator_mode"))
+                if cur_spec is not None:
+                    self._game_ui_restore["citadel_spectator_mode"] = cur_spec
             self._halt(native_action="release")
             self._invalidate_paused_camera()
             self._request("citadel_spectator_mode 3; citadel_hide_replay_hud 1; hud_free_cursor 0")
@@ -156,7 +160,8 @@ class GameUiHandoffMixin:
         Verified on Build 6959: ``citadel_use_spectator_team_colors 0`` switches
         the live HUD & minimap to Ally-Green / Enemy-Red POV colors; ``1`` uses
         Amber / Sapphire spectator colors. Original value is journaled in
-        ``_game_ui_restore`` and restored on Stop / Close.
+        ``_game_ui_restore`` and restored on Stop / Close (and cleared immediately
+        when switched back to its original value so playback is never blocked).
         """
         with self._op_lock:
             if self._stage_map:
@@ -168,6 +173,8 @@ class GameUiHandoffMixin:
                     self._game_ui_restore[cvar] = cur
             want = 0 if enabled else 1
             self._request(f"{cvar} {want}")
+            if self._game_ui_restore.get(cvar) == want:
+                self._game_ui_restore.pop(cvar, None)
             return self.status()
 
     def _detach_spectator_view(self):
@@ -388,7 +395,8 @@ class GameUiHandoffMixin:
         """
         originals = self._game_ui_restore
         if (self._native_active or self._native_manual or not originals
-                or set(originals) - {OWN_HEALTH_HUD, 'citadel_hud_visible', 'citadel_hide_replay_hud'}
+                or set(originals) - {OWN_HEALTH_HUD, 'citadel_hud_visible', 'citadel_hide_replay_hud',
+                                     'citadel_use_spectator_team_colors'}
                 or (OWN_HEALTH_HUD in originals and originals[OWN_HEALTH_HUD] != 0)
                 or self._own_health_hud_value() != 1):
             return False

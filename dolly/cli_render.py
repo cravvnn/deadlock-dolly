@@ -566,7 +566,8 @@ def load_queue_manifest(path: str | Path) -> RenderQueue:
             overrides=raw_overrides,
         ))
 
-    # Validate DAG references on v2 depends_on.
+    # Validate DAG references and acyclicity on v2 depends_on.
+    by_id = {item.item_id: item for item in parsed_items}
     for item in parsed_items:
         for dep in item.depends_on:
             if dep == item.item_id or dep not in seen_ids:
@@ -576,8 +577,76 @@ def load_queue_manifest(path: str | Path) -> RenderQueue:
                     item_id=item.item_id,
                     code="invalid_depends_on",
                 )
+    visiting: set[str] = set()
+    visited: set[str] = set()
+
+    def _visit(nid: str) -> None:
+        if nid in visited:
+            return
+        if nid in visiting:
+            raise ValidationError(
+                f"Queue manifest contains a dependency cycle involving '{nid}'.",
+                path=str(manifest_path),
+                item_id=nid,
+                code="dependency_cycle",
+            )
+        visiting.add(nid)
+        for dep in by_id[nid].depends_on:
+            _visit(dep)
+        visiting.remove(nid)
+        visited.add(nid)
+
+    for item in parsed_items:
+        _visit(item.item_id)
 
     return RenderQueue(source=str(manifest_path), items=tuple(parsed_items))
+
+
+def save_queue_manifest(path: str | Path, specs: Sequence[Any]) -> Path:
+    """Atomically write a v2 queue.json manifest from QueueItem / QueueItemSpec entries."""
+    from . import render_queue as rq
+    target = Path(path)
+    items_out: list[dict[str, Any]] = []
+    for sp in specs:
+        row: dict[str, Any] = {
+            "id": str(sp.item_id),
+            "kind": str(getattr(sp, "kind", "shot") or "shot"),
+            "output": str(sp.output_path),
+            "codec": str(getattr(sp, "codec", "auto") or "auto"),
+            "fps": int(getattr(sp, "fps", 60) or 60),
+            "shutter_samples": int(getattr(sp, "shutter_samples", 1) or 1),
+            "shutter_angle": int(getattr(sp, "shutter_angle", 180) or 180),
+            "passes": list(getattr(sp, "passes", ("color",)) or ("color",)),
+            "enabled": bool(getattr(sp, "enabled", True)),
+            "max_retries": int(getattr(sp, "max_retries", 0) or 0),
+        }
+        if getattr(sp, "shot_path", None) is not None:
+            row["shot"] = str(sp.shot_path)
+        if getattr(sp, "film_path", None) is not None:
+            row["film_path"] = str(sp.film_path)
+        if getattr(sp, "demo_path", None) is not None:
+            row["demo"] = str(sp.demo_path)
+        if getattr(sp, "resolution", ""):
+            row["resolution"] = str(sp.resolution)
+        deps = list(getattr(sp, "depends_on", ()) or ())
+        if deps:
+            row["depends_on"] = deps
+        if getattr(sp, "priority_group", ""):
+            row["priority_group"] = str(sp.priority_group)
+        if getattr(sp, "trim_in_s", None) is not None:
+            row["trim_in_s"] = float(sp.trim_in_s)
+        if getattr(sp, "trim_out_s", None) is not None:
+            row["trim_out_s"] = float(sp.trim_out_s)
+        if getattr(sp, "overrides", None):
+            row["overrides"] = dict(sp.overrides)
+        items_out.append(row)
+    payload = {
+        "format": QUEUE_FORMAT,
+        "version": 2,
+        "items": items_out,
+    }
+    rq._atomic_write_json(target, payload)
+    return target
 
 
 def _looks_like_queue_path(path: Path) -> bool:

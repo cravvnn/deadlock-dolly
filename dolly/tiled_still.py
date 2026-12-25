@@ -347,27 +347,76 @@ def write_tiled_still_outputs(
     exr_parts_b: list[np.ndarray] = []
     collect_exr = write_exr and (target_w * target_h <= 7680 * 4320)
 
+    def _emit_band(band_lin: np.ndarray) -> Iterator[bytes]:
+        if ssaa == 2:
+            band_lin = lanczos3_downsample_2x(band_lin)
+        if collect_exr:
+            f16 = np.clip(band_lin, 0.0, 65504.0).astype(np.float16)
+            exr_parts_r.append(f16[:, :, 0])
+            exr_parts_g.append(f16[:, :, 1])
+            exr_parts_b.append(f16[:, :, 2])
+        srgb = srgb_encode_linear(band_lin, odt=odt)
+        for y in range(srgb.shape[0]):
+            yield srgb[y].tobytes()
+
     def _row_generator() -> Iterator[bytes]:
-        for r_idx in sorted(rows_by_idx.keys()):
+        sorted_rows = sorted(rows_by_idx.keys())
+        # Smooth cosine vertical cross-fade between adjacent tile rows using a tiny
+        # rolling overlap strip (2 * ov rows <= 128 px) so horizontal row boundaries
+        # match the horizontal tile cross-fade without breaking the <512 MB budget.
+        prev_tail: np.ndarray | None = None
+        prev_ov = 0
+        for pos, r_idx in enumerate(sorted_rows):
             row_specs = sorted(rows_by_idx[r_idx], key=lambda t: t.col)
             band_y0 = row_specs[0].y0
             band_y1 = row_specs[0].y1
             full_w = row_specs[0].full_w
+            full_h = row_specs[0].full_h
+            ov_top = prev_ov
+            ov_bot = 0
+            if pos + 1 < len(sorted_rows):
+                next_specs = rows_by_idx[sorted_rows[pos + 1]]
+                ov_bot = min(row_specs[0].blend_b, next_specs[0].blend_t)
+                # Ensure SSAA=2 bands stay even-height after holding back ov_bot.
+                if ssaa == 2:
+                    ov_bot = (ov_bot // 2) * 2
+            ext_y0 = max(0, band_y0 - ov_top)
+            ext_y1 = min(full_h, band_y1 + ov_bot)
             captured = [(ts, fetch_tile_linear(ts)) for ts in row_specs]
-            band_lin = stitch_band_linear(captured, full_w, band_y0, band_y1)
+            ext_lin = stitch_band_linear(captured, full_w, ext_y0, ext_y1)
             del captured
-            if ssaa == 2:
-                band_lin = lanczos3_downsample_2x(band_lin)
-            if collect_exr:
-                f16 = np.clip(band_lin, 0.0, 65504.0).astype(np.float16)
-                exr_parts_r.append(f16[:, :, 0])
-                exr_parts_g.append(f16[:, :, 1])
-                exr_parts_b.append(f16[:, :, 2])
-            srgb = srgb_encode_linear(band_lin, odt=odt)
-            del band_lin
-            for y in range(srgb.shape[0]):
-                yield srgb[y].tobytes()
-            del srgb
+
+            top_cut = band_y0 - ext_y0
+            if prev_tail is not None and ov_top > 0:
+                blend_h = min(prev_tail.shape[0], 2 * ov_top, ext_lin.shape[0])
+                w = _cosine_ramp(blend_h)[:, None, None]
+                blended = prev_tail[:blend_h] * (1.0 - w) + ext_lin[:blend_h] * w
+                # Emit the completed bottom ov_top rows of the previous tile row.
+                yield from _emit_band(blended[:ov_top])
+                # Replace the top ov_top interior rows of the current tile row with the blended half.
+                interior_end = ext_lin.shape[0] - (ext_y1 - band_y1)
+                cur_interior = ext_lin[top_cut:interior_end].copy()
+                if cur_interior.shape[0] >= ov_top and blended.shape[0] >= 2 * ov_top:
+                    cur_interior[:ov_top] = blended[ov_top : 2 * ov_top]
+            else:
+                interior_end = ext_lin.shape[0] - (ext_y1 - band_y1)
+                cur_interior = ext_lin[top_cut:interior_end]
+
+            if ov_bot > 0 and cur_interior.shape[0] >= ov_bot and ext_y1 > band_y1:
+                emit_body = cur_interior[:-ov_bot]
+                if emit_body.shape[0] > 0:
+                    yield from _emit_band(emit_body)
+                prev_tail = np.concatenate([cur_interior[-ov_bot:], ext_lin[interior_end:]], axis=0)
+                prev_ov = ov_bot
+            else:
+                if cur_interior.shape[0] > 0:
+                    yield from _emit_band(cur_interior)
+                prev_tail = None
+                prev_ov = 0
+            del ext_lin
+
+        if prev_tail is not None and prev_ov > 0:
+            yield from _emit_band(prev_tail[:prev_ov])
 
     _png(png_path, target_w, target_h, 8, 2, _row_generator())
     outputs: dict[str, Path] = {"png": png_path}
@@ -397,6 +446,7 @@ def write_tiled_still_outputs(
         outputs["exr"] = exr_path
 
     if camera_metadata is not None:
+        from .file_ops import _atomic_write
         cam_path = out_dir / "camera.json"
         meta = dict(camera_metadata)
         meta["tiled_still"] = {
@@ -407,7 +457,7 @@ def write_tiled_still_outputs(
             "rows": tiles[0].rows,
             "projection_unstitched": True,
         }
-        cam_path.write_text(json.dumps(meta, indent=2), encoding="utf-8")
+        _atomic_write(cam_path, json.dumps(meta, indent=2).encode("utf-8"))
         outputs["camera_json"] = cam_path
 
     return outputs
@@ -488,7 +538,7 @@ def optical_config_for_true_lens_still(
         sensor_width_mm=sensor_width_mm,
         blade_rotation_deg=blade_rotation_deg,
         anamorphic_squeeze=anamorphic_squeeze,
-        fov_overscan=1.04,
+        fov_overscan=1.0,
         odt_mode=odt_mode,
     )
 
@@ -627,12 +677,14 @@ def _capture_live_linear_frame(
             "compression": "zip",
             "aov_dir": str(aov_dir),
         }
+    encoder_code = mwire.ENCODERS.index("ffmpeg")
+    codec_code = mwire.CODECS.index("libx264")
     bridge.start_video(
         mp4_path,
         fps=30,
         bitrate=20_000_000,
-        encoder="x264",
-        codec="h264",
+        encoder=encoder_code,
+        codec=codec_code,
         ffmpeg_path=ffmpeg_path,
         fixed_step=False,
         max_frames=capture_frames,
@@ -640,15 +692,33 @@ def _capture_live_linear_frame(
     )
     deadline = time.monotonic() + timeout
     size = (0, 0)
-    while time.monotonic() < deadline:
-        st = bridge.media_status()
-        w = int(st.get("width", 0) or 0)
-        h = int(st.get("height", 0) or 0)
-        if w > 0 and h > 0:
-            size = (w, h)
-        if st.get("video_state") not in ("starting", "recording", "finalizing"):
-            break
-        time.sleep(0.03)
+    finished = False
+    try:
+        while time.monotonic() < deadline:
+            st = bridge.media_status()
+            w = int(st.get("width", 0) or 0)
+            h = int(st.get("height", 0) or 0)
+            if w > 0 and h > 0:
+                size = (w, h)
+            state = str(st.get("state") or "")
+            if state in ("completed", "failed", "cancelled", "idle"):
+                finished = state == "completed" or (state == "idle" and mp4_path.is_file())
+                if state in ("failed", "cancelled"):
+                    raise RuntimeError(f"Tile capture failed (state={state}): {st.get('error', '')}")
+                break
+            time.sleep(0.03)
+        if not finished:
+            try:
+                bridge.stop_video(cancel=False)
+            except Exception:
+                pass
+            time.sleep(0.2)
+    except Exception:
+        try:
+            bridge.stop_video(cancel=True)
+        except Exception:
+            pass
+        raise
     if prefer_hdr_exr and aov_dir.is_dir():
         exrs = sorted(aov_dir.glob("beauty_*.exr"))
         if exrs:
@@ -702,6 +772,7 @@ def capture_tiled_still(
     pin_exposure: bool = True,
     capture_frame_fn: Callable[[TileSpec], tuple[np.ndarray, tuple[int, int]]] | None = None,
     progress_cb: Callable[[int, int, str], None] | None = None,
+    cancel_event=None,
 ) -> dict[str, Any]:
     """Execute a complete Zero-Relaunch Off-Axis Tiled Still transaction with cleanup."""
     import tempfile
@@ -739,29 +810,49 @@ def capture_tiled_still(
 
             def _fetch(tile: TileSpec) -> np.ndarray:
                 nonlocal observed_size
+                if cancel_event is not None and cancel_event.is_set():
+                    raise RuntimeError("Tiled still capture cancelled.")
                 if progress_cb is not None:
                     progress_cb(tile.index + 1, len(tiles), f"Capturing tile {tile.index + 1}/{len(tiles)}")
-                cfg = optical_config_for_tile(tile, ssaa=ssaa, exposure_pinned=pin_exposure)
-                bridge.configure_optical_still(cfg)
-                if capture_frame_fn is not None:
-                    lin, sz = capture_frame_fn(tile)
-                else:
-                    lin, sz = _capture_live_linear_frame(
-                        bridge, ffmpeg_path, scratch, f"tile_{tile.index:03d}"
+                sub_samples = 4 if ssaa == 4 else 1
+                tile_acc: np.ndarray | None = None
+                for sub_k in range(sub_samples):
+                    if cancel_event is not None and cancel_event.is_set():
+                        raise RuntimeError("Tiled still capture cancelled.")
+                    cfg = optical_config_for_tile(
+                        tile,
+                        ssaa=ssaa,
+                        sample_index=sub_k,
+                        exposure_pinned=(pinned_here or prev_pin > 0.0),
                     )
-                if observed_size is None:
-                    observed_size = sz
-                elif sz != observed_size:
-                    raise RuntimeError(
-                        f"Window resized mid-tiled capture ({observed_size} -> {sz}); aborted cleanly."
-                    )
-                if (lin.shape[1], lin.shape[0]) != (tile.render_w, tile.render_h):
-                    # Re-plan mismatch guard: resize tile render expectation only if OS DPI differed
-                    if tile.index == 0 and lin.shape[1] != tile.render_w:
-                        raise RuntimeError(
-                            f"Captured tile size {lin.shape[1]}x{lin.shape[0]} != planned {tile.render_w}x{tile.render_h}"
+                    bridge.configure_optical_still(cfg)
+                    if capture_frame_fn is not None:
+                        lin, sz = capture_frame_fn(tile)
+                    else:
+                        lin, sz = _capture_live_linear_frame(
+                            bridge,
+                            ffmpeg_path,
+                            scratch,
+                            f"tile_{tile.index:03d}_s{sub_k}",
+                            prefer_hdr_exr=write_exr,
                         )
-                return lin
+                    if observed_size is None:
+                        observed_size = sz
+                    elif sz != observed_size:
+                        raise RuntimeError(
+                            f"Window resized mid-tiled capture ({observed_size} -> {sz}); aborted cleanly."
+                        )
+                    if (lin.shape[1], lin.shape[0]) != (tile.render_w, tile.render_h):
+                        raise RuntimeError(
+                            f"Captured tile {tile.index} size {lin.shape[1]}x{lin.shape[0]} != "
+                            f"planned {tile.render_w}x{tile.render_h}"
+                        )
+                    if tile_acc is None:
+                        tile_acc = np.asarray(lin, dtype=np.float32).copy()
+                    else:
+                        tile_acc += np.asarray(lin, dtype=np.float32)
+                assert tile_acc is not None
+                return tile_acc * (1.0 / float(sub_samples))
 
             outputs = write_tiled_still_outputs(
                 tiles,
@@ -809,19 +900,23 @@ def capture_optical_still(
     odt: str = "none",
     capture_sample_fn: Callable[[int, owire.OpticalStillConfig], np.ndarray] | None = None,
     progress_cb: Callable[[int, int, str], None] | None = None,
+    cancel_event=None,
 ) -> dict[str, Any]:
     """Capture N paused-frame True-Lens Optical HDR sub-frames and accumulate in linear float."""
     import tempfile
+    from .file_ops import _atomic_write
 
     bridge = controller._native_bridge()
     if bridge is None:
         raise RuntimeError("Native bridge is not connected.")
     n = samples if samples in (1, 4, 8, 16, 32, 64) else 16
-    frames: list[np.ndarray] = []
+    acc: np.ndarray | None = None
     try:
         with tempfile.TemporaryDirectory(prefix="dolly_optstill_") as td:
             scratch = Path(td)
             for k in range(n):
+                if cancel_event is not None and cancel_event.is_set():
+                    raise RuntimeError("Optical still capture cancelled.")
                 if progress_cb is not None:
                     progress_cb(k + 1, n, f"Optical DOF sample {k + 1}/{n}")
                 cfg = optical_config_for_true_lens_still(
@@ -838,13 +933,54 @@ def capture_optical_still(
                     lin = capture_sample_fn(k, cfg)
                 else:
                     lin, _sz = _capture_live_linear_frame(
-                        bridge, ffmpeg_path, scratch, f"opt_{k:03d}", settle_frames=4, capture_frames=5
+                        bridge,
+                        ffmpeg_path,
+                        scratch,
+                        f"opt_{k:03d}",
+                        prefer_hdr_exr=True,
+                        settle_frames=4,
+                        capture_frames=5,
                     )
-                frames.append(lin)
-        exr_path, png_path = accumulate_linear_still(frames, Path(output_dir), odt=odt)
+                lin_f32 = np.asarray(lin, dtype=np.float32)
+                if acc is None:
+                    acc = lin_f32.copy()
+                else:
+                    if lin_f32.shape != acc.shape:
+                        raise RuntimeError(
+                            f"Optical still sample {k} size mismatch ({lin_f32.shape} != {acc.shape}); aborted."
+                        )
+                    acc += lin_f32
+        assert acc is not None
+        mean_lin = acc * (1.0 / float(n))
+        out_dir = Path(output_dir)
+        exr_path, png_path = accumulate_linear_still(
+            [mean_lin],
+            out_dir,
+            odt=odt,
+            extra_attrs={"dollyOpticalSamples": str(n)},
+        )
+        cam_path = out_dir / "camera.json"
+        _atomic_write(
+            cam_path,
+            json.dumps(
+                {
+                    "optical_still": {
+                        "samples": n,
+                        "sharp_index": n // 2,
+                        "aperture_fstop": float(aperture_fstop),
+                        "focal_length_mm": float(focal_length_mm),
+                        "focus_distance": float(focus_distance),
+                        "blades": int(blades),
+                        "anamorphic_squeeze": float(anamorphic_squeeze),
+                    }
+                },
+                indent=2,
+            ).encode("utf-8"),
+        )
         return {
             "exr": str(exr_path),
             "png": str(png_path),
+            "camera_json": str(cam_path),
             "samples": n,
         }
     finally:

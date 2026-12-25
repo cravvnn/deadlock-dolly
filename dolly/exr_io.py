@@ -612,3 +612,19 @@ def read_exr(path: str | Path, *, part_index: int = 0) -> ExrPart:
     if not 0 <= part_index < len(parts):
         raise ExrError(f"Part index {part_index} out of range (file has {len(parts)} parts)")
     return parts[part_index]
+
+
+def read_exr_rgb(path: str | Path, *, part_index: int = 0) -> np.ndarray:
+    """Read an OpenEXR part's R, G, B channels as an (H, W, 3) float32 array."""
+    part = read_exr(path, part_index=part_index)
+    for ch in ("R", "G", "B"):
+        if ch not in part.channels:
+            raise ExrError(f"EXR {path} is missing channel '{ch}'")
+    return np.stack(
+        [
+            np.asarray(part.channels["R"], dtype=np.float32),
+            np.asarray(part.channels["G"], dtype=np.float32),
+            np.asarray(part.channels["B"], dtype=np.float32),
+        ],
+        axis=-1,
+    )

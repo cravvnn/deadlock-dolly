@@ -251,8 +251,13 @@ class TestDrop3OpticalAndTiledStills(unittest.TestCase):
             self.assertEqual((hdr.width, hdr.height), (1280, 720))
             # Check vertical & horizontal gradients are completely smooth across tile seams.
             r_ch = hdr.channels["R"].astype(np.float32)
+            g_ch = hdr.channels["G"].astype(np.float32)
             max_step_x = float(np.max(np.abs(np.diff(r_ch[360, 10:-10]))))
-            self.assertLess(max_step_x, 0.02, f"Visible tile seam detected: max_step_x={max_step_x}")
+            max_step_y = float(np.max(np.abs(np.diff(g_ch[10:-10, 640]))))
+            self.assertLess(max_step_x, 0.02, f"Visible horizontal tile seam: max_step_x={max_step_x}")
+            self.assertLess(max_step_y, 0.02, f"Visible vertical tile seam: max_step_y={max_step_y}")
+            rgb = exr_io.read_exr_rgb(out["exr"])
+            self.assertEqual(rgb.shape, (720, 1280, 3))
 
     def test_true_lens_hdr_still_accumulator(self):
         with tempfile.TemporaryDirectory() as td:
@@ -262,6 +267,63 @@ class TestDrop3OpticalAndTiledStills(unittest.TestCase):
             from dolly import exr_io
             hdr = exr_io.read_exr(exr_p)
             self.assertAlmostEqual(float(hdr.channels["R"][32, 48]), 1.25, places=2)
+
+    def test_red_team_queue_retry_bound_cycle_manifest_and_dispatch(self):
+        from dolly import cli_render, editor_dispatch
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            shot = _make_shot(root, "s1")
+            # AttemptsBounded: failed item with max_retries=0 refuses retry_item.
+            sp = rq.QueueItemSpec(
+                item_id="a1",
+                shot_path=shot,
+                output_path=root / "a1.mp4",
+                shot_name="A1",
+                max_retries=0,
+            )
+            eng = rq.RenderQueueEngine([sp], state_path=root / "q.state.json")
+            eng.mark_preparing("a1")
+            eng.mark_running("a1")
+            eng.mark_failed("a1", "boom")
+            self.assertFalse(eng.retry_item("a1"))
+
+            # CLI manifest cycle detection + save_queue_manifest roundtrip.
+            saved_manifest = cli_render.save_queue_manifest(root / "saved_queue.json", [sp])
+            loaded = cli_render.load_queue_manifest(saved_manifest)
+            self.assertEqual(len(loaded.items), 1)
+            cyc_path = root / "cycle_queue.json"
+            cyc_path.write_text(
+                json.dumps({
+                    "format": cli_render.QUEUE_FORMAT,
+                    "version": 2,
+                    "items": [
+                        {"id": "x", "shot": str(shot), "output": str(root / "x.mp4"), "depends_on": ["y"]},
+                        {"id": "y", "shot": str(shot), "output": str(root / "y.mp4"), "depends_on": ["x"]},
+                    ],
+                }),
+                encoding="utf-8",
+            )
+            with self.assertRaises(cli_render.ValidationError):
+                cli_render.load_queue_manifest(cyc_path)
+
+            # Action 264..268 dispatch does not raise NameError for editor_publication.
+            class _Var:
+                def __init__(self): self.v = ""
+                def set(self, v): self.v = v
+            class _App:
+                def __init__(self):
+                    self.render_queue_engine = eng
+                    self.status_text = _Var()
+            app = _App()
+            published = []
+            editor_dispatch._dispatch_render_queue_action(
+                app,
+                "render_queue_cancel_all",
+                {"action": "render_queue_cancel_all", "value": 0.0, "pose": [0.0]*7},
+                None,
+                lambda: published.append(True),
+            )
+            self.assertTrue(published)
 
 
 if __name__ == "__main__":

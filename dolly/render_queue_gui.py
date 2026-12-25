@@ -7,17 +7,64 @@ import threading
 from tkinter import filedialog
 
 from . import cli_render, editor_publication
-from .recording_session import ControllerQueueRunner
+from .recording_session import ControllerQueueRunner, RecordingSession
 from .render_queue import QueueItemSpec, RenderQueueEngine, default_desktop_queue_dir
 from .ui.render_queue_ui import RenderQueueUiActions
 from .video_export import bundled_ffmpeg_path, resolve_ffmpeg, safe_stem
+
+
+def _desktop_manifest_path() -> Path:
+    return default_desktop_queue_dir() / "desktop_queue.json"
+
+
+def _spec_from_cli_item(item) -> QueueItemSpec:
+    return QueueItemSpec(
+        item_id=item.item_id,
+        shot_path=item.shot_path,
+        output_path=item.output_path,
+        shot_name=item.shot_name,
+        kind=item.kind,
+        demo_path=item.demo_path,
+        codec=item.codec,
+        fps=item.fps,
+        shutter_samples=item.shutter_samples,
+        shutter_angle=item.shutter_angle,
+        resolution=item.resolution,
+        passes=tuple(item.passes),
+        depends_on=tuple(item.depends_on),
+        priority_group=item.priority_group,
+        max_retries=item.max_retries,
+        trim_in_s=item.trim_in_s,
+        trim_out_s=item.trim_out_s,
+        overrides=dict(item.overrides or {}),
+        enabled=item.enabled,
+        film_path=item.film_path,
+    )
+
+
+def _persist_desktop_specs(engine: RenderQueueEngine) -> None:
+    try:
+        cli_render.save_queue_manifest(
+            _desktop_manifest_path(),
+            [engine.specs[i] for i in engine.order if i in engine.specs],
+        )
+    except Exception:
+        pass
 
 
 def _ensure_engine(app) -> RenderQueueEngine:
     engine = getattr(app, "render_queue_engine", None)
     if engine is None:
         qdir = default_desktop_queue_dir()
-        engine = RenderQueueEngine([], state_path=qdir / "desktop_queue.state.json")
+        manifest_path = _desktop_manifest_path()
+        specs: list[QueueItemSpec] = []
+        if manifest_path.is_file():
+            try:
+                loaded = cli_render.load_queue_manifest(manifest_path)
+                specs = [_spec_from_cli_item(it) for it in loaded.items]
+            except Exception:
+                specs = []
+        engine = RenderQueueEngine(specs, state_path=qdir / "desktop_queue.state.json")
         app.render_queue_engine = engine
     return engine
 
@@ -56,15 +103,19 @@ def build_render_queue_actions(app) -> RenderQueueUiActions:
         out_path = out_dir / f"{safe_stem(name)}_{item_id}.mp4"
         fps = int(app.video_fps.get()) if hasattr(app, "video_fps") else 60
         mode = "stage" if getattr(getattr(app, "controller", None), "_stage_map", None) else "replay"
-        layers: list[str] = []
+        passes: list[str] = ["color"]
+        if getattr(app, "video_depth", None) and app.video_depth.get():
+            passes.append("depth")
+        if getattr(app, "video_depth_exr", None) and app.video_depth_exr.get():
+            passes.append("depth_exr")
         if getattr(app, "video_layer_world", None) and app.video_layer_world.get():
-            layers.append("world")
+            passes.append("world")
         if getattr(app, "video_layer_players", None) and app.video_layer_players.get():
-            layers.append("players")
+            passes.append("players")
         if getattr(app, "video_layer_effects", None) and app.video_layer_effects.get():
-            layers.append("effects")
+            passes.append("effects")
         if getattr(app, "video_layer_sky", None) and app.video_layer_sky.get():
-            layers.append("sky")
+            passes.append("sky")
         spec = QueueItemSpec(
             item_id=item_id,
             shot_path=shot_file,
@@ -73,11 +124,10 @@ def build_render_queue_actions(app) -> RenderQueueUiActions:
             kind="shot",
             mode=mode,
             fps=fps,
-            depth=bool(getattr(app, "video_depth", None) and app.video_depth.get()),
-            depth_exr=bool(getattr(app, "video_depth_exr", None) and app.video_depth_exr.get()),
-            layers=tuple(layers),
+            passes=tuple(passes),
         )
         engine.add_item(spec)
+        _persist_desktop_specs(engine)
         app.status_text.set(f"Added {name} to render queue ({len(engine.order)} total).")
         _sync(app)
 
@@ -90,13 +140,15 @@ def build_render_queue_actions(app) -> RenderQueueUiActions:
         if not raw:
             return
         try:
-            manifest = cli_render.load_manifest(Path(raw))
+            manifest = cli_render.load_queue_manifest(Path(raw))
+            specs = [_spec_from_cli_item(it) for it in manifest.items]
             qdir = default_desktop_queue_dir()
             engine = RenderQueueEngine(
-                manifest.items,
+                specs,
                 state_path=qdir / "desktop_queue.state.json",
             )
             app.render_queue_engine = engine
+            _persist_desktop_specs(engine)
             app.status_text.set(f"Loaded {len(engine.order)} queued shot(s) from {Path(raw).name}.")
             _sync(app)
         except Exception as exc:
@@ -113,7 +165,7 @@ def build_render_queue_actions(app) -> RenderQueueUiActions:
         if not raw:
             return
         try:
-            cli_render.save_manifest(Path(raw), [engine.specs[i] for i in engine.order])
+            cli_render.save_queue_manifest(Path(raw), [engine.specs[i] for i in engine.order])
             app.status_text.set(f"Saved render queue ({len(engine.order)} items) to {Path(raw).name}.")
         except Exception as exc:
             app._error("Save render queue", exc)
@@ -139,12 +191,19 @@ def build_render_queue_actions(app) -> RenderQueueUiActions:
                 pass
 
         def _worker() -> None:
-            runner = ControllerQueueRunner(
+            session = RecordingSession(
                 app.controller,
+                app.video_export,
                 ffmpeg_path=Path(ffmpeg) if ffmpeg else None,
             )
+            runner = ControllerQueueRunner(
+                engine,
+                session.execute_item,
+                on_state_change=lambda _eng: _post_sync(),
+            )
+            app._render_queue_runner = runner
             try:
-                runner.run_queue(engine, on_update=lambda _eng: _post_sync())
+                runner.run_all()
             finally:
                 _post_sync()
 
@@ -168,30 +227,36 @@ def build_render_queue_actions(app) -> RenderQueueUiActions:
 
     def cancel_all() -> None:
         engine = _ensure_engine(app)
-        engine.cancel_all()
+        runner = getattr(app, "_render_queue_runner", None)
+        if runner is not None and callable(getattr(runner, "cancel", None)):
+            runner._cancel_event.set()
         try:
             app._stop_video_recording(cancel=True)
         except Exception:
             pass
+        engine.cancel_all()
         app.status_text.set("Render queue cancelled.")
         _sync(app)
 
     def move_up(item_id: str) -> None:
         engine = _ensure_engine(app)
-        idx = engine.order.index(item_id) if item_id in engine.order else -1
-        if idx > 0:
-            engine.move_item(item_id, idx - 1)
+        if engine.move_item(item_id, -1):
+            _persist_desktop_specs(engine)
             _sync(app)
 
     def move_down(item_id: str) -> None:
         engine = _ensure_engine(app)
-        idx = engine.order.index(item_id) if item_id in engine.order else -1
-        if 0 <= idx < len(engine.order) - 1:
-            engine.move_item(item_id, idx + 1)
+        if engine.move_item(item_id, 1):
+            _persist_desktop_specs(engine)
             _sync(app)
 
     def skip_item(item_id: str) -> None:
         engine = _ensure_engine(app)
+        if item_id == engine.active_item_id():
+            try:
+                app._stop_video_recording(cancel=True)
+            except Exception:
+                pass
         engine.skip_item(item_id)
         _sync(app)
 
@@ -202,8 +267,9 @@ def build_render_queue_actions(app) -> RenderQueueUiActions:
 
     def remove_item(item_id: str) -> None:
         engine = _ensure_engine(app)
-        engine.remove_item(item_id)
-        _sync(app)
+        if engine.remove_item(item_id):
+            _persist_desktop_specs(engine)
+            _sync(app)
 
     app._refresh_render_queue_ui = lambda: _sync(app)
     app._queue_add_current_shot = add_current

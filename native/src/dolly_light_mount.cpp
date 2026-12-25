@@ -84,8 +84,12 @@ bool apply_wire_block(const light_mount_wire::Block& block,
                 light_mount_wire::kMaxHazeFalloff);
             if (item.isolation_mode != light_mount_wire::kIsoOff)
                 item.flags |= scene_sandbox::kRowHeroIsolationLight;
+            else
+                item.flags &= ~scene_sandbox::kRowHeroIsolationLight;
             if (item.mount_mode == light_mount_wire::kMountCamera)
                 item.flags |= scene_sandbox::kRowAttachCamera;
+            else
+                item.flags &= ~scene_sandbox::kRowAttachCamera;
             break;
         }
     }
@@ -168,6 +172,22 @@ bool resolve_light_mounts(scene_sandbox::Config& config, const TargetPose* targe
                           bool reset_chase) noexcept {
     bool modified = false;
     const std::uint32_t n = std::min<std::uint32_t>(config.count, scene_sandbox::kMaxItems);
+    // Prune ChaseState slots belonging to deleted lights so the 64-slot table never saturates.
+    if (chase_states && chase_cap > 0) {
+        for (std::size_t c = 0; c < chase_cap; ++c) {
+            if (!chase_states[c].valid)
+                continue;
+            bool alive = false;
+            for (std::uint32_t i = 0; i < n; ++i) {
+                if (config.items[i].is_light && config.items[i].uid == chase_states[c].uid) {
+                    alive = true;
+                    break;
+                }
+            }
+            if (!alive)
+                chase_states[c] = ChaseState{};
+        }
+    }
     for (std::uint32_t i = 0; i < n; ++i) {
         auto& item = config.items[i];
         if (!item.is_light)
@@ -208,8 +228,19 @@ bool resolve_light_mounts(scene_sandbox::Config& config, const TargetPose* targe
                     desired[0] = anchor_pos[0] + cy * fwd + sy * right;
                     desired[1] = anchor_pos[1] + sy * fwd - cy * right;
                     desired[2] = anchor_pos[2] + up;
+                } else if (mode == light_mount_wire::kMountDrone) {
+                    // Drone: horizon-locked world-axis Cartesian offset [x, y, z] around anchor.
+                    desired[0] = anchor_pos[0] + std::clamp(item.mount_offset[0],
+                                                            -light_mount_wire::kMaxOffset,
+                                                            light_mount_wire::kMaxOffset);
+                    desired[1] = anchor_pos[1] + std::clamp(item.mount_offset[1],
+                                                            -light_mount_wire::kMaxOffset,
+                                                            light_mount_wire::kMaxOffset);
+                    desired[2] = anchor_pos[2] + std::clamp(item.mount_offset[2],
+                                                            -light_mount_wire::kMaxOffset,
+                                                            light_mount_wire::kMaxOffset);
                 } else {
-                    // Orbit / Drone: cylindrical offset = [radius_u, base_azimuth_deg, height_u].
+                    // Orbit: cylindrical offset = [radius_u, base_azimuth_deg, height_u].
                     const float dist = std::clamp(
                         std::fabs(item.mount_offset[0]) > 1.0f ? std::fabs(item.mount_offset[0]) : 160.0f,
                         16.0f, light_mount_wire::kMaxOffset);

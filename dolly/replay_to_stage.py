@@ -1053,10 +1053,12 @@ def build_stage_project_from_moment(
     preserve_pitch_roll: bool = False,
     pose_overrides: Mapping[int, dict[str, Any]] | None = None,
     catalog_models: Iterable[str] | None = None,
+    allow_custom: bool = False,
 ) -> Project:
     """Convert a :class:`ReplayMomentSnapshot` into a valid, editable Stage :class:`Project`.
 
-    - Normalizes the target map to ``dl_midtown`` or ``dl_hideout``.
+    - Normalizes the target map to ``dl_midtown`` or ``dl_hideout`` (or keeps a
+      validated custom map slug when ``allow_custom=True``).
     - Spawns each included hero as a riggable ``PlacedObject`` at exact world
       ``(x, y, z, yaw)`` with optional static pose / paused clip state.
     - Locks the initial camera to the replay camera at the frozen moment.
@@ -1066,7 +1068,10 @@ def build_stage_project_from_moment(
     if not isinstance(snapshot, ReplayMomentSnapshot):
         raise ValueError("snapshot must be a ReplayMomentSnapshot")
 
-    resolved_stage_map = normalize_stage_map(stage_map if stage_map is not None else snapshot.map_name)
+    resolved_stage_map = normalize_stage_map(
+        stage_map if stage_map is not None else snapshot.map_name,
+        allow_custom=allow_custom,
+    )
     name = (project_name or _default_stage_project_name(snapshot)).strip() or "Frozen Moment"
 
     objects: list[PlacedObject] = []

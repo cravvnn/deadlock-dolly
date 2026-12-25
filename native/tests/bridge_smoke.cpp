@@ -3774,7 +3774,9 @@ void editor_framing_checks() {
                         std::uint32_t(EditorAction::ViewportPickCommit) == 261 &&
                         std::uint32_t(EditorAction::SceneSandboxLightMount) == 262 &&
                         std::uint32_t(EditorAction::SetOpticalStillConfig) == 269 &&
-                        kEditorActionLast == EditorAction::SetOpticalStillConfig,
+                        std::uint32_t(EditorAction::SceneSandboxRigFacePins) == 270 &&
+                        std::uint32_t(EditorAction::SceneSandboxRigIkSpace) == 271 &&
+                        kEditorActionLast == EditorAction::SceneSandboxRigIkSpace,
                     "Camera cut action ids moved");
             require(editor_enqueue(EditorAction::SetVideoAov, 1.0) &&
                         editor_enqueue(EditorAction::SetVideoAov, double(6u * 256u + 1u)) &&

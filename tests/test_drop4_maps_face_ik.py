@@ -1,6 +1,7 @@
 """Offline unit tests for Tier 1 Drop 4 (C6-1 custom maps, C5-5 face pins, C5-6 IK poles & spaces)."""
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 from pathlib import Path
@@ -416,6 +417,71 @@ class FacePinsAndIkPoleSpaceTests(unittest.TestCase):
         )
         self.assertNotIn("pole_mode", app.project.objects[0].rig_pose["ik"]["arm_l"])
         self.assertEqual(app.project.objects[0].rig_pose["ik"]["arm_l"]["roll"], 25.0)
+
+        # Red-team C1: Constraint <-> IK Object space cycle rejected in BOTH directions!
+        with self.assertRaises(ValueError):
+            editor_dispatch.add_stage_constraint(app, 2, 1, maintain_offset=False)
+        # Switch arm_l back to World space and verify World coords > 4096 accepted in _scene_rig_ik.
+        hdr_world = 2 | (0 << 4) | (1 << 8)
+        editor_dispatch._scene_rig_ik_space(
+            app,
+            {"action": "scene_sandbox_rig_ik_space", "value": 0.0,
+             "pose": [float(hdr_world), -1200.0, -6500.0, 1800.0, 0.0, 0.0, 0.0]},
+            lambda: published.append("world"),
+        )
+        editor_dispatch._scene_rig_ik(
+            app,
+            {"action": "scene_sandbox_rig_ik", "value": 0.0,
+             "pose": [0.0, -1250.0, -6800.0, 1850.0, 10.0, 1.0, 0.0]},
+            lambda: published.append("ik_world_move"),
+        )
+        self.assertEqual(app.project.objects[0].rig_pose["ik"]["arm_l"]["target"], [-1250.0, -6800.0, 1850.0])
+
+        # Red-team H5 + Drop 2 H3: object_picker.remove() prunes dangling IK & light mount UIDs!
+        from dolly import object_picker as picks
+        p_rm = copy.deepcopy(app.project)
+        p_rm.objects[0].rig_pose = rig_pose.with_ik_space(
+            p_rm.objects[0].rig_pose, "arm_l", for_pole=False, space="object", uid=2, point=[1.0, 2.0, 3.0]
+        )
+        p_rm = picks.place_light(p_rm, "spot", [0.0, 0.0, 0.0])
+        p_rm = picks.set_properties(
+            p_rm, 2, mount_mode="orbit", mount_target_uid=2,
+            lock_on_mode="target", lock_target_uid=2,
+            isolation_mode="specific_hero", isolation_target_uid=2,
+        )
+        after_rm = picks.remove(p_rm, 1)  # delete HeroB (uid=2)
+        self.assertNotIn("target_space", after_rm.objects[0].rig_pose["ik"]["arm_l"])
+        self.assertEqual(after_rm.objects[1].mount_mode, "world")
+        self.assertEqual(after_rm.objects[1].mount_target_uid, 0)
+        self.assertEqual(after_rm.objects[1].lock_on_mode, "off")
+        self.assertEqual(after_rm.objects[1].isolation_mode, "off")
+
+    def test_custom_map_policy_traversal_and_non_native_placeholders(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            # Crafted VPK containing traversal path & root-level override must be flagged by policy.
+            evil_vpk = root / "evil.vpk"
+            _write_vpk(
+                evil_vpk,
+                {
+                    "maps/arena/world.vwrld_c": b"w",
+                    "maps/../panorama/layout/hud.vxml_c": b"x",
+                    "gameinfo.gi": b"y",
+                },
+            )
+            with self.assertRaises(custom_maps.CustomMapPolicyError):
+                custom_maps.inspect_custom_map_vpk(evil_vpk, allow_mod_overrides=False)
+
+            # Format B asset pack with native_dll_present=False must still fill pak01..pak04!
+            dir_vpk = root / "pack_dir.vpk"
+            _write_vpk(dir_vpk, {"maps/packmap/world.vwrld_c": b"w"})
+            spec = custom_maps.inspect_custom_map_vpk(dir_vpk)
+            self.assertFalse(spec.weather_supported)
+            unlocker = root / "unlocker"
+            info = custom_maps.stage_custom_map(unlocker, spec, native_dll_present=False)
+            for p in ("pak01_dir.vpk", "pak02_dir.vpk", "pak03_dir.vpk", "pak04_dir.vpk", "pak05_dir.vpk"):
+                self.assertTrue((unlocker / p).is_file(), f"Missing {p}")
+            self.assertEqual(info["staged_files"], custom_maps.planned_staged_files(spec))
 
 
 if __name__ == "__main__":

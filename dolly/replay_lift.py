@@ -582,6 +582,7 @@ def build_stage_project_from_lift(
     filter_mode: str | int | None = None,
     selected_handle: int = 0,
     stage_map: str | None = None,
+    allow_custom: bool = False,
     pos_epsilon: float = DEFAULT_POS_EPSILON,
     yaw_epsilon: float = DEFAULT_YAW_EPSILON,
     camera_source: str | int = "live_f9",
@@ -863,6 +864,7 @@ def build_stage_project_from_lift(
         project_name=proj_name,
         stage_map=stage_map,
         hold_duration_s=span_s,
+        allow_custom=allow_custom,
     )
     project = replay_to_stage.attach_bone_strips_to_stage_project(
         base_project,

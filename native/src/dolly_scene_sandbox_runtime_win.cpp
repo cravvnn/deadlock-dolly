@@ -3157,9 +3157,27 @@ std::shared_ptr<RigInfo> solve_rig(RigState& state, const Item& item, const Clip
                         return true;
                     }
                     if (space == rig::IkSpace::Pelvis) {
-                        if (state.ik.pelvis >= 0 &&
-                            std::size_t(state.ik.pelvis) < state.world_frames.size()) {
-                            frame_out = state.world_frames[std::size_t(state.ik.pelvis)];
+                        if (state.ik.pelvis >= 0 && std::size_t(state.ik.pelvis) < shown.size()) {
+                            int chain[32]{};
+                            int depth = 0;
+                            for (int b = state.ik.pelvis;
+                                 b >= 0 && std::size_t(b) < shown.size() && depth < 32;
+                                 b = shown.parents[std::size_t(b)]) {
+                                chain[depth++] = b;
+                            }
+                            rig::BoneTransform model_tf{};
+                            for (int ci = depth - 1; ci >= 0; --ci) {
+                                const std::size_t bi = std::size_t(chain[ci]);
+                                rig::BoneTransform local = shown.bind_local[bi];
+                                if (bi < deltas.size()) {
+                                    local.rotation = rig::quat_normalize(
+                                        rig::quat_multiply(deltas[bi], local.rotation));
+                                }
+                                model_tf = rig::concat(model_tf, local);
+                            }
+                            model_tf.position[2] += resolved_ik.pelvis_z;
+                            frame_out = rig::concat(root, model_tf);
+                            frame_out.rotation = rig::quat_normalize(frame_out.rotation);
                             return true;
                         }
                         frame_out = root;
@@ -3852,10 +3870,137 @@ bool apply_stage_constraints(Config& config) noexcept {
     }
 }
 
-void animate_clips(const Config& config) noexcept {
+// Unified Kahn topological evaluation order over PropAttach, IK Object space,
+// and active DLYCON01 Stage constraints so parent actors always solve before
+// dependent children in the exact same frame (zero 1-frame stale lag).
+std::size_t build_rig_solve_order(std::size_t (&solve_order)[scene_sandbox::kMaxItems]) noexcept {
+    const std::size_t live_n = std::min(gLiveCount, scene_sandbox::kMaxItems);
+    std::uint8_t indeg[scene_sandbox::kMaxItems]{};
+    bool dep[scene_sandbox::kMaxItems][scene_sandbox::kMaxItems]{};
+    auto find_live = [&](std::uint32_t u) -> int {
+        if (!u)
+            return -1;
+        for (std::size_t k = 0; k < live_n; ++k)
+            if (gLive[k].state.uid == u)
+                return int(k);
+        return -1;
+    };
+    auto add_edge = [&](std::size_t parent_i, std::size_t child_i) {
+        if (parent_i == child_i || dep[parent_i][child_i])
+            return;
+        dep[parent_i][child_i] = true;
+        ++indeg[child_i];
+    };
+    for (std::size_t ci = 0; ci < live_n; ++ci) {
+        const std::uint32_t cuid = gLive[ci].state.uid;
+        if (!cuid)
+            continue;
+        rig::Pose keyed;
+        const rig::Pose* cp = shown_pose(cuid, keyed);
+        if (!cp)
+            continue;
+        if (cp->attach.active()) {
+            const int pi = find_live(cp->attach.parent);
+            if (pi >= 0)
+                add_edge(std::size_t(pi), ci);
+        }
+        for (const auto& lt : cp->ik.limbs) {
+            if (!lt.enabled)
+                continue;
+            if (lt.target_space == rig::IkSpace::Object) {
+                const int pi = find_live(lt.target_space_uid);
+                if (pi >= 0)
+                    add_edge(std::size_t(pi), ci);
+            }
+            if (lt.pole_mode == rig::PoleMode::Position &&
+                lt.pole_space == rig::IkSpace::Object) {
+                const int pi = find_live(lt.pole_space_uid);
+                if (pi >= 0)
+                    add_edge(std::size_t(pi), ci);
+            }
+        }
+    }
+    if (gStageConstraints) {
+        const std::uint32_t cn =
+            std::min<std::uint32_t>(gStageConstraints->constraint_count,
+                                    std::uint32_t(stage_constraints::kMaxConstraints));
+        for (std::uint32_t i = 0; i < cn; ++i) {
+            const auto& c = gStageConstraints->constraints[i];
+            if (c.muted || !c.slave_uid || !c.target_uid || c.slave_uid == c.target_uid)
+                continue;
+            const int pi = find_live(c.target_uid);
+            const int ci = find_live(c.slave_uid);
+            if (pi >= 0 && ci >= 0)
+                add_edge(std::size_t(pi), std::size_t(ci));
+        }
+    }
+    bool placed[scene_sandbox::kMaxItems]{};
+    std::size_t out_n = 0;
+    for (std::size_t step = 0; step < live_n; ++step) {
+        std::size_t pick = live_n;
+        for (std::size_t k = 0; k < live_n; ++k) {
+            if (!placed[k] && indeg[k] == 0) {
+                pick = k;
+                break;
+            }
+        }
+        if (pick == live_n) {
+            for (std::size_t k = 0; k < live_n; ++k) {
+                if (!placed[k]) {
+                    pick = k;
+                    break;
+                }
+            }
+        }
+        placed[pick] = true;
+        solve_order[out_n++] = pick;
+        for (std::size_t ch = 0; ch < live_n; ++ch)
+            if (dep[pick][ch] && indeg[ch] > 0)
+                --indeg[ch];
+    }
+    return live_n;
+}
+
+bool pose_depends_on_updated_parent(const rig::Pose* pose, const bool (&updated)[scene_sandbox::kMaxItems],
+                                    std::size_t live_n) noexcept {
+    if (!pose)
+        return false;
+    auto is_updated = [&](std::uint32_t puid) -> bool {
+        if (!puid)
+            return false;
+        for (std::size_t k = 0; k < live_n; ++k)
+            if (updated[k] && gLive[k].state.uid == puid)
+                return true;
+        return false;
+    };
+    if (pose->attach.active() && is_updated(pose->attach.parent))
+        return true;
+    for (const auto& lt : pose->ik.limbs) {
+        if (!lt.enabled)
+            continue;
+        if (lt.target_space == rig::IkSpace::Object && is_updated(lt.target_space_uid))
+            return true;
+        if (lt.pole_mode == rig::PoleMode::Position &&
+            lt.pole_space == rig::IkSpace::Object && is_updated(lt.pole_space_uid))
+            return true;
+    }
+    return false;
+}
+
+void animate_clips(const Config& config, const bool* pre_updated = nullptr) noexcept {
     const std::uint32_t tick = gTicks.load(std::memory_order_relaxed);
     const std::uint32_t freeze = gFreezeUid.load(std::memory_order_acquire);
-    for (std::size_t index = 0; index < gLiveCount; ++index) {
+    std::size_t solve_order[scene_sandbox::kMaxItems]{};
+    const std::size_t live_n = build_rig_solve_order(solve_order);
+    bool updated[scene_sandbox::kMaxItems]{};
+    for (std::size_t k = 0; k < live_n; ++k) {
+        if (pre_updated && pre_updated[k])
+            updated[k] = true;
+        else if (gLive[k].rig && gLive[k].rig->solved_tick == tick)
+            updated[k] = true;
+    }
+    for (std::size_t ord = 0; ord < live_n; ++ord) {
+        const std::size_t index = solve_order[ord];
         Owned& owned = gLive[index];
         if (!owned.rig || !owned.object)
             continue;
@@ -3870,18 +4015,21 @@ void animate_clips(const Config& config) noexcept {
                           state.anim_solved_revision != gAppliedAnimRevision));
         const bool constraints_arrived = poll_constraints(state);
         const bool arrived = poll_mesh_groups(state) || constraints_arrived;
+        const bool parent_dirty = pose_depends_on_updated_parent(pose, updated, live_n);
         const bool wants =
             timeline_moved || (pose && pose->clip.active()) ||
             (gClipPreviewLive.active && gClipPreviewLive.uid == uid) || state.animating ||
-            freeze == uid || arrived || cloth_ticking(state, pose) ||
+            freeze == uid || arrived || parent_dirty || cloth_ticking(state, pose) ||
             gClothResetUid.load(std::memory_order_acquire) == uid || look_moved(state, pose, uid);
-        if (!wants || (state.solved_tick == tick && !arrived))
+        if (!wants || (state.solved_tick == tick && !arrived && !parent_dirty))
             continue;
         const Item* item = config.find(uid);
         if (!item)
             continue;
-        if (apply_rig_pose(owned, *item, freeze == uid || arrived || timeline_moved))
+        if (apply_rig_pose(owned, *item, freeze == uid || arrived || timeline_moved || parent_dirty)) {
             sync_drop_shadow(owned, *item, true);
+            updated[index] = true;
+        }
     }
 }
 
@@ -5988,13 +6136,13 @@ void tick_on_game_thread() noexcept {
                         continue;
                     const auto& af = gLive[li].rig->attach_frames;
                     const std::uint32_t av = gLive[li].rig->attach_valid;
-                    // rig::kAttachPointCount maps pelvis/chest/head/hand_l/hand_r when valid.
+                    // Map DLYLGT02 anchor IDs to the exact rig::AttachPoint enum values!
                     constexpr std::pair<std::uint8_t, int> kMap[] = {
-                        {light_mount_wire::kAnchorPelvis, 0},
-                        {light_mount_wire::kAnchorChest, 1},
-                        {light_mount_wire::kAnchorHead, 2},
-                        {light_mount_wire::kAnchorHandL, 3},
-                        {light_mount_wire::kAnchorHandR, 4},
+                        {light_mount_wire::kAnchorPelvis, int(rig::AttachPoint::Pelvis)},
+                        {light_mount_wire::kAnchorChest, int(rig::AttachPoint::Chest)},
+                        {light_mount_wire::kAnchorHead, int(rig::AttachPoint::Head)},
+                        {light_mount_wire::kAnchorHandL, int(rig::AttachPoint::HandL)},
+                        {light_mount_wire::kAnchorHandR, int(rig::AttachPoint::HandR)},
                     };
                     for (const auto& m : kMap) {
                         if (m.second < int(rig::kAttachPointCount) &&
@@ -6057,80 +6205,25 @@ void tick_on_game_thread() noexcept {
     set_look_config(desired, effective);
     apply_plan(plan, *effective, world);
     // Topological multi-actor solve order (C5-6): ensure any parent actor
-    // referenced by another actor's IK Object+Bone space or PropAttach solves
-    // before its dependent children in the same frame (no 1-frame stale lag).
+    // referenced by another actor's IK Object+Bone space, PropAttach, or
+    // DLYCON01 Stage constraint solves before dependent children on this frame.
     std::size_t solve_order[scene_sandbox::kMaxItems]{};
-    const std::size_t live_n = std::min(gLiveCount, scene_sandbox::kMaxItems);
-    {
-        std::uint8_t indeg[scene_sandbox::kMaxItems]{};
-        bool dep[scene_sandbox::kMaxItems][scene_sandbox::kMaxItems]{};
-        auto find_live = [&](std::uint32_t u) -> int {
-            if (!u)
-                return -1;
-            for (std::size_t k = 0; k < live_n; ++k)
-                if (gLive[k].state.uid == u)
-                    return int(k);
-            return -1;
-        };
-        auto add_edge = [&](std::size_t parent_i, std::size_t child_i) {
-            if (parent_i == child_i || dep[parent_i][child_i])
-                return;
-            dep[parent_i][child_i] = true;
-            ++indeg[child_i];
-        };
-        for (std::size_t ci = 0; ci < live_n; ++ci) {
-            const std::uint32_t cuid = gLive[ci].state.uid;
-            if (!cuid)
-                continue;
-            rig::Pose keyed;
-            const rig::Pose* cp = shown_pose(cuid, keyed);
-            if (!cp)
-                continue;
-            if (cp->attach.active()) {
-                const int pi = find_live(cp->attach.parent);
-                if (pi >= 0)
-                    add_edge(std::size_t(pi), ci);
-            }
-            for (const auto& lt : cp->ik.limbs) {
-                if (!lt.enabled)
-                    continue;
-                if (lt.target_space == rig::IkSpace::Object) {
-                    const int pi = find_live(lt.target_space_uid);
-                    if (pi >= 0)
-                        add_edge(std::size_t(pi), ci);
-                }
-                if (lt.pole_mode == rig::PoleMode::Position &&
-                    lt.pole_space == rig::IkSpace::Object) {
-                    const int pi = find_live(lt.pole_space_uid);
-                    if (pi >= 0)
-                        add_edge(std::size_t(pi), ci);
-                }
-            }
-        }
-        bool placed[scene_sandbox::kMaxItems]{};
-        std::size_t out_n = 0;
-        for (std::size_t step = 0; step < live_n; ++step) {
-            std::size_t pick = live_n;
-            for (std::size_t k = 0; k < live_n; ++k) {
-                if (!placed[k] && indeg[k] == 0) {
-                    pick = k;
-                    break;
-                }
-            }
-            if (pick == live_n) {
-                for (std::size_t k = 0; k < live_n; ++k) {
-                    if (!placed[k]) {
-                        pick = k;
-                        break;
-                    }
-                }
-            }
-            placed[pick] = true;
-            solve_order[out_n++] = pick;
-            for (std::size_t ch = 0; ch < live_n; ++ch)
-                if (dep[pick][ch] && indeg[ch] > 0)
-                    --indeg[ch];
-        }
+    const std::size_t live_n = build_rig_solve_order(solve_order);
+    bool moved_this_tick[scene_sandbox::kMaxItems]{};
+    for (std::size_t k = 0; k < live_n; ++k) {
+        const std::uint32_t uid = gLive[k].state.uid;
+        if (!uid)
+            continue;
+        if ((drag.active && uid == drag.uid) || anim_changed || constraints_changed)
+            moved_this_tick[k] = true;
+        else if (gLive[k].state.position[0] != gReconcileInput[k].position[0] ||
+                 gLive[k].state.position[1] != gReconcileInput[k].position[1] ||
+                 gLive[k].state.position[2] != gReconcileInput[k].position[2] ||
+                 gLive[k].state.angles[0] != gReconcileInput[k].angles[0] ||
+                 gLive[k].state.angles[1] != gReconcileInput[k].angles[1] ||
+                 gLive[k].state.angles[2] != gReconcileInput[k].angles[2] ||
+                 gLive[k].state.scale != gReconcileInput[k].scale)
+            moved_this_tick[k] = true;
     }
     if (pose_changed) {
         for (std::size_t ord = 0; ord < live_n; ++ord) {
@@ -6198,7 +6291,7 @@ void tick_on_game_thread() noexcept {
     gAppliedIkDragRevision = ik_revision;
     gFaceDragSolvedUid = face_drag.active ? face_drag.uid : 0;
     gAppliedFaceDragRevision = face_revision;
-    animate_clips(*effective);
+    animate_clips(*effective, moved_this_tick);
     sync_appearance(*effective);
     publish_plumes(effective);
     flush_shadow_refreshes(*effective, world, drag,

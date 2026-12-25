@@ -2679,8 +2679,10 @@ bool ik_send_limb(RailDesignState& d, unsigned selected_index, rig::Limb limb,
                   const rig::LimbTarget& target, std::uint32_t merge_mode) {
     double v[5]{};
     if (target.enabled) {
+        const float lim = target.target_space == rig::IkSpace::World ? rig::kIkWorldTargetLimit
+                                                                     : rig::kIkTargetLimit;
         for (int axis = 0; axis < 3; ++axis)
-            v[axis] = double(rig::quantize_ik_target(target.target[axis]));
+            v[axis] = double(rig::quantize_ik_target(target.target[axis], lim));
         v[3] = double(rig::quantize_ik_roll(target.roll));
         v[4] = 1.0;
     }
@@ -2962,7 +2964,11 @@ void ik_section(RailDesignState& d, SandboxUiState& sandbox, unsigned selected_i
         const float field = std::floor((k::Avail() - 3.0f * 12.0f - 5.0f * 6.0f) / 3.0f);
         static constexpr const char* kAxes[3] = {"X", "Y", "Z"};
         const auto& drag = sandbox.ik_drag;
-        const bool dragged = drag.active && drag.uid == edit.uid && drag.limb == selected;
+        const bool dragged =
+            drag.active && !drag.pole_mode && drag.uid == edit.uid && drag.limb == selected;
+        const float target_lim = limb.target_space == rig::IkSpace::World
+                                     ? rig::kIkWorldTargetLimit
+                                     : rig::kIkTargetLimit;
         for (int axis = 0; axis < 3; ++axis) {
             k::Text(kAxes[axis], t::text_muted, k::Role::Body, 18.0f, 12.0f, k::Align::Center);
             char id[32];
@@ -2976,8 +2982,8 @@ void ik_section(RailDesignState& d, SandboxUiState& sandbox, unsigned selected_i
             if ((e.changed || e.released) && live && !dragged && !leg_dead) {
                 // Quantized as the wire carries it, so the pending edit
                 // matches the value Python publishes back.
-                const float next = rig::quantize_ik_target(float(std::clamp(
-                    v, -double(rig::kIkTargetLimit), double(rig::kIkTargetLimit))));
+                const float next = rig::quantize_ik_target(
+                    float(std::clamp(v, -double(target_lim), double(target_lim))), target_lim);
                 const bool moved = next != limb.target[axis];
                 limb.target[axis] = next;
                 if (moved || e.released)
@@ -3131,19 +3137,26 @@ void ik_section(RailDesignState& d, SandboxUiState& sandbox, unsigned selected_i
                         if (const auto scn = editor_scene_sandbox_snapshot()) {
                             const unsigned n =
                                 std::min<unsigned>(scn->count, unsigned(ss::kMaxItems));
+                            unsigned candidates = 0;
+                            unsigned only_oi = n;
                             for (unsigned oi = 0; oi < n; ++oi) {
-                                if (scn->items[oi].uid != edit.uid && scn->items[oi].rig()) {
-                                    auto& bp = sandbox.bone_picker;
-                                    bp.mode = SandboxUiState::BonePickerMode::IkSpaceBone;
-                                    bp.target_uid = scn->items[oi].uid;
-                                    bp.target_scene_idx = oi;
-                                    bp.slave_scene_idx = selected_index;
-                                    bp.ik_limb = int(at);
-                                    bp.ik_for_pole = false;
-                                    bp.opened_frame = ImGui::GetFrameCount();
-                                    bp.anchor_screen = ImGui::GetItemRectMin();
-                                    break;
+                                if (scn->items[oi].uid != edit.uid && !scn->items[oi].is_light) {
+                                    ++candidates;
+                                    only_oi = oi;
                                 }
+                            }
+                            if (candidates == 1 && only_oi < n && scn->items[only_oi].rig()) {
+                                auto& bp = sandbox.bone_picker;
+                                bp.mode = SandboxUiState::BonePickerMode::IkSpaceBone;
+                                bp.target_uid = scn->items[only_oi].uid;
+                                bp.target_scene_idx = only_oi;
+                                bp.slave_scene_idx = selected_index;
+                                bp.ik_limb = int(at);
+                                bp.ik_for_pole = false;
+                                bp.opened_frame = ImGui::GetFrameCount();
+                                bp.anchor_screen = ImGui::GetItemRectMin();
+                            } else if (candidates >= 1) {
+                                ImGui::OpenPopup("##rig-ik-obj-pick");
                             }
                         }
                     } else if (!on) {
@@ -3165,35 +3178,99 @@ void ik_section(RailDesignState& d, SandboxUiState& sandbox, unsigned selected_i
                 k::ItemTooltip("Zero-pop coordinate space for this limb target. World locks feet "
                                "even over a playing clip; Object locks onto another actor's bone.");
             }
+            if (ImGui::BeginPopup("##rig-ik-obj-pick")) {
+                if (const auto scn = editor_scene_sandbox_snapshot()) {
+                    const unsigned n = std::min<unsigned>(scn->count, unsigned(ss::kMaxItems));
+                    for (unsigned oi = 0; oi < n; ++oi) {
+                        const auto& cand = scn->items[oi];
+                        if (cand.uid == edit.uid || cand.is_light)
+                            continue;
+                        char label[96];
+                        const char* nm = cand.name[0] ? cand.name : "Object";
+                        std::snprintf(label, sizeof(label), "%s%s##ik-obj-%u", nm,
+                                      cand.rig() ? " (pick bone...)" : "", cand.uid);
+                        if (ImGui::Selectable(label)) {
+                            if (cand.rig()) {
+                                auto& bp = sandbox.bone_picker;
+                                bp.mode = SandboxUiState::BonePickerMode::IkSpaceBone;
+                                bp.target_uid = cand.uid;
+                                bp.target_scene_idx = oi;
+                                bp.slave_scene_idx = selected_index;
+                                bp.ik_limb = int(at);
+                                bp.ik_for_pole = false;
+                                bp.opened_frame = ImGui::GetFrameCount();
+                                bp.anchor_screen = ImGui::GetWindowPos();
+                            } else {
+                                const auto src_f = space_frame_of(
+                                    limb.target_space, limb.target_space_uid,
+                                    limb.target_space_bone);
+                                const auto dst_f = space_frame_of(rig::IkSpace::Object, cand.uid, 0u);
+                                float converted[3]{};
+                                if (rig::ik_space_convert_point(src_f, dst_f, limb.target,
+                                                                converted) &&
+                                    send_ik_space_action(2u, rig::IkSpace::Object, converted,
+                                                         cand.uid, 0u)) {
+                                    limb.target_space = rig::IkSpace::Object;
+                                    limb.target_space_uid = cand.uid;
+                                    limb.target_space_bone = 0u;
+                                    for (int a = 0; a < 3; ++a)
+                                        limb.target[a] = converted[a];
+                                    hold();
+                                }
+                            }
+                            ImGui::CloseCurrentPopup();
+                        }
+                    }
+                }
+                ImGui::EndPopup();
+            }
             k::EndRow();
-        }
-        k::VGap(8);
-        k::BeginRow(30, 6);
-        const float half = std::floor((k::Avail() - 6.0f) * 0.5f);
-        if (k::Button("Snap to pose##rig-ik-snap", half, k::Btn::Secondary,
-                      info == nullptr || leg_dead) &&
-            live && !leg_dead) {
-            const rig::LimbTarget next = ik_at_pose(*info, at);
-            if (ik_send_limb(d, selected_index, rig::Limb(at), next, kIkStandalone)) {
-                limb = next;
+            k::VGap(8);
+            k::BeginRow(30, 6);
+            const float half = std::floor((k::Avail() - 6.0f) * 0.5f);
+            if (k::Button("Snap to pose##rig-ik-snap", half, k::Btn::Secondary,
+                          info == nullptr || leg_dead) &&
+                live && !leg_dead) {
+                rig::LimbTarget next = limb;
+                next.enabled = true;
+                next.roll = rig::quantize_ik_roll(info->ik_natural_roll[at]);
+                float snap_pt[3]{info->ik_fk_end[at][0], info->ik_fk_end[at][1],
+                                 info->ik_fk_end[at][2]};
+                if (next.target_space != rig::IkSpace::Model) {
+                    const auto dst_f = space_frame_of(next.target_space, next.target_space_uid,
+                                                      next.target_space_bone);
+                    float conv[3]{};
+                    if (rig::ik_space_convert_point(model_frame(), dst_f, snap_pt, conv)) {
+                        for (int a = 0; a < 3; ++a)
+                            snap_pt[a] = conv[a];
+                    }
+                }
+                const float lim = next.target_space == rig::IkSpace::World
+                                      ? rig::kIkWorldTargetLimit
+                                      : rig::kIkTargetLimit;
+                for (int a = 0; a < 3; ++a)
+                    next.target[a] = rig::quantize_ik_target(snap_pt[a], lim);
+                if (ik_send_limb(d, selected_index, rig::Limb(at), next, kIkStandalone)) {
+                    limb = next;
+                    hold();
+                }
+            }
+            if (leg_dead)
+                dead_tip();
+            else
+                k::ItemTooltip("Move the target back to where the pose holds the limb.");
+            // Off is one undo step: its bakes and the limb off share one fresh
+            // batch token, and the click is queued whole or not at all.
+            if (k::Button("Off##rig-ik-off", half, k::Btn::Secondary, info == nullptr) && live &&
+                editor_event_ring_free() >= count_limb_off_events(info, pose, at) &&
+                ik_limb_off(d, selected_index, info, pose, at, next_ik_batch_token())) {
+                limb = rig::LimbTarget{};
+                sandbox.ik_limb = -1;
                 hold();
             }
+            k::ItemTooltip("Stop driving this limb; it keeps its current pose.");
+            k::EndRow();
         }
-        if (leg_dead)
-            dead_tip();
-        else
-            k::ItemTooltip("Move the target back to where the pose holds the limb.");
-        // Off is one undo step: its bakes and the limb off share one fresh
-        // batch token, and the click is queued whole or not at all.
-        if (k::Button("Off##rig-ik-off", half, k::Btn::Secondary, info == nullptr) && live &&
-            editor_event_ring_free() >= count_limb_off_events(info, pose, at) &&
-            ik_limb_off(d, selected_index, info, pose, at, next_ik_batch_token())) {
-            limb = rig::LimbTarget{};
-            sandbox.ik_limb = -1;
-            hold();
-        }
-        k::ItemTooltip("Stop driving this limb; it keeps its current pose.");
-        k::EndRow();
     }
     mark_drag(edit, active);
 }

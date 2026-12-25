@@ -23,6 +23,7 @@ import os
 from pathlib import Path
 import secrets
 import sys
+import threading
 import time
 import uuid
 from typing import Any
@@ -409,6 +410,7 @@ class RenderQueueEngine:
         pid_alive_fn: Callable[[int | None], bool] = is_pid_alive,
     ) -> None:
         validate_dag(specs)
+        self._lock = threading.RLock()
         self._pid_alive = pid_alive_fn
         self.state_path: Path | None = Path(state_path) if state_path is not None else None
         self.queue_sha256 = queue_sha256
@@ -532,42 +534,46 @@ class RenderQueueEngine:
         }
 
     def persist(self) -> None:
-        self.wal_generation += 1
-        self.updated_utc = _utc_now()
-        self._last_heartbeat = time.monotonic()
-        if self.state_path is not None:
-            _atomic_write_json(self.state_path, self.to_state_dict())
+        with self._lock:
+            self.wal_generation += 1
+            self.updated_utc = _utc_now()
+            self._last_heartbeat = time.monotonic()
+            if self.state_path is not None:
+                _atomic_write_json(self.state_path, self.to_state_dict())
 
     def add_item(self, spec: QueueItemSpec) -> None:
-        if spec.item_id in self.specs:
-            raise ValueError(f"Duplicate queue item id: {spec.item_id}")
-        candidate = [self.specs[i] for i in self.order] + [spec]
-        validate_dag(candidate)
-        self.specs[spec.item_id] = spec
-        self.order.append(spec.item_id)
-        self.items[spec.item_id] = QueueItemState(
-            item_id=spec.item_id,
-            status="skipped" if not spec.enabled else "pending",
-            spec_sha256=spec.spec_sha256(),
-            max_retries=spec.max_retries,
-        )
-        if self.status == "completed":
-            self.status = "idle"
-        self.persist()
+        with self._lock:
+            if spec.item_id in self.specs:
+                raise ValueError(f"Duplicate queue item id: {spec.item_id}")
+            candidate = [self.specs[i] for i in self.order] + [spec]
+            validate_dag(candidate)
+            self.specs[spec.item_id] = spec
+            self.order.append(spec.item_id)
+            self.items[spec.item_id] = QueueItemState(
+                item_id=spec.item_id,
+                status="skipped" if not spec.enabled else "pending",
+                spec_sha256=spec.spec_sha256(),
+                max_retries=spec.max_retries,
+            )
+            if self.status == "completed":
+                self.status = "idle"
+            self.persist()
 
-    def remove_item(self, item_id: str) -> None:
-        st = self.items.get(item_id)
-        if st is None:
-            return
-        if st.status in ("preparing", "running"):
-            raise ValueError("Cannot remove an active running item; skip or cancel first.")
-        for other_id, spec in self.specs.items():
-            if other_id != item_id and item_id in spec.depends_on:
-                raise ValueError(f"Cannot remove '{item_id}' while '{other_id}' depends on it.")
-        self.specs.pop(item_id, None)
-        self.items.pop(item_id, None)
-        self.order = [i for i in self.order if i != item_id]
-        self.persist()
+    def remove_item(self, item_id: str) -> bool:
+        with self._lock:
+            st = self.items.get(item_id)
+            if st is None:
+                return False
+            if st.status in ("preparing", "running"):
+                raise ValueError("Cannot remove an active running item; skip or cancel first.")
+            for other_id, spec in self.specs.items():
+                if other_id != item_id and item_id in spec.depends_on:
+                    raise ValueError(f"Cannot remove '{item_id}' while '{other_id}' depends on it.")
+            self.specs.pop(item_id, None)
+            self.items.pop(item_id, None)
+            self.order = [i for i in self.order if i != item_id]
+            self.persist()
+            return True
 
     def reorder(self, new_order: Sequence[str]) -> None:
         order_list = list(new_order)
@@ -679,25 +685,29 @@ class RenderQueueEngine:
             self.persist()
 
     def mark_completed(self, item_id: str, *, output_final: str = "") -> None:
-        st = self.items[item_id]
-        st.status = "completed"
-        st.finished_utc = _utc_now()
-        st.output_final = output_final or str(self.specs[item_id].output_path)
-        st.checkpoint.fraction = 1.0
-        st.checkpoint.phase = "done"
-        self._finalize_idle_or_paused()
-        self.persist()
+        with self._lock:
+            st = self.items[item_id]
+            if st.status in ("skipped", "cancelled"):
+                return
+            st.status = "completed"
+            st.finished_utc = _utc_now()
+            st.output_final = output_final or str(self.specs[item_id].output_path)
+            st.checkpoint.fraction = 1.0
+            st.checkpoint.phase = "done"
+            self._finalize_idle_or_paused()
+            self.persist()
 
     def mark_failed(self, item_id: str, error: str, *, error_code: str = "render_failed") -> None:
-        st = self.items[item_id]
-        spec = self.specs[item_id]
-        cleanup_item_partials(spec.output_path, st.checkpoint.output_dir or None)
-        st.status = "failed"
-        st.finished_utc = _utc_now()
-        st.error_code = error_code
-        st.error = str(error)[:240]
-        self._finalize_idle_or_paused()
-        self.persist()
+        with self._lock:
+            st = self.items[item_id]
+            spec = self.specs[item_id]
+            cleanup_item_partials(spec.output_path, st.checkpoint.output_dir or None)
+            st.status = "failed"
+            st.finished_utc = _utc_now()
+            st.error_code = error_code
+            st.error = str(error)[:240]
+            self._finalize_idle_or_paused()
+            self.persist()
 
     def _finalize_idle_or_paused(self) -> None:
         if self.status == "pausing":
@@ -710,59 +720,64 @@ class RenderQueueEngine:
             self.runner_pid = 0
 
     def request_pause(self) -> None:
-        if self.status == "running":
-            if self.active_item_id() is None:
-                self.status = "paused"
-                self.runner_pid = 0
-            else:
-                self.status = "pausing"
-            self.persist()
+        with self._lock:
+            if self.status == "running":
+                if self.active_item_id() is None:
+                    self.status = "paused"
+                    self.runner_pid = 0
+                else:
+                    self.status = "pausing"
+                self.persist()
 
     def resume(self) -> None:
-        if self.active_item_id() is not None:
-            return
-        # Promote paused_crash items back to pending only on explicit user resume.
-        for iid in self.order:
-            st = self.items[iid]
-            if st.status == "paused_crash":
-                st.status = "pending"
-                st.error_code = ""
-                st.error = ""
-        if self.status in ("paused", "paused_after_crash", "cancelled", "faulted", "idle"):
-            self.status = "idle"
-            self.runner_pid = 0
-            self.persist()
+        with self._lock:
+            if self.active_item_id() is not None:
+                return
+            # Promote paused_crash items back to pending only on explicit user resume.
+            for iid in self.order:
+                st = self.items[iid]
+                if st.status == "paused_crash":
+                    st.status = "pending"
+                    st.error_code = ""
+                    st.error = ""
+            if self.status in ("paused", "paused_after_crash", "cancelled", "faulted", "idle"):
+                self.status = "idle"
+                self.runner_pid = 0
+                self.persist()
 
     def skip_item(self, item_id: str) -> bool:
-        st = self.items.get(item_id)
-        if st is None or st.status in ("completed", "skipped"):
-            return False
-        spec = self.specs[item_id]
-        if st.status in ("preparing", "running"):
-            cleanup_item_partials(spec.output_path, st.checkpoint.output_dir or None)
-        st.status = "skipped"
-        st.finished_utc = _utc_now()
-        st.error_code = "skipped_by_user"
-        st.error = "Skipped by user."
-        self._finalize_idle_or_paused()
-        self.persist()
-        return True
+        with self._lock:
+            st = self.items.get(item_id)
+            if st is None or st.status in ("completed", "skipped"):
+                return False
+            spec = self.specs[item_id]
+            if st.status in ("preparing", "running"):
+                cleanup_item_partials(spec.output_path, st.checkpoint.output_dir or None)
+            st.status = "skipped"
+            st.finished_utc = _utc_now()
+            st.error_code = "skipped_by_user"
+            st.error = "Skipped by user."
+            self._finalize_idle_or_paused()
+            self.persist()
+            return True
 
     def retry_item(self, item_id: str) -> bool:
-        st = self.items.get(item_id)
-        if st is None or st.status not in ("failed", "paused_crash", "skipped", "cancelled"):
-            return False
-        if st.attempt >= st.max_retries + 1:
-            # Explicit user Retry resets attempt counter by 1 slot when bounded.
-            st.attempt = max(0, st.max_retries)
-        st.status = "pending"
-        st.error_code = ""
-        st.error = ""
-        st.finished_utc = ""
-        if self.status in ("completed", "faulted", "cancelled", "paused_after_crash"):
-            self.status = "idle"
-        self.persist()
-        return True
+        with self._lock:
+            st = self.items.get(item_id)
+            if st is None or st.status not in ("failed", "paused_crash", "skipped", "cancelled"):
+                return False
+            # Enforce RenderQueue.tla::AttemptsBounded strictly: never silently
+            # decrement attempt past max_retries + 1.
+            if st.status == "failed" and st.attempt >= st.max_retries + 1:
+                return False
+            st.status = "pending"
+            st.error_code = ""
+            st.error = ""
+            st.finished_utc = ""
+            if self.status in ("completed", "faulted", "cancelled", "paused_after_crash"):
+                self.status = "idle"
+            self.persist()
+            return True
 
     def retry_all_failed(self) -> int:
         count = 0

@@ -1305,10 +1305,17 @@ def _scene_rig_ik(app, event, publish):
     message = None
     if op < len(rig_pose.IK_LIMBS):
         limb = rig_pose.IK_LIMBS[op]
+        existing_ik = rig_pose.ik_of(pose)
+        target_space = str((existing_ik.get(limb) or {}).get("target_space") or "model")
+        target_limit = (
+            rig_pose.IK_WORLD_TARGET_LIMIT
+            if target_space == "world"
+            else rig_pose.IK_TARGET_LIMIT
+        )
         if e not in (0, 1) or abs(d) > rig_pose.IK_ROLL_LIMIT \
-                or any(abs(v) > rig_pose.IK_TARGET_LIMIT for v in (a, b, c)):
+                or any(abs(v) > target_limit for v in (a, b, c)):
             raise ValueError("The limb IK settings are invalid")
-        was = limb in rig_pose.ik_of(pose)
+        was = limb in existing_ik
         pose = rig_pose.with_ik_limb(pose, limb, (a, b, c) if e else None, d)
         if bool(e) != was:
             name = rig_pose.IK_LIMB_LABELS[op]
@@ -1427,7 +1434,7 @@ def _scene_rig_ik_space(app, event, publish):
             uid = int(ref_uid_f)
             if uid == actor.uid or not any(getattr(o, "uid", 0) == uid for o in current):
                 raise ValueError("IK Object space target must be another placed object")
-            constraints = getattr(getattr(app.project, "anim_timeline", None), "constraints", ()) or ()
+            constraints = (_anim_of(app).get("constraints") or ())
             if stage_constraints.would_create_cycle(constraints, current, actor.uid, uid):
                 raise ValueError("Cannot switch IK space: that target would create a dependency cycle.")
             if ref_bone_f:
@@ -2093,6 +2100,8 @@ def add_stage_constraint(
 ):
     timeline = _anim_of(app)
     existing = timeline.get("constraints", [])
+    if stage_constraints.would_create_cycle(existing, picks.objects(app.project), int(slave_uid), int(target_uid)):
+        raise ValueError("Cannot add constraint: that target would create a dependency cycle.")
     base = _stage_base_transforms(app, time_s=time_s) if maintain_offset else None
     updated, created = stage_constraints.add_constraint(
         existing,
@@ -2126,10 +2135,13 @@ def handoff_stage_prop(
     publish=None,
 ):
     timeline = _anim_of(app)
+    existing = timeline.get("constraints", [])
+    if stage_constraints.would_create_cycle(existing, picks.objects(app.project), int(prop_uid), int(new_target_uid)):
+        raise ValueError("Cannot hand off prop: that target would create a dependency cycle.")
     t = _anim_playhead(app) if time_s is None else float(time_s)
     base = _stage_base_transforms(app, time_s=t)
     updated, created = stage_constraints.handoff_prop_constraint(
-        timeline.get("constraints", []),
+        existing,
         prop_uid=int(prop_uid),
         new_target_uid=int(new_target_uid),
         time_s=t,
@@ -6963,6 +6975,7 @@ def _dispatch_render_queue_action(app, action: str, event: dict, bridge, publish
 
     if callable(getattr(app, "_refresh_render_queue_ui", None)):
         app._refresh_render_queue_ui()
+    from . import editor_publication
     editor_publication.publish_render_queue(app, bridge=bridge, force=True)
     publish()
 
