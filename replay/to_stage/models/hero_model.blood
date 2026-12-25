@@ -1,0 +1,138 @@
+namespace dolly_replay.to_stage
+
+/// NAME_MAX is the longest name of an actor in characters.
+priv const NAME_MAX: u64 = 64
+
+/// HeroId names a hero the way a replay does.
+@derive(Eq, Show)
+pub enum HeroId {
+    /// Number is the number that the game gives the hero.
+    Number(i64),
+    /// Name is a name from the game's files, or empty if the replay does not say.
+    Name(str),
+}
+
+/// from_json returns a number or a name. Any other value gives an empty name.
+pub fn HeroId.from_json(value: std.json.Value) -> HeroId {
+    if whole_number(value) is .Some(number) { return .Number(number) }
+    .Name(value.as_str() ?? "")
+}
+
+/// to_json returns the number or the name.
+pub fn HeroId.to_json(id: HeroId) -> std.json.Value {
+    match id {
+        .Number(number) => std.json.Value.from_i64(number),
+        .Name(name) => text_value(name),
+    }
+}
+
+/// HeroQuery is what a replay says about a hero.
+@derive(Eq, Show)
+pub struct HeroQuery {
+    /// name is any name of the hero, or empty.
+    pub name: str = "",
+    /// id is the hero's number or name in the game.
+    pub id: HeroId = .Name(""),
+    /// model_path is the path of the hero's model, or empty.
+    pub model_path: str = "",
+}
+
+/// codename_of returns the name in the game's files for a hero's number.
+priv fn codename_of(number: i64) -> Option<str> {
+    for (known, codename) in HERO_IDS { if known == number { return .Some(codename.clone()) } }
+    .None
+}
+
+/// file_stem returns the name of a model's file as a candidate, or empty text for a path that must not name a hero.
+priv fn file_stem(path: str) -> str {
+    // A mod, a detour or something that is no character must not turn into a hero.
+    let plain = trim_space(path).replace("\\", "/")
+    let lower = std.text.lower(plain)
+    let parts = path_parts(plain)
+    if plain.starts_with("/") || lower.starts_with("custom/") || lower.starts_with("addons/") || has_text(parts, "..") { return "" }
+    if parts.is_empty() || lower == "error.vmdl_c" || (lower.starts_with(MODELS) && !is_character(plain)) { return "" }
+
+    // Cut the ending.
+    let stem = parts[parts.len() - 1].clone()
+    for ending in [MODEL_ENDING, ".vmdl"] {
+        if std.text.lower(stem).ends_with(ending) { stem = stem[..stem.len() - ending.len()].clone() }
+    }
+    stem
+}
+
+/// path_parts returns the folders and the file name in a path.
+priv fn path_parts(path: str) -> Vec<str> { [part.clone() for part in std.text.split(path, "/") if !part.is_empty() && part != "."] }
+
+/// candidates returns the normalized names that a query gives for a hero, the most certain one first.
+priv fn HeroQuery.candidates(query: HeroQuery) -> Vec<str> {
+    // The number comes first, even when it is written as text.
+    let names: Vec<str> = []
+    match query.id {
+        .Number(number) => names.push(codename_of(number) ?? ""),
+        .Name(name) => {
+            let id = trim_space(name)
+            let number: Option<i64> = if is_digits(id) { try std.num.parse_i64(id) } else { .None }
+            if number is .Some(known) { names.push(codename_of(known) ?? "") }
+            names.push(id)
+        },
+    }
+
+    // Then come the name and the file.
+    names.push(query.name.clone())
+    names.push(file_stem(query.model_path))
+    [normalized(name) for name in names if !normalized(name).is_empty()]
+}
+
+/// known_model returns the model that a normalized name finds.
+priv fn known_model(name: str) -> Option<str> {
+    for (path, names) in HERO_MODELS {
+        if has_text(std.text.split(names, " "), name) { return .Some("${MODELS}$path${MODEL_ENDING}") }
+    }
+    .None
+}
+
+/// without_start returns text without a start, or none if it starts differently.
+priv fn without_start(text: str, start: str) -> Option<str> { if text.starts_with(start) { .Some(text[start.len()..].clone()) } else { .None } }
+
+/// resolve_hero_model returns the path of a hero's body. A valid model path wins over the names.
+/// The models of the game's files, if given, can hold heroes that this package does not know yet.
+pub fn resolve_hero_model(query: HeroQuery, catalog: [str]) -> Option<str> {
+    // Trust a valid path.
+    if character_model(query.model_path) is .Some(model) { return .Some(model) }
+
+    // Try each name as it is, without the game's prefixes, and without underscores.
+    let names = query.candidates()
+    for name in names {
+        let variants: Vec<str> = [name.clone()]
+        for start in ["hero_", "citadel_hero_"] { if without_start(name, start) is .Some(rest) { variants.push(rest) } }
+        variants.push(name.replace("_", ""))
+        for variant in variants { if known_model(variant) is .Some(model) { return .Some(model) } }
+    }
+
+    // Look for a new hero.
+    let codenames = [without_start(name, "hero_") ?? name.clone() for name in names]
+    for path in catalog {
+        let .Some(model) = character_model(path) else { continue }
+        let codename = hero_codename(model)
+        if !codename.is_empty() && has_text(codenames, codename) { return .Some(model) }
+    }
+    .None
+}
+
+/// hero_display_name returns the name to show for a hero, which is "Hero" if nothing names it.
+pub fn hero_display_name(query: HeroQuery) -> str {
+    // The model knows the name best.
+    if hero_model_name(query.model_path) is .Some(name) { return name }
+    if resolve_hero_model(query, []) is .Some(model) && hero_model_name(model) is .Some(name) { return name }
+
+    // Otherwise clean up what the replay says.
+    let name = trim_space(query.name)
+    if !name.is_empty() {
+        if std.text.lower(name).starts_with("hero_") { name = titled(name[5..]) }
+        return first_characters(name, NAME_MAX)
+    }
+    match query.id {
+        .Number(number) => name_of(codename_of(number) ?? "") ?? "Hero $number",
+        .Name(id) => if trim_space(id).is_empty() { "Hero" } else { first_characters(trim_space(id), NAME_MAX) },
+    }
+}

@@ -1,0 +1,96 @@
+namespace dolly_replay.to_stage
+
+/// DEFAULT_CAMERA_FOV is the field of view of a camera that has none, in degrees.
+pub const DEFAULT_CAMERA_FOV: f64 = 90.0
+
+/// STANDARD_ASPECT is the width of a common screen divided by its height.
+pub const STANDARD_ASPECT: f64 = 16.0 / 9.0
+
+/// DEFAULT_TICK_RATE is how many ticks a second of a replay has.
+priv const DEFAULT_TICK_RATE: f64 = 64.0
+
+/// MomentSnapshot is a replay at one tick: the camera, the heroes and the other things in view.
+pub struct MomentSnapshot {
+    /// map_name is the map of the replay.
+    pub map_name: str = "dl_midtown",
+    /// demo_path is the path or the name of the replay, or empty.
+    pub demo_path: str = "",
+    /// tick is the frozen tick.
+    pub tick: i64 = 0,
+    /// match_time_s is the time in the match in seconds.
+    pub match_time_s: f64 = 0.0,
+    /// camera_position is the place of the camera.
+    pub camera_position: [f64; 3] = [0.0, 0.0, 0.0],
+    /// camera_angles are pitch, yaw and roll of the camera in degrees.
+    pub camera_angles: [f64; 3] = [0.0, 0.0, 0.0],
+    /// camera_fov is the field of view in degrees.
+    pub camera_fov: f64 = DEFAULT_CAMERA_FOV,
+    /// heroes are the heroes in the order of the roster.
+    pub heroes: Vec<HeroSnapshot> = [],
+    /// scene_entities are the other things.
+    pub scene_entities: Vec<EntitySnapshot> = [],
+    /// tick_rate is how many ticks a second has.
+    pub tick_rate: f64 = DEFAULT_TICK_RATE,
+    /// aspect_ratio is the width of the picture divided by its height.
+    pub aspect_ratio: f64 = STANDARD_ASPECT,
+}
+
+/// valid_fov returns a field of view between 1 and 179 degrees, or the default for any other number.
+priv fn valid_fov(fov: f64) -> f64 { if fov >= 1.0 && fov <= 179.0 { fov } else { DEFAULT_CAMERA_FOV } }
+
+/// valid_aspect returns an aspect ratio that a shot can have, or the standard one for any other number.
+priv fn valid_aspect(aspect: f64) -> f64 { if aspect >= 0.5 && aspect <= 4.0 { aspect } else { STANDARD_ASPECT } }
+
+/// valid_rate returns a positive tick rate, or the default for any other number.
+priv fn valid_rate(rate: f64) -> f64 { if rate > 0.0 && std.f64.is_finite(rate) { rate } else { DEFAULT_TICK_RATE } }
+
+/// to_json returns the saved form. It has the scene entities only if there are any.
+pub fn MomentSnapshot.to_json(snapshot: MomentSnapshot) -> std.json.Value {
+    // Write which moment it is.
+    let out = std.json.object()
+    out.push("map_name", text_value(snapshot.map_name))
+    out.push("demo_path", text_value(snapshot.demo_path))
+    out.push("tick", std.json.Value.from_i64(snapshot.tick))
+    out.push("match_time_s", std.json.Value.from_f64(snapshot.match_time_s))
+
+    // Write the camera.
+    out.push("camera_position", triple_value(snapshot.camera_position))
+    out.push("camera_angles", triple_value(snapshot.camera_angles))
+    out.push("camera_fov", std.json.Value.from_f64(snapshot.camera_fov))
+    out.push("tick_rate", std.json.Value.from_f64(snapshot.tick_rate))
+    out.push("aspect_ratio", std.json.Value.from_f64(snapshot.aspect_ratio))
+
+    // Write who and what is there.
+    let heroes: Vec<std.json.Value> = [hero.to_json() for hero in snapshot.heroes]
+    out.push("heroes", list_value(heroes))
+    let entities: Vec<std.json.Value> = [entity.to_json() for entity in snapshot.scene_entities]
+    if !entities.is_empty() { out.push("scene_entities", list_value(entities)) }
+    std.json.ObjectBuilder.finish(move out)
+}
+
+/// from_json reads the saved form.
+pub fn MomentSnapshot.from_json(value: std.json.Value) -> MomentSnapshot fails { StageError } {
+    // Read who and what is there.
+    if !value.is_object() { fail refused("A replay moment must be a JSON object") }
+    let heroes: Vec<HeroSnapshot> = []
+    for item in list_of(member(value, "heroes")) { heroes.push(HeroSnapshot.from_json(item)?) }
+    let scene_entities: Vec<EntitySnapshot> = []
+    for item in list_of(member(value, "scene_entities")) { scene_entities.push(EntitySnapshot.from_json(item)?) }
+
+    // Read the rest.
+    let tick = read_whole(value, "tick", 0)?
+    let map_name = text_of(member(value, "map_name"))
+    MomentSnapshot {
+        map_name: if map_name.is_empty() { MIDTOWN_MAP.clone() } else { map_name },
+        demo_path: text_of(member(value, "demo_path")),
+        tick: if tick < 0 { 0 } else { tick },
+        match_time_s: not_negative(decimal_number(member(value, "match_time_s")) ?? 0.0),
+        camera_position: triple(member(value, "camera_position")),
+        camera_angles: triple(member(value, "camera_angles")),
+        camera_fov: valid_fov(decimal_number(member(value, "camera_fov")) ?? DEFAULT_CAMERA_FOV),
+        heroes,
+        scene_entities,
+        tick_rate: valid_rate(decimal_number(member(value, "tick_rate")) ?? DEFAULT_TICK_RATE),
+        aspect_ratio: decimal_number(member(value, "aspect_ratio")) ?? STANDARD_ASPECT,
+    }
+}

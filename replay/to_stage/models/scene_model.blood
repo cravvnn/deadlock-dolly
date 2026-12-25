@@ -1,0 +1,109 @@
+namespace dolly_replay.to_stage
+
+/// ENTITY_MODELS maps classes of the game to a model that stands for them. The order matters, because a longer class name can contain two of these.
+priv const ENTITY_MODELS: [(str, str); 10] = [
+    ("npc_boss_tier1", "models/npc/boss_tier_01_brazier_guardian/boss_tier_01_brazier_guardian.vmdl_c"),
+    ("npc_barrack_boss", "models/npc/boss_defense/boss_defense.vmdl_c"),
+    ("npc_boss_tier2", "models/npc/boss_tier_02_sun_walker_v2/boss_tier_02_sun_walker.vmdl_c"),
+    ("npc_boss_tier3", "models/npc/patron_amber/patron_amber.vmdl_c"),
+    ("npc_boss_mid", "models/npc/midboss/midboss.vmdl_c"),
+    ("destroyable_building", "models/npc/core_shrine/core_shrine.vmdl_c"),
+    ("npc_trooper", "models/npc_units/troopers/amber_trooper_01/amber_trooper_01.vmdl_c"),
+    ("npc_trooper_neutral", "models/npc/neutral_drain_creature/neutral_drain_creature.vmdl_c"),
+    ("npc_turret", "models/heroes_wip/mcginnis/turret/turret.vmdl_c"),
+    ("citadel_breakable_prop", "models/props_gameplay/gold_crate.vmdl_c"),
+]
+
+/// SCENE_KINDS lists each kind of entity with the name to show and the class whose model stands for it, if there is one.
+priv const SCENE_KINDS: [(str, str, str); 11] = [
+    ("guardian", "Guardian", "npc_boss_tier1"), ("walker", "Walker", "npc_boss_tier2"), ("patron", "Patron", "npc_boss_tier3"),
+    ("shrine", "Shrine", "destroyable_building"), ("mid_boss", "Mid Boss", "npc_boss_mid"), ("trooper", "Trooper", "npc_trooper"),
+    ("neutral", "Neutral", "npc_trooper_neutral"), ("turret", "Turret", "npc_turret"), ("npc", "NPC", ""),
+    ("breakable", "Crate", "citadel_breakable_prop"), ("prop", "Prop", ""),
+]
+
+/// MODEL_WORDS maps parts of a model's path to the name to show. The first match counts.
+priv const MODEL_WORDS: [(str, str); 19] = [
+    ("patron_amber", "Amber Patron"), ("core_amber", "Amber Patron"), ("patron_sapphire", "Sapphire Patron"), ("core_sapphire", "Sapphire Patron"),
+    ("brazier_guardian", "Guardian"), ("boss_tier_01", "Guardian"), ("boss_defense", "Base Guardian"), ("sun_walker", "Walker"),
+    ("boss_tier_02", "Walker"), ("boss_tier2", "Walker"), ("core_shrine", "Shrine"), ("midboss", "Mid Boss"), ("amber_medic", "Amber Medic"),
+    ("sapphire_medic", "Sapphire Medic"), ("amber_trooper", "Amber Trooper"), ("sapphire_trooper", "Sapphire Trooper"), ("gold_crate", "Gold Crate"),
+    ("crystal_crate", "Crystal Crate"), ("turret", "Turret"),
+]
+
+/// EntityQuery is what a replay says about something that is no hero.
+@derive(Eq, Show)
+pub struct EntityQuery {
+    /// kind is Dolly's name for the kind, such as "walker", or empty.
+    pub kind: str = "",
+    /// designer_name is the class in the game, or empty.
+    pub designer_name: str = "",
+    /// model_path is the path of the model, or empty.
+    pub model_path: str = "",
+    /// display_name is the name to show, or empty to find one.
+    pub display_name: str = "",
+}
+
+/// class_model returns the model that stands for a class.
+priv fn class_model(class: str) -> Option<str> {
+    // An exact match comes first.
+    for (known, model) in ENTITY_MODELS { if known == class { return .Some(model.clone()) } }
+    for (known, model) in ENTITY_MODELS { if class.contains(known) { return .Some(model.clone()) } }
+    .None
+}
+
+/// resolve_entity_model returns the path of the model for an entity. If a catalog of the game's models is given, one that it holds is
+/// preferred: the entity's own model, then the one for its class, then the one for its kind.
+pub fn resolve_entity_model(query: EntityQuery, catalog: Option<Vec<str>> = .None) -> Option<str> {
+    // Take the entity's own model.
+    let found: Vec<str> = []
+    let own = trim_space(query.model_path).replace("\\", "/")
+    let lower = std.text.lower(own)
+    if lower.starts_with(MODELS) && lower.ends_with(".vmdl") { found.push("${own}_c") }
+    if lower.starts_with(MODELS) && lower.ends_with(MODEL_ENDING) { found.push(own.clone()) }
+
+    // Add those that stand for its class and kind.
+    if class_model(std.text.lower(trim_space(query.designer_name))) is .Some(model) { found.push(model) }
+    let kind = std.text.lower(trim_space(query.kind))
+    for (known, _, class) in SCENE_KINDS { if known == kind && class_model(class) is .Some(model) { found.push(model) } }
+
+    // Prefer one that the game has.
+    if catalog is .Some(models) {
+        for model in found { if models.any({ path => plain_lower(trim_space(path)) == std.text.lower(model) }) { return .Some(model.clone()) } }
+    }
+    if found.is_empty() { .None } else { .Some(found[0].clone()) }
+}
+
+/// path_stem returns the name of a file without its last ending.
+priv fn path_stem(path: str) -> str {
+    // Take the file name.
+    let parts = path_parts(path)
+    if parts.is_empty() { return "" }
+    let name = parts[parts.len() - 1].clone()
+
+    // Dots at the start belong to the name.
+    let start: u64 = 0
+    while start < name.len() && name.byte(start) == 0x2E { start += 1 }
+    let dot = std.text.rfind(name, ".") ?? 0
+    if dot <= start { name } else { name[..dot].clone() }
+}
+
+/// entity_display_name returns the name to show for an entity.
+pub fn entity_display_name(query: EntityQuery) -> str {
+    // A given name wins, and then what the model shows.
+    let given = trim_space(query.display_name)
+    if !given.is_empty() { return first_characters(given, NAME_MAX) }
+    let path = plain_lower(query.model_path)
+    for (word, name) in MODEL_WORDS { if path.contains(word) { return name.clone() } }
+
+    // Use the kind.
+    let kind = std.text.lower(trim_space(query.kind))
+    for (known, name, _) in SCENE_KINDS { if known == kind { return name.clone() } }
+
+    // Turn the file or the class into words.
+    let stem = path_stem(path)
+    if stem.ends_with(".vmdl") { stem = stem[..stem.len() - 5].clone() }
+    let words = titled(trim_space(stem.replace("_", " ")))
+    if words.is_empty() { words = titled(trim_space(query.designer_name)) }
+    if words.is_empty() { "Scene Prop" } else { first_characters(words, NAME_MAX) }
+}

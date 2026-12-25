@@ -1,0 +1,45 @@
+namespace dolly_replay.to_stage
+
+test "a name matches however it is spaced" {
+    assert normalized("  Mo  & Krill! ") == "mo_krill" && normalized("a _b") == "a__b" && normalized("é") == "" && normalized("__x__") == "x"
+    assert resolve_hero_model(HeroQuery { name: "b_e_b_o_p" }, []) == .Some("models/heroes_staging/bebop/bebop.vmdl_c")
+    assert normalize_stage_map("dl - hideout") == HIDEOUT_MAP && normalize_stage_map("(hideout)") == HIDEOUT_MAP
+}
+
+test "a model path has at most 255 bytes" {
+    let long = "models/heroes/${"x".repeat(234)}.vmdl_c"
+    assert long.len() == 255 && character_model(long) == .Some(long.clone()) && character_model("models/heroes/x${long[14..]}") == .None
+    assert character_model("models/heroes/${"é".repeat(118)}.vmdl_c") == .None
+}
+
+test "only the body of a hero has a codename" {
+    let wrong: Vec<str> = []
+    let cases: Vec<(str, str)> = [
+        ("models/heroes_wip/newguy/newguy.vmdl_c", "newguy"), ("models/heroes_wip/newguy/newguy_v2.vmdl_c", ""), ("models/heroes/gunner/gunner.vmdl_c", ""),
+        ("models/npc/a/a.vmdl_c", ""), ("MODELS/dolly_stock/heroes_staging/HAZE/haze.vmdl", "haze"), ("models/heroes_staging/hornet_v3/hornet.vmdl_c", "hornet"),
+        ("models/heroes_staging/tengu/tengu_v2/tengu.vmdl_c", "tengu"), ("models/heroes/helper/helper.vmdl_c", ""), ("", ""),
+    ]
+    for (path, name) in cases { if hero_codename(path) != name { wrong.push("$path: ${hero_codename(path)}") } }
+    assert std.text.join(wrong, "; ") == ""
+}
+
+test "helpers, menus and held things are no characters" {
+    let wrong: Vec<str> = []
+    let cases: Vec<(str, bool)> = [
+        (HAZE, true), ("models\\npc_units\\a.vmdl_c", true), ("models/npc/helper/x.vmdl_c", false), ("models/heroes/haze_hero_select/haze.vmdl_c", false),
+        ("models/heroes_staging/archer/Archer_Arrow.vmdl_c", false), ("models/props/a.vmdl_c", false), ("x/models/npc/a.vmdl_c", false),
+    ]
+    for (path, expected) in cases { if is_character(path) != expected { wrong.push(path.clone()) } }
+    assert std.text.join(wrong, "; ") == ""
+}
+
+test "a whole number has no fraction and fits 64 bits" {
+    let wrong: Vec<str> = []
+    let cases: Vec<(str, Option<i64>)> = [
+        ("5", .Some(5)), ("-0", .Some(0)), ("5.0", .None), ("5e0", .None), ("5E0", .None), ("true", .None), ("'5'", .None),
+        ("9223372036854775807", .Some(std.i64.MAX)), ("9223372036854775808", .None),
+    ]
+    for (text, expected) in cases { if whole_number(json(text)) != expected { wrong.push(text.clone()) } }
+    assert std.text.join(wrong, "; ") == ""
+    assert truncated(1e300) == std.i64.MAX && truncated(-1e300) == std.i64.MIN && truncated(-2.9) == -2
+}
