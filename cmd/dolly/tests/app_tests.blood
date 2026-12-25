@@ -1,12 +1,12 @@
 namespace dolly
 
-/// NOW is the time every test event carries.
+/// NOW is the fixed timestamp used by command tests.
 priv const NOW: str = "2026-12-23T08:30:00Z"
 
-/// ask runs a command line without environment variables.
-priv fn ask(args: [str]) -> blood_cli.Report { run(args, [], NOW) }
+/// ask runs one command line with an empty environment.
+priv fn ask(args: [str]) -> blood_cli.Report { provide { std.sys.MemFs } { run_with_fs(args, [], NOW) } }
 
-/// expect_failure checks an exit code and that the message names the problem.
+/// expect_failure checks exit code, stderr substring, and empty stdout.
 priv fn expect_failure(args: [str], code: u8, message: str) needs { std.r#test.Asserts } {
     let report = ask(args)
     std.r#test.assert_eq(message, report.code, code)
@@ -27,10 +27,23 @@ test "help lists the commands" {
     for args in [["--help"], ["-h"], ["help"]] {
         let report = ask(args)
         assert report.code == 0
-        for name in ["render", "version", "core", "camera", "collab", "0.9.13-beta"] { assert report.stdout.contains(name) }
+        for name in ["render", "inspect", "export-camera", "replay", "doctor", "version", "core", "camera", "collab", "0.9.13-beta"] {
+            assert report.stdout.contains(name)
+        }
     }
     let empty: Vec<str> = []
     assert ask(empty) == ask(["--help"])
+}
+
+test "doctor reports environment and wired modules" {
+    provide { std.sys.MemFs } {
+        let report = run_with_fs(["doctor"], [("HOME", "/home/tester")], NOW)
+        assert report.code == 0
+        assert report.stderr == ""
+        for expected in ["dolly version 0.9.13-beta", "clock_utc: 2026-12-23T08:30:00Z", "dolly_core", "dolly_camera", "dolly_collab", "dolly_replay", "status: ok"] {
+            assert report.stdout.contains(expected)
+        }
+    }
 }
 
 test "render help lists its flags and hides the old switch" {
@@ -75,9 +88,10 @@ test "room codes are checked" {
 
 test "the relay address can be replaced" {
     assert ask(["collab", "relay"]).stdout == "${dolly_collab.DEFAULT_RELAY_URL}\n"
-    assert run(["collab", "relay"], [("DOLLY_COLLAB_RELAY_URL", "wss://one")], NOW).stdout == "wss://one\n"
-    assert run(["collab", "relay", "--url", "wss://two"], [("DOLLY_COLLAB_RELAY_URL", "wss://one")], NOW).stdout == "wss://two\n"
-}
+    provide { std.sys.MemFs } {
+        assert run_with_fs(["collab", "relay"], [("DOLLY_COLLAB_RELAY_URL", "wss://one")], NOW).stdout == "wss://one\n"
+        assert run_with_fs(["collab", "relay", "--url", "wss://two"], [("DOLLY_COLLAB_RELAY_URL", "wss://one")], NOW).stdout == "wss://two\n"
+    } }
 
 test "older render command lines still work" {
     assert normalize_args(["dolly-render", "-q", "a"]) == ["render", "-q", "a"]

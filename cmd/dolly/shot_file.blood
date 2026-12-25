@@ -1,0 +1,295 @@
+namespace dolly
+
+/// MAX_SHOT_BYTES is the largest shot file this command reads.
+pub const MAX_SHOT_BYTES: u64 = 64 * 1024 * 1024
+
+/// ShotFile holds a parsed and validated Dolly shot together with summary counts.
+@derive(Eq)
+pub struct ShotFile {
+    /// path is the file path the shot was loaded from.
+    pub path: str,
+    /// name is the shot name, or empty when the file omits one.
+    pub name: str,
+    /// shot_path is the validated path structure from dolly_core.
+    pub shot_path: dolly_core.ShotPath,
+    /// camera_names maps camera ids to authored names when present.
+    pub camera_names: Vec<(u64, str)>,
+    /// duration is the shot length in seconds.
+    pub duration: f64,
+    /// key_count is the total number of camera keys across all cameras.
+    pub key_count: u64,
+}
+
+/// ShotError explains why a shot file could not be loaded or validated.
+@derive(Eq)
+pub struct ShotError {
+    /// message is the text shown to the user.
+    pub message: str,
+}
+
+/// shot_err wraps a message in a ShotError.
+priv fn shot_err(message: str) -> ShotError { ShotError { message: message.clone() } }
+
+/// read_file_head reads up to limit bytes from the start of path without loading the whole file.
+pub fn read_file_head(path: str, limit: u64) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } {
+    // Open the file and close it on every exit path.
+    let file = std.sys.Fs.open(path, .Read)?
+    defer std.sys.Fs.close_quiet(move file)
+
+    // Read in chunks until the limit or end of file.
+    let out = std.bytes.Bytes.new()
+    while out.len() < limit {
+        let at = out.len()
+        let want = limit - at
+        if std.sys.Fs.read_at(file, at, want, mut out)? == 0 { break }
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// load_shot_file reads, parses and validates a Dolly shot JSON file using dolly_core.ShotPath.
+pub fn load_shot_file(path: str) -> ShotFile needs { std.sys.Fs } fails { ShotError } {
+    // Check that the file exists and fits within the size limit.
+    let stat = try { std.sys.Fs.stat(path)? } catch {
+        std.sys.IoError { .. } => fail shot_err("Could not stat shot file: $path"),
+    }
+    if stat.kind != .File { fail shot_err("Shot path is not a file: $path") }
+    if stat.len > MAX_SHOT_BYTES { fail shot_err("Shot file exceeds size limit: $path") }
+
+    // Read and decode the JSON document.
+    let bytes = try { std.sys.Fs.read(path)? } catch {
+        std.sys.IoError { .. } => fail shot_err("Could not read shot file: $path"),
+    }
+    parse_shot_bytes(path, bytes)?
+}
+
+/// parse_shot_bytes parses and validates a Dolly shot JSON document from raw bytes.
+pub fn parse_shot_bytes(path: str, bytes: [u8]) -> ShotFile fails { ShotError } {
+    // Decode and require an object at the top level.
+    let doc = try { std.json.decode_bytes<std.json.Value>(bytes)? } catch {
+        std.json.Bad { .. } => fail shot_err("Shot file is not valid JSON: $path"),
+    }
+    if !doc.is_object() { fail shot_err("Shot file must be a JSON object: $path") }
+
+    // Read header metadata and cameras.
+    let name = read_opt_text(doc, "name") ?? read_opt_text(doc, "shot_name") ?? ""
+    let tick_rate = read_opt_f64(doc, "tick_rate") ?? 64.0
+    let active = read_opt_u64(doc, "active_camera_id") ?? read_opt_u64(doc, "active") ?? 0
+    let (cameras, camera_names) = read_cameras(doc)?
+    let cuts = read_cuts(doc)?
+    let style = read_style(doc)
+
+    // Validate the assembled shot with dolly_core.
+    let shot_path = dolly_core.ShotPath { cameras, active, style, cuts, tick_rate }
+    try { shot_path.validate()? } catch {
+        dolly_core.PathError { message, .. } => fail shot_err(message.clone()),
+    }
+
+    // Compute summary counts.
+    let key_count: u64 = 0
+    for cam in shot_path.cameras { key_count += cam.keys.len() }
+    let duration = shot_path.duration()
+    ShotFile { path: path.clone(), name, shot_path, camera_names, duration, key_count }
+}
+
+/// read_cameras parses either a cameras array or a top level keyframes array.
+priv fn read_cameras(doc: std.json.Value) -> (Vec<dolly_core.CameraKeys>, Vec<(u64, str)>) fails { ShotError } {
+    // Prefer an explicit cameras list when present.
+    let cameras: Vec<dolly_core.CameraKeys> = []
+    let names: Vec<(u64, str)> = []
+    if doc.get_view("cameras") is .Some(raw) {
+        let .List { items } = raw else { fail shot_err("Shot cameras field must be an array.") }
+        for i in 0..items.len() {
+            let item = items[i]
+            if !item.is_object() { fail shot_err("Each shot camera must be an object.") }
+            let id = read_opt_u64(item, "id") ?? 0
+            let label = read_opt_text(item, "name") ?? ""
+            if !label.is_empty() { names.push((id, label)) }
+            let keys = read_key_list(item, "keyframes")?
+            cameras.push(dolly_core.CameraKeys { id, keys })
+        }
+        return (cameras, names)
+    }
+
+    // Fall back to a single Cam A from top level keyframes.
+    let keys = read_key_list(doc, "keyframes")?
+    cameras.push(dolly_core.CameraKeys { id: 0, keys })
+    (cameras, names)
+}
+
+/// read_key_list parses an optional keyframes array inside an object.
+priv fn read_key_list(owner: std.json.Value, field: str) -> Vec<dolly_core.CameraKey> fails { ShotError } {
+    // Return empty when the field is absent; otherwise parse each entry.
+    let keys: Vec<dolly_core.CameraKey> = []
+    let .Some(raw) = owner.get_view(field) else { return keys }
+    let .List { items } = raw else { fail shot_err("Field $field must be an array.") }
+    for i in 0..items.len() { keys.push(read_key(items[i])?) }
+    keys
+}
+
+/// read_key parses a single camera keyframe object into dolly_core.CameraKey.
+priv fn read_key(value: std.json.Value) -> dolly_core.CameraKey fails { ShotError } {
+    // Require an object with a finite time and position.
+    if !value.is_object() { fail shot_err("Each keyframe must be a JSON object.") }
+    let .Some(time) = read_opt_f64(value, "time") else { fail shot_err("Keyframe is missing numeric time.") }
+    let position = read_position(value)?
+
+    // Read optional orientation and field of view values.
+    let pitch = read_opt_f64(value, "pitch") ?? 0.0
+    let yaw = read_opt_f64(value, "yaw") ?? 0.0
+    let roll = read_opt_f64(value, "roll") ?? 0.0
+    let fov = read_opt_f64(value, "fov") ?? 90.0
+
+    // Read optional lens and attachment values.
+    let aspect_ratio = read_opt_f64(value, "aspect_ratio") ?? dolly_core.STANDARD_ASPECT
+    let lens_scale = read_opt_f64(value, "lens_scale")
+    let is_attached = read_opt_bool(value, "is_attached") ?? false
+    let source_blend = read_opt_f64(value, "source_blend") ?? 0.0
+    dolly_core.CameraKey { time, position, pitch, yaw, roll, fov, aspect_ratio, lens_scale, is_attached, source_blend }
+}
+
+/// read_position reads a keyframe position from a position array/object or x/y/z fields.
+priv fn read_position(value: std.json.Value) -> dolly_core.Vec3 fails { ShotError } {
+    // Support position as [x, y, z] or {x, y, z}.
+    if value.get_view("position") is .Some(raw) {
+        if raw is .List { items } && items.len() == 3 {
+            let .Some(x) = json_f64(items[0]) else { fail shot_err("Position X must be a number.") }
+            let .Some(y) = json_f64(items[1]) else { fail shot_err("Position Y must be a number.") }
+            let .Some(z) = json_f64(items[2]) else { fail shot_err("Position Z must be a number.") }
+            return dolly_core.Vec3 { x, y, z }
+        }
+        if raw.is_object() {
+            let .Some(x) = read_opt_f64(raw, "x") else { fail shot_err("Position is missing x.") }
+            let .Some(y) = read_opt_f64(raw, "y") else { fail shot_err("Position is missing y.") }
+            let .Some(z) = read_opt_f64(raw, "z") else { fail shot_err("Position is missing z.") }
+            return dolly_core.Vec3 { x, y, z }
+        }
+        fail shot_err("Keyframe position must be [x, y, z] or {x, y, z}.")
+    }
+
+    // Fall back to top level x, y, z coordinates.
+    let .Some(x) = read_opt_f64(value, "x") else { fail shot_err("Keyframe is missing position.") }
+    let .Some(y) = read_opt_f64(value, "y") else { fail shot_err("Keyframe is missing position.") }
+    let .Some(z) = read_opt_f64(value, "z") else { fail shot_err("Keyframe is missing position.") }
+    dolly_core.Vec3 { x, y, z }
+}
+
+/// read_cuts parses optional camera_cuts or cuts arrays.
+priv fn read_cuts(doc: std.json.Value) -> Vec<dolly_core.PathCut> fails { ShotError } {
+    // Look up optional camera_cuts or cuts array.
+    let cuts: Vec<dolly_core.PathCut> = []
+    let raw: Option<std.json.Value> = if doc.get_view("camera_cuts") is .Some(found) {
+        .Some(found.to_owned())
+    } else if doc.get_view("cuts") is .Some(found) {
+        .Some(found.to_owned())
+    } else {
+        .None
+    }
+    let .Some(found) = raw else { return cuts }
+    let .List { items } = found else { fail shot_err("Camera cuts field must be an array.") }
+
+    // Parse each cut strip.
+    for i in 0..items.len() {
+        let item = items[i]
+        if !item.is_object() { fail shot_err("Each camera cut must be an object.") }
+        let camera = read_opt_u64(item, "camera_id") ?? read_opt_u64(item, "camera") ?? 0
+        let .Some(start) = read_opt_f64(item, "start") else { fail shot_err("Camera cut is missing start.") }
+        let .Some(length) = read_opt_f64(item, "length") else { fail shot_err("Camera cut is missing length.") }
+        let blend = read_opt_f64(item, "blend") ?? 0.0
+        cuts.push(dolly_core.PathCut { camera, start, length, blend })
+    }
+    cuts
+}
+
+/// read_style parses optional interpolation and rotation mode settings.
+priv fn read_style(doc: std.json.Value) -> dolly_core.PathStyle {
+    let interpolation = match read_opt_text(doc, "interpolation") ?? "smooth" {
+        "linear" => dolly_core.PathInterpolation.Linear,
+        "spline" => dolly_core.PathInterpolation.Spline,
+        "track" => dolly_core.PathInterpolation.Track,
+        _ => dolly_core.PathInterpolation.Smooth,
+    }
+    let rotation = match read_opt_text(doc, "rotation_mode") ?? "shortest" {
+        "unwrapped" => dolly_core.PathRotation.Unwrapped,
+        _ => dolly_core.PathRotation.Shortest,
+    }
+    dolly_core.PathStyle { interpolation, rotation }
+}
+
+/// json_f64 converts a JSON number into f64.
+pub fn json_f64(value: std.json.Value) -> Option<f64> {
+    match value {
+        .Number { value: number } => (try std.num.parse_f64(number.text)).ok(),
+        _ => .None,
+    }
+}
+
+/// read_opt_f64 returns an optional numeric member of an object.
+pub fn read_opt_f64(owner: std.json.Value, key: str) -> Option<f64> {
+    let .Some(value) = owner.get_view(key) else { return .None }
+    json_f64(value)
+}
+
+/// read_opt_u64 returns an optional non-negative whole member of an object.
+pub fn read_opt_u64(owner: std.json.Value, key: str) -> Option<u64> {
+    let .Some(value) = owner.get_view(key) else { return .None }
+    value.as_u64()
+}
+
+/// read_opt_text returns an optional string member of an object.
+pub fn read_opt_text(owner: std.json.Value, key: str) -> Option<str> {
+    let .Some(value) = owner.get_view(key) else { return .None }
+    if value is .Str { value: text } { .Some(text.clone()) } else { .None }
+}
+
+/// read_opt_bool returns an optional boolean member of an object.
+pub fn read_opt_bool(owner: std.json.Value, key: str) -> Option<bool> {
+    let .Some(value) = owner.get_view(key) else { return .None }
+    value.as_bool()
+}
+
+/// camera_name_for looks up an authored camera name or falls back to its id.
+pub fn ShotFile.camera_name_for(shot: ShotFile, id: u64) -> str {
+    for entry in shot.camera_names { if entry.0 == id { return entry.1.clone() } }
+    dolly_camera.default_camera_name(id)
+}
+
+/// format_shot_summary renders a human readable summary of a validated shot.
+pub fn format_shot_summary(shot: ShotFile) -> str {
+    let label = if shot.name.is_empty() { std.path.file_name(shot.path) ?? shot.path.clone() } else { shot.name.clone() }
+    let lines: Vec<str> = [
+        "shot: $label",
+        "path: ${shot.path}",
+        "cameras: ${shot.shot_path.cameras.len()}",
+        "keyframes: ${shot.key_count}",
+        "cuts: ${shot.shot_path.cuts.len()}",
+        "tick_rate: ${shot.shot_path.tick_rate}",
+        "duration_s: ${fixed_three(shot.duration)}",
+    ]
+    "${std.text.join(lines, "\n")}\n"
+}
+
+/// format_shot_json renders a JSON summary of a validated shot.
+pub fn format_shot_json(shot: ShotFile) -> str {
+    // Populate shot identity fields.
+    let out = std.json.object()
+    out.push("ok", .Bool { value: true })
+    out.push("path", .Str { value: shot.path.clone() })
+    out.push("name", .Str { value: shot.name.clone() })
+
+    // Populate shot counts and timing fields.
+    out.push("cameras", std.json.Value.from_u64(shot.shot_path.cameras.len()))
+    out.push("keyframes", std.json.Value.from_u64(shot.key_count))
+    out.push("cuts", std.json.Value.from_u64(shot.shot_path.cuts.len()))
+    out.push("tick_rate", std.json.Value.from_f64(shot.shot_path.tick_rate))
+    out.push("duration_s", std.json.Value.from_f64(shot.duration))
+    "${std.json.encode(out.finish())}\n" }
+
+/// fixed_three formats a non-negative number to three decimal places.
+pub fn fixed_three(value: f64) -> str {
+    // Split the rounded thousandths into whole and fractional parts.
+    let scaled = std.f64.round_ties_even(value * 1000.0).to_i64()
+    let whole = scaled / 1000
+    let frac = (scaled % 1000).abs()
+    let pad = if frac < 10 { "00" } else if frac < 100 { "0" } else { "" }
+    "$whole.$pad$frac"
+}

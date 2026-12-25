@@ -1,16 +1,28 @@
 namespace dolly
 
 /// main runs the command line and returns the process exit code.
-pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Stdio } {
-    // Answer the command line.
+pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    // Normalize legacy render flags and run cli_render against preloaded files.
+    let args = std.os.args()
+    let env = std.sys.Env.vars()
     let now = format_utc(std.sys.Clock.wall())
-    let report = run(std.os.args(), std.sys.Env.vars(), now)
+    let argv = normalize_args(args)
+    if is_render_invocation(argv) {
+        let files = preload_render_files(argv, env_home(env), current_cwd())
+        let out = CaptureRenderOutput { now }
+        let code = run_render_with(argv, mut files, mut out)
+        for line in out.lines {
+            try { std.sys.Stdio.write_out(std.bytes.of_str("$line\n"))? } catch { std.sys.IoError { .. } => return EXIT_RUNTIME }
+        }
+        return code
+    }
 
-    // Print the answer; a closed output counts as a failure.
+    // Dispatch all other commands and write their output.
+    let report = run_with_fs(args, env, now)
     if !report.stderr.is_empty() { std.sys.Stdio.eprintln(report.stderr.trim_end()) }
-    try { std.sys.Stdio.write_out(report.stdout)? } catch { std.sys.IoError { .. } => { return EXIT_RUNTIME } }
+    try { std.sys.Stdio.write_out(std.bytes.of_str(report.stdout))? } catch { std.sys.IoError { .. } => { return EXIT_RUNTIME } }
     report.code
 }
 
 /// format_utc writes a time to the second, such as "2026-12-23T08:30:00Z".
-priv fn format_utc(time: std.time.Timestamp) -> str { std.time.format_civil(std.time.utc(time), "%Y-%m-%dT%H:%M:%SZ") }
+pub fn format_utc(time: std.time.Timestamp) -> str { std.time.format_civil(std.time.utc(time), "%Y-%m-%dT%H:%M:%SZ") }

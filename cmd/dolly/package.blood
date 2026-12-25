@@ -1,11 +1,12 @@
 Package {
     name: "dolly"
     entry: "dolly.main"
-    caps: [.Clock, .Env, .Stdio]
+    caps: [.Clock, .Env, .Fs, .Stdio]
     deps: [
         Dep { name: "blood_cli", source: .Git { url: "https://github.com/aperturerobotics/blood-cli.git", rev: "e6e24dceb3fc8a7b06d6e38c93f7c09eba7c55c5" } }
         Dep { name: "dolly_camera" }
         Dep { name: "dolly_collab" }
         Dep { name: "dolly_core" }
+        Dep { name: "dolly_replay" }
     ]
 }

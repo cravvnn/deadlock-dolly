@@ -1,0 +1,287 @@
+namespace dolly
+
+/// SnapshotRenderFiles implements dolly_core.cli_render.RenderFiles over metadata preloaded from std.sys.Fs.
+pub struct SnapshotRenderFiles {
+    /// home is the user home directory for expanding "~".
+    pub home: str,
+    /// cwd is the working directory used for relative paths.
+    pub cwd: str,
+    /// resolved maps joined paths to canonical paths returned by std.sys.Fs.resolve.
+    pub resolved: Map<str, str> = Map.new(),
+    /// kinds maps whole paths to their observed PathKind.
+    pub kinds: Map<str, dolly_core.cli_render.PathKind> = Map.new(),
+    /// heads maps queue file paths to their raw bytes.
+    pub heads: Map<str, Vec<u8>> = Map.new(),
+    /// shots maps shot file paths to their validated name or error message.
+    pub shots: Map<str, Result<str, str>> = Map.new(),
+}
+
+impl dolly_core.cli_render.RenderFiles for SnapshotRenderFiles {
+    /// whole_path expands "~", joins relative paths and applies any preloaded canonical path.
+    fn whole_path(mut files: Self, folder: str, path: str) -> str {
+        let joined = join_render_path(files, folder, path)
+        if files.resolved.lookup(joined) is .Some(real) { return real.clone() }
+        joined
+    }
+
+    /// path_kind returns the preloaded PathKind for path.
+    fn path_kind(mut files: Self, path: str) -> dolly_core.cli_render.PathKind {
+        files.kinds.lookup(path) ?? .Missing
+    }
+
+    /// read_start returns up to limit bytes of a preloaded file.
+    fn read_start(mut files: Self, path: str, limit: u64) -> Vec<u8> fails { dolly_core.cli_render.FileFault } {
+        let .Some(bytes) = files.heads.lookup(path) else {
+            fail dolly_core.cli_render.FileFault { detail: "Could not read file: $path" }
+        }
+        let end = std.num.min(limit, bytes.len())
+        bytes[..end].to_vec()
+    }
+
+    /// shot_name returns the preloaded validated shot name or its failure detail.
+    fn shot_name(mut files: Self, path: str) -> str fails { dolly_core.cli_render.FileFault } {
+        let .Some(entry) = files.shots.lookup(path) else {
+            fail dolly_core.cli_render.FileFault { detail: "Could not load shot file: $path" }
+        }
+        match entry {
+            .Ok(name) => name.clone(),
+            .Err(detail) => fail dolly_core.cli_render.FileFault { detail: detail.clone() },
+        }
+    }
+
+    /// is_stopped always returns false for this single process command.
+    fn is_stopped(mut _files: Self) -> bool { false }
+}
+
+/// OfflineItemRunner validates each queued item offline without launching the game.
+priv struct OfflineItemRunner {
+    /// files supplies preloaded shot and output metadata.
+    priv files: SnapshotRenderFiles,
+    /// item holds the active queue item between start_item and next_step.
+    priv item: Option<dolly_core.cli_render.QueueItem> = .None,
+    /// is_checked tracks whether progress has already been emitted for item.
+    priv is_checked: bool = false,
+}
+
+impl dolly_core.cli_render.ItemRunner for OfflineItemRunner {
+    /// start_item stores the next item to validate offline.
+    fn start_item(mut runner: Self, item: dolly_core.cli_render.QueueItem) {
+        runner.item = .Some(item.clone())
+        runner.is_checked = false
+    }
+
+    /// next_step re-checks the item's shot and output path and reports offline completion.
+    fn next_step(mut runner: Self) -> dolly_core.cli_render.RunStep {
+        // Re-check shot and output before emitting offline completion.
+        let .Some(item) = runner.item.clone() else { return .Done }
+        if !runner.is_checked {
+            let shot_ok = try runner.files.shot_name(item.shot_path)
+            if shot_ok is .Err(fault) { return .Failed { message: "Invalid shot file: ${fault.detail}" } }
+            let out_ok = try dolly_core.cli_render.validate_output_path(mut runner.files, item.output_path, "", item.item_id)
+            if out_ok is .Err(err) { return .Failed { message: err.message.clone() } }
+
+            // Emit one progress event noting offline mode.
+            runner.is_checked = true
+            let fields = std.json.object()
+            fields.push("progress", std.json.Value.from_f64(1.0))
+            fields.push("mode", .Str { value: "offline" })
+            fields.push("message", .Str { value: "Offline shot and output validation passed (game not launched)." })
+            return .Progress { fields: fields.finish() }
+        }
+
+        // Report final validated status so callers never wait for video output.
+        runner.item = .None
+        .Reported {
+            result: dolly_core.cli_render.ItemResult {
+                item_id: item.item_id.clone(), output_path: item.output_path.clone(),
+                ok: true, status: "validated", message: "Offline validation passed (no game launched).", duration_s: 0.0,
+            },
+        }
+    }
+
+    /// stop_item clears the active item.
+    fn stop_item(mut runner: Self) { runner.item = .None }
+}
+
+/// join_render_path expands "~" and normalizes relative paths against folder or cwd.
+priv fn join_render_path(files: SnapshotRenderFiles, folder: str, path: str) -> str {
+    // Expand a leading tilde or join against folder and cwd.
+    let trimmed = std.text.trim(path)
+    if trimmed == "~" && !files.home.is_empty() { return std.path.normalize(files.home) }
+    if trimmed.starts_with("~/") && !files.home.is_empty() { return std.path.normalize(std.path.join(files.home, trimmed[2..].clone())) }
+    let base = if folder.is_empty() { files.cwd.clone() } else { folder.clone() }
+    let joined = if std.path.is_abs(trimmed) || base.is_empty() { trimmed } else { std.path.join(base, trimmed) }
+    std.path.normalize(joined)
+}
+
+/// preload_render_files inspects every queue, shot and output path referenced by args using std.sys.Fs.
+pub fn preload_render_files(args: [str], home: str, cwd: str) -> SnapshotRenderFiles needs { std.sys.Fs } {
+    // Parse arguments so we know which paths to inspect.
+    let files = SnapshotRenderFiles { home: home.clone(), cwd: cwd.clone() }
+    let render_args: Vec<str> = if !args.is_empty() && args[0] == RENDER { args[1..].to_vec() } else { args.to_vec() }
+    let .Ok(.Render { arguments }) = (try dolly_core.cli_render.parse_arguments(render_args)) else { return files }
+
+    // Preload queue, shot, target and output paths.
+    if !arguments.queue.is_empty() { preload_target(mut files, arguments.queue, true) }
+    for shot in arguments.shots { preload_target(mut files, shot, false) }
+    for target in arguments.targets { preload_target(mut files, target, false) }
+    if !arguments.output.is_empty() { let _ = record_path(mut files, "", arguments.output) }
+    files
+}
+
+/// preload_target records a candidate queue or shot path and its referenced queue items.
+priv fn preload_target(mut files: SnapshotRenderFiles, raw: str, force_queue: bool) needs { std.sys.Fs } {
+    // Resolve the target and check its kind.
+    let path = record_path(mut files, "", raw)
+    if files.kinds.lookup(path) != .Some(.File) { return }
+    let looks_queue = force_queue || is_queue_file(path)
+
+    // Preload queue bytes and all item shot/output paths inside it.
+    if looks_queue {
+        let limit = dolly_core.cli_render.MAX_QUEUE_BYTES + 1
+        if (try read_file_head(path, limit)) is .Ok(bytes) {
+            files.heads.insert(path.clone(), bytes.clone())
+            preload_queue_items(mut files, std.path.parent(path) ?? "", bytes)
+        }
+        return
+    }
+    preload_shot(mut files, path)
+}
+
+/// is_queue_file mirrors cli_render's filename check for queue manifests.
+priv fn is_queue_file(path: str) -> bool {
+    let name = std.text.lower(std.path.file_name(path) ?? "")
+    name.ends_with(".json") && !name.ends_with(".dolly.json")
+}
+
+/// preload_queue_items reads shot_path and output_path entries from a queue manifest JSON.
+priv fn preload_queue_items(mut files: SnapshotRenderFiles, folder: str, bytes: [u8]) needs { std.sys.Fs } {
+    // Ignore invalid JSON here; cli_render.parse_queue reports the exact error.
+    let .Ok(doc) = (try std.json.decode_bytes<std.json.Value>(bytes)) else { return }
+    let .Some(.List { items }) = doc.get_view("items") else { return }
+
+    // Preload every item's shot and output path.
+    for i in 0..items.len() {
+        let item = items[i]
+        if read_opt_text(item, "shot_path") is .Some(shot_raw) {
+            let shot_path = record_path(mut files, folder, shot_raw)
+            if files.kinds.lookup(shot_path) == .Some(.File) { preload_shot(mut files, shot_path) }
+        }
+        if read_opt_text(item, "output_path") is .Some(out_raw) { let _ = record_path(mut files, folder, out_raw) }
+    }
+}
+
+/// preload_shot loads and validates a shot file once and stores its name or error.
+priv fn preload_shot(mut files: SnapshotRenderFiles, path: str) needs { std.sys.Fs } {
+    if files.shots.contains(path) { return }
+    let loaded = try load_shot_file(path)
+    let result: Result<str, str> = match loaded {
+        .Ok(shot) => .Ok(shot.name),
+        .Err(ShotError { message }) => .Err(message.clone()),
+    }
+    files.shots.insert(path.clone(), result)
+}
+
+/// record_path resolves path via std.sys.Fs and caches both its resolved path and FileKind.
+priv fn record_path(mut files: SnapshotRenderFiles, folder: str, raw: str) -> str needs { std.sys.Fs } {
+    // Resolve the path and cache its kind once.
+    let joined = join_render_path(files, folder, raw)
+    let resolved = if (try std.sys.Fs.resolve(joined)) is .Ok(target) { std.path.normalize(target) } else { joined.clone() }
+    files.resolved.insert(joined, resolved.clone())
+    if !files.kinds.contains(resolved) {
+        let probed = try std.sys.Fs.stat(resolved)
+        let kind: dolly_core.cli_render.PathKind = match probed {
+            .Ok(stat) => match stat.kind {
+                .File => .File,
+                .Dir => .Folder,
+                _ => .Other,
+            },
+            .Err(_) => .Missing,
+        }
+        files.kinds.insert(resolved.clone(), kind)
+    }
+    resolved
+}
+
+/// run_render_with executes a render command line against preloaded files and any RenderOutput.
+pub fn run_render_with<O: dolly_core.cli_render.RenderOutput>(
+    args: [str], mut files: SnapshotRenderFiles, mut out: O,
+) -> u8 {
+    // Strip the leading "render" subcommand if present; leave legacy forms intact.
+    let render_args: Vec<str> = if !args.is_empty() && args[0] == RENDER { args[1..].to_vec() } else { args.to_vec() }
+
+    // Parse arguments and report usage errors as JSONL events.
+    let request = try { dolly_core.cli_render.parse_arguments(render_args)? } catch {
+        dolly_core.cli_render.CliUsageError { message } => {
+            return emit_usage_error(mut out, dolly_core.cli_render.CliUsageError { message })
+        },
+    }
+    if request is .Help {
+        let help_text = build_app().help([RENDER]) ?? ""
+        try { out.write_line(help_text.trim_end())? } catch { dolly_core.cli_render.OutputLost {} => return EXIT_RUNTIME }
+        return 0
+    }
+    let .Render { arguments } = request else { return 0 }
+
+    // Validate the queue and shot files.
+    let queue = try { dolly_core.cli_render.build_queue(mut files, arguments.clone())? } catch {
+        dolly_core.cli_render.CliUsageError { message } => {
+            return emit_usage_error(mut out, dolly_core.cli_render.CliUsageError { message })
+        },
+        dolly_core.cli_render.ValidationError { code, message, path, item_id } => {
+            return emit_validation_error(mut out, dolly_core.cli_render.ValidationError { code, message, path, item_id }, arguments.mode)
+        },
+        dolly_core.cli_render.Interrupted {} => return emit_interrupted(mut out, arguments.mode),
+    }
+
+    // Run offline validation for each queued item and emit JSONL events.
+    let runner = OfflineItemRunner { files: files.clone() }
+    let execution = try { dolly_core.cli_render.execute_queue(queue, arguments.mode, arguments.stop_on_error, mut runner, mut out)? } catch {
+        dolly_core.cli_render.OutputLost {} => return EXIT_RUNTIME,
+    }
+    execution.code.number()
+}
+
+/// emit_usage_error emits WrongUsage and RunFinished events and returns exit code 2.
+priv fn emit_usage_error<O: dolly_core.cli_render.RenderOutput>(mut out: O, error: dolly_core.cli_render.CliUsageError) -> u8 {
+    let code = dolly_core.cli_render.ExitCode.Usage
+    try { dolly_core.cli_render.emit(mut out, .WrongUsage { error: error.clone() })? } catch { dolly_core.cli_render.OutputLost {} => return EXIT_RUNTIME }
+    try { dolly_core.cli_render.emit(mut out, .RunFinished { code, mode: .None, counts: dolly_core.cli_render.RunCounts {} })? } catch {
+        dolly_core.cli_render.OutputLost {} => return EXIT_RUNTIME,
+    }
+    code.number()
+}
+
+/// emit_validation_error emits Refused and RunFinished events and returns exit code 3.
+priv fn emit_validation_error<O: dolly_core.cli_render.RenderOutput>(
+    mut out: O, error: dolly_core.cli_render.ValidationError, mode: dolly_core.cli_render.RunMode,
+) -> u8 {
+    let code = dolly_core.cli_render.ExitCode.Validation
+    try { dolly_core.cli_render.emit(mut out, .Refused { error: error.clone() })? } catch { dolly_core.cli_render.OutputLost {} => return EXIT_RUNTIME }
+    try { dolly_core.cli_render.emit(mut out, .RunFinished { code, mode: .Some(mode), counts: dolly_core.cli_render.RunCounts {} })? } catch {
+        dolly_core.cli_render.OutputLost {} => return EXIT_RUNTIME,
+    }
+    code.number()
+}
+
+/// emit_interrupted emits Stopped and RunFinished events and returns exit code 130.
+priv fn emit_interrupted<O: dolly_core.cli_render.RenderOutput>(mut out: O, mode: dolly_core.cli_render.RunMode) -> u8 {
+    let code = dolly_core.cli_render.ExitCode.Interrupted
+    try { dolly_core.cli_render.emit(mut out, .Stopped)? } catch { dolly_core.cli_render.OutputLost {} => return EXIT_RUNTIME }
+    try { dolly_core.cli_render.emit(mut out, .RunFinished { code, mode: .Some(mode), counts: dolly_core.cli_render.RunCounts {} })? } catch {
+        dolly_core.cli_render.OutputLost {} => return EXIT_RUNTIME,
+    }
+    code.number()
+}
+
+/// current_cwd resolves the current working directory via std.sys.Fs.
+pub fn current_cwd() -> str needs { std.sys.Fs } {
+    if (try std.sys.Fs.resolve(".")) is .Ok(path) { path } else { "" }
+}
+
+/// env_home returns the HOME or USERPROFILE value from env.
+pub fn env_home(env: [(str, str)]) -> str {
+    for entry in env { if entry.0 == "HOME" && !entry.1.is_empty() { return entry.1.clone() } }
+    for entry in env { if entry.0 == "USERPROFILE" && !entry.1.is_empty() { return entry.1.clone() } }
+    ""
+}

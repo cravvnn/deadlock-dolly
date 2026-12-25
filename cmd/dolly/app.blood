@@ -18,8 +18,16 @@ priv const NO_UI: str = "--no-ui"
 /// Action names each operation the program can run.
 @derive(Copy, Eq)
 pub enum Action {
-    /// Render checks a render request and reports it as JSON lines.
+    /// Render runs the offline render queue validator and reports JSONL events.
     Render,
+    /// Inspect validates and summarizes a Dolly shot file.
+    Inspect,
+    /// ExportCamera converts a bundle, camera track, or shot to USD, AE JSX, or track JSON.
+    ExportCamera,
+    /// ReplayInfo reads a Source 2 demo file and prints its header and packet index summary.
+    ReplayInfo,
+    /// Doctor checks the runtime environment and wired modules.
+    Doctor,
     /// Version prints the version.
     Version,
     /// Estimate prints the size of a take.
@@ -34,15 +42,29 @@ pub enum Action {
 
 /// build_app describes the command line.
 pub fn build_app() -> blood_cli.App<Action> {
-    // Set up the program and the main commands.
+    // Configure application metadata.
     let app: blood_cli.App<Action> = blood_cli.App.new(blood_cli.Command { name: "dolly", usage: "camera paths and renders for Deadlock" })
     app.version = VERSION
     app.suggest = true
     app.slice_separator = ""
+
+    // Register top level commands.
     app.command(render_command())
+    app.command(inspect_command())
+    app.command(export_camera_command())
+    app.command(.{ name: "doctor", usage: "check the environment and wired modules", action: .Some(.Doctor) })
     app.command(.{ name: "version", usage: "print the version", action: .Some(.Version) })
 
     // Add the tools of each package.
+    app.group(.{ name: "replay", usage: "replay file tools" }) { replay =>
+        replay.command(.{
+            name: "info", usage: "print a replay header and packet index summary", args_usage: "FILE.dem", action: .Some(.ReplayInfo),
+            flags: [
+                .{ name: "json", value: .Bool(false), usage: "print JSON output" },
+                .{ name: "no-index", value: .Bool(false), usage: "read only the header without scanning packets" },
+            ],
+        })
+    }
     app.group(.{ name: "core", usage: "take tools" }) { core =>
         core.command(.{
             name: "estimate", usage: "print a take's frames and video length", action: .Some(.Estimate),
@@ -70,9 +92,9 @@ pub fn build_app() -> blood_cli.App<Action> {
 priv fn render_command() -> blood_cli.Command<Action> {
     .{
         name: RENDER.clone(),
-        usage: "check a render request",
+        usage: "validate and execute a render request offline",
         args_usage: "[QUEUE.json | SHOT.dolly.json...]",
-        description: "Prints JSON lines. Exit codes: 0 ok, 2 bad usage, 3 refused value, 4 failed.\nThis build checks arguments only; it cannot open shots or render.",
+        description: "Prints JSON lines. Exit codes: 0 ok, 2 bad usage, 3 refused value, 4 failed, 130 interrupted.",
         action: .Some(.Render),
         flags: [
             .{ name: "no-ui", value: .Bool(false), usage: "accepted for older scripts", hidden: true },
@@ -88,6 +110,34 @@ priv fn render_command() -> blood_cli.Command<Action> {
             .{ name: "validate-only", value: .Bool(false), usage: "check the inputs and stop" },
             .{ name: "dry-run", value: .Bool(false), usage: "check the inputs and list the planned work" },
             .{ name: "stop-on-error", value: .Bool(false), usage: "stop after the first failed item" },
+        ],
+    }
+}
+
+/// inspect_command describes the shot inspection command.
+priv fn inspect_command() -> blood_cli.Command<Action> {
+    .{
+        name: "inspect",
+        usage: "validate and summarize a Dolly shot file",
+        args_usage: "SHOT.dolly.json",
+        action: .Some(.Inspect),
+        flags: [.{ name: "json", value: .Bool(false), usage: "print JSON output" }],
+    }
+}
+
+/// export_camera_command describes the camera export command.
+priv fn export_camera_command() -> blood_cli.Command<Action> {
+    .{
+        name: "export-camera",
+        usage: "export a shot, camera track, or bundle to USD, AE JSX, or track JSON",
+        args_usage: "INPUT.json",
+        action: .Some(.ExportCamera),
+        flags: [
+            .{ name: "format", aliases: ["f"], value: .String("usd"), usage: "output format: usd, ae, or track" },
+            .{ name: "output", aliases: ["o"], value: .Path(""), usage: "output `FILE` (prints to stdout when omitted)" },
+            .{ name: "fps", value: .Float64(60.0), usage: "frames per second" },
+            .{ name: "name", value: .String(""), usage: "shot name written into the export" },
+            .{ name: "video", value: .String(""), usage: "sibling video filename for After Effects JSX" },
         ],
     }
 }
@@ -109,35 +159,34 @@ pub fn normalize_args(args: [str]) -> Vec<str> {
     argv
 }
 
-/// run answers a command line without touching the process. `now` is the UTC time that events carry.
-pub fn run(args: [str], env: [(str, str)], now: str) -> blood_cli.Report {
-    // Report a render's usage errors as events, like its other results.
+/// is_render_invocation reports whether argv targets the render command.
+pub fn is_render_invocation(argv: [str]) -> bool {
+    if argv.is_empty() || argv[0] != RENDER { return false }
+    if argv.len() >= 2 && (argv[1] == "--help" || argv[1] == "-h") { return false }
+    true
+}
+
+/// run_with_fs answers any command line including filesystem-backed commands.
+pub fn run_with_fs(args: [str], env: [(str, str)], now: str) -> blood_cli.Report needs { std.sys.Fs } {
+    // Handle invalid command lines with usage exit code.
     let argv = normalize_args(args)
     let app = build_app()
     if blood_cli.resolve(app, argv, env) is .Invalid { error, .. } {
-        if error.code() != 1 && !argv.is_empty() && argv[0] == RENDER {
-            return blood_cli.Report { stdout: usage_events(error.message(), now), code: EXIT_USAGE }
-        }
         let report = blood_cli.run(app, argv, env) { _, _ => .Ok(()) }
-        if report.code != 1 { report.code = EXIT_USAGE }
+        if report.code != 1 && error.code() != 1 { report.code = EXIT_USAGE }
         return report
     }
 
-    // Run the action and collect what it prints.
+    // Dispatch to the matching action handler.
     let out: str = ""
-    let report = blood_cli.run(app, argv, env) { action, context => try perform(action, context, now, mut out) }
+    let report = blood_cli.run(app, argv, env) { action, context => try perform_fs(action, context, env, now, mut out) }
     if !out.is_empty() { report.stdout = out }
     report
 }
 
-/// perform runs one action and appends its output to `out`.
-priv fn perform(action: Action, context: blood_cli.Context, now: str, mut out: str) fails { blood_cli.ExitError } {
+/// perform_pure runs commands that need no filesystem access.
+priv fn perform_pure(action: Action, context: blood_cli.Context, mut out: str) fails { blood_cli.ExitError } {
     match action {
-        .Render => {
-            let outcome = render(context, now)
-            out.push(outcome.events)
-            if outcome.code != 0 { fail blood_cli.ExitError { code: outcome.code } }
-        },
         .Version => {
             take_args(context, 0)?
             out.push("dolly version $VERSION\n")
@@ -148,7 +197,7 @@ priv fn perform(action: Action, context: blood_cli.Context, now: str, mut out: s
         },
         .CheckCameraName => {
             let name = take_args(context, 1)?
-            try { dolly_camera.validate_camera_name(name)? } catch { dolly_camera.CameraError { message } => { fail refused(message) } }
+            try { dolly_camera.validate_camera_name(name)? } catch { dolly_camera.CameraError { message } => fail refused(message) }
             out.push("$name\n")
         },
         .Room => {
@@ -159,7 +208,62 @@ priv fn perform(action: Action, context: blood_cli.Context, now: str, mut out: s
             take_args(context, 0)?
             out.push("${dolly_collab.relay_url(context.string("url"))}\n")
         },
+        _ => fail blood_cli.ExitError { code: EXIT_RUNTIME, message: "This command requires filesystem access." },
     }
+}
+
+/// perform_fs runs every command including filesystem-backed subcommands.
+priv fn perform_fs(
+    action: Action, context: blood_cli.Context, env: [(str, str)], now: str, mut out: str,
+) needs { std.sys.Fs } fails { blood_cli.ExitError } {
+    match action {
+        .Inspect => run_inspect(context, mut out)?,
+        .ExportCamera => run_export_camera_cmd(context, mut out)?,
+        .ReplayInfo => run_replay_info(context, mut out)?,
+        .Doctor => {
+            take_args(context, 0)?
+            out.push(format_doctor(env, now))
+        },
+        .Render => fail blood_cli.ExitError { code: EXIT_RUNTIME, message: "Use run_render_with for render invocations." },
+        _ => perform_pure(action, context, mut out)?,
+    }
+}
+
+/// run_inspect validates and summarizes a Dolly shot JSON file.
+priv fn run_inspect(context: blood_cli.Context, mut out: str) needs { std.sys.Fs } fails { blood_cli.ExitError } {
+    // Load and validate the requested shot file.
+    let path = take_args(context, 1)?
+    let shot = try { load_shot_file(path)? } catch { ShotError { message } => fail refused(message) }
+    out.push(if context.bool("json") { format_shot_json(shot) } else { format_shot_summary(shot) })
+}
+
+/// run_export_camera_cmd parses flags and runs camera export.
+priv fn run_export_camera_cmd(context: blood_cli.Context, mut out: str) needs { std.sys.Fs } fails { blood_cli.ExitError } {
+    // Parse the export format and request flags.
+    let input = take_args(context, 1)?
+    let format = try { parse_export_format(context.string("format"))? } catch {
+        ShotError { message } => fail blood_cli.ExitError { code: EXIT_USAGE, message: message.clone() },
+    }
+    let request = ExportRequest {
+        input,
+        format,
+        output: context.path("output"),
+        fps: context.float64("fps"),
+        name: context.string("name"),
+        video: context.string("video"),
+    }
+
+    // Export the camera and print either the document or its output path.
+    let outcome = try { run_camera_export(request)? } catch { ShotError { message } => fail refused(message) }
+    if outcome.output_path.is_empty() { out.push(outcome.text) } else { out.push("wrote ${outcome.output_path}\n") }
+}
+
+/// run_replay_info reads a Source 2 demo file and prints its summary.
+priv fn run_replay_info(context: blood_cli.Context, mut out: str) needs { std.sys.Fs } fails { blood_cli.ExitError } {
+    // Read the replay file and format the summary.
+    let path = take_args(context, 1)?
+    let summary = try { inspect_replay(path, !context.bool("no-index"))? } catch { ShotError { message } => fail refused(message) }
+    out.push(if context.bool("json") { format_replay_json(summary) } else { format_replay_summary(summary) })
 }
 
 /// estimate describes a fixed-step take, such as "600 frames · 10.0 s of video".
@@ -169,7 +273,7 @@ priv fn estimate(duration: f64, fps: f64, speed: f64) -> str fails { blood_cli.E
     dolly_core.capture.estimate_line(frames, video, .None)
 }
 
-/// take_args fails unless there are exactly `count` arguments, and returns the first or empty text.
+/// take_args fails unless there are exactly count arguments, and returns the first or empty text.
 priv fn take_args(context: blood_cli.Context, count: u64) -> str fails { blood_cli.ExitError } {
     let args = context.args()
     if args.len() < count { fail blood_cli.ExitError { code: EXIT_USAGE, message: "${context.command_path()} needs an argument" } }
