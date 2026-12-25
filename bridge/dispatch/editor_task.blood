@@ -29,6 +29,6 @@ pub fn finish_task<H: EditorHost>(mut host: H, task: EditorTask) {
 
 /// tell shows a message and sends the new state to the game.
 priv fn tell<H: EditorHost>(mut host: H, message: str) {
-    host.show_message(message)
+    EditorHost.show_message(mut host, message)
     host.publish_editor()
 }

@@ -1,0 +1,148 @@
+namespace dolly_core.controller
+
+// The digests in this file come from the methods of the same purpose in dolly/paused_flight.py.
+
+/// FLIGHT_RUNS has runs of paused flights. The steps are in parity_tests.
+priv const FLIGHT_RUNS: [ParityRun; 30] = [
+    ParityRun {
+        setup: Setup { has_native: false, motions: "1:-0.3:1:1:1:0", cost: 0.05 },
+        steps: ["fly 240 720 60", "up x", "nudge 0:0:0:0:0:0 0.05 240 60"],
+        runs: 8, digest: 0x798eee7df64a784d,
+    },
+    ParityRun {
+        setup: Setup { has_native: false, motions: "0:0:0:0:0:0,-0.3:-0.3:0:-0.3:-1:0", cost: 0.05, stop_at: 7 },
+        steps: ["fly 10000 720 120", "up x", "nudge 0.5:0.5:1:0:-1:0 2 240 60", "nudge 0:-0.3:0.5:-1:0.5:1 0.1 100 90"],
+        runs: 22, digest: 0x7f6d10e961aabd10,
+    },
+    ParityRun { setup: Setup { has_native: false, cost: 0.2 }, steps: ["fly 240 60 120", "up x", "nudge 1:0:1:0.5:-1:1 2 240 60"], runs: 10, digest: 0x8947ea20749ece1f },
+    ParityRun {
+        setup: Setup { has_native: false, motions: "0.5:0:-0.3:-1:-1:0,0:1:-1:-0.3:-0.3:0,-1:-1:-0.3:0:-1:1,1:0:1:-1:0.5:0", cost: 0.001 },
+        steps: ["fly 240 720 30", "up x", "nudge 0:0:0:0:0:0 2 240 60", "nudge 0.5:0.5:1:0:0:0 0.1 100 90"],
+        runs: 29, digest: 0xa064d4e3799cc8f1,
+    },
+    ParityRun {
+        setup: Setup { has_native: false, motions: "1:-0.3:1:0.5:0:0,1:0:0.5:-1:1:0" },
+        steps: ["fly 1.5 720 60", "up x", "nudge -1:0.5:-1:-1:0.5:0 0.05 240 60"],
+        runs: 17, digest: 0x32c21cc59c60e681,
+    },
+    ParityRun {
+        setup: Setup { has_native: false, cost: 0.2, stop_at: 10 },
+        steps: ["fly 240 720 60", "up x", "nudge 0:0:0:0:0:0 0 240 60", "nudge -0.3:-0.3:-1:0:-1:1 0.1 100 90"],
+        runs: 12, digest: 0x632d98a2129ba1aa,
+    },
+    ParityRun {
+        setup: Setup { has_native: false, motions: "-1:-1:-0.3:-1:0.5:0,-1:-1:1:-0.3:0:0,-1:-1:-1:0.5:-1:1,-1:-1:-1:-1:0.5:0" },
+        steps: ["fly 1.5 720 60", "up x", "nudge -0.3:1:-0.3:1:1:0 0 240 60"],
+        runs: 23, digest: 0x82297dd1df48ad79,
+    },
+    ParityRun {
+        setup: Setup { has_native: false, motions: "0.5:1:-0.3:-0.3:-0.3:1,-1:-0.3:-0.3:-1:0:0" },
+        steps: ["fly 1.5 720 120", "up x", "nudge 1:1:0:0.5:1:0 0.1 240 60", "nudge 0:-1:1:0.5:1:1 0.1 100 90"],
+        runs: 23, digest: 0xa580594d97ce8767,
+    },
+    ParityRun { setup: Setup { cost: 0.2 }, steps: ["fly 10000 720 60", "up x", "nudge 0:-0.3:1:1:-1:0 2 240 60"], runs: 7, digest: 0x5bdaa5a52505c040 },
+    ParityRun {
+        setup: Setup { has_native: false, motions: "0.5:0:-0.3:-1:0:1,0:-1:-0.3:-0.3:-1:1,-1:1:0.5:0.5:-0.3:1", cost: 0.05, stop_at: 9 },
+        steps: ["fly 240 60 120", "up x", "nudge 0.5:1:1:-0.3:0:0 0.1 240 60", "nudge -1:-0.3:-0.3:-0.3:1:0 0.1 100 90"],
+        runs: 22, digest: 0x24df920bfc09d22f,
+    },
+    ParityRun {
+        setup: Setup { has_native: false, motions: "-0.3:0.5:0.5:0.5:1:0,0.5:0.5:1:-0.3:-0.3:0,-1:0.5:-1:0.5:0:0,-1:0.5:-1:1:0.5:0,0:0:0:0:0:0", cost: 0.2 },
+        steps: ["fly 240 720 30", "up x", "nudge 0.5:0:0.5:-0.3:-0.3:0 0.05 240 60"],
+        runs: 29, digest: 0x8bc06f6169852f65,
+    },
+    ParityRun {
+        setup: Setup { has_native: false, motions: "1:0.5:-1:1:-1:0,0.5:-0.3:-0.3:0:0:0,-0.3:-1:-0.3:-1:-0.3:0", cost: 0.2 },
+        steps: ["fly 10000 720 120", "up x", "nudge -0.3:1:0:0:-1:1 0 240 60", "nudge 0:-0.3:1:0:0.5:0 0.1 100 90"],
+        runs: 24, digest: 0x9bb46b524bc8fe6c,
+    },
+    ParityRun {
+        setup: Setup { has_native: false, motions: "0.5:0.5:0.5:0.5:1:0,0:-1:0:0.5:-0.3:0,0.5:-1:1:1:0.5:1,0.5:-1:-0.3:1:0.5:1", cost: 0.001 },
+        steps: ["fly 240 60 60", "up x", "nudge 0:0:-1:0.5:0:0 0 240 60"],
+        runs: 23, digest: 0x55f20b46b1b374c7,
+    },
+    ParityRun {
+        setup: Setup { has_native: false, cost: 0.001, stop_at: 3 },
+        steps: ["fly 240 60 120", "up x", "nudge -1:0.5:1:1:-0.3:0 0 240 60", "nudge 0:-0.3:1:0:-0.3:0 0.1 100 90"],
+        runs: 12, digest: 0x88505332f7aff398,
+    },
+    ParityRun {
+        setup: Setup { has_native: false, motions: "0:-1:0:-0.3:-0.3:0,-0.3:1:0:0.5:0:0,0.5:0.5:-1:-1:0:0,1:-0.3:-0.3:-1:-0.3:1,-1:0:-0.3:1:-1:0" },
+        steps: ["fly 240 720 60", "up x", "nudge 1:1:0:-1:0:1 0.1 240 60"],
+        runs: 32, digest: 0xc7c5c6dd40d1ceb4,
+    },
+    ParityRun {
+        setup: Setup { has_native: false, cost: 0.001 },
+        steps: ["fly 1.5 720 30", "up x", "nudge 0.5:0.5:-1:0:-0.3:0 0 240 60", "nudge 0:0:0:0:0:0 0.1 100 90"],
+        runs: 8, digest: 0x1b61df3738b02cf3,
+    },
+    ParityRun {
+        setup: Setup { has_native: false, motions: "0.5:1:0:0:0.5:0" },
+        steps: ["fly 1.5 720 60", "up x", "nudge -1:-1:-0.3:-1:0.5:0 0.05 240 60"],
+        runs: 12, digest: 0x8e50d949676bf666,
+    },
+    ParityRun {
+        setup: Setup { motions: "-1:0.5:-1:-0.3:0:1,1:1:0.5:0:0:0,0:0:0:0:0:0,0:0:0:0:0:0,0:0:0:0:0:0", cost: 0.2, stop_at: 12 },
+        steps: ["fly 10000 60 60", "up x", "nudge -0.3:0.5:-1:0.5:0.5:0 0.05 240 60", "nudge 0:0:0:0:0:0 0.1 100 90"],
+        runs: 12, digest: 0x1a14a92d2cc04280,
+    },
+    ParityRun {
+        setup: Setup { has_native: false, motions: "0:0:0:0:0:0", cost: 0.2 },
+        steps: ["fly 10000 60 120", "up x", "nudge -1:1:-1:1:0:0 0.1 240 60"],
+        runs: 12, digest: 0xbb1b6e374ff869df,
+    },
+    ParityRun {
+        setup: Setup { has_native: false, motions: "-1:-1:0:0:0.5:0,1:0:-1:-1:0.5:1" },
+        steps: ["fly 1.5 60 30", "up x", "nudge 0:0:0:0:0:0 0.1 240 60", "nudge 0:-0.3:0.5:-1:-1:0 0.1 100 90"],
+        runs: 19, digest: 0x768fdec5474ba79e,
+    },
+    ParityRun {
+        setup: Setup { has_native: false, motions: "0:0.5:1:1:1:1,0:0:0:0:0:0,0:0:0:0:0:0", cost: 0.2 },
+        steps: ["fly 1.5 720 30", "up x", "nudge 0.5:0.5:1:0:0:1 2 240 60"],
+        runs: 16, digest: 0xf793e15ffdef6105,
+    },
+    ParityRun {
+        setup: Setup { has_native: false, cost: 0.001, stop_at: 5 },
+        steps: ["fly 10000 60 60", "up x", "nudge 0:0:0:0:0:0 0.05 240 60", "nudge 0.5:0.5:0:0:-1:0 0.1 100 90"],
+        runs: 12, digest: 0x256deff33313f001,
+    },
+    ParityRun {
+        setup: Setup { has_native: false, motions: "0:0:1:1:-0.3:1,-0.3:1:0:-1:0:0,1:-0.3:0:1:-0.3:0", cost: 0.2 },
+        steps: ["fly 1.5 720 60", "up x", "nudge 0.5:-0.3:1:0:-1:1 0 240 60"],
+        runs: 18, digest: 0x823054c8655896f4,
+    },
+    ParityRun {
+        setup: Setup { has_native: false, motions: "1:-1:0.5:0:-1:0", cost: 0.05 },
+        steps: ["fly 240 60 120", "up x", "nudge 0:0:0:0:0:0 0.05 240 60", "nudge 0.5:-0.3:1:-1:0:0 0.1 100 90"],
+        runs: 14, digest: 0x9dc55038c6358ad0,
+    },
+    ParityRun {
+        setup: Setup { has_native: false, motions: "0:0:0:0:0:0,-1:-1:0:0:0.5:0,-0.3:0:-1:1:-0.3:0,0:0:0.5:-1:0:0,-1:0:-1:1:1:0", cost: 0.2 },
+        steps: ["fly 1.5 720 60", "up x", "nudge 0:0:0:0:0:0 0.1 240 60"],
+        runs: 28, digest: 0x2ca2dc129826bc5b,
+    },
+    ParityRun {
+        setup: Setup { has_native: false, cost: 0.001, stop_at: 2 },
+        steps: ["fly 240 720 60", "up x", "nudge -0.3:0:1:-0.3:0.5:0 2 240 60", "nudge 0:0:0:0:0:0 0.1 100 90"],
+        runs: 11, digest: 0x940673ca04d683fc,
+    },
+    ParityRun {
+        steps: [
+            "fly 0 60 60", "fly 10001 60 60", "fly 240 0 60", "fly 240 721 60", "fly 240 60 61", "fly nan 60 60", "fly 240 inf 30",
+            "nudge 1:0:0:0:0:0 -1 240 60", "nudge 1:0:0:0:0:0 0.1 0 60", "nudge 1:1:1:1:1:2 0.1 240 60", "nudge 2:0:0:0:0:0 0.1 240 60",
+            "nudge 0:0:0:0:nan:0 0.1 240 60", "nudge 0:0:0:0:1:1 inf 240 60",
+        ],
+        runs: 15, digest: 0x61a5206f6b09535d,
+    },
+    ParityRun {
+        setup: Setup { has_native: false },
+        steps: [
+            "fly 0 60 60", "fly 10001 60 60", "fly 240 0 60", "fly 240 721 60", "fly 240 60 61", "fly nan 60 60", "fly 240 inf 30",
+            "nudge 1:0:0:0:0:0 -1 240 60", "nudge 1:0:0:0:0:0 0.1 0 60", "nudge 1:1:1:1:1:2 0.1 240 60", "nudge 2:0:0:0:0:0 0.1 240 60",
+            "nudge 0:0:0:0:nan:0 0.1 240 60", "nudge 0:0:0:0:1:1 inf 240 60",
+        ],
+        runs: 9, digest: 0x937802cab63dd598,
+    },
+    ParityRun { setup: Setup { has_native: false, motions: "1:0:0:0:0:0,0:0:2:0:0:0" }, steps: ["fly 240 60 60"], runs: 6, digest: 0x6390cb63063c9433 },
+    ParityRun { setup: Setup { has_native: false, stop_at: 2 }, steps: ["nudge 1:0:0:0:0:0 0.1 240 60", "fly 240 60 60"], runs: 6, digest: 0xa52d892061c252bd },
+]

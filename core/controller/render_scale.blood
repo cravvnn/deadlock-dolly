@@ -1,0 +1,46 @@
+namespace dolly_core.controller
+
+/// SCALE_CVAR is the part of the window's resolution at which the game draws.
+priv const SCALE_CVAR: str = "mat_viewportscale"
+
+/// RENDER_SCALE_PINNED is the message after the render scale changed for a depth export.
+pub const RENDER_SCALE_PINNED: str = "Depth export and its layers use 100% render scale; the previous scale is restored after each take."
+
+/// RenderScale remembers the user's render scale during a depth export. The game enlarges a smaller picture after it drew the depth, so the two
+/// only match at 100%. This state is apart from the export timing, because the start of a take stops the playback before it.
+@derive(Eq)
+pub struct RenderScale {
+    /// original is the user's scale, or none when it was not changed.
+    original: Option<f64> = .None,
+}
+
+/// is_pinned says whether the scale is 100% for an export, or may be.
+pub fn RenderScale.is_pinned(scale: RenderScale) -> bool { scale.original.is_some() }
+
+/// pin sets the scale to 100% and checks it. Then the caller shows RENDER_SCALE_PINNED.
+pub fn RenderScale.pin<C: GameConsole>(mut scale: RenderScale, mut console: C) fails { GameFault } {
+    // Remember the user's scale once.
+    if !can_reach(mut console) { fail refused("Connect to the game before depth export.") }
+    if scale.original.is_none() {
+        let original = read_number(mut console, SCALE_CVAR)?
+        if original <= 0.0 { fail refused("Could not read the game's render scale before depth export.") }
+        scale.original = .Some(original)
+    }
+
+    // Change it.
+    let _ = console.send_commands("$SCALE_CVAR 1")?
+    if read_number(mut console, SCALE_CVAR)? != 1.0 { fail refused("Depth export needs 100% render scale, but the game did not accept it.") }
+}
+
+/// restore gives the user's scale back. If the game has ended, there is nothing to restore.
+pub fn RenderScale.restore<C: GameConsole>(mut scale: RenderScale, mut console: C) fails { GameFault } {
+    let .Some(original) = scale.original else { return }
+    if console.is_alive() {
+        if !console.is_connected() { fail refused("Reconnect and finish the recording to restore the game render scale.") }
+        let _ = console.send_commands("$SCALE_CVAR ${numeric(original)?}")?
+        if !is_near(read_number(mut console, SCALE_CVAR)?, original) {
+            fail refused("Could not restore the game's render scale. Reconnect and finish the recording to retry.")
+        }
+    }
+    scale.original = .None
+}

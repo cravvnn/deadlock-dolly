@@ -1,0 +1,185 @@
+namespace dolly_core.controller
+
+/// UiSetting is a cvar that decides what the game shows around the picture.
+@derive(Copy, Eq)
+pub enum UiSetting {
+    /// Hud shows the display of the game.
+    Hud,
+    /// HideReplayHud hides the controls of the replay.
+    HideReplayHud,
+    /// FreeCursor frees the mouse.
+    FreeCursor,
+    /// HideOwnHealth hides the health of the followed hero.
+    HideOwnHealth,
+    /// SpectatorMode is how the game's own camera follows a hero.
+    SpectatorMode,
+}
+
+/// name returns the name of a cvar.
+pub fn UiSetting.name(setting: UiSetting) -> str {
+    match setting {
+        .Hud => "citadel_hud_visible",
+        .HideReplayHud => "citadel_hide_replay_hud",
+        .FreeCursor => "hud_free_cursor",
+        .HideOwnHealth => "citadel_hud_hide_own_health",
+        .SpectatorMode => "citadel_spectator_mode",
+    }
+}
+
+/// UiValues holds cvars with their values, in the order in which they came.
+@derive(Eq)
+pub struct UiValues {
+    /// rows are the cvars.
+    rows: Vec<(UiSetting, f64)> = [],
+}
+
+/// ui_values creates a list of cvars.
+pub fn ui_values(rows: [(UiSetting, f64)]) -> UiValues {
+    let values = UiValues {}
+    for (setting, value) in rows { values.set(setting, value) }
+    values
+}
+
+/// get returns the value of a cvar.
+pub fn UiValues.get(values: UiValues, setting: UiSetting) -> Option<f64> {
+    for (known, value) in values.rows { if known == setting { return .Some(value) } }
+    .None
+}
+
+/// has says whether a cvar is in the list.
+pub fn UiValues.has(values: UiValues, setting: UiSetting) -> bool { values.get(setting).is_some() }
+
+/// set changes a cvar in its place or adds it at the end.
+pub fn UiValues.set(mut values: UiValues, setting: UiSetting, value: f64) {
+    for row in mut values.rows {
+        if row.0 == setting {
+            row.1 = value
+            return
+        }
+    }
+    values.rows.push((setting, value))
+}
+
+/// keep adds a cvar unless it is there. The first value is the user's own, and a later one can come from Dolly.
+pub fn UiValues.keep(mut values: UiValues, setting: UiSetting, value: f64) { if !values.has(setting) { values.set(setting, value) } }
+
+/// drop takes a cvar out.
+pub fn UiValues.drop(mut values: UiValues, setting: UiSetting) { values.rows = [row for row in values.rows if row.0 != setting] }
+
+/// is_empty says whether the list has no cvar.
+pub fn UiValues.is_empty(values: UiValues) -> bool { values.rows.is_empty() }
+
+/// rows returns the cvars in order.
+pub fn UiValues.rows(values: UiValues) -> Vec<(UiSetting, f64)> { values.rows.clone() }
+
+/// SavedHero is the hero that the game followed before Dolly took the camera.
+@derive(Eq)
+pub struct SavedHero {
+    /// context is the replay.
+    pub context: GameContext,
+    /// model_path is the model of the hero. It stays the same after a jump in the replay, which the other numbers of a hero do not.
+    pub model_path: str,
+}
+
+/// GameUi remembers what the game showed before Dolly took the camera and the mouse, until the game shows it again.
+@derive(Eq)
+pub struct GameUi {
+    /// saved holds the user's values that still have to come back.
+    pub saved: UiValues = UiValues {},
+    /// hero is the followed hero that still has to come back.
+    pub hero: Option<SavedHero> = .None,
+    /// is_visible says whether the game has the camera and the mouse.
+    pub is_visible: bool = false,
+}
+
+/// UiOwner is the part of Dolly that the plugin in the game listens to.
+@derive(Copy, Eq)
+pub enum UiOwner {
+    /// GameUi means that the game has the camera and the mouse.
+    GameUi,
+    /// Flight means that Dolly's free camera has them.
+    Flight,
+}
+
+/// ReplayPlayer is a hero in the replay as Dolly's plugin reports it.
+@derive(Eq)
+pub struct ReplayPlayer {
+    /// handle is the number of the hero in the game. It changes when the hero comes back to life.
+    pub handle: u32,
+    /// entity_index is the place of the hero in the list of the game.
+    pub entity_index: u32,
+    /// model is the name of the hero's model.
+    pub model: str,
+    /// model_path is the file of the model.
+    pub model_path: str,
+}
+
+/// GameUiHost is what the handoff has to know and do beside the console. Some parts of Dolly change what the game shows as well, so they get
+/// the GameUi.
+pub trait GameUiHost {
+    /// is_fast_replay says whether Dolly plays the replay as a stream. The game's own controls do not work for it.
+    fn is_fast_replay(mut host: Self) -> bool
+    /// owns_camera says whether Dolly's plugin holds the camera.
+    fn owns_camera(mut host: Self) -> bool
+    /// is_flying says whether the user flies the camera of the plugin right now.
+    fn is_flying(mut host: Self) -> bool
+    /// require_camera fails when nobody has checked that Dolly can move the camera in this replay.
+    fn require_camera(mut host: Self) fails { GameFault }
+    /// check_replay fails when another replay is open.
+    fn check_replay(mut host: Self) fails { GameFault }
+    /// original_value returns the user's value of a cvar that a playing shot has changed.
+    fn original_value(mut host: Self, setting: UiSetting) -> Option<f64>
+    /// set_owner tells the plugin whom to listen to. Without a plugin it does nothing.
+    fn set_owner(mut host: Self, owner: UiOwner) fails { GameFault }
+    /// is_console_open says whether the user sees the console of the game.
+    fn is_console_open(mut host: Self) -> bool
+    /// close_console hides it.
+    fn close_console(mut host: Self) fails { GameFault }
+    /// hand_over_camera ends every movement and gives the camera to the game. If keeps_follow is set, the game goes on following the same player.
+    fn hand_over_camera(mut host: Self, mut ui: GameUi, keeps_follow: bool) fails { GameFault }
+    /// restore_playback gives the settings back that a shot has changed.
+    fn restore_playback(mut host: Self, mut ui: GameUi) fails { GameFault }
+    /// start_flight gives the camera and the mouse to the free camera of the plugin, and hides what the game shows.
+    fn start_flight(mut host: Self, mut ui: GameUi) fails { GameFault }
+    /// play_hero gives the camera and the mouse to the hero of a map without a replay.
+    fn play_hero(mut host: Self, mut ui: GameUi) fails { GameFault }
+    /// hide_stage_ui hides what the game shows on such a map.
+    fn hide_stage_ui(mut host: Self) fails { GameFault }
+    /// own_health_value returns the value of HideOwnHealth, or none if Dolly does not know this build of the game.
+    fn own_health_value(mut host: Self) -> Option<f64>
+    /// can_find_heroes says whether Dolly can ask the game which heroes there are.
+    fn can_find_heroes(mut host: Self) -> bool
+    /// followed_hero returns the handle of the hero that the game follows.
+    fn followed_hero(mut host: Self) -> u32 fails { GameFault }
+    /// check_selection fails when the game cannot follow another hero now.
+    fn check_selection(mut host: Self) fails { GameFault }
+    /// shown_hero returns the handle of the hero whose health the game would show, and fails unless it is one of the replay's heroes.
+    fn shown_hero(mut host: Self) -> u32 fails { GameFault }
+    /// players returns the heroes, or none while the plugin does not know them.
+    fn players(mut host: Self) -> Option<Vec<ReplayPlayer>> fails { GameFault }
+}
+
+/// send_values sends cvars to the game.
+priv fn send_values<C: GameConsole>(mut console: C, values: UiValues) fails { GameFault } {
+    if values.is_empty() { return }
+    let commands: Vec<str> = []
+    for (setting, value) in values.rows { commands.push("${setting.name()} ${numeric(value)?}") }
+    let _ = console.send_commands(std.text.join(commands, "; "))?
+}
+
+/// verify_values asks the game whether it took the cvars.
+pub fn verify_values<C: GameConsole>(mut console: C, values: UiValues) fails { GameFault } {
+    if values.is_empty() { return }
+    let names: Vec<str> = [setting.name() for (setting, _) in values.rows]
+    let output = console.send_commands(std.text.join(names, "; "))?
+    for (setting, value) in values.rows {
+        if value_in(setting.name(), output)? != value { fail refused("The game did not apply ${setting.name()}. Retry the replay UI control.") }
+    }
+}
+
+/// change_value sends one cvar and asks the game whether it took it.
+priv fn change_value<C: GameConsole>(mut console: C, setting: UiSetting, value: f64) fails { GameFault } {
+    let values = ui_values([(setting, value)])
+    send_values(mut console, values)?
+    verify_values(mut console, values)?
+}

@@ -1,0 +1,179 @@
+namespace dolly_core.controller
+
+/// Handoff is who has the camera and the mouse after a toggle.
+@derive(Copy, Eq)
+pub enum Handoff {
+    /// Game means that the game has them. It says whether the health panel waits for a hero.
+    Game(bool),
+    /// Hero means that the user plays the hero of a map without a replay.
+    Hero,
+    /// Dolly means that the free camera has them.
+    Dolly,
+}
+
+/// message returns the text for the user. The other parts of Dolly explain themselves.
+pub fn Handoff.message(handoff: Handoff) -> Option<str> {
+    let text = "Deadlock owns the camera and hero HUD. Select a hero, then return to Dolly editing."
+    match handoff {
+        .Game(false) => .Some(text),
+        .Game(true) => .Some("$text Health panel restoration awaits a valid hero view."),
+        .Hero | .Dolly => .None,
+    }
+}
+
+/// GAME_VALUES show the display of the game with its mouse. The controls of the replay stay hidden, because Dolly has its own.
+priv const GAME_VALUES: [(UiSetting, f64); 3] = [(.Hud, 1.0), (.HideReplayHud, 1.0), (.FreeCursor, 1.0)]
+
+/// DOLLY_VALUES hide all of it.
+priv const DOLLY_VALUES: [(UiSetting, f64); 3] = [(.Hud, 0.0), (.HideReplayHud, 1.0), (.FreeCursor, 0.0)]
+
+/// toggle gives the camera and the mouse to the game, or back to Dolly. Without a wish it changes the side. The replay goes on in both cases.
+/// keeps_follow is for a caller that has just made the game follow a player. A recording refuses the game's display unless the caller cleans up.
+pub fn GameUi.toggle<H: GameConsole + GameState + GameUiHost>(
+    mut ui: GameUi, mut host: H, wish: Option<bool>, keeps_follow: bool = false, is_cleanup: bool = false,
+) -> Handoff fails { GameFault } {
+    // Check what the user wants.
+    let is_shown = wish ?? !ui.is_visible
+    if !is_shown { host.require_camera()? } else if !is_cleanup && host.is_recording() {
+        fail refused("Finish recording before ${if host.is_stage() { "playing the hero" } else { "opening the game UI" }}.")
+    }
+    host.check_replay()?
+
+    // Remember the user's values before the first change, and close the console, which has the mouse as well.
+    ui.remember(mut host)?
+    host.set_owner(.GameUi)?
+    if host.is_console_open() {
+        host.close_console()?
+        host.set_owner(.GameUi)?
+    }
+
+    // Change the side.
+    if !is_shown {
+        take_camera(mut ui, mut host)?
+        return .Dolly
+    }
+    if host.is_stage() {
+        host.play_hero(mut ui)?
+        return .Hero
+    }
+    .Game(give_camera(mut ui, mut host, keeps_follow)?)
+}
+
+/// take_camera gives the camera and the mouse to Dolly.
+priv fn take_camera<H: GameConsole + GameState + GameUiHost>(mut ui: GameUi, mut host: H) fails { GameFault } {
+    if ui.is_visible || !host.is_flying() { host.start_flight(mut ui)? } else {
+        ui.hide(mut host)?
+        host.set_owner(.Flight)?
+    }
+    ui.is_visible = false
+}
+
+/// give_camera gives the camera and the mouse to the game. It returns whether the health panel has to wait for a hero.
+priv fn give_camera<H: GameConsole + GameState + GameUiHost>(mut ui: GameUi, mut host: H, keeps_follow: bool) -> bool fails { GameFault } {
+    // Take back what Dolly has changed.
+    host.hand_over_camera(mut ui, keeps_follow)?
+    host.forget_camera()
+    host.restore_playback(mut ui)?
+    ui.restore_view(mut host)?
+    let has_hero = (try ui.restore_hero(mut host)) is .Ok(_)
+
+    // Show the display. A hero that does not come back must not lock the user out of the game.
+    let values = ui_values(GAME_VALUES)
+    if ui.saved.get(.HideOwnHealth) is .Some(value) { values.set(.HideOwnHealth, value) }
+    let checked = if has_hero { ui.check_values(mut host, values, true)? } else {
+        CheckedValues { values: ui.keep_panel_hidden(values, true), is_deferred: true }
+    }
+    send_values(mut host, checked.values)?
+    verify_values(mut host, checked.values)?
+    ui.is_visible = true
+    checked.is_deferred
+}
+
+/// remember notes the user's values of everything that the handoff changes. It keeps older notes.
+pub fn GameUi.remember<H: GameConsole + GameState + GameUiHost>(mut ui: GameUi, mut host: H) fails { GameFault } {
+    // Ask the game.
+    if host.is_stage() { return }
+    let names: Vec<str> = [setting.name() for (setting, _) in GAME_VALUES]
+    let output = host.send_commands(std.text.join(names, "; "))?
+    let present = UiValues {}
+    for (setting, _) in GAME_VALUES { present.set(setting, value_in(setting.name(), output)?) }
+    if host.own_health_value() is .Some(value) { present.set(.HideOwnHealth, value) }
+
+    // A shot that plays may have changed them already.
+    for (setting, value) in present.rows() { ui.saved.keep(setting, host.original_value(setting) ?? value) }
+}
+
+/// hide hides everything that the game shows around the picture.
+pub fn GameUi.hide<H: GameConsole + GameState + GameUiHost>(ui: GameUi, mut host: H) fails { GameFault } {
+    // The health panel goes with the rest once Dolly has changed it.
+    if host.is_stage() { return host.hide_stage_ui()? }
+    let values = ui_values(DOLLY_VALUES)
+    if ui.saved.has(.HideOwnHealth) {
+        if host.own_health_value().is_none() { fail refused(PANEL_UNKNOWN) }
+        values.set(.HideOwnHealth, 1.0)
+    }
+    send_values(mut host, values)?
+    verify_values(mut host, values)?
+}
+
+/// UiRestore is how an attempt to give the user's values back went.
+@derive(Eq)
+pub enum UiRestore {
+    /// Done means that nothing waits, apart from a hero that could not come back.
+    Done,
+    /// GameGone means that the game has ended. A new one starts with the user's own values, so all notes are gone.
+    GameGone,
+    /// PanelPending means that the health panel waits for a hero.
+    PanelPending,
+    /// Failed means that the values still have to come back. It has the reason in words.
+    Failed(str),
+}
+
+/// message returns the text for the user, if something still waits.
+pub fn UiRestore.message(result: UiRestore) -> Option<str> {
+    match result {
+        .Done | .GameGone => .None,
+        .PanelPending => .Some(
+            "Health panel restoration is pending. Open replay controls, select a hero and wait for its camera, then return to Dolly and use Stop / restore.",
+        ),
+        .Failed(why) => .Some("Replay UI settings could not be restored; reconnect and use Stop / restore. $why"),
+    }
+}
+
+/// restore gives the user's values back when Dolly stops. What fails stays noted for the next attempt.
+pub fn GameUi.restore<H: GameConsole + GameState + GameUiHost>(mut ui: GameUi, mut host: H) -> UiRestore {
+    // A game that has ended has nothing to restore.
+    if host.is_stage() || ui.saved.is_empty() && ui.hero.is_none() { return .Done }
+    if !host.is_alive() {
+        ui.saved = UiValues {}
+        ui.hero = .None
+        return .GameGone
+    }
+
+    // Try it.
+    let result: Result<bool, GameFault> = try restore_values(mut ui, mut host)
+    match result {
+        .Ok(is_deferred) => if is_deferred { .PanelPending } else { .Done },
+        .Err(fault) => .Failed(fault.message.clone()),
+    }
+}
+
+/// restore_values sends the user's values and forgets those that came back. It returns whether the health panel has to wait.
+priv fn restore_values<H: GameConsole + GameState + GameUiHost>(mut ui: GameUi, mut host: H) -> bool fails { GameFault } {
+    // The rest must not wait for a hero.
+    host.require_connection()?
+    ui.restore_view(mut host)?
+    let _ = try ui.restore_hero(mut host)
+
+    // The game's own controls would show the wrong time during a stream.
+    let wanted = ui.saved.clone()
+    if wanted.has(.HideReplayHud) && host.is_fast_replay() { wanted.set(.HideReplayHud, 1.0) }
+    let checked = ui.check_values(mut host, wanted, true)?
+    send_values(mut host, checked.values)?
+    verify_values(mut host, checked.values)?
+
+    // Forget what came back.
+    for (setting, value) in checked.values.rows() { if wanted.get(setting) == .Some(value) { ui.saved.drop(setting) } }
+    ui.is_visible = false
+    checked.is_deferred
+}

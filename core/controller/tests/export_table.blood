@@ -1,0 +1,261 @@
+namespace dolly_core.controller
+
+// The digests in this file come from the methods of the same purpose in dolly/layer_modes.py and dolly/export_timing.py.
+
+/// EXPORT_RUNS has runs of layers, matte settings, render scales and export timing. The steps are in parity_tests.
+priv const EXPORT_RUNS: [ParityRun; 53] = [
+    ParityRun {
+        setup: Setup { classes: "SkinnedObject ParticleSystem Default BarnLight Skybox EnvMap projectedDecal New" },
+        steps: ["apply players", "reset 1", "reset 1", "reset 2", "apply effects", "apply sky", "reset -"],
+        runs: 60, digest: 0x193569d972dfc22,
+    },
+    ParityRun {
+        setup: Setup {
+
+            classes: "AggregateDesc BarnLight OmniLight LightProbeVolume Default MeshBuilderObject ZipLineRopeSegment InstancedMesh EnvMap Skybox DirectionalLight New",
+        },
+        steps: ["apply world", "apply sky", "apply world", "apply players"],
+        runs: 53, digest: 0xd3866666ea17e90,
+    },
+    ParityRun { setup: Setup { classes: "Default Sky" }, steps: ["apply world", "reset 1", "apply x", "apply effects"], runs: 6, digest: 0xcb5a9e4db01f8559 },
+    ParityRun { steps: ["reset 1", "apply sky", "reset -", "note a", "reset 1"], runs: 5, digest: 0xbeea02b66d77a25e },
+    ParityRun {
+        setup: Setup { classes: "b a b SkinnedObject" },
+        steps: ["note z,b", "note ,", "show z,z,q", "show b", "apply players", "show b,a", "note k", "reset -", "reset -"],
+        runs: 20, digest: 0x1807d2c0d34e036e,
+    },
+    ParityRun { setup: Setup { classes: "SkinnedObject" }, steps: ["apply players", "show a", "apply players", "reset 1"], runs: 6, digest: 0x9f147caba1ce736 },
+    ParityRun { steps: ["matte 1", "matte 1", "matte 0", "matte 0", "scale 1", "scale 1", "scale 0", "scale 0"], runs: 18, digest: 0xfa70b6928c80d311 },
+    ParityRun {
+        setup: Setup { cvars: "-r_post_bloom r_effects_bloom=0.123456789012 mat_viewportscale=1e-7" },
+        steps: ["matte 1", "matte 0", "scale 1", "scale 0"],
+        runs: 15, digest: 0x4971adf057ab834f,
+    },
+    ParityRun {
+        setup: Setup { cvars: "-r_effects_bloom -r_post_bloom -r_post_bloom_strength -mat_tonemap_force_rate mat_viewportscale=0" },
+        steps: ["matte 1", "matte 1", "matte 0", "scale 1"],
+        runs: 6, digest: 0x9ea411f80bfc0453,
+    },
+    ParityRun {
+        setup: Setup { stuck: "r_post_bloom_strength", cvars: "r_post_bloom_strength=0.0000005" },
+        steps: ["matte 1", "matte 0"],
+        runs: 11, digest: 0xceea5a415a234178,
+    },
+    ParityRun { setup: Setup { stuck: "mat_viewportscale" }, steps: ["scale 1", "free x", "scale 0", "scale 1", "scale 0"], runs: 11, digest: 0xbaed4d929ea61dcb },
+    ParityRun { setup: Setup { cvars: "-mat_viewportscale" }, steps: ["scale 1", "scale 0"], runs: 2, digest: 0xa6daa49e56f4eb23 },
+    ParityRun { setup: Setup { drop_at: 2 }, steps: ["scale 1", "scale 0", "up x", "scale 0"], runs: 6, digest: 0x45516fa3a9f6e01f },
+    ParityRun { setup: Setup { gone_at: 2 }, steps: ["scale 1", "scale 0", "begin 60 1 1 0 -"], runs: 4, digest: 0x35d52e61a1fc4de7 },
+    ParityRun { setup: Setup { drop_at: 1 }, steps: ["matte 1", "scale 1", "begin 60 1 1 0 -", "up x"], runs: 6, digest: 0xf50df8e87f5c4d8b },
+    ParityRun {
+        setup: Setup { cvars: "r_wait_on_present=1 snd_mute_losefocus=0" },
+        steps: ["begin 60 1 1 0 -", "suspend 1", "suspend 1", "resume -", "begin 120 2 8 0 0.25", "suspend 0", "resume 0.3", "resume 0.4", "restore", "restore"],
+        runs: 21, digest: 0x9f93d98ac4ff57cd,
+    },
+    ParityRun {
+        setup: Setup { cvars: "r_wait_on_present=1 snd_mute_losefocus=0" },
+        steps: ["begin 30 0.5 4 2 -", "suspend 0", "suspend 1", "resume -", "begin 600 4 2 1 16", "suspend 0", "resume 0.3", "resume 0.4", "restore", "restore"],
+        runs: 21, digest: 0x4854794c3eb5be9c,
+    },
+    ParityRun {
+        steps: [
+            "begin 120 2 8 0 0.25", "suspend 0", "suspend 1", "resume -", "begin 30 0.5 4 2 -", "suspend 0", "resume 0.3", "resume 0.4", "restore", "restore",
+        ],
+        runs: 21, digest: 0x701a340109bbd7cf,
+    },
+    ParityRun {
+        steps: ["begin 600 4 2 1 16", "suspend 1", "suspend 1", "resume -", "begin 600 4 2 1 16", "suspend 0", "resume 0.3", "resume 0.4", "restore", "restore"],
+        runs: 21, digest: 0xa5bdc06864812a22,
+    },
+    ParityRun {
+        setup: Setup { chosen: 0.5 },
+        steps: [
+            "begin 60 1 1 0 -", "suspend 1", "suspend 1", "resume -", "begin 300 0.05 1 0 0.05", "suspend 0", "resume 0.3", "resume 0.4", "restore", "restore",
+        ],
+        runs: 21, digest: 0x6cff388d88b5f4b0,
+    },
+    ParityRun {
+        setup: Setup { chosen: 0.5 },
+        steps: ["begin 30 0.5 4 2 -", "suspend 0", "suspend 1", "resume -", "begin 60 1 1 0 -", "suspend 0", "resume 0.3", "resume 0.4", "restore", "restore"],
+        runs: 21, digest: 0xd360120e4f60a1c5,
+    },
+    ParityRun {
+        setup: Setup { is_stage: true, cvars: "r_wait_on_present=1 snd_mute_losefocus=0" },
+        steps: ["begin 60 1 1 0 -", "suspend 0", "suspend 1", "resume -", "begin 600 4 2 1 16", "suspend 0", "resume 0.3", "resume 0.4", "restore", "restore"],
+        runs: 29, digest: 0x3a9642d9d03d9876,
+    },
+    ParityRun {
+        setup: Setup { is_stage: true, cvars: "host_framerate=144.5" },
+        steps: ["begin 30 0.5 4 2 -", "suspend 0", "suspend 1", "resume -", "begin 600 4 2 1 16", "suspend 0", "resume 0.3", "resume 0.4", "restore", "restore"],
+        runs: 29, digest: 0xdb16545a78aecc86,
+    },
+    ParityRun {
+        setup: Setup { is_stage: true },
+        steps: [
+            "begin 120 2 8 0 0.25", "suspend 0", "suspend 1", "resume -", "begin 30 0.5 4 2 -", "suspend 0", "resume 0.3", "resume 0.4", "restore", "restore",
+        ],
+        runs: 29, digest: 0xdfbf58c0a3285bda,
+    },
+    ParityRun {
+        setup: Setup { is_stage: true, cvars: "r_wait_on_present=1 snd_mute_losefocus=0" },
+        steps: ["begin 600 4 2 1 16", "suspend 1", "suspend 1", "resume -", "begin 30 0.5 4 2 -", "suspend 0", "resume 0.3", "resume 0.4", "restore", "restore"],
+        runs: 29, digest: 0xb00c709d32374551,
+    },
+    ParityRun {
+        setup: Setup { is_stage: true, chosen: 0.5 },
+        steps: ["begin 60 1 1 0 -", "suspend 0", "suspend 1", "resume -", "begin 60 1 1 0 -", "suspend 0", "resume 0.3", "resume 0.4", "restore", "restore"],
+        runs: 29, digest: 0xdd74c0f2f862c5e4,
+    },
+    ParityRun {
+        setup: Setup { is_stage: true, chosen: 0.5 },
+        steps: ["begin 30 0.5 4 2 -", "suspend 0", "suspend 1", "resume -", "begin 30 0.5 4 2 -", "suspend 0", "resume 0.3", "resume 0.4", "restore", "restore"],
+        runs: 29, digest: 0x4978a5f80e77a9a2,
+    },
+    ParityRun { setup: Setup { stuck: "host_framerate" }, steps: ["begin 60 0.5 1 0 -", "free x", "restore", "begin 30 1 1 0 -"], runs: 14, digest: 0xdc026aade623f94a },
+    ParityRun {
+        setup: Setup { stuck: "r_wait_on_present" },
+        steps: ["begin 60 0.5 1 0 -", "free x", "restore", "begin 30 1 1 0 -"],
+        runs: 14, digest: 0xdc026aade623f94a,
+    },
+    ParityRun {
+        setup: Setup { is_stage: true, stuck: "host_framerate" },
+        steps: ["begin 60 0.5 1 0 -", "free x", "restore", "begin 30 1 1 0 -"],
+        runs: 19, digest: 0x72910e1ecec7b880,
+    },
+    ParityRun {
+        setup: Setup { is_stage: true, stuck: "r_wait_on_present" },
+        steps: ["begin 60 0.5 1 0 -", "free x", "restore", "begin 30 1 1 0 -"],
+        runs: 19, digest: 0x72910e1ecec7b880,
+    },
+    ParityRun {
+        setup: Setup { cvars: "host_framerate=90 r_wait_on_present=1", drop_at: 3 },
+        steps: [
+            "begin 60 1 2 1 -", "suspend 1", "resume 1", "restore", "suspend 0", "resume 1", "begin 60 1 1 0 -", "up x", "resume 2", "restore",
+            "begin 60 1 1 0 -",
+        ],
+        runs: 14, digest: 0x744cc623d5870ec8,
+    },
+    ParityRun {
+        setup: Setup { cvars: "host_framerate=90 r_wait_on_present=1", drop_at: 3, is_stage: true },
+        steps: [
+            "begin 60 1 2 1 -", "suspend 1", "resume 1", "restore", "suspend 0", "resume 1", "begin 60 1 1 0 -", "up x", "resume 2", "restore",
+            "begin 60 1 1 0 -",
+        ],
+        runs: 21, digest: 0x73f582b3ab33dcf6,
+    },
+    ParityRun {
+        setup: Setup { cvars: "host_framerate=90 r_wait_on_present=1", drop_at: 5 },
+        steps: [
+            "begin 60 1 2 1 -", "suspend 1", "resume 1", "restore", "suspend 0", "resume 1", "begin 60 1 1 0 -", "up x", "resume 2", "restore",
+            "begin 60 1 1 0 -",
+        ],
+        runs: 14, digest: 0x67a20a76f7923353,
+    },
+    ParityRun {
+        setup: Setup { cvars: "host_framerate=90 r_wait_on_present=1", drop_at: 5, is_stage: true },
+        steps: [
+            "begin 60 1 2 1 -", "suspend 1", "resume 1", "restore", "suspend 0", "resume 1", "begin 60 1 1 0 -", "up x", "resume 2", "restore",
+            "begin 60 1 1 0 -",
+        ],
+        runs: 21, digest: 0x3b59f8e43da0b538,
+    },
+    ParityRun {
+        setup: Setup { cvars: "host_framerate=90 r_wait_on_present=1", drop_at: 6 },
+        steps: [
+            "begin 60 1 2 1 -", "suspend 1", "resume 1", "restore", "suspend 0", "resume 1", "begin 60 1 1 0 -", "up x", "resume 2", "restore",
+            "begin 60 1 1 0 -",
+        ],
+        runs: 17, digest: 0x128fc95af8dea400,
+    },
+    ParityRun {
+        setup: Setup { cvars: "host_framerate=90 r_wait_on_present=1", drop_at: 6, is_stage: true },
+        steps: [
+            "begin 60 1 2 1 -", "suspend 1", "resume 1", "restore", "suspend 0", "resume 1", "begin 60 1 1 0 -", "up x", "resume 2", "restore",
+            "begin 60 1 1 0 -",
+        ],
+        runs: 21, digest: 0xe695bc2966a231e9,
+    },
+    ParityRun {
+        setup: Setup { cvars: "host_framerate=90 r_wait_on_present=1", drop_at: 8 },
+        steps: [
+            "begin 60 1 2 1 -", "suspend 1", "resume 1", "restore", "suspend 0", "resume 1", "begin 60 1 1 0 -", "up x", "resume 2", "restore",
+            "begin 60 1 1 0 -",
+        ],
+        runs: 17, digest: 0xe612d4399bf17390,
+    },
+    ParityRun {
+        setup: Setup { cvars: "host_framerate=90 r_wait_on_present=1", drop_at: 8, is_stage: true },
+        steps: [
+            "begin 60 1 2 1 -", "suspend 1", "resume 1", "restore", "suspend 0", "resume 1", "begin 60 1 1 0 -", "up x", "resume 2", "restore",
+            "begin 60 1 1 0 -",
+        ],
+        runs: 25, digest: 0x141db1692975c4a,
+    },
+    ParityRun {
+        setup: Setup { cvars: "host_framerate=90 r_wait_on_present=1", drop_at: 9 },
+        steps: [
+            "begin 60 1 2 1 -", "suspend 1", "resume 1", "restore", "suspend 0", "resume 1", "begin 60 1 1 0 -", "up x", "resume 2", "restore",
+            "begin 60 1 1 0 -",
+        ],
+        runs: 20, digest: 0x82d012b4e4c406df,
+    },
+    ParityRun {
+        setup: Setup { cvars: "host_framerate=90 r_wait_on_present=1", drop_at: 9, is_stage: true },
+        steps: [
+            "begin 60 1 2 1 -", "suspend 1", "resume 1", "restore", "suspend 0", "resume 1", "begin 60 1 1 0 -", "up x", "resume 2", "restore",
+            "begin 60 1 1 0 -",
+        ],
+        runs: 25, digest: 0xa0324b23c7c863a1,
+    },
+    ParityRun {
+        setup: Setup { cvars: "host_framerate=90 r_wait_on_present=1", drop_at: 12 },
+        steps: [
+            "begin 60 1 2 1 -", "suspend 1", "resume 1", "restore", "suspend 0", "resume 1", "begin 60 1 1 0 -", "up x", "resume 2", "restore",
+            "begin 60 1 1 0 -",
+        ],
+        runs: 20, digest: 0x146829ef5d711ea9,
+    },
+    ParityRun {
+        setup: Setup { cvars: "host_framerate=90 r_wait_on_present=1", drop_at: 12, is_stage: true },
+        steps: [
+            "begin 60 1 2 1 -", "suspend 1", "resume 1", "restore", "suspend 0", "resume 1", "begin 60 1 1 0 -", "up x", "resume 2", "restore",
+            "begin 60 1 1 0 -",
+        ],
+        runs: 29, digest: 0xa8aec89f69a3677f,
+    },
+    ParityRun {
+        setup: Setup { gone_at: 4, is_stage: true },
+        steps: ["begin 60 1 2 1 -", "suspend 1", "resume 1", "restore", "begin 60 1 1 0 -"],
+        runs: 8, digest: 0x66e8921967bfe802,
+    },
+    ParityRun {
+        setup: Setup { gone_at: 7, is_stage: true },
+        steps: ["begin 60 1 2 1 -", "suspend 1", "resume 1", "restore", "begin 60 1 1 0 -"],
+        runs: 8, digest: 0x7f6b13aad5bfb5b3,
+    },
+    ParityRun {
+        setup: Setup { gone_at: 8, is_stage: true },
+        steps: ["begin 60 1 2 1 -", "suspend 1", "resume 1", "restore", "begin 60 1 1 0 -"],
+        runs: 12, digest: 0x3bf769cafd03e21d,
+    },
+    ParityRun {
+        setup: Setup { gone_at: 14, is_stage: true },
+        steps: ["begin 60 1 2 1 -", "suspend 1", "resume 1", "restore", "begin 60 1 1 0 -"],
+        runs: 16, digest: 0x8866b9bb969c4dbc,
+    },
+    ParityRun {
+        steps: [
+            "begin 59 1 1 0 -", "begin 60 0.049 1 0 -", "begin 60 4.01 1 0 -", "begin 60 1 0 0 -", "begin 60 1 129 0 -", "begin 60 1 1 0 0.04",
+            "begin 60 1 1 0 16.1", "begin 60 1 128 0 -", "begin 600 4 32 0 -", "begin 600 4 32 0 16", "begin 30 0.35 64 0 -", "begin 60 1 64 32 -", "restore",
+        ],
+        runs: 9, digest: 0x4f609d4ce4b92fb6,
+    },
+    ParityRun { steps: ["begin 60 1 1 0 0.05", "restore", "begin 600 0.05 1 0 -", "restore"], runs: 17, digest: 0xe4df985ee1ac1f25 },
+    ParityRun { setup: Setup { cvars: "-r_wait_on_present" }, steps: ["begin 60 1 1 0 -"], runs: 3, digest: 0x3b72330df5ea09e6 },
+    ParityRun { setup: Setup { is_stage: true, cvars: "-snd_mute_losefocus" }, steps: ["begin 60 1 1 0 -", "restore"], runs: 4, digest: 0x4cca1677f25dccae },
+    ParityRun { setup: Setup { stuck: "snd_mute_losefocus", is_stage: true }, steps: ["begin 60 1 1 0 -", "restore"], runs: 13, digest: 0x5b53e03bcebf6093 },
+    ParityRun {
+        setup: Setup { cvars: "snd_mute_losefocus=0.3", is_stage: true, chosen: 0.5 },
+        steps: ["begin 60 1 1 0 -", "restore"],
+        runs: 13, digest: 0x4e33bf183ec663c7,
+    },
+]

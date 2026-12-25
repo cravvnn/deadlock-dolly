@@ -40,7 +40,7 @@ priv fn route_sky<H: EditorHost>(mut host: H, action: str, event: EditorEvent) -
     // Show it in the game.
     prepare_sky(mut host, edit.look)
     host.send_weather()
-    if edit.message is .Some(text) { host.show_message(text) }
+    if edit.message is .Some(text) { EditorHost.show_message(mut host, text) }
     host.publish_editor()
     true
 }

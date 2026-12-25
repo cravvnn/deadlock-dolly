@@ -64,7 +64,7 @@ priv fn route_scene<H: EditorHost>(mut host: H, state: DispatchState, action: st
 /// finish_scene ends an edit of the scene: it records it, shows the message if there is one and tells the game.
 priv fn finish_scene<H: EditorHost>(mut host: H, state: DispatchState, message: Option<str>, key: Option<str>) {
     host.record_edit(.Scene, batch_key(state.batch, key))
-    if message is .Some(text) { host.show_message(text) }
+    if message is .Some(text) { EditorHost.show_message(mut host, text) }
     host.publish_editor()
 }
 

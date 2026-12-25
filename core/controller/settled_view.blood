@@ -1,0 +1,64 @@
+namespace dolly_core.controller
+
+/// SettledView is the view that the plugin has to show at the start of a shot after a warmup.
+@derive(Eq)
+pub enum SettledView {
+    /// Attached means that the camera follows an object. Nobody knows the exact view then.
+    Attached,
+    /// Exact is the camera of the shot with its shake.
+    Exact(CameraPose),
+    /// Aimed means that the camera turns to an object.
+    Aimed {
+        /// pose is the camera of the shot without its shake.
+        pose: CameraPose,
+        /// shake is how far the shake moves the camera in units.
+        shake: f64,
+        /// shake_roll is how far the shake tilts it in degrees.
+        shake_roll: f64,
+    },
+}
+
+/// NOT_AT_START is the message when the plugin shows another view.
+priv const NOT_AT_START: str = "The native camera did not match the settled shot start."
+
+/// turn returns the size of the angle between two directions in degrees.
+priv fn turn(a: f64, b: f64) -> f64 {
+    let rest = (a - b + 180.0) % 360.0
+    ((if rest < 0.0 { rest + 360.0 } else { rest }) - 180.0).abs()
+}
+
+/// check_settled_view fails unless the replay still stands at a tick and the plugin shows the start of the shot. The plugin may be off by 1 unit
+/// and 1 degree. The pose is none if the plugin did not report a whole one.
+pub fn check_settled_view(status: NativeStatus, shown: Option<CameraPose>, want: SettledView, tick: i64) fails { GameFault } {
+    // The replay must stand still.
+    if !status.is_paused || status.tick != tick { fail refused(MOVED) }
+    let .Some(pose) = shown else { fail refused("The settled shot camera has no valid native readback.") }
+
+    // Compare the view as far as it is known.
+    let is_right = match want {
+        .Attached => true,
+        .Exact(view) => is_same_view(pose, view),
+        .Aimed { pose: view, shake, shake_roll } => is_whole(pose) && is_aimed_view(pose, view, shake, shake_roll),
+    }
+    if !is_right { fail refused(NOT_AT_START) }
+}
+
+/// is_whole says whether every number of a camera is finite.
+priv fn is_whole(pose: CameraPose) -> bool {
+    (pose.x + pose.y + pose.z).is_finite() && (pose.pitch + pose.yaw + pose.roll + pose.aspect_ratio).is_finite()
+}
+
+/// is_same_view says whether two cameras are the same. A number that is not finite is never the same.
+priv fn is_same_view(a: CameraPose, b: CameraPose) -> bool {
+    let is_near_place = (a.x - b.x).abs() <= 1.0 && (a.y - b.y).abs() <= 1.0 && (a.z - b.z).abs() <= 1.0
+    is_near_place && turn(a.pitch, b.pitch) <= 1.0 && turn(a.yaw, b.yaw) <= 1.0 && turn(a.roll, b.roll) <= 1.0 && has_same_format(a, b)
+}
+
+/// has_same_format says whether two cameras have the same picture format.
+priv fn has_same_format(a: CameraPose, b: CameraPose) -> bool { (a.aspect_ratio - b.aspect_ratio).abs() <= 0.001 }
+
+/// is_aimed_view compares two cameras without their directions, because those follow the object.
+priv fn is_aimed_view(shown: CameraPose, view: CameraPose, shake: f64, shake_roll: f64) -> bool {
+    let (x, y, z) = (shown.x - view.x, shown.y - view.y, shown.z - view.z)
+    (x * x + y * y + z * z).sqrt() <= shake + 1.0 && turn(shown.roll, view.roll + shake_roll) <= 1.0 && has_same_format(shown, view)
+}
