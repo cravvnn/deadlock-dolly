@@ -1,0 +1,84 @@
+namespace dolly_camera.object_picker
+
+/// PlaceOptions are the optional settings of a new object.
+@derive(Eq)
+pub struct PlaceOptions {
+    /// name is its name. Some objects choose their own when it is empty.
+    pub name: str = "",
+    /// angles are its pitch, yaw and roll in degrees, or none for the usual ones.
+    pub angles: Option<[f64; 3]> = .None,
+    /// scale is its size.
+    pub scale: f64 = 1.0,
+}
+
+/// place returns the stage with a new object at the end. It has the usual settings of its kind.
+pub fn Stage.place(stage: Stage, library: LibraryObject, position: [f64; 3], options: PlaceOptions) -> Stage fails { dolly_camera.CameraError } {
+    stage.place_object(PlacedObject {
+        library, position, name: options.name.clone(), angles: options.angles ?? [0.0, 0.0, 0.0], scale: options.scale, light_type: library.light_type(),
+    })?
+}
+
+/// place_object returns the stage with an object at the end. The object gets a uid, and the usual look of its kind.
+priv fn Stage.place_object(stage: Stage, object: PlacedObject) -> Stage fails { dolly_camera.CameraError } {
+    // Find room for it.
+    let kind = object.kind()
+    check_object_room(stage.objects)?
+    if kind == .Plume { check_plume_room(stage.objects)? }
+    if kind == .FogVolume { check_fog_room(stage.objects)? }
+
+    // Add it.
+    let next = stage.clone()
+    next.objects = with_uids(stage.objects)
+    let row = usual_look(object)
+    row.uid = next.next_uid()
+    next.objects.push(move row)
+    checked(move next)?
+}
+
+/// usual_look returns an object with the usual look of a plume or a fog volume, if it is one.
+priv fn usual_look(object: PlacedObject) -> PlacedObject {
+    let fog = FogVolume {}
+    let size = fog.half_extents
+    match object.kind() {
+        .Prop | .Light => object.clone(),
+        .Plume => PlacedObject {
+            color: [0.76, 0.80, 0.86], intensity: 1.0, radius: 320.0, inner_cone: 0.0, outer_cone: 63.3, softness: 0.325, casts_shadows: false, ..object.clone()
+        },
+        .FogVolume => PlacedObject {
+            light_type: fog.shape.light_type(), color: fog.color, intensity: fog.density, radius: size[0], inner_cone: size[1] / size[0],
+            outer_cone: size[2] / size[0], softness: fog.edge_falloff, fog_height_falloff: fog.height_falloff, casts_shadows: false, ..object.clone()
+        },
+    }
+}
+
+/// place_stock_prop returns the stage with a new model of the game at the end. A character starts in its idle pose if there is room for it, and
+/// counts as a player in the export. `name_of` returns the name to show for a model.
+pub fn Stage.place_stock_prop(
+    stage: Stage, model: str, position: [f64; 3], options: PlaceOptions, name_of: |str| -> str,
+) -> Stage fails { dolly_camera.CameraError } {
+    // Place the model.
+    if !is_model_file(model) { fail refused("Choose a stock model from the catalog") }
+    let name = if options.name == "" { name_of(model) } else { options.name.clone() }
+    let object = PlacedObject {
+        library: .StockProp, model: model.clone(), position, name, angles: options.angles ?? [0.0, 0.0, 0.0], scale: options.scale,
+    }
+    let is_character = object.is_character()
+    object.is_in_player_matte = is_character
+    let next = stage.place_object(object)?
+
+    // Pose a character.
+    if is_character && rig_rows_of(next.objects) + IDLE_POSE_ROWS <= MAX_RIG_ROWS { next.objects[next.objects.len() - 1].pose = idle_pose() }
+    next
+}
+
+/// place_light returns the stage with a new light at the end. The changes apply to the light.
+pub fn Stage.place_light(
+    stage: Stage, light_type: LightType, position: [f64; 3], options: PlaceOptions, changes: [ObjectChange],
+) -> Stage fails { dolly_camera.CameraError } {
+    // Name it, place it, and then change it.
+    let library = light_type.library_object()
+    let chosen = options.clone()
+    if chosen.name == "" { chosen.name = library.label() }
+    let next = stage.place(library, position, chosen)?
+    next.with_changes(next.objects.len() - 1, changes)?
+}

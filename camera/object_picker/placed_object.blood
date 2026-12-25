@@ -1,0 +1,102 @@
+namespace dolly_camera.object_picker
+
+/// RigPose is the pose of a character. The picker only knows how much room it takes and whom the character looks at.
+@derive(Eq)
+pub struct RigPose {
+    /// body is the pose without the object to look at, in the JSON of the shot file. It is empty for a character at rest.
+    pub body: str = "",
+    /// rows is the number of rows that the body takes in the pose block of the game.
+    pub rows: u64 = 0,
+    /// look_at is the uid of the object that the character looks at, or 0.
+    pub look_at: u32 = 0,
+}
+
+/// Attachment ties an object to a bone of another one. The position, angles and scale of the object are then relative to that bone.
+@derive(Eq)
+pub struct Attachment {
+    /// uid is the object that holds this one.
+    pub uid: u32,
+    /// target is an attach point or the key of a bone.
+    pub target: str,
+}
+
+/// PlacedObject is an object in a shot. A plume reads the light numbers as density, radius, cone and jet speed. A fog volume reads them as
+/// density, half its length in X, and the Y and Z lengths as parts of that.
+@derive(Eq)
+pub struct PlacedObject {
+    /// uid identifies the object, or is 0 in an older shot.
+    pub uid: u32 = 0,
+    /// library is its entry in the object library.
+    pub library: LibraryObject = LibraryObject.Marker,
+    /// name is the name that the person gave it.
+    pub name: str = "",
+    /// model is the path of its model, or empty.
+    pub model: str = "",
+    /// position is its place.
+    pub position: [f64; 3] = [0.0, 0.0, 0.0],
+    /// angles are its pitch, yaw and roll in degrees.
+    pub angles: [f64; 3] = [0.0, 0.0, 0.0],
+    /// scale is its size.
+    pub scale: f64 = 1.0,
+    /// light_type is how a light shines, or the shape of a fog volume.
+    pub light_type: LightType = LightType.Spot,
+    /// color is its red, green and blue from 0 to 1.
+    pub color: [f64; 3] = [1.0, 0.85, 0.65],
+    /// intensity is how bright a light is.
+    pub intensity: f64 = 3.0,
+    /// radius is how far a light reaches.
+    pub radius: f64 = 640.0,
+    /// inner_cone is the angle up to which a cone is fully lit, in degrees.
+    pub inner_cone: f64 = 22.0,
+    /// outer_cone is the angle at which a cone ends, in degrees.
+    pub outer_cone: f64 = 42.0,
+    /// softness is how gently the light ends, from 0 to 1.
+    pub softness: f64 = 0.0,
+    /// soft_y is the softness up and down, or none to follow the softness.
+    pub soft_y: Option<f64> = .None,
+    /// luminaire_scale is the size of the lamp.
+    pub luminaire_scale: f64 = 1.0,
+    /// casts_shadows says whether it casts shadows.
+    pub casts_shadows: bool = true,
+    /// is_in_player_matte says whether the export counts it as a player.
+    pub is_in_player_matte: bool = false,
+    /// is_visible says whether the game draws it.
+    pub is_visible: bool = true,
+    /// lights_fog says whether a light shows in the fog.
+    pub lights_fog: bool = false,
+    /// follows_camera says whether a light moves with the camera.
+    pub follows_camera: bool = false,
+    /// has_natural_falloff says whether a light fades with the square of the distance.
+    pub has_natural_falloff: bool = false,
+    /// fog_height_falloff is how fast a fog volume thins out upward, from 0 to 1.
+    pub fog_height_falloff: f64 = 0.25,
+    /// pose is the pose of a character.
+    pub pose: RigPose = RigPose {},
+    /// attachment is what holds the object, if anything does.
+    pub attachment: Option<Attachment> = .None,
+}
+
+/// IDLE_POSE_ROWS is the number of rows that the idle pose takes.
+priv const IDLE_POSE_ROWS: u64 = 1
+
+/// idle_pose returns the pose of a new character.
+priv fn idle_pose() -> RigPose { RigPose { body: "{\"preset\": \"idle\"}", rows: IDLE_POSE_ROWS } }
+
+/// is_rest reports whether a pose changes nothing.
+priv fn is_rest(pose: RigPose) -> bool { pose.body == "" && pose.rows == 0 && pose.look_at == 0 }
+
+/// kind returns what the object is.
+pub fn PlacedObject.kind(object: PlacedObject) -> ObjectKind { object.library.kind() }
+
+/// is_character reports whether the object has a skeleton to pose.
+pub fn PlacedObject.is_character(object: PlacedObject) -> bool { object.kind() == .Prop && is_character_model(object.model) }
+
+/// holder returns the uid of the object that holds this one, or 0.
+pub fn PlacedObject.holder(object: PlacedObject) -> u32 { if object.attachment is .Some(held) { held.uid } else { 0 } }
+
+/// rig_rows returns the number of rows that the object takes in the pose block of the game.
+pub fn PlacedObject.rig_rows(object: PlacedObject) -> u64 {
+    let look: u64 = if object.pose.look_at != 0 { 1 } else { 0 }
+    let hold: u64 = if object.holder() != 0 { 1 } else { 0 }
+    object.pose.rows + look + hold
+}

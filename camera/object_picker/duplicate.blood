@@ -1,0 +1,49 @@
+namespace dolly_camera.object_picker
+
+/// DUPLICATE_OFFSET is how far a copy stands from the original in X.
+pub const DUPLICATE_OFFSET: f64 = 24.0
+
+/// duplicate returns the stage with a copy of an object at the end. The copy has its own uid and name, and stands beside the original. It loses
+/// its pose, and then its attachment, when the game has no room for them.
+pub fn Stage.duplicate(stage: Stage, index: u64, offset: f64) -> Stage fails { dolly_camera.CameraError } {
+    // Find room for it.
+    if index >= stage.objects.len() { fail refused(CHOOSE_OBJECT) }
+    check_object_room(stage.objects)?
+    if !(0.0 <= offset && offset <= POSITION_LIMIT) { fail refused("Duplicate offset is invalid") }
+    if stage.objects[index].kind() == .Plume { check_plume_room(stage.objects)? }
+
+    // Copy it.
+    let next = stage.clone()
+    next.objects = with_uids(stage.objects)
+    let copy = next.objects[index].clone()
+    copy.uid = next.next_uid()
+    copy.name = next_name(copy.name)
+    let x = copy.position[0] + offset
+    if x.abs() <= POSITION_LIMIT { copy.position[0] = x }
+
+    // Drop what the game has no room for.
+    let rows = rig_rows_of(next.objects)
+    if rows + copy.rig_rows() > MAX_RIG_ROWS {
+        copy.pose = RigPose {}
+        if rows + copy.rig_rows() > MAX_RIG_ROWS { copy.attachment = .None }
+    }
+    next.objects.push(move copy)
+    checked(move next)?
+}
+
+/// next_name returns the name for a copy: it counts up the number at the end, or adds a 2. It keeps zeros in front of the number.
+pub fn next_name(name: str) -> str {
+    // Find the number.
+    if name == "" { return "" }
+    let start = name.len()
+    while start > 0 && name.byte(start - 1) >= '0' && name.byte(start - 1) <= '9' { start -= 1 }
+    if start == name.len() { return first_characters("$name 2", NAME_MAX) }
+
+    // Turn the nines at the end into zeros, and count up the digit before them.
+    let end = name.len()
+    while end > start && name.byte(end - 1) == '9' { end -= 1 }
+    let zeros = std.text.repeat("0", name.len() - end)
+    if end == start { return first_characters("${name[0..start]}1$zeros", NAME_MAX) }
+    let digit = (name.byte(end - 1) - '0').to_u64() + 1
+    first_characters("${name[0..end - 1]}$digit$zeros", NAME_MAX)
+}

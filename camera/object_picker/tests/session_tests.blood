@@ -1,0 +1,278 @@
+namespace dolly_camera.object_picker
+
+/// PickerStep is an edit of the tables.
+@derive(Eq)
+priv struct PickerStep {
+    /// op names the edit. "new" starts a new session.
+    op: str,
+    /// at is mostly the object to edit.
+    at: u64,
+    /// to is mostly the other object or a choice.
+    to: u64,
+    /// text is a name or a bone.
+    text: str = "",
+    /// n are the numbers: mostly a place, angles and a scale.
+    n: [f64; 7] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0],
+    /// want is the stage or the message afterwards, cut into pieces.
+    want: Vec<str> = [],
+}
+
+/// test_name returns the name of a model of the tables.
+priv fn test_name(model: str) -> str {
+    for (known, name) in MODEL_NAMES { if known == model { return name.clone() } }
+    "?"
+}
+
+/// LIGHT_TYPES lists the light types with their names.
+priv const LIGHT_TYPES: [(LightType, str); 5] = [
+    (.Omni, "omni"), (.Spot, "spot"), (.Directional, "directional"), (.Ortho, "ortho"), (.Barn, "barn"),
+]
+
+/// placement_of reads a placement from a step.
+priv fn placement_of(step: PickerStep) -> Placement {
+    let n = step.n
+    Placement { position: [n[0], n[1], n[2]], angles: [n[3], n[4], n[5]], scale: n[6] }
+}
+
+/// options_of reads the options of a new object from a step.
+priv fn options_of(step: PickerStep) -> PlaceOptions {
+    let chosen = placement_of(step)
+    PlaceOptions { name: step.text.clone(), angles: .Some(chosen.angles), scale: chosen.scale }
+}
+
+/// change_of reads a new setting from a step.
+priv fn change_of(step: PickerStep) -> ObjectChange {
+    let value = step.n[0]
+    let is_on = value != 0.0
+    match step.to {
+        0 => .Name(step.text.clone()),
+        1 => .Color([value, step.n[1], step.n[2]]),
+        2 => .Intensity(value),
+        3 => .Radius(value),
+        4 => .InnerCone(value),
+        5 => .OuterCone(value),
+        6 => .CastsShadows(is_on),
+        7 => .InPlayerMatte(is_on),
+        8 => .Visible(is_on),
+        9 => .Type(LIGHT_TYPES[value.to_u64()].0),
+        10 => .Softness(value),
+        11 => .SoftY(if step.n[1] != 0.0 { .None } else { .Some(value) }),
+        12 => .LuminaireScale(value),
+        13 => .LightsFog(is_on),
+        14 => .FollowsCamera(is_on),
+        15 => .NaturalFalloff(is_on),
+        _ => .FogHeightFalloff(value),
+    }
+}
+
+/// preset_of returns the settings of a preset of the tables: four plumes, four fog volumes and one that does not exist.
+priv fn preset_of(at: u64) -> Vec<ObjectChange> fails { dolly_camera.CameraError } {
+    if at < 4 { plume_preset_changes(PLUME_PRESETS[at].0)? } else if at < 8 { fog_preset_changes(FOG_PRESETS[at - 4].0)? } else { fog_preset_changes("x")? }
+}
+
+/// kept returns an edit that leaves the timeline alone.
+priv fn kept(move stage: Stage) -> StageEdit { StageEdit { stage: move stage, timeline: .Keep } }
+
+/// is_setup reports whether a step only prepares the stage. The tables have no timeline for it.
+priv fn is_setup(op: str) -> bool { ["camera", "pose", "lane", "zero", "high", "fill"].any({ known => known == op }) }
+
+/// prepare changes the stage without the picker, for the edits after it.
+priv fn prepare(stage: Stage, step: PickerStep) -> Stage fails { dolly_camera.CameraError } {
+    let next = stage.clone()
+    match step.op {
+        "camera" => {
+            next.look_at = step.at.to_u32()
+            next.focus = step.to.to_u32()
+        },
+        "pose" => { next.objects[step.at].pose = RigPose { body: "{}", rows: step.n[0].to_u64(), look_at: step.to.to_u32() } },
+        "lane" => { next.lane = if step.to == 0 { .None } else { .Some(uid_lane(step.at.to_i64(), step.to)?) } },
+        "zero" => {
+            for object in mut next.objects {
+                object.uid = 0
+                object.attachment = .None
+                object.pose.look_at = 0
+            }
+        },
+        "high" => { next.objects[step.at].uid = step.to.to_u32() },
+        _ => { for at in 0..step.to { next = next.place(LIBRARY[step.at].0, [at.to_f64(), 0.0, 0.0], PlaceOptions {})? } },
+    }
+    next
+}
+
+/// replay_step does an edit of the tables.
+priv fn replay_step(stage: Stage, step: PickerStep) -> StageEdit fails { dolly_camera.CameraError } {
+    // Read the numbers.
+    if is_setup(step.op) { return kept(prepare(stage, step)?) }
+    let (chosen, options) = (placement_of(step), options_of(step))
+    let place = chosen.position
+
+    // Do the edit.
+    match step.op {
+        "place" => kept(stage.place(LIBRARY[step.at].0, place, options)?),
+        "stock" => kept(stage.place_stock_prop(MODEL_NAMES[step.at].0, place, options, test_name)?),
+        "light" => {
+            let changes: Vec<ObjectChange> = [.Intensity(step.n[3]), .Radius(step.n[4])]
+            kept(stage.place_light(LIGHT_TYPES[step.at].0, place, PlaceOptions { name: step.text.clone() }, changes)?)
+        },
+        "plume" => {
+            if step.to == 0 { options.angles = .None }
+            kept(stage.place_plume(place, options)?)
+        },
+        "fog" => {
+            let fog = FOG_PRESETS[step.at].1
+            if step.n[3] != 0.0 { fog.half_extents[0] = step.n[3] }
+            kept(stage.place_fog_volume(place, fog, PlaceOptions { name: step.text.clone(), scale: chosen.scale })?)
+        },
+        "preset" => kept(stage.with_changes(step.at, preset_of(step.to)?)?),
+        "dup" => kept(stage.duplicate(step.at, step.n[0])?),
+        "remove" => stage.without(step.at)?,
+        "clear" => stage.cleared(),
+        "move" => kept(stage.with_transform(step.at, TransformChange {
+            position: if step.to & 1 != 0 { .Some(place) } else { .None }, angles: if step.to & 2 != 0 { .Some(chosen.angles) } else { .None },
+            scale: if step.to & 4 != 0 { .Some(chosen.scale) } else { .None },
+        })?),
+        "aim" => kept(stage.aim_from_camera(step.at, place, chosen.angles)?),
+        "attach" => stage.attach(step.at, step.to, step.text, chosen)?,
+        "detach" => stage.detach(step.at, chosen)?,
+        "hero" => stage.toggle_hero_prop(step.at, step.to, test_name)?.edit,
+        "change" => kept(stage.with_changes(step.at, [change_of(step)])?),
+        _ => fail refused("unknown step ${step.op}"),
+    }
+}
+
+/// brief_text writes the uids of an object and the rows of its pose like the tables.
+priv fn brief_text(object: PlacedObject) -> str {
+    let look = object.pose.look_at
+    let rows = object.pose.rows + (if look != 0 { 1 } else { 0 })
+    let holder = if object.holder() != 0 { ">${object.holder()}" } else { "" }
+    "${object.uid}$holder${if look != 0 { "@$look" } else { "" }}${if rows > 0 { "#$rows" } else { "" }}"
+}
+
+/// full_text writes every other setting of an object like the tables.
+priv fn full_text(object: PlacedObject) -> str {
+    // Write the numbers.
+    let numbers: Vec<f64> = [
+        object.position[0], object.position[1], object.position[2], object.angles[0], object.angles[1], object.angles[2], object.scale, object.color[0],
+        object.color[1], object.color[2], object.intensity, object.radius, object.inner_cone, object.outer_cone, object.softness, object.soft_y ?? -1.0,
+        object.luminaire_scale, object.fog_height_falloff,
+    ]
+    let written: Vec<str> = [dolly_camera.format_significant(number, 9) for number in numbers]
+    let settings: Vec<bool> = [
+        object.casts_shadows, object.is_in_player_matte, object.is_visible, object.lights_fog, object.follows_camera, object.has_natural_falloff,
+    ]
+    let flags: Vec<str> = [if is_on { "1" } else { "0" } for is_on in settings]
+
+    // Write the names.
+    let (id, light) = (library_id(object.library), light_id(object.light_type))
+    let target = if object.attachment is .Some(held) { held.target.clone() } else { "" }
+    "$id|${object.name}|${object.model}|$light|${std.text.join(written, " ")}|${std.text.join(flags, "")}|$target"
+}
+
+/// library_id returns the name of a library entry in the shot file.
+priv fn library_id(object: LibraryObject) -> str {
+    for (entry, id, _) in LIBRARY { if entry == object { return id.clone() } }
+    "?"
+}
+
+/// light_id returns the name of a light type.
+priv fn light_id(light_type: LightType) -> str {
+    for (known, name) in LIGHT_TYPES { if known == light_type { return name.clone() } }
+    "?"
+}
+
+/// kept_uids writes the uids that keep their move keys, or their poses, after an edit. Every object had a key before it.
+priv fn kept_uids(before: Stage, edit: StageEdit, is_move: bool) -> str {
+    let uids: Vec<u32> = [uid for (uid, is_character) in before.timeline_objects() if is_move || is_character]
+    uids.sort()
+    let seen: Vec<str> = []
+    for at in 0..uids.len() {
+        if (at == 0 || uids[at] != uids[at - 1]) && edit.timeline.is_kept(edit.stage, uids[at], is_move) { seen.push("${uids[at]}") }
+    }
+    std.text.join(seen, " ")
+}
+
+/// edit_text writes the stage after a step like the tables.
+priv fn edit_text(before: Stage, edit: StageEdit, step: PickerStep) -> str {
+    // Write the uids.
+    let objects = edit.stage.objects
+    let briefs: Vec<str> = [brief_text(object) for object in objects]
+    let out = "${std.text.join(briefs, " ")};${edit.stage.look_at} ${edit.stage.focus}"
+
+    // Write the object of the step and the last one.
+    let is_choice = ["place", "stock", "light", "fog", "camera", "fill", "lane"].any({ known => known == step.op })
+    let at: u64 = if is_choice { 0 } else { step.at }
+    if at < objects.len() { out = "$out\n${full_text(objects[at])}" }
+    if objects.len() > 0 { out = "$out\n${full_text(objects[objects.len() - 1])}" }
+    if is_setup(step.op) { out } else { "$out\n;m${kept_uids(before, edit, true)};p${kept_uids(before, edit, false)}" }
+}
+
+/// replay_sessions does the edits of each fourth session of a table, from the given one, and compares the stage after each edit.
+/// Each test replays only a part of a table, because the VM engine limits the memory of a test.
+priv fn replay_sessions(steps: [PickerStep], part: u64) {
+    let (stage, sessions) = (Stage {}, 0u64)
+    for step in steps {
+        if step.op == "new" {
+            stage = Stage {}
+            sessions += 1
+        }
+        if step.op == "new" || sessions % 4 != part { continue }
+        let want = std.text.join(step.want, "")
+        try {
+            let edit = replay_step(stage, step)?
+            assert edit_text(stage, edit, step) == want
+            stage = edit.stage.clone()
+        } catch { dolly_camera.CameraError { message } => { assert "! $message" == want } }
+    }
+}
+
+test "random edits match the Python app, part 1" { replay_sessions(SESSIONS, 0) }
+
+test "random edits match the Python app, part 2" { replay_sessions(SESSIONS, 1) }
+
+test "random edits match the Python app, part 3" { replay_sessions(SESSIONS, 2) }
+
+test "random edits match the Python app, part 4" { replay_sessions(SESSIONS, 3) }
+
+test "edits at the limits and in chains of objects match the Python app, part 1" { replay_sessions(MORE_SESSIONS, 0) }
+
+test "edits at the limits and in chains of objects match the Python app, part 2" { replay_sessions(MORE_SESSIONS, 1) }
+
+test "edits at the limits and in chains of objects match the Python app, part 3" { replay_sessions(MORE_SESSIONS, 2) }
+
+test "edits at the limits and in chains of objects match the Python app, part 4" { replay_sessions(MORE_SESSIONS, 3) }
+
+test "the rules for names, models and bones match the Python app" {
+    for (name, copy) in NAME_ROWS { assert next_name(name) == copy }
+    for (model, is_character, holds_bomb, is_bomb) in MODEL_ROWS {
+        assert is_character_model(model) == is_character
+        assert can_hold(model, 1) == holds_bomb && is_prop_model(1, model) == is_bomb
+    }
+    for (target, is_valid) in TARGET_ROWS { assert is_attach_target(target) == is_valid }
+}
+
+test "the library and the hero props are those of the Python app" {
+    let kinds: [(ObjectKind, str); 4] = [(.Prop, "prop"), (.Light, "light"), (.Plume, "plume"), (.FogVolume, "fog_volume")]
+    assert LIBRARY.len() == LIBRARY_ROWS.len() && HERO_PROPS.len() == PROP_ROWS.len()
+    for at in 0..LIBRARY.len() {
+        let (id, label, kind, light) = LIBRARY_ROWS[at]
+        let object = LIBRARY[at].0
+        assert find_library_object(id) == .Some(object) && object.label() == label && light_id(object.light_type()) == light
+        for (known, name) in kinds { assert (object.kind() == known) == (name == kind) }
+    }
+    for at in 0..HERO_PROPS.len() {
+        let (label, model, point, position) = PROP_ROWS[at]
+        let prop = HERO_PROPS[at]
+        assert prop.label == label && prop.model == model && prop.point == point && prop.position == position
+    }
+    assert find_library_object("lamp").is_none()
+}
+
+test "the focus view matches the Python app" {
+    for row in FOCUS_ROWS {
+        let object = PlacedObject { position: [row[0], row[1], row[2]], angles: [0.0, row[3], 0.0] }
+        let view = object.focus_view(row[4])?
+        let got = [view.position.x, view.position.y, view.position.z, view.angles.pitch, view.angles.yaw, view.angles.roll]
+        let want = [row[5], row[6], row[7], row[8], row[9], 0.0]
+        for at in 0..6 { assert (got[at] - want[at]).abs() <= 1e-9 }
+    }
+}
