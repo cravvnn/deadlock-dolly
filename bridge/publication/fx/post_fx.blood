@@ -21,6 +21,30 @@ pub const POST_FX_FLAG_MASK: u32 = 127
 /// LUT_FILE_BYTES is the exclusive byte length limit for custom .cube basenames.
 pub const LUT_FILE_BYTES: u64 = 64
 
+/// OPTICS_WIRE_MAGIC identifies the DLYPFX03 Post-FX optics wire block.
+pub const OPTICS_WIRE_MAGIC: str = "DLYPFX03"
+
+/// OPTICS_WIRE_ABI is the supported DLYPFX03 ABI version.
+pub const OPTICS_WIRE_ABI: u32 = 1
+
+/// OPTICS_WIRE_OFFSET is the shared-memory byte offset of DLYPFX03 (2314240 + 13088).
+pub const OPTICS_WIRE_OFFSET: u64 = 2327328
+
+/// OPTICS_WIRE_SIZE is the packed byte size of DLYPFX03 (<8s4I26f = 128 bytes).
+pub const OPTICS_WIRE_SIZE: u64 = 128
+
+/// OPTICS_FLAG_MOUSTACHE enables k1/k2 moustache lens distortion.
+pub const OPTICS_FLAG_MOUSTACHE: u32 = 1
+
+/// OPTICS_FLAG_GLASS_EDGE enables glass-edge chromatic aberration, softness, rim, and ring.
+pub const OPTICS_FLAG_GLASS_EDGE: u32 = 2
+
+/// OPTICS_FLAG_STILL_WARP preserves lens warp on high-res color stills.
+pub const OPTICS_FLAG_STILL_WARP: u32 = 4
+
+/// OPTICS_FLAG_MASK masks all three DLYPFX03 flag bits.
+pub const OPTICS_FLAG_MASK: u32 = 7
+
 /// POST_FX_WARP_MODES lists supported lens warp modes in wire order.
 pub const POST_FX_WARP_MODES: [str; 3] = ["off", "fisheye", "panini"]
 
@@ -147,11 +171,39 @@ pub struct PostFx {
     pub vignette_amount: f64 = 0.4,
     /// vignette_softness controls vignette feathering in [0.2, 1.0].
     pub vignette_softness: f64 = 0.65,
+    /// moustache_enabled toggles k1/k2 moustache lens warp.
+    pub moustache_enabled: bool = false,
+    /// warp_k1 controls quadratic radial distortion in [-0.35, 0.35].
+    pub warp_k1: f64 = 0.0,
+    /// warp_k2 controls quartic radial distortion in [-0.25, 0.25].
+    pub warp_k2: f64 = 0.0,
+    /// glass_edge_enabled toggles glass-edge optical effects.
+    pub glass_edge_enabled: bool = false,
+    /// edge_ca controls peripheral chromatic aberration in [0.0, 1.0].
+    pub edge_ca: f64 = 0.0,
+    /// edge_softness controls peripheral focus falloff in [0.0, 1.0].
+    pub edge_softness: f64 = 0.0,
+    /// glass_rim controls bright inner glass rim in [0.0, 1.0].
+    pub glass_rim: f64 = 0.0,
+    /// barrel_ring controls barrel ring highlight in [0.0, 1.0].
+    pub barrel_ring: f64 = 0.0,
+    /// still_warp keeps lens warp enabled during high-res color stills.
+    pub still_warp: bool = true,
 }
 
-/// any_active reports whether any Post-FX pass or lens warp is turned on.
+/// optics_is_default reports whether all DLYPFX03 optics fields match defaults.
+pub fn PostFx.optics_is_default(pfx: PostFx) -> bool {
+    !pfx.moustache_enabled && pfx.warp_k1 == 0.0 && pfx.warp_k2 == 0.0
+        && !pfx.glass_edge_enabled && pfx.edge_ca == 0.0 && pfx.edge_softness == 0.0
+        && pfx.glass_rim == 0.0 && pfx.barrel_ring == 0.0 && pfx.still_warp
+}
+
+/// any_active reports whether any Post-FX pass, lens warp, or glass-edge optics is active.
 pub fn PostFx.any_active(pfx: PostFx) -> bool {
-    pfx.lut_enabled || pfx.halation_enabled || pfx.flare_enabled || pfx.grain_enabled || pfx.vignette_enabled || pfx.warp_mode != "off"
+    let moustache_on = pfx.moustache_enabled && (std.f64.abs(pfx.warp_k1) > 1e-5 || std.f64.abs(pfx.warp_k2) > 1e-5)
+    let glass_on = pfx.glass_edge_enabled && (pfx.edge_ca > 1e-5 || pfx.edge_softness > 1e-5 || pfx.glass_rim > 1e-5 || pfx.barrel_ring > 1e-5)
+    pfx.lut_enabled || pfx.halation_enabled || pfx.flare_enabled || pfx.grain_enabled
+        || pfx.vignette_enabled || pfx.warp_mode != "off" || moustache_on || glass_on
 }
 
 /// flags packs the six Post-FX toggle bits into the DLYPFX01 bitmask.
@@ -193,6 +245,14 @@ pub fn PostFx.validate(pfx: PostFx) fails { PostFxError } {
     check_range(pfx.grain_size, 0.5, 3.0, "grain size")?
     check_range(pfx.vignette_amount, 0.0, 1.0, "vignette amount")?
     check_range(pfx.vignette_softness, 0.2, 1.0, "vignette softness")?
+
+    // Check DLYPFX03 moustache warp and glass-edge optics ranges.
+    check_range(pfx.warp_k1, -0.35, 0.35, "warp k1")?
+    check_range(pfx.warp_k2, -0.25, 0.25, "warp k2")?
+    check_range(pfx.edge_ca, 0.0, 1.0, "edge ca")?
+    check_range(pfx.edge_softness, 0.0, 1.0, "edge softness")?
+    check_range(pfx.glass_rim, 0.0, 1.0, "glass rim")?
+    check_range(pfx.barrel_ring, 0.0, 1.0, "barrel ring")?
 
     // Check preset, warp mode, and optional LUT filename.
     if preset_index(pfx.lut_preset).is_none() { fail post_fx_error("Choose a Post-FX LUT preset from the list") }
@@ -286,6 +346,91 @@ pub fn unpack_post_fx_wire(data: [u8]) -> (PostFx, bool) fails { PostFxError } {
     (pfx, (flags & POST_FX_FLAG_WARP_HOLD) != 0)
 }
 
+/// pack_optics_wire encodes the DLYPFX03 moustache and glass-edge optics block (128 bytes).
+pub fn PostFx.pack_optics_wire(pfx: PostFx, sequence: u32 = 0) -> Vec<u8> fails { PostFxError } {
+    // Validate ranges and pack the three optics flag bits.
+    pfx.validate()?
+    let buf = dolly_bridge.publication.wire.zeros(OPTICS_WIRE_SIZE)
+    let flags: u32 = (if pfx.moustache_enabled { OPTICS_FLAG_MOUSTACHE } else { 0 })
+        | (if pfx.glass_edge_enabled { OPTICS_FLAG_GLASS_EDGE } else { 0 })
+        | (if pfx.still_warp { OPTICS_FLAG_STILL_WARP } else { 0 })
+
+    // Write header fields and the six active optics floats.
+    dolly_bridge.publication.wire.put_magic(mut buf, 0, OPTICS_WIRE_MAGIC)
+    dolly_bridge.publication.wire.put_u32_le(mut buf, 8, sequence)
+    dolly_bridge.publication.wire.put_u32_le(mut buf, 12, OPTICS_WIRE_ABI)
+    dolly_bridge.publication.wire.put_u32_le(mut buf, 16, flags)
+    dolly_bridge.publication.wire.put_u32_le(mut buf, 20, 0)
+
+    // Write the six active optics floats leaving the twenty tail floats zero.
+    let vals: [f64; 6] = [pfx.warp_k1, pfx.warp_k2, pfx.edge_ca, pfx.edge_softness, pfx.glass_rim, pfx.barrel_ring]
+    for i in 0..6 { dolly_bridge.publication.wire.put_f32_le(mut buf, 24 + i * 4, vals[i]) }
+    buf
+}
+
+/// PostFxOptics holds decoded DLYPFX03 moustache warp and glass-edge optics fields.
+@derive(Copy, Eq)
+pub struct PostFxOptics {
+    /// moustache_enabled reports OPTICS_FLAG_MOUSTACHE.
+    pub moustache_enabled: bool,
+    /// glass_edge_enabled reports OPTICS_FLAG_GLASS_EDGE.
+    pub glass_edge_enabled: bool,
+    /// still_warp reports OPTICS_FLAG_STILL_WARP.
+    pub still_warp: bool,
+    /// warp_k1 is quadratic radial distortion clamped to [-0.35, 0.35].
+    pub warp_k1: f64,
+    /// warp_k2 is quartic radial distortion clamped to [-0.25, 0.25].
+    pub warp_k2: f64,
+    /// edge_ca is peripheral chromatic aberration clamped to [0.0, 1.0].
+    pub edge_ca: f64,
+    /// edge_softness is peripheral blur falloff clamped to [0.0, 1.0].
+    pub edge_softness: f64,
+    /// glass_rim is glass rim intensity clamped to [0.0, 1.0].
+    pub glass_rim: f64,
+    /// barrel_ring is barrel ring highlight clamped to [0.0, 1.0].
+    pub barrel_ring: f64,
+}
+
+/// unpack_post_fx_optics_wire decodes and validates a 128-byte DLYPFX03 block.
+pub fn unpack_post_fx_optics_wire(data: [u8]) -> PostFxOptics fails { PostFxError } {
+    // Read header words and verify magic, ABI, reserved field, and flags.
+    if data.len() < OPTICS_WIRE_SIZE { fail post_fx_error("Post-FX optics block is truncated") }
+    let magic = dolly_bridge.publication.wire.read_magic(data, 0, 8)
+    let abi = dolly_bridge.publication.wire.get_u32_le(data, 12)
+    let flags = dolly_bridge.publication.wire.get_u32_le(data, 16)
+    let reserved = dolly_bridge.publication.wire.get_u32_le(data, 20)
+    if magic != OPTICS_WIRE_MAGIC || abi != OPTICS_WIRE_ABI || reserved != 0 {
+        fail post_fx_error("Not a Post-FX optics block")
+    }
+    if (flags & ~OPTICS_FLAG_MASK) != 0 { fail post_fx_error("Post-FX optics block holds an unknown flag") }
+
+    // Validate the six active floats and verify all twenty padding floats are zero.
+    let vals: [f64; 6] = [0.0; 6]
+    for i in 0..6 {
+        let v = dolly_bridge.publication.wire.get_f32_le(data, 24 + i * 4)
+        if !std.f64.is_finite(v) { fail post_fx_error("Post-FX optics block holds an invalid float or non-zero padding") }
+        vals[i] = round6(v)
+    }
+    for i in 0..20 {
+        if dolly_bridge.publication.wire.get_f32_le(data, 48 + i * 4) != 0.0 {
+            fail post_fx_error("Post-FX optics block holds an invalid float or non-zero padding")
+        }
+    }
+
+    // Return clamped optics settings matching post_fx::decode_optics.
+    PostFxOptics {
+        moustache_enabled: (flags & OPTICS_FLAG_MOUSTACHE) != 0,
+        glass_edge_enabled: (flags & OPTICS_FLAG_GLASS_EDGE) != 0,
+        still_warp: (flags & OPTICS_FLAG_STILL_WARP) != 0,
+        warp_k1: dolly_common.clamp_f64(vals[0], -0.35, 0.35),
+        warp_k2: dolly_common.clamp_f64(vals[1], -0.25, 0.25),
+        edge_ca: dolly_common.clamp_f64(vals[2], 0.0, 1.0),
+        edge_softness: dolly_common.clamp_f64(vals[3], 0.0, 1.0),
+        glass_rim: dolly_common.clamp_f64(vals[4], 0.0, 1.0),
+        barrel_ring: dolly_common.clamp_f64(vals[5], 0.0, 1.0),
+    }
+}
+
 /// post_fx_summary builds a short comma-separated label of active Post-FX features.
 pub fn post_fx_summary(pfx: PostFx) -> str {
     // Collect labels for each enabled Post-FX pass.
@@ -293,7 +438,16 @@ pub fn post_fx_summary(pfx: PostFx) -> str {
     if pfx.lut_enabled { parts.push("LUT (${pfx.lut_preset})") }
     if pfx.halation_enabled { parts.push("Halation") }
     if pfx.flare_enabled { parts.push("Flare") }
-    if pfx.warp_mode != "off" { parts.push("Warp (${pfx.warp_mode})") }
+
+    // Append lens warp, glass-edge, grain, and vignette labels.
+    if pfx.warp_mode != "off" {
+        parts.push("Warp (${pfx.warp_mode})")
+    } else if pfx.moustache_enabled && (std.f64.abs(pfx.warp_k1) > 1e-5 || std.f64.abs(pfx.warp_k2) > 1e-5) {
+        parts.push("Moustache")
+    }
+    if pfx.glass_edge_enabled && (pfx.edge_ca > 1e-5 || pfx.edge_softness > 1e-5 || pfx.glass_rim > 1e-5 || pfx.barrel_ring > 1e-5) {
+        parts.push("Glass edge")
+    }
     if pfx.grain_enabled { parts.push("Grain") }
     if pfx.vignette_enabled { parts.push("Vignette") }
     if parts.is_empty() { "Off" } else { std.text.join(parts, ", ") }

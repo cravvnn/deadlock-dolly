@@ -32,6 +32,46 @@ pub fn attach_point_id(name: str) -> Option<u32> {
     }
 }
 
+/// ATTACH_FLAG_DEAD_EYES_HOLD holds the camera on death.
+pub const ATTACH_FLAG_DEAD_EYES_HOLD: u32 = 32
+
+/// ATTACH_FLAG_DEAD_EYES_RAGDOLL follows the hero ragdoll on death.
+pub const ATTACH_FLAG_DEAD_EYES_RAGDOLL: u32 = 64
+
+/// ATTACH_FLAG_ORIENTATION_FREE leaves camera rotation free during attach.
+pub const ATTACH_FLAG_ORIENTATION_FREE: u32 = 128
+
+/// ATTACH_VERSION_DEAD_EYES is the DLYATT01 version required for dead-eyes or free-aim flags.
+pub const ATTACH_VERSION_DEAD_EYES: u32 = 5
+
+/// attach_segment_flags packs DLYATT01 attach segment flags including v0.9.23 dead-eyes bits.
+pub fn attach_segment_flags(
+    hide_body: bool,
+    clearance_auto: bool,
+    orientation_mode: str,
+    lock_vertical_aim: bool,
+    dead_eyes_mode: str,
+) -> u32 {
+    1
+        | (if hide_body { 2 } else { 0 })
+        | (if clearance_auto { 4 } else { 0 })
+        | (if orientation_mode == "rigid" { 8 } else { 0 })
+        | (if lock_vertical_aim { 16 } else { 0 })
+        | (if dead_eyes_mode == "hold" { ATTACH_FLAG_DEAD_EYES_HOLD } else { 0 })
+        | (if dead_eyes_mode == "ragdoll" { ATTACH_FLAG_DEAD_EYES_RAGDOLL } else { 0 })
+        | (if orientation_mode == "free" { ATTACH_FLAG_ORIENTATION_FREE } else { 0 })
+}
+
+/// attach_segment_version selects the minimum DLYATT01 segment format version for flags.
+pub fn attach_segment_version(any_dead_eyes: bool, any_extended: bool, any_blended: bool, any_bones: bool) -> u32 {
+    // Return the lowest segment ABI version covering the active features.
+    if any_dead_eyes { return ATTACH_VERSION_DEAD_EYES }
+    if any_extended { return 4 }
+    if any_blended { return 3 }
+    if any_bones { return 2 }
+    1
+}
+
 /// EffectCatalogEntry summarizes one supported native frame-synchronized effect command.
 @derive(Eq)
 pub struct EffectCatalogEntry {

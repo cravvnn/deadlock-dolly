@@ -1,0 +1,209 @@
+namespace dolly_bridge.publication.wire
+
+/// AOV_MAGIC identifies the DLYAOV01 Cinema HDR AOV command block.
+pub const AOV_MAGIC: str = "DLYAOV01"
+
+/// AOV_ABI is the supported DLYAOV01 ABI version.
+pub const AOV_ABI: u32 = 1
+
+/// AOV_COMMAND_SIZE is the packed byte length of DLYAOV01 (<8s6If8I952s = 1024 bytes).
+pub const AOV_COMMAND_SIZE: u64 = 1024
+
+/// AOV_OFFSET is the DLYAOV01 byte offset inside the media mapping.
+pub const AOV_OFFSET: u64 = 6192
+
+/// AOV_STATUS_OFFSET is the DLYAOS01 byte offset inside the media mapping.
+pub const AOV_STATUS_OFFSET: u64 = 10624
+
+/// AOV_BEAUTY_HDR selects the beauty HDR plate.
+pub const AOV_BEAUTY_HDR: u32 = 1
+
+/// AOV_PLAYERS_HDR selects the players HDR plate.
+pub const AOV_PLAYERS_HDR: u32 = 2
+
+/// AOV_NORMAL_WS selects the world-space normal plate.
+pub const AOV_NORMAL_WS: u32 = 4
+
+/// AOV_NORMAL_DEPTH selects the depth-derived geometric normal plate.
+pub const AOV_NORMAL_DEPTH: u32 = 8
+
+/// AOV_EMISSION selects the emission HDR plate.
+pub const AOV_EMISSION: u32 = 16
+
+/// AOV_SHADOWS selects the shadows HDR plate.
+pub const AOV_SHADOWS: u32 = 32
+
+/// AOV_DEPTH_EXR_ZIP selects zipped depth EXR output.
+pub const AOV_DEPTH_EXR_ZIP: u32 = 64
+
+/// AOV_MULTIPART packs AOV layers into multipart EXRs.
+pub const AOV_MULTIPART: u32 = 128
+
+/// AOV_CRYPTO_HERO enables the Cryptomatte hero ID plate.
+pub const AOV_CRYPTO_HERO: u32 = 256
+
+/// AOV_CRYPTO_OBJECT enables the Cryptomatte object ID plate.
+pub const AOV_CRYPTO_OBJECT: u32 = 512
+
+/// AOV_CRYPTO_MATERIAL enables the Cryptomatte material ID plate.
+pub const AOV_CRYPTO_MATERIAL: u32 = 1024
+
+/// AOV_CRYPTO_ANY masks all three Cryptomatte ID plates.
+pub const AOV_CRYPTO_ANY: u32 = 1792
+
+/// AOV_MASK_ALL masks all eleven DLYAOV01 plate bits.
+pub const AOV_MASK_ALL: u32 = 0x7FF
+
+/// AOV_FLAG_REQUIRE_HDR_PROOF requires HDR tap verification before capture.
+pub const AOV_FLAG_REQUIRE_HDR_PROOF: u32 = 1
+
+/// AOV_FLAG_WRITE_EXPOSURE_META embeds exposure metadata in EXR headers.
+pub const AOV_FLAG_WRITE_EXPOSURE_META: u32 = 2
+
+/// AOV_FLAG_TILED_EXR writes tiled EXR files.
+pub const AOV_FLAG_TILED_EXR: u32 = 4
+
+/// AOV_FLAG_DECODE_NORMAL_WS decodes world-space normals.
+pub const AOV_FLAG_DECODE_NORMAL_WS: u32 = 8
+
+/// AOV_FLAG_PROBE_ONLY probes HDR taps without writing plates.
+pub const AOV_FLAG_PROBE_ONLY: u32 = 16
+
+/// AOV_FLAG_LINEAR_SHUTTER accumulates motion blur in linear HDR space.
+pub const AOV_FLAG_LINEAR_SHUTTER: u32 = 32
+
+/// AOV_FLAG_CENTERED_SHUTTER centers shutter samples on the frame timestamp.
+pub const AOV_FLAG_CENTERED_SHUTTER: u32 = 64
+
+/// AOV_FLAG_PRE_TONEMAP_POST_FX runs post-FX prior to the display transform.
+pub const AOV_FLAG_PRE_TONEMAP_POST_FX: u32 = 128
+
+/// AOV_FLAGS_ALL masks all eight DLYAOV01 command flag bits.
+pub const AOV_FLAGS_ALL: u32 = 0xFF
+
+/// AOV_TAP_MODES lists supported HDR tap selection modes in wire order.
+pub const AOV_TAP_MODES: [str; 3] = ["auto", "tap_a", "tap_b"]
+
+/// AOV_COMPRESSIONS lists supported EXR compression modes in wire order.
+pub const AOV_COMPRESSIONS: [str; 4] = ["none", "zip", "zips", "piz"]
+
+/// AOV_SHUTTER_PROFILES lists supported motion blur weight profiles in wire order.
+pub const AOV_SHUTTER_PROFILES: [str; 3] = ["box", "trapezoid", "bell"]
+
+/// AOV_ODT_MODES lists supported output display transforms in wire order.
+pub const AOV_ODT_MODES: [str; 4] = ["deadlock", "agx", "aces", "custom_lut"]
+
+/// AOV_LUT_SHAPERS lists supported LUT shaper curves in wire order.
+pub const AOV_LUT_SHAPERS: [str; 3] = ["srgb", "agx_log", "acescct"]
+
+/// AovCommand holds validated DLYAOV01 Cinema HDR AOV command parameters.
+@derive(Eq)
+pub struct AovCommand {
+    /// sequence is the even seqlock sequence number (> 0).
+    pub sequence: u32,
+    /// aov_mask selects plates from AOV_MASK_ALL.
+    pub aov_mask: u32 = 0,
+    /// flags selects options from AOV_FLAGS_ALL.
+    pub flags: u32 = AOV_FLAG_REQUIRE_HDR_PROOF,
+    /// tap_mode selects "auto", "tap_a", or "tap_b".
+    pub tap_mode: str = "auto",
+    /// compression selects "none", "zip", "zips", or "piz".
+    pub compression: str = "zip",
+    /// exposure_scale multiplies linear HDR samples (>= 0).
+    pub exposure_scale: f64 = 0.0,
+    /// tile_size is 0 (scanline) or one of 32, 64, 128, 256.
+    pub tile_size: u32 = 0,
+    /// shutter_profile codes 0 box, 1 triangle, or 2 gaussian.
+    pub shutter_profile: u32 = 0,
+    /// odt_mode codes 0 deadlock, 1 agx, 2 aces, or 3 custom_lut.
+    pub odt_mode: u32 = 0,
+    /// lut_shaper codes 0 linear, 1 log2, or 2 aces_cct.
+    pub lut_shaper: u32 = 0,
+    /// crypto_ranks must be 0 or 6.
+    pub crypto_ranks: u32 = 0,
+    /// aov_dir is the destination directory path (<= 951 UTF-8 bytes).
+    pub aov_dir: str = "",
+}
+
+/// find_code returns the index of text inside choices, or none if absent.
+priv fn find_code(choices: [str], text: str) -> Option<u32> {
+    for i in 0..choices.len() {
+        if choices[i] == text { return .Some(i.to_u32()) }
+    }
+    .None
+}
+
+/// valid_tile_size checks that tile_size is 0, 32, 64, 128, or 256.
+priv fn valid_tile_size(tile_size: u32) -> bool {
+    tile_size == 0 || tile_size == 32 || tile_size == 64 || tile_size == 128 || tile_size == 256
+}
+
+/// pack_aov_command encodes a validated AovCommand into the 1024-byte DLYAOV01 block.
+pub fn pack_aov_command(cmd: AovCommand) -> Vec<u8> fails { WireError } {
+    // Validate sequence, masks, exposure, tile size, and enum codes.
+    if cmd.sequence == 0 || cmd.sequence > 0xFFFFFFFE || (cmd.sequence & 1) != 0 {
+        fail wire_error("Invalid AOV command sequence")
+    }
+    if (cmd.aov_mask & ~AOV_MASK_ALL) != 0 { fail wire_error("Unknown AOV mask bits") }
+    if (cmd.flags & ~AOV_FLAGS_ALL) != 0 { fail wire_error("Unknown AOV command flags") }
+    let .Some(tap_code) = find_code(AOV_TAP_MODES, cmd.tap_mode) else { fail wire_error("Unknown AOV tap mode") }
+    let .Some(comp_code) = find_code(AOV_COMPRESSIONS, cmd.compression) else { fail wire_error("Unknown AOV compression") }
+
+    // Validate v0.9.14+ shutter profile, ODT mode, LUT shaper, and Cryptomatte ranks.
+    if !std.f64.is_finite(cmd.exposure_scale) || cmd.exposure_scale < 0.0 {
+        fail wire_error("Exposure scale must be a non-negative finite number")
+    }
+    if !valid_tile_size(cmd.tile_size) { fail wire_error("EXR tile size must be 0, 32, 64, 128 or 256") }
+    if cmd.shutter_profile > 2 { fail wire_error("Unknown shutter profile") }
+    if cmd.odt_mode > 3 { fail wire_error("Unknown ODT mode") }
+    if cmd.lut_shaper > 2 { fail wire_error("Unknown LUT shaper") }
+    if cmd.crypto_ranks != 0 && cmd.crypto_ranks != 6 { fail wire_error("Cryptomatte ranks must be 0 or 6") }
+
+    // Check output path requirement and allocate the 1024-byte buffer.
+    let needs_dir = cmd.aov_mask != 0 && (cmd.flags & AOV_FLAG_PROBE_ONLY) == 0
+    if needs_dir && cmd.aov_dir.is_empty() { fail wire_error("AOV directory is required") }
+    if cmd.aov_dir.len() >= 952 { fail wire_error("AOV directory exceeds 951 bytes") }
+    let buf = zeros(AOV_COMMAND_SIZE)
+
+    // Write the 24-byte header magic, sequence, ABI, mask, and flags.
+    put_magic(mut buf, 0, AOV_MAGIC)
+    put_u32_le(mut buf, 8, cmd.sequence)
+    put_u32_le(mut buf, 12, AOV_ABI)
+    put_u32_le(mut buf, 16, cmd.aov_mask)
+    put_u32_le(mut buf, 20, cmd.flags)
+
+    // Write tap, compression, exposure, and tile size fields.
+    put_u32_le(mut buf, 24, tap_code)
+    put_u32_le(mut buf, 28, comp_code)
+    put_f32_le(mut buf, 32, cmd.exposure_scale)
+    put_u32_le(mut buf, 36, cmd.tile_size)
+
+    // Write shutter profile, ODT mode, LUT shaper, Cryptomatte ranks, and path slot.
+    put_u32_le(mut buf, 40, cmd.shutter_profile)
+    put_u32_le(mut buf, 44, cmd.odt_mode)
+    put_u32_le(mut buf, 48, cmd.lut_shaper)
+    put_u32_le(mut buf, 52, cmd.crypto_ranks)
+    put_fixed_str(mut buf, 72, 952, cmd.aov_dir)
+    buf
+}
+
+/// AovStatusExt carries the v0.9.23 extended status fields reported by DLYAOS01.
+@derive(Copy, Eq)
+pub struct AovStatusExt {
+    /// crypto_unique_ids counts unique Cryptomatte IDs written during export.
+    pub crypto_unique_ids: u32 = 0,
+    /// crypto_overflow reports whether Cryptomatte exceeded its ID table.
+    pub crypto_overflow: bool = false,
+    /// shutter_linear_active reports whether linear HDR shutter accumulation ran.
+    pub shutter_linear_active: bool = false,
+}
+
+/// unpack_aov_status_ext reads the three extended status words from DLYAOS01 tail offset.
+pub fn unpack_aov_status_ext(data: [u8], tail_offset: u64) -> AovStatusExt fails { WireError } {
+    if data.len() < tail_offset + 12 { fail wire_error("AOV status block is truncated") }
+    AovStatusExt {
+        crypto_unique_ids: get_u32_le(data, tail_offset),
+        crypto_overflow: get_u32_le(data, tail_offset + 4) != 0,
+        shutter_linear_active: get_u32_le(data, tail_offset + 8) != 0,
+    }
+}

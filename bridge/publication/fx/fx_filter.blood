@@ -57,6 +57,12 @@ pub const FX_ITEM_HIDDEN: u8 = 2
 /// FX_ITEM_SOLO marks the soloed effect row.
 pub const FX_ITEM_SOLO: u8 = 4
 
+/// FX_ITEM_ABILITY_SLOT_SHIFT locates the 3-bit Deadlock ability slot inside row flags.
+pub const FX_ITEM_ABILITY_SLOT_SHIFT: u8 = 3
+
+/// FX_ITEM_ABILITY_SLOT_MASK masks the 3-bit Deadlock ability slot inside row flags.
+pub const FX_ITEM_ABILITY_SLOT_MASK: u8 = 0x38
+
 /// MURMUR_SEED is the MurmurHash64B seed matching Source 2 particle resource IDs.
 priv const MURMUR_SEED: u64 = 0xEDABCDEF
 
@@ -401,13 +407,66 @@ pub struct FxItem {
     pub instances: u32 = 0,
     /// emitting marks actively emitting instances.
     pub emitting: bool = false,
+    /// ability_slot stores Deadlock signature ability slot 1..4, or 0 when unmapped.
+    pub ability_slot: u8 = 0,
+}
+
+/// is_slot_delim reports whether byte separates tokens inside a particle path.
+priv fn is_slot_delim(b: u8) -> bool { b == '/' || b == '_' || b == '-' }
+
+/// ability_slot_for infers Deadlock signature slot 1..4 from normalized ability effect paths.
+pub fn ability_slot_for(path: str) -> u8 {
+    // Only ability-prefixed particle paths map to signature slots 1..4.
+    let p = normalize_fx_path(path)
+    let prefixes: [str; 8] = [
+        "particles/abilities/", "particles/heroes/", "particles/items/", "particles/upgrades/",
+        "particles/modifiers/", "particles/status_fx/", "particles/dynamo/", "particles/familiar/",
+    ]
+    let ok = false
+    for pre in prefixes {
+        if p.starts_with(pre) { ok = true }
+    }
+    if !ok { return 0 }
+
+    // Ultimate keywords in the filename stem always map to slot 4.
+    let stem = match (try std.text.rfind(p, "/")).ok() {
+        .Some(slash) => p[slash + 1..p.len()].clone(),
+        .None => p.clone(),
+    }
+    if stem.ends_with(".vpcf") { stem = stem[0..stem.len() - 5].clone() }
+    if stem == "ult" || stem == "ultimate" || stem.contains("_ult") || stem.contains("ult_") || stem.contains("ultimate") {
+        return 4
+    }
+
+    // Match explicit ability/ab/slot/skill/a tokens followed by digit 1..4.
+    let n = p.len()
+    for i in 0..n {
+        if i > 0 && !is_slot_delim(p.byte(i - 1)) { continue }
+        let keys: [str; 5] = ["ability", "skill", "slot", "ab", "a"]
+        for k in keys {
+            let kl = k.len()
+            if i + kl >= n { continue }
+            if p[i..i + kl] != k { continue }
+            let pos = i + kl
+            if pos < n && (p.byte(pos) == '_' || p.byte(pos) == '-') { pos += 1 }
+            if pos >= n { continue }
+            let d = p.byte(pos)
+            if d >= '1' && d <= '4' && (pos + 1 == n || is_slot_delim(p.byte(pos + 1)) || p.byte(pos + 1) == '.') {
+                return d - '0'
+            }
+        }
+    }
+    0
 }
 
 /// item_for classifies path and builds an FxItem ready for wire packing.
-pub fn item_for(path: str, instances: u32 = 0, emitting: bool = false) -> FxItem {
+pub fn item_for(path: str, instances: u32 = 0, emitting: bool = false, ability_slot: Option<u8> = .None) -> FxItem {
+    // Normalize path, classify metadata, and clamp signature ability slot to 0..4.
     let norm = normalize_fx_path(path)
     let (name, owner, category) = classify_fx(norm)
-    FxItem { path: norm.clone(), hash: resource_hash(norm), name, owner, category, instances, emitting }
+    let raw_slot = ability_slot ?? ability_slot_for(norm)
+    let slot: u8 = if raw_slot <= 4 { raw_slot } else { 0 }
+    FxItem { path: norm.clone(), hash: resource_hash(norm), name, owner, category, instances, emitting, ability_slot: slot }
 }
 
 /// FxFilterBlock holds a decoded DLYFXF01 live FX filter wire block.
@@ -478,9 +537,11 @@ pub fn pack_fx_filter(
     let off = FX_HEADER_SIZE
     for i in 0..count {
         let item = items[i].clone()
+        let slot: u8 = if item.ability_slot <= 4 { item.ability_slot } else { 0 }
         let row_flags: u8 = (if item.emitting { FX_ITEM_EMITTING } else { 0 })
             | (if fx.suppressed(item.path) { FX_ITEM_HIDDEN } else { 0 })
             | (if !fx.solo.is_empty() && item.path == fx.solo { FX_ITEM_SOLO } else { 0 })
+            | ((slot & 0x7) << FX_ITEM_ABILITY_SLOT_SHIFT)
         let inst: u16 = if item.instances > 0xFFFF { 0xFFFF } else { item.instances.to_u16() }
         dolly_bridge.publication.wire.put_u32_le(mut buf, off, (item.hash & 0xFFFFFFFF).to_u32())
         dolly_bridge.publication.wire.put_u32_le(mut buf, off + 4, (item.hash >> 32).to_u32())
@@ -535,7 +596,8 @@ pub fn unpack_fx_filter(data: [u8]) -> Option<FxFilterBlock> fails { FxError } {
         let path = (try dolly_bridge.publication.wire.get_fixed_str(data, off + 12, FX_PATH_BYTES, "path")).unwrap_or("")
         let name = (try dolly_bridge.publication.wire.get_fixed_str(data, off + 140, FX_NAME_BYTES, "name")).unwrap_or("")
         let owner = (try dolly_bridge.publication.wire.get_fixed_str(data, off + 180, FX_OWNER_BYTES, "owner")).unwrap_or("")
-        items.push(FxItem { path, hash: lo | (hi << 32), name, owner, category, instances, emitting: (row_flags & FX_ITEM_EMITTING) != 0 })
+        let ability_slot = (row_flags & FX_ITEM_ABILITY_SLOT_MASK) >> FX_ITEM_ABILITY_SLOT_SHIFT
+        items.push(FxItem { path, hash: lo | (hi << 32), name, owner, category, instances, emitting: (row_flags & FX_ITEM_EMITTING) != 0, ability_slot })
         off += FX_ITEM_SIZE
     }
     .Some(FxFilterBlock { sequence, flags, revision, live, hidden, tick, key, items })

@@ -37,7 +37,7 @@ test "the messages do not overlap in the shared memory" {
 }
 
 test "every action keeps its number" {
-    assert ACTIONS.len() == 258
+    assert ACTIONS.len() == 262
     assert action_id("capture") == .Some(0)
     assert action_id("roll_right") == .Some(KEY_ACTIONS.to_u32() - 1)
     assert action_id("scene_sandbox_place_prop") == .Some(150)
@@ -45,6 +45,10 @@ test "every action keeps its number" {
     assert action_id("collab_command") == .Some(218)
     assert action_id("pip_camera_edit") == .Some(245)
     assert action_id("set_video_aov") == .Some(257)
+    assert action_id("set_post_fx_optics") == .Some(258)
+    assert action_id("set_hud_preset") == .Some(259)
+    assert action_id("set_attach_dead_eyes") == .Some(260)
+    assert action_id("viewport_pick_commit") == .Some(261)
     assert action_id("fly_home") == .None
 }
 

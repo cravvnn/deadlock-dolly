@@ -41,6 +41,10 @@ pub struct AttachView {
     pub is_rigid: bool = false,
     /// locks_vertical_aim ignores where the player looks vertically.
     pub locks_vertical_aim: bool = false,
+    /// dead_eyes_mode selects 0 off, 1 hold, or 2 ragdoll during hero death.
+    pub dead_eyes_mode: u32 = 0,
+    /// is_free_aim leaves camera orientation free relative to the attach target.
+    pub is_free_aim: bool = false,
     /// offset is the camera's place and angles relative to the player.
     pub offset: [f64; 6] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
     /// smoothing is how many seconds the camera lags behind, up to 5.
@@ -65,6 +69,8 @@ pub struct AttachConfig {
     pub is_picking: bool = false,
     /// snap_request grows to ask the game to attach the camera where it is.
     pub snap_request: u32 = 0,
+    /// life_state_offset locates the entity life state field when known (8..0x8000).
+    pub life_state_offset: u32 = 0,
 }
 
 /// name_hash returns the 64-bit FNV-1a hash by which the game knows a name.
@@ -108,7 +114,9 @@ priv fn check_attach(key: AttachView) fails { BridgeError } {
 }
 
 /// attach_version returns the lowest format version that can describe the key, so that older game modules still accept simple ones.
-priv fn attach_version(options: u32, blend_ms: u32, is_picking: bool) -> u32 {
+priv fn attach_version(options: u32, blend_ms: u32, is_picking: bool, life_state_offset: u32) -> u32 {
+    // Select the lowest wire ABI version covering the active fields.
+    if options & 112 != 0 || life_state_offset != 0 { return 7 }
     if options & 12 != 0 { return 6 }
     if options & 2 != 0 { return 5 }
     if is_picking { return 4 }
@@ -131,11 +139,16 @@ pub fn AttachConfig.pack(config: AttachConfig, sequence: u32) -> Vec<u8> fails {
     let part: u32 = if !bone.is_empty() { 2 } else if key.part == .Weapon { 1 } else { 0 }
 
     // Write the switches, the model, and the places.
+    let dead_eyes_bits: u32 = if key.dead_eyes_mode == 1 { 16 } else if key.dead_eyes_mode == 2 { 32 } else { 0 }
     let options = flag(key.hides_body, 1) | flag(key.avoids_walls, 2) | flag(key.is_rigid, 4) | flag(key.locks_vertical_aim, 8)
+        | dead_eyes_bits | flag(key.is_free_aim, 64)
     let blend_ms = (key.blend_seconds * 1000.0).round_ties_even().to_u32()
     let modes = if key.is_selected { 2 | flag(config.is_previewing, 4) | flag(config.is_picking, 8) } else { 0 }
+
+    // Write the block header, model id, and memory field offsets.
+    let life_state = if config.life_state_offset >= 8 && config.life_state_offset <= 0x8000 { config.life_state_offset } else { 0 }
     let out = new_block("DLYATTC1")
-    out.words([sequence, attach_version(options, blend_ms, config.is_picking), 1 | modes, 0])
+    out.words([sequence, attach_version(options, blend_ms, config.is_picking, life_state), 1 | modes, life_state])
     out.long(key.model)
     out.words(config.fields)
 

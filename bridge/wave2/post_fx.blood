@@ -6,6 +6,18 @@ pub const POST_FX_OFFSET: u64 = 2296192
 pub const POST_FX_BYTES: u64 = 64
 /// PEAKING_COLORS names the colors that can mark what is in focus, by number.
 pub const PEAKING_COLORS: [str; 4] = ["cyan", "red", "green", "amber"]
+/// PFX2_PRE_TONEMAP_POST_FX runs post-FX prior to the display transform.
+pub const PFX2_PRE_TONEMAP_POST_FX: u32 = 16
+/// PFX2_ODT_SHIFT shifts the 2-bit output display transform code inside DLYPFX02 flags.
+pub const PFX2_ODT_SHIFT: u32 = 5
+/// PFX2_ODT_MASK masks the output display transform code inside DLYPFX02 flags.
+pub const PFX2_ODT_MASK: u32 = 0x60
+/// PFX2_LUT_SHAPER_SHIFT shifts the 2-bit LUT shaper code inside DLYPFX02 flags.
+pub const PFX2_LUT_SHAPER_SHIFT: u32 = 7
+/// PFX2_LUT_SHAPER_MASK masks the LUT shaper code inside DLYPFX02 flags.
+pub const PFX2_LUT_SHAPER_MASK: u32 = 0x180
+/// PFX2_FLAG_MASK masks all nine supported DLYPFX02 flag bits.
+pub const PFX2_FLAG_MASK: u32 = 0x1FF
 
 /// PostFx is the state of the god rays and the focus and exposure aids. A number that is out of range is held to the nearest one allowed.
 @derive(Eq)
@@ -38,13 +50,22 @@ pub struct PostFx {
     pub peaking_strength: f64 = 0.85,
     /// zebra_threshold is the brightness that is too much, from 0.7 to 1.
     pub zebra_threshold: f64 = 0.92,
+    /// pre_tonemap_post_fx runs post-FX prior to the display transform.
+    pub pre_tonemap_post_fx: bool = false,
+    /// odt_mode selects 0 deadlock, 1 agx, 2 aces, or 3 custom_lut.
+    pub odt_mode: u32 = 0,
+    /// lut_shaper selects 0 linear, 1 log2, or 2 aces_cct.
+    pub lut_shaper: u32 = 0,
 }
 
 /// pack returns the message with the picture effects. The game reads an odd sequence as unfinished, so it is rounded down to an even one.
 pub fn PostFx.pack(fx: PostFx, sequence: u32) -> Vec<u8> fails { BridgeError } {
     // Write the switches.
     let out = new_block("DLYPFX02")
+    let odt = std.num.min(fx.odt_mode, 3)
+    let shaper = std.num.min(fx.lut_shaper, 2)
     let flags = flag(fx.has_god_rays, 1) | flag(fx.finds_sun, 2) | flag(fx.has_peaking, 4) | flag(fx.has_zebras, 8)
+        | flag(fx.pre_tonemap_post_fx, PFX2_PRE_TONEMAP_POST_FX) | (odt << PFX2_ODT_SHIFT) | (shaper << PFX2_LUT_SHAPER_SHIFT)
     out.words([sequence & ~1, 1, flags, std.num.min(fx.peaking_color, 3)])
 
     // Write the light shafts and then the aids.
@@ -66,5 +87,8 @@ pub fn parse_post_fx(data: [u8]) -> PostFx fails { BridgeError } {
         has_god_rays: flags & 1 != 0, finds_sun: flags & 2 != 0, has_peaking: flags & 4 != 0, has_zebras: flags & 8 != 0, peaking_color: word_at(data, 20),
         intensity: float_at(data, 24), decay: float_at(data, 28), sun_x: float_at(data, 32), sun_y: float_at(data, 36), tint: float_at(data, 40),
         focus_distance: float_at(data, 44), focus_band: float_at(data, 48), peaking_strength: float_at(data, 52), zebra_threshold: float_at(data, 56),
+        pre_tonemap_post_fx: flags & PFX2_PRE_TONEMAP_POST_FX != 0,
+        odt_mode: (flags & PFX2_ODT_MASK) >> PFX2_ODT_SHIFT,
+        lut_shaper: std.num.min((flags & PFX2_LUT_SHAPER_MASK) >> PFX2_LUT_SHAPER_SHIFT, 2),
     }
 }

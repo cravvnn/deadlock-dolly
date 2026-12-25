@@ -164,7 +164,7 @@ test "a report is refused when it is damaged" {
     assert parse_status(zeros(STATUS_BYTES), 0)? == .None
     assert refusal(try parse_status(zeros(8), 0)) == "Native editor returned the wrong status size"
     assert refusal(try parse_status(status_with(256, []), 0)) == "Native editor protocol or input state does not match this build"
-    assert refusal(try parse_status(status_with(1, [258]), 0)) == "Native editor returned an invalid action"
+    assert refusal(try parse_status(status_with(1, [262]), 0)) == "Native editor returned an invalid action"
 
     // Dolly must not skip an event that it never saw.
     let gap = status_with(1, [1, 2, 3])

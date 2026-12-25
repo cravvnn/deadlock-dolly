@@ -17,6 +17,12 @@ impl dolly_bridge.publication.session.PublicationHost for FakePubHost {
         true
     }
 
+    /// pub_host_optical_dof logs DLYODOF1 publication.
+    fn pub_host_optical_dof(mut host: Self, sig: str) -> bool {
+        host.calls.push("optical_dof:$sig")
+        true
+    }
+
     /// pub_host_fx_filter logs DLYFXF01 publication unless fail_fx_filter is set.
     fn pub_host_fx_filter(mut host: Self, sig: str, revision: u32) -> bool {
         host.calls.push("fx_filter:$revision:$sig")

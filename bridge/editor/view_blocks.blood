@@ -92,6 +92,10 @@ pub struct FollowCamera {
     pub is_pending: bool = false,
     /// shows_hud keeps the player's HUD on the screen.
     pub shows_hud: bool = false,
+    /// steady_crouch dampens vertical crouch bob during follow camera capture.
+    pub steady_crouch: bool = false,
+    /// hud_preset_bits encodes optional reserved HUD preset flags in upper option bits.
+    pub hud_preset_bits: u32 = 0,
 }
 
 /// pack_follow returns the message with the follow camera's state.
@@ -104,7 +108,8 @@ pub fn pack_follow(sequence: u32, follow: FollowCamera) -> Vec<u8> fails { Bridg
     // Write the switches and the distances.
     let out = new_block("DLYFOLL1")
     let flags = flag(follow.is_available, 1) | flag(follow.is_active, 2) | flag(follow.is_pending, 4) | flag(follow.shows_hud, 8)
-    out.words([sequence, 1, flags, flag(follow.uses_offsets, 1) | flag(follow.mode == .HeroChase, 2)])
+    let options = flag(follow.uses_offsets, 1) | flag(follow.mode == .HeroChase, 2) | flag(follow.steady_crouch, 8) | follow.hud_preset_bits
+    out.words([sequence, 1, flags, options])
     out.doubles([follow.distance, follow.shoulder, follow.height])
     out.finish()
 }

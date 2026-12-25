@@ -74,14 +74,24 @@ pub fn demo_range_plan(
     DemoRangePlan { ok, on, available: true, auto_pov, source: source.clone(), seconds, range_ticks }
 }
 
-/// post_fx_warp_hold reports whether layered export or still capture holds lens warp off.
+/// post_fx_warp_hold reports whether a layered export or still suppresses lens warp.
+/// Layered video takes always hold off warp; high-res color stills honor still_warp.
 pub fn post_fx_warp_hold(
     base_capture_active: bool,
     layer_queue_nonempty: bool,
     active_layer_take: bool,
     still_run_active: bool,
+    still_warp: bool = true,
+    still_layer: str = "",
 ) -> bool {
-    base_capture_active || layer_queue_nonempty || active_layer_take || still_run_active
+    if still_run_active {
+        if active_layer_take {
+            let low = std.text.lower(still_layer)
+            if !low.is_empty() && low != "color" { return true }
+        }
+        return !still_warp
+    }
+    base_capture_active || layer_queue_nonempty || active_layer_take
 }
 
 /// camera_signature builds a deterministic string key for shot cameras, cuts, and speed keys.
@@ -135,6 +145,8 @@ pub struct PublicationCache {
     pub editor_sig: str = "",
     /// post_fx_sig caches the last DLYPFX01 payload signature.
     pub post_fx_sig: str = "",
+    /// optical_dof_sig caches the last DLYODOF1 payload signature.
+    pub optical_dof_sig: str = "",
     /// fx_filter_sig caches the last DLYFXF01 payload signature.
     pub fx_filter_sig: str = "",
     /// demo_ws_sig caches the last DLYDWS01 payload signature.
@@ -155,6 +167,7 @@ pub fn PublicationCache.clear_for_detach(mut cache: PublicationCache) {
     cache.bridge_id = 0
     cache.editor_sig = ""
     cache.post_fx_sig = ""
+    cache.optical_dof_sig = ""
     cache.fx_filter_sig = ""
     cache.demo_ws_sig = ""
     cache.visualization_sig = ""
@@ -176,6 +189,8 @@ pub struct PublicationSnapshot {
     pub native_editor_active_status: bool = false,
     /// post_fx_sig summarizes the current PostFx settings and warp hold.
     pub post_fx_sig: str = "",
+    /// optical_dof_sig summarizes the current OpticalDof settings.
+    pub optical_dof_sig: str = "",
     /// fx_filter_sig summarizes the current FX filter rows, filter, and chord.
     pub fx_filter_sig: str = "",
     /// demo_ws_sig summarizes the current DLYDWS01 replay workspace fields.
@@ -191,6 +206,8 @@ pub struct PublicationSnapshot {
 pub struct PublicationReport {
     /// post_fx_published is true when DLYPFX01 was pushed.
     pub post_fx_published: bool = false,
+    /// optical_dof_published is true when DLYODOF1 was pushed.
+    pub optical_dof_published: bool = false,
     /// fx_filter_published is true when DLYFXF01 was pushed.
     pub fx_filter_published: bool = false,
     /// demo_ws_published is true when DLYDWS01 was pushed.
@@ -207,6 +224,8 @@ pub struct PublicationReport {
 pub trait PublicationHost {
     /// pub_host_post_fx publishes the DLYPFX01 Post-FX signature.
     fn pub_host_post_fx(mut host: Self, sig: str) -> bool
+    /// pub_host_optical_dof publishes the DLYODOF1 optical DOF signature.
+    fn pub_host_optical_dof(mut host: Self, sig: str) -> bool
     /// pub_host_fx_filter publishes the DLYFXF01 signature with its revision.
     fn pub_host_fx_filter(mut host: Self, sig: str, revision: u32) -> bool
     /// pub_host_demo_workspace publishes the DLYDWS01 signature with its revision.
@@ -242,6 +261,7 @@ pub fn configure_publication<H: PublicationHost>(
     if cache.bridge_id != bid {
         cache.editor_sig = ""
         cache.post_fx_sig = ""
+        cache.optical_dof_sig = ""
         cache.fx_filter_sig = ""
         cache.demo_ws_sig = ""
         cache.visualization_sig = ""
@@ -252,6 +272,10 @@ pub fn configure_publication<H: PublicationHost>(
     if should_publish(cache.bridge_id, cache.post_fx_sig, bid, snap.post_fx_sig, force) && host.pub_host_post_fx(snap.post_fx_sig) {
         cache.post_fx_sig = snap.post_fx_sig.clone()
         report.post_fx_published = true
+    }
+    if should_publish(cache.bridge_id, cache.optical_dof_sig, bid, snap.optical_dof_sig, force) && host.pub_host_optical_dof(snap.optical_dof_sig) {
+        cache.optical_dof_sig = snap.optical_dof_sig.clone()
+        report.optical_dof_published = true
     }
     if should_publish(cache.bridge_id, cache.fx_filter_sig, bid, snap.fx_filter_sig, force) {
         let next_rev = cache.fx_filter_revision + 1

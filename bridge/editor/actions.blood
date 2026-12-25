@@ -5,7 +5,7 @@ pub const KEY_ACTIONS: u64 = 26
 
 /// ACTIONS lists what a person can do in the game's editor, at the number that the game sends for it.
 /// The game module knows the numbers, so new actions go at the end and none may move.
-pub const ACTIONS: [str; 258] = [
+pub const ACTIONS: [str; 262] = [
     "capture", "replace", "play_pause", "play_path", "stop", "previous_view", "next_view", "seek_back", "seek_forward", "panel", "game_ui", "flight",
     "move_forward", "move_back", "move_left", "move_right", "move_up", "move_down", "move_fast", "move_slow", "look_left", "look_right", "look_up",
     "look_down", "roll_left", "roll_right", "console", "set_speed", "select_view", "set_playback_speed", "set_playback_rate", "reshade",
@@ -46,7 +46,7 @@ pub const ACTIONS: [str; 258] = [
     "set_demo_marker", "remove_demo_marker", "set_export_loop_range", "dismiss_demo_resume", "scene_anim_speed", "set_video_shutter_samples",
     "set_video_shutter_angle", "pip_camera_edit", "replay_lift_to_stage", "apply_camera_rig", "scene_stage_constraint", "scene_hero_take",
     "scene_ragdoll_settle", "set_wave2_post_fx", "set_wave2_camera", "move_spline_node", "set_shader_curve", "set_cut_attach",
-    "scene_pose_library_v2", "set_video_aov",
+    "scene_pose_library_v2", "set_video_aov", "set_post_fx_optics", "set_hud_preset", "set_attach_dead_eyes", "viewport_pick_commit",
 ]
 
 /// ANIM_AUDIO_OPS lists the edits that the `scene_anim_audio` action selects by number.

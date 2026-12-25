@@ -1,0 +1,186 @@
+namespace dolly_bridge.publication.session
+
+/// CinemaCraftError reports invalid v0.9.14..v0.9.23 Cinema Craft dispatch payloads.
+@derive(Eq)
+pub struct CinemaCraftError {
+    /// message describes the validation failure.
+    pub message: str,
+}
+
+/// craft_error constructs a CinemaCraftError with message.
+priv fn craft_error(message: str) -> CinemaCraftError { CinemaCraftError { message: message.clone() } }
+
+/// HUD_CAMERA_KINDS lists supported per-camera-kind HUD preset scopes.
+pub const HUD_CAMERA_KINDS: [str; 4] = ["free", "path", "follow", "pov"]
+
+/// HUD_PRESET_NAMES lists supported HUD preset IDs matching dolly/hud_presets.py.
+pub const HUD_PRESET_NAMES: [str; 4] = ["clean", "clean_killfeed", "broadcast", "pov_full"]
+
+/// DEAD_EYES_MODES lists supported Dead-Eyes attach modes.
+pub const DEAD_EYES_MODES: [str; 3] = ["off", "hold", "ragdoll"]
+
+/// DEAD_EYES_RESPAWN_MODES lists supported respawn behaviors for Dead-Eyes attach.
+pub const DEAD_EYES_RESPAWN_MODES: [str; 2] = ["hold", "reacquire"]
+
+/// apply_post_fx_optics_event applies a set_post_fx_optics event (ops 0..4) to pfx.
+pub fn apply_post_fx_optics_event(
+    pfx: dolly_bridge.publication.fx.PostFx,
+    op_raw: i64,
+    pose: [f64],
+) -> (dolly_bridge.publication.fx.PostFx, str) fails { CinemaCraftError } {
+    // Dispatch each op code to its matching DLYPFX03 optics field update.
+    if op_raw < 0 || op_raw > 4 { fail craft_error("Invalid Post-FX optics op.") }
+    let next = pfx.clone()
+    let message = match op_raw {
+        0 => {
+            let on = pose.len() > 0 && pose[0] != 0.0
+            next.moustache_enabled = on
+            "Moustache warp ${if on { "on" } else { "off" }}."
+        },
+        1 => {
+            if pose.len() < 2 { fail craft_error("Moustache warp k1/k2 missing.") }
+            next.moustache_enabled = true
+            next.warp_k1 = dolly_common.clamp_f64(pose[0], -0.35, 0.35)
+            next.warp_k2 = dolly_common.clamp_f64(pose[1], -0.25, 0.25)
+            "Moustache lens warp updated."
+        },
+        2 => {
+            let on = pose.len() > 0 && pose[0] != 0.0
+            next.glass_edge_enabled = on
+            "Glass-edge optics ${if on { "on" } else { "off" }}."
+        },
+        3 => {
+            if pose.len() < 4 { fail craft_error("Glass-edge parameters missing.") }
+            next.glass_edge_enabled = true
+            next.edge_ca = dolly_common.clamp_f64(pose[0], 0.0, 1.0)
+            next.edge_softness = dolly_common.clamp_f64(pose[1], 0.0, 1.0)
+            next.glass_rim = dolly_common.clamp_f64(pose[2], 0.0, 1.0)
+            next.barrel_ring = dolly_common.clamp_f64(pose[3], 0.0, 1.0)
+            "Glass-edge optics updated."
+        },
+        _ => {
+            let on = if pose.len() > 0 { pose[0] != 0.0 } else { true }
+            next.still_warp = on
+            "High-res still warp ${if on { "on" } else { "off" }}."
+        },
+    }
+    (next, message)
+}
+
+/// HudPresetCommand represents a decoded set_hud_preset action.
+@derive(Eq)
+pub enum HudPresetCommand {
+    /// SetFollows toggles automatic camera-kind HUD preset switching.
+    SetFollows(bool),
+    /// SetKindPreset assigns preset_name to camera_kind.
+    SetKindPreset { camera_kind: str, preset_name: str },
+}
+
+/// decode_hud_preset_event decodes set_hud_preset codes (256/257 or kind*16 + preset).
+pub fn decode_hud_preset_event(code: i64) -> HudPresetCommand fails { CinemaCraftError } {
+    // Handle global toggle codes 256/257 or unpack camera_kind*16 + preset index.
+    if code < 0 { fail craft_error("Invalid HUD preset setting.") }
+    if code == 256 { return HudPresetCommand.SetFollows(false) }
+    if code == 257 { return HudPresetCommand.SetFollows(true) }
+    let kind_i = (code / 16).to_u64()
+    let preset_i = (code % 16).to_u64()
+    if kind_i >= HUD_CAMERA_KINDS.len() || preset_i >= HUD_PRESET_NAMES.len() {
+        fail craft_error("Invalid HUD camera kind or preset.")
+    }
+    HudPresetCommand.SetKindPreset {
+        camera_kind: HUD_CAMERA_KINDS[kind_i],
+        preset_name: HUD_PRESET_NAMES[preset_i],
+    }
+}
+
+/// DeadEyesCommand represents a decoded set_attach_dead_eyes action.
+@derive(Eq)
+pub enum DeadEyesCommand {
+    /// SetMode selects "off", "hold", or "ragdoll".
+    SetMode(str),
+    /// SetFreeAim toggles free-aim camera orientation.
+    SetFreeAim(bool),
+    /// SetRespawn selects "hold" or "reacquire".
+    SetRespawn(str),
+}
+
+/// decode_dead_eyes_event decodes set_attach_dead_eyes ops 0..2.
+pub fn decode_dead_eyes_event(op_raw: i64, pose: [f64]) -> DeadEyesCommand fails { CinemaCraftError } {
+    // Require op in 0..2 and an exact integer argument in pose[0].
+    if op_raw < 0 || op_raw > 2 || pose.is_empty() { fail craft_error("Invalid Dead-Eyes attach option.") }
+    if !std.f64.is_finite(pose[0]) || pose[0] != std.f64.trunc(pose[0]) {
+        fail craft_error("Invalid Dead-Eyes value.")
+    }
+    let val = pose[0].to_i64()
+
+    // Map op code and integer value to the typed DeadEyesCommand.
+    match op_raw {
+        0 => {
+            if val < 0 || val.to_u64() >= DEAD_EYES_MODES.len() {
+                fail craft_error("Dead-Eyes mode must be off, hold, or ragdoll.")
+            }
+            DeadEyesCommand.SetMode(DEAD_EYES_MODES[val.to_u64()])
+        },
+        1 => {
+            if val != 0 && val != 1 { fail craft_error("Free-aim must be on or off.") }
+            DeadEyesCommand.SetFreeAim(val == 1)
+        },
+        _ => {
+            if val < 0 || val.to_u64() >= DEAD_EYES_RESPAWN_MODES.len() {
+                fail craft_error("Respawn mode must be hold or reacquire.")
+            }
+            DeadEyesCommand.SetRespawn(DEAD_EYES_RESPAWN_MODES[val.to_u64()])
+        },
+    }
+}
+
+/// apply_wave2_optical_dof_event applies set_wave2_post_fx ops 8..11 to OpticalDof.
+pub fn apply_wave2_optical_dof_event(
+    cur: dolly_bridge.publication.fx.OpticalDof,
+    pose: [f64],
+) -> dolly_bridge.publication.fx.OpticalDof fails { CinemaCraftError } {
+    // Decode op code from pose[0] and verify required parameter count.
+    if pose.is_empty() || !std.f64.is_finite(pose[0]) { fail craft_error("Invalid Optical DOF wave2 event.") }
+    let op = std.f64.round_ties_even(pose[0]).to_i64()
+    if op == 8 {
+        if pose.len() < 4 { fail craft_error("Optical DOF flags op requires 4 pose values.") }
+        let fl = std.f64.round_ties_even(pose[1]).to_u32() & dolly_bridge.publication.fx.OPTICAL_DOF_FLAG_MASK
+        let blades = dolly_bridge.publication.fx.clamp_dof_blades(std.f64.round_ties_even(pose[2]).to_i64())
+        let quality = dolly_bridge.publication.fx.optical_dof_quality_name(std.f64.round_ties_even(pose[3]).to_u32())
+        return dolly_bridge.publication.fx.OpticalDof {
+            enabled: (fl & dolly_bridge.publication.fx.OPTICAL_DOF_FLAG_ENABLED) != 0,
+            rack_link: (fl & dolly_bridge.publication.fx.OPTICAL_DOF_FLAG_RACK_LINK) != 0,
+            catseye_enabled: (fl & dolly_bridge.publication.fx.OPTICAL_DOF_FLAG_CATSEYE) != 0,
+            autofocus_lock: (fl & dolly_bridge.publication.fx.OPTICAL_DOF_FLAG_AUTOFOCUS_LOCK) != 0,
+            blades,
+            quality,
+            ..cur.clone()
+        }.normalized()
+    }
+    if op == 9 {
+        if pose.len() < 5 { fail craft_error("Optical DOF lens op requires 5 pose values.") }
+        return dolly_bridge.publication.fx.OpticalDof {
+            aperture_fstop: pose[1], focal_length_mm: pose[2], focus_distance: pose[3], sensor_width_mm: pose[4], ..cur.clone()
+        }.normalized()
+    }
+    if op == 10 {
+        if pose.len() < 5 { fail craft_error("Optical DOF bokeh op requires 5 pose values.") }
+        return dolly_bridge.publication.fx.OpticalDof {
+            max_coc_px: pose[1], blade_rotation: pose[2], anamorphic_squeeze: pose[3], catseye_strength: pose[4], ..cur.clone()
+        }.normalized()
+    }
+    if op == 11 {
+        if pose.len() < 6 { fail craft_error("Optical DOF highlight op requires 6 pose values.") }
+        return dolly_bridge.publication.fx.OpticalDof {
+            bokeh_highlight_boost: pose[1], bokeh_threshold: pose[2], near_bias: pose[3],
+            far_bias: pose[4], pull_push_strength: pose[5], ..cur.clone()
+        }.normalized()
+    }
+    fail craft_error("Unsupported Optical DOF wave2 op.")
+}
+
+/// fx_hover_blink_hidden computes whether hover-blink hides the hovered effect at elapsed_s.
+pub fn fx_hover_blink_hidden(elapsed_s: f64) -> bool {
+    let clamped = if elapsed_s > 0.0 { elapsed_s } else { 0.0 }
+    (std.f64.floor(clamped / 0.22).to_i64() % 2) == 0
+}
