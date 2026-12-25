@@ -41,14 +41,15 @@ type Baselines struct {
 type baseline struct {
 	entry  *tables.Entry
 	fields *entity.Fields
+	flat   entity.Flat
 }
 
-func (b *Baselines) Baseline(classID int32) (*entity.Fields, error) {
+func (b *Baselines) lookup(classID int32) (baseline, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	t := b.Tables.ByName("instancebaseline")
 	if t == nil {
-		return nil, nil
+		return baseline{}, nil
 	}
 	if b.keysOf != t || len(b.keys) != len(t.Entries) {
 		b.keys = make(map[string]int, len(t.Entries))
@@ -61,38 +62,53 @@ func (b *Baselines) Baseline(classID int32) (*entity.Fields, error) {
 	}
 	i, ok := b.keys[strconv.Itoa(int(classID))]
 	if !ok {
-		return nil, nil
+		return baseline{}, nil
 	}
 	e := t.Entries[i]
 	if c, ok := b.cache[classID]; ok && c.entry == e {
-		return c.fields, nil
+		return c, nil
 	}
 	class := b.Schema.Classes[classID]
 	if class == nil {
-		return nil, entity.ErrUnknownClass
+		return baseline{}, entity.ErrUnknownClass
 	}
 	var f *entity.Fields
+	var fl entity.Flat
 	if b.Shared != nil {
 		b.Shared.mu.Lock()
-		f = b.Shared.cache[e]
+		if cached, ok := b.Shared.cache[e]; ok {
+			f, fl = cached.fields, cached.flat
+		}
 		b.Shared.mu.Unlock()
 	}
 	if f == nil {
 		var err error
 		if f, err = entity.DecodeFields(b.Schema, class, e.Value); err != nil {
-			return nil, fmt.Errorf("baseline of %s: %w", class.Name, err)
+			return baseline{}, fmt.Errorf("baseline of %s: %w", class.Name, err)
 		}
+		f.Walk(func(p s2.Path, v s2.Value) { fl = append(fl, entity.KV{Path: p, Value: v}) })
 		if b.Shared != nil {
 			b.Shared.mu.Lock()
-			b.Shared.cache[e] = f
+			b.Shared.cache[e] = sharedBaseline{fields: f, flat: fl}
 			b.Shared.mu.Unlock()
 		}
 	}
 	if b.cache == nil {
 		b.cache = map[int32]baseline{}
 	}
-	b.cache[classID] = baseline{entry: e, fields: f}
-	return f, nil
+	res := baseline{entry: e, fields: f, flat: fl}
+	b.cache[classID] = res
+	return res, nil
+}
+
+func (b *Baselines) Baseline(classID int32) (*entity.Fields, error) {
+	c, err := b.lookup(classID)
+	return c.fields, err
+}
+
+func (b *Baselines) BaselineFlat(classID int32) (entity.Flat, error) {
+	c, err := b.lookup(classID)
+	return c.flat, err
 }
 
 type Signon struct {

@@ -53,8 +53,27 @@ func Flatten(e *Entity, dst Flat, scratch *Decoder) (Flat, error) {
 	return dst, nil
 }
 
-func DiffFlat(c *s2.Class, a, b Flat, resend Resend) []Change {
+func resendFlat(c *s2.Class, b Flat, resend Resend, rootResend RootResend) []Change {
 	var out []Change
+	ser := c.Serializer
+	if ser == nil {
+		return nil
+	}
+	for j := range b {
+		p := b[j].Path
+		if rootResend != nil && !rootResend(c, p.P[0]) {
+			continue
+		}
+		if l, ok := ser.Resolve(p); ok && resend(c, p, l.Role, l.Field) {
+			out = append(out, Change{Path: p, Value: b[j].Value, Role: l.Role, Leaf: l.Field})
+		}
+	}
+	return out
+}
+
+func DiffFlat(c *s2.Class, a, b Flat, resend Resend, rootResend RootResend) []Change {
+	var out []Change
+	ser := c.Serializer
 	i, j := 0, 0
 	for i < len(a) || j < len(b) {
 		switch {
@@ -69,9 +88,12 @@ func DiffFlat(c *s2.Class, a, b Flat, resend Resend) []Change {
 		default:
 			if !a[i].Value.Equal(b[j].Value) {
 				out = append(out, change(c, b[j].Path, b[j].Value))
-			} else if resend != nil {
-				if ch := change(c, b[j].Path, b[j].Value); resend(c, &ch) {
-					out = append(out, ch)
+			} else if resend != nil && ser != nil {
+				p := b[j].Path
+				if rootResend == nil || rootResend(c, p.P[0]) {
+					if l, ok := ser.Resolve(p); ok && resend(c, p, l.Role, l.Field) {
+						out = append(out, Change{Path: p, Value: b[j].Value, Role: l.Role, Leaf: l.Field})
+					}
 				}
 			}
 			i++
@@ -173,7 +195,34 @@ func SnapCounters(c *s2.Class) []SnapCounter {
 }
 
 type SnapHeld struct {
-	m map[int32]map[s2.Path]uint64
+	m      map[int32]map[s2.Path]uint64
+	shared bool
+}
+
+func (h *SnapHeld) cow() {
+	if h == nil || !h.shared {
+		return
+	}
+	if len(h.m) > 0 {
+		nm := make(map[int32]map[s2.Path]uint64, len(h.m))
+		for i, e := range h.m {
+			c := make(map[s2.Path]uint64, len(e))
+			for p, v := range e {
+				c[p] = v
+			}
+			nm[i] = c
+		}
+		h.m = nm
+	}
+	h.shared = false
+}
+
+func (h *SnapHeld) Snapshot() *SnapHeld {
+	if h == nil {
+		return &SnapHeld{}
+	}
+	h.shared = true
+	return &SnapHeld{m: h.m, shared: true}
 }
 
 func (h *SnapHeld) Get(i int32, p s2.Path) (uint64, bool) {
@@ -185,6 +234,7 @@ func (h *SnapHeld) Get(i int32, p s2.Path) (uint64, bool) {
 }
 
 func (h *SnapHeld) set(i int32, p s2.Path, v uint64) {
+	h.cow()
 	if h.m == nil {
 		h.m = map[int32]map[s2.Path]uint64{}
 	}
@@ -206,6 +256,7 @@ func (h *SnapHeld) Len() int {
 func (h *SnapHeld) Reset() {
 	if h != nil {
 		h.m = nil
+		h.shared = false
 	}
 }
 
@@ -226,14 +277,17 @@ func (h *SnapHeld) Clone() *SnapHeld {
 }
 
 func (h *SnapHeld) Observe(ops []Op, record bool) {
-	if h == nil {
+	if h == nil || (!record && len(h.m) == 0) {
 		return
 	}
 	for i := range ops {
 		op := &ops[i]
 		switch op.Cmd {
 		case CmdCreate, CmdDelete, CmdLeave:
-			delete(h.m, op.Index)
+			if _, exists := h.m[op.Index]; exists {
+				h.cow()
+				delete(h.m, op.Index)
+			}
 			continue
 		}
 		if record && op.Class != nil {
@@ -250,10 +304,13 @@ func (h *SnapHeld) Observe(ops []Op, record bool) {
 		}
 		for p := range e {
 			if _, ok := findChange(op.Changes, p); ok {
+				h.cow()
+				e = h.m[op.Index]
 				delete(e, p)
 			}
 		}
 		if len(e) == 0 {
+			h.cow()
 			delete(h.m, op.Index)
 		}
 	}
@@ -305,12 +362,9 @@ func snapFlat(c *s2.Class, a, b Flat, changes []Change, held func(s2.Path) (uint
 	return changes, bumped
 }
 
-func createChangesFlat(c *s2.Class, b Flat, base *Fields, resend Resend) []Change {
+func createChangesFlat(c *s2.Class, b Flat, bf Flat, resend Resend, rootResend RootResend) []Change {
 	out := make([]Change, 0, len(b)/4)
-	var bf Flat
-	if base != nil {
-		base.Walk(func(p s2.Path, v s2.Value) { bf = append(bf, KV{p, v}) })
-	}
+	ser := c.Serializer
 	i, j := 0, 0
 	for i < len(b) || j < len(bf) {
 		switch {
@@ -327,9 +381,12 @@ func createChangesFlat(c *s2.Class, b Flat, base *Fields, resend Resend) []Chang
 		default:
 			if !bf[j].Value.Equal(b[i].Value) {
 				out = append(out, change(c, b[i].Path, b[i].Value))
-			} else if resend != nil {
-				if ch := change(c, b[i].Path, b[i].Value); resend(c, &ch) {
-					out = append(out, ch)
+			} else if resend != nil && ser != nil {
+				p := b[i].Path
+				if rootResend == nil || rootResend(c, p.P[0]) {
+					if l, ok := ser.Resolve(p); ok && resend(c, p, l.Role, l.Field) {
+						out = append(out, Change{Path: p, Value: b[i].Value, Role: l.Role, Leaf: l.Field})
+					}
 				}
 			}
 			i++

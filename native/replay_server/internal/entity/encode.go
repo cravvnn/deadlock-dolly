@@ -1,6 +1,7 @@
 package entity
 
 import (
+	"bytes"
 	"encoding/binary"
 	"runtime"
 	"sync"
@@ -125,31 +126,51 @@ func createChanges(c *s2.Class, f, base *Fields) []Change {
 	return out
 }
 
-// CreateOp returns a create record that rebuilds e from its class baseline. Values equal to
-// the baseline are left out unless resend (if non-nil) selects them: the client holds the
-// baseline as sent, so a rebased time must be written even when it matches. pose (if
-// non-nil) rebases the pose recipe tick, whose four bytes are then always written.
-func (s *State) CreateOp(e *Entity, resend Resend, pose TickShift) (Op, error) {
-	var d Decoder
-	return s.createOp(e, &d, nil, resend, pose)
-}
-
-func (s *State) createOp(e *Entity, d *Decoder, flat Flat, resend Resend, pose TickShift) (Op, error) {
-	base, err := s.Baselines.Baseline(e.Class.ID)
-	if err != nil {
-		return Op{}, err
+func (s *State) createOp(e *Entity, d *Decoder, flat Flat, resend Resend, rootResend RootResend, pose TickShift) (Op, error) {
+	var baseFlat Flat
+	var base *Fields
+	var err error
+	if fb, ok := s.Baselines.(FlatBaselines); ok {
+		if baseFlat, err = fb.BaselineFlat(e.Class.ID); err != nil {
+			return Op{}, err
+		}
+	} else {
+		if base, err = s.Baselines.Baseline(e.Class.ID); err != nil {
+			return Op{}, err
+		}
+		if base != nil {
+			base.Walk(func(p s2.Path, v s2.Value) { baseFlat = append(baseFlat, KV{p, v}) })
+		}
 	}
 	if flat == nil {
 		if flat, err = Flatten(e, nil, d); err != nil {
 			return Op{}, err
 		}
 	}
-	changes := createChangesFlat(e.Class, flat, base, resend)
+	changes := createChangesFlat(e.Class, flat, baseFlat, resend, rootResend)
 	if pose != nil {
 		changes = RebasePose(e.Class, flat.Get, changes, pose, true)
 	}
 	return Op{Index: e.Index, Cmd: CmdCreate, Class: e.Class, Serial: e.Serial, Extra: e.Extra,
 		Changes: changes}, nil
+}
+
+// CreateOp returns a create record that rebuilds e from its class baseline. Values equal to
+// the baseline are left out unless resend (if non-nil) selects them: the client holds the
+// baseline as sent, so a rebased time must be written even when it matches. pose (if
+// non-nil) rebases the pose recipe tick, whose four bytes are then always written.
+func (s *State) CreateOp(e *Entity, resend Resend, pose TickShift) (Op, error) {
+	var d Decoder
+	return s.createOp(e, &d, nil, resend, nil, pose)
+}
+
+func (s *State) CreateOpFiltered(e *Entity, resend Resend, classResend ClassResend, rootResend RootResend, pose TickShift) (Op, error) {
+	var d Decoder
+	if resend != nil && classResend != nil && !classResend(e.Class) {
+		resend = nil
+		rootResend = nil
+	}
+	return s.createOp(e, &d, nil, resend, rootResend, pose)
 }
 
 func (s *State) FullFrame(keep func(*Entity) bool, resend Resend, pose TickShift) ([]Op, error) {
@@ -168,16 +189,29 @@ func (s *State) FullFrame(keep func(*Entity) bool, resend Resend, pose TickShift
 }
 
 type DiffOptions struct {
-	Keep func(*Entity) bool
-	Snap bool
-	Resend Resend
-	Pose      TickShift
-	PoseForce bool
-	Held *SnapHeld
+	Keep             func(*Entity) bool
+	Snap             bool
+	Resend           Resend
+	ClassNeedsResend ClassResend
+	RootNeedsResend  RootResend
+	Pose             TickShift
+	PoseForce        bool
+	Held             *SnapHeld
 }
 
 // Resend reports whether a value must be written although it is unchanged.
-type Resend func(c *s2.Class, ch *Change) bool
+type Resend func(c *s2.Class, path s2.Path, role s2.Role, leaf *s2.Field) bool
+
+// ClassResend reports whether a class can ever have any field selected by Resend.
+type ClassResend func(c *s2.Class) bool
+
+// RootResend reports whether a root serializer field index can contain any field selected by Resend.
+type RootResend func(c *s2.Class, root uint16) bool
+
+// FlatBaselines is an optional extension of Baselines that returns a pre-flattened baseline.
+type FlatBaselines interface {
+	BaselineFlat(classID int32) (Flat, error)
+}
 
 func Diff(from, to *State, opt DiffOptions) ([]Op, error) {
 	ops, _, err := diff(from, to, opt, false)
@@ -247,14 +281,36 @@ func diffRange(from, to, next *State, opt DiffOptions, lo, hi int) ([]Op, error)
 			if fb, err = Flatten(b, fb, &d); err != nil {
 				return nil, err
 			}
-			op, err := to.createOp(b, &d, fb, opt.Resend, opt.Pose)
+			cr, rr := opt.Resend, opt.RootNeedsResend
+			if cr != nil && opt.ClassNeedsResend != nil && !opt.ClassNeedsResend(b.Class) {
+				cr, rr = nil, nil
+			}
+			op, err := to.createOp(b, &d, fb, cr, rr, opt.Pose)
 			if err != nil {
 				return nil, err
 			}
 			ops = append(ops, op)
 		default:
+			needResend := opt.Resend != nil && (opt.ClassNeedsResend == nil || opt.ClassNeedsResend(b.Class))
 			forcePose := opt.Pose != nil && opt.PoseForce && PoseRecipePaths(b.Class) != nil
-			if opt.Resend == nil && !forcePose && a.Fields == nil && b.Fields == nil && (a.Ref == b.Ref || string(a.Ref.Bytes()) == string(b.Ref.Bytes())) {
+			sameRef := a == b || (a.Fields == nil && b.Fields == nil && (a.Ref == b.Ref || bytes.Equal(a.Ref.Bytes(), b.Ref.Bytes())))
+			if sameRef {
+				if !needResend && !forcePose {
+					break
+				}
+				if fb, err = Flatten(b, fb, &d); err != nil {
+					return nil, err
+				}
+				var changes []Change
+				if needResend {
+					changes = resendFlat(b.Class, fb, opt.Resend, opt.RootNeedsResend)
+				}
+				if opt.Pose != nil {
+					changes = RebasePose(b.Class, fb.Get, changes, opt.Pose, opt.PoseForce)
+				}
+				if len(changes) > 0 {
+					ops = append(ops, Op{Index: int32(i), Cmd: CmdUpdate, Class: b.Class, Changes: changes})
+				}
 				break
 			}
 			if fa, err = Flatten(a, fa, &d); err != nil {
@@ -263,7 +319,12 @@ func diffRange(from, to, next *State, opt DiffOptions, lo, hi int) ([]Op, error)
 			if fb, err = Flatten(b, fb, &d); err != nil {
 				return nil, err
 			}
-			changes := DiffFlat(b.Class, fa, fb, opt.Resend)
+			var cr Resend
+			var rr RootResend
+			if needResend {
+				cr, rr = opt.Resend, opt.RootNeedsResend
+			}
+			changes := DiffFlat(b.Class, fa, fb, cr, rr)
 			if opt.Pose != nil {
 				changes = RebasePose(b.Class, fb.Get, changes, opt.Pose, opt.PoseForce)
 			}

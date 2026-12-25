@@ -30,9 +30,40 @@ type Client struct {
 	capacity int
 	order    []int32
 	live     map[int32]struct{}
-	lo, hi  int32
-	started bool
-	Dropped int
+	lo, hi   int32
+	started  bool
+	Dropped  int
+	shared   bool
+}
+
+func (c *Client) cow() {
+	if !c.shared {
+		return
+	}
+	c.order = slices.Clone(c.order)
+	nl := make(map[int32]struct{}, len(c.live))
+	for g := range c.live {
+		nl[g] = struct{}{}
+	}
+	c.live = nl
+	c.shared = false
+}
+
+func (c *Client) Snapshot() *Client {
+	if c == nil {
+		return nil
+	}
+	c.shared = true
+	return &Client{
+		capacity: c.capacity,
+		order:    c.order,
+		live:     c.live,
+		lo:       c.lo,
+		hi:       c.hi,
+		started:  c.started,
+		Dropped:  c.Dropped,
+		shared:   true,
+	}
 }
 
 func NewClient(capacity int) *Client {
@@ -71,6 +102,7 @@ func (c *Client) start(guid int32) {
 	if guid == 0 {
 		return
 	}
+	c.cow()
 	if !c.started {
 		c.lo, c.hi, c.started = guid, guid, true
 	} else {
@@ -80,6 +112,7 @@ func (c *Client) start(guid int32) {
 }
 
 func (c *Client) touch(guid int32) {
+	c.cow()
 	if c.Has(guid) {
 		c.remove(guid)
 	}
@@ -95,6 +128,7 @@ func (c *Client) remove(guid int32) {
 	if !c.Has(guid) {
 		return
 	}
+	c.cow()
 	delete(c.live, guid)
 	if i := slices.Index(c.order, guid); i >= 0 {
 		c.order = slices.Delete(c.order, i, i+1)
@@ -165,6 +199,7 @@ func (c *Client) update(guid int32, data []byte) ([]byte, bool, error) {
 }
 
 func (c *Client) Teardown() [][]byte {
+	c.cow()
 	c.started = false
 	if len(c.order) == 0 {
 		return nil

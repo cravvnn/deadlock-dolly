@@ -487,8 +487,8 @@ func (l *Live) FxFilter() particles.Filter { return l.w.fx }
 func (l *Live) Snapshot() *LiveSnapshot {
 	w := l.w
 	return &LiveSnapshot{T: l.t, Replay: l.replay, lastServer: w.lastServer, held: w.held,
-		client: w.client.Snapshot(), parts: w.parts.Clone(), sounds: w.sounds.Clone(),
-		snapHeld: w.snapHeld.Clone(), dormant: w.dormant.clone(), gone: w.gone.clone(),
+		client: w.client.Snapshot(), parts: w.parts.Snapshot(), sounds: w.sounds.Snapshot(),
+		snapHeld: w.snapHeld.Snapshot(), dormant: w.dormant.clone(), gone: w.gone.clone(),
 		seekServer: w.seekServer,
 		sought: w.sought, tmpl: w.tmpl, sgSent: slices.Clone(w.sgSent), clientHide: w.clientHide,
 		pending: slices.Clone(w.pending), needSync: l.needSync, attachSync: l.attachSync,
@@ -535,9 +535,9 @@ func (l *Live) RewindFrom(s *LiveSnapshot, base *RewindBase) error {
 	w.state, w.tables = tg.State, tg.Tables
 	w.client = tables.Restore(s.client)
 	w.clientBase = &index.Baselines{Schema: ix.Signon.Schema, Tables: w.client}
-	w.parts = s.parts.Clone()
-	w.sounds = s.sounds.Clone()
-	w.snapHeld = s.snapHeld.Clone()
+	w.parts = s.parts.Snapshot()
+	w.sounds = s.sounds.Snapshot()
+	w.snapHeld = s.snapHeld.Snapshot()
 	w.dormant = s.dormant.clone()
 	w.gone = s.gone.clone()
 	w.seekServer, w.sought = s.seekServer, s.sought

@@ -158,9 +158,14 @@ func (ix *Index) Close() error {
 	return nil
 }
 
+type sharedBaseline struct {
+	fields *entity.Fields
+	flat   entity.Flat
+}
+
 type SharedBaselines struct {
 	mu    sync.Mutex
-	cache map[*tables.Entry]*entity.Fields
+	cache map[*tables.Entry]sharedBaseline
 }
 
 func Build(path string, opt Options) (*Index, error) {
@@ -184,7 +189,7 @@ func Build(path string, opt Options) (*Index, error) {
 		opt.ChunkCache = 32 << 20
 	}
 	ix := &Index{Path: path, Signon: sg, Stride: opt.Stride, Masks: NewMasks(sg.Schema),
-		baseline: &SharedBaselines{cache: map[*tables.Entry]*entity.Fields{}},
+		baseline: &SharedBaselines{cache: map[*tables.Entry]sharedBaseline{}},
 		chunks:   newChunkCache(opt.ChunkCache), inMemory: opt.DeltasInMemory}
 
 	segs := []Segment{{Start: sg.End}}
@@ -351,7 +356,9 @@ func (ix *Index) stopRecord(path string, off int64) (demofile.Record, error) {
 	if _, err := f.Seek(off, io.SeekStart); err != nil {
 		return demofile.Record{}, err
 	}
-	return demofile.NewSectionReader(f, off).Next()
+	r := demofile.NewSectionReaderSize(f, off, 4096)
+	defer r.Close()
+	return r.Next()
 }
 
 type particleMsg struct {
@@ -454,6 +461,7 @@ func (ix *Index) segmentTables(segs []Segment) ([]*tables.Snapshot, error) {
 				errs[i] = err
 				return
 			}
+			defer r.Close()
 			defer f.Close()
 			rec, err := r.Next()
 			if err != nil {
@@ -489,6 +497,7 @@ func (ix *Index) indexSegment(seg Segment, next uint32, seed *tables.Snapshot) (
 	if err != nil {
 		return nil, err
 	}
+	defer r.Close()
 	defer f.Close()
 	res := &segResult{blocks: map[int][]byte{}}
 	pl := NewPlayer(ix.Signon)
@@ -650,6 +659,7 @@ type Target struct {
 	ServerTick uint32
 	State      *entity.State
 	Tables     *tables.Tables
+	Template   *protocol.CSVCMsg_PacketEntities
 }
 
 func (ix *Index) StateAt(t uint32) (*Target, error) {
@@ -693,6 +703,17 @@ func (ix *Index) StateAt(t uint32) (*Target, error) {
 	return tg, nil
 }
 
+func (ix *Index) OpenReaderAt(start, end int64) (*demofile.Reader, io.Closer, error) {
+	if ix.file != nil {
+		return demofile.NewSectionReaderSize(io.NewSectionReader(ix.file, start, end-start), start, end-start), nil, nil
+	}
+	f, err := os.Open(ix.Path)
+	if err != nil {
+		return nil, nil, err
+	}
+	return demofile.NewSectionReaderSize(io.NewSectionReader(f, start, end-start), start, end-start), f, nil
+}
+
 func (ix *Index) replayFile(tg *Target, dec *entity.Decoder, from, to uint32) error {
 	if int64(from) >= int64(len(ix.TickOffsets)) {
 		return nil
@@ -702,7 +723,14 @@ func (ix *Index) replayFile(tg *Target, dec *entity.Decoder, from, to uint32) er
 	if next := int64(to) + 1; next < int64(len(ix.TickOffsets)) {
 		end = ix.TickOffsets[next]
 	}
-	r := demofile.NewSectionReader(io.NewSectionReader(ix.file, start, end-start), start)
+	r, c, err := ix.OpenReaderAt(start, end)
+	if err != nil {
+		return err
+	}
+	defer r.Close()
+	if c != nil {
+		defer c.Close()
+	}
 	var msgs []demofile.Message
 	for {
 		rec, err := r.Next()
@@ -723,7 +751,11 @@ func (ix *Index) replayFile(tg *Target, dec *entity.Decoder, from, to uint32) er
 			return err
 		}
 		for _, m := range msgs {
-			if err := ApplyMessage(tg.State, tg.Tables, dec, m, &tg.ServerTick); err != nil {
+			var tmpl **protocol.CSVCMsg_PacketEntities
+			if rec.Tick == to && tg.Template == nil {
+				tmpl = &tg.Template
+			}
+			if err := applyMessageTemplate(tg.State, tg.Tables, dec, m, &tg.ServerTick, tmpl); err != nil {
 				return fmt.Errorf("tick %d: %w", rec.Tick, err)
 			}
 		}

@@ -372,7 +372,7 @@ func (w *writer) useTemplate(tmpl *protocol.CSVCMsg_PacketEntities) {
 }
 
 func templateAt(ix *index.Index, r uint32) (*protocol.CSVCMsg_PacketEntities, error) {
-	src, err := openSource(ix, r)
+	src, err := openSourceRange(ix, r, r)
 	if err != nil {
 		return nil, err
 	}
@@ -531,9 +531,15 @@ type source struct {
 }
 
 func (s *source) close() {
-	if s != nil && s.f != nil {
-		s.f.Close()
-		s.f = nil
+	if s != nil {
+		if s.r != nil {
+			s.r.Close()
+			s.r = nil
+		}
+		if s.f != nil {
+			s.f.Close()
+			s.f = nil
+		}
 	}
 }
 
@@ -543,8 +549,25 @@ func openSource(ix *index.Index, r uint32) (*source, error) {
 	if int64(r) >= int64(len(ix.TickOffsets)) {
 		return &source{}, nil
 	}
-	seg := index.Segment{Start: ix.TickOffsets[int64(r)], End: ix.Segments[len(ix.Segments)-1].End}
-	rd, f, err := index.OpenSegment(ix.Path, seg)
+	start := ix.TickOffsets[int64(r)]
+	end := ix.Segments[len(ix.Segments)-1].End
+	rd, f, err := ix.OpenReaderAt(start, end)
+	if err != nil {
+		return nil, err
+	}
+	return &source{r: rd, f: f}, nil
+}
+
+func openSourceRange(ix *index.Index, from, to uint32) (*source, error) {
+	if int64(from) >= int64(len(ix.TickOffsets)) {
+		return &source{}, nil
+	}
+	start := ix.TickOffsets[int64(from)]
+	end := ix.Segments[len(ix.Segments)-1].End
+	if next := int64(to) + 1; next < int64(len(ix.TickOffsets)) {
+		end = ix.TickOffsets[next]
+	}
+	rd, f, err := ix.OpenReaderAt(start, end)
 	if err != nil {
 		return nil, err
 	}
@@ -782,7 +805,7 @@ func (w *writer) entities(t uint32, sh rebase.Shift, data []byte) error {
 	for i := range out {
 		switch out[i].Cmd {
 		case entity.CmdCreate:
-			if out[i], err = view.CreateOp(w.state.Ents[out[i].Index], resend, pose); err != nil {
+			if out[i], err = view.CreateOpFiltered(w.state.Ents[out[i].Index], resend, w.rt.ClassHasTime, w.rt.RootHasTime, pose); err != nil {
 				return err
 			}
 		case entity.CmdUpdate:
@@ -823,10 +846,12 @@ func (w *writer) mergeTimeResync(out []entity.Op, sh rebase.Shift) ([]entity.Op,
 		pose = func(u uint64) uint64 { return u }
 	}
 	resync, err := entity.Diff(w.state, w.state, entity.DiffOptions{
-		Keep:      w.keep,
-		Resend:    w.rt.Resend(),
-		Pose:      pose,
-		PoseForce: true,
+		Keep:             w.keep,
+		Resend:           w.rt.Resend(),
+		ClassNeedsResend: w.rt.ClassHasTime,
+		RootNeedsResend:  w.rt.RootHasTime,
+		Pose:             pose,
+		PoseForce:        true,
 	})
 	if err != nil {
 		return nil, err
@@ -950,16 +975,34 @@ func (w *writer) prepare(to uint32) (*PreparedSeek, error) {
 	if err != nil {
 		return nil, err
 	}
-	tmpl, err := templateAt(ix, to)
-	if err != nil {
-		return nil, err
+	tmpl := tg.Template
+	if tmpl == nil {
+		tmpl, err = templateAt(ix, to)
+		if err != nil {
+			return nil, err
+		}
 	}
 	return &PreparedSeek{to: to, tg: tg, tmpl: tmpl}, nil
 }
 
 func (w *writer) jumpTo(t uint32, p *PreparedSeek, snapJump, full bool) error {
 	ix, to, tg := w.ix, p.to, p.tg
-	before := w.clientHandles(w.state, w.clientKeep())
+	clientKeep := w.clientKeep()
+	prevState := w.state
+	prevDormant := w.dormant
+	// Capture prevDormant entries before w.dormant is mutated below (typically <64 entries).
+	var oldDormant []struct {
+		index  int32
+		serial uint32
+	}
+	for i, d := range prevDormant {
+		if d.class != noDormantEntity {
+			oldDormant = append(oldDormant, struct {
+				index  int32
+				serial uint32
+			}{index: i, serial: d.serial})
+		}
+	}
 	w.useTemplate(p.tmpl)
 	sh := w.shift(t, to)
 	w.pk.Reset()
@@ -1005,9 +1048,16 @@ func (w *writer) jumpTo(t uint32, p *PreparedSeek, snapJump, full bool) error {
 			w.dormant = w.dormant.fullFrame(nt)
 		}
 	} else {
-		dopt := entity.DiffOptions{Snap: snapJump, Pose: w.poseShift(sh), PoseForce: sh.Ticks != w.held, Held: w.snapHeld}
+		dopt := entity.DiffOptions{
+			Snap:      snapJump,
+			Pose:      w.poseShift(sh),
+			PoseForce: sh.Ticks != w.held,
+			Held:      w.snapHeld,
+		}
 		if sh.Ticks != w.held || sh.Ticks != 0 {
 			dopt.Resend = w.rt.Resend()
+			dopt.ClassNeedsResend = w.rt.ClassHasTime
+			dopt.RootNeedsResend = w.rt.RootHasTime
 		}
 		if dopt.Pose == nil && dopt.PoseForce {
 			dopt.Pose = func(u uint64) uint64 { return u }
@@ -1023,11 +1073,30 @@ func (w *writer) jumpTo(t uint32, p *PreparedSeek, snapJump, full bool) error {
 	w.held = sh.Ticks
 	w.clientHide = w.hide
 	w.rep.JumpOps = len(ops)
-	after := w.clientHandles(tg.State, w.keep)
 	at := w.emitted(t)
-	for i, serial := range before {
-		if s, ok := after[i]; !ok || s != serial {
-			w.forget(i, serial, at)
+	afterMatches := func(idx int32, serial uint32) bool {
+		if int(idx) < len(tg.State.Ents) {
+			if e := tg.State.Ents[idx]; e != nil && e.Active && (w.keep == nil || w.keep(e)) {
+				if e.Serial == serial {
+					return true
+				}
+			}
+		}
+		if d, ok := w.dormant[idx]; ok && d.class != noDormantEntity && d.serial == serial {
+			return true
+		}
+		return false
+	}
+	for _, e := range prevState.Ents {
+		if e != nil && e.Active && (clientKeep == nil || clientKeep(e)) {
+			if !afterMatches(e.Index, e.Serial) {
+				w.forget(e.Index, e.Serial, at)
+			}
+		}
+	}
+	for _, d := range oldDormant {
+		if !afterMatches(d.index, d.serial) {
+			w.forget(d.index, d.serial, at)
 		}
 	}
 	w.seekServer, w.sought = at, true

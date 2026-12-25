@@ -7,12 +7,15 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"sync"
 
 	"github.com/klauspost/compress/snappy"
 	"github.com/paralin/s2replay/protocol"
 
 	"dolly/replay_server/internal/bitio"
 )
+
+var readerPoolSmall = sync.Pool{New: func() any { return bufio.NewReaderSize(nil, 64<<10) }}
 
 // Magic is the PBDEMS2 signature.
 const Magic = "PBDEMS2\x00"
@@ -64,10 +67,20 @@ type Record struct {
 
 type Reader struct {
 	r      *bufio.Reader
+	pooled bool
 	f      *os.File
 	off    int64
 	Header Header
-	Raw bool
+	Raw    bool
+}
+
+func getBufReader(src io.Reader, hint int64) (*bufio.Reader, bool) {
+	if hint > 0 && hint <= 64<<10 {
+		br := readerPoolSmall.Get().(*bufio.Reader)
+		br.Reset(src)
+		return br, true
+	}
+	return bufio.NewReaderSize(src, 1<<20), false
 }
 
 func Open(path string) (*Reader, error) {
@@ -85,14 +98,15 @@ func Open(path string) (*Reader, error) {
 }
 
 func NewReader(src io.Reader) (*Reader, error) {
-	br := bufio.NewReaderSize(src, 1<<20)
+	br, pooled := getBufReader(src, 0)
 	var h [HeaderSize]byte
 	if _, err := io.ReadFull(br, h[:]); err != nil || string(h[:8]) != Magic {
 		return nil, ErrBadMagic
 	}
 	return &Reader{
-		r:   br,
-		off: HeaderSize,
+		r:      br,
+		pooled: pooled,
+		off:    HeaderSize,
 		Header: Header{
 			FileInfoOffset:    binary.LittleEndian.Uint32(h[8:]),
 			SpawnGroupsOffset: binary.LittleEndian.Uint32(h[12:]),
@@ -102,12 +116,27 @@ func NewReader(src io.Reader) (*Reader, error) {
 
 // NewSectionReader reads records from src, which starts at file offset base, without a header.
 func NewSectionReader(src io.Reader, base int64) *Reader {
-	return &Reader{r: bufio.NewReaderSize(src, 1<<20), off: base}
+	br, pooled := getBufReader(src, 0)
+	return &Reader{r: br, pooled: pooled, off: base}
+}
+
+// NewSectionReaderSize reads records from src with a pooled 64 KiB buffer when hint fits.
+func NewSectionReaderSize(src io.Reader, base, hint int64) *Reader {
+	br, pooled := getBufReader(src, hint)
+	return &Reader{r: br, pooled: pooled, off: base}
 }
 
 func (r *Reader) Close() error {
+	if r.r != nil && r.pooled {
+		r.r.Reset(nil)
+		readerPoolSmall.Put(r.r)
+		r.r = nil
+		r.pooled = false
+	}
 	if r.f != nil {
-		return r.f.Close()
+		f := r.f
+		r.f = nil
+		return f.Close()
 	}
 	return nil
 }
@@ -160,6 +189,15 @@ func (r *Reader) next(payload bool) (Record, error) {
 	rec.Tick = uint32(tick)
 	rec.Size = int(size)
 	if !payload {
+		if r.f != nil && int(size) > r.r.Buffered() {
+			nextOff := r.off + int64(size)
+			if _, err := r.f.Seek(nextOff, io.SeekStart); err != nil {
+				return rec, ErrTruncated
+			}
+			r.r.Reset(r.f)
+			r.off = nextOff
+			return rec, nil
+		}
 		if _, err := r.r.Discard(int(size)); err != nil {
 			return rec, ErrTruncated
 		}

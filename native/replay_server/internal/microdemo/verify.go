@@ -80,12 +80,12 @@ func Verify(ix *index.Index, opt Options, every uint32) (*Check, error) {
 	}
 	rt := rebase.Bind(ix.Signon.Schema)
 	timeResend := rt.Resend()
-	resend := func(c *s2.Class, ch *entity.Change) bool {
-		if timeResend(c, ch) {
+	resend := func(c *s2.Class, path s2.Path, role s2.Role, leaf *s2.Field) bool {
+		if timeResend(c, path, role, leaf) {
 			return true
 		}
 		pp := entity.PoseRecipePaths(c)
-		return pp != nil && pp.Byte(ch.Path) >= 0
+		return pp != nil && pp.Byte(path) >= 0
 	}
 	var last uint32
 	first := true

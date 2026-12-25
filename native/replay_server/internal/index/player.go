@@ -140,6 +140,10 @@ func (p *Player) entities(rec *demofile.Record, pe *protocol.CSVCMsg_PacketEntit
 }
 
 func ApplyMessage(st *entity.State, ts *tables.Tables, dec *entity.Decoder, m demofile.Message, serverTick *uint32) error {
+	return applyMessageTemplate(st, ts, dec, m, serverTick, nil)
+}
+
+func applyMessageTemplate(st *entity.State, ts *tables.Tables, dec *entity.Decoder, m demofile.Message, serverTick *uint32, tmpl **protocol.CSVCMsg_PacketEntities) error {
 	switch m.Kind {
 	case MsgCreateStringTable:
 		ct := &protocol.CSVCMsg_CreateStringTable{}
@@ -159,6 +163,16 @@ func ApplyMessage(st *entity.State, ts *tables.Tables, dec *entity.Decoder, m de
 		pe := &protocol.CSVCMsg_PacketEntities{}
 		if err := pe.UnmarshalVT(m.Data); err != nil {
 			return err
+		}
+		if tmpl != nil && *tmpl == nil {
+			*tmpl = &protocol.CSVCMsg_PacketEntities{
+				MaxEntries:                    pe.MaxEntries,
+				ActiveSpawngroupHandle:        pe.ActiveSpawngroupHandle,
+				MaxSpawngroupCreationsequence: pe.MaxSpawngroupCreationsequence,
+				LastCmdNumberExecuted:         pe.LastCmdNumberExecuted,
+				CqStarvedCommandTicks:         pe.CqStarvedCommandTicks,
+				CqDiscardedCommandTicks:       pe.CqDiscardedCommandTicks,
+			}
 		}
 		data := pe.GetEntityData()
 		if len(data) == 0 {

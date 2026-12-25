@@ -103,22 +103,77 @@ func KindOf(f *s2.Field) Kind {
 }
 
 type Table struct {
-	kinds map[*s2.Field]Kind
-	Fields []*s2.Field
+	kinds        map[*s2.Field]Kind
+	Fields       []*s2.Field
+	classHasTime map[*s2.Class]bool
+	rootHasTime  map[*s2.Class][]bool
 }
 
 func Bind(schema *s2.Schema) *Table {
-	t := &Table{kinds: map[*s2.Field]Kind{}}
+	t := &Table{
+		kinds:        map[*s2.Field]Kind{},
+		classHasTime: map[*s2.Class]bool{},
+		rootHasTime:  map[*s2.Class][]bool{},
+	}
 	for _, f := range schema.Fields {
 		if k := KindOf(f); k != None {
 			t.kinds[f] = k
 			t.Fields = append(t.Fields, f)
 		}
 	}
+	serMemo := map[*s2.Serializer]bool{}
+	var serHasTime func(ser *s2.Serializer, visiting map[*s2.Serializer]bool) bool
+	serHasTime = func(ser *s2.Serializer, visiting map[*s2.Serializer]bool) bool {
+		if ser == nil {
+			return false
+		}
+		if v, ok := serMemo[ser]; ok {
+			return v
+		}
+		if visiting[ser] {
+			return false
+		}
+		visiting[ser] = true
+		found := false
+		for _, f := range ser.Fields {
+			if t.kinds[f] != None || (f.Serializer != nil && serHasTime(f.Serializer, visiting)) {
+				found = true
+				break
+			}
+		}
+		delete(visiting, ser)
+		serMemo[ser] = found
+		return found
+	}
+	visiting := map[*s2.Serializer]bool{}
+	for _, c := range schema.Classes {
+		if c == nil || c.Serializer == nil {
+			continue
+		}
+		roots := make([]bool, len(c.Serializer.Fields))
+		anyTime := false
+		for i, f := range c.Serializer.Fields {
+			if t.kinds[f] != None || (f.Serializer != nil && serHasTime(f.Serializer, visiting)) {
+				roots[i] = true
+				anyTime = true
+			}
+		}
+		if anyTime {
+			t.classHasTime[c] = true
+			t.rootHasTime[c] = roots
+		}
+	}
 	return t
 }
 
 func (t *Table) Kind(f *s2.Field) Kind { return t.kinds[f] }
+
+func (t *Table) ClassHasTime(c *s2.Class) bool { return t.classHasTime[c] }
+
+func (t *Table) RootHasTime(c *s2.Class, root uint16) bool {
+	roots := t.rootHasTime[c]
+	return int(root) < len(roots) && roots[root]
+}
 
 type Shift struct {
 	Ticks    int32
@@ -201,8 +256,8 @@ func zigzag(v int32) uint32   { return uint32(v<<1) ^ uint32(v>>31) }
 func unzigzag(v uint32) int32 { return int32(v>>1) ^ -int32(v&1) }
 
 func (t *Table) Resend() entity.Resend {
-	return func(c *s2.Class, ch *entity.Change) bool {
-		return ch.Role == s2.RoleValue && ch.Leaf != nil && t.kinds[ch.Leaf] != None
+	return func(c *s2.Class, _ s2.Path, role s2.Role, leaf *s2.Field) bool {
+		return role == s2.RoleValue && leaf != nil && t.kinds[leaf] != None
 	}
 }
 

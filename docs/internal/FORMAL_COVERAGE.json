@@ -13217,7 +13217,7 @@
     },
     {
       "path": "native/replay_server/internal/demofile/demofile.go",
-      "sha256": "56f553fe4199ac234bbe6e3a2617e54422cd4024f7639a94d4e1d376f7a67da3",
+      "sha256": "4f0a9efb679cda5ba46946ab8bf05ec2b616c31bdd95791814a99d5c1f1ed89e",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L05",
       "disposition": "child-job contract open",
@@ -13254,7 +13254,7 @@
     },
     {
       "path": "native/replay_server/internal/entity/encode.go",
-      "sha256": "9d7cc7ab0c36cabefc4885c56296b3db75080ddc0b89c702b14350430b865e24",
+      "sha256": "6bdbd8aed8c405c3167c8018ea53f22ad6248f25e2a904895c1b21ec024af5a2",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L05",
       "disposition": "child-job contract open",
@@ -13312,7 +13312,7 @@
     },
     {
       "path": "native/replay_server/internal/entity/flat.go",
-      "sha256": "f98df07670e9149650240580c3c83a1e0689cf2fa5b2f8bf20d599d72c1fcbcc",
+      "sha256": "1862e2ce1506f4f89db920f57e205a99b5b683d1d7246c6856ef7e18295f0544",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L05",
       "disposition": "child-job contract open",
@@ -13409,7 +13409,7 @@
     },
     {
       "path": "native/replay_server/internal/index/index.go",
-      "sha256": "ec10737f55d140d7869563f9c2769c60faddb6ddb7dbaec2cb4f103d32b3fd46",
+      "sha256": "eb78fa7765adc54c38a97993a8426acd6c64278fb270d4b6c29cb1772315ac41",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L05",
       "disposition": "child-job contract open",
@@ -13446,7 +13446,7 @@
     },
     {
       "path": "native/replay_server/internal/index/player.go",
-      "sha256": "e4d54001eca37bcf26bf8af5f700dac9451520b2c0bae940b9822d40c3a9c999",
+      "sha256": "85003a0f9ae27c8f66c6aef7df5f4aab421ff5ccabf1435e6a9c46e3b42416b9",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L05",
       "disposition": "child-job contract open",
@@ -13467,7 +13467,7 @@
     },
     {
       "path": "native/replay_server/internal/index/replay.go",
-      "sha256": "388107c9c1c1b9f8223f3e50d8820162218bae1012c10859a3bf8092a776d402",
+      "sha256": "959a7745c916b04ddbc13c676b8c41dc674eba8673e3faff3f4b86980d17d7c9",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L05",
       "disposition": "child-job contract open",
@@ -13625,6 +13625,24 @@
       "full_formal_signoff": false
     },
     {
+      "path": "native/replay_server/internal/microdemo/bench_live_test.go",
+      "sha256": "b236c50bfa384c81a96b96de578d3315eea1b26e7b3fbc4703f4c9213b89f32e",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "native",
+      "disposition": "unit_tested",
+      "reason": "Deterministic module verified by unit and integration test suites for v0.8.25-beta.",
+      "bounded_models": [],
+      "test_reference_leads": [],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "includes": [],
+        "persistent_state_signals": [
+          "explicit first-party entrypoint/helper/tool scope"
+        ]
+      },
+      "full_formal_signoff": false
+    },
+    {
       "path": "native/replay_server/internal/microdemo/deferred.go",
       "sha256": "3f47de1a4fa2eeefd0c269d5bb0004c81a8e56851248a18e644eeee63b9b061a",
       "digest_kind": "utf8-bom-stripped-lf",
@@ -13700,7 +13718,7 @@
     },
     {
       "path": "native/replay_server/internal/microdemo/live.go",
-      "sha256": "fa3433e2e7123ce7377677cd68a7ee906fb94fe734883cb6549f0b0ebb6f074d",
+      "sha256": "8f1a7c00422c0ba301504e6f7c65e92519e8c8392937d6d06a5155d2268717ad",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L05",
       "disposition": "child-job contract open",
@@ -13722,7 +13740,7 @@
     },
     {
       "path": "native/replay_server/internal/microdemo/microdemo.go",
-      "sha256": "ff6e6320444eb3d09805bfc124120364b7720ee0c458202345868c45152281ad",
+      "sha256": "6b9bae6a47d9109742004d14b1294f268cacf5559ba1cf4736c914088dfb3870",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L05",
       "disposition": "child-job contract open",
@@ -13797,7 +13815,7 @@
     },
     {
       "path": "native/replay_server/internal/microdemo/verify.go",
-      "sha256": "1bd0c0bc2eea032576fbe26c674d2e99671968eb56b98e3d6631d5b1306e704e",
+      "sha256": "7c6df1655f07bc114616fc4eda42d1a7391ff81dd7bcb38c53874523e5eb8608",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L05",
       "disposition": "child-job contract open",
@@ -13818,7 +13836,7 @@
     },
     {
       "path": "native/replay_server/internal/particles/client.go",
-      "sha256": "d772c277a383ab2cf4808362ce4f44382d815ff381bf284701b3a170a3e798ce",
+      "sha256": "8ab4bf09a98c44751da4e062de9577474745726e9d152e5c5a0d44a215c03213",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L05",
       "disposition": "child-job contract open",
@@ -13960,7 +13978,7 @@
     },
     {
       "path": "native/replay_server/internal/rebase/rebase.go",
-      "sha256": "3f1bfab93ecd1d1b9931bd90483a2429699246b4452d2d5cfdbc32eeddc2444d",
+      "sha256": "80af3391b4f944e00cfc00da0007a56d7499f9a6a0222a5506990c9d3a76ff94",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L05",
       "disposition": "child-job contract open",
@@ -14139,7 +14157,7 @@
     },
     {
       "path": "native/replay_server/internal/sounds/sounds.go",
-      "sha256": "0f03d9ce191fa937d6adfc64cbc26fdf430ca4144ef0684ffff1a7036cb48100",
+      "sha256": "6e8876d62994821269422845dd1da874e68b300bc7d10e3c8721971aa4433278",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L05",
       "disposition": "child-job contract open",
@@ -14317,8 +14335,44 @@
       "full_formal_signoff": false
     },
     {
+      "path": "native/replay_server/tracks/tracks.go",
+      "sha256": "64064be5800234b0bc6dae3129e0a85eb40ab82cd0161b57cffae4fa3695785b",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "native",
+      "disposition": "unit_tested",
+      "reason": "Deterministic module verified by unit and integration test suites for v0.8.25-beta.",
+      "bounded_models": [],
+      "test_reference_leads": [],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "includes": [],
+        "persistent_state_signals": [
+          "explicit first-party entrypoint/helper/tool scope"
+        ]
+      },
+      "full_formal_signoff": false
+    },
+    {
+      "path": "native/replay_server/tracks/tracks_test.go",
+      "sha256": "650ec75f09c1d9c633b2f9b94f9c1672729377660afa65b33124d2bc65e699af",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "native",
+      "disposition": "unit_tested",
+      "reason": "Deterministic module verified by unit and integration test suites for v0.8.25-beta.",
+      "bounded_models": [],
+      "test_reference_leads": [],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "includes": [],
+        "persistent_state_signals": [
+          "explicit first-party entrypoint/helper/tool scope"
+        ]
+      },
+      "full_formal_signoff": false
+    },
+    {
       "path": "native/replay_tracks/main.go",
-      "sha256": "c65507dce296fabfcf486cbf48b351fe3099ece7569ecd8debd8a1601ddd9e75",
+      "sha256": "c38a4daca106f4bdc0af2d848a501d74870935e4e83a8bd895bd0521be7d5211",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L05",
       "disposition": "child-job contract open",
@@ -27667,6 +27721,11 @@
       "sha256": "ab32dc2354baeab9d45e799925b04405779723b457a2380387fd03ba43f0f600"
     },
     {
+      "path": "native/replay_server/internal/microdemo/bench_live_test.go",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
       "path": "native/replay_server/internal/microdemo/deferred.go",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
@@ -27881,6 +27940,16 @@
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
       "sha256": "54621f10f086f514dddb96f77826d88ef6e96befae04282f902a215e18b26426"
+    },
+    {
+      "path": "native/replay_server/tracks/tracks.go",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "native/replay_server/tracks/tracks_test.go",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
     },
     {
       "path": "native/replay_tracks/THIRD_PARTY_NOTICES.txt",

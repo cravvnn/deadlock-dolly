@@ -8,11 +8,39 @@ import (
 )
 
 type Client struct {
-	next uint32
-	byReplay map[uint32]uint32
-	live map[uint32]uint32
-	hash   map[uint32]uint64
-	fading map[uint32]uint64
+	next        uint32
+	byReplay    map[uint32]uint32
+	live        map[uint32]uint32
+	hash        map[uint32]uint64
+	fading      map[uint32]uint64
+	fadingOrder []uint32
+	shared      bool
+}
+
+func (c *Client) cow() {
+	if !c.shared {
+		return
+	}
+	c.byReplay = maps.Clone(c.byReplay)
+	c.live = maps.Clone(c.live)
+	c.hash = maps.Clone(c.hash)
+	c.fading = maps.Clone(c.fading)
+	c.fadingOrder = slices.Clone(c.fadingOrder)
+	c.shared = false
+}
+
+// Snapshot returns a copy-on-write handle sharing maps until either side mutates.
+func (c *Client) Snapshot() *Client {
+	c.shared = true
+	return &Client{
+		next:        c.next,
+		byReplay:    c.byReplay,
+		live:        c.live,
+		hash:        c.hash,
+		fading:      c.fading,
+		fadingOrder: c.fadingOrder,
+		shared:      true,
+	}
 }
 
 const maxFading = 2048
@@ -25,6 +53,7 @@ func NewClient(first uint32) *Client {
 }
 
 func (c *Client) Adopt(replay uint32) {
+	c.cow()
 	c.byReplay[replay] = replay
 	c.live[replay] = replay
 	if replay >= c.next {
@@ -40,6 +69,7 @@ func (c *Client) AdoptHash(replay uint32, hash uint64) {
 func (c *Client) Alloc(replay uint32) uint32 { return c.AllocHash(replay, 0) }
 
 func (c *Client) AllocHash(replay uint32, hash uint64) uint32 {
+	c.cow()
 	ci := c.next
 	c.next++
 	if old, ok := c.byReplay[replay]; ok {
@@ -59,6 +89,7 @@ func (c *Client) Lookup(replay uint32) (uint32, bool) {
 
 func (c *Client) Released(replay uint32) {
 	if ci, ok := c.byReplay[replay]; ok {
+		c.cow()
 		delete(c.live, ci)
 		delete(c.byReplay, replay)
 		if h, ok := c.hash[ci]; ok {
@@ -69,15 +100,18 @@ func (c *Client) Released(replay uint32) {
 }
 
 func (c *Client) fade(ci uint32, hash uint64) {
+	if _, exists := c.fading[ci]; !exists {
+		c.fadingOrder = append(c.fadingOrder, ci)
+	}
 	c.fading[ci] = hash
 	if len(c.fading) <= maxFading {
 		return
 	}
-	oldest := ci
-	for k := range c.fading {
-		oldest = min(oldest, k)
+	for len(c.fading) > maxFading && len(c.fadingOrder) > 0 {
+		oldest := c.fadingOrder[0]
+		c.fadingOrder = c.fadingOrder[1:]
+		delete(c.fading, oldest)
 	}
-	delete(c.fading, oldest)
 }
 
 func (c *Client) Purge(f Filter) [][]byte {
@@ -87,11 +121,18 @@ func (c *Client) Purge(f Filter) [][]byte {
 			ids = append(ids, ci)
 		}
 	}
+	if len(ids) == 0 {
+		return nil
+	}
+	c.cow()
 	slices.Sort(ids)
 	out := make([][]byte, 0, len(ids))
 	for _, ci := range ids {
 		delete(c.fading, ci)
 		out = append(out, DestroyMsg(ci, true))
+	}
+	if len(c.fading) == 0 {
+		c.fadingOrder = nil
 	}
 	return out
 }
@@ -122,6 +163,7 @@ func (c *Client) TranslateFiltered(msg []byte, f Filter) ([]byte, error) {
 		}
 		if f.Suppressed(h) {
 			if old, ok := c.byReplay[idx]; ok {
+				c.cow()
 				delete(c.live, old)
 				delete(c.hash, old)
 				delete(c.byReplay, idx)
@@ -180,10 +222,12 @@ func (c *Client) PlanSeekFiltered(ix *Index, t uint32, tickRate float32, f Filte
 			p.Teardown = append(p.Teardown, DestroyMsg(ci, true))
 		}
 	}
+	c.cow()
 	clear(c.live)
 	clear(c.byReplay)
 	clear(c.hash)
 	clear(c.fading)
+	c.fadingOrder = c.fadingOrder[:0]
 	var active []*Rec
 	for _, r := range ix.Active(t) {
 		if !f.Suppressed(r.NameHash) {
@@ -258,5 +302,5 @@ func (c *Client) recreate(r *Rec, t uint32) ([][]byte, error) {
 
 func (c *Client) Clone() *Client {
 	return &Client{next: c.next, byReplay: maps.Clone(c.byReplay), live: maps.Clone(c.live),
-		hash: maps.Clone(c.hash), fading: maps.Clone(c.fading)}
+		hash: maps.Clone(c.hash), fading: maps.Clone(c.fading), fadingOrder: slices.Clone(c.fadingOrder)}
 }

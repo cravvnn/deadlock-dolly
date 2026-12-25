@@ -1182,6 +1182,7 @@ native/replay_server/internal/ipc/mapping_windows_test.go
 native/replay_server/internal/ipc/protocol.go
 native/replay_server/internal/ipc/ring.go
 native/replay_server/internal/ipc/ring_test.go
+native/replay_server/internal/microdemo/bench_live_test.go
 native/replay_server/internal/microdemo/deferred.go
 native/replay_server/internal/microdemo/deferred_test.go
 native/replay_server/internal/microdemo/dormant.go
@@ -1218,6 +1219,8 @@ native/replay_server/internal/stream/session_test.go
 native/replay_server/internal/tables/tables.go
 native/replay_server/internal/tables/tables_test.go
 native/replay_server/internal/testdemo/testdemo.go
+native/replay_server/tracks/tracks.go
+native/replay_server/tracks/tracks_test.go
 native/replay_tracks/THIRD_PARTY_NOTICES.txt
 native/replay_tracks/go.mod
 native/replay_tracks/go.sum
