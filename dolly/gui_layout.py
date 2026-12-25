@@ -20,6 +20,8 @@ def build_library(app):
         stage_map=app.stage_map,
         skip_game_mods=getattr(app, "skip_game_mods", None),
         classic_map_no_snow=getattr(app, "classic_map_no_snow", None),
+        custom_map_vpk=getattr(app, "custom_map_vpk", None),
+        custom_map_note=getattr(app, "custom_map_note", None),
     )
     commands = LibraryActions(
         browse_demo=app._browse_demo,
@@ -45,6 +47,8 @@ def build_library(app):
         open_fast_replay_panel=getattr(app, "_open_fast_replay_panel", None),
         open_recent_shot=getattr(app, "_open_recent_demo_shot", None),
         fetch_match_replay=getattr(app, "_open_match_fetch_dialog", None),
+        browse_custom_map=getattr(app, "_browse_custom_map", None),
+        clear_custom_map=getattr(app, "_clear_custom_map", None),
     )
     view = LibraryPage(app.setup_tab, state, commands)
     app.library_view = view

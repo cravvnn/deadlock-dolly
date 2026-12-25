@@ -1,0 +1,52 @@
+[
+  {
+    "name": "M1_SkipPak03PlaceholderGap",
+    "replace": [
+      [
+        "    /\\ pak03' = TRUE\n    /\\ pak04' = TRUE\n    /\\ pak05' = TRUE",
+        "    /\\ UNCHANGED pak03\n    /\\ pak04' = TRUE\n    /\\ pak05' = TRUE"
+      ]
+    ],
+    "expect": "ContiguousPakChain"
+  },
+  {
+    "name": "M2_SkipModPolicyGate",
+    "replace": [
+      [
+        "    /\\ IF policyClean \\/ allowOverrides\n       THEN phase' = \"inspected\"\n       ELSE phase' = \"rejected\"",
+        "    /\\ phase' = \"inspected\""
+      ]
+    ],
+    "expect": "ModPolicyScreened"
+  },
+  {
+    "name": "M3_OmitCustomMapFromCleanupWhitelist",
+    "replace": [
+      [
+        "    /\\ stagedFiles' = {\"maps_custom\"}\n    /\\ cleanupWhitelist' = {\"maps_custom\"}",
+        "    /\\ stagedFiles' = {\"maps_custom\"}\n    /\\ cleanupWhitelist' = {}"
+      ]
+    ],
+    "expect": "CleanupWhitelistComplete"
+  },
+  {
+    "name": "M4_MutateSourceVpkInPlace",
+    "replace": [
+      [
+        "    /\\ UNCHANGED <<formatKind, policyScreened, policyClean, allowOverrides,\n                   sourceMutated, extraGameinfoEdit, pak01, pak02, pak03, pak04, pak05>>",
+        "    /\\ sourceMutated' = TRUE\n    /\\ UNCHANGED <<formatKind, policyScreened, policyClean, allowOverrides,\n                   extraGameinfoEdit, pak01, pak02, pak03, pak04, pak05>>"
+      ]
+    ],
+    "expect": "NeverMutatesSourceVpk"
+  },
+  {
+    "name": "M5_ExtraGameinfoMountEdit",
+    "replace": [
+      [
+        "MountSession ==\n    /\\ phase = \"staged\"\n    /\\ phase' = \"mounted\"\n    /\\ UNCHANGED <<formatKind, policyScreened, policyClean, allowOverrides,\n                   sourceMutated, extraGameinfoEdit, pak01, pak02, pak03, pak04, pak05,\n                   stagedFiles, cleanupWhitelist>>",
+        "MountSession ==\n    /\\ phase = \"staged\"\n    /\\ phase' = \"mounted\"\n    /\\ extraGameinfoEdit' = TRUE\n    /\\ UNCHANGED <<formatKind, policyScreened, policyClean, allowOverrides,\n                   sourceMutated, pak01, pak02, pak03, pak04, pak05,\n                   stagedFiles, cleanupWhitelist>>"
+      ]
+    ],
+    "expect": "GameinfoByteIdentical"
+  }
+]

@@ -850,7 +850,7 @@ class Session:
         return False
 
 
-def launch(game_path: str | os.PathLike[str], demo_path: str | os.PathLike[str] | None = None, port: int = 29090, protocol: str = "netcon", native: bool = False, launch_options: str = "", graphics_profile: str = "", allow_mod_overrides: bool = False, nvidia_dlss: bool = False, skip_game_mods: bool = False, classic_map_no_snow: bool = False) -> Session:
+def launch(game_path: str | os.PathLike[str], demo_path: str | os.PathLike[str] | None = None, port: int = 29090, protocol: str = "netcon", native: bool = False, launch_options: str = "", graphics_profile: str = "", allow_mod_overrides: bool = False, nvidia_dlss: bool = False, skip_game_mods: bool = False, classic_map_no_snow: bool = False, custom_map: str | os.PathLike[str] | object | None = None) -> Session:
     _check_runtime()
     from .replays import parse_launch_options
     parse_launch_options(launch_options)
@@ -882,14 +882,16 @@ def launch(game_path: str | os.PathLike[str], demo_path: str | os.PathLike[str] 
         config_lock.enter_context(game_config_lock())
         return _launch_locked(config_lock, paths, demo, port, protocol, native, native_dll, processes,
                               launch_options, graphics_profile, allow_mod_overrides, nvidia_dlss,
-                              skip_game_mods=skip_game_mods, classic_map_no_snow=classic_map_no_snow)
+                              skip_game_mods=skip_game_mods, classic_map_no_snow=classic_map_no_snow,
+                              custom_map=custom_map)
 
 
 def _launch_locked(config_lock: contextlib.ExitStack, paths: GamePaths, demo: Path | None, port: int,
                    protocol: str, native: bool, native_dll: Path | None, processes: set[str],
                    launch_options: str, graphics_profile: str, allow_mod_overrides: bool,
                    nvidia_dlss: bool, *, skip_game_mods: bool = False,
-                   classic_map_no_snow: bool = False) -> Session:
+                   classic_map_no_snow: bool = False,
+                   custom_map: str | os.PathLike[str] | object | None = None) -> Session:
     recover_pending(paths.root)
     from .game_logging import prune_session_logs
     prune_session_logs(PACKAGE_ROOT / "logs")
@@ -922,6 +924,20 @@ def _launch_locked(config_lock: contextlib.ExitStack, paths: GamePaths, demo: Pa
             raise LaunchError(f"Console port {port} is busy. Close the previous Dolly/game session or choose another port.") from exc
     dll = _verified_unlocker()
     ui_override_pack = _verified_ui_override_pack() if native else None
+    custom_map_spec = None
+    if custom_map is not None:
+        from . import custom_maps
+        try:
+            if isinstance(custom_map, custom_maps.CustomMapSpec):
+                custom_map_spec = custom_maps.inspect_custom_map_vpk(
+                    custom_map.source_path, allow_mod_overrides=allow_mod_overrides
+                )
+            else:
+                custom_map_spec = custom_maps.inspect_custom_map_vpk(
+                    custom_map, allow_mod_overrides=allow_mod_overrides
+                )
+        except custom_maps.CustomMapError as exc:
+            raise LaunchError(str(exc)) from exc
     if native:
         try:
             verify_stock_ui_assets(paths.citadel_dir)
@@ -988,7 +1004,11 @@ def _launch_locked(config_lock: contextlib.ExitStack, paths: GamePaths, demo: Pa
                 encoding="ascii", newline="\n")
             definitions.write_native(target / definitions.NATIVE_NAME)
         seasonal_override = None
-        if classic_map_no_snow:
+        from . import stage_mode as _stage_mode
+        is_custom_nonstock_map = (
+            custom_map_spec is not None and custom_map_spec.map_name not in _stage_mode.STAGE_MAPS
+        )
+        if classic_map_no_snow and not is_custom_nonstock_map:
             from . import seasonal_map
             seasonal_override = seasonal_map.stage_session_override(target.parents[1], paths.citadel_dir)
             # Source 2 stops auto-mounting pakNN_dir.vpk at the first missing
@@ -1005,6 +1025,16 @@ def _launch_locked(config_lock: contextlib.ExitStack, paths: GamePaths, demo: Pa
                     )
                 except Exception as exc:
                     LOG.warning("Could not write contiguous pak03 placeholder: %s", exc)
+        custom_map_info = None
+        if custom_map_spec is not None:
+            from . import custom_maps
+            custom_map_info = custom_maps.stage_custom_map(
+                target.parents[1],
+                custom_map_spec,
+                native_dll_present=native_dll is not None,
+            )
+            marker["custom_map_files"] = list(custom_map_info["staged_files"])
+            _atomic_write(overlay / ".dolly-session.json", json.dumps(marker, indent=2).encode("utf-8"))
         command = build_command(paths, overlay, port, demo, protocol, launch_options, native=native)
         from .game_logging import ENGINE_LOG
         command.extend(["-condebug", "-con_logfile", str((session_dir / ENGINE_LOG).resolve())])
@@ -1027,6 +1057,8 @@ def _launch_locked(config_lock: contextlib.ExitStack, paths: GamePaths, demo: Pa
             metadata["stock_shadow_vpk"] = shadow_vpk_info
         if seasonal_override is not None:
             metadata["classic_map_no_snow"] = seasonal_override
+        if custom_map_info is not None:
+            metadata["custom_map"] = custom_map_info
         metadata["configuration_mode"] = "isolated_editing"
         if native:
             metadata["native_camera"] = {"abi": NATIVE_ABI, "game_sha256": game_pins(),

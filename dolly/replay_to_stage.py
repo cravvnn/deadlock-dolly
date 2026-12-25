@@ -230,10 +230,16 @@ def _validate_stock_character_vmdl(path: str) -> str | None:
     return text
 
 
-def normalize_stage_map(map_name: str | None) -> str:
+def normalize_stage_map(map_name: str | None, *, allow_custom: bool = False) -> str:
     token = _normalize_token(map_name)
-    mapped = _STAGE_MAP_ALIASES.get(token, stage_mode.MIDTOWN_MAP)
-    return stage_mode.validate_stage_map(mapped)
+    if token in _STAGE_MAP_ALIASES:
+        return stage_mode.validate_stage_map(_STAGE_MAP_ALIASES[token])
+    if allow_custom and token:
+        try:
+            return stage_mode.validate_stage_map(token, allow_custom=True)
+        except ValueError:
+            pass
+    return stage_mode.validate_stage_map(stage_mode.MIDTOWN_MAP)
 
 
 def resolve_hero_model_path(
@@ -919,7 +925,8 @@ def validate_replay_moment_metadata(value: Any, label: str = "Replay moment") ->
         raise ValueError(f"{label} source_map must be text")
 
     stage_map_raw = value.get("stage_map", stage_mode.MIDTOWN_MAP)
-    validated_stage_map = stage_mode.validate_stage_map(stage_map_raw)
+    allow_custom_stage = bool(source_map and stage_map_raw == source_map and stage_map_raw not in stage_mode.STAGE_MAPS)
+    validated_stage_map = stage_mode.validate_stage_map(stage_map_raw, allow_custom=allow_custom_stage)
 
     match_time_s = _finite_float(value.get("match_time_s", 0.0), -1.0)
     if match_time_s < 0.0:

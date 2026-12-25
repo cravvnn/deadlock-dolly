@@ -211,7 +211,7 @@ class Drop2WireAndModelTests(unittest.TestCase):
 
     def test_mapping_bytes_and_action_ids(self):
         self.assertEqual(native_bridge.MAPPING_BYTES, 2342912)
-        self.assertEqual(ew.LAST_ACTION, 269)
+        self.assertEqual(ew.LAST_ACTION, 271)
 
 
 if __name__ == "__main__":

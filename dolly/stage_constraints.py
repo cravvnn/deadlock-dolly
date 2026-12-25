@@ -481,6 +481,82 @@ def resolve_constraint_order(constraints: Sequence[Mapping]) -> ConstraintOrder:
     )
 
 
+def _iter_ik_space_edges(rig_poses) -> list[tuple[int, int]]:
+    """Collect (child_uid, parent_uid) edges from IK Object target/pole spaces."""
+    edges: list[tuple[int, int]] = []
+    if not rig_poses:
+        return edges
+    items = rig_poses.items() if isinstance(rig_poses, Mapping) else [
+        (int(getattr(obj, "uid", 0) or 0), getattr(obj, "rig_pose", None)) for obj in rig_poses
+    ]
+    for child_uid, pose in items:
+        if not child_uid or not isinstance(pose, Mapping):
+            continue
+        ik = pose.get("ik")
+        if not isinstance(ik, Mapping):
+            continue
+        for limb in ("arm_l", "arm_r", "leg_l", "leg_r"):
+            entry = ik.get(limb)
+            if not isinstance(entry, Mapping):
+                continue
+            if entry.get("target_space") == "object":
+                puid = int(entry.get("target_space_uid", 0) or 0)
+                if puid:
+                    edges.append((int(child_uid), puid))
+            if entry.get("pole_mode") == "position" and entry.get("pole_space") == "object":
+                puid = int(entry.get("pole_space_uid", 0) or 0)
+                if puid:
+                    edges.append((int(child_uid), puid))
+    return edges
+
+
+def would_create_cycle(
+    constraints: Sequence[Mapping] | None,
+    rig_poses,
+    child_uid: int,
+    parent_uid: int,
+) -> bool:
+    """Return True if adding edge (child_uid depends on parent_uid) closes a cycle
+    across the unified DLYCON01 constraints + PropAttach + IK Object-space DAG."""
+    child = int(child_uid or 0)
+    parent = int(parent_uid or 0)
+    if not child or not parent:
+        return False
+    if child == parent:
+        return True
+    # Build parent -> children adjacency and check if child can already reach parent
+    # (i.e., parent depends on child transitively).
+    parents_of: dict[int, set[int]] = {}
+    for raw in (constraints or ()):
+        if not isinstance(raw, Mapping) or raw.get("muted"):
+            continue
+        s = int(raw.get("slave_uid", 0) or 0)
+        t = int(raw.get("target_uid", 0) or 0)
+        if s and t:
+            parents_of.setdefault(s, set()).add(t)
+    for c_uid, p_uid in _iter_ik_space_edges(rig_poses):
+        parents_of.setdefault(c_uid, set()).add(p_uid)
+    if not isinstance(rig_poses, Mapping) and rig_poses:
+        for obj in rig_poses:
+            c_uid = int(getattr(obj, "uid", 0) or 0)
+            p_uid = int(getattr(obj, "attach_uid", 0) or 0)
+            if c_uid and p_uid:
+                parents_of.setdefault(c_uid, set()).add(p_uid)
+    visited: set[int] = set()
+    stack = [parent]
+    while stack:
+        node = stack.pop()
+        if node == child:
+            return True
+        if node in visited:
+            continue
+        visited.add(node)
+        for nxt in parents_of.get(node, ()):
+            if nxt not in visited:
+                stack.append(nxt)
+    return False
+
+
 # -- Evaluation & offset math --------------------------------------------------
 
 def evaluate_influence(constraint: Mapping, t: float) -> float:

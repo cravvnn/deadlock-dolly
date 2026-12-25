@@ -448,6 +448,10 @@ def unpack_rig(data):
             pose[group] = block
         elif rig_pose.is_ik_key(key):
             rig_pose.decode_ik_row(key, v0, v1, v2, pose.setdefault("ik", {}))
+        elif rig_pose.is_ik_pole_key(key):
+            rig_pose.decode_ik_pole_row(key, v0, v1, v2, pose.setdefault("ik", {}))
+        elif rig_pose.is_ik_target_space_key(key) or rig_pose.is_ik_pole_space_key(key):
+            rig_pose.decode_ik_space_row(key, v0, v1, v2, uid, pose.setdefault("ik", {}))
         elif key == rig_pose.MESH_KEY:
             if "mesh_group_mask" in pose:
                 raise ValueError("Rig pose block holds two bodygroup rows for one character")

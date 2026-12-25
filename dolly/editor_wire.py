@@ -390,7 +390,15 @@ TIER1_DROP3_ACTIONS = (
     "set_optical_still_config",
 )
 EXTRA_ACTIONS += TIER1_DROP3_ACTIONS
-LAST_ACTION = 269
+# Tier 1 Drop 4 actions (strictly after 269):
+#   270 scene_sandbox_rig_face_pins: C5-5 14-Pin 3D Viewport Face Controls atomic commit
+#   271 scene_sandbox_rig_ik_space: C5-6 Visible IK Pole Diamonds (+-180 deg) & Zero-Pop Space Switching
+TIER1_DROP4_ACTIONS = (
+    "scene_sandbox_rig_face_pins",
+    "scene_sandbox_rig_ik_space",
+)
+EXTRA_ACTIONS += TIER1_DROP4_ACTIONS
+LAST_ACTION = 271
 CONFIG_SHUTTER_SAMPLES_SHIFT = 8
 CONFIG_SHUTTER_ANGLE_SHIFT = 11
 CONFIG_SHUTTER_PROFILE_SHIFT = 13

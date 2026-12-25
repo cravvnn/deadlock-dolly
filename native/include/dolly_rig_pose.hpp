@@ -360,6 +360,7 @@ inline constexpr const char* kLimbLabels[kLimbCount] = {"L Arm", "R Arm", "L Leg
 inline constexpr float kIkRollMax = 120.0f;       // degrees, 0.1 steps on the wire
 inline constexpr float kPelvisMax = 40.0f;
 inline constexpr float kIkTargetLimit = 4096.0f;
+inline constexpr float kIkWorldTargetLimit = 65536.0f;
 // Leg reach: Limit holds a leg at a soft kIkSoftReach of its natural length
 // (upper + lower); Stretch (LimbIk::stretch) lengthens the thigh and shin
 // together, up to kIkStretchMax, to stay locked on a distant target.
@@ -372,22 +373,45 @@ inline constexpr float kIkSameTolerance = 1e-3f;
 // A target coordinate as the wire carries it: clamped to kIkTargetLimit and
 // rounded to 4 decimals, exactly as rig_pose._ik_target (round(v, 4)) does,
 // so the drawer's pending edit matches what Python publishes back.
-inline float quantize_ik_target(float units) noexcept {
+inline float quantize_ik_target(float units, float limit = kIkTargetLimit) noexcept {
     if (!std::isfinite(units))
         return 0.0f;
-    const float clamped = std::clamp(units, -kIkTargetLimit, kIkTargetLimit);
+    const float clamped = std::clamp(units, -limit, limit);
     const float rounded = float(double(std::llround(double(clamped) * 10000.0)) / 10000.0);
     return rounded + 0.0f;
 }
+enum class PoleMode : std::uint8_t { Roll = 0, Position = 1 };
+enum class IkSpace : std::uint8_t { Model = 0, World = 1, Pelvis = 2, Object = 3 };
+inline constexpr std::size_t kIkSpaceCount = 4;
+inline constexpr const char* kIkSpaceIds[kIkSpaceCount] = {"model", "world", "pelvis", "object"};
+inline constexpr const char* kIkSpaceLabels[kIkSpaceCount] = {"Model", "World", "Pelvis", "Object"};
 struct LimbTarget {
     bool enabled = false;
     float target[3]{};
     float roll = 0.0f;
+    PoleMode pole_mode = PoleMode::Roll;
+    float pole[3]{};
+    IkSpace target_space = IkSpace::Model;
+    std::uint32_t target_space_uid = 0;
+    std::uint32_t target_space_bone = 0;
+    IkSpace pole_space = IkSpace::Model;
+    std::uint32_t pole_space_uid = 0;
+    std::uint32_t pole_space_bone = 0;
     bool same(const LimbTarget& other) const noexcept {
         if (enabled != other.enabled)
             return false;
         if (!enabled)
             return true;
+        if (pole_mode != other.pole_mode || target_space != other.target_space ||
+            target_space_uid != other.target_space_uid ||
+            target_space_bone != other.target_space_bone || pole_space != other.pole_space ||
+            pole_space_uid != other.pole_space_uid || pole_space_bone != other.pole_space_bone)
+            return false;
+        if (pole_mode == PoleMode::Position &&
+            (std::abs(pole[0] - other.pole[0]) > kIkSameTolerance ||
+             std::abs(pole[1] - other.pole[1]) > kIkSameTolerance ||
+             std::abs(pole[2] - other.pole[2]) > kIkSameTolerance))
+            return false;
         return std::abs(roll - other.roll) <= kIkSameTolerance &&
                std::abs(target[0] - other.target[0]) <= kIkSameTolerance &&
                std::abs(target[1] - other.target[1]) <= kIkSameTolerance &&
@@ -747,6 +771,33 @@ inline constexpr std::uint32_t kLookPointKey = 0x108;
 // a repeated or all-zero row rejects. Older readers skip both as unknown.
 inline constexpr std::uint32_t kRootPositionKey = 0x109;
 inline constexpr std::uint32_t kRootRotationKey = 0x10A;
+// Row kinds 0x110..0x11B (C5-6 IK pole vectors & space switching, NaN-proof):
+//   0x110 + limb (kIkPoleKeyBase): value[0..2] = pole position in pole_space;
+//     presence enables PoleMode::Position (+-180 deg bend plane).
+//   0x114 + limb (kIkTargetSpaceKeyBase):
+//     key = (0x114 + limb) | (space << 16) | (((bone >> 24) & 0x7F) << 24)
+//     value[0] = uid & 0xFFFF, value[1] = uid >> 16, value[2] = bone & 0xFFFFFF
+//     (exact integers < 2^24 so bit-31 bone keys never form NaN float patterns).
+//   0x118 + limb (kIkPoleSpaceKeyBase): same encoding for pole space.
+// Emitted only when pole_mode == Position or space != Model, so older readers
+// skip unknown rows cleanly and existing shots incur zero extra wire rows.
+inline constexpr std::uint32_t kIkPoleKeyBase = 0x110;
+inline constexpr std::uint32_t kIkTargetSpaceKeyBase = 0x114;
+inline constexpr std::uint32_t kIkPoleSpaceKeyBase = 0x118;
+constexpr bool is_ik_pole_key(std::uint32_t key) noexcept {
+    return (key & kBoneKeyBit) == 0 && (key >> 16) == 0 && key >= kIkPoleKeyBase &&
+           key < kIkPoleKeyBase + kLimbCount;
+}
+constexpr bool is_ik_target_space_key(std::uint32_t key) noexcept {
+    const std::uint32_t lo = key & 0xFFFFu;
+    return (key & kBoneKeyBit) == 0 && lo >= kIkTargetSpaceKeyBase &&
+           lo < kIkTargetSpaceKeyBase + kLimbCount;
+}
+constexpr bool is_ik_pole_space_key(std::uint32_t key) noexcept {
+    const std::uint32_t lo = key & 0xFFFFu;
+    return (key & kBoneKeyBit) == 0 && lo >= kIkPoleSpaceKeyBase &&
+           lo < kIkPoleSpaceKeyBase + kLimbCount;
+}
 inline constexpr float kLookPointLimit = 1.0e6f;
 inline constexpr std::uint32_t kDetailLookTarget = 4;
 inline constexpr std::uint32_t kDetailRoot = 5;
@@ -787,6 +838,13 @@ bool decode_detail_row(const float value[3], Pose& out, DetailGroup* group = nul
 bool encode_ik_row(const LimbIk& ik, std::uint32_t part, std::uint32_t& key,
                    float out[3]) noexcept;
 bool decode_ik_row(std::uint32_t key, const float value[3], LimbIk& out) noexcept;
+bool encode_ik_pole_row(const LimbIk& ik, std::uint32_t part, std::uint32_t& key,
+                        float out[3]) noexcept;
+bool decode_ik_pole_row(std::uint32_t key, const float value[3], LimbIk& out) noexcept;
+bool encode_ik_space_row(const LimbIk& ik, std::uint32_t part, bool for_pole,
+                         std::uint32_t self_uid, std::uint32_t& key, float out[3]) noexcept;
+bool decode_ik_space_row(std::uint32_t key, const float value[3], std::uint32_t self_uid,
+                         LimbIk& out) noexcept;
 bool encode_root_row(const std::array<float, 3>& value, float limit, float out[3]) noexcept;
 bool decode_root_row(const float value[3], float limit, std::array<float, 3>& out) noexcept;
 // The Root's rig-local transform (identity for a zero Root): the skeleton is

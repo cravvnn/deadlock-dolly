@@ -152,6 +152,12 @@ def remove_overlay(overlay: Path, paths, session_dir: Path | None = None) -> boo
         from .editing_assets import load
         generated_dirs.add('cvar_unlocker/cfg')
         generated_files.update('cvar_unlocker/cfg/' + name for name in load())
+    custom_map_files = marker_record.get("custom_map_files")
+    if isinstance(custom_map_files, list):
+        from .custom_maps import validate_staged_custom_map_relpath
+        for rel in custom_map_files:
+            if validate_staged_custom_map_relpath(rel):
+                generated_files.add(rel)
     preserved_artifact: Path | None = None
     preserved_unknown: list[str] = []
     removed_reports: list[str] = []

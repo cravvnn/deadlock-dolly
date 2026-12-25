@@ -42,7 +42,7 @@ class LayoutAndWireTests(unittest.TestCase):
         self.assertEqual(stage_constraints.PAGE_BYTES, object_wire.SCENE_CONSTRAINTS_PAGE_BYTES)
         self.assertEqual(stage_constraints.BLOCK_BYTES, 13088)
         self.assertLessEqual(stage_constraints.BLOCK_BYTES, stage_constraints.PAGE_BYTES)
-        self.assertEqual(native_bridge.MAPPING_BYTES, object_wire.SCENE_LIGHT_MOUNT_MAPPING_BYTES)
+        self.assertEqual(native_bridge.MAPPING_BYTES, object_wire.SCENE_RENDER_QUEUE_MAPPING_BYTES)
         self.assertEqual(native_bridge.MAPPING_BYTES, 2342912)
 
         protocol = (ROOT / "native" / "include" / "dolly_protocol.hpp").read_text(encoding="utf-8")

@@ -5,6 +5,7 @@
 #include "dolly_rail_design.hpp"
 #include "dolly_rail_icons.h"
 #include "dolly_rig_appearance.hpp"
+#include "dolly_rig_ik.hpp"
 #include "dolly_scene_sandbox.hpp"
 #include "dolly_scene_sandbox_runtime.hpp"
 #include "dolly_scrub_math.hpp"
@@ -113,9 +114,18 @@ namespace {
 // runtime lifts the leg pins (rig::without_leg_pins), and with no arm IK
 // holding it the pelvis goes back to 0, so a pelvis edit would be dead.
 bool ik_pelvis_by_clip(const rig::LimbIk& ik) {
+    const auto model_leg = [&](rig::Limb limb) {
+        const auto& lt = ik.limbs[std::size_t(limb)];
+        return lt.enabled && lt.target_space == rig::IkSpace::Model;
+    };
+    const auto non_model_leg = [&](rig::Limb limb) {
+        const auto& lt = ik.limbs[std::size_t(limb)];
+        return lt.enabled && lt.target_space != rig::IkSpace::Model;
+    };
     const auto on = [&](rig::Limb limb) { return ik.limbs[std::size_t(limb)].enabled; };
-    return (on(rig::Limb::LegL) || on(rig::Limb::LegR)) &&
-           !(on(rig::Limb::ArmL) || on(rig::Limb::ArmR));
+    return (model_leg(rig::Limb::LegL) || model_leg(rig::Limb::LegR)) &&
+           !(on(rig::Limb::ArmL) || on(rig::Limb::ArmR) || non_model_leg(rig::Limb::LegL) ||
+             non_model_leg(rig::Limb::LegR));
 }
 bool held_frame(const SceneSandboxConfig& scene, unsigned scene_count,
                 const rig::PoseConfig* poses, std::uint32_t uid, rig::BoneTransform& frame) {
@@ -955,6 +965,13 @@ void OverlayPanel::clear_sandbox_override() noexcept {
         ik.override_until = -1;
         ik.override_seq = 0;
     }
+    auto& fp = rail_design_->sandbox.face_pin_drag;
+    if (!fp.active && fp.override_active) {
+        scene_sandbox_runtime::clear_face_drag_override();
+        fp.override_active = false;
+        fp.override_until = -1;
+        fp.override_seq = 0;
+    }
     auto& bone_modal = rail_design_->sandbox.bone_modal;
     if (!bone_modal.active && bone_modal.pelvis_hold) {
         scene_sandbox_runtime::clear_ik_drag_override();
@@ -989,10 +1006,18 @@ static void reset_sandbox_gizmo_and_rig_drags(SandboxUiState& sandbox, bool clea
     if (sandbox.ik_drag.active || sandbox.ik_drag.override_active)
         scene_sandbox_runtime::clear_ik_drag_override();
     sandbox.ik_drag.active = false;
+    sandbox.ik_drag.pole_mode = false;
     sandbox.ik_drag.override_active = false;
     sandbox.ik_drag.override_until = -1;
     sandbox.ik_drag.override_seq = 0;
-    sandbox.ik_hover = sandbox.ik_hover_axis = -1;
+    sandbox.ik_hover = sandbox.ik_hover_axis = sandbox.ik_pole_hover = -1;
+    if (sandbox.face_pin_drag.active || sandbox.face_pin_drag.override_active)
+        scene_sandbox_runtime::clear_face_drag_override();
+    sandbox.face_pin_drag.active = false;
+    sandbox.face_pin_drag.override_active = false;
+    sandbox.face_pin_drag.override_until = -1;
+    sandbox.face_pin_drag.override_seq = 0;
+    sandbox.face_pin_hover = -1;
     auto& bone_modal = sandbox.bone_modal;
     if (bone_modal.active)
         bone_modal.kind == 0 ? scene_sandbox_runtime::clear_bone_drag_override()
@@ -2580,6 +2605,7 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
     const auto clear_ik_drag = [&] {
         scene_sandbox_runtime::clear_ik_drag_override();
         ik_drag.active = false;
+        ik_drag.pole_mode = false;
         ik_drag.moved_3px = false;
         ik_drag.override_active = false;
         ik_drag.override_until = -1;
@@ -2593,8 +2619,12 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
         const unsigned index = find_item_index(ik_drag.uid);
         const auto info = scene_sandbox_runtime::rig_info(ik_drag.uid);
         const auto limb = std::size_t(std::clamp(ik_drag.limb, 0, int(rig::kLimbCount) - 1));
+        rig::Pose leg_check_pose;
+        const rig::Pose* leg_pose =
+            rig_shown_pose(sandbox, ik_drag.uid, rig_poses.get(), now, leg_check_pose);
         const bool leg_drag =
-            ik_drag.limb == int(rig::Limb::LegL) || ik_drag.limb == int(rig::Limb::LegR);
+            (ik_drag.limb == int(rig::Limb::LegL) || ik_drag.limb == int(rig::Limb::LegR)) &&
+            (!leg_pose || leg_pose->ik.limbs[limb].target_space == rig::IkSpace::Model);
         if (cancel_requested || ImGui::IsKeyPressed(ImGuiKey_Escape) || index >= scene_count ||
             !info || info->preset == rig::Preset::Bind || (leg_drag && info->clip_driving_legs)) {
             clear_ik_drag();
@@ -2639,26 +2669,53 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
                 if (changed) {
                     for (int axis = 0; axis < 3; ++axis)
                         ik_drag.live[axis] = model[axis];
-                    scene_sandbox_runtime::set_ik_drag_override(ik_drag.uid, rig::Limb(limb),
-                                                                ik_drag.live, ik_drag.roll);
+                    if (ik_drag.pole_mode) {
+                        scene_sandbox_runtime::set_ik_pole_drag_override(
+                            ik_drag.uid, rig::Limb(limb), ik_drag.live);
+                    } else {
+                        scene_sandbox_runtime::set_ik_drag_override(
+                            ik_drag.uid, rig::Limb(limb), ik_drag.live, ik_drag.roll);
+                    }
                     ik_drag.override_active = true;
                 }
             }
         } else {
-            // The commit is quantized as the wire carries it, so the drawer,
-            // the held override and the published value all match.
             for (int axis = 0; axis < 3; ++axis)
                 ik_drag.live[axis] = rig::quantize_ik_target(ik_drag.live[axis]);
             bool changed = false;
             for (int axis = 0; axis < 3; ++axis)
                 changed |= std::abs(ik_drag.live[axis] - ik_drag.start[axis]) > 1e-3f;
-            if (changed &&
-                d.send_pose(EditorAction::SceneSandboxRigIk, double(index),
-                            {double(limb), double(ik_drag.live[0]), double(ik_drag.live[1]),
-                             double(ik_drag.live[2]), double(rig::quantize_ik_roll(ik_drag.roll)),
-                             1.0, 0.0})) {
-                // The drawer shows the commit at once; the override holds the
-                // live target until DLYRIG01 reflects it (bounded to .35 s).
+            if (ik_drag.pole_mode) {
+                const std::uint32_t hdr = 0u | (std::uint32_t(limb) << 4);
+                CameraPose p{};
+                p[0] = double(hdr);
+                p[1] = double(ik_drag.live[0]);
+                p[2] = double(ik_drag.live[1]);
+                p[3] = double(ik_drag.live[2]);
+                if (changed && d.send(EditorAction::SceneSandboxRigIkSpace, double(index), &p)) {
+                    auto& edit = sandbox.ik_edit;
+                    if (edit.uid == ik_drag.uid) {
+                        auto& shown = edit.value.limbs[limb];
+                        shown.enabled = true;
+                        shown.pole_mode = rig::PoleMode::Position;
+                        for (int axis = 0; axis < 3; ++axis)
+                            shown.pole[axis] = ik_drag.live[axis];
+                        edit.until = now + 1.0;
+                    }
+                    ik_drag.override_until = now + .35;
+                    ik_drag.override_seq = rig_poses ? rig_poses->sequence : 0;
+                    scene_sandbox_runtime::set_ik_pole_drag_override(ik_drag.uid, rig::Limb(limb),
+                                                                     ik_drag.live);
+                    ik_drag.override_active = true;
+                    ik_drag.active = false;
+                } else {
+                    clear_ik_drag();
+                }
+            } else if (changed &&
+                       d.send_pose(EditorAction::SceneSandboxRigIk, double(index),
+                                   {double(limb), double(ik_drag.live[0]), double(ik_drag.live[1]),
+                                    double(ik_drag.live[2]),
+                                    double(rig::quantize_ik_roll(ik_drag.roll)), 1.0, 0.0})) {
                 auto& edit = sandbox.ik_edit;
                 if (edit.uid == ik_drag.uid) {
                     auto& shown = edit.value.limbs[limb];
@@ -2685,11 +2742,88 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
             rig_shown_pose(sandbox, ik_drag.uid, rig_poses.get(), now, keyed_pose);
         const std::size_t limb = std::size_t(std::clamp(ik_drag.limb, 0, int(rig::kLimbCount) - 1));
         bool reflected = pose && pose->ik.limbs[limb].enabled;
-        for (int axis = 0; axis < 3 && reflected; ++axis)
-            reflected = std::abs(pose->ik.limbs[limb].target[axis] - ik_drag.live[axis]) < .01f;
+        if (ik_drag.pole_mode) {
+            reflected = reflected && pose->ik.limbs[limb].pole_mode == rig::PoleMode::Position;
+            for (int axis = 0; axis < 3 && reflected; ++axis)
+                reflected = std::abs(pose->ik.limbs[limb].pole[axis] - ik_drag.live[axis]) < .01f;
+        } else {
+            for (int axis = 0; axis < 3 && reflected; ++axis)
+                reflected = std::abs(pose->ik.limbs[limb].target[axis] - ik_drag.live[axis]) < .01f;
+        }
         const bool superseded = rig_poses && rig_poses->sequence != ik_drag.override_seq;
         if (reflected || superseded || now > ik_drag.override_until)
             clear_ik_drag();
+    }
+
+    // C5-5: 14-Pin 3D Viewport Face Controls live drag & atomic Action 270 commit.
+    auto& fp_drag = sandbox.face_pin_drag;
+    const auto clear_face_pin_drag = [&] {
+        scene_sandbox_runtime::clear_face_drag_override();
+        fp_drag.active = false;
+        fp_drag.moved_3px = false;
+        fp_drag.override_active = false;
+        fp_drag.override_until = -1;
+        fp_drag.override_seq = 0;
+        fp_drag.readout[0] = '\0';
+    };
+    if (fp_drag.active) {
+        if (!fp_drag.moved_3px &&
+            std::hypot(io.MousePos.x - fp_drag.base_mouse.x, io.MousePos.y - fp_drag.base_mouse.y) >=
+                3.0f)
+            fp_drag.moved_3px = true;
+        const unsigned index = find_item_index(fp_drag.uid);
+        const auto info = scene_sandbox_runtime::rig_info(fp_drag.uid);
+        if (cancel_requested || ImGui::IsKeyPressed(ImGuiKey_Escape) || index >= scene_count ||
+            !info || info->preset == rig::Preset::Bind || !info->face_pins.valid ||
+            fp_drag.pin < 0 || fp_drag.pin >= int(rig::kFacePinCount)) {
+            clear_face_pin_drag();
+        } else if (ImGui::IsMouseDown(0)) {
+            const float dx_px = io.MousePos.x - fp_drag.base_mouse.x;
+            const float dy_px = io.MousePos.y - fp_drag.base_mouse.y;
+            const float span = std::max(fp_drag.eye_span_px, 24.0f);
+            const float dx_left =
+                (dx_px * fp_drag.head_left_px[0] + dy_px * fp_drag.head_left_px[1]) / span;
+            const float dy_up =
+                (dx_px * fp_drag.head_up_px[0] + dy_px * fp_drag.head_up_px[1]) / span;
+            const bool mirror_now = fp_drag.x_mirror || io.KeyShift;
+            std::array<std::int8_t, rig::kDetailCount> next = fp_drag.start_details;
+            if (rig::apply_face_pin_drag(rig::FacePinId(fp_drag.pin), fp_drag.start_details,
+                                         dx_left, dy_up, mirror_now, next, fp_drag.readout,
+                                         sizeof(fp_drag.readout))) {
+                if (!fp_drag.override_active || next != fp_drag.live_details) {
+                    fp_drag.live_details = next;
+                    scene_sandbox_runtime::set_face_drag_override(fp_drag.uid,
+                                                                  fp_drag.live_details);
+                    fp_drag.override_active = true;
+                }
+            }
+        } else {
+            double packed[7]{};
+            const std::size_t changed_n =
+                rig::pack_face_pin_action(fp_drag.start_details, fp_drag.live_details, 0, packed);
+            CameraPose cp{};
+            for (int i = 0; i < 7; ++i)
+                cp[i] = packed[i];
+            if (changed_n > 0 &&
+                d.send(EditorAction::SceneSandboxRigFacePins, double(index), &cp)) {
+                if (sandbox.detail_edit.uid == fp_drag.uid) {
+                    sandbox.detail_edit.value = fp_drag.live_details;
+                    sandbox.detail_edit.until = now + 1.0;
+                }
+                fp_drag.override_until = now + .35;
+                fp_drag.override_seq = rig_poses ? rig_poses->sequence : 0;
+                scene_sandbox_runtime::set_face_drag_override(fp_drag.uid, fp_drag.live_details);
+                fp_drag.override_active = true;
+                fp_drag.active = false;
+            } else {
+                clear_face_pin_drag();
+            }
+        }
+    }
+    if (!fp_drag.active && fp_drag.override_active) {
+        const bool superseded = rig_poses && rig_poses->sequence != fp_drag.override_seq;
+        if (superseded || now > fp_drag.override_until)
+            clear_face_pin_drag();
     }
 
     // Where a walking character's mesh stands: its clip's root motion carries
@@ -3937,10 +4071,96 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
         ImVec2 end{};
         bool tip_ok[3]{};
         ImVec2 tips[3]{};
+        bool pole_visible = false;
+        ImVec2 pole_at{};
+        bool elbow_ok = false;
+        ImVec2 elbow_at{};
+        float pole_model[3]{};
     };
     std::array<IkHandle, rig::kLimbCount> ik_handles{};
     std::shared_ptr<const scene_sandbox_runtime::RigInfo> ik_info;
-    int ik_hover = -1, ik_hover_axis = -1;
+    int ik_hover = -1, ik_hover_axis = -1, ik_pole_hover = -1;
+    // C5-5: Projected 14-Pin 3D Viewport Face Controls (strictly highest pick priority).
+    struct FacePinScreen {
+        bool visible = false;
+        ImVec2 at{};
+    };
+    std::array<FacePinScreen, rig::kFacePinCount> face_pin_screens{};
+    float face_pin_alpha = 0.0f;
+    float face_pin_eye_px = 64.0f;
+    float face_pin_left_px[2]{1.0f, 0.0f};
+    float face_pin_up_px[2]{0.0f, -1.0f};
+    int face_pin_hover = -1;
+    std::shared_ptr<const scene_sandbox_runtime::RigInfo> face_pin_info;
+    if ((rig_mode || sandbox.rig_show_face_pins) &&
+        (sandbox.rig_show_face_pins || sandbox.pose_section == 3) &&
+        sandbox.selected < scene_count && scene.items[sandbox.selected].rig()) {
+        const ss::Item& owner = scene.items[sandbox.selected];
+        face_pin_info = rig_live ? rig_live : scene_sandbox_runtime::rig_info(owner.uid);
+        if (face_pin_info && face_pin_info->preset != rig::Preset::Bind &&
+            face_pin_info->face_pins.valid) {
+            const auto& ff = face_pin_info->face_pins;
+            const Vec3 mid{double(ff.eye_mid_world[0]), double(ff.eye_mid_world[1]),
+                           double(ff.eye_mid_world[2])};
+            const double half_span = 0.5 * double(ff.eye_span_world);
+            const Vec3 p_l{mid[0] + double(ff.left_world[0]) * half_span,
+                           mid[1] + double(ff.left_world[1]) * half_span,
+                           mid[2] + double(ff.left_world[2]) * half_span};
+            const Vec3 p_r{mid[0] - double(ff.left_world[0]) * half_span,
+                           mid[1] - double(ff.left_world[1]) * half_span,
+                           mid[2] - double(ff.left_world[2]) * half_span};
+            const Vec3 p_u{mid[0] + double(ff.up_world[0]) * half_span,
+                           mid[1] + double(ff.up_world[1]) * half_span,
+                           mid[2] + double(ff.up_world[2]) * half_span};
+            ImVec2 s_mid{}, s_l{}, s_r{}, s_u{};
+            if (project_world(view, mid, s_mid) && project_world(view, p_l, s_l) &&
+                project_world(view, p_r, s_r) && project_world(view, p_u, s_u)) {
+                const float lx = s_l.x - s_r.x, ly = s_l.y - s_r.y;
+                const float span_px = std::hypot(lx, ly);
+                face_pin_eye_px = span_px;
+                if (span_px > 1.0f) {
+                    face_pin_left_px[0] = lx / span_px;
+                    face_pin_left_px[1] = ly / span_px;
+                }
+                const float ux = s_u.x - s_mid.x, uy = s_u.y - s_mid.y;
+                const float ulen = std::hypot(ux, uy);
+                if (ulen > 1.0f) {
+                    face_pin_up_px[0] = ux / ulen;
+                    face_pin_up_px[1] = uy / ulen;
+                }
+                const double cam_w[3]{view.pose[0], view.pose[1], view.pose[2]};
+                face_pin_alpha = rig::face_pin_span_alpha(span_px, scale) *
+                                 rig::face_pin_facing_alpha(ff.forward_world, ff.head_world, cam_w);
+                if (face_pin_alpha >= 0.15f) {
+                    for (std::size_t pi = 0; pi < rig::kFacePinCount; ++pi) {
+                        const auto& anchor = ff.pins[pi];
+                        if (!anchor.valid)
+                            continue;
+                        const Vec3 wp{double(anchor.world_pos[0]), double(anchor.world_pos[1]),
+                                      double(anchor.world_pos[2])};
+                        face_pin_screens[pi].visible = project_world(view, wp, face_pin_screens[pi].at);
+                    }
+                    if (in_scene && !sandbox.busy()) {
+                        const float pscale =
+                            rig::face_pin_scale(face_pin_eye_px, scale, sandbox.bone_dot_scale);
+                        float best_sq = (8.5f * pscale) * (8.5f * pscale);
+                        for (std::size_t pi = 0; pi < rig::kFacePinCount; ++pi) {
+                            if (!face_pin_screens[pi].visible)
+                                continue;
+                            const float dx = io.MousePos.x - face_pin_screens[pi].at.x;
+                            const float dy = io.MousePos.y - face_pin_screens[pi].at.y;
+                            const float d2 = dx * dx + dy * dy;
+                            if (d2 <= best_sq) {
+                                best_sq = d2;
+                                face_pin_hover = int(pi);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    sandbox.face_pin_hover = face_pin_hover;
     if ((rig_mode || sandbox.rig_show_bone) && sandbox.selected < scene_count &&
         scene.items[sandbox.selected].rig()) {
         const ss::Item& owner = scene.items[sandbox.selected];
@@ -3957,20 +4177,43 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
             for (std::size_t limb = 0; limb < rig::kLimbCount; ++limb) {
                 const bool modal_held =
                     bm.active && bm.kind == 1 && bm.uid == owner.uid && bm.limb == int(limb);
-                const bool held = !modal_held && dragging_owner && ik_drag.limb == int(limb);
+                const bool held = !modal_held && dragging_owner && ik_drag.limb == int(limb) &&
+                                  !ik_drag.pole_mode;
+                const bool pole_held = !modal_held && dragging_owner &&
+                                       ik_drag.limb == int(limb) && ik_drag.pole_mode;
                 const bool leg = limb == std::size_t(rig::Limb::LegL) ||
                                  limb == std::size_t(rig::Limb::LegR);
-                if (leg && ik_info->clip_driving_legs)
+                if (leg && ik_info->clip_driving_legs &&
+                    ik.limbs[limb].target_space == rig::IkSpace::Model)
                     continue;
                 if (!(ik_info->ik_mask & (1u << limb)) ||
-                    (!ik.limbs[limb].enabled && !held && !modal_held))
+                    (!ik.limbs[limb].enabled && !held && !pole_held && !modal_held))
                     continue;
                 const float* target = modal_held ? bm.live
                                       : held     ? ik_drag.live
-                                                 : ik.limbs[limb].target;
+                                                 : (ik.limbs[limb].target_space == rig::IkSpace::Model
+                                                        ? ik.limbs[limb].target
+                                                        : ik_info->ik_end[limb]);
                 IkHandle& handle = ik_handles[limb];
                 const Vec3 world = ik_to_world(*ik_info, target);
                 handle.visible = project_world(view, world, handle.at);
+                // C5-6: Project elbow & hollow pole diamond in model space.
+                if (pole_held) {
+                    for (int a = 0; a < 3; ++a)
+                        handle.pole_model[a] = ik_drag.live[a];
+                } else if (ik.limbs[limb].pole_mode == rig::PoleMode::Position &&
+                           ik.limbs[limb].pole_space == rig::IkSpace::Model) {
+                    for (int a = 0; a < 3; ++a)
+                        handle.pole_model[a] = ik.limbs[limb].pole[a];
+                } else {
+                    rig::promote_roll_to_pole(ik_info->ik_elbow[limb], ik_info->ik_pole_dir[limb],
+                                              ik_info->ik_limb_length[limb], handle.pole_model);
+                }
+                handle.elbow_ok =
+                    project_world(view, ik_to_world(*ik_info, ik_info->ik_elbow[limb]),
+                                  handle.elbow_at);
+                handle.pole_visible =
+                    project_world(view, ik_to_world(*ik_info, handle.pole_model), handle.pole_at);
                 if (!handle.visible)
                     continue;
                 if (ik_info->ik_solved & (1u << limb))
@@ -3988,8 +4231,8 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
                         handle.tips[axis]);
                 }
             }
-            if (in_scene && !sandbox.busy() && hover_axis < 0 && !hover_center &&
-                !marker_handle) {
+            if (in_scene && !sandbox.busy() && face_pin_hover < 0 && hover_axis < 0 &&
+                !hover_center && !marker_handle) {
                 const float dscale = scale * std::clamp(sandbox.bone_dot_scale, 0.5f, 2.0f);
                 const float core = 9 * dscale;
                 float best_sq = (8 * dscale) * (8 * dscale);
@@ -4023,15 +4266,30 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
                         }
                     }
                 }
+                if (ik_hover < 0) {
+                    best_sq = (10 * dscale) * (10 * dscale);
+                    for (std::size_t limb = 0; limb < rig::kLimbCount; ++limb) {
+                        const IkHandle& handle = ik_handles[limb];
+                        if (!handle.pole_visible)
+                            continue;
+                        const float px = io.MousePos.x - handle.pole_at.x;
+                        const float py = io.MousePos.y - handle.pole_at.y;
+                        if (px * px + py * py <= best_sq) {
+                            best_sq = px * px + py * py;
+                            ik_pole_hover = int(limb);
+                        }
+                    }
+                }
             }
         }
     }
     sandbox.ik_hover = ik_hover;
     sandbox.ik_hover_axis = ik_hover_axis;
+    sandbox.ik_pole_hover = ik_pole_hover;
     int hover_ring = -1;
     if (rings_ok) {
-        if (in_scene && !sandbox.busy() && hover_axis < 0 && !hover_center && !marker_handle &&
-            ik_hover < 0)
+        if (in_scene && !sandbox.busy() && face_pin_hover < 0 && hover_axis < 0 && !hover_center &&
+            !marker_handle && ik_hover < 0 && ik_pole_hover < 0)
             hover_ring = rig::pick_ring(ring_shape, io.MousePos.x, io.MousePos.y,
                                         rig::kRingHitPx * scale);
         const ImVec4 colours[3]{t::Rgb(ui::rail::DANGER), t::curve_y, t::curve_x};
@@ -4130,8 +4388,8 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
         return best_bone;
     };
     int hover_bone = -1;
-    if (rig_live && in_scene && !sandbox.busy() && hover_axis < 0 && !hover_center &&
-        !marker_handle && hover_ring < 0 && ik_hover < 0)
+    if (rig_live && in_scene && !sandbox.busy() && face_pin_hover < 0 && hover_axis < 0 &&
+        !hover_center && !marker_handle && hover_ring < 0 && ik_hover < 0 && ik_pole_hover < 0)
         hover_bone = pick_rig_control(io.MousePos.x, io.MousePos.y);
     sandbox.rig_hover_bone = hover_bone;
     for (std::size_t limb = 0; limb < rig::kLimbCount; ++limb) {
@@ -4167,6 +4425,80 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
         diamond(dl, handle.at, radius, fill);
         if (selected || dragged)
             diamond(dl, handle.at, 2.0f * dscale, IM_COL32(8, 10, 12, 220));
+        // C5-6: Hollow rotated IK pole diamond + dashed leader line to elbow/knee.
+        if (handle.pole_visible) {
+            const bool pole_dragged = ik_drag.active && ik_drag.pole_mode &&
+                                      ik_drag.limb == int(limb);
+            const bool pole_hov = ik_pole_hover == int(limb);
+            if (handle.elbow_ok) {
+                const float lx = handle.pole_at.x - handle.elbow_at.x;
+                const float ly = handle.pole_at.y - handle.elbow_at.y;
+                const float ldist = std::hypot(lx, ly);
+                if (ldist > 4.0f * scale) {
+                    const ImU32 lcol =
+                        (pole_hov || pole_dragged) ? tint(t::key_gold, 0.85f)
+                                                   : tint(t::text_muted, 0.55f);
+                    const float step = 5.0f * scale;
+                    const int segs = std::clamp(int(ldist / (step * 1.8f)), 2, 24);
+                    for (int si = 0; si < segs; ++si) {
+                        const float t0 = float(si) / float(segs);
+                        const float t1 = std::min(1.0f, t0 + 0.55f / float(segs));
+                        dl->AddLine(ImVec2(handle.elbow_at.x + lx * t0,
+                                           handle.elbow_at.y + ly * t0),
+                                    ImVec2(handle.elbow_at.x + lx * t1,
+                                           handle.elbow_at.y + ly * t1),
+                                    lcol, 1.0f * scale);
+                    }
+                }
+            }
+            const float pr = (pole_hov || pole_dragged ? 6.5f : 5.5f) * dscale;
+            const ImVec2 pts[4] = {
+                ImVec2(handle.pole_at.x, handle.pole_at.y - pr),
+                ImVec2(handle.pole_at.x + pr, handle.pole_at.y),
+                ImVec2(handle.pole_at.x, handle.pole_at.y + pr),
+                ImVec2(handle.pole_at.x - pr, handle.pole_at.y),
+            };
+            dl->AddPolyline(pts, 4, IM_COL32(8, 10, 12, 185), ImDrawFlags_Closed, 3.0f * dscale);
+            const ImU32 pcol = pole_dragged || pole_hov ? t::U32(t::key_gold)
+                               : selected               ? tint(t::accent_default, 0.92f)
+                                                        : tint(t::text_primary, 0.78f);
+            dl->AddPolyline(pts, 4, pcol, ImDrawFlags_Closed, 1.5f * dscale);
+        }
+    }
+    // C5-5: Draw tiny Kara-styled 14-Pin 3D Viewport Face Controls.
+    if (face_pin_alpha >= 0.15f && face_pin_info) {
+        const float pscale = rig::face_pin_scale(face_pin_eye_px, scale, sandbox.bone_dot_scale);
+        for (std::size_t pi = 0; pi < rig::kFacePinCount; ++pi) {
+            if (!face_pin_screens[pi].visible)
+                continue;
+            const bool is_active = fp_drag.active && fp_drag.pin == int(pi);
+            const bool is_hov = !fp_drag.active && face_pin_hover == int(pi);
+            const float pin_a =
+                face_pin_alpha * (fp_drag.active ? (is_active ? 1.0f : 0.22f) : 1.0f);
+            const ImVec2 pt = face_pin_screens[pi].at;
+            if (pi == std::size_t(rig::FacePinId::EyeAim)) {
+                const float r = (is_hov || is_active ? 5.6f : 5.0f) * pscale;
+                dl->AddCircle(pt, r + 1.0f * pscale,
+                              IM_COL32(8, 10, 12, int(175.0f * pin_a)), 20, 2.2f * pscale);
+                dl->AddCircle(pt, r,
+                              tint(is_hov || is_active ? t::key_gold : t::accent_default, pin_a),
+                              20, 1.25f * pscale);
+                dl->AddCircleFilled(pt, 1.6f * pscale, tint(t::text_primary, pin_a), 10);
+            } else {
+                const float r = (is_hov || is_active ? 4.5f : 3.5f) * pscale;
+                dl->AddCircleFilled(pt, r + 1.2f * pscale,
+                                    IM_COL32(8, 10, 12, int(175.0f * pin_a)), 16);
+                const ImVec4 col = (is_hov || is_active) ? t::key_gold
+                                   : (face_pin_info->face_pins.pins[pi].side == 0u
+                                          ? t::accent_default
+                                          : t::text_primary);
+                dl->AddCircleFilled(pt, r * 0.65f, tint(col, 0.85f * pin_a), 14);
+                dl->AddCircle(pt, r, tint(col, pin_a), 16, 1.15f * pscale);
+            }
+        }
+        if (fp_drag.active && fp_drag.readout[0]) {
+            readout_pill(dl, io.MousePos, fp_drag.readout, io.DisplaySize, scale);
+        }
     }
     if (origin_visible) {
         for (int axis = 0; axis < 3; ++axis) {
@@ -4184,7 +4516,11 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
                          t::U32(t::text_primary));
         }
     }
-    if (ik_hover >= 0) {
+    if (face_pin_hover >= 0 && !fp_drag.active) {
+        const ImVec2 pt = face_pin_screens[std::size_t(face_pin_hover)].at;
+        name_pill(dl, ImVec2(pt.x, pt.y + 11 * scale),
+                  rig::face_pin_label(rig::FacePinId(face_pin_hover)), io.DisplaySize, scale);
+    } else if (ik_hover >= 0) {
         const IkHandle& handle = ik_handles[std::size_t(ik_hover)];
         char label[48];
         if (ik_hover_axis >= 0)
@@ -4193,6 +4529,12 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
         else
             std::snprintf(label, sizeof(label), "%s", rig::kLimbLabels[ik_hover]);
         name_pill(dl, ImVec2(handle.at.x, handle.at.y + 12 * scale), label, io.DisplaySize, scale);
+    } else if (ik_pole_hover >= 0) {
+        const IkHandle& handle = ik_handles[std::size_t(ik_pole_hover)];
+        char label[48];
+        std::snprintf(label, sizeof(label), "%s Pole", rig::kLimbLabels[ik_pole_hover]);
+        name_pill(dl, ImVec2(handle.pole_at.x, handle.pole_at.y + 12 * scale), label,
+                  io.DisplaySize, scale);
     } else if (hover_ring >= 0 && rings_ok) {
         const ss::Item& owner = scene.items[sandbox.selected];
         rig::BoneAngles angles{};
@@ -4226,15 +4568,65 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
         name_pill(dl, markers[unsigned(hover_object)].screen, name.c_str(), io.DisplaySize, scale);
     }
 
-    if (sandbox.drag_active || sandbox.gizmo.active || ring.active || ik_drag.active)
+    if (sandbox.drag_active || sandbox.gizmo.active || ring.active || ik_drag.active ||
+        fp_drag.active)
         ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeAll);
     else if (in_scene && !sandbox.busy() &&
-             (hover_ring >= 0 || ik_hover >= 0 || hover_axis >= 0 || hover_center ||
-              hover_bone >= 0 || hover_object >= 0))
+             (face_pin_hover >= 0 || hover_ring >= 0 || ik_hover >= 0 || ik_pole_hover >= 0 ||
+              hover_axis >= 0 || hover_center || hover_bone >= 0 || hover_object >= 0))
         ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
 
-    if (in_scene && ImGui::IsMouseClicked(0) && !modal_click && ik_hover >= 0 && ik_info &&
-        !sandbox.busy() && may_move(sandbox.selected)) {
+    // Click priority: FacePin > IkEndEffector > IkPoleDiamond > Ring > Bone > Gizmo > Object
+    if (in_scene && ImGui::IsMouseClicked(0) && !modal_click && face_pin_hover >= 0 &&
+        face_pin_info && !sandbox.busy() && may_move(sandbox.selected)) {
+        sandbox_pointer_consumed_ = true;
+        const ss::Item& owner = scene.items[sandbox.selected];
+        rig::Pose keyed_pose;
+        const rig::Pose* pose =
+            rig_shown_pose(sandbox, owner.uid, rig_poses.get(), now, keyed_pose);
+        std::array<std::int8_t, rig::kDetailCount> base_details{};
+        if (pose)
+            base_details = pose->details;
+        if (fp_drag.override_active && fp_drag.uid == owner.uid)
+            base_details = fp_drag.live_details;
+        else if (fp_drag.override_active)
+            scene_sandbox_runtime::clear_face_drag_override();
+        if (ImGui::IsMouseDoubleClicked(0)) {
+            auto reset_details = base_details;
+            const bool mirror = sandbox.rig_face_pins_mirror || io.KeyShift;
+            if (rig::reset_face_pin_channels(rig::FacePinId(face_pin_hover), mirror,
+                                             reset_details)) {
+                double packed[7]{};
+                if (rig::pack_face_pin_action(base_details, reset_details, 0, packed) > 0) {
+                    CameraPose cp{};
+                    for (int i = 0; i < 7; ++i)
+                        cp[i] = packed[i];
+                    d.send(EditorAction::SceneSandboxRigFacePins, double(sandbox.selected), &cp);
+                }
+            }
+        } else {
+            sandbox.pose_section = 3;
+            fp_drag.active = true;
+            fp_drag.moved_3px = false;
+            fp_drag.pin = face_pin_hover;
+            fp_drag.uid = owner.uid;
+            fp_drag.x_mirror = sandbox.rig_face_pins_mirror;
+            fp_drag.start_details = base_details;
+            fp_drag.live_details = base_details;
+            fp_drag.base_mouse = io.MousePos;
+            fp_drag.head_left_px[0] = face_pin_left_px[0];
+            fp_drag.head_left_px[1] = face_pin_left_px[1];
+            fp_drag.head_up_px[0] = face_pin_up_px[0];
+            fp_drag.head_up_px[1] = face_pin_up_px[1];
+            fp_drag.eye_span_px = std::max(face_pin_eye_px, 24.0f);
+            fp_drag.readout[0] = '\0';
+            fp_drag.override_until = -1;
+            fp_drag.override_seq = 0;
+            scene_sandbox_runtime::set_face_drag_override(fp_drag.uid, fp_drag.live_details);
+            fp_drag.override_active = true;
+        }
+    } else if (in_scene && ImGui::IsMouseClicked(0) && !modal_click && ik_hover >= 0 && ik_info &&
+               !sandbox.busy() && may_move(sandbox.selected)) {
         sandbox_pointer_consumed_ = true;
         const ss::Item& owner = scene.items[sandbox.selected];
         const std::size_t limb = std::size_t(ik_hover);
@@ -4244,7 +4636,8 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
         const rig::LimbTarget shown = ik_shown(sandbox, owner.uid, pose, now).limbs[limb];
         float base[3]{shown.target[0], shown.target[1], shown.target[2]};
         float roll = shown.roll;
-        if (ik_drag.override_active && ik_drag.uid == owner.uid && ik_drag.limb == int(limb)) {
+        if (ik_drag.override_active && ik_drag.uid == owner.uid && ik_drag.limb == int(limb) &&
+            !ik_drag.pole_mode) {
             for (int axis = 0; axis < 3; ++axis)
                 base[axis] = ik_drag.live[axis];
             roll = ik_drag.roll;
@@ -4254,6 +4647,7 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
         sandbox.ik_limb = int(limb);
         sandbox.pose_section = 5;
         ik_drag.active = true;
+        ik_drag.pole_mode = false;
         ik_drag.moved_3px = false;
         ik_drag.limb = int(limb);
         ik_drag.axis = ik_hover_axis;
@@ -4267,6 +4661,31 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
         ik_drag.override_seq = 0;
         scene_sandbox_runtime::set_ik_drag_override(ik_drag.uid, rig::Limb(limb), ik_drag.live,
                                                     ik_drag.roll);
+        ik_drag.override_active = true;
+    } else if (in_scene && ImGui::IsMouseClicked(0) && !modal_click && ik_pole_hover >= 0 &&
+               ik_info && !sandbox.busy() && may_move(sandbox.selected)) {
+        sandbox_pointer_consumed_ = true;
+        const ss::Item& owner = scene.items[sandbox.selected];
+        const std::size_t limb = std::size_t(ik_pole_hover);
+        const IkHandle& handle = ik_handles[limb];
+        if (ik_drag.override_active)
+            scene_sandbox_runtime::clear_ik_drag_override();
+        sandbox.ik_limb = int(limb);
+        sandbox.pose_section = 5;
+        ik_drag.active = true;
+        ik_drag.pole_mode = true;
+        ik_drag.moved_3px = false;
+        ik_drag.limb = int(limb);
+        ik_drag.axis = -1;
+        ik_drag.uid = owner.uid;
+        ik_drag.mods = scrub::FromKeys(io.KeyCtrl, io.KeyShift, io.KeyAlt).bits();
+        ik_drag.base_mouse = io.MousePos;
+        for (int axis = 0; axis < 3; ++axis)
+            ik_drag.start[axis] = ik_drag.base[axis] = ik_drag.live[axis] = handle.pole_model[axis];
+        ik_drag.override_until = -1;
+        ik_drag.override_seq = 0;
+        scene_sandbox_runtime::set_ik_pole_drag_override(ik_drag.uid, rig::Limb(limb),
+                                                         ik_drag.live);
         ik_drag.override_active = true;
     } else if (in_scene && ImGui::IsMouseClicked(0) && !modal_click && !sandbox.drag_active &&
                !sandbox.gizmo.active && !ring.active && !ik_drag.active) {

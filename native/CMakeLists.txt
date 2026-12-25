@@ -634,7 +634,8 @@ endif()
 
 add_library(dolly_scene_sandbox STATIC src/dolly_scene_sandbox.cpp src/dolly_light_mount.cpp
     src/dolly_rig_pose.cpp
-    src/dolly_clip_browse.cpp src/dolly_rig_expressions.cpp src/dolly_rig_ik.cpp
+    src/dolly_clip_browse.cpp src/dolly_rig_expressions.cpp src/dolly_rig_face_pins.cpp
+    src/dolly_rig_ik.cpp
     src/dolly_rig_appearance.cpp src/dolly_anim_timeline.cpp src/dolly_stage_fx.cpp
     src/dolly_stage_constraints.cpp src/dolly_rig_morphs.cpp)
 target_include_directories(dolly_scene_sandbox PUBLIC include)
@@ -820,6 +821,24 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME native_rig_ik_tests COMMAND rig_ik_tests)
     set_tests_properties(native_rig_ik_tests PROPERTIES TIMEOUT 120)
+
+    add_executable(face_pins_tests tests/face_pins_tests.cpp)
+    target_include_directories(face_pins_tests PRIVATE src)
+    target_link_libraries(face_pins_tests PRIVATE dolly_rig_constraints)
+    if(MSVC)
+        target_compile_options(face_pins_tests PRIVATE /W4 /EHsc /permissive-)
+    endif()
+    add_test(NAME native_face_pins_tests COMMAND face_pins_tests)
+    set_tests_properties(native_face_pins_tests PROPERTIES TIMEOUT 60)
+
+    add_executable(rig_ik_pole_space_tests tests/rig_ik_pole_space_tests.cpp)
+    target_include_directories(rig_ik_pole_space_tests PRIVATE src)
+    target_link_libraries(rig_ik_pole_space_tests PRIVATE dolly_rig_constraints)
+    if(MSVC)
+        target_compile_options(rig_ik_pole_space_tests PRIVATE /W4 /EHsc /permissive-)
+    endif()
+    add_test(NAME native_rig_ik_pole_space_tests COMMAND rig_ik_pole_space_tests)
+    set_tests_properties(native_rig_ik_pole_space_tests PROPERTIES TIMEOUT 60)
 endif()
 # Appearance: bodygroup mask rows, the bone-parented prop rows and transform,
 # the curated hero extra props. With the game installed it reads every bundled

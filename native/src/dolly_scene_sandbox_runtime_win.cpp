@@ -491,6 +491,7 @@ struct RigState {
     rig::RigMap map;
     std::vector<rig::Matrix3x4> matrices;
     std::vector<rig::Quat> bind_model_rot;
+    std::vector<rig::BoneTransform> bind_model;
     std::shared_ptr<const clip_service::Shape> shape;
     rig::Skeleton clip_pose;
     std::shared_ptr<const clip_service::Prepared> prepared;
@@ -672,12 +673,24 @@ struct IkDragOverride {
     float roll = 0.0f;
     bool pelvis = false;
     float pelvis_z = 0.0f;
+    bool pole_mode = false;
+    float pole[3]{};
 };
 IkDragOverride gIkDrag;
 std::uint64_t gIkDragRevision = 0;
 std::uint64_t gAppliedIkDragRevision = 0;
 IkDragOverride gIkDragLive;
 std::uint32_t gIkDragSolvedUid = 0;
+struct FaceDragOverride {
+    bool active = false;
+    std::uint32_t uid = 0;
+    std::array<std::int8_t, rig::kDetailCount> details{};
+};
+FaceDragOverride gFaceDrag;
+std::uint64_t gFaceDragRevision = 0;
+std::uint64_t gAppliedFaceDragRevision = 0;
+FaceDragOverride gFaceDragLive;
+std::uint32_t gFaceDragSolvedUid = 0;
 struct ClipPreview {
     bool active = false;
     std::uint32_t uid = 0;
@@ -1127,6 +1140,7 @@ void __fastcall destroy_hook(void* world) {
             clear_drag_override();
             clear_bone_drag_override();
             clear_ik_drag_override();
+            clear_face_drag_override();
             clear_clip_preview();
             clear_drag_preview();
             reset_anim_transport();
@@ -2153,6 +2167,7 @@ std::shared_ptr<RigState> load_rig(const void* model, const char* model_path = n
             state->bind_model_rot.resize(count);
             for (std::size_t bone = 0; bone < count; ++bone)
                 state->bind_model_rot[bone] = rig::quat_normalize(bind_model[bone].rotation);
+            state->bind_model = std::move(bind_model);
         }
         return state;
     } catch (...) {
@@ -3046,9 +3061,27 @@ std::shared_ptr<RigInfo> solve_rig(RigState& state, const Item& item, const Clip
                 dragged = *pose;
             rig::LimbTarget& limb = dragged.ik.limbs[std::size_t(gIkDragLive.limb)];
             limb.enabled = true;
-            for (int axis = 0; axis < 3; ++axis)
-                limb.target[axis] = gIkDragLive.target[axis];
-            limb.roll = rig::quantize_ik_roll(gIkDragLive.roll);
+            if (gIkDragLive.pole_mode) {
+                limb.pole_mode = rig::PoleMode::Position;
+                for (int axis = 0; axis < 3; ++axis)
+                    limb.pole[axis] = gIkDragLive.pole[axis];
+                limb.pole_space = rig::IkSpace::Model;
+                limb.pole_space_uid = 0;
+                limb.pole_space_bone = 0;
+            } else {
+                for (int axis = 0; axis < 3; ++axis)
+                    limb.target[axis] = gIkDragLive.target[axis];
+                limb.roll = rig::quantize_ik_roll(gIkDragLive.roll);
+                limb.target_space = rig::IkSpace::Model;
+                limb.target_space_uid = 0;
+                limb.target_space_bone = 0;
+            }
+            pose = &dragged;
+        }
+        if (!bind_preview && gFaceDragLive.active && gFaceDragLive.uid == item.uid) {
+            if (pose && pose != &dragged)
+                dragged = *pose;
+            dragged.details = gFaceDragLive.details;
             pose = &dragged;
         }
         const bool idle = pose && pose->preset == rig::Preset::Idle && state.has_idle();
@@ -3111,7 +3144,90 @@ std::shared_ptr<RigInfo> solve_rig(RigState& state, const Item& item, const Clip
             if (pose && pose->ik.active()) {
                 if (want_info)
                     ik_before = deltas;
-                if (rig::apply_limb_ik(shown, attach, state.ik, pose->ik, deltas, state.lifted,
+                rig::LimbIk resolved_ik = pose->ik;
+                auto resolve_space_frame = [&](rig::IkSpace space, std::uint32_t ref_uid,
+                                               std::uint32_t ref_bone,
+                                               rig::BoneTransform& frame_out) -> bool {
+                    if (space == rig::IkSpace::Model) {
+                        frame_out = root;
+                        return true;
+                    }
+                    if (space == rig::IkSpace::World) {
+                        frame_out = rig::BoneTransform{};
+                        return true;
+                    }
+                    if (space == rig::IkSpace::Pelvis) {
+                        if (state.ik.pelvis >= 0 &&
+                            std::size_t(state.ik.pelvis) < state.world_frames.size()) {
+                            frame_out = state.world_frames[std::size_t(state.ik.pelvis)];
+                            return true;
+                        }
+                        frame_out = root;
+                        return true;
+                    }
+                    if (space == rig::IkSpace::Object && ref_uid != 0 && ref_uid != item.uid) {
+                        for (std::size_t li = 0; li < gLiveCount; ++li) {
+                            if (gLive[li].state.uid != ref_uid)
+                                continue;
+                            if (ref_bone != 0 && gLive[li].rig) {
+                                const auto& prig = *gLive[li].rig;
+                                for (std::size_t bi = 0;
+                                     bi < prig.skeleton.names.size() && bi < prig.world_frames.size();
+                                     ++bi) {
+                                    if (rig::bone_key(prig.skeleton.names[bi]) == ref_bone) {
+                                        frame_out = prig.world_frames[bi];
+                                        return true;
+                                    }
+                                }
+                            }
+                            scene_sandbox::Item tmp_item{};
+                            for (int a = 0; a < 3; ++a) {
+                                tmp_item.position[a] = gLive[li].state.position[a];
+                                tmp_item.angles[a] = gLive[li].state.angles[a];
+                            }
+                            tmp_item.scale = gLive[li].state.scale;
+                            scene_sandbox::Transform ptf{};
+                            if (scene_sandbox::build_transform(tmp_item, ptf)) {
+                                frame_out = rig::BoneTransform{};
+                                for (int a = 0; a < 3; ++a)
+                                    frame_out.position[a] = ptf.position[a];
+                                frame_out.rotation = {ptf.quat[0], ptf.quat[1], ptf.quat[2],
+                                                      ptf.quat[3]};
+                                frame_out.scale = ptf.scale;
+                                return true;
+                            }
+                            break;
+                        }
+                    }
+                    return false;
+                };
+                for (std::size_t limb_i = 0; limb_i < rig::kLimbCount; ++limb_i) {
+                    auto& lt = resolved_ik.limbs[limb_i];
+                    if (!lt.enabled)
+                        continue;
+                    if (lt.target_space != rig::IkSpace::Model) {
+                        rig::BoneTransform src_tf{};
+                        float model_pt[3]{};
+                        if (resolve_space_frame(lt.target_space, lt.target_space_uid,
+                                                lt.target_space_bone, src_tf) &&
+                            rig::ik_space_convert_point(src_tf, root, lt.target, model_pt)) {
+                            for (int a = 0; a < 3; ++a)
+                                lt.target[a] = model_pt[a];
+                        }
+                    }
+                    if (lt.pole_mode == rig::PoleMode::Position &&
+                        lt.pole_space != rig::IkSpace::Model) {
+                        rig::BoneTransform src_tf{};
+                        float model_pole[3]{};
+                        if (resolve_space_frame(lt.pole_space, lt.pole_space_uid,
+                                                lt.pole_space_bone, src_tf) &&
+                            rig::ik_space_convert_point(src_tf, root, lt.pole, model_pole)) {
+                            for (int a = 0; a < 3; ++a)
+                                lt.pole[a] = model_pole[a];
+                        }
+                    }
+                }
+                if (rig::apply_limb_ik(shown, attach, state.ik, resolved_ik, deltas, state.lifted,
                                        &ik_report)) {
                     posed_on = &state.lifted;
                     ik_solved = true;
@@ -3220,6 +3336,14 @@ std::shared_ptr<RigInfo> solve_rig(RigState& state, const Item& item, const Clip
         std::memcpy(info->ik_fk_end, ik_report.fk_end, sizeof(info->ik_fk_end));
         std::memcpy(info->ik_natural_roll, ik_report.natural_roll, sizeof(info->ik_natural_roll));
         std::memcpy(info->ik_end, ik_report.end, sizeof(info->ik_end));
+        std::memcpy(info->ik_elbow, ik_report.elbow, sizeof(info->ik_elbow));
+        std::memcpy(info->ik_pole_dir, ik_report.pole_dir, sizeof(info->ik_pole_dir));
+        std::memcpy(info->ik_limb_length, ik_report.limb_length, sizeof(info->ik_limb_length));
+        if (!state.bind_model.empty()) {
+            info->face_pins = rig::resolve_face_pins(state.skeleton, state.bind_model,
+                                                     state.world_frames, state.expressions, pose,
+                                                     info->detail_features);
+        }
         if (ik_solved && pose) {
             for (std::size_t limb = 0; limb < rig::kLimbCount; ++limb)
                 if (ik_report.solved & (1u << limb))
@@ -3375,7 +3499,15 @@ bool apply_rig_pose(Owned& owned, const Item& item, bool force = true) noexcept 
     }
     state.animating = clip.active;
     state.solved_tick = gTicks.load(std::memory_order_relaxed);
-    write_morphs(owned.object, state, bind_preview ? nullptr : pose);
+    rig::Pose morph_dragged;
+    const rig::Pose* morph_pose = bind_preview ? nullptr : pose;
+    if (!bind_preview && gFaceDragLive.active && gFaceDragLive.uid == item.uid) {
+        if (pose)
+            morph_dragged = *pose;
+        morph_dragged.details = gFaceDragLive.details;
+        morph_pose = &morph_dragged;
+    }
+    write_morphs(owned.object, state, morph_pose);
     refresh_posed_bounds(owned.object, state, item);
     if (info) {
         if (!state.morph_rig.usable())
@@ -5085,6 +5217,24 @@ void set_ik_drag_override(std::uint32_t uid, rig::Limb limb, const float target[
         gIkDrag.target[axis] = target[axis];
     gIkDrag.roll = roll;
     gIkDrag.pelvis = false;
+    gIkDrag.pole_mode = false;
+    ++gIkDragRevision;
+}
+
+void set_ik_pole_drag_override(std::uint32_t uid, rig::Limb limb, const float pole[3]) noexcept {
+    if (!uid || !pole || std::size_t(limb) >= rig::kLimbCount)
+        return;
+    for (int axis = 0; axis < 3; ++axis)
+        if (!std::isfinite(pole[axis]) || std::abs(pole[axis]) > rig::kIkWorldTargetLimit)
+            return;
+    std::lock_guard<std::mutex> lock(gDragMutex);
+    gIkDrag.active = true;
+    gIkDrag.uid = uid;
+    gIkDrag.limb = limb;
+    gIkDrag.pelvis = false;
+    gIkDrag.pole_mode = true;
+    for (int axis = 0; axis < 3; ++axis)
+        gIkDrag.pole[axis] = pole[axis];
     ++gIkDragRevision;
 }
 
@@ -5095,6 +5245,7 @@ void set_ik_pelvis_drag_override(std::uint32_t uid, float pelvis_z) noexcept {
     gIkDrag.active = true;
     gIkDrag.uid = uid;
     gIkDrag.pelvis = true;
+    gIkDrag.pole_mode = false;
     gIkDrag.pelvis_z = std::clamp(pelvis_z, -rig::kPelvisMax, rig::kPelvisMax);
     ++gIkDragRevision;
 }
@@ -5104,7 +5255,27 @@ void clear_ik_drag_override() noexcept {
     if (!gIkDrag.active)
         return;
     gIkDrag.active = false;
+    gIkDrag.pole_mode = false;
     ++gIkDragRevision;
+}
+
+void set_face_drag_override(std::uint32_t uid,
+                            const std::array<std::int8_t, rig::kDetailCount>& details) noexcept {
+    if (!uid)
+        return;
+    std::lock_guard<std::mutex> lock(gDragMutex);
+    gFaceDrag.active = true;
+    gFaceDrag.uid = uid;
+    gFaceDrag.details = details;
+    ++gFaceDragRevision;
+}
+
+void clear_face_drag_override() noexcept {
+    std::lock_guard<std::mutex> lock(gDragMutex);
+    if (!gFaceDrag.active)
+        return;
+    gFaceDrag.active = false;
+    ++gFaceDragRevision;
 }
 
 std::uint64_t live_drag_fingerprint() noexcept {
@@ -5140,12 +5311,20 @@ std::uint64_t live_drag_fingerprint() noexcept {
         mix(&gIkDrag.uid, sizeof(gIkDrag.uid));
         mix(&limb, sizeof(limb));
         mix_bool(gIkDrag.pelvis);
+        mix_bool(gIkDrag.pole_mode);
         if (gIkDrag.pelvis) {
             mix(&gIkDrag.pelvis_z, sizeof(gIkDrag.pelvis_z));
+        } else if (gIkDrag.pole_mode) {
+            mix(gIkDrag.pole, sizeof(gIkDrag.pole));
         } else {
             mix(gIkDrag.target, sizeof(gIkDrag.target));
             mix(&gIkDrag.roll, sizeof(gIkDrag.roll));
         }
+    }
+    mix_bool(gFaceDrag.active);
+    if (gFaceDrag.active) {
+        mix(&gFaceDrag.uid, sizeof(gFaceDrag.uid));
+        mix(gFaceDrag.details.data(), gFaceDrag.details.size());
     }
     return hash;
 }
@@ -5592,6 +5771,7 @@ void tick_on_game_thread() noexcept {
         clear_drag_override();
         clear_bone_drag_override();
         clear_ik_drag_override();
+        clear_face_drag_override();
         clear_clip_preview();
         clear_drag_preview();
         reset_anim_transport();
@@ -5678,6 +5858,8 @@ void tick_on_game_thread() noexcept {
     std::uint64_t bone_revision = 0;
     IkDragOverride ik_drag{};
     std::uint64_t ik_revision = 0;
+    FaceDragOverride face_drag{};
+    std::uint64_t face_revision = 0;
     ClipPreview preview{};
     {
         std::lock_guard<std::mutex> lock(gDragMutex);
@@ -5687,10 +5869,13 @@ void tick_on_game_thread() noexcept {
         bone_revision = gBoneDragRevision;
         ik_drag = gIkDrag;
         ik_revision = gIkDragRevision;
+        face_drag = gFaceDrag;
+        face_revision = gFaceDragRevision;
         preview = gClipPreview;
     }
     gBoneDragLive = bone_drag;
     gIkDragLive = ik_drag;
+    gFaceDragLive = face_drag;
     if (preview.active && (!gClipPreviewLive.active || gClipPreviewLive.uid != preview.uid ||
                            gClipPreviewLive.id != preview.id))
         gClipPreviewStart = wall_seconds();
@@ -5749,9 +5934,9 @@ void tick_on_game_thread() noexcept {
     if (desired->sequence == gAppliedSequence && revision == gAppliedLoadRevision &&
         gHandlesGeneration == generation && drag_revision == gAppliedDragRevision &&
         pose_revision == gAppliedPoseRevision && bone_revision == gAppliedBoneDragRevision &&
-        ik_revision == gAppliedIkDragRevision && !anim_changed && anim_moves == gAnimMoves &&
-        !constraints_changed && constraints_active == gStageConstraintsActive &&
-        !cam_lights_changed) {
+        ik_revision == gAppliedIkDragRevision && face_revision == gAppliedFaceDragRevision &&
+        !anim_changed && anim_moves == gAnimMoves && !constraints_changed &&
+        constraints_active == gStageConstraintsActive && !cam_lights_changed) {
         const Config& current = override_used ? override_config : *desired;
         set_look_config(desired, &current);
         animate_clips(current);
@@ -5871,8 +6056,85 @@ void tick_on_game_thread() noexcept {
                                                gHandlesGeneration, generation);
     set_look_config(desired, effective);
     apply_plan(plan, *effective, world);
+    // Topological multi-actor solve order (C5-6): ensure any parent actor
+    // referenced by another actor's IK Object+Bone space or PropAttach solves
+    // before its dependent children in the same frame (no 1-frame stale lag).
+    std::size_t solve_order[scene_sandbox::kMaxItems]{};
+    const std::size_t live_n = std::min(gLiveCount, scene_sandbox::kMaxItems);
+    {
+        std::uint8_t indeg[scene_sandbox::kMaxItems]{};
+        bool dep[scene_sandbox::kMaxItems][scene_sandbox::kMaxItems]{};
+        auto find_live = [&](std::uint32_t u) -> int {
+            if (!u)
+                return -1;
+            for (std::size_t k = 0; k < live_n; ++k)
+                if (gLive[k].state.uid == u)
+                    return int(k);
+            return -1;
+        };
+        auto add_edge = [&](std::size_t parent_i, std::size_t child_i) {
+            if (parent_i == child_i || dep[parent_i][child_i])
+                return;
+            dep[parent_i][child_i] = true;
+            ++indeg[child_i];
+        };
+        for (std::size_t ci = 0; ci < live_n; ++ci) {
+            const std::uint32_t cuid = gLive[ci].state.uid;
+            if (!cuid)
+                continue;
+            rig::Pose keyed;
+            const rig::Pose* cp = shown_pose(cuid, keyed);
+            if (!cp)
+                continue;
+            if (cp->attach.active()) {
+                const int pi = find_live(cp->attach.parent);
+                if (pi >= 0)
+                    add_edge(std::size_t(pi), ci);
+            }
+            for (const auto& lt : cp->ik.limbs) {
+                if (!lt.enabled)
+                    continue;
+                if (lt.target_space == rig::IkSpace::Object) {
+                    const int pi = find_live(lt.target_space_uid);
+                    if (pi >= 0)
+                        add_edge(std::size_t(pi), ci);
+                }
+                if (lt.pole_mode == rig::PoleMode::Position &&
+                    lt.pole_space == rig::IkSpace::Object) {
+                    const int pi = find_live(lt.pole_space_uid);
+                    if (pi >= 0)
+                        add_edge(std::size_t(pi), ci);
+                }
+            }
+        }
+        bool placed[scene_sandbox::kMaxItems]{};
+        std::size_t out_n = 0;
+        for (std::size_t step = 0; step < live_n; ++step) {
+            std::size_t pick = live_n;
+            for (std::size_t k = 0; k < live_n; ++k) {
+                if (!placed[k] && indeg[k] == 0) {
+                    pick = k;
+                    break;
+                }
+            }
+            if (pick == live_n) {
+                for (std::size_t k = 0; k < live_n; ++k) {
+                    if (!placed[k]) {
+                        pick = k;
+                        break;
+                    }
+                }
+            }
+            placed[pick] = true;
+            solve_order[out_n++] = pick;
+            for (std::size_t ch = 0; ch < live_n; ++ch)
+                if (dep[pick][ch] && indeg[ch] > 0)
+                    --indeg[ch];
+        }
+    }
     if (pose_changed) {
-        for (std::size_t index = 0; index < gLiveCount; ++index) {
+        for (std::size_t ord = 0; ord < live_n; ++ord) {
+            const std::size_t index = solve_order[ord];
             if (!gLive[index].rig || !gLive[index].object)
                 continue;
             if (const Item* item = effective->find(gLive[index].state.uid)) {
@@ -5883,19 +6145,50 @@ void tick_on_game_thread() noexcept {
         }
         gAppliedPoseRevision = pose_revision;
     } else if (bone_revision != gAppliedBoneDragRevision ||
-               ik_revision != gAppliedIkDragRevision) {
+               ik_revision != gAppliedIkDragRevision ||
+               face_revision != gAppliedFaceDragRevision) {
         const std::uint32_t current = bone_drag.active ? bone_drag.uid : 0;
         const std::uint32_t current_ik = ik_drag.active ? ik_drag.uid : 0;
-        for (std::size_t index = 0; index < gLiveCount; ++index) {
+        const std::uint32_t current_face = face_drag.active ? face_drag.uid : 0;
+        bool solved_any[scene_sandbox::kMaxItems]{};
+        for (std::size_t ord = 0; ord < live_n; ++ord) {
+            const std::size_t index = solve_order[ord];
             if (!gLive[index].rig || !gLive[index].object)
                 continue;
             const std::uint32_t uid = gLive[index].state.uid;
-            if (!uid || (uid != current && uid != gBoneDragSolvedUid && uid != current_ik &&
-                         uid != gIkDragSolvedUid))
+            bool dirty = uid && (uid == current || uid == gBoneDragSolvedUid ||
+                                 uid == current_ik || uid == gIkDragSolvedUid ||
+                                 uid == current_face || uid == gFaceDragSolvedUid);
+            if (!dirty && uid) {
+                rig::Pose keyed;
+                if (const rig::Pose* cp = shown_pose(uid, keyed)) {
+                    for (const auto& lt : cp->ik.limbs) {
+                        if (!lt.enabled)
+                            continue;
+                        for (std::size_t k = 0; k < live_n; ++k) {
+                            if (!solved_any[k])
+                                continue;
+                            const std::uint32_t puid = gLive[k].state.uid;
+                            if ((lt.target_space == rig::IkSpace::Object &&
+                                 lt.target_space_uid == puid) ||
+                                (lt.pole_mode == rig::PoleMode::Position &&
+                                 lt.pole_space == rig::IkSpace::Object &&
+                                 lt.pole_space_uid == puid)) {
+                                dirty = true;
+                                break;
+                            }
+                        }
+                        if (dirty)
+                            break;
+                    }
+                }
+            }
+            if (!dirty)
                 continue;
             if (const Item* item = effective->find(uid)) {
                 apply_rig_pose(gLive[index], *item);
                 sync_drop_shadow(gLive[index], *item, true);
+                solved_any[index] = true;
             }
         }
     }
@@ -5903,6 +6196,8 @@ void tick_on_game_thread() noexcept {
     gAppliedBoneDragRevision = bone_revision;
     gIkDragSolvedUid = ik_drag.active ? ik_drag.uid : 0;
     gAppliedIkDragRevision = ik_revision;
+    gFaceDragSolvedUid = face_drag.active ? face_drag.uid : 0;
+    gAppliedFaceDragRevision = face_revision;
     animate_clips(*effective);
     sync_appearance(*effective);
     publish_plumes(effective);
@@ -5965,6 +6260,7 @@ void shutdown() noexcept {
     clear_drag_override();
     clear_bone_drag_override();
     clear_ik_drag_override();
+    clear_face_drag_override();
     clear_clip_preview();
     clear_drag_preview();
     gFreezeUid.store(0, std::memory_order_release);

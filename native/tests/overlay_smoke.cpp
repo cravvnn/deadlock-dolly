@@ -1446,6 +1446,13 @@ void set_ik_drag_override(std::uint32_t uid, rig::Limb limb, const float target[
         ik_override_target[axis] = target[axis];
     ik_override_roll = roll;
 }
+void set_ik_pole_drag_override(std::uint32_t uid, rig::Limb limb, const float pole[3]) noexcept {
+    ik_override_uid = uid;
+    ik_override_limb = int(limb);
+    ++ik_override_sets;
+    for (int axis = 0; axis < 3; ++axis)
+        ik_override_target[axis] = pole[axis];
+}
 // Viewport modal pelvis move (G on the pelvis bone): observable like the limb.
 std::uint32_t ik_pelvis_override_sets = 0;
 float ik_pelvis_override_z = 0.0f;
@@ -1459,6 +1466,16 @@ void clear_ik_drag_override() noexcept {
     ik_override_uid = 0;
     ik_override_limb = -1;
     ++ik_override_clears;
+}
+std::uint32_t face_override_uid = 0, face_override_sets = 0, face_override_clears = 0;
+void set_face_drag_override(std::uint32_t uid,
+                            const std::array<std::int8_t, rig::kDetailCount>&) noexcept {
+    face_override_uid = uid;
+    ++face_override_sets;
+}
+void clear_face_drag_override() noexcept {
+    face_override_uid = 0;
+    ++face_override_clears;
 }
 // Live skeleton of a spawned character (none unless a test sets it).
 SceneSandboxRuntimeStatus status() noexcept { return {}; }

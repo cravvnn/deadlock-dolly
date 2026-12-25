@@ -1368,6 +1368,31 @@ FaceFrame face_frame(const std::vector<BoneTransform>& rest, const Skeleton& bas
     return frame;
 }
 
+} // namespace
+
+bool face_head_axes(const std::vector<BoneTransform>& rest, const Skeleton& base,
+                    const FaceRig& face, float forward[3], float left[3], float up[3],
+                    float& scale, const Quat* carry) noexcept {
+    if (!forward || !left || !up)
+        return false;
+    const FaceFrame frame = face_frame(rest, base, face, carry);
+    if (!frame.valid)
+        return false;
+    forward[0] = frame.forward.x;
+    forward[1] = frame.forward.y;
+    forward[2] = frame.forward.z;
+    left[0] = frame.left.x;
+    left[1] = frame.left.y;
+    left[2] = frame.left.z;
+    up[0] = frame.up.x;
+    up[1] = frame.up.y;
+    up[2] = frame.up.z;
+    scale = frame.scale;
+    return true;
+}
+
+namespace {
+
 constexpr float kJawSideDeg = 12.0f;
 constexpr float kLidWideUpperDeg = 12.0f;
 constexpr float kLidWideLowerDeg = 6.0f;

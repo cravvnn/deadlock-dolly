@@ -368,10 +368,10 @@ class DispatchTests(unittest.TestCase):
         # map events setting (197) and the reference SFX export (198).
         self.assertEqual(names[-72:-70], editor_wire.STAGE_FX_ACTIONS)
         header = (ROOT / "native" / "include" / "dolly_editor.hpp").read_text(encoding="utf-8")
-        self.assertIn("kEditorActionLast) == 269", header)
+        self.assertIn("kEditorActionLast) == 271", header)
         self.assertIn("EditorAction::SetFramingGuide) == 188", header)
         doc = (ROOT / "docs" / "internal" / "SCENE_SANDBOX_WIRE.md").read_text(encoding="utf-8")
-        for text in ("kEditorActionLast) == 269", "DLYCINE1", "kFramingExtended",
+        for text in ("kEditorActionLast) == 271", "DLYCINE1", "kFramingExtended",
                      "`set_camera_shake`"):
             self.assertIn(text, doc)
 

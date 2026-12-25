@@ -35,7 +35,7 @@ class MultiCpLayoutParityTests(unittest.TestCase):
         self.assertEqual(stage_fx.CP_PAGE_BYTES, object_wire.SCENE_FX_CP_PAGE_BYTES)
         self.assertEqual(stage_fx.CP_BLOCK_BYTES, 12320)
         self.assertLessEqual(stage_fx.CP_BLOCK_BYTES, stage_fx.CP_PAGE_BYTES)
-        self.assertEqual(native_bridge.MAPPING_BYTES, object_wire.SCENE_LIGHT_MOUNT_MAPPING_BYTES)
+        self.assertEqual(native_bridge.MAPPING_BYTES, object_wire.SCENE_RENDER_QUEUE_MAPPING_BYTES)
 
     def test_python_and_cpp_struct_sizes_and_offsets_match(self):
         self.assertEqual(stage_fx.CP_HEADER.size, 32)

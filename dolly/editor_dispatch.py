@@ -1345,6 +1345,108 @@ def _scene_rig_ik(app, event, publish):
     _scene_changed(app, publish, message, merge_key=merge_key)
 
 
+def _scene_rig_face_pins(app, event, publish):
+    """Atomic 14-Pin 3D Viewport Face Controls commit (Action 270 / C5-5).
+    Applies up to 8 changed Detail channels across face / face_expr / face_lr
+    in one ShotHistory Undo step."""
+    index = _scene_index(event)
+    values = _scene_pose_values(event, 7)
+    if any(v != int(v) for v in values):
+        raise ValueError("Face pin values must be whole numbers")
+    count = int(values[4])
+    reserved = int(values[5])
+    merge = int(values[6])
+    if not 1 <= count <= 8 or reserved != 0 or merge not in (0, 1, 2):
+        raise ValueError("Face pin packet header is invalid")
+    deltas: dict[int, int] = {}
+    for i in range(count):
+        word = int(values[i // 2])
+        if not 0 <= word < (1 << 32):
+            raise ValueError("Face pin packed word is out of range")
+        pair = (word & 0xFFFF) if (i % 2 == 0) else ((word >> 16) & 0xFFFF)
+        raw_id = pair & 0xFF
+        raw_val = (pair >> 8) & 0xFF
+        if not 1 <= raw_id <= len(rig_pose.DETAILS):
+            raise ValueError("Face pin detail id is out of range")
+        deltas[raw_id - 1] = raw_val - rig_pose.DETAIL_BIAS
+    current = picks.objects(app.project)
+    if not 0 <= index < len(current):
+        raise ValueError("Choose a placed object first")
+    shown = _shown_rig_pose(app, current[index])
+    pose = _preserve_bind_mode(shown, rig_pose.with_face_pin_deltas(shown, deltas))
+    if rig_pose.validate(pose) == rig_pose.validate(shown):
+        return
+    _commit_edit(app, picks.set_rig_pose(app.project, index, pose), index, pose=True)
+    merge_key = _scene_merge_key(app, index, "rig:face_pins") if merge == 1 else None
+    _scene_changed(app, publish, None, merge_key=merge_key)
+
+
+def _scene_rig_ik_space(app, event, publish):
+    """Visible IK Pole Diamonds (+-180 deg) & Zero-Pop Space Switching (Action 271 / C5-6).
+    pose[0] packs op | (limb << 4) | (space << 8) | (merge << 12):
+      op 0: set pole position (pose[1..3] = pole_xyz)
+      op 1: clear pole back to Roll mode (pose[1] = roll)
+      op 2: zero-pop switch target space (pose[1..3] = converted_xyz, pose[4] = uid, pose[5] = bone_key)
+      op 3: zero-pop switch pole space (pose[1..3] = converted_xyz, pose[4] = uid, pose[5] = bone_key)
+    """
+    from . import stage_constraints
+    index = _scene_index(event)
+    header, x, y, z, ref_uid_f, ref_bone_f, reserved = _scene_pose_values(event, 7)
+    if header != int(header) or header < 0 or reserved != 0:
+        raise ValueError("IK pole/space header is invalid")
+    bits = int(header)
+    op = bits & 0xF
+    limb_idx = (bits >> 4) & 0xF
+    space_idx = (bits >> 8) & 0xF
+    merge = (bits >> 12) & 0xF
+    if op not in (0, 1, 2, 3) or not 0 <= limb_idx < len(rig_pose.IK_LIMBS) \
+            or space_idx >= len(rig_pose.IK_SPACES) or merge not in (0, 1, 2):
+        raise ValueError("IK pole/space command parameters are out of range")
+    current = picks.objects(app.project)
+    if not 0 <= index < len(current):
+        raise ValueError("Choose a placed object first")
+    actor = current[index]
+    shown = _shown_rig_pose(app, actor)
+    limb = rig_pose.IK_LIMBS[limb_idx]
+    label = actor.name or "the character"
+    limb_label = rig_pose.IK_LIMB_LABELS[limb_idx]
+    message = None
+    if op == 0:
+        pose = rig_pose.with_ik_pole(shown, limb, (x, y, z))
+    elif op == 1:
+        pose = rig_pose.with_ik_pole(shown, limb, None, roll=x)
+        message = f"{limb_label} pole back to Roll mode for {label}."
+    else:
+        for_pole = op == 3
+        space = rig_pose.IK_SPACES[space_idx]
+        uid = 0
+        bone = ""
+        if space == "object":
+            if ref_uid_f != int(ref_uid_f) or not 0 < int(ref_uid_f) <= 0xFFFFFFFF:
+                raise ValueError("Choose a valid target object for IK Object space")
+            uid = int(ref_uid_f)
+            if uid == actor.uid or not any(getattr(o, "uid", 0) == uid for o in current):
+                raise ValueError("IK Object space target must be another placed object")
+            constraints = getattr(getattr(app.project, "anim_timeline", None), "constraints", ()) or ()
+            if stage_constraints.would_create_cycle(constraints, current, actor.uid, uid):
+                raise ValueError("Cannot switch IK space: that target would create a dependency cycle.")
+            if ref_bone_f:
+                if ref_bone_f != int(ref_bone_f) or not (rig_pose.BONE_KEY_BIT < int(ref_bone_f) <= 0xFFFFFFFF):
+                    raise ValueError("IK Object space bone key is invalid")
+                bone = f"{int(ref_bone_f):08x}"
+        pose = rig_pose.with_ik_space(
+            shown, limb, for_pole=for_pole, space=space, uid=uid, bone=bone, point=(x, y, z)
+        )
+        what = "pole" if for_pole else "target"
+        message = f"{limb_label} {what} space -> {space.title()} for {label}."
+    if rig_pose.validate(pose) == rig_pose.validate(shown):
+        return
+    pose = _preserve_bind_mode(shown, pose)
+    _commit_edit(app, picks.set_rig_pose(app.project, index, pose), index, pose=True)
+    merge_key = _scene_merge_key(app, index, f"rig:ik_space:{limb_idx}") if merge == 1 else None
+    _scene_changed(app, publish, message, merge_key=merge_key)
+
+
 def _scene_rig_mesh_groups(app, event, publish):
     index = _scene_index(event)
     op, low, high, *rest = _scene_pose_values(event, 7)
@@ -6751,6 +6853,8 @@ _SIMPLE_EVENT_HANDLERS = {
     "scene_sandbox_rig_cloth": _scene_rig_cloth,
     "scene_sandbox_rig_detail": _scene_rig_detail,
     "scene_sandbox_rig_ik": _scene_rig_ik,
+    "scene_sandbox_rig_face_pins": _scene_rig_face_pins,
+    "scene_sandbox_rig_ik_space": _scene_rig_ik_space,
     "scene_sandbox_rig_mesh_groups": _scene_rig_mesh_groups,
     "scene_sandbox_rig_prop": _scene_rig_prop,
     "scene_anim_timeline": _scene_anim_timeline,

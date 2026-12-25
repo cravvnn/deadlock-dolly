@@ -24,6 +24,7 @@
 #include <vector>
 #include "dolly_anim_timeline.hpp"
 #include "dolly_stage_constraints.hpp"
+#include "dolly_rig_face_pins.hpp"
 #include "dolly_rig_pose.hpp"
 #include "dolly_scene_sandbox.hpp"
 #include "dolly_speed_curve.hpp"
@@ -103,7 +104,11 @@ struct RigInfo {
     float ik_fk_end[rig::kLimbCount][3]{};
     float ik_natural_roll[rig::kLimbCount]{};
     float ik_end[rig::kLimbCount][3]{};
+    float ik_elbow[rig::kLimbCount][3]{};
+    float ik_pole_dir[rig::kLimbCount][3]{};
+    float ik_limb_length[rig::kLimbCount]{};
     std::vector<rig::BoneOverride> ik_bake[rig::kLimbCount];
+    rig::FacePinFrame face_pins{};
     float root_position[3]{};
     rig::Quat root_rotation{};
     float root_scale = 1.0f;
@@ -175,8 +180,12 @@ void clear_bone_drag_override() noexcept;
 // Clearing returns to the published pose (Esc, a cancel, the world stopping).
 void set_ik_drag_override(std::uint32_t uid, rig::Limb limb, const float target[3],
                           float roll) noexcept;
+void set_ik_pole_drag_override(std::uint32_t uid, rig::Limb limb, const float pole[3]) noexcept;
 void set_ik_pelvis_drag_override(std::uint32_t uid, float pelvis_z) noexcept;
 void clear_ik_drag_override() noexcept;
+void set_face_drag_override(std::uint32_t uid,
+                            const std::array<std::int8_t, rig::kDetailCount>& details) noexcept;
+void clear_face_drag_override() noexcept;
 std::uint64_t live_drag_fingerprint() noexcept;
 
 void set_drag_preview(const char* model_path, bool is_character, const float position[3],

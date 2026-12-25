@@ -723,12 +723,26 @@ BoneTransform posed_root(const BoneTransform& object, const Pose* pose) noexcept
 
 bool without_leg_pins(const Pose& pose, Pose& out) {
     const auto& limbs = pose.ik.limbs;
-    if (!limbs[std::size_t(Limb::LegL)].enabled && !limbs[std::size_t(Limb::LegR)].enabled)
+    // Legs pinned in an explicit non-Model space (World / Pelvis / Object)
+    // intentionally override a playing locomotion clip so animators can plant
+    // feet in World space over a clip. Only strip legacy Model-space leg pins.
+    const bool strip_l = limbs[std::size_t(Limb::LegL)].enabled &&
+                         limbs[std::size_t(Limb::LegL)].target_space == IkSpace::Model;
+    const bool strip_r = limbs[std::size_t(Limb::LegR)].enabled &&
+                         limbs[std::size_t(Limb::LegR)].target_space == IkSpace::Model;
+    if (!strip_l && !strip_r)
         return false;
     out = pose;
-    out.ik.limbs[std::size_t(Limb::LegL)].enabled = false;
-    out.ik.limbs[std::size_t(Limb::LegR)].enabled = false;
-    if (!limbs[std::size_t(Limb::ArmL)].enabled && !limbs[std::size_t(Limb::ArmR)].enabled)
+    if (strip_l)
+        out.ik.limbs[std::size_t(Limb::LegL)].enabled = false;
+    if (strip_r)
+        out.ik.limbs[std::size_t(Limb::LegR)].enabled = false;
+    const bool any_remaining_limb =
+        out.ik.limbs[std::size_t(Limb::ArmL)].enabled ||
+        out.ik.limbs[std::size_t(Limb::ArmR)].enabled ||
+        out.ik.limbs[std::size_t(Limb::LegL)].enabled ||
+        out.ik.limbs[std::size_t(Limb::LegR)].enabled;
+    if (!any_remaining_limb)
         out.ik.pelvis_z = 0.0f;
     return true;
 }
@@ -2184,8 +2198,10 @@ bool encode_ik_row(const LimbIk& ik, std::uint32_t part, std::uint32_t& key,
     const LimbTarget& limb = ik.limbs[part];
     if (!limb.enabled)
         return false;
+    const float limit =
+        limb.target_space == IkSpace::World ? kIkWorldTargetLimit : kIkTargetLimit;
     for (float v : limb.target)
-        if (!finite(v) || std::abs(v) > kIkTargetLimit)
+        if (!finite(v) || std::abs(v) > limit)
             return false;
     const long tenths = std::lround((double(quantize_ik_roll(limb.roll)) + kIkRollMax) * 10.0);
     key = kIkKey | (part << 16) | (std::uint32_t(tenths) << 19);
@@ -2216,14 +2232,136 @@ bool decode_ik_row(std::uint32_t key, const float value[3], LimbIk& out) noexcep
     if (part >= kLimbCount || tenths > std::uint32_t(2.0f * kIkRollMax * 10.0f) ||
         out.limbs[part].enabled)
         return false;
-    for (int axis = 0; axis < 3; ++axis)
-        if (std::abs(value[axis]) > kIkTargetLimit)
-            return false;
     LimbTarget& limb = out.limbs[part];
+    const float limit =
+        limb.target_space == IkSpace::World ? kIkWorldTargetLimit : kIkTargetLimit;
+    for (int axis = 0; axis < 3; ++axis)
+        if (std::abs(value[axis]) > limit)
+            return false;
     limb.enabled = true;
     limb.roll = quantize_ik_roll(float(tenths) / 10.0f - kIkRollMax);
     for (int axis = 0; axis < 3; ++axis)
         limb.target[axis] = value[axis];
+    return true;
+}
+
+bool encode_ik_pole_row(const LimbIk& ik, std::uint32_t part, std::uint32_t& key,
+                        float out[3]) noexcept {
+    if (part >= kLimbCount || !out)
+        return false;
+    const LimbTarget& limb = ik.limbs[part];
+    if (!limb.enabled || limb.pole_mode != PoleMode::Position)
+        return false;
+    const float limit =
+        limb.pole_space == IkSpace::World ? kIkWorldTargetLimit : kIkTargetLimit;
+    for (int axis = 0; axis < 3; ++axis) {
+        if (!finite(limb.pole[axis]) || std::abs(limb.pole[axis]) > limit)
+            return false;
+        out[axis] = limb.pole[axis];
+    }
+    key = kIkPoleKeyBase + part;
+    return true;
+}
+
+bool decode_ik_pole_row(std::uint32_t key, const float value[3], LimbIk& out) noexcept {
+    if (!is_ik_pole_key(key) || !value)
+        return false;
+    const std::uint32_t part = key - kIkPoleKeyBase;
+    LimbTarget& limb = out.limbs[part];
+    if (limb.pole_mode == PoleMode::Position)
+        return false;
+    const float limit =
+        limb.pole_space == IkSpace::World ? kIkWorldTargetLimit : kIkTargetLimit;
+    for (int axis = 0; axis < 3; ++axis)
+        if (!finite(value[axis]) || std::abs(value[axis]) > limit)
+            return false;
+    limb.pole_mode = PoleMode::Position;
+    for (int axis = 0; axis < 3; ++axis)
+        limb.pole[axis] = value[axis];
+    return true;
+}
+
+bool encode_ik_space_row(const LimbIk& ik, std::uint32_t part, bool for_pole,
+                         std::uint32_t self_uid, std::uint32_t& key, float out[3]) noexcept {
+    if (part >= kLimbCount || !out)
+        return false;
+    const LimbTarget& limb = ik.limbs[part];
+    if (!limb.enabled)
+        return false;
+    const IkSpace space = for_pole ? limb.pole_space : limb.target_space;
+    const std::uint32_t uid = for_pole ? limb.pole_space_uid : limb.target_space_uid;
+    const std::uint32_t bone = for_pole ? limb.pole_space_bone : limb.target_space_bone;
+    if (space == IkSpace::Model || std::uint32_t(space) >= kIkSpaceCount)
+        return false;
+    std::uint32_t base = (for_pole ? kIkPoleSpaceKeyBase : kIkTargetSpaceKeyBase) + part;
+    if (space == IkSpace::Object) {
+        if (!uid || uid == self_uid)
+            return false;
+        if (bone != 0) {
+            if (!is_bone_key(bone) || bone == kBoneKeyBit)
+                return false;
+            key = base | (std::uint32_t(space) << 16) | (((bone >> 24) & 0x7Fu) << 24);
+            out[2] = float(bone & 0xFFFFFFu);
+        } else {
+            key = base | (std::uint32_t(space) << 16);
+            out[2] = 0.0f;
+        }
+        out[0] = float(uid & 0xFFFFu);
+        out[1] = float(uid >> 16);
+        return true;
+    }
+    if (uid != 0 || bone != 0)
+        return false;
+    key = base | (std::uint32_t(space) << 16);
+    out[0] = out[1] = out[2] = 0.0f;
+    return true;
+}
+
+bool decode_ik_space_row(std::uint32_t key, const float value[3], std::uint32_t self_uid,
+                         LimbIk& out) noexcept {
+    const bool is_target = is_ik_target_space_key(key);
+    const bool is_pole = is_ik_pole_space_key(key);
+    if ((!is_target && !is_pole) || !value)
+        return false;
+    const std::uint32_t lo = key & 0xFFFFu;
+    const std::uint32_t part = lo - (is_pole ? kIkPoleSpaceKeyBase : kIkTargetSpaceKeyBase);
+    const std::uint32_t space_raw = (key >> 16) & 0xFFu;
+    if (part >= kLimbCount || space_raw == 0u || space_raw >= kIkSpaceCount)
+        return false;
+    const IkSpace space = IkSpace(space_raw);
+    LimbTarget& limb = out.limbs[part];
+    IkSpace& dst_space = is_pole ? limb.pole_space : limb.target_space;
+    std::uint32_t& dst_uid = is_pole ? limb.pole_space_uid : limb.target_space_uid;
+    std::uint32_t& dst_bone = is_pole ? limb.pole_space_bone : limb.target_space_bone;
+    if (dst_space != IkSpace::Model)
+        return false;
+    for (int i = 0; i < 3; ++i)
+        if (!finite(value[i]) || value[i] < 0.0f || value[i] != std::floor(value[i]))
+            return false;
+    if (space == IkSpace::Object) {
+        if (value[0] > 65535.0f || value[1] > 65535.0f || value[2] > 16777215.0f)
+            return false;
+        const std::uint32_t uid = std::uint32_t(value[0]) | (std::uint32_t(value[1]) << 16);
+        if (!uid || uid == self_uid)
+            return false;
+        const std::uint32_t bone_hi = (key >> 24) & 0x7Fu;
+        const std::uint32_t bone_lo = std::uint32_t(value[2]);
+        std::uint32_t bone = 0;
+        if (bone_hi != 0u || bone_lo != 0u) {
+            bone = kBoneKeyBit | (bone_hi << 24) | bone_lo;
+            if (bone == kBoneKeyBit)
+                return false;
+        }
+        dst_space = space;
+        dst_uid = uid;
+        dst_bone = bone;
+        return true;
+    }
+    if ((key >> 24) != 0u || value[0] != 0.0f || value[1] != 0.0f || value[2] != 0.0f)
+        return false;
+    dst_space = space;
+    dst_uid = 0;
+    dst_bone = 0;
     return true;
 }
 
@@ -2494,6 +2632,16 @@ bool decode(const RigWireBlock& block, PoseConfig& out) {
                 entry->pose.details[d] = decoded.details[d];
         } else if (is_ik_key(row.key)) {
             if (!decode_ik_row(row.key, row.value, entry->pose.ik)) {
+                ++result.rejected;
+                continue;
+            }
+        } else if (is_ik_pole_key(row.key)) {
+            if (!decode_ik_pole_row(row.key, row.value, entry->pose.ik)) {
+                ++result.rejected;
+                continue;
+            }
+        } else if (is_ik_target_space_key(row.key) || is_ik_pole_space_key(row.key)) {
+            if (!decode_ik_space_row(row.key, row.value, row.uid, entry->pose.ik)) {
                 ++result.rejected;
                 continue;
             }

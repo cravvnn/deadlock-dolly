@@ -1,0 +1,42 @@
+[
+  {
+    "name": "M1_LeaveOverrideStuckOnCancel",
+    "replace": [
+      [
+        "CancelOrEsc ==\n    /\\ mode \\in {\"dragging\", \"committed\"}\n    /\\ mode' = \"idle\"\n    /\\ overrideOn' = FALSE",
+        "CancelOrEsc ==\n    /\\ mode \\in {\"dragging\", \"committed\"}\n    /\\ mode' = \"idle\"\n    /\\ UNCHANGED overrideOn"
+      ]
+    ],
+    "expect": "OverrideClearedOnExit"
+  },
+  {
+    "name": "M2_EmitActionEveryDragTick",
+    "replace": [
+      [
+        "UpdateDrag ==\n    /\\ worldAlive\n    /\\ mode = \"dragging\"\n    /\\ ~inBind\n    /\\ hasFaceRig\n    \\* Live preview mutates gFaceDrag in place without emitting editor actions.\n    /\\ UNCHANGED vars",
+        "UpdateDrag ==\n    /\\ worldAlive\n    /\\ mode = \"dragging\"\n    /\\ ~inBind\n    /\\ hasFaceRig\n    /\\ actionsSent < 2\n    /\\ actionsSent' = actionsSent + 1\n    /\\ UNCHANGED <<mode, overrideOn, inBind, hasFaceRig, gestureCount, pubSeq, commitSeq, worldAlive>>"
+      ]
+    ],
+    "expect": "OneActionPerGesture"
+  },
+  {
+    "name": "M3_KeepOverrideAfterPublishSeqAdvances",
+    "replace": [
+      [
+        "    /\\ IF mode = \"committed\" /\\ (pubSeq + 1) > commitSeq\n       THEN mode' = \"idle\" /\\ overrideOn' = FALSE\n       ELSE UNCHANGED <<mode, overrideOn>>",
+        "    /\\ UNCHANGED <<mode, overrideOn>>"
+      ]
+    ],
+    "expect": "OverrideNotSticky"
+  },
+  {
+    "name": "M4_AllowGhostPinDragWithoutFaceRig",
+    "replace": [
+      [
+        "StartDrag ==\n    /\\ worldAlive\n    /\\ mode = \"idle\"\n    /\\ ~inBind\n    /\\ hasFaceRig",
+        "StartDrag ==\n    /\\ worldAlive\n    /\\ mode = \"idle\"\n    /\\ ~inBind"
+      ]
+    ],
+    "expect": "NoGhostPin"
+  }
+]

@@ -11,7 +11,7 @@ import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
-REQUIRED = {'BridgeClose.cfg','MediaAdmission.cfg','AttachObservation.cfg','StillCleanup.cfg','ScratchCompletion.cfg','ScrollCommand.cfg',"SceneOpacity.cfg", "PlayersRestoreRetry.cfg", "PlayersRecovery.cfg", "CleanupResult-guarded.cfg", "BackupPublish.cfg", "BackupPublish-link.cfg", "AtomicMode.cfg", "AtomicMode-noFaults.cfg", "AtomicCopy.cfg", "UpdateRollback.cfg", "WorkspaceCleanup.cfg", "LauncherHandoff.cfg", "FollowSelection.cfg", "CleanupMarker.cfg", "FollowLens.cfg", "PlaybackIdentity.cfg"}
+REQUIRED = {'BridgeClose.cfg','MediaAdmission.cfg','AttachObservation.cfg','StillCleanup.cfg','ScratchCompletion.cfg','ScrollCommand.cfg',"SceneOpacity.cfg", "PlayersRestoreRetry.cfg", "PlayersRecovery.cfg", "CleanupResult-guarded.cfg", "BackupPublish.cfg", "BackupPublish-link.cfg", "AtomicMode.cfg", "AtomicMode-noFaults.cfg", "AtomicCopy.cfg", "UpdateRollback.cfg", "WorkspaceCleanup.cfg", "LauncherHandoff.cfg", "FollowSelection.cfg", "CleanupMarker.cfg", "FollowLens.cfg", "PlaybackIdentity.cfg", "StageLightMount.cfg", "RenderQueue.cfg", "TiledStillTransaction.cfg", "OpticalAccumulation.cfg", "CustomMapMount.cfg", "GizmoDragOverride.cfg", "IkSpaceSwitchDag.cfg"}
 SKIP_DIRS = {"node_modules", "vendor", "dist", "build", "testdata"}
 MODEL_DIRS = ("dolly", "native", "tools")
 
@@ -98,6 +98,7 @@ def check(root=ROOT):
         root / "native" / "src" / "HdrTapLifecycle.cfg",
         root / "native" / "src" / "ViewportPickTransaction.cfg",
         root / "native" / "src" / "CryptomatteIdMap.cfg",
+        root / "native" / "src" / "OpticalAccumulation.cfg",
     ]
     jobs = int(os.environ.get("DOLLY_TLA_JOBS", os.environ.get("DOLLY_TEST_JOBS", "1")))
     if not 1 <= jobs <= 32:

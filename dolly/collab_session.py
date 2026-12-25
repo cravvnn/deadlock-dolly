@@ -576,11 +576,32 @@ def _sanitize_links(objects: list) -> list:
         target = rig_pose.look_target_uid(pose)
         if target and (target == obj.uid or target not in uids):
             try:
-                result[i] = replace(obj, rig_pose=rig_pose.with_look_target(pose, None))
+                pose = rig_pose.with_look_target(pose, None)
             except (ValueError, TypeError):
                 cleared = dict(pose)
                 cleared.pop("look_target", None)
-                result[i] = replace(obj, rig_pose=cleared)
+                pose = cleared
+            result[i] = replace(obj, rig_pose=pose)
+        if isinstance(pose, dict) and isinstance(pose.get("ik"), dict):
+            ik_block = pose["ik"]
+            changed = False
+            next_pose = pose
+            for limb_name in rig_pose.IK_LIMBS:
+                entry = ik_block.get(limb_name)
+                if not isinstance(entry, dict):
+                    continue
+                if entry.get("target_space") == "object":
+                    t_uid = int(entry.get("target_space_uid", 0) or 0)
+                    if not t_uid or t_uid == obj.uid or t_uid not in uids:
+                        next_pose = rig_pose.with_ik_space(next_pose, limb_name, for_pole=False, space="model")
+                        changed = True
+                if entry.get("pole_space") == "object":
+                    p_uid = int(entry.get("pole_space_uid", 0) or 0)
+                    if not p_uid or p_uid == obj.uid or p_uid not in uids:
+                        next_pose = rig_pose.with_ik_space(next_pose, limb_name, for_pole=True, space="model")
+                        changed = True
+            if changed:
+                result[i] = replace(result[i], rig_pose=next_pose)
     return result
 
 

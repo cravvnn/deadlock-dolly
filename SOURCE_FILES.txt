@@ -450,6 +450,9 @@ dolly/ConsoleStartApi.tla
 dolly/CrashZipBudget.cfg
 dolly/CrashZipBudget.mutants.json
 dolly/CrashZipBudget.tla
+dolly/CustomMapMount.cfg
+dolly/CustomMapMount.mutants.json
+dolly/CustomMapMount.tla
 dolly/DefinitionsFirstRead.cfg
 dolly/DefinitionsFirstRead.mutants.json
 dolly/DefinitionsFirstRead.tla
@@ -496,6 +499,9 @@ dolly/GameinfoTransaction-api.cfg
 dolly/GameinfoTransaction.cfg
 dolly/GameinfoTransaction.mutants.json
 dolly/GameinfoTransaction.tla
+dolly/GizmoDragOverride.cfg
+dolly/GizmoDragOverride.mutants.json
+dolly/GizmoDragOverride.tla
 dolly/HeartbeatUnmap.cfg
 dolly/HeartbeatUnmap.mutants.json
 dolly/HeartbeatUnmap.tla
@@ -515,6 +521,9 @@ dolly/HotkeyStartApi.tla
 dolly/HudOwnership.cfg
 dolly/HudOwnership.mutants.json
 dolly/HudOwnership.tla
+dolly/IkSpaceSwitchDag.cfg
+dolly/IkSpaceSwitchDag.mutants.json
+dolly/IkSpaceSwitchDag.tla
 dolly/LaunchRecovery.cfg
 dolly/LaunchRecovery.mutants.json
 dolly/LaunchRecovery.tla
@@ -607,6 +616,10 @@ dolly/RecoveryResourcesApi.tla
 dolly/ReleaseJoin.cfg
 dolly/ReleaseJoin.mutants.json
 dolly/ReleaseJoin.tla
+dolly/RenderQueue.cfg
+dolly/RenderQueue.mutants.json
+dolly/RenderQueue.tla
+dolly/RenderQueueApi.tla
 dolly/ReplayToStageTransition.cfg
 dolly/ReplayToStageTransition.mutants.json
 dolly/ReplayToStageTransition.tla
@@ -654,6 +667,9 @@ dolly/SocketSetup.cfg
 dolly/SocketSetup.mutants.json
 dolly/SocketSetup.tla
 dolly/SocketSetupApi.tla
+dolly/StageLightMount.cfg
+dolly/StageLightMount.mutants.json
+dolly/StageLightMount.tla
 dolly/StatusSnapshot.cfg
 dolly/StatusSnapshot.mutants.json
 dolly/StatusSnapshot.tla
@@ -661,6 +677,9 @@ dolly/StillCleanup.cfg
 dolly/StillCleanup.mutants.json
 dolly/StillCleanup.tla
 dolly/StillCleanupApi.tla
+dolly/TiledStillTransaction.cfg
+dolly/TiledStillTransaction.mutants.json
+dolly/TiledStillTransaction.tla
 dolly/TimingSwitch.cfg
 dolly/TimingSwitch.mutants.json
 dolly/TimingSwitch.tla
@@ -727,6 +746,7 @@ dolly/crash_dumps.py
 dolly/curve.py
 dolly/curve_preview.py
 dolly/curve_workspace.py
+dolly/custom_maps.py
 dolly/debug_view.py
 dolly/definitions.py
 dolly/demo_loop.py
@@ -783,9 +803,11 @@ dolly/hotkey.py
 dolly/hud_presets.py
 dolly/input_diagnostics.py
 dolly/keyvalues.py
+dolly/killfeed_wire.py
 dolly/launch_errors.py
 dolly/launcher.py
 dolly/layer_modes.py
+dolly/light_mount_wire.py
 dolly/lite_mode.py
 dolly/media_transport.py
 dolly/media_wire.py
@@ -804,6 +826,7 @@ dolly/object_model.py
 dolly/object_picker.py
 dolly/object_wire.py
 dolly/optical_dof.py
+dolly/optical_still_wire.py
 dolly/pacing.py
 dolly/panorama_assets.py
 dolly/particles.py
@@ -819,9 +842,13 @@ dolly/post_fx.py
 dolly/preload.py
 dolly/process_job.py
 dolly/ragdoll_settle.py
+dolly/recording_session.py
 dolly/release_launcher.py
 dolly/release_notes.py
 dolly/render_history.py
+dolly/render_queue.py
+dolly/render_queue_gui.py
+dolly/render_queue_wire.py
 dolly/replay_camera.py
 dolly/replay_catalog.py
 dolly/replay_event_wire.py
@@ -860,6 +887,7 @@ dolly/stage_mode.py
 dolly/stage_sfx.py
 dolly/stage_usd_export.py
 dolly/stock_provenance.py
+dolly/tiled_still.py
 dolly/tls.py
 dolly/track_path.py
 dolly/ui/Admission.cfg
@@ -921,6 +949,7 @@ dolly/ui/match_fetch_dialog.py
 dolly/ui/operations.py
 dolly/ui/playback_card.py
 dolly/ui/question_dialog.py
+dolly/ui/render_queue_ui.py
 dolly/ui/scale.py
 dolly/ui/scene_page.py
 dolly/ui/seasonal_map_dialog.py
@@ -1000,11 +1029,15 @@ native/include/dolly_follow_anchor.hpp
 native/include/dolly_fx_filter_wire.hpp
 native/include/dolly_hdr_tap.hpp
 native/include/dolly_hero_portrait.hpp
+native/include/dolly_hero_relight_dx11.hpp
 native/include/dolly_hide.hpp
+native/include/dolly_killfeed_wire.hpp
 native/include/dolly_lens_rain.hpp
 native/include/dolly_lens_rain_dx11.hpp
 native/include/dolly_lens_rain_runtime.hpp
 native/include/dolly_lens_rain_wire.hpp
+native/include/dolly_light_mount.hpp
+native/include/dolly_light_mount_wire.hpp
 native/include/dolly_linear_accum_dx11.hpp
 native/include/dolly_lite.hpp
 native/include/dolly_map_grid.hpp
@@ -1015,6 +1048,8 @@ native/include/dolly_object_picker.hpp
 native/include/dolly_odt_hlsl.hpp
 native/include/dolly_optical_dof_dx11.hpp
 native/include/dolly_optical_dof_wire.hpp
+native/include/dolly_optical_sampler.hpp
+native/include/dolly_optical_still_wire.hpp
 native/include/dolly_optional_hooks.hpp
 native/include/dolly_overlay.hpp
 native/include/dolly_path.hpp
@@ -1035,6 +1070,7 @@ native/include/dolly_post_fx_wire.hpp
 native/include/dolly_precip_dx11.hpp
 native/include/dolly_protocol.hpp
 native/include/dolly_render_class.hpp
+native/include/dolly_render_queue_wire.hpp
 native/include/dolly_renderer_diagnostics.hpp
 native/include/dolly_replay_clock.hpp
 native/include/dolly_replay_events.hpp
@@ -1046,6 +1082,7 @@ native/include/dolly_rig_appearance.hpp
 native/include/dolly_rig_cloth.hpp
 native/include/dolly_rig_constraints.hpp
 native/include/dolly_rig_expressions.hpp
+native/include/dolly_rig_face_pins.hpp
 native/include/dolly_rig_ik.hpp
 native/include/dolly_rig_morphs.hpp
 native/include/dolly_rig_pose.hpp
@@ -1213,6 +1250,9 @@ native/src/MediaDetachApi.tla
 native/src/NativeSnapshotClose.cfg
 native/src/NativeSnapshotClose.mutants.json
 native/src/NativeSnapshotClose.tla
+native/src/OpticalAccumulation.cfg
+native/src/OpticalAccumulation.mutants.json
+native/src/OpticalAccumulation.tla
 native/src/PlayerCaptureRingCadence.cfg
 native/src/PlayerCaptureRingCadence.mutants.json
 native/src/PlayerCaptureRingCadence.tla
@@ -1269,15 +1309,18 @@ native/src/dolly_follow_anchor_generated.hpp
 native/src/dolly_game_audio.cpp
 native/src/dolly_hdr_tap_win.cpp
 native/src/dolly_hero_portrait.cpp
+native/src/dolly_hero_relight_dx11.cpp
 native/src/dolly_lens_rain.cpp
 native/src/dolly_lens_rain_dx11.cpp
 native/src/dolly_lens_rain_runtime_win.cpp
+native/src/dolly_light_mount.cpp
 native/src/dolly_linear_accum_dx11.cpp
 native/src/dolly_lite_panel.cpp
 native/src/dolly_map_grid.cpp
 native/src/dolly_media_win.cpp
 native/src/dolly_object_picker.cpp
 native/src/dolly_optical_dof_dx11.cpp
+native/src/dolly_optical_sampler.cpp
 native/src/dolly_overlay_assets.cpp
 native/src/dolly_overlay_assets.hpp
 native/src/dolly_overlay_assets.rc.in
@@ -1316,6 +1359,7 @@ native/src/dolly_rig_appearance.cpp
 native/src/dolly_rig_cloth.cpp
 native/src/dolly_rig_constraints.cpp
 native/src/dolly_rig_expressions.cpp
+native/src/dolly_rig_face_pins.cpp
 native/src/dolly_rig_ik.cpp
 native/src/dolly_rig_morphs.cpp
 native/src/dolly_rig_pose.cpp
@@ -1391,6 +1435,7 @@ native/tests/depth_sequence_tests.cpp
 native/tests/depth_tests.cpp
 native/tests/effect_tests.cpp
 native/tests/exr_multichannel_tests.cpp
+native/tests/face_pins_tests.cpp
 native/tests/fixtures/attach-shot.bin
 native/tests/flight_tests.cpp
 native/tests/fog_volume_tests.cpp
@@ -1398,11 +1443,14 @@ native/tests/follow_anchor_tests.cpp
 native/tests/fx_filter_tests.cpp
 native/tests/hdr_tap_warp_tests.cpp
 native/tests/hero_portrait_tests.cpp
+native/tests/hero_relight_warp_tests.cpp
 native/tests/idle_preset_extract.cpp
 native/tests/kara_overlay_preview.hpp
 native/tests/kara_overlay_regressions.hpp
+native/tests/killfeed_wire_tests.cpp
 native/tests/lens_rain_tests.cpp
 native/tests/lens_rain_warp_tests.cpp
+native/tests/light_mount_tests.cpp
 native/tests/linear_accum_warp_tests.cpp
 native/tests/lite_policy_tests.cpp
 native/tests/map_grid_cli.cpp
@@ -1412,6 +1460,7 @@ native/tests/module_residency_tests.cpp
 native/tests/motion_blur_tests.cpp
 native/tests/object_picker_tests.cpp
 native/tests/optical_dof_warp_tests.cpp
+native/tests/optical_sampler_tests.cpp
 native/tests/overlay_smoke.cpp
 native/tests/path_tests.cpp
 native/tests/pattern_tests.cpp
@@ -1426,6 +1475,7 @@ native/tests/post_fx_lens_warp_tests.cpp
 native/tests/post_fx_tests.cpp
 native/tests/rail_regressions.hpp
 native/tests/relief_cvar_tests.cpp
+native/tests/render_queue_wire_tests.cpp
 native/tests/replay_clock_tests.cpp
 native/tests/replay_events_tests.cpp
 native/tests/replay_lift_tests.cpp
@@ -1436,6 +1486,7 @@ native/tests/rig_cloth_tests.cpp
 native/tests/rig_constraints_reference.inc
 native/tests/rig_constraints_tests.cpp
 native/tests/rig_controls_tests.cpp
+native/tests/rig_ik_pole_space_tests.cpp
 native/tests/rig_ik_tests.cpp
 native/tests/rig_morphs_tests.cpp
 native/tests/rig_pose_tests.cpp
@@ -1576,6 +1627,9 @@ tests/test_debug_view.py
 tests/test_demo_loop.py
 tests/test_demo_workspace.py
 tests/test_display.py
+tests/test_drop2_lighting_pov.py
+tests/test_drop3_queue_optics.py
+tests/test_drop4_maps_face_ik.py
 tests/test_e04_undo_and_capture.py
 tests/test_export_hardening.py
 tests/test_export_page_layout.py

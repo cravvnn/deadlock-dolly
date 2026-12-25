@@ -196,6 +196,9 @@ def _library_values(raw: dict) -> dict:
         values["skip_game_mods"] = raw["skip_game_mods"]
     if type(raw.get("classic_map_no_snow")) is bool:
         values["classic_map_no_snow"] = raw["classic_map_no_snow"]
+    raw_custom_map = raw.get("custom_map_vpk")
+    if isinstance(raw_custom_map, str) and len(raw_custom_map) <= 512 and "\0" not in raw_custom_map:
+        values["custom_map_vpk"] = raw_custom_map
     from .ui.scale import UI_SCALE_IDS
     if raw.get("ui_scale") in UI_SCALE_IDS:
         values["ui_scale"] = raw["ui_scale"]
@@ -421,6 +424,25 @@ def save_session_mode(mode: str, stage_map: str, path: str | os.PathLike[str] | 
     if stage_map not in STAGE_MAP_IDS:
         raise ValueError("stage_map must be dl_hideout or dl_midtown.")
     _save_library_state({"session_mode": mode, "stage_map": stage_map}, path)
+
+
+def load_custom_map_vpk(path: str | os.PathLike[str] | None = None) -> str:
+    target = Path(path) if path is not None else library_state_path()
+    raw = _read_library_state(target)
+    value = raw.get("custom_map_vpk")
+    if isinstance(value, str) and len(value) <= 512 and "\0" not in value:
+        return value.strip()
+    return ""
+
+
+def save_custom_map_vpk(vpk_path: str, path: str | os.PathLike[str] | None = None) -> None:
+    cleaned = str(vpk_path or "").strip()
+    if len(cleaned) > 512 or "\0" in cleaned:
+        raise ValueError("custom_map_vpk must be a short plain path string.")
+    if cleaned:
+        _save_library_state({"custom_map_vpk": cleaned}, path)
+    else:
+        _save_library_state({}, path, remove=("custom_map_vpk",))
 
 
 def _save_library_state(updates: dict, path: str | os.PathLike[str] | None, *, remove=()) -> None:

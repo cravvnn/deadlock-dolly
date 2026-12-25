@@ -121,8 +121,8 @@ class QueueWireSnapshot:
 
 
 def pack_queue_snapshot(snapshot: QueueWireSnapshot | None, *, sequence: int = 2) -> bytes:
-    if type(sequence) is not int or sequence <= 0 or (sequence & 1) or sequence > 0xFFFFFFFE:
-        raise ValueError("Render queue wire sequence must be a positive even uint32")
+    if type(sequence) is not int or sequence <= 0 or sequence > 0xFFFFFFFF:
+        raise ValueError("Render queue wire sequence must be a positive uint32")
     snap = snapshot or QueueWireSnapshot()
     qstate = QUEUE_STATE_CODE.get(str(snap.queue_state), 0)
     flags = int(snap.flags) & FLAG_MASK

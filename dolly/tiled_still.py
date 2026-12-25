@@ -542,8 +542,13 @@ def _journal_anti_seam_cvars(controller) -> dict[str, float]:
     from .convar_response import read_cvar_value
 
     saved: dict[str, float] = {}
+    request = getattr(controller, "_request", None)
     query = getattr(controller, "_query_cvar", None) or getattr(controller, "query_cvar", None)
     send = getattr(controller, "_send_console", None) or getattr(controller, "send_command", None)
+    if not callable(send) and callable(request):
+        send = lambda cmd: request(cmd, allow_error=True)
+    if not callable(query) and callable(request):
+        query = lambda name: request(name, allow_error=True)
     if not callable(send):
         return saved
     for name, target in TILED_ANTI_SEAM_CVARS.items():
@@ -552,6 +557,8 @@ def _journal_anti_seam_cvars(controller) -> dict[str, float]:
                 raw = query(name)
                 if raw:
                     saved[name] = float(read_cvar_value(name, raw))
+                else:
+                    continue
             except Exception:
                 continue
         else:
@@ -564,7 +571,10 @@ def _journal_anti_seam_cvars(controller) -> dict[str, float]:
 
 
 def _restore_anti_seam_cvars(controller, saved: dict[str, float]) -> None:
+    request = getattr(controller, "_request", None)
     send = getattr(controller, "_send_console", None) or getattr(controller, "send_command", None)
+    if not callable(send) and callable(request):
+        send = lambda cmd: request(cmd, allow_error=True)
     if not callable(send) or not saved:
         return
     for name, val in saved.items():
@@ -577,11 +587,11 @@ def _restore_anti_seam_cvars(controller, saved: dict[str, float]) -> None:
 def _wait_native_frames(bridge, min_delta: int = 4, timeout: float = 10.0) -> tuple[int, int]:
     """Wait until *min_delta* new game frames render and return current (w, h) if known."""
     start_st = bridge.status()
-    f0 = int(start_st.get("frame", 0) or 0)
+    f0 = int(start_st.get("frame_count", start_st.get("frame", 0)) or 0)
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         st = bridge.status()
-        if int(st.get("frame", 0) or 0) - f0 >= min_delta:
+        if int(st.get("frame_count", st.get("frame", 0)) or 0) - f0 >= min_delta:
             break
         time.sleep(0.015)
     m = bridge.media_status()

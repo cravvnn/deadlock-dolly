@@ -418,7 +418,17 @@ enum class EditorAction : std::uint32_t {
     RenderQueueRetryJob,
     RenderQueueCancelAll,
     // Optical Sub-Frame Still & 4K-16K Tiled Still settings (Drop 3: C2-1/C2-2):
-    SetOpticalStillConfig
+    SetOpticalStillConfig,
+    // 14-Pin 3D Viewport Face Controls atomic commit (Drop 4: C5-5):
+    // value = object index (0..63), pose[0..3] packed (detail_id+1, val+128) pairs,
+    // pose[4] = pair count (1..8), pose[5] = 0, pose[6] = undo_merge_mode (0..2).
+    SceneSandboxRigFacePins,
+    // Visible IK Pole Diamonds (+-180 deg) & Zero-Pop Space Switching (Drop 4: C5-6):
+    // value = object index (0..63), pose[0] = op (0 set pole pos, 1 clear pole to roll,
+    // 2 switch target space, 3 switch pole space), pose[1] = limb (0..3),
+    // pose[2..4] = pole/target coords or (space, uid, bone_packed), pose[5] = bone_high/flags,
+    // pose[6] = undo_merge_mode (0..2).
+    SceneSandboxRigIkSpace
 };
 static_assert(static_cast<std::uint32_t>(EditorAction::SetCameraEase) == 207 &&
                   static_cast<std::uint32_t>(EditorAction::SceneAnimClipboard) == 208,
@@ -600,10 +610,12 @@ static_assert(static_cast<std::uint32_t>(EditorAction::ApplyCameraRig) == 247 &&
                   static_cast<std::uint32_t>(EditorAction::RenderQueueSkipJob) == 266 &&
                   static_cast<std::uint32_t>(EditorAction::RenderQueueRetryJob) == 267 &&
                   static_cast<std::uint32_t>(EditorAction::RenderQueueCancelAll) == 268 &&
-                  static_cast<std::uint32_t>(EditorAction::SetOpticalStillConfig) == 269,
-              "Stable Wave 1, Wave 2, AOV, Cinema Craft, Drop 2, and Drop 3 editor action IDs");
-constexpr EditorAction kEditorActionLast = EditorAction::SetOpticalStillConfig;
-static_assert(static_cast<std::uint32_t>(kEditorActionLast) == 269, "Last editor action ID");
+                  static_cast<std::uint32_t>(EditorAction::SetOpticalStillConfig) == 269 &&
+                  static_cast<std::uint32_t>(EditorAction::SceneSandboxRigFacePins) == 270 &&
+                  static_cast<std::uint32_t>(EditorAction::SceneSandboxRigIkSpace) == 271,
+              "Stable Wave 1, Wave 2, AOV, Cinema Craft, Drop 2, Drop 3, and Drop 4 editor action IDs");
+constexpr EditorAction kEditorActionLast = EditorAction::SceneSandboxRigIkSpace;
+static_assert(static_cast<std::uint32_t>(kEditorActionLast) == 271, "Last editor action ID");
 constexpr unsigned kEditorAovFieldBeautyHdr = 0, kEditorAovFieldPlayersHdr = 1,
                    kEditorAovFieldEmission = 2, kEditorAovFieldShadows = 3,
                    kEditorAovFieldShadowAo = 4, kEditorAovFieldMultipart = 5,

@@ -75,8 +75,8 @@ def _clamp(v: float, lo: float, hi: float) -> float:
 
 
 def pack_optical_still(cfg: OpticalStillConfig | None, *, sequence: int = 2) -> bytes:
-    if type(sequence) is not int or sequence <= 0 or (sequence & 1) or sequence > 0xFFFFFFFE:
-        raise ValueError("DLYOPT01 sequence must be a positive even uint32")
+    if type(sequence) is not int or sequence <= 0 or sequence > 0xFFFFFFFF:
+        raise ValueError("DLYOPT01 sequence must be a positive uint32")
     c = cfg or OpticalStillConfig()
     mode_code = MODE_CODE.get(str(c.mode), 0)
     flags = int(c.flags) & FLAG_MASK

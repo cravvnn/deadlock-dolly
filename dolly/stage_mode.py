@@ -98,10 +98,10 @@ STAGE_READY_MESSAGE = ("Stage ready. Walk around or press Esc to swap hero; use 
                        "or free camera bind to enter Native Camera.")
 
 
-def validate_stage_map(name) -> str:
+def validate_stage_map(name, *, allow_custom: bool = False) -> str:
     if not isinstance(name, str) or not _MAP_NAME.fullmatch(name):
         raise ValueError("Stage maps are lowercase names such as dl_hideout or dl_midtown.")
-    if name not in STAGE_MAPS:
+    if not allow_custom and name not in STAGE_MAPS:
         raise ValueError("Stage mode supports dl_hideout and dl_midtown.")
     return name
 
@@ -171,8 +171,16 @@ class StageModeMixin:
     def start_stage(self, game_path, stage_map, protocol="netcon", native=True,
                     launch_options="", cancel_event=None, graphics_profile="",
                     allow_mod_overrides=False, nvidia_dlss=False, skip_game_mods=False,
-                    classic_map_no_snow=False):
-        stage_map = validate_stage_map(stage_map)
+                    classic_map_no_snow=False, custom_map=None):
+        custom_spec = None
+        if custom_map is not None:
+            from . import custom_maps
+            custom_spec = (custom_map if isinstance(custom_map, custom_maps.CustomMapSpec)
+                           else custom_maps.inspect_custom_map_vpk(
+                               custom_map, allow_mod_overrides=allow_mod_overrides))
+            if not stage_map:
+                stage_map = custom_spec.map_name
+        stage_map = validate_stage_map(stage_map, allow_custom=custom_spec is not None)
         if not native:
             raise ValueError("Stage mode needs the Native camera driver.")
         with self._op_lock:
@@ -186,6 +194,8 @@ class StageModeMixin:
                     options["skip_game_mods"] = True
                 if classic_map_no_snow:
                     options["classic_map_no_snow"] = True
+                if custom_spec is not None:
+                    options["custom_map"] = custom_spec
                 self.launch(game_path, None, protocol, native=True, launch_options=launch_options,
                             allow_mod_overrides=allow_mod_overrides, stage=stage_map, **options)
                 self._message("Starting Deadlock for the stage. Waiting for its console connection...",
@@ -247,6 +257,13 @@ class StageModeMixin:
     def _publish_stage_weather_map(self, bridge):
         setter = getattr(bridge, "set_weather_map", None)
         if callable(setter) and self._stage_map:
+            from .custom_maps import WEATHER_MAP_NAME_MAX, weather_note_for_map_name
+            if len(self._stage_map) > WEATHER_MAP_NAME_MAX:
+                _ok, note = weather_note_for_map_name(self._stage_map)
+                LOG.info("%s", note)
+                self._startup_evidence["weather_map_note"] = note
+                setter("")
+                return
             setter(self._stage_map)
 
     def _enter_stage_map(self, bridge, cancel_event):
@@ -254,11 +271,13 @@ class StageModeMixin:
             self._startup_evidence["stage"] = {"map": HIDEOUT_MAP, "loaded": False}
             self._stage_silence_economy()
             return
+        is_custom = self._stage_map not in STAGE_MAPS
+        map_label = "the Midtown stage" if self._stage_map == MIDTOWN_MAP else f"stage map {self._stage_map}"
         self._stage_npc_preamble(clear=False)
         before = bridge.scene_sandbox_status() or {}
         generation = before.get("world_generation")
         frames = int(bridge.status().get("frame_count", 0))
-        self._message("Loading the Midtown stage...", startup_stage="loading_stage")
+        self._message(f"Loading {map_label}...", startup_stage="loading_stage")
         try:
             self._request("map " + self._stage_map, timeout=8, allow_error=True)
         except ConsoleTimeout:
@@ -276,7 +295,7 @@ class StageModeMixin:
             return {"world_generation": sandbox.get("world_generation"),
                     "frame_count": int(native.get("frame_count", 0))}
 
-        evidence = self._startup_wait(loaded, "loading the Midtown stage", cancel_event, timeout=240)
+        evidence = self._startup_wait(loaded, f"loading {map_label}", cancel_event, timeout=240)
         self._check_startup_cancelled(cancel_event)
 
         def answering():
@@ -286,7 +305,7 @@ class StageModeMixin:
                 return None
             return True
 
-        self._startup_wait(answering, "waiting for the Midtown console", cancel_event, timeout=60)
+        self._startup_wait(answering, f"waiting for the {self._stage_map} console", cancel_event, timeout=60)
         self._request("sv_cheats 1", timeout=4, allow_error=True)
         self._stage_npc_preamble(clear=True)
         if STAGE_NPC_CLEAR_SETTLE_SECONDS > 0:
@@ -296,8 +315,12 @@ class StageModeMixin:
                 time.sleep(STAGE_NPC_CLEAR_SETTLE_SECONDS)
         self._check_startup_cancelled(cancel_event)
         if not self._alive():
-            raise RuntimeError(self._game_death_message("clearing Midtown NPCs"))
-        hero = self._stage_spawn_playable_hero(cancel_event)
+            raise RuntimeError(self._game_death_message(f"clearing {self._stage_map} NPCs"))
+        hero = (
+        self._stage_spawn_playable_hero(cancel_event, timeout=3.0)
+        if is_custom
+        else self._stage_spawn_playable_hero(cancel_event)
+    )
         self._check_startup_cancelled(cancel_event)
         if not self._alive():
             raise RuntimeError(self._game_death_message("spawning the playable stage hero"))

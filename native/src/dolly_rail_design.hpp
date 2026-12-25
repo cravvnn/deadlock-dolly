@@ -224,13 +224,14 @@ struct SandboxUiState {
     } ik_edit;
     int ik_hover = -1;
     int ik_hover_axis = -1;
+    int ik_pole_hover = -1;
     // A diamond drag: the runtime solves `live` every frame through its IK
-    // drag override; one SceneSandboxRigIk is sent on release (Esc restores
-    // `start` and sends nothing). The override is held after the release
-    // until the publication reflects the commit (or `override_until` passes).
+    // drag override; one SceneSandboxRigIk (or SceneSandboxRigIkSpace for pole)
+    // is sent on release (Esc restores `start` and sends nothing).
     struct IkGesture {
         bool active = false;
         bool moved_3px = false;
+        bool pole_mode = false;
         int limb = -1;
         int axis = -1;
         std::uint32_t uid = 0;
@@ -244,6 +245,26 @@ struct SandboxUiState {
         double override_until = -1;
         std::uint32_t override_seq = 0;
     } ik_drag;
+    bool rig_show_face_pins = false;
+    bool rig_face_pins_mirror = false;
+    int face_pin_hover = -1;
+    struct FacePinGesture {
+        bool active = false;
+        bool moved_3px = false;
+        int pin = -1;
+        std::uint32_t uid = 0;
+        bool x_mirror = false;
+        std::array<std::int8_t, rig::kDetailCount> start_details{};
+        std::array<std::int8_t, rig::kDetailCount> live_details{};
+        ImVec2 base_mouse{};
+        float head_left_px[2]{};
+        float head_up_px[2]{};
+        float eye_span_px = 64.0f;
+        char readout[64]{};
+        bool override_active = false;
+        double override_until = -1;
+        std::uint32_t override_seq = 0;
+    } face_pin_drag;
     int ring_hover = -1;
     // A rotate-ring drag on the picked bone. The engine follows `live` every
     // frame through the runtime bone override; one SceneSandboxRigBone is sent
@@ -376,12 +397,15 @@ struct SandboxUiState {
         PropAttach = 2,
         ConstraintAnchor = 3,
         StageBoneCamera = 4,
+        IkSpaceBone = 5,
     };
     struct StageBonePicker {
         BonePickerMode mode = BonePickerMode::None;
         std::uint32_t target_uid = 0;
         unsigned target_scene_idx = 0;
         unsigned slave_scene_idx = 0;
+        int ik_limb = 0;
+        bool ik_for_pole = false;
         bool keep_world = true;
         char search[64]{};
         bool common_only = true;
@@ -616,8 +640,8 @@ struct SandboxUiState {
     ViewportPickSession viewport_pick;
 
     bool busy() const noexcept {
-        return drag_active || gizmo.active || ring.active || ik_drag.active || fly.active ||
-               bone_modal.active || viewport_pick.active();
+        return drag_active || gizmo.active || ring.active || ik_drag.active ||
+               face_pin_drag.active || fly.active || bone_modal.active || viewport_pick.active();
     }
 };
 template <class Edit>

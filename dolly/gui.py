@@ -633,10 +633,13 @@ class DollyApp:
         self._saved_replay_sort = load_replay_sort()
         self.replay_sort = tk.StringVar(value=replay_sort_label(self._saved_replay_sort))
         self.replay_sort.trace_add("write", lambda *_: self._save_replay_sort())
-        from dolly.settings import load_session_mode
+        from dolly.settings import load_custom_map_vpk, load_session_mode
         self._saved_session_mode = load_session_mode()
         self.session_mode = tk.StringVar(value=self._saved_session_mode[0])
         self.stage_map = tk.StringVar(value=self._saved_session_mode[1])
+        self.custom_map_vpk = tk.StringVar(value=load_custom_map_vpk())
+        self.custom_map_note = tk.StringVar(value="")
+        self._refresh_custom_map_note()
         for variable in (self.session_mode, self.stage_map):
             variable.trace_add("write", lambda *_: self._session_mode_changed())
         self.replay_summary = tk.StringVar(value="Choose your replay folder.")
@@ -1977,6 +1980,51 @@ class DollyApp:
             self._saved_replay_sort = sort_id
         except Exception as exc:
             LOG.warning("Could not save the replay sort: %s", exc)
+
+    def _refresh_custom_map_note(self):
+        raw = self.custom_map_vpk.get().strip() if hasattr(self, "custom_map_vpk") else ""
+        if not raw:
+            if hasattr(self, "custom_map_note"):
+                self.custom_map_note.set("")
+            return
+        try:
+            from . import custom_maps
+            spec = custom_maps.inspect_custom_map_vpk(
+                raw, allow_mod_overrides=bool(getattr(self.app_settings, "allow_mod_overrides", False))
+            )
+            self.custom_map_note.set(spec.weather_note)
+        except Exception:
+            self.custom_map_note.set("")
+
+    def _browse_custom_map(self):
+        from tkinter import filedialog
+        path = filedialog.askopenfilename(
+            title="Select custom Source 2 map (.vpk)",
+            filetypes=[("Source 2 Map VPK", "*.vpk"), ("All files", "*.*")],
+        )
+        if not path:
+            return
+        try:
+            from . import custom_maps
+            from .settings import save_custom_map_vpk
+            allow = bool(getattr(self.app_settings, "allow_mod_overrides", False))
+            spec = custom_maps.inspect_custom_map_vpk(path, allow_mod_overrides=allow)
+            self.custom_map_vpk.set(str(spec.source_path))
+            self.custom_map_note.set(spec.weather_note)
+            save_custom_map_vpk(str(spec.source_path))
+            self.status_text.set(f"Custom Stage map selected: {spec.map_name}")
+        except Exception as exc:
+            self._error("Custom map VPK", exc)
+
+    def _clear_custom_map(self):
+        from .settings import save_custom_map_vpk
+        self.custom_map_vpk.set("")
+        self.custom_map_note.set("")
+        try:
+            save_custom_map_vpk("")
+        except Exception as exc:
+            LOG.warning("Could not clear custom map preference: %s", exc)
+        self.status_text.set("Using stock Stage map.")
 
     def _session_mode_changed(self):
         from dolly.settings import normalize_session_mode, normalize_stage_map, save_session_mode
@@ -4401,7 +4449,18 @@ class DollyApp:
                 raise ValueError("Stage mode needs the Native camera driver. Choose Native (experimental) "
                                  "in Launch Setup, then start the stage again.")
             from .stage_mode import validate_stage_map
-            stage_map = validate_stage_map(self.stage_map.get())
+            custom_raw = self.custom_map_vpk.get().strip() if hasattr(self, "custom_map_vpk") else ""
+            custom_spec = None
+            if custom_raw:
+                from . import custom_maps
+                custom_spec = custom_maps.inspect_custom_map_vpk(
+                    custom_raw,
+                    allow_mod_overrides=bool(getattr(self.app_settings, "allow_mod_overrides", False)),
+                )
+                self.custom_map_note.set(custom_spec.weather_note)
+                stage_map = validate_stage_map(custom_spec.map_name, allow_custom=True)
+            else:
+                stage_map = validate_stage_map(self.stage_map.get())
             from .lite_mode import launch_options_for_mode
             options = launch_options_for_mode(self.launch_options.get().strip(), False)
             parse_launch_options(options)
@@ -4423,6 +4482,7 @@ class DollyApp:
                 self._commit_settings(**owned)
                 return self.controller.start_stage(game, stage_map, protocol=protocol, native=True,
                                                    launch_options=options, cancel_event=cancel,
+                                                   custom_map=custom_spec,
                                                    **mod_options, **graphics_options)
             if self._submit("Starting stage editor", start, self._editing_started):
                 self.startup_cancel = cancel

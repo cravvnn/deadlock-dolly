@@ -1102,13 +1102,13 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
         if self._alive():
             raise RuntimeError("Close the existing Dolly game session before launching again.")
 
-    def _launch(self, game_path, demo_path, protocol, *, native=False, launch_options="", graphics_profile="", allow_mod_overrides=False, nvidia_dlss=False, stage=None, skip_game_mods=False, classic_map_no_snow=False):
+    def _launch(self, game_path, demo_path, protocol, *, native=False, launch_options="", graphics_profile="", allow_mod_overrides=False, nvidia_dlss=False, stage=None, skip_game_mods=False, classic_map_no_snow=False, custom_map=None):
         with self._op_lock:
             if protocol not in ("vconsole", "netcon"):
                 raise ValueError("Unknown console protocol.")
             if stage is not None:
                 from .stage_mode import validate_stage_map
-                stage = validate_stage_map(stage)
+                stage = validate_stage_map(stage, allow_custom=custom_map is not None)
                 if demo_path:
                     raise ValueError("A Stage session does not open a replay.")
                 if not native:
@@ -1120,6 +1120,17 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                 path = Path(demo_path).resolve()
                 if not path.is_file() or path.suffix.lower() != ".dem":
                     raise ValueError("Choose an existing, decompressed .dem replay file.")
+                if custom_map is None:
+                    try:
+                        from . import custom_maps, replays, stage_mode as _sm
+                        hdr = replays.inspect_demo(path)
+                        demo_map = str((hdr or {}).get("map_name") or "").strip().lower()
+                        if demo_map and demo_map not in _sm.STAGE_MAPS:
+                            custom_map = custom_maps.find_custom_map_for_name(
+                                demo_map, allow_mod_overrides=allow_mod_overrides
+                            )
+                    except Exception:
+                        pass
             if self._alive():
                 raise RuntimeError("Close the existing Dolly game session before launching again.")
             if self._session and not self._alive():
@@ -1134,6 +1145,8 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                 options["skip_game_mods"] = True
             if classic_map_no_snow:
                 options["classic_map_no_snow"] = True
+            if custom_map is not None:
+                options["custom_map"] = custom_map
             if graphics_profile:
                 options["graphics_profile"] = graphics_profile
             if nvidia_dlss:
@@ -7191,7 +7204,11 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             bridge = self._native_bridge()
             if bridge is None or not self._alive():
                 raise RuntimeError("Open in Stage requires an active Deadlock session.")
-            resolved_map = stage_mode.validate_stage_map(stage_map)
+            staged_custom = (getattr(self._session, "metadata", None) or {}).get("custom_map") or {}
+            staged_map_name = staged_custom.get("map_name") if isinstance(staged_custom, dict) else None
+            resolved_map = stage_mode.validate_stage_map(
+                stage_map, allow_custom=bool(staged_map_name and stage_map == staged_map_name)
+            )
             release_fn = getattr(bridge, "release", None)
             if callable(release_fn):
                 _best_effort(release_fn)

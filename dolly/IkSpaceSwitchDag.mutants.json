@@ -1,0 +1,52 @@
+[
+  {
+    "name": "M1_AllowIkConstraintCycle",
+    "replace": [
+      [
+        "    /\\ IF newSpace = \"Object\"\n       THEN /\\ newParent \\in alive /\\ newParent /= child\n            /\\ ~Reaches(newParent, child, conParent, ikSpace, ikParent, alive)\n       ELSE newParent = 0\n    /\\ LET nextSp == [ikSpace EXCEPT ![child] = newSpace]\n           nextPar == [ikParent EXCEPT ![child] = IF newSpace = \"Object\" THEN newParent ELSE 0]\n       IN \\E ord \\in [Actors -> 1..3] :\n            /\\ ValidOrder(ord, conParent, nextSp, nextPar, alive)",
+        "    /\\ IF newSpace = \"Object\"\n       THEN /\\ newParent \\in alive /\\ newParent /= child\n       ELSE newParent = 0\n    /\\ LET nextSp == [ikSpace EXCEPT ![child] = newSpace]\n           nextPar == [ikParent EXCEPT ![child] = IF newSpace = \"Object\" THEN newParent ELSE 0]\n       IN \\E ord \\in [Actors -> 1..3] :\n            /\\ IF newSpace = \"Object\" /\\ Reaches(newParent, child, conParent, ikSpace, ikParent, alive)\n               THEN ord = evalRank\n               ELSE ValidOrder(ord, conParent, nextSp, nextPar, alive)"
+      ]
+    ],
+    "expect": "AcyclicGraph"
+  },
+  {
+    "name": "M2_AllowTwoHeroCycle",
+    "replace": [
+      [
+        "    /\\ ~Reaches(parent, child, conParent, ikSpace, ikParent, alive)\n    /\\ LET nextCon == [conParent EXCEPT ![child] = parent]\n       IN \\E ord \\in [Actors -> 1..3] :\n            /\\ ValidOrder(ord, nextCon, ikSpace, ikParent, alive)",
+        "    /\\ LET nextCon == [conParent EXCEPT ![child] = parent]\n       IN \\E ord \\in [Actors -> 1..3] :\n            /\\ IF Reaches(parent, child, conParent, ikSpace, ikParent, alive)\n               THEN ord = evalRank\n               ELSE ValidOrder(ord, nextCon, ikSpace, ikParent, alive)"
+      ]
+    ],
+    "expect": "AcyclicGraph"
+  },
+  {
+    "name": "M3_EvalRawSpawnOrderChildFirst",
+    "replace": [
+      [
+        "            /\\ ValidOrder(ord, conParent, nextSp, nextPar, alive)\n            /\\ ikSpace' = nextSp\n            /\\ ikParent' = nextPar\n            /\\ evalRank' = ord",
+        "            /\\ ikSpace' = nextSp\n            /\\ ikParent' = nextPar\n            /\\ evalRank' = [a \\in Actors |-> a]"
+      ]
+    ],
+    "expect": "EvalOrderValid"
+  },
+  {
+    "name": "M4_DanglingUidAfterDelete",
+    "replace": [
+      [
+        "           nextSp == [a \\in Actors |-> IF a = target \\/ (ikSpace[a] = \"Object\" /\\ ikParent[a] = target)\n                                       THEN \"Model\" ELSE ikSpace[a]]\n           nextPar == [a \\in Actors |-> IF a = target \\/ ikParent[a] = target THEN 0 ELSE ikParent[a]]",
+        "           nextSp == ikSpace\n           nextPar == ikParent"
+      ]
+    ],
+    "expect": "DeletedTargetFallback"
+  },
+  {
+    "name": "M5_SwitchDropsWorldOffset",
+    "replace": [
+      [
+        "            /\\ worldPos' = [worldPos EXCEPT ![child] = expectedWorld[child]]",
+        "            /\\ worldPos' = [worldPos EXCEPT ![child] = 20]"
+      ]
+    ],
+    "expect": "ZeroPopSwitch"
+  }
+]

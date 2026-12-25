@@ -6,6 +6,7 @@
 #include "dolly_rail_icons.h"
 #include "dolly_sandbox_catalog.hpp"
 #include "dolly_rig_expressions.hpp"
+#include "dolly_rig_ik.hpp"
 #include "dolly_rig_pose.hpp"
 #include "dolly_scene_sandbox_runtime.hpp"
 #include "dolly_reshade.hpp"
@@ -2505,6 +2506,20 @@ void face_section(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& i
     }
     k::ItemTooltip("Eyes, look and expression back to rest.");
     k::EndRow();
+    // 14-Pin 3D Viewport Face Controls (C5-5, Stage + Replay)
+    k::VGap(6);
+    k::BeginRow(28, 6);
+    if (k::Tab("Face pins##rig-face-pins", sandbox.rig_show_face_pins, 92.0f) && !d.measuring)
+        sandbox.rig_show_face_pins = !sandbox.rig_show_face_pins;
+    k::ItemTooltip("Show compact 3D facial control pins on this hero's face (Stage & Replay). "
+                   "Drag pins to pose brows, lids, cheeks, nose, lips, and jaw; double-click to reset.");
+    if (sandbox.rig_show_face_pins) {
+        if (k::Tab("Mirror##rig-face-pins-mirror", sandbox.rig_face_pins_mirror, 70.0f) &&
+            !d.measuring)
+            sandbox.rig_face_pins_mirror = !sandbox.rig_face_pins_mirror;
+        k::ItemTooltip("Mirror L/R face pin edits symmetrically (or hold Shift while dragging).");
+    }
+    k::EndRow();
     if (eyes && value[std::size_t(rig::Detail::LookAt)] != 0)
         look_target_rows(d, sandbox, item, selected_index);
     k::VGap(8);
@@ -2930,7 +2945,8 @@ void ik_section(RailDesignState& d, SandboxUiState& sandbox, unsigned selected_i
     if (selected >= 0 && value.limbs[std::size_t(selected)].enabled) {
         const std::size_t at = std::size_t(selected);
         rig::LimbTarget& limb = value.limbs[at];
-        const bool leg_dead = at >= std::size_t(rig::Limb::LegL) && legs_by_clip;
+        const bool leg_dead = at >= std::size_t(rig::Limb::LegL) && legs_by_clip &&
+                              limb.target_space == rig::IkSpace::Model;
         const auto dead_tip = [&] {
             if (leg_dead && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
                 k::ShowTooltip(kLegsByClipTip);
@@ -2991,6 +3007,165 @@ void ik_section(RailDesignState& d, SandboxUiState& sandbox, unsigned selected_i
                 if (moved || e.released)
                     push(e.released);
             }
+        }
+        // C5-6: Visible 3D Pole Vector (+-180 deg) & Zero-Pop Space Switching (Stage + Replay)
+        k::VGap(8);
+        {
+            const auto send_ik_space_action = [&](std::uint32_t op, rig::IkSpace sp,
+                                                  const float pt[3], std::uint32_t uid,
+                                                  std::uint32_t bone_k) -> bool {
+                const std::uint32_t hdr = op | (std::uint32_t(at) << 4) |
+                                          (std::uint32_t(sp) << 8);
+                const float lim =
+                    sp == rig::IkSpace::World ? rig::kIkWorldTargetLimit : rig::kIkTargetLimit;
+                CameraPose cp{};
+                cp[0] = double(hdr);
+                cp[1] = double(rig::quantize_ik_target(pt[0], lim));
+                cp[2] = double(rig::quantize_ik_target(pt[1], lim));
+                cp[3] = double(rig::quantize_ik_target(pt[2], lim));
+                cp[4] = double(uid);
+                cp[5] = double(bone_k);
+                cp[6] = 0.0;
+                return d.send(EditorAction::SceneSandboxRigIkSpace, double(selected_index), &cp);
+            };
+            const auto model_frame = [&]() -> rig::BoneTransform {
+                rig::BoneTransform tf{};
+                if (info) {
+                    for (int a = 0; a < 3; ++a)
+                        tf.position[a] = info->root_position[a];
+                    tf.rotation = info->root_rotation;
+                    tf.scale = info->root_scale;
+                }
+                return tf;
+            };
+            const auto pelvis_frame = [&]() -> rig::BoneTransform {
+                if (info) {
+                    const std::size_t n = std::min(info->classes.size(), info->bone_frames.size());
+                    for (std::size_t b = 0; b < n; ++b)
+                        if (info->classes[b].role == rig::Role::Pelvis)
+                            return info->bone_frames[b];
+                }
+                return model_frame();
+            };
+            const auto space_frame_of = [&](rig::IkSpace sp, std::uint32_t uid,
+                                            std::uint32_t bone_k) -> rig::BoneTransform {
+                if (sp == rig::IkSpace::World)
+                    return rig::BoneTransform{};
+                if (sp == rig::IkSpace::Pelvis)
+                    return pelvis_frame();
+                if (sp == rig::IkSpace::Object && uid != 0) {
+                    if (bone_k != 0) {
+                        if (const auto tinfo = scene_sandbox_runtime::rig_info(uid)) {
+                            const std::size_t n =
+                                std::min(tinfo->names.size(), tinfo->bone_frames.size());
+                            for (std::size_t b = 0; b < n; ++b)
+                                if (rig::bone_key(tinfo->names[b]) == bone_k)
+                                    return tinfo->bone_frames[b];
+                        }
+                    }
+                    if (const auto scn = editor_scene_sandbox_snapshot()) {
+                        const unsigned n = std::min<unsigned>(scn->count, unsigned(ss::kMaxItems));
+                        for (unsigned i = 0; i < n; ++i) {
+                            if (scn->items[i].uid == uid) {
+                                ss::Transform stf{};
+                                if (ss::build_transform(scn->items[i], stf)) {
+                                    rig::BoneTransform bt{};
+                                    for (int a = 0; a < 3; ++a)
+                                        bt.position[a] = stf.position[a];
+                                    bt.rotation = {stf.quat[0], stf.quat[1], stf.quat[2],
+                                                   stf.quat[3]};
+                                    bt.scale = stf.scale;
+                                    return bt;
+                                }
+                            }
+                        }
+                    }
+                }
+                return model_frame();
+            };
+
+            // Pole mode row: Roll vs 3D Pole diamond
+            k::BeginRow(28, 4);
+            k::Text("Pole", t::text_muted, k::Role::Body, 28.0f, 52.0f);
+            const bool pos_pole = limb.pole_mode == rig::PoleMode::Position;
+            if (k::Tab("Roll##rig-ik-pole-roll", !pos_pole, 64.0f, info == nullptr || leg_dead) &&
+                pos_pole && live && !leg_dead) {
+                const float rpt[3]{limb.roll, 0.0f, 0.0f};
+                if (send_ik_space_action(1u, rig::IkSpace::Model, rpt, 0u, 0u)) {
+                    limb.pole_mode = rig::PoleMode::Roll;
+                    limb.pole_space = rig::IkSpace::Model;
+                    limb.pole_space_uid = 0;
+                    limb.pole_space_bone = 0;
+                    hold();
+                }
+            }
+            if (k::Tab("3D Pole##rig-ik-pole-pos", pos_pole, 76.0f, info == nullptr || leg_dead) &&
+                !pos_pole && live && !leg_dead) {
+                float pole_pt[3]{};
+                rig::promote_roll_to_pole(info->ik_elbow[at], info->ik_pole_dir[at],
+                                          info->ik_limb_length[at], pole_pt);
+                if (send_ik_space_action(0u, rig::IkSpace::Model, pole_pt, 0u, 0u)) {
+                    limb.pole_mode = rig::PoleMode::Position;
+                    for (int a = 0; a < 3; ++a)
+                        limb.pole[a] = pole_pt[a];
+                    hold();
+                }
+            }
+            k::ItemTooltip("Switch between Roll angle (+-120 deg) and a draggable 3D hollow pole "
+                           "diamond (+-180 deg full bend plane).");
+            k::EndRow();
+
+            // Target space row: Model | World | Pelvis | Object+Bone (zero-pop!)
+            k::VGap(6);
+            k::BeginRow(28, 4);
+            k::Text("Space", t::text_muted, k::Role::Body, 28.0f, 52.0f);
+            const float sp_w = std::floor((k::Avail() - 3.0f * 4.0f) / 4.0f);
+            for (int si = 0; si < 4; ++si) {
+                const auto sp = rig::IkSpace(si);
+                char sid[48];
+                std::snprintf(sid, sizeof(sid), "%s##rig-ik-sp-%zu-%d", rig::kIkSpaceLabels[si],
+                              at, si);
+                const bool on = limb.target_space == sp;
+                if (k::Tab(sid, on, sp_w, info == nullptr) && live) {
+                    if (sp == rig::IkSpace::Object) {
+                        if (const auto scn = editor_scene_sandbox_snapshot()) {
+                            const unsigned n =
+                                std::min<unsigned>(scn->count, unsigned(ss::kMaxItems));
+                            for (unsigned oi = 0; oi < n; ++oi) {
+                                if (scn->items[oi].uid != edit.uid && scn->items[oi].rig()) {
+                                    auto& bp = sandbox.bone_picker;
+                                    bp.mode = SandboxUiState::BonePickerMode::IkSpaceBone;
+                                    bp.target_uid = scn->items[oi].uid;
+                                    bp.target_scene_idx = oi;
+                                    bp.slave_scene_idx = selected_index;
+                                    bp.ik_limb = int(at);
+                                    bp.ik_for_pole = false;
+                                    bp.opened_frame = ImGui::GetFrameCount();
+                                    bp.anchor_screen = ImGui::GetItemRectMin();
+                                    break;
+                                }
+                            }
+                        }
+                    } else if (!on) {
+                        const auto src_f = space_frame_of(limb.target_space, limb.target_space_uid,
+                                                          limb.target_space_bone);
+                        const auto dst_f = space_frame_of(sp, 0u, 0u);
+                        float converted[3]{};
+                        if (rig::ik_space_convert_point(src_f, dst_f, limb.target, converted) &&
+                            send_ik_space_action(2u, sp, converted, 0u, 0u)) {
+                            limb.target_space = sp;
+                            limb.target_space_uid = 0;
+                            limb.target_space_bone = 0;
+                            for (int a = 0; a < 3; ++a)
+                                limb.target[a] = converted[a];
+                            hold();
+                        }
+                    }
+                }
+                k::ItemTooltip("Zero-pop coordinate space for this limb target. World locks feet "
+                               "even over a playing clip; Object locks onto another actor's bone.");
+            }
+            k::EndRow();
         }
         k::VGap(8);
         k::BeginRow(30, 6);
@@ -12485,7 +12660,7 @@ void OverlayPanel::draw_stage_sandbox_section(const EditorSnapshot& s, int secti
                 }
                 // Keyframable Constraints & 1-Click Prop Hand-Off (L2-07 / DLYCON01):
                 // collapsed by default so every object inspector stays calm and compact.
-                if (s.stage && item->uid) {
+                if (item->uid) {
                     const auto cons = editor_stage_constraints_snapshot();
                     std::vector<const stage_constraints::Constraint*> mine;
                     if (cons) {

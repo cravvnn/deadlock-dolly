@@ -60,9 +60,27 @@ struct IkReport {
     float fk_end[kLimbCount][3]{};
     float natural_roll[kLimbCount]{};
     float end[kLimbCount][3]{};
+    // Solved (or FK) elbow/knee joint and unit pole bend direction in model space
+    // for drawing the C5-6 viewport pole diamond + leader line and zero-pop
+    // Roll -> Position promotion.
+    float elbow[kLimbCount][3]{};
+    float pole_dir[kLimbCount][3]{};
+    float limb_length[kLimbCount]{};
     std::uint32_t mapped = 0;
     std::uint32_t solved = 0;
 };
+
+// Zero-pop promotion from legacy Roll mode to explicit Position pole vector:
+// places the pole diamond at E + 0.45 * (l1 + l2) * pole_dir along the exact
+// current bend plane (< 1e-5 rad drift).
+void promote_roll_to_pole(const float elbow[3], const float pole_dir[3], float limb_length,
+                          float out_pole[3]) noexcept;
+
+// Zero-pop space conversion: converts a point authored in `from_frame` into
+// `to_frame` while preserving the exact world-space coordinate:
+//   p_world = from_frame * p_in; p_out = inv(to_frame) * p_world.
+bool ik_space_convert_point(const BoneTransform& from_frame, const BoneTransform& to_frame,
+                            const float in_pt[3], float out_pt[3]) noexcept;
 
 float soft_reach(float distance, float upper, float lower, float hold = 0.0f) noexcept;
 float stretch_factor(float distance, float total) noexcept;

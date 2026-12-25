@@ -87,6 +87,8 @@ class LibraryState:
     stage_map: tk.Variable | None = None
     skip_game_mods: tk.Variable | None = None
     classic_map_no_snow: tk.Variable | None = None
+    custom_map_vpk: tk.Variable | None = None
+    custom_map_note: tk.Variable | None = None
 
 
 @dataclass(frozen=True)
@@ -114,6 +116,8 @@ class LibraryActions:
     open_fast_replay_panel: Callable[..., object] | None = None
     open_recent_shot: Callable[..., object] | None = None
     fetch_match_replay: Callable[..., object] | None = None
+    browse_custom_map: Callable[..., object] | None = None
+    clear_custom_map: Callable[..., object] | None = None
 
 
 class LibraryPage:
@@ -269,15 +273,37 @@ class LibraryPage:
                                             values=tuple(label for _id, label, _text in STAGE_MAPS),
                                             state="readonly", style="Stage.Card.TCombobox")
         self.stage_map_combo.grid(row=0, column=1, sticky="ew", padx=(gap, 0))
+        self.custom_map_vpk = (state.custom_map_vpk if state.custom_map_vpk is not None
+                               else tk.StringVar(page, value=""))
+        self.custom_map_note = (state.custom_map_note if state.custom_map_note is not None
+                                else tk.StringVar(page, value=""))
+        self.custom_map_summary = tk.StringVar(page, value="Stock map (Hideout / Midtown)")
+        crow, _ = form_row(stage.body, "Custom .vpk", pady=(gap, 0))
+        self.custom_map_chip = ttk.Label(crow, textvariable=self.custom_map_summary, style="Chip.Card.TLabel")
+        self.custom_map_chip.grid(row=0, column=1, sticky="w", padx=(gap, 0))
+        self.custom_map_browse_button = KitButton(
+            crow, text="Browse", command=commands.browse_custom_map or (lambda: None), width=button_width)
+        self.custom_map_browse_button.grid(row=0, column=2, padx=(gap, 0))
+        self.custom_map_clear_button = KitButton(
+            crow, text="Clear", command=commands.clear_custom_map or (lambda: None), width=64)
+        self.custom_map_clear_button.grid(row=0, column=3, padx=(px(s, 6), 0))
+        self.custom_map_note_label = ttk.Label(stage.body, textvariable=self.custom_map_note,
+                                               style="Stage.CardMuted.TLabel")
+        self._custom_map_row = crow
         self._syncing = False
         self._traces = [(self.stage_map_label, self.stage_map_label.trace_add("write", self._map_chosen)),
                         (self.stage_map, self.stage_map.trace_add("write", lambda *_: self._show_map())),
                         (self.session_mode, self.session_mode.trace_add("write", lambda *_: self._show_mode())),
                         (state.camera_driver, state.camera_driver.trace_add("write", lambda *_: self._show_note())),
                         (self.classic_map_no_snow, self.classic_map_no_snow.trace_add(
-                            "write", lambda *_: self.refresh_seasonal_map()))]
+                            "write", lambda *_: self.refresh_seasonal_map())),
+                        (self.custom_map_vpk, self.custom_map_vpk.trace_add(
+                            "write", lambda *_: self._show_custom_map())),
+                        (self.custom_map_note, self.custom_map_note.trace_add(
+                            "write", lambda *_: self._show_custom_map()))]
         page.bind("<Destroy>", self._untrace, add="+")
         self._show_map()
+        self._show_custom_map()
         self._show_mode()
         self.refresh_seasonal_map()
         page.watch_focus()
@@ -344,6 +370,9 @@ class LibraryPage:
         self._seasonal_controls_enabled = bool(enabled)
         self.classic_map_no_snow_toggle.state(["!disabled"] if enabled else ["disabled"])
         self.seasonal_map_button.configure(state="normal" if enabled else "disabled")
+        self.custom_map_browse_button.configure(state="normal" if enabled else "disabled")
+        has_custom = bool(self.custom_map_vpk.get().strip())
+        self.custom_map_clear_button.configure(state="normal" if (enabled and has_custom) else "disabled")
 
     def refresh_seasonal_map(self, *, cache_ready: bool | None = None) -> None:
         if cache_ready is not None:
@@ -381,6 +410,26 @@ class LibraryPage:
                 self.stage_driver_note.pack(anchor="w", pady=self._note_pady, after=self._driver_row)
             else:
                 self.stage_driver_note.pack_forget()
+            self.library_page.layout()
+
+    def _show_custom_map(self):
+        raw = self.custom_map_vpk.get().strip()
+        if raw:
+            self.custom_map_summary.set(Path(raw).name)
+            self.custom_map_clear_button.configure(
+                state="normal" if self._seasonal_controls_enabled else "disabled"
+            )
+        else:
+            self.custom_map_summary.set("Stock map (Hideout / Midtown)")
+            self.custom_map_clear_button.configure(state="disabled")
+        note = self.custom_map_note.get().strip()
+        shown = bool(self.custom_map_note_label.winfo_manager())
+        if bool(note) != shown:
+            if note:
+                self.custom_map_note_label.pack(anchor="w", pady=(px(self.library_page.scale, 6), 0),
+                                                after=self._custom_map_row)
+            else:
+                self.custom_map_note_label.pack_forget()
             self.library_page.layout()
 
     def _show_map(self):

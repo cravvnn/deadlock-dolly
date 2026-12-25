@@ -227,6 +227,12 @@ IK_PELVIS_PART = 4
 IK_ROLL_LIMIT = 120.0
 IK_PELVIS_LIMIT = 40.0
 IK_TARGET_LIMIT = 4096.0
+IK_WORLD_TARGET_LIMIT = 65536.0
+IK_POLE_MODES = ("roll", "position")
+IK_SPACES = ("model", "world", "pelvis", "object")
+IK_POLE_KEY_BASE = 0x110
+IK_TARGET_SPACE_KEY_BASE = 0x114
+IK_POLE_SPACE_KEY_BASE = 0x118
 IK_FIELDS = (*IK_LIMBS, "pelvis_z", "stretch")
 IK_FLAG_STRETCH = 1
 IK_STRETCH_MAX = 1.35
@@ -570,16 +576,51 @@ def ik_pelvis(value, label: str = "Pelvis height") -> float:
     return _tenth(min(IK_PELVIS_LIMIT, max(-IK_PELVIS_LIMIT, _finite(value, label)))) + 0.0
 
 
-def _ik_target(value, label):
+def _ik_target(value, label, *, limit: float = IK_TARGET_LIMIT):
     if not isinstance(value, (list, tuple)) or len(value) != 3:
         raise ValueError(f"{label} target must be x, y and z")
     target = []
     for item in value:
         number = _finite(item, f"{label} target")
-        if abs(number) > IK_TARGET_LIMIT:
-            raise ValueError(f"{label} target must be within +/-{IK_TARGET_LIMIT:g} units")
+        if abs(number) > limit:
+            raise ValueError(f"{label} target must be within +/-{limit:g} units")
         target.append(round(number, 4) + 0.0)
     return target
+
+
+_IK_LIMB_FIELDS = frozenset({
+    "target", "roll", "pole_mode", "pole",
+    "target_space", "target_space_uid", "target_space_bone",
+    "pole_space", "pole_space_uid", "pole_space_bone",
+})
+
+
+def _validate_ik_space_fields(limb: dict, prefix: str, label: str) -> dict:
+    space_key = f"{prefix}_space"
+    uid_key = f"{prefix}_space_uid"
+    bone_key = f"{prefix}_space_bone"
+    space = limb.get(space_key, "model")
+    if space not in IK_SPACES:
+        raise ValueError(f"{label} {space_key} must be one of {', '.join(IK_SPACES)}")
+    if space == "model":
+        if limb.get(uid_key) not in (None, 0) or limb.get(bone_key) not in (None, ""):
+            raise ValueError(f"{label} {space_key} model does not take a uid or bone")
+        return {}
+    if space != "object":
+        if limb.get(uid_key) not in (None, 0) or limb.get(bone_key) not in (None, ""):
+            raise ValueError(f"{label} {space_key} {space} does not take a uid or bone")
+        return {space_key: space}
+    uid = limb.get(uid_key, 0)
+    if isinstance(uid, bool) or not isinstance(uid, int) or not 0 < uid <= 0xFFFFFFFF:
+        raise ValueError(f"{label} {uid_key} must be a positive 32-bit object uid")
+    out = {space_key: "object", uid_key: uid}
+    bone = limb.get(bone_key, "")
+    if bone:
+        if not isinstance(bone, str) or not _KEY_RE.match(bone) or not int(bone, 16) & BONE_KEY_BIT \
+                or int(bone, 16) == BONE_KEY_BIT:
+            raise ValueError(f"{label} {bone_key} must be an 8-hex bone key")
+        out[bone_key] = bone.lower()
+    return out
 
 
 def validate_ik(value, label: str = "Rig IK") -> dict:
@@ -594,10 +635,29 @@ def validate_ik(value, label: str = "Rig IK") -> dict:
         limb = value.get(name)
         if limb is None:
             continue
-        if not isinstance(limb, dict) or set(limb) - {"target", "roll"} or "target" not in limb:
+        if not isinstance(limb, dict) or set(limb) - _IK_LIMB_FIELDS or "target" not in limb:
             raise ValueError(f"{label} {name} must hold a target and a roll")
-        result[name] = {"target": _ik_target(limb["target"], f"{label} {name}"),
-                        "roll": ik_roll(limb.get("roll", 0.0), f"{label} {name} roll")}
+        target_space_meta = _validate_ik_space_fields(limb, "target", f"{label} {name}")
+        target_limit = IK_WORLD_TARGET_LIMIT if target_space_meta.get("target_space") == "world" else IK_TARGET_LIMIT
+        entry = {
+            "target": _ik_target(limb["target"], f"{label} {name}", limit=target_limit),
+            "roll": ik_roll(limb.get("roll", 0.0), f"{label} {name} roll"),
+        }
+        entry.update(target_space_meta)
+        pole_mode = limb.get("pole_mode", "roll")
+        if pole_mode not in IK_POLE_MODES:
+            raise ValueError(f"{label} {name} pole_mode must be roll or position")
+        if pole_mode == "position":
+            if "pole" not in limb:
+                raise ValueError(f"{label} {name} pole_mode position requires pole coordinates")
+            pole_space_meta = _validate_ik_space_fields(limb, "pole", f"{label} {name}")
+            pole_limit = IK_WORLD_TARGET_LIMIT if pole_space_meta.get("pole_space") == "world" else IK_TARGET_LIMIT
+            entry["pole_mode"] = "position"
+            entry["pole"] = _ik_target(limb["pole"], f"{label} {name} pole", limit=pole_limit)
+            entry.update(pole_space_meta)
+        elif limb.get("pole") is not None:
+            raise ValueError(f"{label} {name} pole coordinates require pole_mode position")
+        result[name] = entry
     if value.get("pelvis_z") is not None:
         pelvis = ik_pelvis(value["pelvis_z"], f"{label} pelvis height")
         if pelvis:
@@ -610,14 +670,45 @@ def validate_ik(value, label: str = "Rig IK") -> dict:
     return result
 
 
+def _encode_ik_space_row(base_key: int, part: int, space: str, uid: int = 0,
+                         bone: str = "") -> tuple[int, float, float, float]:
+    space_code = IK_SPACES.index(space)
+    if space == "object":
+        bone_val = int(bone, 16) if bone else 0
+        if bone_val:
+            key = (base_key + part) | (space_code << 16) | (((bone_val >> 24) & 0x7F) << 24)
+            v2 = float(bone_val & 0xFFFFFF)
+        else:
+            key = (base_key + part) | (space_code << 16)
+            v2 = 0.0
+        return (key, float(uid & 0xFFFF), float(uid >> 16), v2)
+    return ((base_key + part) | (space_code << 16), 0.0, 0.0, 0.0)
+
+
 def encode_ik_rows(ik) -> list[tuple[int, float, float, float]]:
-    """The DLYRIG01 rows of one ``ik`` block (native rig::encode_ik_row)."""
+    """The DLYRIG01 rows of one ``ik`` block (native rig::encode_ik_row + 0x110..0x11B)."""
     ik = validate_ik(ik)
     rows = []
     for part, name in enumerate(IK_LIMBS):
-        if name in ik:
-            tenths = int(math.floor((ik[name]["roll"] + IK_ROLL_LIMIT) * 10 + 0.5))
-            rows.append((IK_KEY | part << 16 | tenths << 19, *map(float, ik[name]["target"])))
+        if name not in ik:
+            continue
+        entry = ik[name]
+        if entry.get("target_space", "model") != "model":
+            rows.append(_encode_ik_space_row(
+                IK_TARGET_SPACE_KEY_BASE, part, entry["target_space"],
+                int(entry.get("target_space_uid", 0) or 0),
+                str(entry.get("target_space_bone", "") or ""),
+            ))
+        if entry.get("pole_mode") == "position" and entry.get("pole_space", "model") != "model":
+            rows.append(_encode_ik_space_row(
+                IK_POLE_SPACE_KEY_BASE, part, entry["pole_space"],
+                int(entry.get("pole_space_uid", 0) or 0),
+                str(entry.get("pole_space_bone", "") or ""),
+            ))
+        tenths = int(math.floor((entry["roll"] + IK_ROLL_LIMIT) * 10 + 0.5))
+        rows.append((IK_KEY | part << 16 | tenths << 19, *map(float, entry["target"])))
+        if entry.get("pole_mode") == "position":
+            rows.append((IK_POLE_KEY_BASE + part, *map(float, entry["pole"])))
     if ik.get("pelvis_z") or ik.get("stretch"):
         rows.append((IK_KEY | IK_PELVIS_PART << 16, float(ik.get("pelvis_z", 0.0)), 0.0,
                      float(IK_FLAG_STRETCH) if ik.get("stretch") else 0.0))
@@ -626,6 +717,21 @@ def encode_ik_rows(ik) -> list[tuple[int, float, float, float]]:
 
 def is_ik_key(key: int) -> bool:
     return not key & BONE_KEY_BIT and key & 0xFFFF == IK_KEY
+
+
+def is_ik_pole_key(key: int) -> bool:
+    return not key & BONE_KEY_BIT and (key >> 16) == 0 \
+        and IK_POLE_KEY_BASE <= key < IK_POLE_KEY_BASE + len(IK_LIMBS)
+
+
+def is_ik_target_space_key(key: int) -> bool:
+    lo = key & 0xFFFF
+    return not key & BONE_KEY_BIT and IK_TARGET_SPACE_KEY_BASE <= lo < IK_TARGET_SPACE_KEY_BASE + len(IK_LIMBS)
+
+
+def is_ik_pole_space_key(key: int) -> bool:
+    lo = key & 0xFFFF
+    return not key & BONE_KEY_BIT and IK_POLE_SPACE_KEY_BASE <= lo < IK_POLE_SPACE_KEY_BASE + len(IK_LIMBS)
 
 
 def decode_ik_row(key, v0, v1, v2, into: dict) -> dict:
@@ -645,12 +751,79 @@ def decode_ik_row(key, v0, v1, v2, into: dict) -> dict:
         if v2:
             into["stretch"] = True
         return into
-    if part >= len(IK_LIMBS) or tenths > IK_ROLL_LIMIT * 20 or IK_LIMBS[part] in into:
+    if part >= len(IK_LIMBS) or tenths > IK_ROLL_LIMIT * 20:
         raise ValueError("Rig IK row names an unknown or repeated limb")
-    if any(abs(v) > IK_TARGET_LIMIT for v in (v0, v1, v2)):
+    name = IK_LIMBS[part]
+    existing = into.get(name)
+    if existing is not None and "target" in existing:
+        raise ValueError("Rig IK row names an unknown or repeated limb")
+    target_limit = IK_WORLD_TARGET_LIMIT if (existing or {}).get("target_space") == "world" else IK_TARGET_LIMIT
+    if any(abs(v) > target_limit for v in (v0, v1, v2)):
         raise ValueError("Rig IK target is out of range")
-    into[IK_LIMBS[part]] = {"target": _ik_target([v0, v1, v2], "Rig IK"),
-                            "roll": ik_roll(tenths / 10 - IK_ROLL_LIMIT)}
+    merged = dict(existing) if existing else {}
+    merged["target"] = _ik_target([v0, v1, v2], "Rig IK", limit=target_limit)
+    merged["roll"] = ik_roll(tenths / 10 - IK_ROLL_LIMIT)
+    into[name] = merged
+    return into
+
+
+def decode_ik_pole_row(key, v0, v1, v2, into: dict) -> dict:
+    if not is_ik_pole_key(key):
+        raise ValueError("Not an IK pole row")
+    part = key - IK_POLE_KEY_BASE
+    name = IK_LIMBS[part]
+    existing = into.get(name) or {}
+    if existing.get("pole_mode") == "position":
+        raise ValueError("Repeated IK pole row")
+    limit = IK_WORLD_TARGET_LIMIT if existing.get("pole_space") == "world" else IK_TARGET_LIMIT
+    if any(not math.isfinite(v) or abs(v) > limit for v in (v0, v1, v2)):
+        raise ValueError("Rig IK pole is out of range")
+    merged = dict(existing)
+    merged["pole_mode"] = "position"
+    merged["pole"] = _ik_target([v0, v1, v2], "Rig IK pole", limit=limit)
+    into[name] = merged
+    return into
+
+
+def decode_ik_space_row(key, v0, v1, v2, self_uid: int, into: dict) -> dict:
+    is_target = is_ik_target_space_key(key)
+    is_pole = is_ik_pole_space_key(key)
+    if not (is_target or is_pole):
+        raise ValueError("Not an IK space row")
+    lo = key & 0xFFFF
+    part = lo - (IK_POLE_SPACE_KEY_BASE if is_pole else IK_TARGET_SPACE_KEY_BASE)
+    space_code = (key >> 16) & 0xFF
+    if space_code <= 0 or space_code >= len(IK_SPACES):
+        raise ValueError("Rig IK space code is out of range")
+    space = IK_SPACES[space_code]
+    name = IK_LIMBS[part]
+    prefix = "pole" if is_pole else "target"
+    existing = dict(into.get(name) or {})
+    if existing.get(f"{prefix}_space") is not None:
+        raise ValueError("Repeated IK space row")
+    for val in (v0, v1, v2):
+        if not math.isfinite(val) or val < 0 or val != int(val):
+            raise ValueError("Rig IK space row holds invalid integer values")
+    if space == "object":
+        if v0 > 65535 or v1 > 65535 or v2 > 16777215:
+            raise ValueError("Rig IK object space row out of range")
+        uid = int(v0) | (int(v1) << 16)
+        if not uid or uid == self_uid:
+            raise ValueError("Rig IK object space uid is invalid or self-referential")
+        bone_hi = (key >> 24) & 0x7F
+        bone_lo = int(v2)
+        existing[f"{prefix}_space"] = "object"
+        existing[f"{prefix}_space_uid"] = uid
+        if bone_hi or bone_lo:
+            bone = BONE_KEY_BIT | (bone_hi << 24) | bone_lo
+            if bone == BONE_KEY_BIT:
+                raise ValueError("Rig IK object space bone key is bare")
+            existing[f"{prefix}_space_bone"] = f"{bone:08x}"
+    else:
+        if (key >> 24) != 0 or v0 or v1 or v2:
+            raise ValueError("Non-object IK space row must carry zero uid and bone")
+        existing[f"{prefix}_space"] = space
+    into[name] = existing
     return into
 
 
@@ -1022,7 +1195,7 @@ def row_count(pose: dict) -> int:
     clip = 1 if pose.get("clip") else 0
     cloth = 1 if pose.get("cloth") and not cloth_is_default(pose["cloth"]) else 0
     details = sum(1 for group in DETAIL_GROUPS if pose.get(group))
-    ik = len(validate_ik(pose.get("ik"))) if pose.get("ik") else 0
+    ik = len(encode_ik_rows(pose["ik"])) if pose.get("ik") else 0
     mesh = 1 if pose.get("mesh_group_mask") is not None else 0
     look = len(encode_look_rows(pose["look_target"])) if pose.get("look_target") else 0
     root = sum(1 for name in ROOT_FIELDS if pose.get(name) and any(pose[name]))
@@ -1189,6 +1362,31 @@ def _with_ik(pose: dict, ik: dict) -> dict:
     return validate(result)
 
 
+def with_face_pin_deltas(pose: dict, deltas: dict[int, int]) -> dict:
+    """Apply an atomic map of ``{detail_index: signed_int_value}`` across
+    ``face``, ``face_expr``, and ``face_lr`` in one validated pose update."""
+    result = validate(pose)
+    touched_groups: set[str] = set()
+    by_group: dict[str, list[int]] = {}
+    for detail_idx, val in deltas.items():
+        if isinstance(detail_idx, bool) or not isinstance(detail_idx, int) \
+                or not 0 <= detail_idx < len(DETAILS):
+            raise ValueError("Invalid face pin detail index")
+        name, group, low, high = DETAILS[detail_idx]
+        if group not in ("face", "face_expr", "face_lr"):
+            raise ValueError(f"Detail {name} is not a facial channel")
+        if isinstance(val, bool) or not isinstance(val, int) or not low <= val <= high:
+            raise ValueError(f"Face pin value for {name} is out of range")
+        if group not in by_group:
+            by_group[group] = list(detail_values(result, group))
+        offset = detail_idx - DETAIL_GROUPS.index(group) * 8
+        by_group[group][offset] = val
+        touched_groups.add(group)
+    for group in touched_groups:
+        result = with_details(result, group, by_group[group])
+    return result
+
+
 def with_ik_limb(pose: dict, limb: str, target=None, roll=0.0) -> dict:
     if limb not in IK_LIMBS:
         raise ValueError("Unknown limb")
@@ -1196,7 +1394,62 @@ def with_ik_limb(pose: dict, limb: str, target=None, roll=0.0) -> dict:
     if target is None:
         ik.pop(limb, None)
     else:
-        ik[limb] = {"target": list(target), "roll": roll}
+        prev = dict(ik.get(limb) or {})
+        prev["target"] = list(target)
+        prev["roll"] = roll
+        ik[limb] = prev
+    return _with_ik(pose, ik)
+
+
+def with_ik_pole(pose: dict, limb: str, pole=None, *, roll: float | None = None) -> dict:
+    if limb not in IK_LIMBS:
+        raise ValueError("Unknown limb")
+    ik = ik_of(pose)
+    if limb not in ik:
+        raise ValueError(f"Enable {limb} IK before setting a pole vector")
+    entry = dict(ik[limb])
+    if pole is None:
+        entry.pop("pole_mode", None)
+        entry.pop("pole", None)
+        entry.pop("pole_space", None)
+        entry.pop("pole_space_uid", None)
+        entry.pop("pole_space_bone", None)
+        if roll is not None:
+            entry["roll"] = roll
+    else:
+        entry["pole_mode"] = "position"
+        entry["pole"] = list(pole)
+    ik[limb] = entry
+    return _with_ik(pose, ik)
+
+
+def with_ik_space(pose: dict, limb: str, *, for_pole: bool = False, space: str = "model",
+                  uid: int = 0, bone: str = "", point=None) -> dict:
+    if limb not in IK_LIMBS:
+        raise ValueError("Unknown limb")
+    if space not in IK_SPACES:
+        raise ValueError("Unknown IK space")
+    ik = ik_of(pose)
+    if limb not in ik:
+        raise ValueError(f"Enable {limb} IK before switching its space")
+    entry = dict(ik[limb])
+    prefix = "pole" if for_pole else "target"
+    entry.pop(f"{prefix}_space", None)
+    entry.pop(f"{prefix}_space_uid", None)
+    entry.pop(f"{prefix}_space_bone", None)
+    if space != "model":
+        entry[f"{prefix}_space"] = space
+        if space == "object":
+            entry[f"{prefix}_space_uid"] = int(uid)
+            if bone:
+                entry[f"{prefix}_space_bone"] = str(bone).lower()
+    if point is not None:
+        if for_pole:
+            entry["pole_mode"] = "position"
+            entry["pole"] = list(point)
+        else:
+            entry["target"] = list(point)
+    ik[limb] = entry
     return _with_ik(pose, ik)
 
 
@@ -1253,15 +1506,18 @@ def mode_label(pose: dict) -> str:
 
 
 def without_leg_pins(pose: dict) -> dict:
-    """A new pose with Pin feet off (both legs' IK disabled). The pelvis
-    offset goes too unless an arm is still pinned (it was the feet's lock).
-    Applying a clip uses this so a walk or run is never pinned in place."""
+    """A new pose with legacy Model-space Pin feet off. Legs explicitly pinned
+    in World, Pelvis, or Object space stay active over a playing clip."""
     ik = ik_of(pose)
-    if "leg_l" not in ik and "leg_r" not in ik:
+    strip_l = "leg_l" in ik and ik["leg_l"].get("target_space", "model") == "model"
+    strip_r = "leg_r" in ik and ik["leg_r"].get("target_space", "model") == "model"
+    if not strip_l and not strip_r:
         return validate(pose)
-    ik.pop("leg_l", None)
-    ik.pop("leg_r", None)
-    if "arm_l" not in ik and "arm_r" not in ik:
+    if strip_l:
+        ik.pop("leg_l", None)
+    if strip_r:
+        ik.pop("leg_r", None)
+    if not any(limb in ik for limb in IK_LIMBS):
         ik.pop("pelvis_z", None)
     return _with_ik(pose, ik)
 
