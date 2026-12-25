@@ -1,0 +1,52 @@
+[
+  {
+    "name": "M1: handle reuse aliases previous UID",
+    "replace": [
+      [
+        "        ELSE IF nextUid <= MaxIds /\\ ~overflow THEN\n          /\\ actorUid' = [actorUid EXCEPT ![a] = nextUid]\n          /\\ uidActor' = [uidActor EXCEPT ![nextUid] = a]\n          /\\ nextUid' = nextUid + 1",
+        "        ELSE IF nextUid <= MaxIds /\\ ~overflow THEN\n          /\\ actorUid' = [actorUid EXCEPT ![a] = 1]\n          /\\ uidActor' = [uidActor EXCEPT ![1] = a]\n          /\\ nextUid' = nextUid + 1"
+      ]
+    ],
+    "expect": "NoHandleReuseAliasing"
+  },
+  {
+    "name": "M2: emitted pixel UID missing from manifest",
+    "replace": [
+      [
+        "       /\\ manifestUids' = {u \\in 1..MaxIds : uidActor[u] # 0}",
+        "       /\\ manifestUids' = {}"
+      ]
+    ],
+    "expect": "EveryPixelIdInManifest"
+  },
+  {
+    "name": "M3: resolved ranks emitted out of descending coverage order",
+    "replace": [
+      [
+        "            IF r = 1 /\\ best1 # 0 THEN [uid |-> best1, cov |-> pixelUids[best1]]\n            ELSE IF r = 2 /\\ best2 # 0 THEN [uid |-> best2, cov |-> pixelUids[best2]]",
+        "            IF r = 1 /\\ best2 # 0 THEN [uid |-> best2, cov |-> pixelUids[best2]]\n            ELSE IF r = 2 /\\ best1 # 0 THEN [uid |-> best1, cov |-> pixelUids[best1]]"
+      ]
+    ],
+    "expect": "RanksSortedAndBounded"
+  },
+  {
+    "name": "M4: EXR emitted despite ID table overflow",
+    "replace": [
+      [
+        "EmitExr ==\n  /\\ ~exrEmitted\n  /\\ ~overflow",
+        "EmitExr ==\n  /\\ ~exrEmitted"
+      ]
+    ],
+    "expect": "FailClosedOnOverflow"
+  },
+  {
+    "name": "M5: EXR emitted before all planned samples deposited",
+    "replace": [
+      [
+        "  /\\ depositedSamples = PlannedSamples",
+        "  /\\ depositedSamples >= 1"
+      ]
+    ],
+    "expect": "SampleCountParity"
+  }
+]

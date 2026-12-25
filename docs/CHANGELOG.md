@@ -1,3 +1,147 @@
+### Deadlock Dolly v0.9.23-beta
+
+**0.9.23-beta**
+
+- **Deadlock Build 6965 (`Dec 25 2026`) Support Across Camera, Follow, Effects & Scene Sandbox.**
+  **Before:** Deadlock's December 25 build `6965` (`SourceRevision` `11368517`, Steam `BuildID` `27678042`) updated `client.dll` (`SizeOfImage` `0x4663000`), shifting camera, preload, Follow anchor/target, minimap, gameplay effects, confetti, and Scene Sandbox addresses and blocking Native Camera and Fast Replay sessions.
+  **After:** all reviewed build `6965` `client.dll` contracts, Follow anchors (`0x28e47c0`, retaining `PLAYER_DATA_PREDICATE_SLOT` `0xae0`), gameplay effects hooks (`0x3518400`), Scene Sandbox light/shadow normalizers (`0x23A7D10`), confetti particle table (`0x18aa630`), and fog volume pins are relocated and live-verified across Fast Replay, Game Follow, and Stage Midtown.
+
+- **Rebuilt Bundled CVar Unlocker & Synced Build 6965 Steam Depot Provenance.**
+  **Before:** build `6965` updated `server.dll` (`SizeOfImage` `0x4c1e000`, `CCitadelGameConfiguration` secondary vtable `0x2d1fcb8`) and Steam depot manifests (`1422451`, `1422452`, `1422456`), rejecting the previous `6962` unlocker binary and failing Dolly's stock configuration provenance check on launch.
+  **After:** the bundled static-CRT cvar unlocker (`server.dll`) is rebuilt covering build `6965` and `assets/editing/stock-provenance.json` (`63/64` reviewed depots) plus `assets/editing/profile.json` are synced, while unchanged `engine2.dll`, `tier0.dll`, `soundsystem.dll`, stock configs, and Panorama UI keep their reviewed hooks and exact `gameinfo.gi` restoration.
+
+### Deadlock Dolly v0.9.22-beta
+
+**0.9.22-beta**
+
+- **Deadlock Builds 6961 & 6962 (`Dec 25 2026`) Support Across Camera, Follow, Effects & Scene Sandbox.**
+  **Before:** Deadlock's December 25 updates (`6961` / `SourceRevision` `11368259` and `6962` / `SourceRevision` `11368286`) updated `client.dll` (`SizeOfImage` `0x4662000`), shifting camera, preload, Follow anchor/target, minimap, gameplay effects, confetti, and Scene Sandbox addresses and blocking Native Camera and Fast Replay sessions.
+  **After:** all reviewed build `6961` and `6962` `client.dll` contracts, Follow anchors (`0x28e37e0`, retaining `PLAYER_DATA_PREDICATE_SLOT` `0xae0`), gameplay effects hooks (`0x3517380`), Scene Sandbox light/shadow normalizers (`0x23A7C70`), confetti particle table (`0x18aa4a0`), and fog volume pins are relocated and live-verified across Fast Replay, Game Follow, and Stage Midtown.
+
+- **Rebuilt Bundled CVar Unlocker & Synced Build 6961/6962 Steam Depot Provenance.**
+  **Before:** builds `6961` and `6962` updated `server.dll` (`CCitadelGameConfiguration` secondary vtable `0x2d1ebf0` / `0x2d1ec10`) and Steam depot manifests (`1422451`, `1422452`, `1422456`), rejecting the previous `6960` unlocker binary and failing Dolly's stock configuration provenance check on launch.
+  **After:** the bundled static-CRT cvar unlocker (`server.dll`) is rebuilt covering both builds `6961` and `6962` and `assets/editing/stock-provenance.json` (`62/64` reviewed depots) plus `assets/editing/profile.json` are synced, while unchanged `engine2.dll`, `tier0.dll`, `soundsystem.dll`, stock configs, and Panorama UI keep their reviewed hooks and exact `gameinfo.gi` restoration.
+
+### Deadlock Dolly v0.9.21-beta
+
+**0.9.21-beta**
+
+- **Deadlock Build 6960 (`Dec 24 2026`) Support & Rebuilt Bundled CVar Unlocker.**
+  **Before:** Deadlock's December 24 build `6960` (`SourceRevision` `11368011`, Steam `BuildID` `27661533`) updated `client.dll`, `server.dll` (`CCitadelGameConfiguration` secondary vtable `0x2d1ec10`), and Steam depots `1422451`/`1422452`/`1422456`, blocking editing launches and rejecting the previous `6959` unlocker binary.
+  **After:** all reviewed build `6960` `client.dll` contracts, Follow anchors (`0x28e3810`), gameplay effects, Scene Sandbox normalizers, confetti tables, fog volumes, and Steam depot provenance (`60/64` reviewed depots) are synced alongside a rebuilt static-CRT bundled cvar unlocker (`server.dll`).
+
+- **Shifted `C_BasePlayerPawn` Virtual Slot (`0xad8` -> `0xae0`) & Live Build 6960 Verification.**
+  **Before:** build `6960` inserted a virtual method at `+0x730` on `C_BasePlayerPawn` / `C_CitadelObserverPawn`, shifting Follow's `PLAYER_DATA_PREDICATE_SLOT` by `+8` bytes (`0xad8` to `0xae0`) and invalidating the previous Follow anchor spans.
+  **After:** `PLAYER_DATA_PREDICATE_SLOT` (`0xae0`) and the affected Follow anchor spans are updated against the build `6960` binary, while unchanged `engine2.dll`, `tier0.dll`, `soundsystem.dll`, stock configs, and Panorama UI are live-verified across Fast Replay, Game Follow, and Stage Midtown.
+
+### Deadlock Dolly v0.9.20-beta
+
+**0.9.20-beta**
+
+- **Deadlock Build 6959 (`Dec 24 2026`) Support & Rebuilt Bundled CVar Unlocker.**
+  **Before:** Deadlock's December 24 build `6959` (`SourceRevision` `11367892`, Steam `BuildID` `27660441`) updated `client.dll`, `server.dll` (`CCitadelGameConfiguration` secondary vtable `0x2d1ab68`), and Steam depots `1422451`/`1422452`/`1422456`, blocking editing launches and rejecting the previous `6954` unlocker binary.
+  **After:** all reviewed build `6959` `client.dll` contracts, Follow anchors (`0x28df790`), gameplay effects, Scene Sandbox normalizers, confetti tables, fog volumes, and Steam depot provenance (`59/64` reviewed depots) are synced alongside a rebuilt static-CRT bundled cvar unlocker (`server.dll`), while unchanged `engine2.dll`, `tier0.dll`, `soundsystem.dll`, stock configs, and Panorama UI remain live-verified across Stage Midtown and Fast Replay.
+
+- **Lighter Windows Bundle (~66 MiB Smaller ZIP), Smoother Optical DOF Bokeh & Escape/Console Visibility.**
+  **Before:** the Windows package bundled a duplicate `imageio_ffmpeg` binary and the full `scipy`/OpenBLAS stack alongside Dolly's pinned FFmpeg, multi-pass Optical DOF showed circular dot-grid patterns on bright specular lights, and enabling Optical DOF blurred Deadlock's Escape Exit menu and F7 console.
+  **After:** replacing two `scipy.signal` calls with pure NumPy and dropping `imageio_ffmpeg`/`scipy` from packaging trims ~66 MiB from the Windows ZIP (~167 MiB on disk) with zero feature loss, Optical DOF uses smooth jittered bokeh reconstruction (`5.264` down to `0.390` edge gradient), and Optical DOF/Post-FX automatically step aside whenever Deadlock's Escape menu or F7 console is open.
+
+- **Players Edge Anti-Aliasing, Winter Snow Guard, Shadowless Clean World Plate & NPCs Isolation.**
+  **Before:** isolated `Players` layer cutouts showed aliased silhouette stair-stepping and captured seasonal winter snow particles, `World` clean plates retained dynamic character shadows, and neutral creeps/troopers lacked their own isolation pass.
+  **After:** `Players` adds linear RGBA16F morphological edge anti-aliasing and suppresses winter snow (`r_citadel_snow 0`) automatically during Players/NPCs passes, `World` adds **Hide dynamic shadows**, and Export adds a dedicated **NPCs** isolation layer.
+
+- **Replay Weather Pill, Replay Live FX Filter, Follow Polish, Kara Drag Fixes & Compact First-Run Defaults.**
+  **Before:** Replay hid the **Weather** pill and lacked native **Live FX filter** access, Follow's hero picker showed truncated `...` text and bobbed vertically on crouch/slide, dragging sections into lower Column 1 space or onto closed pills could fail, and fresh downloads opened every drawer section expanded.
+  **After:** **Weather** returns to the Replay top rail (migrating existing layouts cleanly), **Live FX filter** moves into Replay -> **Look** with VPK **Ability 1-4** badges/filters and hover-to-blink, Follow adds **Steady crouch / slide** and a clean `Select a hero` picker, Kara section drag works cleanly across Column 1 empty space and closed pills, and fresh installs start with compact collapsed sections while preserving existing users' saved layouts across updates.
+
+### Deadlock Dolly v0.9.19-beta
+
+**0.9.19-beta**
+
+- **Pre-Tonemap Scene-Linear Optical DOF, Linear Motion Blur Shutter & AgX/ACES Display Output.**
+  **Before:** lens blur and multi-sample motion blur operated after Deadlock's sRGB tonemapper with uniform box shutter weights, flattening bright highlights and bokeh discs, while Look's Post-FX controls were packed into a single cramped column.
+  **After:** Look adds a pre-tonemap 5-stage **Optical DOF (HDR)** engine (f-stop aperture, focal length, blade polygon, anamorphic squeeze, cat's-eye vignetting, and automatic engine DOF suppression), **Pre-tonemap HDR Post-FX** with AgX/ACES display transforms and balanced **Color & film** / **Lens & grain** cards, and fixed-step **scene-linear motion blur** with Bell, Triangle, and Box centered shutter profiles.
+
+- **Draw-Level Cryptomatte v1.2.0 EXR, Moustache Lens Optics, Per-Camera HUD Rules & Dead Eyes Follow.**
+  **Before:** EXR exports lacked object/material Cryptomatte mattes, lens warp stopped at Fisheye/Panini without glass-edge optics, HUD visibility had to be toggled manually when switching cameras, and attached bone cameras snapped away or accumulated runaway aim when heroes died or moved.
+  **After:** Export now defaults **Capture layers** to a dedicated right column with **Crypto Hero / Object / Material** float32 OpenEXR passes packed into **Multi-Part EXR** alongside Beauty HDR and ZIP16 float32 Depth EXR; Look adds **Moustache (k1/k2)** warp and **Glass-edge optics**; Follow adds per-camera-mode HUD rules (`No HUD`, `Killfeed only` with Dolly's Kara killfeed, `Spectator HUD`, `Full HUD`); and Bone camera adds **Dead Eyes** (`Hold` / `Ragdoll` with respawn teleport protection), 1:1 **Free aim**, and click-to-pick hero targeting.
+
+- **Full Kara Section Drag, Column Collapse, Floating Cards & Separate Replay/Stage Layouts.**
+  **Before:** drawer sections in Replay and Stage stayed locked to fixed columns and could not be popped out, collapsed, or customized per workspace.
+  **After:** every Replay drawer (`Camera`, `Follow`, `Bone`, `Look`, `Export`) and Stage drawer (`Scene`, `Library`, `Weather`, `FX`, `Rig`, `Settings`, `Export`, `Bone`) supports hover drag grips, pop-out floating cards, collapse, right-click move/hide menus, 500 ms closed-pill spring-open, automatic 2-to-1 column shrinking, and separate persisted Replay vs. Stage layouts.
+
+- **Paused Reverse-Z Particle-Light Flicker Fix, Weather-Off Stage Plumes & OpenEXR Hardening.**
+  **Before:** paused replays at high/uncapped FPS flickered on particle-attached lights (such as Seven's Storm Cloud) due to GPU queue overrun, Stage volumetric plumes required enabling Weather to render, and OpenEXR preview size math risked narrow-width overflow.
+  **After:** Dolly fences the DX11 Present queue during paused replays to keep reverse-Z sprites steady, renders Stage volumetric plumes and fog volumes with Weather turned Off (including wall-clock drift while paused), and widens OpenEXR preview buffer multiplications.
+
+### Deadlock Dolly v0.9.18-beta
+
+**0.9.18-beta**
+
+- **Deadlock Build 6957 (`Dec 24 2026`) Steam Depot Provenance Support.**
+  **Before:** Deadlock's December 24 build `6957` (`SourceRevision` `11367257`, `BuildID` `27653490`) rotated content depot `1422456` to manifest `5950701031500009465`, blocking Dolly launch on installs whose Steam `depotcache` does not retain the new manifest alongside the game library.
+  **After:** `assets/editing/stock-provenance.json` (`58/64` reviewed depots) and `assets/editing/profile.json` pin build `6957`'s depot manifest (`1422456_5950701031500009465`) directly so editing sessions admit cleanly via `reviewed_installed_depots` across all Steam library layouts.
+
+- **Verified Unchanged Build 6957 Binaries, Unlocker, Configs & Panorama UI.**
+  **Before:** build `6957` bumped `steam.inf` and four `pak01` VPK chunks without an explicit build `6957` verification record.
+  **After:** `client.dll`, `server.dll` (and bundled static-CRT cvar unlocker), `engine2.dll`, `tier0.dll`, `soundsystem.dll`, stock configs (`gameinfo.gi`, `cfg/`), `video_defaults_0..3.txt`, and Panorama UI are confirmed byte-identical to build `6956` and live-verified across Stage Midtown and Fast Replay with exact `gameinfo.gi` restoration.
+
+### Deadlock Dolly v0.9.17-beta
+
+**0.9.17-beta**
+
+- **Deadlock Build 6956 (`Dec 24 2026`) Support Across Camera, Follow, Effects & Scene Sandbox.**
+  **Before:** Deadlock's December 24 build `6956` updated `client.dll` (`SizeOfImage` `0x4659000`, `SourceRevision` `11367165`), shifting camera, preload, Follow anchor/target, minimap, gameplay effects, confetti, and Scene Sandbox addresses and blocking Native Camera and Fast Replay sessions.
+  **After:** all reviewed build `6956` `client.dll` contracts, Follow anchors (`0x28df7b0`), gameplay effects hooks (`0x3510ce0`), Scene Sandbox light/shadow normalizers (`0x23A3710`), confetti particle table (`0x18a5ef0`), and fog volume pins are relocated and live-verified across Stage Midtown and Fast Replay.
+
+- **Synced Build 6956 Steam Depot Provenance & Verified Unchanged Unlocker/Engine Pairing.**
+  **Before:** Deadlock build `6956` updated Steam depot manifests (`1422451`, `1422452`, `1422456`), failing Dolly's stock configuration provenance check on launch.
+  **After:** `assets/editing/stock-provenance.json` and `assets/editing/profile.json` are synced to build `6956` while unchanged `server.dll` (bundled static-CRT cvar unlocker), `engine2.dll`, `tier0.dll`, `soundsystem.dll`, stock configs, and Panorama UI keep their reviewed hooks, `pcm-sample-map-v1` movie-audio pairing, and exact `gameinfo.gi` restoration across Stage Midtown and Fast Replay.
+
+### Deadlock Dolly v0.9.16-beta
+
+**0.9.16-beta**
+
+- **Deadlock Build 6954 (`Dec 23 2026`) Support Across Camera, Follow, Effects & Scene Sandbox.**
+  **Before:** Deadlock's December 23 build `6954` updated `client.dll` (`SizeOfImage` `0x4659000`, `SourceRevision` `11367024`), shifting camera, preload, Follow anchor/target, minimap, gameplay effects, confetti, and Scene Sandbox addresses and blocking Native Camera and Fast Replay sessions.
+  **After:** all reviewed build `6954` `client.dll` contracts, Follow anchors (`0x28df7b0`), gameplay effects hooks (`0x3510dd0`), Scene Sandbox light/shadow normalizers (`0x23A3090`), confetti particle table (`0x18a5b70`), fog volume pins, and Steam depot provenance are relocated and live-verified across Stage Midtown and Fast Replay while unchanged `engine2.dll`, `tier0.dll`, `soundsystem.dll`, stock configs, and Panorama UI keep their reviewed hooks and `pcm-sample-map-v1` movie-audio pairing.
+
+- **Rebuilt Bundled CVar Unlocker for Build 6954 `server.dll`.**
+  **Before:** Deadlock build `6954` updated `server.dll` (`0x4c11000` -> `0x4c12000`, `CCitadelGameConfiguration` secondary vtable `0x2d19bb8`), refusing the previous `6953` unlocker binary.
+  **After:** the bundled static-CRT cvar unlocker is rebuilt and verified for exact build `6954` `server.dll` + unchanged `tier0.dll` (preserving `6938`/`6940`/`6942`/`6947`/`6950`/`6953` support, `kSlots6938`, and `DollySafeGetConVarData` slot-43 bounds checking, with `6953` predecessor-mutant rejection and live-verified Stage Midtown & Fast Replay sessions with exact `gameinfo.gi` restoration).
+
+### Deadlock Dolly v0.9.15-beta
+
+**0.9.15-beta**
+
+- **Deadlock Build 6953 (`Dec 23 2026`) Support Across Camera, Follow, Effects & Scene Sandbox.**
+  **Before:** Deadlock's December 23 build `6953` grew `client.dll` (`SizeOfImage` `0x4658000` -> `0x4659000`), shifting camera, preload, Follow anchor/target, minimap, gameplay effects, confetti, and Scene Sandbox addresses and blocking Native Camera and Fast Replay sessions.
+  **After:** all reviewed build `6953` `client.dll` contracts, Follow anchors (`0x28df7d0`), gameplay effects hooks (`0x3510dd0`), Scene Sandbox light/shadow normalizers (`0x23A2F40`), confetti particle table (`0x18a5a20`), fog volume pins, and Steam depot provenance are relocated and live-verified across Stage Midtown and Fast Replay while unchanged `engine2.dll`, `tier0.dll`, `soundsystem.dll`, stock configs, and Panorama UI keep their reviewed hooks and `pcm-sample-map-v1` movie-audio pairing.
+
+- **Rebuilt Bundled CVar Unlocker for Build 6953 `server.dll`.**
+  **Before:** Deadlock build `6953` updated `server.dll` (`0x4c12000` -> `0x4c11000`, `CCitadelGameConfiguration` secondary vtable `0x2d19b28`), refusing the previous `6950` unlocker binary.
+  **After:** the bundled static-CRT cvar unlocker is rebuilt and verified for exact build `6953` `server.dll` + unchanged `tier0.dll` (preserving `6938`/`6940`/`6942`/`6947`/`6950` support, `kSlots6938`, and `DollySafeGetConVarData` slot-43 bounds checking, with `6950` predecessor-mutant rejection and live-verified Stage Midtown & Fast Replay sessions with exact `gameinfo.gi` restoration).
+
+- **Hide Panorama Client Status Banners in Stage & Replay Captures.**
+  **Before:** Deadlock's `CitadelClientStatus` overlays (such as the top-left `UPDATE AVAILABLE / DOWNLOAD ON STEAM` badge and GC/Steam/matchmaking notices) stayed visible in recordings even when `citadel_hud_visible` was `0`.
+  **After:** Dolly's bundled Panorama UI override (`pak02_dir.vpk`) collapses all seven `CitadelClientStatus` banners during Stage and Replay sessions so captures stay clean even if Valve pushes a hotfix mid-render.
+
+- **Raise `shot.json` Sidecar Audit Cap to 40 MiB for Long Captures.**
+  **Before:** fixed-step takes longer than a few minutes produced `shot.json` sidecars larger than the old 1 MiB audit read cap, emitting a false missing-sidecar warning on valid long captures.
+  **After:** `export_audit`, `movie_audio`, and `player_layer` share a 40 MiB sidecar cap matching the native 262,144-frame camera limit so hour-long 60 FPS captures audit cleanly.
+
+### Deadlock Dolly v0.9.14-beta
+
+**0.9.14-beta**
+
+- **Deadlock Build 6950 (`Dec 23 2026`) Support Across Camera, Follow, Effects & Scene Sandbox.**
+  **Before:** Deadlock's December 23 build `6950` grew `client.dll` (`SizeOfImage` `0x4655000` -> `0x4658000`), shifting camera, preload, Follow anchor/target, minimap, gameplay effects, confetti, and Scene Sandbox addresses and blocking Native Camera and Fast Replay sessions.
+  **After:** all reviewed build `6950` `client.dll` contracts, Follow anchors (`0x28de7c0`), gameplay effects hooks (`0x350fe10`), Scene Sandbox light/shadow normalizers (`0x23A2AE0`), confetti particle table (`0x18a55c0`), fog volume pins, and Steam depot provenance are relocated and live-verified across Stage Midtown and Fast Replay while unchanged `engine2.dll`, `tier0.dll`, `soundsystem.dll`, stock configs, and Panorama UI keep their reviewed hooks and `pcm-sample-map-v1` movie-audio pairing.
+
+- **Rebuilt Bundled CVar Unlocker for Build 6950 `server.dll`.**
+  **Before:** Deadlock build `6950` grew `server.dll` (`0x4c0c000` -> `0x4c12000`, `CCitadelGameConfiguration` secondary vtable `0x2d18b08`), refusing the previous `6947` unlocker binary.
+  **After:** the bundled static-CRT cvar unlocker is rebuilt and verified for exact build `6950` `server.dll` + unchanged `tier0.dll` (preserving `6938`/`6940`/`6942`/`6947` support, `kSlots6938`, and `DollySafeGetConVarData` slot-43 bounds checking, with `6947` predecessor-mutant rejection and live-verified Stage Midtown & Fast Replay sessions with exact `gameinfo.gi` restoration).
+
 ### Deadlock Dolly v0.9.13-beta
 
 **0.9.13-beta**

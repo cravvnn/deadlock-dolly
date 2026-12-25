@@ -39,6 +39,7 @@ static void rail_motion_regressions() {
         // ImGui can otherwise texture anti-aliased icon strokes from this atlas.
         ImGui::GetStyle().AntiAliasedLinesUseTex = false;
         panel.initialize_layout();
+        panel.kara_section_expand_all();
         panel.load_panel_fonts(1.5f);
         io.Fonts->Build();
         snapshot = {};
@@ -243,9 +244,13 @@ static void rail_motion_regressions() {
         io.DisplaySize = ImVec2(480, 150);
         frames(4);
         ImGuiWindow* child = nullptr;
-        for (auto* w : ctx->Windows)
-            if (w->Active && std::strstr(w->Name, "##drawer-scroll"))
+        for (auto* w : ctx->Windows) {
+            if (!w->Active)
+                continue;
+            const char* hit = std::strstr(w->Name, "##drawer-scroll");
+            if (hit && !std::strchr(hit, '/'))
                 child = w;
+        }
         require(child && child->ScrollbarY, "Short viewport did not exercise drawer scrolling");
         for (unsigned position = 0; position < 2; ++position) {
             if (position) {
@@ -373,6 +378,7 @@ static void sandbox_regressions() {
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
     dolly::OverlayPanel panel;
     panel.style_panel();
+    panel.kara_section_expand_all();
     panel.load_panel_fonts(1.5f);
     panel.set_rail_mode(1, false);
     io.Fonts->Build();
@@ -2217,6 +2223,7 @@ static void scene_gizmo_regressions(const char* output) {
     io.IniFilename = nullptr;
     dolly::OverlayPanel panel;
     panel.style_panel();
+    panel.kara_section_expand_all();
     panel.load_panel_fonts(1.5f);
     panel.set_rail_mode(1, false);
     io.Fonts->Build();
@@ -2731,6 +2738,7 @@ static void rail_left_captures(const char* output) {
     io.IniFilename = nullptr;
     dolly::OverlayPanel panel;
     panel.style_panel();
+    panel.kara_section_expand_all();
     panel.load_panel_fonts(1.5f);
     panel.set_rail_mode(1, false);
     io.Fonts->Build();
@@ -3347,6 +3355,7 @@ static void rail_ui_fix_regressions(const char* output) {
         io.IniFilename = nullptr;
         dolly::OverlayPanel panel;
         panel.style_panel();
+        panel.kara_section_expand_all();
         panel.load_panel_fonts(config.dpi);
         panel.set_rail_mode(1, false);
         // The overlay scales ImGui's own sizes (the scrollbar among them) by the DPI too.
@@ -3839,6 +3848,7 @@ static void rig_tab_regressions(const char* output) {
     io.IniFilename = nullptr;
     dolly::OverlayPanel panel;
     panel.style_panel();
+    panel.kara_section_expand_all();
     panel.load_panel_fonts(1.0f);
     panel.set_rail_mode(1, false);
     io.Fonts->Build();
@@ -6593,6 +6603,7 @@ static void rail_regressions(const char* output, bool motion = false) {
         io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
         dolly::OverlayPanel panel;
         panel.style_panel();
+        panel.kara_section_expand_all();
         panel.load_panel_fonts(1.5f);
         io.Fonts->Build();
         snapshot = {};
@@ -7127,8 +7138,8 @@ static void rail_regressions(const char* output, bool motion = false) {
             auto rect = nav->NavRectRel[ImGuiNavLayer_Main];
             rect.Translate(nav->Pos);
             require(rect.Min.x >= exporter->Pos.x && rect.Max.x <= exporter->Pos.x + exporter->Size.x &&
-                        rect.Min.x > exporter->Pos.x + exporter->Size.x * .4f,
-                    "Export .blend escapes the drawer or left the right-hand column");
+                        rect.Max.x <= exporter->Pos.x + exporter->Size.x * .55f,
+                    "Export .blend escapes the drawer or left the left-hand column");
             for (unsigned guard = 0; guard < 2; ++guard) {
                 snapshot.playing = guard == 0;
                 snapshot.busy = guard == 1;

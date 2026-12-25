@@ -2968,6 +2968,64 @@ int main(int argc, char** argv) {
         }
     }
 
+    // 7p) Stage Mode standalone volumetric plumes with Weather OFF:
+    //     A fresh WindFluidSolverDX11 starts with fluid_valid = false after upload_map_grid,
+    //     so fluid_srv() is nullptr until stepped. Stepping with intensity=0 (emitter-only
+    //     advection, matching Stage Mode's Weather-OFF branch) must activate fluid_srv() and
+    //     render visible non-zero plume radiance with preset == Off.
+    {
+        dolly::env::WindFluidSolverDX11 stage_solver;
+        CHECK(stage_solver.initialize(device.Get(), &err));
+        CHECK(stage_solver.upload_map_grid(map_grid, 0, &err));
+        CHECK(stage_solver.fluid_srv() == nullptr);
+
+        dolly::env::WindFluidParams stage_fp{};
+        stage_fp.wind_x = 0.0f;
+        stage_fp.wind_y = 0.0f;
+        stage_fp.gust_strength = 0.0f;
+        stage_fp.swirl_strength = 1.8f;
+        stage_fp.intensity = 0.0f;
+        stage_fp.carry_decay_seconds = 3.0f;
+        stage_fp.wind_relax_seconds = 1.1f;
+        stage_fp.jacobi_iterations = 12;
+        stage_fp.enable_hero_wakes = false;
+        stage_fp.enable_world_collision = true;
+        stage_solver.step_replay_time(ctx.Get(), 12.0, stage_fp, nullptr, 0, emitters, 2, -1.0);
+        CHECK(stage_solver.fluid_srv() != nullptr);
+
+        dolly::env::EnvRenderParams stage_ep{};
+        stage_ep.preset = dolly::env::AtmospherePreset::Off;
+        stage_ep.intensity = 0.0f;
+        stage_ep.density_scale = 1.0f;
+        stage_ep.wisp_strength = 0.7f;
+        stage_ep.enable_coating = false;
+        stage_ep.enable_emitter_plumes = true;
+        stage_ep.standalone_plumes = true;
+        stage_ep.march_steps = 64;
+        stage_ep.sim_time = 12.0f;
+        stage_ep.high_quality = true;
+        stage_ep.allow_half_res = false;
+        CHECK(renderer.render(ctx.Get(), scene_srv.Get(), depth_srv.Get(), out_rtv.Get(), cam,
+                              stage_ep, stage_solver, emitters, 2));
+        const auto stage_px = readback_rgba8(device.Get(), ctx.Get(), out_tex.Get(), vw, vh);
+        size_t plume_changed = 0;
+        double max_diff = 0.0;
+        for (size_t i = 0; i < frame_px; ++i) {
+            const int dr = std::abs(int(stage_px[i * 4 + 0]) - int(scene_rgba[i * 4 + 0]));
+            const int dg = std::abs(int(stage_px[i * 4 + 1]) - int(scene_rgba[i * 4 + 1]));
+            const int db = std::abs(int(stage_px[i * 4 + 2]) - int(scene_rgba[i * 4 + 2]));
+            const double d = (dr + dg + db) / 3.0;
+            if (d > 4.0)
+                ++plume_changed;
+            if (d > max_diff)
+                max_diff = d;
+        }
+        std::printf("WARP Stage standalone plumes (Weather OFF): %zu changed pixels, max diff %.1f/255\n",
+                    plume_changed, max_diff);
+        CHECK(plume_changed > 200 && max_diff > 15.0);
+        stage_solver.shutdown();
+    }
+
     // 8) Optionally export visual verification PNGs
     if (!out_dir.empty()) {
         std::error_code ec;

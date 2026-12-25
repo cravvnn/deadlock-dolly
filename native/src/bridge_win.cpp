@@ -1478,7 +1478,8 @@ static void publish_weather_clock(const DemoState& demo, const confetti::Camera&
     std::uint32_t slots[kEditorRosterPlayers];
     std::uint32_t count = 0;
     const auto w2c_heroes = editor_wave2_camera();
-    if (weather_runtime::wants_heroes() || (w2c_heroes && w2c_heroes->collision_guard())) {
+    if (weather_runtime::wants_heroes() || weather_runtime::hero_pick_active() ||
+        (w2c_heroes && w2c_heroes->collision_guard())) {
         if (const auto nodes = std::atomic_load(&gHeroNodes)) {
             for (std::uint32_t i = 0; i < nodes->count; ++i) {
                 const auto& hero = nodes->heroes[i];
@@ -2381,6 +2382,8 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
         static AttachSmoothing preview_smoothing;
         static AttachSampleFilters preview_filters;
         static CameraPose preview_offsets;
+        static std::array<double, 3> preview_free_aim_base{};
+        static bool preview_free_aim_active = false;
         static std::uint32_t preview_seed = 0;
         static AttachPreviewContinuity preview_continuity;
         static std::array<double, 6> preview_published{};
@@ -2439,6 +2442,7 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
         if (!preview_active) {
             preview_filters.reset();
             preview_continuity.reset();
+            preview_free_aim_active = false;
         }
         if (snap_requested && !picker_active && !preview_active && preview_current &&
             preview->cache.ready && manual_mode && (demo.paused || stage_command) &&
@@ -2482,23 +2486,48 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
             segment.bone_hash = preview->bone_hash;
             segment.flags = ((preview_config.hide & 2) ? 4u : 0u) |
                             ((preview_config.hide & 4) ? 8u : 0u) |
-                            ((preview_config.hide & 8) ? 16u : 0u);
+                            ((preview_config.hide & 8) ? 16u : 0u) |
+                            ((preview_config.hide & 16) ? kAttachDeadEyesHold : 0u) |
+                            ((preview_config.hide & 32) ? kAttachDeadEyesRagdoll : 0u) |
+                            ((preview_config.hide & 64) ? kAttachFreeAim : 0u);
             segment.smoothing = preview->smoothing;
             for (int index = 0; index < 6; ++index)
                 segment.offset[index] = preview_offsets[index];
-            if (!attach_runtime::sample(preview->schema, preview->cache, segment, preview_sample,
-                                        preview_error)) {
+            const bool preview_ok = attach_runtime::sample(preview->schema, preview->cache, segment,
+                                                           preview_sample, preview_error);
+            const std::uint8_t preview_life =
+                preview_ok ? attach_runtime::read_life_state(preview->schema, preview->cache) : 2u;
+            if (!preview_filters.dead_eyes.apply(segment, preview_ok, preview_life, real_delta,
+                                                 preview_sample)) {
                 fault = 41;
                 finish(State::Fault, fault,
                        preview_error ? preview_error
                                      : "The attach preview sample was unavailable.");
                 return;
             }
-            rendered_attach_sample(0, preview, &preview->cache, preview->schema, segment,
-                                   preview_sample, now, status.frame_count, demo.tick, demo.paused);
+            if (!preview_filters.dead_eyes.latched) {
+                rendered_attach_sample(0, preview, &preview->cache, preview->schema, segment,
+                                       preview_sample, now, status.frame_count, demo.tick,
+                                       demo.paused);
+            }
             preview_filters.apply(preview_sample, demo.paused, demo.tick, demo.time, demo.interval);
+            const bool free_aim = (segment.flags & kAttachFreeAim) != 0;
+            if (free_aim && (!continued || !preview_free_aim_active)) {
+                // Capture the world orientation base once on Free-Aim entry so
+                // preview_offsets[3..5] applies once per frame rather than
+                // integrating into manual_pose every frame.
+                for (int axis = 0; axis < 3; ++axis)
+                    preview_free_aim_base[axis] =
+                        std::remainder(manual_pose[axis + 3] - preview_offsets[axis + 3], 360.0);
+                preview_free_aim_active = true;
+            } else if (!free_aim) {
+                preview_free_aim_active = false;
+            }
             {
                 CameraPose pre_flight = manual_pose;
+                if (free_aim)
+                    for (int axis = 0; axis < 3; ++axis)
+                        pre_flight[axis + 3] = preview_free_aim_base[axis];
                 if (!resolve_attach_pose(preview_sample, segment, pre_flight)) {
                     fault = 42;
                     finish(State::Fault, fault, "The attach preview pose check failed.");
@@ -2507,7 +2536,7 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
                 // Movement follows the view the user actually saw, including
                 // smoothing, while only input deltas change authored offsets.
                 CameraPose flight_before = pre_flight;
-                if (continued)
+                if (continued && !free_aim)
                     for (int axis = 3; axis < 6; ++axis)
                         flight_before[axis] = manual_pose[axis];
                 // The target's aim can carry the view past the flight limit.
@@ -2526,6 +2555,9 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
                     segment.offset[index] = preview_offsets[index];
             }
             CameraPose composed = manual_pose;
+            if (free_aim)
+                for (int axis = 0; axis < 3; ++axis)
+                    composed[axis + 3] = preview_free_aim_base[axis];
             if (!resolve_attach_view(preview_sample, segment, composed, preview_smoothing,
                                      real_delta)) {
                 fault = 42;
@@ -2967,16 +2999,22 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
         }
         AttachSample attach_sample{};
         const char* attach_error = nullptr;
-        if (!attach_runtime::sample(attach_runtime::offsets_from(attach_config), *cache,
-                                    *attach_segment, attach_sample, attach_error)) {
+        const auto attach_offsets = attach_runtime::offsets_from(attach_config);
+        const bool attach_ok = attach_runtime::sample(attach_offsets, *cache, *attach_segment,
+                                                      attach_sample, attach_error);
+        const std::uint8_t attach_life =
+            attach_ok ? attach_runtime::read_life_state(attach_offsets, *cache) : 2u;
+        if (!sample_filters[segment_index].dead_eyes.apply(*attach_segment, attach_ok, attach_life,
+                                                           real_delta, attach_sample)) {
             fault = 41;
             finish(State::Fault, fault,
                    attach_error ? attach_error : "The attach camera sample was unavailable.");
             return;
         }
-        rendered_attach_sample(0, command, cache.get(), attach_runtime::offsets_from(attach_config),
-                               *attach_segment, attach_sample, now, status.frame_count, demo.tick,
-                               demo.paused);
+        if (!sample_filters[segment_index].dead_eyes.latched) {
+            rendered_attach_sample(0, command, cache.get(), attach_offsets, *attach_segment,
+                                   attach_sample, now, status.frame_count, demo.tick, demo.paused);
+        }
         sample_filters[segment_index].apply(attach_sample, demo.paused, demo.tick, demo.time,
                                             demo.interval);
         CameraPose resolved = applied;
@@ -3000,17 +3038,27 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
             const auto cache = index < command->attach.size() ? command->attach[index] : nullptr;
             AttachSample sample{};
             const char* error = nullptr;
-            if (!cache || !editor_attach_config(config) ||
-                !attach_runtime::sample(attach_runtime::offsets_from(config), *cache, *arriving,
-                                        sample, error)) {
+            if (!cache || !editor_attach_config(config)) {
+                fault = 42;
+                finish(State::Fault, fault, "The arriving camera source could not be resolved.");
+                return;
+            }
+            const auto arr_offsets = attach_runtime::offsets_from(config);
+            const bool arr_ok =
+                attach_runtime::sample(arr_offsets, *cache, *arriving, sample, error);
+            const std::uint8_t arr_life =
+                arr_ok ? attach_runtime::read_life_state(arr_offsets, *cache) : 2u;
+            if (!sample_filters[index].dead_eyes.apply(*arriving, arr_ok, arr_life, real_delta,
+                                                       sample)) {
                 fault = 42;
                 finish(State::Fault, fault,
                        error ? error : "The arriving camera source could not be resolved.");
                 return;
             }
-            rendered_attach_sample(1, command, cache.get(), attach_runtime::offsets_from(config),
-                                   *arriving, sample, now, status.frame_count, demo.tick,
-                                   demo.paused);
+            if (!sample_filters[index].dead_eyes.latched) {
+                rendered_attach_sample(1, command, cache.get(), arr_offsets, *arriving, sample, now,
+                                       status.frame_count, demo.tick, demo.paused);
+            }
             sample_filters[index].apply(sample, demo.paused, demo.tick, demo.time, demo.interval);
             if (!resolve_attach_view(sample, *arriving, destination, attach_smoothing[index],
                                      real_delta)) {
@@ -3095,6 +3143,7 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
     }
     if (!rack_sampled)
         rack_focus.reset();
+    dolly::post_fx_runtime::publish_rack_focus(gEffects.focus_override, rack_sampled);
     player_capture::set_hidden_handles(hidden_current, hidden_arriving, 5);
     if (authored_lens > 0) {
         // Captured lens metadata survives replay restarts and game-camera

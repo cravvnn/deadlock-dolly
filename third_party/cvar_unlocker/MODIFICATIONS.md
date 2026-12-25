@@ -1,5 +1,114 @@
 # Bundled cvar unlocker modifications
 
+- `unlocker-build-6965.patch` (apply after 6962): adds the exact reviewed 6965
+  server (`ca17da04...`) paired with the unchanged reviewed
+  6938/6940/6942/6947/6950/6953/6954/6956/6957/6959/6960/6961/6962 Tier0 binary (`f5567818...`) and
+  its relocated Config001 secondary table and methods (`0x2d1fcb8`; slots
+  `0xa94df4`/`0xa94e00`/`0xa90070`, all three complete method bodies
+  `0xa8ac20`/`0xa8aca0`/`0xa90070` masked-equal to 6915). The Tier0 `CCvar`
+  table (`0x313208`), all 14 adapter slots (`cvar_slots_6938.inc`), and
+  `DollySafeGetConVarData` slot-43 bounds checking remain unchanged. Earlier
+  accepted pairs, secure-mode rejection, and owned-command shutdown behavior
+  remain intact. Three compiled CTest suites (`shutdown_lifecycle_tests`,
+  `cvar_adapter_tests`, `pair_tests` against the real 6965/6915 binaries),
+  6962 predecessor mutant rejection, and the static-CRT/export/18-symbol Tier0
+  import audit pass.
+
+- `unlocker-build-6962.patch` (apply after 6961): adds the exact reviewed 6962
+  server (`cf9e8cf4...`) paired with the unchanged reviewed
+  6938/6940/6942/6947/6950/6953/6954/6956/6957/6959/6960/6961 Tier0 binary (`f5567818...`) and
+  its relocated Config001 secondary table and methods (`0x2d1ec10`; slots
+  `0xa94e84`/`0xa94e90`/`0xa90100`, all three complete method bodies
+  `0xa8acb0`/`0xa8ad30`/`0xa90100` masked-equal to 6915). The Tier0 `CCvar`
+  table (`0x313208`), all 14 adapter slots (`cvar_slots_6938.inc`), and
+  `DollySafeGetConVarData` slot-43 bounds checking remain unchanged. Earlier
+  accepted pairs, secure-mode rejection, and owned-command shutdown behavior
+  remain intact. Three compiled CTest suites (`shutdown_lifecycle_tests`,
+  `cvar_adapter_tests`, `pair_tests` against the real 6962/6915 binaries),
+  6961 predecessor mutant rejection, and the static-CRT/export/18-symbol Tier0
+  import audit pass.
+
+- `unlocker-build-6961.patch` (apply after 6960): adds the exact reviewed 6961
+  server (`3f267357...`) paired with the unchanged reviewed
+  6938/6940/6942/6947/6950/6953/6954/6956/6957/6959/6960 Tier0 binary (`f5567818...`) and
+  its relocated Config001 secondary table and methods (`0x2d1ebf0`; slots
+  `0xa94ee4`/`0xa94ef0`/`0xa90160`, all three complete method bodies
+  `0xa8ad10`/`0xa8ad90`/`0xa90160` masked-equal to 6915). The Tier0 `CCvar`
+  table (`0x313208`), all 14 adapter slots (`cvar_slots_6938.inc`), and
+  `DollySafeGetConVarData` slot-43 bounds checking remain unchanged. Earlier
+  accepted pairs, secure-mode rejection, and owned-command shutdown behavior
+  remain intact. Three compiled CTest suites (`shutdown_lifecycle_tests`,
+  `cvar_adapter_tests`, `pair_tests` against the real 6961/6915 binaries),
+  6960 predecessor mutant rejection, and the static-CRT/export/18-symbol Tier0
+  import audit pass.
+
+- `unlocker-build-6960.patch` (apply after 6959): adds the exact reviewed 6960
+  server (`501ae26f...`) paired with the unchanged reviewed
+  6938/6940/6942/6947/6950/6953/6954/6956/6957/6959 Tier0 binary (`f5567818...`) and
+  its relocated Config001 secondary table and methods (`0x2d1ec10`; slots
+  `0xa94c34`/`0xa94c40`/`0xa8feb0`, all three complete method bodies
+  `0xa8aa60`/`0xa8aae0`/`0xa8feb0` masked-equal to 6915). The Tier0 `CCvar`
+  table (`0x313208`), all 14 adapter slots (`cvar_slots_6938.inc`), and
+  `DollySafeGetConVarData` slot-43 bounds checking remain unchanged. Earlier
+  accepted pairs, secure-mode rejection, and owned-command shutdown behavior
+  remain intact. Three compiled CTest suites (`shutdown_lifecycle_tests`,
+  `cvar_adapter_tests`, `pair_tests` against the real 6960/6915 binaries),
+  6959 predecessor mutant rejection, and the static-CRT/export/18-symbol Tier0
+  import audit pass.
+
+- `unlocker-build-6959.patch` (apply after 6954): adds the exact reviewed 6959
+  server (`08a7f8b3...`) paired with the unchanged reviewed
+  6938/6940/6942/6947/6950/6953/6954/6956/6957 Tier0 binary (`f5567818...`) and
+  its relocated Config001 secondary table and methods (`0x2d1ab68`; slots
+  `0xa93d34`/`0xa93d40`/`0xa8f3d0`, all three complete method bodies
+  `0xa89f80`/`0xa8a000`/`0xa8f3d0` masked-equal to 6915). The Tier0 `CCvar`
+  table (`0x313208`), all 14 adapter slots (`cvar_slots_6938.inc`), and
+  `DollySafeGetConVarData` slot-43 bounds checking remain unchanged. Earlier
+  accepted pairs, secure-mode rejection, and owned-command shutdown behavior
+  remain intact. Three compiled CTest suites (`shutdown_lifecycle_tests`,
+  `cvar_adapter_tests`, `pair_tests` against the real 6959/6915 binaries),
+  6954 predecessor mutant rejection, and the static-CRT/export/18-symbol Tier0
+  import audit pass.
+
+- `unlocker-build-6954.patch` (apply after 6953): adds the exact reviewed 6954
+  server (`6430c0a7...`) paired with the unchanged reviewed 6938/6940/6942/6947/6950/6953
+  Tier0 binary (`f5567818...`) and its relocated Config001 secondary table and
+  methods (`0x2d19bb8`; slots `0xa93764`/`0xa93770`/`0xa8ee00`, all three
+  complete method bodies `0xa899b0`/`0xa89a30`/`0xa8ee00` masked-equal to
+  6915). The Tier0 `CCvar` table (`0x313208`), all 14 adapter slots
+  (`cvar_slots_6938.inc`), and `DollySafeGetConVarData` slot-43 bounds checking
+  remain unchanged from 6938/6940/6942/6947/6950/6953. Earlier accepted pairs, secure-mode
+  rejection, and owned-command shutdown behavior remain intact. Three compiled
+  CTest suites (`shutdown_lifecycle_tests`, `cvar_adapter_tests`, `pair_tests`
+  against the real 6954/6915 binaries), 6953 predecessor mutant rejection, and
+  the static-CRT/export/18-symbol Tier0 import audit pass.
+
+- `unlocker-build-6953.patch` (apply after 6950): adds the exact reviewed 6953
+  server (`d9535e4a...`) paired with the unchanged reviewed 6938/6940/6942/6947/6950
+  Tier0 binary (`f5567818...`) and its relocated Config001 secondary table and
+  methods (`0x2d19b28`; slots `0xa937a4`/`0xa937b0`/`0xa8ee40`, all three
+  complete method bodies `0xa899f0`/`0xa89a70`/`0xa8ee40` masked-equal to
+  6915). The Tier0 `CCvar` table (`0x313208`), all 14 adapter slots
+  (`cvar_slots_6938.inc`), and `DollySafeGetConVarData` slot-43 bounds checking
+  remain unchanged from 6938/6940/6942/6947/6950. Earlier accepted pairs, secure-mode
+  rejection, and owned-command shutdown behavior remain intact. Three compiled
+  CTest suites (`shutdown_lifecycle_tests`, `cvar_adapter_tests`, `pair_tests`
+  against the real 6953/6915 binaries), 6950 predecessor mutant rejection, and
+  the static-CRT/export/18-symbol Tier0 import audit pass.
+
+- `unlocker-build-6950.patch` (apply after 6947): adds the exact reviewed 6950
+  server (`1853e339...`) paired with the unchanged reviewed 6938/6940/6942/6947
+  Tier0 binary (`f5567818...`) and its relocated Config001 secondary table and
+  methods (`0x2d18b08`; slots `0xa92e24`/`0xa92e30`/`0xa8e4c0`, all three
+  complete method bodies `0xa89070`/`0xa890f0`/`0xa8e4c0` masked-equal to
+  6915). The Tier0 `CCvar` table (`0x313208`), all 14 adapter slots
+  (`cvar_slots_6938.inc`), and `DollySafeGetConVarData` slot-43 bounds checking
+  remain unchanged from 6938/6940/6942/6947. Earlier accepted pairs, secure-mode
+  rejection, and owned-command shutdown behavior remain intact. Three compiled
+  CTest suites (`shutdown_lifecycle_tests`, `cvar_adapter_tests`, `pair_tests`
+  against the real 6950/6915 binaries), 6947 predecessor mutant rejection, and
+  the static-CRT/export/18-symbol Tier0 import audit pass.
+
 - `unlocker-build-6947.patch` (apply after 6942): adds the exact reviewed 6947
   server (`70984c5e...`) paired with the unchanged reviewed 6938/6940/6942 Tier0
   binary (`f5567818...`) and its relocated Config001 secondary table and

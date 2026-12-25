@@ -568,7 +568,14 @@ bool resolve_attach_pose(const AttachSample& sample, const AttachSegment& segmen
     rotate(basis, {segment.offset[0], segment.offset[1], segment.offset[2]}, position_offset);
     for (int i = 0; i < 3; ++i)
         out[i] = base_position[i] + position_offset[i];
-    if (segment.flags & 8) {
+    if (segment.flags & kAttachFreeAim) {
+        // Free-Aim (Dead Eyes): ride the target's eye/bone position using
+        // yaw-only/world offset while Dolly's authored camera orientation +
+        // segment orientation offset owns aim directly.
+        for (int i = 0; i < 3; ++i)
+            out[i + 3] = out[i + 3] + segment.offset[i + 3];
+        out[3] = std::clamp(out[3], -89.9, 89.9);
+    } else if (segment.flags & 8) {
         double local_basis[3][3], world_basis[3][3];
         source_basis({segment.offset[3], segment.offset[4], segment.offset[5]}, local_basis);
         compose_orientation(basis, local_basis, world_basis);
@@ -590,6 +597,12 @@ bool attach_apply_camera_motion(const AttachSample& sample, const AttachSegment&
                                 const CameraPose& before, const CameraPose& after,
                                 CameraPose& offsets) noexcept {
     CameraPose current = offsets;
+    if (segment.flags & kAttachFreeAim) {
+        // Free-Aim adds segment.offset[3..5] onto the base orientation, so
+        // recover the base orientation from `before` rather than double-adding.
+        for (int i = 0; i < 3; ++i)
+            current[i + 3] = std::remainder(before[i + 3] - segment.offset[i + 3], 360.0);
+    }
     if (!resolve_attach_pose(sample, segment, current))
         return false;
     for (int i = 0; i < 7; ++i)
@@ -634,7 +647,13 @@ bool attach_apply_camera_motion(const AttachSample& sample, const AttachSegment&
         const std::array<double, 3> desired_angles{
             current[3] + angle_delta[0], current[4] + angle_delta[1], current[5] + angle_delta[2]};
         std::array<double, 3> local_angles{};
-        if (segment.flags & 8) {
+        if (segment.flags & kAttachFreeAim) {
+            local_angles[0] = std::clamp(offsets[3] + angle_delta[0], -180.0, 180.0);
+            local_angles[1] = std::remainder(offsets[4] + angle_delta[1], 360.0);
+            local_angles[2] = std::remainder(offsets[5] + angle_delta[2], 360.0);
+            if (std::abs(angle_delta[0]) <= 1e-10)
+                local_angles[0] = offsets[3];
+        } else if (segment.flags & 8) {
             double camera_basis[3][3], local_basis[3][3];
             source_basis(desired_angles, camera_basis);
             relative_orientation(basis, camera_basis, local_basis);
@@ -690,6 +709,94 @@ void enforce_attach_clearance(const AttachSample& sample, const AttachSegment& s
         pose[i] += correction * basis[i][0];
 }
 
+bool AttachDeadEyesState::apply(const AttachSegment& segment, bool sample_ok,
+                                std::uint8_t life_state, double dt, AttachSample& sample) noexcept {
+    const bool hold_mode = (segment.flags & kAttachDeadEyesHold) != 0;
+    const bool ragdoll_mode = (segment.flags & kAttachDeadEyesRagdoll) != 0;
+    if (!hold_mode && !ragdoll_mode)
+        return sample_ok;
+    const double step = (std::isfinite(dt) && dt > 0.0) ? std::min(dt, 0.1) : (1.0 / 60.0);
+    const bool dying_or_dead = (life_state != 0);
+    // H6: Only treat a >300u jump as a respawn fountain teleport when the target
+    // is already latched or dying/dead; alive blinks/teleporters must never freeze.
+    if ((latched || dying_or_dead) && sample_ok && sample.valid && last_valid.valid &&
+        last_handle != 0 && sample.target.handle == last_handle) {
+        const double dx = sample.origin[0] - last_valid.origin[0];
+        const double dy = sample.origin[1] - last_valid.origin[1];
+        const double dz = sample.origin[2] - last_valid.origin[2];
+        const double jump = std::sqrt(dx * dx + dy * dy + dz * dz);
+        if (jump > kAttachRespawnTeleportUnits) {
+            // Target teleported (respawned at fountain): latch last death pose
+            // so the camera never whips across the map.
+            latched = true;
+            ragdoll_settled = true;
+            sample = last_valid;
+            return true;
+        }
+    }
+    if (!sample_ok || !sample.valid) {
+        if (!last_valid.valid)
+            return false;
+        latched = true;
+        if (ragdoll_mode && !ragdoll_settled) {
+            const double alpha = 1.0 - std::exp(-step / 0.18);
+            damp_pitch += (14.0 - damp_pitch) * alpha;
+            damp_roll += (6.0 - damp_roll) * alpha;
+            last_valid.angles[0] = std::clamp(last_valid.angles[0] + damp_pitch * step, -85.0, 85.0);
+            last_valid.aim[0] = last_valid.angles[0];
+            last_valid.angles[2] = std::clamp(last_valid.angles[2] + damp_roll * step, -35.0, 35.0);
+            last_valid.aim[2] = last_valid.angles[2];
+            if (latch_time >= 1.2)
+                ragdoll_settled = true;
+        }
+        latch_time += step;
+        sample = last_valid;
+        return true;
+    }
+    if (dying_or_dead) {
+        if (!latched) {
+            latched = true;
+            latch_time = 0.0;
+            damp_pitch = 0.0;
+            damp_roll = 0.0;
+            if (!last_valid.valid)
+                last_valid = sample;
+        }
+        latch_time += step;
+        if (hold_mode && !ragdoll_mode) {
+            sample = last_valid;
+            return true;
+        }
+        // Ragdoll mode: follow falling head/origin smoothly while guarding
+        // against sudden respawn jumps, damping angular snap as body settles.
+        const double pos_alpha = 1.0 - std::exp(-step / 0.06);
+        for (int i = 0; i < 3; ++i) {
+            last_valid.origin[i] += (sample.origin[i] - last_valid.origin[i]) * pos_alpha;
+            last_valid.eye_local[i] += (sample.eye_local[i] - last_valid.eye_local[i]) * pos_alpha;
+            last_valid.motion_anchor[i] = last_valid.origin[i];
+        }
+        const double ang_alpha = 1.0 - std::exp(-step / 0.14);
+        for (int i = 0; i < 3; ++i) {
+            const double da = std::remainder(sample.angles[i] - last_valid.angles[i], 360.0);
+            last_valid.angles[i] += da * ang_alpha;
+            last_valid.aim[i] = last_valid.angles[i];
+        }
+        last_valid.angles[0] = std::clamp(last_valid.angles[0], -85.0, 85.0);
+        last_valid.aim[0] = last_valid.angles[0];
+        sample = last_valid;
+        return true;
+    }
+    if (latched) {
+        // Stay latched on the death pose until shot seek/reset.
+        latch_time += step;
+        sample = last_valid;
+        return true;
+    }
+    last_valid = sample;
+    last_handle = sample.target.handle;
+    return true;
+}
+
 bool resolve_attach_view(const AttachSample& sample, const AttachSegment& segment,
                          CameraPose& out, AttachSmoothing& smoothing, double dt) noexcept {
     // Filter the base point and its orientation together as a smooth gimbal
@@ -741,7 +848,7 @@ bool AttachTrack::load(const void* data, std::size_t bytes, double duration, std
     const auto version = reader.u32();
     const auto reserved = reader.u32();
     const auto count = reader.u32();
-    if ((version != 1 && version != 2 && version != 3 && version != 4) ||
+    if ((version != 1 && version != 2 && version != 3 && version != 4 && version != 5) ||
         reserved != 0 || count > max_segments)
         return fail("Attach block header is invalid");
     const std::size_t stride = version >= 3   ? segment_bytes3
@@ -774,8 +881,10 @@ bool AttachTrack::load(const void* data, std::size_t bytes, double duration, std
                 (segment.end < segment.begin ||
                  (segment.end == segment.begin &&
                   !(version >= 3 && index + 1 == count && segment.begin == duration))) ||
-                segment.end > duration + 1e-6 || segment.flags > (version >= 4 ? 31u : 7u) ||
-                ((segment.flags & 24) && !(segment.flags & 1)) ||
+                segment.end > duration + 1e-6 ||
+                segment.flags > (version >= 5 ? 255u : version >= 4 ? 31u : 7u) ||
+                ((segment.flags & 0xF8u) && !(segment.flags & 1u)) ||
+                ((segment.flags & kAttachRigid) && (segment.flags & kAttachFreeAim)) ||
                 point > static_cast<std::uint32_t>(version >= 2 ? AttachPoint::bone
                                                                 : AttachPoint::weapon))
                 return fail("Attach segments are not ordered and contiguous");

@@ -55,6 +55,15 @@ struct FrameInputs {
     float horizontal_fov_deg = 90.0f;
     std::uint32_t grain_frame = 0;
     bool allow_warp = true;
+    // W3-1 / W3-2: optional pre-tonemap scene-linear RGBA16F GPU SRV. When non-null,
+    // Post-FX reads linear radiance directly without copying the SDR backbuffer and
+    // applies the selected ODT (0=DeadlockMatch, 1=AgX, 2=ACES, 3=CustomLut) before
+    // writing to the SDR backbuffer.
+    ID3D11ShaderResourceView* linear_hdr_srv = nullptr;
+    std::uint32_t linear_hdr_w = 0;
+    std::uint32_t linear_hdr_h = 0;
+    std::uint32_t odt_mode = 0;
+    std::uint32_t lut_shaper = 0;
 };
 
 struct DepthParams {
@@ -69,13 +78,18 @@ class Renderer {
 public:
     bool render(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11Texture2D* back_buffer,
                 const Settings& settings, const FrameInputs& frame,
-                const std::shared_ptr<const LutTexels>& lut);
+                const std::shared_ptr<const LutTexels>& lut,
+                const OpticsSettings& optics = {});
     bool render_god_rays(ID3D11Device* device, ID3D11DeviceContext* context,
                          ID3D11Texture2D* back_buffer, ID3D11ShaderResourceView* depth_srv,
                          const wave2::PostFxExt& ext, const DepthParams& depth = {});
     bool render_viewfinder(ID3D11Device* device, ID3D11DeviceContext* context,
                            ID3D11Texture2D* back_buffer, ID3D11ShaderResourceView* depth_srv,
                            const wave2::PostFxExt& ext, const DepthParams& depth = {});
+    ID3D11ShaderResourceView* ensure_lut_srv(ID3D11Device* device,
+                                             const std::shared_ptr<const LutTexels>& lut,
+                                             std::uint32_t& out_size, float out_min[3],
+                                             float out_max[3]);
     bool note_idle_frame();
     void release_resources();
     void release();

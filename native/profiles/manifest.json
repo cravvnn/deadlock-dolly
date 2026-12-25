@@ -1,14 +1,14 @@
 {
   "manifest_format": 1,
   "native_abi": 4,
-  "generated_utc": "2026-12-22",
+  "generated_utc": "2026-12-25",
   "generator": "tools/generate_profile.py",
-  "reviewed_client_utc": "2026-12-22",
+  "reviewed_client_utc": "2026-12-25",
   "modules": {
     "citadel/bin/win64/client.dll": {
       "role": "client",
-      "reviewed_utc": "2026-12-22",
-      "latest_timestamp": 1798000029,
+      "reviewed_utc": "2026-12-25",
+      "latest_timestamp": 1798210207,
       "accepted": [
         "79958cfe648bf4d5babdc6edcbc43a222e44b70a0c62824b0f5e4635d06daa87",
         "c0e68c05a4270f2dc35127465f9a45b508a9687a80c2872066a508a01c3f6380",
@@ -20,11 +20,20 @@
         "d51d3ae1b8959c2fd33b28d0b86743b98ea71265b2b4c75f352fc2bdb5604443",
         "ef72c5bc46958671e8c7d60aab4e62131f676071167db64aa2cbca6ed71ca7cc",
         "6e6ebc465ca36057ff7e45504c7c263bcd7447b9cf26903c5df4b2f4900d09ec",
-        "1a023557740453fe734dab1779e4058b6333615966ed059d0ddb2eb050459322"
+        "1a023557740453fe734dab1779e4058b6333615966ed059d0ddb2eb050459322",
+        "d6d5642fc4feb4ee04722ff5489769ebc2d0a726066a4c2c52620ec9f9e07be2",
+        "92bef55f10ac56ed4ec8fedc30467fe60ac171a447f36210d3dade3280aa8417",
+        "48a9f41aa34bd93423419d3bb9c45aeaed81846672fb878a2574e2605bd04f50",
+        "a90c0374b9f4851a66d96377bd9cc6c19d7b68c0a955af77c8fd4f08475356a5",
+        "8e218d0fcb78c2d56eb684cec53d4cc6938417797e8960dd80f8a8c443660583",
+        "1774b659d9eca955395770ab286a9af784d01a45c6264a2844721d414504f137",
+        "e65c0eff8c5073b398b28fa44546c80e49bc3df38b9a3b67ac5af250cc3fe571",
+        "1091679e970517188ee35bb3e0f8efc1dfffe7df0a4ca948b3df8802171f3993",
+        "e1afea21fd2ad66380e0eef49b1e83e2539b3f2c4776e8f39e11f5b2db089f14"
       ],
       "feature_pins": {
         "automatic preload": [
-          "1a023557740453fe734dab1779e4058b6333615966ed059d0ddb2eb050459322"
+          "e1afea21fd2ad66380e0eef49b1e83e2539b3f2c4776e8f39e11f5b2db089f14"
         ]
       },
       "review_basis": " Build6861: complete/scoped camera consumers, named observer/schema and indexed global/minimap references; changed stock call slots reviewed separately."
@@ -115,6 +124,15 @@
     "deadlock-2026-12-22-6940-complete.json",
     "deadlock-2026-12-22-6942-complete.json",
     "soundsystem-2026-12-22-6942.json",
-    "deadlock-2026-12-22-6947-complete.json"
+    "deadlock-2026-12-22-6947-complete.json",
+    "deadlock-2026-12-23-6950-complete.json",
+    "deadlock-2026-12-23-6953-complete.json",
+    "deadlock-2026-12-23-6954-complete.json",
+    "deadlock-2026-12-24-6956-complete.json",
+    "deadlock-2026-12-24-6959-complete.json",
+    "deadlock-2026-12-24-6960-complete.json",
+    "deadlock-2026-12-25-6961-complete.json",
+    "deadlock-2026-12-25-6962-complete.json",
+    "deadlock-2026-12-25-6965-complete.json"
   ]
 }

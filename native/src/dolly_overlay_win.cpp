@@ -10,6 +10,7 @@
 #include "dolly_depth_live.hpp"
 #include "dolly_depth_scene.hpp"
 #include "dolly_hdr_tap.hpp"
+#include "dolly_cryptomatte.hpp"
 #include "dolly_render_class.hpp"
 #include "dolly_player_capture.hpp"
 #include "dolly_media.hpp"
@@ -209,6 +210,67 @@ LRESULT CALLBACK window_proc(HWND, UINT, WPARAM, LPARAM);
 void release_target() noexcept {
     release(target);
 }
+// Source 2's DX11 reverse-Z spritecard pass (F_REVERSE_DEPTH = 1, e.g.
+// particles/environmental/storm_glow_01.vpcf) drops out when CPU submission
+// queues frames ahead of GPU completion. A lightweight D3D11_QUERY_EVENT fence
+// bounds in-flight GPU queue depth without modifying game CVars or map assets.
+struct FrameLatencyFence {
+    static constexpr unsigned kSlots = 1;
+    std::array<ID3D11Query*, kSlots> queries{};
+    std::array<bool, kSlots> issued{};
+    unsigned cursor = 0;
+
+    void reset() noexcept {
+        for (unsigned i = 0; i < kSlots; ++i) {
+            release(queries[i]);
+            issued[i] = false;
+        }
+        cursor = 0;
+    }
+
+    void step_locked(ID3D11Device* dev, ID3D11DeviceContext* ctx,
+                     ID3D11DeviceContext*& out_ctx, ID3D11Query*& out_wait) noexcept {
+        if (!dev || !ctx)
+            return;
+        D3D11_QUERY_DESC desc{};
+        desc.Query = D3D11_QUERY_EVENT;
+        for (unsigned i = 0; i < kSlots; ++i) {
+            if (!queries[i] && FAILED(dev->CreateQuery(&desc, &queries[i]))) {
+                reset();
+                return;
+            }
+        }
+        const unsigned curr = cursor % kSlots;
+        ctx->End(queries[curr]);
+        issued[curr] = true;
+        const unsigned wait_idx = (kSlots == 1) ? 0u : ((curr + 1u) % kSlots);
+        cursor = (curr + 1u) % kSlots;
+        if (issued[wait_idx] && queries[wait_idx]) {
+            out_ctx = ctx;
+            out_ctx->AddRef();
+            out_wait = queries[wait_idx];
+            out_wait->AddRef();
+        }
+    }
+};
+FrameLatencyFence frame_fence;
+
+void wait_frame_fence(ID3D11DeviceContext* ctx, ID3D11Query* query) noexcept {
+    if (!ctx || !query)
+        return;
+    BOOL done = FALSE;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(50);
+    for (;;) {
+        const HRESULT hr = ctx->GetData(query, &done, sizeof(done), 0);
+        if (hr == S_OK && done)
+            return;
+        if (hr != S_FALSE)
+            return;
+        if (std::chrono::steady_clock::now() >= deadline)
+            return;
+        SwitchToThread();
+    }
+}
 void clear_pending_input() {
     std::lock_guard<std::mutex> lock(input_mutex);
     pending_input.clear();
@@ -369,6 +431,7 @@ void reset_depth_lifecycle() noexcept {
     depth::set_scene_tracker(nullptr);
     depth::set_white_clear(false);
     hdr_tap::reset_resources();
+    player_capture::crypto_reset_resources();
     classify::probe(false);
     depth_live.clear_device();
 }
@@ -397,7 +460,9 @@ void release_device() noexcept {
     sandbox_catalog::textures::release_device_resources();
     reset_depth_lifecycle();
     hdr_tap::set_probe_armed(false, 0, true);
+    hdr_tap::set_live_fx_armed(false);
     hdr_tap::reset_resources();
+    player_capture::crypto_reset_resources();
     video::reset_resources();
     reshade_release_device();
     weather_runtime::release();
@@ -435,6 +500,7 @@ void release_device() noexcept {
     panel_ui.reset_fonts();
     dx11_ready = win32_ready = last_panel = false;
     release(overlay_state);
+    frame_fence.reset();
     release(context1);
     release(immediate);
     release(device);
@@ -954,7 +1020,9 @@ void suspend_media(IDXGISwapChain* chain) {
         return;
     reset_depth_lifecycle();
     hdr_tap::set_probe_armed(false, 0, true);
+    hdr_tap::set_live_fx_armed(false);
     hdr_tap::reset_resources();
+    player_capture::crypto_reset_resources();
     video::reset_resources();
     pip_abort_burst(true);
     panel_ui.set_pip_frame(0, 0, 0, false, 0);
@@ -1049,23 +1117,67 @@ void render_overlay(IDXGISwapChain* chain) {
     const depth::SceneFrame* scene_sample = nullptr;
     hdr_tap::CapturedFrame hdr_frame{};
     hdr_tap::CapturedFrame* hdr_sample = nullptr;
+    hdr_tap::GpuTapView hdr_gpu{};
+    bool hdr_frame_latched = false;
+    struct HdrTapFrameGuard {
+        bool& latched;
+        ~HdrTapFrameGuard() {
+            if (latched) hdr_tap::end_frame();
+        }
+    } hdr_frame_guard{hdr_frame_latched};
+    crypto::CapturedFrame crypto_frame{};
+    crypto::CapturedFrame* crypto_sample = nullptr;
+    bool crypto_frame_latched = false;
+    struct CryptoFrameGuard {
+        bool& latched;
+        ~CryptoFrameGuard() {
+            if (latched) player_capture::crypto_end_frame();
+        }
+    } crypto_frame_guard{crypto_frame_latched};
     {
         const auto editor = editor_snapshot();
         const auto snapshot = video::status();
         const bool hdr_recording = video::wants_hdr_tap();
         const bool hdr_probing = hdr_tap::probe_armed();
-        if (media_session_active() && (hdr_recording || hdr_probing)) {
+        const bool optical_dof_on = post_fx_runtime::wants_optical_dof();
+        const bool hdr_live_fx = post_fx_runtime::wants_pre_tonemap() || optical_dof_on;
+        hdr_tap::set_live_fx_armed(media_session_active() && hdr_live_fx);
+        const bool crypto_recording = video::wants_crypto();
+        if (crypto_recording)
+            crypto_frame_latched = true;
+        const bool shutter_linear = video::shutter_linear_active();
+        const bool shutter_active = video::shutter_accumulating();
+        if (media_session_active() &&
+            (hdr_recording || hdr_probing || hdr_live_fx || crypto_recording)) {
             depth::install_scene_hooks(device, immediate);
+            depth::install_crypto_multidraw_hooks();
             if (hdr_tap::install_hooks(device, immediate)) {
                 const bool should_consume =
                     hdr_probing || video::present_should_capture(snapshot.state, editor.focused);
-                if (should_consume) {
-                    const std::uint32_t tap_mode =
-                        hdr_recording ? video::hdr_tap_mode() : hdr_tap::probe_tap_mode();
+                const std::uint32_t tap_mode =
+                    hdr_recording ? video::hdr_tap_mode()
+                                  : (hdr_probing ? hdr_tap::probe_tap_mode() : aov::kTapModeAuto);
+                if (hdr_recording || hdr_probing || hdr_live_fx) {
+                    hdr_frame_latched = true;
+                    const bool live_only = !hdr_recording && !hdr_probing && hdr_live_fx;
+                    hdr_tap::acquire_gpu_tap(device, immediate, tap_mode, hdr_gpu, live_only);
+                }
+                if (should_consume && ((hdr_recording && !shutter_linear) || hdr_probing)) {
                     const bool req_proof = hdr_recording ? video::hdr_tap_require_proof()
                                                          : hdr_tap::probe_require_hdr_proof();
-                    if (hdr_tap::consume_frame(device, immediate, tap_mode, req_proof, hdr_frame)) {
+                    if (hdr_tap::consume_frame(device, immediate, tap_mode, req_proof, hdr_frame,
+                                               false)) {
                         hdr_sample = &hdr_frame;
+                    }
+                }
+                if (crypto_recording && !shutter_active &&
+                    video::present_should_capture(snapshot.state, editor.focused)) {
+                    if (player_capture::crypto_deposit_sample(device, immediate, 1.0f, true) &&
+                        player_capture::crypto_resolve_frame(device, immediate, video::crypto_mask(),
+                                                             1.0f, crypto_frame)) {
+                        crypto_sample = &crypto_frame;
+                    } else if (crypto_frame.overflow) {
+                        crypto_sample = &crypto_frame;
                     }
                 }
             }
@@ -1125,6 +1237,8 @@ void render_overlay(IDXGISwapChain* chain) {
     struct CleanUser {
         const depth::SceneFrame* sample = nullptr;
         hdr_tap::CapturedFrame* hdr = nullptr;
+        const hdr_tap::GpuTapView* hdr_gpu = nullptr;
+        crypto::CapturedFrame* crypto = nullptr;
         bool pip = false, pip_done = false, skip_video = false;
         float pip_width = 0;
     };
@@ -1154,12 +1268,14 @@ void render_overlay(IDXGISwapChain* chain) {
             return;
         const auto* sample = clean ? clean->sample : nullptr;
         auto* hdr = clean ? clean->hdr : nullptr;
+        const auto* hdr_gpu_view = clean ? clean->hdr_gpu : nullptr;
+        auto* crypto = clean ? clean->crypto : nullptr;
         double replay_time = -1.0;
         const bool native_clock = video::path_replay_time(replay_time);
         if (!native_clock)
             replay_time = editor.playing ? editor.phase : -1.0;
         video::capture(capture_chain, capture_device, capture_context, sample, replay_time,
-                       native_clock, hdr);
+                       native_clock, hdr, crypto, hdr_gpu_view);
     };
     const auto pip_req = panel_ui.pip_request();
     const bool pip_fresh = pip_drawn;
@@ -1224,6 +1340,49 @@ void render_overlay(IDXGISwapChain* chain) {
         pip_scheduler.note_live_main_frame();
     const bool pip_skip_effects = pip_action.skip_effects && !pip_action.capture;
     const bool pip_capture = pip_action.capture;
+    // W3-2 + W3-1: Optical DOF (True Lens Fill) runs strictly in scene-linear HDR,
+    // followed by Pre-Tonemap Post-FX + ODT BEFORE weather_runtime::render() so
+    // weather particles are never clobbered and linear shutter captures Optical DOF.
+    // H4: Never overwrite Deadlock's Game UI / ESC menu / F7 console / live replay HUD on Present.
+    const auto rec_now = video::current_state();
+    const bool recording_now =
+        (rec_now == video::State::starting || rec_now == video::State::recording);
+    const bool game_overlay_ui =
+        !recording_now && (editor_game_menu_open() || state.owner == EditorOwner::Console);
+    const bool suppress_pre_tm_for_ui =
+        !recording_now &&
+        (state.owner == EditorOwner::GameUI || state.replay_show_hud || game_overlay_ui);
+    ID3D11ShaderResourceView* dof_hdr_srv = nullptr;
+    if (!pip_skip_effects && !suppress_pre_tm_for_ui && post_fx_runtime::wants_optical_dof() &&
+        hdr_gpu.valid() && scene_sample) {
+        DeviceStateScope odof_scope;
+        dof_hdr_srv = post_fx_runtime::render_optical_dof(device, immediate, hdr_gpu.srv,
+                                                          hdr_gpu.width, hdr_gpu.height,
+                                                          scene_sample);
+        if (dof_hdr_srv)
+            hdr_gpu.srv = dof_hdr_srv;
+    }
+    bool pre_tonemap_rendered = false;
+    if (!pip_skip_effects && !suppress_pre_tm_for_ui &&
+        (post_fx_runtime::wants_pre_tonemap() || dof_hdr_srv != nullptr) && hdr_gpu.valid() &&
+        !video::shutter_linear_active()) {
+        const auto ed = editor_snapshot();
+        const bool layered_export =
+            recording_now &&
+            (ed.video_layer_world || ed.video_layer_players || ed.video_layer_npcs ||
+             ed.video_layer_effects || ed.video_layer_sky || ed.video_depth || video::wants_depth() ||
+             ed.video_aov_beauty_hdr || ed.video_aov_players_hdr || ed.video_aov_emission ||
+             ed.video_aov_shadows || ed.video_aov_normal_mode != 0 ||
+             ed.video_aov_crypto_hero || ed.video_aov_crypto_object ||
+             ed.video_aov_crypto_material);
+        DeviceStateScope pre_tm_scope;
+        const double rendered_fov = camera_pip::rendered_fov();
+        pre_tonemap_rendered = post_fx_runtime::render_pre_tonemap(
+            device, immediate, target, hdr_gpu.srv, hdr_gpu.width, hdr_gpu.height, layered_export,
+            pip_capture,
+            pip_capture ? float(rendered_fov > 0.0 ? rendered_fov : pip_req.fov) : 0.0f,
+            dof_hdr_srv != nullptr);
+    }
     if (!pip_skip_effects && weather_runtime::wants_scene_depth()) {
         const auto ed = editor_snapshot();
         if (ed.citadel_dof_available && ed.citadel_dof_enabled && ed.citadel_dof_focus > 10.0) {
@@ -1242,25 +1401,30 @@ void render_overlay(IDXGISwapChain* chain) {
         DeviceStateScope lens_scope;
         lens_rain_runtime::render(device, immediate, target, pip_capture);
     }
-    if (!pip_skip_effects && post_fx_runtime::wants_render()) {
+    if (!pip_skip_effects && !game_overlay_ui && post_fx_runtime::wants_render()) {
         const auto ed = editor_snapshot();
         const auto recording = video::current_state();
         const bool layered_export =
             (recording == video::State::starting || recording == video::State::recording) &&
-            (ed.video_layer_world || ed.video_layer_players || ed.video_layer_effects ||
-             ed.video_layer_sky || ed.video_depth || video::wants_depth() ||
+            (ed.video_layer_world || ed.video_layer_players || ed.video_layer_npcs ||
+             ed.video_layer_effects || ed.video_layer_sky || ed.video_depth || video::wants_depth() ||
              ed.video_aov_beauty_hdr || ed.video_aov_players_hdr || ed.video_aov_emission ||
-             ed.video_aov_shadows || ed.video_aov_normal_mode != 0);
+             ed.video_aov_shadows || ed.video_aov_normal_mode != 0 ||
+             ed.video_aov_crypto_hero || ed.video_aov_crypto_object ||
+             ed.video_aov_crypto_material);
         DeviceStateScope post_fx_scope;
         const double rendered_fov = camera_pip::rendered_fov();
         post_fx_runtime::render(device, immediate, target, layered_export, pip_capture,
                                 pip_capture ? float(rendered_fov > 0.0 ? rendered_fov : pip_req.fov)
                                             : 0.0f,
-                                scene_sample);
+                                scene_sample,
+                                pre_tonemap_rendered || video::shutter_linear_active());
     }
     CleanUser clean_user{};
     clean_user.sample = scene_sample;
     clean_user.hdr = hdr_sample;
+    clean_user.hdr_gpu = hdr_gpu.valid() ? &hdr_gpu : nullptr;
+    clean_user.crypto = crypto_sample;
     clean_user.pip = pip_capture || pip_mirror;
     clean_user.skip_video = pip_action.restore_main;
     clean_user.pip_width = pip_req.image_width;
@@ -1355,7 +1519,10 @@ void render_overlay(IDXGISwapChain* chain) {
         use_preview ? preview->path : visualization_snapshot() : nullptr;
     const bool draw_guides = guides && guides->enabled();
     const bool draw_grid = panel_ui.framing_grid_visible(state);
+    const bool draw_killfeed = panel_ui.native_killfeed_visible(state);
     if (!panel) panel_ui.cancel_position_graph();
+    if (!panel || state.bone_picker || state.playing || recording_now)
+        panel_ui.clear_fx_hover_blink(state);
     auto& io = ImGui::GetIO();
     if (panel != last_panel) {
         io.ClearInputKeys();
@@ -1380,7 +1547,7 @@ void render_overlay(IDXGISwapChain* chain) {
         clear_pending_input();
         io.ClearEventsQueue();
         editor_text_input_active(false);
-        if (!draw_guides && !draw_grid && !draw_loading)
+        if (!draw_guides && !draw_grid && !draw_loading && !draw_killfeed)
             return;
     } else {
         const bool loss_pending = pending_focus_state() == 0;
@@ -1467,6 +1634,10 @@ void render_overlay(IDXGISwapChain* chain) {
          (!state.paused && !state.stage && !panel_ui.anim_replay_scrub_settling())))
         editor_set_anim_camera_lock(false);
     if (!panel) panel_ui.cancel_position_graph();
+    if (!panel || state.bone_picker || state.playing || recording_now)
+        panel_ui.clear_fx_hover_blink(state);
+    if (draw_killfeed)
+        panel_ui.draw_native_killfeed(state);
     if (draw_loading)
         panel_ui.draw_shader_notice();
     editor_text_input_active(panel && (ImGui::GetIO().WantTextInput ||
@@ -1494,6 +1665,8 @@ HRESULT STDMETHODCALLTYPE present_hook(IDXGISwapChain* chain, UINT interval, UIN
     if (entered)
         return original_present(chain, interval, flags);
     entered = true;
+    ID3D11DeviceContext* fence_ctx = nullptr;
+    ID3D11Query* fence_wait = nullptr;
     if (enabled.load(std::memory_order_acquire) && !(flags & DXGI_PRESENT_TEST)) {
         diagnostic_present.fetch_add(1, std::memory_order_relaxed);
         std::unique_lock<std::recursive_mutex> lock(render_mutex, std::try_to_lock);
@@ -1516,6 +1689,10 @@ HRESULT STDMETHODCALLTYPE present_hook(IDXGISwapChain* chain, UINT interval, UIN
                                   diagnostic_overlay_active_ms);
             try {
                 render_overlay(chain);
+                if (chain == swapchain && !resizing && device && immediate &&
+                    media_session_active()) {
+                    frame_fence.step_locked(device, immediate, fence_ctx, fence_wait);
+                }
             } catch (...) {
                 last_error =
                     "DirectX editor stopped after a rendering error; external controls remain available.";
@@ -1530,6 +1707,12 @@ HRESULT STDMETHODCALLTYPE present_hook(IDXGISwapChain* chain, UINT interval, UIN
         DiagnosticTimer timer(diagnostic_present_last_us, diagnostic_present_max_us,
                               diagnostic_present_active_ms);
         result = original_present(chain, interval, flags);
+    }
+    if (fence_ctx && fence_wait) {
+        if (SUCCEEDED(result))
+            wait_frame_fence(fence_ctx, fence_wait);
+        fence_wait->Release();
+        fence_ctx->Release();
     }
     if (result == DXGI_ERROR_DEVICE_REMOVED || result == DXGI_ERROR_DEVICE_RESET) {
         std::lock_guard<std::recursive_mutex> lock(render_mutex);
@@ -1553,12 +1736,14 @@ HRESULT STDMETHODCALLTYPE resize_hook(IDXGISwapChain* chain, UINT count, UINT wi
             game_resize = true;
             resizing = true;
             hdr_tap::begin_resize();
+            player_capture::crypto_reset_resources();
             reset_depth_lifecycle();
             video::reset_resources();
             reshade_release_device();
             release_cut_thumbnails();
             pip_abort_burst(true);
             panel_ui.set_pip_frame(0, 0, 0, false, 0);
+            frame_fence.reset();
             release_target();
         }
     }
@@ -1702,6 +1887,7 @@ bool discover_swapchain_methods(void*& present, void*& resize, void*& release_fn
 
 bool install_overlay_hooks() noexcept {
     video::set_resolve_hook(&post_fx_runtime::render_resolved);
+    video::set_lut_provider_hook(&post_fx_runtime::active_lut_srv);
     if (installed.load(std::memory_order_acquire)) {
         enabled = true;
         return true;

@@ -1,16 +1,16 @@
 {
   "format": 1,
-  "reviewed": "2026-12-22",
+  "reviewed": "2026-12-25",
   "modules": {
     "client": {
-      "profile": "deadlock-2026-12-22-6947-complete.json",
+      "profile": "deadlock-2026-12-25-6965-complete.json",
       "section": "client",
       "hash_key": "client_sha256",
       "size_key": "size_of_image",
       "path": "citadel/bin/win64/client.dll"
     },
     "tier0": {
-      "profile": "deadlock-2026-12-22-6947-complete.json",
+      "profile": "deadlock-2026-12-25-6965-complete.json",
       "section": "tier0",
       "hash_key": "sha256",
       "size_key": "size_of_image",
@@ -40,17 +40,17 @@
       "MANAGER": {
         "module": "client",
         "kind": "rva",
-        "value": "0x34ee7e0"
+        "value": "0x34f8770"
       },
       "MANAGER_VTABLE": {
         "module": "client",
         "kind": "rva",
-        "value": "0x28e9288"
+        "value": "0x28f1168"
       },
       "RESOURCE_GLOBAL": {
         "module": "client",
         "kind": "rva",
-        "value": "0x428d160"
+        "value": "0x429a580"
       },
       "RESOURCE_VTABLE": {
         "module": "renderer",
@@ -65,80 +65,80 @@
       "INTRO_GLOBAL": {
         "module": "client",
         "kind": "rva",
-        "value": "0x40ea2b0",
+        "value": "0x40f76c0",
         "rip_reference": {
-          "rva": "0x1cd4073",
-          "bytes": "48893536624102"
+          "rva": "0x1cda5b3",
+          "bytes": "48893506d14102"
         }
       },
       "INTRO_VTABLE": {
         "module": "client",
         "kind": "rva",
-        "value": "0x2df49f8"
+        "value": "0x2dfe768"
       },
       "CLIENT_CODE_SPANS": {
         "module": "client",
         "kind": "spans",
         "value": [
           {
-            "rva": "0x66e7d0",
+            "rva": "0x6704f0",
             "size": 8,
-            "sha256": "24e151999af96f2d4db65219e343348e0121e8843ae73c14454d8bf399d2b415"
+            "sha256": "23d7ce88b036e99e9c64ada553cbed7439c3ffe9bd912b7eef36c30c2d16fe5f"
           },
           {
-            "rva": "0x6755e0",
+            "rva": "0x677300",
             "size": 126,
-            "sha256": "d2b094c1f96dea81c2d5ef0c2546076fb1253f160d9af3ce54f0f9ed6cb2524c"
+            "sha256": "8ca3ecba36662cb3598fa1531650d17c0fbaf844b9c68a719352fa42aa744fa0"
           },
           {
-            "rva": "0x1f1fd80",
+            "rva": "0x1f26650",
             "size": 266,
-            "sha256": "56530889dd919cc8ac3c3bfb86d12dc311078a4996dacf20513d942a6f018064"
+            "sha256": "3538ed27616007c19a494793a2db06ae06033e5051e4998d70486440d66541aa"
           },
           {
-            "rva": "0x6635be",
+            "rva": "0x6652de",
             "size": 51,
-            "sha256": "2889b8ee27d3bcd875593c9e3e6fd7f70ddf58858e51a5c8c32b1c197b1bae2a"
+            "sha256": "3a7538d0a2f14dae7a47ad5bd1ded755f30206b76b374c1cf403bc8afa7080e1"
           },
           {
-            "rva": "0x67a940",
+            "rva": "0x67c660",
             "size": 10,
             "sha256": "ca558903144932ecefc5d1fba8e3f77346d4229fac2e28aa94268c78652621a6"
           },
           {
-            "rva": "0x657400",
+            "rva": "0x659110",
             "size": 75,
-            "sha256": "a110172a1b0d14c1484be4953af67ebd33dd0e431f9a07d6df931f67dd9ea4f2"
+            "sha256": "e2b1ed704ace88c651948063c70ec551fa6ecea930bca450b28c2012fd64c0c2"
           },
           {
-            "rva": "0x1cd4015",
+            "rva": "0x1cda555",
             "size": 101,
-            "sha256": "63b714f536106c142cc5eb6b928fd79229e0ce59f5f22722c848b0155f07abdd"
+            "sha256": "a196c99ed93b8d8918759c95ee148a78929e415ed46c996e5068a72922823901"
           },
           {
-            "rva": "0x1cf18e0",
+            "rva": "0x1cf7e20",
             "size": 230,
-            "sha256": "90c2ce3a261c68940c6a27249de62fba8bf4f9095d0b32510d635fe37826fa17"
+            "sha256": "e5e03d92d544515e439c7b2606042a83c0d7fd37647d21287463d12b391985f0"
           },
           {
-            "rva": "0x1d18bce",
+            "rva": "0x1d1f19e",
             "size": 465,
-            "sha256": "4ec5bade86eee769bc09fa29e426f3d66e83a3a6c9b9ae4aeb60cd1e6cf6fb37"
+            "sha256": "0952604c9c9facab0732b6509416eebabaf60d2756bb84960459b8d0eedc8f26"
           },
           {
-            "rva": "0x1d00800",
+            "rva": "0x1d06dd0",
             "size": 66,
-            "sha256": "a3c0d2af62e3979a64f170a101e8badd37d99f05ce15279d4e4badc18b3b8e39"
+            "sha256": "2f472a67d7d05a2de49c6f0494ac602973f1c7d8e16abc01385d579d7406f581"
           },
           {
-            "rva": "0x1cdc580",
+            "rva": "0x1ce2ac0",
             "size": 554,
-            "sha256": "48ff86d96aeb79d854300ddf58b42a05c2237628f5955fc7b83271fde445dd5f"
+            "sha256": "2c66d7a94f65d1836e42c8a13fef535ecce3e271b5663d505707b151b3dfe3ce"
           },
           {
-            "rva": "0x1d11942",
+            "rva": "0x1d17f12",
             "size": 12,
-            "sha256": "abf133f152c290b404ab83600be691c71a6644b3b33e6ea2d03b02e00b73e973"
+            "sha256": "37ee29444cbd6274342aefad194f8622ee12c477eaca59697abdb3ec277114d3"
           }
         ]
       },
@@ -205,86 +205,86 @@
       "MANAGER": {
         "module": "client",
         "kind": "rva",
-        "value": "0x3a58190"
+        "value": "0x3a63120"
       },
       "MANAGER_VTABLE": {
         "module": "client",
         "kind": "rva",
-        "value": "0x28ec870"
+        "value": "0x28f46c0"
       },
       "GAMEPLAY_CAMERA_VTABLE": {
         "module": "client",
         "kind": "rva",
-        "value": "0x28f41f8"
+        "value": "0x28fc068"
       },
       "RULES_GLOBAL": {
         "module": "client",
         "kind": "rva",
-        "value": "0x40cd4c0"
+        "value": "0x40da8d0"
       },
       "RULES_VTABLE": {
         "module": "client",
         "kind": "rva",
-        "value": "0x2926b88"
+        "value": "0x292ee08"
       },
       "CODE_SPANS": {
         "module": "client",
         "kind": "spans",
         "value": [
           {
-            "rva": "0x68be40",
+            "rva": "0x68ddb0",
             "size": 685,
-            "sha256": "dfc6b196cc8db9c5913a8868f8ccf14e99b17009852995bd87de029df9677ce9"
+            "sha256": "77fa4bfe30973b0e0d80027b19b5e180c7d2c28273ea4f9f5d18c61641564b6c"
           },
           {
-            "rva": "0x663e40",
+            "rva": "0x665b60",
             "size": 181,
-            "sha256": "fae392ca9dcd99016c3d1dc878210be9e4d505756c3b33248ddd98d31d1fe417"
+            "sha256": "7adf777bf81611e310a9b6b30f2ac94accdcfbe3c8d63be4ae016fcb6ec510a2"
           },
           {
-            "rva": "0x1a26e60",
+            "rva": "0x1a2d490",
             "size": 261,
             "sha256": "8cf35733f23987bae0ebb26f0c19ff26e8078831bfa157a58c5d5e52d515216f"
           },
           {
-            "rva": "0x1a3be80",
+            "rva": "0x1a424b0",
             "size": 5,
             "sha256": "65040a475cbc284b30a6717ac7b2100df0a76073a263841fe754d2e27c2de90f"
           },
           {
-            "rva": "0x1a3ffa0",
+            "rva": "0x1a465d0",
             "size": 6,
             "sha256": "227707a7be321c721db4b8a5f987779e948f14b9d2ca4874596398e76ef852d6"
           },
           {
-            "rva": "0x1d32bb0",
+            "rva": "0x1d39180",
             "size": 1642,
-            "sha256": "e4a98c936dcdc752d084617c45c619add9ef0f43a1b4818bd482d5261c5de8d7"
+            "sha256": "ab408d2ce912d6687b526c0b4d303650743b19b3382893df63857fbb1a502a89"
           },
           {
-            "rva": "0x1acb210",
+            "rva": "0x1ad1840",
             "size": 88,
             "sha256": "ab72639d18a9838c2721bda5ce47534e953ee71d6c8096dbc7bec3f24142c0df"
           },
           {
-            "rva": "0x1cde430",
+            "rva": "0x1ce4970",
             "size": 17,
             "sha256": "657baaded36fede444f2469581ab84e85e5c4b449d93828323dc479b091763b7"
           },
           {
-            "rva": "0x1d12227",
+            "rva": "0x1d187f7",
             "size": 112,
-            "sha256": "474e9c7bdb333199dbe12f6f1415fefbecac53471e3c9385553bad1a92eedb25"
+            "sha256": "4c774d2ca51afc5f052fb1ea54f4fdccb7595e47328e3a1b83575b583bb34d76"
           },
           {
-            "rva": "0x1cdab90",
+            "rva": "0x1ce10d0",
             "size": 91,
-            "sha256": "9b54112894b4380847e2319b17823e29c4b0ee5040fd96b900ac82b5a227c082"
+            "sha256": "c4dcfd47963db3050d7252e3ee715f2f3bd2ce485fdf9d6c3ccf6d4a5fa05be4"
           },
           {
-            "rva": "0x1cec310",
+            "rva": "0x1cf2850",
             "size": 118,
-            "sha256": "86834dd9fbe0706244a76c59c507bb176e166c0afd7f99f8743f706de49ee368"
+            "sha256": "fd9968ee98876d63030b70fc63cdec9ae67c0599ce715daba2fbd44545ce4be6"
           }
         ]
       },
@@ -316,12 +316,12 @@
       "HUD_ROOT": {
         "module": "client",
         "kind": "rva",
-        "value": "0x40e9548"
+        "value": "0x40f6908"
       },
       "HUD_ROOT_VTABLE": {
         "module": "client",
         "kind": "rva",
-        "value": "0x2df0b08"
+        "value": "0x2dfa838"
       },
       "HUD_TAKEOVER_COUNT": {
         "module": "client",
@@ -335,21 +335,21 @@
       "MINIMAP_UPDATE": {
         "module": "client",
         "kind": "rva",
-        "value": "0x1f72380"
+        "value": "0x1f78bd0"
       },
       "MINIMAP_CALLERS": {
         "module": "client",
         "kind": "rvas",
         "value": [
-          "0x1f58ee0",
-          "0x1f58f88",
-          "0x1f595e4"
+          "0x1f5f730",
+          "0x1f5f7d8",
+          "0x1f5fe34"
         ]
       },
       "MINIMAP_VTABLE": {
         "module": "client",
         "kind": "rva",
-        "value": "0x2e66810"
+        "value": "0x2e70a80"
       },
       "MINIMAP_ICON_TYPE": {
         "module": "client",
@@ -364,13 +364,13 @@
       "MINIMAP_UPDATE_PREFIX": {
         "module": "client",
         "kind": "bytes",
-        "value": "488bc45553564154415541564157488d68a84881ec20010000448b05d0c73102",
+        "value": "488bc45553564154415541564157488d68a84881ec20010000448b05a0333202",
         "at": "MINIMAP_UPDATE"
       },
       "MINIMAP_RANGE_READ": {
         "module": "client",
         "kind": "rva",
-        "value": "0x1f725f3"
+        "value": "0x1f78e43"
       },
       "MINIMAP_RANGE_READ_BYTES": {
         "module": "client",
@@ -383,24 +383,24 @@
         "kind": "spans",
         "value": [
           {
-            "rva": "0x1f72380",
+            "rva": "0x1f78bd0",
             "size": 6420,
-            "sha256": "5af53d2db79a5b67eb721dda990ad4d6bb9464b6018630a8503dd63621a8326a"
+            "sha256": "f1d4a026d91da72270ff969f9d103d91e06932f89a2bb1edd355fc4f63fad190"
           },
           {
-            "rva": "0x1f5c240",
+            "rva": "0x1f62a90",
             "size": 6381,
-            "sha256": "fd57c23b30b3c414e4810c94689cfad9fca252d6de18257a6c02a1e822661a55"
+            "sha256": "42b838ade5520eba20aefd0e816ccf12eb68395af5f7d7c3d1dae0f259cec0ad"
           },
           {
-            "rva": "0x1f58e50",
+            "rva": "0x1f5f6a0",
             "size": 312,
-            "sha256": "89a85c01ba10840c5e6c6cab5527d4c05cf3c6057116baca8da559f472f66b05"
+            "sha256": "055d2a802c7257d37c9e62f1da274db4388b69d399445a77c2552d5e5e6484d0"
           },
           {
-            "rva": "0x1f59530",
+            "rva": "0x1f5fd80",
             "size": 227,
-            "sha256": "fe51eddfc639a6eb41c06996253de999249ff9aeb61e292a8e29e67fd3af9810"
+            "sha256": "24e882e200cccaf62d7a2ee78346aa4a23b6582a23d834e8d22d5c856600eb3f"
           }
         ]
       }
@@ -415,34 +415,34 @@
         "kind": "spans",
         "value": [
           {
-            "rva": "0x9ee20",
+            "rva": "0x9f260",
             "size": 3430,
-            "sha256": "c58aa486aee22c8ac19777b511b0db41b73854c1025a7bdfd3acc68aa718cb81"
+            "sha256": "e48aa5627c81dd2c872d170d9476e264148c9639931b2333d29b2b9e64a18cef"
           },
           {
-            "rva": "0xa06f0",
+            "rva": "0xa0b30",
             "size": 166,
-            "sha256": "b2c9532d3c831a8573845e3b8197e1c2ac43b46eb49d73b77508c6317cb67219"
+            "sha256": "828dbe27e75930e2f902aaab59b36758a26d2840964a525f6bcd08556445d989"
           },
           {
-            "rva": "0x263110",
+            "rva": "0x2636f0",
             "size": 115,
-            "sha256": "5d8deb068e04c0ab3c372b6acc29b23ce08045d60440487fac22c2ed58c1fb52"
+            "sha256": "6d4e5b540e87966dacc786f95b6bb35817fc0197fbffbb79ab25e5bb4258fcb2"
           },
           {
-            "rva": "0x260c770",
+            "rva": "0x2612fc0",
             "size": 129,
-            "sha256": "88fa5e0e2cd894025ed5ee054276f466d618a01db209a55ee0d373292256d508"
+            "sha256": "4552a2078fccd6842db1c6a6b47f8a759165d9135f5e2bc3d81c1eb35b031620"
           },
           {
-            "rva": "0x286770",
+            "rva": "0x286d50",
             "size": 10,
             "sha256": "05bc3e128bef3737806443acfded9929479a2329b03ac7b2410268030aba9f7d"
           },
           {
-            "rva": "0x6c5763",
+            "rva": "0x6c7483",
             "size": 11,
-            "sha256": "45752183973c6ab963107b4062f9eac117a95bf13552311acdec38ce7edb5519"
+            "sha256": "4312939fc1c308a99dc415f44cb00d3497fbcf7a32fc3e661e16b21020fad64c"
           }
         ]
       },
@@ -461,23 +461,23 @@
         "module": "client",
         "kind": "rva_map",
         "value": {
-          "pivot_x_offset": "0x3a59bd0",
-          "pivot_y_offset": "0x3a59be0",
-          "pivot_z_offset": "0x3a59bf0",
-          "pivot_x_offset_crouching": "0x3a59c00",
-          "pivot_y_offset_crouching": "0x3a59c10",
-          "pivot_z_offset_crouching": "0x3a59c20",
-          "x_offset": "0x3a59c30",
-          "y_offset": "0x3a59c40",
-          "z_offset": "0x3a59c50",
-          "x_worst_case_offset": "0x3a59c60",
-          "y_worst_case_offset": "0x3a59c70",
-          "z_worst_case_offset": "0x3a59c80",
-          "ads_x_offset": "0x3a59c90",
-          "ads_y_offset": "0x3a59ca0",
-          "ads_z_offset": "0x3a59cb0",
-          "fov": "0x3a59cc0",
-          "ads_fov": "0x3a59cd0"
+          "pivot_x_offset": "0x3a64b60",
+          "pivot_y_offset": "0x3a64b70",
+          "pivot_z_offset": "0x3a64b80",
+          "pivot_x_offset_crouching": "0x3a64b90",
+          "pivot_y_offset_crouching": "0x3a64ba0",
+          "pivot_z_offset_crouching": "0x3a64bb0",
+          "x_offset": "0x3a64bc0",
+          "y_offset": "0x3a64bd0",
+          "z_offset": "0x3a64be0",
+          "x_worst_case_offset": "0x3a64bf0",
+          "y_worst_case_offset": "0x3a64c00",
+          "z_worst_case_offset": "0x3a64c10",
+          "ads_x_offset": "0x3a64c20",
+          "ads_y_offset": "0x3a64c30",
+          "ads_z_offset": "0x3a64c40",
+          "fov": "0x3a64c50",
+          "ads_fov": "0x3a64c60"
         }
       },
       "OWN_HEALTH_SPANS": {
@@ -485,36 +485,36 @@
         "kind": "spans",
         "value": [
           {
-            "rva": "0x1d9d20",
+            "rva": "0x1da2b0",
             "size": 174,
-            "sha256": "2ee8c8ba9d69f9d54952760aa107e6cc3b7255fd5dd326e5f193b49a4830fd85"
+            "sha256": "31ec278ca356ca66d5923d25133fa5dfd9a1e9949c1d779a27185a7013a39c68"
           },
           {
-            "rva": "0x1d1d8c0",
+            "rva": "0x1d23e90",
             "size": 803,
-            "sha256": "57b78c86efadb6230467d9f4a17d19fd7ff6fd3d9114efa570dc1288c1f4d41b"
+            "sha256": "766bf16e9c7f1802f64dcb34705f1ea2050a288cc4f9dc4e25fae7cc3fe5e7d0"
           },
           {
-            "rva": "0x1cfe360",
+            "rva": "0x1d04930",
             "size": 47,
-            "sha256": "247154e88e3e37a0d9ec683332b3c9909659263295a9d159bbdb93938bd371c0"
+            "sha256": "4dbebe88e935f5ba18a7d160d03a820688d17ec435747b077f1b20050c040fb0"
           }
         ]
       },
       "ENABLED_REF": {
         "kind": "rva",
         "module": "client",
-        "value": "0x3a59bc0"
+        "value": "0x3a64b50"
       },
       "FOLLOW_AIM_REF": {
         "kind": "rva",
         "module": "client",
-        "value": "0x3a59910"
+        "value": "0x3a648a0"
       },
       "OWN_HEALTH_REF": {
         "kind": "rva",
         "module": "client",
-        "value": "0x40e9ff8"
+        "value": "0x40f7408"
       },
       "CLIENT_IMAGE_SIZE": {
         "kind": "module_size",
@@ -556,32 +556,32 @@
         "kind": "spans",
         "value": [
           {
-            "rva": "0x18354e0",
+            "rva": "0x183bb10",
             "size": 121,
-            "sha256": "1d526248af2f210320af93eabe0b52b1d7d90628169c832cda8b2b330b8cf064"
+            "sha256": "b4a5dd826eb96c2768946d6caaf8cb4d3dd4d041e866c70c77ba3a2dc13f3132"
           },
           {
-            "rva": "0x914090",
+            "rva": "0x91a230",
             "size": 5,
             "sha256": "ec570840fc39861c9310b17d397eca0b61da5d806b79edd4c04f18586aaf6fe2"
           },
           {
-            "rva": "0x9140a0",
+            "rva": "0x91a240",
             "size": 92,
-            "sha256": "9710812af3846d6ab87d92daab8e94a9d0280bb48fa06ed5cf56c87753dda623"
+            "sha256": "62602e469f1218d8be103ea969166cbbc54d47430cffc426aa9f76185d81014b"
           },
           {
-            "rva": "0x8e4cb0",
+            "rva": "0x8eae50",
             "size": 193,
-            "sha256": "45c75ef40f67e16d7baf5af0ead3b50ee3236187418f1d19a932525b30a5142a"
+            "sha256": "53743f6ec8e122ebcb7a2b7e49575482e4eb5f203ff84f4427cd4851d032f3c7"
           },
           {
-            "rva": "0x8c4850",
+            "rva": "0x8ca9f0",
             "size": 17,
             "sha256": "f01ab0e29ffd2376f18134f0302fa70d76027db664593ba5faaa636d45982a1e"
           },
           {
-            "rva": "0x8c4870",
+            "rva": "0x8caa10",
             "size": 17,
             "sha256": "bae583882071a1886725f72a7c53f8f3a4cdaaf4a6c36108087cdaf0a1afb5b0"
           }
@@ -592,114 +592,114 @@
         "kind": "spans",
         "value": [
           {
-            "rva": "0xa24ed0",
+            "rva": "0xa2b070",
             "size": 33,
-            "sha256": "e028a67fdcc451746b3d60a6306ef07670b0198aba379fe91f18233c903a6d1d"
+            "sha256": "791d6ae2efa57164c806bb25cbcf17336041dfc3f3cd03e229ab9f39958e7c52"
           },
           {
-            "rva": "0x18354c0",
+            "rva": "0x183baf0",
             "size": 23,
-            "sha256": "c04e3648b7f042b6762bc32f2d8d8a468836f1e30671b6bb1c92bf5b8fc672e8"
+            "sha256": "b4e03d5400312cde9226543f19c2c85a66e64d7cba5145729e510e1b500aafa1"
           },
           {
-            "rva": "0x630a80",
+            "rva": "0x632790",
             "size": 252,
-            "sha256": "6dfd03d95ac8e6a555d28f6361f9d49012e54b0121414e326c21dfeedd8ef2be"
+            "sha256": "dd310836b84be105c993c5b17c2c3d5615d9c68014a3807952f909e9af895be8"
           },
           {
-            "rva": "0x8c4850",
+            "rva": "0x8ca9f0",
             "size": 17,
             "sha256": "f01ab0e29ffd2376f18134f0302fa70d76027db664593ba5faaa636d45982a1e"
           },
           {
-            "rva": "0x8c4870",
+            "rva": "0x8caa10",
             "size": 17,
             "sha256": "bae583882071a1886725f72a7c53f8f3a4cdaaf4a6c36108087cdaf0a1afb5b0"
           },
           {
-            "rva": "0x9553c0",
+            "rva": "0x95b560",
             "size": 137,
-            "sha256": "b0f6ed291a1c541c2c3ec5be3842abb231c0c1dd994a6684701d0a8f5491701b"
+            "sha256": "93c8a2cfc6e90800c6cbd4ea2e5da21ad901462ee310369a32135795ae597b72"
           },
           {
-            "rva": "0x1d6f590",
+            "rva": "0x1d75b60",
             "size": 297,
-            "sha256": "fde7751b6f7b3cc490a18eaa367ae6c42e92bb9ae7b55708696cddfea75ccd77"
+            "sha256": "2b273eeb4fddac5ab2b493e144ed9e6a6a01d70e6924fc70545704edd88baab8"
           },
           {
-            "rva": "0x1d6fbe0",
+            "rva": "0x1d761b0",
             "size": 65,
             "sha256": "df410f2d99b103f8361eed5acaa5be48b48d8794bc7602a507e1b03efd0eee28"
           },
           {
-            "rva": "0x8c3440",
+            "rva": "0x8c95e0",
             "size": 55,
-            "sha256": "34321f8c617ebdcd25e384dd8c33f4abf49a3f002b337f64fd567b4b7f961821"
+            "sha256": "ca7269cf100b7849fbb21ad129dfe1f7768900afc1d308c74102de016d3cd65e"
           },
           {
-            "rva": "0x557a70",
+            "rva": "0x559780",
             "size": 5,
             "sha256": "e6cd336783acd3d013ec3f5c32746e98823b46386f6d0f54fb5d6824240ff264"
           },
           {
-            "rva": "0x7cae40",
+            "rva": "0x7cd660",
             "size": 3,
             "sha256": "e18aacce29affcdddaa5f641ac1ec12552e0fe9d066e6408941b1792818b8619"
           },
           {
-            "rva": "0x17802b6",
+            "rva": "0x17868b6",
             "size": 3,
             "sha256": "e18aacce29affcdddaa5f641ac1ec12552e0fe9d066e6408941b1792818b8619"
           },
           {
-            "rva": "0x5e4960",
+            "rva": "0x5e6670",
             "size": 3,
             "sha256": "e18aacce29affcdddaa5f641ac1ec12552e0fe9d066e6408941b1792818b8619"
           },
           {
-            "rva": "0x63edc0",
+            "rva": "0x640ad0",
             "size": 3,
             "sha256": "01cb47d078b4841b8408ec4fe278efa83115c6f6e101972987507d2b2b57dcf0"
           },
           {
-            "rva": "0x9023e0",
+            "rva": "0x908580",
             "size": 381,
-            "sha256": "2e015fed297136ddeff2e7c8f1740059afff3d132b9433112e73f9f1a43986ff"
+            "sha256": "886c0584e68a5dfa8f6d9d3f441e33a49f2b4796ac6291ac6e9bb336507a6cbc"
           }
         ]
       },
       "CONTROLLER_VTABLE": {
         "module": "client",
         "kind": "rva",
-        "value": "0x2952a90"
+        "value": "0x295bc80"
       },
       "OBSERVER_PAWN_VTABLE": {
         "module": "client",
         "kind": "rva",
-        "value": "0x28cfd80"
+        "value": "0x28d7b18"
       },
       "PLAYER_PAWN_VTABLE": {
         "module": "client",
         "kind": "rva",
-        "value": "0x28dc9c0"
+        "value": "0x28e47c0"
       },
       "FAMILIAR_CLONE_PAWN_VTABLE": {
         "module": "client",
         "kind": "rva",
-        "value": "0x2afc0e8"
+        "value": "0x2b05710"
       },
       "SERVICES_VTABLES": {
         "module": "client",
         "kind": "rvas",
         "value": [
-          "0x29548a0",
-          "0x2d63478"
+          "0x295daa0",
+          "0x2d6cf78"
         ]
       },
       "CONTROLLER_FINAL_VTABLE": {
         "module": "client",
         "kind": "rva",
-        "value": "0x2952a60"
+        "value": "0x295bc50"
       },
       "OBSERVER_SERVICES_OFFSET": {
         "module": "client",
@@ -709,42 +709,42 @@
       "ENTITY_LIST": {
         "kind": "rva",
         "module": "client",
-        "value": "0x37c2828"
+        "value": "0x37cd338"
       },
       "CONTROLLER": {
         "kind": "rva",
         "module": "client",
-        "value": "0x4082968"
+        "value": "0x408fd38"
       },
       "OBSERVER_PREDICATE": {
         "kind": "rva",
         "module": "client",
-        "value": "0x424930"
+        "value": "0x4262e0"
       },
       "GET_OBSERVER_MODE": {
         "kind": "rva",
         "module": "client",
-        "value": "0x914090"
+        "value": "0x91a230"
       },
       "GET_OBSERVER_TARGET": {
         "kind": "rva",
         "module": "client",
-        "value": "0x9140a0"
+        "value": "0x91a240"
       },
       "PLAYER_PREDICATE": {
         "kind": "rva",
         "module": "client",
-        "value": "0x180ec40"
+        "value": "0x1815250"
       },
       "PLAYER_DATA_PREDICATE": {
         "kind": "rva",
         "module": "client",
-        "value": "0x424ef0"
+        "value": "0x4268a0"
       },
       "CONTROLLER_PREDICATE": {
         "kind": "rva",
         "module": "client",
-        "value": "0x7cae40"
+        "value": "0x7cd660"
       },
       "IDENTITY_STRIDE": {
         "kind": "offset",
@@ -804,7 +804,7 @@
       "PLAYER_DATA_PREDICATE_SLOT": {
         "kind": "offset",
         "module": "client",
-        "value": "0xad8"
+        "value": "0xae0"
       },
       "PAWN_CONTROLLER": {
         "kind": "offset",
@@ -834,17 +834,17 @@
       "INITIALIZER": {
         "kind": "rva",
         "module": "client",
-        "value": "0x2255ce0"
+        "value": "0x225c4d0"
       },
       "ENTITY_VTABLE": {
         "kind": "rva",
         "module": "client",
-        "value": "0x2d51e30"
+        "value": "0x2d5b920"
       },
       "ENTITY_GLOBAL": {
         "kind": "rva",
         "module": "client",
-        "value": "0x42099e8"
+        "value": "0x4216e08"
       },
       "INITIALIZER_BYTES": {
         "kind": "bytes",
@@ -859,20 +859,20 @@
     "C_BasePlayerPawn.m_pObserverServices": {
       "module": "client",
       "offset": "0xe98",
-      "record_rva": "0x3551850",
+      "record_rva": "0x355be30",
       "getters": [
         {
-          "rva": "0x8c4850",
+          "rva": "0x8ca9f0",
           "slot": "0xf0",
           "bytes": "488b89980e0000488b0148ffa0f0000000"
         },
         {
-          "rva": "0x8c4870",
+          "rva": "0x8caa10",
           "slot": "0x100",
           "bytes": "488b89980e0000488b0148ffa000010000"
         }
       ],
-      "evidence": "6947 unique named m_pObserverServices record (0x3551850) and both unchanged typed getters (0x8c4850/0x8c4870) independently retain 0xe98."
+      "evidence": "6965 unique named m_pObserverServices record (0x355be30) and both unchanged typed getters (0x8ca9f0/0x8caa10) independently retain 0xe98."
     }
   },
   "attach_fields": [
@@ -1819,6 +1819,699 @@
           "rva": "0x65c850",
           "t": 9,
           "p": "a:32c93c 11:0b0029 27:950129 3a:22003e"
+        }
+      ]
+    },
+    {
+      "build": "6950",
+      "profile": "deadlock-2026-12-23-6950-complete.json",
+      "values": {
+        "image_size": "0x4658000",
+        "rig": "0x3a5c090",
+        "manager": "0x3a5a660",
+        "manager_table": "0x28ee670",
+        "camera_table": "0x28f5ff8",
+        "controller_table": "0x2954880",
+        "entity_list": "0x37c48a8",
+        "observer_table": "0x28d1b80",
+        "services_table": "0x2956690",
+        "pawn_table": "0x28de7c0",
+        "observer_services_offset": "0xe98",
+        "controller": "0x4084dd8",
+        "observer_base": "0x2d65288",
+        "composition": "0x69dc10",
+        "blend": "0x6b4b20",
+        "blend_caller": "0x69de3c",
+        "local_player_table": "0x28de7c0"
+      },
+      "schema_field": "C_BasePlayerPawn.m_pObserverServices",
+      "evidence": "6950 reviewed complete/scoped Follow composition, blend, helper, manager and named registration consumers. Named RTTI/global mappings and unchanged typed observer-services getters agree.",
+      "spans": [
+        {
+          "rva": "0x69dc10",
+          "t": 1,
+          "p": "72:8acfbe 7f:6debbe b9:e3644b c2:2e1a0c 101:c31a0c 10c:f0df3b 111:8b8ebe 124:58e0ce 148:74c3 167:55c3 174:10fa0a 17e:0efa0a 194:80f90a 1ba:62f90a 1fb:c1c2 20e:aec2 228:e46c 276:966c 2ea:421aa3 2f6:c65b3d 311:4b7d 31d:7fe23b 341:2bdcd7 3dd:5fc7 3f9:a3e13b 40e:5edbd7 43b:61e13b 446:26dbd7 482:27 48e:0e614b 4a4:20170c 4b7:95160c 4c6:b6dcce 522:ea69 566:b6bd25 57d:ff5b2b 58c:80c52a 59d:27160c 5b1:cbdbce 601:e7140c 614:f868"
+        },
+        {
+          "rva": "0x6aa0d0",
+          "t": 2,
+          "p": "1e:a61f3b 3a:d2e22d 46:17a2 57:15c337 68:64c918 8c:401f3b 91:4bcabd 98:441f3b a3:39cabd aa:421f3b b5:27cabd bc:481f3b d5:3f1f3b e6:3e1f3b 114:401f3b 120:241f3b 12c:081f3b 143:411f3b 14f:251f3b 15b:091f3b 172:521f3b 18f:45a611 24b:81c926 265:475a4a 2a1:bbbe2b 2d1:ab94 309:c30f 339:930f 377:750f 37e:b6183b 394:e893 3e7:c5530b 445:eb510b 45f:d1510b 479:d3a5 488:c4b0 49e:9e98 4b1:9bb0"
+        },
+        {
+          "rva": "0x69e280",
+          "t": 3,
+          "p": "49:d38719 71:db7a22 80:9c8719 bf:8d7a22 c8:b8130c e9:6b140c f5:e7130c 103:09dace 115:ffe13a 122:0ae6f3 13f:8df8c2 157:fd130c 163:79130c 16e:9ed9ce 19d:dfd83b 1c1:6b87be 1f4:a866"
+        },
+        {
+          "rva": "0x6b4b20",
+          "t": 0,
+          "p": "1f:558c09 3a:ca8b09 53:298c09 6a:76ab0a 78:948b09 8d:9f21 95:df8b09 a0:dc8b09 b5:4f8b09 be:4e8b09 e2:4a21 ea:8a8b09 f5:878b09 10c:f88a09 116:f68a09 141:8b24 1b4:d8f8cc 1c6:c6f8cc 1d6:b6f8cc 1e9:e33ebb 1fb:3174bb 20b:8174bb"
+        },
+        {
+          "rva": "0x6b6d50",
+          "t": 4,
+          "p": "21:db53bb"
+        },
+        {
+          "rva": "0x6970f0",
+          "t": 5,
+          "p": "21:9b50bd"
+        },
+        {
+          "rva": "0x6a8a30",
+          "t": 6,
+          "p": "13:214d0a 22:7a323b 28:144d0a 41:234d0a 4d:1f4d0a 60:1ce1bd 72:da73 84:c873 8b:c1333b 90:ece0bd 97:a5333b 9f:dde0bd a6:86333b ae:cee0bd c0:8c73 c7:05323b cc:b0e0bd 102:72bd11 197:b5714a 1a1:ab714a 1aa:ba4b0a 1d4:a0bc11 254:f855 260:14bc11 2ef:5d45 2fb:79bb11 36f:0d42 3e7:c540"
+        },
+        {
+          "rva": "0x6c5400",
+          "t": 7,
+          "p": "f:15f3 7c:28f40f f7:a51517 11b:811517 140:1c8a30 14a:42e513 159:33e513 164:14f3 169:2bcf05 1a6:36a109 1b2:3a 1c4:b8d3 1d6:a6d3 1e8:94d3 1ef:756a39 201:0bd7fd 20d:ffd6fd 219:f3d6fd 227:7ddf05 294:78ddb9 29b:f972a0 2a7:0515bc 2bf:9d10 2c7:5d8008 2d5:8008 2de:8008 2f0:3c8008 31b:1133 328:149f 333:d93e 33b:c13d 358:149fbc 370:ac42 378:14"
+        },
+        {
+          "rva": "0x6653c0",
+          "t": 8,
+          "p": "16:86523f 1d:70 23:09bcc2 30:e4523f 3e:0e65a6 81:93523f 86:7e4cff 8c:87523f 97:7589 9e:ee1006 a3:5d50ff aa:6a523f af:e94bff"
+        },
+        {
+          "rva": "0x65ddd0",
+          "t": 9,
+          "p": "a:72c93c 11:8b0829 27:150a29 3a:62003e"
+        }
+      ]
+    },
+    {
+      "build": "6953",
+      "profile": "deadlock-2026-12-23-6953-complete.json",
+      "values": {
+        "image_size": "0x4659000",
+        "rig": "0x3a5d0b0",
+        "manager": "0x3a5b680",
+        "manager_table": "0x28ef680",
+        "camera_table": "0x28f7008",
+        "controller_table": "0x2955890",
+        "entity_list": "0x37c58a8",
+        "observer_table": "0x28d2b90",
+        "services_table": "0x29576a0",
+        "pawn_table": "0x28df7d0",
+        "observer_services_offset": "0xe98",
+        "controller": "0x4085df8",
+        "observer_base": "0x2d66298",
+        "composition": "0x69e070",
+        "blend": "0x6b4f80",
+        "blend_caller": "0x69e29c",
+        "local_player_table": "0x28df7d0"
+      },
+      "schema_field": "C_BasePlayerPawn.m_pObserverServices",
+      "evidence": "6953 reviewed complete/scoped Follow composition, blend, helper, manager and named registration consumers. Named RTTI/global mappings and unchanged typed observer-services getters agree.",
+      "spans": [
+        {
+          "rva": "0x69e070",
+          "t": 1,
+          "p": "72:2acbbe 7f:0de7be b9:e3644b c2:ce250c 101:63260c 10c:b0eb3b 111:2b8abe 124:58e0ce 148:74c3 167:55c3 175:050b 17f:050b 194:20050b 1ba:02050b 1fb:c1c2 20e:aec2 228:e46c 276:966c 2ea:e225a3 2f6:c65b3d 311:4b7d 31d:3fee3b 341:2bdcd7 3dd:5fc7 3f9:63ed3b 40e:5edbd7 43b:21ed3b 446:26dbd7 482:27 48e:0e614b 4a4:c0220c 4b7:35220c 4c6:b6dcce 522:ea69 566:66c925 57d:ff5b2b 58c:80c52a 59d:c7210c 5b1:cbdbce 601:87200c 614:f868"
+        },
+        {
+          "rva": "0x6aa530",
+          "t": 2,
+          "p": "1e:662b3b 3a:d2e22d 45:9723a2 57:15c337 68:64c918 8c:002b3b 91:ebc5bd 98:042b3b a3:d9c5bd aa:022b3b b5:c7c5bd bc:082b3b d5:ff2a3b e6:fe2a3b 114:002b3b 120:e42a3b 12c:c82a3b 143:012b3b 14f:e52a3b 15b:c92a3b 172:122b3b 18f:e5b111 24b:81c926 265:475a4a 2a1:bbbe2b 2d1:ab94 309:c30f 339:930f 377:750f 37e:76243b 394:e893 3e7:655f0b 445:8b5d0b 45f:715d0b 479:d3a5 488:c4b0 49e:9e98 4b1:9bb0"
+        },
+        {
+          "rva": "0x69e6e0",
+          "t": 3,
+          "p": "49:d38719 71:db7a22 80:9c8719 bf:8d7a22 c8:581f0c e9:0b200c f5:871f0c 103:09dace 115:bfed3a 122:0ae6f3 13f:2df4c2 157:9d1f0c 163:191f0c 16e:9ed9ce 19d:9fe43b 1c1:0b83be 1f4:a866"
+        },
+        {
+          "rva": "0x6b4f80",
+          "t": 0,
+          "p": "1f:f59709 3a:6a9709 53:c99709 6a:16b70a 78:349709 8d:9f21 95:7f9709 a0:7c9709 b5:ef9609 be:ee9609 e2:4a21 ea:2a9709 f5:279709 10c:989609 116:969609 141:8b24 1b4:d8f8cc 1c6:c6f8cc 1d6:b6f8cc 1e9:833abb 1fb:d16fbb 20b:21 20d:bb"
+        },
+        {
+          "rva": "0x6b71b0",
+          "t": 4,
+          "p": "21:7b4fbb"
+        },
+        {
+          "rva": "0x697550",
+          "t": 5,
+          "p": "21:3b4cbd"
+        },
+        {
+          "rva": "0x6a8e90",
+          "t": 6,
+          "p": "14:580a 22:3a3e3b 29:580a 41:c3580a 4d:bf580a 60:bcdcbd 72:da73 84:c873 8b:813f3b 90:8cdcbd 97:653f3b 9f:7ddcbd a6:463f3b ae:6edcbd c0:8c73 c7:c53d3b cc:50dcbd 102:12c911 197:b5714a 1a1:ab714a 1aa:5a570a 1d4:40c811 254:f855 260:b4c711 2ef:5d45 2fb:19c711 36f:0d42 3e7:c540"
+        },
+        {
+          "rva": "0x6c5860",
+          "t": 7,
+          "p": "e:1e21f3 7c:c8ff0f f7:a51517 11b:811517 140:1c8a30 14a:42e513 159:33e513 163:c91ff3 169:cbda05 1a6:d6ac09 1b2:3a 1c4:b8d3 1d6:a6d3 1e8:94d3 1ef:357639 201:0bd7fd 20d:ffd6fd 219:f3d6fd 227:1deb05 294:18d9b9 29b:997ea0 2a7:a510bc 2bf:9d10 2c7:fd8b08 2d4:608c08 2dd:5f8c08 2f0:dc8b08 31b:1133 328:149f 333:d93e 33b:c13d 358:b4aabc 370:ac42 378:14"
+        },
+        {
+          "rva": "0x665820",
+          "t": 8,
+          "p": "16:465e3f 1d:70 23:a9c7c2 30:a45e3f 3e:ae70a6 81:535e3f 86:7e4cff 8c:475e3f 97:7589 9e:ee1006 a3:5d50ff aa:2a5e3f af:e94bff"
+        },
+        {
+          "rva": "0x65e230",
+          "t": 9,
+          "p": "a:72c93c 11:3b1429 27:c51529 3a:62003e"
+        }
+      ]
+    },
+    {
+      "build": "6954",
+      "profile": "deadlock-2026-12-23-6954-complete.json",
+      "values": {
+        "image_size": "0x4659000",
+        "rig": "0x3a5d030",
+        "manager": "0x3a5b600",
+        "manager_table": "0x28ef660",
+        "camera_table": "0x28f6fe8",
+        "controller_table": "0x2955870",
+        "entity_list": "0x37c5828",
+        "observer_table": "0x28d2b70",
+        "services_table": "0x2957680",
+        "pawn_table": "0x28df7b0",
+        "observer_services_offset": "0xe98",
+        "controller": "0x4085d78",
+        "observer_base": "0x2d66268",
+        "composition": "0x69e050",
+        "blend": "0x6b4f60",
+        "blend_caller": "0x69e27c",
+        "local_player_table": "0x28df7b0"
+      },
+      "schema_field": "C_BasePlayerPawn.m_pObserverServices",
+      "evidence": "6954 reviewed complete/scoped Follow composition, blend, helper, manager and named registration consumers. Named RTTI/global mappings and unchanged typed observer-services getters agree.",
+      "spans": [
+        {
+          "rva": "0x69e050",
+          "t": 1,
+          "p": "72:4acbbe 7f:2de7be b9:e3644b c2:ee250c 101:83260c 10c:50eb3b 111:4b8abe 124:c8e1ce 148:74c3 167:55c3 174:d0050b 17e:ce050b 194:40050b 1ba:22050b 1fb:c1c2 20e:aec2 228:e46c 276:966c 2ea:8225a3 2f6:365d3d 311:4b7d 31d:dfed3b 341:9bddd7 3dd:5fc7 3f9:03ed3b 40e:cedcd7 43b:c1ec3b 446:96dcd7 482:27 48e:0e614b 4a4:e0220c 4b7:55220c 4c6:26dece 522:ea69 566:66c925 57d:ff5b2b 58c:80c52a 59d:e7210c 5b1:3bddce 601:a7200c 614:f868"
+        },
+        {
+          "rva": "0x6aa510",
+          "t": 2,
+          "p": "1e:062b3b 3a:42e42d 45:3723a2 57:15c337 68:d4ca18 8c:a02a3b 91:0bc6bd 98:a42a3b a3:f9c5bd aa:a22a3b b5:e7c5bd bc:a82a3b d5:9f2a3b e6:9e2a3b 114:a02a3b 120:842a3b 12c:682a3b 143:a12a3b 14f:852a3b 15b:692a3b 172:b22a3b 18f:85b111 24b:81c926 265:475a4a 2a1:2bc02b 2d1:ab94 309:c30f 339:930f 377:750f 37f:243b 394:e893 3e7:855f0b 445:ab5d0b 45f:915d0b 479:d3a5 488:c4b0 49e:9e98 4b1:9bb0"
+        },
+        {
+          "rva": "0x69e6c0",
+          "t": 3,
+          "p": "49:438919 71:db7a22 80:0c8919 bf:8d7a22 c8:781f0c e9:2b200c f5:a71f0c 103:79dbce 115:5fed3a 122:0ae6f3 13f:4df4c2 157:bd1f0c 163:391f0c 16e:0edbce 19d:3fe43b 1c1:2b83be 1f4:a866"
+        },
+        {
+          "rva": "0x6b4f60",
+          "t": 0,
+          "p": "1f:159809 3a:8a9709 53:e99709 6a:36b70a 78:549709 8d:9f21 95:9f9709 a0:9c9709 b5:0f9709 be:0e9709 e2:4a21 ea:4a9709 f5:479709 10c:b89609 116:b69609 141:8b24 1b4:48facc 1c6:36facc 1d6:26facc 1e9:a33abb 1fb:f16fbb 20b:41 20d:bb"
+        },
+        {
+          "rva": "0x6b7190",
+          "t": 4,
+          "p": "21:9b4fbb"
+        },
+        {
+          "rva": "0x697530",
+          "t": 5,
+          "p": "21:5b4cbd"
+        },
+        {
+          "rva": "0x6a8e70",
+          "t": 6,
+          "p": "13:e1580a 22:da3d3b 28:d4580a 41:e3580a 4d:df580a 60:dcdcbd 72:da73 84:c873 8b:213f3b 90:acdcbd 97:053f3b 9f:9ddcbd a6:e63e3b ae:8edcbd c0:8c73 c7:653d3b cc:70dcbd 102:b2c811 197:b5714a 1a1:ab714a 1aa:7a570a 1d4:e0c711 254:f855 260:54c711 2ef:5d45 2fb:b9c611 36f:0d42 3e7:c540"
+        },
+        {
+          "rva": "0x6c5840",
+          "t": 7,
+          "p": "e:be20f3 7c:68ff0f f7:151717 11b:f11617 140:8c8b30 14a:b2e613 159:a3e613 163:691ff3 169:ebda05 1a6:f6ac09 1b2:3a 1c4:b8d3 1d6:a6d3 1e8:94d3 1ef:d57539 201:0bd7fd 20d:ffd6fd 219:f3d6fd 227:3deb05 294:38d9b9 29c:7ea0 2a7:c510bc 2bf:9d10 2c7:1d8c08 2d4:808c08 2dd:7f8c08 2f0:fc8b08 31b:1133 328:149f 333:d93e 33b:c13d 358:54aabc 370:ac42 378:14"
+        },
+        {
+          "rva": "0x665800",
+          "t": 8,
+          "p": "16:e65d3f 1d:70 23:49c7c2 30:445e3f 3e:4e70a6 81:f35d3f 86:ee4dff 8c:e75d3f 97:7589 9e:5e1206 a3:cd51ff aa:ca5d3f af:594dff"
+        },
+        {
+          "rva": "0x65e210",
+          "t": 9,
+          "p": "a:e2ca3c 11:3b1429 27:c51529 3a:d2013e"
+        }
+      ]
+    },
+    {
+      "build": "6956",
+      "profile": "deadlock-2026-12-24-6956-complete.json",
+      "values": {
+        "image_size": "0x4659000",
+        "rig": "0x3a5d030",
+        "manager": "0x3a5b600",
+        "manager_table": "0x28ef660",
+        "camera_table": "0x28f7008",
+        "controller_table": "0x29558c8",
+        "entity_list": "0x37c5828",
+        "observer_table": "0x28d2b60",
+        "services_table": "0x29576d0",
+        "pawn_table": "0x28df7b0",
+        "observer_services_offset": "0xe98",
+        "controller": "0x4085d68",
+        "observer_base": "0x2d665f8",
+        "composition": "0x69e0e0",
+        "blend": "0x6b4ff0",
+        "blend_caller": "0x69e30c",
+        "local_player_table": "0x28df7b0"
+      },
+      "schema_field": "C_BasePlayerPawn.m_pObserverServices",
+      "evidence": "6956 reviewed complete/scoped Follow composition, blend, helper, manager and named registration consumers. Named RTTI/global mappings and unchanged typed observer-services getters agree.",
+      "spans": [
+        {
+          "rva": "0x69e0e0",
+          "t": 1,
+          "p": "72:bacabe 7f:9de6be b9:13654b c2:5e250c 101:f3250c 10c:c0ea3b 111:bb89be 124:b8e7ce 148:74c3 167:55c3 174:40050b 17e:3e050b 194:b0040b 1ba:92040b 1fb:c1c2 20e:aec2 228:e46c 276:966c 2ea:0225a3 2f6:26603d 311:4b7d 31d:4fed3b 341:cbddd7 3dd:5fc7 3f9:73ec3b 40e:fedcd7 43b:31ec3b 446:c6dcd7 482:27 48e:3e614b 4a4:50220c 4b7:c5210c 4c6:16e4ce 522:ea69 566:f6c825 57d:2f5c2b 58c:b0c52a 59d:57210c 5b1:2be3ce 601:17200c 614:f868"
+        },
+        {
+          "rva": "0x6aa5a0",
+          "t": 2,
+          "p": "1e:762a3b 3a:32e72d 45:a722a2 57:45c337 68:c4cd18 8c:102a3b 91:7bc5bd 98:142a3b a3:69c5bd aa:122a3b b5:57c5bd bc:182a3b d5:0f2a3b e6:0e2a3b 114:102a3b 120:f4293b 12c:d8293b 143:112a3b 14f:f5293b 15b:d9293b 172:222a3b 18f:f5b011 24b:a1c926 265:775a4a 2a1:1bc32b 2d1:ab94 309:c30f 339:930f 377:750f 37e:86233b 394:e893 3e7:f55e0b 445:1b5d0b 45f:015d0b 479:d3a5 488:c4b0 49e:9e98 4b1:9bb0"
+        },
+        {
+          "rva": "0x69e750",
+          "t": 3,
+          "p": "49:338c19 71:fb7a22 80:fc8b19 bf:ad7a22 c8:e81e0c e9:9b1f0c f5:171f0c 103:69e1ce 115:dfec3a 122:0ae6f3 13f:bdf3c2 157:2d1f0c 163:a91e0c 16e:fee0ce 19d:afe33b 1c1:9b82be 1f4:a866"
+        },
+        {
+          "rva": "0x6b4ff0",
+          "t": 0,
+          "p": "1f:859709 3a:fa9609 53:599709 6a:a6b60a 78:c49609 8d:9f21 95:0f9709 a0:0c9709 b5:7f9609 be:7e9609 e2:4a21 ea:ba9609 f5:b79609 10c:289609 116:269609 141:8b24 1b4:3800cd 1c6:2600cd 1d6:1600cd 1e9:133abb 1fb:616fbb 20b:b16fbb"
+        },
+        {
+          "rva": "0x6b7220",
+          "t": 4,
+          "p": "21:0b4fbb"
+        },
+        {
+          "rva": "0x6975c0",
+          "t": 5,
+          "p": "21:cb4bbd"
+        },
+        {
+          "rva": "0x6a8f00",
+          "t": 6,
+          "p": "13:51580a 22:4a3d3b 28:44580a 41:53580a 4d:4f580a 60:4cdcbd 72:da73 84:c873 8b:913e3b 90:1cdcbd 97:753e3b 9f:0ddcbd a6:563e3b ae:fedbbd c0:8c73 c7:d53c3b cc:e0dbbd 102:22c811 197:e5714a 1a1:db714a 1aa:ea560a 1d4:50c711 254:f855 260:c4c611 2ef:5d45 2fb:29c611 36f:0d42 3e7:c540"
+        },
+        {
+          "rva": "0x6c58d0",
+          "t": 7,
+          "p": "e:ae1ff3 7c:d8fe0f f7:051a17 11b:e11917 140:7c8e30 14a:a2e913 159:93e913 163:591ef3 169:5bda05 1a6:66ac09 1b2:3a 1c4:b8d3 1d6:a6d3 1e8:94d3 1ef:457539 201:0bd7fd 20d:ffd6fd 219:f3d6fd 227:adea05 294:a8d8b9 29b:b97da0 2a7:3510bc 2bf:9d10 2c7:8d8b08 2d4:f08b08 2dd:ef8b08 2f0:6c8b08 31b:1133 328:149f 333:d93e 33b:c13d 358:e4a9bc 370:ac42 378:14"
+        },
+        {
+          "rva": "0x665890",
+          "t": 8,
+          "p": "16:565d3f 1d:70 23:d9c6c2 30:b45d3f 3e:be6fa6 81:635d3f 86:de53ff 8c:575d3f 97:7589 9e:4e1806 a3:bd57ff aa:3a5d3f af:4953ff"
+        },
+        {
+          "rva": "0x65e2a0",
+          "t": 9,
+          "p": "a:d2cd3c 12:1329 28:1529 3a:c2043e"
+        }
+      ]
+    },
+    {
+      "build": "6959",
+      "profile": "deadlock-2026-12-24-6959-complete.json",
+      "values": {
+        "image_size": "0x4659000",
+        "rig": "0x3a5d010",
+        "manager": "0x3a5b5e0",
+        "manager_table": "0x28ef640",
+        "camera_table": "0x28f6fe8",
+        "controller_table": "0x29558a8",
+        "entity_list": "0x37c5828",
+        "observer_table": "0x28d2b40",
+        "services_table": "0x29576b0",
+        "pawn_table": "0x28df790",
+        "observer_services_offset": "0xe98",
+        "controller": "0x4085d48",
+        "observer_base": "0x2d665c8",
+        "composition": "0x69e0c0",
+        "blend": "0x6b4fd0",
+        "blend_caller": "0x69e2ec",
+        "local_player_table": "0x28df790"
+      },
+      "schema_field": "C_BasePlayerPawn.m_pObserverServices",
+      "evidence": "6959 reviewed complete/scoped Follow composition, blend, helper, manager and named registration consumers. Named RTTI/global mappings and unchanged typed observer-services getters agree.",
+      "spans": [
+        {
+          "rva": "0x69e0c0",
+          "t": 1,
+          "p": "72:2acbbe 7f:0de7be b9:13654b c2:7e250c 101:13260c 10c:c0ea3b 111:2b8abe 124:58e7ce 148:74c3 167:55c3 174:60050b 17e:5e050b 194:d0040b 1ba:b2040b 1fb:c1c2 20e:aec2 228:e46c 276:966c 2ea:2225a3 2f6:26603d 311:4b7d 31d:4fed3b 341:cbddd7 3dd:5fc7 3f9:73ec3b 40e:fedcd7 43b:31ec3b 446:c6dcd7 482:27 48e:3e614b 4a4:70220c 4b7:e5210c 4c6:b6e3ce 522:ea69 566:f6c825 57d:2f5c2b 58c:b0c52a 59d:77210c 5b1:cbe2ce 601:37200c 614:f868"
+        },
+        {
+          "rva": "0x6aa580",
+          "t": 2,
+          "p": "1e:762a3b 3a:32e72d 45:c722a2 57:45c337 68:c4cd18 8c:102a3b 91:ebc5bd 98:142a3b a3:d9c5bd aa:122a3b b5:c7c5bd bc:182a3b d5:0f2a3b e6:0e2a3b 114:102a3b 120:f4293b 12c:d8293b 143:112a3b 14f:f5293b 15b:d9293b 172:222a3b 18f:15b111 24b:a1c926 265:775a4a 2a1:1bc32b 2d1:ab94 309:c30f 339:930f 377:750f 37e:86233b 394:e893 3e7:155f0b 445:3b5d0b 45f:215d0b 479:d3a5 488:c4b0 49e:9e98 4b1:9bb0"
+        },
+        {
+          "rva": "0x69e730",
+          "t": 3,
+          "p": "49:338c19 71:fb7a22 80:fc8b19 bf:ad7a22 c8:081f0c e9:bb1f0c f5:371f0c 103:09e1ce 115:dfec3a 122:0ae6f3 13f:2df4c2 157:4d1f0c 163:c91e0c 16e:9ee0ce 19d:afe33b 1c1:0b83be 1f4:a866"
+        },
+        {
+          "rva": "0x6b4fd0",
+          "t": 0,
+          "p": "1f:a59709 3a:1a9709 53:799709 6a:c6b60a 78:e49609 8d:9f21 95:2f9709 a0:2c9709 b5:9f9609 be:9e9609 e2:4a21 ea:da9609 f5:d79609 10c:489609 116:469609 141:8b24 1b4:d8ffcc 1c6:c6ffcc 1d6:b6ffcc 1e9:833abb 1fb:d16fbb 20b:21 20d:bb"
+        },
+        {
+          "rva": "0x6b7200",
+          "t": 4,
+          "p": "21:7b4fbb"
+        },
+        {
+          "rva": "0x6975a0",
+          "t": 5,
+          "p": "21:3b4cbd"
+        },
+        {
+          "rva": "0x6a8ee0",
+          "t": 6,
+          "p": "13:71580a 22:4a3d3b 28:64580a 41:73580a 4d:6f580a 60:bcdcbd 72:da73 84:c873 8b:913e3b 90:8cdcbd 97:753e3b 9f:7ddcbd a6:563e3b ae:6edcbd c0:8c73 c7:d53c3b cc:50dcbd 102:42c811 197:e5714a 1a1:db714a 1aa:0a570a 1d4:70c711 254:f855 260:e4c611 2ef:5d45 2fb:49c611 36f:0d42 3e7:c540"
+        },
+        {
+          "rva": "0x6c58b0",
+          "t": 7,
+          "p": "e:ce1ff3 7c:f8fe0f f7:051a17 11b:e11917 140:7c8e30 14a:a2e913 159:93e913 163:791ef3 16a:da05 1a6:86ac09 1b2:3a 1c4:b8d3 1d6:a6d3 1e8:94d3 1ef:457539 201:0bd7fd 20d:ffd6fd 219:f3d6fd 227:c5ea05 294:18d9b9 29b:d97da0 2a7:a510bc 2bf:9d10 2c7:ad8b08 2d4:108c08 2dd:0f8c08 2f0:8c8b08 31b:1133 328:149f 333:d93e 33b:c13d 358:04aabc 370:ac42 378:14"
+        },
+        {
+          "rva": "0x665870",
+          "t": 8,
+          "p": "16:565d3f 1d:70 23:f9c6c2 30:b45d3f 3e:de6fa6 81:635d3f 86:de53ff 8c:575d3f 97:7589 9e:4e1806 a3:bd57ff aa:3a5d3f af:4953ff"
+        },
+        {
+          "rva": "0x65e280",
+          "t": 9,
+          "p": "a:d2cd3c 12:1329 28:1529 3a:c2043e"
+        }
+      ]
+    },
+    {
+      "build": "6960",
+      "profile": "deadlock-2026-12-24-6960-complete.json",
+      "values": {
+        "image_size": "0x4662000",
+        "rig": "0x3a63aa0",
+        "manager": "0x3a62070",
+        "manager_table": "0x28f3710",
+        "camera_table": "0x28fb0b8",
+        "controller_table": "0x295ac70",
+        "entity_list": "0x37cc2b8",
+        "observer_table": "0x28d6b68",
+        "services_table": "0x295ca90",
+        "pawn_table": "0x28e3810",
+        "observer_services_offset": "0xe98",
+        "controller": "0x408ec88",
+        "observer_base": "0x2d6bf98",
+        "composition": "0x69e0e0",
+        "blend": "0x6b4ff0",
+        "blend_caller": "0x69e30c",
+        "local_player_table": "0x28e3810"
+      },
+      "schema_field": "C_BasePlayerPawn.m_pObserverServices",
+      "evidence": "6960 reviewed complete/scoped Follow composition, blend, helper, manager and named registration consumers (with C_BasePlayerPawn +0x730 virtual insertion shifting PLAYER_DATA_PREDICATE_SLOT 0xad8->0xae0). Named RTTI/global mappings and unchanged typed observer-services getters agree.",
+      "spans": [
+        {
+          "rva": "0x69e0e0",
+          "t": 1,
+          "p": "72:aacbbe 7f:8de7be b9:e3a84b c2:fe640c 102:650c 10c:30553c 111:ab8abe 124:382bcf 148:74c3 167:55c3 174:e8440b 17e:e6440b 194:58440b 1ba:3a440b 1fb:c1c2 20e:aec2 228:e46c 276:966c 2ea:02b4a3 2f6:f6a33d 311:4b7d 31d:bf573c 341:6b21d8 3dd:5fc7 3f9:e3563c 40e:9e20d8 43b:a1563c 446:6620d8 482:27 48e:0ea54b 4a5:610c 4b7:65610c 4c6:9627cf 522:ea69 566:a60926 57d:ff9f2b 58c:80092b 59e:600c 5b1:ab26cf 601:b75f0c 614:f868"
+        },
+        {
+          "rva": "0x6aa5a0",
+          "t": 2,
+          "p": "1e:e6943b 3a:022b2e 45:a7b1a2 57:150738 68:941119 7d:e0 8c:80943b 91:6bc6bd 98:84943b a3:59c6bd aa:82943b b5:47c6bd bc:88943b d5:7f943b e6:7e943b 114:80943b 120:64943b 12c:48943b 143:81943b 14f:65943b 15b:49943b 172:92943b 18f:851b12 24b:710d 265:479e4a 2a1:eb062c 2d1:ab94 309:c30f 339:930f 377:750f 37e:f68d3b 394:e893 3e7:959e0b 445:bb9c0b 45f:a19c0b 479:d3a5 488:c4b0 49e:9e98 4b1:9bb0"
+        },
+        {
+          "rva": "0x69e750",
+          "t": 3,
+          "p": "49:03d019 61:e0 71:cbbe22 80:cccf19 98:e0 bf:7dbe22 c8:885e0c ea:5f0c f5:b75e0c 103:e924cf 115:3f5a3b 122:fae5f3 13f:adf4c2 158:5e0c 163:495e0c 16e:7e24cf 19d:1f4e3c 1c1:8b83be 1f4:a866"
+        },
+        {
+          "rva": "0x6b4ff0",
+          "t": 0,
+          "p": "1f:2dd709 3a:a2d609 53:01d709 6a:46f60a 78:6cd609 8d:9f21 95:b7d609 a0:b4d609 b5:27d609 be:26d609 e2:4a21 ea:62d609 f5:5fd609 10c:d0d509 116:ced509 141:8b24 1b4:b843cd 1c6:a643cd 1d6:9643cd 1e9:033bbb 1fb:5170bb 20b:a1 20d:bb"
+        },
+        {
+          "rva": "0x6b7220",
+          "t": 4,
+          "p": "21:fb4fbb"
+        },
+        {
+          "rva": "0x6975c0",
+          "t": 5,
+          "p": "22:4cbd"
+        },
+        {
+          "rva": "0x6a8f00",
+          "t": 6,
+          "p": "13:f9970a 22:baa73b 28:ec970a 41:fb970a 4d:f7970a 60:3cddbd 72:ca73 84:b873 8b:01a93b 90:0cddbd 97:e5a83b 9f:fddcbd a6:c6a83b ae:eedcbd c0:7c73 c7:45a73b cc:d0dcbd 102:b23212 197:b5b54a 1a1:abb54a 1aa:92960a 1d4:e03112 23e:e0 254:f855 260:543112 2d9:e0 2ef:5d45 2fb:b93012 36f:0d42 3e7:c540"
+        },
+        {
+          "rva": "0x6c58d0",
+          "t": 7,
+          "p": "e:ae85f3 7c:686910 ec:e0 f7:d55d17 10b:e0 11b:b15d17 12f:e0 140:4cd230 14a:522d14 159:432d14 163:5984f3 169:5b1a06 1a6:06ec09 1b2:3a 1c4:b8d3 1d6:a6d3 1e8:94d3 1f0:df39 201:0bd7fd 20d:ffd6fd 219:f3d6fd 227:a52a06 294:98d9b9 29b:b90ca1 2a7:2511bc 2bf:9d10 2c7:35cb08 2d4:98cb08 2dd:97cb08 2f0:14cb08 31b:1133 328:149f 333:d93e 33b:c13d 358:0439bd 370:ac42 378:14"
+        },
+        {
+          "rva": "0x665890",
+          "t": 8,
+          "p": "16:c6c73f 1d:70 23:f955c3 30:24c83f 3e:befea6 81:d3c73f 86:be97ff 8c:c7c73f 97:7589 9f:5c06 a3:9d9bff aa:aac73f af:2997ff"
+        },
+        {
+          "rva": "0x65e2a0",
+          "t": 9,
+          "p": "a:a2113d 11:5b5429 27:e55529 3a:92483e"
+        }
+      ]
+    },
+    {
+      "build": "6961",
+      "profile": "deadlock-2026-12-25-6961-complete.json",
+      "values": {
+        "image_size": "0x4662000",
+        "rig": "0x3a63ac0",
+        "manager": "0x3a62090",
+        "manager_table": "0x28f36e0",
+        "camera_table": "0x28fb088",
+        "controller_table": "0x295ac40",
+        "entity_list": "0x37cc2b8",
+        "observer_table": "0x28d6b38",
+        "services_table": "0x295ca60",
+        "pawn_table": "0x28e37e0",
+        "observer_services_offset": "0xe98",
+        "controller": "0x408eca8",
+        "observer_base": "0x2d6bf68",
+        "composition": "0x69e2c0",
+        "blend": "0x6b51d0",
+        "blend_caller": "0x69e4ec",
+        "local_player_table": "0x28e37e0"
+      },
+      "schema_field": "C_BasePlayerPawn.m_pObserverServices",
+      "evidence": "6961 reviewed complete/scoped Follow composition, blend, helper, manager and named registration consumers (retaining PLAYER_DATA_PREDICATE_SLOT 0xae0). Named RTTI/global mappings and unchanged typed observer-services getters agree.",
+      "spans": [
+        {
+          "rva": "0x69e2c0",
+          "t": 1,
+          "p": "72:cac9be 7f:ade5be b9:e3a84b c2:1e630c 101:b3630c 10c:70533c 111:cb88be 124:382bcf 148:74c3 167:55c3 174:08430b 17e:06430b 194:78420b 1ba:5a420b 1fb:c1c2 20e:aec2 228:e46c 276:966c 2ea:a2b2a3 2f6:f6a33d 311:4b7d 31d:ff553c 341:6b21d8 3dd:5fc7 3f9:23553c 40e:9e20d8 43b:e1543c 446:6620d8 482:27 48e:0ea54b 4a4:10600c 4b7:855f0c 4c6:9627cf 522:ea69 566:960726 57d:ff9f2b 58c:80092b 59d:175f0c 5b1:ab26cf 601:d75d0c 614:f868"
+        },
+        {
+          "rva": "0x6aa780",
+          "t": 2,
+          "p": "1f:933b 3a:022b2e 45:47b0a2 57:150738 68:941119 7d:e0 8d:923b 91:8bc4bd 99:923b a3:79c4bd ab:923b b5:67c4bd bd:923b d6:923b e7:923b 115:923b 121:923b 12d:923b 144:923b 150:923b 15c:923b 173:923b 18f:a51912 24b:710d 265:479e4a 2a1:eb062c 2d1:ab94 309:c30f 339:930f 377:750f 37e:368c3b 394:e893 3e7:b59c0b 445:db9a0b 45f:c19a0b 479:d3a5 488:c4b0 49e:9e98 4b1:9bb0"
+        },
+        {
+          "rva": "0x69e930",
+          "t": 3,
+          "p": "49:03d019 61:e0 71:cbbe22 80:cccf19 98:e0 bf:7dbe22 c8:a85c0c e9:5b5d0c f5:d75c0c 103:e924cf 115:7f583b 122:fae5f3 13f:cdf2c2 157:ed5c0c 163:695c0c 16e:7e24cf 19d:5f4c3c 1c1:ab81be 1f4:a866"
+        },
+        {
+          "rva": "0x6b51d0",
+          "t": 0,
+          "p": "1f:4dd509 3a:c2d409 53:21d509 6a:66f40a 78:8cd409 8d:9f21 95:d7d409 a0:d4d409 b5:47d409 be:46d409 e2:4a21 ea:82d409 f5:7fd409 10c:f0d309 116:eed309 141:8b24 1b4:b843cd 1c6:a643cd 1d6:9643cd 1e9:2339bb 1fb:716ebb 20b:c16ebb"
+        },
+        {
+          "rva": "0x6b7400",
+          "t": 4,
+          "p": "21:1b4ebb"
+        },
+        {
+          "rva": "0x6977a0",
+          "t": 5,
+          "p": "21:db4abd"
+        },
+        {
+          "rva": "0x6a90e0",
+          "t": 6,
+          "p": "13:19960a 22:faa53b 28:0c960a 41:1b960a 4d:17960a 60:5cdbbd 72:ca73 84:b873 8b:41a73b 90:2cdbbd 97:25a73b 9f:1ddbbd a6:06a73b ae:0edbbd c0:7c73 c7:85a53b cc:f0dabd 102:d23012 197:b5b54a 1a1:abb54a 1aa:b2940a 1d4:003012 23e:e0 254:f855 260:742f12 2d9:e0 2ef:5d45 2fb:d92e12 36f:0d42 3e7:c540"
+        },
+        {
+          "rva": "0x6c5ab0",
+          "t": 7,
+          "p": "e:ce83f3 7d:6710 ec:e0 f7:d55d17 10b:e0 11b:b15d17 12f:e0 140:4cd230 14a:522d14 159:432d14 163:7982f3 16a:1806 1a6:26ea09 1b2:3a 1c4:b8d3 1d6:a6d3 1e8:94d3 1ef:f5dd39 201:0bd7fd 20d:ffd6fd 219:f3d6fd 227:c52806 294:b8d7b9 29b:590ba1 2a7:450fbc 2bf:9d10 2c7:55c908 2d4:b8c908 2dd:b7c908 2f0:34c908 31b:1133 328:149f 333:d93e 33b:c13d 358:a437bd 370:ac42 378:14"
+        },
+        {
+          "rva": "0x665a70",
+          "t": 8,
+          "p": "16:06 18:3f 1d:70 23:9954c3 30:64c63f 3e:5efda6 81:13 83:3f 86:be97ff 8c:07 8e:3f 97:7589 9f:5c06 a3:9d9bff aa:eac53f af:2997ff"
+        },
+        {
+          "rva": "0x65e480",
+          "t": 9,
+          "p": "a:a2113d 11:4b5229 27:d55329 3a:92483e"
+        }
+      ]
+    },
+    {
+      "build": "6962",
+      "profile": "deadlock-2026-12-25-6962-complete.json",
+      "values": {
+        "image_size": "0x4662000",
+        "rig": "0x3a63ac0",
+        "manager": "0x3a62090",
+        "manager_table": "0x28f36e0",
+        "camera_table": "0x28fb088",
+        "controller_table": "0x295ac40",
+        "entity_list": "0x37cc2b8",
+        "observer_table": "0x28d6b38",
+        "services_table": "0x295ca60",
+        "pawn_table": "0x28e37e0",
+        "observer_services_offset": "0xe98",
+        "controller": "0x408eca8",
+        "observer_base": "0x2d6bf68",
+        "composition": "0x69e2c0",
+        "blend": "0x6b51d0",
+        "blend_caller": "0x69e4ec",
+        "local_player_table": "0x28e37e0"
+      },
+      "schema_field": "C_BasePlayerPawn.m_pObserverServices",
+      "evidence": "6962 reviewed complete/scoped Follow composition, blend, helper, manager and named registration consumers (retaining PLAYER_DATA_PREDICATE_SLOT 0xae0). Named RTTI/global mappings and unchanged typed observer-services getters agree.",
+      "spans": [
+        {
+          "rva": "0x69e2c0",
+          "t": 1,
+          "p": "72:cac9be 7f:ade5be b9:e3a84b c2:1e630c 101:b3630c 10c:70533c 111:cb88be 124:382bcf 148:74c3 167:55c3 174:08430b 17e:06430b 194:78420b 1ba:5a420b 1fb:c1c2 20e:aec2 228:e46c 276:966c 2ea:a2b2a3 2f6:f6a33d 311:4b7d 31d:ff553c 341:6b21d8 3dd:5fc7 3f9:23553c 40e:9e20d8 43b:e1543c 446:6620d8 482:27 48e:0ea54b 4a4:10600c 4b7:855f0c 4c6:9627cf 522:ea69 566:960726 57d:ff9f2b 58c:80092b 59d:175f0c 5b1:ab26cf 601:d75d0c 614:f868"
+        },
+        {
+          "rva": "0x6aa780",
+          "t": 2,
+          "p": "1f:933b 3a:022b2e 45:47b0a2 57:150738 68:941119 7d:e0 8d:923b 91:8bc4bd 99:923b a3:79c4bd ab:923b b5:67c4bd bd:923b d6:923b e7:923b 115:923b 121:923b 12d:923b 144:923b 150:923b 15c:923b 173:923b 18f:a51912 24b:710d 265:479e4a 2a1:eb062c 2d1:ab94 309:c30f 339:930f 377:750f 37e:368c3b 394:e893 3e7:b59c0b 445:db9a0b 45f:c19a0b 479:d3a5 488:c4b0 49e:9e98 4b1:9bb0"
+        },
+        {
+          "rva": "0x69e930",
+          "t": 3,
+          "p": "49:03d019 61:e0 71:cbbe22 80:cccf19 98:e0 bf:7dbe22 c8:a85c0c e9:5b5d0c f5:d75c0c 103:e924cf 115:7f583b 122:fae5f3 13f:cdf2c2 157:ed5c0c 163:695c0c 16e:7e24cf 19d:5f4c3c 1c1:ab81be 1f4:a866"
+        },
+        {
+          "rva": "0x6b51d0",
+          "t": 0,
+          "p": "1f:4dd509 3a:c2d409 53:21d509 6a:66f40a 78:8cd409 8d:9f21 95:d7d409 a0:d4d409 b5:47d409 be:46d409 e2:4a21 ea:82d409 f5:7fd409 10c:f0d309 116:eed309 141:8b24 1b4:b843cd 1c6:a643cd 1d6:9643cd 1e9:2339bb 1fb:716ebb 20b:c16ebb"
+        },
+        {
+          "rva": "0x6b7400",
+          "t": 4,
+          "p": "21:1b4ebb"
+        },
+        {
+          "rva": "0x6977a0",
+          "t": 5,
+          "p": "21:db4abd"
+        },
+        {
+          "rva": "0x6a90e0",
+          "t": 6,
+          "p": "13:19960a 22:faa53b 28:0c960a 41:1b960a 4d:17960a 60:5cdbbd 72:ca73 84:b873 8b:41a73b 90:2cdbbd 97:25a73b 9f:1ddbbd a6:06a73b ae:0edbbd c0:7c73 c7:85a53b cc:f0dabd 102:d23012 197:b5b54a 1a1:abb54a 1aa:b2940a 1d4:003012 23e:e0 254:f855 260:742f12 2d9:e0 2ef:5d45 2fb:d92e12 36f:0d42 3e7:c540"
+        },
+        {
+          "rva": "0x6c5ab0",
+          "t": 7,
+          "p": "e:ce83f3 7d:6710 ec:e0 f7:d55d17 10b:e0 11b:b15d17 12f:e0 140:4cd230 14a:522d14 159:432d14 163:7982f3 16a:1806 1a6:26ea09 1b2:3a 1c4:b8d3 1d6:a6d3 1e8:94d3 1ef:f5dd39 201:0bd7fd 20d:ffd6fd 219:f3d6fd 227:c52806 294:b8d7b9 29b:590ba1 2a7:450fbc 2bf:9d10 2c7:55c908 2d4:b8c908 2dd:b7c908 2f0:34c908 31b:1133 328:149f 333:d93e 33b:c13d 358:a437bd 370:ac42 378:14"
+        },
+        {
+          "rva": "0x665a70",
+          "t": 8,
+          "p": "16:06 18:3f 1d:70 23:9954c3 30:64c63f 3e:5efda6 81:13 83:3f 86:be97ff 8c:07 8e:3f 97:7589 9f:5c06 a3:9d9bff aa:eac53f af:2997ff"
+        },
+        {
+          "rva": "0x65e480",
+          "t": 9,
+          "p": "a:a2113d 11:4b5229 27:d55329 3a:92483e"
+        }
+      ]
+    },
+    {
+      "build": "6965",
+      "profile": "deadlock-2026-12-25-6965-complete.json",
+      "values": {
+        "image_size": "0x4663000",
+        "rig": "0x3a64b50",
+        "manager": "0x3a63120",
+        "manager_table": "0x28f46c0",
+        "camera_table": "0x28fc068",
+        "controller_table": "0x295bc80",
+        "entity_list": "0x37cd338",
+        "observer_table": "0x28d7b18",
+        "services_table": "0x295daa0",
+        "pawn_table": "0x28e47c0",
+        "observer_services_offset": "0xe98",
+        "controller": "0x408fd38",
+        "observer_base": "0x2d6cf78",
+        "composition": "0x69e3b0",
+        "blend": "0x6b52c0",
+        "blend_caller": "0x69e5dc",
+        "local_player_table": "0x28e47c0"
+      },
+      "schema_field": "C_BasePlayerPawn.m_pObserverServices",
+      "evidence": "6965 reviewed complete/scoped Follow composition, blend, helper, manager and named registration consumers (retaining PLAYER_DATA_PREDICATE_SLOT 0xae0). Named RTTI/global mappings and unchanged typed observer-services getters agree.",
+      "spans": [
+        {
+          "rva": "0x69e3b0",
+          "t": 1,
+          "p": "72:8ac9be 7f:6de5be ba:a94b c2:1e720c 101:b3720c 10c:10633c 111:8b88be 124:e82acf 148:74c3 167:55c3 174:08520b 17e:06520b 194:78510b 1ba:5a510b 1fb:c1c2 20e:aec2 228:e46c 276:966c 2ea:32c2a3 2f7:a43d 311:4b7d 31d:9f653c 341:0b22d8 3dd:5fc7 3f9:c3643c 40e:3e21d8 43b:81643c 446:0621d8 482:27 48f:a54b 4a4:106f0c 4b7:856e0c 4c6:4627cf 522:ea69 566:861626 57d:8fa02b 58c:100a2b 59d:176e0c 5b1:5b26cf 601:d76c0c 614:f868"
+        },
+        {
+          "rva": "0x6aa870",
+          "t": 2,
+          "p": "1e:c6a23b 3a:a22b2e 45:d7bfa2 58:0738 68:341219 7d:e0 8c:60a23b 91:4bc4bd 98:64a23b a3:39c4bd aa:62a23b b5:27c4bd bc:68a23b d5:5fa23b e6:5ea23b 114:60a23b 120:44a23b 12c:28a23b 143:61a23b 14f:45a23b 15b:29a23b 172:72a23b 18f:352912 24b:010e 265:d79e4a 2a1:8b072c 2d1:ab94 309:c30f 339:930f 377:750f 37e:d69b3b 394:e893 3e7:b5ab0b 445:dba90b 45f:c1a90b 479:d3a5 488:c4b0 49e:9e98 4b1:9bb0"
+        },
+        {
+          "rva": "0x69ea20",
+          "t": 3,
+          "p": "49:a3d019 61:e0 71:5bbf22 80:6cd019 98:e0 bf:0dbf22 c8:a86b0c e9:5b6c0c f5:d76b0c 103:9924cf 115:1f683b 122:fae5f3 13f:8df2c2 157:ed6b0c 163:696b0c 16e:2e24cf 19d:ff5b3c 1c1:6b81be 1f4:a866"
+        },
+        {
+          "rva": "0x6b52c0",
+          "t": 0,
+          "p": "1f:4de409 3a:c2e309 53:21e409 6a:66030b 78:8ce309 8d:9f21 95:d7e309 a0:d4e309 b5:47e309 be:46e309 e2:4a21 ea:82e309 f5:7fe309 10c:f0e209 116:eee209 141:8b24 1b4:6843cd 1c6:5643cd 1d6:4643cd 1e9:e338bb 1fb:316ebb 20b:816ebb"
+        },
+        {
+          "rva": "0x6b74f0",
+          "t": 4,
+          "p": "21:db4dbb"
+        },
+        {
+          "rva": "0x697890",
+          "t": 5,
+          "p": "21:9b4abd"
+        },
+        {
+          "rva": "0x6a91d0",
+          "t": 6,
+          "p": "13:19a50a 22:9ab53b 28:0ca50a 41:1ba50a 4d:17a50a 60:1cdbbd 72:ca73 84:b873 8b:e1b63b 90:ecdabd 97:c5b63b 9f:dddabd a6:a6b63b ae:cedabd c0:7c73 c7:25b53b cc:b0dabd 102:624012 197:45b64a 1a1:3bb64a 1aa:b2a30a 1d4:903f12 23e:e0 254:f855 260:043f12 2d9:e0 2ef:5d45 2fb:693e12 36f:0d42 3e7:c540"
+        },
+        {
+          "rva": "0x6c5ba0",
+          "t": 7,
+          "p": "e:5e93f3 7c:187710 ec:e0 f7:755e17 10b:e0 11b:515e17 12f:e0 140:ecd230 14a:f22d14 159:e32d14 163:0992f3 169:8b2706 1a6:26f909 1b2:3a 1c4:b8d3 1d6:a6d3 1e8:94d3 1ef:95ed39 201:0bd7fd 20d:ffd6fd 219:f3d6fd 227:d53706 294:78d7b9 29b:e91aa1 2a7:050fbc 2bf:9d10 2c7:55d808 2d4:b8d808 2dd:b7d808 2f0:34d808 31b:1133 328:149f 333:d93e 33b:c13d 358:1447bd 370:ac42 378:14"
+        },
+        {
+          "rva": "0x665b60",
+          "t": 8,
+          "p": "16:a6d53f 1d:70 23:0964c3 30:04d63f 3e:ee0ca7 81:b3d53f 86:6e97ff 8c:a7d53f 97:7589 9e:de5b06 a3:4d9bff aa:8ad53f af:d996ff"
+        },
+        {
+          "rva": "0x65e570",
+          "t": 9,
+          "p": "b:123d 11:3b6129 27:c56229 3a:32493e"
         }
       ]
     }

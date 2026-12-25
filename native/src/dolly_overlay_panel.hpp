@@ -77,7 +77,24 @@ public:
     void draw_blocking_overlays(const EditorSnapshot& state);
     bool shader_notice_visible(const EditorSnapshot& state) const noexcept;
     void draw_shader_notice();
+    bool native_killfeed_visible(const EditorSnapshot& state) const noexcept;
+    void draw_native_killfeed(const EditorSnapshot& state);
+    void set_test_killfeed_preview(bool on) noexcept;
+    void set_test_viewport_pick(bool on) noexcept;
+    void set_test_section_hover(int section_idx) noexcept;
+    void kara_section_float(int section_idx, float x, float y, int mode = -1);
+    void kara_section_dock(int section_idx, unsigned tab, int col, int order, int mode = -1);
+    void kara_section_set_collapsed(int section_idx, bool collapsed, int mode = -1);
+    void kara_section_expand_all(int mode = -1);
+    void kara_section_reset(int mode = -1);
+    int kara_drawer_cols(unsigned tab, int mode = -1) const noexcept;
+    bool kara_section_is_floating(int section_idx, int mode = -1) const noexcept;
+    bool kara_section_is_collapsed(int section_idx, int mode = -1) const noexcept;
+    ImVec4 kara_section_slot_rect(int section_idx, int mode = -1) const noexcept;
+    int kara_section_tab(int section_idx, int mode = -1) const noexcept;
+    int kara_section_col(int section_idx, int mode = -1) const noexcept;
     void cancel_position_graph() noexcept;
+    void clear_fx_hover_blink(const EditorSnapshot& state);
     void draw_rail(const EditorSnapshot& state, ImTextureID background = 0);
     void tick_collab_timeline(const EditorSnapshot& state, double now_seconds);
     bool rail_enabled() const noexcept { return true; }
@@ -179,7 +196,8 @@ public:
     }
     bool rail_other_drawer_open() const noexcept {
         return (rail_mode_ == 0 && ((rail_selected_ >= 0 && rail_selected_ < 6) ||
-                                    rail_selected_ == int(kRailTabSettings))) ||
+                                    rail_selected_ == int(kRailTabSettings) ||
+                                    rail_selected_ == int(kRailTabWeather))) ||
                rail_paths_open_ || studio_palette_open_ || studio_collab_open_;
     }
     bool studio_whisper() const noexcept { return anim_whisper_; }
@@ -686,10 +704,12 @@ private:
     int rail_selected_ = -1;
     int rail_mode_ = 0;
     bool rail_mode_initialized_ = false;
-    std::vector<unsigned> rail_replay_left_{0, 1, 2, 3, 5};
+    std::vector<unsigned> rail_replay_left_{0, 1, 2, 3, 11, 5};
     std::vector<unsigned> rail_replay_right_{12, 14, 4};
     std::vector<unsigned> rail_stage_left_{6, 10, 11, 8, 7};
     std::vector<unsigned> rail_stage_right_{13, 14, 4};
+    bool layout_loaded_from_ini_ = false;
+    int section_layout_schema_ = 0;
     int rail_mode_saved_open_[2]{-1, -1};
     bool rail_mode_saved_paths_[2]{false, false};
     float rail_body_height_[kRailTabs]{654, 390, 520, 536, 399, 480, 520,
@@ -720,10 +740,22 @@ private:
     float rail_display_dpi_ = 0.0f;
     std::shared_ptr<RailDesignState> rail_design_;
     void draw_kara_drawer(const EditorSnapshot& state, unsigned tab, bool measuring = false);
+    void draw_kara_section_card(const EditorSnapshot& state, int section_idx, bool floating,
+                                bool measuring, int tab_for_slot = -1, int col_for_slot = 0,
+                                int order_for_slot = 0);
+    void draw_stage_sandbox_section(const EditorSnapshot& state, int section_idx, bool floating,
+                                    bool measuring);
+    void draw_stage_rig_section(const EditorSnapshot& state, int section_idx, bool floating,
+                                bool measuring);
+    void draw_campaths_tab(const EditorSnapshot& state, bool measuring);
+    void draw_kara_floating_sections(const EditorSnapshot& state, float scale, float font_scale);
+    void draw_kara_section_context_menu();
+    void update_kara_section_drag(const EditorSnapshot& state, float scale, float font_scale);
     void draw_rig_drawer(const EditorSnapshot& state, bool measuring, bool header = false);
     void draw_clip_popup(const EditorSnapshot& state);
     void draw_fx_browser(const EditorSnapshot& state);
-    void draw_stage_fx_browser_column(const EditorSnapshot& state, bool measuring);
+    void draw_stage_fx_browser_column(const EditorSnapshot& state, bool measuring,
+                                      bool show_title = true);
     ImVec4 clip_popup_rect_{};
     ImVec4 library_rect_{};
     // The docked transport height (screen px), whatever its drag offset.
@@ -1271,9 +1303,12 @@ private:
     void draw_studio_whisper(const EditorSnapshot& state);
     void draw_studio_palette(const EditorSnapshot& state);
     void draw_studio_settings(const EditorSnapshot& state);
-    void draw_live_fx_filter(const EditorSnapshot& state, bool locked);
+    void draw_live_fx_filter(const EditorSnapshot& state, bool locked, bool show_title = true);
     char fx_filter_query_[64]{};
     int fx_filter_category_ = 0;
+    int fx_filter_ability_slot_ = 0;
+    std::uint64_t fx_hover_blink_hash_ = 0;
+    int fx_hover_blink_frame_ = -1;
     ImVec4 fx_filter_well_rect_{};
     void handle_studio_hotkeys(const EditorSnapshot& state);
     // Stage Collab (dolly_collab_ui.cpp): the searchable modal, the peers'

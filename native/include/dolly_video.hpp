@@ -5,10 +5,15 @@ struct IDXGISwapChain;
 struct ID3D11Device;
 struct ID3D11DeviceContext;
 struct ID3D11Texture2D;
+struct ID3D11ShaderResourceView;
 namespace dolly::depth {
 struct SceneFrame;
 }
 namespace dolly::hdr_tap {
+struct CapturedFrame;
+struct GpuTapView;
+}
+namespace dolly::crypto {
 struct CapturedFrame;
 }
 
@@ -72,6 +77,11 @@ struct Options {
     std::uint32_t max_frames = 0;
     std::uint32_t shutter_samples = 1;
     float shutter_angle_deg = 180.0f;
+    std::uint32_t shutter_profile = 0;   // 0=Box, 1=Trapezoid, 2=Bell
+    bool shutter_centered = false;
+    bool shutter_linear = false;
+    std::uint32_t odt_mode = 0;          // 0=DeadlockMatch, 1=AgX, 2=ACES, 3=CustomLut
+    std::uint32_t lut_shaper = 0;        // 0=sRGB, 1=AgXLog, 2=ACEScct
     // Additive DLYAOV01 scene-linear HDR / AOV EXR options.
     std::uint32_t aov_mask = 0;
     std::uint32_t aov_flags = 0;
@@ -79,6 +89,7 @@ struct Options {
     std::uint32_t aov_compression = 1;
     float aov_exposure_scale = 0.0f;
     std::uint32_t aov_tile_size = 0;
+    std::uint32_t aov_crypto_ranks = 0;
     const wchar_t* aov_dir = nullptr;
 };
 struct Status {
@@ -99,6 +110,8 @@ bool wants_depth() noexcept;
 bool wants_hdr_tap() noexcept;
 std::uint32_t hdr_tap_mode() noexcept;
 bool hdr_tap_require_proof() noexcept;
+bool wants_crypto() noexcept;
+std::uint32_t crypto_mask() noexcept;
 void aov_exr_counts(std::uint64_t& written, std::uint64_t& failed) noexcept;
 bool wants_white_clear() noexcept;
 bool wants_shot_only() noexcept;
@@ -109,9 +122,14 @@ struct ShutterPlan {
 };
 ShutterPlan shutter_plan() noexcept;
 bool shutter_accumulating() noexcept;
+bool shutter_linear_active() noexcept;
 using ResolveHook = void (*)(ID3D11Device* device, ID3D11DeviceContext* context,
                              ID3D11Texture2D* resolved, double phase, std::uint64_t output_frame);
 void set_resolve_hook(ResolveHook hook) noexcept;
+using LutProviderHook = bool (*)(ID3D11Device* device, ID3D11ShaderResourceView*& out_srv,
+                                 std::uint32_t& out_size, float out_min[3],
+                                 float out_max[3]) noexcept;
+void set_lut_provider_hook(LutProviderHook hook) noexcept;
 double learned_capture_rate(bool depth, bool depth_exr) noexcept;
 Plate current_plate() noexcept;
 bool clean_world_plate() noexcept;
@@ -123,7 +141,9 @@ bool post_fx_allowed() noexcept;
 
 void capture(IDXGISwapChain* swapchain, ID3D11Device* device, ID3D11DeviceContext* context,
              const depth::SceneFrame* scene = nullptr, double replay_time = -1,
-             bool native_clock = false, hdr_tap::CapturedFrame* hdr = nullptr) noexcept;
+             bool native_clock = false, hdr_tap::CapturedFrame* hdr = nullptr,
+             crypto::CapturedFrame* crypto = nullptr,
+             const hdr_tap::GpuTapView* hdr_gpu = nullptr) noexcept;
 bool present_should_capture(State state, bool editor_focused) noexcept;
 struct CameraSample {
     double position[3]{}, angles[3]{};

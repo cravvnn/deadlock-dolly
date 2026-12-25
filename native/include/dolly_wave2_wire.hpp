@@ -46,7 +46,12 @@ inline constexpr std::uint32_t kPfx2GodRays = 1u << 0;
 inline constexpr std::uint32_t kPfx2GodRaysAutoSun = 1u << 1;
 inline constexpr std::uint32_t kPfx2FocusPeaking = 1u << 2;
 inline constexpr std::uint32_t kPfx2Zebras = 1u << 3;
-inline constexpr std::uint32_t kPfx2FlagMask = 0xFu;
+inline constexpr std::uint32_t kPfx2PreTonemapPostFx = 1u << 4;
+inline constexpr unsigned kPfx2OdtShift = 5;
+inline constexpr std::uint32_t kPfx2OdtMask = 3u << kPfx2OdtShift;
+inline constexpr unsigned kPfx2LutShaperShift = 7;
+inline constexpr std::uint32_t kPfx2LutShaperMask = 3u << kPfx2LutShaperShift;
+inline constexpr std::uint32_t kPfx2FlagMask = 0x1FFu;
 
 #pragma pack(push, 1)
 struct PostFxExtWire {
@@ -88,12 +93,18 @@ struct PostFxExt {
     bool auto_sun() const noexcept { return (flags & kPfx2GodRaysAutoSun) != 0; }
     bool peaking() const noexcept { return (flags & kPfx2FocusPeaking) != 0; }
     bool zebras() const noexcept { return (flags & kPfx2Zebras) != 0; }
+    bool pre_tonemap_post_fx() const noexcept { return (flags & kPfx2PreTonemapPostFx) != 0; }
+    std::uint32_t odt_mode() const noexcept { return (flags & kPfx2OdtMask) >> kPfx2OdtShift; }
+    std::uint32_t lut_shaper() const noexcept {
+        return (flags & kPfx2LutShaperMask) >> kPfx2LutShaperShift;
+    }
     bool viewfinder_active() const noexcept { return peaking() || zebras(); }
 };
 
 inline bool decode_post_fx_ext(const PostFxExtWire& w, PostFxExt& out) noexcept {
     if (std::memcmp(w.magic, kPostFxExtMagic, 8) != 0 || w.abi != kPostFxExtAbi ||
-        (w.sequence & 1u) != 0 || (w.flags & ~kPfx2FlagMask) != 0)
+        (w.sequence & 1u) != 0 || (w.flags & ~kPfx2FlagMask) != 0 ||
+        ((w.flags & kPfx2LutShaperMask) >> kPfx2LutShaperShift) > 2u)
         return false;
     auto fin = [](float v) noexcept { return std::isfinite(v); };
     if (!fin(w.god_rays_intensity) || !fin(w.god_rays_decay) || !fin(w.god_rays_sun_x) ||

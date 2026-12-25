@@ -1,5 +1,6 @@
 #include "dolly_post_fx_dx11.hpp"
 #include "dolly_dx11_state_scope.hpp"
+#include "dolly_odt_hlsl.hpp"
 
 #include <d3dcompiler.h>
 
@@ -7,13 +8,14 @@
 #include <cmath>
 #include <cstring>
 #include <random>
+#include <string>
 
 namespace post_fx {
 namespace {
 
 template <typename T> using Ptr = Microsoft::WRL::ComPtr<T>;
 
-const char kShaders[] = R"(
+const char kShadersA[] = R"(
 cbuffer Params : register(b0) {
     float4 g_src;     // source texel size xy, tap offset / step, 1 when the SRV is already linear
     float4 g_bright;  // prefilter threshold, knee, streak threshold (0: none), streak knee
@@ -31,6 +33,9 @@ cbuffer Params : register(b0) {
     float4 g_w2_b;    // god_rays: tint, has_depth, 0, 0           | viewfinder: flags (bit0 peak, bit1 zebra), color_idx, has_depth, 0
     float4 g_w2_c;    // Projection::inverse_z {a, b, c, d}
     float4 g_w2_d;    // vp_min, vp_max, reversed_z (1/0), has_projection (1/0)
+    float4 g_optics_a;// moustache_on (0/1), k1, k2, auto_zoom_scale
+    float4 g_optics_b;// glass_on (0/1), edge_ca, edge_softness, glass_rim
+    float4 g_optics_c;// barrel_ring, hdr_input_on (0/1), odt_mode (0..3), lut_shaper (0..2)
 };
 Texture2D t0 : register(t0);
 Texture2D t1 : register(t1);
@@ -63,7 +68,7 @@ float3 to_display(float3 c) {
     return c <= 0.0031308 ? c * 12.92 : 1.055 * pow(c, 1.0 / 2.4) - 0.055;
 }
 float3 decode(float3 c) {
-    return g_src.w > 0.5 ? max(c, 0.0) : to_linear(c);
+    return (g_src.w > 0.5 || g_optics_c.y > 0.5) ? odt_sanitize_linear(c) : to_linear(c);
 }
 float3 tap(float2 uv) {
     return t0.SampleLevel(linear_clamp, uv, 0.0).rgb;
@@ -124,13 +129,27 @@ float4 ps_streak(VOut i) : SV_Target {
     return float4(acc / total, 1.0);
 }
 
-// D1: output UV -> source UV.
-float2 warp_uv(float2 uv) {
+// D1: output UV -> source UV with optional radial scale (for lateral CA).
+float2 warp_uv_scaled(float2 uv, float radial_mult) {
     float mode = g_warp.x;
-    if (mode < 0.5)
+    float aspect = g_view.z;
+    if (mode < 0.5) {
+        if (g_optics_a.x > 0.5) {
+            float2 p = (uv * 2.0 - 1.0) * g_optics_a.w * radial_mult;
+            float inv_norm = rsqrt(aspect * aspect + 1.0);
+            float2 q = p * float2(aspect, 1.0) * inv_norm;
+            float r2 = dot(q, q);
+            float s = max(0.25, 1.0 + g_optics_a.y * r2 + g_optics_a.z * r2 * r2);
+            return (p * s) * 0.5 + 0.5;
+        }
+        if (abs(radial_mult - 1.0) > 1e-6) {
+            float2 p = (uv * 2.0 - 1.0) * radial_mult;
+            return p * 0.5 + 0.5;
+        }
         return uv;
-    float aspect = g_view.z, tx = g_view.w, ty = tx / aspect;
-    float2 p = uv * 2.0 - 1.0;
+    }
+    float tx = g_view.w, ty = tx / aspect;
+    float2 p = (uv * 2.0 - 1.0) * radial_mult;
     float strength = g_warp.y;
     bool zoom = g_warp.z > 0.5;
     float2 s;
@@ -160,6 +179,9 @@ float2 warp_uv(float2 uv) {
     }
     return s / float2(tx, ty) * 0.5 + 0.5;
 }
+float2 warp_uv(float2 uv) {
+    return warp_uv_scaled(uv, 1.0);
+}
 uint3 pcg3d(uint3 v) {
     v = v * 1664525u + 1013904223u;
     v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y;
@@ -187,9 +209,45 @@ float4 ps_composite(VOut i) : SV_Target {
     float2 uv = i.uv;
     float2 suv = warp_uv(uv);
     float4 raw = t0.SampleLevel(linear_clamp, suv, 0.0);
-    float3 lin = decode(raw.rgb);
     float2 p = uv * 2.0 - 1.0;
     float aspect = g_view.z;
+    float3 sampled_rgb = raw.rgb;
+    float r_norm = length(p * float2(aspect, 1.0)) / length(float2(aspect, 1.0));
+    if (g_optics_b.x > 0.5 && g_optics_b.y > 1e-5) {
+        float ca = g_optics_b.y * 0.018 * r_norm * r_norm;
+        float2 suv_r = warp_uv_scaled(uv, 1.0 + ca);
+        float2 suv_b = warp_uv_scaled(uv, 1.0 - ca);
+        sampled_rgb.r = t0.SampleLevel(linear_clamp, suv_r, 0.0).r;
+        sampled_rgb.b = t0.SampleLevel(linear_clamp, suv_b, 0.0).b;
+    }
+    float3 lin = decode(sampled_rgb);
+    if (g_optics_b.x > 0.5) {
+        // Radial corner MTF softness (4-tap tangential + radial micro-blur).
+        float soft_w = smoothstep(0.45, 1.0, r_norm) * g_optics_b.z;
+        if (soft_w > 1e-4) {
+            float2 dir = normalize(p + float2(1e-5, 0.0));
+            float2 tang = float2(-dir.y, dir.x);
+            float2 rad_step = dir * g_src.xy * (2.2 * soft_w);
+            float2 tan_step = tang * g_src.xy * (3.0 * soft_w);
+            float3 blur_lin = 0.25 * (
+                decode(t0.SampleLevel(linear_clamp, suv + tan_step, 0.0).rgb) +
+                decode(t0.SampleLevel(linear_clamp, suv - tan_step, 0.0).rgb) +
+                decode(t0.SampleLevel(linear_clamp, suv + rad_step, 0.0).rgb) +
+                decode(t0.SampleLevel(linear_clamp, suv - rad_step, 0.0).rgb));
+            lin = lerp(lin, blur_lin, saturate(soft_w * 0.85));
+        }
+        // Mechanical barrel darkening near glass edge.
+        if (g_optics_b.w > 1e-5) {
+            float rim_mask = smoothstep(0.72, 1.04, r_norm);
+            lin *= (1.0 - g_optics_b.w * 0.72 * rim_mask);
+        }
+        // Subtle internal glass-edge chromatic specular ring near r -> 0.93.
+        if (g_optics_c.x > 1e-5) {
+            float ring = exp(-pow((r_norm - 0.93) / 0.032, 2.0)) * g_optics_c.x;
+            float luma = dot(lin, LUMA);
+            lin += ring * 0.14 * float3(0.75, 0.88, 1.0) * (0.35 + 0.65 * saturate(luma));
+        }
+    }
     // 2: anamorphic flare and lens dirt (the dirt sits on the glass, unwarped).
     if (g_flare.x > 0.5) {
         float3 streak = t5.SampleLevel(linear_clamp, suv, 0.0).rgb * g_gain.x;
@@ -216,12 +274,29 @@ float4 ps_composite(VOut i) : SV_Target {
         float3 tint = lerp(float3(1.0, 0.18, 0.06), float3(1.0, 0.45, 0.12), g_hal.z);
         lin += max(h, 0.0) * tint * g_hal.y * 4.0 * pow(1.0 - saturate(lin), 0.6);
     }
-    float3 c = to_display(lin);
-    // 5: 3D LUT with the texel-centre correction.
-    if (g_lut.x > 0.5) {
-        float n = g_lut.z;
-        float3 uvw = saturate((c - g_lut_min.xyz) * g_lut_inv.xyz) * ((n - 1.0) / n) + 0.5 / n;
-        c = lerp(c, lut3.SampleLevel(linear_clamp, uvw, 0.0).rgb, g_lut.y);
+    float3 c;
+    if (g_optics_c.y > 0.5) {
+        if (g_optics_c.z > 2.5 && g_lut.x > 0.5) {
+            float3 shaped = odt_shape_for_lut(lin, g_optics_c.w);
+            float n = g_lut.z;
+            float3 uvw = saturate((shaped - g_lut_min.xyz) * g_lut_inv.xyz) * ((n - 1.0) / n) + 0.5 / n;
+            c = lerp(odt_deadlock(lin), lut3.SampleLevel(linear_clamp, uvw, 0.0).rgb, g_lut.y);
+        } else {
+            c = odt_apply(lin, g_optics_c.z);
+            if (g_lut.x > 0.5) {
+                float n = g_lut.z;
+                float3 uvw = saturate((c - g_lut_min.xyz) * g_lut_inv.xyz) * ((n - 1.0) / n) + 0.5 / n;
+                c = lerp(c, lut3.SampleLevel(linear_clamp, uvw, 0.0).rgb, g_lut.y);
+            }
+        }
+    } else {
+        c = to_display(lin);
+        // 5: 3D LUT with the texel-centre correction.
+        if (g_lut.x > 0.5) {
+            float n = g_lut.z;
+            float3 uvw = saturate((c - g_lut_min.xyz) * g_lut_inv.xyz) * ((n - 1.0) / n) + 0.5 / n;
+            c = lerp(c, lut3.SampleLevel(linear_clamp, uvw, 0.0).rgb, g_lut.y);
+        }
     }
     // 6: grain, last so the LUT never tints it.
     if (g_grain.x > 0.5) {
@@ -242,6 +317,9 @@ float4 ps_composite(VOut i) : SV_Target {
     return float4(result, raw.a);
 }
 
+)";
+
+const char kShadersB[] = R"(
 // Sample depth from t1 with 0.5-texel inward clamp and exact Load (never bilinearly
 // blending sky and foreground across edges).
 float read_depth_uv(float2 uv) {
@@ -390,6 +468,9 @@ struct Constants {
     float w2_b[4];
     float w2_c[4];
     float w2_d[4];
+    float optics_a[4];
+    float optics_b[4];
+    float optics_c[4];
 };
 static_assert(sizeof(Constants) % 16 == 0, "Constant buffer size");
 
@@ -431,7 +512,12 @@ std::size_t texel_bytes(DXGI_FORMAT format) {
 
 bool compile(const char* entry, const char* target, Ptr<ID3DBlob>& code) {
     Ptr<ID3DBlob> errors;
-    return SUCCEEDED(D3DCompile(kShaders, sizeof(kShaders) - 1, "post_fx", nullptr, nullptr, entry,
+    std::string src;
+    src.reserve(sizeof(odt_hlsl::kOdtHelpers) + sizeof(kShadersA) + sizeof(kShadersB));
+    src.append(odt_hlsl::kOdtHelpers, sizeof(odt_hlsl::kOdtHelpers) - 1);
+    src.append(kShadersA, sizeof(kShadersA) - 1);
+    src.append(kShadersB, sizeof(kShadersB) - 1);
+    return SUCCEEDED(D3DCompile(src.data(), src.size(), "post_fx", nullptr, nullptr, entry,
                                 target, D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &errors));
 }
 
@@ -792,11 +878,27 @@ bool Renderer::ensure_lut(ID3D11Device* device, const std::shared_ptr<const LutT
     return true;
 }
 
+ID3D11ShaderResourceView* Renderer::ensure_lut_srv(ID3D11Device* device,
+                                                   const std::shared_ptr<const LutTexels>& lut,
+                                                   std::uint32_t& out_size, float out_min[3],
+                                                   float out_max[3]) {
+    if (!device || !lut || !ensure_lut(device, lut) || !lut_view_ || lut_size_ < 2)
+        return nullptr;
+    out_size = static_cast<std::uint32_t>(lut_size_);
+    for (int i = 0; i < 3; ++i) {
+        out_min[i] = lut_domain_min_[i];
+        out_max[i] = lut_domain_max_[i];
+    }
+    return lut_view_.Get();
+}
+
 bool Renderer::render(ID3D11Device* device, ID3D11DeviceContext* context,
                       ID3D11Texture2D* back_buffer, const Settings& settings,
-                      const FrameInputs& frame, const std::shared_ptr<const LutTexels>& lut) {
+                      const FrameInputs& frame, const std::shared_ptr<const LutTexels>& lut,
+                      const OpticsSettings& optics) {
     error_ = "";
-    if (!settings.any_active())
+    const bool hdr_in = frame.linear_hdr_srv != nullptr;
+    if (!hdr_in && !settings.any_active() && !optics.any_active())
         return false;
     if (!device || !context || !back_buffer)
         return fail("post-fx: missing device or back buffer");
@@ -811,6 +913,8 @@ bool Renderer::render(ID3D11Device* device, ID3D11DeviceContext* context,
     const float hfov = frame.horizontal_fov_deg;
     const bool warp = settings.warp != kWarpOff && frame.allow_warp && std::isfinite(hfov) &&
                       hfov >= 1.0f && hfov <= 170.0f;
+    const bool moustache = settings.warp == kWarpOff && optics.moustache_active() && frame.allow_warp;
+    const bool glass_edge = optics.glass_active();
     const bool lut_on = settings.on(kToggleLut) && settings.value(kLutIntensity) > 0.0f;
     const bool halation = settings.on(kToggleHalation) && settings.value(kHalationAmount) > 0.0f;
     const bool flare = settings.on(kToggleFlare) &&
@@ -820,7 +924,7 @@ bool Renderer::render(ID3D11Device* device, ID3D11DeviceContext* context,
     const bool vignette = settings.on(kToggleVignette) && settings.value(kVignetteAmount) > 0.0f;
     const bool bloom = halation || flare;
 
-    if (!ensure_shaders(device) || !ensure_scene(device, desc) ||
+    if (!ensure_shaders(device) || (!hdr_in && !ensure_scene(device, desc)) ||
         (bloom && !ensure_bloom(device, desc.Width, desc.Height)) || (dirt && !ensure_dirt(device)))
         return false;
     bool lut_ready = false;
@@ -829,7 +933,8 @@ bool Renderer::render(ID3D11Device* device, ID3D11DeviceContext* context,
         if (!lut_ready && *error_)
             return false;
     }
-    if (!(lut_ready || halation || flare || grain || vignette || warp))
+    if (!(hdr_in || lut_ready || halation || flare || grain || vignette || warp || moustache ||
+          glass_edge))
         return false;
 
     Ptr<ID3D11RenderTargetView> back_target;
@@ -840,11 +945,18 @@ bool Renderer::render(ID3D11Device* device, ID3D11DeviceContext* context,
         return fail("post-fx: back-buffer view");
 
     StateScope scope(context);
-    context->CopySubresourceRegion(scene_.Get(), 0, 0, 0, 0, back_buffer, 0, nullptr);
+    ID3D11ShaderResourceView* src_srv = hdr_in ? frame.linear_hdr_srv : scene_view_.Get();
+    const std::uint32_t src_w = hdr_in && frame.linear_hdr_w ? frame.linear_hdr_w : desc.Width;
+    const std::uint32_t src_h = hdr_in && frame.linear_hdr_h ? frame.linear_hdr_h : desc.Height;
+    if (!hdr_in)
+        context->CopySubresourceRegion(scene_.Get(), 0, 0, 0, 0, back_buffer, 0, nullptr);
 
     Constants k{};
     const float width = float(desc.Width), height = float(desc.Height);
     k.src[3] = linear_view(format) ? 1.0f : 0.0f;
+    k.optics_c[1] = hdr_in ? 1.0f : 0.0f;
+    k.optics_c[2] = float((std::min)(frame.odt_mode, odt_hlsl::kOdtMax));
+    k.optics_c[3] = float((std::min)(frame.lut_shaper, odt_hlsl::kShaperMax));
     k.view[0] = width;
     k.view[1] = height;
     k.view[2] = width / height;
@@ -853,6 +965,20 @@ bool Renderer::render(ID3D11Device* device, ID3D11DeviceContext* context,
         k.warp[0] = float(settings.warp);
         k.warp[1] = settings.value(kWarpStrength);
         k.warp[2] = settings.on(kToggleWarpAutoZoom) ? 1.0f : 0.0f;
+    }
+    if (moustache) {
+        k.optics_a[0] = 1.0f;
+        k.optics_a[1] = optics.k1;
+        k.optics_a[2] = optics.k2;
+        k.optics_a[3] = compute_moustache_auto_zoom(optics.k1, optics.k2, width / height,
+                                                    settings.on(kToggleWarpAutoZoom));
+    }
+    if (glass_edge) {
+        k.optics_b[0] = 1.0f;
+        k.optics_b[1] = optics.edge_ca;
+        k.optics_b[2] = optics.edge_softness;
+        k.optics_b[3] = optics.glass_rim;
+        k.optics_c[0] = optics.barrel_ring;
     }
     if (lut_ready) {
         k.lut[0] = 1.0f;
@@ -947,10 +1073,10 @@ bool Renderer::render(ID3D11Device* device, ID3D11DeviceContext* context,
         k.bright[1] = 0.12f;
         k.gain[2] = flare ? (std::max)(0.0f, settings.value(kFlareThreshold) - 0.1f - threshold)
                           : 0.0f;
-        texel(desc.Width, desc.Height);
+        texel(src_w, src_h);
         k.src[2] = 1.0f;
         ok = ok && pass(prefilter_ps_.Get(), down_[0].rtv.Get(), down_[0].width, down_[0].height,
-                        scene_view_.Get(), nullptr);
+                        src_srv, nullptr);
         const float spread = halation ? settings.value(kHalationSpread) : 1.0f;
         for (std::uint32_t level = 1; ok && level < kBloomLevels; ++level) {
             texel(down_[level - 1].width, down_[level - 1].height);
@@ -973,7 +1099,7 @@ bool Renderer::render(ID3D11Device* device, ID3D11DeviceContext* context,
             k.bright[2] = settings.value(kFlareThreshold);
             k.bright[3] = 0.04f;
             ok = pass(prefilter_ps_.Get(), streak_[1].rtv.Get(), streak_[1].width,
-                      streak_[1].height, scene_view_.Get(), nullptr);
+                      streak_[1].height, src_srv, nullptr);
             k.bright[2] = 0.0f;
             texel(streak_[0].width, streak_[0].height);
             k.src[2] = base;
@@ -1002,7 +1128,7 @@ bool Renderer::render(ID3D11Device* device, ID3D11DeviceContext* context,
         const D3D11_VIEWPORT viewport{0.0f, 0.0f, width, height, 0.0f, 1.0f};
         context->RSSetViewports(1, &viewport);
         ID3D11ShaderResourceView* views[kSrvSlots] = {
-            scene_view_.Get(),
+            src_srv,
             bloom ? up_[0].srv.Get() : nullptr,
             bloom ? up_[1].srv.Get() : nullptr,
             bloom ? up_[2].srv.Get() : nullptr,

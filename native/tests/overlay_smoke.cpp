@@ -1226,6 +1226,16 @@ void editor_set_fx_filter_snapshot_for_test(
     std::shared_ptr<const fx_filter::Snapshot> snapshot) noexcept {
     fx_filter_stub = std::move(snapshot);
 }
+std::uint64_t fx_hover_blink_stub = 0;
+void editor_set_fx_hover_blink(std::uint64_t hash, const char*) noexcept {
+    fx_hover_blink_stub = hash;
+}
+bool editor_fx_hover_blink_active() noexcept {
+    return fx_hover_blink_stub != 0;
+}
+bool editor_fx_hover_suppressed(const char*) noexcept {
+    return false;
+}
 // DLYDWS01 replay loop region and bookmarks (none unless a test sets it).
 std::shared_ptr<const demo_workspace_wire::Snapshot> demo_workspace_stub;
 std::shared_ptr<const demo_workspace_wire::Snapshot> editor_demo_workspace_snapshot() noexcept {
@@ -1647,6 +1657,10 @@ bool editor_bones_snapshot(EditorBones& out) noexcept {
 bool editor_foreground_stub = true;
 bool editor_panel_visible() noexcept {
     return snapshot.owner == EditorOwner::Panel && editor_foreground_stub;
+}
+bool editor_game_menu_stub = false;
+bool editor_game_menu_open() noexcept {
+    return editor_game_menu_stub;
 }
 EditorOwner editor_owner() noexcept {
     return snapshot.owner;

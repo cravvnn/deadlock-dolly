@@ -819,7 +819,7 @@ extract_attr_preview (
 
     sz[0] = one_to_native32 (sz[0]);
     sz[1] = one_to_native32 (sz[1]);
-    bytes = 4 * sz[0] * sz[1];
+    bytes = (uint64_t) 4 * (uint64_t) sz[0] * (uint64_t) sz[1];
     if ((uint64_t) attrsz != (8 + bytes))
         return ctxt->print_error (
             ctxt,
@@ -849,7 +849,7 @@ extract_attr_preview (
     if (bytes > 0)
     {
         rv = scratch->sequential_read (
-            scratch, EXR_CONST_CAST (void*, attrdata->rgba), sz[0] * sz[1] * 4);
+            scratch, EXR_CONST_CAST (void*, attrdata->rgba), (size_t) bytes);
         if (rv != EXR_ERR_SUCCESS)
         {
             exr_attr_preview_destroy (ctxt, attrdata);

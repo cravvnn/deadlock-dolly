@@ -388,7 +388,20 @@ enum class EditorAction : std::uint32_t {
     ScenePoseLibraryV2,
     // Cinema HDR EXR & AOVs toggle/mode change from the in-game Export drawer:
     // value = field * 256 + val (0..5 booleans, 6 normal_mode 0..2, 7 compression 0..2).
-    SetVideoAov
+    SetVideoAov,
+    // Post-FX Optics (DLYPFX03: Moustache k1/k2, Glass-Edge CA/softness/rim/ring,
+    // high-res still warp): value = op (0..4), pose[0..3] = parameters.
+    SetPostFxOptics,
+    // Per-camera-kind HUD preset toggle & assignment: value = kind * 16 + preset
+    // (kind 0..3 free/path/follow/pov, preset 0..3 clean/clean_killfeed/broadcast/pov_full;
+    // value = 256 / 257 toggles follows_camera_kind off/on).
+    SetHudPreset,
+    // Dead-Eyes Follow & Free-Aim settings on Bone/Eyes attach:
+    // value = op (0 dead_eyes_mode 0..2, 1 free_aim 0..1, 2 respawn_mode 0..1), pose[0] = val.
+    SetAttachDeadEyes,
+    // Universal Click-Hero / World-Surface viewport pick commit (W1-10):
+    // value packs (intent | kind<<8 | anchor<<12 | context_uid<<16); pose[0..6] target/hit data.
+    ViewportPickCommit
 };
 static_assert(static_cast<std::uint32_t>(EditorAction::SetCameraEase) == 207 &&
                   static_cast<std::uint32_t>(EditorAction::SceneAnimClipboard) == 208,
@@ -558,15 +571,26 @@ static_assert(static_cast<std::uint32_t>(EditorAction::ApplyCameraRig) == 247 &&
                   static_cast<std::uint32_t>(EditorAction::SetShaderCurve) == 254 &&
                   static_cast<std::uint32_t>(EditorAction::SetCutAttach) == 255 &&
                   static_cast<std::uint32_t>(EditorAction::ScenePoseLibraryV2) == 256 &&
-                  static_cast<std::uint32_t>(EditorAction::SetVideoAov) == 257,
-              "Stable Wave 1, Wave 2, and AOV editor action IDs");
-constexpr EditorAction kEditorActionLast = EditorAction::SetVideoAov;
-static_assert(static_cast<std::uint32_t>(kEditorActionLast) == 257, "Last editor action ID");
+                  static_cast<std::uint32_t>(EditorAction::SetVideoAov) == 257 &&
+                  static_cast<std::uint32_t>(EditorAction::SetPostFxOptics) == 258 &&
+                  static_cast<std::uint32_t>(EditorAction::SetHudPreset) == 259 &&
+                  static_cast<std::uint32_t>(EditorAction::SetAttachDeadEyes) == 260 &&
+                  static_cast<std::uint32_t>(EditorAction::ViewportPickCommit) == 261,
+              "Stable Wave 1, Wave 2, AOV, and Cinema Craft editor action IDs");
+constexpr EditorAction kEditorActionLast = EditorAction::ViewportPickCommit;
+static_assert(static_cast<std::uint32_t>(kEditorActionLast) == 261, "Last editor action ID");
 constexpr unsigned kEditorAovFieldBeautyHdr = 0, kEditorAovFieldPlayersHdr = 1,
                    kEditorAovFieldEmission = 2, kEditorAovFieldShadows = 3,
                    kEditorAovFieldShadowAo = 4, kEditorAovFieldMultipart = 5,
                    kEditorAovFieldNormalMode = 6, kEditorAovFieldCompression = 7,
-                   kEditorAovFieldCount = 8;
+                   kEditorAovFieldCryptoHero = 8, kEditorAovFieldCryptoObject = 9,
+                   kEditorAovFieldCryptoMaterial = 10,
+                   kEditorAovFieldShutterProfile = 11, kEditorAovFieldShutterCentered = 12,
+                   kEditorAovFieldShutterLinear = 13, kEditorAovFieldOdtMode = 14,
+                   kEditorAovFieldLutShaper = 15,
+                   kEditorAovFieldWorldHideShadows = 16, kEditorAovFieldLayerNpcs = 17,
+                   kEditorAovFieldPlayersEdgeAa = 18,
+                   kEditorAovFieldCount = 19;
 constexpr bool editor_aov_action_valid(double value) noexcept {
     if (!(value >= 0.0 && value < double(kEditorAovFieldCount * 256u)))
         return false;
@@ -575,13 +599,34 @@ constexpr bool editor_aov_action_valid(double value) noexcept {
         return false;
     const std::uint32_t field = code / 256u;
     const std::uint32_t val = code % 256u;
-    return field <= kEditorAovFieldMultipart ? (val <= 1u) : (val <= 2u);
+    if (field <= kEditorAovFieldMultipart ||
+        (field >= kEditorAovFieldCryptoHero && field <= kEditorAovFieldCryptoMaterial) ||
+        field == kEditorAovFieldShutterCentered || field == kEditorAovFieldShutterLinear ||
+        field >= kEditorAovFieldWorldHideShadows)
+        return val <= 1u;
+    if (field == kEditorAovFieldOdtMode)
+        return val <= 3u;
+    return val <= 2u;
 }
 static_assert(editor_aov_action_valid(0.0) && editor_aov_action_valid(1.0) &&
                   !editor_aov_action_valid(2.0) &&
                   editor_aov_action_valid(double(kEditorAovFieldNormalMode * 256u + 2u)) &&
                   !editor_aov_action_valid(double(kEditorAovFieldNormalMode * 256u + 3u)) &&
                   editor_aov_action_valid(double(kEditorAovFieldCompression * 256u + 2u)) &&
+                  editor_aov_action_valid(double(kEditorAovFieldCryptoHero * 256u + 1u)) &&
+                  !editor_aov_action_valid(double(kEditorAovFieldCryptoHero * 256u + 2u)) &&
+                  editor_aov_action_valid(double(kEditorAovFieldCryptoMaterial * 256u + 1u)) &&
+                  editor_aov_action_valid(double(kEditorAovFieldShutterProfile * 256u + 2u)) &&
+                  !editor_aov_action_valid(double(kEditorAovFieldShutterProfile * 256u + 3u)) &&
+                  editor_aov_action_valid(double(kEditorAovFieldShutterCentered * 256u + 1u)) &&
+                  editor_aov_action_valid(double(kEditorAovFieldShutterLinear * 256u + 1u)) &&
+                  editor_aov_action_valid(double(kEditorAovFieldOdtMode * 256u + 3u)) &&
+                  !editor_aov_action_valid(double(kEditorAovFieldOdtMode * 256u + 4u)) &&
+                  editor_aov_action_valid(double(kEditorAovFieldLutShaper * 256u + 2u)) &&
+                  editor_aov_action_valid(double(kEditorAovFieldWorldHideShadows * 256u + 1u)) &&
+                  !editor_aov_action_valid(double(kEditorAovFieldWorldHideShadows * 256u + 2u)) &&
+                  editor_aov_action_valid(double(kEditorAovFieldLayerNpcs * 256u + 1u)) &&
+                  editor_aov_action_valid(double(kEditorAovFieldPlayersEdgeAa * 256u + 1u)) &&
                   !editor_aov_action_valid(double(kEditorAovFieldCount * 256u)),
               "EditorAction::SetVideoAov encoding");
 constexpr std::uint32_t kConstraintOpAdd = 0, kConstraintOpHandoff = 1,
@@ -897,14 +942,20 @@ constexpr bool editor_action_accepts_pose(EditorAction a) noexcept {
     case A::SetShaderCurve:
     case A::SetCutAttach:
     case A::ScenePoseLibraryV2:
+    case A::SetPostFxOptics:
+    case A::SetAttachDeadEyes:
+    case A::ViewportPickCommit:
         return true;
     default:
         return false;
     }
 }
 static_assert(editor_action_accepts_pose(EditorAction::SetCameraEase) &&
-                  editor_action_accepts_pose(EditorAction::SceneAnimClipboard),
-              "Camera ease and the Anim clipboard carry a pose");
+                  editor_action_accepts_pose(EditorAction::SceneAnimClipboard) &&
+                  editor_action_accepts_pose(EditorAction::SetPostFxOptics) &&
+                  editor_action_accepts_pose(EditorAction::SetAttachDeadEyes) &&
+                  editor_action_accepts_pose(EditorAction::ViewportPickCommit),
+              "Pose-carrying editor actions must be accepted by editor_enqueue");
 constexpr std::uint32_t kThreePointRigPresets = 3;
 constexpr std::uint32_t kPoseLibOps = 3;
 constexpr std::uint32_t kPoseLibMaxId = 65535;
@@ -992,15 +1043,20 @@ constexpr std::uint32_t editor_stage_step_bits(std::uint32_t fps) noexcept {
 }
 constexpr unsigned kEditorConfigShutterSamplesShift = 8;
 constexpr unsigned kEditorConfigShutterAngleShift = 11;
-constexpr std::uint32_t kEditorConfigShutterMask = 31u << kEditorConfigShutterSamplesShift;
-// Bits 16..25 carry the Cinema HDR EXR & AOV export toggles and modes so the
-// in-game Export drawer stays in live sync with the desktop Export tab without
-// growing EditorConfig: 16 beauty_hdr, 17 players_hdr, 18 emission, 19 shadows,
-// 20 shadow_ao, 21 multipart, 22..23 normal_mode (0..2), 24..25 compression (0..2).
+constexpr unsigned kEditorConfigShutterProfileShift = 13;
+constexpr unsigned kEditorConfigShutterCenteredShift = 15;
+constexpr std::uint32_t kEditorConfigShutterMask = 0xFFu << kEditorConfigShutterSamplesShift;
+// Bits 16..31 carry the Cinema HDR EXR, Cryptomatte, linear shutter, and ODT
+// export toggles and modes without growing EditorConfig:
+//   16 beauty_hdr, 17 players_hdr, 18 emission, 19 shadows, 20 shadow_ao,
+//   21 multipart, 22..23 normal_mode (0..2), 24..25 compression (0..2),
+//   26 crypto_hero, 27 crypto_object, 28 crypto_material,
+//   29 shutter_linear, 30..31 odt_mode (0..3).
 constexpr unsigned kEditorConfigAovShift = 16;
-constexpr std::uint32_t kEditorConfigAovMask = 0x3FFu << kEditorConfigAovShift;
+constexpr std::uint32_t kEditorConfigAovMask = 0xFFFFu << kEditorConfigAovShift;
 constexpr bool editor_config_flags_valid(std::uint32_t flags) noexcept {
     return (flags & ~(1u | kEditorConfigShutterMask | kEditorConfigAovMask)) == 0 &&
+           ((flags >> kEditorConfigShutterProfileShift) & 3u) <= 2u &&
            ((flags >> 22) & 3u) <= 2u && ((flags >> 24) & 3u) <= 2u;
 }
 constexpr std::uint32_t editor_shutter_samples(std::uint32_t flags) noexcept {
@@ -1019,14 +1075,24 @@ constexpr std::uint32_t editor_shutter_angle(std::uint32_t flags) noexcept {
     default: return 180;
     }
 }
+constexpr std::uint32_t editor_shutter_profile(std::uint32_t flags) noexcept {
+    const auto p = (flags >> kEditorConfigShutterProfileShift) & 3u;
+    return p <= 2u ? p : 0u;
+}
+constexpr bool editor_shutter_centered(std::uint32_t flags) noexcept {
+    return ((flags >> kEditorConfigShutterCenteredShift) & 1u) != 0;
+}
 static_assert(editor_shutter_samples(0) == 1 && editor_shutter_angle(0) == 180 &&
                   editor_shutter_samples(2u << 8) == 8 && editor_shutter_angle(2u << 11) == 360 &&
                   editor_shutter_samples(7u << 8) == 1 && editor_shutter_angle(3u << 11) == 180 &&
-                  editor_config_flags_valid(1u | kEditorConfigShutterMask) &&
-                  editor_config_flags_valid((0x3Fu << 16) | (2u << 22) | (2u << 24)) &&
+                  editor_shutter_profile(1u << 13) == 1u && editor_shutter_centered(1u << 15) &&
+                  editor_config_flags_valid(1u | (0x1Fu << 8) | (2u << 13) | (1u << 15)) &&
+                  editor_config_flags_valid((0x3Fu << 16) | (2u << 22) | (2u << 24) |
+                                            (0x3Fu << 26)) &&
+                  !editor_config_flags_valid(3u << 13) &&
                   !editor_config_flags_valid(3u << 22) && !editor_config_flags_valid(3u << 24) &&
-                  !editor_config_flags_valid(2u) && !editor_config_flags_valid(1u << 13),
-              "EditorConfig.flags motion-blur and AOV bits");
+                  !editor_config_flags_valid(2u),
+              "EditorConfig.flags motion-blur, AOV, Cryptomatte, and ODT bits");
 constexpr std::uint32_t kEditorStatusStage = 128u;
 struct EditorEvent {
     std::uint32_t sequence, action;
@@ -1082,6 +1148,8 @@ struct EditorAttachConfig {
     std::uint32_t handle, entity_id, target_index, point, hide, reserved2;
     // ABI 5: hide bit 0 hides the model; bit 1 enables approximate clearance.
     // ABI 6: bit 2 uses composed orientation; bit 3 locks vertical aim.
+    // ABI 7: bit 4 dead-eyes hold, bit 5 dead-eyes ragdoll, bit 6 free-aim;
+    //        reserved carries optional C_BaseEntity.m_lifeState offset (0 or 8..0x8000).
     double offset[6];
     double smoothing;
     std::uint32_t attached_keys, key_count;
@@ -1726,6 +1794,9 @@ struct EditorSnapshot {
     bool blender_exporting = false;
     bool video_sfx_ref = false;
     bool video_clean_world_plate = false;
+    bool video_world_hide_shadows = false;
+    bool video_layer_npcs = false;
+    bool video_players_edge_aa = true;
     bool video_layer_sky = false;
     bool video_aov_beauty_hdr = false;
     bool video_aov_players_hdr = false;
@@ -1733,10 +1804,17 @@ struct EditorSnapshot {
     bool video_aov_shadows = false;
     bool video_aov_shadow_ao = false;
     bool video_aov_multipart = false;
+    bool video_aov_crypto_hero = false;
+    bool video_aov_crypto_object = false;
+    bool video_aov_crypto_material = false;
     std::uint32_t video_aov_normal_mode = 0;
     std::uint32_t video_aov_compression = 0;
     std::uint32_t video_shutter_samples = 1;
     std::uint32_t video_shutter_angle = 180;
+    std::uint32_t video_shutter_profile = 0;
+    bool video_shutter_centered = false;
+    bool video_shutter_linear = false;
+    std::uint32_t video_odt_mode = 0;
     double video_speed = 1;
     double horizontal_fov = 0;
     std::uint32_t view_width = 0, view_height = 0;
@@ -1750,10 +1828,14 @@ struct EditorSnapshot {
     int confetti_preset = 0;
     double confetti_intensity = 1.0;
     bool follow_available = false, follow_active = false, follow_pending = false,
-         replay_show_hud = false, follow_custom_offsets = false, follow_hero_chase = false;
+         replay_show_hud = false, follow_custom_offsets = false, follow_hero_chase = false,
+         follow_steady_crouch = false;
+    bool hud_follows_camera_kind = false;
+    std::uint8_t hud_presets[4]{0, 0, 0, 3};
     double follow_distance = 135, follow_shoulder = 34, follow_height = 0;
     bool attach_available = false, attach_selected = false, attach_hide = true;
     bool attach_auto_clearance = false, attach_lock_vertical_aim = false;
+    bool attach_dead_eyes_hold = false, attach_dead_eyes_ragdoll = false, attach_free_aim = false;
     bool attach_preview = false, bone_picker = false;
     std::uint32_t attach_point = 0, attach_target_index = 0, roster_count = 0;
     char attach_bone[65]{};
@@ -1820,6 +1902,10 @@ std::shared_ptr<const EditorAnimBusConfig> editor_anim_bus_snapshot() noexcept;
 std::shared_ptr<const fx_filter::Snapshot> editor_fx_filter_snapshot() noexcept;
 // Test hook: replaces the published FX filter snapshot (null clears it).
 void editor_set_fx_filter_snapshot_for_test(std::shared_ptr<const fx_filter::Snapshot> snapshot) noexcept;
+// Ephemeral hover-to-blink state for the Live FX filter (zero project mutation).
+void editor_set_fx_hover_blink(std::uint64_t hash, const char* path) noexcept;
+bool editor_fx_hover_blink_active() noexcept;
+bool editor_fx_hover_suppressed(const char* path) noexcept;
 // The last accepted DLYDWS01 replay loop / bookmark block (null before the
 // first one, after an invalid block and once the session closes). Callers
 // still check available(): a Stage or a closed replay publishes flags 0.
@@ -1994,6 +2080,7 @@ inline void editor_apply_dolly_zoom_step(CameraPose& pose, double factor,
 
 void editor_integrate_flight(CameraPose& pose, double delta_seconds) noexcept;
 void editor_reset_motion() noexcept;
+bool editor_game_menu_open() noexcept;
 #ifdef _WIN32
 void editor_attach_window(HWND window) noexcept;
 bool editor_window_message(HWND window, UINT message, WPARAM wparam, LPARAM lparam,

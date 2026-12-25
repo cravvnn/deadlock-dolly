@@ -54,8 +54,10 @@ bool gHooksInstalled = false;
 std::array<std::array<void*, 5>, 2> gOriginals{};
 std::array<std::array<void*, 5>, 2> gTargets{};
 std::atomic<ID3D11DeviceContext*> gImmediateCtx{nullptr};
+std::atomic<OmObserver> gOmObserver{nullptr};
 
 std::atomic<bool> gRecordingArmed{false};
+std::atomic<bool> gLiveFxArmed{false};
 std::atomic<bool> gProbeArmed{false};
 std::atomic<bool> gArmed{false};
 std::atomic<std::uint32_t> gProbeTapMode{aov::kTapModeAuto};
@@ -82,6 +84,7 @@ struct ChainEntry {
     Com<ID3D11Texture2D> tex;
     D3D11_TEXTURE2D_DESC desc{};
     depth::DepthViewportRect vp{};
+    bool cleared = false;
 };
 
 struct FrameState {
@@ -113,6 +116,7 @@ struct FrameState {
             e.tex.reset();
             e.desc = {};
             e.vp = {};
+            e.cleared = false;
         }
         hdr_chain_count = 0;
         resolved_tex.reset();
@@ -148,6 +152,14 @@ struct FrameState {
         gFrameTapsDone.store(false, std::memory_order_release);
     }
 
+    ChainEntry* find_in_chain_mut(ID3D11Texture2D* tex) noexcept {
+        if (!tex) return nullptr;
+        for (std::size_t i = 0; i < hdr_chain_count; ++i) {
+            if (hdr_chain[i].tex.p == tex) return &hdr_chain[i];
+        }
+        return nullptr;
+    }
+
     const ChainEntry* find_in_chain(ID3D11Texture2D* tex) const noexcept {
         if (!tex) return nullptr;
         for (std::size_t i = 0; i < hdr_chain_count; ++i) {
@@ -164,6 +176,7 @@ struct FrameState {
             if (hdr_chain[i].tex.p == tex) {
                 hdr_chain[i].desc = desc;
                 hdr_chain[i].vp = vp;
+                hdr_chain[i].cleared = false;
                 resolved_tex.assign_addref(tex);
                 resolved_desc = desc;
                 resolved_vp = vp;
@@ -177,6 +190,7 @@ struct FrameState {
                 hdr_chain[i - 1].tex.assign_addref(hdr_chain[i].tex.p);
                 hdr_chain[i - 1].desc = hdr_chain[i].desc;
                 hdr_chain[i - 1].vp = hdr_chain[i].vp;
+                hdr_chain[i - 1].cleared = hdr_chain[i].cleared;
             }
             slot = hdr_chain.size() - 1;
         } else {
@@ -185,6 +199,7 @@ struct FrameState {
         hdr_chain[slot].tex.assign_addref(tex);
         hdr_chain[slot].desc = desc;
         hdr_chain[slot].vp = vp;
+        hdr_chain[slot].cleared = false;
         resolved_tex.assign_addref(tex);
         resolved_desc = desc;
         resolved_vp = vp;
@@ -218,11 +233,29 @@ struct FrameState {
     }
 };
 
+struct TapProbe {
+    Com<ID3D11Texture2D> staging;
+    bool pending = false;
+    bool has_result = false;
+    bool nonblack = false;
+    float max_lum = 0.0f;
+
+    void reset() noexcept {
+        staging.reset();
+        pending = false;
+        has_result = false;
+        nonblack = false;
+        max_lum = 0.0f;
+    }
+};
+
 struct GpuBuffers {
     Com<ID3D11Texture2D> tap_a;
+    Com<ID3D11ShaderResourceView> tap_a_srv;
     std::uint32_t tap_a_w = 0, tap_a_h = 0;
 
     Com<ID3D11Texture2D> tap_b;
+    Com<ID3D11ShaderResourceView> tap_b_srv;
     std::uint32_t tap_b_w = 0, tap_b_h = 0;
 
     Com<ID3D11Texture2D> msaa_resolve;
@@ -231,15 +264,22 @@ struct GpuBuffers {
     Com<ID3D11Texture2D> staging;
     std::uint32_t staging_w = 0, staging_h = 0;
 
+    TapProbe probe_a;
+    TapProbe probe_b;
+
     void release_all() noexcept {
+        tap_a_srv.reset();
         tap_a.reset();
         tap_a_w = tap_a_h = 0;
+        tap_b_srv.reset();
         tap_b.reset();
         tap_b_w = tap_b_h = 0;
         msaa_resolve.reset();
         msaa_w = msaa_h = 0;
         staging.reset();
         staging_w = staging_h = 0;
+        probe_a.reset();
+        probe_b.reset();
     }
 };
 
@@ -249,6 +289,7 @@ StatusSnapshot gStatus{};
 
 void update_armed_flag() noexcept {
     const bool armed = gRecordingArmed.load(std::memory_order_acquire) ||
+                       gLiveFxArmed.load(std::memory_order_acquire) ||
                        gProbeArmed.load(std::memory_order_acquire);
     gArmed.store(armed, std::memory_order_release);
     if (!armed) {
@@ -343,12 +384,14 @@ depth::DepthViewportRect current_viewport_for_texture(ID3D11DeviceContext* ctx,
 
 bool ensure_default_rgba16f(ID3D11Device* device,
                             Com<ID3D11Texture2D>& target,
+                            Com<ID3D11ShaderResourceView>* srv_out,
                             std::uint32_t& cur_w,
                             std::uint32_t& cur_h,
                             std::uint32_t w,
                             std::uint32_t h) noexcept {
     if (!device || w == 0 || h == 0) return false;
-    if (target.p && cur_w == w && cur_h == h) return true;
+    if (target.p && cur_w == w && cur_h == h && (!srv_out || srv_out->p)) return true;
+    if (srv_out) srv_out->reset();
     target.reset();
     cur_w = cur_h = 0;
     D3D11_TEXTURE2D_DESC desc{};
@@ -363,6 +406,18 @@ bool ensure_default_rgba16f(ID3D11Device* device,
     ID3D11Texture2D* tex = nullptr;
     if (FAILED(device->CreateTexture2D(&desc, nullptr, &tex)) || !tex) {
         return false;
+    }
+    if (srv_out) {
+        D3D11_SHADER_RESOURCE_VIEW_DESC sv{};
+        sv.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+        sv.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+        sv.Texture2D.MipLevels = 1;
+        ID3D11ShaderResourceView* view = nullptr;
+        if (FAILED(device->CreateShaderResourceView(tex, &sv, &view)) || !view) {
+            tex->Release();
+            return false;
+        }
+        srv_out->reset(view);
     }
     target.reset(tex);
     cur_w = w;
@@ -399,6 +454,7 @@ bool copy_subrect_to_tap_locked(ID3D11DeviceContext* ctx,
                                 const D3D11_TEXTURE2D_DESC& src_desc,
                                 const depth::DepthViewportRect& vp,
                                 Com<ID3D11Texture2D>& dst,
+                                Com<ID3D11ShaderResourceView>& dst_srv,
                                 std::uint32_t& dst_w,
                                 std::uint32_t& dst_h) noexcept {
     if (!ctx || !src || vp.vp_w == 0 || vp.vp_h == 0) return false;
@@ -406,7 +462,18 @@ bool copy_subrect_to_tap_locked(ID3D11DeviceContext* ctx,
     ctx->GetDevice(&device);
     if (!device) return false;
 
-    const bool ok_dst = ensure_default_rgba16f(device, dst, dst_w, dst_h, vp.vp_w, vp.vp_h);
+    const std::uint32_t src_w = src_desc.Width;
+    const std::uint32_t src_h = src_desc.Height;
+    if (src_w == 0 || src_h == 0) return false;
+    const std::uint32_t bx0 = std::min(vp.vp_x, src_w - 1u);
+    const std::uint32_t by0 = std::min(vp.vp_y, src_h - 1u);
+    const std::uint32_t bx1 = std::min(vp.vp_x + vp.vp_w, src_w);
+    const std::uint32_t by1 = std::min(vp.vp_y + vp.vp_h, src_h);
+    if (bx1 <= bx0 || by1 <= by0) return false;
+    const std::uint32_t cw = bx1 - bx0;
+    const std::uint32_t ch = by1 - by0;
+
+    const bool ok_dst = ensure_default_rgba16f(device, dst, &dst_srv, dst_w, dst_h, cw, ch);
     if (!ok_dst) {
         device->Release();
         return false;
@@ -414,7 +481,7 @@ bool copy_subrect_to_tap_locked(ID3D11DeviceContext* ctx,
 
     ID3D11Texture2D* copy_source = src;
     if (src_desc.SampleDesc.Count > 1) {
-        if (!ensure_default_rgba16f(device, gGpu.msaa_resolve, gGpu.msaa_w, gGpu.msaa_h,
+        if (!ensure_default_rgba16f(device, gGpu.msaa_resolve, nullptr, gGpu.msaa_w, gGpu.msaa_h,
                                     src_desc.Width, src_desc.Height)) {
             device->Release();
             return false;
@@ -425,14 +492,95 @@ bool copy_subrect_to_tap_locked(ID3D11DeviceContext* ctx,
     device->Release();
 
     D3D11_BOX box{};
-    box.left = vp.vp_x;
-    box.top = vp.vp_y;
+    box.left = bx0;
+    box.top = by0;
     box.front = 0;
-    box.right = vp.vp_x + vp.vp_w;
-    box.bottom = vp.vp_y + vp.vp_h;
+    box.right = bx1;
+    box.bottom = by1;
     box.back = 1;
     ctx->CopySubresourceRegion(dst.p, 0, 0, 0, 0, copy_source, 0, &box);
     return true;
+}
+
+bool ensure_probe_staging_locked(ID3D11Device* device, TapProbe& probe) noexcept {
+    if (!device) return false;
+    if (probe.staging.p) return true;
+    D3D11_TEXTURE2D_DESC desc{};
+    desc.Width = 10u;
+    desc.Height = 2u;
+    desc.MipLevels = 1u;
+    desc.ArraySize = 1u;
+    desc.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+    desc.SampleDesc.Count = 1u;
+    desc.Usage = D3D11_USAGE_STAGING;
+    desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    ID3D11Texture2D* tex = nullptr;
+    if (FAILED(device->CreateTexture2D(&desc, nullptr, &tex)) || !tex)
+        return false;
+    probe.staging.reset(tex);
+    return true;
+}
+
+bool read_tap_probe_locked(ID3D11DeviceContext* ctx, TapProbe& probe, bool allow_block) noexcept {
+    if (!ctx || !probe.staging.p || !probe.pending) return probe.has_result;
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    const UINT flags = allow_block ? 0u : D3D11_MAP_FLAG_DO_NOT_WAIT;
+    const HRESULT hr = ctx->Map(probe.staging.p, 0, D3D11_MAP_READ, flags, &mapped);
+    if (hr == DXGI_ERROR_WAS_STILL_DRAWING)
+        return probe.has_result;
+    probe.pending = false;
+    if (FAILED(hr) || !mapped.pData || mapped.RowPitch < 10u * 8u)
+        return probe.has_result;
+    float max_lum = 0.0f;
+    bool has_non_finite = false;
+    const auto* base = static_cast<const std::uint8_t*>(mapped.pData);
+    for (UINT y = 0; y < 2u; ++y) {
+        const auto* row = reinterpret_cast<const std::uint16_t*>(base + std::size_t(y) * mapped.RowPitch);
+        for (UINT x = 0; x < 10u; ++x) {
+            const float r = exr::half_to_float(row[x * 4u + 0u]);
+            const float g = exr::half_to_float(row[x * 4u + 1u]);
+            const float b = exr::half_to_float(row[x * 4u + 2u]);
+            if (!std::isfinite(r) || !std::isfinite(g) || !std::isfinite(b)) {
+                has_non_finite = true;
+                continue;
+            }
+            const float peak = std::max(r, std::max(g, b));
+            if (peak > max_lum) max_lum = peak;
+        }
+    }
+    ctx->Unmap(probe.staging.p, 0);
+    probe.has_result = true;
+    probe.max_lum = max_lum;
+    probe.nonblack = !has_non_finite && max_lum > 1e-5f;
+    return true;
+}
+
+void update_tap_probe_locked(ID3D11Device* device,
+                             ID3D11DeviceContext* ctx,
+                             ID3D11Texture2D* src,
+                             std::uint32_t w,
+                             std::uint32_t h,
+                             TapProbe& probe) noexcept {
+    if (!device || !ctx || !src || w == 0 || h == 0) return;
+    if (!ensure_probe_staging_locked(device, probe)) return;
+    if (probe.pending)
+        read_tap_probe_locked(ctx, probe, false);
+    if (!probe.pending) {
+        // Sample 5 distributed 2x2 patches (center + 4 quadrants) into a 10x2 staging texture.
+        const std::uint32_t xs[5] = {w / 2u, w / 4u, (w * 3u) / 4u, w / 4u, (w * 3u) / 4u};
+        const std::uint32_t ys[5] = {h / 2u, h / 4u, h / 4u, (h * 3u) / 4u, (h * 3u) / 4u};
+        for (UINT i = 0; i < 5u; ++i) {
+            const std::uint32_t pw = std::min<std::uint32_t>(2u, w);
+            const std::uint32_t ph = std::min<std::uint32_t>(2u, h);
+            const std::uint32_t sx = std::min(xs[i], w - pw);
+            const std::uint32_t sy = std::min(ys[i], h - ph);
+            D3D11_BOX box{sx, sy, 0u, sx + pw, sy + ph, 1u};
+            ctx->CopySubresourceRegion(probe.staging.p, 0, i * 2u, 0, 0, src, 0, &box);
+        }
+        probe.pending = true;
+        if (!probe.has_result)
+            read_tap_probe_locked(ctx, probe, true);
+    }
 }
 
 bool scene_dsv_currently_bound(ID3D11DeviceContext* ctx, ID3D11Texture2D* scene_dsv_tex) noexcept {
@@ -456,7 +604,7 @@ bool latch_tap_a_locked(ID3D11DeviceContext* ctx) noexcept {
     }
     const bool first_this_frame = !gFrame.tap_a_captured;
     if (copy_subrect_to_tap_locked(ctx, gFrame.scene_tex.p, gFrame.scene_desc, gFrame.scene_vp,
-                                   gGpu.tap_a, gGpu.tap_a_w, gGpu.tap_a_h)) {
+                                   gGpu.tap_a, gGpu.tap_a_srv, gGpu.tap_a_w, gGpu.tap_a_h)) {
         gFrame.tap_a_captured = true;
         gFrame.tap_a_dirty = false;
         gFrame.tap_a_w = gGpu.tap_a_w;
@@ -477,7 +625,8 @@ bool latch_tap_b_from_entry_locked(ID3D11DeviceContext* ctx,
     if (gResizing || !tex) return false;
     if (gFrame.tap_b_captured && !is_tonemap_boundary) return true;
     const bool first_this_frame = !gFrame.tap_b_captured;
-    if (copy_subrect_to_tap_locked(ctx, tex, desc, vp, gGpu.tap_b, gGpu.tap_b_w, gGpu.tap_b_h)) {
+    if (copy_subrect_to_tap_locked(ctx, tex, desc, vp, gGpu.tap_b, gGpu.tap_b_srv, gGpu.tap_b_w,
+                                   gGpu.tap_b_h)) {
         gFrame.tap_b_captured = true;
         gFrame.tap_b_w = gGpu.tap_b_w;
         gFrame.tap_b_h = gGpu.tap_b_h;
@@ -574,7 +723,7 @@ void evaluate_post_pass_locked(ID3D11DeviceContext* ctx,
             const bool full_res = (out_desc.Width >= min_w && out_desc.Height >= min_h);
             if (is_sdr_output_format(out_desc.Format) && full_res) {
                 // Tonemapper boundary (HDR -> SDR full-res output): capture the exact HDR SRV!
-                if (src_chain) {
+                if (src_chain && !src_chain->cleared) {
                     latch_tap_b_from_entry_locked(ctx, src_chain->tex.p, src_chain->desc,
                                                   src_chain->vp, true);
                 } else if (src_reads_scene) {
@@ -589,7 +738,7 @@ void evaluate_post_pass_locked(ID3D11DeviceContext* ctx,
                 if (src_reads_scene) {
                     latch_tap_a_locked(ctx);
                 }
-                if (src_chain && out_tex != src_chain->tex.p) {
+                if (src_chain && !src_chain->cleared && out_tex != src_chain->tex.p) {
                     latch_tap_b_from_entry_locked(ctx, src_chain->tex.p, src_chain->desc,
                                                   src_chain->vp, false);
                 }
@@ -597,7 +746,7 @@ void evaluate_post_pass_locked(ID3D11DeviceContext* ctx,
                 gFrame.add_to_chain(out_tex, out_desc, out_vp);
             } else if (!full_res) {
                 // Smaller-res pass (e.g. bloom downsample) reading the HDR scene or resolved target.
-                if (src_chain) {
+                if (src_chain && !src_chain->cleared) {
                     latch_tap_b_from_entry_locked(ctx, src_chain->tex.p, src_chain->desc,
                                                   src_chain->vp, false);
                 } else if (src_reads_scene) {
@@ -619,7 +768,7 @@ void evaluate_post_pass_locked(ID3D11DeviceContext* ctx,
             const bool full_res = (out_desc.Width >= min_w && out_desc.Height >= min_h);
             if (is_sdr_uav_format(uavs[i], out_desc) && full_res) {
                 // Compute-shader tonemapper boundary (HDR -> SDR full-res UAV).
-                if (src_chain) {
+                if (src_chain && !src_chain->cleared) {
                     latch_tap_b_from_entry_locked(ctx, src_chain->tex.p, src_chain->desc,
                                                   src_chain->vp, true);
                 } else if (src_reads_scene) {
@@ -637,7 +786,7 @@ void evaluate_post_pass_locked(ID3D11DeviceContext* ctx,
                 if (src_reads_scene) {
                     latch_tap_a_locked(ctx);
                 }
-                if (src_chain && out_tex != src_chain->tex.p) {
+                if (src_chain && !src_chain->cleared && out_tex != src_chain->tex.p) {
                     latch_tap_b_from_entry_locked(ctx, src_chain->tex.p, src_chain->desc,
                                                   src_chain->vp, false);
                 }
@@ -737,6 +886,8 @@ void STDMETHODCALLTYPE hook_om_set_rts(ID3D11DeviceContext* c,
     using Fn = void(STDMETHODCALLTYPE*)(ID3D11DeviceContext*, UINT,
                                         ID3D11RenderTargetView* const*, ID3D11DepthStencilView*);
     reinterpret_cast<Fn>(gOriginals[I][1])(c, num_views, rtvs, dsv);
+    if (auto obs = gOmObserver.load(std::memory_order_acquire))
+        obs(c, num_views, rtvs, dsv);
     inspect_om_bind_for_tap(c, num_views, rtvs, dsv, 0, nullptr);
 }
 
@@ -754,6 +905,8 @@ void STDMETHODCALLTYPE hook_om_set_rts_uavs(ID3D11DeviceContext* c,
                                         UINT, UINT, ID3D11UnorderedAccessView* const*, const UINT*);
     reinterpret_cast<Fn>(gOriginals[I][2])(c, num_rtvs, rtvs, dsv, uav_start, num_uavs, uavs,
                                            initial_counts);
+    if (auto obs = gOmObserver.load(std::memory_order_acquire))
+        obs(c, num_rtvs, rtvs, dsv);
     inspect_om_bind_for_tap(c, num_rtvs, rtvs, dsv, num_uavs, uavs);
 }
 
@@ -810,6 +963,10 @@ template <unsigned I> std::array<void*, 5> tap_detours() {
 }
 
 }  // namespace
+
+void set_om_observer(OmObserver observer) noexcept {
+    gOmObserver.store(observer, std::memory_order_release);
+}
 
 bool install_hooks(ID3D11Device* device, ID3D11DeviceContext* immediate) noexcept {
     if (!device || !immediate || immediate->GetType() != D3D11_DEVICE_CONTEXT_IMMEDIATE) {
@@ -883,6 +1040,13 @@ bool is_armed() noexcept {
 
 void set_recording_armed(bool armed) noexcept {
     gRecordingArmed.store(armed, std::memory_order_release);
+    update_armed_flag();
+}
+
+void set_live_fx_armed(bool armed) noexcept {
+    if (gLiveFxArmed.load(std::memory_order_relaxed) == armed)
+        return;
+    gLiveFxArmed.store(armed, std::memory_order_release);
     update_armed_flag();
 }
 
@@ -961,7 +1125,12 @@ void observe_scene_draw(ID3D11DeviceContext* context) noexcept {
                 for (auto& cand : gFrame.candidates) {
                     if (cand.tex.p == color_tex) {
                         ++cand.draws;
-                        cand.vp = vp;
+                        const std::uint64_t new_area =
+                            std::uint64_t(vp.vp_w) * std::uint64_t(vp.vp_h);
+                        const std::uint64_t old_area =
+                            std::uint64_t(cand.vp.vp_w) * std::uint64_t(cand.vp.vp_h);
+                        if (old_area == 0 || new_area >= old_area)
+                            cand.vp = vp;
                         cand.cleared = false;
                         updated = true;
                         break;
@@ -1020,10 +1189,10 @@ void observe_clear_rt(ID3D11DeviceContext* context, ID3D11RenderTargetView* view
                         latch_tap_a_locked(context);
                     }
                     gFrame.scene_cleared = true;
-                } else if (const auto* ce = gFrame.find_in_chain(tex)) {
-                    if (!gFrame.tap_b_captured) {
-                        latch_tap_b_from_entry_locked(context, ce->tex.p, ce->desc, ce->vp, false);
-                    }
+                } else if (auto* ce = gFrame.find_in_chain_mut(tex)) {
+                    // Never latch Tap B from ClearRenderTargetView: clearing a recycled
+                    // scratch RT before drawing would poison Tap B with all-zero pixels.
+                    ce->cleared = true;
                 }
                 for (auto& cand : gFrame.candidates) {
                     if (cand.tex.p == tex) {
@@ -1067,11 +1236,107 @@ ProofStats analyze_rgba16f_proof(const std::uint16_t* rgba16f,
     return stats;
 }
 
+bool acquire_gpu_tap(ID3D11Device* device,
+                     ID3D11DeviceContext* immediate,
+                     std::uint32_t tap_mode,
+                     GpuTapView& out,
+                     bool require_nonblack) noexcept {
+    out = GpuTapView{};
+    if (!device || !immediate) return false;
+    std::lock_guard<std::mutex> lock(gTapMutex);
+    if (gResizing) return false;
+    if ((!gFrame.tap_a_captured || gFrame.tap_a_dirty) && gFrame.scene_tex.p &&
+        gFrame.scene_draws > 0 && !gFrame.scene_cleared &&
+        !scene_dsv_currently_bound(immediate, gFrame.scene_dsv_tex.p)) {
+        latch_tap_a_locked(immediate);
+    }
+    const bool have_b = gFrame.tap_b_captured && gGpu.tap_b.p && gGpu.tap_b_srv.p &&
+                        gFrame.tap_b_w > 0 && gFrame.tap_b_h > 0;
+    const bool have_a = gFrame.tap_a_captured && gGpu.tap_a.p && gGpu.tap_a_srv.p &&
+                        gFrame.tap_a_w > 0 && gFrame.tap_a_h > 0;
+    if (have_b)
+        update_tap_probe_locked(device, immediate, gGpu.tap_b.p, gFrame.tap_b_w, gFrame.tap_b_h,
+                                gGpu.probe_b);
+    if (have_a)
+        update_tap_probe_locked(device, immediate, gGpu.tap_a.p, gFrame.tap_a_w, gFrame.tap_a_h,
+                                gGpu.probe_a);
+
+    const bool prefer_b = (tap_mode != aov::kTapModeTapAOnly);
+    const bool b_known_black = gGpu.probe_b.has_result && !gGpu.probe_b.nonblack;
+    const bool a_known_black = gGpu.probe_a.has_result && !gGpu.probe_a.nonblack;
+
+    if (prefer_b && have_b && !(b_known_black && (have_a || require_nonblack))) {
+        if (!require_nonblack || (gGpu.probe_b.has_result && gGpu.probe_b.nonblack)) {
+            out.tex = gGpu.tap_b.p;
+            out.srv = gGpu.tap_b_srv.p;
+            out.width = gFrame.tap_b_w;
+            out.height = gFrame.tap_b_h;
+            out.tap_point = TapPoint::TapB;
+            return true;
+        }
+    }
+    if (have_a && !(require_nonblack && a_known_black)) {
+        if (!require_nonblack || (gGpu.probe_a.has_result && gGpu.probe_a.nonblack)) {
+            out.tex = gGpu.tap_a.p;
+            out.srv = gGpu.tap_a_srv.p;
+            out.width = gFrame.tap_a_w;
+            out.height = gFrame.tap_a_h;
+            out.tap_point = TapPoint::TapA;
+            return true;
+        }
+    }
+    if (require_nonblack && (have_a || have_b)) {
+        char msg[192]{};
+        std::snprintf(msg, sizeof(msg),
+                      "Live HDR tap fail-closed (black buffer: tap_a=%.4f tap_b=%.4f draws=%llu).",
+                      gGpu.probe_a.max_lum, gGpu.probe_b.max_lum,
+                      static_cast<unsigned long long>(gFrame.scene_draws));
+        set_status_message_locked(msg);
+    }
+    return false;
+}
+
+void end_frame() noexcept {
+    std::lock_guard<std::mutex> lock(gTapMutex);
+    gFrame.clear_per_frame();
+}
+
+void record_resolved_proof(std::uint32_t width,
+                           std::uint32_t height,
+                           TapPoint tap_point,
+                           const ProofStats& proof) noexcept {
+    std::lock_guard<std::mutex> lock(gTapMutex);
+    if (proof.max_luminance > 1.001f && !proof.has_non_finite)
+        gSessionProvenHdr = true;
+    gStatus.tap_width = width;
+    gStatus.tap_height = height;
+    gStatus.tap_format = static_cast<std::uint32_t>(DXGI_FORMAT_R16G16B16A16_FLOAT);
+    gStatus.tap_point = static_cast<std::uint32_t>(tap_point);
+    gStatus.max_luminance = proof.max_luminance;
+    gStatus.fraction_gt_one = proof.fraction_gt_one;
+    gStatus.has_non_finite = proof.has_non_finite;
+    gStatus.proven_hdr = proof.proven_hdr;
+    if (proof.proven_hdr) {
+        gStatus.tap_state =
+            (tap_point == TapPoint::TapB) ? aov::kTapStateTapBReady : aov::kTapStateTapAReady;
+        set_status_message_locked("Scene-linear HDR shutter resolved.");
+    } else {
+        gStatus.tap_state = aov::kTapStateFailedProof;
+        set_status_message_locked("Resolved HDR shutter failed >1.0 scene-linear proof.");
+    }
+}
+
+bool session_proven_hdr() noexcept {
+    std::lock_guard<std::mutex> lock(gTapMutex);
+    return gSessionProvenHdr;
+}
+
 bool consume_frame(ID3D11Device* device,
                    ID3D11DeviceContext* immediate,
                    std::uint32_t tap_mode,
                    bool require_hdr_proof,
-                   CapturedFrame& out) noexcept {
+                   CapturedFrame& out,
+                   bool reset_frame) noexcept {
     out = CapturedFrame{};
     if (!device || !immediate) return false;
 
@@ -1080,7 +1345,9 @@ bool consume_frame(ID3D11Device* device,
     bool session_proven_before = false;
     {
         std::lock_guard<std::mutex> lock(gTapMutex);
-        auto finish_frame = [&]() noexcept { gFrame.clear_per_frame(); };
+        auto finish_frame = [&]() noexcept {
+            if (reset_frame) gFrame.clear_per_frame();
+        };
 
         if (gResizing) {
             finish_frame();

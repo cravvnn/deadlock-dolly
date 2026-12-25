@@ -26,8 +26,9 @@ class Accumulator {
 public:
     bool prepare(ID3D11Device* device, const D3D11_TEXTURE2D_DESC& back_buffer,
                  std::uint32_t samples, bool allow_float32 = true);
-    bool add(ID3D11DeviceContext* context, ID3D11Texture2D* back_buffer, bool first);
-    bool resolve(ID3D11DeviceContext* context, std::uint32_t count);
+    bool add(ID3D11DeviceContext* context, ID3D11Texture2D* back_buffer, bool first,
+             float weight = -1.0f);
+    bool resolve(ID3D11DeviceContext* context, std::uint32_t count, float total_weight = -1.0f);
     ID3D11Texture2D* resolved() const { return resolved_.Get(); }
     void release();
     bool prepared() const { return resolved_ != nullptr; }

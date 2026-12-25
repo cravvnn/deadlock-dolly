@@ -84,6 +84,7 @@ float Avail();
 void At(float x, float y);
 ImRect Place(float w, float h);
 float CursorY();
+ImVec2 CursorScreenPos();
 
 float TextWidth(const char* text, Role r = Role::Body);
 std::string FitText(std::string_view text, float maxWidthDesign, Role r = Role::Small,
@@ -242,5 +243,13 @@ void DrawOverviewThumb(ImDrawList* dl, ImVec2 thumb_min, ImVec2 thumb_max, float
                        bool show_tip, const ImRect* tip_anchor = nullptr);
 void SolvePavaChips(const float* raw_x, const float* width, const float* weight, float* out_x,
                     std::size_t n, float gap = 2.0f);
+
+// Kara `.dk-toast` floating banner (kit.css:352-359) with optional Secondary action button.
+// Returns true when the action button is clicked.
+bool ToastBanner(const char* id, const char* message, const char* actionLabel, ImVec2 centerTopPx,
+                 float fontScale = 1.0f);
+
+// Kara `.dl-mpill` compact viewport badge (overlay.css:391-395) drawn on `dl`.
+void ViewportBadge(ImDrawList* dl, ImVec2 topLeftPx, const char* text);
 
 }

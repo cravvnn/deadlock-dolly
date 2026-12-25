@@ -316,6 +316,13 @@ float CursorY() {
     return g.cols.empty() ? 0.0f : g.cols.back().y;
 }
 
+ImVec2 CursorScreenPos() {
+    if (g.cols.empty())
+        return g.origin;
+    const Column& c = g.cols.back();
+    return ToScreen(c.x, c.y);
+}
+
 ImRect Place(float w, float h) {
     Column& c = g.cols.back();
     float x, y;
@@ -2337,6 +2344,92 @@ void SolvePavaChips(const float* raw_x, const float* width, const float* weight,
         for (std::size_t k = 0; k < b.cnt; ++k, ++idx)
             out_x[idx] = base + off[idx];
     }
+}
+
+bool ToastBanner(const char* id, const char* message, const char* actionLabel, ImVec2 centerTopPx,
+                 float fontScale) {
+    const float s = S();
+    const float padX = 14.0f;
+    const float padY = 8.0f;
+    const float gap = actionLabel && actionLabel[0] ? 12.0f : 0.0f;
+    const float msgW = std::ceil(TextWidth(message, Role::Body));
+    const float btnW = actionLabel && actionLabel[0]
+                           ? std::max(54.0f, std::ceil(TextWidth(actionLabel, Role::Body) + 20.0f))
+                           : 0.0f;
+    const float innerH = actionLabel && actionLabel[0] ? 26.0f : 18.0f;
+    const float totalW = padX * 2.0f + msgW + gap + btnW;
+    const float totalH = padY * 2.0f + innerH;
+
+    const ImVec2 winSize(std::round(totalW * s), std::round(totalH * s));
+    const ImVec2 winPos(std::round(centerTopPx.x - winSize.x * 0.5f), std::round(centerTopPx.y));
+    ImGui::SetNextWindowPos(winPos, ImGuiCond_Always);
+    ImGui::SetNextWindowSize(winSize, ImGuiCond_Always);
+    const ImGuiWindowFlags wflags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
+                                    ImGuiWindowFlags_NoSavedSettings |
+                                    ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollbar |
+                                    ImGuiWindowFlags_NoScrollWithMouse |
+                                    ImGuiWindowFlags_NoFocusOnAppearing;
+    bool clicked = false;
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
+    if (ImGui::Begin(id, nullptr, wflags)) {
+        ImGui::SetWindowFontScale(fontScale);
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        const ImRect card(winPos, ImVec2(winPos.x + winSize.x, winPos.y + winSize.y));
+        DropShadow(dl, card, 4.0f, ImVec4(0.0f, 0.0f, 0.0f, 0.40f), 16.0f, 4.0f);
+        ImVec4 bg = theme::bg_field_soft;
+        bg.w = 0.96f;
+        dl->AddRectFilled(card.Min, card.Max, C(bg), 4.0f * s);
+        dl->AddRect(card.Min, card.Max, C(theme::border_default), 4.0f * s, 0, std::max(1.0f, s));
+
+        const float textTop = winPos.y + (winSize.y - 18.0f * s) * 0.5f;
+        PaintText(dl, Role::Body, message, ImVec2(winPos.x + padX * s, textTop), 18.0f,
+                  C(theme::text_primary));
+
+        if (actionLabel && actionLabel[0]) {
+            const float bx = winPos.x + (padX + msgW + gap) * s;
+            const float by = winPos.y + padY * s;
+            const ImRect br(ImVec2(bx, by), ImVec2(bx + btnW * s, by + innerH * s));
+            ImGui::SetCursorScreenPos(br.Min);
+            ImGui::PushID(id);
+            clicked = ImGui::InvisibleButton("##toast-act", br.GetSize());
+            const bool hov = ImGui::IsItemHovered();
+            const bool held = ImGui::IsItemActive();
+            const HoverPress hp = HoverT(ImGui::GetItemID(), hov, held);
+            const ImVec4 fill = theme::Mix(theme::Mix(theme::button_default, theme::button_hover,
+                                                      hp.hover),
+                                           theme::button_pressed, hp.press);
+            dl->AddRectFilled(br.Min, br.Max, C(fill), 4.0f * s);
+            const float lw = TextWidth(actionLabel, Role::Body);
+            const float lx = br.Min.x + (br.GetWidth() - lw * s) * 0.5f;
+            const float ly = br.Min.y + (br.GetHeight() - 18.0f * s) * 0.5f;
+            PaintText(dl, Role::Body, actionLabel, ImVec2(lx, ly), 18.0f,
+                      C(theme::Mix(theme::text_muted, theme::text_primary,
+                                   std::max(hp.hover, 0.7f))));
+            ImGui::PopID();
+        }
+    }
+    ImGui::End();
+    ImGui::PopStyleVar(2);
+    return clicked;
+}
+
+void ViewportBadge(ImDrawList* dl, ImVec2 topLeftPx, const char* text) {
+    const float s = S();
+    const float padX = 8.0f;
+    const float padY = 4.0f;
+    const float tw = std::ceil(TextWidth(text, Role::Small));
+    const float w = (tw + padX * 2.0f) * s;
+    const float h = (14.0f + padY * 2.0f) * s;
+    const ImRect r(ImVec2(std::round(topLeftPx.x), std::round(topLeftPx.y)),
+                   ImVec2(std::round(topLeftPx.x + w), std::round(topLeftPx.y + h)));
+    DropShadow(dl, r, 4.0f, ImVec4(0.0f, 0.0f, 0.0f, 0.35f), 10.0f, 2.0f);
+    ImVec4 bg = theme::bg_surface;
+    bg.w = 0.92f;
+    dl->AddRectFilled(r.Min, r.Max, C(bg), 4.0f * s);
+    dl->AddRect(r.Min, r.Max, C(theme::border_default), 4.0f * s, 0, std::max(1.0f, s));
+    PaintText(dl, Role::Small, text, ImVec2(r.Min.x + padX * s, r.Min.y + padY * s), 14.0f,
+              C(theme::text_primary));
 }
 
 }

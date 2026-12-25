@@ -3209,7 +3209,8 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
             d.bar_hidden_mask = pre == 0 ? 0u : pre == 1 ? kMinimalBarMask : d.bar_mine_mask;
         }
         const bool reset_disabled = d.bar_hidden_mask == 0u && rail_bar_offset_.x == 0.f &&
-                                    rail_bar_offset_.y == 0.f && d.bar_lane_h == 32.f;
+                                    rail_bar_offset_.y == 0.f && d.bar_lane_h == 32.f &&
+                                    !d.any_sections_customized();
         ImGui::SetCursorScreenPos(ImVec2(po.x + 958.f * s, po.y + 15.f * s));
         if (ImGui::InvisibleButton("##kara-custom-reset", ImVec2(76.f * s, 28.f * s)) && !reset_disabled) {
             d.bar_hidden_mask = 0u;
@@ -3217,6 +3218,8 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
             d.bar_lane_h = 32.f;
             rail_bar_offset_ = ImVec2();
             d.custom_panel_offset = ImVec2();
+            d.reset_all_sections(true);
+            save_layout();
         }
         {
             const bool rhov = !reset_disabled && ImGui::IsItemHovered();

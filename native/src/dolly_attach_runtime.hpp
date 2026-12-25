@@ -103,7 +103,7 @@ inline void configure_client(HMODULE client) {
 
 struct Offsets {
     std::uint32_t scene_node = 0, owner = 0, origin = 0, angles = 0, view_offset = 0,
-                  eye_angles = 0, child = 0, sibling = 0;
+                  eye_angles = 0, child = 0, sibling = 0, life_state = 0;
 };
 
 struct Cache {
@@ -140,7 +140,19 @@ inline Offsets offsets_from(const EditorAttachConfig& config) noexcept {
         config.offsets[static_cast<unsigned>(dolly::reviewed::AttachFieldIndex::scene_child)];
     offsets.sibling =
         config.offsets[static_cast<unsigned>(dolly::reviewed::AttachFieldIndex::scene_sibling)];
+    offsets.life_state =
+        (config.abi >= 7 && config.reserved >= 8 && config.reserved <= 0x8000) ? config.reserved
+                                                                                : 0u;
     return offsets;
+}
+
+inline std::uint8_t read_life_state(const Offsets& offsets, const Cache& cache) noexcept {
+    if (!cache.ready || !cache.pawn || offsets.life_state < 8 || offsets.life_state > 0x8000)
+        return 0;
+    std::uint8_t value = 0;
+    if (!read_value(cache.pawn + offsets.life_state, value))
+        return 0;
+    return value;
 }
 
 inline std::uint64_t model_token(const char* text) noexcept {

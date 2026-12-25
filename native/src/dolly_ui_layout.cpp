@@ -1,5 +1,6 @@
 #include "dolly_overlay_panel.hpp"
 #include "dolly_overlay.hpp"
+#include "dolly_rail_design.hpp"
 #include "dolly_ui_storage.hpp"
 #include "imgui_internal.h"
 #include <algorithm>
@@ -19,7 +20,14 @@ void* OverlayPanel::read_layout_open(ImGuiContext*, ImGuiSettingsHandler* handle
 void OverlayPanel::read_layout_line(ImGuiContext*, ImGuiSettingsHandler*, void* entry, const char* line) {
     auto& panel = *static_cast<OverlayPanel*>(entry);
     int value = 0;
-    if (std::sscanf(line, "ReducedMotion=%d", &value) == 1) panel.reduced_motion_ = value != 0;
+    if (std::sscanf(line, "ReducedMotion=%d", &value) == 1) {
+        panel.reduced_motion_ = value != 0;
+        panel.layout_loaded_from_ini_ = true;
+    }
+    if (std::sscanf(line, "SectionSchema=%d", &value) == 1 && value > 0) {
+        panel.section_layout_schema_ = value;
+        panel.layout_loaded_from_ini_ = true;
+    }
     if (std::sscanf(line, "MainTab=%d", &value) == 1 && value >= 0 && value < 5) panel.lite_page_ = value;
     if (std::sscanf(line, "CurveGroup=%d", &value) == 1 && value >= 0 && value < 4) panel.curve_group_ = value;
     if (std::sscanf(line, "StageMapEventsPaused=%d", &value) == 1 && (value == 0 || value == 1))
@@ -79,11 +87,29 @@ void OverlayPanel::read_layout_line(ImGuiContext*, ImGuiSettingsHandler*, void* 
         std::vector<unsigned> tmp;
         if (parse_list(line + 11, tmp)) {
             panel.rail_replay_left_ = std::move(tmp);
+            panel.layout_loaded_from_ini_ = true;
         }
     } else if (std::strncmp(line, "ReplayRight=", 12) == 0) {
         std::vector<unsigned> tmp;
         if (parse_list(line + 12, tmp)) {
-            if (valid_partition(panel.rail_replay_left_, tmp, {0, 1, 2, 3, 5, 12, 14, 4})) {
+            panel.layout_loaded_from_ini_ = true;
+            auto insert_weather_after_look = [](std::vector<unsigned>& left,
+                                                std::vector<unsigned>& right) {
+                auto add_after = [](std::vector<unsigned>& vec) -> bool {
+                    auto it = std::find(vec.begin(), vec.end(), OverlayPanel::kRailTabLook);
+                    if (it != vec.end()) {
+                        vec.insert(it + 1, OverlayPanel::kRailTabWeather);
+                        return true;
+                    }
+                    return false;
+                };
+                if (!add_after(left) && !add_after(right))
+                    left.push_back(OverlayPanel::kRailTabWeather);
+            };
+            if (valid_partition(panel.rail_replay_left_, tmp, {0, 1, 2, 3, 11, 5, 12, 14, 4})) {
+                panel.rail_replay_right_ = std::move(tmp);
+            } else if (valid_partition(panel.rail_replay_left_, tmp, {0, 1, 2, 3, 5, 12, 14, 4})) {
+                insert_weather_after_look(panel.rail_replay_left_, tmp);
                 panel.rail_replay_right_ = std::move(tmp);
             } else if (valid_partition(panel.rail_replay_left_, tmp, {0, 1, 2, 3, 5, 12, 9, 4})) {
                 auto replace_settings = [](std::vector<unsigned>& vec) {
@@ -93,9 +119,10 @@ void OverlayPanel::read_layout_line(ImGuiContext*, ImGuiSettingsHandler*, void* 
                 };
                 replace_settings(panel.rail_replay_left_);
                 replace_settings(tmp);
+                insert_weather_after_look(panel.rail_replay_left_, tmp);
                 panel.rail_replay_right_ = std::move(tmp);
             } else {
-                panel.rail_replay_left_ = {0, 1, 2, 3, 5};
+                panel.rail_replay_left_ = {0, 1, 2, 3, 11, 5};
                 panel.rail_replay_right_ = {12, 14, 4};
             }
         }
@@ -139,6 +166,89 @@ void OverlayPanel::read_layout_line(ImGuiContext*, ImGuiSettingsHandler*, void* 
             }
         }
     }
+    auto read_section_line = [&](const char* prefix, int mode) -> bool {
+        const std::size_t plen = std::strlen(prefix);
+        if (std::strncmp(line, prefix, plen) != 0)
+            return false;
+        const char* rest = line + plen;
+        auto ensure_sec = [&]() -> RailDesignState::SectionLayout& {
+            if (!panel.rail_design_)
+                panel.rail_design_ = std::make_shared<RailDesignState>();
+            auto& sec = panel.rail_design_->sections_for(mode);
+            sec.ensure_init(panel.section_layout_schema_ < 2);
+            panel.layout_loaded_from_ini_ = true;
+            return sec;
+        };
+        if (std::strncmp(rest, "Dock=", 5) == 0) {
+            char id[48]{};
+            int tab = 0, col = 0, ord = 0;
+            if (std::sscanf(rest + 5, "%47[^=]=%d,%d,%d", id, &tab, &col, &ord) == 4 &&
+                tab >= 0 && RailDesignState::is_customizable_tab(unsigned(tab), mode) &&
+                (col == 0 || col == 1) && ord >= 0 && ord < 64) {
+                const int idx = RailDesignState::find_section_by_id(id);
+                if (RailDesignState::section_in_mode(idx, mode)) {
+                    auto& sec = ensure_sec();
+                    const int max_cols = RailDesignState::tab_max_cols(unsigned(tab), mode);
+                    sec.dock[idx] = {std::uint8_t(tab), std::uint8_t(std::clamp(col, 0, max_cols - 1)),
+                                     ord};
+                    sec.dirty_measure = true;
+                }
+            }
+            return true;
+        }
+        if (std::strncmp(rest, "Float=", 6) == 0) {
+            char id[48]{};
+            float fx = 0.f, fy = 0.f;
+            int fz = 1;
+            if (std::sscanf(rest + 6, "%47[^=]=%f,%f,%d", id, &fx, &fy, &fz) >= 3) {
+                const int idx = RailDesignState::find_section_by_id(id);
+                if (RailDesignState::section_in_mode(idx, mode)) {
+                    auto& sec = ensure_sec();
+                    auto& f = sec.floated[idx];
+                    f.active = true;
+                    f.x = fx;
+                    f.y = fy;
+                    f.z = std::max(1, fz);
+                    sec.next_z = std::max(sec.next_z, f.z + 1);
+                    sec.dirty_measure = true;
+                }
+            }
+            return true;
+        }
+        if (std::strncmp(rest, "Collapsed=", 10) == 0) {
+            char id[48]{};
+            int c = 0;
+            if (std::sscanf(rest + 10, "%47[^=]=%d", id, &c) == 2 && (c == 0 || c == 1)) {
+                const int idx = RailDesignState::find_section_by_id(id);
+                if (RailDesignState::section_in_mode(idx, mode)) {
+                    auto& sec = ensure_sec();
+                    sec.collapsed[idx] = (c != 0);
+                    sec.dirty_measure = true;
+                }
+            }
+            return true;
+        }
+        if (std::strncmp(rest, "Hidden=", 7) == 0) {
+            char id[48]{};
+            int h = 0;
+            if (std::sscanf(rest + 7, "%47[^=]=%d", id, &h) == 2 && (h == 0 || h == 1)) {
+                const int idx = RailDesignState::find_section_by_id(id);
+                if (RailDesignState::section_in_mode(idx, mode)) {
+                    auto& sec = ensure_sec();
+                    sec.hidden[idx] = (h != 0);
+                    sec.dirty_measure = true;
+                }
+            }
+            return true;
+        }
+        return false;
+    };
+    if (read_section_line("Section", 0)) {
+        return;
+    }
+    if (read_section_line("StageSection", 1)) {
+        return;
+    }
 }
 void OverlayPanel::write_layout(ImGuiContext*, ImGuiSettingsHandler* handler, ImGuiTextBuffer* out) {
     const auto& panel = *static_cast<OverlayPanel*>(handler->UserData);
@@ -164,6 +274,49 @@ void OverlayPanel::write_layout(ImGuiContext*, ImGuiSettingsHandler* handler, Im
     append_list("StageLeft", panel.rail_stage_left_);
     append_list("StageRight", panel.rail_stage_right_);
     out->append("\n");
+    if (panel.rail_design_) {
+        auto write_section_block = [&](const char* header, const char* prefix, int mode) {
+            const auto& sec = panel.rail_design_->sections_for(mode);
+            if (!sec.initialized) {
+                if (mode == 0) {
+                    out->append(header);
+                    out->append("SectionSchema=2\n\n");
+                }
+                return;
+            }
+            out->append(header);
+            if (mode == 0)
+                out->append("SectionSchema=2\n");
+            for (std::size_t i = 0; i < RailDesignState::kKaraSectionCount; ++i) {
+                if (!RailDesignState::section_in_mode(int(i), mode))
+                    continue;
+                const auto& meta = RailDesignState::kSectionMeta[i];
+                const auto h_tab = RailDesignState::home_tab_for(int(i), mode);
+                const auto h_col = RailDesignState::home_col_for(int(i), mode);
+                const int h_ord = RailDesignState::home_order_for(int(i), mode);
+                if (sec.dock[i].tab != h_tab || sec.dock[i].col != h_col ||
+                    sec.dock[i].order != h_ord) {
+                    out->appendf("%sDock=%s=%u,%u,%d\n", prefix, meta.id, unsigned(sec.dock[i].tab),
+                                 unsigned(sec.dock[i].col), sec.dock[i].order);
+                }
+                if (sec.floated[i].active) {
+                    out->appendf("%sFloat=%s=%.1f,%.1f,%d\n", prefix, meta.id, sec.floated[i].x,
+                                 sec.floated[i].y, sec.floated[i].z);
+                }
+                if (sec.collapsed[i] != meta.default_collapsed) {
+                    out->appendf("%sCollapsed=%s=%d\n", prefix, meta.id, int(sec.collapsed[i]));
+                }
+                if (sec.hidden[i]) {
+                    out->appendf("%sHidden=%s=1\n", prefix, meta.id);
+                }
+            }
+            out->append("\n");
+        };
+        write_section_block("[DollyUI][SectionLayout]\n", "Section", 0);
+        write_section_block("[DollyUI][StageSectionLayout]\n", "StageSection", 1);
+    } else {
+        out->append("[DollyUI][SectionLayout]\nSectionSchema=2\n\n");
+    }
 }
 void OverlayPanel::initialize_layout() {
     curve_view_ = false;
@@ -190,6 +343,8 @@ void OverlayPanel::initialize_layout() {
     layout_save_requested_ = false;
     layout_save_failed_ = false;
     layout_save_backoff_ = RetryBackoff{};
+    layout_loaded_from_ini_ = false;
+    section_layout_schema_ = 0;
     wchar_t configured[32768]{};
     const auto override_length =
         GetEnvironmentVariableW(L"DOLLY_UI_LAYOUT_FILE", configured, DWORD(std::size(configured)));
@@ -211,8 +366,19 @@ void OverlayPanel::initialize_layout() {
         }
         layout_file_ += L"\\ui-layout.ini";
     }
+    auto finalize_migrated_sections = [&]() {
+        if (layout_loaded_from_ini_ && section_layout_schema_ < 2) {
+            if (!rail_design_)
+                rail_design_ = std::make_shared<RailDesignState>();
+            rail_design_->sections.ensure_init(true);
+            rail_design_->stage_sections.ensure_init(true);
+            section_layout_schema_ = 2;
+            layout_save_requested_ = true;
+        }
+    };
     if (!unsaved.empty() && unsaved_file == layout_file_) {
         ImGui::LoadIniSettingsFromMemory(unsaved.data(), unsaved.size());
+        finalize_migrated_sections();
         layout_save_requested_ = true;
         return;
     }
@@ -220,9 +386,11 @@ void OverlayPanel::initialize_layout() {
     bool recovered = false;
     if (load_ui_layout(layout_file_, saved, &recovered)) {
         ImGui::LoadIniSettingsFromMemory(saved.data(), saved.size());
+        finalize_migrated_sections();
         if (!recovered)
             layout_last_saved_ = std::move(saved);
-        layout_save_requested_ = recovered;
+        if (recovered)
+            layout_save_requested_ = true;
     }
 }
 void OverlayPanel::save_layout() {

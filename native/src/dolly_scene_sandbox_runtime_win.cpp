@@ -214,6 +214,60 @@ struct ClientNormalizer {
     std::uintptr_t drop_destroy;
 };
 constexpr ClientNormalizer kClientNormalizers[] = {
+    // Build 6965: CLightObjectDesc::Normalize (+0xA0 from 6962, +0xA9420 from
+    // 6915, exact masked whole-function match) and drop-shadow pair (+0xF0
+    // from 6962, exact masked .pdata-function matches; prologues and offsets
+    // unchanged).
+    {"e1afea21fd2ad66380e0eef49b1e83e2539b3f2c4776e8f39e11f5b2db089f14", 0x04663000, 0x23A7D10,
+     0x6F3040, 0x6F2860},
+    // Build 6962: CLightObjectDesc::Normalize (identical to 6961, +0xA9380 from
+    // 6915, exact masked whole-function match) and drop-shadow pair (identical
+    // to 6961, exact masked .pdata-function matches; prologues and offsets
+    // unchanged).
+    {"1091679e970517188ee35bb3e0f8efc1dfffe7df0a4ca948b3df8802171f3993", 0x04662000, 0x23A7C70,
+     0x6F2F50, 0x6F2770},
+    // Build 6961: CLightObjectDesc::Normalize (+0x1E0 from 6960, +0xA9380 from
+    // 6915, exact masked whole-function match) and drop-shadow pair (+0x1E0
+    // from 6960, exact masked .pdata-function matches; prologues and offsets
+    // unchanged).
+    {"e65c0eff8c5073b398b28fa44546c80e49bc3df38b9a3b67ac5af250cc3fe571", 0x04662000, 0x23A7C70,
+     0x6F2F50, 0x6F2770},
+    // Build 6960: CLightObjectDesc::Normalize (+0x4400 from 6959, +0xA91A0 from
+    // 6915, exact masked whole-function match) and drop-shadow pair (+0x20
+    // from 6959, exact masked .pdata-function matches; prologues and offsets
+    // unchanged).
+    {"1774b659d9eca955395770ab286a9af784d01a45c6264a2844721d414504f137", 0x04662000, 0x23A7A90,
+     0x6F2D70, 0x6F2590},
+    // Build 6959: CLightObjectDesc::Normalize (-0x80 from 6956, +0xA4DA0 from
+    // 6915, exact masked whole-function match) and drop-shadow pair (-0x20
+    // from 6956, exact masked .pdata-function matches; prologues and offsets
+    // unchanged).
+    {"8e218d0fcb78c2d56eb684cec53d4cc6938417797e8960dd80f8a8c443660583", 0x04659000, 0x23A3690,
+     0x6F2D50, 0x6F2570},
+    // Build 6956: CLightObjectDesc::Normalize (+0x680 from 6954, +0xA4E20 from
+    // 6915, exact masked whole-function match) and drop-shadow pair (+0x90
+    // from 6954, exact masked .pdata-function matches; prologues and offsets
+    // unchanged).
+    {"a90c0374b9f4851a66d96377bd9cc6c19d7b68c0a955af77c8fd4f08475356a5", 0x04659000, 0x23A3710,
+     0x6F2D70, 0x6F2590},
+    // Build 6954: CLightObjectDesc::Normalize (+0x150 from 6953, +0xA47A0 from
+    // 6915, exact masked whole-function match) and drop-shadow pair (-0x20
+    // from 6953, exact masked .pdata-function matches; prologues and offsets
+    // unchanged).
+    {"48a9f41aa34bd93423419d3bb9c45aeaed81846672fb878a2574e2605bd04f50", 0x04659000, 0x23A3090,
+     0x6F2CE0, 0x6F2500},
+    // Build 6953: CLightObjectDesc::Normalize (+0x460 from 6950, +0xA4650 from
+    // 6915, exact masked whole-function match) and drop-shadow pair (+0x460
+    // from 6950, exact masked .pdata-function matches; prologues and offsets
+    // unchanged).
+    {"92bef55f10ac56ed4ec8fedc30467fe60ac171a447f36210d3dade3280aa8417", 0x04659000, 0x23A2F40,
+     0x6F2D00, 0x6F2520},
+    // Build 6950: CLightObjectDesc::Normalize (+0x15C0 from 6947, +0xA41F0 from
+    // 6915, exact masked whole-function match) and drop-shadow pair (+0x1580
+    // from 6947, exact masked .pdata-function matches; prologues and offsets
+    // unchanged).
+    {"d6d5642fc4feb4ee04722ff5489769ebc2d0a726066a4c2c52620ec9f9e07be2", 0x04658000, 0x23A2AE0,
+     0x6F28A0, 0x6F20C0},
     // Build 6947: CLightObjectDesc::Normalize (+0x7F0 from 6942, +0xA2C30 from
     // 6915, exact masked whole-function match) and drop-shadow pair (+0xD0
     // from 6942, exact masked .pdata-function matches; prologues and offsets
@@ -1206,6 +1260,36 @@ Owned* find_owned(std::uint32_t uid, std::size_t* index = nullptr) noexcept {
     return nullptr;
 }
 
+void publish_stage_crypto_tags() noexcept {
+    player_capture::StageObjectTag tags[64]{};
+    std::size_t count = 0;
+    for (std::size_t i = 0; i < gLiveCount && count < 64u; ++i) {
+        const auto& owned = gLive[i];
+        if (!owned.object || owned.state.is_light)
+            continue;
+        auto& tag = tags[count++];
+        tag.scene_object = reinterpret_cast<std::uintptr_t>(owned.object);
+        tag.uid = owned.state.uid;
+        tag.is_character = owned.rig != nullptr;
+        tag.is_prop = !tag.is_character;
+        const char* src = owned.state.model;
+        if (src && *src) {
+            const char* slash = std::strrchr(src, '/');
+            const char* bslash = std::strrchr(src, '\\');
+            if (bslash && (!slash || bslash > slash))
+                slash = bslash;
+            const char* base = slash ? slash + 1 : src;
+            std::size_t len = 0;
+            while (base[len] && base[len] != '.' && len < sizeof(tag.name) - 1u) {
+                tag.name[len] = base[len];
+                ++len;
+            }
+            tag.name[len] = '\0';
+        }
+    }
+    player_capture::publish_stage_object_map(tags, count);
+}
+
 void remove_owned(std::size_t index) noexcept {
     if (index >= gLiveCount)
         return;
@@ -1214,6 +1298,7 @@ void remove_owned(std::size_t index) noexcept {
     for (std::size_t position = index; position + 1 < gLiveCount; ++position)
         gLive[position] = gLive[position + 1];
     gLive[--gLiveCount] = Owned{};
+    publish_stage_crypto_tags();
 }
 
 void add_owned(void* object, const Item& item, LiveState state,
@@ -1244,6 +1329,7 @@ void add_owned(void* object, const Item& item, LiveState state,
     owned.state.is_light = item.is_light;
     owned.state.state = state;
     gLive[gLiveCount++] = owned;
+    publish_stage_crypto_tags();
 }
 
 void drop_all(bool objects_invalid) noexcept {
@@ -1253,6 +1339,7 @@ void drop_all(bool objects_invalid) noexcept {
         gLive[index] = Owned{};
     }
     gLiveCount = 0;
+    publish_stage_crypto_tags();
     clear_rig_infos();
     {
         std::lock_guard<std::mutex> lock(gClipMutex);

@@ -15,6 +15,7 @@
 #include "dolly_cube_lut.hpp"
 #include "dolly_post_fx_runtime.hpp"
 #include "dolly_post_fx_wire.hpp"
+#include "dolly_optical_dof_wire.hpp"
 #include "dolly_capture_estimate.hpp"
 #include "dolly_shutter.hpp"
 #include "dolly_lite.hpp"
@@ -522,16 +523,15 @@ double export_min_speed(const EditorSnapshot& s) noexcept {
     }
     return speed;
 }
-bool export_aov_blocks_blur(const EditorSnapshot& s) noexcept {
-    return s.video_aov_beauty_hdr || s.video_aov_players_hdr || s.video_aov_emission ||
-           s.video_aov_shadows || s.video_aov_normal_mode == 1;
-}
 std::uint32_t export_shutter_samples(const EditorSnapshot& s) noexcept {
-    if (!s.video_fixed_step || s.video_layer_players || export_aov_blocks_blur(s) ||
-        s.video_shutter_samples <= 1)
+    if (!s.video_fixed_step || s.video_shutter_samples <= 1)
         return 1;
+    const bool players_cap =
+        s.video_layer_players || s.video_layer_npcs || s.video_aov_players_hdr;
     return shutter::limit_samples(s.video_fps, export_min_speed(s), s.video_shutter_samples,
-                                  s.video_shutter_angle);
+                                  s.video_shutter_angle,
+                                  players_cap ? shutter::kMaxPlayersEngineFps
+                                              : shutter::kMaxEngineFps);
 }
 std::uint32_t export_shutter_sub_steps(const EditorSnapshot& s) noexcept {
     return shutter::plan(export_shutter_samples(s), s.video_shutter_angle).sub_steps;
@@ -3673,6 +3673,334 @@ void rig_reset_sent(RailDesignState& d, std::uint32_t uid, std::uint32_t seq, do
     sandbox.rig_reset_had_poses = timeline && timeline->has_poses(uid);
     sandbox.rig_reset_until = now + 1;
 }
+
+void rig_pose_toolbar(RailDesignState& d, SandboxUiState& sandbox, unsigned selected_index,
+                      const rig::Pose* pose) {
+    const bool posed = pose && (pose->edited() || pose->ik.active());
+    const float mirror_width = std::ceil(k::TextWidth("Mirror", k::Role::Small)) + 20;
+    const float poses_width = std::ceil(k::TextWidth("Poses", k::Role::Small)) + 20;
+    k::BeginRow(18, 6);
+    k::Spring(mirror_width + 6 + poses_width);
+    if (compact_button("Mirror##rig-pose-mirror", mirror_width, !posed, d.measuring)) {
+        CameraPose p{};
+        d.send(EditorAction::SceneSandboxRigMirror, selected_index, &p);
+    }
+    sandbox.rig_rects[34] = last_item_rect();
+    k::ItemTooltip("Mirror pose left to right.");
+    const bool library = compact_button("Poses##rig-pose-library", poses_width, false, d.measuring);
+    sandbox.rig_rects[35] = last_item_rect();
+    const ImRect library_button(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
+    k::ItemTooltip("Pose Library: built-in and saved poses for any hero.");
+    if (library && !d.measuring)
+        ImGui::OpenPopup("##rig-pose-library-popup");
+    pose_library_popup(d, selected_index, posed, library_button);
+    k::EndRow();
+}
+
+void rig_pose_stage_footer(RailDesignState& d, SandboxUiState& sandbox, unsigned selected_index,
+                           bool stage_mode, bool hero_take_recording) {
+    if (!stage_mode)
+        return;
+    k::VGap(12);
+    k::Divider();
+    k::VGap(10);
+    k::BeginRow(30, 6);
+    if (!hero_take_recording) {
+        if (k::Button("Record live take##rig-hero-take-start", 0, k::Btn::Secondary) &&
+            !d.measuring) {
+            d.send_pose(EditorAction::SceneHeroTake, double(selected_index),
+                        {double(kHeroTakeOpStart)});
+        }
+        k::ItemTooltip("Record your live Play-Hero movement in Stage and bake Move + "
+                       "locomotion Clip strips onto the Anim timeline.");
+    } else {
+        const float cancel_w = 72.0f;
+        if (k::Button("Stop & bake take##rig-hero-take-stop",
+                      std::max(80.0f, k::Avail() - cancel_w - 6.0f), k::Btn::Secondary) &&
+            !d.measuring) {
+            d.send_pose(EditorAction::SceneHeroTake, double(selected_index),
+                        {double(kHeroTakeOpStopBake)});
+        }
+        k::ItemTooltip("Finish recording and bake captured motion onto the Anim timeline.");
+        if (k::Button("Cancel##rig-hero-take-cancel", 0, k::Btn::Secondary) && !d.measuring) {
+            d.send_pose(EditorAction::SceneHeroTake, double(selected_index),
+                        {double(kHeroTakeOpCancel)});
+        }
+    }
+    k::EndRow();
+    static constexpr const char* kRagdollLabels[kRagdollPresetCount] = {
+        "Drop", "Fwd", "Back", "Left", "Right"};
+    const char* ragdoll_badge =
+        kRagdollLabels[std::clamp(sandbox.ragdoll_preset, 0, int(kRagdollPresetCount) - 1)];
+    const float ragdoll_badge_w = std::ceil(k::TextWidth(ragdoll_badge, k::Role::Small));
+    k::VGap(10);
+    k::BeginRow(18, 6);
+    k::Disclosure("Ragdoll settle", &sandbox.ragdoll_open);
+    k::Spring(ragdoll_badge_w);
+    k::Text(ragdoll_badge, t::text_dim, k::Role::Small, 18, ragdoll_badge_w, k::Align::Right);
+    k::EndRow();
+    if (sandbox.ragdoll_open) {
+        k::VGap(8);
+        k::BeginRow(28, 4);
+        const float rw = std::floor((k::Avail() - 16.0f) / 5.0f);
+        for (int ri = 0; ri < int(kRagdollPresetCount); ++ri) {
+            char rid[32];
+            std::snprintf(rid, sizeof(rid), "%s##ragdoll-pre-%d", kRagdollLabels[ri], ri);
+            if (k::Tab(rid, sandbox.ragdoll_preset == ri, rw) && !d.measuring)
+                sandbox.ragdoll_preset = ri;
+        }
+        k::EndRow();
+        if (sandbox.ragdoll_preset > 0) {
+            k::VGap(8);
+            auto& str = d.number("Impulse###ragdoll-strength", sandbox.ragdoll_strength);
+            float val = float(std::clamp(str.value, 0.0, 1200.0));
+            const auto e = f::SliderLine("Impulse###ragdoll-strength", &val, 0.f, 1200.f,
+                                         "%.0f u/s", 68, 0, f::Resets(260.0f));
+            str.value = val;
+            str.active = e.active;
+            if (e.released && !d.measuring)
+                sandbox.ragdoll_strength = std::clamp(str.value, 0.0, 1200.0);
+        }
+        k::VGap(8);
+        k::BeginRow(30, 6);
+        if (k::Button("Settle pose at playhead##ragdoll-go", 0, k::Btn::Secondary) &&
+            !d.measuring) {
+            CameraPose p{};
+            p[0] = double(std::clamp(sandbox.ragdoll_preset, 0, int(kRagdollPresetCount) - 1));
+            p[1] = sandbox.ragdoll_preset > 0
+                       ? std::clamp(sandbox.ragdoll_strength, 0.0, 1200.0)
+                       : 0.0;
+            d.send(EditorAction::SceneRagdollSettle, double(selected_index), &p);
+        }
+        k::ItemTooltip("Runs deterministic capsule-chain ragdoll physics and commits the "
+                       "settled Pose + Move key at the Anim playhead (one Undo step).");
+        k::EndRow();
+    }
+}
+
+bool rig_pose_section_offered(SandboxUiState& sandbox, const ss::Item& item,
+                              const scene_sandbox_runtime::RigInfo* rig_info, int pose_sec) {
+    const std::uint32_t features = rig_info ? rig_info->detail_features : 0u;
+    const std::uint32_t ik_mask = rig_info ? rig_info->ik_mask : 0u;
+    switch (pose_sec) {
+    case kSectionQuick: return true;
+    case kSectionHands: return (features & rig::kFeatureHands) != 0;
+    case kSectionFace: return (features & rig::kFeatureFace) != 0;
+    case kSectionExtras: return (features & rig::kFeatureExtras) != 0;
+    case kSectionBone: return true;
+    case kSectionIk: return ik_mask != 0;
+    case kSectionAppearance: {
+        auto& look = appearance_of(sandbox, item, rig_info);
+        return appearance_offered(look);
+    }
+    default: return false;
+    }
+}
+
+void rig_pose_section_summary(SandboxUiState& sandbox, const ss::Item& item,
+                              const scene_sandbox_runtime::RigInfo* rig_info,
+                              const rig::Pose* pose, int pose_sec, char* out,
+                              std::size_t out_cap) {
+    out[0] = '\0';
+    const std::uint32_t features = rig_info ? rig_info->detail_features : 0u;
+    const std::uint32_t ik_mask = rig_info ? rig_info->ik_mask : 0u;
+    auto& shown = detail_shown(sandbox, item, pose);
+    switch (pose_sec) {
+    case kSectionQuick: {
+        int posed = pose && pose->root_active() ? 1 : 0;
+        const std::uint32_t mask = rig_info ? rig_info->control_mask : ~0u;
+        for (std::size_t control = 0; control < rig::kControlCount; ++control)
+            if ((mask & (1u << control)) && pose && pose->controls[control] != 0.0f)
+                ++posed;
+        if (posed)
+            std::snprintf(out, out_cap, "%d posed", posed);
+        break;
+    }
+    case kSectionIk: {
+        const rig::LimbIk& ik = ik_shown(sandbox, item.uid, pose, ImGui::GetTime());
+        int on = 0, last = -1;
+        for (std::size_t limb = 0; limb < rig::kLimbCount; ++limb)
+            if (ik.limbs[limb].enabled && (ik_mask & (1u << limb))) {
+                ++on;
+                last = int(limb);
+            }
+        if (on == 1)
+            std::snprintf(out, out_cap, "%s", rig::kLimbLabels[last]);
+        else if (on > 1)
+            std::snprintf(out, out_cap, "%d limbs", on);
+        else if (ik.pelvis_z != 0.0f)
+            std::snprintf(out, out_cap, "Pelvis %+.0f", double(ik.pelvis_z));
+        break;
+    }
+    case kSectionHands: {
+        int parts = 0;
+        for (int side = 0; side < 2; ++side) {
+            const int preset = shown[std::size_t(rig::hand_detail(side, 0))];
+            bool edited = false;
+            for (int which = 0; which < 4; ++which)
+                edited |= shown[std::size_t(rig::hand_detail(side, which))] != 0;
+            if (!edited)
+                continue;
+            const char* name = preset > 0 && preset < int(rig::HandPreset::Count)
+                                   ? rig::kHandPresetLabels[preset]
+                                   : "Posed";
+            const std::size_t used = std::strlen(out);
+            std::snprintf(out + used, out_cap - used, "%s%s %s", parts ? ", " : "",
+                          side == 0 ? "L" : "R", name);
+            ++parts;
+        }
+        break;
+    }
+    case kSectionFace: {
+        const bool looking = shown[std::size_t(rig::Detail::LookAt)] != 0;
+        const int expression = shown[std::size_t(rig::Detail::FacePreset)];
+        const char* preset_name =
+            expression > 0 && expression < int(rig::FacePreset::Count) &&
+                    shown[std::size_t(rig::Detail::ExprStrength)] != 0 &&
+                    rig::face_preset_supported(rig::FacePreset(expression), features)
+                ? rig::kFacePresetLabels[expression]
+                : nullptr;
+        bool expr_tuned = false;
+        for (std::size_t i = std::size_t(rig::Detail::Squint);
+             i < 5 * rig::kDetailGroupSize; ++i)
+            expr_tuned |= shown[i] != 0;
+        if (preset_name)
+            std::snprintf(out, out_cap, "%s%s", looking ? "Looking \xC2\xB7 " : "", preset_name);
+        else if (looking)
+            std::snprintf(out, out_cap, "Looking");
+        else if (group_edited(shown, rig::DetailGroup::Face) || expr_tuned)
+            std::snprintf(out, out_cap, "Posed");
+        break;
+    }
+    case kSectionExtras:
+        if (group_edited(shown, rig::DetailGroup::Extras))
+            std::snprintf(out, out_cap, "Posed");
+        break;
+    case kSectionAppearance: {
+        const bool custom = pose && pose->mesh.active &&
+                            (!rig_info || pose->mesh.mask != rig_info->mesh_default);
+        if (custom)
+            std::snprintf(out, out_cap, "Custom");
+        break;
+    }
+    case kSectionBone: {
+        const char* bone_name = nullptr;
+        if (rig_info && sandbox.rig_bone_key)
+            for (const auto& name : rig_info->names)
+                if (rig::bone_key(name) == sandbox.rig_bone_key) {
+                    bone_name = name.c_str();
+                    break;
+                }
+        if (bone_name) {
+            std::string detail(bone_name);
+            if (detail.size() > 24)
+                detail = detail.substr(0, 21) + "...";
+            std::snprintf(out, out_cap, "%s", detail.c_str());
+        }
+        break;
+    }
+    default:
+        break;
+    }
+}
+
+void rig_pose_section_body(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& item,
+                           unsigned selected_index, const scene_sandbox_runtime::RigInfo* rig_info,
+                           const rig::Pose* pose, int pose_sec) {
+    const std::uint32_t features = rig_info ? rig_info->detail_features : 0u;
+    const std::uint32_t ik_mask = rig_info ? rig_info->ik_mask : 0u;
+    switch (pose_sec) {
+    case kSectionQuick: {
+        const auto rt = scene_sandbox_runtime::status();
+        const bool boneless_live = rt.world_ready && !rt.loading_models && !rig_info;
+        if (boneless_live) {
+            k::Notice("This model has no posable skeleton.");
+        } else {
+            k::VGap(10);
+            rig_root_group(d, sandbox, item, selected_index, pose);
+            for (int group = 0; group < 3; ++group) {
+                k::VGap(10);
+                rig_quick_group(d, sandbox, item, selected_index, rig_info, pose, group);
+            }
+        }
+        break;
+    }
+    case kSectionIk:
+        k::VGap(10);
+        ik_section(d, sandbox, selected_index, rig_info, pose, ik_mask);
+        break;
+    case kSectionHands:
+        k::VGap(10);
+        hands_section(d, sandbox, item, selected_index, features);
+        break;
+    case kSectionFace:
+        k::VGap(10);
+        face_section(d, sandbox, item, selected_index, features, rig_info && rig_info->looking);
+        break;
+    case kSectionExtras:
+        k::VGap(10);
+        extras_section(d, sandbox, item, selected_index, features);
+        break;
+    case kSectionAppearance:
+        k::VGap(10);
+        appearance_section(d, sandbox, item, selected_index, rig_info, pose);
+        break;
+    case kSectionBone:
+        k::VGap(10);
+        rig_bone_card(d, sandbox, item, selected_index, rig_info, pose);
+        k::VGap(12);
+        k::BeginRow(18, 12);
+        k::Checkbox("Show bones##sandbox-rig", &sandbox.rig_show_bone);
+        k::ItemTooltip("Click a control shape or bone dot to select it, drag a ring to turn it "
+                       "(Ctrl fine, Shift fast, Alt 15\xC2\xB0 steps, Esc cancels).");
+        if (k::Checkbox("Shapes##sandbox-rig-shapes", &sandbox.rig_shape_controls)) {
+            if (sandbox.rig_shape_controls)
+                sandbox.rig_show_bone = true;
+            viewport_settings_save(sandbox);
+        }
+        k::ItemTooltip("Draw Blender-style 3D control shapes (hoops, hand cuffs, foot arrows) "
+                       "around major bones so they are easy to click in the viewport.");
+        k::EndRow();
+        break;
+    default:
+        break;
+    }
+}
+
+bool rig_resolve_character(RailDesignState& d, const SceneSandboxConfig& scene,
+                           unsigned scene_count, bool measuring, std::vector<unsigned>& characters,
+                           unsigned& selected_index) {
+    characters.clear();
+    for (unsigned index = 0; index < scene_count; ++index)
+        if (scene.items[index].rig())
+            characters.push_back(index);
+    if (characters.empty())
+        return false;
+    auto& sandbox = d.sandbox;
+    selected_index = sandbox.selected;
+    if (selected_index < scene_count && scene.items[selected_index].rig()) {
+        if (!measuring)
+            d.rig_last_char_uid = scene.items[selected_index].uid;
+    } else {
+        unsigned sticky = characters.front();
+        if (d.rig_last_char_uid != 0) {
+            for (unsigned ci : characters) {
+                if (scene.items[ci].uid == d.rig_last_char_uid) {
+                    sticky = ci;
+                    break;
+                }
+            }
+        }
+        selected_index = sticky;
+        if (!measuring)
+            d.rig_last_char_uid = scene.items[selected_index].uid;
+    }
+    return true;
+}
+
+void sync_rig_pose_after_toggle(RailDesignState& d, int section_idx) {
+    d.sync_rig_pose_toggle(section_idx);
+}
 }
 constexpr const char* kRigHeaderInfo =
     "Drag bone ring to rotate. MMB orbits, Shift+MMB pans. Right-click any slider to reset.";
@@ -4771,14 +5099,21 @@ void draw_camera_cinema(RailDesignState& d, const EditorSnapshot& snap, bool loc
         return;
     k::VGap(10);
     int look_index = look.index;
-    k::BeginRow(30, 10);
+    const float look_pick_w = std::ceil(k::TextWidth("Pick") + 18.0f);
+    k::BeginRow(30, 8);
     k::Label("Look-At target", 90);
-    if (k::Dropdown("##cam-look-at", &look_index, look.items.data(), int(look.items.size()), 0,
-                    locked)) {
+    if (k::Dropdown("##cam-look-at", &look_index, look.items.data(), int(look.items.size()),
+                    -(look_pick_w + 8.0f), locked)) {
         auto next = c;
         next.look_at_uid = look.uids[std::size_t(look_index)];
         send_look_at(d, next);
     }
+    if (k::Button("Pick##pick-look-at", look_pick_w, k::Btn::Quiet, locked)) {
+        d.sandbox.viewport_pick.begin(PickIntent::CinemaLookAt,
+                                      kPickReplayHeroes | kPickStageCharacters | kPickStageProps,
+                                      0u, 0u);
+    }
+    k::ItemTooltip("Click any hero or object directly in the 3D viewport.");
     k::EndRow();
     if (look_active) {
         f::Greyed off(locked);
@@ -5181,13 +5516,22 @@ void draw_focus_target(RailDesignState& d) {
     k::VGap(10);
     auto list = cinema_targets("Manual", c.focus_uid);
     int index = list.index;
-    k::BeginRow(30, 10);
+    const float dof_pick_w = std::ceil(k::TextWidth("Pick") + 18.0f);
+    k::BeginRow(30, 8);
     k::Label("Focus target", 90);
-    if (k::Dropdown("##dof-focus-target", &index, list.items.data(), int(list.items.size()))) {
+    if (k::Dropdown("##dof-focus-target", &index, list.items.data(), int(list.items.size()),
+                    -(dof_pick_w + 8.0f))) {
         auto next = c;
         next.focus_uid = list.uids[std::size_t(index)];
         send_focus(d, next);
     }
+    if (k::Button("Pick##pick-dof-focus", dof_pick_w, k::Btn::Quiet)) {
+        d.sandbox.viewport_pick.begin(PickIntent::DofFocusTarget,
+                                      kPickReplayHeroes | kPickStageCharacters | kPickStageProps |
+                                          kPickWorldSurfaceDepth,
+                                      0u, 0u);
+    }
+    k::ItemTooltip("Click any hero, object, or world surface in the 3D viewport to focus on it.");
     k::EndRow();
     if (list.index <= 0)
         return;
@@ -5243,9 +5587,19 @@ void shadow_budget_line(const SceneSandboxConfig& scene, unsigned scene_count, I
     k::ItemTooltip(tip);
 }
 
-constexpr float kPostFxIndent = 17.0f, kPostFxLabel = 84.0f, kPostFxGap = 8.0f;
+constexpr float kPostFxIndent = 14.0f, kPostFxLabel = 92.0f, kPostFxGap = 8.0f;
 
-std::string post_fx_summary(const post_fx::Settings& p) {
+std::string optical_dof_summary() {
+    ::optical_dof::Settings odof{};
+    post_fx_runtime::panel_optical_dof(odof);
+    if (!odof.enabled())
+        return "Off";
+    char buf[32];
+    std::snprintf(buf, sizeof(buf), "f/%.1f", odof.aperture_fstop);
+    return std::string(buf);
+}
+
+std::string color_film_summary(const post_fx::Settings& p) {
     std::string out;
     auto add = [&](bool on, const char* name) {
         if (!on)
@@ -5254,19 +5608,148 @@ std::string post_fx_summary(const post_fx::Settings& p) {
             out += " \xC2\xB7 ";
         out += name;
     };
+    const auto w2p_ptr = editor_wave2_post_fx();
+    if (w2p_ptr && w2p_ptr->pre_tonemap_post_fx()) {
+        static const char* const kOdt[4]{"HDR", "AgX", "ACES", "HDR LUT"};
+        add(true, kOdt[(std::min)(w2p_ptr->odt_mode(), 3u)]);
+    }
     add(p.on(post_fx::kToggleLut), "LUT");
     add(p.on(post_fx::kToggleHalation), "Halation");
-    const auto w2p_ptr = editor_wave2_post_fx();
     add(w2p_ptr && w2p_ptr->god_rays(), "God rays");
+    const auto sc = editor_wave2_shader_curves();
+    add(sc && sc->count > 0, "Curves");
+    return out.empty() ? std::string("Off") : out;
+}
+
+std::string lens_grain_summary(const post_fx::Settings& p, const post_fx::OpticsSettings& opt) {
+    std::string out;
+    auto add = [&](bool on, const char* name) {
+        if (!on)
+            return;
+        if (!out.empty())
+            out += " \xC2\xB7 ";
+        out += name;
+    };
     add(p.on(post_fx::kToggleFlare), "Flare");
     add(p.warp == post_fx::kWarpFisheye, "Fisheye");
     add(p.warp == post_fx::kWarpPanini, "Panini");
+    add(p.warp == post_fx::kWarpOff && opt.moustache(), "Moustache");
+    add(opt.glass_edge(), "Edge optics");
     add(p.on(post_fx::kToggleGrain), "Grain");
     add(p.on(post_fx::kToggleVignette), "Vignette");
     return out.empty() ? std::string("Off") : out;
 }
 
-void draw_post_fx(RailDesignState& d, const EditorSnapshot& s, bool locked) {
+void draw_post_fx_optical_dof(RailDesignState& d, const EditorSnapshot& s, bool locked) {
+    ::optical_dof::Settings odof{};
+    post_fx_runtime::panel_optical_dof(odof);
+    const bool off = locked || s.playing;
+    auto send_odof_flags = [&](std::uint32_t flags, std::uint32_t blades, std::uint32_t quality) {
+        send_pose(d, EditorAction::SetWave2PostFx, 8.0, 8.0, double(flags), double(blades),
+                  double(quality));
+    };
+    auto send_odof_lens = [&](float fstop, float focal, float focus, float sensor) {
+        send_pose(d, EditorAction::SetWave2PostFx, 9.0, 9.0, double(fstop), double(focal),
+                  double(focus), double(sensor));
+    };
+    auto send_odof_shape = [&](float max_coc, float rot, float squeeze, float catseye) {
+        send_pose(d, EditorAction::SetWave2PostFx, 10.0, 10.0, double(max_coc), double(rot),
+                  double(squeeze), double(catseye));
+    };
+    auto send_odof_fill = [&](float boost, float thresh, float nb, float fb, float pp) {
+        send_pose(d, EditorAction::SetWave2PostFx, 11.0, 11.0, double(boost), double(thresh),
+                  double(nb), double(fb), double(pp));
+    };
+    k::BeginRow(18, 8);
+    bool odof_en = odof.enabled();
+    if (k::Checkbox("Enable Optical DOF##odof-en", &odof_en, off)) {
+        const std::uint32_t nf = odof_en ? (odof.flags | ::optical_dof::kFlagEnabled)
+                                         : (odof.flags & ~::optical_dof::kFlagEnabled);
+        send_odof_flags(nf, odof.blades, odof.quality);
+    }
+    k::ItemTooltip("Pre-tonemap 5-stage scene-linear Optical DOF with Pull-Push hole fill "
+                   "and polygonal HDR bokeh. Automatically suppresses engine DOF while active.");
+    k::EndRow();
+    if (!odof_en)
+        return;
+    k::VGap(kPostFxGap);
+    k::BeginRow(18, 8);
+    k::HGap(kPostFxIndent);
+    bool rack = odof.rack_link();
+    if (k::Checkbox("Link Rack Focus##odof-rack", &rack, off)) {
+        const std::uint32_t nf = rack ? (odof.flags | ::optical_dof::kFlagRackLink)
+                                      : (odof.flags & ~::optical_dof::kFlagRackLink);
+        send_odof_flags(nf, odof.blades, odof.quality);
+    }
+    k::EndRow();
+    k::VGap(kPostFxGap);
+    release_slider(d, "Aperture###odof-fstop", odof.aperture_fstop, 1.2f, 22.f, "f/%.1f",
+                   kPostFxLabel, kPostFxIndent, f::Resets(2.8f, off), [&](double v) {
+                       send_odof_lens(float(v), odof.focal_length_mm, odof.focus_distance,
+                                      odof.sensor_width_mm);
+                   });
+    k::VGap(kPostFxGap);
+    release_slider(d, "Focal length###odof-focal", odof.focal_length_mm, 14.f, 200.f, "%.0f mm",
+                   kPostFxLabel, kPostFxIndent, f::Resets(50.f, off), [&](double v) {
+                       send_odof_lens(odof.aperture_fstop, float(v), odof.focus_distance,
+                                      odof.sensor_width_mm);
+                   });
+    k::VGap(kPostFxGap);
+    f::SliderOpts focus_opts = f::Resets(320.f, f::Map::Log1p);
+    focus_opts.disabled = off;
+    release_slider(d, "Focus dist###odof-focus", odof.focus_distance, 10.f, 5000.f, "%.0f in",
+                   kPostFxLabel, kPostFxIndent, focus_opts, [&](double v) {
+                       send_odof_lens(odof.aperture_fstop, odof.focal_length_mm, float(v),
+                                      odof.sensor_width_mm);
+                   });
+    k::VGap(kPostFxGap);
+    release_slider(d, "Max blur###odof-coc", odof.max_coc_px, 2.f, 64.f, "%.0f px", kPostFxLabel,
+                   kPostFxIndent, f::Resets(24.f, off), [&](double v) {
+                       send_odof_shape(float(v), odof.blade_rotation, odof.anamorphic_squeeze,
+                                       odof.catseye_strength);
+                   });
+    k::VGap(kPostFxGap);
+    const char* blade_items[]{"Circle", "5 Blades", "6 Blades", "7 Blades", "8 Blades", "9 Blades"};
+    int b_idx = (odof.blades == 0) ? 0 : std::clamp(int(odof.blades) - 4, 1, 5);
+    if (row_dropdown("Iris blades", "##odof-blades", &b_idx, blade_items, 6, off, kPostFxIndent,
+                     kPostFxLabel)) {
+        const std::uint32_t nb = (b_idx == 0) ? 0u : std::uint32_t(b_idx + 4);
+        send_odof_flags(odof.flags, nb, odof.quality);
+    }
+    k::VGap(kPostFxGap);
+    release_slider(d, "Anamorphic###odof-anam", odof.anamorphic_squeeze, 0.5f, 2.0f, "%.2fx",
+                   kPostFxLabel, kPostFxIndent, f::Resets(1.0f, off), [&](double v) {
+                       send_odof_shape(odof.max_coc_px, odof.blade_rotation, float(v),
+                                       odof.catseye_strength);
+                   });
+    k::VGap(kPostFxGap);
+    release_slider(d, "Cat's-eye###odof-cats", odof.catseye_strength, 0.f, 1.f, "%.2f",
+                   kPostFxLabel, kPostFxIndent, f::Resets(0.35f, off), [&](double v) {
+                       send_odof_shape(odof.max_coc_px, odof.blade_rotation,
+                                       odof.anamorphic_squeeze, float(v));
+                   });
+    k::VGap(kPostFxGap);
+    release_slider(d, "Bokeh boost###odof-boost", odof.bokeh_highlight_boost, 0.f, 4.f, "%.2f",
+                   kPostFxLabel, kPostFxIndent, f::Resets(1.0f, off), [&](double v) {
+                       send_odof_fill(float(v), odof.bokeh_threshold, odof.near_bias, odof.far_bias,
+                                      odof.pull_push_strength);
+                   });
+    k::VGap(kPostFxGap);
+    release_slider(d, "Hole fill###odof-pp", odof.pull_push_strength, 0.f, 1.f, "%.2f",
+                   kPostFxLabel, kPostFxIndent, f::Resets(0.85f, off), [&](double v) {
+                       send_odof_fill(odof.bokeh_highlight_boost, odof.bokeh_threshold,
+                                      odof.near_bias, odof.far_bias, float(v));
+                   });
+    k::VGap(kPostFxGap);
+    const char* qual_items[]{"Draft", "Balanced", "Cinema"};
+    int q_idx = int((std::min)(odof.quality, 2u));
+    if (row_dropdown("Quality", "##odof-qual", &q_idx, qual_items, 3, off, kPostFxIndent,
+                     kPostFxLabel)) {
+        send_odof_flags(odof.flags, odof.blades, std::uint32_t(std::clamp(q_idx, 0, 2)));
+    }
+}
+
+void draw_post_fx_color_film(RailDesignState& d, const EditorSnapshot& s, bool locked) {
     post_fx::Settings p;
     const bool published = post_fx_runtime::panel_settings(p);
     f::Greyed off(!published || locked || s.playing);
@@ -5283,9 +5766,8 @@ void draw_post_fx(RailDesignState& d, const EditorSnapshot& s, bool locked) {
             k::Text("Off", t::text_dim, k::Role::Body, 18, w);
         }
         k::EndRow();
-        if (changed) {
+        if (changed)
             d.send_pose(EditorAction::SetPostFxToggle, double(index), {value ? 1.0 : 0.0});
-        }
         return on;
     };
     auto slider = [&](const char* label, unsigned param, const char* fmt, const char* tip) {
@@ -5293,14 +5775,15 @@ void draw_post_fx(RailDesignState& d, const EditorSnapshot& s, bool locked) {
         auto& n = d.number(label, p.values[param]);
         float value = float(n.value);
         const post_fx::Range r = post_fx::kRanges[param];
-        const auto e = f::SliderLine(label, &value, r.low, r.high, fmt, kPostFxLabel,
-                                     kPostFxIndent, f::Resets(post_fx::kDefaults[param]));
+        const auto e = f::SliderLine(label, &value, r.low, r.high, fmt, kPostFxLabel, kPostFxIndent,
+                                     f::Resets(post_fx::kDefaults[param]));
         if (tip)
             k::ItemTooltip(tip);
         n.value = value;
         n.active = e.active;
         if (e.released) {
-            if (d.send_pose(EditorAction::SetPostFxScalar, double(param), {std::clamp(double(value), double(r.low), double(r.high))}))
+            if (d.send_pose(EditorAction::SetPostFxScalar, double(param),
+                            {std::clamp(double(value), double(r.low), double(r.high))}))
                 n.pending_until = ImGui::GetTime() + 1.0;
         }
     };
@@ -5312,12 +5795,6 @@ void draw_post_fx(RailDesignState& d, const EditorSnapshot& s, bool locked) {
         k::EndRow();
         return *open;
     };
-
-    k::SectionTitle("Color & film",
-                    "Graded into the Color video and screenshots. Clean plates, Players, "
-                    "Effects, Depth and the Sky layer stay ungraded.",
-                    "Color & stills");
-    k::VGap(15);
     if (toggle("Color LUT##pfx-lut", post_fx::kToggleLut,
                "A 3D colour look-up table: a built-in print look or your own .cube file.")) {
         k::VGap(kPostFxGap);
@@ -5329,13 +5806,10 @@ void draw_post_fx(RailDesignState& d, const EditorSnapshot& s, bool locked) {
             post_fx::preset_label(3), post_fx::preset_label(4), custom};
         int preset = int((std::min)(p.preset, post_fx::kPresetSlots - 1));
         const float browse_w = std::ceil(k::TextWidth("Load .cube...") + 26.0f);
-        k::BeginRow(30, 8);
+        k::BeginRow(34, 8);
         k::HGap(kPostFxIndent);
         if (k::Dropdown("##pfx-lut-preset", &preset, items, int(post_fx::kPresetSlots),
                         (std::max)(80.0f, k::Avail() - browse_w - 8))) {
-            // Always send SetPostFxLutPreset so Python can restore an already-imported
-            // custom LUT (whose filename is stripped from wire when another preset is active)
-            // or open the picker if none has been imported yet.
             d.send(EditorAction::SetPostFxLutPreset, double(preset));
         }
         if (k::Button("Load .cube...##pfx-lut-browse", browse_w))
@@ -5399,6 +5873,30 @@ void draw_post_fx(RailDesignState& d, const EditorSnapshot& s, bool locked) {
                                send_w2p(1, double(w2p.god_rays_intensity), double(w2p.god_rays_decay), v);
                            });
         }
+        k::VGap(kPostFxGap);
+        k::BeginRow(18, 8);
+        bool pre_tm = w2p.pre_tonemap_post_fx();
+        if (k::Checkbox("Pre-tonemap HDR Post-FX##pfx-pre-tm", &pre_tm, locked))
+            send_w2p(7, pre_tm ? 1.0 : 0.0, double(w2p.odt_mode()), double(w2p.lut_shaper()));
+        k::ItemTooltip("Run bloom, flare, halation, vignette, and display ODT directly in "
+                       "scene-linear HDR before Deadlock's tonemapper.");
+        k::EndRow();
+        if (pre_tm) {
+            k::VGap(kPostFxGap);
+            const char* odt_items[]{"Deadlock", "AgX", "ACES", "Custom LUT"};
+            int odt = int((std::min)(w2p.odt_mode(), 3u));
+            if (row_dropdown("Display ODT", "##pfx-odt", &odt, odt_items, 4, locked, kPostFxIndent,
+                             kPostFxLabel))
+                send_w2p(7, 1.0, double(std::clamp(odt, 0, 3)), double(w2p.lut_shaper()));
+            if (odt == 3) {
+                k::VGap(kPostFxGap);
+                const char* shaper_items[]{"sRGB", "AgX Log", "ACEScct"};
+                int sh = int((std::min)(w2p.lut_shaper(), 2u));
+                if (row_dropdown("LUT shaper", "##pfx-shaper", &sh, shaper_items, 3, locked,
+                                 kPostFxIndent, kPostFxLabel))
+                    send_w2p(7, 1.0, 3.0, double(std::clamp(sh, 0, 2)));
+            }
+        }
     }
     {
         const auto sc = editor_wave2_shader_curves();
@@ -5421,7 +5919,8 @@ void draw_post_fx(RailDesignState& d, const EditorSnapshot& s, bool locked) {
                 const auto& c = sc->curves[ci];
                 float val = wave2::evaluate_shader_curve(c, cur_t);
                 bool on_key = false;
-                for (unsigned kidx = 0; kidx < c.key_count && kidx < wave2::kMaxShaderCurveKeys; ++kidx) {
+                for (unsigned kidx = 0; kidx < c.key_count && kidx < wave2::kMaxShaderCurveKeys;
+                     ++kidx) {
                     if (std::fabs(double(c.key_times[kidx]) - cur_t) <= 0.05) {
                         on_key = true;
                         break;
@@ -5487,15 +5986,54 @@ void draw_post_fx(RailDesignState& d, const EditorSnapshot& s, bool locked) {
             }
         }
     }
+}
 
-    k::VGap(15);
-    k::Divider();
-    k::VGap(15);
-    k::SectionTitle("Lens & grain",
-                    "Drawn on the Color take and the live view; skipped on clean plates, "
-                    "Players, Effects, Depth and the Sky layer.",
-                    "Skipped on plates");
-    k::VGap(15);
+void draw_post_fx_lens_grain(RailDesignState& d, const EditorSnapshot& s, bool locked) {
+    post_fx::Settings p;
+    const bool published = post_fx_runtime::panel_settings(p);
+    f::Greyed off(!published || locked || s.playing);
+    auto toggle = [&](const char* label, unsigned index, const char* tip) {
+        const bool on = p.on(post_fx::Toggle(index));
+        bool value = on;
+        k::BeginRow(18, 8);
+        const bool changed = k::Checkbox(label, &value);
+        if (tip)
+            k::ItemTooltip(tip);
+        if (!on) {
+            const float w = std::ceil(k::TextWidth("Off"));
+            k::Spring(w);
+            k::Text("Off", t::text_dim, k::Role::Body, 18, w);
+        }
+        k::EndRow();
+        if (changed)
+            d.send_pose(EditorAction::SetPostFxToggle, double(index), {value ? 1.0 : 0.0});
+        return on;
+    };
+    auto slider = [&](const char* label, unsigned param, const char* fmt, const char* tip) {
+        k::VGap(kPostFxGap);
+        auto& n = d.number(label, p.values[param]);
+        float value = float(n.value);
+        const post_fx::Range r = post_fx::kRanges[param];
+        const auto e = f::SliderLine(label, &value, r.low, r.high, fmt, kPostFxLabel, kPostFxIndent,
+                                     f::Resets(post_fx::kDefaults[param]));
+        if (tip)
+            k::ItemTooltip(tip);
+        n.value = value;
+        n.active = e.active;
+        if (e.released) {
+            if (d.send_pose(EditorAction::SetPostFxScalar, double(param),
+                            {std::clamp(double(value), double(r.low), double(r.high))}))
+                n.pending_until = ImGui::GetTime() + 1.0;
+        }
+    };
+    auto more = [&](const char* label, bool* open) {
+        k::VGap(kPostFxGap);
+        k::BeginRow(18, 0);
+        k::HGap(kPostFxIndent);
+        k::Disclosure(label, open);
+        k::EndRow();
+        return *open;
+    };
     if (toggle("Anamorphic flare##pfx-flare", post_fx::kToggleFlare,
                "Horizontal streaks from the brightest lights, with optional lens dirt.")) {
         slider("Intensity###pfx-flare-intensity", post_fx::kFlareIntensity, "%.2f", nullptr);
@@ -5509,18 +6047,31 @@ void draw_post_fx(RailDesignState& d, const EditorSnapshot& s, bool locked) {
         }
     }
     k::VGap(kPostFxGap);
+    post_fx::OpticsSettings opt{};
+    post_fx_runtime::panel_optics(opt);
     {
-        static const char* const modes[post_fx::kWarpModeCount]{"Off##pfx-warp", "Fisheye##pfx-warp",
-                                                                "Panini##pfx-warp"};
+        static const char* const modes[4]{"Off##pfx-warp", "Fisheye##pfx-warp", "Panini##pfx-warp",
+                                          "Moustache##pfx-warp"};
+        const std::uint32_t active_mode =
+            (p.warp == post_fx::kWarpOff && opt.moustache()) ? 3u : p.warp;
         k::BeginRow(30, 4);
-        k::Text("Lens warp", t::text_primary, k::Role::Body, 18, kPostFxLabel);
-        k::ItemTooltip("Fisheye bends lines around the centre (the skate / frag-edit look). Panini "
-                       "keeps verticals straight for ultra-wide shots. Kara's guides stay "
-                       "rectilinear.");
-        const float w = (k::Avail() - 2 * 4) / 3;
-        for (std::uint32_t mode = 0; mode < post_fx::kWarpModeCount; ++mode)
-            if (k::Tab(modes[mode], p.warp == mode, w) && p.warp != mode)
-                d.send(EditorAction::SetPostFxWarpMode, double(mode));
+        k::Text("Lens warp", t::text_primary, k::Role::Body, 18, 72.0f);
+        k::ItemTooltip("Fisheye bends lines around the centre. Panini keeps verticals straight. "
+                       "Moustache uses Brown-Conrady k1/k2 barrel, pincushion, or wave warp.");
+        const float w = (k::Avail() - 3 * 4) / 4;
+        for (std::uint32_t mode = 0; mode < 4; ++mode) {
+            if (k::Tab(modes[mode], active_mode == mode, w) && active_mode != mode) {
+                if (mode < post_fx::kWarpModeCount) {
+                    if (opt.moustache())
+                        d.send_pose(EditorAction::SetPostFxOptics, 0.0, {0.0, 0.0, 0.0, 0.0});
+                    d.send(EditorAction::SetPostFxWarpMode, double(mode));
+                } else {
+                    if (p.warp != post_fx::kWarpOff)
+                        d.send(EditorAction::SetPostFxWarpMode, double(post_fx::kWarpOff));
+                    d.send_pose(EditorAction::SetPostFxOptics, 0.0, {1.0, 0.0, 0.0, 0.0});
+                }
+            }
+        }
         k::EndRow();
     }
     if (p.warp != post_fx::kWarpOff) {
@@ -5532,14 +6083,84 @@ void draw_post_fx(RailDesignState& d, const EditorSnapshot& s, bool locked) {
         k::HGap(kPostFxIndent);
         bool zoom = p.on(post_fx::kToggleWarpAutoZoom);
         if (k::Checkbox("Auto-zoom to hide edges##pfx-warp-zoom", &zoom)) {
-            d.send_pose(EditorAction::SetPostFxToggle, double(post_fx::kToggleWarpAutoZoom), {zoom ? 1.0 : 0.0});
+            d.send_pose(EditorAction::SetPostFxToggle, double(post_fx::kToggleWarpAutoZoom),
+                        {zoom ? 1.0 : 0.0});
         }
         k::ItemTooltip("Zoom in just enough that no stretched edge pixel shows.");
         k::EndRow();
-        if (s.video_layer_world || s.video_layer_players || s.video_layer_effects ||
-            s.video_layer_sky || s.video_depth) {
+    } else if (opt.moustache()) {
+        float k1 = opt.k1, k2 = opt.k2;
+        k::VGap(kPostFxGap);
+        auto e1 = f::SliderLine("Barrel (k1)###pfx-opt-k1", &k1, post_fx::kOpticsK1Min,
+                                post_fx::kOpticsK1Max, "%.3f", kPostFxLabel, kPostFxIndent,
+                                f::Resets(0.0f));
+        k::ItemTooltip("Brown-Conrady k1 barrel (+) or pincushion (-) radial distortion.");
+        if (e1.changed || e1.released)
+            d.send_pose(EditorAction::SetPostFxOptics, 1.0, {k1, k2, 0.0, 0.0});
+        k::VGap(kPostFxGap);
+        auto e2 = f::SliderLine("Wave (k2)###pfx-opt-k2", &k2, post_fx::kOpticsK2Min,
+                                post_fx::kOpticsK2Max, "%.3f", kPostFxLabel, kPostFxIndent,
+                                f::Resets(0.0f));
+        k::ItemTooltip("Brown-Conrady k2 moustache wave distortion term.");
+        if (e2.changed || e2.released)
+            d.send_pose(EditorAction::SetPostFxOptics, 1.0, {k1, k2, 0.0, 0.0});
+        k::VGap(kPostFxGap);
+        k::BeginRow(18, 0);
+        k::HGap(kPostFxIndent);
+        bool zoom = p.on(post_fx::kToggleWarpAutoZoom);
+        if (k::Checkbox("Auto-zoom to hide edges##pfx-opt-zoom", &zoom))
+            d.send_pose(EditorAction::SetPostFxToggle, double(post_fx::kToggleWarpAutoZoom),
+                        {zoom ? 1.0 : 0.0});
+        k::ItemTooltip("Analytically scales the frame so no boundary pixel clips outside the image.");
+        k::EndRow();
+    }
+    if (p.warp != post_fx::kWarpOff || opt.moustache()) {
+        k::VGap(kPostFxGap);
+        k::BeginRow(18, 0);
+        k::HGap(kPostFxIndent);
+        bool sw = opt.still_warp();
+        if (k::Checkbox("Apply warp to high-res stills##pfx-opt-still-warp", &sw))
+            d.send_pose(EditorAction::SetPostFxOptics, 4.0, {sw ? 1.0 : 0.0, 0.0, 0.0, 0.0});
+        k::ItemTooltip("Keep lens warp active on the Color plate of high-res still captures.");
+        k::EndRow();
+        if (s.video_layer_world || s.video_layer_players || s.video_layer_npcs ||
+            s.video_layer_effects || s.video_layer_sky || s.video_depth) {
             k::VGap(kPostFxGap);
-            k::Notice("Warp disabled while extra capture layers are on.");
+            k::Notice("Warp disabled on layered video takes so plates stay aligned.");
+        }
+    }
+    k::VGap(kPostFxGap);
+    {
+        bool ge = opt.glass_edge();
+        k::BeginRow(18, 0);
+        if (k::Checkbox("Glass-edge optics##pfx-opt-glass", &ge))
+            d.send_pose(EditorAction::SetPostFxOptics, 2.0, {ge ? 1.0 : 0.0, 0.0, 0.0, 0.0});
+        k::ItemTooltip("Lateral chromatic aberration, corner MTF softness, barrel rim darkening, "
+                       "and subtle glass ring reflection near frame edges.");
+        k::EndRow();
+        if (ge) {
+            float ca = opt.edge_ca, sf = opt.edge_softness, rm = opt.glass_rim, rg = opt.barrel_ring;
+            bool dirty = false;
+            k::VGap(kPostFxGap);
+            auto ec = f::SliderLine("Edge CA###pfx-opt-ca", &ca, 0.0f, 1.0f, "%.2f", kPostFxLabel,
+                                    kPostFxIndent, f::Resets(0.0f));
+            dirty |= ec.changed || ec.released;
+            k::VGap(kPostFxGap);
+            auto es = f::SliderLine("Corner blur###pfx-opt-soft", &sf, 0.0f, 1.0f, "%.2f",
+                                    kPostFxLabel, kPostFxIndent, f::Resets(0.0f));
+            k::ItemTooltip("Radial MTF corner softness toward frame edges.");
+            dirty |= es.changed || es.released;
+            k::VGap(kPostFxGap);
+            auto er = f::SliderLine("Barrel rim###pfx-opt-rim", &rm, 0.0f, 1.0f, "%.2f",
+                                    kPostFxLabel, kPostFxIndent, f::Resets(0.0f));
+            dirty |= er.changed || er.released;
+            k::VGap(kPostFxGap);
+            auto eb = f::SliderLine("Chroma ring###pfx-opt-ring", &rg, 0.0f, 1.0f, "%.2f",
+                                    kPostFxLabel, kPostFxIndent, f::Resets(0.0f));
+            k::ItemTooltip("Subtle chromatic glass ring reflection near the lens barrel edge.");
+            dirty |= eb.changed || eb.released;
+            if (dirty)
+                d.send_pose(EditorAction::SetPostFxOptics, 3.0, {ca, sf, rm, rg});
         }
     }
     k::VGap(kPostFxGap);
@@ -5556,7 +6177,7 @@ void draw_post_fx(RailDesignState& d, const EditorSnapshot& s, bool locked) {
         slider("Softness###pfx-vig-softness", post_fx::kVignetteSoftness, "%.2f", nullptr);
     }
     const auto w2p_reset = editor_wave2_post_fx();
-    if (p.any_active() || (w2p_reset && w2p_reset->god_rays())) {
+    if (p.any_active() || opt.any_active() || (w2p_reset && w2p_reset->god_rays())) {
         k::VGap(kPostFxGap);
         k::BeginRow(30, 0);
         const float w = std::ceil(k::TextWidth("Reset Post-FX") + 22.0f);
@@ -5568,13 +6189,2421 @@ void draw_post_fx(RailDesignState& d, const EditorSnapshot& s, bool locked) {
     }
 }
 
+struct KaraHeaderOpts {
+    const char* activate_id = nullptr;
+    ImVec4* out_header_rect = nullptr;
+    float aside_w = 0.f;
+    std::function<void(ImVec2 origin_px, float row_h_px, bool& aside_hit)> draw_aside;
+    std::function<void(bool now_collapsed)> on_toggle;
+};
+
+// Kara customizable section header (overlay/css/overlay.css:15-99 + overlay/js/layout.js):
+// Left-gutter 14x24 dotted grip (.dl-grip at left -17px), title + optional (i) info + summary,
+// optional inline aside (e.g. Scene objects +/..., Rig keyframe diamond),
+// and right-aligned 24x24 [Pop out][Collapse] (docked) or [Collapse][x] (floating) tools.
+// Returns true when section body should render (expanded).
+bool draw_kara_section_header(RailDesignState& d, RailDesignState::SectionLayout& sec,
+                              int section_idx, const char* title, const char* info,
+                              const char* summary, bool floating, bool measuring,
+                              const KaraHeaderOpts* opts = nullptr) {
+    const bool collapsed = sec.collapsed[section_idx];
+    const float s = k::Scale();
+    const float avail_w = k::Avail();
+
+    k::BeginRow(20.0f, 6.0f);
+    const ImRect row_anchor = k::Place(0.0f, 20.0f);
+    k::EndRow();
+
+    if (measuring)
+        return !collapsed;
+
+    auto* dl = ImGui::GetWindowDrawList();
+    auto& io = ImGui::GetIO();
+    const float col_x0 = row_anchor.Min.x;
+    const float col_x1 = col_x0 + avail_w * s;
+    const float top_y = row_anchor.Min.y;
+    if (opts && opts->out_header_rect)
+        *opts->out_header_rect = ImVec4(col_x0, top_y, col_x1, top_y + 20.f * s);
+
+    // Left-gutter 14x24 dotted drag grip (left: -17px, top: -2px).
+    const ImRect grip_r(ImVec2(std::round(col_x0 - 17.f * s), std::round(top_y - 2.f * s)),
+                        ImVec2(std::round(col_x0 - 3.f * s), std::round(top_y + 22.f * s)));
+    const ImRect header_band(ImVec2(grip_r.Min.x, top_y - 3.f * s),
+                             ImVec2(col_x1, top_y + 23.f * s));
+    const bool ctx_open = (sec.context_section == section_idx);
+    const bool force_hov = (d.test_section_hover == section_idx);
+    const bool band_hov =
+        force_hov || ctx_open ||
+        (ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows |
+                                ImGuiHoveredFlags_AllowWhenBlockedByPopup) &&
+         header_band.Contains(io.MousePos));
+    const float hov_t = sec.chrome_hover[section_idx] =
+        k::Fade(sec.chrome_hover[section_idx], band_hov ? 1.f : 0.f, io.DeltaTime);
+
+    // Paint title text.
+    const float title_w = std::ceil(k::TextWidth(title, k::Role::Title));
+    k::PaintText(dl, k::Role::Title, title, ImVec2(col_x0, top_y + 1.f * s), 18.f,
+                 t::U32(t::text_primary));
+
+    // Optional (i) info icon next to title.
+    ImRect info_r{};
+    if (info && info[0]) {
+        const float ix = col_x0 + (title_w + 6.f) * s;
+        const float iy = top_y + 2.f * s;
+        info_r = ImRect(ImVec2(ix, iy), ImVec2(ix + 16.f * s, iy + 16.f * s));
+        const bool info_hov = ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows) &&
+                              info_r.Contains(io.MousePos);
+        k::PaintInfoButton(dl, info_r.Min, info_hov);
+        if (info_hov)
+            k::ShowTooltip(info, info_r);
+    }
+
+    // Right-aligned 24x24 tools (4px gap) + optional stable aside before Collapse (Kara layout.js):
+    // Docked:   [Pop out] [aside] [Collapse/Expand]
+    // Floating: [aside] [Collapse/Expand] [Close/Return]
+    const float btn_sz = 24.f * s;
+    const float btn_gap = 4.f * s;
+    const float aside_w_px = (opts && opts->aside_w > 0.f) ? std::round(opts->aside_w * s) : 0.f;
+    const ImRect right_btn(ImVec2(std::round(col_x1 - btn_sz), std::round(top_y - 2.f * s)),
+                           ImVec2(std::round(col_x1), std::round(top_y - 2.f * s + btn_sz)));
+    ImRect aside_r{};
+    ImRect left_btn{};
+    if (!floating) {
+        if (aside_w_px > 0.f) {
+            aside_r = ImRect(ImVec2(std::round(right_btn.Min.x - btn_gap - aside_w_px), right_btn.Min.y),
+                             ImVec2(std::round(right_btn.Min.x - btn_gap), right_btn.Max.y));
+            left_btn = ImRect(ImVec2(std::round(aside_r.Min.x - btn_gap - btn_sz), right_btn.Min.y),
+                              ImVec2(std::round(aside_r.Min.x - btn_gap), right_btn.Max.y));
+        } else {
+            left_btn = ImRect(ImVec2(std::round(right_btn.Min.x - btn_gap - btn_sz), right_btn.Min.y),
+                              ImVec2(std::round(right_btn.Min.x - btn_gap), right_btn.Max.y));
+        }
+    } else {
+        left_btn = ImRect(ImVec2(std::round(right_btn.Min.x - btn_gap - btn_sz), right_btn.Min.y),
+                          ImVec2(std::round(right_btn.Min.x - btn_gap), right_btn.Max.y));
+        if (aside_w_px > 0.f) {
+            aside_r = ImRect(ImVec2(std::round(left_btn.Min.x - btn_gap - aside_w_px), right_btn.Min.y),
+                             ImVec2(std::round(left_btn.Min.x - btn_gap), right_btn.Max.y));
+        }
+    }
+    const float tools_alpha = collapsed ? std::max(0.55f, hov_t) : hov_t;
+
+    // Optional summary text (muted, sits cleanly 6 px left of whichever tools/aside are visible).
+    if (summary && summary[0]) {
+        const float sw = std::ceil(k::TextWidth(summary, k::Role::Body));
+        float right_bound = col_x1;
+        if (!floating) {
+            if (hov_t > 0.05f)
+                right_bound = left_btn.Min.x;
+            else if (aside_w_px > 0.f)
+                right_bound = aside_r.Min.x;
+            else if (collapsed)
+                right_bound = right_btn.Min.x;
+        } else {
+            if (aside_w_px > 0.f)
+                right_bound = aside_r.Min.x;
+            else if (hov_t > 0.05f || collapsed)
+                right_bound = left_btn.Min.x;
+        }
+        const float sx = right_bound - 6.f * s - sw * s;
+        const float min_sx = (info_r.Max.x > 0.f ? info_r.Max.x : (col_x0 + title_w * s)) + 8.f * s;
+        if (sx >= min_sx) {
+            k::PaintText(dl, k::Role::Body, summary, ImVec2(sx, top_y + 1.f * s), 18.f,
+                         t::U32(t::text_dim));
+        }
+    }
+
+    // Paint left-gutter 6-dot grip (2x3 dots).
+    if (hov_t > 0.01f) {
+        const bool g_hov =
+            force_hov || ctx_open ||
+            (ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows) && grip_r.Contains(io.MousePos));
+        const bool g_held = g_hov && ImGui::IsMouseDown(0);
+        if (g_hov || g_held) {
+            ImVec4 bg = g_held ? t::button_hover : t::button_default;
+            bg.w *= hov_t;
+            dl->AddRectFilled(grip_r.Min, grip_r.Max, t::U32(bg), 4.f * s);
+        }
+        ImVec4 dot_col = g_hov ? t::text_primary : t::text_muted;
+        dot_col.w *= hov_t;
+        const ImU32 dc = t::U32(dot_col);
+        const float gx = (grip_r.Min.x + grip_r.Max.x) * 0.5f;
+        const float gy = (grip_r.Min.y + grip_r.Max.y) * 0.5f;
+        for (int row = -1; row <= 1; ++row) {
+            for (int col = -1; col <= 1; col += 2) {
+                dl->AddCircleFilled(ImVec2(gx + col * 2.1f * s, gy + row * 4.0f * s), 1.15f * s,
+                                    dc, 8);
+            }
+        }
+    }
+
+    // Paint and hit-test optional inline aside + right-side tool buttons.
+    bool tool_hit = false;
+    if (opts && opts->draw_aside && aside_w_px > 0.f) {
+        bool aside_hit = false;
+        opts->draw_aside(aside_r.Min, btn_sz, aside_hit);
+        if (aside_hit || aside_r.Contains(io.MousePos))
+            tool_hit = true;
+    }
+
+    auto paint_tool_btn = [&](const ImRect& r, const char* id_suffix, const char* tip,
+                              float alpha, auto&& draw_icon) -> bool {
+        if (alpha <= 0.01f)
+            return false;
+        char bid[40];
+        std::snprintf(bid, sizeof(bid), "##sec-%d-%s", section_idx, id_suffix);
+        ImGui::SetCursorScreenPos(r.Min);
+        const bool clicked = ImGui::InvisibleButton(bid, r.GetSize());
+        const bool bhov = ImGui::IsItemHovered();
+        const bool bheld = ImGui::IsItemActive();
+        if (bhov) {
+            tool_hit = true;
+            k::ShowTooltip(tip, r);
+        }
+        ImVec4 bg = bheld ? t::button_pressed : (bhov ? t::button_hover : t::button_default);
+        bg.w *= alpha;
+        dl->AddRectFilled(r.Min, r.Max, t::U32(bg), 4.f * s);
+        ImVec4 fg_col = bhov ? t::text_primary : t::text_muted;
+        fg_col.w *= alpha;
+        draw_icon(dl, ImVec2((r.Min.x + r.Max.x) * 0.5f, (r.Min.y + r.Max.y) * 0.5f), s,
+                  t::U32(fg_col));
+        return clicked;
+    };
+
+    auto draw_chevron = [&](ImDrawList* dlist, ImVec2 c, float sc, ImU32 col) {
+        const float dx = 3.5f * sc, dy = 2.0f * sc;
+        if (collapsed) {
+            dlist->AddLine(ImVec2(c.x - dx, c.y - dy), ImVec2(c.x, c.y + dy), col, 1.4f * sc);
+            dlist->AddLine(ImVec2(c.x, c.y + dy), ImVec2(c.x + dx, c.y - dy), col, 1.4f * sc);
+        } else {
+            dlist->AddLine(ImVec2(c.x - dx, c.y + dy), ImVec2(c.x, c.y - dy), col, 1.4f * sc);
+            dlist->AddLine(ImVec2(c.x, c.y - dy), ImVec2(c.x + dx, c.y + dy), col, 1.4f * sc);
+        }
+    };
+    auto draw_popout = [&](ImDrawList* dlist, ImVec2 c, float sc, ImU32 col) {
+        // Open box + northeast arrow (Kara pop-out icon).
+        const float r = 4.2f * sc;
+        dlist->AddLine(ImVec2(c.x - r, c.y - r + 1.5f * sc), ImVec2(c.x - r, c.y + r), col,
+                       1.25f * sc);
+        dlist->AddLine(ImVec2(c.x - r, c.y + r), ImVec2(c.x + r - 1.5f * sc, c.y + r), col,
+                       1.25f * sc);
+        dlist->AddLine(ImVec2(c.x - 0.5f * sc, c.y + 0.5f * sc), ImVec2(c.x + r, c.y - r), col,
+                       1.25f * sc);
+        dlist->AddLine(ImVec2(c.x + r - 3.5f * sc, c.y - r), ImVec2(c.x + r, c.y - r), col,
+                       1.25f * sc);
+        dlist->AddLine(ImVec2(c.x + r, c.y - r), ImVec2(c.x + r, c.y - r + 3.5f * sc), col,
+                       1.25f * sc);
+    };
+    auto draw_close_x = [&](ImDrawList* dlist, ImVec2 c, float sc, ImU32 col) {
+        const float r = 3.5f * sc;
+        dlist->AddLine(ImVec2(c.x - r, c.y - r), ImVec2(c.x + r, c.y + r), col, 1.35f * sc);
+        dlist->AddLine(ImVec2(c.x + r, c.y - r), ImVec2(c.x - r, c.y + r), col, 1.35f * sc);
+    };
+
+    auto trigger_toggle = [&] {
+        sec.toggle_collapse(section_idx);
+        sync_rig_pose_after_toggle(d, section_idx);
+        if (opts && opts->on_toggle)
+            opts->on_toggle(sec.collapsed[section_idx]);
+    };
+
+    if (!floating) {
+        if (paint_tool_btn(left_btn, "pop", "Pop out as floating panel", hov_t, draw_popout)) {
+            const float min_y = sec.mode == 1 ? 16.f * s : 88.f * s;
+            sec.pop_out(section_idx, std::clamp(col_x0 + 40.f * s, 24.f * s,
+                                                std::max(24.f * s, io.DisplaySize.x - 420.f * s)),
+                        std::clamp(top_y, min_y, std::max(min_y, io.DisplaySize.y - 240.f * s)));
+        }
+        if (paint_tool_btn(right_btn, "col", collapsed ? "Expand section" : "Collapse section",
+                           tools_alpha, draw_chevron)) {
+            trigger_toggle();
+        }
+    } else {
+        if (paint_tool_btn(left_btn, "col", collapsed ? "Expand section" : "Collapse section",
+                           tools_alpha, draw_chevron)) {
+            trigger_toggle();
+        }
+        char ret_tip[64];
+        std::snprintf(ret_tip, sizeof(ret_tip), "Return to %s",
+                      RailDesignState::customizable_tab_name(
+                          RailDesignState::home_tab_for(section_idx, sec.mode)));
+        if (paint_tool_btn(right_btn, "ret", ret_tip, hov_t, draw_close_x)) {
+            sec.return_home(section_idx);
+        }
+    }
+
+    // Optional keyboard / NavNextActivateId target for the header band (preserves Rig tests).
+    if (opts && opts->activate_id && opts->activate_id[0]) {
+        const float act_x1 = aside_w_px > 0.f ? (aside_r.Min.x - 2.f * s) : (left_btn.Min.x - 2.f * s);
+        const ImRect act_r(ImVec2(col_x0, top_y),
+                           ImVec2(std::max(col_x0 + 20.f * s, act_x1), top_y + 20.f * s));
+        const ImGuiID act_id = ImGui::GetID(opts->activate_id);
+        const bool was_nav = (GImGui->NavActivateId == act_id);
+        ImGui::ItemAdd(act_r, act_id);
+        bool ahov = false, aheld = false;
+        const bool apressed = ImGui::ButtonBehavior(act_r, act_id, &ahov, &aheld);
+        if (apressed && was_nav)
+            trigger_toggle();
+    }
+
+    // Header/grip click, drag-start, and right-click context menu.
+    const bool over_info = info_r.Max.x > 0.f && info_r.Contains(io.MousePos);
+    if (!tool_hit && !over_info && ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows) &&
+        header_band.Contains(io.MousePos)) {
+        const bool on_grip = grip_r.Contains(io.MousePos);
+        if (ImGui::IsMouseClicked(ImGuiMouseButton_Right)) {
+            sec.context_section = section_idx;
+            sec.context_pos = ImVec2(io.MousePos.x + 4.f * s, io.MousePos.y + 4.f * s);
+            sec.open_context_popup = true;
+        } else if (ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !sec.drag.pending &&
+                   !sec.drag.active) {
+            sec.drag.pending = true;
+            sec.drag.active = false;
+            sec.drag.section = section_idx;
+            sec.drag.from_float = floating;
+            sec.drag.from_grip = on_grip;
+            sec.drag.press_mouse = io.MousePos;
+            const ImVec2 win_pos = ImGui::GetWindowPos();
+            sec.drag.grab_offset = floating ? ImVec2(io.MousePos.x - win_pos.x,
+                                                     io.MousePos.y - win_pos.y)
+                                            : ImVec2(io.MousePos.x - (col_x0 - 20.f * s),
+                                                     io.MousePos.y - (top_y - 14.f * s));
+        }
+    }
+
+    return !sec.collapsed[section_idx];
+}
+
+}
+void OverlayPanel::draw_stage_rig_section(const EditorSnapshot& s, int section_idx, bool floating,
+                                          bool measuring) {
+    auto& d = *rail_design_;
+    auto& sandbox = d.sandbox;
+    auto& sec = d.sections_for(rail_mode_ == 1 ? 1 : 0);
+    const int pose_sec = RailDesignState::rig_pose_for_kara_section(section_idx);
+    if (pose_sec < 0)
+        return;
+    const double now = ImGui::GetTime();
+    const bool sustained_busy =
+        s.busy && (d.busy_since <= 0.0 || (now - d.busy_since) >= 0.20);
+    const bool live = s.ready && !s.busy;
+    const bool visual_live = s.ready && !sustained_busy;
+    const auto scene_ptr = editor_scene_sandbox_snapshot();
+    static const SceneSandboxConfig kEmptyScene{};
+    const SceneSandboxConfig& scene = scene_ptr ? *scene_ptr : kEmptyScene;
+    const bool published = scene_ptr != nullptr;
+    const unsigned scene_count =
+        std::min<unsigned>(published ? scene.count : 0u, unsigned(ss::kMaxItems));
+    std::vector<unsigned> characters;
+    unsigned selected_index = 0;
+    f::Greyed dim(!live, !visual_live);
+    if (!rig_resolve_character(d, scene, scene_count, measuring, characters, selected_index)) {
+        if (draw_kara_section_header(d, sec, section_idx,
+                                     RailDesignState::kSectionMeta[section_idx].title, nullptr,
+                                     nullptr, floating, measuring)) {
+            k::VGap(10);
+            k::Notice("Place a hero or NPC from the Library to pose it here.");
+        }
+        return;
+    }
+    const ss::Item& item = scene.items[selected_index];
+    const auto rig_info = scene_sandbox_runtime::rig_info(item.uid);
+    const auto rig_poses = editor_scene_rig_snapshot();
+    rig::Pose keyed_pose;
+    const rig::Pose* pose = rig_shown_pose(sandbox, item.uid, rig_poses.get(), now, keyed_pose);
+    for (int axis = 0; axis < 3; ++axis)
+        sandbox.camera_position[axis] = s.pose[std::size_t(axis)];
+
+    const bool offered = rig_pose_section_offered(sandbox, item, rig_info.get(), pose_sec);
+    if (!offered) {
+        if (floating) {
+            if (draw_kara_section_header(d, sec, section_idx,
+                                         RailDesignState::kSectionMeta[section_idx].title, nullptr,
+                                         nullptr, floating, measuring)) {
+                k::VGap(10);
+                k::Notice("This character does not support this pose section.");
+            }
+        }
+        return;
+    }
+
+    char summary[64]{};
+    rig_pose_section_summary(sandbox, item, rig_info.get(), pose, pose_sec, summary,
+                             sizeof(summary));
+    const int key_slot = section_key_rect(pose_sec);
+    KaraHeaderOpts opts{};
+    opts.activate_id = kSectionLabels[pose_sec];
+    opts.out_header_rect = &sandbox.rig_rects[section_rect(pose_sec)];
+    if (key_slot >= 0) {
+        opts.aside_w = 14.0f;
+        opts.draw_aside = [&](ImVec2 origin_px, float row_h_px, bool& aside_hit) {
+            const float sc = k::Scale();
+            const float dy = std::round((row_h_px - 18.f * sc) * 0.5f);
+            const ImVec2 saved = ImGui::GetCursorScreenPos();
+            ImGui::SetCursorScreenPos(ImVec2(origin_px.x, origin_px.y + dy));
+            char id[48];
+            std::snprintf(id, sizeof(id), "##rig-key-%d", pose_sec);
+            // Draw key_diamond directly at origin_px without shifting rail_kit cursor.
+            const ImRect box(ImVec2(origin_px.x, origin_px.y + std::round((row_h_px - 14.f * sc) * 0.5f)),
+                             ImVec2(origin_px.x + 14.f * sc,
+                                    origin_px.y + std::round((row_h_px - 14.f * sc) * 0.5f) + 14.f * sc));
+            sandbox.rig_rects[key_slot] = ImVec4(box.Min.x, box.Min.y, box.Max.x, box.Max.y);
+            const ImGuiID gid = ImGui::GetID(id);
+            ImGui::ItemAdd(box, gid);
+            bool hov = false, held = false;
+            const bool clk = ImGui::ButtonBehavior(box, gid, &hov, &held);
+            if (hov || held || clk)
+                aside_hit = true;
+            const KeyState ks = pose_key_state(item.uid, false);
+            const ImVec2 c((box.Min.x + box.Max.x) * 0.5f, (box.Min.y + box.Max.y) * 0.5f);
+            const float r = (hov ? 6.5f : 6.0f) * sc;
+            const ImVec2 pts[4]{ImVec2(c.x, c.y - r), ImVec2(c.x + r, c.y), ImVec2(c.x, c.y + r),
+                                ImVec2(c.x - r, c.y)};
+            auto* kdl = ImGui::GetWindowDrawList();
+            if (ks.mark == KeyMark::Keyed) {
+                kdl->AddConvexPolyFilled(pts, 4, t::U32(t::key_gold));
+            } else if (ks.mark == KeyMark::Animated) {
+                kdl->AddConvexPolyFilled(pts, 4, t::U32(t::text_muted));
+            } else {
+                const ImVec2 inner[4]{ImVec2(c.x, c.y - r + sc), ImVec2(c.x + r - sc, c.y),
+                                      ImVec2(c.x, c.y + r - sc), ImVec2(c.x - r + sc, c.y)};
+                kdl->AddPolyline(inner, 4, t::U32(hov ? t::text_muted : t::text_dim),
+                                 ImDrawFlags_Closed, 1.2f * sc);
+            }
+            if (hov) {
+                char tip[96];
+                if (ks.mark == KeyMark::Keyed)
+                    std::snprintf(tip, sizeof(tip), "Keyed at %.2f s - click to remove",
+                                  ks.key_time);
+                else if (ks.mark == KeyMark::Animated)
+                    std::snprintf(tip, sizeof(tip), "Animated - click to key at %.2f s", ks.time);
+                else
+                    std::snprintf(tip, sizeof(tip), "Click to key at %.2f s", ks.time);
+                k::ShowTooltip(tip, box);
+            }
+            if (clk && !d.measuring) {
+                CameraPose p{};
+                if (ks.mark == KeyMark::Keyed && ks.index >= 0) {
+                    p[0] = 3.0;
+                    d.send(EditorAction::SceneAnimPoseKey, double(ks.index), &p);
+                } else {
+                    p[0] = 0.0;
+                    p[1] = std::clamp(ks.time, 0.0, double(anim::kDurationMax));
+                    d.send(EditorAction::SceneAnimPoseKey, double(selected_index), &p);
+                }
+            }
+            ImGui::SetCursorScreenPos(saved);
+        };
+    }
+
+    if (draw_kara_section_header(d, sec, section_idx,
+                                 RailDesignState::kSectionMeta[section_idx].title, nullptr,
+                                 summary[0] ? summary : nullptr, floating, measuring, &opts)) {
+        rig_pose_section_body(d, sandbox, item, selected_index, rig_info.get(), pose, pose_sec);
+    }
 }
 void OverlayPanel::set_post_fx_open(bool open, bool more) {
     if (!rail_design_)
         rail_design_ = std::make_shared<RailDesignState>();
-    rail_design_->post_fx = open;
-    rail_design_->look_more_open = open;
-    rail_design_->post_fx_halation_more = rail_design_->post_fx_flare_more = more;
+    auto& d = *rail_design_;
+    d.sections.ensure_init();
+    d.post_fx = open;
+    d.look_more_open = open;
+    d.look_exp_open = open;
+    d.post_fx_halation_more = d.post_fx_flare_more = more;
+    d.sections.collapsed[int(RailDesignState::KaraSection::LookColorFilm)] = !open;
+    d.sections.collapsed[int(RailDesignState::KaraSection::LookLensGrain)] = !open;
+    d.sections.collapsed[int(RailDesignState::KaraSection::LookOpticalDof)] = !open;
+    d.sections.dirty_measure = true;
+}
+
+void OverlayPanel::draw_kara_section_card(const EditorSnapshot& s, int section_idx, bool floating,
+                                          bool measuring, int tab_for_slot, int col_for_slot,
+                                          int order_for_slot) {
+    using Sec = RailDesignState::KaraSection;
+    if (section_idx < 0 || std::size_t(section_idx) >= RailDesignState::kKaraSectionCount)
+        return;
+    auto& d = *rail_design_;
+    const int layout_mode = rail_mode_ == 1 ? 1 : 0;
+    auto& sec = d.sections_for(layout_mode);
+    sec.ensure_init();
+    const bool prev_measuring = d.measuring;
+    d.measuring = measuring;
+    const auto rec = editor_recording_status();
+    const bool locked = editor_recording_locks_cameras(rec.state);
+    const bool sustained_busy =
+        s.busy && (d.busy_since <= 0.0 || (ImGui::GetTime() - d.busy_since) >= 0.20);
+    const bool live = s.ready && !s.busy;
+    const bool visual_live = s.ready && !sustained_busy;
+    EditorCameraList list{};
+    const bool list_ok = editor_camera_list(list) && list.total == s.camera_count;
+    const ImVec2 card_start_px = k::CursorScreenPos();
+    const float start_y_px = card_start_px.y;
+    const float col_x0_px = card_start_px.x;
+    const float col_w_px = k::Avail() * k::Scale();
+
+    auto button = [&](const char* label, EditorAction action, float width = 0, double value = 0,
+                      bool off = false, k::Btn kind = k::Btn::Secondary) {
+        if (k::Button(label, width, kind, off))
+            d.send(action, value);
+    };
+    auto check = [&](const char* label, bool value, EditorAction action, bool off = false) {
+        if (k::Checkbox(label, &value, off))
+            d.send(action, value ? 1 : 0);
+    };
+    auto scalar = [&](const char* label, double published, float low, float high, const char* fmt,
+                      EditorAction action, bool row = true, f::SliderOpts opt = f::SliderOpts{}) {
+        auto& n = d.number(label, published);
+        float value = float(n.value);
+        auto e = row ? f::SliderRow(label, &value, low, high, fmt, opt)
+                     : f::SliderLine(label, &value, low, high, fmt, 64, 0, opt);
+        n.value = value;
+        d.finish(n, e, action);
+    };
+
+    const Sec sec_enum = static_cast<Sec>(section_idx);
+    switch (sec_enum) {
+    case Sec::CamShot: {
+        f::Greyed dim(!live, !visual_live);
+        if (draw_kara_section_header(d, sec, section_idx,
+                                     s.stage ? "Stage and shot" : "Replay and shot", nullptr,
+                                     nullptr, floating, measuring)) {
+            k::VGap(15);
+            int speed = nearest(s.playback_speed, speeds, 7);
+            if (s.stage) {
+                k::BeginRow(34, 10);
+                k::Label("Timescale", 64);
+                const bool changed = k::Dropdown("##cam-speed", &speed, speed_labels, 7, 0, locked);
+                k::ItemTooltip("Scales Stage shot playback, Anim timeline Play, clips, cloth and "
+                               "weather. Fixed-step export uses Export speed.");
+                k::EndRow();
+                if (changed)
+                    d.send(EditorAction::SetPlaybackSpeed, speeds[speed]);
+            } else {
+                constexpr int steps[]{1, 2, 5, 10, 25};
+                const char* labels[]{"1 tick", "2 ticks", "5 ticks", "10 ticks", "25 ticks"};
+                int step = 0;
+                for (int i = 0; i < 5; ++i)
+                    if (steps[i] == lite_tick_step_)
+                        step = i;
+                const bool step_off = s.playing || s.attach_preview;
+                k::BeginRow(34, 10);
+                k::Label("Speed", 42);
+                if (k::Dropdown("##cam-speed", &speed, speed_labels, 7, 79, false))
+                    d.send(EditorAction::SetPlaybackSpeed, speeds[speed]);
+                k::Spring(164);
+                const int step_res = k::JoinedStepper("##cam-step", &step, labels, 5, 164,
+                                                      step_off, (ImTextureID)0, step_off, step_off);
+                if (step_res == 1)
+                    lite_tick_step_ = steps[step];
+                else if (step_res == -1)
+                    d.send(EditorAction::StepReplayTicks, -lite_tick_step_);
+                else if (step_res == 2)
+                    d.send(EditorAction::StepReplayTicks, lite_tick_step_);
+                k::EndRow();
+            }
+            k::VGap(18);
+            k::Divider();
+            k::VGap(18);
+            const auto cap = binding(EditorAction::Capture);
+            if (k::Button("Capture camera here", 0, k::Btn::Primary, locked, k::Align::Center,
+                          cap.empty() ? nullptr : cap.c_str()))
+                d.send(EditorAction::Capture);
+            k::VGap(10);
+            {
+                char view_buf[32];
+                const unsigned shown = (s.camera_count && s.selected_camera < s.camera_count)
+                                           ? (s.selected_camera + 1)
+                                           : 0u;
+                std::snprintf(view_buf, sizeof(view_buf), "View %u/%u", shown, s.camera_count);
+                const bool view_prev_off = !s.camera_count || s.playing || shown <= 1;
+                const bool view_next_off = !s.camera_count || s.playing || shown >= s.camera_count;
+                const float rst_w = std::ceil(k::TextWidth("Reset path") + 32.0f);
+                k::BeginRow(34, 8);
+                const int vres = k::JoinedTextStepper(
+                    "##cam-view", view_buf, 168.0f, !s.camera_count || s.playing, view_prev_off,
+                    view_next_off);
+                if (vres == -1)
+                    d.send(EditorAction::PreviousView);
+                else if (vres == 1)
+                    d.send(EditorAction::NextView);
+                k::Spring(rst_w);
+                if (kara_icon_btn("Reset path", "Reset path", 0, rst_w, k::Btn::Quiet,
+                                  s.playing || !s.camera_count || locked)) {
+                    d.reset = true;
+                    d.confirm_revision = list_ok ? list.revision : 0;
+                }
+                k::EndRow();
+            }
+            k::VGap(18);
+            k::Divider();
+            k::VGap(18);
+            {
+                const bool grid_on = framing_grid_visible(s);
+                int gmode = (show_path_guides ? 1 : 0) | (grid_on ? 2 : 0);
+                static const char* const kGuideOpts[]{"Off", "Camera path", "Rule of thirds",
+                                                      "Path and thirds"};
+                k::BeginRow(34, 10);
+                k::Text("Path guides", t::text_muted, k::Role::BodyMedium, 18, 72);
+                const float hud_w = s.stage ? 0.0f : (18.0f + k::TextWidth("Game HUD") + 10.0f);
+                const float dd_w =
+                    s.stage ? 0.0f : std::max(120.0f, k::Avail() - hud_w - 10.0f);
+                if (k::Dropdown("##cam-guides", &gmode, kGuideOpts, 4, dd_w, locked)) {
+                    show_path_guides = (gmode & 1) != 0;
+                    const bool want_grid = (gmode & 2) != 0;
+                    if (want_grid != grid_on)
+                        d.send(EditorAction::FramingGrid);
+                }
+                if (!s.stage) {
+                    k::Spring(hud_w);
+                    check("Game HUD", s.replay_show_hud, EditorAction::SetReplayHud);
+                }
+                k::EndRow();
+            }
+            {
+                k::VGap(10);
+                k::Disclosure("Camera rigs and guides##cam-more", &d.cam_more_open);
+                if (d.cam_more_open) {
+                    k::VGap(10);
+                    bool pip = pip_.open;
+                    if (k::Checkbox("Camera preview window", &pip))
+                        set_pip_open(pip);
+                    k::VGap(8);
+                    draw_camera_cinema(d, s, locked, false);
+                    draw_camera_rig(d, s, locked);
+                    k::VGap(8);
+                    bool dz_on = editor_dolly_zoom_enabled();
+                    double dz_dist = editor_dolly_zoom_distance();
+                    if (k::Checkbox("Dolly Zoom (Vertigo)##fly-dolly-zoom", &dz_on,
+                                    s.playing || locked)) {
+                        if (dz_on) {
+                            cinema::Settings cin{};
+                            editor_cinema_config(cin);
+                            if (cin.look_at_uid) {
+                                SceneSandboxConfig sb{};
+                                if (editor_scene_sandbox(sb)) {
+                                    for (std::uint32_t i = 0;
+                                         i < sb.count && i < scene_sandbox::kMaxItems; ++i) {
+                                        if (sb.items[i].uid == cin.look_at_uid) {
+                                            const double dx = sb.items[i].position[0] - s.pose[0];
+                                            const double dy = sb.items[i].position[1] - s.pose[1];
+                                            const double dz = sb.items[i].position[2] - s.pose[2];
+                                            const double dist =
+                                                std::sqrt(dx * dx + dy * dy + dz * dz);
+                                            if (std::isfinite(dist) && dist >= 20.0)
+                                                dz_dist = std::clamp(dist, 20.0, 20000.0);
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        editor_set_dolly_zoom(dz_on, dz_dist);
+                    }
+                    if (dz_on) {
+                        k::VGap(6);
+                        float dist_f = float(dz_dist);
+                        if (f::SliderLine("Distance###dz-dist", &dist_f, 20.0f, 3000.0f, "%.0f u",
+                                          64.0f, 0.0f,
+                                          f::Resets(300.0f, f::Map::Log).Hard(20.0f, 20000.0f))
+                                .changed) {
+                            editor_set_dolly_zoom(true, double(dist_f));
+                        }
+                        k::VGap(6);
+                        auto& n = d.number("Vertigo###dz-zoom",
+                                           std::clamp(s.pose[6] > 0.0 ? s.pose[6] : 1.0, 0.5, 4.0));
+                        float zoom_f = float(n.value);
+                        const auto zoom_edit =
+                            f::SliderLine("Vertigo###dz-zoom", &zoom_f, 0.5f, 4.0f, "%.2fx", 64.0f,
+                                          0.0f, f::Resets(1.0f, f::Map::Log));
+                        n.value = zoom_f;
+                        n.active = zoom_edit.active;
+                        if (zoom_edit.changed && std::isfinite(zoom_f) && zoom_f > 0.0f) {
+                            editor_request_dolly_zoom_target(double(zoom_f));
+                            n.pending_until = ImGui::GetTime() + 1.0;
+                        }
+                    }
+                }
+            }
+        }
+        break;
+    }
+    case Sec::CamFree: {
+        f::Greyed dim(!live, !visual_live);
+        if (draw_kara_section_header(
+                d, sec, section_idx, "Free camera",
+                "Set movement speed. Mouse wheel adjusts framing while flying.", nullptr, floating,
+                measuring)) {
+            k::VGap(15);
+            {
+                const auto f9_key = binding(EditorAction::GameUI, "F9");
+                const float f9_w = std::max(
+                    34.0f, std::ceil(k::TextWidth(f9_key.c_str(), k::Role::Chip) + 14.0f));
+                int mode_idx = (s.owner == EditorOwner::GameUI) ? 1 : 0;
+                const char* mode_labels[2]{"Fly camera", s.stage ? "Play hero" : "Heroes UI"};
+                k::BeginRow(34, 8);
+                if (k::Segmented("##cam-mode", &mode_idx, mode_labels, 2, -(f9_w + 8.0f),
+                                 s.busy || locked)) {
+                    if (mode_idx == 0)
+                        d.send(EditorAction::Flight);
+                    else
+                        d.send(EditorAction::GameUI, 1);
+                }
+                k::ShortcutChip(f9_key.c_str(), f9_w);
+                k::EndRow();
+            }
+            k::VGap(15);
+            scalar("Movement speed", s.speed, 1, 2500, "%.0f", EditorAction::SetSpeed, true,
+                   f::Opts(f::Map::Log).Hard(1.0f, 10000.0f));
+        }
+        break;
+    }
+    case Sec::FollowPlayer: {
+        f::Greyed dim(!live, !visual_live);
+        if (draw_kara_section_header(d, sec, section_idx, "Follow a player", nullptr, nullptr,
+                                     floating, measuring)) {
+            k::VGap(15);
+            EditorRoster roster{};
+            const bool roster_ok = editor_roster_snapshot(roster);
+            std::vector<std::string> names;
+            std::vector<const char*> items;
+            int index = -1;
+            if (roster_ok)
+                for (unsigned i = 0; i < std::min<unsigned>(roster.count, kEditorRosterPlayers);
+                     ++i) {
+                    char name[112];
+                    roster_label(roster.players[i], name, sizeof(name));
+                    names.emplace_back(name);
+                    if (roster.players[i].handle == d.follow_handle)
+                        index = i;
+                }
+            for (auto& name : names)
+                items.push_back(name.c_str());
+            const bool off = s.stage || !s.follow_available || s.playing || s.attach_preview;
+            const int pub_mode = s.follow_hero_chase ? 1 : 0;
+            const int pub_custom = s.follow_custom_offsets ? 1 : 0;
+            const int pub_steady = s.follow_steady_crouch ? 1 : 0;
+            if (d.follow_pub_mode != pub_mode) {
+                d.follow_mode = pub_mode;
+                d.follow_pub_mode = pub_mode;
+            }
+            if (d.follow_pub_custom != pub_custom) {
+                d.follow_custom = s.follow_custom_offsets;
+                d.follow_pub_custom = pub_custom;
+            }
+            if (d.follow_pub_steady != pub_steady) {
+                d.follow_steady = s.follow_steady_crouch;
+                d.follow_pub_steady = pub_steady;
+            }
+            auto send_follow_live = [&] {
+                d.send_pose(EditorAction::StartGameFollow, d.follow[0],
+                            {d.follow[1], d.follow[2], -1.0, d.follow_mode == 1 ? 2.0 : 3.0,
+                             d.follow_custom ? 1.0 : 0.0, d.follow_steady ? 1.0 : 0.0});
+            };
+            if (s.stage) {
+                k::Notice("Follow is for Replay mode and is unavailable on a live stage.");
+                k::VGap(10);
+            }
+            {
+                const float pick_w = std::ceil(k::TextWidth("Pick") + 18.0f);
+                const float rst_w = std::ceil(k::TextWidth("Reset rig") + 32.0f);
+                k::BeginRow(34, 8);
+                k::Label("Hero", 44);
+                int chosen = f::Combo("##follow-hero", index, items.data(), int(items.size()),
+                                      index >= 0 ? items[index] : "Select a hero",
+                                      -(pick_w + rst_w + 16.0f), off, "Waiting for replay players");
+                if (chosen >= 0)
+                    d.follow_handle = roster.players[chosen].handle;
+                if (k::Button("Pick##pick-follow-hero", pick_w, k::Btn::Quiet, off)) {
+                    d.sandbox.viewport_pick.begin(PickIntent::FollowHero, kPickReplayHeroes, 0u,
+                                                  roster.sequence);
+                }
+                k::ItemTooltip("Click a hero directly in the 3D viewport to follow them.");
+                if (kara_icon_btn("Reset rig", "Reset rig", 0, rst_w, k::Btn::Quiet,
+                                  s.stage || !s.follow_pending))
+                    d.send(EditorAction::StopGameFollow);
+                k::EndRow();
+            }
+            if (!s.stage) {
+                k::VGap(12);
+                f::Greyed mode_inert(off);
+                static const char* const kFollowModes[2]{"PlayerView", "Hero Chase"};
+                k::BeginRow(34, 10);
+                k::Label("Mode", 74);
+                if (k::Segmented("##follow-mode", &d.follow_mode, kFollowModes, 2, 0, off))
+                    send_follow_live();
+                k::ItemTooltip("PlayerView follows the hero's live aim and movement; Hero Chase "
+                               "uses Deadlock's chase orbit camera.");
+                k::EndRow();
+            }
+            if (!s.stage && (!s.follow_available || s.attach_preview)) {
+                k::VGap(10);
+                k::Notice(s.attach_preview ? "Detach the bone preview to use Follow."
+                                           : "Follow unavailable for this game build.");
+            }
+            if (!s.stage) {
+                k::VGap(15);
+                {
+                    f::Greyed hud_override(s.hud_follows_camera_kind);
+                    k::BeginRow(18, 8);
+                    check("Show game HUD during replay", s.replay_show_hud,
+                          EditorAction::SetReplayHud, s.hud_follows_camera_kind);
+                    k::InfoIcon(
+                        s.hud_follows_camera_kind
+                            ? "Overridden while per-camera HUD rules below are enabled."
+                            : "Applies to Follow and ordinary replay playback. Pause restores the "
+                              "previous HUD.");
+                    k::EndRow();
+                }
+                k::VGap(10);
+                bool hud_auto = s.hud_follows_camera_kind;
+                k::BeginRow(18, 8);
+                if (k::Checkbox("HUD follows camera mode##hud-auto", &hud_auto))
+                    d.send(EditorAction::SetHudPreset, hud_auto ? 257.0 : 256.0);
+                k::InfoIcon("Automatically switch the HUD style based on which camera mode is "
+                            "active (Free, Path, Follow, POV). Killfeed only renders Dolly's clean "
+                            "Kara killfeed without Valve's HUD. Auxiliary export plates always "
+                            "stay clean.");
+                k::EndRow();
+                if (s.hud_follows_camera_kind) {
+                    k::VGap(10);
+                    k::BeginRow(16, 10);
+                    k::Text("Camera mode", t::text_dim, k::Role::Small, 16, 74.0f);
+                    k::Text("HUD shown", t::text_dim, k::Role::Small, 16);
+                    k::EndRow();
+                    static const char* const kKinds[4]{"Free", "Path", "Follow", "POV"};
+                    static const char* const kPresetLabels[4]{"No HUD", "Killfeed only",
+                                                              "Spectator HUD", "Full HUD"};
+                    for (int kind = 0; kind < 4; ++kind) {
+                        k::VGap(6);
+                        k::BeginRow(34, 10);
+                        k::Label(kKinds[kind], 74);
+                        const int cur = int(s.hud_presets[kind] & 3u);
+                        char cid[32];
+                        std::snprintf(cid, sizeof(cid), "##hud-preset-%d", kind);
+                        const int next = f::Combo(cid, cur, kPresetLabels, 4, kPresetLabels[cur],
+                                                  0.0f, false, nullptr);
+                        if (next >= 0 && next != cur)
+                            d.send(EditorAction::SetHudPreset, double(kind * 16 + next));
+                        k::EndRow();
+                    }
+                }
+            }
+        }
+        break;
+    }
+    case Sec::FollowRig: {
+        f::Greyed dim(!live, !visual_live);
+        if (draw_kara_section_header(d, sec, section_idx, "Camera rig", nullptr, nullptr, floating,
+                                     measuring)) {
+            k::VGap(15);
+            EditorRoster roster{};
+            const bool roster_ok = editor_roster_snapshot(roster);
+            int index = -1;
+            if (roster_ok)
+                for (unsigned i = 0; i < std::min<unsigned>(roster.count, kEditorRosterPlayers);
+                     ++i) {
+                    if (roster.players[i].handle == d.follow_handle)
+                        index = int(i);
+                }
+            const bool off = s.stage || !s.follow_available || s.playing || s.attach_preview;
+            const int pub_steady = s.follow_steady_crouch ? 1 : 0;
+            if (d.follow_pub_steady != pub_steady) {
+                d.follow_steady = s.follow_steady_crouch;
+                d.follow_pub_steady = pub_steady;
+            }
+            auto send_follow_live = [&] {
+                d.send_pose(EditorAction::StartGameFollow, d.follow[0],
+                            {d.follow[1], d.follow[2], -1.0, d.follow_mode == 1 ? 2.0 : 3.0,
+                             d.follow_custom ? 1.0 : 0.0, d.follow_steady ? 1.0 : 0.0});
+            };
+            double published[]{s.follow_distance, s.follow_shoulder, s.follow_height};
+            for (int i = 0; i < 3; ++i)
+                if (d.follow_published[i] != published[i]) {
+                    d.follow[i] = float(published[i]);
+                    d.follow_published[i] = published[i];
+                }
+            {
+                f::Greyed inert(off);
+                int rig_idx = d.follow_custom ? 1 : 0;
+                static const char* const kRigKinds[2]{"Stock hero", "Custom"};
+                k::BeginRow(34, 10);
+                k::Label("Rig", 74);
+                if (k::Segmented("##follow-rig-kind", &rig_idx, kRigKinds, 2, 0, off)) {
+                    d.follow_custom = (rig_idx == 1);
+                    send_follow_live();
+                }
+                k::ItemTooltip("Stock hero uses Deadlock's native per-hero camera rig and tracks "
+                               "movement, slides and abilities naturally. Custom overrides "
+                               "distance, shoulder and height live.");
+                k::EndRow();
+                k::VGap(10);
+                {
+                    bool steady_ui = d.follow_custom || d.follow_steady;
+                    f::Inert steady_inert(off || d.follow_custom);
+                    if (k::Checkbox("Steady crouch / slide##follow-steady", &steady_ui)) {
+                        d.follow_steady = steady_ui;
+                        send_follow_live();
+                    }
+                    k::ItemTooltip("Lock the vertical camera pivot during crouches and slides so "
+                                   "the shot does not dip (always on for Custom rig).");
+                }
+                k::VGap(12);
+                const char* labels[]{"Distance", "Shoulder", "Height"};
+                bool offset_committed = false;
+                for (int i = 0; i < 3; ++i) {
+                    const auto edit = f::SliderLine(
+                        labels[i], &d.follow[i], i ? -150.f : 0.f, i ? 150.f : 400.f, "%.0f", 74, 0,
+                        f::Resets(i == 0 ? 135.f : i == 1 ? 34.f : 0.f));
+                    if (edit.changed)
+                        d.follow_custom = true;
+                    if (edit.released || (edit.changed && !edit.active))
+                        offset_committed = true;
+                    if (i < 2)
+                        k::VGap(10);
+                }
+                if (offset_committed && !off)
+                    send_follow_live();
+                k::VGap(15);
+                if (k::Button("Apply follow", 0, k::Btn::Secondary, index < 0) && index >= 0) {
+                    d.send_pose(EditorAction::StartGameFollow, d.follow[0],
+                                {d.follow[1], d.follow[2], index, roster.players[index].handle,
+                                 roster.players[index].entity_index,
+                                 std::uint32_t(roster.players[index].model),
+                                 std::uint32_t(roster.players[index].model >> 32)});
+                }
+            }
+        }
+        break;
+    }
+    case Sec::BoneCamera: {
+        f::Greyed dim(!live, !visual_live);
+        if (s.stage) {
+            if (draw_kara_section_header(
+                    d, sec, section_idx, "Bone camera",
+                    "Choose a Stage hero and joint, then append a bone-riding camera segment.",
+                    nullptr, floating, measuring)) {
+                auto& sb = d.sandbox;
+                const auto scene_ptr = editor_scene_sandbox_snapshot();
+                std::vector<const char*> hero_names;
+                std::vector<std::uint32_t> hero_uids;
+                std::vector<unsigned> hero_indices;
+                if (scene_ptr) {
+                    const unsigned sc_count =
+                        std::min<unsigned>(scene_ptr->count, unsigned(scene_sandbox::kMaxItems));
+                    for (unsigned idx = 0; idx < sc_count; ++idx) {
+                        const auto& it = scene_ptr->items[idx];
+                        if (!it.uid || !it.rig())
+                            continue;
+                        hero_names.push_back(it.name[0] ? it.name : "Hero");
+                        hero_uids.push_back(it.uid);
+                        hero_indices.push_back(idx);
+                    }
+                }
+                const bool has_heroes = !hero_uids.empty();
+                if (has_heroes && sb.stage_bone_cam_hero_idx >= int(hero_uids.size()))
+                    sb.stage_bone_cam_hero_idx = 0;
+                const std::uint32_t hero_uid =
+                    has_heroes ? hero_uids[std::size_t(sb.stage_bone_cam_hero_idx)] : 0u;
+                const unsigned hero_scene_idx =
+                    has_heroes ? hero_indices[std::size_t(sb.stage_bone_cam_hero_idx)] : 0u;
+                double start_s = double(s.playhead);
+                if (const auto tl = editor_scene_anim_snapshot())
+                    start_s = std::max(0.0, double(tl->playhead));
+                const double dur_s = std::clamp(sb.stage_bone_cam_duration, 0.25, 60.0);
+                k::VGap(15);
+                if (!has_heroes) {
+                    k::Notice("Place a hero from + Library to attach a Stage bone camera.");
+                } else {
+                    k::BeginRow(34, 10);
+                    k::Label("Target", 48);
+                    const int prev_h = sb.stage_bone_cam_hero_idx;
+                    const int hres = k::JoinedStepper("##stage-bone-hero", &sb.stage_bone_cam_hero_idx,
+                                                      hero_names.data(), int(hero_names.size()), 0,
+                                                      locked);
+                    if (hres == 1 || hres == -1 || hres == 2) {
+                        if (hres == -1 && hero_names.size() > 1)
+                            sb.stage_bone_cam_hero_idx =
+                                (sb.stage_bone_cam_hero_idx + int(hero_names.size()) - 1) %
+                                int(hero_names.size());
+                        else if (hres == 2 && hero_names.size() > 1)
+                            sb.stage_bone_cam_hero_idx =
+                                (sb.stage_bone_cam_hero_idx + 1) % int(hero_names.size());
+                        if (sb.stage_bone_cam_hero_idx != prev_h &&
+                            sb.stage_cam_bone_uid !=
+                                hero_uids[std::size_t(sb.stage_bone_cam_hero_idx)]) {
+                            sb.stage_cam_bone_uid = 0;
+                            sb.stage_cam_bone_key = 0;
+                            sb.stage_cam_bone_name[0] = '\0';
+                            if (sb.stage_bone_cam_point == 2)
+                                sb.stage_bone_cam_point = 0;
+                        }
+                    }
+                    k::EndRow();
+                    k::VGap(10);
+                    const char* pts[3]{"Eyes", "Weapon", "Pick bone..."};
+                    char closed_pt[96];
+                    if (sb.stage_bone_cam_point == 2 && sb.stage_cam_bone_uid == hero_uid &&
+                        sb.stage_cam_bone_name[0])
+                        std::snprintf(closed_pt, sizeof(closed_pt), "Bone: %s",
+                                      sb.stage_cam_bone_name);
+                    else if (sb.stage_bone_cam_point == 1)
+                        std::snprintf(closed_pt, sizeof(closed_pt), "Weapon");
+                    else
+                        std::snprintf(closed_pt, sizeof(closed_pt), "Eyes");
+                    k::BeginRow(34, 10);
+                    k::Label("Point", 48);
+                    const ImVec2 pt_anchor = ImGui::GetCursorScreenPos();
+                    const int picked_pt = f::Combo("##stage-bone-point", sb.stage_bone_cam_point,
+                                                   pts, 3, closed_pt, 0, locked);
+                    if (picked_pt >= 0 && !measuring) {
+                        if (picked_pt == 2)
+                            open_bone_picker_popover(sb,
+                                                     SandboxUiState::BonePickerMode::StageBoneCamera,
+                                                     hero_uid, hero_scene_idx, hero_scene_idx,
+                                                     pt_anchor);
+                        else
+                            sb.stage_bone_cam_point = picked_pt;
+                    }
+                    k::EndRow();
+                    k::VGap(10);
+                    k::BeginRow(34, 10);
+                    k::Label("Duration", 56);
+                    auto& dur_num = d.number("##stage-bone-dur", sb.stage_bone_cam_duration);
+                    const auto de = f::DragField("##stage-bone-dur", &dur_num.value, 0.1, 3.0,
+                                                 96.0f, locked, 0.1);
+                    dur_num.active = de.active;
+                    if (de.released && !measuring)
+                        sb.stage_bone_cam_duration = std::clamp(dur_num.value, 0.25, 60.0);
+                    char span_txt[48];
+                    std::snprintf(span_txt, sizeof(span_txt), "%.2f s -> %.2f s", start_s,
+                                  start_s + dur_s);
+                    const float span_w = std::ceil(k::TextWidth(span_txt, k::Role::Small));
+                    k::Spring(span_w);
+                    k::Text(span_txt, t::text_dim, k::Role::Small, 34, span_w, k::Align::Right);
+                    k::EndRow();
+                    k::VGap(15);
+                    k::BeginRow(34, 8);
+                    const float rst_w = 78.0f;
+                    if (k::Button("Append bone camera##stage-bone-cam-append", -(rst_w + 8.0f),
+                                  k::Btn::Primary, locked || s.playing) &&
+                        !measuring) {
+                        CameraPose p_off{};
+                        p_off[0] = 10.0;
+                        for (int i = 0; i < 6; ++i)
+                            p_off[std::size_t(i + 1)] = double(sb.stage_bone_cam_offsets[i]);
+                        d.send(EditorAction::ApplyCameraRig, double(hero_uid), &p_off);
+                        double bone_z_hint = sb.stage_bone_cam_point == 1 ? 46.0 : 64.0;
+                        if (const auto rinfo = scene_sandbox_runtime::rig_info(hero_uid)) {
+                            const std::size_t n =
+                                std::min(rinfo->names.size(), rinfo->world_origins.size() / 3);
+                            const float root_z = scene_ptr->items[hero_scene_idx].position[2];
+                            for (std::size_t bi = 0;
+                                 bi < n && sb.stage_bone_cam_point == 2 && sb.stage_cam_bone_key != 0;
+                                 ++bi) {
+                                if (rig::bone_key(rinfo->names[bi]) == sb.stage_cam_bone_key) {
+                                    bone_z_hint = double(rinfo->world_origins[bi * 3 + 2] - root_z);
+                                    break;
+                                }
+                            }
+                        }
+                        CameraPose p_app{};
+                        p_app[0] = 11.0;
+                        p_app[1] = start_s;
+                        p_app[2] = dur_s;
+                        p_app[3] = (sb.stage_bone_cam_point == 2 && sb.stage_cam_bone_key != 0)
+                                       ? double(sb.stage_cam_bone_key)
+                                       : double(sb.stage_bone_cam_point);
+                        p_app[4] = sb.stage_bone_cam_lock_aim ? 1.0 : 0.0;
+                        p_app[5] = 12.0;
+                        p_app[6] = bone_z_hint;
+                        d.send(EditorAction::ApplyCameraRig, double(hero_uid), &p_app);
+                    }
+                    k::ItemTooltip(
+                        "Samples bone-following camera keyframes across the duration and appends "
+                        "them to the Stage camera track (works with Curves and AE/USD export).");
+                    if (k::Button("Reset##stage-bone-cam-reset", rst_w, k::Btn::Secondary, locked) &&
+                        !measuring) {
+                        sb.stage_bone_cam_point = 0;
+                        sb.stage_bone_cam_duration = 3.0;
+                        sb.stage_bone_cam_lock_aim = false;
+                        sb.stage_bone_cam_offsets[0] = -95.0f;
+                        sb.stage_bone_cam_offsets[1] = 0.0f;
+                        sb.stage_bone_cam_offsets[2] = 12.0f;
+                        sb.stage_bone_cam_offsets[3] = 0.0f;
+                        sb.stage_bone_cam_offsets[4] = 0.0f;
+                        sb.stage_bone_cam_offsets[5] = 0.0f;
+                        sb.stage_cam_bone_uid = 0;
+                        sb.stage_cam_bone_key = 0;
+                        sb.stage_cam_bone_name[0] = '\0';
+                    }
+                    k::EndRow();
+                }
+            }
+            break;
+        }
+        if (draw_kara_section_header(
+                d, sec, section_idx, "Bone camera",
+                "Choose a player, pick an attachment point, then frame the camera.", nullptr,
+                floating, measuring)) {
+            k::VGap(15);
+            const bool attach_ok = s.attach_available && !s.stage;
+            EditorRoster roster{};
+            bool roster_ok = editor_roster_snapshot(roster);
+            std::vector<std::string> names{"Free path"};
+            std::vector<const char*> items;
+            if (roster_ok)
+                for (unsigned i = 0; i < std::min<unsigned>(roster.count, kEditorRosterPlayers);
+                     ++i) {
+                    char name[112];
+                    roster_label(roster.players[i], name, sizeof(name));
+                    names.emplace_back(name);
+                }
+            for (auto& name : names)
+                items.push_back(name.c_str());
+            const bool target_in_roster =
+                s.attach_selected && s.attach_target_index != 0xFFFFFFFFu &&
+                std::size_t(s.attach_target_index) + 1 < items.size();
+            int target = target_in_roster ? int(s.attach_target_index + 1) : 0;
+            const ImTextureID target_icon =
+                target_in_roster
+                    ? k::HeroPortraitTexture(roster.players[s.attach_target_index].model_path)
+                    : (ImTextureID)0;
+            k::BeginRow(34, 10);
+            k::Label("Target", 48);
+            const int tres = k::JoinedStepper("##attach-player", &target, items.data(),
+                                              int(items.size()), 0, !attach_ok, target_icon,
+                                              !attach_ok, !attach_ok);
+            if (tres == 1)
+                d.send(target ? EditorAction::SetAttachTarget : EditorAction::AttachReset,
+                       target ? target - 1 : 0);
+            else if (tres == -1)
+                d.send(EditorAction::AttachCycleTarget, -1);
+            else if (tres == 2)
+                d.send(EditorAction::AttachCycleTarget, 1);
+            k::EndRow();
+            k::VGap(10);
+            const char* points[]{"Eyes", "Weapon", "Bone Picker..."};
+            const char* closed = s.attach_point == 2   ? (s.attach_bone[0] ? s.attach_bone : "Bone")
+                                 : s.attach_point == 1 ? "Weapon"
+                                                       : "Eyes";
+            const bool point_disabled =
+                !attach_ok || !s.attach_selected || s.playing || s.attach_preview;
+            k::BeginRow(34, 10);
+            k::Label("Point", 48);
+            int point =
+                f::Combo("##attach-point", s.attach_point, points, 3, closed, 0, point_disabled);
+            if (point >= 0)
+                d.send(point == 2 ? EditorAction::OpenBonePicker : EditorAction::SetAttachPoint,
+                       point == 2 ? 0 : point);
+            k::EndRow();
+            if (attach_ok && !s.attach_selected) {
+                k::ItemTooltip("Choose a player above first, then pick Eyes, Weapon, or Bone Picker.");
+            } else if (s.attach_point == 2) {
+                k::ItemTooltip(s.attach_bone[0] ? s.attach_bone : "Choose a bone");
+            }
+            k::VGap(15);
+            const bool attach_ready = attach_ok && s.attach_selected &&
+                                      (s.manual_active || (s.follow_active && s.paused)) &&
+                                      !s.playing;
+            const bool snap_ready = attach_ok && s.attach_selected && s.manual_active &&
+                                    !s.attach_preview && s.paused && !s.playing;
+            {
+                const float snap_w = std::ceil(k::TextWidth("Snap") + 28.0f);
+                const float reset_w = std::ceil(k::TextWidth("Reset") + 40.0f);
+                k::BeginRow(34, 8);
+                button(s.attach_preview ? "Detach" : "Attach here", EditorAction::AttachPreview,
+                       -(snap_w + reset_w + 16.0f), s.attach_preview ? 0 : 1, !attach_ready,
+                       s.attach_preview ? k::Btn::Secondary : k::Btn::Primary);
+                k::ItemTooltip(!s.attach_selected
+                                   ? "Select a player above first."
+                                   : (s.attach_preview
+                                          ? "Return to free camera."
+                                          : "Attach camera to this player (auto-pauses replay if running)."));
+                button("Snap", EditorAction::AttachSnap, snap_w, 0, !snap_ready, k::Btn::Secondary);
+                k::ItemTooltip("Match offsets to your current free camera view (while paused).");
+                if (kara_icon_btn("Reset", "Reset", 0, reset_w, k::Btn::Secondary, !attach_ok))
+                    d.send(EditorAction::AttachReset, 0);
+                k::EndRow();
+            }
+        }
+        break;
+    }
+    case Sec::BoneFrame: {
+        f::Greyed dim(!live, !visual_live);
+        if (s.stage) {
+            if (draw_kara_section_header(d, sec, section_idx, "Frame the camera",
+                                         "Drag to adjust; double-click a value to type.", nullptr,
+                                         floating, measuring)) {
+                auto& sb = d.sandbox;
+                const auto scene_ptr = editor_scene_sandbox_snapshot();
+                bool has_heroes = false;
+                if (scene_ptr) {
+                    const unsigned sc_count =
+                        std::min<unsigned>(scene_ptr->count, unsigned(scene_sandbox::kMaxItems));
+                    for (unsigned idx = 0; idx < sc_count; ++idx) {
+                        if (scene_ptr->items[idx].uid && scene_ptr->items[idx].rig()) {
+                            has_heroes = true;
+                            break;
+                        }
+                    }
+                }
+                k::VGap(15);
+                f::Greyed inert(!has_heroes || locked);
+                k::Checkbox("Lock vertical aim##stage-bone-lock", &sb.stage_bone_cam_lock_aim,
+                            !has_heroes || locked);
+                k::ItemTooltip("Follow the hero without pitching up and down with aim.");
+                k::VGap(15);
+                const char* axes[6]{"Forward", "L/R", "Up", "Pitch", "Yaw", "Roll"};
+                const float defaults[6]{-95.0f, 0.0f, 12.0f, 0.0f, 0.0f, 0.0f};
+                for (int i = 0; i < 6; ++i) {
+                    char sid[48];
+                    std::snprintf(sid, sizeof(sid), "%s###stage-bone-off-%d", axes[i], i);
+                    float v = sb.stage_bone_cam_offsets[i];
+                    const float range = i < 3 ? 250.0f : 180.0f;
+                    auto opt = f::Resets(defaults[i]);
+                    opt.unclamped_entry = i < 3;
+                    auto e = f::SliderLine(sid, &v, -range, range, i < 3 ? "%.1f" : "%.1f\xC2\xB0",
+                                           74, 0, opt);
+                    if (e.changed && !measuring)
+                        sb.stage_bone_cam_offsets[i] = v;
+                    if (i < 5)
+                        k::VGap(10);
+                }
+            }
+            break;
+        }
+        if (draw_kara_section_header(d, sec, section_idx, "Frame the camera",
+                                     "Drag to adjust; double-click a value to type.", nullptr,
+                                     floating, measuring)) {
+            k::VGap(15);
+            const bool attach_ok = s.attach_available && !s.stage;
+            f::Greyed inert(!attach_ok);
+            const bool aim_off = !s.attach_selected || !s.attach_point || !s.paused || s.playing ||
+                                 s.attach_preview || s.bone_picker || locked || !list_ok ||
+                                 s.selected_camera >= list.total;
+            bool aim = s.attach_lock_vertical_aim;
+            if (k::Checkbox("Lock vertical aim", &aim, aim_off)) {
+                d.send_pose(EditorAction::SetAttachVerticalAimLock, aim ? 1 : 0,
+                            {list.revision, s.selected_camera});
+            }
+            k::ItemTooltip("Follow the player without tilting with aim. Detach, change this "
+                           "setting, then Attach here again to keep your view.");
+            k::VGap(15);
+            CameraPose offsets{};
+            bool commit = false, active = false;
+            const char* axes[]{"Forward", "L/R", "Up", "Pitch", "Yaw", "Roll"};
+            for (int i = 0; i < 6; ++i)
+                offsets[i] = s.attach_offsets[i];
+            auto offset = [&](int i, float indent = 0) {
+                auto& n = d.number(axes[i], s.attach_offsets[i]);
+                float v = float(n.value);
+                const float range =
+                    i < 3 ? std::min(float(kAttachOffsetLimit),
+                                     std::max(10.f, float(std::abs(s.attach_offsets[i])) + 10))
+                          : 180.f;
+                auto opt = f::Opts();
+                opt.unclamped_entry = i < 3;
+                auto e = f::SliderLine(axes[i], &v, -range, range, i < 3 ? "%.2f" : "%.1f",
+                                       74 - indent, indent, opt);
+                if (i < 3)
+                    v = attach_offset_entry(v, s.attach_offsets[i]);
+                n.value = v;
+                n.active = e.active;
+                offsets[i] = v;
+                commit |= e.released;
+                active |= e.active;
+            };
+            for (int i = 0; i < 4; ++i) {
+                offset(i);
+                k::VGap(10);
+            }
+            k::VGap(5);
+            k::Disclosure("Rotation and transition", &d.rotation);
+            k::VGap(10);
+            if (d.rotation) {
+                offset(4, 14);
+                k::VGap(10);
+                offset(5, 14);
+                k::VGap(10);
+                {
+                    auto& bn = d.number("Blend in", s.source_blend);
+                    float bv = float(bn.value);
+                    auto be = f::SliderLine("Blend in", &bv, 0, 10, "%.2f s", 60, 14,
+                                            f::Opts(f::Map::Log1p));
+                    bn.value = bv;
+                    d.finish(bn, be, EditorAction::SetSourceBlend);
+                }
+                k::VGap(10);
+            }
+            if (commit && d.send(EditorAction::SetAttachOffsets, 0, &offsets)) {
+                for (int i = 0; i < 6; ++i) {
+                    auto found = d.numbers.find(ImGui::GetID(axes[i]));
+                    if (found != d.numbers.end())
+                        found->second.pending_until = ImGui::GetTime() + 1;
+                }
+            }
+            {
+                auto& sn = d.number("Smooth", s.attach_smoothing);
+                float sv = float(sn.value);
+                auto se = f::SliderLine("Smooth", &sv, 0, 1, "%.2f s", 74, 0);
+                sn.value = sv;
+                d.finish(sn, se, EditorAction::SetAttachSmoothing);
+            }
+            k::ItemTooltip("Smooth gimbal follow for bone motion, aim turns, and replay "
+                           "micro-skips. 0.00 s locks tightly to the bone.");
+            k::VGap(15);
+            {
+                std::string da_badge;
+                if (s.attach_dead_eyes_ragdoll)
+                    da_badge = "Ragdoll";
+                else if (s.attach_dead_eyes_hold)
+                    da_badge = "Hold";
+                if (s.attach_free_aim) {
+                    if (!da_badge.empty())
+                        da_badge += " \xC2\xB7 ";
+                    da_badge += "Free aim";
+                }
+                if (da_badge.empty())
+                    da_badge = "Off";
+                disclosure_badge("Death & aim##attach-death-aim", &d.death_aim, da_badge.c_str());
+                if (d.death_aim) {
+                    const bool de_off = !s.attach_selected || s.playing || s.bone_picker ||
+                                        locked || !list_ok || s.selected_camera >= list.total;
+                    static const char* const kDeathModes[3]{"Stop shot", "Hold eyes",
+                                                            "Follow ragdoll"};
+                    const int de_cur = s.attach_dead_eyes_ragdoll ? 2
+                                       : s.attach_dead_eyes_hold  ? 1
+                                                                  : 0;
+                    k::VGap(10);
+                    k::BeginRow(34, 10);
+                    k::HGap(14);
+                    k::Label("On death", 60);
+                    const int de_next = f::Combo("##attach-dead-eyes", de_cur, kDeathModes, 3,
+                                                 kDeathModes[de_cur], 0.0f, de_off, nullptr);
+                    if (de_next >= 0 && de_next != de_cur)
+                        d.send_pose(EditorAction::SetAttachDeadEyes, 0.0, {double(de_next)});
+                    k::ItemTooltip("Dead Eyes: Hold freezes at the hero's last pose on death/"
+                                   "respawn; Follow ragdoll tracks the falling head without "
+                                   "teleporting to spawn.");
+                    k::EndRow();
+                    k::VGap(10);
+                    k::BeginRow(18, 0);
+                    k::HGap(14);
+                    bool free_aim = s.attach_free_aim;
+                    if (k::Checkbox("Free aim (Dead Eyes)##attach-free-aim", &free_aim, de_off))
+                        d.send_pose(EditorAction::SetAttachDeadEyes, 1.0,
+                                    {free_aim ? 1.0 : 0.0});
+                    k::ItemTooltip("Ride the target's eye position while Dolly's authored camera "
+                                   "orientation controls where you look.");
+                    k::EndRow();
+                }
+            }
+            k::VGap(15);
+            k::Disclosure("Model visibility", &d.visibility);
+            if (d.visibility) {
+                k::VGap(10);
+                k::BeginRow(18, 0);
+                k::HGap(14);
+                bool hide = s.attach_hide;
+                if (k::Checkbox("Hide this hero", &hide))
+                    d.send(EditorAction::SetAttachHide,
+                           (hide ? 1 : 0) | (s.attach_auto_clearance ? 2 : 0));
+                k::EndRow();
+                k::VGap(10);
+                k::BeginRow(18, 8);
+                k::HGap(14);
+                k::Label("Visible-model spacing");
+                k::InfoIcon("Automatic clearance is experimental; animated arms or clothing may "
+                            "cross the view.");
+                k::EndRow();
+                k::VGap(10);
+                const char* spacing[]{"Automatic clearance (experimental)", "Exact offset"};
+                int mode = s.attach_auto_clearance ? 0 : 1;
+                k::BeginRow(34, 0);
+                k::HGap(14);
+                if (k::Dropdown("##clearance", &mode, spacing, 2))
+                    d.send(EditorAction::SetAttachHide,
+                           (s.attach_hide ? 1 : 0) | (mode == 0 ? 2 : 0));
+                k::EndRow();
+            }
+        }
+        break;
+    }
+    case Sec::LookDof: {
+        f::Greyed dim(!live, !visual_live);
+        if (draw_kara_section_header(
+                d, sec, section_idx, "Depth of field",
+                "Ctrl: fine | Shift: fast | Alt: snap | Double-click: type. Changes save to "
+                "Effects at the playhead.",
+                nullptr, floating, measuring)) {
+            auto focus_inline = [&](int index, const char* label, float label_w, float field_w) {
+                char id[24];
+                std::snprintf(id, sizeof(id), "##dof%d", index);
+                auto& n = d.number(id, s.dof[index]);
+                k::Label(label, label_w);
+                auto e = f::DragField(id, &n.value, index == 10 ? .01 : 1,
+                                      index == 2 || index == 6   ? -100
+                                      : index == 4 || index == 8 ? 180
+                                      : index == 5 || index == 9 ? 2000
+                                      : index == 10              ? .5
+                                                                 : 0,
+                                      field_w);
+                d.finish(n, e, EditorAction(unsigned(EditorAction::SetDofEnabled) + index));
+            };
+            auto pair_inline = [&](int a, const char* la, int b, const char* lb) {
+                k::BeginRow(34, 10);
+                focus_inline(a, la, 64, 98);
+                k::HGap(6);
+                focus_inline(b, lb, 58, 104);
+                k::EndRow();
+            };
+            k::VGap(15);
+            f::Greyed off(!s.dof_available || !s.paused || s.playing || !s.camera_count);
+            bool enabled = s.dof[0] != 0 && s.dof[1] != 0 &&
+                           std::any_of(s.dof.begin() + 2, s.dof.begin() + 6,
+                                       [](double v) { return v != 0; });
+            if (k::Checkbox("Enable lens DOF##lens", &enabled)) {
+                d.send(EditorAction::SetDofEnabled, enabled ? 1 : 0);
+                if (enabled && s.citadel_dof_enabled)
+                    d.send(EditorAction::SetCitadelDofEnabled, 0);
+            }
+            k::VGap(15);
+            f::Greyed fields(!enabled);
+            k::Text("Focus ranges", t::text_dim);
+            k::VGap(10);
+            pair_inline(2, "Near blurry", 4, "Far crisp");
+            k::VGap(15);
+            pair_inline(3, "Near crisp", 5, "Far blurry");
+            k::VGap(15);
+            k::BeginRow(34, 10);
+            focus_inline(10, "Ground tilt", 64, 98);
+            k::EndRow();
+            k::VGap(15);
+            k::Disclosure("Focus overrides", &d.overrides);
+            if (d.overrides) {
+                k::VGap(15);
+                pair_inline(6, "Near blurry", 8, "Far crisp");
+                k::VGap(15);
+                pair_inline(7, "Near crisp", 9, "Far blurry");
+            }
+        }
+        break;
+    }
+    case Sec::LookCitadel: {
+        f::Greyed dim(!live, !visual_live);
+        if (draw_kara_section_header(d, sec, section_idx, "Citadel DOF",
+                                     "Changes save to Effects at the playhead.", nullptr, floating,
+                                     measuring)) {
+            k::VGap(15);
+            f::Greyed off(!s.citadel_dof_available || !s.paused || s.playing || !s.camera_count);
+            bool cit_on = s.citadel_dof_enabled;
+            if (k::Checkbox("Enable Citadel DOF##citadel", &cit_on)) {
+                d.send(EditorAction::SetCitadelDofEnabled, cit_on ? 1 : 0);
+                if (cit_on && s.dof[0] != 0)
+                    d.send(EditorAction::SetDofEnabled, 0);
+            }
+            k::VGap(15);
+            {
+                f::Greyed cit_fields(!s.citadel_dof_enabled);
+                {
+                    auto& sn = d.number("Sensor size", s.citadel_dof_sensor);
+                    float sv = float(sn.value);
+                    auto se =
+                        f::SliderLine("Sensor size", &sv, .5f, 3.f, "%.2f", 106, 0, f::Resets(1));
+                    sn.value = sv;
+                    d.finish(sn, se, EditorAction::SetCitadelDofSensorSize);
+                }
+                k::VGap(15);
+                {
+                    auto& fn = d.number("Focus distance###focus", s.citadel_dof_focus);
+                    float fv = float(fn.value);
+                    auto fe = f::SliderLine("Focus distance###focus", &fv, 0.f, 10000.f, "%.0f in",
+                                            106, 0, f::Resets(200, f::Map::Log1p));
+                    fn.value = fv;
+                    d.finish(fn, fe, EditorAction::SetCitadelDofFocusDistance);
+                }
+                draw_focus_target(d);
+            }
+        }
+        break;
+    }
+    case Sec::LookOpticalDof: {
+        f::Greyed dim(!live, !visual_live);
+        const std::string badge = optical_dof_summary();
+        if (draw_kara_section_header(
+                d, sec, section_idx, "Optical DOF (HDR)",
+                "Pre-tonemap 5-stage scene-linear Optical DOF with Pull-Push hole fill and "
+                "polygonal HDR bokeh. Suppresses engine DOF while active.",
+                badge.c_str(), floating, measuring)) {
+            k::VGap(15);
+            draw_post_fx_optical_dof(d, s, locked);
+        }
+        break;
+    }
+    case Sec::LookLensGrain: {
+        f::Greyed dim(!live, !visual_live);
+        post_fx::Settings pfx{};
+        post_fx_runtime::panel_settings(pfx);
+        post_fx::OpticsSettings opt{};
+        post_fx_runtime::panel_optics(opt);
+        const std::string badge =
+            sec.collapsed[section_idx] ? lens_grain_summary(pfx, opt) : "Skipped on plates";
+        if (draw_kara_section_header(
+                d, sec, section_idx, "Lens & grain",
+                "Drawn on the Color take and the live view; skipped on clean plates, Players, "
+                "Effects, Depth and the Sky layer.",
+                badge.c_str(), floating, measuring)) {
+            k::VGap(15);
+            draw_post_fx_lens_grain(d, s, locked);
+        }
+        break;
+    }
+    case Sec::LookParticles: {
+        f::Greyed dim(!live, !visual_live);
+        if (draw_kara_section_header(d, sec, section_idx, "Particles",
+                                     "Follows the rendered camera and game time.", nullptr,
+                                     floating, measuring)) {
+            static constexpr int kPresetIds[3]{0, 5, 7};
+            static const char* const kPresetLabels[3]{"Confetti", "Frozen flakes", "Crystals"};
+            int preset_idx = 0;
+            for (int i = 0; i < 3; ++i)
+                if (kPresetIds[i] == s.confetti_preset)
+                    preset_idx = i;
+            k::VGap(15);
+            check("Enable particles", s.confetti_enabled, EditorAction::SetConfettiEnabled);
+            if (!measuring)
+                ambient_particles_rect_ = last_item_rect();
+            k::VGap(15);
+            if (k::Segmented("##particle-preset", &preset_idx, kPresetLabels, 3, 0))
+                d.send(EditorAction::SetParticlePreset, kPresetIds[preset_idx]);
+            k::VGap(15);
+            {
+                f::Greyed off(!s.confetti_enabled);
+                {
+                    auto& hn = d.number("Height###particle-height", s.confetti_spawn_height);
+                    float hv = float(hn.value);
+                    auto he = f::SliderLine("Height###particle-height", &hv, 100, 1500, "%.0f u",
+                                            86, 0);
+                    hn.value = hv;
+                    d.finish(hn, he, EditorAction::SetConfettiSpawnHeight);
+                }
+                k::VGap(15);
+                {
+                    auto& in = d.number("Intensity###particle-intensity", s.confetti_intensity);
+                    float iv = float(in.value);
+                    auto ie = f::SliderLine("Intensity###particle-intensity", &iv, .25f, 3.f,
+                                            "%.2fx", 86, 0, f::Resets(1, f::Map::Log));
+                    in.value = iv;
+                    d.finish(in, ie, EditorAction::SetParticleIntensity);
+                }
+                k::VGap(15);
+                check("Despawn on ground", s.confetti_despawn_on_ground,
+                      EditorAction::SetConfettiDespawnOnGround);
+            }
+        }
+        break;
+    }
+    case Sec::LookScene: {
+        f::Greyed dim(!live, !visual_live);
+        if (draw_kara_section_header(d, sec, section_idx, "Scene appearance", nullptr, nullptr,
+                                     floating, measuring)) {
+            k::VGap(15);
+            auto scene_toggle = [&](const char* label, bool value, EditorAction action, bool off) {
+                if (k::Checkbox(label, &value, off))
+                    d.send(action);
+            };
+            scene_toggle("Hide Citadel glow", (s.scene_appearance_flags & 1) != 0,
+                         EditorAction::ToggleCitadelGlow, s.playing || locked);
+            k::ItemTooltip("Hide hero, trooper, boss and health-bar glow together.");
+            k::VGap(12);
+            scene_toggle("Hide floating health bars", (s.scene_appearance_flags & 2) != 0,
+                         EditorAction::ToggleHealthbars, s.playing || locked);
+            k::ItemTooltip(s.stage ? "Hide floating unit bars with Dolly; uncheck to restore the saved values."
+                                   : "Hide floating unit bars with Dolly; uncheck to restore the saved values. Replay HUD controls the hero health panel.");
+            k::VGap(12);
+            scene_toggle("Near player opacity fix", (s.scene_appearance_flags & 4) != 0,
+                         EditorAction::NearPlayerOpacityFix, s.playing || locked);
+            k::ItemTooltip("Force full opacity on near-player camera fades; uncheck to restore original fade values.");
+            k::VGap(14);
+            button("Clear stuck effects", EditorAction::DestroyRagdolls, 0, 0,
+                   s.playing || locked);
+            stage_map_events_rect_ = ImVec4();
+            if (s.stage) {
+                k::VGap(12);
+                const double now_s = ImGui::GetTime();
+                const bool published = (s.scene_appearance_flags & 8) != 0;
+                if (now_s >= stage_map_events_pending_until_ ||
+                    published == stage_map_events_pending_value_)
+                    stage_map_events_pending_until_ = 0;
+                bool paused =
+                    stage_map_events_pending_until_ ? stage_map_events_pending_value_ : published;
+                if (k::Checkbox("Pause map events##stage-map-events", &paused,
+                                !s.ready || s.busy || locked) &&
+                    !d.measuring && d.send(EditorAction::SetStageMapEvents, paused ? 1 : 0)) {
+                    stage_map_events_paused_ = paused;
+                    stage_map_events_pending_value_ = paused;
+                    stage_map_events_pending_until_ = now_s + 1.0;
+                    stage_map_events_retry_ = now_s + 1.5;
+                    save_layout();
+                }
+                stage_map_events_rect_ = last_item_rect();
+            }
+            k::VGap(12);
+            k::Disclosure("Exposure & culling##look-exp", &d.look_exp_open);
+            if (d.look_exp_open) {
+                k::VGap(10);
+                k::BeginRow(18, 0);
+                k::HGap(14);
+                scene_toggle("No pop-in (draw distance)", (s.scene_appearance_flags & 16) != 0,
+                             EditorAction::ToggleNoPopIn, s.playing || locked);
+                k::ItemTooltip("Disable prop fade/size-cull pop-in during cinematics; uncheck to restore original CVARs.");
+                k::EndRow();
+                k::VGap(10);
+                k::BeginRow(18, 0);
+                k::HGap(14);
+                scene_toggle("Lock auto-exposure", (s.scene_appearance_flags & 32) != 0,
+                             EditorAction::ToggleAutoExposureLock, s.playing || locked);
+                k::ItemTooltip("Freeze tonemap auto-exposure adaptation (mat_tonemap_force_rate 0); uncheck to restore.");
+                k::EndRow();
+                k::VGap(10);
+                {
+                    const bool exp_off = s.playing || locked;
+                    const bool pinned =
+                        (s.scene_appearance_flags & 64) != 0 && s.exposure_pin >= 0.1;
+                    auto& n = d.number("Exposure###look-exp-pin", pinned ? s.exposure_pin : 1.0);
+                    float pin_v = float(n.value);
+                    f::SliderOpts exp_opts = f::Resets(0.0f, exp_off);
+                    exp_opts.Hard(0.0f, 4.0f);
+                    exp_opts.typeFmt = "%.2f";
+                    const auto edit = f::SliderLine("Exposure###look-exp-pin", &pin_v, 0.1f, 4.0f,
+                                                    (pinned || n.active) ? "%.2fx" : "Auto", 64.0f,
+                                                    14.0f, exp_opts);
+                    n.value = pin_v;
+                    n.active = edit.active;
+                    if (edit.released) {
+                        const double send_v =
+                            pin_v < 0.1f ? 0.0 : std::clamp(double(pin_v), 0.1, 4.0);
+                        if (d.send(EditorAction::SetExposurePin, send_v))
+                            n.pending_until = ImGui::GetTime() + 1.0;
+                    }
+                    exposure_pin_rect_ = last_item_rect();
+                    k::ItemTooltip("Pin manual exposure scale (mat_tonemap_force_scale). Right-click to return to Auto.");
+                }
+            } else {
+                exposure_pin_rect_ = ImVec4();
+            }
+        }
+        break;
+    }
+    case Sec::LookColorFilm: {
+        f::Greyed dim(!live, !visual_live);
+        post_fx::Settings pfx{};
+        post_fx_runtime::panel_settings(pfx);
+        const std::string badge =
+            sec.collapsed[section_idx] ? color_film_summary(pfx) : "Color & stills";
+        if (draw_kara_section_header(
+                d, sec, section_idx, "Color & film",
+                "Graded into the Color video and screenshots. Clean plates, Players, Effects, "
+                "Depth and the Sky layer stay ungraded.",
+                badge.c_str(), floating, measuring)) {
+            k::VGap(15);
+            draw_post_fx_color_film(d, s, locked);
+        }
+        break;
+    }
+    case Sec::LookDebug: {
+        f::Greyed dim(!live, !visual_live);
+        if (draw_kara_section_header(
+                d, sec, section_idx, "Debug view",
+                s.stage ? "Live rendering overlay for inspecting the stage; stays active during "
+                          "playback and export. Visibility grid and Particle overlays make the "
+                          "game and exports very slow; Dolly pauses them while seeking. Not saved "
+                          "in shots or settings, and resets to Normal when the session ends."
+                        : "Live rendering overlay for inspecting the replay; stays active during "
+                          "playback and export. Visibility grid and Particle overlays make the "
+                          "game and exports very slow; Dolly pauses them while seeking. Not saved "
+                          "in shots or settings, and resets to Normal when the session ends.",
+                nullptr, floating, measuring)) {
+            k::VGap(15);
+            static const char* const debug_views[kEditorDebugViewCount]{
+                "Normal",
+                "Albedo",
+                "Normals",
+                "Roughness",
+                "Lighting complexity",
+                "Fullbright",
+                "Wireframe",
+                "Objects",
+                "Materials",
+                "Detail levels (LOD)",
+                "Visibility grid",
+                "Particle overlays",
+            };
+            int view = int(std::min<std::uint32_t>(s.debug_view, kEditorDebugViewCount - 1));
+            const bool debug_off =
+                !live || !s.debug_view_available || s.playing || locked || s.blender_exporting;
+            if (k::Dropdown("##look-debug-view", &view, debug_views, int(kEditorDebugViewCount), 0,
+                            debug_off))
+                d.send(EditorAction::SetDebugView, view);
+        }
+        break;
+    }
+    case Sec::ExportStills:
+    case Sec::ExportCapture:
+    case Sec::ExportSource:
+    case Sec::ExportLayers: {
+        const bool recording =
+            rec.state == video::State::starting || rec.state == video::State::recording;
+        const bool finishing = rec.state == video::State::finalizing;
+        const bool pov = s.video_pov && !s.stage;
+        const auto loop_ws = s.stage ? nullptr : editor_demo_workspace_snapshot();
+        const bool loop_region = loop_ws && loop_ws->available() && loop_ws->complete();
+        EditorLiteReplayInfo loop_info{};
+        const bool loop_rate = editor_lite_replay_info(loop_info) && loop_info.tick_rate > 1.0 &&
+                               std::isfinite(loop_info.tick_rate);
+        const double loop_span_secs =
+            loop_region && loop_rate
+                ? double(loop_ws->out_tick - loop_ws->in_tick) / loop_info.tick_rate
+                : 0.0;
+        const double loop_secs =
+            loop_region && loop_rate && loop_ws->range_ok() && loop_ws->range_ticks > 0
+                ? double(loop_ws->range_ticks) / loop_info.tick_rate
+                : loop_span_secs;
+        const bool loop_range_on =
+            loop_region && loop_ws->range_ok() && (pov || loop_ws->range_on());
+
+        if (sec_enum == Sec::ExportStills) {
+            f::Greyed dim(!live, !visual_live);
+            if (draw_kara_section_header(
+                    d, sec, section_idx, "Preview and stills",
+                    "Output folder and FFmpeg runtime: desktop Export tab.", nullptr, floating,
+                    measuring)) {
+                k::VGap(15);
+                k::BeginRow(34, 8);
+                button("Play shot", EditorAction::PlayPath, 110.0f, 0,
+                       locked || s.camera_count < 2 || s.playing || pov);
+                button("Screenshot (hero + plate)", EditorAction::TakeScreenshot, 0, 0,
+                       finishing || s.playing || pov);
+                k::EndRow();
+            }
+        } else if (sec_enum == Sec::ExportCapture) {
+            f::Greyed dim(!live, !visual_live);
+            if (draw_kara_section_header(d, sec, section_idx, "Capture", nullptr, nullptr, floating,
+                                         measuring)) {
+                k::VGap(15);
+                {
+                    f::Inert inert(locked || s.playing);
+                    // FPS & speed row
+                    {
+                        const char* fps[]{"30", "60", "120", "300", "600"};
+                        const int values[]{30, 60, 120, 300, 600};
+                        int v = 1;
+                        for (int i = 0; i < 5; ++i)
+                            if (s.video_fps == values[i])
+                                v = i;
+                        int speed = nearest(s.video_speed, speeds, 7);
+                        k::BeginRow(34, 10);
+                        k::Label("FPS");
+                        if (k::Dropdown("##fps", &v, fps, 5, 79))
+                            d.send(EditorAction::SetVideoFps, values[v]);
+                        k::HGap(10);
+                        k::Label("Speed");
+                        if (k::Dropdown("##speed", &speed, speed_labels, 7, 79))
+                            d.send(EditorAction::SetVideoSpeed, speeds[speed]);
+                        k::EndRow();
+                    }
+                    k::VGap(15);
+                    // Fixed-step & shutter blur row
+                    {
+                        const char* blur_labels[]{"Off", "4\xC3\x97", "8\xC3\x97", "16\xC3\x97",
+                                                  "32\xC3\x97"};
+                        const std::uint32_t blur_values[]{1, 4, 8, 16, 32};
+                        const char* angle_labels[]{"90\xC2\xB0", "180\xC2\xB0", "360\xC2\xB0"};
+                        const std::uint32_t angle_values[]{90, 180, 360};
+                        const bool off = !s.video_fixed_step;
+                        const char* why = !s.video_fixed_step ? "Requires Fixed-step export" : nullptr;
+                        int blur = 0;
+                        for (int i = 0; i < 5; ++i)
+                            if (s.video_shutter_samples == blur_values[i])
+                                blur = i;
+                        int angle = 1;
+                        for (int i = 0; i < 3; ++i)
+                            if (s.video_shutter_angle == angle_values[i])
+                                angle = i;
+                        int shown = off ? 0 : blur;
+                        const bool angled = !off && blur > 0;
+                        const auto tooltip = [](const char* text) {
+                            if (text && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                                k::ShowTooltip(text);
+                        };
+                        constexpr float kBlurWidth = 60.0f, kAngleWidth = 68.0f;
+                        k::BeginRow(34, 8);
+                        bool fixed = s.video_fixed_step;
+                        if (k::Checkbox("Fixed-step export", &fixed))
+                            d.send(EditorAction::SetVideoFixedStep, fixed ? 1 : 0);
+                        k::Spring(k::TextWidth("Blur") + 6.0f + kBlurWidth +
+                                  (angled ? 6.0f + kAngleWidth : 0.0f));
+                        {
+                            f::Inert b_inert(off);
+                            k::Label("Blur");
+                            tooltip(off ? why : nullptr);
+                            if (k::Dropdown("##blur", &shown, blur_labels, 5, kBlurWidth, off) &&
+                                !off)
+                                d.send(EditorAction::SetVideoShutterSamples, blur_values[shown]);
+                            tooltip(off ? why
+                                        : "Blend sub-frames of each video frame into real motion blur.");
+                        }
+                        if (angled) {
+                            if (k::Dropdown("##shutter", &angle, angle_labels, 3, kAngleWidth))
+                                d.send(EditorAction::SetVideoShutterAngle, angle_values[angle]);
+                            tooltip("Shutter angle. 180\xC2\xB0 is the film standard; 360\xC2\xB0 "
+                                    "blurs the most.");
+                        }
+                        k::EndRow();
+                        k::VGap(10);
+                        if (angled) {
+                            auto send_shutter_aov = [&](unsigned field, unsigned val) {
+                                d.send(EditorAction::SetVideoAov, double(field * 256u + val));
+                            };
+                            const char* prof_labels[]{"Box", "Trapezoid", "Bell"};
+                            int prof = int((std::min)(s.video_shutter_profile, 2u));
+                            const char* odt_labels[]{"Deadlock", "AgX", "ACES", "LUT"};
+                            int odt = int((std::min)(s.video_odt_mode, 3u));
+                            k::BeginRow(30, 8);
+                            k::Label("Weight");
+                            if (k::Dropdown("##shutter-weight", &prof, prof_labels, 3, 86))
+                                send_shutter_aov(kEditorAovFieldShutterProfile,
+                                                 unsigned(std::clamp(prof, 0, 2)));
+                            tooltip("Sub-frame weighting kernel: Box (uniform), Trapezoid (rotary "
+                                    "shutter ramp), or Bell (smooth Hann tails).");
+                            bool centered = s.video_shutter_centered;
+                            if (k::Checkbox("Centered##shutter-ctr", &centered))
+                                send_shutter_aov(kEditorAovFieldShutterCentered,
+                                                 centered ? 1u : 0u);
+                            tooltip("Center the shutter blend window around the middle of each frame.");
+                            k::EndRow();
+                            k::VGap(8);
+                            k::BeginRow(30, 8);
+                            bool lin_shutter = s.video_shutter_linear;
+                            if (k::Checkbox("Scene-linear HDR##shutter-lin", &lin_shutter))
+                                send_shutter_aov(kEditorAovFieldShutterLinear,
+                                                 lin_shutter ? 1u : 0u);
+                            tooltip("Accumulate pre-tonemap HDR radiance in float32 before ODT so "
+                                    "glowing trails keep >1.0 brightness.");
+                            if (lin_shutter || s.video_aov_beauty_hdr) {
+                                k::Spring(k::TextWidth("ODT") + 6.0f + 86.0f);
+                                k::Label("ODT");
+                                if (k::Dropdown("##shutter-odt", &odt, odt_labels, 4, 86))
+                                    send_shutter_aov(kEditorAovFieldOdtMode,
+                                                     unsigned(std::clamp(odt, 0, 3)));
+                                tooltip("Output Display Transform applied after linear HDR shutter resolve.");
+                            }
+                            k::EndRow();
+                            k::VGap(10);
+                            const auto effective = export_shutter_samples(s);
+                            if (effective != blur_values[blur]) {
+                                char line[112];
+                                const double speed = export_min_speed(s);
+                                const bool players_cap =
+                                    s.video_layer_players || s.video_layer_npcs ||
+                                    s.video_aov_players_hdr;
+                                if (effective > 1)
+                                    std::snprintf(
+                                        line, sizeof(line),
+                                        players_cap
+                                            ? "Limited to %u\xC3\x97 at %u FPS, %g\xC3\x97 (Players 600 Hz cap)"
+                                            : "Limited to %u\xC3\x97 at %u FPS, %g\xC3\x97 speed",
+                                        effective, s.video_fps, speed);
+                                else
+                                    std::snprintf(
+                                        line, sizeof(line),
+                                        players_cap
+                                            ? "Exceeds Players 600 Hz cap at %u FPS, %g\xC3\x97"
+                                            : "Not available at %u FPS, %g\xC3\x97 speed",
+                                        s.video_fps, speed);
+                                k::Text(line, t::text_muted);
+                                k::VGap(10);
+                            }
+                        }
+                    }
+                    // Encoder and quality
+                    {
+                        k::Disclosure("Encoder and quality", &d.encoder);
+                        if (d.encoder) {
+                            k::VGap(15);
+                            const char* rates[]{"10 Mbps", "20 Mbps", "40 Mbps"};
+                            int rate = s.video_bitrate_mbps == 10 ? 0
+                                       : s.video_bitrate_mbps == 40 ? 2
+                                                                    : 1;
+                            if (row_dropdown("Bitrate", "##bitrate", &rate, rates, 3, false, 0, 48))
+                                d.send(EditorAction::SetVideoBitrate,
+                                       rate == 0 ? 10 : rate == 1 ? 20 : 40);
+                            k::VGap(15);
+                            const char* codecs[]{"Auto (hardware)", "NVIDIA H.264", "NVIDIA HEVC",
+                                                 "Windows H.264",   "CPU H.264",    "CPU HEVC",
+                                                 "Intel H.264",     "Intel HEVC",   "AMD H.264",
+                                                 "AMD HEVC",        "Lossless FFV1"};
+                            int codec = s.video_codec;
+                            if (row_dropdown("Encoder", "##encoder", &codec, codecs, 11, false, 0,
+                                             48))
+                                d.send(EditorAction::SetVideoEncoder, codec);
+                        }
+                    }
+                }
+                k::VGap(18);
+                k::Divider();
+                k::VGap(18);
+                const char* record_label = recording   ? "Finish recording"
+                                           : finishing ? "Finalizing video..."
+                                           : pov       ? "Record POV"
+                                                       : "Record video";
+                button(record_label, recording ? EditorAction::StopVideo : EditorAction::StartVideo,
+                       0, 0, finishing, k::Btn::Primary);
+                char rec_key[32]{}, rec_tip[112]{};
+                action_key_label(EditorAction::StartVideo, rec_key, sizeof(rec_key));
+                if (rec_key[0])
+                    std::snprintf(rec_tip, sizeof(rec_tip), "%s \xC2\xB7 %s",
+                                  recording ? "Finish recording" : "Start recording", rec_key);
+                else
+                    std::snprintf(rec_tip, sizeof(rec_tip), "%s",
+                                  recording ? "Finish recording" : "Start recording");
+                k::ItemTooltip(rec_tip);
+                if (recording) {
+                    k::VGap(10);
+                    char line[80];
+                    if (const auto total = export_take_frames(s)) {
+                        LARGE_INTEGER now{};
+                        QueryPerformanceCounter(&now);
+                        const double rate = estimate::capture_rate(
+                            rec.frames_written,
+                            estimate::elapsed(rec.first_qpc, std::uint64_t(now.QuadPart),
+                                              rec.qpc_frequency));
+                        two_line_text(
+                            estimate::progress_line(
+                                rec.frames_written, total,
+                                estimate::seconds_left(rec.frames_written, total, rate)),
+                            t::text_primary);
+                    } else {
+                        std::snprintf(line, sizeof(line), "%.1f s  |  %llu frames",
+                                      rec.duration_100ns / 1e7,
+                                      static_cast<unsigned long long>(rec.frames_written));
+                        k::Text(line);
+                    }
+                    if (rec.frames_dropped) {
+                        std::snprintf(line, sizeof(line), "Missed capture slots: %llu",
+                                      static_cast<unsigned long long>(rec.frames_dropped));
+                        k::Text(line, t::status_error);
+                    }
+                } else if (const auto frames = export_take_frames(s)) {
+                    k::VGap(10);
+                    const bool layered = s.video_layer_world || s.video_layer_players ||
+                                         s.video_layer_npcs || s.video_layer_effects ||
+                                         s.video_layer_sky || s.video_aov_players_hdr ||
+                                         s.video_aov_emission || s.video_aov_shadows ||
+                                         s.video_aov_normal_mode != 0;
+                    two_line_text(
+                        estimate::estimate_line(
+                            frames, export_take_seconds(s),
+                            s.video_fixed_step
+                                ? estimate::scaled_rate(video::learned_capture_rate(
+                                                            s.video_depth, s.video_depth_exr),
+                                                        export_shutter_sub_steps(s))
+                                : 0,
+                            layered),
+                        t::text_dim);
+                } else if (!pov && s.camera_count < 2) {
+                    k::VGap(10);
+                    k::Text("Capture at least two camera views to record a shot.", t::text_dim,
+                            k::Role::Body, 16);
+                }
+            }
+        } else if (sec_enum == Sec::ExportSource) {
+            std::optional<f::Greyed> dim;
+            dim.emplace(!live, !visual_live);
+            if (draw_kara_section_header(d, sec, section_idx, "Camera source", nullptr, nullptr,
+                                         floating, measuring)) {
+                k::VGap(15);
+                {
+                    f::Inert inert(locked || s.playing);
+                    if (s.stage) {
+                        const char* stage_src[]{"Camera path"};
+                        int src_i = 0;
+                        k::BeginRow(34, 10);
+                        k::Label("Source");
+                        k::Dropdown("##export-source", &src_i, stage_src, 1, 0, true);
+                        k::EndRow();
+                    } else {
+                        const char* rep_src[]{"Camera path / Bone camera", "Player POV"};
+                        int src_i = pov ? 1 : 0;
+                        k::BeginRow(34, 10);
+                        k::Label("Source");
+                        if (k::Dropdown("##export-source", &src_i, rep_src, 2, 0))
+                            d.send(EditorAction::SetVideoSource, src_i);
+                        k::EndRow();
+                    }
+                    if (loop_region) {
+                        auto loop_mmss = [&](double secs, char* out, std::size_t cap) {
+                            const long long total =
+                                static_cast<long long>(std::floor(std::max(0.0, secs) + 0.5));
+                            if (total >= 3600)
+                                std::snprintf(out, cap, "%lld:%02lld:%02lld", total / 3600,
+                                              (total % 3600) / 60, total % 60);
+                            else
+                                std::snprintf(out, cap, "%lld:%02lld", total / 60, total % 60);
+                        };
+                        k::VGap(10);
+                        char line[112];
+                        const bool ok = loop_ws->range_ok() && !loop_ws->read_only();
+                        if (loop_ws->range_ok() || !loop_rate) {
+                            char a[24], b2[24];
+                            loop_mmss(loop_rate ? loop_ws->in_tick / loop_info.tick_rate : 0, a,
+                                      sizeof(a));
+                            loop_mmss(loop_rate ? loop_ws->out_tick / loop_info.tick_rate : 0, b2,
+                                      sizeof(b2));
+                            std::snprintf(line, sizeof(line), "%s - %s \xC2\xB7 %.1f s", a, b2,
+                                          loop_secs);
+                        } else if (pov) {
+                            char len[24];
+                            loop_mmss(loop_span_secs, len, sizeof(len));
+                            std::snprintf(line, sizeof(line),
+                                          "In/Out is %s. Player POV exports 0.1 to 120 s.", len);
+                        } else if (s.camera_count == 1 && s.attach_selected) {
+                            char len[24];
+                            loop_mmss(loop_span_secs, len, sizeof(len));
+                            std::snprintf(
+                                line, sizeof(line),
+                                "In/Out is %s. Attached bone cameras export 0.1 to 120 s.", len);
+                        } else {
+                            std::snprintf(line, sizeof(line),
+                                          "The In/Out range does not overlap this shot.");
+                        }
+                        if (pov) {
+                            if (loop_ws->range_ok()) {
+                                f::Inert range_inert(true);
+                                k::BeginRow(30, 10);
+                                k::Label("Timeline range", 89);
+                                k::Field(line, 0, true);
+                                k::EndRow();
+                                k::ItemTooltip("Player POV automatically exports the Replay "
+                                               "timeline In ([) to Out (]) range.");
+                            } else {
+                                k::Text(line, t::text_muted, k::Role::Small, 18, 0);
+                            }
+                        } else {
+                            bool on = loop_range_on;
+                            k::BeginRow(18, 12);
+                            if (k::Checkbox("Use In/Out range##loop-export-range", &on, !ok) && ok)
+                                d.send(EditorAction::SetExportLoopRange, on ? 1.0 : 0.0);
+                            k::ItemTooltip("Record only the replay's In / Out loop region, once "
+                                           "and linearly. Session only; the shot is not changed.");
+                            k::Text(line, t::text_muted, k::Role::Small, 18, 0);
+                            k::EndRow();
+                        }
+                    }
+                    if (!s.stage && ((pov && !loop_range_on) ||
+                                     (s.camera_count == 1 && s.attach_selected))) {
+                        k::VGap(10);
+                        if (loop_range_on) {
+                            char len[32];
+                            std::snprintf(len, sizeof(len), "%.1f s (In/Out)", loop_secs);
+                            f::Inert range_inert(true);
+                            k::BeginRow(30, 10);
+                            k::Label("Replay duration", 89);
+                            k::Field(len, 0, true);
+                            k::EndRow();
+                        } else {
+                            const char* durations[]{"1 second",   "2 seconds",  "5 seconds",
+                                                    "10 seconds", "15 seconds", "30 seconds",
+                                                    "60 seconds", "120 seconds"};
+                            const double values[]{1, 2, 5, 10, 15, 30, 60, 120};
+                            int duration = nearest(s.pov_duration, values, 8);
+                            if (row_dropdown("Replay duration", "##duration", &duration, durations,
+                                             8, false, 0, 89))
+                                d.send(EditorAction::SetPovDuration, values[duration]);
+                        }
+                    }
+                    k::VGap(10);
+                    check("Export After Effects camera (.jsx)", s.video_ae_camera,
+                          EditorAction::SetVideoAeCamera);
+                    k::VGap(10);
+                    check("Export USD camera (.usda)", s.video_usd_camera,
+                          EditorAction::SetVideoUsdCamera);
+                    if (s.stage) {
+                        k::VGap(10);
+                        check("Export reference SFX (.wav)", s.video_sfx_ref,
+                              EditorAction::SetVideoSfxRef);
+                        k::ItemTooltip("Writes <take>_sfx_ref.wav (48 kHz stereo) and a cue sheet "
+                                       "of the Stage clips' and FX cues' stock sounds beside the "
+                                       "video, for After Effects or Premiere.");
+                    }
+                }
+                {
+                    dim.reset();
+                    f::Greyed own(!live && !s.blender_exporting,
+                                  !visual_live && !s.blender_exporting);
+                    k::VGap(18);
+                    k::Divider();
+                    k::VGap(18);
+                    k::Text("Blender scene (.blend)", t::text_dim, k::Role::Body, 18);
+                    k::ItemTooltip("Exports this Stage or Replay shot directly to an editable "
+                                   "Cycles & EEVEE .blend with rigged heroes, sliced map geometry, "
+                                   "and shadow/reflection shell.");
+                    k::VGap(10);
+                    if (s.blender_exporting)
+                        button("Cancel Blender export", EditorAction::CancelBlenderScene);
+                    else
+                        button("Export .blend", EditorAction::ExportBlenderScene, 0, 0,
+                               !live || locked || recording || finishing || s.busy || s.playing);
+                }
+                if (!s.stage) {
+                    k::VGap(14);
+                    static bool lift_open = false;
+                    static int lift_filter = 0;
+                    static int lift_cam_src = 0;
+                    static bool lift_include_scene = true;
+                    const bool has_campath = s.camera_count >= 2;
+                    if (!has_campath)
+                        lift_cam_src = 0;
+                    char lift_badge[64];
+                    if (loop_region && loop_rate) {
+                        std::snprintf(lift_badge, sizeof(lift_badge), "In\xE2\x80\x93Out \xC2\xB7 %.1f s",
+                                      std::max(0.5, loop_secs));
+                    } else {
+                        std::snprintf(lift_badge, sizeof(lift_badge), "3.0 s window");
+                    }
+                    k::Disclosure("Lift to Stage##replay-lift", &lift_open);
+                    if (lift_open) {
+                        k::VGap(6);
+                        k::Text(lift_badge, t::text_primary, k::Role::Small, 16);
+                        k::VGap(4);
+                        k::Text("Captures animated heroes, nearby Guardians/props, and camera motion into Stage.",
+                                t::text_muted, k::Role::Small, 16);
+                        k::VGap(8);
+                        {
+                            const char* lf_labels[3]{"Near camera", "Selected", "All"};
+                            k::Segmented("##lift-filter", &lift_filter, lf_labels, 3, 0);
+                        }
+                        if (has_campath) {
+                            k::VGap(8);
+                            const char* lc_labels[2]{"Live / F9 view", "Camera path"};
+                            k::BeginRow(34, 8);
+                            k::Label("Camera", 56);
+                            k::Segmented("##lift-cam", &lift_cam_src, lc_labels, 2, 0);
+                            k::EndRow();
+                        }
+                        k::VGap(8);
+                        k::Checkbox("Include Guardians, Troopers and props##lift-scene",
+                                    &lift_include_scene);
+                        k::VGap(10);
+                        const bool lift_disabled =
+                            !live || locked || recording || finishing || s.busy;
+                        if (k::Button("Lift to Stage##replay-lift-go", 0, k::Btn::Secondary,
+                                      lift_disabled) &&
+                            !lift_disabled) {
+                            std::array<double, 7> pose{};
+                            if (loop_region) {
+                                pose[0] = double(loop_ws->in_tick);
+                                pose[1] = double(loop_ws->out_tick);
+                            }
+                            if (lift_filter == 1) {
+                                EditorRoster roster{};
+                                if (editor_roster_snapshot(roster) && roster.count > 0) {
+                                    const unsigned idx =
+                                        std::min<unsigned>(s.attach_target_index, roster.count - 1);
+                                    pose[2] = double(roster.players[idx].handle);
+                                }
+                            }
+                            pose[3] = double(has_campath ? lift_cam_src : 0);
+                            pose[4] = lift_include_scene ? 0.0 : 1.0;
+                            d.send(EditorAction::ReplayLiftToStage, double(lift_filter), &pose);
+                        }
+                        k::ItemTooltip("Samples animated heroes, nearby Guardians/Walkers/Troopers/"
+                                       "props, and camera motion.");
+                    }
+                }
+            }
+        } else { // Sec::ExportLayers
+            f::Greyed dim(!live, !visual_live);
+            if (draw_kara_section_header(d, sec, section_idx, "Capture layers", nullptr, nullptr,
+                                         floating, measuring)) {
+                f::Inert inert(locked || s.playing);
+                k::VGap(15);
+                k::Text("Depth", t::text_dim);
+                k::VGap(10);
+                check("Depth master (.mov)", s.video_depth, EditorAction::SetVideoDepth);
+                k::VGap(10);
+                check("EXR sequence (float)", s.video_depth_exr, EditorAction::SetVideoDepthExr,
+                      !s.video_depth);
+                k::ItemTooltip("Lossless ZIP16-compressed 32-bit float Z depth OpenEXR sequence "
+                               "(2x-4x smaller than uncompressed, bit-for-bit lossless).");
+                if (!s.video_depth) {
+                    k::VGap(4);
+                    k::BeginRow(18, 0);
+                    k::HGap(20);
+                    k::Text("Turn on Depth master to use EXR", t::text_dim);
+                    k::EndRow();
+                }
+                auto aov_send = [&](unsigned field, unsigned val) {
+                    d.send(EditorAction::SetVideoAov, double(field * 256u + val));
+                };
+                auto aov_check = [&](const char* label, bool value, unsigned field,
+                                     const char* tip = nullptr) {
+                    bool v = value;
+                    if (k::Checkbox(label, &v))
+                        aov_send(field, v ? 1u : 0u);
+                    if (tip)
+                        k::ItemTooltip(tip);
+                };
+                k::VGap(15);
+                k::Text("Layers", t::text_dim);
+                k::VGap(10);
+                check("World", s.video_layer_world, EditorAction::SetVideoLayerWorld);
+                if (s.video_layer_world) {
+                    k::VGap(8);
+                    k::BeginRow(18, 0);
+                    k::HGap(20);
+                    check("Clean World plate", s.video_clean_world_plate,
+                          EditorAction::SetVideoCleanWorldPlate);
+                    k::ItemTooltip("Exclude Lens Rain and ReShade from the World layer pass.");
+                    k::EndRow();
+                    k::VGap(8);
+                    k::BeginRow(18, 0);
+                    k::HGap(20);
+                    aov_check("Hide dynamic shadows", s.video_world_hide_shadows,
+                              kEditorAovFieldWorldHideShadows,
+                              "Disable dynamic shadows (r_shadows 0) during the World pass "
+                              "and restore afterward.");
+                    k::EndRow();
+                }
+                k::VGap(10);
+                check("Players", s.video_layer_players, EditorAction::SetVideoLayerPlayers);
+                k::VGap(10);
+                aov_check("NPCs", s.video_layer_npcs, kEditorAovFieldLayerNpcs,
+                          "Record an isolated NPCs, Troopers, Guardians and Walkers alpha pass "
+                          "(16-bit linear HDR, snow-immune).");
+                if (s.video_layer_players || s.video_layer_npcs || s.video_aov_players_hdr) {
+                    k::VGap(8);
+                    k::BeginRow(18, 0);
+                    k::HGap(20);
+                    aov_check("Smooth silhouette edges (AA)", s.video_players_edge_aa,
+                              kEditorAovFieldPlayersEdgeAa,
+                              "Zero-extra-pass morphological edge anti-aliasing on linear HDR "
+                              "Players & NPCs silhouettes (preserves 1-px details and HDR glow).");
+                    k::EndRow();
+                }
+                k::VGap(10);
+                check("Effects", s.video_layer_effects, EditorAction::SetVideoLayerEffects);
+                k::VGap(10);
+                check("Sky", s.video_layer_sky, EditorAction::SetVideoLayerSky);
+                k::ItemTooltip("Record an isolated Skybox pass (excludes Lens Rain and ReShade).");
+                k::VGap(15);
+                k::Disclosure("Cinema HDR EXR & AOVs", &d.hdr_aovs);
+                k::ItemTooltip("Scene-linear 16-bit half-float OpenEXR passes captured pre-tonemap "
+                               "from Deadlock DX11 for Nuke, Blender, After Effects, and Resolve.");
+                const bool any_aov = s.video_aov_beauty_hdr || s.video_aov_players_hdr ||
+                                     s.video_aov_emission || s.video_aov_shadows ||
+                                     s.video_aov_normal_mode != 0 || s.video_aov_crypto_hero ||
+                                     s.video_aov_crypto_object || s.video_aov_crypto_material;
+                if (!d.hdr_aovs && any_aov) {
+                    std::string active;
+                    auto add_tag = [&](const char* tag) {
+                        if (!active.empty())
+                            active += " \xC2\xB7 ";
+                        active += tag;
+                    };
+                    if (s.video_aov_beauty_hdr) add_tag("Beauty HDR");
+                    if (s.video_aov_players_hdr) add_tag("Players HDR");
+                    if (s.video_aov_emission) add_tag("Emission");
+                    if (s.video_aov_shadows)
+                        add_tag(s.video_aov_shadow_ao ? "Shadows+AO" : "Shadows");
+                    if (s.video_aov_normal_mode == 1) add_tag("World normals");
+                    else if (s.video_aov_normal_mode == 2) add_tag("Depth normals");
+                    if (s.video_aov_crypto_hero || s.video_aov_crypto_object ||
+                        s.video_aov_crypto_material)
+                        add_tag("Cryptomatte");
+                    k::VGap(6);
+                    k::Text(active.c_str(), t::text_muted, k::Role::Small, 16);
+                }
+                if (d.hdr_aovs) {
+                    k::VGap(12);
+                    aov_check("Beauty HDR EXR (pre-tonemap)", s.video_aov_beauty_hdr,
+                              kEditorAovFieldBeautyHdr,
+                              "True 16-bit scene-linear pre-tonemap beauty EXR tapped before "
+                              "Deadlock's tonemapper.");
+                    k::VGap(10);
+                    aov_check("Players HDR EXR (linear alpha)", s.video_aov_players_hdr,
+                              kEditorAovFieldPlayersHdr,
+                              "Linear RGBA16F premultiplied hero cutout preserving >1.0 HDR glow "
+                              "and crisp alpha edges.");
+                    k::VGap(10);
+                    aov_check("Emission HDR EXR", s.video_aov_emission, kEditorAovFieldEmission,
+                              "Isolated self-lit emissive and ability glow pass in linear EXR.");
+                    k::VGap(10);
+                    aov_check("Dynamic Shadows EXR (multiply)", s.video_aov_shadows,
+                              kEditorAovFieldShadows,
+                              "Multiply-blend shadow matte (lit / unshadowed) for relighting.");
+                    if (s.video_aov_shadows) {
+                        k::VGap(8);
+                        k::BeginRow(18, 0);
+                        k::HGap(20);
+                        aov_check("Include SSAO / DF-AO", s.video_aov_shadow_ao,
+                                  kEditorAovFieldShadowAo,
+                                  "Disable screen-space and distance-field AO in the unshadowed "
+                                  "pass so AO folds into the shadow matte.");
+                        k::EndRow();
+                    }
+                    k::VGap(12);
+                    const char* norm_items[]{"Off", "World Normals (mat_debug)",
+                                             "Depth Normals (0-pass)"};
+                    int norm = int(std::min<std::uint32_t>(s.video_aov_normal_mode, 2u));
+                    if (row_dropdown("Normals", "##aov-normals", &norm, norm_items, 3, false, 0,
+                                     56))
+                        aov_send(kEditorAovFieldNormalMode, unsigned(std::clamp(norm, 0, 2)));
+                    k::ItemTooltip("World-space normals pass (mat_debug) or zero-pass normals "
+                                   "reconstructed from float depth.");
+                    k::VGap(10);
+                    const char* comp_items[]{"ZIP16", "ZIPS", "None"};
+                    int comp = int(std::min<std::uint32_t>(s.video_aov_compression, 2u));
+                    if (row_dropdown("EXR", "##aov-comp", &comp, comp_items, 3, false, 0, 56))
+                        aov_send(kEditorAovFieldCompression, unsigned(std::clamp(comp, 0, 2)));
+                    k::ItemTooltip("Lossless OpenEXR scanline compression (ZIP16 recommended).");
+                    k::VGap(12);
+                    k::Text("Cryptomatte v1.2.0 (32-bit float)", t::text_dim);
+                    k::VGap(8);
+                    aov_check("Crypto Hero", s.video_aov_crypto_hero, kEditorAovFieldCryptoHero,
+                              "Per-hero and Stage character Cryptomatte IDs (Rank 6, float32 EXR).");
+                    k::VGap(8);
+                    aov_check("Crypto Object", s.video_aov_crypto_object,
+                              kEditorAovFieldCryptoObject,
+                              "Per-entity, Stage prop, NPC, and World Cryptomatte IDs.");
+                    k::VGap(8);
+                    aov_check("Crypto Material", s.video_aov_crypto_material,
+                              kEditorAovFieldCryptoMaterial,
+                              "Per-shader material Cryptomatte IDs (works on every DX11 build).");
+                    k::VGap(12);
+                    aov_check("Pack into Multi-Part EXR", s.video_aov_multipart,
+                              kEditorAovFieldMultipart,
+                              "Combine all enabled AOV passes into one multi-part .exr sequence "
+                              "per frame for Nuke, Blender, and After Effects.");
+                }
+            }
+        }
+        break;
+    }
+    case Sec::SceneObjects:
+    case Sec::SceneInspector:
+    case Sec::LibraryAssets:
+    case Sec::WeatherMain:
+    case Sec::WeatherWind:
+    case Sec::WeatherPrecip:
+    case Sec::WeatherFog:
+    case Sec::WeatherSky:
+    case Sec::WeatherGround:
+    case Sec::WeatherLens:
+    case Sec::WeatherParticles:
+        draw_stage_sandbox_section(s, section_idx, floating, measuring);
+        break;
+    case Sec::FxPreview:
+        if (draw_kara_section_header(
+                d, sec, section_idx, "Stage FX",
+                "Browse stock Deadlock particle effects. Hover a row to preview live in 3D; "
+                "click to place at the playhead (Shift+click to stack).",
+                nullptr, floating, measuring)) {
+            k::VGap(15);
+            draw_stage_fx_browser_column(s, measuring, false);
+        }
+        break;
+    case Sec::FxFilter:
+        if (draw_kara_section_header(
+                d, sec, section_idx, "Live FX filter",
+                "The effects that play right now. Hide the ones you do not want in the shot, or "
+                "solo one.",
+                nullptr, floating, measuring)) {
+            k::VGap(15);
+            draw_live_fx_filter(s, locked, false);
+        }
+        break;
+    case Sec::RigQuick:
+    case Sec::RigIk:
+    case Sec::RigHands:
+    case Sec::RigFace:
+    case Sec::RigExtras:
+    case Sec::RigAppearance:
+    case Sec::RigBone:
+        draw_stage_rig_section(s, section_idx, floating, measuring);
+        break;
+    case Sec::SettingsGizmos: {
+        auto& sandbox = d.sandbox;
+        const double now_t = ImGui::GetTime();
+        if (const auto scene_ptr = editor_scene_sandbox_snapshot()) {
+            sandbox.catalog_cache.update(std::string_view(scene_ptr->cache_dir.data()), now_t);
+            viewport_settings_load(sandbox, sandbox.catalog_cache.cache_dir());
+        }
+        if (draw_kara_section_header(d, sec, section_idx, "Viewport gizmos", nullptr, nullptr,
+                                     floating, measuring)) {
+            k::VGap(12);
+            bool settings_changed = false;
+            const struct {
+                const char* label;
+                float* target;
+            } kScaleRows[2]{{"3D gizmos & rings##rail-gizmo-size", &sandbox.gizmo_scale},
+                            {"Bone dots & IK##rail-bone-size", &sandbox.bone_dot_scale}};
+            for (int ri = 0; ri < 2; ++ri) {
+                if (ri)
+                    k::VGap(10);
+                float pct = std::round(std::clamp(*kScaleRows[ri].target, 0.5f, 2.0f) * 100.0f);
+                auto opts = f::Resets(100.0f);
+                opts.snapStep = 10.0f;
+                const auto e =
+                    f::SliderLine(kScaleRows[ri].label, &pct, 50.0f, 200.0f, "%.0f %%", 122, 0, opts);
+                if (!measuring && (e.changed || e.released)) {
+                    *kScaleRows[ri].target = std::clamp(pct / 100.0f, 0.5f, 2.0f);
+                    if (e.released)
+                        settings_changed = true;
+                }
+            }
+            k::VGap(12);
+            if (k::Checkbox("Constant screen-space size##rail-gizmo-const",
+                            &sandbox.gizmo_constant_screen) &&
+                !measuring)
+                settings_changed = true;
+            k::VGap(10);
+            if (k::Checkbox("Shape rig bone controls##rail-shape-rig",
+                            &sandbox.rig_shape_controls) &&
+                !measuring)
+                settings_changed = true;
+            k::VGap(14);
+            const bool modified = std::abs(sandbox.gizmo_scale - 1.0f) > 0.005f ||
+                                  std::abs(sandbox.bone_dot_scale - 1.0f) > 0.005f ||
+                                  sandbox.gizmo_constant_screen || sandbox.rig_shape_controls;
+            k::BeginRow(30, 8);
+            if (k::Button("Reset defaults##rail-settings-reset", k::HUG, k::Btn::Quiet,
+                          !modified) &&
+                !measuring) {
+                sandbox.gizmo_scale = 1.0f;
+                sandbox.bone_dot_scale = 1.0f;
+                sandbox.gizmo_constant_screen = false;
+                sandbox.rig_shape_controls = false;
+                settings_changed = true;
+            }
+            k::EndRow();
+            if (!measuring && settings_changed)
+                viewport_settings_save(sandbox);
+        }
+        break;
+    }
+    default:
+        break;
+    }
+
+    if (!floating && !measuring && tab_for_slot >= 0) {
+        const float end_y_px = std::max(start_y_px + 20.f * k::Scale(), k::CursorScreenPos().y);
+        sec.frame_slots.push_back(
+            {section_idx, tab_for_slot, col_for_slot, order_for_slot,
+             ImRect(ImVec2(col_x0_px, start_y_px), ImVec2(col_x0_px + col_w_px, end_y_px))});
+    }
+    d.measuring = prev_measuring;
 }
 void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool measuring) {
     auto& d = *rail_design_;
@@ -5608,32 +8637,283 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
         d.selected = s.selected_camera;
         d.revision = list_ok ? list.revision : 0;
     }
-    auto button = [&](const char* label, EditorAction action, float width = 0, double value = 0,
-                      bool off = false, k::Btn kind = k::Btn::Secondary) {
-        if (k::Button(label, width, kind, off))
-            d.send(action, value);
-    };
+    const int layout_mode = rail_mode_ == 1 ? 1 : 0;
+    if (RailDesignState::is_customizable_tab(tab, layout_mode)) {
+        auto& sec = d.sections_for(layout_mode);
+        sec.ensure_init();
+        if (!measuring) {
+            if (tab == kRailTabWeather)
+                d.sandbox.page = 0;
+            else if (tab == kRailTabLibrary)
+                d.sandbox.page = 1;
+            else if (tab == kRailTabScene && rail_stage_layout())
+                d.sandbox.page = 2;
+        }
+        // Resolve Rig character/context once when rendering the Rig drawer.
+        std::vector<unsigned> rig_chars;
+        unsigned rig_sel = 0;
+        const SceneSandboxConfig* rig_scene_ptr = nullptr;
+        std::shared_ptr<const SceneSandboxConfig> rig_scene_hold;
+        std::shared_ptr<const scene_sandbox_runtime::RigInfo> rig_info_hold;
+        rig::Pose rig_keyed_pose;
+        const rig::Pose* rig_pose = nullptr;
+        bool rig_has_char = false;
+        if (tab == kRailTabRig) {
+            rig_scene_hold = editor_scene_sandbox_snapshot();
+            rig_scene_ptr = rig_scene_hold.get();
+            const unsigned sc_count =
+                rig_scene_ptr
+                    ? std::min<unsigned>(rig_scene_ptr->count, unsigned(ss::kMaxItems))
+                    : 0u;
+            if (rig_scene_ptr &&
+                rig_resolve_character(d, *rig_scene_ptr, sc_count, measuring, rig_chars, rig_sel)) {
+                rig_has_char = true;
+                const ss::Item& ritem = rig_scene_ptr->items[rig_sel];
+                rig_info_hold = scene_sandbox_runtime::rig_info(ritem.uid);
+                const auto rposes = editor_scene_rig_snapshot();
+                rig_pose = rig_shown_pose(d.sandbox, ritem.uid, rposes.get(), ImGui::GetTime(),
+                                          rig_keyed_pose);
+                for (int axis = 0; axis < 3; ++axis)
+                    d.sandbox.camera_position[axis] = s.pose[std::size_t(axis)];
+                if (d.sandbox.rig_page == 0 && !measuring) {
+                    for (std::size_t at = 6; at < std::size(d.sandbox.rig_rects); ++at)
+                        d.sandbox.rig_rects[at] = ImVec4();
+                }
+            }
+        }
+        int vis_cols[2]{0, 1};
+        const int cols = sec.visible_columns(tab, vis_cols);
+        auto draw_empty_drop_zone = [&](int col) {
+            const float s_px = k::Scale();
+            const ImRect box = k::Place(0.0f, 56.0f);
+            if (!measuring) {
+                auto* dl = ImGui::GetWindowDrawList();
+                const ImU32 stroke = t::U32(t::border_default);
+                // Kara .dl-drop dashed 360x56 drop zone (overlay.css:101-105).
+                const float dash = 6.0f * s_px, gap = 4.0f * s_px, th = std::max(1.0f, s_px);
+                for (float x = box.Min.x + 4.f * s_px; x < box.Max.x - 4.f * s_px; x += dash + gap) {
+                    const float x1 = std::min(x + dash, box.Max.x - 4.f * s_px);
+                    dl->AddLine(ImVec2(x, box.Min.y), ImVec2(x1, box.Min.y), stroke, th);
+                    dl->AddLine(ImVec2(x, box.Max.y), ImVec2(x1, box.Max.y), stroke, th);
+                }
+                for (float y = box.Min.y + 4.f * s_px; y < box.Max.y - 4.f * s_px; y += dash + gap) {
+                    const float y1 = std::min(y + dash, box.Max.y - 4.f * s_px);
+                    dl->AddLine(ImVec2(box.Min.x, y), ImVec2(box.Min.x, y1), stroke, th);
+                    dl->AddLine(ImVec2(box.Max.x, y), ImVec2(box.Max.x, y1), stroke, th);
+                }
+                const char* msg = "Drag a section here";
+                const float mw = k::TextWidth(msg, k::Role::Small);
+                k::PaintText(dl, k::Role::Small, msg,
+                             ImVec2(box.Min.x + (box.GetWidth() - mw * s_px) * 0.5f,
+                                    box.Min.y + (box.GetHeight() - 14.f * s_px) * 0.5f),
+                             14.f, t::U32(t::text_dim));
+            }
+            if (col == vis_cols[0]) {
+                bool any_home_away = false;
+                for (std::size_t i = 0; i < RailDesignState::kKaraSectionCount; ++i) {
+                    if (!RailDesignState::section_in_mode(int(i), layout_mode))
+                        continue;
+                    if (RailDesignState::home_tab_for(int(i), layout_mode) == tab &&
+                        (sec.hidden[i] || sec.floated[i].active || sec.dock[i].tab != tab)) {
+                        any_home_away = true;
+                        break;
+                    }
+                }
+                if (any_home_away) {
+                    k::VGap(10);
+                    if (k::Button("Restore sections##sec-restore-tab", 0, k::Btn::Quiet)) {
+                        for (std::size_t i = 0; i < RailDesignState::kKaraSectionCount; ++i) {
+                            if (RailDesignState::section_in_mode(int(i), layout_mode) &&
+                                RailDesignState::home_tab_for(int(i), layout_mode) == tab)
+                                sec.return_home(int(i));
+                        }
+                    }
+                }
+            }
+        };
+        auto draw_col = [&](int col) {
+            const ImVec2 col_start_px = k::CursorScreenPos();
+            const float x0_px = col_start_px.x;
+            const float y0_px = col_start_px.y;
+            const float w_px = k::Avail() * k::Scale();
+            std::vector<int> raw_ids;
+            sec.sections_in(tab, col, raw_ids);
+            std::vector<int> list_ids;
+            list_ids.reserve(raw_ids.size());
+            for (int sid : raw_ids) {
+                // Weather sub-sections filter by active Weather tab while docked in Weather.
+                if (tab == kRailTabWeather) {
+                    const int wt = RailDesignState::weather_tab_for_kara_section(sid);
+                    if (wt >= 0 && wt != std::clamp(d.weather_tab, 0, 3))
+                        continue;
+                }
+                // Rig Pose sections filter by Rig Pose page + hero capability while docked in Rig.
+                if (tab == kRailTabRig) {
+                    const int ps = RailDesignState::rig_pose_for_kara_section(sid);
+                    if (ps >= 0) {
+                        if (!rig_has_char || d.sandbox.rig_page != 0 ||
+                            !rig_pose_section_offered(d.sandbox, rig_scene_ptr->items[rig_sel],
+                                                      rig_info_hold.get(), ps))
+                            continue;
+                    }
+                }
+                list_ids.push_back(sid);
+            }
+            bool drew_rig_non_pose = false;
+            if (tab == kRailTabRig && col == vis_cols[0] && rig_has_char) {
+                const ss::Item& ritem = rig_scene_ptr->items[rig_sel];
+                if (d.sandbox.rig_page == 1) {
+                    clip_page(d, d.sandbox, ritem, rig_sel, rig_pose);
+                    drew_rig_non_pose = true;
+                } else if (d.sandbox.rig_page == 2) {
+                    cloth_page(d, d.sandbox, ritem, rig_sel, rig_info_hold.get(), rig_pose);
+                    drew_rig_non_pose = true;
+                } else {
+                    rig_pose_toolbar(d, d.sandbox, rig_sel, rig_pose);
+                    if (!list_ids.empty() || sec.drag.active)
+                        split();
+                }
+            }
+            if (list_ids.empty()) {
+                const bool suppress_empty =
+                    (tab == kRailTabRig && (!rig_has_char || drew_rig_non_pose) && !sec.drag.active);
+                if (!suppress_empty) {
+                    if (drew_rig_non_pose)
+                        split();
+                    draw_empty_drop_zone(col);
+                }
+            } else {
+                if (drew_rig_non_pose)
+                    split();
+                for (int i = 0; i < int(list_ids.size()); ++i) {
+                    if (i > 0) {
+                        k::VGap(20);
+                        k::Divider();
+                        k::VGap(20);
+                    }
+                    draw_kara_section_card(s, list_ids[i], false, measuring, int(tab), col, i);
+                }
+            }
+            if (tab == kRailTabRig && col == vis_cols[0] && rig_has_char &&
+                d.sandbox.rig_page == 0) {
+                rig_pose_stage_footer(d, d.sandbox, rig_sel, s.stage, s.hero_take_recording);
+            }
+            if (tab == 0 && col == vis_cols[0] && (locked || s.busy)) {
+                k::VGap(14);
+                k::Divider();
+                k::VGap(12);
+                k::BeginRow(34, 8);
+                if (k::Button("Stop / restore", k::HUG, k::Btn::Secondary))
+                    d.send(EditorAction::Stop);
+                if (locked) {
+                    const bool fin = rec.state == video::State::finalizing;
+                    if (k::Button(fin ? "Finalizing video..." : "Finish recording", 0,
+                                  k::Btn::Primary, fin))
+                        d.send(EditorAction::StopVideo);
+                }
+                k::EndRow();
+            }
+            if (!measuring) {
+                const float y1_px = std::max(y0_px + 56.f * k::Scale(), k::CursorScreenPos().y);
+                sec.frame_cols.push_back(
+                    {int(tab), col, ImRect(ImVec2(x0_px, y0_px), ImVec2(x0_px + w_px, y1_px))});
+            }
+        };
+        const std::size_t cols_before = sec.frame_cols.size();
+        if (cols == 2) {
+            k::BeginColumns(50);
+            draw_col(vis_cols[0]);
+            k::NextColumn();
+            draw_col(vis_cols[1]);
+            k::EndColumns();
+        } else {
+            draw_col(vis_cols[0]);
+        }
+        if (!measuring && sec.frame_cols.size() > cols_before) {
+            float shared_max_y = 0.f;
+            for (std::size_t ci = cols_before; ci < sec.frame_cols.size(); ++ci)
+                shared_max_y = std::max(shared_max_y, sec.frame_cols[ci].rect.Max.y);
+            if (const ImGuiWindow* win = ImGui::GetCurrentWindowRead()) {
+                const float clip_min_y = win->InnerClipRect.Min.y;
+                const float clip_max_y = win->InnerClipRect.Max.y;
+                const float floor_y =
+                    std::max(shared_max_y, clip_max_y - (layout_mode == 0 ? 64.f : 12.f) * k::Scale());
+                for (std::size_t ci = cols_before; ci < sec.frame_cols.size(); ++ci) {
+                    auto& r = sec.frame_cols[ci].rect;
+                    r.Min.y = std::max(r.Min.y, clip_min_y);
+                    r.Max.y = std::min(std::max(r.Min.y + 56.f * k::Scale(), floor_y), clip_max_y);
+                }
+            }
+        }
+    } else if (tab == 5) {
+        draw_campaths_tab(s, measuring);
+    }
+    d.used_height = k::EndRegion();
+    if (tab == 0) {
+        if (d.reset && !measuring) {
+            ImGui::OpenPopup("##reset-camera-path");
+            d.reset = false;
+        }
+        const float scale = k::Scale();
+        const auto display = ImGui::GetIO().DisplaySize;
+        ImGui::SetNextWindowPos(
+            ImVec2((display.x - 380 * scale) * .5f, (display.y - 144 * scale) * .5f));
+        ImGui::SetNextWindowSize(ImVec2(380 * scale, 144 * scale));
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 6 * scale);
+        ImGui::PushStyleColor(ImGuiCol_PopupBg, t::bg_surface);
+        if (ImGui::BeginPopupModal("##reset-camera-path", nullptr,
+                                   ImGuiWindowFlags_NoDecoration |
+                                       ImGuiWindowFlags_NoSavedSettings)) {
+            k::BeginRegion(ImGui::GetWindowPos(), 380);
+            k::At(17, 17);
+            k::Text("Reset camera path?", t::text_primary, k::Role::Title);
+            k::At(17, 47);
+            k::Text("Replace all camera views with the current view?");
+            k::At(17, 67);
+            k::Text("Lens and depth-of-field tracks will be kept.", t::text_muted);
+            const bool off = !live || s.playing || !s.camera_count || locked || !list_ok ||
+                             list.revision != d.confirm_revision;
+            k::At(17, 97);
+            if (k::Button("Reset here", 98, k::Btn::Primary, off) &&
+                d.send(EditorAction::ResetCameraPath))
+                ImGui::CloseCurrentPopup();
+            k::At(123, 97);
+            if (k::Button("Cancel##reset", 72) || ImGui::IsKeyPressed(ImGuiKey_Escape))
+                ImGui::CloseCurrentPopup();
+            k::EndRegion();
+            ImGui::EndPopup();
+        }
+        ImGui::PopStyleColor();
+        ImGui::PopStyleVar(2);
+    }
+    d.measuring = false;
+}
+
+void OverlayPanel::draw_stage_sandbox_section(const EditorSnapshot& s, int section_idx,
+                                              bool floating, bool measuring) {
+    using Sec = RailDesignState::KaraSection;
+    auto& d = *rail_design_;
+    const int layout_mode = rail_mode_ == 1 ? 1 : 0;
+    auto& sec = d.sections_for(layout_mode);
+    const Sec sec_enum = static_cast<Sec>(section_idx);
+    const auto rec = editor_recording_status();
+    const bool locked = editor_recording_locks_cameras(rec.state);
+    const bool sustained_busy =
+        s.busy && (d.busy_since <= 0.0 || (ImGui::GetTime() - d.busy_since) >= 0.20);
+    const bool live = s.ready && !s.busy;
+    const bool visual_live = s.ready && !sustained_busy;
     auto check = [&](const char* label, bool value, EditorAction action, bool off = false) {
         if (k::Checkbox(label, &value, off))
             d.send(action, value ? 1 : 0);
     };
-    auto scalar = [&](const char* label, double published, float low, float high, const char* fmt,
-                      EditorAction action, bool row = true, f::SliderOpts opt = f::SliderOpts{}) {
-        auto& n = d.number(label, published);
-        float value = float(n.value);
-        auto e = row ? f::SliderRow(label, &value, low, high, fmt, opt)
-                     : f::SliderLine(label, &value, low, high, fmt, 64, 0, opt);
-        n.value = value;
-        d.finish(n, e, action);
-    };
-    auto draw_ambient_particles = [&](const char* title, bool include_clear = true) {
+    auto draw_ambient_particles_body = [&]() {
         static constexpr int kPresetIds[3]{0, 5, 7};
         static const char* const kPresetLabels[3]{"Confetti", "Frozen flakes", "Crystals"};
         int preset_idx = 0;
         for (int i = 0; i < 3; ++i)
             if (kPresetIds[i] == s.confetti_preset)
                 preset_idx = i;
-        k::SectionTitle(title, "Follows the rendered camera and game time.");
         k::VGap(15);
         check("Enable particles", s.confetti_enabled, EditorAction::SetConfettiEnabled);
         if (!measuring)
@@ -5647,8 +8927,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
             {
                 auto& hn = d.number("Height###particle-height", s.confetti_spawn_height);
                 float hv = float(hn.value);
-                auto he = f::SliderLine("Height###particle-height", &hv, 100, 1500, "%.0f u", 86,
-                                        0);
+                auto he = f::SliderLine("Height###particle-height", &hv, 100, 1500, "%.0f u", 86, 0);
                 hn.value = hv;
                 d.finish(hn, he, EditorAction::SetConfettiSpawnHeight);
             }
@@ -5690,957 +8969,8 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                            "playhead, on the selected object or in front of the camera.");
             k::EndRow();
         }
-        if (include_clear) {
-            k::VGap(10);
-            button("Clear stuck effects", EditorAction::DestroyRagdolls, 0, 0, s.playing || locked);
-        }
     };
-    if (tab == 0) {
-        {
-            f::Greyed dim(!live, !visual_live);
-            {
-                k::SectionTitle(s.stage ? "Stage and shot" : "Replay and shot");
-                k::VGap(15);
-                int speed = nearest(s.playback_speed, speeds, 7);
-                if (s.stage) {
-                    k::BeginRow(34, 10);
-                    k::Label("Timescale", 64);
-                    const bool changed = k::Dropdown("##cam-speed", &speed, speed_labels, 7, 0, locked);
-                    k::ItemTooltip("Scales Stage shot playback, Anim timeline Play, clips, cloth and "
-                                   "weather. Fixed-step export uses Export speed.");
-                    k::EndRow();
-                    if (changed)
-                        d.send(EditorAction::SetPlaybackSpeed, speeds[speed]);
-                } else {
-                    constexpr int steps[]{1, 2, 5, 10, 25};
-                    const char* labels[]{"1 tick", "2 ticks", "5 ticks", "10 ticks", "25 ticks"};
-                    int step = 0;
-                    for (int i = 0; i < 5; ++i)
-                        if (steps[i] == lite_tick_step_)
-                            step = i;
-                    const bool step_off = s.playing || s.attach_preview;
-                    k::BeginRow(34, 10);
-                    k::Label("Speed", 42);
-                    if (k::Dropdown("##cam-speed", &speed, speed_labels, 7, 79, false))
-                        d.send(EditorAction::SetPlaybackSpeed, speeds[speed]);
-                    k::Spring(164);
-                    const int step_res = k::JoinedStepper("##cam-step", &step, labels, 5, 164,
-                                                          step_off, (ImTextureID)0, step_off, step_off);
-                    if (step_res == 1)
-                        lite_tick_step_ = steps[step];
-                    else if (step_res == -1)
-                        d.send(EditorAction::StepReplayTicks, -lite_tick_step_);
-                    else if (step_res == 2)
-                        d.send(EditorAction::StepReplayTicks, lite_tick_step_);
-                    k::EndRow();
-                }
-                k::VGap(20);
-                k::Divider();
-                k::VGap(20);
-                const auto cap = binding(EditorAction::Capture);
-                if (k::Button("Capture camera here", 0, k::Btn::Primary, locked, k::Align::Center,
-                              cap.empty() ? nullptr : cap.c_str()))
-                    d.send(EditorAction::Capture);
-                k::VGap(10);
-                {
-                    char view_buf[32];
-                    const unsigned shown = (s.camera_count && s.selected_camera < s.camera_count)
-                                               ? (s.selected_camera + 1)
-                                               : 0u;
-                    std::snprintf(view_buf, sizeof(view_buf), "View %u/%u", shown, s.camera_count);
-                    const bool view_prev_off = !s.camera_count || s.playing || shown <= 1;
-                    const bool view_next_off = !s.camera_count || s.playing || shown >= s.camera_count;
-                    const float rst_w = std::ceil(k::TextWidth("Reset path") + 32.0f);
-                    k::BeginRow(34, 8);
-                    const int vres = k::JoinedTextStepper(
-                        "##cam-view", view_buf, 168.0f, !s.camera_count || s.playing,
-                        view_prev_off, view_next_off);
-                    if (vres == -1)
-                        d.send(EditorAction::PreviousView);
-                    else if (vres == 1)
-                        d.send(EditorAction::NextView);
-                    k::Spring(rst_w);
-                    if (kara_icon_btn("Reset path", "Reset path", 0, rst_w, k::Btn::Quiet,
-                                      s.playing || !s.camera_count || locked)) {
-                        d.reset = true;
-                        d.confirm_revision = list_ok ? list.revision : 0;
-                    }
-                    k::EndRow();
-                }
-                k::VGap(20);
-                k::Divider();
-                k::VGap(20);
-            }
-            {
-                {
-                    const bool grid_on = framing_grid_visible(s);
-                    int gmode = (show_path_guides ? 1 : 0) | (grid_on ? 2 : 0);
-                    static const char* const kGuideOpts[]{"Off", "Camera path", "Rule of thirds",
-                                                          "Path and thirds"};
-                    k::BeginRow(34, 10);
-                    k::Text("Path guides", t::text_muted, k::Role::BodyMedium, 18, 72);
-                    const float hud_w = s.stage ? 0.0f : (18.0f + k::TextWidth("Game HUD") + 10.0f);
-                    const float dd_w = s.stage ? 0.0f : std::max(120.0f, k::Avail() - hud_w - 10.0f);
-                    if (k::Dropdown("##cam-guides", &gmode, kGuideOpts, 4, dd_w, locked)) {
-                        show_path_guides = (gmode & 1) != 0;
-                        const bool want_grid = (gmode & 2) != 0;
-                        if (want_grid != grid_on)
-                            d.send(EditorAction::FramingGrid);
-                    }
-                    if (!s.stage) {
-                        k::Spring(hud_w);
-                        check("Game HUD", s.replay_show_hud, EditorAction::SetReplayHud);
-                    }
-                    k::EndRow();
-                }
-                {
-                    k::VGap(10);
-                    k::Disclosure("Camera rigs and guides##cam-more", &d.cam_more_open);
-                    if (d.cam_more_open) {
-                        k::VGap(10);
-                        bool pip = pip_.open;
-                        if (k::Checkbox("Camera preview window", &pip))
-                            set_pip_open(pip);
-                        k::VGap(8);
-                        draw_camera_cinema(d, s, locked, false);
-                        draw_camera_rig(d, s, locked);
-                        k::VGap(8);
-                        bool dz_on = editor_dolly_zoom_enabled();
-                        double dz_dist = editor_dolly_zoom_distance();
-                        if (k::Checkbox("Dolly Zoom (Vertigo)##fly-dolly-zoom", &dz_on,
-                                        s.playing || locked)) {
-                            if (dz_on) {
-                                cinema::Settings cin{};
-                                editor_cinema_config(cin);
-                                if (cin.look_at_uid) {
-                                    SceneSandboxConfig sb{};
-                                    if (editor_scene_sandbox(sb)) {
-                                        for (std::uint32_t i = 0;
-                                             i < sb.count && i < scene_sandbox::kMaxItems; ++i) {
-                                            if (sb.items[i].uid == cin.look_at_uid) {
-                                                const double dx = sb.items[i].position[0] - s.pose[0];
-                                                const double dy = sb.items[i].position[1] - s.pose[1];
-                                                const double dz = sb.items[i].position[2] - s.pose[2];
-                                                const double dist = std::sqrt(dx * dx + dy * dy + dz * dz);
-                                                if (std::isfinite(dist) && dist >= 20.0)
-                                                    dz_dist = std::clamp(dist, 20.0, 20000.0);
-                                                break;
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                            editor_set_dolly_zoom(dz_on, dz_dist);
-                        }
-                        if (dz_on) {
-                            k::VGap(6);
-                            float dist_f = float(dz_dist);
-                            if (f::SliderLine("Distance###dz-dist", &dist_f, 20.0f, 3000.0f, "%.0f u",
-                                              64.0f, 0.0f,
-                                              f::Resets(300.0f, f::Map::Log).Hard(20.0f, 20000.0f))
-                                    .changed) {
-                                editor_set_dolly_zoom(true, double(dist_f));
-                            }
-                            k::VGap(6);
-                            auto& n = d.number("Vertigo###dz-zoom",
-                                               std::clamp(s.pose[6] > 0.0 ? s.pose[6] : 1.0, 0.5, 4.0));
-                            float zoom_f = float(n.value);
-                            const auto zoom_edit = f::SliderLine(
-                                "Vertigo###dz-zoom", &zoom_f, 0.5f, 4.0f, "%.2fx", 64.0f, 0.0f,
-                                f::Resets(1.0f, f::Map::Log));
-                            n.value = zoom_f;
-                            n.active = zoom_edit.active;
-                            if (zoom_edit.changed && std::isfinite(zoom_f) && zoom_f > 0.0f) {
-                                editor_request_dolly_zoom_target(double(zoom_f));
-                                n.pending_until = ImGui::GetTime() + 1.0;
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        k::VGap(20);
-        k::Divider();
-        k::VGap(20);
-        {
-            f::Greyed dim(!live, !visual_live);
-            k::SectionTitle("Free camera",
-                            "Set movement speed. Mouse wheel adjusts framing while flying.");
-            k::VGap(15);
-            {
-                const auto f9_key = binding(EditorAction::GameUI, "F9");
-                const float f9_w = std::max(34.0f, std::ceil(k::TextWidth(f9_key.c_str(), k::Role::Chip) + 14.0f));
-                int mode_idx = (s.owner == EditorOwner::GameUI) ? 1 : 0;
-                const char* mode_labels[2]{"Fly camera", s.stage ? "Play hero" : "Heroes UI"};
-                k::BeginRow(34, 8);
-                if (k::Segmented("##cam-mode", &mode_idx, mode_labels, 2, -(f9_w + 8.0f),
-                                 s.busy || locked)) {
-                    if (mode_idx == 0)
-                        d.send(EditorAction::Flight);
-                    else
-                        d.send(EditorAction::GameUI, 1);
-                }
-                k::ShortcutChip(f9_key.c_str(), f9_w);
-                k::EndRow();
-            }
-            k::VGap(15);
-            scalar("Movement speed", s.speed, 1, 2500, "%.0f", EditorAction::SetSpeed, true,
-                   f::Opts(f::Map::Log).Hard(1.0f, 10000.0f));
-        }
-        if (locked || s.busy) {
-            k::VGap(14);
-            k::Divider();
-            k::VGap(12);
-            k::BeginRow(34, 8);
-            if (k::Button("Stop / restore", k::HUG, k::Btn::Secondary))
-                d.send(EditorAction::Stop);
-            if (locked) {
-                const bool fin = rec.state == video::State::finalizing;
-                if (k::Button(fin ? "Finalizing video..." : "Finish recording", 0,
-                              k::Btn::Primary, fin))
-                    d.send(EditorAction::StopVideo);
-            }
-            k::EndRow();
-        }
-    } else if (tab == 1) {
-        {
-            f::Greyed dim(!live, !visual_live);
-            k::SectionTitle("Follow a player");
-            k::VGap(15);
-            EditorRoster roster{};
-            const bool roster_ok = editor_roster_snapshot(roster);
-            std::vector<std::string> names;
-            std::vector<const char*> items;
-            int index = -1;
-            if (roster_ok)
-                for (unsigned i = 0; i < std::min<unsigned>(roster.count, kEditorRosterPlayers);
-                     ++i) {
-                    char name[112];
-                    roster_label(roster.players[i], name, sizeof(name));
-                    names.emplace_back(name);
-                    if (roster.players[i].handle == d.follow_handle)
-                        index = i;
-                }
-            for (auto& name : names)
-                items.push_back(name.c_str());
-            const bool off = s.stage || !s.follow_available || s.playing || s.attach_preview;
-            const int pub_mode = s.follow_hero_chase ? 1 : 0;
-            const int pub_custom = s.follow_custom_offsets ? 1 : 0;
-            if (d.follow_pub_mode != pub_mode) {
-                d.follow_mode = pub_mode;
-                d.follow_pub_mode = pub_mode;
-            }
-            if (d.follow_pub_custom != pub_custom) {
-                d.follow_custom = s.follow_custom_offsets;
-                d.follow_pub_custom = pub_custom;
-            }
-            auto send_follow_live = [&] {
-                d.send_pose(EditorAction::StartGameFollow, d.follow[0], {d.follow[1], d.follow[2], -1.0, d.follow_mode == 1 ? 2.0 : 3.0, d.follow_custom ? 1.0 : 0.0});
-            };
-            if (s.stage) {
-                k::Notice("Follow is for Replay mode and is unavailable on a live stage.");
-                k::VGap(10);
-            }
-            {
-                const float rst_w = std::ceil(k::TextWidth("Reset rig") + 32.0f);
-                k::BeginRow(34, 10);
-                k::Label("Replay hero", 74);
-                int chosen = f::Combo("##follow-hero", index, items.data(), int(items.size()),
-                                      index >= 0 ? items[index] : "Select a hero...",
-                                      -(rst_w + 10.0f), off, "Waiting for replay players...");
-                if (chosen >= 0)
-                    d.follow_handle = roster.players[chosen].handle;
-                if (kara_icon_btn("Reset rig", "Reset rig", 0, rst_w, k::Btn::Quiet,
-                                  s.stage || !s.follow_pending))
-                    d.send(EditorAction::StopGameFollow);
-                k::EndRow();
-            }
-            if (!s.stage) {
-                k::VGap(12);
-                f::Greyed mode_inert(off);
-                static const char* const kFollowModes[2]{"PlayerView", "Hero Chase"};
-                k::BeginRow(34, 10);
-                k::Label("Mode", 74);
-                if (k::Segmented("##follow-mode", &d.follow_mode, kFollowModes, 2, 0, off))
-                    send_follow_live();
-                k::ItemTooltip("PlayerView follows the hero's live aim and movement; Hero Chase "
-                               "uses Deadlock's chase orbit camera.");
-                k::EndRow();
-            }
-            if (!s.stage && (!s.follow_available || s.attach_preview)) {
-                k::VGap(10);
-                k::Notice(s.attach_preview ? "Detach the bone preview to use Follow."
-                                           : "Follow unavailable for this game build.");
-            }
-            if (!s.stage) {
-                k::VGap(15);
-                k::BeginRow(18, 8);
-                check("Show game HUD during replay", s.replay_show_hud,
-                      EditorAction::SetReplayHud);
-                k::InfoIcon("Applies to Follow and ordinary replay playback. Pause restores the "
-                            "previous HUD.");
-                k::EndRow();
-            }
-            k::VGap(20);
-            k::Divider();
-            k::VGap(20);
-            k::SectionTitle("Camera rig");
-            k::VGap(15);
-            double published[]{s.follow_distance, s.follow_shoulder, s.follow_height};
-            for (int i = 0; i < 3; ++i)
-                if (d.follow_published[i] != published[i]) {
-                    d.follow[i] = float(published[i]);
-                    d.follow_published[i] = published[i];
-                }
-            {
-                f::Greyed inert(off);
-                int rig_idx = d.follow_custom ? 1 : 0;
-                static const char* const kRigKinds[2]{"Stock hero", "Custom"};
-                k::BeginRow(34, 10);
-                k::Label("Rig", 74);
-                if (k::Segmented("##follow-rig-kind", &rig_idx, kRigKinds, 2, 0, off)) {
-                    d.follow_custom = (rig_idx == 1);
-                    send_follow_live();
-                }
-                k::ItemTooltip("Stock hero uses Deadlock's native per-hero camera rig and tracks "
-                               "movement, slides and abilities naturally. Custom overrides "
-                               "distance, shoulder and height live.");
-                k::EndRow();
-                k::VGap(12);
-                const char* labels[]{"Distance", "Shoulder", "Height"};
-                bool offset_committed = false;
-                for (int i = 0; i < 3; ++i) {
-                    const auto edit = f::SliderLine(
-                        labels[i], &d.follow[i], i ? -150.f : 0.f, i ? 150.f : 400.f, "%.0f", 74, 0,
-                        f::Resets(i == 0   ? 135.f
-                                  : i == 1 ? 34.f
-                                           : 0.f));
-                    if (edit.changed)
-                        d.follow_custom = true;
-                    if (edit.released || (edit.changed && !edit.active))
-                        offset_committed = true;
-                    if (i < 2)
-                        k::VGap(10);
-                }
-                if (offset_committed && !off)
-                    send_follow_live();
-                k::VGap(15);
-                if (k::Button("Apply follow", 0, k::Btn::Secondary, index < 0) && index >= 0) {
-                    d.send_pose(EditorAction::StartGameFollow, d.follow[0], {d.follow[1], d.follow[2], index, roster.players[index].handle, roster.players[index].entity_index, std::uint32_t(roster.players[index].model), std::uint32_t(roster.players[index].model >> 32)});
-                }
-            }
-        }
-    } else if (tab == 2 && s.stage) {
-        f::Greyed dim(!live, !visual_live);
-        auto& sb = d.sandbox;
-        const auto scene_ptr = editor_scene_sandbox_snapshot();
-        std::vector<const char*> hero_names;
-        std::vector<std::uint32_t> hero_uids;
-        std::vector<unsigned> hero_indices;
-        if (scene_ptr) {
-            const unsigned sc_count =
-                std::min<unsigned>(scene_ptr->count, unsigned(scene_sandbox::kMaxItems));
-            for (unsigned idx = 0; idx < sc_count; ++idx) {
-                const auto& it = scene_ptr->items[idx];
-                if (!it.uid || !it.rig())
-                    continue;
-                hero_names.push_back(it.name[0] ? it.name : "Hero");
-                hero_uids.push_back(it.uid);
-                hero_indices.push_back(idx);
-            }
-        }
-        const bool has_heroes = !hero_uids.empty();
-        if (has_heroes && sb.stage_bone_cam_hero_idx >= int(hero_uids.size()))
-            sb.stage_bone_cam_hero_idx = 0;
-        const std::uint32_t hero_uid =
-            has_heroes ? hero_uids[std::size_t(sb.stage_bone_cam_hero_idx)] : 0u;
-        const unsigned hero_scene_idx =
-            has_heroes ? hero_indices[std::size_t(sb.stage_bone_cam_hero_idx)] : 0u;
-        double start_s = double(s.playhead);
-        if (const auto tl = editor_scene_anim_snapshot())
-            start_s = std::max(0.0, double(tl->playhead));
-        const double dur_s = std::clamp(sb.stage_bone_cam_duration, 0.25, 60.0);
-
-        k::SectionTitle("Bone camera",
-                        "Choose a Stage hero and joint, then append a bone-riding camera segment.");
-        k::VGap(15);
-        if (!has_heroes) {
-            k::Notice("Place a hero from + Library to attach a Stage bone camera.");
-        } else {
-            k::BeginRow(34, 10);
-            k::Label("Target", 48);
-            const int prev_h = sb.stage_bone_cam_hero_idx;
-            const int hres = k::JoinedStepper("##stage-bone-hero", &sb.stage_bone_cam_hero_idx,
-                                              hero_names.data(), int(hero_names.size()), 0, locked);
-            if ((hres == 1 || hres == -1 || hres == 2)) {
-                if (hres == -1 && hero_names.size() > 1)
-                    sb.stage_bone_cam_hero_idx =
-                        (sb.stage_bone_cam_hero_idx + int(hero_names.size()) - 1) % int(hero_names.size());
-                else if (hres == 2 && hero_names.size() > 1)
-                    sb.stage_bone_cam_hero_idx = (sb.stage_bone_cam_hero_idx + 1) % int(hero_names.size());
-                if (sb.stage_bone_cam_hero_idx != prev_h &&
-                    sb.stage_cam_bone_uid != hero_uids[std::size_t(sb.stage_bone_cam_hero_idx)]) {
-                    sb.stage_cam_bone_uid = 0;
-                    sb.stage_cam_bone_key = 0;
-                    sb.stage_cam_bone_name[0] = '\0';
-                    if (sb.stage_bone_cam_point == 2)
-                        sb.stage_bone_cam_point = 0;
-                }
-            }
-            k::EndRow();
-            k::VGap(10);
-            const char* pts[3]{"Eyes", "Weapon", "Pick bone..."};
-            char closed_pt[96];
-            if (sb.stage_bone_cam_point == 2 && sb.stage_cam_bone_uid == hero_uid &&
-                sb.stage_cam_bone_name[0])
-                std::snprintf(closed_pt, sizeof(closed_pt), "Bone: %s", sb.stage_cam_bone_name);
-            else if (sb.stage_bone_cam_point == 1)
-                std::snprintf(closed_pt, sizeof(closed_pt), "Weapon");
-            else
-                std::snprintf(closed_pt, sizeof(closed_pt), "Eyes");
-            k::BeginRow(34, 10);
-            k::Label("Point", 48);
-            const ImVec2 pt_anchor = ImGui::GetCursorScreenPos();
-            const int picked_pt =
-                f::Combo("##stage-bone-point", sb.stage_bone_cam_point, pts, 3, closed_pt, 0, locked);
-            if (picked_pt >= 0 && !measuring) {
-                if (picked_pt == 2)
-                    open_bone_picker_popover(sb, SandboxUiState::BonePickerMode::StageBoneCamera,
-                                             hero_uid, hero_scene_idx, hero_scene_idx, pt_anchor);
-                else
-                    sb.stage_bone_cam_point = picked_pt;
-            }
-            k::EndRow();
-            k::VGap(10);
-            k::BeginRow(34, 10);
-            k::Label("Duration", 56);
-            auto& dur_num = d.number("##stage-bone-dur", sb.stage_bone_cam_duration);
-            const auto de = f::DragField("##stage-bone-dur", &dur_num.value, 0.1, 3.0, 96.0f,
-                                         locked, 0.1);
-            dur_num.active = de.active;
-            if (de.released && !measuring)
-                sb.stage_bone_cam_duration = std::clamp(dur_num.value, 0.25, 60.0);
-            char span_txt[48];
-            std::snprintf(span_txt, sizeof(span_txt), "%.2f s -> %.2f s", start_s,
-                          start_s + dur_s);
-            const float span_w = std::ceil(k::TextWidth(span_txt, k::Role::Small));
-            k::Spring(span_w);
-            k::Text(span_txt, t::text_dim, k::Role::Small, 34, span_w, k::Align::Right);
-            k::EndRow();
-            k::VGap(15);
-            k::BeginRow(34, 8);
-            const float rst_w = 78.0f;
-            if (k::Button("Append bone camera##stage-bone-cam-append", -(rst_w + 8.0f),
-                          k::Btn::Primary, locked || s.playing) &&
-                !measuring) {
-                CameraPose p_off{};
-                p_off[0] = 10.0;
-                for (int i = 0; i < 6; ++i)
-                    p_off[std::size_t(i + 1)] = double(sb.stage_bone_cam_offsets[i]);
-                d.send(EditorAction::ApplyCameraRig, double(hero_uid), &p_off);
-                double bone_z_hint = sb.stage_bone_cam_point == 1 ? 46.0 : 64.0;
-                if (const auto rinfo = scene_sandbox_runtime::rig_info(hero_uid)) {
-                    const std::size_t n = std::min(rinfo->names.size(), rinfo->world_origins.size() / 3);
-                    const float root_z = scene_ptr->items[hero_scene_idx].position[2];
-                    for (std::size_t bi = 0; bi < n && sb.stage_bone_cam_point == 2 &&
-                                             sb.stage_cam_bone_key != 0;
-                         ++bi) {
-                        if (rig::bone_key(rinfo->names[bi]) == sb.stage_cam_bone_key) {
-                            bone_z_hint = double(rinfo->world_origins[bi * 3 + 2] - root_z);
-                            break;
-                        }
-                    }
-                }
-                CameraPose p_app{};
-                p_app[0] = 11.0;
-                p_app[1] = start_s;
-                p_app[2] = dur_s;
-                p_app[3] = (sb.stage_bone_cam_point == 2 && sb.stage_cam_bone_key != 0)
-                               ? double(sb.stage_cam_bone_key)
-                               : double(sb.stage_bone_cam_point);
-                p_app[4] = sb.stage_bone_cam_lock_aim ? 1.0 : 0.0;
-                p_app[5] = 12.0;
-                p_app[6] = bone_z_hint;
-                d.send(EditorAction::ApplyCameraRig, double(hero_uid), &p_app);
-            }
-            k::ItemTooltip("Samples bone-following camera keyframes across the duration and appends "
-                           "them to the Stage camera track (works with Curves and AE/USD export).");
-            if (k::Button("Reset##stage-bone-cam-reset", rst_w, k::Btn::Secondary, locked) &&
-                !measuring) {
-                sb.stage_bone_cam_point = 0;
-                sb.stage_bone_cam_duration = 3.0;
-                sb.stage_bone_cam_lock_aim = false;
-                sb.stage_bone_cam_offsets[0] = -95.0f;
-                sb.stage_bone_cam_offsets[1] = 0.0f;
-                sb.stage_bone_cam_offsets[2] = 12.0f;
-                sb.stage_bone_cam_offsets[3] = 0.0f;
-                sb.stage_bone_cam_offsets[4] = 0.0f;
-                sb.stage_bone_cam_offsets[5] = 0.0f;
-                sb.stage_cam_bone_uid = 0;
-                sb.stage_cam_bone_key = 0;
-                sb.stage_cam_bone_name[0] = '\0';
-            }
-            k::EndRow();
-        }
-        k::VGap(20);
-        k::Divider();
-        k::VGap(20);
-        k::SectionTitle("Frame the camera", "Drag to adjust; double-click a value to type.");
-        k::VGap(15);
-        {
-            f::Greyed inert(!has_heroes || locked);
-            k::Checkbox("Lock vertical aim##stage-bone-lock", &sb.stage_bone_cam_lock_aim,
-                        !has_heroes || locked);
-            k::ItemTooltip("Follow the hero without pitching up and down with aim.");
-            k::VGap(15);
-            const char* axes[6]{"Forward", "L/R", "Up", "Pitch", "Yaw", "Roll"};
-            const float defaults[6]{-95.0f, 0.0f, 12.0f, 0.0f, 0.0f, 0.0f};
-            for (int i = 0; i < 6; ++i) {
-                char sid[48];
-                std::snprintf(sid, sizeof(sid), "%s###stage-bone-off-%d", axes[i], i);
-                float v = sb.stage_bone_cam_offsets[i];
-                const float range = i < 3 ? 250.0f : 180.0f;
-                auto opt = f::Resets(defaults[i]);
-                opt.unclamped_entry = i < 3;
-                auto e = f::SliderLine(sid, &v, -range, range, i < 3 ? "%.1f" : "%.1f\xC2\xB0",
-                                       74, 0, opt);
-                if (e.changed && !measuring)
-                    sb.stage_bone_cam_offsets[i] = v;
-                if (i < 5)
-                    k::VGap(10);
-            }
-        }
-    } else if (tab == 2) {
-        {
-            f::Greyed dim(!live, !visual_live);
-            k::SectionTitle("Bone camera",
-                            "Choose a player, pick an attachment point, then frame the camera.");
-            k::VGap(15);
-            const bool attach_ok = s.attach_available && !s.stage;
-            EditorRoster roster{};
-            bool roster_ok = editor_roster_snapshot(roster);
-            std::vector<std::string> names{"Free path"};
-            std::vector<const char*> items;
-            if (roster_ok)
-                for (unsigned i = 0; i < std::min<unsigned>(roster.count, kEditorRosterPlayers);
-                     ++i) {
-                    char name[112];
-                    roster_label(roster.players[i], name, sizeof(name));
-                    names.emplace_back(name);
-                }
-            for (auto& name : names)
-                items.push_back(name.c_str());
-            const bool target_in_roster =
-                s.attach_selected && s.attach_target_index != 0xFFFFFFFFu &&
-                std::size_t(s.attach_target_index) + 1 < items.size();
-            int target = target_in_roster ? int(s.attach_target_index + 1) : 0;
-            k::BeginRow(34, 10);
-            k::Label("Target", 48);
-            const int tres = k::JoinedStepper("##attach-player", &target, items.data(),
-                                              int(items.size()), 0, !attach_ok, (ImTextureID)0,
-                                              !attach_ok, !attach_ok);
-            if (tres == 1)
-                d.send(target ? EditorAction::SetAttachTarget : EditorAction::AttachReset,
-                       target ? target - 1 : 0);
-            else if (tres == -1)
-                d.send(EditorAction::AttachCycleTarget, -1);
-            else if (tres == 2)
-                d.send(EditorAction::AttachCycleTarget, 1);
-            k::EndRow();
-            k::VGap(10);
-            const char* points[]{"Eyes", "Weapon", "Bone Picker..."};
-            const char* closed = s.attach_point == 2   ? (s.attach_bone[0] ? s.attach_bone : "Bone")
-                                 : s.attach_point == 1 ? "Weapon"
-                                                       : "Eyes";
-            const bool point_disabled =
-                !attach_ok || !s.attach_selected || s.playing || s.attach_preview;
-            k::BeginRow(34, 10);
-            k::Label("Point", 48);
-            int point = f::Combo("##attach-point", s.attach_point, points, 3, closed, 0,
-                                 point_disabled);
-            if (point >= 0)
-                d.send(point == 2 ? EditorAction::OpenBonePicker : EditorAction::SetAttachPoint,
-                       point == 2 ? 0 : point);
-            k::EndRow();
-            if (attach_ok && !s.attach_selected) {
-                k::ItemTooltip("Choose a player above first, then pick Eyes, Weapon, or Bone Picker.");
-            } else if (s.attach_point == 2) {
-                char bone_tip[128];
-                const char* bone = s.attach_bone[0] ? s.attach_bone : "Choose a bone";
-                if (attach_ok && s.attach_selected && !s.paused)
-                    std::snprintf(bone_tip, sizeof(bone_tip),
-                                  "%s\nPause the replay to reopen Bone Picker.", bone);
-                else
-                    std::snprintf(bone_tip, sizeof(bone_tip), "%s", bone);
-                k::ItemTooltip(bone_tip);
-            } else if (attach_ok && s.attach_selected && !s.paused) {
-                k::ItemTooltip("Pause the replay to open Bone Picker.");
-            }
-            k::VGap(15);
-            const bool attach_ready = attach_ok && s.attach_selected &&
-                                      (s.manual_active || s.follow_active) && s.paused &&
-                                      !s.playing;
-            const bool snap_ready = attach_ok && s.attach_selected && s.manual_active &&
-                                    !s.attach_preview && s.paused && !s.playing;
-            {
-                const float snap_w = std::ceil(k::TextWidth("Snap") + 28.0f);
-                const float reset_w = std::ceil(k::TextWidth("Reset") + 40.0f);
-                k::BeginRow(34, 8);
-                button(s.attach_preview ? "Detach" : "Attach here", EditorAction::AttachPreview,
-                       -(snap_w + reset_w + 16.0f), s.attach_preview ? 0 : 1, !attach_ready,
-                       s.attach_preview ? k::Btn::Secondary : k::Btn::Primary);
-                button("Snap", EditorAction::AttachSnap, snap_w, 0, !snap_ready, k::Btn::Secondary);
-                if (kara_icon_btn("Reset", "Reset", 0, reset_w, k::Btn::Secondary, !attach_ok))
-                    d.send(EditorAction::AttachReset, 0);
-                k::EndRow();
-            }
-            k::VGap(20);
-            k::Divider();
-            k::VGap(20);
-            k::SectionTitle("Frame the camera", "Drag to adjust; double-click a value to type.");
-            k::VGap(15);
-            {
-                f::Greyed inert(!attach_ok);
-                const bool aim_off = !s.attach_selected || !s.attach_point || !s.paused ||
-                                     s.playing || s.attach_preview || s.bone_picker || locked ||
-                                     !list_ok || s.selected_camera >= list.total;
-                bool aim = s.attach_lock_vertical_aim;
-                if (k::Checkbox("Lock vertical aim", &aim, aim_off)) {
-                    d.send_pose(EditorAction::SetAttachVerticalAimLock, aim ? 1 : 0, {list.revision, s.selected_camera});
-                }
-                k::ItemTooltip(
-                    "Follow the player without tilting with aim. Detach, change this setting, then Attach here again to keep your view.");
-                k::VGap(15);
-                CameraPose offsets{};
-                bool commit = false, active = false;
-                const char* axes[]{"Forward", "L/R", "Up", "Pitch", "Yaw", "Roll"};
-                for (int i = 0; i < 6; ++i)
-                    offsets[i] = s.attach_offsets[i];
-                auto offset = [&](int i, float indent = 0) {
-                    auto& n = d.number(axes[i], s.attach_offsets[i]);
-                    float v = float(n.value);
-                    const float range =
-                        i < 3 ? std::min(float(kAttachOffsetLimit),
-                                         std::max(10.f, float(std::abs(s.attach_offsets[i])) + 10))
-                              : 180.f;
-                    auto opt = f::Opts();
-                    opt.unclamped_entry = i < 3;
-                    auto e = f::SliderLine(axes[i], &v, -range, range, i < 3 ? "%.2f" : "%.1f",
-                                           74 - indent, indent, opt);
-                    if (i < 3)
-                        v = attach_offset_entry(v, s.attach_offsets[i]);
-                    n.value = v;
-                    n.active = e.active;
-                    offsets[i] = v;
-                    commit |= e.released;
-                    active |= e.active;
-                };
-                for (int i = 0; i < 4; ++i) {
-                    offset(i);
-                    k::VGap(10);
-                }
-                k::VGap(5);
-                k::Disclosure("Rotation and transition", &d.rotation);
-                k::VGap(10);
-                if (d.rotation) {
-                    offset(4, 14);
-                    k::VGap(10);
-                    offset(5, 14);
-                    k::VGap(10);
-                    {
-                        auto& bn = d.number("Blend in", s.source_blend);
-                        float bv = float(bn.value);
-                        auto be = f::SliderLine("Blend in", &bv, 0, 10, "%.2f s", 60, 14,
-                                                f::Opts(f::Map::Log1p));
-                        bn.value = bv;
-                        d.finish(bn, be, EditorAction::SetSourceBlend);
-                    }
-                    k::VGap(10);
-                }
-                if (commit && d.send(EditorAction::SetAttachOffsets, 0, &offsets)) {
-                    for (int i = 0; i < 6; ++i) {
-                        auto found = d.numbers.find(ImGui::GetID(axes[i]));
-                        if (found != d.numbers.end())
-                            found->second.pending_until = ImGui::GetTime() + 1;
-                    }
-                }
-                {
-                    auto& sn = d.number("Smooth", s.attach_smoothing);
-                    float sv = float(sn.value);
-                    auto se = f::SliderLine("Smooth", &sv, 0, 1, "%.2f s", 74, 0);
-                    sn.value = sv;
-                    d.finish(sn, se, EditorAction::SetAttachSmoothing);
-                }
-                k::ItemTooltip(
-                    "Smooth gimbal follow for bone motion, aim turns, and replay micro-skips. 0.00 s locks tightly to the bone.");
-                k::VGap(15);
-                k::Disclosure("Model visibility", &d.visibility);
-                if (d.visibility) {
-                    k::VGap(10);
-                    k::BeginRow(18, 0);
-                    k::HGap(14);
-                    bool hide = s.attach_hide;
-                    if (k::Checkbox("Hide this hero", &hide))
-                        d.send(EditorAction::SetAttachHide,
-                               (hide ? 1 : 0) | (s.attach_auto_clearance ? 2 : 0));
-                    k::EndRow();
-                    k::VGap(10);
-                    k::BeginRow(18, 8);
-                    k::HGap(14);
-                    k::Label("Visible-model spacing");
-                    k::InfoIcon(
-                        "Automatic clearance is experimental; animated arms or clothing may cross the view.");
-                    k::EndRow();
-                    k::VGap(10);
-                    const char* spacing[]{"Automatic clearance (experimental)", "Exact offset"};
-                    int mode = s.attach_auto_clearance ? 0 : 1;
-                    k::BeginRow(34, 0);
-                    k::HGap(14);
-                    if (k::Dropdown("##clearance", &mode, spacing, 2))
-                        d.send(EditorAction::SetAttachHide,
-                               (s.attach_hide ? 1 : 0) | (mode == 0 ? 2 : 0));
-                    k::EndRow();
-                }
-            }
-        }
-    } else if (tab == 3) {
-        {
-            f::Greyed dim(!live, !visual_live);
-            k::BeginColumns(50);
-            auto focus_inline = [&](int index, const char* label, float label_w, float field_w) {
-                char id[24];
-                std::snprintf(id, sizeof(id), "##dof%d", index);
-                auto& n = d.number(id, s.dof[index]);
-                k::Label(label, label_w);
-                auto e = f::DragField(id, &n.value, index == 10 ? .01 : 1,
-                                      index == 2 || index == 6   ? -100
-                                      : index == 4 || index == 8 ? 180
-                                      : index == 5 || index == 9 ? 2000
-                                      : index == 10              ? .5
-                                                                 : 0,
-                                      field_w);
-                d.finish(n, e, EditorAction(unsigned(EditorAction::SetDofEnabled) + index));
-            };
-            auto pair_inline = [&](int a, const char* la, int b, const char* lb) {
-                k::BeginRow(34, 10);
-                focus_inline(a, la, 64, 98);
-                k::HGap(6);
-                focus_inline(b, lb, 58, 104);
-                k::EndRow();
-            };
-            auto citadel = [&]() {
-                k::SectionTitle("Citadel DOF", "Changes save to Effects at the playhead.");
-                k::VGap(15);
-                f::Greyed off(!s.citadel_dof_available || !s.paused || s.playing ||
-                              !s.camera_count);
-                bool cit_on = s.citadel_dof_enabled;
-                if (k::Checkbox("Enable Citadel DOF##citadel", &cit_on)) {
-                    d.send(EditorAction::SetCitadelDofEnabled, cit_on ? 1 : 0);
-                    if (cit_on && s.dof[0] != 0)
-                        d.send(EditorAction::SetDofEnabled, 0);
-                }
-                k::VGap(15);
-                {
-                    f::Greyed cit_fields(!s.citadel_dof_enabled);
-                    {
-                        auto& sn = d.number("Sensor size", s.citadel_dof_sensor);
-                        float sv = float(sn.value);
-                        auto se = f::SliderLine("Sensor size", &sv, .5f, 3.f, "%.2f", 106, 0,
-                                                f::Resets(1));
-                        sn.value = sv;
-                        d.finish(sn, se, EditorAction::SetCitadelDofSensorSize);
-                    }
-                    k::VGap(15);
-                    {
-                        auto& fn = d.number("Focus distance###focus", s.citadel_dof_focus);
-                        float fv = float(fn.value);
-                        auto fe = f::SliderLine("Focus distance###focus", &fv, 0.f, 10000.f,
-                                                "%.0f in", 106, 0, f::Resets(200, f::Map::Log1p));
-                        fn.value = fv;
-                        d.finish(fn, fe, EditorAction::SetCitadelDofFocusDistance);
-                    }
-                    draw_focus_target(d);
-                }
-            };
-            {
-                k::SectionTitle(
-                    "Depth of field",
-                    "Ctrl: fine | Shift: fast | Alt: snap | Double-click: type. Changes save to Effects at "
-                    "the playhead.");
-                k::VGap(15);
-                {
-                    f::Greyed off(!s.dof_available || !s.paused || s.playing || !s.camera_count);
-                    bool enabled = s.dof[0] != 0 && s.dof[1] != 0 &&
-                                   std::any_of(s.dof.begin() + 2, s.dof.begin() + 6,
-                                               [](double v) { return v != 0; });
-                    if (k::Checkbox("Enable lens DOF##lens", &enabled)) {
-                        d.send(EditorAction::SetDofEnabled, enabled ? 1 : 0);
-                        if (enabled && s.citadel_dof_enabled)
-                            d.send(EditorAction::SetCitadelDofEnabled, 0);
-                    }
-                    k::VGap(15);
-                    f::Greyed fields(!enabled);
-                    k::Text("Focus ranges", t::text_dim);
-                    k::VGap(10);
-                    pair_inline(2, "Near blurry", 4, "Far crisp");
-                    k::VGap(15);
-                    pair_inline(3, "Near crisp", 5, "Far blurry");
-                    k::VGap(15);
-                    k::BeginRow(34, 10);
-                    focus_inline(10, "Ground tilt", 64, 98);
-                    k::EndRow();
-                    k::VGap(15);
-                    k::Disclosure("Focus overrides", &d.overrides);
-                    if (d.overrides) {
-                        k::VGap(15);
-                        pair_inline(6, "Near blurry", 8, "Far crisp");
-                        k::VGap(15);
-                        pair_inline(7, "Near crisp", 9, "Far blurry");
-                    }
-                }
-            }
-            auto draw_debug_view = [&] {
-                k::SectionTitle(
-                    "Debug view",
-                    s.stage ? "Live rendering overlay for inspecting the stage; stays active during playback and export. Visibility grid and Particle overlays make the game and exports very slow. Not saved in shots or settings, and resets to Normal when the session ends."
-                            : "Live rendering overlay for inspecting the replay; stays active during playback and export. Visibility grid and Particle overlays make the game and exports very slow; Dolly pauses them while seeking. Not saved in shots or settings, and resets to Normal when the session ends.");
-                k::VGap(15);
-                static const char* const debug_views[kEditorDebugViewCount]{
-                    "Normal",
-                    "Albedo",
-                    "Normals",
-                    "Roughness",
-                    "Lighting complexity",
-                    "Fullbright",
-                    "Wireframe",
-                    "Objects",
-                    "Materials",
-                    "Detail levels (LOD)",
-                    "Visibility grid",
-                    "Particle overlays",
-                };
-                int view = int(std::min<std::uint32_t>(s.debug_view, kEditorDebugViewCount - 1));
-                const bool debug_off =
-                    !live || !s.debug_view_available || s.playing || locked || s.blender_exporting;
-                if (k::Dropdown("##look-debug-view", &view, debug_views,
-                                int(kEditorDebugViewCount), 0, debug_off))
-                    d.send(EditorAction::SetDebugView, view);
-            };
-            k::VGap(20);
-            k::Divider();
-            k::VGap(20);
-            citadel();
-            k::NextColumn();
-            {
-                draw_ambient_particles("Particles", false);
-                k::VGap(20);
-                k::Divider();
-                k::VGap(20);
-                k::SectionTitle("Scene appearance");
-                k::VGap(15);
-                auto scene_toggle = [&](const char* label, bool value, EditorAction action, bool off) {
-                    if (k::Checkbox(label, &value, off))
-                        d.send(action);
-                };
-                scene_toggle("Hide Citadel glow", (s.scene_appearance_flags & 1) != 0,
-                             EditorAction::ToggleCitadelGlow, s.playing || locked);
-                k::ItemTooltip("Hide hero, trooper, boss and health-bar glow together.");
-                k::VGap(15);
-                scene_toggle("Hide floating health bars", (s.scene_appearance_flags & 2) != 0,
-                             EditorAction::ToggleHealthbars, s.playing || locked);
-                k::ItemTooltip(s.stage ? "Hide floating unit bars with Dolly; uncheck to restore the saved values."
-                                       : "Hide floating unit bars with Dolly; uncheck to restore the saved values. Replay HUD controls the hero health panel.");
-                k::VGap(15);
-                scene_toggle("Near player opacity fix", (s.scene_appearance_flags & 4) != 0,
-                             EditorAction::NearPlayerOpacityFix, s.playing || locked);
-                k::ItemTooltip("Force full opacity on near-player camera fades; uncheck to restore original fade values.");
-                k::VGap(15);
-                button("Clear stuck effects", EditorAction::DestroyRagdolls, 0, 0,
-                       s.playing || locked);
-                k::VGap(12);
-                k::Disclosure("More look and Post-FX##look-more", &d.look_more_open);
-                if (d.look_more_open) {
-                    k::VGap(12);
-                    scene_toggle("No pop-in (draw distance)", (s.scene_appearance_flags & 16) != 0,
-                                 EditorAction::ToggleNoPopIn, s.playing || locked);
-                    k::ItemTooltip("Disable prop fade/size-cull pop-in during cinematics; uncheck to restore original CVARs.");
-                    k::VGap(10);
-                    scene_toggle("Lock auto-exposure", (s.scene_appearance_flags & 32) != 0,
-                                 EditorAction::ToggleAutoExposureLock, s.playing || locked);
-                    k::ItemTooltip("Freeze tonemap auto-exposure adaptation (mat_tonemap_force_rate 0); uncheck to restore.");
-                    k::VGap(10);
-                    {
-                        const bool exp_off = s.playing || locked;
-                        const bool pinned = (s.scene_appearance_flags & 64) != 0 && s.exposure_pin >= 0.1;
-                        auto& n = d.number("Exposure###look-exp-pin", pinned ? s.exposure_pin : 1.0);
-                        float pin_v = float(n.value);
-                        f::SliderOpts exp_opts = f::Resets(0.0f, exp_off);
-                        exp_opts.Hard(0.0f, 4.0f);
-                        exp_opts.typeFmt = "%.2f";
-                        const auto edit = f::SliderLine("Exposure###look-exp-pin", &pin_v, 0.1f, 4.0f,
-                                                        (pinned || n.active) ? "%.2fx" : "Auto", 74.0f,
-                                                        0.0f, exp_opts);
-                        n.value = pin_v;
-                        n.active = edit.active;
-                        if (edit.released) {
-                            const double send_v = pin_v < 0.1f ? 0.0 : std::clamp(double(pin_v), 0.1, 4.0);
-                            if (d.send(EditorAction::SetExposurePin, send_v))
-                                n.pending_until = ImGui::GetTime() + 1.0;
-                        }
-                        exposure_pin_rect_ = last_item_rect();
-                        k::ItemTooltip("Pin manual exposure scale (mat_tonemap_force_scale). Right-click to return to Auto.");
-                    }
-                    stage_map_events_rect_ = ImVec4();
-                    if (s.stage) {
-                        k::VGap(10);
-                        const double now_s = ImGui::GetTime();
-                        const bool published = (s.scene_appearance_flags & 8) != 0;
-                        if (now_s >= stage_map_events_pending_until_ ||
-                            published == stage_map_events_pending_value_)
-                            stage_map_events_pending_until_ = 0;
-                        bool paused = stage_map_events_pending_until_ ? stage_map_events_pending_value_
-                                                                       : published;
-                        if (k::Checkbox("Pause map events##stage-map-events", &paused,
-                                        !s.ready || s.busy || locked) &&
-                            !d.measuring && d.send(EditorAction::SetStageMapEvents, paused ? 1 : 0)) {
-                            stage_map_events_paused_ = paused;
-                            stage_map_events_pending_value_ = paused;
-                            stage_map_events_pending_until_ = now_s + 1.0;
-                            stage_map_events_retry_ = now_s + 1.5;
-                            save_layout();
-                        }
-                        stage_map_events_rect_ = last_item_rect();
-                    }
-                    {
-                        k::VGap(10);
-                        post_fx::Settings pfx;
-                        post_fx_runtime::panel_settings(pfx);
-                        const std::string summary = d.post_fx ? std::string() : post_fx_summary(pfx);
-                        disclosure_badge("Post-processing##replay-pfx", &d.post_fx, summary.c_str(),
-                                         k::Role::Body, true);
-                        if (d.post_fx) {
-                            k::VGap(12);
-                            draw_post_fx(d, s, locked);
-                        }
-                    }
-                } else {
-                    exposure_pin_rect_ = ImVec4();
-                    stage_map_events_rect_ = ImVec4();
-                }
-                k::VGap(20);
-                k::Divider();
-                k::VGap(20);
-                draw_debug_view();
-            }
-            k::EndColumns();
-        }
-    } else if (tab == 8) {
-        k::BeginColumns(50, 360);
-        draw_stage_fx_browser_column(s, measuring);
-        k::NextColumn();
-        draw_live_fx_filter(s, locked);
-        k::EndColumns();
-    } else if (tab == 6 || tab == 10 || tab == 11) {
+    {
         auto& sandbox = d.sandbox;
         const double now = ImGui::GetTime();
         const auto scene_ptr = editor_scene_sandbox_snapshot();
@@ -6653,16 +8983,10 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
         }
         const unsigned scene_count =
             std::min<unsigned>(scene_published ? scene.count : 0u, ss::kMaxItems);
-        const bool dedicated_side_page =
-            tab == 10 || tab == 11 || (tab == 6 && rail_stage_layout());
-        const bool hide_tabs = dedicated_side_page;
-        const int saved_page = sandbox.page;
-        if (tab == 11)
-            sandbox.page = 0;
-        else if (tab == 10)
-            sandbox.page = 1;
-        else if (dedicated_side_page)
-            sandbox.page = 2;
+        const bool is_library = (sec_enum == Sec::LibraryAssets);
+        const bool is_scene_objs = (sec_enum == Sec::SceneObjects);
+        const bool is_scene_insp = (sec_enum == Sec::SceneInspector);
+        const bool is_scene_or_lib = is_library || is_scene_objs || is_scene_insp;
         if (!measuring) {
             if (scene_published) {
                 const bool active = (scene.flags & ss::kHeaderActive) != 0;
@@ -6671,15 +8995,8 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                         now > sandbox.mode_request_until)
                         sandbox.mode_request_pending = false;
                 }
-                if (!sandbox.mode_request_pending && active != sandbox.published_active) {
+                if (!sandbox.mode_request_pending && active != sandbox.published_active)
                     sandbox.published_active = active;
-                    if (!dedicated_side_page) {
-                        if (!active)
-                            sandbox.page = 0;
-                        else if (sandbox.page == 0)
-                            sandbox.page = 1;
-                    }
-                }
             }
             sync_sandbox_selection(scene, scene_count, scene_published, now);
         }
@@ -6690,7 +9007,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
             if (d.send(EditorAction::SceneSandboxPrewarm, 0))
                 sandbox.prewarm_sent = true;
         };
-        if (!measuring && dedicated_side_page && sandbox.page != 0) {
+        if (!measuring && is_scene_or_lib) {
             if (scene_published && !(scene.flags & ss::kHeaderActive) &&
                 !sandbox.mode_request_pending) {
                 sandbox.mode_request = 1;
@@ -6700,43 +9017,6 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
             }
             prewarm();
         }
-        {
-            f::Greyed dim(!live, !visual_live);
-            auto switch_page = [&](int page) {
-                sandbox.page = page;
-                if (page != 1) {
-                    sandbox.swap_index = ~0u;
-                    sandbox.swap_uid = 0;
-                }
-                sandbox.mode_request = page == 0 ? 0 : 1;
-                sandbox.mode_request_until = now + 1.5;
-                sandbox.mode_request_pending =
-                    d.send(EditorAction::SceneSandboxActive, sandbox.mode_request);
-                if (page != 0)
-                    prewarm();
-            };
-            if (!hide_tabs) {
-                k::BeginRow(30, 4);
-                const float page_width = (k::Avail() - 2 * 4) / 3;
-                if (k::Tab("Weather##scene-page", sandbox.page == 0, page_width) &&
-                    sandbox.page != 0)
-                    switch_page(0);
-                if (k::Tab("Library##scene-page", sandbox.page == 1, page_width) &&
-                    sandbox.page != 1)
-                    switch_page(1);
-                char scene_label[48];
-                if (scene_count)
-                    std::snprintf(scene_label, sizeof(scene_label), "Scene (%u)##scene-page",
-                                  scene_count);
-                else
-                    std::snprintf(scene_label, sizeof(scene_label), "Scene##scene-page");
-                if (k::Tab(scene_label, sandbox.page == 2, page_width) && sandbox.page != 2)
-                    switch_page(2);
-                k::EndRow();
-            }
-        }
-        if (!hide_tabs)
-            split();
         auto disclosure_row = [&](const char* label, bool* open, const char* summary,
                                   bool keyed = false) {
             const bool changed = k::Disclosure(label, open);
@@ -6745,11 +9025,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
             k::Text(summary, t::text_dim, k::Role::Small, 18, width);
             return changed;
         };
-        if (sandbox.page != 1 && sandbox.swap_uid && !measuring) {
-            sandbox.swap_index = ~0u;
-            sandbox.swap_uid = 0;
-        }
-        if (sandbox.page == 1) {
+        if (is_library) {
             f::Greyed dim(!live, !visual_live);
             if (!measuring) {
                 if (const ImGuiWindow* window = ImGui::GetCurrentWindow()) {
@@ -6805,11 +9081,16 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                 sandbox.swap_index = ~0u;
                 sandbox.swap_uid = 0;
             }
-            if (swapping) {
+            if (swapping)
                 sandbox.source = 0;
-                k::SectionTitle("Swap Prop Model",
-                                "Click a stock model to replace the selected prop's model.",
-                                "Esc cancels");
+            const bool lib_open = draw_kara_section_header(
+                d, sec, section_idx, swapping ? "Swap Prop Model" : "Asset browser",
+                swapping ? "Click a stock model to replace the selected prop's model."
+                         : (s.stage ? "Search Deadlock stock models or lights and drag into the stage."
+                                    : "Search Deadlock stock models or lights and drag into the replay."),
+                swapping ? "Esc cancels" : nullptr, floating, measuring);
+            if (lib_open) {
+            if (swapping) {
                 k::VGap(10);
                 k::BeginRow(30, 8);
                 if ((k::Button("Cancel##sandbox-swap-cancel", k::HUG) ||
@@ -6818,11 +9099,6 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                     end_swap();
                 k::ItemTooltip("Keep the current model.");
                 k::EndRow();
-            } else {
-                k::SectionTitle(
-                    "Asset browser",
-                    s.stage ? "Search Deadlock stock models or lights and drag into the stage."
-                            : "Search Deadlock stock models or lights and drag into the replay.");
             }
             k::VGap(15);
             {
@@ -8086,46 +10362,95 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                 }
             }
             }
-        } else if (sandbox.page == 2) {
+            }
+        } else if (is_scene_objs) {
             f::Greyed dim(!live, !visual_live);
             const float scale = k::Scale();
             const unsigned selected_index = sandbox.selected;
-            SceneSandboxItem keyed_item;
-            const SceneSandboxItem* item = anim_shown_item(
-                selected_index < scene_count ? &scene.items[selected_index] : nullptr,
-                keyed_item);
-            for (auto& rect : sandbox.key_rects)
-                rect = ImVec4();
             {
-            char count_detail[32];
-            std::snprintf(count_detail, sizeof(count_detail), "%u / %u", scene_count,
+            char compact_count[24];
+            std::snprintf(compact_count, sizeof(compact_count), "%u/%u", scene_count,
                           unsigned(ss::kMaxItems));
-            {
-                char compact_count[24];
-                std::snprintf(compact_count, sizeof(compact_count), "%u/%u", scene_count,
-                              unsigned(ss::kMaxItems));
-                const float cnt_w = std::ceil(k::TextWidth(compact_count));
-                const float btn_w = 28.0f;
-                k::BeginRow(28, 6);
-                k::Text("Scene objects", t::text_primary, k::Role::Title, 18);
-                k::InfoIcon("Saved with the shot. Lights and props stay out of Players matte "
-                            "by default.");
-                k::Spring(cnt_w + 6.0f + btn_w + 4.0f + btn_w);
-                k::Text(compact_count, t::text_dim, k::Role::Body, 18, cnt_w);
-                if (k::Button("+##sandbox-add-menu", btn_w, k::Btn::Secondary,
-                              !scene_published || scene_count >= ss::kMaxItems || !live))
-                    ImGui::OpenPopup("##sandbox-add-popup");
-                sandbox.header_rects[0] = ImVec4(ImGui::GetItemRectMin().x, ImGui::GetItemRectMin().y,
-                                                 ImGui::GetItemRectMax().x, ImGui::GetItemRectMax().y);
-                k::ItemTooltip("Add prop, character, light, plume or fog volume.");
-                k::HGap(-2);
-                if (k::Button("...##sandbox-more-menu", btn_w, k::Btn::Quiet))
-                    ImGui::OpenPopup("##sandbox-more-popup");
-                sandbox.header_rects[1] = ImVec4(ImGui::GetItemRectMin().x, ImGui::GetItemRectMin().y,
-                                                 ImGui::GetItemRectMax().x, ImGui::GetItemRectMax().y);
-                k::ItemTooltip("Save scene or clear all objects.");
-                k::EndRow();
+            const float cnt_w = std::ceil(k::TextWidth(compact_count));
+            const float btn_w = 24.0f;
+            bool open_add_popup = false;
+            bool open_more_popup = false;
+            KaraHeaderOpts so_opts{};
+            so_opts.aside_w = cnt_w + 6.0f + btn_w + 4.0f + btn_w;
+            so_opts.draw_aside = [&](ImVec2 origin_px, float row_h_px, bool& aside_hit) {
+                auto* adl = ImGui::GetWindowDrawList();
+                const float sc = k::Scale();
+                const ImVec2 saved = ImGui::GetCursorScreenPos();
+                k::PaintText(adl, k::Role::Body, compact_count,
+                             ImVec2(origin_px.x, origin_px.y + std::round((row_h_px - 18.f * sc) * 0.5f)),
+                             18.f, t::U32(t::text_dim));
+                const float add_x = origin_px.x + (cnt_w + 6.0f) * sc;
+                const ImRect add_r(ImVec2(add_x, origin_px.y),
+                                   ImVec2(add_x + btn_w * sc, origin_px.y + row_h_px));
+                const bool add_dis = !scene_published || scene_count >= ss::kMaxItems || !live;
+                ImGui::SetCursorScreenPos(add_r.Min);
+                const bool add_clk = !add_dis && ImGui::InvisibleButton("+##sandbox-add-menu", add_r.GetSize());
+                const bool add_hov = ImGui::IsItemHovered();
+                const bool add_act = ImGui::IsItemActive();
+                sandbox.header_rects[0] = ImVec4(add_r.Min.x, add_r.Min.y, add_r.Max.x, add_r.Max.y);
+                if (add_hov || add_act || add_clk)
+                    aside_hit = true;
+                adl->AddRectFilled(
+                    add_r.Min, add_r.Max,
+                    t::U32(add_dis ? t::bg_field_soft
+                                   : (add_act ? t::button_pressed
+                                              : (add_hov ? t::button_hover : t::button_default))),
+                    4.f * sc);
+                {
+                    const ImVec2 c((add_r.Min.x + add_r.Max.x) * 0.5f,
+                                   (add_r.Min.y + add_r.Max.y) * 0.5f);
+                    const ImU32 pc = t::U32(add_dis ? t::text_dim
+                                                    : (add_hov ? t::text_primary : t::text_muted));
+                    const float r = 4.2f * sc;
+                    adl->AddLine(ImVec2(c.x - r, c.y), ImVec2(c.x + r, c.y), pc, 1.4f * sc);
+                    adl->AddLine(ImVec2(c.x, c.y - r), ImVec2(c.x, c.y + r), pc, 1.4f * sc);
+                }
+                if (add_hov)
+                    k::ShowTooltip("Add prop, character, light, plume or fog volume.", add_r);
+                if (add_clk)
+                    open_add_popup = true;
 
+                const float more_x = add_r.Max.x + 4.0f * sc;
+                const ImRect more_r(ImVec2(more_x, origin_px.y),
+                                    ImVec2(more_x + btn_w * sc, origin_px.y + row_h_px));
+                ImGui::SetCursorScreenPos(more_r.Min);
+                const bool more_clk = ImGui::InvisibleButton("...##sandbox-more-menu", more_r.GetSize());
+                const bool more_hov = ImGui::IsItemHovered();
+                const bool more_act = ImGui::IsItemActive();
+                sandbox.header_rects[1] = ImVec4(more_r.Min.x, more_r.Min.y, more_r.Max.x, more_r.Max.y);
+                if (more_hov || more_act || more_clk)
+                    aside_hit = true;
+                if (more_hov || more_act)
+                    adl->AddRectFilled(more_r.Min, more_r.Max,
+                                       t::U32(more_act ? t::button_pressed : t::button_hover),
+                                       4.f * sc);
+                {
+                    const ImVec2 c((more_r.Min.x + more_r.Max.x) * 0.5f,
+                                   (more_r.Min.y + more_r.Max.y) * 0.5f);
+                    const ImU32 mc = t::U32(more_hov ? t::text_primary : t::text_muted);
+                    for (int di = -1; di <= 1; ++di)
+                        adl->AddCircleFilled(ImVec2(c.x + di * 3.8f * sc, c.y), 1.25f * sc, mc, 8);
+                }
+                if (more_hov)
+                    k::ShowTooltip("Save scene or clear all objects.", more_r);
+                if (more_clk)
+                    open_more_popup = true;
+                ImGui::SetCursorScreenPos(saved);
+            };
+            const bool so_open = draw_kara_section_header(
+                d, sec, section_idx, "Scene objects",
+                "Saved with the shot. Lights and props stay out of Players matte by default.",
+                nullptr, floating, measuring, &so_opts);
+            if (open_add_popup)
+                ImGui::OpenPopup("##sandbox-add-popup");
+            if (open_more_popup)
+                ImGui::OpenPopup("##sandbox-more-popup");
+            {
                 if (k::BeginPopupMenu("##sandbox-add-popup")) {
                     const unsigned plumes = scene_plume_count(scene, scene_count);
                     const unsigned fogs = scene_fog_volume_count(scene, scene_count);
@@ -8174,7 +10499,8 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                     ImGui::PopStyleColor();
                     k::EndPopupMenu();
                 }
-
+            }
+            if (so_open) {
                 if (scene_published && scene_count) {
                     const ss::ShadowBudget budget =
                         ss::scene_shadow_budget(scene.items.data(), scene_count);
@@ -8185,7 +10511,6 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                         sandbox.shadow_rects[0] = ImVec4();
                 } else
                     sandbox.shadow_rects[0] = ImVec4();
-            }
             k::VGap(12);
             if (!scene_published) {
                 k::Notice("Waiting for the Scene sandbox...", t::text_muted);
@@ -8404,8 +10729,73 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                 ImGui::PopStyleColor(2);
                 ImGui::PopStyleVar();
             }
-            split();
             }
+            }
+        } else if (is_scene_insp) {
+            f::Greyed dim(!live, !visual_live);
+            const float scale = k::Scale();
+            const unsigned selected_index = sandbox.selected;
+            SceneSandboxItem keyed_item;
+            const SceneSandboxItem* item = anim_shown_item(
+                selected_index < scene_count ? &scene.items[selected_index] : nullptr,
+                keyed_item);
+            for (auto& rect : sandbox.key_rects)
+                rect = ImVec4();
+            const float deselect_w =
+                item ? (std::ceil(k::TextWidth("Deselect", k::Role::Small)) + 16.0f) : 0.0f;
+            const char* raw_insp_title =
+                !item                ? "Inspector"
+                : item->name[0]      ? item->name
+                : item->is_light     ? "Light"
+                : item->plume()      ? "Plume"
+                : item->fog_volume() ? "Fog volume"
+                                     : "Prop";
+            const float max_title_w =
+                std::max(80.0f, k::Avail() - (item ? (deselect_w + 84.0f) : 64.0f));
+            const std::string insp_title = sandbox_fit(raw_insp_title, max_title_w, k::Role::Title);
+            const char* insp_info =
+                !item ? nullptr
+                      : (item->is_light || item->plume() || item->fog_volume()
+                             ? "Drawn by Dolly and saved with the shot."
+                             : "Places the stock model in the scene.");
+            KaraHeaderOpts insp_opts;
+            if (item) {
+                insp_opts.aside_w = deselect_w;
+                insp_opts.draw_aside = [&](ImVec2 pos, float h, bool& hit) {
+                    const ImVec2 saved = ImGui::GetCursorScreenPos();
+                    const ImRect r(pos, ImVec2(pos.x + deselect_w * scale, pos.y + h));
+                    const ImGuiID bid = ImGui::GetID("Deselect##sandbox-deselect");
+                    ImGui::ItemAdd(r, bid);
+                    bool hov = false, held = false;
+                    const bool pressed = !measuring && ImGui::ButtonBehavior(r, bid, &hov, &held);
+                    if (hov) {
+                        hit = true;
+                        ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+                        k::ShowTooltip(
+                            "Deselect this object (Esc or click empty viewport space) to hide "
+                            "its gizmo and free the orbit pivot.",
+                            r);
+                    }
+                    auto* dl = ImGui::GetWindowDrawList();
+                    if (hov || held) {
+                        dl->AddRectFilled(r.Min, r.Max,
+                                          t::U32(held ? t::button_pressed : t::button_hover),
+                                          5.f * scale);
+                    }
+                    const float tw = std::ceil(k::TextWidth("Deselect", k::Role::Small));
+                    const float tx = r.Min.x + std::round((r.GetWidth() - tw * scale) * 0.5f);
+                    const float ty = r.Min.y + std::round((h - 14.f * scale) * 0.5f);
+                    k::PaintText(dl, k::Role::Small, "Deselect", ImVec2(tx, ty), 14.f,
+                                 t::U32(hov ? t::text_primary : t::text_muted));
+                    if (pressed)
+                        clear_sandbox_selection(&scene, now);
+                    ImGui::SetCursorScreenPos(saved);
+                };
+            }
+            if (draw_kara_section_header(d, sec, section_idx, insp_title.c_str(), insp_info,
+                                         nullptr, floating, measuring,
+                                         item ? &insp_opts : nullptr)) {
+            k::VGap(12);
             if (!item) {
                 k::Notice("Select an object to edit it.", t::text_muted);
             } else {
@@ -8634,28 +11024,6 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                                 "never the Players layer.");
                         }
                     };
-                const float deselect_w =
-                    std::ceil(k::TextWidth("Deselect", k::Role::Small)) + 16.0f;
-                const std::string inspector_title =
-                    sandbox_fit(item->name[0]        ? item->name
-                                : item->is_light     ? "Light"
-                                : item->plume()      ? "Plume"
-                                : item->fog_volume() ? "Fog volume"
-                                                     : "Prop",
-                                std::max(80.0f, k::Avail() - deselect_w - 30.0f), k::Role::Title);
-                k::BeginRow(26, 6);
-                k::Text(inspector_title.c_str(), t::text_primary, k::Role::Title, 18);
-                k::InfoIcon(item->is_light || item->plume() || item->fog_volume()
-                                ? "Drawn by Dolly and saved with the shot."
-                                : "Places the stock model in the scene.");
-                k::Spring(deselect_w);
-                if (k::Button("Deselect##sandbox-deselect", deselect_w, k::Btn::Quiet) &&
-                    !measuring)
-                    clear_sandbox_selection(&scene, now);
-                k::ItemTooltip("Deselect this object (Esc or click empty viewport space) to hide "
-                               "its gizmo and free the orbit pivot.");
-                k::EndRow();
-                k::VGap(15);
                 {
                     static const char* const kToolLabels[3]{"Move", "Rotate", "Scale"};
                     int tool_i = std::clamp(sandbox.tool, 0, 2);
@@ -9757,6 +12125,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                     }
                 }
             }
+            }
         } else {
             {
                 f::Greyed dim(!live, !visual_live);
@@ -9781,76 +12150,76 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                 const double track_cover =
                     tracks_here ? weather_runtime::hero_track_coverage() : -1.0;
                 constexpr float kWeatherTitleGap = 15;
-                k::SectionTitle(
-                    "Weather",
-                    "Saved with the shot. Playback, scrubbing and export match exactly.");
-                k::VGap(15);
-                {
-                    static const char* const kWxTabs[4]{"Conditions", "Sky and fog",
-                                                        "Ground and lens", "Particles"};
-                    d.weather_tab = std::clamp(d.weather_tab, 0, 3);
-                    k::Segmented("##wx-page-tabs", &d.weather_tab, kWxTabs, 4, 0);
-                    k::VGap(20);
-                }
-                if (d.weather_tab == 3) {
-                    draw_ambient_particles("Particles", false);
-                } else {
-                const bool show_cond = d.weather_tab == 0;
-                const bool show_sky = d.weather_tab == 1;
-                if (show_cond) {
-                    {
-                        f::Greyed none(!published);
-                        int p_idx = std::clamp(preset, 0, 7);
-                        k::BeginRow(34, 10);
-                        k::Label("Preset", 64);
-                        const int pres = k::JoinedStepper("##wx-preset", &p_idx, names, 8, 0,
-                                                          !published, (ImTextureID)0,
-                                                          !published, !published);
-                        if (pres == 1 && p_idx != preset)
-                            d.send(EditorAction::SetWeatherPreset, p_idx);
-                        else if (pres == -1)
-                            d.send(EditorAction::SetWeatherPreset, (preset + 7) % 8);
-                        else if (pres == 2)
-                            d.send(EditorAction::SetWeatherPreset, (preset + 1) % 8);
-                        k::EndRow();
-                    }
-                    k::VGap(10);
-                    {
-                        f::Greyed off(!on);
-                        int quality = int(w.quality == weather::Quality::High);
-                        static const char* const q_labels[2]{"Standard", "High"};
-                        k::BeginRow(34, 10);
-                        k::Label("Quality", 64);
-                        if (k::Segmented("##wx-quality", &quality, q_labels, 2, 0, !on))
-                            d.send(EditorAction::SetWeatherQuality, quality);
-                        k::ItemTooltip("Weather detail for live preview and video exports. High adds "
-                                       "finer sand, reflections and puddle ripples.");
-                        k::EndRow();
+                if (sec_enum == Sec::WeatherMain) {
+                    if (draw_kara_section_header(
+                            d, sec, section_idx, "Weather",
+                            "Saved with the shot. Playback, scrubbing and export match exactly.",
+                            nullptr, floating, measuring)) {
                         k::VGap(15);
-                        line("Intensity###weather-intensity", w.intensity, weather::kIntensityMin,
-                             weather::kIntensityMax, "%.2f", EditorAction::SetWeatherIntensity,
-                             f::Resets(1, f::Map::Log));
-                        k::VGap(10);
-                        line("Build-up###weather-build-up", w.build_up, weather::kBuildUpMin,
-                             weather::kBuildUpMax, "%.0f s", EditorAction::SetWeatherBuildUp,
-                             f::Resets(0, f::Map::Log1p));
-                        k::ItemTooltip("Seconds from the shot start for snow, sand or wetness to "
-                                       "settle. 0 starts settled.");
+                        if (!floating && sec.dock[section_idx].tab == kRailTabWeather) {
+                            static const char* const kWxTabs[4]{"Conditions", "Sky and fog",
+                                                                "Ground and lens", "Particles"};
+                            d.weather_tab = std::clamp(d.weather_tab, 0, 3);
+                            if (k::Segmented("##wx-page-tabs", &d.weather_tab, kWxTabs, 4, 0))
+                                sec.dirty_measure = true;
+                        }
+                        const bool show_cond =
+                            floating || sec.dock[section_idx].tab != kRailTabWeather ||
+                            d.weather_tab == 0;
+                        if (show_cond) {
+                            if (!floating && sec.dock[section_idx].tab == kRailTabWeather)
+                                k::VGap(15);
+                            {
+                                f::Greyed none(!published);
+                                int p_idx = std::clamp(preset, 0, 7);
+                                k::BeginRow(34, 10);
+                                k::Label("Preset", 64);
+                                const int pres = k::JoinedStepper("##wx-preset", &p_idx, names, 8,
+                                                                  0, !published, (ImTextureID)0,
+                                                                  !published, !published);
+                                if (pres == 1 && p_idx != preset)
+                                    d.send(EditorAction::SetWeatherPreset, p_idx);
+                                else if (pres == -1)
+                                    d.send(EditorAction::SetWeatherPreset, (preset + 7) % 8);
+                                else if (pres == 2)
+                                    d.send(EditorAction::SetWeatherPreset, (preset + 1) % 8);
+                                k::EndRow();
+                            }
+                            k::VGap(10);
+                            {
+                                f::Greyed off(!on);
+                                int quality = int(w.quality == weather::Quality::High);
+                                static const char* const q_labels[2]{"Standard", "High"};
+                                k::BeginRow(34, 10);
+                                k::Label("Quality", 64);
+                                if (k::Segmented("##wx-quality", &quality, q_labels, 2, 0, !on))
+                                    d.send(EditorAction::SetWeatherQuality, quality);
+                                k::ItemTooltip("Weather detail for live preview and video exports. "
+                                               "High adds finer sand, reflections and puddle ripples.");
+                                k::EndRow();
+                                k::VGap(15);
+                                line("Intensity###weather-intensity", w.intensity,
+                                     weather::kIntensityMin, weather::kIntensityMax, "%.2f",
+                                     EditorAction::SetWeatherIntensity, f::Resets(1, f::Map::Log));
+                                k::VGap(10);
+                                line("Build-up###weather-build-up", w.build_up,
+                                     weather::kBuildUpMin, weather::kBuildUpMax, "%.0f s",
+                                     EditorAction::SetWeatherBuildUp, f::Resets(0, f::Map::Log1p));
+                                k::ItemTooltip("Seconds from the shot start for snow, sand or "
+                                               "wetness to settle. 0 starts settled.");
+                            }
+                        }
                     }
-                }
-                auto weather_section = [&](int section, const char* label, const char* tip) {
-                    static constexpr int kPage[]{0, 0, 2, 1, 2};
-                    if (kPage[section] != d.weather_tab)
-                        return false;
-                    k::SectionTitle(label, tip);
-                    return true;
-                };
-                if (show_cond) {
-                    k::VGap(20);
-                    k::Divider();
-                    k::VGap(20);
-                }
-                if (weather_section(0, "Wind", "Moves haze, flakes and drifts around the map.")) {
+                } else if (sec_enum == Sec::WeatherParticles) {
+                    if (draw_kara_section_header(d, sec, section_idx, "Particles",
+                                                 "Follows the rendered camera and game time.",
+                                                 nullptr, floating, measuring)) {
+                        draw_ambient_particles_body();
+                    }
+                } else if (sec_enum == Sec::WeatherWind) {
+                    if (draw_kara_section_header(d, sec, section_idx, "Wind",
+                                                 "Moves haze, flakes and drifts around the map.",
+                                                 nullptr, floating, measuring)) {
                     k::VGap(kWeatherTitleGap);
                     f::Greyed off(!on);
                     {
@@ -9892,13 +12261,11 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                     check("Hero wakes", w.hero_wakes, EditorAction::SetWeatherHeroWakes);
                     k::InfoIcon("Heroes part the wind, haze and flakes around them.");
                     k::EndRow();
-                }
-                if (show_cond) {
-                    k::VGap(20);
-                    k::Divider();
-                    k::VGap(20);
-                }
-                if (weather_section(1, "Precipitation", "Snow, rain, sand and ash flakes.")) {
+                    }
+                } else if (sec_enum == Sec::WeatherPrecip) {
+                    if (draw_kara_section_header(d, sec, section_idx, "Precipitation",
+                                                 "Snow, rain, sand and ash flakes.", nullptr,
+                                                 floating, measuring)) {
                     k::VGap(kWeatherTitleGap);
                     f::Greyed off(!on);
                     line("Size###flake-size", w.flake_size, weather::kFlakeSizeMin,
@@ -9908,10 +12275,12 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                     line("Density###flake-density", w.density, weather::kDensityMin,
                          weather::kDensityMax, "%.2fx", EditorAction::SetPrecipitationDensity,
                          f::Resets(1, f::Map::Log));
-                }
-                if (weather_section(
-                        2, "Ground and haze",
-                        "Coating settles where open sky is above; haze rises to the ceiling.")) {
+                    }
+                } else if (sec_enum == Sec::WeatherGround) {
+                    if (draw_kara_section_header(
+                            d, sec, section_idx, "Ground and haze",
+                            "Coating settles where open sky is above; haze rises to the ceiling.",
+                            nullptr, floating, measuring)) {
                     k::VGap(kWeatherTitleGap);
                     lens_rain::Controls surface;
                     const bool surface_published = lens_rain_runtime::panel_settings(surface);
@@ -9962,53 +12331,52 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                         k::ItemTooltip(
                             "Weather is always in Color and World, never in Players or Depth.");
                     }
-                }
-                atmosphere::Settings atmo;
-                const bool atmo_published = weather_runtime::panel_atmosphere(atmo);
-                lens_rain::Controls lens;
-                const bool lens_published = lens_rain_runtime::panel_settings(lens);
-                const bool raining = on && preset == int(weather::Preset::RainStorm);
-                {
-                    if (show_sky) {
-                        k::SectionTitle("Fog", "Fog overlay; works with or without weather.");
+                    }
+                } else if (sec_enum == Sec::WeatherFog || sec_enum == Sec::WeatherSky) {
+                    atmosphere::Settings atmo;
+                    const bool atmo_published = weather_runtime::panel_atmosphere(atmo);
+                    const double now_atmo = ImGui::GetTime();
+                    auto atmo_color_row = [&](const char* lbl, const float src[3], double edit[3],
+                                              bool& dirty, double& hold_until, double& commit_at,
+                                              EditorAction color_act, const char* sw_id,
+                                              const char* pop_id, const char* hsv_id,
+                                              const char* sw_tip, const char* rst_lbl,
+                                              const char* rst_id, bool rst_dis, int rst_arg,
+                                              const char* rst_tip) {
+                        if (!dirty && now_atmo >= hold_until)
+                            for (int c = 0; c < 3; ++c)
+                                edit[c] = src[c];
+                        k::BeginRow(34, 10);
+                        k::Label(lbl, 64);
+                        ColorSwatchOpts o{sw_id, pop_id, hsv_id, sw_tip};
+                        o.check_disabled = true;
+                        o.inset_border = false;
+                        kara_color_swatch_popup(
+                            edit, dirty, commit_at, now_atmo, measuring, o,
+                            [&](const double col[3]) {
+                                if (d.send_pose(color_act, 0,
+                                                {std::clamp(col[0], 0.0, 1.0),
+                                                 std::clamp(col[1], 0.0, 1.0),
+                                                 std::clamp(col[2], 0.0, 1.0), 1.0}))
+                                    hold_until = now_atmo + 1;
+                            },
+                            [] {});
+                        const float rst_w = std::ceil(k::TextWidth(rst_lbl) + 16.0f);
+                        k::Spring(rst_w);
+                        if (k::Button(rst_id, rst_w, k::Btn::Quiet, rst_dis)) {
+                            hold_until = -1;
+                            dirty = false;
+                            d.send(EditorAction::ResetAtmosphere, rst_arg);
+                        }
+                        k::ItemTooltip(rst_tip);
+                        k::EndRow();
+                    };
+                    if (sec_enum == Sec::WeatherFog) {
+                        if (draw_kara_section_header(d, sec, section_idx, "Fog",
+                                                     "Fog overlay; works with or without weather.",
+                                                     nullptr, floating, measuring)) {
                         k::VGap(15);
                         f::Greyed none(!atmo_published);
-                        const double now = ImGui::GetTime();
-                        auto atmo_color_row = [&](const char* lbl, const float src[3], double edit[3],
-                                                  bool& dirty, double& hold_until, double& commit_at,
-                                                  EditorAction color_act, const char* sw_id,
-                                                  const char* pop_id, const char* hsv_id,
-                                                  const char* sw_tip, const char* rst_lbl,
-                                                  const char* rst_id, bool rst_dis, int rst_arg,
-                                                  const char* rst_tip) {
-                            if (!dirty && now >= hold_until)
-                                for (int c = 0; c < 3; ++c)
-                                    edit[c] = src[c];
-                            k::BeginRow(34, 10);
-                            k::Label(lbl, 64);
-                            ColorSwatchOpts o{sw_id, pop_id, hsv_id, sw_tip};
-                            o.check_disabled = true;
-                            o.inset_border = false;
-                            kara_color_swatch_popup(
-                                edit, dirty, commit_at, now, measuring, o,
-                                [&](const double col[3]) {
-                                    if (d.send_pose(color_act, 0,
-                                                    {std::clamp(col[0], 0.0, 1.0),
-                                                     std::clamp(col[1], 0.0, 1.0),
-                                                     std::clamp(col[2], 0.0, 1.0), 1.0}))
-                                        hold_until = now + 1;
-                                },
-                                [] {});
-                            const float rst_w = std::ceil(k::TextWidth(rst_lbl) + 16.0f);
-                            k::Spring(rst_w);
-                            if (k::Button(rst_id, rst_w, k::Btn::Quiet, rst_dis)) {
-                                hold_until = -1;
-                                dirty = false;
-                                d.send(EditorAction::ResetAtmosphere, rst_arg);
-                            }
-                            k::ItemTooltip(rst_tip);
-                            k::EndRow();
-                        };
                         const bool fog_default =
                             !atmo.fog_on() && !atmo.fog_clear_indoors &&
                             atmo.fog_start == atmosphere::kFogStartDefault &&
@@ -10039,13 +12407,15 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                         k::VGap(10);
                         check("Clear indoors", atmo.fog_clear_indoors,
                               EditorAction::SetFogClearIndoors);
-                        k::VGap(20);
-                        k::Divider();
-                        k::VGap(20);
+                        }
+                    } else { // Sec::WeatherSky
+                        if (draw_kara_section_header(d, sec, section_idx, "Sky",
+                                                     "Swapped far sky; works with or without weather.",
+                                                     nullptr, floating, measuring)) {
+                        k::VGap(15);
+                        f::Greyed none(!atmo_published);
                         const unsigned sky_choice =
                             atmosphere::choice_of(atmo.sky_kind, atmo.sky_index);
-                        k::SectionTitle("Sky", "Swapped far sky; works with or without weather.");
-                        k::VGap(15);
                         static const auto sky_labels = [] {
                             std::array<const char*, atmosphere::kSkyChoiceCount> out{};
                             for (std::uint32_t i = 0; i < atmosphere::kSkyChoiceCount; ++i)
@@ -10177,16 +12547,14 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                                 d.sky_lock_dirty = false;
                             }
                         }
+                        }
                     }
-                }
-                if (d.weather_tab == 2) {
-                    k::VGap(20);
-                    k::Divider();
-                    k::VGap(20);
-                }
-                {
-                    if (weather_section(4, "Lens",
-                                        "Raindrops and runoff across the camera lens.")) {
+                } else if (sec_enum == Sec::WeatherLens) {
+                    lens_rain::Controls lens;
+                    const bool lens_published = lens_rain_runtime::panel_settings(lens);
+                    if (draw_kara_section_header(d, sec, section_idx, "Lens",
+                                                 "Raindrops and runoff across the camera lens.",
+                                                 nullptr, floating, measuring)) {
                         k::VGap(kWeatherTitleGap);
                         f::Greyed off(!lens_published);
                         check("Rain on the lens", lens.enabled, EditorAction::SetLensRain);
@@ -10229,631 +12597,27 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                         }
                     }
                 }
-                }
             }
-        }
-        if (measuring && dedicated_side_page)
-            sandbox.page = saved_page;
-    } else if (tab == 9) {
-        auto& sandbox = d.sandbox;
-        const double now = ImGui::GetTime();
-        if (const auto scene_ptr = editor_scene_sandbox_snapshot()) {
-            sandbox.catalog_cache.update(std::string_view(scene_ptr->cache_dir.data()), now);
-            viewport_settings_load(sandbox, sandbox.catalog_cache.cache_dir());
-        }
-        k::SectionTitle("Viewport gizmos");
-        k::VGap(12);
-        bool settings_changed = false;
-        const struct { const char* label; float* target; } kScaleRows[2]{
-            {"3D gizmos & rings##rail-gizmo-size", &sandbox.gizmo_scale},
-            {"Bone dots & IK##rail-bone-size", &sandbox.bone_dot_scale}};
-        for (int ri = 0; ri < 2; ++ri) {
-            if (ri)
-                k::VGap(10);
-            float pct = std::round(std::clamp(*kScaleRows[ri].target, 0.5f, 2.0f) * 100.0f);
-            auto opts = f::Resets(100.0f);
-            opts.snapStep = 10.0f;
-            const auto e = f::SliderLine(kScaleRows[ri].label, &pct, 50.0f, 200.0f, "%.0f %%", 122, 0, opts);
-            if (!measuring && (e.changed || e.released)) {
-                *kScaleRows[ri].target = std::clamp(pct / 100.0f, 0.5f, 2.0f);
-                if (e.released)
-                    settings_changed = true;
-            }
-        }
-        k::VGap(12);
-        if (k::Checkbox("Constant screen-space size##rail-gizmo-const",
-                        &sandbox.gizmo_constant_screen) &&
-            !measuring)
-            settings_changed = true;
-        k::VGap(10);
-        if (k::Checkbox("Shape rig bone controls##rail-shape-rig", &sandbox.rig_shape_controls) &&
-            !measuring)
-            settings_changed = true;
-        k::VGap(14);
-        const bool modified = std::abs(sandbox.gizmo_scale - 1.0f) > 0.005f ||
-                              std::abs(sandbox.bone_dot_scale - 1.0f) > 0.005f ||
-                              sandbox.gizmo_constant_screen || sandbox.rig_shape_controls;
-        k::BeginRow(30, 8);
-        if (k::Button("Reset defaults##rail-settings-reset", k::HUG, k::Btn::Quiet, !modified) &&
-            !measuring) {
-            sandbox.gizmo_scale = 1.0f;
-            sandbox.bone_dot_scale = 1.0f;
-            sandbox.gizmo_constant_screen = false;
-            sandbox.rig_shape_controls = false;
-            settings_changed = true;
-        }
-        k::EndRow();
-        if (!measuring && settings_changed)
-            viewport_settings_save(sandbox);
-    } else if (tab == 7) {
-        draw_rig_drawer(s, measuring);
-    } else if (tab == 4) {
-        {
-            // Optional so the Blender export section can leave the busy dimming:
-            // a running .blend export keeps Dolly busy but must stay cancellable.
-            std::optional<f::Greyed> dim(std::in_place, !live, !visual_live);
-            const bool recording =
-                rec.state == video::State::starting || rec.state == video::State::recording;
-            const bool finishing = rec.state == video::State::finalizing;
-            const bool pov = s.video_pov && !s.stage;
-            const auto loop_ws = s.stage ? nullptr : editor_demo_workspace_snapshot();
-            const bool loop_region = loop_ws && loop_ws->available() && loop_ws->complete();
-            EditorLiteReplayInfo loop_info{};
-            const bool loop_rate = editor_lite_replay_info(loop_info) &&
-                                   loop_info.tick_rate > 1.0 && std::isfinite(loop_info.tick_rate);
-            const double loop_span_secs =
-                loop_region && loop_rate
-                    ? double(loop_ws->out_tick - loop_ws->in_tick) / loop_info.tick_rate
-                    : 0.0;
-            const double loop_secs =
-                loop_region && loop_rate && loop_ws->range_ok() && loop_ws->range_ticks > 0
-                    ? double(loop_ws->range_ticks) / loop_info.tick_rate
-                    : loop_span_secs;
-            const bool loop_range_on =
-                loop_region && loop_ws->range_ok() && (pov || loop_ws->range_on());
-            auto loop_mmss = [&](double secs, char* out, std::size_t cap) {
-                const long long total = static_cast<long long>(std::floor(std::max(0.0, secs) + 0.5));
-                if (total >= 3600)
-                    std::snprintf(out, cap, "%lld:%02lld:%02lld", total / 3600,
-                                  (total % 3600) / 60, total % 60);
-                else
-                    std::snprintf(out, cap, "%lld:%02lld", total / 60, total % 60);
-            };
-            auto loop_range_row = [&] {
-                if (!loop_region)
-                    return;
-                k::VGap(10);
-                char line[112];
-                const bool ok = loop_ws->range_ok() && !loop_ws->read_only();
-                if (loop_ws->range_ok() || !loop_rate) {
-                    char a[24], b2[24];
-                    loop_mmss(loop_rate ? loop_ws->in_tick / loop_info.tick_rate : 0, a, sizeof(a));
-                    loop_mmss(loop_rate ? loop_ws->out_tick / loop_info.tick_rate : 0, b2,
-                              sizeof(b2));
-                    std::snprintf(line, sizeof(line), "%s - %s \xC2\xB7 %.1f s", a, b2, loop_secs);
-                } else if (pov) {
-                    char len[24];
-                    loop_mmss(loop_span_secs, len, sizeof(len));
-                    std::snprintf(line, sizeof(line), "In/Out is %s. Player POV exports 0.1 to 120 s.",
-                                  len);
-                } else if (s.camera_count == 1 && s.attach_selected) {
-                    char len[24];
-                    loop_mmss(loop_span_secs, len, sizeof(len));
-                    std::snprintf(line, sizeof(line),
-                                  "In/Out is %s. Attached bone cameras export 0.1 to 120 s.", len);
-                } else {
-                    std::snprintf(line, sizeof(line), "The In/Out range does not overlap this shot.");
-                }
-                if (pov) {
-                    if (loop_ws->range_ok()) {
-                        f::Inert range_inert(true);
-                        k::BeginRow(30, 10);
-                        k::Label("Timeline range", 89);
-                        k::Field(line, 0, true);
-                        k::EndRow();
-                        k::ItemTooltip("Player POV automatically exports the Replay timeline In ([) "
-                                       "to Out (]) range.");
-                    } else {
-                        k::Text(line, t::text_muted, k::Role::Small, 18, 0);
-                    }
-                    return;
-                }
-                bool on = loop_range_on;
-                k::BeginRow(18, 12);
-                if (k::Checkbox("Use In/Out range##loop-export-range", &on, !ok) && ok)
-                    d.send(EditorAction::SetExportLoopRange, on ? 1.0 : 0.0);
-                k::ItemTooltip("Record only the replay's In / Out loop region, once and "
-                               "linearly. Session only; the shot is not changed.");
-                k::Text(line, t::text_muted, k::Role::Small, 18, 0);
-                k::EndRow();
-            };
-            auto pov_duration_row = [&](const char* id) {
-                if (loop_range_on) {
-                    if (pov)
-                        return;
-                    char len[32];
-                    std::snprintf(len, sizeof(len), "%.1f s (In/Out)", loop_secs);
-                    f::Inert range_inert(true);
-                    k::BeginRow(30, 10);
-                    k::Label("Replay duration", 89);
-                    k::Field(len, 0, true);
-                    k::EndRow();
-                    return;
-                }
-                const char* durations[]{"1 second",   "2 seconds",  "5 seconds",
-                                        "10 seconds", "15 seconds", "30 seconds",
-                                        "60 seconds", "120 seconds"};
-                const double values[]{1, 2, 5, 10, 15, 30, 60, 120};
-                int duration = nearest(s.pov_duration, values, 8);
-                if (row_dropdown("Replay duration", id, &duration, durations, 8, false, 0, 89))
-                    d.send(EditorAction::SetPovDuration, values[duration]);
-            };
-            auto recording_progress = [&] {
-                char line[80];
-                if (const auto total = export_take_frames(s)) {
-                    LARGE_INTEGER now{};
-                    QueryPerformanceCounter(&now);
-                    const double rate = estimate::capture_rate(
-                        rec.frames_written,
-                        estimate::elapsed(rec.first_qpc, std::uint64_t(now.QuadPart),
-                                          rec.qpc_frequency));
-                    two_line_text(estimate::progress_line(
-                                      rec.frames_written, total,
-                                      estimate::seconds_left(rec.frames_written, total, rate)),
-                                  t::text_primary);
-                } else {
-                    std::snprintf(line, sizeof(line), "%.1f s  |  %llu frames",
-                                  rec.duration_100ns / 1e7,
-                                  static_cast<unsigned long long>(rec.frames_written));
-                    k::Text(line);
-                }
-                if (rec.frames_dropped) {
-                    std::snprintf(line, sizeof(line), "Missed capture slots: %llu",
-                                  static_cast<unsigned long long>(rec.frames_dropped));
-                    k::Text(line, t::status_error);
-                }
-            };
-            const char* record_label = recording   ? "Finish recording"
-                                       : finishing ? "Finalizing video..."
-                                       : pov       ? "Record POV"
-                                                   : "Record video";
-            auto record_button = [&] {
-                button(record_label,
-                       recording ? EditorAction::StopVideo : EditorAction::StartVideo, 0, 0,
-                       finishing, k::Btn::Primary);
-                char rec_key[32]{}, rec_tip[112]{};
-                action_key_label(EditorAction::StartVideo, rec_key, sizeof(rec_key));
-                if (rec_key[0])
-                    std::snprintf(rec_tip, sizeof(rec_tip), "%s \xC2\xB7 %s",
-                                  recording ? "Finish recording" : "Start recording", rec_key);
-                else
-                    std::snprintf(rec_tip, sizeof(rec_tip), "%s",
-                                  recording ? "Finish recording" : "Start recording");
-                k::ItemTooltip(rec_tip);
-            };
-            auto fps_speed_row = [&] {
-                const char* fps[]{"30", "60", "120", "300", "600"};
-                const int values[]{30, 60, 120, 300, 600};
-                int v = 1;
-                for (int i = 0; i < 5; ++i)
-                    if (s.video_fps == values[i])
-                        v = i;
-                int speed = nearest(s.video_speed, speeds, 7);
-                k::BeginRow(34, 10);
-                k::Label("FPS");
-                if (k::Dropdown("##fps", &v, fps, 5, 79))
-                    d.send(EditorAction::SetVideoFps, values[v]);
-                k::HGap(10);
-                k::Label("Speed");
-                if (k::Dropdown("##speed", &speed, speed_labels, 7, 79))
-                    d.send(EditorAction::SetVideoSpeed, speeds[speed]);
-                k::EndRow();
-            };
-            auto fixed_step_row = [&] {
-                const char* blur_labels[]{"Off", "4\xC3\x97", "8\xC3\x97", "16\xC3\x97",
-                                          "32\xC3\x97"};
-                const std::uint32_t blur_values[]{1, 4, 8, 16, 32};
-                const char* angle_labels[]{"90\xC2\xB0", "180\xC2\xB0", "360\xC2\xB0"};
-                const std::uint32_t angle_values[]{90, 180, 360};
-                const bool aov_no_blur = export_aov_blocks_blur(s);
-                const bool off = !s.video_fixed_step || s.video_layer_players || aov_no_blur;
-                const char* why = !s.video_fixed_step      ? "Requires Fixed-step export"
-                                  : s.video_layer_players  ? "Not available with the Players layer"
-                                  : aov_no_blur            ? "Not available with HDR EXR AOVs"
-                                                           : nullptr;
-                int blur = 0;
-                for (int i = 0; i < 5; ++i)
-                    if (s.video_shutter_samples == blur_values[i])
-                        blur = i;
-                int angle = 1;
-                for (int i = 0; i < 3; ++i)
-                    if (s.video_shutter_angle == angle_values[i])
-                        angle = i;
-                int shown = off ? 0 : blur;
-                const bool angled = !off && blur > 0;
-                const auto tooltip = [](const char* text) {
-                    if (text && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-                        k::ShowTooltip(text);
-                };
-                constexpr float kBlurWidth = 60.0f, kAngleWidth = 68.0f;
-                k::BeginRow(34, 8);
-                bool fixed = s.video_fixed_step;
-                if (k::Checkbox("Fixed-step export", &fixed))
-                    d.send(EditorAction::SetVideoFixedStep, fixed ? 1 : 0);
-                k::Spring(k::TextWidth("Blur") + 6.0f + kBlurWidth +
-                          (angled ? 6.0f + kAngleWidth : 0.0f));
-                {
-                    f::Inert inert(off);
-                    k::Label("Blur");
-                    tooltip(off ? why : nullptr);
-                    if (k::Dropdown("##blur", &shown, blur_labels, 5, kBlurWidth, off) && !off)
-                        d.send(EditorAction::SetVideoShutterSamples, blur_values[shown]);
-                    tooltip(off ? why : "Blend sub-frames of each video frame into real motion blur.");
-                }
-                if (angled) {
-                    if (k::Dropdown("##shutter", &angle, angle_labels, 3, kAngleWidth))
-                        d.send(EditorAction::SetVideoShutterAngle, angle_values[angle]);
-                    tooltip("Shutter angle. 180\xC2\xB0 is the film standard; 360\xC2\xB0 "
-                            "blurs the most.");
-                }
-                k::EndRow();
-                k::VGap(10);
-                if (angled) {
-                    const auto effective = export_shutter_samples(s);
-                    if (effective != blur_values[blur]) {
-                        char line[96];
-                        const double speed = export_min_speed(s);
-                        if (effective > 1)
-                            std::snprintf(line, sizeof(line),
-                                          "Limited to %u\xC3\x97 at %u FPS, %g\xC3\x97 speed",
-                                          effective, s.video_fps, speed);
-                        else
-                            std::snprintf(line, sizeof(line),
-                                          "Not available at %u FPS, %g\xC3\x97 speed",
-                                          s.video_fps, speed);
-                        k::Text(line, t::text_muted);
-                        k::VGap(10);
-                    }
-                }
-            };
-            auto encoder_rows = [&] {
-                k::Disclosure("Encoder and quality", &d.encoder);
-                if (d.encoder) {
-                    k::VGap(15);
-                    const char* rates[]{"10 Mbps", "20 Mbps", "40 Mbps"};
-                    int rate = s.video_bitrate_mbps == 10 ? 0 : s.video_bitrate_mbps == 40 ? 2 : 1;
-                    if (row_dropdown("Bitrate", "##bitrate", &rate, rates, 3, false, 0, 48))
-                        d.send(EditorAction::SetVideoBitrate, rate == 0 ? 10 : rate == 1 ? 20 : 40);
-                    k::VGap(15);
-                    const char* codecs[]{"Auto (hardware)", "NVIDIA H.264", "NVIDIA HEVC",
-                                         "Windows H.264",   "CPU H.264",    "CPU HEVC",
-                                         "Intel H.264",     "Intel HEVC",   "AMD H.264",
-                                         "AMD HEVC",        "Lossless FFV1"};
-                    int codec = s.video_codec;
-                    if (row_dropdown("Encoder", "##encoder", &codec, codecs, 11, false, 0, 48))
-                        d.send(EditorAction::SetVideoEncoder, codec);
-                }
-            };
-            auto estimate_rows = [&] {
-                if (recording) {
-                    k::VGap(10);
-                    recording_progress();
-                } else if (const auto frames = export_take_frames(s)) {
-                    k::VGap(10);
-                    const bool layered = s.video_layer_world || s.video_layer_players ||
-                                         s.video_layer_effects || s.video_layer_sky ||
-                                         s.video_aov_players_hdr || s.video_aov_emission ||
-                                         s.video_aov_shadows || s.video_aov_normal_mode != 0;
-                    two_line_text(estimate::estimate_line(
-                                      frames, export_take_seconds(s),
-                                      s.video_fixed_step
-                                          ? estimate::scaled_rate(
-                                                video::learned_capture_rate(s.video_depth,
-                                                                            s.video_depth_exr),
-                                                export_shutter_sub_steps(s))
-                                          : 0,
-                                      layered),
-                                  t::text_dim);
-                } else if (!pov && s.camera_count < 2) {
-                    k::VGap(10);
-                    k::Text("Capture at least two camera views to record a shot.", t::text_dim,
-                            k::Role::Body, 16);
-                }
-            };
-            auto layer_rows = [&] {
-                k::SectionTitle("Capture layers");
-                k::VGap(15);
-                k::Text("Depth", t::text_dim);
-                k::VGap(10);
-                check("Depth master (.mov)", s.video_depth, EditorAction::SetVideoDepth);
-                k::VGap(10);
-                check("EXR sequence (float)", s.video_depth_exr, EditorAction::SetVideoDepthExr,
-                      !s.video_depth);
-                k::ItemTooltip("Lossless ZIP16-compressed 32-bit float Z depth OpenEXR sequence "
-                               "(2x-4x smaller than uncompressed, bit-for-bit lossless).");
-                if (!s.video_depth) {
-                    k::VGap(4);
-                    k::BeginRow(18, 0);
-                    k::HGap(20);
-                    k::Text("Turn on Depth master to use EXR", t::text_dim);
-                    k::EndRow();
-                }
-                k::VGap(15);
-                k::Text("Layers", t::text_dim);
-                k::VGap(10);
-                check("World", s.video_layer_world, EditorAction::SetVideoLayerWorld);
-                if (s.video_layer_world) {
-                    k::VGap(8);
-                    k::BeginRow(18, 0);
-                    k::HGap(20);
-                    check("Clean World plate", s.video_clean_world_plate,
-                          EditorAction::SetVideoCleanWorldPlate);
-                    k::ItemTooltip("Exclude Lens Rain and ReShade from the World layer pass.");
-                    k::EndRow();
-                }
-                k::VGap(10);
-                check("Players", s.video_layer_players, EditorAction::SetVideoLayerPlayers);
-                k::VGap(10);
-                check("Effects", s.video_layer_effects, EditorAction::SetVideoLayerEffects);
-                k::VGap(10);
-                check("Sky", s.video_layer_sky, EditorAction::SetVideoLayerSky);
-                k::ItemTooltip("Record an isolated Skybox pass (excludes Lens Rain and ReShade).");
-                k::VGap(15);
-                auto aov_send = [&](unsigned field, unsigned val) {
-                    d.send(EditorAction::SetVideoAov, double(field * 256u + val));
-                };
-                auto aov_check = [&](const char* label, bool value, unsigned field,
-                                     const char* tip = nullptr) {
-                    bool v = value;
-                    if (k::Checkbox(label, &v))
-                        aov_send(field, v ? 1u : 0u);
-                    if (tip)
-                        k::ItemTooltip(tip);
-                };
-                k::Disclosure("Cinema HDR EXR & AOVs", &d.hdr_aovs);
-                k::ItemTooltip("Scene-linear 16-bit half-float OpenEXR passes captured pre-tonemap "
-                               "from Deadlock DX11 for Nuke, Blender, After Effects, and Resolve.");
-                const bool any_aov = s.video_aov_beauty_hdr || s.video_aov_players_hdr ||
-                                     s.video_aov_emission || s.video_aov_shadows ||
-                                     s.video_aov_normal_mode != 0;
-                if (!d.hdr_aovs && any_aov) {
-                    std::string active;
-                    auto add_tag = [&](const char* tag) {
-                        if (!active.empty())
-                            active += " \xC2\xB7 ";
-                        active += tag;
-                    };
-                    if (s.video_aov_beauty_hdr)
-                        add_tag("Beauty HDR");
-                    if (s.video_aov_players_hdr)
-                        add_tag("Players HDR");
-                    if (s.video_aov_emission)
-                        add_tag("Emission");
-                    if (s.video_aov_shadows)
-                        add_tag(s.video_aov_shadow_ao ? "Shadows+AO" : "Shadows");
-                    if (s.video_aov_normal_mode == 1)
-                        add_tag("World normals");
-                    else if (s.video_aov_normal_mode == 2)
-                        add_tag("Depth normals");
-                    k::VGap(6);
-                    k::Text(active.c_str(), t::text_muted, k::Role::Small, 16);
-                }
-                if (d.hdr_aovs) {
-                    k::VGap(12);
-                    aov_check("Beauty HDR EXR (pre-tonemap)", s.video_aov_beauty_hdr,
-                              kEditorAovFieldBeautyHdr,
-                              "True 16-bit scene-linear pre-tonemap beauty EXR tapped before "
-                              "Deadlock's tonemapper.");
-                    k::VGap(10);
-                    aov_check("Players HDR EXR (linear alpha)", s.video_aov_players_hdr,
-                              kEditorAovFieldPlayersHdr,
-                              "Linear RGBA16F premultiplied hero cutout preserving >1.0 HDR glow "
-                              "and crisp alpha edges.");
-                    k::VGap(10);
-                    aov_check("Emission HDR EXR", s.video_aov_emission, kEditorAovFieldEmission,
-                              "Isolated self-lit emissive and ability glow pass in linear EXR.");
-                    k::VGap(10);
-                    aov_check("Dynamic Shadows EXR (multiply)", s.video_aov_shadows,
-                              kEditorAovFieldShadows,
-                              "Multiply-blend shadow matte (lit / unshadowed) for relighting.");
-                    if (s.video_aov_shadows) {
-                        k::VGap(8);
-                        k::BeginRow(18, 0);
-                        k::HGap(20);
-                        aov_check("Include SSAO / DF-AO", s.video_aov_shadow_ao,
-                                  kEditorAovFieldShadowAo,
-                                  "Disable screen-space and distance-field AO in the unshadowed "
-                                  "pass so AO folds into the shadow matte.");
-                        k::EndRow();
-                    }
-                    k::VGap(12);
-                    const char* norm_items[]{"Off", "World Normals (mat_debug)",
-                                             "Depth Normals (0-pass)"};
-                    int norm = int(std::min<std::uint32_t>(s.video_aov_normal_mode, 2u));
-                    if (row_dropdown("Normals", "##aov-normals", &norm, norm_items, 3, false, 0, 56))
-                        aov_send(kEditorAovFieldNormalMode, unsigned(std::clamp(norm, 0, 2)));
-                    k::ItemTooltip("World-space normals pass (mat_debug) or zero-pass normals "
-                                   "reconstructed from float depth.");
-                    k::VGap(10);
-                    const char* comp_items[]{"ZIP16", "ZIPS", "None"};
-                    int comp = int(std::min<std::uint32_t>(s.video_aov_compression, 2u));
-                    if (row_dropdown("EXR", "##aov-comp", &comp, comp_items, 3, false, 0, 56))
-                        aov_send(kEditorAovFieldCompression, unsigned(std::clamp(comp, 0, 2)));
-                    k::ItemTooltip("Lossless OpenEXR scanline compression (ZIP16 recommended).");
-                    k::VGap(12);
-                    aov_check("Pack into Multi-Part EXR", s.video_aov_multipart,
-                              kEditorAovFieldMultipart,
-                              "Combine all enabled AOV passes into one multi-part .exr sequence "
-                              "per frame for Nuke, Blender, and After Effects.");
-                }
-            };
-            k::BeginColumns(50);
-            {
-                k::SectionTitle("Preview and stills",
-                                "Output folder and FFmpeg runtime: desktop Export tab.");
-                k::VGap(15);
-                k::BeginRow(34, 8);
-                button("Play shot", EditorAction::PlayPath, 110.0f, 0,
-                       locked || s.camera_count < 2 || s.playing || pov);
-                button("Screenshot (hero + plate)", EditorAction::TakeScreenshot, 0, 0,
-                       finishing || s.playing || pov);
-                k::EndRow();
-                k::VGap(20);
-                k::Divider();
-                k::VGap(20);
-                k::SectionTitle("Capture");
-                k::VGap(15);
-                {
-                    f::Inert inert(locked || s.playing);
-                    fps_speed_row();
-                    k::VGap(15);
-                    fixed_step_row();
-                    encoder_rows();
-                }
-                k::VGap(20);
-                k::Divider();
-                k::VGap(20);
-                record_button();
-                estimate_rows();
-            }
-            k::NextColumn();
-            {
-                k::SectionTitle("Camera source");
-                k::VGap(15);
-                {
-                    f::Inert inert(locked || s.playing);
-                    if (s.stage) {
-                        const char* stage_src[]{"Camera path"};
-                        int src_i = 0;
-                        k::BeginRow(34, 10);
-                        k::Label("Source");
-                        k::Dropdown("##export-source", &src_i, stage_src, 1, 0, true);
-                        k::EndRow();
-                    } else {
-                        const char* rep_src[]{"Camera path / Bone camera", "Player POV"};
-                        int src_i = pov ? 1 : 0;
-                        k::BeginRow(34, 10);
-                        k::Label("Source");
-                        if (k::Dropdown("##export-source", &src_i, rep_src, 2, 0))
-                            d.send(EditorAction::SetVideoSource, src_i);
-                        k::EndRow();
-                    }
-                    loop_range_row();
-                    if (!s.stage && ((pov && !loop_range_on) ||
-                                     (s.camera_count == 1 && s.attach_selected))) {
-                        k::VGap(10);
-                        pov_duration_row("##duration");
-                    }
-                    k::VGap(10);
-                    check("Export After Effects camera (.jsx)", s.video_ae_camera,
-                          EditorAction::SetVideoAeCamera);
-                    k::VGap(10);
-                    check("Export USD camera (.usda)", s.video_usd_camera,
-                          EditorAction::SetVideoUsdCamera);
-                    if (s.stage) {
-                        k::VGap(10);
-                        check("Export reference SFX (.wav)", s.video_sfx_ref,
-                              EditorAction::SetVideoSfxRef);
-                        k::ItemTooltip("Writes <take>_sfx_ref.wav (48 kHz stereo) and a cue sheet "
-                                       "of the Stage clips' and FX cues' stock sounds beside the "
-                                       "video, for After Effects or Premiere.");
-                    }
-                }
-                {
-                    dim.reset();
-                    f::Greyed own(!live && !s.blender_exporting,
-                                  !visual_live && !s.blender_exporting);
-                    k::VGap(20);
-                    k::Divider();
-                    k::VGap(20);
-                    k::Text("Blender scene (.blend)", t::text_dim, k::Role::Body, 18);
-                    k::ItemTooltip("Exports this Stage or Replay shot directly to an editable Cycles & EEVEE "
-                                   ".blend with rigged heroes, sliced map geometry, and shadow/reflection shell.");
-                    k::VGap(10);
-                    if (s.blender_exporting)
-                        button("Cancel Blender export", EditorAction::CancelBlenderScene);
-                    else
-                        button("Export .blend", EditorAction::ExportBlenderScene, 0, 0,
-                               !live || locked || recording || finishing || s.busy || s.playing);
-                }
-                if (!s.stage) {
-                    k::VGap(14);
-                    static bool lift_open = false;
-                    static int lift_filter = 0;
-                    static int lift_cam_src = 0;
-                    static bool lift_include_scene = true;
-                    const bool has_campath = s.camera_count >= 2;
-                    if (!has_campath)
-                        lift_cam_src = 0;
-                    char lift_badge[64];
-                    if (loop_region && loop_rate) {
-                        std::snprintf(lift_badge, sizeof(lift_badge), "In\xE2\x80\x93Out \xC2\xB7 %.1f s",
-                                      std::max(0.5, loop_secs));
-                    } else {
-                        std::snprintf(lift_badge, sizeof(lift_badge), "3.0 s window");
-                    }
-                    k::Disclosure("Lift to Stage##replay-lift", &lift_open);
-                    if (lift_open) {
-                        k::VGap(6);
-                        k::Text(lift_badge, t::text_primary, k::Role::Small, 16);
-                        k::VGap(4);
-                        k::Text("Captures animated heroes, nearby Guardians/props, and camera motion into Stage.",
-                                t::text_muted, k::Role::Small, 16);
-                        k::VGap(8);
-                        {
-                            const char* lf_labels[3]{"Near camera", "Selected", "All"};
-                            k::Segmented("##lift-filter", &lift_filter, lf_labels, 3, 0);
-                        }
-                        if (has_campath) {
-                            k::VGap(8);
-                            const char* lc_labels[2]{"Live / F9 view", "Camera path"};
-                            k::BeginRow(34, 8);
-                            k::Label("Camera", 56);
-                            k::Segmented("##lift-cam", &lift_cam_src, lc_labels, 2, 0);
-                            k::EndRow();
-                        }
-                        k::VGap(8);
-                        k::Checkbox("Include Guardians, Troopers and props##lift-scene",
-                                    &lift_include_scene);
-                        k::VGap(10);
-                        const bool lift_disabled = !live || locked || recording || finishing || s.busy;
-                        if (k::Button("Lift to Stage##replay-lift-go", 0, k::Btn::Secondary,
-                                      lift_disabled) &&
-                            !lift_disabled) {
-                            std::array<double, 7> pose{};
-                            if (loop_region) {
-                                pose[0] = double(loop_ws->in_tick);
-                                pose[1] = double(loop_ws->out_tick);
-                            }
-                            if (lift_filter == 1) {
-                                EditorRoster roster{};
-                                if (editor_roster_snapshot(roster) && roster.count > 0) {
-                                    const unsigned idx =
-                                        std::min<unsigned>(s.attach_target_index, roster.count - 1);
-                                    pose[2] = double(roster.players[idx].handle);
-                                }
-                            }
-                            pose[3] = double(has_campath ? lift_cam_src : 0);
-                            pose[4] = lift_include_scene ? 0.0 : 1.0;
-                            d.send(EditorAction::ReplayLiftToStage, double(lift_filter), &pose);
-                        }
-                        k::ItemTooltip(
-                            "Samples animated heroes, nearby Guardians/Walkers/Troopers/props, and camera motion.");
-                    }
-                }
-                dim.emplace(!live);
-                {
-                    f::Inert inert(locked || s.playing);
-                    k::VGap(20);
-                    k::Divider();
-                    k::VGap(20);
-                    layer_rows();
-                }
-            }
-            k::EndColumns();
         }
     }
-    if (tab == 5) {
+}
+
+void OverlayPanel::draw_campaths_tab(const EditorSnapshot& s, bool measuring) {
+    auto& d = *rail_design_;
+    const auto rec = editor_recording_status();
+    const bool locked = editor_recording_locks_cameras(rec.state);
+    const bool sustained_busy =
+        s.busy && (d.busy_since <= 0.0 || (ImGui::GetTime() - d.busy_since) >= 0.20);
+    const bool live = s.ready && !s.busy;
+    const bool visual_live = s.ready && !sustained_busy;
+    EditorCameraList list{};
+    const bool list_ok = editor_camera_list(list) && list.total == s.camera_count;
+    auto button = [&](const char* label, EditorAction action, float width = 0, double value = 0,
+                      bool off = false, k::Btn kind = k::Btn::Secondary) {
+        if (k::Button(label, width, kind, off))
+            d.send(action, value);
+    };
+    {
         const bool can = live && s.paused && !s.playing && !s.attach_preview &&
                          !s.bone_picker && !locked && list_ok;
         auto request = [&](EditorAction action, double value, double arg = 0) {
@@ -11180,45 +12944,5 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                            "the shot's .json file (Ctrl+S).");
         }
     }
-    d.used_height = k::EndRegion();
-    if (tab == 0) {
-        if (d.reset && !measuring) {
-            ImGui::OpenPopup("##reset-camera-path");
-            d.reset = false;
-        }
-        const float scale = k::Scale();
-        const auto display = ImGui::GetIO().DisplaySize;
-        ImGui::SetNextWindowPos(
-            ImVec2((display.x - 380 * scale) * .5f, (display.y - 144 * scale) * .5f));
-        ImGui::SetNextWindowSize(ImVec2(380 * scale, 144 * scale));
-        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
-        ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 6 * scale);
-        ImGui::PushStyleColor(ImGuiCol_PopupBg, t::bg_surface);
-        if (ImGui::BeginPopupModal("##reset-camera-path", nullptr,
-                                   ImGuiWindowFlags_NoDecoration |
-                                       ImGuiWindowFlags_NoSavedSettings)) {
-            k::BeginRegion(ImGui::GetWindowPos(), 380);
-            k::At(17, 17);
-            k::Text("Reset camera path?", t::text_primary, k::Role::Title);
-            k::At(17, 47);
-            k::Text("Replace all camera views with the current view?");
-            k::At(17, 67);
-            k::Text("Lens and depth-of-field tracks will be kept.", t::text_muted);
-            const bool off = !live || s.playing || !s.camera_count || locked || !list_ok ||
-                             list.revision != d.confirm_revision;
-            k::At(17, 97);
-            if (k::Button("Reset here", 98, k::Btn::Primary, off) &&
-                d.send(EditorAction::ResetCameraPath))
-                ImGui::CloseCurrentPopup();
-            k::At(123, 97);
-            if (k::Button("Cancel##reset", 72) || ImGui::IsKeyPressed(ImGuiKey_Escape))
-                ImGui::CloseCurrentPopup();
-            k::EndRegion();
-            ImGui::EndPopup();
-        }
-        ImGui::PopStyleColor();
-        ImGui::PopStyleVar(2);
-    }
-    d.measuring = false;
 }
 }

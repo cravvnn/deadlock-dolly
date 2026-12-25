@@ -55,7 +55,9 @@ constexpr std::uint32_t kFlagMask = 0xFu;
 constexpr std::uint8_t kItemEmitting = 1u << 0;
 constexpr std::uint8_t kItemHidden = 1u << 1;
 constexpr std::uint8_t kItemSolo = 1u << 2;
-constexpr std::uint8_t kItemMask = 0x7u;
+constexpr std::uint8_t kItemAbilitySlotShift = 3u;
+constexpr std::uint8_t kItemAbilitySlotMask = 0x7u << kItemAbilitySlotShift;
+constexpr std::uint8_t kItemMask = 0x3Fu;
 
 enum Category : std::uint8_t { kAbilities = 0, kCombat = 1, kWorld = 2, kCategoryCount = 3 };
 
@@ -118,6 +120,10 @@ struct Item {
     }
     bool solo() const noexcept {
         return (flags & kItemSolo) != 0;
+    }
+    std::uint8_t ability_slot() const noexcept {
+        const std::uint8_t slot = (flags & kItemAbilitySlotMask) >> kItemAbilitySlotShift;
+        return slot <= 4u ? slot : 0u;
     }
 };
 
@@ -194,8 +200,10 @@ inline std::optional<Snapshot> decode(const Wire& wire) noexcept {
     std::uint32_t live = 0, hidden = 0, solos = 0;
     for (std::uint32_t i = 0; i < wire.count; ++i) {
         const WireItem& w = wire.items[i];
-        if (w.category >= kCategoryCount || (w.flags & ~kItemMask) != 0 || !terminated(w.path) ||
-            !terminated(w.name) || !terminated(w.owner) || w.path[0] == '\0')
+        if (w.category >= kCategoryCount || (w.flags & ~kItemMask) != 0 ||
+            ((w.flags & kItemAbilitySlotMask) >> kItemAbilitySlotShift) > 4u ||
+            !terminated(w.path) || !terminated(w.name) || !terminated(w.owner) ||
+            w.path[0] == '\0')
             return std::nullopt;
         Item& it = s.items[i];
         it.hash = std::uint64_t(w.hash_lo) | (std::uint64_t(w.hash_hi) << 32);
@@ -306,7 +314,9 @@ inline bool valid_hidden(double row, double on, double lo, double hi) noexcept {
     return std::isfinite(row) && row == std::floor(row) && row >= 0 && row < kMaxItems &&
            (on == 0.0 || on == 1.0) && valid_half(lo) && valid_half(hi) && join_hash(lo, hi) != 0;
 }
-inline bool valid_solo(double set, double lo, double hi) noexcept {
+inline bool valid_solo(double set, double lo, double hi, double blink = 0.0) noexcept {
+    if (blink != 0.0 && blink != 1.0)
+        return false;
     if (set == 0.0)
         return lo == 0.0 && hi == 0.0;
     return set == 1.0 && valid_half(lo) && valid_half(hi) && join_hash(lo, hi) != 0;

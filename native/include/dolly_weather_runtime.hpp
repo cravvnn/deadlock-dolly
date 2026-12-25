@@ -63,6 +63,10 @@ LensInputs lens_inputs(const float camera[3]) noexcept;
 bool ground_height_at(float x, float y, float ref_z, float& out_z) noexcept;
 
 std::uint32_t live_hero_origins(float (*out)[3], std::uint32_t max_count) noexcept;
+std::uint32_t live_hero_poses(float (*out_origins)[3], std::uint32_t* out_slots,
+                              std::uint32_t max_count) noexcept;
+void set_hero_pick_active(bool active) noexcept;
+bool hero_pick_active() noexcept;
 
 struct SurfaceProbeResult {
     bool valid = false;

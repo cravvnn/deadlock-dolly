@@ -91,6 +91,7 @@ bool store_matches(const TrackStore& t) {
 std::mutex gTrailsMutex;
 TrackStore gTracks;
 std::atomic<bool> gTracksOn{false};
+std::atomic<bool> gHeroPickActive{false};
 
 std::atomic<double> gReplayTime{-1.0};
 std::atomic<double> gTickInterval{1.0 / 64.0};
@@ -100,6 +101,7 @@ struct Heroes {
     double time = -1.0;
     uint32_t count = 0;
     float origin[env::kMaxFluidBodies][3]{};
+    uint32_t slot[env::kMaxFluidBodies]{};
 };
 std::mutex gHeroesMutex;
 Heroes gHeroes;
@@ -1216,6 +1218,7 @@ void publish_clock(double replay_time, double tick_interval, bool playing, bool 
             const float* o = heroes[i];
             if (std::isfinite(o[0]) && std::isfinite(o[1]) && std::isfinite(o[2]) &&
                 std::abs(o[0]) < 1e6f && std::abs(o[1]) < 1e6f && std::abs(o[2]) < 1e6f) {
+                next.slot[next.count] = slots ? slots[i] : 0u;
                 std::memcpy(next.origin[next.count++], o, sizeof(float) * 3);
             }
         }
@@ -1239,6 +1242,27 @@ std::uint32_t live_hero_origins(float (*out)[3], std::uint32_t max_count) noexce
     for (std::uint32_t i = 0; i < n; ++i)
         std::memcpy(out[i], gHeroes.origin[i], sizeof(float) * 3);
     return n;
+}
+
+std::uint32_t live_hero_poses(float (*out_origins)[3], std::uint32_t* out_slots,
+                              std::uint32_t max_count) noexcept {
+    if (!out_origins || !out_slots || max_count == 0)
+        return 0;
+    std::lock_guard<std::mutex> lock(gHeroesMutex);
+    const std::uint32_t n = (std::min)(gHeroes.count, max_count);
+    for (std::uint32_t i = 0; i < n; ++i) {
+        std::memcpy(out_origins[i], gHeroes.origin[i], sizeof(float) * 3);
+        out_slots[i] = gHeroes.slot[i];
+    }
+    return n;
+}
+
+void set_hero_pick_active(bool active) noexcept {
+    gHeroPickActive.store(active, std::memory_order_relaxed);
+}
+
+bool hero_pick_active() noexcept {
+    return gHeroPickActive.load(std::memory_order_relaxed);
 }
 
 LensInputs lens_inputs(const float camera[3]) noexcept {
@@ -2040,11 +2064,21 @@ bool wants_heroes() noexcept {
 
 void set_emitters(const env::DirectionalEmitter* emitters, uint32_t count) noexcept {
     try {
-        std::lock_guard<std::mutex> lock(gEmittersMutex);
-        const uint32_t n = emitters ? std::min<uint32_t>(count, env::kMaxFluidEmitters) : 0u;
-        if (n)
-            std::copy_n(emitters, n, gEmitters.begin());
-        gEmitterCount.store(n, std::memory_order_relaxed);
+        uint32_t n = 0;
+        {
+            std::lock_guard<std::mutex> lock(gEmittersMutex);
+            n = emitters ? std::min<uint32_t>(count, env::kMaxFluidEmitters) : 0u;
+            if (n)
+                std::copy_n(emitters, n, gEmitters.begin());
+            gEmitterCount.store(n, std::memory_order_relaxed);
+        }
+        if (n > 0) {
+            start_shader_prep();
+            const auto block = std::atomic_load(&gBlock);
+            const std::string map = block ? weather::map_name(*block) : std::string();
+            if (!map.empty())
+                start_map_grid_prep(map);
+        }
     } catch (...) {
         gEmitterCount.store(0, std::memory_order_relaxed);
     }
@@ -2060,11 +2094,21 @@ uint32_t emitter_count() noexcept {
 
 void set_fog_volumes(const fog::FogVolume* volumes, uint32_t count) noexcept {
     try {
-        std::lock_guard<std::mutex> lock(gFogVolumesMutex);
-        const uint32_t n = volumes ? std::min<uint32_t>(count, fog::kMaxFogVolumes) : 0u;
-        if (n)
-            std::copy_n(volumes, n, gFogVolumes.begin());
-        gFogVolumeCount.store(n, std::memory_order_relaxed);
+        uint32_t n = 0;
+        {
+            std::lock_guard<std::mutex> lock(gFogVolumesMutex);
+            n = volumes ? std::min<uint32_t>(count, fog::kMaxFogVolumes) : 0u;
+            if (n)
+                std::copy_n(volumes, n, gFogVolumes.begin());
+            gFogVolumeCount.store(n, std::memory_order_relaxed);
+        }
+        if (n > 0) {
+            start_shader_prep();
+            const auto block = std::atomic_load(&gBlock);
+            const std::string map = block ? weather::map_name(*block) : std::string();
+            if (!map.empty())
+                start_map_grid_prep(map);
+        }
     } catch (...) {
         gFogVolumeCount.store(0, std::memory_order_relaxed);
     }
@@ -2457,6 +2501,7 @@ void render(ID3D11Device* device, ID3D11DeviceContext* ctx, IDXGISwapChain* chai
             ctx->CopyResource(color_tex, target_res ? target_res.Get() : back_buffer.Get());
         };
         if (!draw_weather) {
+            bool env_drawn = false;
             if (draw_wet || plume_count || fog_vol_count) {
                 refresh_color_after_sky();
                 const bool exporting = !pip && recording && video::wants_fixed_step();
@@ -2471,11 +2516,15 @@ void render(ID3D11Device* device, ID3D11DeviceContext* ctx, IDXGISwapChain* chai
                 wet_render.wet_ground = draw_wet ? wet_amount : 0.0f;
                 wet_render.march_steps = pip ? 32 : (exporting ? 128 : 64);
                 double drift_time = std::max(0.0, time);
-                if (plume_count && time < 0.0)
+                const bool use_wall_clock =
+                    (plume_count > 0 || fog_vol_count > 0) && !recording &&
+                    (time <= 0.0 || !gPlaying.load(std::memory_order_relaxed));
+                if (use_wall_clock) {
                     drift_time = std::fmod(std::chrono::duration<double>(
                                                std::chrono::steady_clock::now().time_since_epoch())
                                                .count(),
                                            3600.0);
+                }
                 wet_render.sim_time = static_cast<float>(drift_time);
                 wet_render.hero_trails = !settings || settings->hero_tracks;
                 wet_render.hero_kickup = true;
@@ -2485,6 +2534,29 @@ void render(ID3D11Device* device, ID3D11DeviceContext* ctx, IDXGISwapChain* chai
                     plate == video::Plate::Unspecified || plate == video::Plate::Color;
                 // The Effects plates' black / white difference must not see the scene colour.
                 wet_render.allow_color_guided_edge = !effects_plate;
+                // Upload_map_grid starts with fluid_valid = false, so EnvRendererDX11::render
+                // would reject fluid.fluid_srv() == nullptr when Weather is OFF (Stage default).
+                // Step the fluid solver for placed plumes (zero ambient intensity, emitter-only
+                // advection) or clear it once for wet ground / fog volumes so fluid_srv() is live.
+                if (!pip) {
+                    env::WindFluidParams fp{};
+                    fp.wind_x = 0.0f;
+                    fp.wind_y = 0.0f;
+                    fp.gust_strength = 0.0f;
+                    fp.swirl_strength = 1.8f;
+                    fp.intensity = 0.0f;
+                    fp.carry_decay_seconds = 3.0f;
+                    fp.wind_relax_seconds = 1.1f;
+                    fp.jacobi_iterations = 12;
+                    fp.enable_hero_wakes = false;
+                    fp.enable_world_collision = true;
+                    if (plume_count > 0) {
+                        gpu.solver.step_replay_time(ctx, drift_time, fp, nullptr, 0, plumes.data(),
+                                                    plume_count, -1.0);
+                    } else if (!gpu.solver.fluid_srv()) {
+                        gpu.solver.reset_and_prewarm(ctx, drift_time, fp, nullptr, 0, 0, 0.0f);
+                    }
+                }
                 {
                     std::lock_guard<std::mutex> lock(gHeroesMutex);
                     if (time >= 0.0 && gHeroes.time == time) {
@@ -2502,9 +2574,9 @@ void render(ID3D11Device* device, ID3D11DeviceContext* ctx, IDXGISwapChain* chai
                     wet_render.trails_through = static_cast<float>(
                         std::floor(time / weather::trails::kStep) * weather::trails::kStep);
                 }
-                gpu.env.render(ctx, color_srv, depth_srv, target, camera,
-                               wet_render, gpu.solver, plume_count ? plumes.data() : nullptr,
-                               plume_count);
+                env_drawn = gpu.env.render(ctx, color_srv, depth_srv, target, camera,
+                                           wet_render, gpu.solver,
+                                           plume_count ? plumes.data() : nullptr, plume_count);
             }
             if (draw_atmo && atmo->fog_on()) {
                 atmosphere::FogParams fog;
@@ -2529,10 +2601,12 @@ void render(ID3D11Device* device, ID3D11DeviceContext* ctx, IDXGISwapChain* chai
                 profiler->end(ctx);
             char text[160];
             if (draw_wet)
-                std::snprintf(text, sizeof(text), "wet ground on: %.0f%%, output %ux%u",
-                              wet_amount * 100.0f, camera.width, camera.height);
-            else if (plume_count)
-                std::snprintf(text, sizeof(text), "plumes on: %u, output %ux%u", plume_count,
+                std::snprintf(text, sizeof(text), "wet ground %s: %.0f%%, output %ux%u",
+                              env_drawn ? "on" : "skipped", wet_amount * 100.0f, camera.width,
+                              camera.height);
+            else if (plume_count || fog_vol_count)
+                std::snprintf(text, sizeof(text), "plumes %s: %u plumes, %u fog, output %ux%u",
+                              env_drawn ? "on" : "skipped", plume_count, fog_vol_count,
                               camera.width, camera.height);
             else
                 std::snprintf(text, sizeof(text), "atmosphere on: sky %s, fog %.0f%%, output %ux%u",

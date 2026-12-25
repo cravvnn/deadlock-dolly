@@ -1676,6 +1676,13 @@ static void install_kara_preview_handlers(dolly::OverlayPanel& panel) {
             case dolly::kEditorAovFieldMultipart: snapshot.video_aov_multipart = (val != 0); break;
             case dolly::kEditorAovFieldNormalMode: snapshot.video_aov_normal_mode = std::min(val, 2u); break;
             case dolly::kEditorAovFieldCompression: snapshot.video_aov_compression = std::min(val, 2u); break;
+            case dolly::kEditorAovFieldCryptoHero: snapshot.video_aov_crypto_hero = (val != 0); break;
+            case dolly::kEditorAovFieldCryptoObject: snapshot.video_aov_crypto_object = (val != 0); break;
+            case dolly::kEditorAovFieldCryptoMaterial: snapshot.video_aov_crypto_material = (val != 0); break;
+            case dolly::kEditorAovFieldShutterProfile: snapshot.video_shutter_profile = val <= 2 ? val : 0; break;
+            case dolly::kEditorAovFieldShutterCentered: snapshot.video_shutter_centered = (val != 0); break;
+            case dolly::kEditorAovFieldShutterLinear: snapshot.video_shutter_linear = (val != 0); break;
+            case dolly::kEditorAovFieldOdtMode: snapshot.video_odt_mode = val <= 3 ? val : 0; break;
             default: break;
             }
             if (snapshot.video_aov_players_hdr || snapshot.video_aov_emission ||
@@ -2430,7 +2437,7 @@ static int kara_overlay_preview_window() {
             if (ImGui::IsKeyPressed(ImGuiKey_F5)) {
                 ImGui::LoadIniSettingsFromMemory(
                     "[DollyUI][RailLayout]\n"
-                    "ReplayLeft=0,1,2,3,5\n"
+                    "ReplayLeft=0,1,2,3,11,5\n"
                     "ReplayRight=12,14,4\n"
                     "StageLeft=6,10,11,8,7\n"
                     "StageRight=13,14,4\n");

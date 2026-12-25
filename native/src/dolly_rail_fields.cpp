@@ -627,8 +627,20 @@ Edit SliderLine(const char* label, float* v, float vmin, float vmax, const char*
     kit::BeginRow(18.0f, 10.0f);
     if (indent > 0.0f)
         kit::HGap(indent);
-    kit::Text(label, o.disabled ? theme::text_dim : theme::text_muted, kit::Role::Body, 18.0f,
-              labelW);
+    const char* labelEnd = ImGui::FindRenderedTextEnd(label);
+    const std::string_view visible(label, std::size_t(labelEnd - label));
+    const float measured = std::ceil(kit::TextWidth(label));
+    // Reserve at least 84 px slider track + 10 px gap + 54 px readout + 10 px label gap = 158 px.
+    const float maxLabelW = std::max(labelW, kit::Avail() - 158.0f);
+    const float effLabelW = std::clamp(std::max(labelW, measured), labelW, maxLabelW);
+    if (measured > effLabelW + 0.5f) {
+        const std::string fitted = kit::FitText(visible, effLabelW, kit::Role::Body, "...");
+        kit::Text(fitted.c_str(), o.disabled ? theme::text_dim : theme::text_muted, kit::Role::Body,
+                  18.0f, effLabelW);
+    } else {
+        kit::Text(label, o.disabled ? theme::text_dim : theme::text_muted, kit::Role::Body, 18.0f,
+                  effLabelW);
+    }
     ImGui::PushID(label);
     const ImGuiID id = ImGui::GetID("##slider");
     const float sliderW = std::max(72.0f, kit::Avail() - 64.0f);

@@ -1060,6 +1060,9 @@ EditorSnapshot editor_snapshot() noexcept {
         result.video_sfx_ref = (c->camera_export_flags & 4) != 0;
         result.video_clean_world_plate = (c->camera_export_flags & 8) != 0;
         result.video_layer_sky = (c->camera_export_flags & 16) != 0;
+        result.video_world_hide_shadows = (c->camera_export_flags & 32) != 0;
+        result.video_layer_npcs = (c->camera_export_flags & 64) != 0;
+        result.video_players_edge_aa = (c->camera_export_flags & 128) != 0;
         result.video_aov_beauty_hdr = (c->flags & (1u << 16)) != 0;
         result.video_aov_players_hdr = (c->flags & (1u << 17)) != 0;
         result.video_aov_emission = (c->flags & (1u << 18)) != 0;
@@ -1068,8 +1071,15 @@ EditorSnapshot editor_snapshot() noexcept {
         result.video_aov_multipart = (c->flags & (1u << 21)) != 0;
         result.video_aov_normal_mode = (c->flags >> 22) & 3u;
         result.video_aov_compression = (c->flags >> 24) & 3u;
+        result.video_aov_crypto_hero = (c->flags & (1u << 26)) != 0;
+        result.video_aov_crypto_object = (c->flags & (1u << 27)) != 0;
+        result.video_aov_crypto_material = (c->flags & (1u << 28)) != 0;
+        result.video_shutter_linear = (c->flags & (1u << 29)) != 0;
+        result.video_odt_mode = (c->flags >> 30) & 3u;
         result.video_shutter_samples = editor_shutter_samples(c->flags);
         result.video_shutter_angle = editor_shutter_angle(c->flags);
+        result.video_shutter_profile = editor_shutter_profile(c->flags);
+        result.video_shutter_centered = editor_shutter_centered(c->flags);
         const auto confetti = c->reserved;
         result.stage = (confetti & kEditorConfigStage) != 0 && gConnected.load();
         const auto confetti_height = confetti & 0xffffu;
@@ -1112,6 +1122,12 @@ EditorSnapshot editor_snapshot() noexcept {
         result.replay_show_hud = (follow->flags & 8) != 0;
         result.follow_custom_offsets = (follow->reserved & 1u) != 0;
         result.follow_hero_chase = (follow->reserved & 2u) != 0;
+        result.follow_steady_crouch = (follow->reserved & 8u) != 0;
+        result.hud_follows_camera_kind = (follow->reserved & 4u) != 0;
+        if (result.hud_follows_camera_kind || (follow->reserved & 0xFF0u) != 0) {
+            for (int k = 0; k < 4; ++k)
+                result.hud_presets[k] = static_cast<std::uint8_t>((follow->reserved >> (4 + k * 2)) & 3u);
+        }
         result.follow_distance = follow->distance;
         result.follow_shoulder = follow->shoulder;
         result.follow_height = follow->height;
@@ -1125,6 +1141,9 @@ EditorSnapshot editor_snapshot() noexcept {
         result.attach_hide = (attach->hide & 1) != 0;
         result.attach_auto_clearance = (attach->hide & 2) != 0;
         result.attach_lock_vertical_aim = (attach->hide & 8) != 0;
+        result.attach_dead_eyes_hold = (attach->hide & 16) != 0;
+        result.attach_dead_eyes_ragdoll = (attach->hide & 32) != 0;
+        result.attach_free_aim = (attach->hide & 64) != 0;
         result.attach_point = attach->point;
         std::memcpy(result.attach_bone, attach->bone_name, 64);
         result.attach_target_index = attach->target_index;
@@ -1564,6 +1583,44 @@ std::shared_ptr<const fx_filter::Snapshot> editor_fx_filter_snapshot() noexcept 
 void editor_set_fx_filter_snapshot_for_test(
     std::shared_ptr<const fx_filter::Snapshot> snapshot) noexcept {
     std::atomic_store(&gFxFilterSnapshot, std::move(snapshot));
+}
+namespace {
+std::mutex gFxHoverBlinkMutex;
+std::atomic<std::uint64_t> gFxHoverBlinkHash{0};
+std::atomic<ULONGLONG> gFxHoverBlinkStartMs{0};
+char gFxHoverBlinkPath[fx_filter::kPathBytes]{};
+}
+void editor_set_fx_hover_blink(std::uint64_t hash, const char* path) noexcept {
+    const std::uint64_t prev = gFxHoverBlinkHash.load(std::memory_order_acquire);
+    if (hash == 0 || !path || !path[0]) {
+        if (prev != 0) {
+            std::lock_guard<std::mutex> lock(gFxHoverBlinkMutex);
+            gFxHoverBlinkPath[0] = '\0';
+            gFxHoverBlinkHash.store(0, std::memory_order_release);
+        }
+        return;
+    }
+    if (prev == hash)
+        return;
+    std::lock_guard<std::mutex> lock(gFxHoverBlinkMutex);
+    fx_filter::copy_text(gFxHoverBlinkPath, path);
+    gFxHoverBlinkStartMs.store(GetTickCount64(), std::memory_order_relaxed);
+    gFxHoverBlinkHash.store(hash, std::memory_order_release);
+}
+bool editor_fx_hover_blink_active() noexcept {
+    return gFxHoverBlinkHash.load(std::memory_order_acquire) != 0;
+}
+bool editor_game_menu_open() noexcept {
+    return gGameMenu.load(std::memory_order_acquire);
+}
+bool editor_fx_hover_suppressed(const char* path) noexcept {
+    if (!path || !path[0] || gFxHoverBlinkHash.load(std::memory_order_acquire) == 0)
+        return false;
+    const ULONGLONG elapsed = GetTickCount64() - gFxHoverBlinkStartMs.load(std::memory_order_relaxed);
+    if (((elapsed / 180ULL) & 1ULL) != 0ULL)
+        return false;
+    std::lock_guard<std::mutex> lock(gFxHoverBlinkMutex);
+    return gFxHoverBlinkPath[0] != '\0' && fx_filter::same_path(gFxHoverBlinkPath, path);
 }
 std::shared_ptr<const demo_workspace_wire::Snapshot> editor_demo_workspace_snapshot() noexcept {
     auto snapshot = std::atomic_load(&gDemoWorkspaceSnapshot);
@@ -2474,8 +2531,9 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
         if ((*pose_override)[2] == -1) {
             const double mode = (*pose_override)[3];
             const double custom = (*pose_override)[4];
+            const double steady = (*pose_override)[5];
             if ((mode != 2 && mode != 3) || (custom != 0 && custom != 1) ||
-                (*pose_override)[5] != 0 || (*pose_override)[6] != 0)
+                (steady != 0 && steady != 1) || (*pose_override)[6] != 0)
                 return false;
         } else {
             EditorRoster roster{};
@@ -2596,6 +2654,39 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
         return false;
     if (action == EditorAction::SetVideoAov && (pose_override || !editor_aov_action_valid(value)))
         return false;
+    if (action == EditorAction::SetPostFxOptics) {
+        if (!pose_override || !std::isfinite(value) || value != std::floor(value) || value < 0.0 ||
+            value > 4.0)
+            return false;
+        for (int i = 0; i < 4; ++i)
+            if (!std::isfinite((*pose_override)[i]))
+                return false;
+    }
+    if (action == EditorAction::SetHudPreset) {
+        if (pose_override || !std::isfinite(value) || value != std::floor(value) || value < 0.0)
+            return false;
+        const auto code = static_cast<std::uint32_t>(value);
+        const bool is_toggle = (code == 256u || code == 257u);
+        const bool is_preset = ((code / 16u) < 4u && (code % 16u) < 4u);
+        if (!is_toggle && !is_preset)
+            return false;
+    }
+    if (action == EditorAction::SetAttachDeadEyes) {
+        if (!pose_override || !std::isfinite(value) || value != std::floor(value) || value < 0.0 ||
+            value > 2.0)
+            return false;
+        const double v = (*pose_override)[0];
+        const double max_v = value == 0.0 ? 2.0 : 1.0;
+        if (!std::isfinite(v) || v != std::floor(v) || v < 0.0 || v > max_v)
+            return false;
+    }
+    if (action == EditorAction::ViewportPickCommit) {
+        if (!pose_override || !std::isfinite(value) || value != std::floor(value) || value < 1.0)
+            return false;
+        for (int i = 0; i < 7; ++i)
+            if (!std::isfinite((*pose_override)[i]))
+                return false;
+    }
     if (action == EditorAction::SetDebugView &&
         (!state.ready || !state.debug_view_available || state.busy || state.playing ||
          state.blender_exporting ||
@@ -2630,7 +2721,8 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
                                                     (*pose_override)[2])))
         return false;
     if (action == EditorAction::SetFxSolo &&
-        (pose_override ? !fx_filter::valid_solo(value, (*pose_override)[0], (*pose_override)[1])
+        (pose_override ? !fx_filter::valid_solo(value, (*pose_override)[0], (*pose_override)[1],
+                                                (*pose_override)[2])
                        : value != 0))
         return false;
     if (action == EditorAction::SetFxHideAll && (pose_override || !fx_filter::valid_hide_all(value)))
@@ -3217,7 +3309,8 @@ void editor_worker_tick(unsigned char* memory, bool connected) noexcept {
                          [](const EditorFollowConfig& follow) {
                              return std::memcmp(follow.magic, "DLYFOLL1", 8) == 0 &&
                                     follow.abi == 1 && !(follow.flags & ~15u) &&
-                                    !(follow.reserved & ~3u) && std::isfinite(follow.distance) &&
+                                    !(follow.reserved & ~0x0FFFu) &&
+                                    std::isfinite(follow.distance) &&
                                     follow.distance >= 0 && follow.distance <= 400 &&
                                     std::isfinite(follow.shoulder) &&
                                     std::abs(follow.shoulder) <= 150 &&
@@ -3805,12 +3898,14 @@ void editor_worker_tick(unsigned char* memory, bool connected) noexcept {
             bool valid =
                 std::memcmp(attach.magic, "DLYATTC1", 8) == 0 &&
                 (attach.abi == 2 || attach.abi == 3 || attach.abi == 4 || attach.abi == 5 ||
-                 attach.abi == 6) &&
-                attach.flags <= (attach.abi >= 4 ? 15u : 7u) && attach.reserved == 0 &&
+                 attach.abi == 6 || attach.abi == 7) &&
+                attach.flags <= (attach.abi >= 4 ? 15u : 7u) &&
+                (attach.reserved == 0 ||
+                 (attach.abi >= 7 && attach.reserved >= 8 && attach.reserved <= 0x8000)) &&
                 (!(attach.flags & 8) || (attach.flags & 3) == 3) &&
                 (attach.reserved2 == 0 || (attach.abi >= 3 && attach.reserved2 <= 10000)) &&
                 attach.point <= 2 &&
-                attach.hide <= (attach.abi >= 6 ? 15u : attach.abi == 5 ? 3u : 1u) &&
+                attach.hide <= (attach.abi >= 7 ? 127u : attach.abi == 6 ? 15u : attach.abi == 5 ? 3u : 1u) &&
                 (attach.point == 2 ? attach.bone_hash != 0 : attach.bone_hash == 0);
             for (std::uint32_t offset : attach.offsets)
                 valid = valid && offset >= 8 && offset <= 0x8000;
@@ -3874,7 +3969,7 @@ void editor_worker_tick(unsigned char* memory, bool connected) noexcept {
                  c.video_fps == 300 || c.video_fps == 600) &&
                 (c.video_bitrate_mbps == 0 || c.video_bitrate_mbps == 10 ||
                  c.video_bitrate_mbps == 20 || c.video_bitrate_mbps == 40) &&
-                c.video_encoder <= 10 && (c.scene_appearance_flags & ~127u) == 0 && (c.camera_export_flags & ~31u) == 0 && c.video_speed >= 0 &&
+                c.video_encoder <= 10 && (c.scene_appearance_flags & ~127u) == 0 && c.video_speed >= 0 &&
                 c.video_speed <= 4 && std::memchr(c.shot_name, 0, sizeof(c.shot_name)) &&
                 std::memchr(c.message, 0, sizeof(c.message));
             for (auto& b : c.bindings)
@@ -4001,6 +4096,7 @@ void editor_worker_tick(unsigned char* memory, bool connected) noexcept {
             gCollabSequence = 0;
             std::atomic_store(&gFxFilterSnapshot, std::shared_ptr<const fx_filter::Snapshot>{});
             gFxFilterSequence = 0;
+            editor_set_fx_hover_blink(0, nullptr);
             std::atomic_store(&gDemoWorkspaceSnapshot,
                               std::shared_ptr<const demo_workspace_wire::Snapshot>{});
             gDemoWorkspaceSequence = 0;

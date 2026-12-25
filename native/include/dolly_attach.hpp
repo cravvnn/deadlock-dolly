@@ -44,9 +44,20 @@ struct AttachTarget {
     std::uint64_t model = 0;
 };
 
+inline constexpr std::uint32_t kAttachEnabled = 1u << 0;
+inline constexpr std::uint32_t kAttachHideBody = 1u << 1;
+inline constexpr std::uint32_t kAttachAutoClearance = 1u << 2;
+inline constexpr std::uint32_t kAttachRigid = 1u << 3;
+inline constexpr std::uint32_t kAttachLockVerticalAim = 1u << 4;
+inline constexpr std::uint32_t kAttachDeadEyesHold = 1u << 5;
+inline constexpr std::uint32_t kAttachDeadEyesRagdoll = 1u << 6;
+inline constexpr std::uint32_t kAttachFreeAim = 1u << 7;
+inline constexpr std::uint32_t kAttachDeadEyesMask = kAttachDeadEyesHold | kAttachDeadEyesRagdoll;
+inline constexpr double kAttachRespawnTeleportUnits = 300.0;
+
 struct AttachSegment {
     double begin = 0, end = 0;
-    std::uint32_t flags = 0;   // 1 enabled, 2 hide, 4 clearance, 8 rigid, 16 vertical aim lock.
+    std::uint32_t flags = 0;   // bits 0..4 legacy, bit 5 dead-eyes hold, bit 6 ragdoll, bit 7 free-aim.
     AttachPoint point = AttachPoint::eyes;
     AttachTarget target;
     std::array<double, 6> offset{};
@@ -142,14 +153,34 @@ private:
     bool primed_ = false;
 };
 
+struct AttachDeadEyesState {
+    bool latched = false;
+    bool ragdoll_settled = false;
+    AttachSample last_valid{};
+    double latch_time = 0.0;
+    double damp_pitch = 0.0;
+    double damp_roll = 0.0;
+    std::uint32_t last_handle = 0;
+
+    void reset() noexcept { *this = AttachDeadEyesState{}; }
+
+    // Update dead-eyes death latch / ragdoll follow state. Returns true when
+    // `sample` holds a valid resolved sample (either live or latched/damped).
+    // `life_state` is 0 when alive/unknown, 1 LIFE_DYING, 2 LIFE_DEAD.
+    bool apply(const AttachSegment& segment, bool sample_ok, std::uint8_t life_state, double dt,
+               AttachSample& sample) noexcept;
+};
+
 struct AttachSampleFilters {
     PausedAttachSample<AttachSample> paused;
     AttachAnchorFilter anchor;
     AttachAimFilter aim;
+    AttachDeadEyesState dead_eyes;
     void reset() noexcept {
         paused.reset();
         anchor.reset();
         aim.reset();
+        dead_eyes.reset();
     }
     void apply(AttachSample& sample, bool replay_paused, int tick, double replay_time,
                double tick_interval) noexcept {

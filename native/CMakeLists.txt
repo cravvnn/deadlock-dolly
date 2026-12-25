@@ -15,7 +15,7 @@ endif()
 
 add_library(dolly_path STATIC src/dolly_path.cpp src/dolly_effects.cpp src/dolly_attach.cpp
     src/dolly_visualization.cpp src/dolly_bone_picker.cpp src/dolly_hero_portrait.cpp
-    src/dolly_object_picker.cpp src/dolly_cinema.cpp)
+    src/dolly_object_picker.cpp src/dolly_viewport_pick.cpp src/dolly_cinema.cpp)
 target_include_directories(dolly_path PUBLIC include)
 if(WIN32)
     target_link_libraries(dolly_path PUBLIC windowscodecs ole32)
@@ -292,8 +292,9 @@ if(WIN32)
     target_include_directories(minhook PUBLIC vendor/minhook/include)
 
     add_library(dolly_depth_scene STATIC src/dolly_depth_scene_win.cpp src/dolly_depth_hooks_win.cpp
-        src/dolly_hdr_tap_win.cpp src/dolly_render_class_win.cpp src/dolly_player_capture.cpp)
-    target_link_libraries(dolly_depth_scene PUBLIC dolly_depth_readback dolly_exr_writer minhook dxguid)
+        src/dolly_hdr_tap_win.cpp src/dolly_crypto_dx11.cpp src/dolly_render_class_win.cpp
+        src/dolly_player_capture.cpp)
+    target_link_libraries(dolly_depth_scene PUBLIC dolly_depth_readback dolly_exr_writer minhook dxguid d3dcompiler)
 
     # DX11 half of the Scene sandbox catalog: lazy WIC-decoded 96x96 PNGs in a
     # bounded LRU cache, released with the overlay device.
@@ -304,7 +305,7 @@ if(WIN32)
         target_compile_options(dolly_sandbox_catalog_dx11 PRIVATE /W4 /EHsc /permissive-)
     endif()
     if(BUILD_TESTING)
-        add_executable(player_draw_slots_tests tests/player_draw_slots_tests.cpp)
+        add_executable(player_draw_slots_tests tests/player_draw_slots_tests.cpp src/dolly_crypto_dx11.cpp)
         target_include_directories(player_draw_slots_tests PRIVATE include)
         target_link_libraries(player_draw_slots_tests PRIVATE minhook d3d11 d3dcompiler dxguid)
         add_test(NAME native_player_draw_slots_tests COMMAND player_draw_slots_tests)
@@ -320,6 +321,13 @@ if(WIN32)
         endif()
         add_test(NAME native_hdr_tap_warp_tests COMMAND hdr_tap_warp_tests)
         set_tests_properties(native_hdr_tap_warp_tests PROPERTIES TIMEOUT 30)
+        add_executable(cryptomatte_warp_tests tests/cryptomatte_warp_tests.cpp)
+        target_link_libraries(cryptomatte_warp_tests PRIVATE dolly_depth_scene d3dcompiler)
+        if(MSVC)
+            target_compile_options(cryptomatte_warp_tests PRIVATE /W4 /EHsc /permissive-)
+        endif()
+        add_test(NAME native_cryptomatte_warp_tests COMMAND cryptomatte_warp_tests)
+        set_tests_properties(native_cryptomatte_warp_tests PROPERTIES TIMEOUT 30)
     endif()
 
     # Pinned, unmodified Dear ImGui core and official backends. No game assets,
@@ -355,7 +363,7 @@ if(WIN32)
     target_compile_definitions(dolly_overlay PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX
         IMGUI_IMPL_WIN32_DISABLE_GAMEPAD)
     target_link_libraries(dolly_overlay PUBLIC dolly_path dolly_depth_scene minhook d3d11 dxgi d3dcompiler dwmapi gdi32 mfuuid ole32 shell32 bcrypt
-        dolly_env_dx11 dolly_weather dolly_atmosphere_dx11 dolly_lens_rain_dx11 dolly_post_fx_dx11 dolly_shutter_dx11 dolly_camera_pip_dx11 dolly_sandbox_catalog dolly_sandbox_catalog_dx11 dolly_scene_sandbox)
+        dolly_env_dx11 dolly_weather dolly_atmosphere_dx11 dolly_lens_rain_dx11 dolly_post_fx_dx11 dolly_shutter_dx11 dolly_linear_accum_dx11 dolly_optical_dof_dx11 dolly_camera_pip_dx11 dolly_sandbox_catalog dolly_sandbox_catalog_dx11 dolly_scene_sandbox)
 
     add_library(DollyNative SHARED src/bridge_win.cpp src/dolly_editor_win.cpp
         src/dolly_confetti.cpp
@@ -992,6 +1000,32 @@ if(WIN32)
         endif()
         add_test(NAME native_post_fx_tests COMMAND post_fx_tests)
         set_tests_properties(native_post_fx_tests PROPERTIES TIMEOUT 120)
+
+        add_executable(post_fx_lens_warp_tests tests/post_fx_lens_warp_tests.cpp)
+        target_link_libraries(post_fx_lens_warp_tests PRIVATE dolly_post_fx_dx11)
+        if(MSVC)
+            target_compile_options(post_fx_lens_warp_tests PRIVATE /W4 /EHsc /permissive-)
+        endif()
+        add_test(NAME native_post_fx_lens_warp_tests COMMAND post_fx_lens_warp_tests)
+        set_tests_properties(native_post_fx_lens_warp_tests PROPERTIES TIMEOUT 60)
+
+        add_executable(dead_eyes_attach_tests tests/dead_eyes_attach_tests.cpp src/dolly_attach.cpp)
+        target_include_directories(dead_eyes_attach_tests PRIVATE include src)
+        target_link_libraries(dead_eyes_attach_tests PRIVATE dolly_path)
+        if(MSVC)
+            target_compile_options(dead_eyes_attach_tests PRIVATE /W4 /EHsc /permissive-)
+        endif()
+        add_test(NAME native_dead_eyes_attach_tests COMMAND dead_eyes_attach_tests)
+        set_tests_properties(native_dead_eyes_attach_tests PROPERTIES TIMEOUT 30)
+
+        add_executable(viewport_pick_tests tests/viewport_pick_tests.cpp)
+        target_include_directories(viewport_pick_tests PRIVATE include src)
+        target_link_libraries(viewport_pick_tests PRIVATE dolly_path)
+        if(MSVC)
+            target_compile_options(viewport_pick_tests PRIVATE /W4 /EHsc /permissive-)
+        endif()
+        add_test(NAME native_viewport_pick_tests COMMAND viewport_pick_tests)
+        set_tests_properties(native_viewport_pick_tests PROPERTIES TIMEOUT 30)
     endif()
 
     # Motion-blur sub-frame accumulation (B-18); the test runs the real shaders on WARP.
@@ -1010,6 +1044,42 @@ if(WIN32)
         endif()
         add_test(NAME native_motion_blur_tests COMMAND motion_blur_tests)
         set_tests_properties(native_motion_blur_tests PROPERTIES TIMEOUT 120)
+    endif()
+
+    # Scene-linear RGBA32F GPU shutter accumulator + ODT (W3-1).
+    add_library(dolly_linear_accum_dx11 STATIC src/dolly_linear_accum_dx11.cpp)
+    target_include_directories(dolly_linear_accum_dx11 PUBLIC include src)
+    target_link_libraries(dolly_linear_accum_dx11 PUBLIC d3d11 d3dcompiler dolly_depth_scene)
+    if(MSVC)
+        target_compile_options(dolly_linear_accum_dx11 PRIVATE /W4 /EHsc /permissive-)
+    endif()
+    if(BUILD_TESTING)
+        add_executable(linear_accum_warp_tests tests/linear_accum_warp_tests.cpp)
+        target_link_libraries(linear_accum_warp_tests PRIVATE dolly_linear_accum_dx11 dolly_shutter_dx11 dolly_post_fx_dx11)
+        target_compile_definitions(linear_accum_warp_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+        if(MSVC)
+            target_compile_options(linear_accum_warp_tests PRIVATE /W4 /EHsc /permissive-)
+        endif()
+        add_test(NAME native_linear_accum_warp_tests COMMAND linear_accum_warp_tests)
+        set_tests_properties(native_linear_accum_warp_tests PROPERTIES TIMEOUT 60)
+    endif()
+
+    # Unified Pre-Tonemap 5-Stage "True Lens Fill" Optical DOF (W3-2).
+    add_library(dolly_optical_dof_dx11 STATIC src/dolly_optical_dof_dx11.cpp)
+    target_include_directories(dolly_optical_dof_dx11 PUBLIC include src)
+    target_link_libraries(dolly_optical_dof_dx11 PUBLIC d3d11 d3dcompiler)
+    if(MSVC)
+        target_compile_options(dolly_optical_dof_dx11 PRIVATE /W4 /EHsc /permissive-)
+    endif()
+    if(BUILD_TESTING)
+        add_executable(optical_dof_warp_tests tests/optical_dof_warp_tests.cpp)
+        target_link_libraries(optical_dof_warp_tests PRIVATE dolly_optical_dof_dx11)
+        target_compile_definitions(optical_dof_warp_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+        if(MSVC)
+            target_compile_options(optical_dof_warp_tests PRIVATE /W4 /EHsc /permissive-)
+        endif()
+        add_test(NAME native_optical_dof_warp_tests COMMAND optical_dof_warp_tests)
+        set_tests_properties(native_optical_dof_warp_tests PROPERTIES TIMEOUT 60)
     endif()
 
     # Camera-preview PiP (B-16): the frozen-frame copy, restore and downsample

@@ -23,6 +23,7 @@
 // (2,273,536 .. 2,273,688), well before the Collab page at 2,277,376, so the
 // mapping size does not change.
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -234,6 +235,149 @@ inline bool valid_warp_mode(double value) noexcept {
 inline bool valid_preset(double value) noexcept {
     return std::isfinite(value) && value == std::floor(value) && value >= 0 &&
            value < kPresetSlots;
+}
+
+// DLYPFX03: additive Post-FX Optics block (Moustache Brown-Conrady k1/k2 warp,
+// glass-edge lateral CA / corner softness / barrel rim / chromatic ring, and
+// high-res still warp toggle). Placed in the unused tail of the DLYCON01 page
+// (2,314,240 + 13,088 = 2,327,328 .. 2,327,456) so kMappingBytes does not grow.
+// Mirrored by dolly/post_fx.py (OPTICS_WIRE, OPTICS_WIRE_OFFSET).
+constexpr char kOpticsMagic[8] = {'D', 'L', 'Y', 'P', 'F', 'X', '0', '3'};
+constexpr std::uint32_t kOpticsAbi = 1;
+constexpr std::size_t kOpticsOffset = dolly::kEditorStageConstraintsOffset + 13088;
+
+constexpr std::uint32_t kOpticsFlagMoustache = 1u << 0;
+constexpr std::uint32_t kOpticsFlagGlassEdge = 1u << 1;
+constexpr std::uint32_t kOpticsFlagStillWarp = 1u << 2;
+constexpr std::uint32_t kOpticsFlagMask = 0x7u;
+
+constexpr float kOpticsK1Min = -0.35f, kOpticsK1Max = 0.35f;
+constexpr float kOpticsK2Min = -0.25f, kOpticsK2Max = 0.25f;
+
+#pragma pack(push, 1)
+struct OpticsWire {
+    char magic[8];
+    std::uint32_t sequence;
+    std::uint32_t abi;
+    std::uint32_t flags;
+    std::uint32_t reserved;
+    float k1;
+    float k2;
+    float edge_ca;
+    float edge_softness;
+    float glass_rim;
+    float barrel_ring;
+    float pad[20];
+};
+#pragma pack(pop)
+static_assert(sizeof(OpticsWire) == 128, "Python <8s4I26f DLYPFX03 layout must match");
+static_assert(offsetof(OpticsWire, sequence) == 8, "Seqlocked DLYPFX03 layout");
+static_assert(kOpticsOffset == 2327328, "DLYPFX03 offset matches dolly/post_fx.py");
+static_assert(kOpticsOffset + sizeof(OpticsWire) <= dolly::kMappingBytes,
+              "DLYPFX03 fits DLYCON01 tail");
+
+struct OpticsSettings {
+    std::uint32_t flags = kOpticsFlagStillWarp;
+    float k1 = 0.0f;
+    float k2 = 0.0f;
+    float edge_ca = 0.0f;
+    float edge_softness = 0.0f;
+    float glass_rim = 0.0f;
+    float barrel_ring = 0.0f;
+
+    bool moustache() const noexcept { return (flags & kOpticsFlagMoustache) != 0; }
+    bool glass_edge() const noexcept { return (flags & kOpticsFlagGlassEdge) != 0; }
+    bool still_warp() const noexcept { return (flags & kOpticsFlagStillWarp) != 0; }
+    bool moustache_active() const noexcept {
+        return moustache() && (std::fabs(k1) > 1e-5f || std::fabs(k2) > 1e-5f);
+    }
+    bool glass_active() const noexcept {
+        return glass_edge() &&
+               (edge_ca > 1e-5f || edge_softness > 1e-5f || glass_rim > 1e-5f ||
+                barrel_ring > 1e-5f);
+    }
+    bool any_active() const noexcept { return moustache_active() || glass_active(); }
+};
+
+inline float clamp_f(float v, float lo, float hi) noexcept {
+    return v < lo ? lo : (v > hi ? hi : v);
+}
+
+inline std::optional<OpticsSettings> decode_optics(const OpticsWire& w) noexcept {
+    if (std::memcmp(w.magic, kOpticsMagic, sizeof(w.magic)) != 0 || w.abi != kOpticsAbi ||
+        (w.flags & ~kOpticsFlagMask) != 0 || w.reserved != 0)
+        return std::nullopt;
+    const float fields[6] = {w.k1, w.k2, w.edge_ca, w.edge_softness, w.glass_rim, w.barrel_ring};
+    for (float v : fields)
+        if (!std::isfinite(v))
+            return std::nullopt;
+    for (float p : w.pad)
+        if (p != 0.0f)
+            return std::nullopt;
+    OpticsSettings s;
+    s.flags = w.flags;
+    s.k1 = clamp_f(w.k1, kOpticsK1Min, kOpticsK1Max);
+    s.k2 = clamp_f(w.k2, kOpticsK2Min, kOpticsK2Max);
+    s.edge_ca = clamp_f(w.edge_ca, 0.0f, 1.0f);
+    s.edge_softness = clamp_f(w.edge_softness, 0.0f, 1.0f);
+    s.glass_rim = clamp_f(w.glass_rim, 0.0f, 1.0f);
+    s.barrel_ring = clamp_f(w.barrel_ring, 0.0f, 1.0f);
+    return s;
+}
+
+inline OpticsWire encode_optics(const OpticsSettings& s, std::uint32_t sequence = 0) noexcept {
+    OpticsWire w{};
+    std::memcpy(w.magic, kOpticsMagic, sizeof(w.magic));
+    w.sequence = sequence;
+    w.abi = kOpticsAbi;
+    w.flags = s.flags & kOpticsFlagMask;
+    w.k1 = std::isfinite(s.k1) ? clamp_f(s.k1, kOpticsK1Min, kOpticsK1Max) : 0.0f;
+    w.k2 = std::isfinite(s.k2) ? clamp_f(s.k2, kOpticsK2Min, kOpticsK2Max) : 0.0f;
+    w.edge_ca = std::isfinite(s.edge_ca) ? clamp_f(s.edge_ca, 0.0f, 1.0f) : 0.0f;
+    w.edge_softness = std::isfinite(s.edge_softness) ? clamp_f(s.edge_softness, 0.0f, 1.0f) : 0.0f;
+    w.glass_rim = std::isfinite(s.glass_rim) ? clamp_f(s.glass_rim, 0.0f, 1.0f) : 0.0f;
+    w.barrel_ring = std::isfinite(s.barrel_ring) ? clamp_f(s.barrel_ring, 0.0f, 1.0f) : 0.0f;
+    return w;
+}
+
+// Analytic zero-black-border zoom scale for Brown-Conrady moustache distortion:
+// source_p = (p * z) * max(0.25, 1 + k1*r2 + k2*r2^2) where r2 = |p*z*(aspect,1)|^2 / (aspect^2+1).
+// Finds largest z in [0.35, 1.0] so all boundary samples stay within [-1, 1]^2.
+inline float compute_moustache_auto_zoom(float k1, float k2, float aspect, bool auto_zoom) noexcept {
+    if (!auto_zoom || !std::isfinite(aspect) || aspect < 0.25f)
+        return 1.0f;
+    const float inv_r2_max = 1.0f / (aspect * aspect + 1.0f);
+    auto max_extent = [&](float z) noexcept -> float {
+        float m = 0.0f;
+        // Check top/bottom edges (|py|=1, px in [0..1]) and left/right edges (|px|=1, py in [0..1]).
+        for (int i = 0; i <= 16; ++i) {
+            const float t = float(i) / 16.0f;
+            {
+                const float px = t * z, py = z;
+                const float r2 = (px * px * aspect * aspect + py * py) * inv_r2_max;
+                const float s = (std::max)(0.25f, 1.0f + k1 * r2 + k2 * r2 * r2);
+                m = (std::max)(m, (std::max)(px * s, py * s));
+            }
+            {
+                const float px = z, py = t * z;
+                const float r2 = (px * px * aspect * aspect + py * py) * inv_r2_max;
+                const float s = (std::max)(0.25f, 1.0f + k1 * r2 + k2 * r2 * r2);
+                m = (std::max)(m, (std::max)(px * s, py * s));
+            }
+        }
+        return m;
+    };
+    if (max_extent(1.0f) <= 1.0f)
+        return 1.0f;
+    float lo = 0.35f, hi = 1.0f;
+    for (int iter = 0; iter < 18; ++iter) {
+        const float mid = 0.5f * (lo + hi);
+        if (max_extent(mid) <= 1.0f)
+            lo = mid;
+        else
+            hi = mid;
+    }
+    return lo;
 }
 
 }
