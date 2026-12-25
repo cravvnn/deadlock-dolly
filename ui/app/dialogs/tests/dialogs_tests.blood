@@ -1,0 +1,71 @@
+namespace dolly_ui.app.dialogs
+
+test "error dialog and question dialog formatting match Python parity" {
+    assert format_error_details("Launch failed", "Missing game", "1.9.0") == "Deadlock Dolly 1.9.0 | Launch failed\nMissing game"
+    assert format_error_details("", "", "1.9.0") == "Deadlock Dolly 1.9.0"
+
+    let err = ErrorDialogState.new("Oops", "Detail", "1.9.0")
+    assert err.copy_label() == COPY_LABEL && err.is_open
+    err.mark_copied()
+    assert err.copy_label() == COPIED_LABEL
+    err.reset_copy()
+    assert err.copy_label() == COPY_LABEL
+    err.dismiss()
+    assert !err.is_open
+
+    assert body_padding(1.0, 20, 16) == DialogPadding { left: 19, top: 20, right: 19, bottom: 16 }
+    let three = ThreeChoiceDialogState {
+        title: "Unsaved", message: "Save?", first_label: "Save", second_label: "Discard", third_label: "Cancel",
+        focused_index: 1,
+    }
+    assert three.activate_focused() == .Second
+    assert three.cancel() == .Cancelled
+}
+
+test "seasonal map and match fetch dialog state machines validate and format sizes" {
+    assert format_seasonal_size(0) == "0 MB"
+    assert format_seasonal_size(52428800) == "50 MB"
+    assert format_seasonal_size(1610612736) == "1.50 GB"
+    assert format_fetch_mb(15728640) == "15.0 MB"
+
+    assert parse_match_id(" 123456 ") == .Ok(123456)
+    assert parse_match_id("").is_err()
+    assert parse_match_id("12ab").is_err()
+    assert parse_match_id("0").is_err()
+
+    let fetch = MatchFetchDialogState { match_id_input: "42000" }
+    assert fetch.start() == .Ok(42000) && fetch.is_busy()
+    assert fetch.start().is_err()
+    fetch.update_progress(15728640, .Some(31457280))
+    if fetch.phase is .Fetching { status_text, progress_pct, .. } {
+        assert status_text == "Downloading match 42000... 15.0 MB / 30.0 MB"
+        assert progress_pct == .Some(50.0)
+    } else {
+        assert false
+    }
+    fetch.cancel()
+    assert fetch.is_cancelled && !fetch.is_open
+
+    let seasonal = SeasonalMapDialogState { phase: .IdleReady(1610612736) }
+    assert seasonal.title_text() == "Pre-winter maps saved locally"
+    assert !seasonal.is_busy()
+    seasonal.close()
+    assert seasonal.is_cancelled && !seasonal.is_open
+}
+
+test "graphics profiles view and screenshot card guards work" {
+    let view = GraphicsProfilesView {}
+    assert view.require_named_selection().is_err()
+    view.refresh(["High", "Low"], "High")
+    assert view.status_text == "2 local profile(s). Selection applies to the next launch."
+    assert view.require_named_selection() == .Ok("High")
+    view.refresh(["High"], "Removed")
+    assert view.selected_name == CURRENT_PROFILE
+
+    assert screenshot_size_text(.None) == "Game render size: launch a replay to see it."
+    assert screenshot_size_text(.Some((2560, 1440))) == "Game render size: 2560 x 1440. Stills are saved at this size."
+    assert ScreenshotCardState { is_picking_bone: true, is_ready: true }.can_take_screenshot().is_err()
+    assert ScreenshotCardState { is_busy: true, is_ready: true }.can_take_screenshot().is_err()
+    assert ScreenshotCardState { has_ffmpeg: false, is_ready: true }.can_take_screenshot().is_err()
+    assert ScreenshotCardState { is_ready: true }.can_take_screenshot().is_ok()
+}

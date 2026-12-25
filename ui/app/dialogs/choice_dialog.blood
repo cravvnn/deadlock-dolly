@@ -1,0 +1,97 @@
+namespace dolly_ui.app.dialogs
+
+/// SIDE is the horizontal dialog margin in design pixels matching question_dialog.py.
+pub const SIDE: i64 = 24
+
+/// BODY_PADX is the inner label horizontal padding in design pixels.
+pub const BODY_PADX: i64 = 5
+
+/// ICON is the dialog icon size in design pixels.
+pub const ICON: i64 = 22
+
+/// ICON_GAP is the spacing between dialog icon and body text in design pixels.
+pub const ICON_GAP: i64 = 14
+
+/// DialogPadding holds resolved (left, top, right, bottom) dialog body padding.
+@derive(Copy, Eq)
+pub struct DialogPadding {
+    /// left is the left padding in device pixels.
+    pub left: i64,
+    /// top is the top padding in device pixels.
+    pub top: i64,
+    /// right is the right padding in device pixels.
+    pub right: i64,
+    /// bottom is the bottom padding in device pixels.
+    pub bottom: i64,
+}
+
+/// body_padding computes dialog body padding matching question_dialog.body_padding.
+pub fn body_padding(scale: f64, top_dp: i64, bottom_dp: i64) -> DialogPadding {
+    let side = std.num.max(0i64, dolly_ui.px(scale, SIDE.to_f64()) - BODY_PADX)
+    DialogPadding {
+        left: side,
+        top: dolly_ui.px(scale, top_dp.to_f64()),
+        right: side,
+        bottom: dolly_ui.px(scale, bottom_dp.to_f64()),
+    }
+}
+
+/// QuestionKind classifies notice and question dialog icon variants.
+@derive(Copy, Eq)
+pub enum QuestionKind {
+    /// Question asks Yes/No or custom choices.
+    Question,
+    /// Info shows an informational notice.
+    Info,
+    /// Warning shows a cautionary notice.
+    Warning,
+}
+
+/// ThreeChoiceResult captures the answer returned by askthreechoice.
+@derive(Copy, Eq)
+pub enum ThreeChoiceResult {
+    /// First matches the primary right-side button.
+    First,
+    /// Second matches the middle button.
+    Second,
+    /// Third matches the quiet left-side button.
+    Third,
+    /// Cancelled indicates Escape or window close.
+    Cancelled,
+}
+
+/// ThreeChoiceDialogState holds state for a three-choice modal dialog matching question_dialog.py.
+@derive(Eq)
+pub struct ThreeChoiceDialogState {
+    /// title is the dialog title.
+    pub title: str,
+    /// message is the dialog prompt text.
+    pub message: str,
+    /// first_label is the primary choice label.
+    pub first_label: str,
+    /// second_label is the secondary choice label.
+    pub second_label: str,
+    /// third_label is the quiet left-aligned choice label.
+    pub third_label: str,
+    /// focused_index selects 0 (first), 1 (second), or 2 (third).
+    pub focused_index: u8 = 0,
+    /// result holds the chosen answer once dismissed.
+    pub result: Option<ThreeChoiceResult> = .None,
+}
+
+/// activate_focused triggers the currently focused choice button (defaults to First).
+pub fn ThreeChoiceDialogState.activate_focused(mut state: ThreeChoiceDialogState) -> ThreeChoiceResult {
+    let picked: ThreeChoiceResult = match state.focused_index {
+        1 => .Second,
+        2 => .Third,
+        _ => .First,
+    }
+    state.result = .Some(picked)
+    picked
+}
+
+/// cancel dismisses the dialog with Cancelled.
+pub fn ThreeChoiceDialogState.cancel(mut state: ThreeChoiceDialogState) -> ThreeChoiceResult {
+    state.result = .Some(.Cancelled)
+    .Cancelled
+}
