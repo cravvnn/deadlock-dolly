@@ -214,6 +214,14 @@ def check_ui_generated(root: Path) -> None:
         raise RuntimeError("Desktop UI art drift: " + "; ".join(problems))
 
 
+def default_build_jobs(cpu_count: int | None = None) -> int:
+    """Return a bounded default compile job count leaving host cores free."""
+    cores = os.cpu_count() if cpu_count is None else cpu_count
+    if cores is None or cores <= 1:
+        return 1
+    return min(max(cores // 2 - 1, 2), 8)
+
+
 def build_native(root: Path = ROOT) -> dict:
     if (sys.platform != "win32" or struct.calcsize("P") != 8
             or platform.machine().lower() not in {"amd64", "x86_64"}):
@@ -227,7 +235,7 @@ def build_native(root: Path = ROOT) -> dict:
     build = root / "build" / ("native-ninja" if use_ninja else "native-msvc")
     checks = root / "build" / "checks"
     checks.mkdir(parents=True, exist_ok=True)
-    jobs = int(os.environ.get("DOLLY_BUILD_JOBS", "2"))
+    jobs = int(os.environ.get("DOLLY_BUILD_JOBS", str(default_build_jobs())))
     if not 1 <= jobs <= 32:
         raise ValueError("DOLLY_BUILD_JOBS must be between 1 and 32")
     test_jobs = int(os.environ.get("DOLLY_TEST_JOBS", "1"))

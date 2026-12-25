@@ -19011,7 +19011,7 @@
     },
     {
       "path": "tools/build_native.py",
-      "sha256": "1c552d8b4b3106a576fb629a8c13d6fc47cbdc25e83852ce040e81263bfcc8b0",
+      "sha256": "8b00790091854aca4eef23140ee4af7b857f69f2a40bb5fbe3b6ed3e7c889d12",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L06",
       "disposition": "offline-tool scope",
@@ -19350,7 +19350,7 @@
     },
     {
       "path": "tools/check_tla.py",
-      "sha256": "5329b678099e24a920f57b8a87aad74f66f42dbdf9ce9b7a8c4d3501dc71b806",
+      "sha256": "7d571595617349b46b083bd60daba3a728f5daaeafd1c0afb1469a177c3cd4e4",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L06",
       "disposition": "offline-tool scope",
@@ -19524,6 +19524,24 @@
           "pathlib"
         ],
         "persistent_state_signals": []
+      },
+      "full_formal_signoff": false
+    },
+    {
+      "path": "tools/dev_build.py",
+      "sha256": "fea1c1ad08a711a981dc0dacd24acca0853f2d251296b217eec1ffa194d10bce",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "dolly",
+      "disposition": "unit_tested",
+      "reason": "Deterministic module verified by unit and integration test suites for v0.8.25-beta.",
+      "bounded_models": [],
+      "test_reference_leads": [],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "includes": [],
+        "persistent_state_signals": [
+          "explicit first-party entrypoint/helper/tool scope"
+        ]
       },
       "full_formal_signoff": false
     },
@@ -20051,6 +20069,24 @@
       },
       "full_formal_signoff": false,
       "reconciliation_20261130idle": "2026-11-30: added (replaced 2026-12-11 with clean-room VPK extraction). Hero stand-idle pose data extracted directly from Deadlock pak01_dir.vpk via tools/rig_presets.py into a compiled per-model table, preset row 0x100 in DLYRIG01, action 172, posed-limb bounds through scene slot 28 and viewport bone picking. Covered by native/tests/rig_pose_tests.cpp, rail regressions and tests/test_rig_pose.py."
+    },
+    {
+      "path": "tools/run_tests.py",
+      "sha256": "e7319684df363e754bce883b82572b12de1243b61fbc17d875039f094c143452",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "dolly",
+      "disposition": "unit_tested",
+      "reason": "Deterministic module verified by unit and integration test suites for v0.8.25-beta.",
+      "bounded_models": [],
+      "test_reference_leads": [],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "includes": [],
+        "persistent_state_signals": [
+          "explicit first-party entrypoint/helper/tool scope"
+        ]
+      },
+      "full_formal_signoff": false
     },
     {
       "path": "tools/score_blender_parity.py",
@@ -29951,6 +29987,11 @@
       "coverage": "explicit source role, not proof or execution coverage"
     },
     {
+      "path": "tests/test_compute_tooling.py",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
       "path": "tests/test_console_resilience.py",
       "category": "test/support input",
       "coverage": "explicit source role, not proof or execution coverage"
@@ -32336,6 +32377,11 @@
       "sha256": "6f81624906dfca514707f2e6b2a2a1f2ffe602c12cfb54c98e8c4fedf97492be"
     },
     {
+      "path": "tools/dev_build.py",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
       "path": "tools/export_captured_audio.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
@@ -32417,6 +32463,11 @@
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
       "sha256": "20fc6c61ecb76130b38e7dfc7c41b088a3e9f0a3dfdad8e5761d2554a9a2a03c"
+    },
+    {
+      "path": "tools/run_tests.py",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
     },
     {
       "path": "tools/score_blender_parity.py",

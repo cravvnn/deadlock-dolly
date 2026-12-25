@@ -1620,6 +1620,7 @@ tests/test_collab_crdt.py
 tests/test_collab_session.py
 tests/test_collab_ws.py
 tests/test_completion_boundaries.py
+tests/test_compute_tooling.py
 tests/test_console_resilience.py
 tests/test_controls_scene_builder.py
 tests/test_core_install.py
@@ -2095,6 +2096,7 @@ tools/check_visual_regressions.py
 tools/compile_weather_shaders.py
 tools/confetti_offsets.py
 tools/derive_attach_fields.py
+tools/dev_build.py
 tools/export_captured_audio.py
 tools/fetch_ffmpeg.py
 tools/filter_captured_audio_window.py
@@ -2109,6 +2111,7 @@ tools/publish_definitions.py
 tools/release_files.py
 tools/release_status.py
 tools/rig_presets.py
+tools/run_tests.py
 tools/score_blender_parity.py
 tools/stage_ci_release.py
 tools/tla/LICENSE.txt
