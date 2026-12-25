@@ -1,0 +1,163 @@
+namespace dolly_ui.scene_stage.stage
+
+/// BUBBLE_DELAY_MS is the info-bubble hover delay in milliseconds.
+pub const BUBBLE_DELAY_MS: u64 = 150
+
+/// BUBBLE_WIDTH is the maximum info-bubble wrap width in design pixels.
+pub const BUBBLE_WIDTH: i64 = 300
+
+/// BUBBLE_RADIUS is the corner radius of an info bubble in design pixels.
+pub const BUBBLE_RADIUS: i64 = 7
+
+/// REVEAL_MARGIN is the scroll margin around a focused control in design pixels.
+pub const REVEAL_MARGIN: i64 = 14
+
+/// TITLE_LINE is the card title line height in design pixels.
+pub const TITLE_LINE: i64 = 18
+
+/// TREE_CELL_INSET is the horizontal indent compensation for tables in design pixels.
+pub const TREE_CELL_INSET: i64 = 4
+
+/// END_GAP_NORMAL is the bottom gap under the viewport in normal mode (design pixels).
+pub const END_GAP_NORMAL: i64 = 29
+
+/// END_GAP_COMPACT is the bottom gap under the viewport in compact mode (design pixels).
+pub const END_GAP_COMPACT: i64 = 22
+
+/// FIT_ROUNDING is the rounding slack in design pixels before shrinking flexible tables.
+pub const FIT_ROUNDING: i64 = 3
+
+/// CARD_MAX is the maximum StagePage card width in design pixels.
+pub const CARD_MAX: i64 = 613
+
+/// CARD_PAD is the horizontal and vertical padding inside each card in design pixels.
+pub const CARD_PAD: i64 = 20
+
+/// CARD_GAP is the vertical gap between cards in design pixels.
+pub const CARD_GAP: i64 = 15
+
+/// CARD_RADIUS is the corner radius of each card plate in design pixels.
+pub const CARD_RADIUS: i64 = 6
+
+/// TITLE_GAP is the gap between a card title and its body in design pixels.
+pub const TITLE_GAP: i64 = 15
+
+/// DISCLOSURE_GAP is the gap around a disclosure header in design pixels.
+pub const DISCLOSURE_GAP: i64 = 10
+
+/// REPEAT_DELAY_MS is the initial scrollbar trough auto-repeat delay in milliseconds.
+pub const REPEAT_DELAY_MS: u64 = 300
+
+/// REPEAT_INTERVAL_MS is the subsequent scrollbar trough auto-repeat interval.
+pub const REPEAT_INTERVAL_MS: u64 = 100
+
+/// STAGE_PREFIX prefixes live Stage identities sent to the native bridge.
+pub const STAGE_PREFIX: str = "stage:"
+
+/// HIDEOUT_MAP is the default live Hideout map id.
+pub const HIDEOUT_MAP: str = "dl_hideout"
+
+/// MIDTOWN_MAP is the live Midtown street map id.
+pub const MIDTOWN_MAP: str = "dl_midtown"
+
+/// ANIM_DURATION_MIN is the shortest animation timeline length in seconds.
+pub const ANIM_DURATION_MIN: f64 = 1.0
+
+/// ANIM_DURATION_MAX is the longest animation timeline length in seconds.
+pub const ANIM_DURATION_MAX: f64 = 300.0
+
+/// ANIM_DURATION_DEFAULT is the default animation timeline length in seconds.
+pub const ANIM_DURATION_DEFAULT: f64 = 15.0
+
+/// MAX_TIMELINE_CLIPS caps animation clip strips per timeline.
+pub const MAX_TIMELINE_CLIPS: u64 = 64
+
+/// MAX_TIMELINE_POSES caps whole-pose keys per timeline.
+pub const MAX_TIMELINE_POSES: u64 = 128
+
+/// MAX_TIMELINE_MOVES caps transform/light move keys per timeline.
+pub const MAX_TIMELINE_MOVES: u64 = 256
+
+/// MAX_USER_POSES caps saved user poses in the pose library.
+pub const MAX_USER_POSES: u64 = 128
+
+/// POSE_NAME_MAX caps pose name length in characters.
+pub const POSE_NAME_MAX: u64 = 64
+
+/// MAX_CONSTRAINTS caps bone/object constraints per stage timeline.
+pub const MAX_CONSTRAINTS: u64 = 64
+
+/// MAX_INFLUENCE_KEYS caps influence keys across all constraints.
+pub const MAX_INFLUENCE_KEYS: u64 = 512
+
+/// MAX_BONE_NAME_BYTES caps target bone names in DLYCON01.
+pub const MAX_BONE_NAME_BYTES: u64 = 47
+
+/// RAGDOLL_GRAVITY is the default gravity acceleration matching ragdoll_settle.py.
+pub const RAGDOLL_GRAVITY: f64 = 600.0
+
+/// RAGDOLL_DT is the default physics step size (1/60 s).
+pub const RAGDOLL_DT: f64 = 1.0 / 60.0
+
+/// RAGDOLL_SUBSTEPS is the default substep count per physics frame.
+pub const RAGDOLL_SUBSTEPS: u32 = 2
+
+/// RAGDOLL_ITERS is the default XPBD constraint solver iteration count.
+pub const RAGDOLL_ITERS: u32 = 12
+
+/// RAGDOLL_DAMPING is the default velocity damping.
+pub const RAGDOLL_DAMPING: f64 = 2.2
+
+/// RAGDOLL_FRICTION is the default ground friction coefficient.
+pub const RAGDOLL_FRICTION: f64 = 0.72
+
+/// RAGDOLL_RESTITUTION is the default bounce coefficient.
+pub const RAGDOLL_RESTITUTION: f64 = 0.08
+
+/// RAGDOLL_MAX_STEPS is the default maximum simulation steps (6 s at 60 Hz).
+pub const RAGDOLL_MAX_STEPS: u32 = 360
+
+/// RAGDOLL_SETTLE_ENERGY is the total kinetic energy settle threshold.
+pub const RAGDOLL_SETTLE_ENERGY: f64 = 45.0
+
+/// RAGDOLL_SETTLE_SPEED is the RMS speed settle threshold.
+pub const RAGDOLL_SETTLE_SPEED: f64 = 2.5
+
+/// RAGDOLL_HOLD_STEPS is the consecutive quiet steps required to mark settled.
+pub const RAGDOLL_HOLD_STEPS: u32 = 6
+
+/// STAGE_BACKDROPS lists selectable Stage backdrop presets.
+pub const STAGE_BACKDROPS: [str; 5] = ["Map Default", "Dusk Sky", "Studio Dark", "Chroma Green", "Neutral Gray"]
+
+/// STAGE_LIGHTING_PRESETS lists selectable Stage lighting setups.
+pub const STAGE_LIGHTING_PRESETS: [str; 5] = ["Map Default", "Three-Point Key", "Dramatic Rim", "Soft Overcast", "Backlit Silhouette"]
+
+/// POSE_MASK_MODES lists pose application masks matching pose_library.MASK_MODES.
+pub const POSE_MASK_MODES: [str; 4] = ["full", "upper", "face", "hands"]
+
+/// CONSTRAINT_KINDS lists constraint modes matching stage_constraints.KINDS.
+pub const CONSTRAINT_KINDS: [str; 4] = ["parent", "point", "orient", "aim"]
+
+/// CONSTRAINT_ANCHORS lists anchor modes matching stage_constraints.ANCHORS.
+pub const CONSTRAINT_ANCHORS: [str; 8] = ["origin", "pelvis", "chest", "head", "hand_l", "hand_r", "muzzle", "bone"]
+
+/// CONSTRAINT_EASINGS lists influence easing modes matching stage_constraints.EASINGS.
+pub const CONSTRAINT_EASINGS: [str; 3] = ["linear", "smooth", "step"]
+
+/// WorkshopActionSpec describes a host workshop control matching collab_ui.WORKSHOP_ACTIONS.
+pub struct WorkshopActionSpec {
+    /// label is the button text.
+    pub label: str,
+    /// keywords is the search haystack.
+    pub keywords: str,
+    /// action_id is the handler identifier.
+    pub action_id: str,
+}
+
+/// WORKSHOP_ACTIONS lists all host workshop actions matching collab_ui.WORKSHOP_ACTIONS.
+pub const WORKSHOP_ACTIONS: [WorkshopActionSpec; 4] = [
+    WorkshopActionSpec { label: "How-to mode: All Viewer", keywords: "how-to workshop viewer read-only lock everyone", action_id: "all_viewer" },
+    WorkshopActionSpec { label: "All Editor", keywords: "how-to workshop editor unlock everyone edit", action_id: "all_editor" },
+    WorkshopActionSpec { label: "Summon to my view", keywords: "summon camera bring everyone view", action_id: "summon" },
+    WorkshopActionSpec { label: "Push my timeline to room", keywords: "push share timeline anim cameras everyone copy", action_id: "push_timeline" },
+]

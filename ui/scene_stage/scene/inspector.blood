@@ -1,0 +1,266 @@
+namespace dolly_ui.scene_stage.scene
+
+/// ObjectKind identifies the placed scene object category.
+@derive(Copy, Eq)
+pub enum ObjectKind {
+    /// Prop is a placed static or dynamic stock/modded model.
+    Prop,
+    /// Hero is a placed character/hero model.
+    Hero,
+    /// Light is a custom Dolly light.
+    Light,
+    /// Plume is a volumetric particle plume.
+    Plume,
+    /// FogVolume is a localized volumetric fog volume.
+    FogVolume,
+}
+
+/// PlacedObject holds the complete pure state of one object in the Scene list.
+@derive(Eq)
+pub struct PlacedObject {
+    /// uid identifies this object across edits, duplicates, and selections.
+    pub uid: u64,
+    /// name is the user-visible object name.
+    pub name: str,
+    /// model is the optional model asset path.
+    pub model: str = "",
+    /// kind identifies Prop, Hero, Light, Plume, or FogVolume.
+    pub kind: ObjectKind = .Prop,
+    /// light_type is omni, spot, directional, ortho, or barn when kind is Light.
+    pub light_type: str = "spot",
+    /// position holds world XYZ coordinates.
+    pub position: [f64; 3] = [0.0, 0.0, 0.0],
+    /// angles holds pitch, yaw, roll in degrees.
+    pub angles: [f64; 3] = [0.0, 0.0, 0.0],
+    /// scale is the uniform object scale multiplier.
+    pub scale: f64 = 1.0,
+    /// color holds RGB light/plume/fog tint in [0, 1].
+    pub color: [f64; 3] = [1.0, 0.85, 0.65],
+    /// intensity is light intensity or plume/fog density in [0, 100].
+    pub intensity: f64 = 3.0,
+    /// radius is the light range or volume radius in [16, 16384].
+    pub radius: f64 = 640.0,
+    /// inner_cone is the spot inner cone angle in degrees [0, 89].
+    pub inner_cone: f64 = 22.0,
+    /// outer_cone is the spot outer cone angle in degrees [1, 89.5].
+    pub outer_cone: f64 = 42.0,
+    /// softness is stored normalized in [0, 1] and displayed as percent [0, 100].
+    pub softness: f64 = 0.0,
+    /// visible toggles visibility in game and export.
+    pub visible: bool = true,
+    /// cast_shadows toggles shadow casting.
+    pub cast_shadows: bool = true,
+    /// include_in_players toggles inclusion in the Players export pass.
+    pub include_in_players: bool = false,
+    /// volumetric_fog toggles volumetric fog response on lights.
+    pub volumetric_fog: bool = false,
+    /// attach_camera mounts the light onto the active camera.
+    pub attach_camera: bool = false,
+    /// natural_falloff toggles inverse-square light falloff.
+    pub natural_falloff: bool = false,
+    /// attached_bone names an optional target bone for hero/prop attachment.
+    pub attached_bone: str = "",
+}
+
+/// InspectorRow summarizes one placed object in the Placed objects table.
+@derive(Eq)
+pub struct InspectorRow {
+    /// uid is the object identifier.
+    pub uid: u64,
+    /// kind_label is the Type column string matching scene_page.refresh_objects.
+    pub kind_label: str,
+    /// name is the Name column string.
+    pub name: str,
+}
+
+/// InspectorEnablement describes card visibility and control enablement matching _set_inspector_enabled.
+@derive(Copy, Eq)
+pub struct InspectorEnablement {
+    /// show_inspector is true in Objects mode when an object is selected.
+    pub show_inspector: bool,
+    /// show_light_card is true when a Light, Plume, or FogVolume is selected in Objects mode.
+    pub show_light_card: bool,
+    /// shadows_and_players_enabled is false for Plume and FogVolume.
+    pub shadows_and_players_enabled: bool,
+    /// light_type_enabled is true only for Light.
+    pub light_type_enabled: bool,
+    /// soft_and_fog_enabled is true only for non-sun Lights (not directional/ortho).
+    pub soft_and_fog_enabled: bool,
+    /// color_and_sliders_enabled is true for Light, Plume, or FogVolume.
+    pub color_and_sliders_enabled: bool,
+}
+
+/// LightSliderLabels holds dynamic slider captions matching scene_page._set_inspector_enabled.
+@derive(Eq)
+pub struct LightSliderLabels {
+    /// intensity_label is "Intensity" for lights or "Density" for plumes/fog volumes.
+    pub intensity_label: str,
+    /// softness_label is "Softness", "Jet speed", or "Edge falloff".
+    pub softness_label: str,
+}
+
+/// WeatherEnablement describes Weather card control states matching scene_page.set_enabled.
+@derive(Copy, Eq)
+pub struct WeatherEnablement {
+    /// weather_sliders_enabled is true when a preset is active.
+    pub weather_sliders_enabled: bool,
+    /// lens_sliders_enabled is true when weather is active and lens_rain is on.
+    pub lens_sliders_enabled: bool,
+    /// wet_ground_enabled is always true (works with weather Off).
+    pub wet_ground_enabled: bool,
+    /// tracks_checkbox_enabled is true when weather is active or wet_ground > 0.
+    pub tracks_checkbox_enabled: bool,
+    /// is_active is true when a weather preset other than Off is selected.
+    pub is_active: bool,
+}
+
+/// WeatherSettings holds the Weather mode parameters.
+@derive(Eq)
+pub struct WeatherSettings {
+    /// preset is the active weather preset name ("Off", "Snow", "Rain", ...).
+    pub preset: str = "Off",
+    /// quality is "Standard" or "High".
+    pub quality: str = "Standard",
+    /// intensity ranges from 0 to 1.
+    pub intensity: f64 = 0.5,
+    /// build_up_s is settling time in seconds.
+    pub build_up_s: f64 = 0.0,
+    /// wind_speed controls particle and haze speed.
+    pub wind_speed: f64 = 0.4,
+    /// wind_dir_deg controls wind heading in degrees.
+    pub wind_dir_deg: f64 = 0.0,
+    /// wet_ground ranges from 0 to 1 and works even when preset is Off.
+    pub wet_ground: f64 = 0.0,
+    /// haze_density controls ground haze density.
+    pub haze_density: f64 = 0.2,
+    /// hero_wakes enables hero parting wakes.
+    pub hero_wakes: bool = true,
+    /// include_in_effects includes weather in the Effects pass.
+    pub include_in_effects: bool = false,
+    /// hero_tracks enables hero footprints and splashes.
+    pub hero_tracks: bool = true,
+    /// lens_rain enables raindrops on the camera lens.
+    pub lens_rain: bool = false,
+    /// lens_motion controls camera-driven drop motion.
+    pub lens_motion: f64 = 0.5,
+    /// fog_color holds the fog hex color label.
+    pub fog_color: str = "#8ea0b8",
+    /// fog_density controls far-scene atmosphere fog density.
+    pub fog_density: f64 = 0.0,
+    /// sky_preset names the active skybox swap.
+    pub sky_preset: str = "Default",
+    /// sky_rotation_deg controls sky rotation in degrees.
+    pub sky_rotation_deg: f64 = 0.0,
+}
+
+/// object_kind_label computes the Type column label matching scene_page.refresh_objects.
+pub fn object_kind_label(obj: PlacedObject) -> str {
+    match obj.kind {
+        .Light => light_label_for_type(obj.light_type),
+        .Plume => PLUME_LABEL,
+        .FogVolume => "Fog",
+        .Hero => "Hero",
+        .Prop => "Prop",
+    }
+}
+
+/// is_sun_light reports whether a light is directional or orthographic.
+pub fn is_sun_light(obj: PlacedObject) -> bool {
+    obj.kind == .Light && (obj.light_type == "directional" || obj.light_type == "ortho")
+}
+
+/// inspector_enablement computes visibility and enablement flags matching scene_page._set_inspector_enabled.
+pub fn inspector_enablement(mode: SceneMode, selected: Option<PlacedObject>) -> InspectorEnablement {
+    // Hide both cards outside Objects mode or when nothing is selected.
+    let .Some(obj) = selected else {
+        return InspectorEnablement {
+            show_inspector: false,
+            show_light_card: false,
+            shadows_and_players_enabled: false,
+            light_type_enabled: false,
+            soft_and_fog_enabled: false,
+            color_and_sliders_enabled: false,
+        }
+    }
+    let is_light = obj.kind == .Light
+    let is_plume = obj.kind == .Plume
+    let is_fog = obj.kind == .FogVolume
+    let is_sun = is_sun_light(obj)
+    let show_inspector = mode == .Objects
+    let show_light_card = show_inspector && (is_light || is_plume || is_fog)
+    InspectorEnablement {
+        show_inspector,
+        show_light_card,
+        shadows_and_players_enabled: !is_plume && !is_fog,
+        light_type_enabled: is_light,
+        soft_and_fog_enabled: is_light && !is_sun,
+        color_and_sliders_enabled: is_light || is_plume || is_fog,
+    }
+}
+
+/// light_slider_labels returns slider captions matching scene_page._set_inspector_enabled.
+pub fn light_slider_labels(kind: ObjectKind) -> LightSliderLabels {
+    match kind {
+        .FogVolume => LightSliderLabels { intensity_label: "Density", softness_label: "Edge falloff" },
+        .Plume => LightSliderLabels { intensity_label: "Density", softness_label: "Jet speed" },
+        _ => LightSliderLabels { intensity_label: "Intensity", softness_label: "Softness" },
+    }
+}
+
+/// weather_enablement computes Weather card control enablement matching scene_page.set_enabled.
+pub fn weather_enablement(settings: WeatherSettings) -> WeatherEnablement {
+    let is_active = settings.preset != "" && settings.preset != "Off"
+    let wet_on = settings.wet_ground > 0.0
+    WeatherEnablement {
+        weather_sliders_enabled: is_active,
+        lens_sliders_enabled: is_active && settings.lens_rain,
+        wet_ground_enabled: true,
+        tracks_checkbox_enabled: is_active || wet_on,
+        is_active,
+    }
+}
+
+/// format_weather_caption formats a slider caption matching scene_page._caption.
+pub fn format_weather_caption(label: str, value_text: str, unit: str) -> str {
+    "$label · $value_text$unit"
+}
+
+/// clamp_light_cones clamps inner and outer spot cone angles so inner <= outer and stays in bounds.
+pub fn clamp_light_cones(inner_deg: f64, outer_deg: f64) -> (f64, f64) {
+    let outer = std.num.clamp(outer_deg, 1.0, 89.5)
+    let inner = std.num.clamp(inner_deg, 0.0, std.num.min(89.0, outer))
+    (inner, outer)
+}
+
+/// apply_soft_reflection_preset returns a copy of obj tuned for broad, gentle rim highlights.
+pub fn apply_soft_reflection_preset(obj: PlacedObject) -> PlacedObject {
+    let next = obj.clone()
+    if next.kind == .Light && !is_sun_light(next) {
+        next.softness = 0.85
+        next.intensity = std.num.min(next.intensity, 2.5)
+        next.natural_falloff = true
+    }
+    next
+}
+
+/// validate_object_transform validates position, rotation, scale, and RGB color inputs.
+pub fn validate_object_transform(pos: [f64; 3], angles: [f64; 3], scale: f64, color: [f64; 3]) -> Result<bool, str> {
+    // Ensure transform components are finite and scale is strictly positive.
+    for v in pos {
+        if !v.is_finite() { return .Err("Position values must be finite.") }
+    }
+    for v in angles {
+        if !v.is_finite() { return .Err("Rotation values must be finite.") }
+    }
+    if !scale.is_finite() || scale <= 0.0 || scale > 100.0 {
+        return .Err("Scale must be greater than 0 and at most 100.")
+    }
+
+    // Ensure RGB color channels stay within [0, 1].
+    for c in color {
+        if !c.is_finite() || c < 0.0 || c > 1.0 {
+            return .Err("RGB color values must be between 0 and 1.")
+        }
+    }
+    .Ok(true)
+}

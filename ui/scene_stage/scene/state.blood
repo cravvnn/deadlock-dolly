@@ -1,0 +1,398 @@
+namespace dolly_ui.scene_stage.scene
+
+/// SceneAction enumerates user intents handled by ScenePage.
+@derive(Eq)
+pub enum SceneAction {
+    /// SetMode switches between Weather and Objects and lights.
+    SetMode(SceneMode),
+    /// SetCatalogSource switches between Props, Characters, and Lights tabs.
+    SetCatalogSource(CatalogSource),
+    /// SetCatalogCategory updates the prop category or character subcategory filter.
+    SetCatalogCategory(str),
+    /// SetCatalogSearch updates the asset browser search query.
+    SetCatalogSearch(str),
+    /// SelectCatalogAsset highlights a model id in the tile grid.
+    SelectCatalogAsset(Option<u64>),
+    /// SelectLightTile highlights a light, plume, or fog volume tile label.
+    SelectLightTile(str),
+    /// ToggleFavorite toggles favorite state on the chosen catalog model id.
+    ToggleFavorite(u64),
+    /// AddSelectedAsset places the active catalog prop, hero, or light tile.
+    AddSelectedAsset,
+    /// SelectObject chooses a placed object by index.
+    SelectObject(Option<u64>),
+    /// DuplicateSelected duplicates the selected placed object if under max_objects.
+    DuplicateSelected,
+    /// DeleteSelected removes the selected placed object.
+    DeleteSelected,
+    /// ClearObjects removes all placed objects when confirmed is true.
+    ClearObjects {
+        /// confirmed represents dialog confirmation from the caller.
+        confirmed: bool,
+    },
+    /// UpdateSelected replaces the selected object after validating transforms and cones.
+    UpdateSelected(PlacedObject),
+    /// SetSelectedBone updates the attachment bone on the selected object.
+    SetSelectedBone(str),
+    /// ApplySoftReflection applies the soft-reflection preset to the selected light.
+    ApplySoftReflection,
+    /// KeySoftness keys light softness at the active Anim playhead.
+    KeySoftness,
+    /// FocusCamera frames the paused view on the selected object.
+    FocusCamera,
+    /// AimFromCamera points the selected object along the current camera view.
+    AimFromCamera,
+    /// UpdateWeather updates per-shot weather and atmosphere settings.
+    UpdateWeather(WeatherSettings),
+    /// ResetFog resets fog color and density to defaults.
+    ResetFog,
+    /// ResetSky resets sky preset and rotation to defaults.
+    ResetSky,
+    /// PickFogColor opens the fog color picker.
+    PickFogColor,
+    /// BrowseSky opens the custom sky picker.
+    BrowseSky,
+}
+
+/// SceneCommand describes host side effects emitted by ScenePage.dispatch.
+@derive(Eq)
+pub enum SceneCommand {
+    /// None means state changed without host side effects.
+    None,
+    /// RefreshCatalog asks the host to re-query catalog assets.
+    RefreshCatalog,
+    /// RequestThumbnails asks the host to render thumbnails for visible items.
+    RequestThumbnails(u64),
+    /// SaveFavorite persists the toggled favorite flag for model id.
+    SaveFavorite(u64),
+    /// SyncObjects pushes placed object changes to the game session.
+    SyncObjects,
+    /// KeyObjectChannel keys the named channel on the selected object uid.
+    KeyObjectChannel {
+        /// uid is the selected object id.
+        uid: u64,
+        /// channel is the animated channel name.
+        channel: str,
+    },
+    /// FocusCameraOn moves the paused view to frame uid.
+    FocusCameraOn(u64),
+    /// AimObjectFromCamera aims uid along the current camera view.
+    AimObjectFromCamera(u64),
+    /// SyncWeather pushes weather and atmosphere changes to the game session.
+    SyncWeather,
+    /// OpenFogColorPicker opens the fog color dialog.
+    OpenFogColorPicker,
+    /// OpenSkyPicker opens the custom sky chooser.
+    OpenSkyPicker,
+}
+
+/// ScenePage holds the pure view-model state of the Scene page.
+@derive(Eq)
+pub struct ScenePage {
+    /// mode selects Weather or Objects and lights.
+    pub mode: SceneMode = .Weather,
+    /// weather holds per-shot weather and atmosphere settings.
+    pub weather: WeatherSettings = WeatherSettings {},
+    /// catalog_source selects Props, Characters, or Lights.
+    pub catalog_source: CatalogSource = .Props,
+    /// prop_category is the active prop filter.
+    pub prop_category: str = "All",
+    /// char_subcategory is the active character filter.
+    pub char_subcategory: str = "Heroes",
+    /// catalog_search is the asset browser search text.
+    pub catalog_search: str = "",
+    /// catalog holds the loaded catalog entries (capped at MAX_CATALOG_ROWS).
+    pub catalog: Vec<CatalogEntry> = [],
+    /// catalog_total holds the total unfiltered model count reported by the host.
+    pub catalog_total: u64 = 0,
+    /// catalog_status holds the trailing catalog status text.
+    pub catalog_status: str = "Open Objects and lights.",
+    /// selected_model_id holds the active catalog model id.
+    pub selected_model_id: Option<u64> = .None,
+    /// selected_light_label holds the active Lights tab tile label.
+    pub selected_light_label: str = "Spot",
+    /// selected_asset_label holds the selected asset caption below the tile grid.
+    pub selected_asset_label: str = DEFAULT_ASSET_PROMPT,
+    /// max_objects caps placed object count per shot.
+    pub max_objects: u64 = DEFAULT_MAX_OBJECTS,
+    /// objects holds all placed objects in the shot.
+    pub objects: Vec<PlacedObject> = [],
+    /// selected_index holds the active placed object index.
+    pub selected_index: Option<u64> = .None,
+    /// next_uid assigns unique ids to newly added or duplicated objects.
+    next_uid: u64 = 1,
+    /// last_error holds the latest validation or cap error message.
+    pub last_error: str = "",
+}
+
+/// new creates a default ScenePage in Weather mode.
+pub fn ScenePage.new() -> ScenePage { ScenePage {} }
+
+/// object_count_text returns "N / MAX" matching scene_page.refresh_objects.
+pub fn ScenePage.object_count_text(page: ScenePage) -> str { "${page.objects.len()} / ${page.max_objects}" }
+
+/// weather_notice returns ON_NOTICE or OFF_NOTICE based on weather state.
+pub fn ScenePage.weather_notice(page: ScenePage) -> str {
+    if weather_enablement(page.weather).is_active { ON_NOTICE } else { OFF_NOTICE }
+}
+
+/// selected_object returns the currently selected PlacedObject, if any.
+pub fn ScenePage.selected_object(page: ScenePage) -> Option<PlacedObject> {
+    let .Some(idx) = page.selected_index else { return .None }
+    if idx < page.objects.len() { .Some(page.objects[idx].clone()) } else { .None }
+}
+
+/// selected_catalog returns the currently selected CatalogEntry, if any.
+pub fn ScenePage.selected_catalog(page: ScenePage) -> Option<CatalogEntry> {
+    let .Some(mid) = page.selected_model_id else { return .None }
+    for entry in page.catalog {
+        if entry.id == mid { return .Some(entry.clone()) }
+    }
+    .None
+}
+
+/// enablement returns inspector card visibility and control enablement.
+pub fn ScenePage.enablement(page: ScenePage) -> InspectorEnablement {
+    inspector_enablement(page.mode, page.selected_object())
+}
+
+/// favorite_view returns the Favorite button label and enablement.
+pub fn ScenePage.favorite_view(page: ScenePage) -> FavoriteButtonView {
+    favorite_button_view(page.catalog_source, page.selected_catalog())
+}
+
+/// filter_spec returns category dropdown choices for the active source.
+pub fn ScenePage.filter_spec(page: ScenePage) -> FilterComboSpec {
+    filter_combo_spec(page.catalog_source, page.prop_category, page.char_subcategory)
+}
+
+/// placed_rows returns formatted rows for the Placed objects table.
+pub fn ScenePage.placed_rows(page: ScenePage) -> Vec<InspectorRow> {
+    [InspectorRow { uid: obj.uid, kind_label: object_kind_label(obj), name: obj.name.clone() } for obj in page.objects]
+}
+
+/// set_catalog replaces catalog items (capped to MAX_CATALOG_ROWS) and refreshes selection and status.
+pub fn ScenePage.set_catalog(mut page: ScenePage, entries: [CatalogEntry], total: u64, message: str) -> SceneCommand {
+    // Keep at most MAX_CATALOG_ROWS tiles and preserve selection when still present.
+    let limit = std.num.min(MAX_CATALOG_ROWS, entries.len())
+    let kept: Vec<CatalogEntry> = []
+    for at in 0..limit { kept.push(entries[at].clone()) }
+    page.catalog = kept
+    page.catalog_total = total
+    page.catalog_status = catalog_status_text(total, page.catalog.len(), message)
+
+    // Fall back to the first item when the previous selection disappeared.
+    let still_present = match page.selected_model_id {
+        .Some(mid) => page.catalog.any({ entry => entry.id == mid }),
+        .None => false,
+    }
+    if !still_present {
+        page.selected_model_id = if page.catalog.len() > 0 { .Some(page.catalog[0].id) } else { .None }
+    }
+    if page.catalog_source != .Lights {
+        page.selected_asset_label = match page.selected_catalog() {
+            .Some(entry) => format_asset_label(entry),
+            .None => DEFAULT_ASSET_PROMPT,
+        }
+    }
+    if page.catalog.len() > 0 { .RequestThumbnails(std.num.min(MAX_THUMB_REQUESTS, page.catalog.len())) } else { .None }
+}
+
+/// add_object appends an object when under max_objects and selects it.
+priv fn add_object(mut page: ScenePage, candidate: PlacedObject) -> bool {
+    // Enforce max_objects, assign a uid when zero, and select the appended item.
+    if page.objects.len() >= page.max_objects {
+        page.last_error = "Scene object limit (${page.max_objects}) reached."
+        return false
+    }
+    let next = candidate.clone()
+    if next.uid == 0 {
+        next.uid = page.next_uid
+        page.next_uid += 1
+    } else if next.uid >= page.next_uid {
+        page.next_uid = next.uid + 1
+    }
+    page.objects.push(next)
+    page.selected_index = .Some(page.objects.len() - 1)
+    true
+}
+
+/// make_light_object builds a PlacedObject from a Lights tab tile label.
+priv fn make_light_object(label: str) -> PlacedObject {
+    if label == PLUME_LABEL {
+        return PlacedObject { uid: 0, name: "Plume", kind: .Plume, intensity: 1.0, softness: 0.4 }
+    }
+    if label == FOG_VOLUME_LABEL {
+        return PlacedObject { uid: 0, name: "Fog volume", kind: .FogVolume, intensity: 0.5, softness: 0.3 }
+    }
+    PlacedObject { uid: 0, name: "$label light", kind: .Light, light_type: light_type_for_label(label) }
+}
+
+/// dispatch applies a SceneAction to page and returns the resulting SceneCommand.
+pub fn ScenePage.dispatch(mut page: ScenePage, action: SceneAction) -> SceneCommand {
+    page.last_error = ""
+    match action {
+        .SetMode(mode) => { page.mode = mode; .None },
+        .SetCatalogSource(source) => {
+            page.catalog_source = source
+            if source == .Lights {
+                if page.selected_light_label == "" { page.selected_light_label = "Spot" }
+                page.selected_asset_label = format_light_asset_label(page.selected_light_label)
+                return .None
+            }
+            .RefreshCatalog
+        },
+        .SetCatalogCategory(category) => {
+            if page.catalog_source == .Characters {
+                page.char_subcategory = category.clone()
+            } else if page.catalog_source == .Props {
+                page.prop_category = category.clone()
+            }
+            .RefreshCatalog
+        },
+        .SetCatalogSearch(query) => { page.catalog_search = query.clone(); .RefreshCatalog },
+        .SelectCatalogAsset(maybe_id) => {
+            page.selected_model_id = maybe_id
+            page.selected_asset_label = match page.selected_catalog() {
+                .Some(entry) => format_asset_label(entry),
+                .None => DEFAULT_ASSET_PROMPT,
+            }
+            .None
+        },
+        .SelectLightTile(label) => {
+            page.selected_light_label = label.clone()
+            page.selected_asset_label = format_light_asset_label(label)
+            .None
+        },
+        .ToggleFavorite(model_id) => {
+            let found = false
+            for entry in mut page.catalog {
+                if entry.id == model_id {
+                    entry.is_favorite = !entry.is_favorite
+                    found = true
+                    break
+                }
+            }
+            if !found { return .None }
+            .SaveFavorite(model_id)
+        },
+        .AddSelectedAsset => {
+            // Place a light/plume/fog tile or the active catalog prop/character model.
+            let candidate: Option<PlacedObject> = if page.catalog_source == .Lights {
+                .Some(make_light_object(page.selected_light_label))
+            } else {
+                match page.selected_catalog() {
+                    .Some(entry) => .Some(PlacedObject {
+                        uid: 0,
+                        name: entry.name.clone(),
+                        model: entry.model.clone(),
+                        kind: if page.catalog_source == .Characters { .Hero } else { .Prop },
+                    }),
+                    .None => .None,
+                }
+            }
+            let .Some(obj) = candidate else {
+                page.last_error = "Select an asset first."
+                return .None
+            }
+            if add_object(mut page, obj) { .SyncObjects } else { .None }
+        },
+        .SelectObject(maybe_idx) => {
+            page.selected_index = match maybe_idx {
+                .Some(i) if i < page.objects.len() => .Some(i),
+                _ => .None,
+            }
+            .None
+        },
+        .DuplicateSelected => {
+            let .Some(sel) = page.selected_object() else { return .None }
+            let copy = sel.clone()
+            copy.uid = 0
+            copy.name = "${sel.name} Copy"
+            if add_object(mut page, copy) { .SyncObjects } else { .None }
+        },
+        .DeleteSelected => {
+            let .Some(idx) = page.selected_index else { return .None }
+            let next: Vec<PlacedObject> = []
+            for at in 0..page.objects.len() {
+                if at != idx { next.push(page.objects[at].clone()) }
+            }
+            page.objects = next
+            page.selected_index = if page.objects.len() > 0 {
+                .Some(std.num.min(idx, page.objects.len() - 1))
+            } else {
+                .None
+            }
+            .SyncObjects
+        },
+        .ClearObjects { confirmed } => {
+            if page.objects.len() == 0 || !confirmed { return .None }
+            page.objects = []
+            page.selected_index = .None
+            .SyncObjects
+        },
+        .UpdateSelected(raw_obj) => {
+            let .Some(idx) = page.selected_index else { return .None }
+            if validate_object_transform(raw_obj.position, raw_obj.angles, raw_obj.scale, raw_obj.color) is .Err(err) {
+                page.last_error = err.clone()
+                return .None
+            }
+            let next = raw_obj.clone()
+            let (inner, outer) = clamp_light_cones(next.inner_cone, next.outer_cone)
+            next.inner_cone = inner
+            next.outer_cone = outer
+            next.intensity = std.num.clamp(next.intensity, 0.0, 100.0)
+            next.radius = std.num.clamp(next.radius, 16.0, 16384.0)
+            next.softness = std.num.clamp(next.softness, 0.0, 1.0)
+            next.uid = page.objects[idx].uid
+            page.objects[idx] = next
+            .SyncObjects
+        },
+        .SetSelectedBone(bone) => {
+            let .Some(idx) = page.selected_index else { return .None }
+            page.objects[idx].attached_bone = bone.clone()
+            .SyncObjects
+        },
+        .ApplySoftReflection => {
+            let .Some(idx) = page.selected_index else { return .None }
+            page.objects[idx] = apply_soft_reflection_preset(page.objects[idx])
+            .SyncObjects
+        },
+        .KeySoftness => {
+            let .Some(sel) = page.selected_object() else { return .None }
+            .KeyObjectChannel { uid: sel.uid, channel: "softness" }
+        },
+        .FocusCamera => {
+            let .Some(sel) = page.selected_object() else { return .None }
+            .FocusCameraOn(sel.uid)
+        },
+        .AimFromCamera => {
+            let .Some(sel) = page.selected_object() else { return .None }
+            .AimObjectFromCamera(sel.uid)
+        },
+        .UpdateWeather(settings) => {
+            let next = settings.clone()
+            next.intensity = std.num.clamp(next.intensity, 0.0, 1.0)
+            next.build_up_s = std.num.clamp(next.build_up_s, 0.0, 120.0)
+            next.wind_speed = std.num.clamp(next.wind_speed, 0.0, 2.0)
+            next.wet_ground = std.num.clamp(next.wet_ground, 0.0, 1.0)
+            next.haze_density = std.num.clamp(next.haze_density, 0.0, 1.0)
+            next.lens_motion = std.num.clamp(next.lens_motion, 0.0, 1.0)
+            next.fog_density = std.num.clamp(next.fog_density, 0.0, 1.0)
+            page.weather = next
+            .SyncWeather
+        },
+        .ResetFog => {
+            page.weather.fog_color = "#8ea0b8"
+            page.weather.fog_density = 0.0
+            .SyncWeather
+        },
+        .ResetSky => {
+            page.weather.sky_preset = "Default"
+            page.weather.sky_rotation_deg = 0.0
+            .SyncWeather
+        },
+        .PickFogColor => .OpenFogColorPicker,
+        .BrowseSky => .OpenSkyPicker,
+    }
+}
