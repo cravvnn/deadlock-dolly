@@ -25,6 +25,78 @@ new `native/profiles/deadlock-*-complete.json`, re-run
 `tools/generate_compatibility.py`, and confirm `check_game_update.py` returns
 `0` before building a release.
 
+## December 25 build 6962 review
+
+Build 6962 (VersionDate Dec 25 2026 05:08:03, SourceRevision 11368286, Steam
+buildid 27671643) updates `client.dll` (`1091679e...`, `SizeOfImage`
+`0x4662000`, file size `62450840`) and `server.dll` (`cf9e8cf4...`,
+`SizeOfImage` `0x4c1d000`) plus Steam depot manifests (`1422451:
+5514159854712584837`, `1422452: 7060891809469639163`, `1422456:
+6681546696027654235`). `engine2.dll` (`fd3cca1b...`), `tier0.dll`
+(`f5567818...`), `soundsystem.dll` (`b456ff18...`), `scenesystem.dll`,
+`resourcesystem.dll`, `rendersystemdx11.dll`, `meshsystem.dll`,
+`filesystem_stdio.dll`, all stock cfg/gameinfo files, `cfg/video_defaults_0..3.txt`
++ `cfg/video_version.txt`, and Stock Panorama UI (`pak01_dir.vpk`) remain
+byte-identical to builds 6960 and 6961.
+
+All reviewed `client.dll` RVAs (camera wrapper/matrix/producer, aspect scaling,
+replay clock globals, all 17 RTTI vtables, all 57 contract spans retaining
+`HUD_TAKEOVER_COUNT` `0x29c`, `MINIMAP_UPDATE` `0x1f78b30` len `6420`, and
+`PLAYER_DATA_PREDICATE_SLOT` `0xae0`, all 10 Follow anchor spans,
+`GameplayEffects`, `CLightObjectDesc::Normalize` + street drop shadows, and
+`dolly_confetti.cpp`) match build 6961 and were re-verified against the retained
+6915 image.
+
+The bundled static-CRT cvar unlocker (`third_party/cvar_unlocker/`) was rebuilt
+and promoted with `unlocker-build-6962.patch` (retaining build 6961 support) for
+the exact 6962 `server.dll` / `tier0.dll` pair (`CCitadelGameConfiguration (+8)`
+table `0x2d1ec10`; `Connect`/`Disconnect`/`GetTickInterval` slots
+`0xa94e84`/`0xa94e90`/`0xa90100`, complete bodies `0xa8acb0`/`0xa8ad30`/`0xa90100`
+masked-equal to 6915). Three compiled CTest suites (`shutdown_lifecycle_tests`,
+`cvar_adapter_tests`, `pair_tests` against real 6962/6915 DLLs), 6961
+predecessor mutant rejection, and the PE static-CRT/export/18-symbol `tier0.dll`
+import audit passed.
+
+## December 25 build 6961 review
+
+Build 6961 (VersionDate Dec 25 2026 02:01:00, SourceRevision 11368259, Steam
+buildid 27669078) updates two reviewed binaries — `client.dll` (`e65c0eff...`,
+`SizeOfImage` `0x4662000`, file size `62450840`) and `server.dll`
+(`3f267357...`, `SizeOfImage` `0x4c1d000`) — plus Steam depot manifests
+(`1422451: 8392536394774613306`, `1422452: 8558363048436779417`,
+`1422456: 3423891962021575667`). `engine2.dll` (`fd3cca1b...`), `tier0.dll`
+(`f5567818...`), `soundsystem.dll` (`b456ff18...`), `scenesystem.dll`,
+`resourcesystem.dll`, `rendersystemdx11.dll`, `meshsystem.dll`,
+`filesystem_stdio.dll`, all stock cfg/gameinfo files (including `gameinfo.gi`
+and `steam_input_manifest.vdf`), `cfg/video_defaults_0..3.txt` +
+`cfg/video_version.txt`, and Stock Panorama UI (`pak01_dir.vpk`) are
+byte-identical to build 6960.
+
+The 6961 `client.dll` was relocated against the retained 6915 image by aligned
+`.pdata` function mapping with masked whole-span verification: camera wrapper
+`0x1ae6660`, matrix `0x1ae0060` (call site `0x1ae007e`), producer `0x68dcc0`,
+aspect helper `0x239fe80` (`original_call_rva` `0x68df4b`,
+`aspect_source_call_rva` `0x68df27`, `aspect_source_interface_pointer_rva`
+`0x40d5810`, `scale_constant_rva` `0x2764690`), replay clock globals
+`0x35fde90` / fallback `0x35fdac0`, all 17 RTTI vtables (`PLAYER_PAWN_VTABLE`
+`0x28e37e0`), all 57 contract spans (`HUD_TAKEOVER_COUNT` `0x29c`,
+`MINIMAP_UPDATE` `0x1f78b30` len `6420`, `PLAYER_DATA_PREDICATE_SLOT` `0xae0`),
+`m_pObserverServices` (`+0xe98` via `0x355ada0` and getters
+`0x8ca870`/`0x8ca890`), all 10 Follow anchor spans (`composition` `0x69e2c0`,
+`blend` `0x6b51d0`, `blend_caller` `0x69e4ec`), `GameplayEffects` (`0x3517380`,
+`0x959590`, `0x968c85`, `0x6725b0`, `0x6da0ef`), `CLightObjectDesc::Normalize`
+(`0x23a7c70`) + street drop-shadow pair (`0x6f2f50`/`0x6f2770`),
+`dolly_confetti.cpp` (`0x18aa4a0`/`0xceb7c0`), and `FogVolumeProfile`.
+
+The bundled static-CRT cvar unlocker (`third_party/cvar_unlocker/`) was rebuilt
+and promoted with `unlocker-build-6961.patch` for the exact 6961 `server.dll` /
+`tier0.dll` pair (`CCitadelGameConfiguration (+8)` table `0x2d1ebf0`;
+`Connect`/`Disconnect`/`GetTickInterval` slots `0xa94ee4`/`0xa94ef0`/`0xa90160`,
+complete bodies `0xa8ad10`/`0xa8ad90`/`0xa90160` masked-equal to 6915). Three
+compiled CTest suites (`shutdown_lifecycle_tests`, `cvar_adapter_tests`,
+`pair_tests` against real 6961/6915 DLLs), 6960 predecessor mutant rejection,
+and the PE static-CRT/export/18-symbol `tier0.dll` import audit passed.
+
 ## December 24 build 6960 review
 
 Build 6960 (VersionDate Dec 24 2026 16:07:06, SourceRevision 11368011, Steam
