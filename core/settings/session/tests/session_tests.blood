@@ -1,0 +1,59 @@
+namespace dolly_core.settings.session
+
+test "marker validation and path predicates match session_cleanup.py" {
+    let sha = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    let marker = SessionMarker {
+        owner: OWNER,
+        session_dir: "C:\\Users\\demo\\logs\\run_1",
+        original_sha256: sha,
+        original_gameinfo: "C:\\Games\\Deadlock\\game\\citadel\\gameinfo.gi",
+    }
+    assert validate_marker(marker, "citadel_dolly_run_1", "C:/Games/Deadlock/game/citadel/gameinfo.gi").is_ok()
+    assert validate_marker(marker, "citadel_dolly_other", "C:/Games/Deadlock/game/citadel/gameinfo.gi").is_err()
+    assert validate_marker(SessionMarker { owner: "Other", ..marker.clone() }, "citadel_dolly_run_1", marker.original_gameinfo).is_err()
+
+    assert is_owned_overlay_name("citadel_dolly_abc_123") && !is_owned_overlay_name("citadel_dolly_BAD")
+    assert is_steam_cache_path("session-files/cache_12345.soc") && !is_steam_cache_path("session-files/notes.txt")
+    assert is_atomic_temp_path(".dolly-write-abc_1.tmp") && is_atomic_temp_path("cvar_unlocker/cfg/.dolly-write-z9.tmp")
+    assert !is_atomic_temp_path("cvar_unlocker/user.cfg")
+    assert is_audio_convar("snd_gamevolume") && !is_audio_convar("sv_cheats")
+}
+
+test "format_convars_vcfg and format_video_cfg produce valid KeyValues text" {
+    assert format_convars_vcfg([]) == EMPTY_CONVARS
+    let vcfg = format_convars_vcfg([("volume", "0.5")])
+    assert vcfg.contains("\"config\"") && vcfg.contains("\"convars\"") && vcfg.contains("\"volume\"\t\t\"0.5\"")
+    let video = format_video_cfg([("version", "20")])
+    assert video == "\"video.cfg\"\n{\n\t\"version\"\t\"20\"\n}\n"
+}
+
+test "plan_overlay_cleanup enforces mounted, link, user data, unknown, and deepest-first rules" {
+    let base: Vec<OverlayEntry> = [
+        OverlayEntry { rel_path: ".dolly-session.json" },
+        OverlayEntry { rel_path: "cvar_unlocker", is_dir: true },
+        OverlayEntry { rel_path: "cvar_unlocker/bin", is_dir: true },
+        OverlayEntry { rel_path: "cvar_unlocker/bin/win64", is_dir: true },
+        OverlayEntry { rel_path: "cvar_unlocker/bin/win64/server.dll" },
+        OverlayEntry { rel_path: "cvar_unlocker/rpt/crash.txt" },
+        OverlayEntry { rel_path: "session-files/cache_42.soc" },
+    ]
+    assert plan_overlay_cleanup(base, true).disposition == .RefuseMounted
+
+    let clean = plan_overlay_cleanup(base, false)
+    assert clean.disposition == .Delete && clean.should_remove_marker
+    assert clean.dirs_to_remove[0] == "cvar_unlocker/bin/win64" && clean.removed_reports == ["cvar_unlocker/rpt/crash.txt"]
+
+    let with_link = base.clone()
+    with_link.push(OverlayEntry { rel_path: "cvar_unlocker/link", is_link: true })
+    assert plan_overlay_cleanup(with_link, false).disposition == .RefuseLink
+
+    let with_replay = base.clone()
+    with_replay.push(OverlayEntry { rel_path: "cvar_unlocker/replays", is_dir: true })
+    assert plan_overlay_cleanup(with_replay, false).disposition == .PreserveUserData
+
+    let with_unknown = base.clone()
+    with_unknown.push(OverlayEntry { rel_path: "notes.txt" })
+    let partial = plan_overlay_cleanup(with_unknown, false)
+    assert partial.disposition == .PreserveUnknown && !partial.should_remove_marker
+    assert partial.preserved_unknown == ["notes.txt"]
+}

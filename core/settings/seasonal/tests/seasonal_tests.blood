@@ -1,0 +1,43 @@
+namespace dolly_core.settings.seasonal
+
+test "snow cvars, skybox overrides, and VPK header validation match seasonal_map.py" {
+    assert snow_cvars_for(true) == [("r_citadel_snow", 0), ("citadel_snow_footstep_material_enable", 0)]
+    assert snow_cvars_for(false) == [("r_citadel_snow", -1), ("citadel_snow_footstep_material_enable", 1)]
+    assert skybox_override_for("materials\\skybox\\dl_midtown_winter_01.vmat_c") == .Some("materials/skybox/dl_midtown_dusk_02.vmat_c")
+    assert skybox_override_for("materials/skybox/normal.vmat_c") == .None
+
+    // Valid VPK v2 header: sig=0x55AA1234 LE, version=2, tree_size=16, file_size=1024.
+    let good: Vec<u8> = [0x34, 0x12, 0xAA, 0x55, 0x02, 0x00, 0x00, 0x00, 0x10, 0x00, 0x00, 0x00]
+    assert is_valid_vpk_header(good, 1024)
+    assert !is_valid_vpk_header(good, 16)
+    let bad_sig: Vec<u8> = [0x00, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x10, 0x00, 0x00, 0x00]
+    assert !is_valid_vpk_header(bad_sig, 1024)
+}
+
+test "cache_status_from_entries sorts found names and tracks missing maps" {
+    let partial = cache_status_from_entries([MapCacheEntry { name: "dl_midtown.vpk", size_bytes: 500, is_valid: true }])
+    assert !partial.is_ready && partial.maps == ["dl_midtown.vpk"] && partial.missing == ["dl_hideout.vpk"] && partial.total_bytes == 500
+
+    let full = cache_status_from_entries([
+        MapCacheEntry { name: "dl_midtown.vpk", size_bytes: 500, is_valid: true },
+        MapCacheEntry { name: "dl_hideout.vpk", size_bytes: 300, is_valid: true },
+    ])
+    assert full.is_ready && full.maps == ["dl_hideout.vpk", "dl_midtown.vpk"] && full.missing.len() == 0 && full.total_bytes == 800
+
+    assert validate_overlay_entry_name("/materials/skybox/a.vmat_c") == .Ok("materials/skybox/a.vmat_c")
+    assert validate_overlay_entry_name("no_extension").is_err()
+    assert validate_overlay_entry_name(".hidden").is_err()
+}
+
+test "parse_qr_lines trims quiet zone and rejects malformed grids" {
+    // Build a 23x23 quiet-bordered matrix with a 21x21 active border box.
+    let blank = std.text.repeat("  ", 23)
+    let solid = std.text.repeat("##", 21)
+    let edge = "  ${solid}  "
+    let rows: Vec<str> = [blank.clone()]
+    for _ in 0..21 { rows.push(edge.clone()) }
+    rows.push(blank)
+    let .Some(matrix) = parse_qr_lines(rows) else { assert false; return }
+    assert matrix.len() == 21 && matrix[0].len() == 21 && matrix[0][0]
+    assert parse_qr_lines(["too short"]).is_none()
+}

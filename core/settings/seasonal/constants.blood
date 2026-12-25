@@ -1,0 +1,47 @@
+namespace dolly_core.settings.seasonal
+
+/// SKYBOX_VPK_NAME is the VPK filename carrying dusk skybox overrides.
+pub const SKYBOX_VPK_NAME: str = "pak04_dir.vpk"
+
+/// PRE_WINTER_BUILD is the pre-winter Deadlock build number.
+pub const PRE_WINTER_BUILD: str = "6899"
+
+/// PRE_WINTER_APP_ID is the Steam app id for Deadlock.
+pub const PRE_WINTER_APP_ID: str = "1422450"
+
+/// PRE_WINTER_DEPOT_ID is the Steam depot id for pre-winter maps.
+pub const PRE_WINTER_DEPOT_ID: str = "1422456"
+
+/// PRE_WINTER_MANIFEST_ID is the pinned pre-winter depot manifest id.
+pub const PRE_WINTER_MANIFEST_ID: str = "8818466619659317815"
+
+/// DEPOT_DOWNLOADER_VERSION is the pinned DepotDownloader release version.
+pub const DEPOT_DOWNLOADER_VERSION: str = "3.4.0"
+
+/// VPK_SIGNATURE is the little-endian magic integer at byte 0 of a Valve VPK header.
+pub const VPK_SIGNATURE: u32 = 0x55AA1234
+
+/// VPK_HEADER_MIN_SIZE is the minimum valid VPK file size in bytes.
+pub const VPK_HEADER_MIN_SIZE: u64 = 28
+
+/// PRE_WINTER_MAPS lists the cached pre-winter map VPK filenames.
+pub const PRE_WINTER_MAPS: [str; 2] = ["dl_midtown.vpk", "dl_hideout.vpk"]
+
+/// SNOW_DISABLE_CVARS disables seasonal snow and winter footsteps.
+pub const SNOW_DISABLE_CVARS: [(str, i64); 2] = [
+    ("r_citadel_snow", 0),
+    ("citadel_snow_footstep_material_enable", 0),
+]
+
+/// SNOW_DEFAULT_CVARS restores default seasonal snow settings.
+pub const SNOW_DEFAULT_CVARS: [(str, i64); 2] = [
+    ("r_citadel_snow", -1),
+    ("citadel_snow_footstep_material_enable", 1),
+]
+
+/// SKYBOX_OVERRIDES maps winter skybox materials to dusk equivalents matching seasonal_map.py.
+pub const SKYBOX_OVERRIDES: [(str, str); 3] = [
+    ("materials/skybox/dl_midtown_winter_01.vmat_c", "materials/skybox/dl_midtown_dusk_02.vmat_c"),
+    ("materials/skybox/sky_dl_hideout_storm_01.vmat_c", "materials/skybox/sky_dl_hideout_sunset_clouds_01.vmat_c"),
+    ("materials/skybox/sky_dl_hideout_sunset_clouds_01_winter.vmat_c", "materials/skybox/sky_dl_hideout_sunset_clouds_01.vmat_c"),
+]

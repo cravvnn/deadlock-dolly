@@ -1,0 +1,63 @@
+namespace dolly_core.settings
+
+/// SETTINGS_VERSION is the current serialized settings.json schema version.
+pub const SETTINGS_VERSION: u32 = 11
+
+/// LEGACY_REPLAY_SORT_VERSION is the historical schema version that embedded replay_sort.
+pub const LEGACY_REPLAY_SORT_VERSION: u32 = 12
+
+/// MAX_SETTINGS_BYTES caps settings.json file size (64 KiB).
+pub const MAX_SETTINGS_BYTES: u64 = 64 * 1024
+
+/// MAX_LIBRARY_STATE_BYTES caps library.json file size (4 KiB).
+pub const MAX_LIBRARY_STATE_BYTES: u64 = 4096
+
+/// MAX_PATH_LEN caps path string length in AppSettings.
+pub const MAX_PATH_LEN: u64 = 32768
+
+/// DEFAULT_SESSION_MODE is the initial Home session mode.
+pub const DEFAULT_SESSION_MODE: str = "replay"
+
+/// DEFAULT_STAGE_MAP is the initial Stage mode map id.
+pub const DEFAULT_STAGE_MAP: str = "dl_hideout"
+
+/// DEFAULT_MOVEMENT_SPEED is the default free-camera speed.
+pub const DEFAULT_MOVEMENT_SPEED: f64 = 320.0
+
+/// MOVEMENT_SPEED_MIN is the lowest allowed free-camera speed.
+pub const MOVEMENT_SPEED_MIN: f64 = 1.0
+
+/// MOVEMENT_SPEED_MAX is the highest allowed free-camera speed.
+pub const MOVEMENT_SPEED_MAX: f64 = 10000.0
+
+/// DEFAULT_MOUSE_SENSITIVITY is the default look sensitivity.
+pub const DEFAULT_MOUSE_SENSITIVITY: f64 = 0.12
+
+/// MOUSE_SENSITIVITY_MIN is the lowest allowed look sensitivity.
+pub const MOUSE_SENSITIVITY_MIN: f64 = 0.001
+
+/// MOUSE_SENSITIVITY_MAX is the highest allowed look sensitivity.
+pub const MOUSE_SENSITIVITY_MAX: f64 = 10.0
+
+/// COLLAB_NAME_MAX caps collab display names.
+pub const COLLAB_NAME_MAX: u64 = 32
+
+/// COLLAB_URL_MAX caps collab relay URLs.
+pub const COLLAB_URL_MAX: u64 = 512
+
+/// STEAM_ID64_BASE is subtracted from a 17-digit SteamID64 to obtain the account uid3.
+pub const STEAM_ID64_BASE: u64 = 76561197960265728
+
+/// SESSION_MODES lists supported Home session modes.
+pub const SESSION_MODES: [str; 2] = ["replay", "stage"]
+
+/// STAGE_MAP_IDS lists supported Stage mode map identifiers.
+pub const STAGE_MAP_IDS: [str; 2] = ["dl_hideout", "dl_midtown"]
+
+/// UI_SCALE_IDS lists supported display scale ids matching dolly/ui/scale.py.
+pub const UI_SCALE_IDS: [str; 8] = ["auto", "0.85", "1.0", "1.15", "1.25", "1.5", "1.75", "2.0"]
+
+/// REPLAY_SORT_IDS lists supported replay sort identifiers matching dolly/replays.py.
+pub const REPLAY_SORT_IDS: [str; 6] = [
+    "name_asc", "name_desc", "size_asc", "size_desc", "modified_asc", "modified_desc",
+]
