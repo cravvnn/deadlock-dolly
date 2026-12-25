@@ -1,0 +1,87 @@
+namespace dolly_ui.shell
+
+/// fixed_text returns a number with some decimals. A tie goes to the even digit.
+priv fn fixed_text(value: f64, decimals: u64) -> str { std.text.fmt_f64_fixed_ties_even(value, decimals) }
+
+/// trimmed_decimals drops the zeros at the end of a decimal fraction, and the point if nothing follows it.
+priv fn trimmed_decimals(text: str) -> str {
+    // Leave a whole number alone.
+    if !text.contains(".") { return text.clone() }
+
+    // Drop the zeros and then the point.
+    let end = text.len()
+    while text.byte(end - 1) == '0' { end -= 1 }
+    if text.byte(end - 1) == '.' { end -= 1 }
+    text[0..end].clone()
+}
+
+/// SCIENTIFIC_END is where the exponent starts in a number with the most decimals that the library writes.
+priv const SCIENTIFIC_END: u64 = 20
+
+/// scientific returns a positive number with some digits, from 2 to 18, and an exponent: 1.20e-05.
+priv fn scientific(size: f64, digits: u64) -> str {
+    // Look at the digits after the last one to show.
+    let exact = std.text.fmt_f64_sci(size, 18)
+    let end = digits + 1
+    let is_tie = exact[end..SCIENTIFIC_END] == "5${std.text.repeat("0", SCIENTIFIC_END - end - 1)}"
+    let is_even = (exact.byte(digits) - '0') % 2 == 0
+
+    // The library rounds a tie up, but a tie goes to the even digit.
+    if is_tie && is_even { "${exact[0..end]}${exact[SCIENTIFIC_END..exact.len()]}" } else { std.text.fmt_f64_sci(size, digits - 1) }
+}
+
+/// short_number returns a number with at most some digits, from 2 to 18, as the fields show it: 0.12, 12.5 or 1e-05.
+pub fn short_number(value: f64, digits: u64) -> str {
+    // Handle the numbers without digits.
+    if value.is_nan() { return "nan" }
+    let sign = if value < 0.0 { "-" } else { "" }
+    if value == 0.0 { return "0" }
+    if !value.is_finite() { return "${sign}inf" }
+
+    // Find the digits and the power of ten of the first one.
+    let text = scientific(value.abs(), digits)
+    let end = digits + 1
+    let size = std.num.parse_i64(text[end + 2..text.len()]) ?? 0
+    let power = if text.byte(end + 1) == '-' { -size } else { size }
+    if power < -4 || power >= digits.to_i64() {
+        let shown = trimmed_decimals(text[0..end].clone())
+        return "$sign$shown${text[end..text.len()]}"
+    }
+
+    // Write most numbers in full.
+    let shown = "${text[0..1]}${text[2..end]}"
+    if power < 0 { return "$sign${trimmed_decimals("0.${std.text.repeat("0", (-power - 1).to_u64())}$shown")}" }
+    let whole = (power + 1).to_u64()
+    "$sign${trimmed_decimals("${shown[0..whole]}.${shown[whole..shown.len()]}")}"
+}
+
+/// grouped returns a whole number with a comma between each three digits.
+pub fn grouped(value: i64) -> str {
+    // Split the digits from the end.
+    let text = "$value"
+    let digits = if value < 0 { text[1..text.len()].clone() } else { text.clone() }
+    let out = ""
+    for at in 0..digits.len() {
+        if at > 0 && (digits.len() - at) % 3 == 0 { out = "$out," }
+        out = "$out${digits[at..at + 1]}"
+    }
+
+    // Put the sign back.
+    if value < 0 { "-$out" } else { out }
+}
+
+/// parse_number reads a finite number that a person typed. The error is the message to show, and `label` names the field.
+pub fn parse_number(text: str, label: str) -> Result<f64, str> {
+    // Name the values that are numbers but not finite.
+    let typed = std.text.lower(std.text.trim(text))
+    let size = if typed.starts_with("-") || typed.starts_with("+") { typed[1..typed.len()].clone() } else { typed.clone() }
+    if size == "inf" || size == "infinity" || size == "nan" { return .Err("$label must be finite.") }
+
+    // Read the number.
+    let first = if size.len() > 0 { size.byte(0) } else { ' ' }
+    if first != '.' && (first < '0' || first > '9') { return .Err("$label must be a number.") }
+    let value = std.num.parse_f64(size) ?? std.f64.NAN
+    if value.is_nan() { return .Err("$label must be a number.") }
+    if !value.is_finite() { return .Err("$label must be finite.") }
+    .Ok(if typed.starts_with("-") { -value } else { value })
+}

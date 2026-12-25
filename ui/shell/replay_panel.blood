@@ -1,0 +1,236 @@
+namespace dolly_ui.shell
+
+/// PanelFocus is the field of the panel that the person types in.
+@derive(Copy, Eq)
+pub enum PanelFocus {
+    /// Elsewhere is any other place.
+    Elsewhere,
+    /// Loop is one of the two loop fields.
+    Loop,
+    /// Notes is the notes field.
+    Notes,
+}
+
+/// LoopMark is an end of the loop region.
+@derive(Copy, Eq)
+pub enum LoopMark {
+    /// In is the start.
+    In,
+    /// Out is the end.
+    Out,
+}
+
+/// PanelCommand is what the app has to do for the panel.
+@derive(Eq)
+pub enum PanelCommand {
+    /// Hide sets the HIDE bits.
+    Hide(u32),
+    /// Loop sets the loop region.
+    Loop(LoopRegion),
+    /// Step moves the replay by some ticks.
+    Step(i64),
+    /// PlayPause starts or stops the replay.
+    PlayPause,
+    /// Seek moves the replay to a tick.
+    Seek(i64),
+    /// AddBookmark saves a bookmark.
+    AddBookmark(Bookmark),
+    /// RemoveBookmark deletes the bookmark at a tick.
+    RemoveBookmark(i64),
+    /// SaveNotes saves the notes.
+    SaveNotes(str),
+}
+
+/// ReplayPanel is the state of the live replay controls.
+@derive(Eq)
+pub struct ReplayPanel {
+    /// headline is the line at the top.
+    pub headline: ReplayHeadline,
+    /// is_live says whether the transport and the filters are on.
+    pub is_live: bool = false,
+    /// is_editable says whether the loop, the bookmarks and the notes are on.
+    pub is_editable: bool = false,
+    /// hidden are the HIDE bits of the checked filters.
+    pub hidden: u32 = 0,
+    /// is_loop_on says whether the loop box is checked.
+    pub is_loop_on: bool = false,
+    /// loop_in is the text of the In field.
+    pub loop_in: str = "",
+    /// loop_out is the text of the Out field.
+    pub loop_out: str = "",
+    /// bookmark_field is the text for the next bookmark.
+    pub bookmark_field: str = "",
+    /// bookmarks are the rows of the list.
+    pub bookmarks: Vec<Bookmark> = [],
+    /// marked is the selected row.
+    marked: Option<u64> = .None,
+    /// notes is the text of the notes field.
+    pub notes: str = "",
+    /// saved_notes are the notes that the app has.
+    saved_notes: str = "",
+    /// synced are the ends of the region at the last refresh.
+    synced: LoopRegion = LoopRegion {},
+}
+
+/// new returns the panel without a replay.
+pub fn ReplayPanel.new() -> ReplayPanel {
+    let status = ReplayStatus {}
+    ReplayPanel { headline: status.headline() }
+}
+
+/// refresh shows the status of the replay. A field that the person types in keeps its text. It returns notes to save before they disappear.
+pub fn ReplayPanel.refresh(mut panel: ReplayPanel, status: ReplayStatus, focus: PanelFocus) -> Option<PanelCommand> {
+    // Close the workspace when its replay is gone.
+    panel.headline = status.headline()
+    let is_editable = status.stream.is_some() || status.has_workspace
+    let unsaved = if is_editable { Option<PanelCommand>.None } else { panel.leave_notes() }
+    if !is_editable { panel.clear() }
+    panel.is_live = status.stream.is_some()
+    panel.is_editable = is_editable
+
+    // Show the state of the game and of the workspace.
+    if status.stream is .Some(stream) { panel.hidden = stream.hidden & (HIDE_TROOPERS | HIDE_NEUTRALS | HIDE_SOUL_ORBS) }
+    if !is_editable { return unsaved }
+
+    // Show the loop, the bookmarks and the notes.
+    panel.show_region(status.loop_part, focus)
+    if status.bookmarks != panel.bookmarks {
+        panel.bookmarks = status.bookmarks.clone()
+        panel.marked = .None
+    }
+    if status.notes != panel.saved_notes && focus != .Notes {
+        panel.saved_notes = status.notes.clone()
+        panel.notes = status.notes.clone()
+    }
+    unsaved
+}
+
+/// clear empties the workspace. The loop fields keep their text.
+priv fn ReplayPanel.clear(mut panel: ReplayPanel) {
+    // Forget the replay that is gone.
+    panel.bookmarks = []
+    panel.marked = .None
+    panel.notes = ""
+    panel.saved_notes = ""
+    panel.synced = LoopRegion {}
+}
+
+/// tick_field returns the text of a loop field for a tick.
+priv fn tick_field(tick: Option<i64>) -> str { if tick is .Some(value) { "$value" } else { "" } }
+
+/// show_region shows the loop region. While the loop is off, a field changes only when the app moved that end, so that a person can type
+/// both ends before turning it on.
+priv fn ReplayPanel.show_region(mut panel: ReplayPanel, part: LoopRegion, focus: PanelFocus) {
+    panel.is_loop_on = part.is_on
+    if focus != .Loop {
+        if part.is_on || part.start != panel.synced.start { panel.loop_in = tick_field(part.start) }
+        if part.is_on || part.end != panel.synced.end { panel.loop_out = tick_field(part.end) }
+    }
+    panel.synced = part
+}
+
+/// step returns the command for a step button.
+pub fn ReplayPanel.step(panel: ReplayPanel, ticks: i64) -> Option<PanelCommand> { if panel.is_live { .Some(.Step(ticks)) } else { .None } }
+
+/// play_pause returns the command for the play button.
+pub fn ReplayPanel.play_pause(panel: ReplayPanel) -> Option<PanelCommand> { if panel.is_live { .Some(.PlayPause) } else { .None } }
+
+/// toggle_hidden checks or clears a filter, given by its HIDE bit.
+pub fn ReplayPanel.toggle_hidden(mut panel: ReplayPanel, bit: u32) -> Option<PanelCommand> {
+    if !panel.is_live { return .None }
+    panel.hidden = panel.hidden ^ bit
+    .Some(.Hide(panel.hidden))
+}
+
+/// parse_tick reads a replay tick that a person typed. The error is the message to show, and `label` names the field.
+pub fn parse_tick(text: str, label: str) -> Result<i64, str> {
+    // Read a whole number with or without a sign.
+    let typed = std.text.trim(text)
+    let digits = if typed.starts_with("+") || typed.starts_with("-") { typed[1..typed.len()].clone() } else { typed.clone() }
+    let is_whole = digits.len() > 0
+    for at in 0..digits.len() { if digits.byte(at) < '0' || digits.byte(at) > '9' { is_whole = false } }
+    let value = if is_whole { std.num.parse_i64(digits) ?? -1 } else { -1 }
+
+    // Refuse anything else.
+    if value < 0 { return .Err("$label must be a whole replay tick.") }
+    if typed.starts_with("-") && value > 0 { .Err("$label must not be negative.") } else { .Ok(value) }
+}
+
+/// loop_tick reads a loop field. An empty field is tick 0.
+priv fn loop_tick(text: str, label: str) -> Result<i64, str> { if std.text.trim(text) == "" { .Ok(0) } else { parse_tick(text, label) } }
+
+/// apply_loop reads the loop fields and returns the command to set the region. The error is the message to show, and turns the loop off.
+pub fn ReplayPanel.apply_loop(mut panel: ReplayPanel) -> Result<Option<PanelCommand>, str> {
+    // Read the fields.
+    if !panel.is_editable { return .Ok(.None) }
+    let part = loop_region(panel)
+
+    // Turn the loop off if they make no sense.
+    if part is .Err(_) { panel.is_loop_on = false }
+    match part {
+        .Ok(found) => .Ok(.Some(.Loop(found))),
+        .Err(message) => .Err(message.clone()),
+    }
+}
+
+/// loop_region reads the region from the fields.
+priv fn loop_region(panel: ReplayPanel) -> Result<LoopRegion, str> {
+    // Read both ends.
+    let start = match loop_tick(panel.loop_in, "Loop In") {
+        .Ok(tick) => tick,
+        .Err(message) => return .Err(message.clone()),
+    }
+    let end = match loop_tick(panel.loop_out, "Loop Out") {
+        .Ok(tick) => tick,
+        .Err(message) => return .Err(message.clone()),
+    }
+
+    // Compare them.
+    if panel.is_loop_on && end <= start { return .Err("Loop Out must be after Loop In.") }
+    .Ok(LoopRegion { is_on: panel.is_loop_on, start: .Some(start), end: .Some(end) })
+}
+
+/// toggle_loop checks or clears the loop box.
+pub fn ReplayPanel.toggle_loop(mut panel: ReplayPanel) -> Result<Option<PanelCommand>, str> {
+    if !panel.is_editable { return .Ok(.None) }
+    panel.is_loop_on = !panel.is_loop_on
+    panel.apply_loop()
+}
+
+/// set_mark puts the current tick into a loop field. It sets the region at once if the loop is on.
+pub fn ReplayPanel.set_mark(mut panel: ReplayPanel, mark: LoopMark, tick: i64) -> Result<Option<PanelCommand>, str> {
+    if !panel.is_editable { return .Ok(.None) }
+    if mark == .In { panel.loop_in = "$tick" } else { panel.loop_out = "$tick" }
+    if panel.is_loop_on { panel.apply_loop() } else { .Ok(.None) }
+}
+
+/// add_bookmark returns the command to save a bookmark at the current tick, and empties the field for its label.
+pub fn ReplayPanel.add_bookmark(mut panel: ReplayPanel, tick: i64) -> Option<PanelCommand> {
+    if !panel.is_editable { return .None }
+    let label = std.text.trim(panel.bookmark_field).clone()
+    panel.bookmark_field = ""
+    .Some(.AddBookmark(Bookmark { tick, label }))
+}
+
+/// mark selects a row of the list. A row past the end selects none.
+pub fn ReplayPanel.mark(mut panel: ReplayPanel, row: u64) { panel.marked = if row < panel.bookmarks.len() { .Some(row) } else { .None } }
+
+/// marked returns the selected row.
+pub fn ReplayPanel.marked(panel: ReplayPanel) -> Option<u64> { panel.marked }
+
+/// jump returns the command to move the replay to the selected bookmark.
+pub fn ReplayPanel.jump(panel: ReplayPanel) -> Option<PanelCommand> {
+    if panel.marked is .Some(row) { .Some(.Seek(panel.bookmarks[row].tick)) } else { .None }
+}
+
+/// remove returns the command to delete the selected bookmark. The row goes away with the next refresh.
+pub fn ReplayPanel.remove(panel: ReplayPanel) -> Option<PanelCommand> {
+    if panel.marked is .Some(row) { .Some(.RemoveBookmark(panel.bookmarks[row].tick)) } else { .None }
+}
+
+/// leave_notes returns the command to save the notes when the person leaves the field or closes the panel. Unchanged notes need none.
+pub fn ReplayPanel.leave_notes(mut panel: ReplayPanel) -> Option<PanelCommand> {
+    if !panel.is_editable || panel.notes == panel.saved_notes { return .None }
+    panel.saved_notes = panel.notes.clone()
+    .Some(.SaveNotes(panel.notes.clone()))
+}

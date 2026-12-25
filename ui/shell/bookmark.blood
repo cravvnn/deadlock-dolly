@@ -1,0 +1,17 @@
+namespace dolly_ui.shell
+
+/// Bookmark is a saved moment of a replay.
+@derive(Eq)
+pub struct Bookmark {
+    /// tick is the replay tick.
+    pub tick: i64,
+    /// label is the text that the person gave it.
+    pub label: str = "",
+}
+
+/// row_text returns the row of a bookmark in the list. The ticks line up on the right.
+pub fn Bookmark.row_text(bookmark: Bookmark) -> str {
+    let tick = grouped(bookmark.tick)
+    let pad = if tick.len() < 9 { std.text.repeat(" ", 9 - tick.len()) } else { "" }
+    "  $pad$tick    ${if bookmark.label == "" { "Untitled" } else { bookmark.label }}"
+}
