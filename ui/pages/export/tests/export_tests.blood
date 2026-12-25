@@ -13,18 +13,20 @@ test "column cap and format_duration_clock match Python parity" {
     assert speed_curve_hint(false, 12.5, "2") == ""
 }
 
-test "motion blur gating follows exact export_page.py precedence" {
+test "motion blur gating follows updated export_page.py rules" {
     let clean = PassSelection {}
     let no_fixed = motion_blur_status(false, clean, "8×", "slow")
     assert !no_fixed.is_blur_enabled && !no_fixed.is_shutter_enabled && no_fixed.reason == BLUR_NEEDS_FIXED
 
     let with_players = PassSelection { layer_players: true }
-    let players_blocked = motion_blur_status(true, with_players, "8×", "slow")
-    assert !players_blocked.is_blur_enabled && players_blocked.reason == BLUR_NO_PLAYERS
+    let players_allowed = motion_blur_status(true, with_players, "8×", "Players 600 Hz cap")
+    assert players_allowed.is_blur_enabled && players_allowed.is_shutter_enabled && players_allowed.reason == ""
+    assert uses_players_rate_cap(with_players) && uses_players_rate_cap(PassSelection { layer_npcs: true })
+    assert uses_players_rate_cap(PassSelection { aov_players_hdr: true })
 
     let with_normals = PassSelection { aov_normal_mode: AOV_WORLD_NORMALS }
-    let aov_blocked = motion_blur_status(true, with_normals, "8×", "slow")
-    assert !aov_blocked.is_blur_enabled && aov_blocked.reason == BLUR_NO_HDR_AOV
+    let aov_allowed = motion_blur_status(true, with_normals, "8×", "limit 16x")
+    assert aov_allowed.is_blur_enabled && aov_allowed.is_shutter_enabled && aov_allowed.reason == ""
 
     let allowed = motion_blur_status(true, clean, "8×", "limit 16x")
     assert allowed.is_blur_enabled && allowed.is_shutter_enabled && allowed.reason == "" && allowed.limit_text == "limit 16x"
@@ -35,10 +37,11 @@ test "motion blur gating follows exact export_page.py precedence" {
 test "pass visibility, validation, and export estimates work" {
     let page = ExportPage.new()
     let _ = page.dispatch(.SetPasses(PassSelection {
-        depth: true, layer_world: true, clean_world_plate: true, aov_shadows: true,
+        depth: true, layer_world: true, clean_world_plate: true, layer_npcs: true, aov_shadows: true, aov_crypto_hero: true,
     }))
     let vis = page.visibility()
-    assert vis.show_depth_exr && vis.show_clean_world && vis.show_shadow_ao
+    assert vis.show_depth_exr && vis.show_clean_world && vis.show_world_hide_shadows
+    assert vis.show_players_edge_aa && vis.show_shadow_ao
     assert !vis.show_pov_controls && vis.show_loop_range && !vis.show_pov_range
 
     let _ = page.dispatch(.SetSource(.PlayerPov))
@@ -56,18 +59,28 @@ test "pass visibility, validation, and export estimates work" {
     let _ = page.dispatch(.SetSpeed("0.5"))
     let _ = page.dispatch(.SetBlurSamples("4×"))
     let _ = page.dispatch(.SetBitrate("40 Mbps"))
-    // HDR shadow AOV blocks motion blur, keeping blur_samples at 1.
-    let blocked_est = page.estimate(5.0)
-    assert blocked_est.output_seconds == 10.0 && blocked_est.video_frames == 600
-    assert blocked_est.blur_samples == 1 && blocked_est.rendered_frames_per_take == 600
-    assert blocked_est.extra_takes == 4 && blocked_est.estimated_bytes == 50000000
+    assert page.show_blur_options()
+    let _ = page.dispatch(.SetShutterProfile("Bell"))
+    let _ = page.dispatch(.SetShutterCentered(true))
+    let _ = page.dispatch(.SetShutterLinear(true))
+    let _ = page.dispatch(.SetOdtMode("AgX"))
+    let _ = page.dispatch(.SetLutShaper("ACEScct"))
+    assert page.shutter_profile == "Bell" && page.shutter_centered && page.shutter_linear
+    assert page.odt_mode == "AgX" && page.lut_shaper == "ACEScct"
 
-    // Turning off HDR AOV enables 4x motion blur subframes.
+    // HDR shadow AOV and Cryptomatte no longer block 4x motion blur subframes.
+    let est_full = page.estimate(5.0)
+    assert est_full.output_seconds == 10.0 && est_full.video_frames == 600
+    assert est_full.blur_samples == 4 && est_full.rendered_frames_per_take == 2400
+    assert est_full.extra_takes == 6 && est_full.estimated_bytes == 50000000
+
+    // Turning off npcs, shadows, and Cryptomatte drops extra takes and edge AA row.
     let _ = page.dispatch(.SetPasses(PassSelection {
         depth: true, layer_world: true, clean_world_plate: true,
     }))
     let est = page.estimate(5.0)
     assert est.blur_samples == 4 && est.rendered_frames_per_take == 2400 && est.extra_takes == 3
+    assert !page.visibility().show_players_edge_aa && page.visibility().show_world_hide_shadows
 }
 
 test "recording and blender export lifecycle transitions reject duplicates" {

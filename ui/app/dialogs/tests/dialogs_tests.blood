@@ -68,4 +68,6 @@ test "graphics profiles view and screenshot card guards work" {
     assert ScreenshotCardState { is_busy: true, is_ready: true }.can_take_screenshot().is_err()
     assert ScreenshotCardState { has_ffmpeg: false, is_ready: true }.can_take_screenshot().is_err()
     assert ScreenshotCardState { is_ready: true }.can_take_screenshot().is_ok()
+    assert finish_player_capture_warning(true, "players").is_none()
+    assert finish_player_capture_warning(false, "npcs") == .Some("Winter snow setting could not be restored after screenshot npcs capture")
 }

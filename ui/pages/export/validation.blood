@@ -7,6 +7,10 @@ pub struct PassVisibility {
     pub show_depth_exr: bool,
     /// show_clean_world indicates whether the Clean World plate row is shown and enabled.
     pub show_clean_world: bool,
+    /// show_world_hide_shadows indicates whether the Hide dynamic shadows row is shown and enabled.
+    pub show_world_hide_shadows: bool,
+    /// show_players_edge_aa indicates whether the Smooth silhouette edges (AA) row is shown and enabled.
+    pub show_players_edge_aa: bool,
     /// show_shadow_ao indicates whether the Include SSAO / DF-AO row is shown and enabled.
     pub show_shadow_ao: bool,
     /// show_pov_controls indicates whether Player POV controls are shown.
@@ -58,8 +62,14 @@ pub struct PassSelection {
     pub layer_world: bool = false,
     /// clean_world_plate records World without Lens Rain or ReShade.
     pub clean_world_plate: bool = false,
+    /// world_hide_shadows suppresses dynamic shadows on the World layer.
+    pub world_hide_shadows: bool = false,
     /// layer_players enables Players layer (ProRes 4444 alpha).
     pub layer_players: bool = false,
+    /// players_edge_aa enables morphological silhouette edge AA on Players and NPCs.
+    pub players_edge_aa: bool = true,
+    /// layer_npcs enables NPCs layer (ProRes 4444 alpha).
+    pub layer_npcs: bool = false,
     /// layer_effects enables Effects layer (alpha).
     pub layer_effects: bool = false,
     /// layer_sky enables Sky layer (skybox matte).
@@ -80,9 +90,25 @@ pub struct PassSelection {
     pub aov_compression: str = "ZIP16",
     /// aov_multipart packs AOVs into Multi-Part EXR.
     pub aov_multipart: bool = false,
+    /// aov_crypto_hero enables the hero Cryptomatte v1.2.0 layer.
+    pub aov_crypto_hero: bool = false,
+    /// aov_crypto_object enables the object Cryptomatte v1.2.0 layer.
+    pub aov_crypto_object: bool = false,
+    /// aov_crypto_material enables the material Cryptomatte v1.2.0 layer.
+    pub aov_crypto_material: bool = false,
 }
 
-/// has_hdr_aov_blur_block reports whether any active HDR AOV blocks motion blur.
+/// any_crypto reports whether any Cryptomatte v1.2.0 layer is selected.
+pub fn any_crypto(passes: PassSelection) -> bool {
+    passes.aov_crypto_hero || passes.aov_crypto_object || passes.aov_crypto_material
+}
+
+/// uses_players_rate_cap reports whether motion blur must obey the 600 Hz Players engine cap.
+pub fn uses_players_rate_cap(passes: PassSelection) -> bool {
+    passes.layer_players || passes.layer_npcs || passes.aov_players_hdr
+}
+
+/// has_hdr_aov_blur_block reports whether any active HDR AOV is enabled.
 pub fn has_hdr_aov_blur_block(passes: PassSelection) -> bool {
     passes.aov_beauty_hdr
         || passes.aov_players_hdr
@@ -92,17 +118,9 @@ pub fn has_hdr_aov_blur_block(passes: PassSelection) -> bool {
 }
 
 /// motion_blur_status mirrors ExportPage.sync_motion_blur in dolly/ui/export_page.py.
-pub fn motion_blur_status(fixed_step: bool, passes: PassSelection, samples: str, limit_note: str) -> MotionBlurStatus {
-    // Evaluate blocking reasons in the exact priority order used by export_page.py.
-    let reason = if !fixed_step {
-        BLUR_NEEDS_FIXED
-    } else if passes.layer_players {
-        BLUR_NO_PLAYERS
-    } else if has_hdr_aov_blur_block(passes) {
-        BLUR_NO_HDR_AOV
-    } else {
-        ""
-    }
+pub fn motion_blur_status(fixed_step: bool, _passes: PassSelection, samples: str, limit_note: str) -> MotionBlurStatus {
+    // Only non-fixed-step exports disable motion blur; Players and HDR AOVs now allow linear shutter.
+    let reason = if !fixed_step { BLUR_NEEDS_FIXED } else { "" }
     let is_on = samples != "" && samples != "Off"
     let is_blur_enabled = reason == ""
     let is_shutter_enabled = is_on && is_blur_enabled
@@ -115,6 +133,8 @@ pub fn pass_visibility(is_pov: bool, passes: PassSelection) -> PassVisibility {
     PassVisibility {
         show_depth_exr: passes.depth,
         show_clean_world: passes.layer_world,
+        show_world_hide_shadows: passes.layer_world,
+        show_players_edge_aa: uses_players_rate_cap(passes),
         show_shadow_ao: passes.aov_shadows,
         show_pov_controls: is_pov,
         show_loop_range: !is_pov,
@@ -200,14 +220,16 @@ pub fn count_extra_takes(passes: PassSelection) -> u64 {
     if passes.layer_world { count += 1 }
     if passes.layer_world && passes.clean_world_plate { count += 1 }
     if passes.layer_players { count += 1 }
+    if passes.layer_npcs { count += 1 }
     if passes.layer_effects { count += 1 }
     if passes.layer_sky { count += 1 }
 
-    // Count enabled HDR EXR and normal AOV passes.
+    // Count enabled HDR EXR, normal, and Cryptomatte AOV passes.
     if passes.aov_beauty_hdr { count += 1 }
     if passes.aov_players_hdr { count += 1 }
     if passes.aov_emission { count += 1 }
     if passes.aov_shadows { count += 1 }
+    if any_crypto(passes) { count += 1 }
     if passes.aov_normal_mode != "Off" && passes.aov_normal_mode != "" { count += 1 }
     count
 }

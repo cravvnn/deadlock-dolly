@@ -106,12 +106,21 @@ test "motion blur must fit the rest" {
         expect_problem(VideoOptions { shutter: Shutter { angle: 91 }, ..sample() }, "Shutter angle must be 90, 180 or 360 degrees.")
         expect_problem(VideoOptions { slowest_speed: 17.0, ..sample() }, "The slowest export speed must be a number between 0 and 16.")
 
-        // Check the other settings.
+        // Check the other settings. Players, NPCs, and Players HDR use the 600 Hz cap; regular HDR AOVs allow blur.
         expect_problem(VideoOptions { is_fixed_step: false, ..blurred.clone() }, "Motion blur requires fixed-step export.")
-        let players = VideoOptions { layers: VideoLayers { players: true }, ..blurred.clone() }
-        expect_problem(players, "Motion blur cannot be combined with the Players layer. Turn one of them off.")
+        let players_fast = VideoOptions { layers: VideoLayers { players: true }, ..blurred.clone() }
+        let players_limit = "Motion blur with the Players layer asks the game for 960 frames per second (Players limit 600)."
+        expect_problem(players_fast, "$players_limit Lower the motion blur samples, shutter angle, or video FPS.")
+        let npcs_fast = VideoOptions { layers: VideoLayers { npcs: true }, ..blurred.clone() }
+        expect_problem(npcs_fast, "$players_limit Lower the motion blur samples, shutter angle, or video FPS.")
+        let players_ok = VideoOptions {
+            layers: VideoLayers { players: true },
+            shutter: Shutter { samples: 4, angle: 360 },
+            ..ready()
+        }
+        assert players_ok.check(.None)?.shutter.samples == 4
         let hdr = VideoOptions { passes: PassNeeds { is_enabled: true, needs_hdr: true }, ..blurred.clone() }
-        expect_problem(hdr, "Motion blur cannot be combined with HDR EXR AOVs yet. Turn one of them off.")
+        assert hdr.check(.None)?.shutter.samples == 8
 
         // Check the rates.
         let engine = "Motion blur asks the game for 7680 frames per second (limit 3840). Lower the motion blur samples or the video FPS."

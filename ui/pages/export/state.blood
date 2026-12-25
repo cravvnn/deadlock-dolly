@@ -79,6 +79,16 @@ pub enum ExportAction {
     SetBlurSamples(str),
     /// SetShutterAngle selects the shutter-angle label.
     SetShutterAngle(str),
+    /// SetShutterProfile selects the shutter weighting profile label.
+    SetShutterProfile(str),
+    /// SetShutterCentered toggles centered shutter window placement.
+    SetShutterCentered(bool),
+    /// SetShutterLinear toggles scene-linear pre-tonemap shutter accumulation.
+    SetShutterLinear(bool),
+    /// SetOdtMode selects the output display transform label.
+    SetOdtMode(str),
+    /// SetLutShaper selects the custom LUT shaper curve label.
+    SetLutShaper(str),
     /// SetGameAudio toggles game audio capture.
     SetGameAudio(bool),
     /// SetReconstructedAudio toggles reconstructed audio capture.
@@ -189,6 +199,16 @@ pub struct ExportPage {
     pub blur_samples: str = "Off",
     /// shutter_angle selects shutter angle ("90°", "180°", "360°").
     pub shutter_angle: str = "180°",
+    /// shutter_profile selects the shutter weighting profile ("Box", "Trapezoid", "Bell").
+    pub shutter_profile: str = "Box",
+    /// shutter_centered centers the open shutter window on the frame interval.
+    pub shutter_centered: bool = false,
+    /// shutter_linear enables pre-tonemap scene-linear shutter accumulation.
+    pub shutter_linear: bool = false,
+    /// odt_mode selects the output display transform ("Deadlock", "AgX", "ACES", "Custom LUT").
+    pub odt_mode: str = "Deadlock",
+    /// lut_shaper selects the custom LUT shaper curve ("sRGB", "AgX Log", "ACEScct").
+    pub lut_shaper: str = "sRGB",
     /// game_audio includes game audio.
     pub game_audio: bool = true,
     /// reconstructed_audio includes reconstructed audio.
@@ -244,6 +264,11 @@ pub fn ExportPage.visibility(page: ExportPage) -> PassVisibility {
 /// blur_status returns motion blur enablement and any blocking reason.
 pub fn ExportPage.blur_status(page: ExportPage, limit_note: str) -> MotionBlurStatus {
     motion_blur_status(page.fixed_step, page.passes, page.blur_samples, limit_note)
+}
+
+/// show_blur_options reports whether the shutter profile, centering, linear, and ODT controls are visible.
+pub fn ExportPage.show_blur_options(page: ExportPage) -> bool {
+    page.blur_status("").is_shutter_enabled
 }
 
 /// estimate calculates frame count, extra takes, and estimated video size for shot_seconds.
@@ -318,6 +343,11 @@ pub fn ExportPage.dispatch(mut page: ExportPage, action: ExportAction) -> Export
         .SetFixedStep(enabled) => { page.fixed_step = enabled; .None },
         .SetBlurSamples(samples) => { page.blur_samples = samples.clone(); .None },
         .SetShutterAngle(angle) => { page.shutter_angle = angle.clone(); .None },
+        .SetShutterProfile(profile) => { page.shutter_profile = profile.clone(); .None },
+        .SetShutterCentered(enabled) => { page.shutter_centered = enabled; .None },
+        .SetShutterLinear(enabled) => { page.shutter_linear = enabled; .None },
+        .SetOdtMode(mode) => { page.odt_mode = mode.clone(); .None },
+        .SetLutShaper(shaper) => { page.lut_shaper = shaper.clone(); .None },
         .SetGameAudio(enabled) => { page.game_audio = enabled; .None },
         .SetReconstructedAudio(enabled) => { page.reconstructed_audio = enabled; .None },
         .SetAeCamera(enabled) => { page.ae_camera = enabled; .None },

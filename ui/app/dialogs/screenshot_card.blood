@@ -40,3 +40,8 @@ pub fn screenshot_size_text(size: Option<(u32, u32)>) -> str {
         .None => "Game render size: launch a replay to see it.",
     }
 }
+
+/// finish_player_capture_warning returns the warning message when winter snow restoration fails after a screenshot layer run.
+pub fn finish_player_capture_warning(snow_end_ok: bool, layer: str) -> Option<str> {
+    if snow_end_ok { .None } else { .Some("Winter snow setting could not be restored after screenshot $layer capture") }
+}

@@ -45,7 +45,10 @@ pub fn join_passes(
     for i in 0..names.len() {
         if cancelled() { fail AovExportError.Cancelled }
         let parts: Vec<dolly_media.aov_export.exr_io.ExrPart> = []
-        for pass in present { parts.push(read_pass(pass, names[i], compression)?) }
+        for pass in present {
+            let file_parts = read_pass_parts(pass, names[i], compression)?
+            for part in move file_parts { parts.push(move part) }
+        }
         if depth_folder is .Some(folder) {
             let number = frame_number(names[i], "frame_") ?? i + 1
             parts.push(read_depth(folder, names[i], number.saturating_sub(1), compression)?)
@@ -61,19 +64,25 @@ pub fn join_passes(
     manifest
 }
 
-/// read_pass reads the picture of a pass and names it after the pass.
-priv fn read_pass(
+/// read_pass_parts reads every part of a pass frame, preserving embedded names when the file has multiple parts.
+priv fn read_pass_parts(
     pass: PassFolder, name: str, compression: dolly_media.aov_export.exr_io.ExrCompression,
-) -> dolly_media.aov_export.exr_io.ExrPart needs { std.sys.Fs } fails { AovExportError } {
+) -> Vec<dolly_media.aov_export.exr_io.ExrPart> needs { std.sys.Fs } fails { AovExportError } {
     // Every pass must have the frame.
     let path = std.path.join(pass.folder, name)
     if !is_present(path) { fail AovExportError.MissingFrame { name: name.clone(), folder: pass.folder.clone() } }
 
-    // The joined file has its own compression.
-    let part = read_frame(path)?
-    part.name = pass.name.clone()
-    part.compression = compression
-    part
+    // Override the part name only for single-part files so multi-rank Cryptomatte parts stay intact.
+    let file_parts = read_frame_parts(path)?
+    let rename_single = file_parts.len() == 1
+    let out: Vec<dolly_media.aov_export.exr_io.ExrPart> = []
+    for part in move file_parts {
+        let next = part
+        if rename_single { next.name = pass.name.clone() }
+        next.compression = compression
+        out.push(move next)
+    }
+    out
 }
 
 /// read_depth reads the distances that belong to a frame.

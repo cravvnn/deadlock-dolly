@@ -63,3 +63,36 @@ test "motion blur follows the reference" {
     assert Shutter { samples: 8 }.sharp_step() == 4 && Shutter {}.sub_steps() == 1 && Shutter {}.sharp_step() == 0
     assert Shutter { samples: 32 }.limited(60, 0.0) == Shutter {} && Shutter { samples: 8, angle: 0 }.limited(60, 1.0) == Shutter {}
 }
+
+test "weighted shutter profiles, centering, ODT, and Players 600 Hz cap work" {
+    // Centered shutter shifts the open window and sharp step inside the frame interval.
+    let centered = Shutter { samples: 8, angle: 180, profile: .Bell, centered: true }
+    assert centered.sub_steps() == 16 && centered.win_start() == 4 && centered.sharp_step() == 8
+    assert Shutter { samples: 8, angle: 90, centered: true }.win_start() == 12
+    assert Shutter { samples: 8, angle: 360, centered: true }.win_start() == 0
+
+    // Normalized weights sum to 1.0 and preserve symmetry.
+    for profile in [ShutterProfile.Box, .Trapezoid, .Bell] {
+        let ws = profile.weights(8)
+        assert ws.len() == 8
+        let total = 0.0
+        for w in ws { total += w }
+        assert std.f64.abs(total - 1.0) < 0.000001
+        assert std.f64.abs(ws[0] - ws[7]) < 0.000001
+    }
+    assert ShutterProfile.Bell.weight(3, 8) > ShutterProfile.Bell.weight(0, 8)
+    assert ShutterProfile.Trapezoid.weight(3, 8) > ShutterProfile.Trapezoid.weight(0, 8)
+    assert ShutterProfile.Box.weight(0, 4) == 0.25 && ShutterProfile.Bell.weight(9, 4) == 0.0
+
+    // Profile, ODT, and LUT shaper conversions match upstream wire codes.
+    assert ShutterProfile.parse("Bell") == .Bell && ShutterProfile.from_code(1) == .Trapezoid && ShutterProfile.from_code(9) == .Box
+    assert OdtMode.parse("Custom LUT") == .CustomLut && OdtMode.CustomLut.code() == 3 && OdtMode.Agx.key() == "agx"
+    assert LutShaper.parse("ACEScct") == .Acescct && LutShaper.AgxLog.label() == "AgX Log" && LutShaper.Srgb.code() == 0
+
+    // Players 600 Hz cap limits samples and formats exact status text.
+    let limited = Shutter { samples: 16, angle: 180 }.limited_for(60, 1.0, MAX_PLAYERS_ENGINE_FPS)
+    assert limited.samples == 4
+    assert shutter_limit_text(60, 1.0, 16, 4, true) == "Limited to 4× at 60 FPS, 1× (Players 600 Hz cap)"
+    assert shutter_limit_text(60, 0.25, 4, 1, true) == "Exceeds Players 600 Hz cap at 60 FPS, 0.25×"
+    assert shutter_limit_text(60, 1.0, 4, 4, true) == ""
+}

@@ -188,3 +188,57 @@ test "a take without passes stays as it is" {
         assert summary == TakeSummary {} && std.sys.Fs.exists("/t/aov/emission/emission.mp4")?
     }
 }
+
+test "cryptomatte multipart parts keep their embedded names" {
+    provide { std.sys.MemFs } {
+        // Save a two-part Cryptomatte frame alongside a single-part Beauty frame.
+        save("/t/aov/beauty_hdr/frame_000001.exr", 1.0, 1.0)?
+        let ch_a = dolly_media.aov_export.exr_io.ExrChannel { name: "crypto_hero00.R", samples: .Float([1.0f32 for _ in 0..8u64]) }
+        let ch_b = dolly_media.aov_export.exr_io.ExrChannel { name: "crypto_object00.R", samples: .Float([2.0f32 for _ in 0..8u64]) }
+        let part_a = dolly_media.aov_export.exr_io.ExrPart { name: "crypto_hero", width: 4, height: 2, channels: [ch_a], chromaticities: .None }
+        let part_b = dolly_media.aov_export.exr_io.ExrPart { name: "crypto_object", width: 4, height: 2, channels: [ch_b], chromaticities: .None }
+        dolly_media.aov_export.exr_io.write_exr_parts("/t/aov/cryptomatte/frame_000001.exr", [part_a, part_b])?
+
+        // Joining keeps beauty renamed and both Cryptomatte part names intact.
+        let choices = AovChoices { beauty_hdr: true, crypto_hero: true, crypto_object: true, multipart: true }
+        let _ = finish_take_passes("/t", choices, { shot => upward(shot) }, { _ => {} }, { => false })?
+        let parts = dolly_media.aov_export.exr_io.read_exr_parts("/t/aov/aov_multipart/frame_000001.exr")?
+        assert [p.name.clone() for p in parts] == ["beauty", "crypto_hero", "crypto_object"]
+    }
+}
+
+test "aov profile json and wire specs support cryptomatte and linear shutter" {
+    // Default choices omit cinema-craft fields in JSON.
+    let base_json = std.json.encode(aov_profile_to_json(AovChoices {}))
+    assert !base_json.contains("crypto_hero") && !base_json.contains("shutter_linear") && !base_json.contains("odt_mode")
+
+    // Cinema-craft choices round-trip cleanly and build expected DLYAOV01 masks/flags.
+    let craft = AovChoices {
+        beauty_hdr: true,
+        crypto_hero: true,
+        crypto_material: true,
+        shutter_linear: true,
+        shutter_profile: .Bell,
+        shutter_centered: true,
+        odt_mode: .Agx,
+        lut_shaper: .Acescct,
+    }
+    assert craft.any_crypto() && craft.has_cinema_craft_fields() && aov_crypto_mask(craft) == 1280
+    assert aov_pass_names(craft) == ["beauty_hdr", "cryptomatte"]
+    let decoded = aov_profile_from_json(aov_profile_to_json(craft))
+    assert decoded == .Ok(craft)
+
+    // Unknown fields are rejected.
+    let bad = std.json.Value.parse("{\"unknown_flag\": true}")?
+    assert aov_profile_from_json(bad).is_err()
+
+    // Wire specs propagate linear/centered flags, ranks, and ODT/shaper keys.
+    let shutter_spec = aov_shutter_wire_spec(craft, "auto", true)
+    assert shutter_spec.aov_mask == 0 && shutter_spec.flags == 225 && shutter_spec.crypto_ranks == 0
+    assert shutter_spec.shutter_profile == "bell" && shutter_spec.odt_mode == "agx" && shutter_spec.lut_shaper == "acescct"
+    let beauty_spec = aov_media_wire_spec(craft, "beauty_hdr", "/out", "auto", 1.0, 0, false)?
+    assert beauty_spec.aov_mask == 1281 && beauty_spec.crypto_ranks == 6 && (beauty_spec.flags & AOV_FLAG_LINEAR_SHUTTER) != 0
+    let crypto_spec = aov_media_wire_spec(craft, "cryptomatte", "/out", "auto", 0.0, 0, false)?
+    assert crypto_spec.aov_mask == 1280 && crypto_spec.crypto_ranks == 6 && (crypto_spec.flags & AOV_FLAG_CENTERED_SHUTTER) != 0
+    assert (try aov_media_wire_spec(AovChoices {}, "cryptomatte", "/out", "auto", 0.0, 0, false)).is_err()
+}

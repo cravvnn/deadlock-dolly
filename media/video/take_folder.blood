@@ -40,7 +40,7 @@ pub fn VideoOptions.take_entries(options: VideoOptions) -> Vec<TakeEntry> {
         entries.push(folder_entry(layer))
         entries.push(file_entry("$layer/${layer}_white$suffix.shot.json"))
         entries.push(file_entry("$layer/$layer.partial.mov"))
-        if layer == "players" { entries.push(file_entry("players/players.${"0".repeat(32)}.partial.mov")) }
+        if layer == "players" || layer == "npcs" { entries.push(file_entry("$layer/$layer.${"0".repeat(32)}.partial.mov")) }
     }
     if options.has_audio_folder {
         entries.push(folder_entry("dolly-mux-xxxxxxxx"))
@@ -49,11 +49,14 @@ pub fn VideoOptions.take_entries(options: VideoOptions) -> Vec<TakeEntry> {
 
     // List the passes.
     if options.passes.is_enabled {
-        for folder in ["aov", "aov/beauty_hdr", "aov/normal_depth", "aov/unshadowed", "aov/aov_multipart"] { entries.push(folder_entry(folder)) }
+        for folder in ["aov", "aov/beauty_hdr", "aov/normal_depth", "aov/unshadowed", "aov/cryptomatte", "aov/aov_multipart"] {
+            entries.push(folder_entry(folder))
+        }
         entries.push(file_entry("aov/aov_manifest.json.dolly_tmp"))
         entries.push(file_entry("aov/beauty_hdr/frame_000001.exr.dolly_tmp"))
         entries.push(file_entry("aov/normal_depth/.frame_000001.exr.000000000000.dolly_tmp"))
         entries.push(file_entry("aov/unshadowed/unshadowed$suffix.shot.json"))
+        entries.push(file_entry("aov/cryptomatte/frame_000001.exr.dolly_tmp"))
         entries.push(file_entry("aov/aov_multipart/.frame_000001.exr.000000000000.dolly_tmp"))
     }
     entries

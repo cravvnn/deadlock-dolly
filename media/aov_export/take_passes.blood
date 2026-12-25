@@ -70,9 +70,18 @@ pub fn finish_take_passes(
 
 /// joined_passes lists the passes with frames in the order of the parts.
 priv fn joined_passes(root: str, choices: AovChoices) -> Vec<PassFolder> needs { std.sys.Fs } {
+    // Select the active normal folder and collect every pass directory containing frames.
     let normals = if choices.normals == .WorldSpace { "normal_ws" } else { "normal_depth" }
     let passes: Vec<PassFolder> = []
-    for (name, below) in [("beauty", "beauty_hdr"), ("players", "players_hdr"), ("normal", normals), ("emission", "emission"), ("shadows", "shadows")] {
+    let pass_entries: Vec<(str, str)> = [
+        ("beauty", "beauty_hdr"),
+        ("players", "players_hdr"),
+        ("normal", normals),
+        ("emission", "emission"),
+        ("shadows", "shadows"),
+        ("cryptomatte", "cryptomatte"),
+    ]
+    for (name, below) in pass_entries {
         let folder = std.path.join(root, below)
         if frame_files(folder).len() > 0 { passes.push(PassFolder { name: name.clone(), folder }) }
     }

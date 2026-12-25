@@ -10,7 +10,8 @@ pub fn VideoOptions.check(options: VideoOptions, encoders: Option<Vec<str>>) -> 
     let adds_depth = options.passes.needs_depth && !options.is_pass_take
     settled.has_depth = options.has_depth || adds_depth
     settled.has_depth_exr = options.has_depth_exr || adds_depth
-    settled.is_full_resolution = options.is_full_resolution || settled.has_depth || options.layers.players || options.passes.is_enabled
+    settled.is_full_resolution =
+        options.is_full_resolution || settled.has_depth || options.layers.players || options.layers.npcs || options.passes.is_enabled
 
     // Check the file and the settings that depend on each other.
     settled.check_path()?
@@ -85,11 +86,10 @@ priv fn VideoOptions.check_shutter(options: VideoOptions) fails { VideoError } {
     if !(slowest >= 0.0 && slowest <= 16.0) { fail refused("The slowest export speed must be a number between 0 and 16.") }
     if !options.shutter.is_active() { return }
 
-    // Check the other settings.
+    // Check the other settings. Players, NPCs, and Players HDR use the 600 Hz cap.
     if !options.is_fixed_step { fail refused("Motion blur requires fixed-step export.") }
-    if options.layers.players { fail refused("Motion blur cannot be combined with the Players layer. Turn one of them off.") }
-    if options.passes.needs_hdr { fail refused("Motion blur cannot be combined with HDR EXR AOVs yet. Turn one of them off.") }
-    options.shutter.check_rate(options.fps, if slowest > 0.0 { slowest } else { options.speed })?
+    let uses_players = options.layers.players || options.layers.npcs || options.passes.players_hdr
+    options.shutter.check_rate_for(options.fps, if slowest > 0.0 { slowest } else { options.speed }, uses_players)?
 }
 
 /// check_encoder refuses a codec that cannot write this video.

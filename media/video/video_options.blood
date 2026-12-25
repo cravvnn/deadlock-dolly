@@ -15,6 +15,10 @@ pub struct PassNeeds {
     pub needs_processing: bool = false,
     /// is_piz says whether the files use PIZ compression.
     pub is_piz: bool = false,
+    /// players_hdr says whether the linear HDR Players EXR pass is enabled.
+    pub players_hdr: bool = false,
+    /// has_crypto says whether any Cryptomatte v1.2.0 layer is enabled.
+    pub has_crypto: bool = false,
 }
 
 /// VideoOptions is what the user asks of a video.
@@ -62,6 +66,10 @@ pub struct VideoOptions {
     pub has_audio_folder: bool = false,
     /// has_camera_track also writes the camera of every frame.
     pub has_camera_track: bool = false,
+    /// world_hide_shadows suppresses dynamic shadows on the World layer.
+    pub world_hide_shadows: bool = false,
+    /// players_edge_aa enables morphological silhouette edge anti-aliasing on Players/NPCs.
+    pub players_edge_aa: bool = true,
     /// max_frames ends the recording after a number of frames, up to 65535. Zero sets no limit.
     pub max_frames: u32 = 0,
 }

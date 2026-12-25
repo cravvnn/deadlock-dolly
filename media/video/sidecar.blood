@@ -1,5 +1,8 @@
 namespace dolly_media.video
 
+/// MAX_SHOT_SIDECAR_BYTES caps shot.json reads at 40 MiB to match the 262,144-frame camera limit.
+pub const MAX_SHOT_SIDECAR_BYTES: u64 = 41943040
+
 /// TakeRecords is what finish_records kept beside a video.
 @derive(Eq)
 pub struct TakeRecords {
@@ -45,7 +48,7 @@ pub fn finish_records(video: str, take: Option<str>, keeps_timing: bool, project
 
     // Each layer has its own timing file.
     if has_folder {
-        for layer in ["world", "players", "effects", "sky"] {
+        for layer in ["world", "players", "npcs", "effects", "sky"] {
             let target = if keeps_timing { std.path.join(metadata, "${stem}_${layer}_timing.json") } else { "" }
             let _ = records.settle(std.path.join(std.path.join(root, layer), "shot.json"), target)
         }

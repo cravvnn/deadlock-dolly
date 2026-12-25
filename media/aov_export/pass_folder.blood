@@ -57,6 +57,15 @@ priv fn read_frame(path: str) -> dolly_media.aov_export.exr_io.ExrPart needs { s
     }
 }
 
+/// read_frame_parts reads every picture of a single- or multi-part EXR frame.
+priv fn read_frame_parts(path: str) -> Vec<dolly_media.aov_export.exr_io.ExrPart> needs { std.sys.Fs } fails { AovExportError } {
+    let read = try dolly_media.aov_export.exr_io.read_exr_parts(path)
+    match move read {
+        .Ok(parts) => parts,
+        .Err(reason) => fail AovExportError.Exr { path: path.clone(), reason },
+    }
+}
+
 /// read_colors reads the colors of a frame.
 priv fn read_colors(path: str) -> RgbImage needs { std.sys.Fs } fails { AovExportError } {
     let part = read_frame(path)?

@@ -40,6 +40,7 @@ test "the longest file of a take limits its folder" {
     // The limits come from the reference.
     let cases: Vec<(VideoOptions, u64)> = [
         (VideoOptions { has_audio_folder: true, ..take() }, 225), (VideoOptions { layers: VideoLayers { players: true }, ..take() }, 198),
+        (VideoOptions { layers: VideoLayers { npcs: true }, ..take() }, 204),
         (VideoOptions { has_depth: true, has_depth_exr: true, ..take() }, 229), (VideoOptions { has_camera_track: true, ..take() }, 192),
         (VideoOptions { layers: VideoLayers { world: true, sky: true }, ..take() }, 227),
         (VideoOptions { passes: PassNeeds { is_enabled: true }, ..take() }, 200),

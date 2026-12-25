@@ -147,6 +147,15 @@ pub const BLUR_CHOICES: [str; 5] = ["Off", "4×", "8×", "16×", "32×"]
 /// SHUTTER_CHOICES lists supported shutter angles.
 pub const SHUTTER_CHOICES: [str; 3] = ["90°", "180°", "360°"]
 
+/// SHUTTER_PROFILE_CHOICES lists supported shutter weighting profiles.
+pub const SHUTTER_PROFILE_CHOICES: [str; 3] = ["Box", "Trapezoid", "Bell"]
+
+/// ODT_CHOICES lists supported output display transforms for linear shutter integration.
+pub const ODT_CHOICES: [str; 4] = ["Deadlock", "AgX", "ACES", "Custom LUT"]
+
+/// LUT_SHAPER_CHOICES lists supported custom LUT shaper curves.
+pub const LUT_SHAPER_CHOICES: [str; 3] = ["sRGB", "AgX Log", "ACEScct"]
+
 /// AOV_NORMAL_CHOICES lists supported world-normal AOV modes.
 pub const AOV_NORMAL_CHOICES: [str; 3] = ["Off", "World Normals (mat_debug)", "Depth Normals (0-pass)"]
 

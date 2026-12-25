@@ -1,0 +1,304 @@
+namespace dolly_media.aov_export
+
+/// AOV_BEAUTY_HDR selects the pre-tonemap Beauty HDR pass in DLYAOV01.
+pub const AOV_BEAUTY_HDR: u32 = 1
+
+/// AOV_NORMAL_WS selects the world-space normals pass in DLYAOV01.
+pub const AOV_NORMAL_WS: u32 = 4
+
+/// AOV_EMISSION selects the emission pass in DLYAOV01.
+pub const AOV_EMISSION: u32 = 16
+
+/// AOV_SHADOWS selects the shadow pass in DLYAOV01.
+pub const AOV_SHADOWS: u32 = 32
+
+/// AOV_CRYPTO_HERO selects the hero Cryptomatte v1.2.0 layer in DLYAOV01.
+pub const AOV_CRYPTO_HERO: u32 = 256
+
+/// AOV_CRYPTO_OBJECT selects the object Cryptomatte v1.2.0 layer in DLYAOV01.
+pub const AOV_CRYPTO_OBJECT: u32 = 512
+
+/// AOV_CRYPTO_MATERIAL selects the material Cryptomatte v1.2.0 layer in DLYAOV01.
+pub const AOV_CRYPTO_MATERIAL: u32 = 1024
+
+/// AOV_FLAG_REQUIRE_HDR_PROOF requires HDR tap verification before writing frames.
+pub const AOV_FLAG_REQUIRE_HDR_PROOF: u32 = 1
+
+/// AOV_FLAG_WRITE_EXPOSURE_META embeds exposure metadata in output EXR headers.
+pub const AOV_FLAG_WRITE_EXPOSURE_META: u32 = 2
+
+/// AOV_FLAG_DECODE_NORMAL_WS decodes world-space normals before writing EXR frames.
+pub const AOV_FLAG_DECODE_NORMAL_WS: u32 = 8
+
+/// AOV_FLAG_LINEAR_SHUTTER enables scene-linear pre-tonemap shutter accumulation.
+pub const AOV_FLAG_LINEAR_SHUTTER: u32 = 32
+
+/// AOV_FLAG_CENTERED_SHUTTER centers the open shutter window on the frame interval.
+pub const AOV_FLAG_CENTERED_SHUTTER: u32 = 64
+
+/// AOV_FLAG_PRE_TONEMAP_POST_FX runs post-FX prior to the display transform.
+pub const AOV_FLAG_PRE_TONEMAP_POST_FX: u32 = 128
+
+/// CRYPTO_RANKS is the fixed Cryptomatte rank count emitted by the native capture path.
+pub const CRYPTO_RANKS: u32 = 6
+
+/// AovWireSpec mirrors the DLYAOV01 command payload produced by aov_profile.py.
+@derive(Eq)
+pub struct AovWireSpec {
+    /// aov_mask is the bitmask of requested passes and Cryptomatte layers.
+    pub aov_mask: u32,
+    /// flags holds the DLYAOV01 behavior bitflags.
+    pub flags: u32,
+    /// tap_mode selects the HDR tap point ("auto", "tap_a", or "tap_b").
+    pub tap_mode: str,
+    /// compression names the EXR compression codec.
+    pub compression: str,
+    /// exposure_scale carries the linear exposure multiplier.
+    pub exposure_scale: f64,
+    /// tile_size configures tiled EXR output (0 for scanline).
+    pub tile_size: u32,
+    /// shutter_profile names the shutter weighting profile.
+    pub shutter_profile: str,
+    /// odt_mode names the output display transform.
+    pub odt_mode: str,
+    /// lut_shaper names the custom LUT shaper curve.
+    pub lut_shaper: str,
+    /// crypto_ranks is 6 when Cryptomatte is emitted, otherwise 0.
+    pub crypto_ranks: u32,
+    /// aov_dir is the target pass directory or empty for shutter-only blocks.
+    pub aov_dir: str,
+}
+
+/// aov_crypto_mask returns the DLYAOV01 Cryptomatte bitmask for choices.
+pub fn aov_crypto_mask(choices: AovChoices) -> u32 {
+    // Combine each enabled Cryptomatte layer bit into the wire mask.
+    let mask: u32 = 0
+    if choices.crypto_hero { mask |= AOV_CRYPTO_HERO }
+    if choices.crypto_object { mask |= AOV_CRYPTO_OBJECT }
+    if choices.crypto_material { mask |= AOV_CRYPTO_MATERIAL }
+    mask
+}
+
+/// aov_pass_names lists the active pass folder names in export order.
+pub fn aov_pass_names(choices: AovChoices) -> Vec<str> {
+    // Collect base HDR and normal pass directories.
+    let passes: Vec<str> = []
+    if choices.beauty_hdr { passes.push("beauty_hdr") }
+    if choices.players_hdr { passes.push("players_hdr") }
+    if choices.normals == .WorldSpace { passes.push("normal_ws") }
+    if choices.normals == .DepthGeometric { passes.push("normal_depth") }
+
+    // Append emission, shadow, and Cryptomatte pass directories when enabled.
+    if choices.emission { passes.push("emission") }
+    if choices.shadows { passes.push("shadows") }
+    if choices.any_crypto() { passes.push("cryptomatte") }
+    passes
+}
+
+/// aov_shutter_wire_flags computes shutter- and post-FX-related DLYAOV01 flags.
+pub fn aov_shutter_wire_flags(choices: AovChoices, pre_tonemap_post_fx: bool) -> u32 {
+    // Set shutter accumulation, centering, and pre-tonemap post-FX bits.
+    let flags: u32 = 0
+    if choices.shutter_linear { flags |= AOV_FLAG_LINEAR_SHUTTER }
+    if choices.shutter_centered { flags |= AOV_FLAG_CENTERED_SHUTTER }
+    if pre_tonemap_post_fx { flags |= AOV_FLAG_PRE_TONEMAP_POST_FX }
+    flags
+}
+
+/// aov_shutter_wire_spec builds a zero-EXR DLYAOV01 block carrying shutter, ODT, and LUT shaper settings.
+pub fn aov_shutter_wire_spec(choices: AovChoices, tap_mode: str, pre_tonemap_post_fx: bool) -> AovWireSpec {
+    // Include HDR proof enforcement whenever scene-linear shutter accumulation is requested.
+    let flags = aov_shutter_wire_flags(choices, pre_tonemap_post_fx)
+    if choices.shutter_linear { flags |= AOV_FLAG_REQUIRE_HDR_PROOF }
+    AovWireSpec {
+        aov_mask: 0,
+        flags,
+        tap_mode: tap_mode.clone(),
+        compression: choices.compression.name(),
+        exposure_scale: 0.0,
+        tile_size: 0,
+        shutter_profile: choices.shutter_profile.key(),
+        odt_mode: choices.odt_mode.key(),
+        lut_shaper: choices.lut_shaper.key(),
+        crypto_ranks: 0,
+        aov_dir: "",
+    }
+}
+
+/// aov_media_wire_spec builds the DLYAOV01 wire spec for a single native capture pass.
+pub fn aov_media_wire_spec(
+    choices: AovChoices, pass_kind: str, aov_dir: str, tap_mode: str, exposure_scale: f64, tile_size: u32, pre_tonemap_post_fx: bool,
+) -> AovWireSpec fails { AovExportError } {
+    // Resolve pass bitmask, base flags, and Cryptomatte rank count.
+    let mask: u32 = 0
+    let flags: u32 = 0
+    let crypto_ranks: u32 = 0
+    match pass_kind {
+        "beauty_hdr" => {
+            mask = AOV_BEAUTY_HDR | aov_crypto_mask(choices)
+            flags = AOV_FLAG_REQUIRE_HDR_PROOF | AOV_FLAG_WRITE_EXPOSURE_META
+            if choices.any_crypto() { crypto_ranks = CRYPTO_RANKS }
+        },
+        "cryptomatte" => {
+            mask = aov_crypto_mask(choices)
+            if mask == 0 {
+                fail AovExportError.Normals { path: "cryptomatte", reason: "Cryptomatte pass requires at least one Cryptomatte layer" }
+            }
+            crypto_ranks = CRYPTO_RANKS
+        },
+        "normal_ws" => {
+            mask = AOV_NORMAL_WS
+            flags = AOV_FLAG_DECODE_NORMAL_WS
+        },
+        "emission" => {
+            mask = AOV_EMISSION
+            flags = AOV_FLAG_REQUIRE_HDR_PROOF | AOV_FLAG_WRITE_EXPOSURE_META
+        },
+        "unshadowed" => {
+            mask = AOV_SHADOWS
+            flags = AOV_FLAG_REQUIRE_HDR_PROOF | AOV_FLAG_WRITE_EXPOSURE_META
+        },
+        _ => fail AovExportError.Normals { path: pass_kind.clone(), reason: "Unsupported native AOV pass kind: $pass_kind" },
+    }
+
+    // Merge linear/centered shutter and pre-tonemap post-FX flags before returning the wire block.
+    flags |= aov_shutter_wire_flags(choices, pre_tonemap_post_fx)
+    AovWireSpec {
+        aov_mask: mask,
+        flags,
+        tap_mode: tap_mode.clone(),
+        compression: choices.compression.name(),
+        exposure_scale,
+        tile_size,
+        shutter_profile: choices.shutter_profile.key(),
+        odt_mode: choices.odt_mode.key(),
+        lut_shaper: choices.lut_shaper.key(),
+        crypto_ranks,
+        aov_dir: aov_dir.clone(),
+    }
+}
+
+/// aov_profile_to_json encodes choices while omitting default cinema-craft fields for backward compatibility.
+pub fn aov_profile_to_json(choices: AovChoices) -> std.json.Value {
+    // Emit the baseline v0.9.13 AOV fields unconditionally.
+    let normals_key = match choices.normals {
+        .Off => "off",
+        .WorldSpace => "normal_ws",
+        .DepthGeometric => "depth_geometric",
+    }
+    let keys: Vec<str> = ["beauty_hdr", "players_hdr", "normal_mode", "emission", "shadows", "include_ao_in_shadows", "compression", "multipart"]
+    let values: Vec<std.json.Value> = [
+        .Bool(choices.beauty_hdr),
+        .Bool(choices.players_hdr),
+        .Str(normals_key),
+        .Bool(choices.emission),
+        .Bool(choices.shadows),
+        .Bool(choices.includes_ao),
+        .Str(choices.compression.name()),
+        .Bool(choices.multipart),
+    ]
+
+    // Append Cryptomatte fields only when enabled.
+    if choices.crypto_hero { keys.push("crypto_hero"); values.push(.Bool(true)) }
+    if choices.crypto_object { keys.push("crypto_object"); values.push(.Bool(true)) }
+    if choices.crypto_material { keys.push("crypto_material"); values.push(.Bool(true)) }
+
+    // Append shutter, ODT, and LUT shaper fields only when they differ from defaults.
+    if choices.shutter_linear { keys.push("shutter_linear"); values.push(.Bool(true)) }
+    if choices.shutter_profile != .Box { keys.push("shutter_profile"); values.push(.Str(choices.shutter_profile.key())) }
+    if choices.shutter_centered { keys.push("shutter_centered"); values.push(.Bool(true)) }
+    if choices.odt_mode != .Deadlock { keys.push("odt_mode"); values.push(.Str(choices.odt_mode.key())) }
+    if choices.lut_shaper != .Srgb { keys.push("lut_shaper"); values.push(.Str(choices.lut_shaper.key())) }
+    std.json.Value.Object { keys: keys.items, values: values.items }
+}
+
+/// aov_profile_from_json decodes an AOV profile JSON object and rejects unknown keys or invalid enum strings.
+pub fn aov_profile_from_json(value: std.json.Value) -> Result<AovChoices, str> {
+    // Reject non-object inputs and unknown fields.
+    let .Object { keys, values } = value else { return .Err("AOV profile must be a JSON object") }
+    let allowed: [str; 17] = [
+        "beauty_hdr", "players_hdr", "normal_mode", "emission", "shadows", "include_ao_in_shadows",
+        "compression", "multipart", "tap_mode", "crypto_hero", "crypto_object", "crypto_material",
+        "shutter_linear", "shutter_profile", "shutter_centered", "odt_mode", "lut_shaper",
+    ]
+    let out = AovChoices {}
+    for idx in 0..keys.len() {
+        let key = keys[idx].clone()
+        let item = values[idx].clone()
+        if !allowed.any({ name => name == key }) { return .Err("Unsupported AOV option(s): $key") }
+        apply_profile_field(mut out, key, item)?
+    }
+    .Ok(out)
+}
+
+/// apply_profile_field validates and assigns one decoded AOV profile JSON field.
+priv fn apply_profile_field(mut out: AovChoices, key: str, item: std.json.Value) -> Result<(), str> {
+    match key {
+        "beauty_hdr" => { out.beauty_hdr = read_bool(key, item)? },
+        "players_hdr" => { out.players_hdr = read_bool(key, item)? },
+        "emission" => { out.emission = read_bool(key, item)? },
+        "shadows" => { out.shadows = read_bool(key, item)? },
+        "include_ao_in_shadows" => { out.includes_ao = read_bool(key, item)? },
+        "multipart" => { out.multipart = read_bool(key, item)? },
+        "crypto_hero" => { out.crypto_hero = read_bool(key, item)? },
+        "crypto_object" => { out.crypto_object = read_bool(key, item)? },
+        "crypto_material" => { out.crypto_material = read_bool(key, item)? },
+        "shutter_linear" => { out.shutter_linear = read_bool(key, item)? },
+        "shutter_centered" => { out.shutter_centered = read_bool(key, item)? },
+        "normal_mode" => { out.normals = read_normal_mode(item)? },
+        "compression" => { out.compression = read_compression(item)? },
+        "tap_mode" => {
+            let text = read_lower_str(key, item)?
+            if !["auto", "tap_a", "tap_b"].any({ m => m == text }) { return .Err("Unsupported HDR tap_mode: $text") }
+        },
+        "shutter_profile" => {
+            let text = read_lower_str(key, item)?
+            if !dolly_media.video.valid_shutter_profile(text) { return .Err("Unsupported shutter_profile: $text") }
+            out.shutter_profile = dolly_media.video.ShutterProfile.parse(text)
+        },
+        "odt_mode" => {
+            let text = read_lower_str(key, item)?
+            if !dolly_media.video.ODT_MODES.any({ m => m == text }) { return .Err("Unsupported odt_mode: $text") }
+            out.odt_mode = dolly_media.video.OdtMode.parse(text)
+        },
+        "lut_shaper" => {
+            let text = read_lower_str(key, item)?
+            if !dolly_media.video.LUT_SHAPERS.any({ m => m == text }) { return .Err("Unsupported lut_shaper: $text") }
+            out.lut_shaper = dolly_media.video.LutShaper.parse(text)
+        },
+        _ => return .Err("Unsupported AOV option(s): $key"),
+    }
+    .Ok(())
+}
+
+/// read_bool extracts a strict JSON boolean field.
+priv fn read_bool(key: str, item: std.json.Value) -> Result<bool, str> {
+    if item is .Bool(flag) { .Ok(flag) } else { .Err("AOV option $key must be a boolean") }
+}
+
+/// read_lower_str extracts a JSON string field lowercased.
+priv fn read_lower_str(key: str, item: std.json.Value) -> Result<str, str> {
+    if item is .Str(text) { .Ok(std.text.lower(text)) } else { .Err("AOV option $key must be a string") }
+}
+
+/// read_normal_mode decodes normal_mode into NormalChoice.
+priv fn read_normal_mode(item: std.json.Value) -> Result<NormalChoice, str> {
+    let text = read_lower_str("normal_mode", item)?
+    match text {
+        "off" => .Ok(.Off),
+        "normal_ws" => .Ok(.WorldSpace),
+        "depth_geometric" => .Ok(.DepthGeometric),
+        _ => .Err("Unsupported normal_mode: $text"),
+    }
+}
+
+/// read_compression decodes compression into ExrCompression.
+priv fn read_compression(item: std.json.Value) -> Result<dolly_media.aov_export.exr_io.ExrCompression, str> {
+    let text = read_lower_str("compression", item)?
+    match text {
+        "zip" => .Ok(.Zip),
+        "zips" => .Ok(.Zips),
+        "none" => .Ok(.Uncompressed),
+        _ => .Err("Unsupported EXR compression: $text"),
+    }
+}
